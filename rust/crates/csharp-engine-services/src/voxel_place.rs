@@ -45,7 +45,7 @@ mod stands;
 mod water;
 mod water_calls;
 mod worker;
-pub(crate) use air::{Gift, PlaceAir};
+pub(crate) use air::{Gift, PlaceAir, Standing};
 use ground::Surfaces;
 use line::Line;
 pub(crate) use smoke::smoke_api;
@@ -105,6 +105,10 @@ struct Place {
     weather: Option<Weather>,
     /// Whether the product has put any smoke or heat in it.
     smokes: bool,
+    /// The solids set in it, each with a number that a new one has another of,
+    /// and how often they changed.
+    solids: BTreeMap<u64, (u64, Solid)>,
+    solids_revision: u64,
     /// The fog region its smoke shows in.
     shown: Option<smoke_show::Shown>,
     /// None until the product has named any water in it.
@@ -244,6 +248,8 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     spatial: SpatialCollisionSource,
     places: BTreeMap<u64, Place>,
     next: u64,
+    /// Solids there ever were.
+    solids: u64,
     workers: Option<Workers>,
     /// Simulated seconds this call admitted.
     admitted: f64,
@@ -269,6 +275,7 @@ impl RuntimeVoxelPlaceBridge {
             spatial,
             places: BTreeMap::new(),
             next: 1,
+            solids: 0,
             workers: None,
             admitted: 0.0,
             borrowed: BorrowedResult::default(),
@@ -507,6 +514,8 @@ impl RuntimeVoxelPlaceBridge {
                 bathed: None,
                 weather: None,
                 smokes: false,
+                solids: BTreeMap::new(),
+                solids_revision: 0,
                 shown: None,
                 kept: None,
                 smoke,
@@ -585,6 +594,22 @@ impl RuntimeVoxelPlaceBridge {
             .places
             .get_mut(&request.place.value)
             .expect("found above");
+        for id in removed {
+            place.solids.remove(id);
+        }
+        for (id, solid) in &changes {
+            let Some(solid) = solid else { continue };
+            // One that only moved is the one it was.
+            let same =
+                |was: &&(u64, Solid)| (was.1.half, was.1.material) == (solid.half, solid.material);
+            let number = place.solids.get(id).filter(same).map(|was| was.0);
+            let number = number.unwrap_or_else(|| {
+                self.solids += 1;
+                self.solids
+            });
+            place.solids.insert(*id, (number, *solid));
+        }
+        place.solids_revision += 1;
         place.changes.solids.extend(changes);
         Ok(())
     }

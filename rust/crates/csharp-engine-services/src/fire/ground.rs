@@ -84,6 +84,7 @@ impl Kinds {
                 NativeFireRemains::Same => Remains::Same,
                 NativeFireRemains::Slot => Remains::Kind(self.of(given.remains_slot as u16)),
             },
+            breaks: given.breaks,
         }
     }
 }

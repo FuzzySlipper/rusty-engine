@@ -71,6 +71,8 @@ pub enum What {
     Burnt,
     /// The cover on it burnt away.
     Bared,
+    /// The heat cracked it, and it is gone.
+    Broke,
 }
 
 /// Something that happened to a cell.
@@ -81,7 +83,8 @@ pub struct Change {
     /// then.
     pub body: Option<(u64, [u32; 3])>,
     pub what: What,
-    /// The cell's kind after it, or for [`What::Bared`] the cover's before.
+    /// The cell's kind after it, or before it for [`What::Broke`], or for
+    /// [`What::Bared`] the cover's.
     pub kind: u8,
 }
 

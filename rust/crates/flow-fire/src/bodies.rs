@@ -246,6 +246,11 @@ impl Fire {
         }
     }
 
+    /// How many of a body's cells found a place where it last came to stand.
+    pub fn stands(&self, id: u64) -> usize {
+        self.bodies.get(&id).map_or(0, |body| body.stand.len())
+    }
+
     pub fn remove_body(&mut self, id: u64) {
         self.lift(id);
         self.bodies.remove(&id);

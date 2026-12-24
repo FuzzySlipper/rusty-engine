@@ -23,6 +23,13 @@ internal static class Splintering
         using BlastPresentation shot = new(engine, new() { MostSplinters = 10, Vary = (part, burst) => Count(part, burst, ref flew) });
         shot.Break(Vector3.Zero, Vector3.UnitY, 1, 50, new(0.2f));
         Check.That(flew == (10, 1, 1), "a single box keeps to the limit, too");
+
+        flew = default;
+        FireChange hot = new() { MaterialSlot = 1, Position = new(1, 2, 3), Event = FireEvent.Burnt };
+        shot.Crack([hot], Voxel);
+        Check.That(flew == default, "what burnt away does not fall in splinters");
+        shot.Crack([hot, hot with { Event = FireEvent.Broke }], Voxel);
+        Check.That(flew is { Bits: > 0, Bursts: 1 }, "what the heat cracked does");
     }
 
     private static (uint Bits, int Bursts, int Dust) Fly(IEngineContext engine, BlastLook look, BlastBreak[] breaks, List<Vector3>? dust = null)

@@ -100,13 +100,15 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (passed > 0)
         {
             time += passed;
-            ReadOnlyMemory<BlastBreak> breaks = clock.Time("follow", quarter.Follow);
-            if (!breaks.IsEmpty)
+            VoxelUpkeepResult done = clock.Time("follow", quarter.Follow);
+            if (!done.Broken.IsEmpty)
                 clock.Time("scatter", () =>
                 {
-                    things.Scatter(breaks.Span);
-                    blasts.Break(breaks.Span);
+                    things.Scatter(done.Broken.Span);
+                    blasts.Break(done.Broken.Span);
                 });
+            blasts.Crack(done.Burnt.Span, Plan.Voxel);
+            Materials.Table.Crack(engine.Impacts, done.Burnt, Plan.Voxel);
             clock.Time("quarter", () => quarter.Step(passed));
             uint steps = update.Facts.AdmittedStepCount;
             clock.Time("things", () => SetOff(things.Step(step, steps)));

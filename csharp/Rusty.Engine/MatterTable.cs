@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 
 namespace Rusty.Engine;
 
@@ -10,7 +11,7 @@ namespace Rusty.Engine;
 /// </summary>
 public sealed record Matter
 {
-    /// <summary>How it burns. As it is by default, it does not.</summary>
+    /// <summary>How it burns, or cracks in the heat. As it is by default, it does neither.</summary>
     public FireMatter Burns { get; init; }
 
     /// <summary>What pressure it stands. As it is by default, any.</summary>
@@ -87,7 +88,7 @@ public static class Matters
 
     public static Matter Glass { get; } = new()
     {
-        Breaks = BlastMatters.Glass(0), Splinters = BlastSplinters.Glass, Warms = new(0, 1, 2_000_000), Sounds = new(0, ImpactSound.Glass),
+        Burns = FireMatters.Glass(0), Breaks = BlastMatters.Glass(0), Splinters = BlastSplinters.Glass, Warms = new(0, 1, 2_000_000), Sounds = new(0, ImpactSound.Glass),
     };
 
     /// <summary>Posts, girders and gratings, which stand any blast and lead heat and shocks.</summary>
@@ -106,6 +107,9 @@ public static class Matters
 /// </summary>
 public sealed class MatterTable
 {
+    /// <summary>A piece that cracks off sounds as if it hit something at so many metres a second.</summary>
+    private const float PieceMetres = 0.5f, CrackSpeed = 4;
+
     private readonly SortedDictionary<uint, Matter> _matters = [];
 
     public Matter this[uint slot]
@@ -135,6 +139,25 @@ public sealed class MatterTable
             engine.Fire.SetMatters(fire, [.. _matters.Where(matter => matter.Value.Burns != default).Select(matter => matter.Value.Burns with { MaterialSlot = matter.Key })]);
         if (blast is not null)
             engine.Blast.SetMatters(blast, [.. _matters.Where(matter => matter.Value.Breaks != default).Select(matter => matter.Value.Breaks with { MaterialSlot = matter.Key })]);
+    }
+
+    /// <summary>
+    /// The sound of what a fire's heat cracked (<see cref="FireEvent.Broke"/>), of voxels so many metres wide, where
+    /// <see cref="Sounds"/> says what they sound like: a blow for each half metre of it.
+    /// </summary>
+    public void Crack(IImpactsService impacts, ReadOnlyMemory<FireChange> changes, float voxelSize)
+    {
+        Dictionary<(uint, Vector3), int>? pieces = null;
+        foreach (FireChange change in changes.Span)
+        {
+            if (change.Event != FireEvent.Broke || !_matters.TryGetValue(change.MaterialSlot, out Matter? matter) || matter.Sounds is null) continue;
+            pieces ??= [];
+            Vector3 at = (Vector3.Round(change.Position / PieceMetres)) * PieceMetres;
+            pieces[(change.MaterialSlot, at)] = pieces.GetValueOrDefault((change.MaterialSlot, at)) + 1;
+        }
+        if (pieces is null) return;
+        impacts.Strike(new(pieces.Select(piece =>
+            new ImpactStrike(piece.Key.Item2, piece.Key.Item1, 0, 0, voxelSize * MathF.Cbrt(piece.Value), CrackSpeed)).ToArray()));
     }
 
     /// <summary>

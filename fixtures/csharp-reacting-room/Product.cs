@@ -35,11 +35,20 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (100, show => show.Storm(true)),
     ];
 
+    /// <summary>The other show: the same fire in the shut room.</summary>
+    private static readonly (double At, Action<Product> Do)[] ShutShow =
+    [
+        (0, show => show.room.SetDoor(open: false)),
+        (1, show => show.room.Spill(Corner)),
+        (2, show => show.room.Light(Corner)),
+        (6, show => show.room.Light(null)),
+    ];
+
     private readonly IEngineContext engine;
     private readonly List<IDisposable> owned = [];
     private readonly VoxelSceneMaterialBinding[] looks;
     private readonly Material water, falls;
-    private readonly Appearance leaf, ground;
+    private readonly Appearance leaf, charred, ground;
     private readonly Camera camera;
     private readonly UiStream hud;
     private readonly UiProjectionPublisher hudPublisher;
@@ -49,6 +58,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private Room room;
     private Vector3 eye;
     private LookState aim;
+    private (double At, Action<Product> Do)[] show = Show;
     private double showAt = -1;
     private bool isLit, storms;
 
@@ -69,6 +79,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             roughness, white, default, 0, bothSides, MaterialAlphaMode.Blend, 0) with { NormalMap = ripples, NormalScale = 0.35f, Water = wet }));
         (water, falls) = (Clear(0.06f, 0.5f, true), Clear(0.3f, 0.8f, false));
         leaf = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.2f, 0.1f, 0.04f, 1))));
+        charred = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.02f, 0.017f, 0.015f, 1))));
         ground = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.05f, 0.07f, 0.03f, 1))));
 
         engine.CameraView.SetSkyBackground(Picture("dusk"));
@@ -98,7 +109,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         room.Update(update.Facts.AdmittedStepCount, seconds);
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         AppearanceFact earth = new(1, false, 0, new(new(4.5f, -0.3f, 3.75f), Quaternion.Identity, new(300, 0.5f, 300)), ground, true, RenderLayer.Scene);
-        AppearanceFact door = new(2, false, 0, new(room.Leaf.Center, room.Leaf.Rotation, room.Leaf.HalfExtents * 2), leaf, room.DoorStands, RenderLayer.Scene);
+        AppearanceFact door = new(2, false, 0, new(room.Leaf.Center, room.Leaf.Rotation, room.Leaf.HalfExtents * 2), room.DoorCharred ? charred : leaf, room.DoorStands, RenderLayer.Scene);
         engine.Graphics.PublishSnapshot([earth, door]);
         PublishHud();
         return ProductUpdateResult.None;
@@ -122,10 +133,15 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar) => registrar.Register(this);
 
     [DebugCommand("room.play", Description = "Starts over and plays the show: a fire, a flood behind a shut door, a charge, and a storm.")]
-    public string Play()
+    public string Play() => Play(Show);
+
+    [DebugCommand("room.shut", Description = "Starts over and burns the room with its door shut: the window falls out, and the fire breathes.")]
+    public string PlayShut() => Play(ShutShow);
+
+    private string Play((double At, Action<Product> Do)[] chosen)
     {
         Reset();
-        showAt = 0;
+        (show, showAt) = (chosen, 0);
         return View("front");
     }
 
@@ -205,6 +221,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (SmokeSample air, FireSample heat, PlaceWaterSample wet, BlastSample push) = room.Feel(Middle);
         return string.Join('\n',
             $"fire: {fire.Burning} burning, {fire.Watts / 1e6:F2} MW; {fire.Burnt} burnt; {fire.StepMicroseconds} us a step, load {fire.Load:P1}",
+            $"door: {(room.DoorStands ? room.DoorCharred ? "charred" : "stands" : "gone")}; {room.Cracked} voxels of glass cracked",
             $"smoke: {smoke.Smoke:F0} g; {smoke.StepMicroseconds} us a step, load {smoke.Load:P1}",
             $"water: {water.Volume:F2} m3, {water.Left:F2} gone out; {water.StepMicroseconds} us a step, load {water.Load:P1}",
             $"blast: at rest {blast.AtRest}, {blast.PendingSeconds:F2} s behind",
@@ -224,6 +241,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (keys.Pressed(KeyboardControl.KeyE)) room.SetDoor(!room.DoorOpen);
         if (keys.Pressed(KeyboardControl.KeyK)) Storm(!storms);
         if (keys.Pressed(KeyboardControl.KeyH)) Play();
+        if (keys.Pressed(KeyboardControl.KeyJ)) PlayShut();
         if (keys.Pressed(KeyboardControl.KeyR)) Reset();
         for (int view = 0; view < ViewKeys.Length; view++)
             if (keys.Pressed(ViewKeys[view])) View(Views.Keys.ElementAt(view));
@@ -233,7 +251,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         if (showAt < 0) return;
         double next = showAt + seconds;
-        foreach ((double at, Action<Product> act) in Show)
+        foreach ((double at, Action<Product> act) in show)
             if (at >= showAt && at < next) act(this);
         if (showAt >= 0) showAt = next;
     }

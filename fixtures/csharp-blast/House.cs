@@ -91,13 +91,13 @@ internal sealed class House : IDisposable
         foreach ((ulong torch, _) in Kindling()) engine.Fire.RemoveTorch(Fire, torch);
     }
 
-    /// <summary>Makes the house what the blast says it is, and gives what broke.</summary>
-    public ReadOnlyMemory<BlastBreak> Follow()
+    /// <summary>Makes the house what fire and blast say it is, and gives what burnt and broke.</summary>
+    public VoxelUpkeepResult Follow()
     {
-        ReadOnlyMemory<BlastBreak> breaks = kept.Follow().Broken;
-        Broken += breaks.Length;
-        foreach (BlastBreak broken in breaks.Span) DoorStands &= broken.Kind != BlastBreakKind.Solid;
-        return breaks;
+        VoxelUpkeepResult done = kept.Follow();
+        Broken += done.Broken.Length;
+        DoorStands &= done.Solids.Count == 0;
+        return done;
     }
 
     /// <summary>Where a line of sight meets the house.</summary>

@@ -27,6 +27,7 @@ internal sealed class Room : IDisposable
     private readonly WaterPresentation spray;
     private readonly SmokePresentation drift;
     private readonly VoxelUpkeep kept;
+    private readonly MatterTable matters;
     private Vector3 wind;
 
     public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material water, Material falls)
@@ -64,7 +65,7 @@ internal sealed class Room : IDisposable
         engine.Impacts.Listen(world);
 
         // What each material is to all of them: how it burns, breaks, splinters, passes warmth on, sounds and weighs.
-        MatterTable matters = Table();
+        matters = Table();
         matters.Tell(engine, place, fire, blast);
         engine.Impacts.SetSounds(matters.Sounds());
         bangs = new(engine, new BlastLook { Splinters = matters.Splinters });
@@ -101,6 +102,8 @@ internal sealed class Room : IDisposable
 
     public bool DoorOpen { get; private set; }
     public bool DoorStands { get; private set; } = true;
+    public bool DoorCharred { get; private set; }
+    public int Cracked { get; private set; }
     public bool Flows { get; private set; }
 
     /// <summary>What the fire, the blast and the water did to the room, once an update.</summary>
@@ -108,11 +111,18 @@ internal sealed class Room : IDisposable
     {
         // What burnt and broke goes, and what hung on it falls.
         VoxelUpkeepResult done = kept.Follow();
-        if (done.Broken.ToArray().Any(piece => piece.Kind == BlastBreakKind.Solid && piece.Id == Door)) DoorStands = false;
+        if (done.Solids.Contains(Door)) DoorStands = false;
+        foreach (FireChange change in done.Burnt.Span)
+        {
+            if (change.Event == FireEvent.Broke) Cracked++;
+            if (change.Panel.Id == Door && change.Event == FireEvent.Charred) DoorCharred = true;
+        }
         if (steps > 0) engine.Dynamics.Step(new(world, seconds, steps, default));
 
         // And what is seen of it all.
         bangs.Break(done.Broken.Span);
+        bangs.Crack(done.Burnt.Span, Voxel);
+        matters.Crack(engine.Impacts, done.Burnt, Voxel);
         bangs.Update(steps * seconds);
         flames.Update(steps * seconds);
         spray.Update(steps * seconds);

@@ -2,7 +2,7 @@ const CONTRACT = 'room.hud.v1';
 const PANEL = 'position:absolute;white-space:pre;line-height:17px;padding:8px 10px;border-radius:6px;background:rgba(10,14,18,.6)';
 const KEYS = [
   ['WASD', 'fly, Shift faster'], ['Left', 'hold a flame to it'], ['O', 'spill oil there'], ['B', 'a charge there'], ['F', 'burst main'],
-  ['E', 'door'], ['K', 'storm'], ['1 2 3', 'front, inside, above'], ['H', 'the show'], ['R', 'start over'],
+  ['E', 'door'], ['K', 'storm'], ['1 2 3', 'front, inside, above'], ['H', 'the show'], ['J', 'with the door shut'], ['R', 'start over'],
 ];
 
 export function mountProductUi(root, context) {

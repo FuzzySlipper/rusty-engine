@@ -64,8 +64,9 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges` 
 | Fire | voxels | `VoxelUpkeep.Follow`, once an update: what charred is char, what burnt away is gone. |
 | Fire | voxel bodies | `Follow` too. What comes out of burning voxels burns on by itself; `Keep` puts in others. |
 | Fire | what it held up | `Follow` lets it fall. |
-| Fire | other bodies, doors that are solids of the place | Nothing: only voxels, voxel bodies and open ground burn. A door that is to burn is made of voxels. |
-| Fire | glass | Nothing: heat does not crack it. |
+| Fire | doors and crates that are solids of the place | Itself: they stop its flames, catch and burn. `Follow` takes out one that has burnt through and names it. |
+| Fire | other bodies | Nothing: only voxels, voxel bodies, solids of places and open ground burn. |
+| Fire | glass | Itself: it cracks and falls out piece by piece, which lets air in. `Follow` clears the voxels; `BlastPresentation.Crack` and `MatterTable.Crack` show and sound it. |
 | Fire | standing water | Nothing: none boils off. |
 | Fire | light and flames | `FirePresentation`, once an update. |
 | Blast | air, smoke, dust, water | Itself: it drives them. |
@@ -141,6 +142,7 @@ private readonly BlastPresentation bangs;
 private readonly WaterPresentation spray;
 private readonly SmokePresentation drift;
 private readonly VoxelUpkeep kept;
+private readonly MatterTable matters;
 private Vector3 wind;
 
 public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material water, Material falls)
@@ -178,7 +180,7 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
     engine.Impacts.Listen(world);
 
     // What each material is to all of them: how it burns, breaks, splinters, passes warmth on, sounds and weighs.
-    MatterTable matters = Table();
+    matters = Table();
     matters.Tell(engine, place, fire, blast);
     engine.Impacts.SetSounds(matters.Sounds());
     bangs = new(engine, new BlastLook { Splinters = matters.Splinters });
@@ -228,11 +230,18 @@ public void Update(uint steps, float seconds)
 {
     // What burnt and broke goes, and what hung on it falls.
     VoxelUpkeepResult done = kept.Follow();
-    if (done.Broken.ToArray().Any(piece => piece.Kind == BlastBreakKind.Solid && piece.Id == Door)) DoorStands = false;
+    if (done.Solids.Contains(Door)) DoorStands = false;
+    foreach (FireChange change in done.Burnt.Span)
+    {
+        if (change.Event == FireEvent.Broke) Cracked++;
+        if (change.Panel.Id == Door && change.Event == FireEvent.Charred) DoorCharred = true;
+    }
     if (steps > 0) engine.Dynamics.Step(new(world, seconds, steps, default));
 
     // And what is seen of it all.
     bangs.Break(done.Broken.Span);
+    bangs.Crack(done.Burnt.Span, Voxel);
+    matters.Crack(engine.Impacts, done.Burnt, Voxel);
     bangs.Update(steps * seconds);
     flames.Update(steps * seconds);
     spray.Update(steps * seconds);

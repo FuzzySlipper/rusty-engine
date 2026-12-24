@@ -1,7 +1,7 @@
 # Fire that spreads
 
-`engine.Fire` burns a session's voxels, open ground beside them and
-[voxel bodies](voxel-bodies.md). Flames rise,
+`engine.Fire` burns a session's voxels, open ground beside them,
+[voxel bodies](voxel-bodies.md) and the doors of a place. Flames rise,
 lean with the wind and lick along what they meet, their light crosses gaps, and
 what gets hot enough catches, chars, burns down and goes out. The product says
 what burns and lights it. How it spreads follows from that: a wall in a corner
@@ -45,6 +45,13 @@ what it leaves in the end: nothing, itself, or `RemainsSlot`.
 The burning times are for games. Timber as given burns away in two minutes; a
 real beam of it takes an hour.
 
+**Glass** does not burn. A matter with `Breaks` (`FireMatters.Glass`) cracks at the
+warmth it would catch at and falls out in pieces of about 40 cm, one after another:
+their warmths lie up to 45 % to both sides of the 120 kelvin given. A pane by a burning
+room goes within half a minute to two, and the fire then has air. `ReadChanges` tells of
+each voxel with `Broke`. What drops and tinkles is drawn by `BlastPresentation.Crack` and
+heard through `MatterTable.Crack`.
+
 A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 (`Cover`), and the grass of open ground. The session's voxels know nothing of it.
 
@@ -69,7 +76,7 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 
 `ReadChanges` tells of everything that caught, went out, charred, burnt away or lost
 its cover, and of each once: a second read before anything new is empty. Changes to
-voxels that are gone by then are left out. The fire goes on by itself; **the product
+voxels and solids that are gone by then are left out. The fire goes on by itself; **the product
 makes its world so**.
 [`VoxelUpkeep`](voxel-bodies.md#kept-up-with-fire-blasts-and-edits) does that for a
 session and its bodies: it takes away what burnt, lets fall what that held up, and
@@ -113,6 +120,28 @@ is two, and what the blast broke of the second would be lost.
 
 Each cell of a body counts as the voxel its middle is in. Where two share one, or
 the ground is there, one of them waits its turn and does not burn meanwhile.
+
+## Doors and other solids of a place
+
+The solids set in a fire's places (`VoxelPlace.SetSolid`: a door, a shutter, a crate that
+is a mesh) stop its flames and its light as they stop smoke, and burn if their slot has a
+matter. The fire lays each out in cells of its own, so it catches at a corner and burns
+where the fire is, and it takes its flames along as it swings. It is told of as a whole,
+with `Panel` for its place and id:
+
+| Event | When |
+| --- | --- |
+| `Caught`, `Out` | the first of it burns, and none of it any more |
+| `Charred` | half of it has charred: show it so |
+| `Burnt`, `Broke` | half of it is gone. Take it out of the place, or it stops smoke for ever |
+
+Flames get through its first hole, which is sooner; smoke waits until it is out.
+
+`VoxelUpkeep` takes it out and names it in `Solids`, with those that a blast broke. The
+same id set again after that is a new one, whole and cold.
+
+A solid as large as a building costs as many cells as one of voxels. Only those
+near something hot are looked at.
 
 ## Open ground
 

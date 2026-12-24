@@ -9,6 +9,7 @@ const TIMBER: u8 = 3;
 const ASH: u8 = 4;
 const OIL: u8 = 5;
 const CHAR: u8 = 6;
+const GLASS: u8 = 7;
 
 fn grass() -> Matter {
     Matter {
@@ -24,6 +25,7 @@ fn grass() -> Matter {
         holds: 0.6,
         chars: None,
         remains: Remains::Kind(ASH),
+        breaks: false,
     }
 }
 
@@ -41,6 +43,7 @@ fn timber() -> Matter {
         holds: 1.0,
         chars: Some(CHAR),
         remains: Remains::Air,
+        breaks: false,
     }
 }
 
@@ -58,6 +61,20 @@ fn oil() -> Matter {
         holds: 0.0,
         chars: None,
         remains: Remains::Air,
+        breaks: false,
+    }
+}
+
+fn glass() -> Matter {
+    Matter {
+        ignites: 120.0,
+        skin: 9_000.0,
+        sheds: 20.0,
+        breaks: true,
+        ..Matter {
+            power: 0.0,
+            ..timber()
+        }
     }
 }
 
@@ -82,6 +99,7 @@ impl<G: Fn(Cell) -> u8> World<G> {
             }),
         );
         fire.set_matter(OIL, Some(oil()));
+        fire.set_matter(GLASS, Some(glass()));
         Self {
             fire,
             wind: [0.0; 3],
@@ -404,6 +422,47 @@ fn hot_smoke_sets_a_whole_ceiling_alight() {
     let low = burning.iter().filter(|fire| fire.cell[1] < 8).count();
     println!("{roof} of 576 of the roof, {low} low");
     assert!(roof > 400 && low < 40);
+}
+
+/// A pane between a hot room and the cool outside falls out in pieces, one
+/// after another, and one that is only warm stays.
+#[test]
+fn glass_falls_out_in_pieces_where_it_is_hot() {
+    let window = |[x, y, z]: Cell| match (x, y, z) {
+        (0, 1..15, 1..15) => GLASS,
+        (0, ..) => STONE,
+        _ => 0,
+    };
+    let broken = |warmth: f32, seconds: f64| {
+        let mut world = World::new(0.125, 2, window);
+        let room = |[x, ..]: Cell| match x {
+            1.. => Air {
+                warmth,
+                smoke: 1.0,
+                ..Air::OUTSIDE
+            },
+            _ => Air::OUTSIDE,
+        };
+        let torch = Torch {
+            at: [8.5, 8.5, 8.5],
+            watts: 100.0,
+        };
+        world.fire.set_torch(1, Some(torch));
+        world.run_in(seconds, &room);
+        world.log
+    };
+    assert!(broken(60.0, 60.0).is_empty());
+    let log = broken(500.0, 150.0);
+    assert!(log.iter().all(|(_, change)| change.what == What::Broke));
+    let mut pieces: BTreeMap<u64, usize> = BTreeMap::new();
+    for (step, _) in &log {
+        *pieces.entry(*step).or_default() += 1;
+    }
+    println!("{} of 196 cells broke: {pieces:?}", log.len());
+    assert_eq!(log.len(), 196);
+    assert!(pieces.len() > 8 && *pieces.values().max().unwrap() < 60);
+    let (first, last) = (pieces.keys().next(), pieces.keys().last());
+    assert!(last.unwrap() - first.unwrap() > 30);
 }
 
 /// A torch heats a few hundredths of a square metre of a field, and that is

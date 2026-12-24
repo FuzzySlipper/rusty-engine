@@ -51,6 +51,9 @@ pub struct Matter {
     /// The kind it turns to half burnt, and goes on burning as.
     pub chars: Option<u8>,
     pub remains: Remains,
+    /// It does not burn: as warm as it would catch at, it cracks, and falls out
+    /// in pieces.
+    pub breaks: bool,
 }
 
 /// The air by a surface.

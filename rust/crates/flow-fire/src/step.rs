@@ -2,7 +2,7 @@
 
 use crate::{
     beside,
-    cells::{chunk_of, Draws, Walk, DOWN, FACES, SIDES, UP},
+    cells::{chunk_of, piece, Draws, Walk, DOWN, FACES, SIDES, UP},
     matter::{BOILS, EVAPORATION},
     Air, Cell, Change, Fire, Matter, Put, Remains, Spot, What, CELLS, STEP,
 };
@@ -55,6 +55,9 @@ const COOLED: f32 = 0.6;
 const CHOKES: f32 = 2.0;
 /// How far the warmths that cells of one kind catch at lie apart.
 const UNLIKE: f32 = 0.16;
+/// The same for the pieces of what cracks, and how large those are, in metres.
+const UNLIKE_PIECES: f32 = 0.9;
+const PIECE: f32 = 0.4;
 /// What counts as warm and as wet (too wet for a front to eat into), and steps
 /// before a chunk where nothing is goes to sleep.
 pub(crate) const WARM: f32 = 1.0;
@@ -692,6 +695,7 @@ impl Fire {
     /// cool.
     fn skins(&mut self, air: &impl Fn(Cell) -> Air) {
         let area = self.edge * self.edge;
+        let mut cracked = Vec::new();
         for slot in self.chunks.slots() {
             if self.chunks.get(slot).hot.is_none() {
                 continue;
@@ -718,13 +722,20 @@ impl Fire {
                     }
                     continue;
                 };
-                // What nothing struck may still stand in hot air.
-                let over = [UP, 0, 1, 4, 5, DOWN].into_iter().find(|face| {
-                    (self.chunks.beside(spot, *face)).is_none_or(|to| !self.solid(to))
-                });
-                let by = over.map_or(Air::OUTSIDE, |face| {
-                    air(beside(self.chunks.cell(spot), face))
-                });
+                // What nothing struck may still stand in hot air, and a wall or
+                // a pane has a cool side too: the warmest warms it, and the
+                // freshest lets it burn.
+                let mut over: Option<Air> = None;
+                for face in 0..FACES {
+                    if (self.chunks.beside(spot, face)).is_some_and(|to| self.solid(to)) {
+                        continue;
+                    }
+                    let by = air(beside(self.chunks.cell(spot), face));
+                    let fresh = over.map_or(by.fresh, |over| over.fresh.max(by.fresh));
+                    let warmest = over.filter(|over| over.warmth >= by.warmth).unwrap_or(by);
+                    over = Some(Air { fresh, ..warmest });
+                }
+                let by = over.unwrap_or(Air::OUTSIDE);
                 if gain == 0.0 && creep == 0.0 && warm < WARM && !burning && by.warmth < 20.0 {
                     if warm != 0.0 {
                         self.chunks.get_mut(slot).hot().warm[index] = 0.0;
@@ -756,13 +767,16 @@ impl Fire {
                 let spent = plot.left[index] <= 0.0 && plot.covers[index] == 0;
                 let cell = self.chunks.cell(spot);
                 // A body's cells stay what they are wherever it goes.
-                let unlike = match self.body_at(spot) {
-                    Some((id, own)) => {
-                        Draws::of(self.seed ^ id, 0, own.map(|along| along as i32)).draw()
-                    }
-                    None => Draws::of(self.seed, 0, cell).draw(),
-                } - 0.5;
-                let ignites = matter.ignites * (1.0 + UNLIKE * unlike);
+                let (seed, own) = self.named(spot);
+                let unlike = if !matter.breaks {
+                    UNLIKE * (Draws::of(seed, 0, own).draw() - 0.5)
+                } else if warm > matter.ignites * (1.0 - UNLIKE_PIECES / 2.0) {
+                    let piece = piece(seed, own, self.pieces());
+                    UNLIKE_PIECES * (Draws::of(seed, 1, piece).draw() - 0.5)
+                } else {
+                    0.0
+                };
+                let ignites = matter.ignites * (1.0 + unlike);
                 let kind = plot.kinds[index];
                 let plot = self.chunks.get_mut(slot);
                 plot.wet[index] = wet - dries;
@@ -772,7 +786,11 @@ impl Fire {
                     hot.creep[index] = 0.0;
                 }
                 hot.warm[index] = warm.max(-crate::AMBIENT);
-                if burning && warm < ignites * HOLDS_ON {
+                if matter.breaks {
+                    if warm >= ignites {
+                        cracked.push(spot);
+                    }
+                } else if burning && warm < ignites * HOLDS_ON {
                     hot.fire[index] = 0.0;
                     self.happens(cell, What::Out, kind);
                 } else if !burning && warm >= ignites && !spent && over.is_some() && by.fresh > 0.2
@@ -781,6 +799,52 @@ impl Fire {
                     self.happens(cell, What::Caught, kind);
                 }
             }
+        }
+        self.crack(cracked);
+    }
+
+    /// What draws for a cell start from: its body's number and its place there,
+    /// if it is a body's.
+    fn named(&self, spot: Spot) -> (u64, Cell) {
+        match self.body_at(spot) {
+            Some((id, own)) => (self.seed ^ id, own.map(|along| along as i32)),
+            None => (self.seed, self.chunks.cell(spot)),
+        }
+    }
+
+    /// Cells along what cracks off as one.
+    fn pieces(&self) -> f32 {
+        (PIECE / self.edge).max(1.0)
+    }
+
+    /// Lets the pieces fall out that cells are of.
+    fn crack(&mut self, mut cracked: Vec<Spot>) {
+        while let Some(spot) = cracked.pop() {
+            let index = usize::from(spot.index);
+            let plot = self.chunks.get(spot.slot);
+            let kind = plot.kinds[index];
+            // Gone with one before it.
+            if kind == 0 {
+                continue;
+            }
+            let (seed, own) = self.named(spot);
+            let of = piece(seed, own, self.pieces());
+            for face in 0..FACES {
+                let Some(next) = self.chunks.beside(spot, face) else {
+                    continue;
+                };
+                let (its, own) = self.named(next);
+                let same = self.chunks.get(next.slot).kinds[usize::from(next.index)] == kind;
+                if same && its == seed && piece(seed, own, self.pieces()) == of {
+                    cracked.push(next);
+                }
+            }
+            let cell = self.chunks.cell(spot);
+            self.happens(cell, What::Broke, kind);
+            let plot = self.chunks.get_mut(spot.slot);
+            plot.touched |= !plot.bodies.contains_key(&spot.index);
+            plot.renew(index, 0, 0);
+            self.part(spot);
         }
     }
 

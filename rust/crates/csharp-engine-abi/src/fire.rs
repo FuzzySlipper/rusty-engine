@@ -70,6 +70,9 @@ pub struct NativeFireMatter {
     pub char_slot: u32,
     pub remains: NativeFireRemains,
     pub remains_slot: u32,
+    /// It does not burn: as warm as `ignites` (120 for a window) it cracks, and
+    /// falls out in pieces, not all at the same warmth.
+    pub breaks: bool,
 }
 
 /// Sets matters by their slots, and takes others away: those burn no more.
@@ -176,8 +179,9 @@ pub struct NativeFireCoversRequest {
 }
 
 /// The voxel places its heat and smoke go to, instead of those before: they
-/// show in `engine.Smoke`, and their hot smoke sets things alight. Fire
-/// outside them all burns in the open.
+/// show in `engine.Smoke`, and their hot smoke sets things alight. The solids
+/// set in them (`VoxelPlace.SetSolids`) stop its flames, and burn as their
+/// slot's matter does. Fire outside them all burns in the open.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeFirePlacesRequest {
@@ -249,19 +253,27 @@ pub enum NativeFireEvent {
     Burnt = 3,
     /// The cover of `material_slot` on it burnt away.
     Bared = 4,
+    /// The heat cracked it, and it is gone. It was of `material_slot`.
+    Broke = 5,
 }
 
-/// Something that happened to a voxel, a column of ground or a cell of a voxel
-/// body. The product makes it so in its world (`FireConvenience.AddEdits` and
-/// `BurnBodies`).
+/// Something that happened to a voxel, a column of ground, a cell of a voxel
+/// body, or a solid of a place as a whole. The product makes it so in its world
+/// (`VoxelUpkeep`, or `FireConvenience.AddEdits` and `BurnBodies`).
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct NativeFireChange {
-    /// The voxel, or the column's top; nothing for a body.
+    /// The voxel, or the column's top; nothing for a body or a solid.
     pub address: NativeVoxelAddress,
     /// The body whose cell `body_cell` it is, if any.
     pub body: NativeVoxelBodyReference,
     pub body_cell: NativeVoxelBodyCell,
+    /// The solid of a place it is, if any: a door, a crate. It caught with the
+    /// first of it and is out with the last, it charred once half of it did,
+    /// and it burnt out or broke once half of it is gone.
+    pub panel: NativeVoxelPlaceSolidReference,
+    /// The middle of it now, in the session's frame.
+    pub position: NativeVec3,
     pub event: NativeFireEvent,
     pub material_slot: u32,
     /// Whether anything stands there after it.
@@ -287,8 +299,9 @@ pub struct NativeFireSpot {
     /// The middle of the voxel or cell, or the top of the ground, in the
     /// session's frame.
     pub position: NativeVec3,
-    /// The body it is a cell of, if any.
+    /// The body it is a cell of, if any, or the solid of a place it is part of.
     pub body: NativeVoxelBodyReference,
+    pub panel: NativeVoxelPlaceSolidReference,
     pub watts: f32,
     /// Kelvin over the outside, of its skin.
     pub warmth: f32,

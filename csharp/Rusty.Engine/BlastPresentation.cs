@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace Rusty.Engine;
 
@@ -83,7 +84,7 @@ public sealed class BlastPresentation : IDisposable
 {
     /// <summary>So many flashes shine at once. One more takes the place of the faintest.</summary>
     private const int Flashes = 3;
-    private const float StirSeconds = 0.1f, MostGrown = 2.5f, SmallestLump = 0.5f, LargestLump = 8;
+    private const float StirSeconds = 0.1f, MostGrown = 2.5f, SmallestLump = 0.5f, LargestLump = 8, Drops = 0.8f;
     private const uint FireballBursts = 18, FewestSplinters = 6;
     private const float SparksAKilogram = 280;
 
@@ -91,6 +92,7 @@ public sealed class BlastPresentation : IDisposable
     private readonly Flash[] flashes = new Flash[Flashes];
     private readonly Dictionary<(uint, int, int, int), Lump> lumps = [];
     private readonly List<(uint Slot, Lump Lump)> kept = [];
+    private readonly List<BlastBreak> cracks = [];
     private readonly ulong firstId;
     private readonly uint firstStirrer;
     private ulong seed;
@@ -167,6 +169,18 @@ public sealed class BlastPresentation : IDisposable
         uint left = (uint)Math.Max(Look.MostSplinters, 0);
         foreach ((uint slot, Lump lump) in kept)
             Scatter((lump.Low + lump.High) / 2, lump.Velocity / lump.Count, slot, lump.Count * share, (lump.High - lump.Low) / 2, ref left);
+    }
+
+    /// <summary>
+    /// What a fire's heat cracked (<see cref="FireEvent.Broke"/>) drops from where it was, of voxels so many metres wide.
+    /// </summary>
+    public void Crack(ReadOnlySpan<FireChange> changes, float voxelSize)
+    {
+        cracks.Clear();
+        foreach (FireChange change in changes)
+            if (change.Event == FireEvent.Broke)
+                cracks.Add(new(BlastBreakKind.Voxel, change.MaterialSlot, change.Address, 0, change.Position, voxelSize, new(0, -Drops, 0)));
+        if (cracks.Count > 0) Break(CollectionsMarshal.AsSpan(cracks));
     }
 
     /// <summary>

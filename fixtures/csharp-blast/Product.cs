@@ -82,12 +82,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         FpsInputFrame frame = input.Consume(update.Input, (float)update.Facts.HostElapsedSeconds);
         aim = input.IntegrateLook(aim, frame).After;
         Choose();
-        ReadOnlyMemory<BlastBreak> breaks = house.Follow();
-        if (!breaks.IsEmpty)
+        VoxelUpkeepResult done = house.Follow();
+        if (!done.Broken.IsEmpty)
         {
-            things.Scatter(breaks.Span);
-            blasts.Break(breaks.Span);
+            things.Scatter(done.Broken.Span);
+            blasts.Break(done.Broken.Span);
         }
+        blasts.Crack(done.Burnt.Span, Plan.Voxel);
         // The world's steps are fine for its slow motion. At full speed several are taken as one.
         double passed = update.Facts.FixedDeltaSeconds * update.Facts.AdmittedStepCount;
         int steps = (int)Math.Ceiling(passed / LongestStep);

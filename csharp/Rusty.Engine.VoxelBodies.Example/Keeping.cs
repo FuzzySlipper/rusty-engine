@@ -22,13 +22,19 @@ internal static class Keeping
         VoxelUpkeep kept = gate.Kept;
         Check.That(kept.Follow() is { Changed: false, Edits.IsEmpty: true, Came.Count: 0 }, "nothing happened yet");
 
-        gate.Told.Burnt = [.. Within(new(new(8, 5, 0), new(10, 8, 2))).Select(at => Burn(at)), new(new(8, 4, 0), default, default, FireEvent.Charred, Char, true, false)];
+        gate.Told.Burnt = [.. Within(new(new(8, 5, 0), new(10, 8, 2))).Select(at => Burn(at)), Turn(new(8, 4, 0), FireEvent.Charred, Char)];
         VoxelUpkeepResult burnt = kept.Follow();
         gate.Told.Broken = [new(BlastBreakKind.Solid, Wood, default, Door, Vector3.Zero, 0, Vector3.UnitX)];
         Check.That(kept.Follow() is { Changed: false, Came.Count: 0, Broken.Length: 1 } && gate.Told.Removed.SequenceEqual([Door]), "nothing came loose, and the door is out of the place");
         Check.That(burnt.Changed && burnt.Came.Count == 0 && burnt.Edits.Length == 13 && burnt.Burnt.Length == 13, "the other post holds the beam");
         Check.That(burnt.Region == new VoxelBodySceneRegion(new(8, 4, 0), new(10, 8, 2)), "the box that changed");
         Check.That(gate.Slot(new(8, 4, 0)) == Char && gate.Slot(new(8, 5, 0)) == 0, "charred and gone");
+
+        // A shutter that burnt through goes too, one that only caught or is of another place stays, and a cracked voxel is gone.
+        gate.Told.Burnt = [Panel(1, 8, FireEvent.Burnt), Panel(1, 9, FireEvent.Caught) with { Solid = true }, Panel(2, 10, FireEvent.Broke), Turn(new(9, 4, 0), FireEvent.Broke, Wood)];
+        VoxelUpkeepResult hot = kept.Follow();
+        Check.That(hot.Edits.Length == 1 && gate.Slot(new(9, 4, 0)) == 0 && hot.Solids is [8] && gate.Told.Removed is [Door, 8], "what heat did to solids and glass");
+        Check.That(!kept.Follow().Changed, "nothing hung on that");
 
         // A layer of a post is blown out above another, and what is left between them is too small to fall.
         VoxelAddress crumb = new(-10, 6, 0);
@@ -37,7 +43,7 @@ internal static class Keeping
         Check.That(broke.Changed && broke.Edits.Length == 11 && broke.Came.Count == 0 && gate.Slot(crumb) != 0, "the layer is gone, and the rest hangs there for an update");
         // Of what is told while the beam falls, the beam takes its own along, and the rest is for the update after.
         VoxelAddress stump = new(8, 3, 0), chars = new(0, 12, 0);
-        gate.Told.Burnt = [Burn(stump), new(chars, default, default, FireEvent.Charred, Char, true, false)];
+        gate.Told.Burnt = [Burn(stump), Turn(chars, FireEvent.Charred, Char)];
         VoxelUpkeepResult blown = kept.Follow();
         Check.That(blown.Came.Count == 1 && blown.Crumbs == 1 && gate.Slot(crumb) == 0, "the beam falls, and the crumb is gone");
         Check.That(blown.Burnt.Length == 2 && gate.Slot(stump) == Wood && gate.Slot(chars) == 0, "what else burns is told at once");
@@ -57,7 +63,7 @@ internal static class Keeping
         // The beam burns through and falls in two, both of which the product can push and float.
         VoxelBodyReadout read = real.VoxelBodies.Read(beam.Body);
         gate.Told.Burnt = [.. Enumerable.Range(0, (int)(read.Size.Y * read.Size.Z)).Select(at =>
-            new FireChange(default, beam.Body, new(9, (uint)at % read.Size.Y, (uint)at / read.Size.Y), FireEvent.Burnt, 0, false, false))];
+            Burn(beam.Body, new(9, (uint)at % read.Size.Y, (uint)at / read.Size.Y)))];
         VoxelUpkeepResult through = kept.Follow();
         Check.That(!through.Changed && through.Came.Count == 1 && kept.Bodies.Count == 2, "it burnt through");
         LooseVoxelBody half = through.Came[0];
@@ -72,8 +78,8 @@ internal static class Keeping
         // The rest burns up in the update in which a blast breaks it too.
         read = real.VoxelBodies.Read(beam.Body);
         gate.Told.Broken = BreakAll(beam.Body);
-        gate.Told.Burnt = [.. Enumerable.Range(0, (int)(read.Size.X * read.Size.Y * read.Size.Z)).Select(at => new FireChange(default, beam.Body,
-            new((uint)at % read.Size.X, (uint)at / read.Size.X % read.Size.Y, (uint)at / (read.Size.X * read.Size.Y)), FireEvent.Burnt, 0, false, false))];
+        gate.Told.Burnt = [.. Enumerable.Range(0, (int)(read.Size.X * read.Size.Y * read.Size.Z)).Select(at => Burn(beam.Body,
+            new((uint)at % read.Size.X, (uint)at / read.Size.X % read.Size.Y, (uint)at / (read.Size.X * read.Size.Y))))];
         Check.That(kept.Follow().Went.SequenceEqual([(VoxelBodyReference)beam.Body]) && kept.Bodies.Count == 0, "and nothing of the other");
     }
 
@@ -86,8 +92,8 @@ internal static class Keeping
         LooseVoxelBody Plank(float z) => kept.Keep(real.VoxelBodies.Create(
             new VoxelBodyCreateRequest(new(Length, 1, 1), VoxelSize, new Vector3(0, 0, z), Enumerable.Repeat(Wood, (int)Length).ToArray())));
         LooseVoxelBody plank = Plank(3), other = Plank(4);
-        FireChange Burnt(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), FireEvent.Burnt, 0, false, false);
-        FireChange Charred(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), FireEvent.Charred, Char, true, false);
+        FireChange Burnt(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), default, default, FireEvent.Burnt, 0, false, false);
+        FireChange Charred(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), default, default, FireEvent.Charred, Char, true, false);
         BlastBreak Broken(LooseVoxelBody of, int x) => new(BlastBreakKind.Body, Wood, default, of.Body.Handle.Value, gate.CellsOf(of.Body).ElementAt(x), VoxelSize, default);
 
         // The end breaks off what comes away as another body when the plank burns through.
@@ -216,7 +222,13 @@ internal static class Keeping
             Enumerable.Range(0, (int)(size.Y * size.Z)).Select(at => new VoxelBodyCell(x, (uint)at % size.Y, (uint)at / size.Y));
     }
 
-    private static FireChange Burn(VoxelAddress at) => new(at, default, default, FireEvent.Burnt, 0, false, false);
+    private static FireChange Turn(VoxelAddress at, FireEvent what, uint slot) => new() { Address = at, Event = what, MaterialSlot = slot, Solid = what == FireEvent.Charred };
+
+    private static FireChange Burn(VoxelAddress at) => Turn(at, FireEvent.Burnt, 0);
+
+    private static FireChange Burn(VoxelBodyReference body, VoxelBodyCell cell) => new() { Body = body, BodyCell = cell, Event = FireEvent.Burnt };
+
+    private static FireChange Panel(ulong place, ulong id, FireEvent what) => new() { Panel = new(place, id), Event = what };
 
     private static BlastBreak Break(VoxelAddress at) => new(BlastBreakKind.Voxel, Wood, at, 0, Vector3.Zero, VoxelSize, Vector3.UnitX);
 

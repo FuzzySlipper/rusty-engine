@@ -59,6 +59,9 @@ public static class FireMatters
         MaterialSlot = slot, Ignites = 180, Skin = 200, Sheds = 10, Power = 900_000, Seconds = 40, Grows = 1,
         Sustains = 3, Creeps = 0.1f, Smoke = 20,
     };
+
+    /// <summary>Windows. They do not burn: hot on one side they crack, and fall out piece by piece. That lets air in.</summary>
+    public static FireMatter Glass(uint slot) => new() { MaterialSlot = slot, Ignites = 120, Skin = 9_000, Sheds = 20, Breaks = true };
 }
 
 public static class FireConvenience
@@ -116,14 +119,14 @@ public static class FireConvenience
 
     /// <summary>
     /// Adds the edits that make the session's voxels what the fire says they are: charred ones of their new slot, burnt
-    /// ones gone or of what remains. A product that wants some of them otherwise leaves those out. What happened to
-    /// bodies is not among them (<see cref="BurnBodies"/>).
+    /// and broken ones gone or of what remains. A product that wants some of them otherwise leaves those out. What happened
+    /// to bodies (<see cref="BurnBodies"/>) and to solids of places (<see cref="FireChange.Panel"/>) is not among them.
     /// </summary>
     public static void AddEdits(this ReadOnlyMemory<FireChange> changes, ICollection<VoxelEdit> edits)
     {
         foreach (FireChange change in changes.Span)
         {
-            if (change.Ground || change.Body.Value != 0 || change.Event is not (FireEvent.Charred or FireEvent.Burnt)) continue;
+            if (change.Ground || change.Body.Value != 0 || change.Panel.Place != 0 || !Turns(change)) continue;
             edits.Add(change.Solid
                 ? new VoxelEdit(0, VoxelEditKind.Set, change.Address, change.MaterialSlot)
                 : new VoxelEdit(0, VoxelEditKind.Clear, change.Address, 0));
@@ -146,7 +149,7 @@ public static class FireConvenience
         Dictionary<VoxelBodyReference, Dictionary<VoxelBodyCell, uint>>? burnt = null;
         foreach (FireChange change in changes.Span)
         {
-            if (change.Body.Value == 0 || change.Event is not (FireEvent.Charred or FireEvent.Burnt)) continue;
+            if (change.Body.Value == 0 || !Turns(change)) continue;
             burnt ??= [];
             if (!burnt.TryGetValue(change.Body, out Dictionary<VoxelBodyCell, uint>? cells)) burnt[change.Body] = cells = [];
             // Of what happened to a cell the last holds.
@@ -154,4 +157,7 @@ public static class FireConvenience
         }
         return burnt;
     }
+
+    /// <summary>Whether what is there is another thing after it.</summary>
+    private static bool Turns(FireChange change) => change.Event is FireEvent.Charred or FireEvent.Burnt or FireEvent.Broke;
 }

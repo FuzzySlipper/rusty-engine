@@ -8,7 +8,7 @@ use flow_smoke::{Puff, Reading};
 
 use super::{
     smoke::SmokeSnapshot,
-    space::Area,
+    space::{Area, Solid},
     water::WaterSnapshot,
     worker::{Moment, Reading as VoxelReading},
     RuntimeVoxelPlaceBridge,
@@ -23,6 +23,18 @@ pub(crate) struct Gift {
     pub(crate) smoke: f64,
     /// Joules burnt there, which use the air up.
     pub(crate) burnt: f64,
+}
+
+/// A solid as it stands among the session's voxels, in those.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Standing {
+    pub(crate) id: u64,
+    /// No other solid of any place ever has this.
+    pub(crate) number: u64,
+    pub(crate) middle: [f64; 3],
+    pub(crate) axes: [[f64; 3]; 3],
+    pub(crate) half: [f64; 3],
+    pub(crate) slot: u16,
 }
 
 /// A place as its workers last left it. What flows there may go by an earlier
@@ -128,6 +140,32 @@ impl RuntimeVoxelPlaceBridge {
         let weather = self.places.get(&place)?.weather?;
         let [x, z] = weather.outside.wind.map(|along| along as f32);
         Some(([x, 0.0, z], (weather.rain * 1e3) as f32))
+    }
+
+    /// How often the solids of a place changed, if it lives.
+    pub(crate) fn solids_revision(&self, place: u64) -> Option<u64> {
+        self.places.get(&place).map(|place| place.solids_revision)
+    }
+
+    /// The solids set in a place.
+    pub(crate) fn solids(&self, place: u64) -> impl Iterator<Item = Standing> + '_ {
+        let place = self.places.get(&place).into_iter();
+        place.flat_map(|place| {
+            let Area { min, subdivide, .. } = place.area;
+            let voxels = 1.0 / subdivide as f64;
+            let solids = place.solids.iter();
+            solids.map(move |(id, (number, solid))| {
+                let Solid { centre, half, .. } = *solid;
+                Standing {
+                    id: *id,
+                    number: *number,
+                    middle: [0, 1, 2].map(|axis| min[axis] as f64 + centre[axis] * voxels),
+                    axes: solid.axes,
+                    half: half.map(|half| half * voxels),
+                    slot: solid.material,
+                }
+            })
+        })
     }
 
     /// The session that a place is of, if it lives.

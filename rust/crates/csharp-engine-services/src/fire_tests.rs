@@ -10,6 +10,7 @@ const TIMBER: u32 = 4;
 const CHAR: u32 = 5;
 const GRASS: u32 = 6;
 const OIL: u32 = 7;
+const GLASS: u32 = 8;
 /// Looks at the worker, 1 ms apart.
 const PATIENCE: u32 = 30_000;
 
@@ -60,6 +61,17 @@ fn oil() -> NativeFireMatter {
         sustains: 3.0,
         creeps: 0.1,
         smoke: 20.0,
+        ..NativeFireMatter::default()
+    }
+}
+
+fn glass() -> NativeFireMatter {
+    NativeFireMatter {
+        material_slot: GLASS,
+        ignites: 120.0,
+        skin: 9_000.0,
+        sheds: 20.0,
+        breaks: true,
         ..NativeFireMatter::default()
     }
 }
@@ -219,8 +231,13 @@ impl World {
         let changes = self.read_changes(api);
         let edits: Vec<_> = (changes.iter())
             .filter(|change| {
-                let turned = [NativeFireEvent::Charred, NativeFireEvent::Burnt];
-                turned.contains(&change.event) && !change.ground && change.body.value == 0
+                let turned = [
+                    NativeFireEvent::Charred,
+                    NativeFireEvent::Burnt,
+                    NativeFireEvent::Broke,
+                ];
+                let voxel = !change.ground && change.body.value == 0 && change.panel.place == 0;
+                turned.contains(&change.event) && voxel
             })
             .map(|change| (change.address, change.solid.then_some(change.material_slot)))
             .collect();
@@ -350,6 +367,33 @@ impl World {
     }
 
     /// A flame at a point, or none.
+    fn set_matters(&mut self, matters: &[NativeFireMatter]) {
+        self.call(|world, api| {
+            let request = NativeFireMattersRequest {
+                fire: world.fire,
+                matters: matters.as_ptr(),
+                matters_len: matters.len(),
+                removed: std::ptr::null(),
+                removed_len: 0,
+            };
+            ask!(api.fire, set_matters, &request);
+        });
+    }
+
+    /// Sets a solid of a place, or takes the one with its id away.
+    fn set_solid(&mut self, place: NativeVoxelPlaceHandle, solid: NativeVoxelPlaceSolid, is: bool) {
+        self.call(|_, api| {
+            let request = NativeVoxelPlaceSolidsRequest {
+                place,
+                solids: &solid,
+                solids_len: usize::from(is),
+                removed: &solid.id,
+                removed_len: usize::from(!is),
+            };
+            ask!(api.voxel_place, set_solids, &request);
+        });
+    }
+
     fn torch(&mut self, position: NativeVec3, watts: Option<f32>) {
         self.call(|world, api| {
             let torch = NativeFireTorch {
@@ -441,6 +485,26 @@ fn house(open: bool) -> (World, NativeVoxelPlaceHandle) {
     (world, place)
 }
 
+impl World {
+    /// Oil on the house's floor, 192 cells of it.
+    fn spill(&mut self) {
+        self.call(|world, api| {
+            let cover = NativeFireCover {
+                center: at(2.75, 0.125, 2.25),
+                half_extents: at(2.0, 0.125, 1.5),
+                material_slot: OIL,
+                amount: 1.0,
+            };
+            let request = NativeFireCoversRequest {
+                fire: world.fire,
+                covers: &cover,
+                covers_len: 1,
+            };
+            ask!(api.fire, cover, &request);
+        });
+    }
+}
+
 fn smoke(world: &mut World, place: NativeVoxelPlaceHandle) -> NativeSmokeReadout {
     world.call(|_, api| {
         let mut readout = NativeSmokeReadout::default();
@@ -476,20 +540,7 @@ fn a_wall_burns_through_and_its_smoke_fills_the_place() {
 fn oil_in_a_shut_room_uses_up_its_air() {
     let burnt = |open: bool| {
         let (mut world, _) = house(open);
-        world.call(|world, api| {
-            let cover = NativeFireCover {
-                center: at(2.75, 0.125, 2.25),
-                half_extents: at(2.0, 0.125, 1.5),
-                material_slot: OIL,
-                amount: 1.0,
-            };
-            let request = NativeFireCoversRequest {
-                fire: world.fire,
-                covers: &cover,
-                covers_len: 1,
-            };
-            ask!(api.fire, cover, &request);
-        });
+        world.spill();
         world.torch(at(2.75, 0.4, 2.25), Some(3_000.0));
         world.run(5.0);
         world.torch(at(0.0, 0.0, 0.0), None);
@@ -680,7 +731,7 @@ fn every_change_is_told_of_once_whatever_calls_come_between() {
     };
     assert!(lit.caught > 0);
     assert_eq!(caught(&world.changes) + caught(&told[0]), lit.caught);
-    assert_eq!(told[1], []);
+    assert!(told[1].is_empty());
 }
 
 /// A voxel the product took away after it charred, and before the product
@@ -700,7 +751,7 @@ fn a_change_to_a_voxel_that_is_gone_is_not_told_of() {
         world.edit(api, &wall);
         world.read_changes(api)
     });
-    assert_eq!(told, []);
+    assert!(told.is_empty(), "{told:?}");
 }
 
 /// Rain on grass in the open and on the same under a roof more than a chunk of
@@ -1067,4 +1118,192 @@ fn water_puts_out_what_it_reaches() {
     // The torch is still held where it was, and has nothing to light.
     world.run(5.0);
     assert!(!world.burning().iter().any(low));
+}
+
+/// The leaf of the house's doorway, shut, or turned out of it by some degrees.
+fn door(slot: u32, degrees: f32) -> NativeVoxelPlaceSolid {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (half_sin, half_cos) = (degrees.to_radians() / 2.0).sin_cos();
+    NativeVoxelPlaceSolid {
+        id: 40,
+        center: at(5.375 + 0.625 * sin, 1.375, 1.55 + 0.625 * cos),
+        rotation: NativeQuat {
+            x: 0.0,
+            y: half_sin,
+            z: 0.0,
+            w: half_cos,
+        },
+        half_extents: at(0.025, 1.125, 0.625),
+        material_slot: slot,
+    }
+}
+
+/// A fire behind a shut door reaches what is outside through the first hole in
+/// the door, not long before it is told of as gone, and never gets through one
+/// of stone.
+/// What happens to the door is told of as a whole, and once.
+#[test]
+fn a_wooden_door_burns_through_and_one_of_stone_holds() {
+    let burn = |slot: u32| {
+        let (mut world, place) = house(true);
+        world.set_matters(&quick_timber());
+        world.set_matters(&[grass()]);
+        // Straw on the step.
+        world.call(|world, api| {
+            let step =
+                (1..8).flat_map(|y| (6..11).map(move |z| NativeVoxelAddress { x: 23, y, z }));
+            let step: Vec<_> = step.map(|at| (at, Some(GRASS))).collect();
+            world.edit(api, &step);
+        });
+        world.set_solid(place, door(slot, 0.0), true);
+        world.torch(at(5.1, 0.4, 2.1), Some(90_000.0));
+        let mut gone = None;
+        let mut outside = None;
+        for tenth in 0..1800 {
+            world.run(0.1);
+            let mut news = world.changes.drain(..);
+            let ends = news.find(|change| change.panel.place != 0 && !change.solid);
+            let ends = ends.is_some();
+            drop(news);
+            if ends {
+                gone = gone.or(Some(tenth));
+                world.set_solid(place, door(slot, 0.0), false);
+            }
+            if world.burning().iter().any(|spot| spot.position.x > 5.7) {
+                outside = outside.or(Some(tenth));
+            }
+            if gone.is_some() && outside.is_some() {
+                break;
+            }
+        }
+        (gone, outside)
+    };
+    let (wood, stone) = std::thread::scope(|scope| {
+        let stone = scope.spawn(|| burn(STONE));
+        (burn(TIMBER), stone.join().unwrap())
+    });
+    println!("gone and outside, in tenths of a second: {wood:?}, of stone {stone:?}");
+    assert_eq!(stone, (None, None));
+    let (Some(gone), Some(outside)) = wood else {
+        panic!("{wood:?}")
+    };
+    assert!(outside > 100 && gone > 100, "{wood:?}");
+}
+
+/// A door tells that it caught, charred and burnt out, in that order. It takes
+/// its fire along as it swings, and another one hung in its place has none.
+#[test]
+fn a_burning_door_swings_and_a_new_one_does_not_burn() {
+    let (mut world, place) = house(true);
+    world.set_matters(&quick_timber());
+    world.set_solid(place, door(TIMBER, 0.0), true);
+    let torch = at(5.1, 0.4, 2.1);
+    world.torch(torch, Some(90_000.0));
+    let of_door = |world: &World| -> Vec<NativeFireChange> {
+        let all = world.changes.iter();
+        all.filter(|change| change.panel.id == 40)
+            .copied()
+            .collect()
+    };
+    let burning = |world: &mut World| -> Vec<NativeFireSpot> {
+        let mut spots = world.burning();
+        spots.retain(|spot| spot.panel.id == 40);
+        spots
+    };
+    while burning(&mut world).len() < 8 {
+        world.run(0.1);
+        assert!(world.step < 6 * 1200, "it never caught");
+    }
+    assert!(burning(&mut world)
+        .iter()
+        .all(|spot| (spot.position.x - 5.375).abs() < 0.03));
+    world.torch(torch, None);
+    world.set_solid(place, door(TIMBER, 90.0), true);
+    world.run(0.3);
+    let swung = burning(&mut world);
+    println!("{} burn on it, swung", swung.len());
+    assert!(
+        swung.len() > 3
+            && swung
+                .iter()
+                .all(|spot| (spot.position.z - 1.55).abs() < 0.03)
+    );
+    assert!(swung.iter().any(|spot| spot.position.x > 5.6));
+
+    world.torch(at(5.6, 0.4, 1.8), Some(90_000.0));
+    while of_door(&world).last().is_some_and(|change| change.solid) {
+        world.run(0.1);
+        assert!(world.step < 6 * 2400, "it never burnt out");
+    }
+    let told = of_door(&world);
+    let events: Vec<_> = told.iter().map(|change| change.event).collect();
+    println!("{events:?}");
+    let first = |event| {
+        events
+            .iter()
+            .position(|told| *told == event)
+            .expect("told of")
+    };
+    assert!(first(NativeFireEvent::Caught) == 0 && first(NativeFireEvent::Charred) > 0);
+    assert_eq!(first(NativeFireEvent::Burnt), events.len() - 1);
+    let charred = &told[first(NativeFireEvent::Charred)];
+    assert_eq!(
+        (charred.material_slot, charred.panel.place),
+        (CHAR, place.value)
+    );
+    // Nobody took it away: it is told of no more.
+    world.run(2.0);
+    assert_eq!(of_door(&world).len(), told.len());
+
+    world.torch(torch, None);
+    world.set_solid(place, door(TIMBER, 0.0), false);
+    world.set_solid(place, door(TIMBER, 0.0), true);
+    world.run(0.3);
+    assert!(burning(&mut world).is_empty());
+}
+
+/// The window of a burning shut room falls out, and with the air that comes in
+/// by it more burns than behind bricks.
+#[test]
+fn a_fire_breaks_its_window_and_breathes() {
+    let burn = |slot: u32| {
+        let (mut world, _) = house(false);
+        world.set_matters(&quick_timber());
+        world.set_matters(&[glass()]);
+        world.call(|world, api| {
+            let wall = |x: i64| {
+                (1..13).flat_map(move |y| (0..17).map(move |z| NativeVoxelAddress { x, y, z }))
+            };
+            // Its timber would burn through and let air in, too.
+            let back = (1..13)
+                .flat_map(|y| (0..8).map(move |x| NativeVoxelAddress { x, y, z: 0 }))
+                .chain(wall(0))
+                .map(|at| (at, Some(STONE)));
+            let pane = wall(21)
+                .filter(|at| (3..11).contains(&at.y) && (4..14).contains(&at.z))
+                .map(|at| (at, Some(slot)));
+            let voxels: Vec<_> = back.chain(pane).collect();
+            world.edit(api, &voxels);
+        });
+        world.spill();
+        world.torch(at(2.75, 0.4, 2.25), Some(3_000.0));
+        world.run(5.0);
+        world.torch(at(0.0, 0.0, 0.0), None);
+        let after = world.run(100.0);
+        let broke = world
+            .changes
+            .iter()
+            .filter(|change| change.event == NativeFireEvent::Broke);
+        assert!(broke
+            .clone()
+            .all(|change| change.material_slot == GLASS && !change.solid));
+        (broke.count(), after.released)
+    };
+    let (glass, bricks) = std::thread::scope(|scope| {
+        let bricks = scope.spawn(|| burn(STONE));
+        (burn(GLASS), bricks.join().unwrap())
+    });
+    println!("broken and joules: {glass:?} behind glass, {bricks:?} behind bricks");
+    assert!(glass.0 > 40 && bricks.0 == 0);
+    assert!(glass.1 > 1.3 * bricks.1);
 }

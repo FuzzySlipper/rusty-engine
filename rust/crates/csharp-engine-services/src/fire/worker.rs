@@ -48,6 +48,62 @@ pub(super) struct Weather {
     pub(super) rain: f32,
 }
 
+/// What a body is of.
+#[derive(Debug, Clone)]
+pub(super) enum Cells {
+    Voxels(Arc<VoxelChunk>),
+    /// A solid of a place: so many cells along its sides, all of one slot.
+    Solid([u32; 3], u16),
+}
+
+/// Set in the numbers that solids of places have among the bodies.
+pub(super) const SOLID: u64 = 1 << 63;
+
+/// What the fire did to a solid of a place, by its cells.
+#[derive(Debug, Clone, Copy, Default)]
+struct Harm {
+    /// The most of them that stood anywhere.
+    all: usize,
+    burning: usize,
+    charred: usize,
+    gone: usize,
+    /// It was told that it is gone, and there is no more to tell.
+    ended: bool,
+}
+
+impl Harm {
+    /// What happened to all of it, now that this did to a cell.
+    fn tell(&mut self, what: What, stand: usize) -> Option<What> {
+        self.all = self.all.max(stand);
+        let was = self.burning;
+        match what {
+            What::Caught => self.burning += 1,
+            What::Out | What::Bared => self.burning = was.saturating_sub(1),
+            What::Burnt => {
+                self.burning = was.saturating_sub(1);
+                self.gone += 1;
+            }
+            What::Broke => self.gone += 1,
+            What::Charred => self.charred += 1,
+        }
+        if self.ended {
+            return None;
+        }
+        let half = |cells: usize| 2 * cells >= self.all;
+        match what {
+            What::Burnt | What::Broke if half(self.gone) => {
+                self.ended = true;
+                Some(what)
+            }
+            What::Charred => {
+                (half(self.charred) && !half(self.charred - 1)).then_some(What::Charred)
+            }
+            What::Caught => (was == 0).then_some(What::Caught),
+            _ => (was > 0 && self.burning == 0).then_some(What::Out),
+        }
+    }
+}
+
 /// Changes made between two admitted intervals, in effect from the next.
 #[derive(Debug, Default)]
 pub(super) struct Changes {
@@ -66,7 +122,7 @@ pub(super) struct Changes {
     pub(super) answers: BTreeSet<Cell>,
     /// Bodies that came to it, with what their cells were before, and what the
     /// cells of those it has are now, in order.
-    pub(super) bodies: Vec<(u64, Arc<VoxelChunk>, Origin)>,
+    pub(super) bodies: Vec<(u64, Cells, Origin)>,
     /// Where bodies stand now.
     pub(super) stances: BTreeMap<u64, Stance>,
     /// Bodies that are gone.
@@ -239,7 +295,9 @@ struct Held {
     kinds: Kinds,
     known: BTreeSet<Cell>,
     /// The cells of the bodies in it, as last told.
-    bodies: BTreeMap<u64, Arc<VoxelChunk>>,
+    bodies: BTreeMap<u64, Cells>,
+    /// Those that are solids of places and that the fire did something to.
+    harms: BTreeMap<u64, Harm>,
     torches: BTreeMap<u64, Torch>,
     /// Those under water.
     drowned: BTreeSet<u64>,
@@ -262,6 +320,7 @@ impl Held {
             kinds: Kinds::default(),
             known: BTreeSet::new(),
             bodies: BTreeMap::new(),
+            harms: BTreeMap::new(),
             torches: BTreeMap::new(),
             drowned: BTreeSet::new(),
             weather: Weather::default(),
@@ -356,6 +415,7 @@ impl Held {
         for id in changes.left {
             self.fire.remove_body(id);
             self.bodies.remove(&id);
+            self.harms.remove(&id);
         }
         for (id, stance) in changes.stances {
             self.fire.stand(id, stance);
@@ -384,7 +444,15 @@ impl Held {
         self.fire.gust(changes.gusts);
     }
 
-    fn set_body(&mut self, id: u64, cells: &VoxelChunk, origin: Origin) {
+    fn set_body(&mut self, id: u64, cells: &Cells, origin: Origin) {
+        let cells = match cells {
+            Cells::Voxels(cells) => cells,
+            Cells::Solid(size, slot) => {
+                let kinds = vec![self.kinds.known(*slot); size.iter().product::<u32>() as usize];
+                self.fire.set_body(id, *size, kinds, origin);
+                return;
+            }
+        };
         let [wide, high, deep] = cells.dims().to_array();
         let rows = (0..deep).flat_map(|z| (0..high).map(move |y| cells.row(y, z)));
         let mut kinds = Vec::with_capacity((wide * high * deep) as usize);
@@ -399,15 +467,27 @@ impl Held {
     /// Passes on what happened. Returns how much of it caught and burnt out.
     fn tell(&mut self) -> [u64; 2] {
         let (mut caught, mut burnt) = (0, 0);
-        for change in self.fire.take_changes() {
+        for mut change in self.fire.take_changes() {
             caught += u64::from(change.what == What::Caught);
             burnt += u64::from(matches!(change.what, What::Burnt | What::Bared));
+            if let Some((id, own)) = change.body.as_mut().filter(|body| body.0 & SOLID != 0) {
+                let harm = self.harms.entry(*id).or_default();
+                let Some(what) = harm.tell(change.what, self.fire.stands(*id)) else {
+                    continue;
+                };
+                change.what = what;
+                *own = [0; 3];
+            }
             self.done.events.push(Event {
                 cell: change.cell,
                 body: change.body,
                 what: change.what,
                 slot: self.kinds.slot(change.kind),
-                solid: change.what != What::Burnt || change.kind != 0,
+                solid: match change.what {
+                    What::Burnt => change.kind != 0,
+                    What::Broke => false,
+                    _ => true,
+                },
                 ground: change.body.is_none() && self.land.voxel(change.cell).is_none(),
             });
         }

@@ -466,7 +466,8 @@ house.Edit(hole);
 ```
 
 - **`Follow`** reads the fire's changes and the blast's breaks, burns and breaks the bodies,
-  takes broken solids out of the place and what burnt or broke out of the session. What comes
+  takes solids that burnt through or broke out of the place (`Solids` names them) and what
+  burnt or broke out of the session. What comes
   loose of it falls in the next call: crumbs go, and the rest are bodies. That call still
   tells what burnt and broke, and leaves the session's other edits to the one after, so that
   no update has both to pay for. Each binds the world's collision and refreshes the scene.

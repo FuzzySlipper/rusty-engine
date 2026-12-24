@@ -284,6 +284,21 @@ impl Draws {
     }
 }
 
+/// Which piece of about `size` cells a cell is of, where things crack: all that
+/// lies nearer to a piece's middle than to any other's.
+pub(crate) fn piece(seed: u64, cell: Cell, size: f32) -> Cell {
+    let middle = cell.map(|along| (along as f32 + 0.5) / size);
+    let first = middle.map(|along| along.floor() as i32 - 1);
+    let beside = (0..27).map(|at| [at % 3, at / 3 % 3, at / 9]);
+    let pieces = beside.map(|to| [0, 1, 2].map(|axis| first[axis] + to[axis]));
+    let far = |piece: &Cell| {
+        let mut draws = Draws::of(seed, 0, *piece);
+        let apart = [0, 1, 2].map(|axis| piece[axis] as f32 + draws.draw() - middle[axis]);
+        apart.iter().map(|along| along * along).sum::<f32>()
+    };
+    (pieces.min_by(|one, other| far(one).total_cmp(&far(other)))).expect("27 of them")
+}
+
 fn mix(value: u64) -> u64 {
     let value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);

@@ -149,22 +149,21 @@ internal sealed class Quarter : IDisposable
         if (Moves(ref gate, GateWanted, seconds / GateSeconds)) engine.VoxelPlace.SetSolid(Place, Gate);
     }
 
-    /// <summary>Makes the quarter what fire and blast say it is, and gives what the blast broke.</summary>
-    public ReadOnlyMemory<BlastBreak> Follow()
+    /// <summary>Makes the quarter what fire and blast say it is, and gives what burnt and broke.</summary>
+    public VoxelUpkeepResult Follow()
     {
         VoxelUpkeepResult done = kept.Follow();
         foreach (FireChange change in done.Burnt.Span)
             if (change is { Event: FireEvent.Burnt, Solid: false, Ground: false, Body.Value: 0 }) Burnt++;
         Broken += done.Broken.Length;
-        foreach (BlastBreak broken in done.Broken.Span)
+        foreach (ulong solid in done.Solids)
         {
-            if (broken.Kind != BlastBreakKind.Solid) continue;
             // The sluice stands whatever comes.
-            if (broken.Id == GateSolid) engine.VoxelPlace.SetSolid(Place, Gate);
-            else Gone[broken.Id - FirstDoor] = true;
+            if (solid == GateSolid) engine.VoxelPlace.SetSolid(Place, Gate);
+            else Gone[solid - FirstDoor] = true;
         }
         Note(done);
-        return done.Broken;
+        return done;
     }
 
     /// <summary>Breaks a hole about a point into whatever a shot goes through, and says what it was of.</summary>

@@ -22,14 +22,14 @@ use crate::{
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
     voxel_bodies::{Parent, RuntimeVoxelBodiesBridge},
-    voxel_place::{Gift, PlaceAir, RuntimeVoxelPlaceBridge},
+    voxel_place::{Gift, PlaceAir, RuntimeVoxelPlaceBridge, Standing},
     CsharpEngineServicesError,
 };
 
 mod ground;
 mod worker;
 use ground::{Tile, Under};
-use worker::{Changes, Event, Put, Snapshot, Spot, Weather, Worker, COLUMNS};
+use worker::{Cells, Changes, Event, Put, Snapshot, Spot, Weather, Worker, COLUMNS, SOLID};
 
 /// Worker seconds a fire may owe before admitted time is dropped.
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
@@ -114,6 +114,37 @@ impl Frame {
     }
 }
 
+/// The cells along the sides of a solid as the fire has it: no larger than its
+/// own, so that none is left open, and one where the solid is thinner.
+fn along(solid: &Standing) -> [u32; 3] {
+    let sides = solid.half.map(|half| (2.0 * half - 1e-6).ceil());
+    sides.map(|side| side.max(1.0) as u32)
+}
+
+/// Where the first of those starts and how the others follow.
+fn stance(solid: &Standing) -> Stance {
+    let count = along(solid).map(f64::from);
+    let from = |axis: usize| (0..3).map(move |way| solid.axes[way][axis] * solid.half[way]);
+    Stance {
+        corner: [0, 1, 2].map(|axis| solid.middle[axis] - from(axis).sum::<f64>()),
+        axes: [0, 1, 2].map(|way| {
+            let step = 2.0 * solid.half[way] / count[way];
+            solid.axes[way].map(|part| part * step)
+        }),
+    }
+}
+
+/// The middle of a cell of a voxel body now.
+fn on_body(body: &VoxelBody, own: [u32; 3]) -> NativeVec3 {
+    let middle = own.map(|along| (f64::from(along) + 0.5) * body.cell_size());
+    let at = body.pose().to_world(middle);
+    NativeVec3 {
+        x: at.x as f32,
+        y: at.y as f32,
+        z: at.z as f32,
+    }
+}
+
 struct Burns {
     session: NativeSpatialSessionHandle,
     worker: Worker,
@@ -140,6 +171,10 @@ struct Burns {
     /// The bodies in it as they were last told of, and where they stood; none
     /// before that is known.
     bodies: BTreeMap<u64, (VoxelBodyRevisions, Option<Stance>)>,
+    /// The solids of its places by their numbers among the bodies, with the
+    /// place of each, and how often those of each place had changed.
+    solids: BTreeMap<u64, (u64, Standing)>,
+    solids_seen: Vec<(u64, u64)>,
     /// Simulated seconds it was ever given to run.
     admitted: f64,
 }
@@ -287,7 +322,7 @@ impl Burns {
 
     fn join(&mut self, id: VoxelBodyId, body: &VoxelBody, origin: Origin) {
         self.bodies.insert(id.0, (body.revisions(), None));
-        let cells = body.cells().clone();
+        let cells = Cells::Voxels(body.cells().clone());
         self.change(|changes| {
             changes.left.remove(&id.0);
             changes.bodies.push((id.0, cells, origin));
@@ -317,7 +352,7 @@ impl Burns {
             };
             let is = body.revisions();
             if (is.occupancy, is.material) != (revisions.occupancy, revisions.material) {
-                let cells = body.cells().clone();
+                let cells = Cells::Voxels(body.cells().clone());
                 self.change(|changes| changes.bodies.push((*id, cells, Origin::New)));
             }
             *revisions = is;
@@ -330,6 +365,58 @@ impl Burns {
             true
         });
         self.bodies = told;
+    }
+
+    /// Hands over the solids of its places, where any is another than before.
+    fn hand_over_solids(&mut self, places: &RuntimeVoxelPlaceBridge) {
+        if self.rests() {
+            return;
+        }
+        let seen: Vec<(u64, u64)> = (self.places.iter())
+            .filter_map(|place| Some((*place, places.solids_revision(*place)?)))
+            .collect();
+        if seen == self.solids_seen {
+            return;
+        }
+        self.solids_seen = seen;
+        let solids: BTreeMap<u64, (u64, Standing)> = (self.places.iter())
+            .flat_map(|place| places.solids(*place).map(|solid| (*place, solid)))
+            .map(|of| (SOLID | of.1.number, of))
+            .collect();
+        let had = std::mem::replace(&mut self.solids, solids.clone());
+        self.change(|changes| {
+            let left = had.keys().filter(|id| !solids.contains_key(id));
+            changes.left.extend(left);
+            for (id, (_, solid)) in &solids {
+                let was = had.get(id).map(|(_, was)| was);
+                if was.is_none() {
+                    let cells = Cells::Solid(along(solid), solid.slot);
+                    changes.bodies.push((*id, cells, Origin::New));
+                }
+                if was != Some(solid) {
+                    changes.stances.insert(*id, stance(solid));
+                }
+            }
+        });
+    }
+
+    /// The middle of a cell of a solid now, in the session's voxels.
+    fn on_solid(&self, id: u64, own: [u32; 3]) -> Option<[f64; 3]> {
+        let Stance { corner, axes } = stance(&self.solids.get(&id)?.1);
+        let along =
+            |axis: usize| (0..3).map(move |way| axes[way][axis] * (f64::from(own[way]) + 0.5));
+        Some([0, 1, 2].map(|axis| corner[axis] + along(axis).sum::<f64>()))
+    }
+
+    /// Whose solid that is.
+    fn panel(&self, id: u64) -> NativeVoxelPlaceSolidReference {
+        let solid = self.solids.get(&id);
+        solid.map_or_else(Default::default, |(place, solid)| {
+            NativeVoxelPlaceSolidReference {
+                place: *place,
+                id: solid.id,
+            }
+        })
     }
 
     /// Hands over the air of its places, where that is another than before.
@@ -512,6 +599,7 @@ impl RuntimeFireBridge {
                 fire.hand_over_bodies(bodies, &frame);
                 fire.hand_over_ground(&scene, publication);
             }
+            fire.hand_over_solids(places);
             fire.hand_over_air(places);
             fire.hand_over_weather(places);
             fire.admit(seconds);
@@ -598,6 +686,8 @@ impl RuntimeFireBridge {
             weather: Weather::default(),
             own_weather: false,
             bodies: BTreeMap::new(),
+            solids: BTreeMap::new(),
+            solids_seen: Vec::new(),
             admitted: 0.0,
         };
         self.fires.insert(value, fire);
@@ -806,53 +896,64 @@ impl RuntimeFireBridge {
         let session = self.fire(fire)?.session;
         let scene = self.spatial.scene(session)?;
         let world = scene.voxel_world();
-        let bodies = self.bodies().ok();
+        let frame = Frame::of(&scene);
+        let mut bodies = self.bodies().ok();
         let fire = self.fires.get_mut(&fire.value).expect("found above");
+        let events = std::mem::take(&mut fire.events);
         // Each is told of once. The product may have taken a voxel away since
         // it burnt, and it is not to come back charred.
-        let stands = |event: &Event| {
-            if let Some((id, own)) = event.body {
-                let body = bodies.as_ref().and_then(|all| all.body(VoxelBodyId(id)));
-                let [x, y, z] = own;
-                let cell = LocalVoxelCoord::new(x, y, z);
-                return body.is_some_and(|body| body.solid().contains(cell));
-            }
-            let [x, y, z] = event.cell.map(i64::from);
-            let (chunk, local) = (world.grid()).voxel_to_chunk_local(VoxelCoord::new(x, y, z));
-            let voxel = || world.get(chunk)?.get(local);
-            event.ground || voxel().is_some_and(|voxel| voxel.is_solid())
-        };
-        let events = std::mem::take(&mut fire.events).into_iter();
-        let changes: Vec<_> = events
-            .filter(stands)
-            .map(|event| {
-                let (body, [cx, cy, cz]) = event.body.unwrap_or_default();
-                let [x, y, z] = event.cell.map(i64::from);
-                NativeFireChange {
-                    address: if event.body.is_some() {
-                        NativeVoxelAddress::default()
-                    } else {
-                        NativeVoxelAddress { x, y, z }
-                    },
-                    body: NativeVoxelBodyReference { value: body },
-                    body_cell: NativeVoxelBodyCell {
-                        x: cx,
-                        y: cy,
-                        z: cz,
-                    },
-                    event: match event.what {
-                        What::Caught => NativeFireEvent::Caught,
-                        What::Out => NativeFireEvent::Out,
-                        What::Charred => NativeFireEvent::Charred,
-                        What::Burnt => NativeFireEvent::Burnt,
-                        What::Bared => NativeFireEvent::Bared,
-                    },
-                    material_slot: event.slot.unwrap_or_default().into(),
-                    solid: event.solid,
-                    ground: event.ground,
+        let mut read = |event: Event| {
+            let mut change = match event.body {
+                Some((id, _)) if id & SOLID != 0 => {
+                    let (_, solid) = fire.solids.get(&id)?;
+                    let [x, y, z] = solid.middle.map(|along| along as f32);
+                    NativeFireChange {
+                        panel: fire.panel(id),
+                        position: frame.point([x, y, z]),
+                        material_slot: solid.slot.into(),
+                        ..NativeFireChange::default()
+                    }
                 }
-            })
-            .collect();
+                Some((id, own)) => {
+                    let body = bodies.as_mut()?.body_now(VoxelBodyId(id))?;
+                    let [x, y, z] = own;
+                    let stands = body.solid().contains(LocalVoxelCoord::new(x, y, z));
+                    stands.then(|| NativeFireChange {
+                        body: NativeVoxelBodyReference { value: id },
+                        body_cell: NativeVoxelBodyCell { x, y, z },
+                        position: on_body(body, own),
+                        ..NativeFireChange::default()
+                    })?
+                }
+                None => {
+                    let [x, y, z] = event.cell.map(i64::from);
+                    let at = VoxelCoord::new(x, y, z);
+                    let (chunk, local) = (world.grid()).voxel_to_chunk_local(at);
+                    let voxel = || world.get(chunk)?.get(local);
+                    let stands = event.ground || voxel().is_some_and(|voxel| voxel.is_solid());
+                    stands.then(|| NativeFireChange {
+                        address: NativeVoxelAddress { x, y, z },
+                        position: frame.point(event.cell.map(|along| along as f32 + 0.5)),
+                        ..NativeFireChange::default()
+                    })?
+                }
+            };
+            change.event = match event.what {
+                What::Caught => NativeFireEvent::Caught,
+                What::Out => NativeFireEvent::Out,
+                What::Charred => NativeFireEvent::Charred,
+                What::Burnt => NativeFireEvent::Burnt,
+                What::Bared => NativeFireEvent::Bared,
+                What::Broke => NativeFireEvent::Broke,
+            };
+            // The cell that a solid was told of by says what that is now.
+            if change.panel.place == 0 || matches!(event.what, What::Charred | What::Burnt) {
+                change.material_slot = event.slot.unwrap_or_default().into();
+            }
+            (change.solid, change.ground) = (event.solid, event.ground);
+            Some(change)
+        };
+        let changes: Vec<_> = events.into_iter().filter_map(&mut read).collect();
         let result = NativeFireChangesResult {
             changes: changes.as_ptr(),
             changes_len: changes.len(),
@@ -869,23 +970,22 @@ impl RuntimeFireBridge {
         let frame = self.frame(fire)?;
         let mut bodies = self.bodies().ok();
         let mut read = |spot: &Spot| {
-            let (id, own) = spot.body.unwrap_or_default();
-            let position = if spot.body.is_some() {
-                // Where it is by now.
-                let body = bodies.as_mut()?.body_now(VoxelBodyId(id))?;
-                let middle = own.map(|along| (f64::from(along) + 0.5) * body.cell_size());
-                let at = body.pose().to_world(middle);
-                NativeVec3 {
-                    x: at.x as f32,
-                    y: at.y as f32,
-                    z: at.z as f32,
+            // What moves is where it is by now.
+            let (position, body, panel) = match spot.body {
+                Some((id, own)) if id & SOLID != 0 => {
+                    let at = fire.on_solid(id, own)?.map(|along| along as f32);
+                    (frame.point(at), 0, fire.panel(id))
                 }
-            } else {
-                frame.point(spot.at)
+                Some((id, own)) => {
+                    let body = bodies.as_mut()?.body_now(VoxelBodyId(id))?;
+                    (on_body(body, own), id, Default::default())
+                }
+                None => (frame.point(spot.at), 0, Default::default()),
             };
             Some(NativeFireSpot {
                 position,
-                body: NativeVoxelBodyReference { value: id },
+                body: NativeVoxelBodyReference { value: body },
+                panel,
                 watts: spot.watts,
                 warmth: spot.warmth,
                 material_slot: spot.slot.into(),

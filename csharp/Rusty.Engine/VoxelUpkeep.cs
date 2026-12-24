@@ -59,11 +59,14 @@ public sealed class VoxelUpkeepResult
 {
     internal static readonly VoxelUpkeepResult Nothing = new();
 
-    /// <summary>What the fire told, voxels, bodies and ground alike.</summary>
+    /// <summary>What the fire told: voxels, bodies, ground, and solids of places.</summary>
     public ReadOnlyMemory<FireChange> Burnt { get; internal init; }
 
     /// <summary>What the blast broke, with how each piece leaves: for splinters, dust and sound.</summary>
     public ReadOnlyMemory<BlastBreak> Broken { get; internal init; }
+
+    /// <summary>The solids of the place that burnt through or broke, by their ids. They are out of it now: a door comes back when it is set again.</summary>
+    public IReadOnlyList<ulong> Solids { get; internal set; } = [];
 
     /// <summary>
     /// Every voxel of the session that is another now, for a product that keeps a copy of them: what was edited, the crumbs
@@ -132,7 +135,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     /// <summary>What draws the bodies, wherever they come from.</summary>
     public VoxelBodyPresentation? Drawn { get; set; }
 
-    /// <summary>The place whose solids, such as doors, a blast breaks. Those are taken out of it.</summary>
+    /// <summary>The place whose solids, such as doors, a blast breaks and a fire burns through. Those are taken out of it.</summary>
     public VoxelPlace? Place { get; set; }
 
     public Fire? Fire { get; set; }
@@ -161,8 +164,15 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         broken.BreakBodies(engine.VoxelBodies, burnt, Break, Rules.SmallestBody);
         TimeSpan bodies = Lap(ref began);
         if (Place is not null)
+        {
+            HashSet<ulong> solids = [];
+            foreach (FireChange change in burnt.Span)
+                if (change.Panel.Place == Place.Handle.Value && !change.Solid) solids.Add(change.Panel.Id);
             foreach (BlastBreak solid in broken.Span)
-                if (solid.Kind == BlastBreakKind.Solid) engine.VoxelPlace.RemoveSolid(Place, solid.Id);
+                if (solid.Kind == BlastBreakKind.Solid) solids.Add(solid.Id);
+            foreach (ulong solid in solids) engine.VoxelPlace.RemoveSolid(Place, solid);
+            done.Solids = [.. solids];
+        }
         List<VoxelEdit> told = [];
         burnt.AddEdits(told);
         broken.AddEdits(told);

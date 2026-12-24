@@ -51,6 +51,15 @@ pub struct NativeVoxelPlaceSolid {
     pub material_slot: u32,
 }
 
+/// Names a solid of a voxel place, for what tells of one.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVoxelPlaceSolidReference {
+    /// The place's handle, and 0 where no solid is meant.
+    pub place: u64,
+    pub id: u64,
+}
+
 /// Sets solids by their ids and takes others away; the rest stay.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
