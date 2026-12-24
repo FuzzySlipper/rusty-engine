@@ -346,8 +346,9 @@ engine.CameraView.RemoveFogRegion(new(1));
 flutter ([the standard shader](materials-and-shaders.md#the-standard-shader)) and sprites with a wind
 bend sway in it, and product shaders read it in a displace stage ([product shaders](materials-and-shaders.md#product-shaders)).
 `Direction` is over the ground (world x, z; any length); `Strength` (0 or
-more) scales every material's bend and flutter, and 0 stills the scene (the
-default, and `SetWind` with strength 0); `Gust` (0 to 1, clamped) is the share
+more; 1 is 3 metres per second, which particles drift with) scales every
+material's bend and flutter, and 0 stills the scene (the default, and
+`SetWind` with strength 0); `Gust` (0 to 1, clamped) is the share
 of the lean that rises and falls in slow gusts rather than holding steady. The
 sway moves with presentation time, so it holds while the simulation is paused
 and costs nothing per frame on the C# side; each part's lean is phased by

@@ -8,6 +8,8 @@ internal sealed class Sky : IDisposable
 {
     private const ulong SunId = 1, FillId = 2, OverheadId = 3, BoltId = 4, FirstLamp = 10;
     private const float Turns = 0.35f, SunFar = 0, OverheadReach = 27, BoltSeconds = 0.45f, BoltIntensity = 9, LampRange = 8, LampIntensity = 9, Fall = 10, DropsPerMillimetre = 110;
+    /// <summary>What a strength of 1 is to SetWind.</summary>
+    private const float MetresPerSecondAtOne = 3;
     private const uint ShadowResolution = 2048;
     private static readonly Vector3 LampColour = new(1, 0.68f, 0.36f), SunTravel = Vector3.Normalize(new(-0.62f, -0.62f, -0.5f)), MoonTravel = Vector3.Normalize(new(0.55f, -0.8f, -0.35f));
     /// <summary>Lamps with shadows: those under a roof, whose light must not come through the walls.</summary>
@@ -59,7 +61,7 @@ internal sealed class Sky : IDisposable
         engine.CameraView.SetPrecipitation(quarter.Rain <= 0 ? default : new((uint)(quarter.Rain * DropsPerMillimetre), PrecipitationShape.Streak,
             quarter.Blows + new Vector3(0, -Fall, 0), 0.012f, 0.035f, new(0.5f, 0.55f, 0.65f, 0.32f * (1 - 0.6f * dark)), false, 16, 10));
         Vector2 way = new(quarter.Blows.X, quarter.Blows.Z);
-        engine.CameraView.SetWind(new(way.LengthSquared() > 0 ? Vector2.Normalize(way) : Vector2.UnitX, way.Length(), 0.25f));
+        engine.CameraView.SetWind(new(way.LengthSquared() > 0 ? Vector2.Normalize(way) : Vector2.UnitX, way.Length() / MetresPerSecondAtOne, 0.25f));
     }
 
     public void Dispose()
