@@ -69,8 +69,8 @@ The earliest names what the product or the Engine did that the tape does not
 hold; what follows from it is reported after. A field that shows a measured
 time or a name rolled by the product differs in every replay and says nothing.
 A `door` that differs means that a worker was given other work than then, or
-took more than two minutes over it; from there on every door answers live, and only the input and the times are still
-the recorded ones.
+took more than two minutes over it; from there on every door answers live, and
+only the input and the times are still the recorded ones.
 
 ## What is promised
 
