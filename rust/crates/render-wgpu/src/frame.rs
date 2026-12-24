@@ -844,7 +844,6 @@ impl Renderer {
         if self.probes.poll(&self.gpu) {
             self.rebind_frame();
         }
-        let uploaded = self.upload_parts();
         for range in std::mem::take(&mut self.tables.parts.freed_copies) {
             self.scatter_copies.remove(range);
         }
@@ -873,6 +872,9 @@ impl Renderer {
         if self.terrain_pages.renewed() {
             self.rebind_frame();
         }
+        // After the pages, since a row says where its page is: something else
+        // may be written already where it was.
+        let uploaded = self.upload_parts();
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
         let relisted = std::mem::take(&mut self.tables.parts.relisted);
         let moved = std::mem::take(&mut self.tables.parts.moved);

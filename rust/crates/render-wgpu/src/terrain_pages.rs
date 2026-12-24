@@ -185,6 +185,13 @@ struct Move {
 }
 
 impl Room {
+    /// The lines from `was` on to `lines` are there too. No run has texel 0,
+    /// as marks name runs with 0 for none.
+    fn reaches(&mut self, was: u32, lines: u32) {
+        let first = (was * TEXELS_ACROSS).max(1);
+        self.free.give(first, lines * TEXELS_ACROSS - first);
+    }
+
     /// Move some of the runs that end past `end` to where there is room
     /// before them, as many as one frame takes.
     fn moves(&mut self, end: u32) -> Vec<Move> {
@@ -642,7 +649,8 @@ impl TerrainPages {
 
     /// Make the texture larger, with room for `count` texels at its end.
     fn grow(&mut self, gpu: &Gpu, count: u32) -> Option<()> {
-        let needed = self.lines + count.div_ceil(TEXELS_ACROSS);
+        // The first line lacks a texel (`Room::reaches`).
+        let needed = self.lines + (count + 1).div_ceil(TEXELS_ACROSS);
         if needed > self.most(gpu) {
             return None;
         }
@@ -695,7 +703,7 @@ impl TerrainPages {
         self.roomy = None;
         let mut room = lock(&self.room);
         if lines > was {
-            (room.free).give(was * TEXELS_ACROSS, (lines - was) * TEXELS_ACROSS);
+            room.reaches(was, lines);
             self.grown += 1;
         } else {
             room.free.end_at(lines * TEXELS_ACROSS);
@@ -1066,7 +1074,7 @@ mod tests {
     /// says how many are free.
     fn room(counts: &[u32], gap: impl Fn(usize) -> u32, lines: u32) -> Room {
         let mut room = Room::default();
-        room.free.give(0, lines * TEXELS_ACROSS);
+        room.reaches(0, lines);
         let mut skipped = Vec::new();
         for (run, &count) in counts.iter().enumerate() {
             let gap = gap(run);
@@ -1124,11 +1132,11 @@ mod tests {
             }
             assert_eq!(
                 taken + free,
-                lines * TEXELS_ACROSS,
-                "all is one or the other"
+                lines * TEXELS_ACROSS - 1,
+                "all but the first is one or the other"
             );
             // Put back what was counted.
-            let mut at = 0;
+            let mut at = 1;
             for (&first, &(count, _)) in &room.runs {
                 room.free.give(at, first - at);
                 at = first + count;
@@ -1146,7 +1154,7 @@ mod tests {
         let end = 92 * TEXELS_ACROSS;
         assert_eq!(entered.moves(end).len(), 1, "side by side they go as one");
         let (steps, last) = moved(entered, 200, end);
-        assert_eq!((steps, last), (1, 300_000));
+        assert_eq!((steps, last), (1, 300_001));
         // Many sizes, with twice as much gone between them as is left.
         let sizes: Vec<u32> = (0..500).map(|run| 200 + run * 7919 % 9000).collect();
         let sparse = room(&sizes, |run| 2 * sizes[(run * 7 + 3) % 500], 2000);
@@ -1155,7 +1163,7 @@ mod tests {
         assert!(last <= end && steps >= 3, "{steps} steps: {last} of {end}");
         // One that no gap holds stays where it is.
         let large = room(&[1000, 1000, 5000], |_| 4000, 6);
-        assert_eq!(moved(large, 6, 12_000), (0, 19_000));
+        assert_eq!(moved(large, 6, 12_000), (0, 19_001));
     }
 
     #[test]
