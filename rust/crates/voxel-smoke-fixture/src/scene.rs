@@ -5,12 +5,11 @@
 //! at its far end. The partition has a doorway with a sliding door, lower
 //! than the ceiling, and the room's outer wall a vent just under it.
 
+use flow_smoke::Thermal;
 use voxel_pockets::{Voxels, AIR};
 
 /// Metres along a voxel's edge.
 pub const VOXEL: f64 = 0.125;
-/// Outside air, and what the place starts at, in degrees Celsius.
-pub const AMBIENT: f64 = 15.0;
 
 pub const STONE: u8 = 1;
 /// The partition: sheet metal or insulation, by the scene.
@@ -18,21 +17,6 @@ pub const PARTITION: u8 = 2;
 pub const DOOR: u8 = 3;
 pub const RUBBLE: u8 = 4;
 
-/// What a voxel of a material does with heat. The values are a voxel's as a
-/// whole: a sheet metal wall drawn one voxel thick is mostly hollow, so it
-/// holds little heat and still conducts it straight through.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Thermal {
-    /// Watts per metre and kelvin.
-    pub conductivity: f64,
-    /// Joules per cubic metre and kelvin.
-    pub capacity: f64,
-}
-
-pub const STONE_HEAT: Thermal = Thermal {
-    conductivity: 1.5,
-    capacity: 2.0e6,
-};
 pub const SHEET_METAL: Thermal = Thermal {
     conductivity: 45.0,
     capacity: 9.0e4,
@@ -183,7 +167,13 @@ impl Scene {
         Self {
             variant,
             voxels,
-            materials: [WOOD, STONE_HEAT, variant.partition, WOOD, variant.partition],
+            materials: [
+                WOOD,
+                Thermal::STONE,
+                variant.partition,
+                WOOD,
+                variant.partition,
+            ],
             acts: Vec::new(),
             seconds: 0.0,
         }

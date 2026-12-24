@@ -1,4 +1,4 @@
-//! Airflow on the voxels themselves: what the coarse transports are compared
+//! Airflow on the voxels themselves: what the coarse cells are compared
 //! with. It shares nothing with them but the scene and the way heat enters a
 //! surface.
 //!
@@ -10,10 +10,10 @@
 //! pressure. A voxel is too coarse for a real fire's plume; it is eight times
 //! finer than the cells it judges.
 
+use flow_smoke::{Accounts, AIR_CAPACITY, AMBIENT, SURFACE};
 use voxel_pockets::AIR;
 
-use crate::scene::{Act, Scene, AMBIENT, BOX, VOXEL};
-use crate::transport::{Accounts, AIR_CAPACITY, SURFACE};
+use crate::scene::{Act, Scene, BOX, VOXEL};
 
 const SIZE: [usize; 3] = [BOX[0] + 2, BOX[1] + 2, BOX[2] + 2];
 const STRIDE: [usize; 3] = [1, SIZE[0], SIZE[0] * SIZE[1]];

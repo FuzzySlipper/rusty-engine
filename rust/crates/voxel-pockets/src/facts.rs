@@ -220,17 +220,56 @@ impl Pockets {
             .chain(self.faces.iter().flatten().flat_map(|face| &face.contacts))
     }
 
+    /// Where a cell's pockets and parts meet others: inside it, and in its six
+    /// faces. Neighbours share the seam that is the face between them.
+    pub fn seams_of(&self, cell: u32) -> [u32; 7] {
+        let at = self.cell_place(cell);
+        let mut seams = [cell; 7];
+        let mut before = self.cells.len();
+        for axis in 0..3 {
+            let mut next = at;
+            next[axis] += 1;
+            seams[1 + 2 * axis] = (before + self.face_index(axis, at)) as u32;
+            seams[2 + 2 * axis] = (before + self.face_index(axis, next)) as u32;
+            before += self.faces[axis].len();
+        }
+        seams
+    }
+
+    /// The openings of one seam.
+    pub fn openings_in(&self, seam: u32) -> &[Opening] {
+        match self.seam(seam) {
+            Ok(cell) => &cell.openings,
+            Err(face) => &face.openings,
+        }
+    }
+
+    /// The contacts of one seam.
+    pub fn contacts_in(&self, seam: u32) -> &[Contact] {
+        match self.seam(seam) {
+            Ok(cell) => &cell.contacts,
+            Err(face) => &face.contacts,
+        }
+    }
+
+    fn seam(&self, seam: u32) -> Result<&Cell, &Face> {
+        let mut index = seam as usize;
+        if index < self.cells.len() {
+            return Ok(&self.cells[index]);
+        }
+        index -= self.cells.len();
+        for faces in &self.faces[..2] {
+            if index < faces.len() {
+                return Err(&faces[index]);
+            }
+            index -= faces.len();
+        }
+        Err(&self.faces[2][index])
+    }
+
     /// The openings inside one cell and in its six faces.
     pub fn openings_of(&self, cell: u32) -> impl Iterator<Item = &Opening> {
-        let at = self.cell_place(cell);
-        let faces = (0..3)
-            .flat_map(move |axis| {
-                let mut next = at;
-                next[axis] += 1;
-                [(axis, at), (axis, next)]
-            })
-            .flat_map(|(axis, at)| &self.faces[axis][self.face_index(axis, at)].openings);
-        self.cells[cell as usize].openings.iter().chain(faces)
+        (self.seams_of(cell).into_iter()).flat_map(|seam| self.openings_in(seam))
     }
 
     /// The bytes the facts hold.

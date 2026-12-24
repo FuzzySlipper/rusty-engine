@@ -4,10 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use voxel_pockets::{Pockets, Voxels, AIR};
-use voxel_smoke_fixture::network::{Facts, Network};
-use voxel_smoke_fixture::scene::{Span, Thermal, AMBIENT, VOXEL};
-use voxel_smoke_fixture::transport::{Transport, AIR_CAPACITY, SURFACE};
+use flow_smoke::{Readings, Smoke, Thermal, AIR_CAPACITY, AMBIENT, STEP, SURFACE};
+use voxel_pockets::{Node, Pockets, Voxels, AIR};
+use voxel_smoke_fixture::scene::{Span, VOXEL};
 
 const WALL: u8 = 1;
 /// Walls that take next to no heat, so that only the air decides.
@@ -15,25 +14,28 @@ const COLD_BLOODED: Thermal = Thermal {
     conductivity: 1e-9,
     capacity: 1e6,
 };
-const STEP: f64 = 0.1;
-const FACTS: Facts = Facts::Rooms;
 
 struct Place {
     pockets: Pockets,
-    network: Network,
-    transport: Transport,
+    smoke: Smoke,
+    readings: Readings,
 }
 
 impl Place {
-    fn new(voxels: &Voxels, side: usize, facts: Facts, solid: Thermal) -> Self {
-        let pockets = facts.read(voxels, side);
-        let network = Network::build(facts, &pockets, &[solid; 2]);
-        let transport = Transport::still(&network);
+    fn new(voxels: &Voxels, side: usize, solid: Thermal) -> Self {
+        let pockets = Pockets::read(voxels, side);
+        let mut smoke = Smoke::new(VOXEL);
+        smoke.set_material(&pockets, WALL, solid);
         Self {
+            readings: smoke.readings(),
             pockets,
-            network,
-            transport,
+            smoke,
         }
+    }
+
+    fn step(&mut self) {
+        self.smoke.run(&self.pockets, STEP);
+        self.readings = self.smoke.readings();
     }
 
     /// Holds the air of a box of voxels at some warmth, and says what heat
@@ -43,20 +45,27 @@ impl Place {
         self.hold_airs(&airs, warmth)
     }
 
-    fn airs(&self, voxels: impl Iterator<Item = [usize; 3]>) -> BTreeSet<usize> {
-        voxels
-            .filter_map(|voxel| self.pockets.pocket_at(voxel))
-            .map(|pocket| self.network.air_at(pocket).expect("air") as usize)
-            .collect()
+    fn airs(&self, voxels: impl Iterator<Item = [usize; 3]>) -> BTreeSet<(Node, [usize; 3])> {
+        let mut airs = std::collections::BTreeMap::new();
+        for voxel in voxels {
+            if let Some(pocket) = self.pockets.pocket_at(voxel) {
+                airs.entry(pocket).or_insert(voxel);
+            }
+        }
+        airs.into_iter().collect()
     }
 
-    fn hold_airs(&mut self, airs: &BTreeSet<usize>, warmth: f64) -> f64 {
-        let mut given = 0.0;
-        for &air in airs {
-            let heat = warmth * AIR_CAPACITY * self.transport.air[air];
-            given += heat - self.transport.heat[air];
-            self.transport.heat[air] = heat;
-        }
+    fn hold_airs(&mut self, airs: &BTreeSet<(Node, [usize; 3])>, warmth: f64) -> f64 {
+        let gives: Vec<_> = (airs.iter())
+            .map(|&(node, voxel)| {
+                let pocket = &self.pockets.pockets(node.cell)[usize::from(node.index)];
+                let volume = f64::from(pocket.voxels) * VOXEL.powi(3);
+                let is = f64::from(self.readings.air(&self.pockets, voxel).warmth);
+                (node, [(warmth - is) * AIR_CAPACITY * volume, 0.0])
+            })
+            .collect();
+        let given = gives.iter().map(|(_, [joules, _])| joules).sum();
+        self.smoke.give(&self.pockets, gives, Vec::new());
         given
     }
 }
@@ -75,13 +84,13 @@ fn a_doorway_exchanges_what_a_doorway_does() {
             voxels.fill([2, 2, 2], [wall, 26, 50], AIR);
             voxels.fill([wall + 1, 2, 2], [106, 26, 50], AIR);
             voxels.fill([wall, 2, 22], [wall + 1, 18, 30], AIR);
-            let mut place = Place::new(&voxels, side, FACTS, COLD_BLOODED);
+            let mut place = Place::new(&voxels, side, COLD_BLOODED);
             let mut taken = 0.0;
             for turn in 0..200 {
                 // Not up to the wall: a cell in the doorway belongs to both.
                 place.hold([2, 2, 2], [wall - 7, 26, 50], 10.0);
                 let gained = place.hold([wall + 8, 2, 2], [106, 26, 50], 0.0);
-                place.transport.step(&place.network, &[], STEP);
+                place.step();
                 if turn >= 100 {
                     taken -= gained;
                 }
@@ -115,19 +124,18 @@ fn a_chimney_draws_as_one_does() {
             voxels.fill([x + 2, y + 2, 6], [x + 30, y + 24, 42], AIR);
             voxels.fill([x, y + 3, 20], [x + 2, y + 7, 24], AIR);
             voxels.fill([x, y + 19, 20], [x + 2, y + 23, 24], AIR);
-            let mut place = Place::new(&voxels, side, FACTS, COLD_BLOODED);
+            let mut place = Place::new(&voxels, side, COLD_BLOODED);
             for _ in 0..200 {
                 place.hold([x + 10, y + 2, 6], [x + 30, y + 24, 42], 10.0);
-                place.transport.step(&place.network, &[], STEP);
+                place.step();
             }
-            // What the room loses goes past the box's edge as heat.
-            let before = place.transport.accounts.heat.vented;
+            // The heat it takes to keep the room warm is what leaves it.
+            let mut given = 0.0;
             for _ in 0..100 {
-                place.hold([x + 10, y + 2, 6], [x + 30, y + 24, 42], 10.0);
-                place.transport.step(&place.network, &[], STEP);
+                given += place.hold([x + 10, y + 2, 6], [x + 30, y + 24, 42], 10.0);
+                place.step();
             }
-            let vented = place.transport.accounts.heat.vented - before;
-            let flow = vented / (10.0 * AIR_CAPACITY * 10.0);
+            let flow = given / (10.0 * AIR_CAPACITY * 10.0);
             println!(
                 "chimney, cells of {side}, place at {offset}: {flow:.3} m³/s for {expected:.3}"
             );
@@ -164,21 +172,20 @@ fn a_chimney_in_an_askew_wall_draws_as_one_does() {
                     voxels.set(voxel, WALL);
                 }
             }
-            let mut place = Place::new(&voxels, side, FACTS, COLD_BLOODED);
+            let mut place = Place::new(&voxels, side, COLD_BLOODED);
             let warm = place.airs(room.voxels().filter(|[x, up, z]| {
                 x + 18 < z + offset && (y + 2..y + 24).contains(up) && *x >= 6 && *z < 58
             }));
             for _ in 0..200 {
                 place.hold_airs(&warm, 10.0);
-                place.transport.step(&place.network, &[], STEP);
+                place.step();
             }
-            let before = place.transport.accounts.heat.vented;
+            let mut given = 0.0;
             for _ in 0..100 {
-                place.hold_airs(&warm, 10.0);
-                place.transport.step(&place.network, &[], STEP);
+                given += place.hold_airs(&warm, 10.0);
+                place.step();
             }
-            let vented = place.transport.accounts.heat.vented - before;
-            let flow = vented / (10.0 * AIR_CAPACITY * 10.0);
+            let flow = given / (10.0 * AIR_CAPACITY * 10.0);
             println!("askew, cells of {side}, wall at {offset}: {flow:.3} m³/s for {expected:.3}");
             worst = worst.max((flow / expected).max(expected / flow));
         }
@@ -199,7 +206,7 @@ fn a_wall_passes_the_heat_its_thickness_lets_through() {
                 conductivity,
                 capacity: 1e2,
             };
-            let mut place = Place::new(&voxels, side, Facts::Pockets, solid);
+            let mut place = Place::new(&voxels, side, solid);
             // Air held warm on one side and cold on the other, right up to
             // the wall: the heat the cold side was rid of came through it.
             let mut passed = 0.0;
@@ -209,7 +216,7 @@ fn a_wall_passes_the_heat_its_thickness_lets_through() {
                 if turn >= 500 {
                     passed -= gained / (100.0 * STEP);
                 }
-                place.transport.step(&place.network, &[], STEP);
+                place.step();
             }
             let expected = 20.0 * 4.0 / (2.0 / SURFACE + VOXEL / conductivity);
             assert!(

@@ -1,6 +1,6 @@
-//! What the coarse transport costs in time and memory, on one thread: the
-//! place with every door open and every fire lit, one of it and many of it
-//! side by side, and each of the scene's edits.
+//! What coarse cells cost in time and memory, on one thread: the place with
+//! its door open and its fire lit, one of it and many of it side by side, one
+//! burning among many at rest, and each of the scene's edits.
 //!
 //! ```text
 //! cargo run --release -p voxel-smoke-fixture --example cost -- [--places 1,4,16]
@@ -8,14 +8,12 @@
 
 use std::time::Instant;
 
-use voxel_pockets::{Voxels, AIR};
-use voxel_smoke_fixture::network::{Border, Facts, Network};
+use flow_smoke::{Smoke, Source, STEP};
+use voxel_pockets::{Pockets, Voxels, AIR};
 use voxel_smoke_fixture::run::Coarse;
-use voxel_smoke_fixture::scene::{Act, Scene, Variant, BOX, FIRE_SMOKE, FIRE_WATTS};
-use voxel_smoke_fixture::transport::{Source, Transport};
+use voxel_smoke_fixture::scene::{Act, Scene, Span, Variant, BOX, FIRE_SMOKE, FIRE_WATTS, VOXEL};
 
-const STEP: f64 = 0.5;
-const TIMED: u32 = 21;
+const TIMED: usize = 101;
 
 fn main() {
     let mut places = "1,4,16".to_owned();
@@ -26,48 +24,24 @@ fn main() {
             _ => panic!("unknown {flag}"),
         }
     }
-    println!("facts side places cells air solid links | read ms, build ms | ms a step, iterations | facts KiB, network KiB, amounts KiB");
+    println!("side places lit cells | read ms, first step ms | awake cells, bodies of air | ms a step, worst | ms to read out");
     for count in places.split(',') {
         let count: usize = count.parse().expect("places");
-        for (facts, side) in [(Facts::Fraction, 8), (Facts::Rooms, 8), (Facts::Rooms, 4)] {
-            tiled(count, facts, side);
+        for side in [8, 4] {
+            tiled(count, count, side);
+            if count > 1 {
+                tiled(count, 1, side);
+            }
         }
     }
     for side in [8, 4] {
         edits(side);
     }
-    for border in [None, Some(12), Some(7)] {
-        asleep(border);
-    }
 }
 
-/// A step with the place asleep from a cell of x on.
-fn asleep(from: Option<usize>) {
-    let mut coarse = Coarse::new(Scene::still(Variant::default()), Facts::Rooms, 8);
-    coarse.act(Act::Door(8));
-    coarse.act(Act::Fire {
-        watts: FIRE_WATTS,
-        smoke: FIRE_SMOKE,
-    });
-    if let Some(from) = from {
-        coarse.sleep(from, Border::Open);
-    }
-    let mut told = Vec::new();
-    for turn in 1..=240 {
-        coarse.step(STEP);
-        if [20, 60, 240].contains(&turn) {
-            told.push(coarse.active());
-        }
-    }
-    println!(
-        "asleep from {from:?}: {} pockets, {told:?} with smoke or warmth in them after 10, 30 and 120 s",
-        coarse.network.air.len(),
-    );
-}
-
-/// The place many times over along x, all of it moving.
-fn tiled(count: usize, facts: Facts, side: usize) {
-    let mut one = Coarse::new(Scene::still(Variant::default()), facts, side);
+/// The place many times over along x, a fire in the first few of them.
+fn tiled(count: usize, lit: usize, side: usize) {
+    let mut one = Coarse::new(Scene::still(Variant::default()), side);
     one.act(Act::Door(8));
     let scene = &one.scene;
     let mut voxels = Voxels::filled([BOX[0] * count, BOX[1], BOX[2]], AIR);
@@ -82,65 +56,61 @@ fn tiled(count: usize, facts: Facts, side: usize) {
         }
     }
     let started = Instant::now();
-    let pockets = facts.read(&voxels, side);
+    let pockets = Pockets::read(&voxels, side);
     let read = started.elapsed();
-    let started = Instant::now();
-    let network = Network::build(facts, &pockets, &scene.materials);
-    let build = started.elapsed();
-    let mut transport = Transport::still(&network);
-    let fires: Vec<Source> = (0..count)
-        .map(|place| {
-            let share = 1.0 / scene.fire().count() as f64;
-            let mut airs = std::collections::BTreeMap::new();
-            for [x, y, z] in scene.fire().voxels() {
-                let pocket = pockets.pocket_at([x + place * BOX[0], y, z]).expect("air");
-                *airs
-                    .entry(network.air_at(pocket).expect("air"))
-                    .or_insert(0.0) += share;
-            }
-            Source {
-                airs: airs.into_iter().collect(),
-                watts: FIRE_WATTS,
-                smoke: FIRE_SMOKE,
-                shone_on: Vec::new(),
-            }
-        })
-        .collect();
-    // Half a minute in, the air moves everywhere it will.
-    for _ in 0..60 {
-        transport.step(&network, &fires, STEP);
+    let mut smoke = Smoke::new(VOXEL);
+    for (material, thermal) in scene.materials.iter().enumerate() {
+        smoke.set_material(&pockets, material as u8, *thermal);
     }
+    for place in 0..lit {
+        let Span(min, max) = scene.fire().moved([place * BOX[0], 0, 0]);
+        let source = Source {
+            min,
+            max,
+            watts: FIRE_WATTS,
+            smoke: FIRE_SMOKE,
+            radiant: 0.0,
+        };
+        smoke.set_source(&pockets, place as u64, Some(source));
+    }
+    let started = Instant::now();
+    smoke.run(&pockets, STEP);
+    let first = started.elapsed();
+    // Two minutes in, the smoke is everywhere it will soon get to.
+    smoke.run(&pockets, 125.0);
     let mut steps = Vec::new();
-    let mut iterations = 0;
     for _ in 0..TIMED {
         let started = Instant::now();
-        transport.step(&network, &fires, STEP);
+        smoke.run(&pockets, STEP);
         steps.push(started.elapsed());
-        iterations += transport.iterations[0];
     }
     steps.sort_unstable();
-    let step = steps[steps.len() / 2];
+    let started = Instant::now();
+    let readings = smoke.readings();
+    let told = started.elapsed();
+    let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
     println!(
-        "{:9} {side} {count:3} {:6} {:6} {:6} {:7} | {:7.2} {:7.2} | {:7.3} {:3} | {:6} {:6} {:6}",
-        facts.name(),
+        "{side:4} {count:6} {lit:3} {:5} | {:7.2} {:7.2} | {:6} {:6} | {:7.3} {:7.3} | {:6.3}",
         pockets.cell_count(),
-        network.air.len(),
-        network.solid.len(),
-        network.links.len(),
-        read.as_secs_f64() * 1e3,
-        build.as_secs_f64() * 1e3,
-        step.as_secs_f64() * 1e3,
-        iterations / TIMED,
-        pockets.bytes() / 1024,
-        network.bytes() / 1024,
-        transport.bytes() / 1024,
+        ms(read),
+        ms(first),
+        readings.cells,
+        readings.nodes,
+        ms(steps[TIMED / 2]),
+        ms(steps[TIMED - 1]),
+        ms(told),
     );
 }
 
-/// What each edit of the scene takes: only the cells it touches are read
-/// again; the links are all built again here.
+/// What each edit of the scene takes while its fire burns: only the cells it
+/// touches are read and wired again.
 fn edits(side: usize) {
-    let mut coarse = Coarse::new(Scene::still(Variant::default()), Facts::Rooms, side);
+    let mut coarse = Coarse::new(Scene::still(Variant::default()), side);
+    coarse.act(Act::Fire {
+        watts: FIRE_WATTS,
+        smoke: FIRE_SMOKE,
+    });
+    coarse.step(60.0);
     for (name, act) in [
         ("a voxel's step of the door", Act::Door(4)),
         ("the hole cut", Act::Cut),
@@ -150,10 +120,11 @@ fn edits(side: usize) {
         coarse.act(act);
         let cost = coarse.edits.last().expect("an edit");
         println!(
-            "cells of {side}: {name}: {} cells, {:.3} ms to read them, {:.3} ms for links and amounts",
+            "cells of {side}: {name}: {} cells, {:.3} ms to read them, {:.3} ms to wire them",
             cost.cells,
             cost.read.as_secs_f64() * 1e3,
-            cost.follow.as_secs_f64() * 1e3,
+            cost.wire.as_secs_f64() * 1e3,
         );
+        coarse.step(STEP);
     }
 }

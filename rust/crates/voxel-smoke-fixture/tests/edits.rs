@@ -1,48 +1,52 @@
-//! What becomes of smoke and heat when the voxels around them change, and
-//! where they may not go.
+//! What becomes of smoke and heat when the voxels around them change, where
+//! they may not go, and what the cells that sleep keep of them.
 
-use voxel_pockets::{Voxels, AIR};
-use voxel_smoke_fixture::network::{Border, Facts};
-use voxel_smoke_fixture::run::{Coarse, Player};
-use voxel_smoke_fixture::scene::{Act, Scene, Span, Variant, BEND, FIRE_SMOKE, FIRE_WATTS, VOXEL};
-use voxel_smoke_fixture::transport::AIR_CAPACITY;
+use flow_smoke::{Shaft, AIR_CAPACITY, STEP};
+use voxel_pockets::{Node, Voxels, AIR};
+use voxel_smoke_fixture::run::Coarse;
+use voxel_smoke_fixture::scene::{
+    Act, Scene, Span, Variant, BEND, FIRE_SMOKE, FIRE_WATTS, PASSAGE, VOXEL,
+};
 
-const STEP: f64 = 0.1;
-const FACTS: Facts = Facts::Rooms;
+const FIRE: Act = Act::Fire {
+    watts: FIRE_WATTS,
+    smoke: FIRE_SMOKE,
+};
 
-fn held(coarse: &Coarse) -> [f64; 2] {
-    let (smoke, air, solid) = coarse.held();
-    [smoke, air + solid]
-}
-
-/// What the accounts say was put in and has not left.
-fn owed(coarse: &Coarse) -> [f64; 2] {
-    let accounts = coarse.transport.accounts;
-    [0, 1].map(|kind| {
-        let account = [accounts.smoke, accounts.heat][kind];
-        account.added - account.vented - account.removed - accounts.lent[kind]
-    })
-}
-
+/// What is held is what the accounts say was put in and has not left.
 fn balanced(coarse: &Coarse, when: &str) {
-    let (held, owed) = (held(coarse), owed(coarse));
+    let readings = &coarse.readings;
+    let held = [readings.smoke, readings.heat];
+    let accounts = [readings.accounts.smoke, readings.accounts.heat];
     for kind in 0..2 {
+        let account = accounts[kind];
+        let owed = account.added - account.vented - account.removed;
         let whole = [FIRE_SMOKE, FIRE_WATTS][kind] * 60.0;
-        let off = (held[kind] - owed[kind]).abs();
-        assert!(off < 1e-9 * whole, "{when}: held {held:?}, owed {owed:?}");
+        let off = (held[kind] - owed).abs();
+        assert!(off < 1e-9 * whole, "{when}: held {held:?}, {accounts:?}");
     }
 }
 
-/// A sealed box of one metre of air in the middle of a larger one, with
-/// smoke and heat in it.
+fn put(coarse: &mut Coarse, voxel: [usize; 3], joules: f64, grams: f64) {
+    let air = coarse.pockets.pocket_at(voxel).expect("air");
+    let airs = vec![(air, [joules, grams])];
+    coarse.smoke.give(&coarse.pockets, airs, Vec::new());
+    coarse.readings = coarse.smoke.readings();
+}
+
+/// The grams in some voxels of the box.
+fn grams(coarse: &Coarse, Span(min, max): Span) -> f64 {
+    coarse.readings.room(&coarse.pockets, min, max).smoke
+}
+
+/// A sealed box of air in the middle of a larger one, with smoke and heat in
+/// it.
 fn sealed(inner: Span) -> Coarse {
     let mut scene = Scene::still(Variant::default());
     scene.voxels = Voxels::filled([32, 32, 32], 1);
     scene.voxels.fill(inner.0, inner.1, AIR);
-    let mut coarse = Coarse::new(scene, FACTS, 8);
-    let air = coarse.air_at(inner.0).expect("air") as usize;
-    coarse.transport.smoke[air] = 0.2;
-    coarse.transport.heat[air] = 6000.0;
+    let mut coarse = Coarse::new(scene, 8);
+    put(&mut coarse, inner.0, 6000.0, 0.2);
     coarse
 }
 
@@ -54,84 +58,75 @@ fn a_sealed_pocket_that_shrinks_keeps_its_smoke_and_its_warmth() {
     // Solid grows over its upper half.
     coarse.fill(Span([9, 12, 9], [15, 15, 15]), 1);
     let after = coarse.read(inner.0);
-    let (smoke, heat, _) = coarse.held();
-    assert!((smoke - 0.2).abs() < 1e-12 && (heat - 6000.0).abs() < 1e-9);
+    let readings = &coarse.readings;
+    let held = [readings.smoke, readings.heat];
+    assert!(
+        (held[0] - 0.2).abs() < 1e-12 && (held[1] - 6000.0).abs() < 1e-8,
+        "{held:?}, {:?}",
+        readings.accounts
+    );
     // The same smoke in half the room, and no warmer.
     assert!(
-        (after.smoke / before.smoke - 2.0).abs() < 1e-9,
+        (after.smoke / before.smoke - 2.0).abs() < 1e-6,
         "{before:?} {after:?}"
     );
     assert!(
-        (after.warmth - before.warmth).abs() < 1e-9,
+        (after.warmth / before.warmth - 1.0).abs() < 1e-6,
         "{before:?} {after:?}"
     );
 }
 
 #[test]
-fn air_pressed_into_half_its_room_is_as_warm_to_a_wall_as_it_says() {
+fn walls_as_warm_as_the_air_pressed_between_them_take_nothing_from_it() {
     let inner = Span([9, 9, 9], [15, 15, 15]);
     let mut coarse = sealed(inner);
-    let left = Span([9, 9, 9], [15, 12, 15]);
     coarse.fill(Span([9, 12, 9], [15, 15, 15]), 1);
-    let player = Player::Coarse(Box::new(coarse));
-    let (smoke, heat) = player.within_box(&[left]);
-    assert!((smoke - 0.2).abs() < 1e-12, "{smoke} g in all of it");
-    assert!((heat - 6000.0).abs() < 1e-9, "{heat} J in all of it");
-    let Player::Coarse(mut coarse) = player else {
-        unreachable!()
-    };
-    // Walls as warm as the air says it is take nothing from it.
-    let warmth = coarse.read(left.0).warmth;
-    for (held, solid) in (coarse.transport.solid_heat.iter_mut()).zip(&coarse.network.solid) {
-        *held = warmth * solid.capacity;
-    }
-    for _ in 0..100 {
-        coarse.step(STEP);
-    }
-    let (_, air, _) = coarse.held();
-    assert!((air - 6000.0).abs() < 1e-6, "{air} J of 6000 J left");
-    assert!((coarse.read(left.0).warmth - warmth).abs() < 1e-9);
+    let warmth = coarse.read(inner.0).warmth;
+    let pockets = &coarse.pockets;
+    let solids = (0..pockets.cell_count() as u32).flat_map(|cell| {
+        let parts = pockets.parts(cell).iter().enumerate();
+        parts.map(move |(index, part)| {
+            let index = index as u16;
+            (Node { cell, index }, f64::from(part.voxels) * VOXEL.powi(3))
+        })
+    });
+    let capacity = coarse.scene.materials[1].capacity;
+    let solids = solids.map(|(node, volume)| (node, volume * capacity * warmth));
+    let solids: Vec<_> = solids.collect();
+    coarse.smoke.give(&coarse.pockets, Vec::new(), solids);
+    coarse.step(10.0);
+    assert!((coarse.read(inner.0).warmth / warmth - 1.0).abs() < 1e-6);
 }
 
 /// Wherever the place stands in the cells, a wall in the middle of one
 /// included.
 #[test]
 fn what_goes_through_the_door_is_seen_and_what_goes_round_the_place_is_not() {
-    for facts in [Facts::Faces, Facts::Pockets, FACTS] {
-        for x in 0..8 {
-            let variant = Variant {
-                offset: [x, 3, 3],
-                ..Variant::default()
-            };
-            let mut coarse = Coarse::new(Scene::still(variant), facts, 8);
-            // Warm air outside, along one side of the place, and none inside.
-            for voxel in Span([0, 0, 56], [104, 16, 64]).voxels() {
-                let air = coarse.air_at(voxel).expect("air") as usize;
-                coarse.transport.heat[air] = 20.0 * AIR_CAPACITY * coarse.transport.air[air];
+    for x in 0..8 {
+        let variant = Variant {
+            offset: [x, 3, 3],
+            ..Variant::default()
+        };
+        let mut coarse = Coarse::new(Scene::still(variant), 8);
+        // Warm air outside, along one side of the place, and none inside.
+        for z in [58, 62] {
+            for cell in 0..26 {
+                let voxel = [cell % 13 * 8 + 4, cell / 13 * 8 + 4, z];
+                put(&mut coarse, voxel, 10.0 * AIR_CAPACITY, 0.0);
             }
-            for _ in 0..20 {
-                coarse.step(STEP);
-            }
-            assert!(coarse.fastest() > 0.1, "the air outside moves");
-            if facts != Facts::Faces {
-                assert_eq!(coarse.through_partition(), [0.0; 2], "{facts:?} at {x}");
-            }
-            let mut coarse = Coarse::new(Scene::still(variant), facts, 8);
-            coarse.act(Act::Door(8));
-            coarse.act(Act::Fire {
-                watts: FIRE_WATTS,
-                smoke: FIRE_SMOKE,
-            });
-            for _ in 0..600 {
-                coarse.step(STEP);
-            }
-            let flows = coarse.through_partition();
-            println!("{facts:?} at {x}: {flows:.3?} m³/s");
-            // Cells that are one body of air let it through one way only.
-            let ways = if facts == Facts::Faces { 1 } else { 2 };
-            let seen = flows.iter().filter(|flow| **flow > 0.05).count();
-            assert!(seen >= ways, "{facts:?} at {x}: {flows:?}");
         }
+        coarse.step(2.0);
+        let outside = coarse.readings.air(&coarse.pockets, [52, 12, 60]);
+        assert!(outside.flow[1] > 0.1, "the air outside rises: {outside:?}");
+        assert_eq!(coarse.through_partition(), [0.0; 2], "at {x}");
+
+        let mut coarse = Coarse::new(Scene::still(variant), 8);
+        coarse.act(Act::Door(8));
+        coarse.act(FIRE);
+        coarse.step(60.0);
+        let flows = coarse.through_partition();
+        println!("at {x}: {flows:.3?} m³/s");
+        assert!(flows.iter().all(|flow| *flow > 0.05), "at {x}: {flows:?}");
     }
 }
 
@@ -143,12 +138,9 @@ fn a_pocket_that_shrinks_beside_an_opening_pushes_its_smoke_out() {
     coarse.fill(Span([17, 9, 9], [23, 15, 15]), AIR);
     coarse.fill(Span([15, 9, 9], [17, 11, 11]), AIR);
     coarse.fill(Span([9, 12, 9], [15, 15, 15]), 1);
-    for _ in 0..50 {
-        coarse.step(STEP);
-    }
-    let [smoke, _] = held(&coarse);
-    assert!((smoke - 0.2).abs() < 1e-12);
-    let beyond = coarse.read([20, 12, 12]).smoke * 6.0_f64.powi(3) * VOXEL.powi(3);
+    coarse.step(5.0);
+    assert!((coarse.readings.smoke - 0.2).abs() < 1e-12);
+    let beyond = grams(&coarse, Span([17, 9, 9], [23, 15, 15]));
     assert!(beyond > 0.02, "{beyond} g of 0.2 went through the hole");
 }
 
@@ -156,11 +148,10 @@ fn a_pocket_that_shrinks_beside_an_opening_pushes_its_smoke_out() {
 fn a_pocket_that_is_filled_gives_what_it_held_to_what_it_opened_on() {
     let mut scene = Scene::still(Variant::default());
     scene.voxels = Voxels::filled([32, 24, 24], AIR);
-    let mut coarse = Coarse::new(scene, FACTS, 8);
-    let air = coarse.air_at([4, 4, 4]).expect("air") as usize;
-    coarse.transport.smoke[air] = 0.2;
+    let mut coarse = Coarse::new(scene, 8);
+    put(&mut coarse, [4, 4, 4], 0.0, 0.2);
     coarse.fill(Span([0, 0, 0], [8, 8, 8]), 1);
-    let [smoke, _] = held(&coarse);
+    let smoke = coarse.readings.smoke;
     assert!((smoke - 0.2).abs() < 1e-12, "{smoke}");
     assert!(coarse.read([12, 4, 4]).smoke > 0.0);
 }
@@ -168,66 +159,17 @@ fn a_pocket_that_is_filled_gives_what_it_held_to_what_it_opened_on() {
 /// One cell with a wall through its middle: two rooms that share no air.
 #[test]
 fn two_pockets_of_one_cell_share_heat_and_no_smoke() {
-    let beyond = |facts| {
-        let mut scene = Scene::still(Variant::default());
-        scene.voxels = Voxels::filled([24, 24, 24], 1);
-        scene.voxels.fill([8, 8, 8], [16, 16, 16], AIR);
-        // Sheet metal a voxel thick.
-        scene.voxels.fill([12, 8, 8], [13, 16, 16], 2);
-        let mut coarse = Coarse::new(scene, facts, 8);
-        let air = coarse.air_at([9, 12, 12]).expect("air") as usize;
-        coarse.transport.smoke[air] = 0.2;
-        coarse.transport.heat[air] = 20_000.0;
-        for _ in 0..600 {
-            coarse.step(STEP);
-        }
-        coarse.read([15, 12, 12])
-    };
-    let kept_apart = beyond(FACTS);
-    assert_eq!(kept_apart.smoke, 0.0);
-    assert!(kept_apart.warmth > 0.05, "{kept_apart:?}");
-    // By what fills the cell the wall is not there at all.
-    let by_faces = beyond(Facts::Faces);
-    assert!(by_faces.smoke > 0.1, "{by_faces:?}");
-}
-
-/// The door open and the fire burning; from the bend on, the place sleeps.
-#[test]
-fn what_crosses_into_sleeping_air_comes_back_when_it_wakes() {
-    let mut passages = Vec::new();
-    for border in [None, Some(Border::Open), Some(Border::Shut)] {
-        let mut coarse = Coarse::new(Scene::still(Variant::default()), FACTS, 8);
-        coarse.act(Act::Door(8));
-        coarse.act(Act::Fire {
-            watts: FIRE_WATTS,
-            smoke: FIRE_SMOKE,
-        });
-        if let Some(border) = border {
-            coarse.sleep(7, border);
-        }
-        for _ in 0..1200 {
-            coarse.step(STEP);
-        }
-        balanced(&coarse, "asleep");
-        let lent = coarse.transport.accounts.lent;
-        let before = held(&coarse);
-        coarse.wake();
-        balanced(&coarse, "awake");
-        let after = held(&coarse);
-        for kind in 0..2 {
-            assert!((after[kind] - before[kind] - lent[kind]).abs() < 1e-9 * after[kind]);
-        }
-        let place = Span([0; 3], [56, 40, 64]);
-        let near: f64 = place
-            .voxels()
-            .map(|voxel| coarse.read(voxel).smoke * VOXEL.powi(3))
-            .sum();
-        println!("{border:?}: {near:.3} g this side of the bend, {lent:?} lent");
-        passages.push((near, lent[0]));
-    }
-    assert_eq!(passages[0].1, 0.0);
-    assert!(passages[1].1 > 0.1, "smoke went into the sleeping bend");
-    assert_eq!(passages[2].1, 0.0);
+    let mut scene = Scene::still(Variant::default());
+    scene.voxels = Voxels::filled([24, 24, 24], 1);
+    scene.voxels.fill([8, 8, 8], [16, 16, 16], AIR);
+    // Sheet metal a voxel thick.
+    scene.voxels.fill([12, 8, 8], [13, 16, 16], 2);
+    let mut coarse = Coarse::new(scene, 8);
+    put(&mut coarse, [9, 12, 12], 20_000.0, 0.2);
+    coarse.step(60.0);
+    let beyond = coarse.read([15, 12, 12]);
+    assert_eq!(beyond.smoke, 0.0);
+    assert!(beyond.warmth > 0.05, "{beyond:?}");
 }
 
 /// Light goes straight: the open door lets the fire shine on the passage's
@@ -238,26 +180,16 @@ fn the_fire_shines_through_the_door_and_not_round_the_bend() {
         radiant: 0.3,
         ..Variant::default()
     };
-    let mut coarse = Coarse::new(Scene::still(variant), FACTS, 8);
+    let mut coarse = Coarse::new(Scene::still(variant), 8);
     coarse.act(Act::Door(8));
-    coarse.act(Act::Fire {
-        watts: FIRE_WATTS,
-        smoke: FIRE_SMOKE,
-    });
-    let shone_on = coarse.scene.shone_on(&coarse.scene.voxels);
+    coarse.act(FIRE);
+    coarse.step(1.0);
     let [x, y, z] = variant.offset;
-    let share = |lit: &dyn Fn([usize; 3]) -> bool| -> f64 {
-        let lit = shone_on.iter().filter(|(voxel, _)| lit(*voxel));
-        lit.map(|(_, share)| share).sum()
-    };
-    let beyond = share(&|voxel| voxel[0] >= x + 35);
-    assert!(beyond > 0.005, "{beyond} of it goes through the door");
-    // The bend's near wall cannot be seen from the fire.
-    let near_wall = share(&|voxel| voxel[0] >= x + 52 && voxel[2] < z + BEND.0[2]);
-    assert_eq!(near_wall, 0.0);
-    for _ in 0..1200 {
-        coarse.step(STEP);
-    }
+    // Over from the doorway, and the near wall round the bend.
+    let facing = coarse.solid([x + PASSAGE.1[0], y + 6, z + 26]);
+    let hidden = coarse.solid([x + 60, y + 6, z + BEND.0[2] - 1]);
+    assert!(hidden < 1e-4 * facing, "{facing} K and {hidden} K");
+    coarse.step(120.0);
     balanced(&coarse, "lit");
     assert!(coarse.read([x + 74, y + 22, z + 33]).smoke > 0.01);
 }
@@ -269,7 +201,7 @@ fn the_whole_sequence_loses_nothing() {
     for (when, _) in &mut scene.acts {
         *when /= 10.0;
     }
-    let mut coarse = Coarse::new(scene, FACTS, 8);
+    let mut coarse = Coarse::new(scene, 8);
     let acts = coarse.scene.acts.clone();
     let mut acts = acts.into_iter().peekable();
     for turn in 0..600 {
@@ -281,4 +213,103 @@ fn the_whole_sequence_loses_nothing() {
     }
     balanced(&coarse, "at the end");
     assert!(acts.next().is_none());
+}
+
+/// Cells wake where something gets to and sleep once it is gone, and then a
+/// place takes no time.
+#[test]
+fn a_place_wakes_as_far_as_something_happens_and_rests_after() {
+    let mut coarse = Coarse::new(Scene::still(Variant::default()), 8);
+    assert!(coarse.smoke.rests(&coarse.pockets));
+    coarse.step(1.0);
+    assert_eq!(coarse.readings.cells, 0);
+    coarse.act(Act::Door(8));
+    coarse.act(Act::Fire {
+        watts: 600.0,
+        smoke: 0.02,
+    });
+    coarse.step(2.0);
+    let early = coarse.readings.cells;
+    coarse.step(60.0);
+    let late = coarse.readings.cells;
+    println!(
+        "{early} cells, then {late} of {}",
+        coarse.pockets.cell_count()
+    );
+    assert!(early < late && (late as usize) < coarse.pockets.cell_count());
+    balanced(&coarse, "awake");
+
+    coarse.act(Act::Fire {
+        watts: 0.0,
+        smoke: 0.0,
+    });
+    // A fan clears the room through its roof.
+    let [x, y, z] = coarse.scene.variant.offset.map(|along| along as f64);
+    let shaft = |fan| Shaft {
+        from: [x + 18.0, y + 22.0, z + 18.0],
+        to: [x + 18.0, 60.0, z + 18.0],
+        area: 0.25,
+        fan: Some(fan),
+    };
+    coarse.smoke.set_shaft(1, Some(shaft(4.0)));
+    let before = coarse.readings.smoke;
+    coarse.step(30.0);
+    let after = coarse.readings.smoke;
+    assert!(
+        after < before * 0.7,
+        "{before} g before the fan, {after} g after"
+    );
+    coarse.step(900.0);
+    balanced(&coarse, "cleared");
+    coarse.smoke.set_shaft(1, None);
+    coarse.step(120.0);
+    println!(
+        "{} cells and {:.2e} g of {before:.2e} g left",
+        coarse.readings.cells, coarse.readings.smoke
+    );
+    assert!(coarse.smoke.rests(&coarse.pockets));
+    balanced(&coarse, "at rest");
+}
+
+/// Half of it every so often, and none of it unaccounted for.
+#[test]
+fn smoke_settles_in_a_room_it_cannot_leave() {
+    let mut coarse = sealed(Span([9, 9, 9], [15, 15, 15]));
+    coarse.smoke.set_half_life(Some(10.0));
+    coarse.step(20.0);
+    let left = coarse.readings.smoke;
+    assert!(
+        (left - 0.05).abs() < 1e-9,
+        "{left} g of 0.2 after two halvings"
+    );
+    balanced(&coarse, "settling");
+}
+
+/// A shaft between two rooms: the warm one below sends its smoke up it.
+#[test]
+fn a_shaft_draws_warm_air_up_and_one_that_is_shut_draws_none() {
+    for shut in [false, true] {
+        let mut scene = Scene::still(Variant::default());
+        scene.voxels = Voxels::filled([32, 40, 32], 1);
+        scene.voxels.fill([8, 8, 8], [24, 16, 24], AIR);
+        scene.voxels.fill([8, 24, 8], [24, 32, 24], AIR);
+        // Two ways between them: the shafts at either end.
+        let mut coarse = Coarse::new(scene, 8);
+        for (id, x) in [(1, 10.5), (2, 21.5)] {
+            let to = if shut { 20.0 } else { 25.0 };
+            let shaft = Shaft {
+                from: [x, 15.0, 16.0],
+                to: [x, to, 16.0],
+                area: 0.2,
+                fan: None,
+            };
+            coarse.smoke.set_shaft(id, Some(shaft));
+        }
+        put(&mut coarse, [10, 12, 12], 60_000.0, 1.0);
+        coarse.step(60.0);
+        let above = grams(&coarse, Span([8, 24, 8], [24, 32, 24]));
+        println!("shut {shut}: {above:.3} g of 1 g above");
+        assert!(if shut { above == 0.0 } else { above > 0.1 });
+        balanced(&coarse, "by the shafts");
+    }
 }

@@ -10,9 +10,11 @@
 //! Every exchange takes from one side what it gives the other, so the totals
 //! change only by what the [`Accounts`] name.
 
-use crate::network::{Carry, Network, OUTSIDE};
-use crate::scene::AMBIENT;
+use crate::network::{Network, State, DUCT, OUTSIDE};
 
+/// The outside's temperature that warm air's lift is reckoned from, in
+/// degrees Celsius.
+pub const AMBIENT: f64 = 15.0;
 /// Kilograms per cubic metre, and joules per kilogram and kelvin.
 const AIR_DENSITY: f64 = 1.2;
 const AIR_HEAT: f64 = 1005.0;
@@ -27,20 +29,25 @@ const CONTRACTION: f64 = 0.39;
 /// second squared for a whole volume. Real air is a hundred times stiffer: a
 /// door pushed into a sealed room would whistle.
 const STIFFNESS: f64 = 1000.0 / AIR_DENSITY;
+/// How little the pressure of air that reaches the open gives way.
+const BOUNDLESS: f64 = 1e12;
 /// Square metres a second: what still air mixes by its own small motions.
 const MIXING: f64 = 0.004;
+/// How soon a fan has the air at its speed, per second. Where no air can come
+/// from it gets it no further than a push of this times its speed and length.
+const FAN: f64 = 10.0;
 /// Watts per square metre and kelvin between air and a surface.
 pub const SURFACE: f64 = 8.0;
 
 /// What entered and left, for each amount.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Account {
-    /// From fires.
+    /// From sources.
     pub added: f64,
-    /// Out through the box's edge, less what came in.
+    /// Out through the place's edge, less what came in.
     pub vented: f64,
-    /// With solid that was taken away, less what new solid brought; or with
-    /// air that had nowhere to go.
+    /// With solid that was taken away or air that had nowhere to go, or
+    /// settled out of the air.
     pub removed: f64,
 }
 
@@ -48,38 +55,32 @@ pub struct Account {
 pub struct Accounts {
     /// Grams.
     pub smoke: Account,
-    /// Joules over [`AMBIENT`].
+    /// Joules over the outside's temperature.
     pub heat: Account,
-    /// Grams and joules that crossed into air that sleeps, for when it wakes.
-    pub lent: [f64; 2],
 }
 
-/// A fire or a heater: what it gives, shared over some air by volume.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Source {
-    pub airs: Vec<(u32, f64)>,
-    pub watts: f64,
-    pub smoke: f64,
-    /// Solids it shines on, and the watts each gets.
-    pub shone_on: Vec<(u32, f64)>,
-}
-
-/// The amounts, by node, and the air's motion, by link.
+/// What a source gives each second, by slot: watts and grams to an air, and
+/// watts to a solid.
 #[derive(Debug, Clone, Default)]
-pub struct Transport {
+pub(crate) struct Feed {
+    pub airs: Vec<(u32, [f64; 2])>,
+    pub solids: Vec<(u32, f64)>,
+}
+
+/// The amounts, by slot, and the air's motion, by link.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Transport {
     /// Cubic metres of air in each node: its volume, but for what presses in.
     pub air: Vec<f64>,
     /// Grams of smoke in each node.
     pub smoke: Vec<f64>,
-    /// Joules over [`AMBIENT`] in each node's air, and in each solid.
+    /// Joules over the outside in each node's air, and in each solid.
     pub heat: Vec<f64>,
     pub solid_heat: Vec<f64>,
+    pub pressure: Vec<f64>,
     /// Metres a second along each link.
     pub speed: Vec<f64>,
     pub accounts: Accounts,
-    pressure: Vec<f64>,
-    /// Pressure iterations of the last step, and passes of the mixing.
-    pub iterations: [u32; 2],
     work: Work,
 }
 
@@ -92,145 +93,19 @@ struct Work {
     search: Vec<f64>,
     image: Vec<f64>,
     stream: Vec<[[f64; 2]; 3]>,
-    amounts: Vec<[f64; 2]>,
     level: Vec<[f64; 2]>,
-    /// Each node's links, for the mixing.
-    first: Vec<u32>,
-    around: Vec<u32>,
 }
 
 impl Transport {
-    /// Still air and solid, all at the outside's temperature.
-    pub fn still(network: &Network) -> Self {
-        let mut transport = Self {
-            air: network.air.iter().map(|air| air.volume).collect(),
-            smoke: vec![0.0; network.air.len()],
-            heat: vec![0.0; network.air.len()],
-            solid_heat: vec![0.0; network.solid.len()],
-            speed: vec![0.0; network.links.len()],
-            pressure: vec![0.0; network.air.len()],
-            ..Self::default()
-        };
-        transport.index(network);
-        transport
-    }
-
-    fn index(&mut self, network: &Network) {
-        let work = &mut self.work;
-        work.first = vec![0; network.air.len() + 1];
-        for link in &network.links {
-            for end in [link.low, link.high] {
-                if end != OUTSIDE {
-                    work.first[end as usize + 1] += 1;
-                }
-            }
-        }
-        for node in 0..network.air.len() {
-            work.first[node + 1] += work.first[node];
-        }
-        let mut next = work.first.clone();
-        work.around = vec![0; next[network.air.len()] as usize];
-        for (index, link) in network.links.iter().enumerate() {
-            for end in [link.low, link.high] {
-                if end != OUTSIDE {
-                    let at = &mut next[end as usize];
-                    work.around[*at as usize] = index as u32;
-                    *at += 1;
-                }
-            }
-        }
-    }
-
-    /// Moves everything over to the network an edit left.
-    pub fn follow(&mut self, old: &Network, new: &Network, carry: &Carry) {
-        let mut next = Self::still(new);
-        next.air.fill(0.0);
-        next.accounts = self.accounts;
-        for share in &carry.air {
-            let from = share.from as usize;
-            let part = [self.air[from], self.smoke[from], self.heat[from]]
-                .map(|amount| amount * share.part);
-            let mut give = |to: u32, share: f64| {
-                let to = to as usize;
-                next.air[to] += part[0] * share;
-                next.smoke[to] += part[1] * share;
-                next.heat[to] += part[2] * share;
-            };
-            if let Some(to) = share.to {
-                give(to, 1.0);
-                continue;
-            }
-            // Its whole pocket was filled: what was there is pushed through
-            // its openings to the air beyond, wherever that is now.
-            let beyond: Vec<(u32, f64)> = old
-                .links
-                .iter()
-                .filter_map(|link| {
-                    let to = match (link.low, link.high) {
-                        (low, high) if low == share.from => high,
-                        (low, high) if high == share.from => low,
-                        _ => return None,
-                    };
-                    let kept = carry
-                        .air
-                        .iter()
-                        .find(|share| share.from == to && share.to.is_some())?;
-                    Some((kept.to?, link.area))
-                })
-                .collect();
-            let area: f64 = beyond.iter().map(|(_, area)| area).sum();
-            for (to, opening) in &beyond {
-                give(*to, opening / area);
-            }
-            if beyond.is_empty() {
-                next.accounts.smoke.removed += part[1];
-                next.accounts.heat.removed += part[2];
-            }
-        }
-        for share in &carry.solid {
-            let heat = self.solid_heat[share.from as usize] * share.part;
-            match share.to {
-                Some(to) => next.solid_heat[to as usize] += heat,
-                None => next.accounts.heat.removed += heat,
-            }
-        }
-        // The air's motion holds wherever the same two airs still meet.
-        let mut renamed = vec![OUTSIDE; old.air.len()];
-        for share in &carry.air {
-            if let Some(to) = share.to {
-                if share.part > 0.5 {
-                    renamed[share.from as usize] = to;
-                    next.pressure[to as usize] = self.pressure[share.from as usize];
-                }
-            }
-        }
-        let name = |end: u32| {
-            if end == OUTSIDE {
-                OUTSIDE
-            } else {
-                renamed[end as usize]
-            }
-        };
-        let key = |low: u32, high: u32, axis: u8, height: f64| {
-            (low, high, axis, (height * 1000.0) as i64)
-        };
-        let held: std::collections::HashMap<_, _> = old
-            .links
-            .iter()
-            .zip(&self.speed)
-            .map(|(link, speed)| {
-                (
-                    key(name(link.low), name(link.high), link.axis, link.height),
-                    *speed,
-                )
-            })
-            .collect();
-        for (link, speed) in new.links.iter().zip(&mut next.speed) {
-            if let Some(was) = held.get(&key(link.low, link.high, link.axis, link.height)) {
-                *speed = *was;
-            }
-        }
-        *self = next;
+    /// Room for what the network has slots for; new air slots hold what an
+    /// idle one does.
+    pub fn fit(&mut self, network: &Network) {
+        self.air.resize(network.air.len(), 1.0);
+        self.smoke.resize(network.air.len(), 0.0);
+        self.heat.resize(network.air.len(), 0.0);
+        self.pressure.resize(network.air.len(), 0.0);
+        self.solid_heat.resize(network.solid.len(), 0.0);
+        self.speed.resize(network.links.len(), 0.0);
     }
 
     /// Kelvin over the outside.
@@ -238,24 +113,18 @@ impl Transport {
         self.heat[air] / (AIR_CAPACITY * self.air[air].max(1e-9))
     }
 
-    /// Grams of smoke in a cubic metre.
-    pub fn density(&self, air: usize) -> f64 {
-        self.smoke[air] / self.air[air].max(1e-9)
-    }
-
-    pub fn step(&mut self, network: &Network, sources: &[Source], seconds: f64) {
-        for source in sources {
-            for &(air, share) in &source.airs {
-                self.smoke[air as usize] += source.smoke * share * seconds;
-                self.heat[air as usize] += source.watts * share * seconds;
+    pub fn step(&mut self, network: &Network, feeds: &[Feed], seconds: f64) {
+        for feed in feeds {
+            for &(air, [watts, smoke]) in &feed.airs {
+                self.heat[air as usize] += watts * seconds;
+                self.smoke[air as usize] += smoke * seconds;
+                self.accounts.heat.added += watts * seconds;
+                self.accounts.smoke.added += smoke * seconds;
             }
-            for &(solid, watts) in &source.shone_on {
+            for &(solid, watts) in &feed.solids {
                 self.solid_heat[solid as usize] += watts * seconds;
                 self.accounts.heat.added += watts * seconds;
             }
-            let given: f64 = source.airs.iter().map(|(_, share)| share).sum();
-            self.accounts.smoke.added += source.smoke * given * seconds;
-            self.accounts.heat.added += source.watts * given * seconds;
         }
         self.push(network, seconds);
         self.settle(network, seconds);
@@ -272,6 +141,9 @@ impl Transport {
         work.stream.clear();
         work.stream.resize(network.air.len(), [[0.0; 2]; 3]);
         for (link, speed) in network.links.iter().zip(&self.speed) {
+            if link.axis == DUCT {
+                continue;
+            }
             let ends = [(link.low, 1), (link.high, 0)];
             for ((end, side), section) in ends.into_iter().zip(link.sections) {
                 if end != OUTSIDE {
@@ -283,13 +155,17 @@ impl Transport {
         work.gain.clear();
         for (link, speed) in network.links.iter().zip(&mut self.speed) {
             let axis = usize::from(link.axis);
-            let lift = |end: u32| {
-                if end == OUTSIDE {
-                    return 0.0;
+            let warmth = |end: u32| match end {
+                OUTSIDE => 0.0,
+                end if network.air[end as usize].state != State::Awake => 0.0,
+                end => {
+                    let end = end as usize;
+                    self.heat[end] / (AIR_CAPACITY * self.air[end].max(1e-9))
                 }
-                let end = end as usize;
-                let warmth = self.heat[end] / (AIR_CAPACITY * self.air[end].max(1e-9));
-                LIFT * warmth * (link.height - network.air[end].middle[1])
+            };
+            let lift = |end: u32, height: f64| match end {
+                OUTSIDE => 0.0,
+                inside => LIFT * warmth(inside) * (height - network.air[inside as usize].middle[1]),
             };
             // Air that already streams this way keeps going; air that comes
             // round a corner into the opening has to be brought up to speed,
@@ -299,7 +175,7 @@ impl Transport {
             } else {
                 (link.high, 1)
             };
-            let before = if from == OUTSIDE {
+            let before = if from == OUTSIDE || link.axis == DUCT {
                 0.0
             } else {
                 work.stream[from as usize][axis][side]
@@ -315,9 +191,14 @@ impl Transport {
                 (1.0 - before / *speed).max(0.0)
             };
             let loss = (1.0 + CONTRACTION * turned) * speed.abs() / link.length;
-            let held = 1.0 + seconds * loss;
-            let push = (lift(link.low) - lift(link.high)) / link.length;
-            *speed = (*speed + seconds * (push + loss * before)) / held;
+            let fan = if link.fan.is_some() { FAN } else { 0.0 };
+            let held = 1.0 + seconds * (loss + fan);
+            let [low, high] = link.heights;
+            // The air standing in a duct is as warm as where it comes from.
+            let standing = LIFT * warmth(from) * (high - low);
+            let push = (lift(link.low, low) + standing - lift(link.high, high)) / link.length;
+            let driven = fan * link.fan.unwrap_or(0.0);
+            *speed = (*speed + seconds * (push + loss * before + driven)) / held;
             work.gain.push(seconds / (link.length * held));
         }
     }
@@ -329,7 +210,11 @@ impl Transport {
         work.diagonal.clear();
         work.wanted.clear();
         for (air, held) in network.air.iter().zip(&self.air) {
-            work.diagonal.push(air.volume / (STIFFNESS * seconds));
+            work.diagonal.push(if air.state == State::Open {
+                BOUNDLESS
+            } else {
+                air.volume / (STIFFNESS * seconds)
+            });
             work.wanted.push((held - air.volume) / seconds);
         }
         for ((link, speed), gain) in network.links.iter().zip(&self.speed).zip(&work.gain) {
@@ -389,7 +274,6 @@ impl Transport {
             size = next;
             iterations += 1;
         }
-        self.iterations[0] = iterations;
         let pressure = |end: u32| {
             if end == OUTSIDE {
                 0.0
@@ -428,19 +312,11 @@ impl Transport {
         work.diagonal
             .iter_mut()
             .for_each(|held| *held = held.max(1e-12));
-        work.amounts.clear();
-        work.amounts.extend(
-            self.smoke
-                .iter()
-                .zip(&self.heat)
-                .map(|(smoke, heat)| [*smoke, *heat]),
-        );
         work.level.clear();
         work.level.extend(
-            work.amounts
-                .iter()
+            (self.smoke.iter().zip(&self.heat))
                 .zip(&work.diagonal)
-                .map(|(amounts, held)| amounts.map(|a| a / held)),
+                .map(|((smoke, heat), held)| [smoke / held, heat / held]),
         );
         let mut passes = 0;
         loop {
@@ -449,8 +325,9 @@ impl Transport {
             let forward = passes % 2 == 0;
             for turn in 0..count {
                 let node = if forward { turn } else { count - 1 - turn };
-                let mut sum = work.amounts[node];
-                for &link in &work.around[work.first[node] as usize..work.first[node + 1] as usize]
+                let mut sum = [self.smoke[node], self.heat[node]];
+                for &link in
+                    &network.around[network.first[node] as usize..network.first[node + 1] as usize]
                 {
                     let ends = &network.links[link as usize];
                     let moved = flow(link as usize, &self.speed);
@@ -478,7 +355,11 @@ impl Transport {
                 break;
             }
         }
-        self.iterations[1] = passes;
+        for (held, air) in self.air.iter_mut().zip(network.air.iter()) {
+            if air.state == State::Open {
+                *held = air.volume;
+            }
+        }
         // The exchange itself, link by link: what one side loses the other
         // gains, however well the levels were found.
         for (index, link) in network.links.iter().enumerate() {
@@ -497,10 +378,7 @@ impl Transport {
                     + mixed(index) * (low[kind] - high[kind])
             });
             for (end, sign) in [(link.low, -1.0), (link.high, 1.0)] {
-                if end == OUTSIDE && link.lends {
-                    self.accounts.lent[0] += sign * carried[0];
-                    self.accounts.lent[1] += sign * carried[1];
-                } else if end == OUTSIDE {
+                if end == OUTSIDE {
                     let account = &mut self.accounts;
                     account.smoke.vented += sign * carried[0];
                     account.heat.vented += sign * carried[1];
@@ -509,6 +387,17 @@ impl Transport {
                     self.heat[end as usize] += sign * carried[1];
                 }
             }
+        }
+    }
+
+    /// Smoke that settles on what it touches, half of it every `half_life`
+    /// seconds.
+    pub fn thin(&mut self, seconds: f64, half_life: f64) {
+        let settles = 1.0 - (-seconds / half_life).exp2();
+        for smoke in &mut self.smoke {
+            let gone = *smoke * settles;
+            *smoke -= gone;
+            self.accounts.smoke.removed += gone;
         }
     }
 
@@ -523,7 +412,7 @@ impl Transport {
             *from -= moved;
             *to += moved;
         };
-        for skin in &network.skins {
+        for skin in network.skins.iter().filter(|skin| skin.area > 0.0) {
             let (air, solid) = (skin.air as usize, skin.solid as usize);
             // All the air that is in there, pressed or not, as `warmth` says.
             let held = [
@@ -538,17 +427,12 @@ impl Transport {
                 conductance,
             );
         }
-        for bridge in &network.bridges {
+        for bridge in (network.bridges.iter()).filter(|bridge| bridge.conductance > 0.0) {
             let [a, b] = bridge.solids.map(|solid| solid as usize);
             let held = [network.solid[a].capacity, network.solid[b].capacity];
             let (mut from, mut to) = (self.solid_heat[a], self.solid_heat[b]);
             exchange(&mut from, &mut to, held, bridge.conductance);
             (self.solid_heat[a], self.solid_heat[b]) = (from, to);
         }
-    }
-
-    /// The bytes a node's and a link's amounts hold between steps.
-    pub fn bytes(&self) -> usize {
-        8 * (self.air.len() * 4 + self.solid_heat.len() + self.speed.len())
     }
 }

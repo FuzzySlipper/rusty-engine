@@ -3,9 +3,10 @@ name = "voxel-smoke-fixture"
 version.workspace = true
 edition.workspace = true
 
-# An experiment, not a service (#12274): smoke and heat over the facts of
-# `voxel-pockets`, against a fine airflow solver. Take it as a dev-dependency.
+# What `flow-smoke` is held against: a scene, and a fine airflow solver that
+# plays it on the voxels themselves. Take it as a dev-dependency.
 [dependencies]
+flow-smoke.workspace = true
 voxel-pockets.workspace = true
 
 [lints]

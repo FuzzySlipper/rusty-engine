@@ -3307,6 +3307,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
+name = "flow-smoke"
+version = "0.1.0"
+dependencies = [
+ "voxel-pockets",
+]
+
+[[package]]
 name = "flow-water"
 version = "0.1.0"
 dependencies = [
@@ -12925,6 +12932,7 @@ version = "0.1.0"
 name = "voxel-smoke-fixture"
 version = "0.1.0"
 dependencies = [
+ "flow-smoke",
  "voxel-pockets",
 ]
 

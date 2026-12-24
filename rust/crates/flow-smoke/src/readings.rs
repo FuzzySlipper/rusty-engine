@@ -1,0 +1,143 @@
+//! What a place holds after a run, to be read on another thread.
+
+use std::{collections::HashMap, sync::Arc};
+
+use voxel_pockets::Pockets;
+
+use crate::{network::Index, transport::Accounts, Thermal};
+
+/// Air at one place.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Reading {
+    /// Grams a cubic metre.
+    pub smoke: f32,
+    /// Kelvin over the outside.
+    pub warmth: f32,
+    /// Metres a second.
+    pub flow: [f32; 3],
+}
+
+/// The air of a box of voxels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Room {
+    /// Cubic metres of air in it.
+    pub volume: f64,
+    /// Grams of smoke.
+    pub smoke: f64,
+    /// Kelvin over the outside, over all its air.
+    pub warmth: f64,
+    /// The most of any of its air.
+    pub densest: f32,
+    pub warmest: f32,
+}
+
+/// The state of a place's air and solids, shared with whoever reads it.
+#[derive(Debug, Clone, Default)]
+pub struct Readings {
+    pub(crate) airs: Vec<Reading>,
+    pub(crate) solids: Vec<f32>,
+    pub(crate) air_of: Arc<Index>,
+    pub(crate) solid_of: Arc<Index>,
+    pub(crate) resting: Arc<HashMap<u32, Vec<f64>>>,
+    pub(crate) materials: Arc<Vec<Thermal>>,
+    /// Metres along a voxel's side.
+    pub(crate) edge: f64,
+    pub accounts: Accounts,
+    /// Grams of smoke in the air, and joules over the outside in air and
+    /// solid.
+    pub smoke: f64,
+    pub heat: f64,
+    /// Cells something happens in, and the bodies of air among them.
+    pub cells: u32,
+    pub nodes: u32,
+}
+
+impl Readings {
+    /// The air a voxel is part of; still and clean where it is solid.
+    pub fn air(&self, pockets: &Pockets, voxel: [usize; 3]) -> Reading {
+        if self.air_of.is_empty() {
+            return Reading::default();
+        }
+        (pockets.pocket_at(voxel))
+            .and_then(|pocket| self.air_of.slot(pocket))
+            .map_or(Reading::default(), |slot| self.airs[slot])
+    }
+
+    /// How far the solid a voxel is part of is over the outside, in kelvin.
+    pub fn solid(&self, pockets: &Pockets, voxel: [usize; 3]) -> Option<f32> {
+        let part = pockets.part_at(voxel)?;
+        if self.solid_of.is_empty() {
+            return Some(0.0);
+        }
+        if let Some(slot) = self.solid_of.slot(part) {
+            return Some(self.solids[slot]);
+        }
+        let held = self.resting.get(&part.cell);
+        let heat = held.map_or(0.0, |heats| heats[usize::from(part.index)]);
+        let facts = &pockets.parts(part.cell)[usize::from(part.index)];
+        let volume = f64::from(facts.voxels) * self.edge.powi(3);
+        Some((heat / (volume * self.materials[usize::from(facts.material)].capacity)) as f32)
+    }
+
+    /// The air of the voxels from `min` up to but not with `max`. A cell that
+    /// is in it whole counts by its pockets, another voxel by voxel.
+    pub fn room(&self, pockets: &Pockets, min: [usize; 3], max: [usize; 3]) -> Room {
+        let mut room = Room::default();
+        let voxel = self.edge.powi(3);
+        let mut heat = 0.0;
+        let mut add = |reading: Reading, voxels: f64| {
+            let volume = voxels * voxel;
+            room.volume += volume;
+            room.smoke += f64::from(reading.smoke) * volume;
+            heat += f64::from(reading.warmth) * volume;
+            room.densest = room.densest.max(reading.smoke);
+            room.warmest = room.warmest.max(reading.warmth);
+        };
+        let side = pockets.side();
+        for cell in pockets.cells_of(min, max) {
+            let low = pockets.cell_place(cell).map(|along| along * side);
+            let from = [0, 1, 2].map(|axis| low[axis].max(min[axis]));
+            let to = [0, 1, 2].map(|axis| (low[axis] + side).min(max[axis]));
+            if (0..3).all(|axis| to[axis] - from[axis] == side) {
+                for (index, pocket) in pockets.pockets(cell).iter().enumerate() {
+                    let slot = (!self.air_of.is_empty()).then(|| self.air_of.cell(cell)[index]);
+                    let reading = slot.map_or(Reading::default(), |at| self.airs[at as usize]);
+                    add(reading, f64::from(pocket.voxels));
+                }
+                continue;
+            }
+            for z in from[2]..to[2] {
+                for y in from[1]..to[1] {
+                    for x in from[0]..to[0] {
+                        if pockets.pocket_at([x, y, z]).is_some() {
+                            add(self.air(pockets, [x, y, z]), 1.0);
+                        }
+                    }
+                }
+            }
+        }
+        if room.volume > 0.0 {
+            room.warmth = heat / room.volume;
+        }
+        room
+    }
+
+    /// Grams of smoke in a square metre of the way from one point to another,
+    /// both in voxels from the place's corner. Solid on the way holds none.
+    pub fn along(&self, pockets: &Pockets, from: [f64; 3], to: [f64; 3]) -> f64 {
+        let size = pockets.dims().map(|cells| cells * pockets.side());
+        let way = [0, 1, 2].map(|axis| to[axis] - from[axis]);
+        let length = way.iter().map(|along| along * along).sum::<f64>().sqrt();
+        // Twice in a voxel of the longest way: smoke has no finer edges.
+        let steps = (length * 2.0).ceil().max(1.0);
+        let mut sum = 0.0;
+        for step in 0..steps as usize {
+            let share = (step as f64 + 0.5) / steps;
+            let at = [0, 1, 2].map(|axis| from[axis] + way[axis] * share);
+            if (0..3).all(|axis| at[axis] >= 0.0 && at[axis] < size[axis] as f64) {
+                sum += f64::from(self.air(pockets, at.map(|along| along as usize)).smoke);
+            }
+        }
+        sum * length * self.edge / steps
+    }
+}

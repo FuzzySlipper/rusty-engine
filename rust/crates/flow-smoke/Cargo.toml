@@ -1,0 +1,12 @@
+[package]
+name = "flow-smoke"
+version.workspace = true
+edition.workspace = true
+
+# Smoke and heat through the pockets of a voxel place. The Engine's voxel
+# places run it on their worker; it knows nothing of either.
+[dependencies]
+voxel-pockets.workspace = true
+
+[lints]
+workspace = true
