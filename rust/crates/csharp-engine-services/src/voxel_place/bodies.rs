@@ -15,6 +15,9 @@ use super::space::Area;
 /// world-origin rebase leaves less.
 const STILL: f64 = 1e-3;
 
+/// Cells a line goes along an axis in a fine voxel and is taken for level.
+const LEVEL: f64 = 1e-9;
+
 /// Where a body's cells are in a place, in fine voxels from its corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Stance {
@@ -173,6 +176,105 @@ pub(super) fn beside([min, max]: [[f64; 3]; 2]) -> impl Iterator<Item = [f64; 3]
         .map(move |at| [along(0)[at % 3], foot, along(2)[at / 3]])
 }
 
+/// A line of fine voxels' middles through a body's cells.
+struct Line {
+    /// Where it begins and what a fine voxel along it is, in cells.
+    from: [f64; 3],
+    ahead: [f64; 3],
+    /// In fine voxels.
+    length: f64,
+}
+
+impl Line {
+    /// Gives each cell of `region` it passes, with where it enters and leaves.
+    fn walk(&self, region: LocalVoxelRegion, mut pass: impl FnMut([f64; 2], LocalVoxelCoord)) {
+        let (low, high) = (region.min.to_array(), region.max.to_array());
+        let (mut at, mut last) = (0.0_f64, self.length);
+        for k in 0..3 {
+            let [low, high] = [low[k], high[k]].map(|end| f64::from(end) - self.from[k]);
+            if self.ahead[k].abs() < LEVEL {
+                if low > 0.0 || high <= 0.0 {
+                    return;
+                }
+            } else {
+                let (one, other) = (low / self.ahead[k], high / self.ahead[k]);
+                at = at.max(one.min(other));
+                last = last.min(one.max(other));
+            }
+        }
+        let mut cell = [0, 1, 2].map(|k| {
+            let cell = (self.from[k] + self.ahead[k] * at).floor();
+            cell.clamp(f64::from(low[k]), f64::from(high[k]) - 1.0)
+        });
+        while at < last {
+            let leaves = |k: usize| {
+                let side = cell[k] + f64::from(u8::from(self.ahead[k] > 0.0));
+                (side - self.from[k]) / self.ahead[k]
+            };
+            let (axis, next) = (0..3)
+                .filter(|&k| self.ahead[k].abs() >= LEVEL)
+                .map(|k| (k, leaves(k)))
+                .fold(
+                    (0, last),
+                    |first, next| {
+                        if next.1 < first.1 {
+                            next
+                        } else {
+                            first
+                        }
+                    },
+                );
+            if next > at {
+                let [x, y, z] = cell.map(|along| along as u32);
+                pass([at, next], LocalVoxelCoord::new(x, y, z));
+                at = next;
+            }
+            cell[axis] += self.ahead[axis].signum();
+            if !(f64::from(low[axis])..f64::from(high[axis])).contains(&cell[axis]) {
+                return;
+            }
+        }
+    }
+}
+
+/// Solid cells a line passes one after another, and the first one's kind.
+struct Run {
+    start: f64,
+    end: f64,
+    kind: u8,
+}
+
+/// The fine voxels along a line, the middle of voxel n at n + 1.
+struct Row<'a> {
+    kinds: &'a mut [u8],
+    stride: usize,
+    count: usize,
+}
+
+impl Row<'_> {
+    /// Makes the voxels solid whose middles are in a cell.
+    fn fill(&mut self, [start, end]: [f64; 2], kind: u8) {
+        let mut middle = start.ceil().max(1.0);
+        while middle < end && middle <= self.count as f64 {
+            self.kinds[(middle as usize - 1) * self.stride] = kind;
+            middle += 1.0;
+        }
+    }
+
+    /// Makes the voxel a run is in solid if none is whose middle it passes.
+    fn hold(&mut self, run: Run) {
+        let first = (run.start - STILL).ceil().max(1.0) as usize;
+        let last = (run.end + STILL).floor().min(self.count as f64) as usize;
+        if (first..=last).any(|middle| self.kinds[(middle - 1) * self.stride] != AIR) {
+            return;
+        }
+        let voxel = ((run.start + run.end) * 0.5 - 0.5).floor();
+        if (0.0..self.count as f64).contains(&voxel) {
+            self.kinds[voxel as usize * self.stride] = run.kind;
+        }
+    }
+}
+
 /// The fine voxels a body holds in a place, by kind.
 pub(super) struct Cast {
     min: [usize; 3],
@@ -181,8 +283,10 @@ pub(super) struct Cast {
 }
 
 impl Cast {
-    /// A fine voxel is solid if its middle is in a cell or a cell's middle is
-    /// in it, so that a wall holds however it is turned and however thin.
+    /// A fine voxel is solid if its middle is in a cell. Where cells lie between
+    /// two middles, on a line along any axis, the voxel they are in is solid as
+    /// well: air goes from middle to middle and so never through a cell, however
+    /// a wall is turned and however thin it is.
     pub(super) fn of(
         block: &Block,
         size: [usize; 3],
@@ -212,30 +316,50 @@ impl Cast {
         };
         // Cells along each axis from a place: the axes stand square.
         let long: f64 = stance.axes[0].iter().map(|part| part * part).sum();
-        let (first, end) = (occupied.min.to_array(), occupied.max.to_array());
-        for index in 0..cast.kinds.len() {
-            let at = cast.place_of(index);
-            let from = [0, 1, 2].map(|along| at[along] as f64 + 0.5 - stance.corner[along]);
-            let cell = stance.axes.map(|axis| {
-                let along: f64 = (0..3).map(|k| from[k] * axis[k]).sum();
-                (along / long).floor()
-            });
-            if (0..3).all(|k| (f64::from(first[k])..f64::from(end[k])).contains(&cell[k])) {
-                let [x, y, z] = cell.map(|along| along as u32);
-                cast.kinds[index] = kind_of(LocalVoxelCoord::new(x, y, z));
-            }
-        }
-        for z in first[2]..end[2] {
-            for y in first[1]..end[1] {
-                for x in first[0]..end[0] {
-                    let middle = stance.place([x, y, z].map(|along| f64::from(along) + 0.5));
-                    let Some(index) = cast.index_of(middle) else {
-                        continue;
-                    };
-                    if cast.kinds[index] == AIR {
-                        cast.kinds[index] = kind_of(LocalVoxelCoord::new(x, y, z));
+        let [wide, high, _] = cast.size;
+        let strides = [1, wide, wide * high];
+        for axis in 0..3 {
+            let [one, other] = [(axis + 1) % 3, (axis + 2) % 3];
+            let ahead = stance.axes.map(|to| to[axis] / long);
+            for line in 0..cast.size[one] * cast.size[other] {
+                let (a, b) = (line % cast.size[one], line / cast.size[one]);
+                let base = a * strides[one] + b * strides[other];
+                // From the middle before the line's first: voxel n's is at n + 1.
+                let mut from = [0, 1, 2].map(|along| min[along] as f64 + 0.5);
+                from[axis] -= 1.0;
+                from[one] += a as f64;
+                from[other] += b as f64;
+                let line = Line {
+                    from: (stance.axes).map(|to| {
+                        let part = |along| (from[along] - stance.corner[along]) * to[along];
+                        (0..3).map(part).sum::<f64>() / long
+                    }),
+                    ahead,
+                    length: (cast.size[axis] + 1) as f64,
+                };
+                let mut row = Row {
+                    kinds: &mut cast.kinds[base..],
+                    stride: strides[axis],
+                    count: cast.size[axis],
+                };
+                let mut run: Option<Run> = None;
+                line.walk(*occupied, |[start, end], cell| {
+                    let kind = kind_of(cell);
+                    if kind == AIR {
+                        return;
                     }
-                }
+                    if axis == 0 {
+                        row.fill([start, end], kind);
+                    }
+                    match &mut run {
+                        Some(run) if run.end == start => run.end = end,
+                        _ => {
+                            let next = Run { start, end, kind };
+                            run.replace(next).into_iter().for_each(|run| row.hold(run));
+                        }
+                    }
+                });
+                run.into_iter().for_each(|run| row.hold(run));
             }
         }
         Some(cast)
@@ -248,14 +372,6 @@ impl Cast {
             self.min[1] + index / wide % high,
             self.min[2] + index / (wide * high),
         ]
-    }
-
-    fn index_of(&self, at: [f64; 3]) -> Option<usize> {
-        let [x, y, z] = [0, 1, 2].map(|along| (at[along] - self.min[along] as f64).floor());
-        let [wide, high, deep] = self.size;
-        let within = |along: f64, size: usize| (0.0..size as f64).contains(&along);
-        (within(x, wide) && within(y, high) && within(z, deep))
-            .then(|| x as usize + wide * (y as usize + high * z as usize))
     }
 
     pub(super) fn bounds(&self) -> [[usize; 3]; 2] {

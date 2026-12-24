@@ -60,7 +60,9 @@ it stands in while it is still, that is while a support cell holds it, the
 solver has it asleep, or it has no Dynamics body. Cutting it is read as an edit
 of the voxels is. A body on the move is not there, and a loose one that water
 comes to is left for the water to float. Its cells count by the session's
-material slots.
+material slots. A wall of cells shuts what it stands in however thin it is and
+however it is turned. A hole of three fine voxels across in it is open; a
+smaller one may be read as shut.
 
 Material slots in `OpenSlots` count as air: grass, a grating. A place tells 255
 materials apart and takes those met after them for the last.

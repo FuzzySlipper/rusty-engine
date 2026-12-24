@@ -566,15 +566,19 @@ mod tests {
         let area = area([32, 16, 24], 1);
         let mut space = Space::new(area, BTreeSet::new());
         space.change(BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-        let centre = [16.3, 8.1, 12.4];
-        for cell in [0.4, 0.5, 0.8, 1.0, 1.5] {
-            for turn in [
-                [0.0, 0.0],
-                [0.3, 0.0],
-                [0.785, 0.0],
-                [0.5, 0.6],
-                [-0.7, 1.1],
-            ] {
+        // The last stands between two rows of middles.
+        for centre in [[16.3, 8.1, 12.4], [16.05, 8.0, 12.0]] {
+            for (cell, turn) in [0.4, 0.5, 0.8, 1.0, 1.5].into_iter().flat_map(|cell| {
+                [
+                    [0.0, 0.0],
+                    [0.3, 0.0],
+                    [0.785, 0.0],
+                    [0.5, 0.6],
+                    [-0.7, 1.1],
+                    [0.0, 0.6],
+                ]
+                .map(|turn| (cell, turn))
+            }) {
                 let body = plate(centre, turn, cell, area.fine());
                 let mut seen = BTreeMap::new();
                 let still = [(VoxelBodyId(7), true, &body)];
@@ -596,6 +600,95 @@ mod tests {
                 assert!(space.voxels.materials().iter().all(|kind| *kind == AIR));
             }
         }
+    }
+
+    /// Whether air leads from one side of a plate through `centre` to the other
+    /// in a box of `size`, by faces.
+    fn leaks(cast: &Cast, size: [usize; 3], centre: [f64; 3], normal: [f64; 3]) -> bool {
+        let far = |at: [usize; 3]| -> f64 {
+            (0..3)
+                .map(|k| (at[k] as f64 + 0.5 - centre[k]) * normal[k])
+                .sum()
+        };
+        let [low, high] = cast.bounds();
+        let air = |at: [usize; 3]| {
+            let within = (0..3).all(|k| (low[k]..high[k]).contains(&at[k]));
+            !within || cast.kind(at) == AIR
+        };
+        let index = |at: [usize; 3]| at[0] + size[0] * (at[1] + size[1] * at[2]);
+        let all = (0..size.iter().product::<usize>())
+            .map(|i| [i % size[0], i / size[0] % size[1], i / (size[0] * size[1])]);
+        let mut open: Vec<[usize; 3]> = all.filter(|&at| far(at) < -3.0).collect();
+        let mut met = vec![false; size.iter().product()];
+        open.iter().for_each(|&at| met[index(at)] = true);
+        while let Some(at) = open.pop() {
+            if far(at) > 3.0 {
+                return true;
+            }
+            for (axis, step) in [(0, 1), (1, 1), (2, 1), (0, -1), (1, -1), (2, -1)] {
+                let mut next = at;
+                next[axis] = at[axis].wrapping_add_signed(step);
+                if next[axis] < size[axis] && !met[index(next)] && air(next) {
+                    met[index(next)] = true;
+                    open.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_body_a_cell_thick_has_no_holes_wherever_it_stands() {
+        let area = area([16, 16, 16], 1);
+        let size = area.cells().map(|cells| cells * area.side);
+        let mut step = 0.0_f64;
+        // Spread evenly over what they are drawn from.
+        let mut draw = |ratio: f64, from: f64, to: f64| {
+            step += 1.0;
+            from + (to - from) * (step * ratio).fract()
+        };
+        let mut leaking = Vec::new();
+        let mut shut = Vec::new();
+        for round in 0..600 {
+            let cell = [0.25, 0.5, 0.8, 0.95, 1.0, 1.3][round % 6];
+            let centre = [0.754_877, 0.569_840, 0.430_159].map(|ratio| draw(ratio, 7.0, 9.0));
+            let turn = [0.618_033, 0.414_213].map(|ratio| match round % 5 {
+                0 => 0.0,
+                _ => draw(ratio, -1.6, 1.6),
+            });
+            let whole = plate(centre, turn, cell, area.fine());
+            let normal = whole.pose().to_world([1.0, 0.0, 0.0]) - whole.pose().translation;
+            let through = |body: &VoxelBody| {
+                let still = [(VoxelBodyId(7), true, body)];
+                let mut seen = BTreeMap::new();
+                let mut read = bodies::look(&mut seen, &area, [0.0; 3], &still, false, |_| false);
+                let block = read.remove(&7).flatten().unwrap();
+                let cast = Cast::of(&block, size, |_| 1).unwrap();
+                leaks(&cast, size, centre, normal.to_array())
+            };
+            if through(&whole) {
+                leaking.push((cell, centre, turn));
+            }
+            // A hole of three voxels across shot in its middle.
+            let wide = (44.0 / cell) as u32;
+            let hole = 1.5 / cell;
+            let far = |at: u32| (f64::from(at) + 0.5 - f64::from(wide) * 0.5).abs();
+            let cells: Vec<VoxelValue> = (0..wide * wide)
+                .map(|at| match far(at % wide).max(far(at / wide)) < hole {
+                    true => VoxelValue::Empty,
+                    false => VoxelValue::solid_raw(STONE),
+                })
+                .collect();
+            let dims = ChunkDims::new(1, wide, wide).unwrap();
+            let shot = VoxelBody::new(dims, cell * area.fine(), &cells).unwrap();
+            if !through(&shot.with_pose(whole.pose())) {
+                shut.push((cell, centre, turn));
+            }
+        }
+        let first = leaking.first();
+        assert!(leaking.is_empty(), "{} leak: {first:?}", leaking.len());
+        let first = shut.first();
+        assert!(shut.is_empty(), "{} stay shut: {first:?}", shut.len());
     }
 
     /// Smooth hills with a ball dug out of them, all of it so much deeper.
