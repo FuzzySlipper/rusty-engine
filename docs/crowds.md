@@ -150,8 +150,24 @@ product giving each figure its place and its clip:
 | 800 | 1.7 | 6.8 | 4.7 | 1.2 | 2.1 |
 | 1,600 | 3.3 | 13 | 8.5 | 2.0 | 4.4 |
 
-So 1,600 fit in 60 frames a second there, and the figures are the limit, not the
-walking: undrawn, the same 1,600 take an update of 4 ms.
+The figures are the limit there, not the walking: undrawn, the same 1,600 take an
+update of 4 ms.
+
+In a window of 2560x1369 on an RTX 3080 with a Ryzen 7 3700X, without waiting for the
+screen, the market keeps 60 frames a second with 1,200 walkers. The update comes from
+a run without a window; it runs beside the drawing, and so does the step:
+
+| Walkers | frames a second | step, on workers | update | drawing, on the processor | GPU |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 400 | 65 | 0.8 | 5 | 4 | 5 |
+| 800 | 65 | 1.4 | 10 | 8 | 5 |
+| 1,200 | 65 | 1.9 | 16 | 13 | 5 |
+| 1,600 | 55 | 2.7 | 22 | 17 | 6 |
+| 2,400 | 32 | 5.0 | – | 28 | 11 |
+
+The product's updates pace the window, so it draws no more than 65. The card had time
+to spare and ran below its full clock, so its times are upper bounds. Past 1,200 the
+processor is the limit, with the update and the drawing of each figure.
 
 `Read` gives the last step's time, what of it the update had to wait for, and how
 many walk, wait and thought.
