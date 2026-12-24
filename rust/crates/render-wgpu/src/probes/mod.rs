@@ -34,8 +34,8 @@
 //! slab: the ambient coefficient in colour and the vertical coefficient's
 //! luminance, so a fragment reads one texel instead of three), that the
 //! shader samples trilinearly at the surface offset along its normal, fading
-//! over the last cell before a missing brick. A change after a quiet while
-//! bakes at once; a scene that keeps changing once it has been still for
+//! over the last cell before a missing brick. A new volume, and a change after
+//! a quiet while, bake at once; a scene that keeps changing once it has been still for
 //! `DEBOUNCE`, or every `MAX_WAIT`.
 
 mod away;
@@ -117,6 +117,8 @@ const LIGHT_ROW: usize = 16;
 const TOGETHER: usize = if cfg!(test) { 3 } else { 8 };
 /// How long the render thread goes on taking bricks in a frame.
 const SHARE: Duration = Duration::from_micros(400);
+/// ... and while bricks of the box have no light yet.
+const OPENING_SHARE: Duration = Duration::from_millis(4);
 /// How wide cubes may be, in the probes' spacing, for light baked from them to
 /// be as good as from finer ones. From wider ones it leaks into rooms.
 const FINE: f32 = 0.2;
@@ -588,6 +590,7 @@ impl Run {
             bake::parallel(&mut found, |(column, bricks)| {
                 *bricks = survey::sheltered(scene, batch.lattice, *column);
             });
+            field.shelter(&found);
             let ms = ms(started);
             self.over = batch.work.bake.is_empty() && !field.frayed();
             return Some(Answer::Surveyed { found, ms });
@@ -599,6 +602,7 @@ impl Run {
                 bounces: batch.bounces,
                 rows: &batch.rows,
                 sky: &batch.sky,
+                opens: batch.work.opens,
             };
             let baked = bake_bricks(scene, &light, field, &bricks);
             self.baked.extend(bricks.into_iter().zip(baked));
@@ -705,7 +709,7 @@ pub(crate) struct ProbeVolume {
     /// The volume's number: a new one for another lattice or light.
     number: u32,
     schedule: Schedule,
-    /// Its first bake began, once the scene had been still.
+    /// Its first bake began.
     open: bool,
     /// Bricks far off that did not just change wait until then.
     rest: Option<Instant>,
@@ -854,6 +858,13 @@ impl ProbeVolume {
                 || (self.open && (volume.busy() || (rested && volume.waiting()))))
     }
 
+    /// Whether the volume's first bake is still to start, and may wait for
+    /// the light of the sky: with another, every brick bakes again.
+    pub fn opening(&self, now: Instant) -> bool {
+        let waits = |(first, _)| now.duration_since(first) < MAX_WAIT;
+        !self.open && self.schedule.dirty.is_some_and(waits)
+    }
+
     /// Whether the scene has changed since the last batch started.
     pub fn stale(&self, generation: u64) -> bool {
         self.baked_generation != generation
@@ -902,7 +913,10 @@ impl ProbeVolume {
                 self.job = None;
                 self.rest = None;
                 self.open = false;
-                self.schedule.changed = Some(now);
+                // It bakes at once, however the scene comes: until then its
+                // places have no light of their own.
+                self.schedule.dirty = None;
+                self.schedule.changed = None;
                 self.schedule.touch(now);
                 self.number = self.number.wrapping_add(1);
                 self.volume = Some(Volume::new(descriptor));
@@ -1099,11 +1113,13 @@ impl ProbeVolume {
     }
 
     /// Take finished bricks of the running batch and upload them, for about
-    /// [`SHARE`] of a frame; the next frame goes on. Returns whether the frame
+    /// [`SHARE`] of a frame or [`OPENING_SHARE`]; the next frame goes on. Returns whether the frame
     /// bind group must be rebuilt.
     pub fn poll(&mut self, gpu: &Gpu) -> bool {
         let started = Instant::now();
-        while started.elapsed() < SHARE {
+        let dark = (self.volume.as_ref()).is_some_and(|volume| volume.box_unlit() > 0);
+        let share = if dark { OPENING_SHARE } else { SHARE };
+        while started.elapsed() < share {
             let result = match &self.job {
                 Some(Job::Thread(results)) => match results.try_recv() {
                     Ok(result) => Some(result),
@@ -1469,6 +1485,10 @@ impl Renderer {
         let refined = std::mem::take(&mut parts.refined);
         if !self.probes.stale(self.scene_generation) {
             return false;
+        }
+        if !self.probes.open {
+            // Every brick is still to bake.
+            return true;
         }
         let parts = &self.tables.parts;
         let now: Vec<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();

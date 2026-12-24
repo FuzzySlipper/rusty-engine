@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Instant;
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use super::trace::{direct, fibonacci, Scene, Sky};
 use super::{BACKFACE_LIMIT, NORMAL_OFFSET, OPEN_SHARE, OPEN_SIDE, RAYS};
@@ -228,6 +228,13 @@ impl Field {
             bricks: reports,
             blocks,
         }
+    }
+
+    /// These sheltered places were found just now: what bakes next knows that
+    /// they are not in the open.
+    pub fn shelter(&mut self, found: &[(IVec2, Vec<IVec3>)]) {
+        let bricks = found.iter().flat_map(|(_, bricks)| bricks);
+        self.sheltered.extend(bricks.copied());
     }
 
     /// Whether bricks beside ones that went are to pack again.
@@ -564,6 +571,8 @@ pub(super) struct Light<'a> {
     pub bounces: u32,
     pub rows: &'a [f32],
     pub sky: &'a Sky,
+    /// The box has no light yet: more of the machine's threads bake.
+    pub opens: bool,
 }
 
 /// Bake `bricks`: trace every probe in them, relax the bounces against the
@@ -583,6 +592,7 @@ pub(super) fn bake_bricks(
         bounces,
         rows,
         sky,
+        opens,
     } = *light;
     let horizon = scene.horizon();
     let directions = fibonacci(RAYS);
@@ -620,7 +630,7 @@ pub(super) fn bake_bricks(
         let mut items: Vec<_> = (probes.iter_mut())
             .zip(records.chunks_mut(RAYS as usize))
             .collect();
-        parallel(&mut items, |(probe, records)| {
+        parallel_on(threads(opens), &mut items, |(probe, records)| {
             let origin = lattice.position(probe.place);
             if pass == 0 {
                 // Walls within a spacing along each axis, either face.
@@ -854,11 +864,24 @@ pub(crate) fn luminance_of(colour: Vec3) -> f32 {
 /// item as it ends one, so that none waits long for the last: a probe is
 /// about 0.1 ms of work, and the bricks of a volume are hundreds of ends.
 pub(super) fn parallel<T: Send>(items: &mut [T], work: impl Fn(&mut T) + Sync) {
+    parallel_on(threads(false), items, work);
+}
+
+/// How many threads bake: the others are the product's and the render
+/// thread's. While the box has no light yet, `opens`, more of them do.
+fn threads(opens: bool) -> usize {
     let available = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    // Leave cores to the product and the render thread.
-    let threads = (available / 2).max(1).min(items.len());
+    if opens {
+        available * 3 / 4
+    } else {
+        available / 2
+    }
+}
+
+fn parallel_on<T: Send>(threads: usize, items: &mut [T], work: impl Fn(&mut T) + Sync) {
+    let threads = threads.min(items.len());
     if threads <= 1 {
         // This thread can do it, and may be the only one there is.
         items.iter_mut().for_each(work);
@@ -981,6 +1004,16 @@ pub(super) mod tests {
             .collect();
         bricks.sort_by_key(|(brick, _): &([i32; 3], Vec<f32>)| *brick);
         bricks
+    }
+
+    /// The box bakes in the batch that looks around it for the first time.
+    #[test]
+    fn a_sheltered_place_just_found_is_not_in_the_open() {
+        let (column, brick) = (IVec2::new(3, 4), IVec3::new(3, 1, 4));
+        let mut field = Field::default();
+        assert!(matches!(field.source(brick), Source::Open));
+        field.shelter(&[(column, vec![brick])]);
+        assert!(matches!(field.source(brick), Source::Unbaked));
     }
 
     #[test]

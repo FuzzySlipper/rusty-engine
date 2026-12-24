@@ -908,7 +908,8 @@ impl Renderer {
                 self.probes.touch(now);
             }
             self.settle_sky(now, crate::probes::DRIFT_OVER);
-            if self.probes.due(now) {
+            let waits = self.probes.opening(now) && self.sky_light_unfinished();
+            if self.probes.due(now) && !waits {
                 self.probes.bakes_here(false);
                 if let Poll::Ready(Some(batch)) = self.probe_batch(now) {
                     self.probes.start(batch);

@@ -491,9 +491,11 @@ draws exactly as before.
   the direct light follows.
 - A change after a quiet quarter of a second bakes at once: a breach shows as
   soon as its bricks are done, from any distance. A scene that keeps changing
-  bakes once it has been still for that long, or every two seconds, and a new
-  volume once the scene is still, so a world built over many frames bakes
-  once. The box's bricks and what just changed go first, then new
+  bakes once it has been still for that long, or every two seconds. A new
+  volume's box bakes from the first frame on, as soon as the light of the sky is
+  built, so ask for it together with the scene: of a world that comes over many
+  frames it shows what there was, and follows as any scene that keeps
+  changing does. The box's bricks and what just changed go first, then new
   ones, the nearest first (`boxUnlit` counts the box's that have had no light
   yet: at 0 the first light is there, while a wood or a town around may go on
   for a while), then those far off that the sun or sky, or

@@ -2009,7 +2009,7 @@ impl Renderer {
 
     /// Request the indirect light volume, move the one there is, or with
     /// `None` drop it, as `EnvironmentOp::SetIndirectLight` does. A new one
-    /// bakes after the scene has been still for `probes::DEBOUNCE`.
+    /// bakes with the next frame, once the sky's light is built.
     pub fn set_indirect_light(&mut self, indirect_light: Option<IndirectLightDescriptor>) {
         let before = std::mem::replace(&mut self.tables.environment.indirect_light, indirect_light);
         self.tables.parts.light(indirect_light.is_some());

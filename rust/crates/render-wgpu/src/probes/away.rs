@@ -607,6 +607,8 @@ impl<'a> Read<'a> {
         Work {
             survey: (0..self.u32()).map(|_| self.column()).collect(),
             bake: self.places(),
+            // The worker has one thread.
+            opens: false,
             kept: (0..self.u32())
                 .map(|_| (self.place(), self.flag()))
                 .collect(),

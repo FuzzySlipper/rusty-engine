@@ -26,6 +26,9 @@ const AROUND_THE_WORLD: i64 = 1 << 28;
 /// The most bricks a batch bakes, which light each other. Each probe keeps
 /// the records of its rays until its batch is done.
 pub(super) const BAKED_TOGETHER: usize = 64;
+/// ... and while the box has bricks without any light: what the player waits
+/// for comes sooner in one batch than in several, one after the other.
+const OPENED_TOGETHER: usize = 256;
 /// The most columns of bricks a batch surveys.
 const SURVEYED_TOGETHER: usize = 1024;
 /// A brick bakes once more if this share of its rays met a sheltered place
@@ -71,6 +74,13 @@ pub(super) struct Kept {
     invalid: u32,
 }
 
+impl Kept {
+    /// Of the box, and without any light yet.
+    fn dark(&self) -> bool {
+        self.boxed && !self.baked
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Change {
     Everywhere,
@@ -83,6 +93,8 @@ pub(super) struct Work {
     /// Columns of bricks to look for sheltered places in.
     pub survey: Vec<IVec2>,
     pub bake: Vec<IVec3>,
+    /// Bricks of the box that have no light yet are among them.
+    pub opens: bool,
     /// Every brick there is, with whether it is sheltered.
     pub kept: Vec<(IVec3, bool)>,
     /// How many times as long as it took to rest after it.
@@ -397,9 +409,7 @@ impl Volume {
 
     /// Bricks of the box that have had no light yet.
     pub fn box_unlit(&self) -> u32 {
-        (self.bricks.values())
-            .filter(|kept| kept.boxed && !kept.baked)
-            .count() as u32
+        (self.bricks.values()).filter(|kept| kept.dark()).count() as u32
     }
 
     /// The next batch's work; `None` without any.
@@ -415,7 +425,11 @@ impl Volume {
         // once each column has been looked at.
         let unknown = survey.iter().any(|at| !self.columns.contains_key(at));
         let mut due: Vec<_> = (self.bricks.iter())
-            .filter_map(|(brick, kept)| Some((kept.due?, !kept.boxed, *brick)))
+            .filter_map(|(brick, kept)| {
+                let (turn, release) = kept.due?;
+                let turn = if kept.dark() { Turn::Now } else { turn };
+                Some(((turn, release), !kept.boxed, *brick))
+            })
             .filter(|((turn, _), ..)| *turn == Turn::Now || !unknown)
             .map(|((turn, release), outside, brick)| {
                 let far = (brick - middle).length_squared();
@@ -424,9 +438,16 @@ impl Volume {
             .collect();
         due.sort_unstable();
         let first = due.first().map(|(turn, ..)| *turn);
+        let opens =
+            (due.first()).is_some_and(|(.., brick)| self.bricks[&IVec3::from_array(*brick)].dark());
+        let most = if opens {
+            OPENED_TOGETHER
+        } else {
+            BAKED_TOGETHER
+        };
         let bake: Vec<IVec3> = (due.into_iter())
             .take_while(|(turn, ..)| Some(*turn) == first)
-            .take(BAKED_TOGETHER)
+            .take(most)
             .map(|(.., brick)| IVec3::from_array(brick))
             .collect();
         for brick in &bake {
@@ -444,6 +465,7 @@ impl Volume {
         (!survey.is_empty() || !bake.is_empty()).then(|| Work {
             survey,
             bake,
+            opens,
             kept: (self.bricks.iter())
                 .map(|(brick, kept)| (*brick, kept.sheltered))
                 .collect(),
@@ -546,9 +568,9 @@ pub(super) mod tests {
     fn ground() -> Volume {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [24.0, 4.0, 24.0]));
         let done = finish(&mut volume, |_| Vec::new());
-        // Nothing bakes until the last column was looked at.
+        // The box bakes once the columns nearest to it were looked at.
         assert_eq!(done[0].survey.len(), SURVEYED_TOGETHER);
-        assert!(done[0].bake.is_empty());
+        assert_eq!(done[0].bake.len(), 32);
         assert_eq!((volume.len(), baked(&done)), (4 * 2 * 4, 32));
         volume
     }
@@ -702,19 +724,19 @@ pub(super) mod tests {
     #[test]
     fn a_new_boxs_bricks_bake_before_the_shelter_around_it() {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [60.0, 4.0, 8.0]));
-        while let Some(work) = volume.take_work(1) {
+        let mut baked = Vec::new();
+        while volume.busy() {
+            let work = volume.take_work(1).expect("work");
             let found = (work.survey.iter()).map(|at| (*at, vec![at.extend(1).xzy()]));
             volume.surveyed(found.collect());
-            if work.bake.is_empty() {
-                continue;
-            }
-            assert!(work.rest == 0.0 && work.bake.len() == BAKED_TOGETHER);
             for brick in &work.bake {
                 volume.arrived(*brick, &Report::default());
             }
-            break;
+            baked.push((work.bake.len(), work.rest));
         }
-        assert_eq!((volume.box_unlit(), volume.pending_bricks()), (0, 1984));
+        // With the nearest columns; the others are looked at after it.
+        assert_eq!(baked, [(32, 0.0), (0, 0.0), (0, 0.0), (0, 0.0)]);
+        assert_eq!((volume.box_unlit(), volume.pending_bricks()), (0, 2016));
         assert!(!volume.busy() && volume.waiting());
     }
 
