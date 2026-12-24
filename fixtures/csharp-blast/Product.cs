@@ -212,7 +212,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         [
             .. things.People.Select(someone => $"{someone.Name}: {someone.Harm}, {someone.Worst.Peak:F0} Pa, {someone.Worst.Impulse:F0} Pa s, from {-someone.Worst.Direction:F1}, gust {someone.Worst.Gust:F0} m/s, at {engine.Dynamics.Read(new(someone.Body)).Transform.Translation:F1}"),
             Pressure("store", Plan.Store), Pressure("hall", Plan.Hall), Pressure("pantry", Plan.Pantry),
-            $"broke: {house.Broken}, {things.PieceCount} pieces, {house.Fallen} fell, door {(house.DoorStands ? "stands" : "gone")}, lamps {string.Join(' ', lit.Select(on => on ? "lit" : "out"))}, {engine.Fire.ReadBurning(house.Fire).Length} voxels of straw burn",
+            $"broke: {house.Broken}, {things.PieceCount} pieces, {house.Fallen} fell, door {(house.DoorStands ? "stands" : "gone")} at {things.Door.Translation:F1}, lamps {string.Join(' ', lit.Select(on => on ? "lit" : "out"))}, {engine.Fire.ReadBurning(house.Fire).Length} voxels of straw burn",
             $"smoke: {smoke.Smoke:F0} g, {smoke.SmokeVented:F0} gone out, {smoke.DrawnCells} cells drawn",
             $"blast: {all.Charges} charges, {all.Duds} duds, {all.Awake} cells of {all.CellSize:F2} m awake of {all.Cells}, {all.WorkMicroseconds / 1000.0:F0} ms in all, behind {all.PendingSeconds:F2} s, dropped {all.DroppedSeconds:F2} s, at rest {all.AtRest}, rate {rate}",
         ]);

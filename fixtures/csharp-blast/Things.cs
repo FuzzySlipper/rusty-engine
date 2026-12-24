@@ -38,7 +38,7 @@ internal sealed class Things : IDisposable
     public static readonly Vector3 PersonHalf = new(0.22f, 0.87f, 0.15f);
     private const float PersonMass = 75, DoorMass = 28, GrenadeRadius = 0.05f, GrenadeMass = 0.4f, Fuse = 2.2f, ThrowSpeed = 9;
     private const int MostPieces = 420, Longest = 6;
-    private const float PlankDensity = 450, BrickDensity = 1_700, SmallestSpin = 2, MostSpin = 14;
+    private const float PlankDensity = 450, BrickDensity = 1_700, SmallestSpin = 2, MostSpin = 14, DoorGap = 0.03f;
 
     private readonly IEngineContext engine;
     private readonly House house;
@@ -89,12 +89,13 @@ internal sealed class Things : IDisposable
         new DynamicsSphereBodyPropertiesConfig(new(from + along * 0.4f, Quaternion.Identity, Vector3.One), GrenadeRadius,
             Properties(GrenadeMass, along * ThrowSpeed, Vector3.Zero) with { AngularDamping = 2, Restitution = 0.35f, ContinuousCollision = true }))), Fuse));
 
-    /// <summary>Throws the pieces of what broke: the door whole, boards in planks, bricks in lumps. Glass and straw have none.</summary>
+    /// <summary>Throws the pieces of what broke: the door whole, boards in planks, bricks in lumps. Glass and straw have none.
+    /// The door has room in its frame and no spin of its own, or it would jam there.</summary>
     public void Scatter(ReadOnlySpan<BlastBreak> breaks)
     {
         Dictionary<VoxelAddress, BlastBreak> left = [];
         foreach (BlastBreak broken in breaks)
-            if (broken.Kind == BlastBreakKind.Solid) door = Box(broken.Position, Quaternion.Identity, Plan.Leaf.Half, DoorMass, broken.Velocity, Spin());
+            if (broken.Kind == BlastBreakKind.Solid) door = Box(broken.Position, Quaternion.Identity, Plan.Leaf.Half - new Vector3(0, DoorGap, DoorGap), DoorMass, broken.Velocity);
             else if (broken.Kind == BlastBreakKind.Voxel && (Stuff)broken.MaterialSlot is Stuff.Boards or Stuff.Roof or Stuff.Brick) left[broken.Address] = broken;
         foreach (VoxelAddress first in left.Keys.OrderBy(at => at.Y).ThenBy(at => at.Z).ThenBy(at => at.X).ToArray())
         {
