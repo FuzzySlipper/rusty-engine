@@ -102,8 +102,20 @@ thread of the Radeon's machine. The new meshes then add about 0.015 ms each and 
 to 0.5 ms to the frame, in a wall of 5,000 chunks. Larger chunks draw no faster, and
 an edit meshes more cells: 1.1 ms and 1.6 ms in chunks of 60.
 
+Relief costs more than small cells do, because its faces do not merge. A hall of
+28 × 28 m, flat and with plates, rivets, vents, pipes and beams built from cells, at
+1920×1080 with 4× MSAA; the shadows are those of four lamps, all drawn again in one
+frame:
+
+| Hall | Faces | Meshes | RTX 3080: view, shadows | Radeon 8060S: view, shadows |
+| --- | ---: | ---: | ---: | ---: |
+| Flat, 6.25 cm | 3,900 | 1 MB | 1.7 ms, 0.4 ms | 2.1 ms, 0.4 ms |
+| Relief, 6.25 cm | 143,000 | 31 MB | 2.5 ms, 0.9 ms | 3.9 ms, 2.3 ms |
+| Relief, 3.1 cm | 1,145,000 | 247 MB | 3.7 ms, 2.7 ms | 6.6 ms, 7.9 ms |
+
 Tracing the level instead, as `Volume` does a [voxel body](voxel-bodies.md#on-the-screen),
-costs the GPU about twice as much at each of these sizes and at 1.6 cm.
+costs the GPU about twice as much at each of these sizes and at 1.6 cm, and in halls
+with relief 1.4 to 3 times as much.
 
 ## Measuring
 
