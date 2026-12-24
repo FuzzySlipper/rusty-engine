@@ -17,6 +17,10 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const WORKGROUP: u32 = 8;
 pub(super) const PASS: &str = "ocean-rays";
 
+/// The least height waves are taken to reach over and under the mean surface,
+/// metres: a ray marches between the two, and still water has no waves.
+const LEAST_WAVES: f64 = 0.01;
+
 /// How closely rays look at the sea.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Closeness {
@@ -37,7 +41,7 @@ pub(crate) const REFERENCE: Closeness = Closeness {
 };
 
 /// Rows of `RaySea` in `ray_sea.wgsl`: its own, and four a dry volume.
-const OWN: usize = 5;
+const OWN: usize = 6;
 const ROWS: usize = OWN + 4 * DRY_VOLUMES;
 
 /// What a ray group binds.
@@ -91,6 +95,11 @@ pub(super) struct Told {
     pub deviation: f64,
     pub look: render_model::OceanLook,
     pub dry: Vec<[[f32; 4]; 4]>,
+    /// `Ocean.level.x`, `Ocean.coast` and the coast's samples each way, as the
+    /// drawn sea has them.
+    pub from_eye: f32,
+    pub coast: [f32; 4],
+    pub samples: [f32; 2],
 }
 
 pub(super) struct Rays {
@@ -176,13 +185,15 @@ impl Rays {
         rows[0] = with(told.eye, 1.0);
         rows[1] = [
             told.level,
-            (HIGHEST * told.deviation) as f32,
+            (HIGHEST * told.deviation).max(LEAST_WAVES) as f32,
             self.closeness.looks as f32,
             told.dry.len() as f32,
         ];
         rows[2] = with(look.water_color, look.foam_color[0]);
         rows[3] = with(look.absorption, look.foam_color[1]);
-        rows[4][0] = look.foam_color[2];
+        let [wide, long] = told.samples;
+        rows[4] = [look.foam_color[2], wide, long, told.from_eye];
+        rows[5] = told.coast;
         for (into, volume) in rows[OWN..].as_chunks_mut::<4>().0.iter_mut().zip(&told.dry) {
             *into = *volume;
         }

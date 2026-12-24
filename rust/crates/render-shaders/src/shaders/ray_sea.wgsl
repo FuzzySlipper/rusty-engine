@@ -6,7 +6,7 @@
 // with their distance from it. A ray going up, or one that starts in the
 // water, meets none.
 
-#import rusty::ocean::{OceanDryVolume, ocean_dry_holds, OCEAN_DRY_VOLUMES}
+#import rusty::ocean::{OceanDryVolume, ocean_dry_holds, OCEAN_DRY_VOLUMES, coast_samples, coast_sea}
 #import rusty::ray_sea_map::{sea_cell, SEA_LEVELS, SEA_NEAREST}
 #import rusty::view::sky_sampler
 
@@ -20,13 +20,18 @@ struct RaySea {
     water: vec4<f32>,
     // rgb: absorption per metre; w: foam's green.
     absorption: vec4<f32>,
-    // x: foam's blue.
+    // x: foam's blue; yz: the coast's samples each way; w: the mean surface's
+    // height from the camera.
     foam: vec4<f32>,
+    // `Ocean.coast`.
+    coast: vec4<f32>,
     dry: array<OceanDryVolume, OCEAN_DRY_VOLUMES>,
 };
 
 @group(4) @binding(21) var<storage, read> ray_sea: RaySea;
 @group(4) @binding(22) var ray_sea_map: texture_2d_array<f32>;
+// `ocean_coast`.
+@group(4) @binding(23) var ray_sea_coast: texture_2d<f32>;
 
 // Water nearer than this to a dry volume's sides is its hull's, metres.
 const SEA_PLANKS: f32 = 0.02;
@@ -49,12 +54,24 @@ fn sea_texel(offset: vec2<f32>, layer: u32) -> vec4<f32> {
     return textureSampleLevel(ray_sea_map, sky_sampler, uv, level + layer * SEA_LEVELS, 0.0);
 }
 
-// How far `start`, a place from the camera, stands over the sea there; far
-// where none is.
+// How far `start`, a place from the camera, stands over the waves there.
 fn over_sea(start: vec3<f32>) -> f32 {
-    let texel = sea_texel(start.xz, 0u);
-    let height = ray_sea.eye.y + start.y - ray_sea.level.x - texel.x;
-    return select(1e6, height, texel.w >= SEA_SHARE);
+    return ray_sea.eye.y + start.y - ray_sea.level.x - sea_texel(start.xz, 0u).x;
+}
+
+// Whether the water at `start`, a place from the camera, is the sea's: no
+// other's by the coast, and in no hull.
+fn is_sea(start: vec3<f32>) -> bool {
+    let shore = coast_samples(ray_sea_coast, ray_sea.coast, ray_sea.foam.yz, start.xz);
+    if coast_sea(shore, ray_sea.foam.w - ray_sea.coast.w) < SEA_SHARE {
+        return false;
+    }
+    for (var index = 0u; index < u32(ray_sea.level.w); index++) {
+        if ocean_dry_holds(ray_sea.dry[index], start, SEA_PLANKS) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // How far along `direction` from `origin` a ray meets the sea within
@@ -99,13 +116,7 @@ fn ray_sea_distance(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> f32 
                     under = there;
                 }
             }
-            let place = start + direction * at;
-            for (var index = 0u; index < u32(ray_sea.level.w); index++) {
-                if ocean_dry_holds(ray_sea.dry[index], place, SEA_PLANKS) {
-                    return -1.0;
-                }
-            }
-            return at;
+            return select(-1.0, at, is_sea(start + direction * at));
         }
         before = at;
         gap = under;

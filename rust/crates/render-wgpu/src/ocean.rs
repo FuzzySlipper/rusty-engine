@@ -383,6 +383,7 @@ impl Ocean {
         };
         if !same {
             self.bind_group = None;
+            self.rays_made += 1;
             self.coast = coast.map(|coast| CoastMap {
                 view: coast_map(gpu, coast),
                 bytes: 16 * (coast.width * coast.length) as u64,
@@ -603,12 +604,7 @@ impl Ocean {
             dry.len() as f32,
         ];
         if let Some(CoastMap { coast, .. }) = &self.coast {
-            rows[2] = [
-                ((place.x - coast.origin[0]) / coast.spacing) as f32,
-                ((place.z - coast.origin[1]) / coast.spacing) as f32,
-                (1.0 / coast.spacing) as f32,
-                (-place.y) as f32,
-            ];
+            rows[2] = coast_row(coast, place);
             rows[3][0] = coast.width as f32;
             rows[3][1] = coast.length as f32;
         }
@@ -722,9 +718,11 @@ impl Ocean {
         }
     }
 
-    /// What rays read of the sea, and which making of it this is.
-    pub fn ray_map(&self) -> Option<(u64, &SeaMap)> {
-        Some((self.rays_made, &self.rays.as_ref()?.map))
+    /// What rays read of the sea and of its coast, and which making of them
+    /// this is.
+    pub fn ray_map(&self) -> Option<(u64, &SeaMap, &wgpu::TextureView)> {
+        let coast = self.coast.as_ref().map_or(&self.open, |coast| &coast.view);
+        Some((self.rays_made, &self.rays.as_ref()?.map, coast))
     }
 
     /// The map the rays of `view` read, after `encode_view`.
@@ -741,6 +739,8 @@ impl Ocean {
         };
         let state = &sea.sea;
         let eye = view.eye.as_dvec3();
+        let place = eye - DVec3::from_array(sea.anchor);
+        let coast = self.coast.as_ref().map(|map| &map.coast);
         let told = Told {
             eye: view.eye.to_array(),
             level: (sea.anchor[1] + state.level(view.time)) as f32,
@@ -750,6 +750,9 @@ impl Ocean {
                 .into_iter()
                 .map(|(node, volume)| dry_rows(eye, node, volume))
                 .collect(),
+            from_eye: (state.level(view.time) - place.y) as f32,
+            coast: coast.map_or([0.0; 4], |coast| coast_row(coast, place)),
+            samples: coast.map_or([0.0; 2], |coast| [coast.width as f32, coast.length as f32]),
         };
         rays.encode(gpu, encoder, group, &told);
     }
@@ -1117,6 +1120,16 @@ fn inside(eye: Vec3, node: &Mat4, volume: &OceanDryVolumeDescriptor) -> bool {
     let width =
         (1.0 - (1.0 - end) * z * z) * (volume.floor + (1.0 - volume.floor) * (0.5 * y + 0.5));
     y.abs() <= 1.0 && z.abs() <= 1.0 && x.abs() <= width
+}
+
+/// `Ocean.coast` in `ocean.wgsl`, seen from `place` in the sea's coordinates.
+fn coast_row(coast: &Coast, place: DVec3) -> [f32; 4] {
+    [
+        ((place.x - coast.origin[0]) / coast.spacing) as f32,
+        ((place.z - coast.origin[1]) / coast.spacing) as f32,
+        (1.0 / coast.spacing) as f32,
+        (-place.y) as f32,
+    ]
 }
 
 fn coast_map(gpu: &Gpu, coast: &Coast) -> wgpu::TextureView {

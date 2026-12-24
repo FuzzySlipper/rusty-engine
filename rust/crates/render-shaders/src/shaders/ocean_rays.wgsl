@@ -2,7 +2,8 @@
 // one map around the camera, over the place each texel is, not over the water
 // at rest there, so a ray's march reads one texture. A level's texels are
 // twice as far apart as the last's, and hold the mean of what is finer than
-// they are (`rusty::ray_sea` reads them).
+// they are (`rusty::ray_sea` reads them). Whose the water is at a place they
+// do not say: a cut or a canal may be narrower than a texel.
 
 #import rusty::ocean::{
     OCEAN_BANDS,
@@ -74,6 +75,6 @@ fn cs_rays(@builtin(global_invocation_id) id: vec3<u32>) {
             ocean_foam_cover(crushed.y, crushed_hidden.y, 0.07)),
         ocean_wash(flat, shore.depth, shore.open, shore.depth),
     );
-    textureStore(made, id.xy, id.z, vec4<f32>(moved.y, normal.xz / normal.y, shore.sea));
+    textureStore(made, id.xy, id.z, vec4<f32>(moved.y, normal.xz / normal.y, 0.0));
     textureStore(made, id.xy, id.z + SEA_LEVELS, vec4<f32>(variance, clamp(foam, 0.0, 1.0), 0.0, 0.0));
 }

@@ -95,6 +95,47 @@ struct OceanShore {
     open: f32,
 };
 
+// The coast's samples at a place, and how much of it they cover: 0 for none.
+struct CoastSamples {
+    here: vec4<f32>,
+    mapped: f32,
+};
+
+// `samples` (as `ocean_coast`) at `flat`: `placed` is `Ocean.coast`, and
+// `counts` how many there are each way.
+fn coast_samples(samples: texture_2d<f32>, placed: vec4<f32>, counts: vec2<f32>, flat: vec2<f32>) -> CoastSamples {
+    if placed.z <= 0.0 {
+        return CoastSamples(vec4<f32>(0.0), 0.0);
+    }
+    let at = placed.xy + flat * placed.z;
+    let last = counts - 1.0;
+    let inside = clamp(at, vec2<f32>(0.0), last);
+    let out = abs(at - inside);
+    let mapped = max(1.0 - out.x, 0.0) * max(1.0 - out.y, 0.0);
+    if mapped <= 0.0 {
+        return CoastSamples(vec4<f32>(0.0), 0.0);
+    }
+    let low = min(floor(inside), max(last - 1.0, vec2<f32>(0.0)));
+    let t = inside - low;
+    let a = vec2<i32>(low);
+    let b = min(a + 1, vec2<i32>(last));
+    let here = mix(
+        mix(textureLoad(samples, a, 0), textureLoad(samples, vec2<i32>(b.x, a.y), 0), t.x),
+        mix(textureLoad(samples, vec2<i32>(a.x, b.y), 0), textureLoad(samples, b, 0), t.x),
+        t.y,
+    );
+    return CoastSamples(here, mapped);
+}
+
+// The share of the place that is the sea's, whose mean surface stands `level`
+// over the samples' height 0.
+fn coast_sea(found: CoastSamples, level: f32) -> f32 {
+    // A hollow the sea has not reached over its lowest pass has no sea
+    // (`Shore::sea`, `svc-ocean`).
+    let reached = level >= found.here.w || found.here.w - found.here.x < 0.001;
+    return mix(1.0, select(0.0, found.here.z, reached), found.mapped);
+}
+
 // `svc_ocean::Coast::calm` at `flat`.
 fn ocean_shore(flat: vec2<f32>) -> OceanShore {
     var shore: OceanShore;
@@ -102,32 +143,15 @@ fn ocean_shore(flat: vec2<f32>) -> OceanShore {
     shore.depth = ocean.level.z;
     shore.sea = 1.0;
     shore.open = 1.0;
-    if ocean.coast.z <= 0.0 {
+    let found = coast_samples(ocean_coast, ocean.coast, ocean.detail.xy, flat);
+    if found.mapped <= 0.0 {
         return shore;
     }
-    let at = ocean.coast.xy + flat * ocean.coast.z;
-    let last = ocean.detail.xy - 1.0;
-    let inside = clamp(at, vec2<f32>(0.0), last);
-    let out = abs(at - inside);
-    let mapped = max(1.0 - out.x, 0.0) * max(1.0 - out.y, 0.0);
-    if mapped <= 0.0 {
-        return shore;
-    }
-    let low = min(floor(inside), max(last - 1.0, vec2<f32>(0.0)));
-    let t = inside - low;
-    let a = vec2<i32>(low);
-    let b = min(a + 1, vec2<i32>(last));
-    let here = mix(
-        mix(textureLoad(ocean_coast, a, 0), textureLoad(ocean_coast, vec2<i32>(b.x, a.y), 0), t.x),
-        mix(textureLoad(ocean_coast, vec2<i32>(a.x, b.y), 0), textureLoad(ocean_coast, b, 0), t.x),
-        t.y,
-    );
+    let here = found.here;
+    let mapped = found.mapped;
     let open = ocean.level.z;
     shore.depth = mix(open, max(ocean.level.x - ocean.coast.w - here.x, 0.0), mapped);
-    // A hollow the sea has not reached over its lowest pass has no sea
-    // (`Shore::sea`, `svc-ocean`).
-    let reached = ocean.level.x - ocean.coast.w >= here.w || here.w - here.x < 0.001;
-    shore.sea = mix(1.0, select(0.0, here.z, reached), mapped);
+    shore.sea = coast_sea(found, ocean.level.x - ocean.coast.w);
     let shelter = clamp(here.y, 0.0, 1.0) * mapped;
     shore.open = (1.0 - shelter * (1.0 - ocean.bands[1].foam.w)) * shore.sea;
     for (var band = 0u; band < OCEAN_BANDS; band++) {

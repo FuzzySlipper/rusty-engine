@@ -534,12 +534,14 @@ fn first_surface(pixel: vec2<u32>) -> First {
     let distance = length(ray);
     let direction = ray / max(distance, 1e-6);
     // The sea is no part the view draws: its rays find it.
-    let water = ray_closest(params.camera.xyz, direction, select(distance, FAR, empty));
-    if water.in_sea {
-        first.met = true;
-        let found = resolve_bent(water, params.camera.xyz, direction);
-        first.vertex = vertex_of(found, direction, ray_start(water, found.position, water.t));
-        return first;
+    if ray_sea.eye.w > 0.0 {
+        let water = ray_closest(params.camera.xyz, direction, select(distance, FAR, empty));
+        if water.in_sea {
+            first.met = true;
+            let found = resolve_bent(water, params.camera.xyz, direction);
+            first.vertex = vertex_of(found, direction, ray_start(water, found.position, water.t));
+            return first;
+        }
     }
     if empty {
         return first;

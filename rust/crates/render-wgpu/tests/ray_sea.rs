@@ -147,16 +147,20 @@ fn calm_water_sends_back_what_fresnel_and_its_colour_say() {
     let Some(mut harness) = tracing(&gpu) else {
         return;
     };
-    harness.apply(vec![even_light(), sea(calm())]);
+    harness.apply(vec![even_light()]);
     let water = OceanLook::default();
     let bed = [0.9f32, 0.1, 0.1];
-    for pitch in [-90.0, -50.0] {
-        let deep = middle(&mut harness, &camera([0.0, 6.0, 0.0], 0.0, pitch));
-        let mirrored = mirrored_over_the_middle(pitch);
-        println!("{pitch}: {deep:?}, {mirrored} mirrored");
-        for (channel, seen) in deep.into_iter().enumerate() {
-            let wanted = mirrored + (1.0 - mirrored) * water.water_color[channel];
-            assert!((seen - wanted).abs() < 0.01, "{pitch}: {deep:?} {wanted}");
+    // Without wind or swell, and with a breath of wind.
+    for conditions in [SeaConditions::default(), calm()] {
+        harness.apply(vec![sea(conditions)]);
+        for pitch in [-90.0, -50.0] {
+            let deep = middle(&mut harness, &camera([0.0, 6.0, 0.0], 0.0, pitch));
+            let mirrored = mirrored_over_the_middle(pitch);
+            println!("{pitch}: {deep:?}, {mirrored} mirrored");
+            for (channel, seen) in deep.into_iter().enumerate() {
+                let wanted = mirrored + (1.0 - mirrored) * water.water_color[channel];
+                assert!((seen - wanted).abs() < 0.01, "{pitch}: {deep:?} {wanted}");
+            }
         }
     }
     harness.apply(coloured_mesh(
@@ -315,5 +319,101 @@ fn a_mirror_shows_the_sea_the_frame_does_not() {
     assert!(
         sea[2] > 2.0 * none[2] && sea[2] > 3.0 * sea[0],
         "{sea:?} {none:?}"
+    );
+}
+
+/// The coast says whose the water is however far from the camera a ray meets
+/// it: a dry cut 3 m wide 300 m off, where the map of the waves has texels of
+/// 4 m, shows its floor in a mirror, and a canal as wide shows the sea.
+#[test]
+fn a_cut_or_a_canal_narrower_than_the_map_is_met_as_the_coast_has_it() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return;
+    }
+    const SIZE: (u32, u32) = (1280, 720);
+    // Metres from the middle, and how far each side of it the strip goes.
+    const ACROSS: usize = 41;
+    const LONG: usize = 401;
+    const HALF: f32 = 1.0;
+    let middle = |strip: f32, beside: f32| {
+        let mut harness = Harness::on(
+            gpu.clone(),
+            RendererOptions {
+                default_world_lights: false,
+                settings: RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Off,
+                    ray_traced_reflections: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        harness.target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1, harness.renderer.samples());
+        let mut ops = coloured_mesh(
+            "mirror",
+            box_mesh([-40.0, 0.0, -6.1], [40.0, 60.0, -6.0], |_| 0),
+            [1.0; 4],
+        );
+        if let RenderDiff::DefineMaterial { material } = &mut ops[0] {
+            material.roughness = 0.0525;
+            material.metalness = 1.0;
+            material.screen_reflection = 0.4;
+        }
+        ops.push(instance(MIRROR, None, "mesh/mirror", Transform::IDENTITY));
+        // Too deep to be seen through the sea at so flat an angle.
+        ops.extend(coloured_mesh(
+            "bed",
+            box_mesh([-20.0, -11.0, 100.0], [20.0, -10.0, 900.0], |_| 0),
+            [0.9, 0.1, 0.1, 1.0],
+        ));
+        ops.push(instance(3, None, "mesh/bed", Transform::IDENTITY));
+        ops.push(directional([-0.3, -1.0, 0.2], false));
+        ops.push(sea(calm()));
+        let share = (0..ACROSS * LONG)
+            .map(|at| {
+                let x = (at % ACROSS) as f32 - (ACROSS / 2) as f32;
+                if x.abs() <= HALF {
+                    strip
+                } else {
+                    beside
+                }
+            })
+            .collect();
+        ops.push(environment(EnvironmentOp::SetOceanCoast {
+            coast: Some(Arc::new(Coast {
+                share,
+                ..Coast::new(
+                    [-((ACROSS / 2) as f64), 100.0],
+                    1.0,
+                    [ACROSS, LONG],
+                    vec![-40.0; ACROSS * LONG],
+                    vec![0.0; ACROSS * LONG],
+                )
+            })),
+        }));
+        harness.apply(ops);
+        // The mirror's middle shows what lies 300 m behind the eye.
+        let eye = camera([0.0, 30.0, 0.0], 0.0, -5.6);
+        harness.render(&eye);
+        let light = harness.world_light(&eye);
+        let mut sum = [0.0; 3];
+        for y in SIZE.1 / 2 - 4..SIZE.1 / 2 + 4 {
+            for x in SIZE.0 / 2 - 1..SIZE.0 / 2 + 1 {
+                for (sum, light) in sum.iter_mut().zip(light[(y * SIZE.0 + x) as usize]) {
+                    *sum += light;
+                }
+            }
+        }
+        sum
+    };
+    let red = |[r, g, _]: [f32; 3]| r > 4.0 * g;
+    let (cut, canal) = (middle(0.0, 1.0), middle(1.0, 0.0));
+    let (dry, open) = (middle(0.0, 0.0), middle(1.0, 1.0));
+    println!("a cut {cut:?}, a canal {canal:?}, no sea {dry:?}, no coast {open:?}");
+    assert!(red(dry) && red(cut), "a cut: {cut:?}, no sea: {dry:?}");
+    assert!(
+        !red(open) && !red(canal),
+        "a canal: {canal:?}, the sea: {open:?}"
     );
 }
