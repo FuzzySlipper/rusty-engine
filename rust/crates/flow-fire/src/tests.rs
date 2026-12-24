@@ -305,7 +305,7 @@ fn a_log_alone_goes_out_and_a_stack_burns_on() {
         let mut world = World::new(0.125, 9, move |[x, y, z]| {
             let logs = |along: i32| matches!(along, 0 | 1 | 3 | 4);
             let more = stack && logs(y) && logs(z);
-            let ends = stack && y == 2 && z < 5 && (x < 2 || x > 9);
+            let ends = stack && y == 2 && z < 5 && !(2..=9).contains(&x);
             match ((0..12).contains(&x) && y >= 0 && z >= 0, y) {
                 (_, ..0) => STONE,
                 (true, _) if (y < 2 && z < 2) || more || ends => TIMBER,
