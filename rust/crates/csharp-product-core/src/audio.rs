@@ -66,6 +66,32 @@ impl Acoustics {
         }
     }
 
+    /// Takes the player into an acoustic space or out of it. Before a call's
+    /// own sounds start, so that one of them behind a wall waits for what the
+    /// wall does to it; the space's reverb follows with the refresh, which is
+    /// then due.
+    fn stand<P: AcousticPlayer>(
+        &mut self,
+        player: &mut P,
+        inside: bool,
+        entities: &impl AudioEntityPositions,
+    ) {
+        if self.active == inside {
+            return;
+        }
+        self.active = inside;
+        self.refreshed = None;
+        if inside {
+            player.set_space_reverb(Some(SpaceReverb {
+                send: 0.0,
+                feedback: 0.0,
+            }));
+        } else {
+            player.clear_acoustics(entities);
+            self.listener = ListenerAcoustics::default();
+        }
+    }
+
     /// Hears the player's playing sounds through the named acoustic
     /// space's geometry, or clears what it did once none is named.
     fn follow<P: AcousticPlayer>(
@@ -75,15 +101,10 @@ impl Acoustics {
         listener: Option<[f32; 3]>,
         entities: &impl AudioEntityPositions,
     ) {
+        self.stand(player, space.is_some() && listener.is_some(), entities);
         let (Some(world), Some(listener)) = (space, listener) else {
-            if self.active {
-                player.clear_acoustics(entities);
-                self.active = false;
-                self.listener = ListenerAcoustics::default();
-            }
             return;
         };
-        self.active = true;
         world.air.focus(listener.map(f64::from));
         let now = self.clock.elapsed().as_secs_f64();
         let due = runtime_replay::ready("acoustics", || {
@@ -172,58 +193,6 @@ impl<P: AudioPlayer> AudioOutput<P> {
 
     pub fn player(&mut self) -> &mut P {
         &mut self.player
-    }
-
-    /// Plays a committed call's audio ops and removes them from its
-    /// publications, then follows the call's camera and entity changes.
-    pub fn realize(&mut self, services: &EngineServiceSet, outputs: &mut [RuntimePublication]) {
-        // World time this call admitted while the device held (a playtest
-        // inspection advance) moves the held sounds on, before the call's own
-        // new sounds start at its end.
-        let world_seconds = services.presentation_elapsed_seconds();
-        let advanced = world_seconds - std::mem::replace(&mut self.world_seconds, world_seconds);
-        if advanced > 0.0 && self.world.is_some_and(|time| time.suspended || time.held) {
-            self.player.advance_held(advanced);
-        }
-        for output in outputs.iter() {
-            if let RuntimePublication::ViewComposition(composition) = output {
-                self.follow_camera(composition);
-            }
-        }
-        for output in outputs.iter() {
-            if let RuntimePublication::Presentation(frame) = output {
-                self.follow_video(services, frame);
-            }
-        }
-        let entities = EngineEntities(services);
-        let ops = take_audio_ops(outputs);
-        if !ops.is_empty() {
-            self.player.apply(
-                &ops,
-                &|hash: &str| services.audio_clip_bytes(hash),
-                &entities,
-            );
-        }
-        self.player.refresh(&entities);
-    }
-
-    /// Replaces the realization with the committed baseline after the
-    /// realization owner was reset. Voices resume at their Engine cursors;
-    /// earlier one-shots are not replayed.
-    pub fn rebaseline(&mut self, services: &EngineServiceSet) {
-        let baseline = services.audio_snapshot_frame();
-        self.world_seconds = services.presentation_elapsed_seconds();
-        self.follow_camera(&services.view_composition());
-        self.player.reset();
-        // A fresh realization plays an active clip from its start, as the
-        // renderer shows it.
-        self.player.stop_soundtrack();
-        self.follow_video(services, &services.video_snapshot_frame());
-        self.player.apply(
-            &baseline.ops,
-            &|hash: &str| services.audio_clip_bytes(hash),
-            &EngineEntities(services),
-        );
     }
 
     /// Reports what the device finished or failed since the last call, and
@@ -334,6 +303,67 @@ impl<P: AudioPlayer> AudioOutput<P> {
 }
 
 impl<P: AcousticPlayer> AudioOutput<P> {
+    /// Plays a committed call's audio ops and removes them from its
+    /// publications, then follows the call's camera and entity changes.
+    pub fn realize(&mut self, services: &EngineServiceSet, outputs: &mut [RuntimePublication]) {
+        // World time this call admitted while the device held (a playtest
+        // inspection advance) moves the held sounds on, before the call's own
+        // new sounds start at its end.
+        let world_seconds = services.presentation_elapsed_seconds();
+        let advanced = world_seconds - std::mem::replace(&mut self.world_seconds, world_seconds);
+        if advanced > 0.0 && self.world.is_some_and(|time| time.suspended || time.held) {
+            self.player.advance_held(advanced);
+        }
+        for output in outputs.iter() {
+            if let RuntimePublication::ViewComposition(composition) = output {
+                self.follow_camera(composition);
+            }
+        }
+        for output in outputs.iter() {
+            if let RuntimePublication::Presentation(frame) = output {
+                self.follow_video(services, frame);
+            }
+        }
+        let entities = EngineEntities(services);
+        let ops = take_audio_ops(outputs);
+        if !ops.is_empty() {
+            self.stand(services);
+            self.player.apply(
+                &ops,
+                &|hash: &str| services.audio_clip_bytes(hash),
+                &entities,
+            );
+        }
+        self.player.refresh(&entities);
+    }
+
+    /// Replaces the realization with the committed baseline after the
+    /// realization owner was reset. Voices resume at their Engine cursors;
+    /// earlier one-shots are not replayed.
+    pub fn rebaseline(&mut self, services: &EngineServiceSet) {
+        let baseline = services.audio_snapshot_frame();
+        self.world_seconds = services.presentation_elapsed_seconds();
+        self.follow_camera(&services.view_composition());
+        self.player.reset();
+        // A fresh realization plays an active clip from its start, as the
+        // renderer shows it.
+        self.player.stop_soundtrack();
+        self.follow_video(services, &services.video_snapshot_frame());
+        self.stand(services);
+        self.player.apply(
+            &baseline.ops,
+            &|hash: &str| services.audio_clip_bytes(hash),
+            &EngineEntities(services),
+        );
+    }
+
+    /// The space the call left named is there before its sounds start.
+    fn stand(&mut self, services: &EngineServiceSet) {
+        let inside = self.listener.is_some() && services.audio_acoustic_space().is_some();
+        self.acoustics
+            .stand(&mut self.player, inside, &EngineEntities(services));
+    }
+
     /// Hears playing sounds through the acoustic space's geometry. Call
     /// after each [`AudioOutput::realize`], on a host that can start the
     /// thread that finds the ways through it.

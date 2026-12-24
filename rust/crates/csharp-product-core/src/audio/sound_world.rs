@@ -538,3 +538,72 @@ fn a_walk_behind_a_wall_is_heard_alike_without_the_air_graph() {
         }
     }
 }
+
+/// A shot in the very call that names the space, and one in the call that
+/// names it again a moment after it was left: behind the wall from its first
+/// frame (#12444).
+#[test]
+fn a_shot_in_the_call_that_enters_a_space_starts_behind_its_wall() {
+    let emitter = [17.0, 2.5, 13.0];
+    let listener = [7.0, 2.5, 13.0];
+    // Peaks of a shot in the first call, and in one that comes back.
+    let peaks = |scene: Arc<Scene>| {
+        let case = Case {
+            name: "shot",
+            scene,
+            emitter,
+            listener,
+            range: 40.0,
+            reverb_level: 0.0,
+        };
+        let clip = noise_wav();
+        let clips = move |hash: &str| (hash == NOISE).then(|| Arc::clone(&clip));
+        let mut realizer =
+            AudioRealizer::<OfflineBackend>::with_backend_settings(OfflineBackendSettings {
+                sample_rate: SAMPLE_RATE,
+            })
+            .unwrap();
+        realizer.set_listener_pose(listener, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        let keeper = AirKeeper::new(&case.scene);
+        let space = Some(AcousticWorld {
+            scene: Arc::clone(&case.scene),
+            air: keeper.reader(),
+            reverb_level: 0.0,
+        });
+        let mut acoustics = Acoustics::new();
+        [1, 2].map(|shot| {
+            acoustics.stand(&mut realizer, true, &NoEntityPositions);
+            let create = AudioProjectionOp::Create {
+                handle: AudioHandle::new(shot),
+                descriptor: descriptor(&case),
+            };
+            realizer.apply(&[audio_op(shot as u32, create)], &clips, &NoEntityPositions);
+            acoustics.follow(
+                &mut realizer,
+                space.clone(),
+                Some(listener),
+                &NoEntityPositions,
+            );
+            let heard = realizer.backend_mut().render(SAMPLE_RATE as usize / 20);
+            let destroy = AudioProjectionOp::Destroy {
+                handle: AudioHandle::new(shot),
+            };
+            realizer.apply(
+                &[audio_op(shot as u32 + 2, destroy)],
+                &clips,
+                &NoEntityPositions,
+            );
+            // Out of the space, and its sound has died away.
+            acoustics.follow(&mut realizer, None, Some(listener), &NoEntityPositions);
+            realizer.backend_mut().render(SAMPLE_RATE as usize / 20);
+            heard.iter().fold(0.0_f32, |peak, at| peak.max(at.abs()))
+        })
+    };
+    let (open, walled) = (peaks(open_hall()), peaks(walled_hall(None)));
+    for (open, walled) in open.into_iter().zip(walled) {
+        assert!(
+            open > 0.02 && walled < 0.25 * open,
+            "{walled} beside {open}"
+        );
+    }
+}
