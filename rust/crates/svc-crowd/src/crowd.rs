@@ -394,6 +394,8 @@ struct Escape {
     key: Key,
     ground: u64,
     leaps: bool,
+    /// Whether the danger comes over drops and jumps too.
+    comes: bool,
     from: u32,
     reach: f32,
     flight: Flight,
@@ -444,7 +446,8 @@ enum Ask {
     Field(u32),
     /// A field to grow as far as where the walker stands.
     Grow(u32),
-    Flight(Key, u32, f32),
+    /// From a danger, that may leap or not, in a cell, with metres to safety.
+    Flight(Key, bool, u32, f32),
 }
 
 #[derive(Clone, Copy)]
@@ -1541,15 +1544,19 @@ impl Crowd {
     ) {
         let ground = &*floor.ground;
         let at = flat(walker.at);
-        let (danger, key) = match from {
+        // What only happens at a point reaches as far as who flees it can go.
+        let (danger, key, comes) = match from {
             Danger::One(id) => match self.find(id) {
-                Ok(index) => (self.walkers[index].at, Some(Key::One(id))),
+                Ok(index) => {
+                    let who = &self.walkers[index];
+                    (who.at, Some(Key::One(id)), who.body.leaps)
+                }
                 Err(_) => {
                     thought.state = State::Stands;
                     return;
                 }
             },
-            Danger::At(point) => (point, None),
+            Danger::At(point) => (point, None, walker.body.leaps),
         };
         thought.state = State::Walks;
         let far = apart(at, flat(danger));
@@ -1580,6 +1587,7 @@ impl Crowd {
         let escape = self.escapes.iter().find(|escape| {
             escape.ground == floor.id
                 && escape.leaps == walker.body.leaps
+                && escape.comes == comes
                 && escape.key == key
                 && escape.reach >= reach * 0.99
         });
@@ -1587,7 +1595,7 @@ impl Crowd {
             apart(flat(ground.middle(escape.from)), flat(ground.middle(cell))) > 1.0
         });
         if moved {
-            thought.ask = Ask::Flight(key, cell, reach);
+            thought.ask = Ask::Flight(key, comes, cell, reach);
         }
         let mut door = Door::none(walker.cell);
         match escape {
@@ -1865,9 +1873,12 @@ impl Crowd {
                         wanted: vec![walker.cell],
                     });
                 }
-                Ask::Flight(key, from, reach) => {
+                Ask::Flight(key, comes, from, reach) => {
                     let had = self.escapes.iter_mut().find(|escape| {
-                        escape.ground == ground && escape.leaps == leaps && escape.key == key
+                        escape.ground == ground
+                            && escape.leaps == leaps
+                            && escape.comes == comes
+                            && escape.key == key
                     });
                     if let Some(escape) = had {
                         escape.used = clock;
@@ -1876,8 +1887,14 @@ impl Crowd {
                         }
                         let reach = escape.reach.max(reach);
                         if let Some(floor) = self.floors.iter().find(|floor| floor.id == ground) {
-                            escape.flight =
-                                Flight::new(&floor.ground, &floor.passages, from, reach, leaps);
+                            escape.flight = Flight::new(
+                                &floor.ground,
+                                &floor.passages,
+                                from,
+                                reach,
+                                leaps,
+                                comes,
+                            );
                             escape.from = from;
                             escape.reach = reach;
                         }
@@ -1887,9 +1904,17 @@ impl Crowd {
                             key,
                             ground,
                             leaps,
+                            comes,
                             from,
                             reach,
-                            flight: Flight::new(&floor.ground, &floor.passages, from, reach, leaps),
+                            flight: Flight::new(
+                                &floor.ground,
+                                &floor.passages,
+                                from,
+                                reach,
+                                leaps,
+                                comes,
+                            ),
                             used: clock,
                         });
                     }

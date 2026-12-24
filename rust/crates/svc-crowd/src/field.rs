@@ -1,7 +1,7 @@
 //! How far every cell is from a goal, grown outwards from it only as far as
 //! somebody asks and shared by all who go there.
 
-use crate::ground::{Ground, NONE};
+use crate::ground::{Ground, Leap, NONE};
 use crate::passage::Passages;
 
 /// Cells whose values lie together; the ground puts near cells near.
@@ -247,16 +247,18 @@ pub struct Flight {
 const DREAD: f32 = 6.0;
 
 impl Flight {
-    /// Safe is who the danger has `distance` metres to.
+    /// Safe is who the danger has `distance` metres to, over drops and jumps
+    /// if it `comes` over them; those who flee take them if they may.
     pub fn new(
         ground: &Ground,
         passages: &Passages,
         from: u32,
         distance: f32,
         leaps: bool,
+        comes: bool,
     ) -> Self {
         let reach = distance + 4.0 * ground.size();
-        let mut danger = Field::with_dread(ground, &[(from, 0.0)], true, leaps, 0.0);
+        let mut danger = Field::with_dread(ground, &[(from, 0.0)], true, comes, 0.0);
         danger.grow(ground, passages, &[], reach, usize::MAX);
         let mut seeds = Vec::new();
         for (page, at) in danger.pages.iter().enumerate() {
@@ -266,9 +268,16 @@ impl Flight {
             for within in 0..PAGE {
                 let value = danger.values[*at as usize * PAGE + within];
                 if value.is_finite() {
+                    let cell = (page * PAGE + within) as u32;
                     let short = (distance - value).max(0.0);
                     let corner = if short > 0.0 { distance * 3.0 } else { 0.0 };
-                    seeds.push(((page * PAGE + within) as u32, corner + short * 1.2));
+                    seeds.push((cell, corner + short * 1.2));
+                    if leaps && !comes {
+                        // Down where it does not come is safe.
+                        let beyond = |leap: &Leap| danger.value(leap.to) == f32::INFINITY;
+                        let down = ground.leaps_from(cell).map(|(_, leap)| leap);
+                        seeds.extend(down.filter(beyond).map(|leap| (leap.to, 0.0)));
+                    }
                 }
             }
         }
@@ -349,7 +358,7 @@ mod tests {
         let ground = plan(0.5, 60, 60, |x, z| x == 20 && z != 12);
         let passages = Passages::none(&ground);
         let cell = |x: f32, z: f32| ground.nearest([x, 0.0, z], 0.0, 1.0).unwrap();
-        let flight = Flight::new(&ground, &passages, cell(2.0, 20.0), 20.0, false);
+        let flight = Flight::new(&ground, &passages, cell(2.0, 20.0), 20.0, false, false);
         let mut at = cell(5.0, 12.0);
         for _ in 0..200 {
             match flight.away().down(at, &ground, &passages) {

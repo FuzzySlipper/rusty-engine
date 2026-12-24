@@ -41,7 +41,10 @@ internal sealed class Scenes : IDisposable
     private int leg;
 
     private static readonly Vector3[] CartWay = [new(17.5f, 0, -11.5f), new(17.5f, 0, 11.5f), new(-15.5f, 0, 11.5f), new(-15.5f, 0, -11.5f)];
-    private static readonly Vector3[] BeastWay = [new(-5, 0, 3), new(-33, Town.TerraceHeight, 6), new(-31, Town.TerraceHeight, -5), new(12, 0, -11), new(18, 0, 10), new(-8, 0, 12), new(-15, 0, -3), new(3, 0, -4)];
+    /// <summary>Seconds after which the bull tears itself loose, and leaves.</summary>
+    private const float Loose = 6, Leaves = 60;
+    private static readonly Vector3 Tether = new(-34, Town.TerraceHeight, -10);
+    private static readonly Vector3[] BeastWay = [new(-24, Town.TerraceHeight, -3), new(-33, Town.TerraceHeight, 6), new(-26, Town.TerraceHeight, -7), new(-5, 0, 3), new(12, 0, -11), new(18, 0, 10), new(-8, 0, 12), new(-15, 0, -3), new(3, 0, -4)];
     private static readonly Vector3[] March = [new(0, 0, 22), new(0, 0, 11.5f), new(18, 0, 11.5f), new(18, 0, -12), new(-16, 0, -12), new(-16, 0, 11.5f), new(-1, 0, 11.5f), new(0, 0, 24), new(-13, 0, 40), new(13, 0, 54)];
 
     public Scenes(IEngineContext engine, Town town)
@@ -96,7 +99,13 @@ internal sealed class Scenes : IDisposable
                 break;
             default:
                 for (int index = 0; index < count; index++) people[Add(Townsman(), Anywhere())].Busy = random.NextSingle() * 6;
-                if (scene == "panic") break;
+                if (scene == "panic")
+                {
+                    // Tethered in a corner of the terrace until it tears itself loose.
+                    roles[Beast] = new(null, 1);
+                    changed.Add(new CrowdBody(Beast, Tether, MathF.PI) with { Radius = 0.7f, Height = 1.5f, Speed = BeastSpeed, Weight = 10 });
+                    break;
+                }
                 roles[Cart] = new(null, 1);
                 CartPlace = (CartWay[0], MathF.PI);
                 changed.Add(new CrowdBody(Cart, CartWay[0]) with { Radius = CartHalfWidth, Length = CartLength, Height = 1.8f, Weight = 20, Mover = CrowdMover.Product });
@@ -155,7 +164,7 @@ internal sealed class Scenes : IDisposable
         if (Scene is "market") Drive(passed);
         if (Scene is "panic") Hunt();
         if (Scene is "company") Lead();
-        Vector3? beast = BeastPlace?.At;
+        Vector3? beast = Scene != "panic" || seconds < Loose ? null : BeastPlace?.At;
         foreach (CrowdWalker walker in Walkers.Span)
         {
             if (!people.TryGetValue(walker.Id, out Person? person)) continue;
@@ -242,17 +251,8 @@ internal sealed class Scenes : IDisposable
 
     private void Hunt()
     {
-        const float comes = 6, leaves = 60;
-        if (seconds >= comes && !roles.ContainsKey(Beast) && seconds < leaves)
-        {
-            roles[Beast] = new(null, 1);
-            changed.Add(new CrowdBody(Beast, new(0, 0, 24)) with { Radius = 0.7f, Height = 1.5f, Speed = BeastSpeed, Weight = 10 });
-            leg = 0;
-            goals.Add(CrowdGoal.Go(Beast, BeastWay[0], 1));
-            return;
-        }
-        if (Walkers.Find(Beast) is not CrowdWalker beast || beast.State != CrowdState.Stands) return;
-        if (seconds > leaves)
+        if (seconds < Loose || Walkers.Find(Beast) is not CrowdWalker beast || beast.State != CrowdState.Stands) return;
+        if (seconds > Leaves)
         {
             if (beast.Position.Z > 45)
             {
@@ -262,8 +262,8 @@ internal sealed class Scenes : IDisposable
             else goals.Add(CrowdGoal.Go(Beast, new(0, 0, 50), 2));
             return;
         }
-        leg = (leg + 1) % BeastWay.Length;
         goals.Add(CrowdGoal.Go(Beast, BeastWay[leg], 1));
+        leg = (leg + 1) % BeastWay.Length;
     }
 
     private void Company(int count)

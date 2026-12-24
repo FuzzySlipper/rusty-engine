@@ -2,8 +2,8 @@
 
 Hundreds of people in one small town with [`engine.Crowd`](../../docs/crowds.md): a
 market where an ox draws a wagon past the stalls, a jam at a hall's only door, a bull
-that gets loose in the crowd, up onto the terrace, where those in a hurry drop off its
-edge, and a company that marches through all of them.
+that tears loose on the terrace, where those who flee drop off the edge and it has to go
+round by the stairs, and a company that marches through all of them.
 
 ```sh
 rusty demo crowds

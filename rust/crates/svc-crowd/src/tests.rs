@@ -488,6 +488,52 @@ fn a_panic_drops_off_the_terrace_and_the_calm_take_the_stairs() {
 }
 
 #[test]
+fn who_flees_drops_to_where_a_bull_has_to_go_round() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(terrace()));
+    let bull = Body {
+        radius: 0.6,
+        speed: 3.0,
+        ..Body::default()
+    };
+    crowd.set(0, bull, [0.8, 2.0, 2.0], 0.0);
+    crowd.set_goal(0, go(9.0, 2.0));
+    let body = Body {
+        leaps: true,
+        speed: 3.0,
+        ..Body::default()
+    };
+    for id in 1..31 {
+        let at = [
+            2.5 + (id % 8) as f32 * 0.8,
+            2.0,
+            0.5 + (id / 8) as f32 * 0.8,
+        ];
+        crowd.set(id, body, at, 0.0);
+        let flee = Goal::Flee {
+            from: Danger::One(0),
+            distance: 9.0,
+        };
+        crowd.set_goal(id, flee);
+    }
+    let mut dropped = [false; 31];
+    let mut down = None;
+    for step in 0..60 * 12 {
+        crowd.step(DT, &Alone);
+        for walker in crowd.read() {
+            dropped[walker.id as usize] |= walker.state == State::Leaps;
+        }
+        if down.is_none() && crowd.read().skip(1).all(|walker| walker.at[1] < 0.1) {
+            down = Some(step as f32 * DT);
+        }
+    }
+    let dropped = dropped.iter().filter(|dropped| **dropped).count();
+    println!("{dropped} of 30 dropped, all down after {down:?}");
+    assert!(dropped >= 25, "{dropped}");
+    assert!(down.is_some());
+}
+
+#[test]
 fn a_jump_goes_up_a_ledge_and_over_a_gap() {
     // Up half a metre on the right, and a ditch two cells wide on the left.
     let row = "00000000##000000002222222222";

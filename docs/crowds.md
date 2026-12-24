@@ -61,7 +61,7 @@ A **goal** stays until another is set:
 | `Stand` | Stays, steps aside for who cannot get by, and comes back. |
 | `Go`, `GoAndFace` | Goes to a point, or as near as those who were first leave room. |
 | `Follow` | Keeps a place so far behind and beside another, along the way that one went. Rows and files of these are a company. They draw in where the way is narrow. |
-| `Flee` | Goes where another body, or a point, has at least so many metres to come, past the danger if it must rather than into a corner. |
+| `Flee` | Goes where another body, or a point, has at least so many metres to come, past the danger if it must rather than into a corner. A body it flees comes over drops and jumps only if it has `Leaps` itself, so who has them gets away from who has not. |
 
 What a goal means stays the product's: who is afraid of what and until when, who
 follows whom, whether somebody talks at a stall.
