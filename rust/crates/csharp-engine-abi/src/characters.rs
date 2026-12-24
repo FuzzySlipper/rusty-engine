@@ -152,7 +152,8 @@ pub struct NativeCharacterBodyRequest {
     /// soft-capable garment stays in the body and may be moved as cloth by
     /// the renderer where its garment solving is on
     /// (`RendererSettings`): one character's at a time, the one nearest the
-    /// camera. Elsewhere it follows the skeleton as it would without.
+    /// camera, and two garments of it, the inmost. Elsewhere it follows the
+    /// skeleton as it would without.
     pub solved_slots: NativeUtf8Slice,
 }
 

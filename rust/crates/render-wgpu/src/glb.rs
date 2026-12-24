@@ -50,6 +50,14 @@ pub struct GlbPrimitive {
     pub outside: Option<Vec<f32>>,
 }
 
+/// A skinned primitive with vertices that are loose (`GlbPrimitive::held`).
+pub struct GlbGarment {
+    /// Its GLB node, and the primitive in the node's mesh.
+    pub key: (u32, u32),
+    /// Its material's name, or its node's.
+    pub name: String,
+}
+
 /// Four more joints a vertex, by skin joint, and their weights.
 pub struct SecondInfluences {
     pub joints: Vec<[u16; 4]>,
@@ -302,8 +310,8 @@ pub struct GlbModel {
     /// The morph targets an instance's weights name, in weight order
     /// (`animation_pose::morph_targets`).
     pub morph_targets: Vec<String>,
-    /// Whether any primitive is a garment (`GlbPrimitive::held`).
-    pub garments: bool,
+    /// The primitives that are garments, in the order they are drawn.
+    pub garments: Vec<GlbGarment>,
     /// The nodes whose parent link closed a cycle and was cut as the
     /// document decoded (`animation_pose::decode_nodes`), to report.
     pub cut_parents: Vec<usize>,
@@ -648,7 +656,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         }
     }
 
-    let garments = (meshes.iter().flatten()).any(|primitive| primitive.held.is_some());
+    let garments = garments(document, &nodes, &order, &meshes);
     Ok(GlbModel {
         nodes,
         order,
@@ -662,6 +670,35 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         cut_parents,
         garments,
     })
+}
+
+/// The document's garments, each by where it is drawn.
+fn garments(
+    document: &gltf::Document,
+    nodes: &[GlbNode],
+    order: &[usize],
+    meshes: &[Vec<GlbPrimitive>],
+) -> Vec<GlbGarment> {
+    let materials: Vec<Option<&str>> = document.materials().map(|one| one.name()).collect();
+    let mut garments = Vec::new();
+    for &node in order {
+        let row = &nodes[node];
+        let (Some(mesh), Some(_)) = (row.mesh, row.skin) else {
+            continue;
+        };
+        for (index, primitive) in meshes[mesh].iter().enumerate() {
+            if primitive.held.is_some() {
+                let material = primitive.material.and_then(|at| *materials.get(at)?);
+                garments.push(GlbGarment {
+                    key: (node as u32, index as u32),
+                    name: (material.or(row.name.as_deref()))
+                        .unwrap_or("unnamed")
+                        .to_owned(),
+                });
+            }
+        }
+    }
+    garments
 }
 
 /// Each card atlas's levels, and its albedo atlas's, for the smallest

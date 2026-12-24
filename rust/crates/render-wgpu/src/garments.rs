@@ -71,6 +71,10 @@ const FAR: f32 = 15.0;
 /// How much nearer another must be to take the solving over.
 const NEARER: f32 = 0.8;
 
+/// How many garments of the character are solved: the first the GLB lists,
+/// which are the inmost. Each costs about as much as the next.
+const MOST_GARMENTS: usize = 2;
+
 /// The longest substep the solver holds together at, and how many a frame
 /// has at most. A frame longer than `MOST_SECONDS` solves only so much: the
 /// cloth falls a little behind rather than apart.
@@ -84,7 +88,7 @@ const MOST_SECONDS: f64 = 1.0 / 30.0;
 const PAUSE_SECONDS: f64 = 0.5;
 const ITERATIONS: u32 = 5;
 /// A character that goes farther than this in a frame, and faster, was
-/// placed elsewhere (or the world's origin was): its cloth goes along.
+/// placed elsewhere (or the world's origin was): its cloth starts again.
 const LEAP_METRES: f32 = 1.0;
 const LEAP_SPEED: f32 = 60.0;
 /// How far loose cloth is taken to reach beyond its posed bounds, in metres.
@@ -202,6 +206,9 @@ pub struct GarmentReadout {
     pub character: RenderHandle,
     /// How many garments it has.
     pub garments: usize,
+    /// Those that follow the pose even when the others are solved: it has
+    /// more than are solved of one character.
+    pub over_limit: Vec<String>,
     pub drawn: GarmentsDrawn,
 }
 
@@ -217,6 +224,8 @@ pub enum GarmentsDrawn {
     AnotherNearer,
     /// It is far from the camera or hidden.
     Far,
+    /// A piece of it is severed.
+    Severed,
 }
 
 impl GarmentsDrawn {
@@ -227,6 +236,7 @@ impl GarmentsDrawn {
             Self::Preparing => "preparing",
             Self::AnotherNearer => "anotherNearer",
             Self::Far => "far",
+            Self::Severed => "severed",
         }
     }
 }
@@ -242,23 +252,6 @@ fn refusal(gpu: &Gpu, in_software: bool) -> Option<SettingRefusal> {
     } else {
         None
     }
-}
-
-/// A model's garments: its skinned primitives with vertices that are not
-/// held.
-fn garments_of(model: &GlbModel) -> impl Iterator<Item = (u32, u32)> + '_ {
-    model.order.iter().flat_map(move |&node| {
-        let row = &model.nodes[node];
-        let primitives = match (row.mesh, row.skin) {
-            (Some(mesh), Some(_)) => model.meshes[mesh].as_slice(),
-            _ => &[],
-        };
-        primitives
-            .iter()
-            .enumerate()
-            .filter(|(_, primitive)| primitive.held.is_some())
-            .map(move |(primitive, _)| (node as u32, primitive as u32))
-    })
 }
 
 impl Renderer {
@@ -292,15 +285,17 @@ impl Renderer {
         let mut characters: Vec<GarmentReadout> = self
             .tables
             .animated
-            .keys()
-            .filter_map(|&character| {
+            .iter()
+            .filter_map(|(&character, instance)| {
                 let model = self.animated_model(character)?;
-                if !model.garments {
+                if model.garments.is_empty() {
                     return None;
                 }
                 let garments = &self.garments;
                 let drawn = if !on {
                     GarmentsDrawn::Off
+                } else if instance.cut() {
+                    GarmentsDrawn::Severed
                 } else if garments.wearer() == Some(character) {
                     GarmentsDrawn::Solved
                 } else if garments.making.as_ref().map(|making| making.character) == Some(character)
@@ -313,7 +308,10 @@ impl Renderer {
                 };
                 Some(GarmentReadout {
                     character,
-                    garments: garments_of(&model).count(),
+                    garments: model.garments.len(),
+                    over_limit: (model.garments.iter().skip(MOST_GARMENTS))
+                        .map(|garment| garment.name.clone())
+                        .collect(),
                     drawn,
                 })
             })
@@ -363,7 +361,7 @@ impl Renderer {
         if on {
             for (&character, instance) in &self.tables.animated {
                 let garments = (self.tables.animated_assets.get(instance.slot))
-                    .is_some_and(|asset| asset.model.garments);
+                    .is_some_and(|asset| !asset.model.garments.is_empty());
                 if !garments || instance.cut() {
                     continue;
                 }
@@ -443,9 +441,13 @@ impl Renderer {
     /// it skinned again when time has gone on, though its pose is held.
     pub(crate) fn ready_garments(&mut self) {
         self.choose_wearer();
-        let Some(worn) = &self.garments.worn else {
+        let Some(worn) = &mut self.garments.worn else {
             return;
         };
+        // Another shot: it starts again from the pose.
+        if self.composition.cut {
+            worn.anchor = None;
+        }
         if self.presentation_time != self.garments.solved_at || worn.anchor.is_none() {
             if let Some(instance) = self.tables.animated.get_mut(&worn.character) {
                 instance.mark_pose_pending();
@@ -631,7 +633,10 @@ impl Wardrobe {
             };
             for (index, primitive) in model.meshes[mesh].iter().enumerate() {
                 let key = (node as u32, index as u32);
-                if let Some(held) = &primitive.held {
+                let solved =
+                    (model.garments.iter().take(MOST_GARMENTS)).any(|garment| garment.key == key);
+                let held = primitive.held.as_ref().filter(|_| solved);
+                if let Some(held) = held {
                     let mesh =
                         GarmentMesh::weld(&primitive.positions, size, &primitive.indices, held);
                     words.garment(&mesh);
@@ -648,8 +653,7 @@ impl Wardrobe {
                 // Of a garment, what follows the pose.
                 let rests = |vertex: &u32| {
                     let vertex = *vertex as usize;
-                    outside[vertex] >= 0.5
-                        && (primitive.held.as_ref()).is_none_or(|held| held[vertex] >= mesh::HELD)
+                    outside[vertex] >= 0.5 && held.is_none_or(|held| held[vertex] >= mesh::HELD)
                 };
                 let triangles: Vec<u32> = primitive
                     .indices
@@ -839,13 +843,13 @@ impl Wardrobe {
         let (Some(garments), Some(bodies)) = (garments, bodies) else {
             return;
         };
-        let again = self.anchor.is_none();
         let place = node.world.w_axis.truncate();
         let gone = place - self.anchor.unwrap_or(place);
         let leapt = gone.length() > LEAP_METRES
             && f64::from(gone.length()) > f64::from(LEAP_SPEED) * seconds;
+        let again = self.anchor.is_none() || leapt;
         // What the last frame's positions move by, from the new anchor.
-        let shift = if leapt { Vec3::ZERO } else { -gone };
+        let shift = -gone;
         self.anchor = Some(place);
         let solves = again || seconds > 0.0;
         if solves {

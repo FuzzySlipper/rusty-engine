@@ -132,9 +132,15 @@ export type ProductHostGarmentStatistics = {
 character: number, garments: number, 
 /**
  * `solved`, or why they follow the skeleton: `off` (the setting, or
- * `settings.refused` says why), `preparing`, `anotherNearer` or `far`.
+ * `settings.refused` says why), `preparing`, `anotherNearer`, `far` or
+ * `severed`.
  */
-drawn: string, };
+drawn: string, 
+/**
+ * The garments that follow the skeleton even when the others are solved,
+ * by material: it wears more than are solved of one character.
+ */
+overLimit: Array<string>, };
 
 /**
  * The GPU visibility of the last view pass.

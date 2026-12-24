@@ -249,7 +249,8 @@ retired with the bundle once they are gone.
 **Solved garments.** `SolvedSlots` lists slots the same way, and leaves the
 garment in the body: where the player or the product has turned
 [garment solving](garments.md) on, the renderer moves it as cloth on the
-nearest character, and elsewhere it follows the skeleton as it would without.
+nearest character, two garments at most, and elsewhere it follows the skeleton
+as it would without.
 There is nothing to step, attach or dispose. The body states how far each
 vertex is held and which of its triangles are outermost, so its mesh is a
 little larger. A slot is soft or solved, not both.

@@ -3,6 +3,7 @@
 
 mod support;
 
+use render_host_contracts::{RendererCameraInterpolation, RendererCameraMotion};
 use render_model::*;
 use render_wgpu::{GarmentsDrawn, RendererOptions};
 use serde_json::json;
@@ -16,6 +17,12 @@ const STEP: f64 = 1.0 / 60.0;
 /// legs, all of it outermost, and a skirt around it from 1 m down to 0.4,
 /// whose first two rows of vertices are held.
 fn skirted() -> Vec<u8> {
+    wearing(0)
+}
+
+/// The same with `under` shorter green skirts listed before it and worn
+/// under it.
+fn wearing(under: usize) -> Vec<u8> {
     let ring = |radius: f32, y: f32, around: usize| {
         (0..around).map(move |at| {
             let turn = at as f32 / around as f32 * std::f32::consts::TAU;
@@ -44,7 +51,8 @@ fn skirted() -> Vec<u8> {
         (vertices, indices)
     };
     let pillar = tube(8, &|down| (0.12, 1.1 - 1.1 * down));
-    let skirt = tube(DOWN, &|down| (0.13 + 0.09 * down, 1.0 - 0.6 * down));
+    let skirt =
+        |out: f32, long: f32| tube(DOWN, &|down| (out + 0.15 * long * down, 1.0 - long * down));
     let held: Vec<f32> = (0..DOWN * AROUND)
         .map(|vertex| if vertex < 2 * AROUND { 1.0 } else { 0.0 })
         .collect();
@@ -67,7 +75,16 @@ fn skirted() -> Vec<u8> {
             accessors.len() - 1
         };
     let mut primitives = Vec::new();
-    for ((vertices, indices), held, material) in [(pillar, None, 0), (skirt, Some(held), 1)] {
+    let mut worn = vec![(pillar, None, 0)];
+    for inner in 0..under {
+        worn.push((
+            skirt(0.125 + 0.001 * inner as f32, 0.3),
+            Some(held.clone()),
+            2,
+        ));
+    }
+    worn.push((skirt(0.13, 0.6), Some(held), 1));
+    for ((vertices, indices), held, material) in worn {
         let count = vertices.len();
         let positions: Vec<f32> = vertices
             .iter()
@@ -122,7 +139,8 @@ fn skirted() -> Vec<u8> {
         }],
         "materials": [
             {"pbrMetallicRoughness": {"baseColorFactor": [0.05, 0.05, 1.0, 1.0]}},
-            {"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.05, 0.05, 1.0]}, "doubleSided": true},
+            {"name": "red", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.05, 0.05, 1.0]}, "doubleSided": true},
+            {"name": "green", "pbrMetallicRoughness": {"baseColorFactor": [0.05, 1.0, 0.05, 1.0]}, "doubleSided": true},
         ],
         "meshes": [{"primitives": primitives}],
         "accessors": accessors,
@@ -154,6 +172,10 @@ struct Scene {
 impl Scene {
     /// None on an adapter without 16-bit floats.
     fn new(on: bool) -> Option<Self> {
+        Self::of(on, skirted())
+    }
+
+    fn of(on: bool, bytes: Vec<u8>) -> Option<Self> {
         let mut harness = Harness::new(RendererOptions {
             default_world_lights: true,
             settings: RendererSettingsDescriptor {
@@ -175,7 +197,6 @@ impl Scene {
             );
             return None;
         }
-        let bytes = skirted();
         let asset = open_glb(&bytes);
         let hash = asset.identity.clone().expect("identity");
         harness.resources.insert(
@@ -232,6 +253,15 @@ impl Scene {
             picture = self.frame(x);
         }
         picture
+    }
+
+    /// Stands, then walks until its skirt trails; answers where it is then.
+    fn trailing(&mut self) -> f32 {
+        self.walk(0.0, 0.0, 30);
+        (1..=40)
+            .map(|frame| frame as f32 / 40.0)
+            .find(|x| swing(&self.walk(x - 1.0 / 40.0, *x, 1)) < -3.0)
+            .expect("it trails")
     }
 }
 
@@ -327,16 +357,89 @@ fn a_frame_without_a_new_time_draws_the_cloth_where_it_was() {
 }
 
 #[test]
-fn cloth_goes_along_when_its_character_is_placed_elsewhere() {
+fn cloth_starts_from_the_pose_when_its_character_is_placed_elsewhere() {
     let Some(mut scene) = Scene::new(true) else {
         return;
     };
-    scene.walk(0.0, 0.0, 30);
-    let before = scene.frame(0.0);
+    scene.trailing();
     scene.place(40.0);
-    let after = scene.frame(40.0);
-    assert!((swing(&before) - swing(&after)).abs() < 1.0);
-    assert!(hem(&before).abs_diff(hem(&after)) <= 1);
+    for frame in 0..10 {
+        let after = swing(&scene.frame(40.0));
+        assert!(after.abs() < 1.5, "frame {frame} after: {after}");
+    }
+}
+
+#[test]
+fn cloth_starts_from_the_pose_at_a_camera_cut() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    let x = f64::from(scene.trailing());
+    let seen = |scene: &mut Scene, sample: u32, cut: bool| {
+        scene.time += STEP;
+        scene.harness.renderer.set_presentation_time(scene.time);
+        let mut view = camera([x, 0.7, 1.6], 0.0, 0.0);
+        view.motion = Some(RendererCameraMotion {
+            sample_id: sample.to_string(),
+            sample_time_seconds: scene.time,
+            delay_seconds: 0.0,
+            interpolation: RendererCameraInterpolation::Pose,
+            cut,
+        });
+        swing(&scene.harness.render(&view).1)
+    };
+    let kept = seen(&mut scene, 0, false);
+    assert!(kept < -1.5, "another view of the same shot: {kept}");
+    let cut = seen(&mut scene, 1, true);
+    assert!(cut.abs() < 1.0, "another shot: {cut}");
+}
+
+/// Two garments of a character are solved, the first its GLB lists.
+#[test]
+fn a_garment_over_the_limit_follows_the_pose_and_is_named() {
+    for (under, over_limit) in [(1, vec![]), (2, vec!["red".to_owned()])] {
+        let Some(mut scene) = Scene::of(true, wearing(under)) else {
+            return;
+        };
+        scene.walk(0.0, 0.0, 30);
+        let trails = (0..40)
+            .map(|frame| frame as f32 / 40.0)
+            .map(|x| swing(&scene.walk(x, x + 1.0 / 40.0, 1)))
+            .fold(0.0, f32::min);
+        if over_limit.is_empty() {
+            assert!(trails < -3.0, "the second is solved: {trails}");
+        } else {
+            assert!(trails > -1.5, "the third is not: {trails}");
+        }
+        let readout = scene.harness.renderer.garment_readout();
+        assert_eq!(readout.len(), 1);
+        assert_eq!(readout[0].garments, under + 1);
+        assert_eq!(readout[0].drawn, GarmentsDrawn::Solved);
+        assert_eq!(readout[0].over_limit, over_limit);
+    }
+}
+
+#[test]
+fn a_severed_characters_garments_follow_the_pose_and_say_so() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    scene.walk(0.0, 0.0, 2);
+    let drawn = |scene: &Scene| scene.harness.renderer.garment_readout()[0].drawn;
+    assert_eq!(drawn(&scene), GarmentsDrawn::Solved);
+    scene.harness.controls(
+        1,
+        AnimatedMeshPose {
+            cuts: vec![JointCut {
+                joint: 0,
+                pose: vec![Transform::IDENTITY],
+                placement: Transform::IDENTITY,
+            }],
+            ..AnimatedMeshPose::default()
+        },
+    );
+    scene.walk(0.0, 0.0, 2);
+    assert_eq!(drawn(&scene), GarmentsDrawn::Severed);
 }
 
 #[test]

@@ -298,8 +298,12 @@ pub struct ProductHostGarmentStatistics {
     pub character: u64,
     pub garments: usize,
     /// `solved`, or why they follow the skeleton: `off` (the setting, or
-    /// `settings.refused` says why), `preparing`, `anotherNearer` or `far`.
+    /// `settings.refused` says why), `preparing`, `anotherNearer`, `far` or
+    /// `severed`.
     pub drawn: String,
+    /// The garments that follow the skeleton even when the others are solved,
+    /// by material: it wears more than are solved of one character.
+    pub over_limit: Vec<String>,
 }
 
 /// The powder smoke of the scene (`PowderSmoke.Fire`).

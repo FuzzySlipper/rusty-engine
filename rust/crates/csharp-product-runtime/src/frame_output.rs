@@ -1190,6 +1190,7 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
                 character: one.character.raw(),
                 garments: one.garments,
                 drawn: one.drawn.as_str().to_owned(),
+                over_limit: one.over_limit.clone(),
             })
             .collect(),
         snow: readout.snow.map(|snow| ProductHostSnowStatistics {

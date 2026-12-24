@@ -2820,7 +2820,7 @@ impl SkinnedPose {
                 textures: Vec::new(),
                 morph_targets: Vec::new(),
                 cut_parents: Vec::new(),
-                garments: false,
+                garments: Vec::new(),
             }),
             primitive: (0, 0),
             palette: vec![joint],

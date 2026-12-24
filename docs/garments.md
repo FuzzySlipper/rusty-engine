@@ -26,7 +26,9 @@ with the setting off, on a device without 16-bit floats in shaders, on a
 software adapter and in a browser. `gpu.garments` in `engine.renderer` says for
 each character shown which it is, and why.
 
-A character with parts severed stays on its pose.
+Two of its garments are solved: the first two its GLB lists, which are the
+inmost. Any more follow the skeleton, and `overLimit` in the readout names them
+by material. A character with parts severed stays on its pose.
 
 ## What a garment states
 
@@ -67,9 +69,10 @@ standing to a run in one frame has its cloak thrown over its head. In a run at
 30 frames a second a thigh shows through a skirt here and there for a moment; at
 60 it hardly does.
 
-A character placed elsewhere takes its clothes along. A pause of more than
-half a second starts them from the pose, and so does cloth that has been torn
-far from it.
+Cloth starts again from the pose when its character is placed elsewhere or the
+world's origin moves (more than 1 m in a frame, faster than 60 m/s), when the
+camera cuts, after a pause of more than half a second, and when it has been
+torn far from the pose.
 
 ## How it works
 
