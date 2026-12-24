@@ -203,7 +203,7 @@ fn cs_shade(@builtin(global_invocation_id) id: vec3<u32>) {
             continue;
         }
         let rise = max(toward.y, 0.05);
-        let start = scape.slab.x / rise;
+        let start = (scape.slab.x - scape.more.w) / rise;
         let stride = (scape.slab.y - scape.slab.x) / rise / f32(SHADE_STEPS);
         var depth = 0.0;
         for (var step = 0; step < SHADE_STEPS; step++) {

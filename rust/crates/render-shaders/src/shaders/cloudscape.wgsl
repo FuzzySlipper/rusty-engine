@@ -73,8 +73,8 @@ struct Scape {
     // light has gone over from the volume before to the last one.
     march: vec4<f32>,
     // x: the step's growth with distance; y: the taps toward the light a
-    // sample takes itself; z: whether it rains anywhere; w: the planet's
-    // rim under the clouds is drawn (1).
+    // sample takes itself; z: whether it rains anywhere; w: the height
+    // of the world's zero in the scene.
     more: vec4<f32>,
     // Toward the main light, and toward the second; w: whether it shines.
     sun: vec4<f32>,
@@ -276,7 +276,7 @@ fn eroded(rim: vec2<f32>, p: vec3<f32>, billowy: f32, size: f32, stride: f32) ->
     if strength <= 0.0 || rim.x * rim.y > 1.0 + depth * rim.y {
         return rim;
     }
-    let q = vec3<f32>(p.x - scape.drift.x, p.y - scape.march.z * 1.2, p.z - scape.drift.y) / tile;
+    let q = vec3<f32>(p.x - scape.drift.x, p.y - scape.layer.y - scape.march.z * 1.2, p.z - scape.drift.y) / tile;
     let detail = textureSampleLevel(detail_noise, repeating, q, clamp(fine, 0.0, 4.0));
     return vec2<f32>(rim.x - mix(detail.y, 1.0 - detail.x, billowy) * depth, rim.y);
 }

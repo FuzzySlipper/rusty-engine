@@ -255,7 +255,8 @@ struct CloudSample {
 struct CloudMarchParams {
     // The view-projection of the view's previous frame.
     prev_view_proj: mat4x4<f32>,
-    // xy: how far the clouds have drifted since (world x, z), metres.
+    // xyz: how far the clouds have moved in the scene since, metres: drifted,
+    // and with the world's origin.
     gone: vec4<f32>,
     // x: the history's weight (0: none; below: nor frames to come, for a
     // still); y: this frame's step phase; zw:
@@ -315,8 +316,9 @@ fn cloud_stretch(eye: f32, rise: f32, low: f32, high: f32) -> vec2<f32> {
             stretch.y = bottom.x;
         }
     }
-    if eye > 0.0 {
-        let ground = shell(eye, rise);
+    let over = eye - frame.cloud_drifted.z;
+    if over > 0.0 {
+        let ground = shell(over, rise);
         if ground.x > 0.0 {
             stretch.y = min(stretch.y, ground.x);
         }
@@ -454,7 +456,7 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
     var sample: CloudSample;
     let eye = world_equivalent(frame.camera.xyz);
     let raining = scape.more.z > 0.0;
-    let low = select(scape.slab.x, 0.0, raining);
+    let low = select(scape.slab.x, frame.cloud_drifted.z, raining);
     let stretch = cloud_stretch(eye.y, direction.y, low, scape.slab.y);
     let end = min(min(stretch.y, scape.march.x), most);
     if end <= stretch.x && most < scape.wind.w - eye.y {
@@ -564,7 +566,7 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
                 let base = select(3.0, (scape.slab.x - p.y) / (rise * stride), rise > 0.0);
                 taken_steps = clamp(floor(base), 1.0, 3.0);
                 let slant = p.xz - scape.wind.xy * (p.y - scape.slab.x) * 0.22;
-                let streak = textureSampleLevel(shape_noise, repeating, vec3<f32>(slant.x / 5200.0, p.y / 40000.0, slant.y / 5200.0), 0.0).y;
+                let streak = textureSampleLevel(shape_noise, repeating, vec3<f32>(slant.x / 5200.0, (p.y - scape.slab.x) / 40000.0, slant.y / 5200.0), 0.0).y;
                 optical = RAIN_EXTINCTION * found.rain * (0.35 + 1.3 * streak) * stride * taken_steps;
                 let open = exp(-light_depths(p).y * 0.05);
                 lit = (zenith * 0.32 + horizon * 0.42 + ground * 0.5) * (1.0 - 0.35 * found.dark) * mix(0.5, 1.0, open)
@@ -752,7 +754,7 @@ fn fs_clouds_resolve(in: SkyOut) -> MarchOut {
         return MarchOut(mix(now, mean, select(0.6, 1.0, weight < 0.0)), far);
     }
     let point = frame.camera.xyz + view_direction(in.ndc) * distance * 1000.0;
-    let drifted = point - vec3<f32>(cloud_march.gone.x, 0.0, cloud_march.gone.y);
+    let drifted = point - cloud_march.gone.xyz;
     let clip = cloud_march.prev_view_proj * vec4<f32>(drifted, 1.0);
     let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     if clip.w <= 0.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {

@@ -37,8 +37,7 @@ impl Renderer {
     /// that one drew a change.
     pub(crate) fn frames_to_settle(&self, left: Option<u32>) -> u32 {
         let environment = &self.tables.environment;
-        let clouds =
-            crate::frame::drawn_clouds(environment.clouds, environment.cloud_regions.len());
+        let clouds = crate::frame::drawn_clouds(environment);
         let filtered = (clouds.is_some() && self.volumetric_clouds_drawn())
             || self.volumetric_fog_reach().is_some()
             || (self.powder.is_some() && environment.has_powder_smoke())

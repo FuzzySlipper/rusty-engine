@@ -118,16 +118,23 @@ pub(crate) fn centre(region: &CloudRegionDescriptor, time: f64) -> Vec2 {
 }
 
 impl Sky {
-    fn drifted(&self) -> [f64; 2] {
-        self.layer.drifted_at(self.time)
+    fn drifted(&self) -> [f64; 3] {
+        drifted(&self.layer, self.time)
     }
+}
+
+/// How far a layer's clouds have drifted by `time`, and how high the world's
+/// zero they stand over is in the scene (x, y, z).
+pub(crate) fn drifted(layer: &CloudsDescriptor, time: f64) -> [f64; 3] {
+    let [x, z] = layer.drifted_at(time);
+    [x, f64::from(layer.ground), z]
 }
 
 /// How far clouds that had drifted `before` metres have drifted since: past
 /// a changed wind, and with a scene whose origin moved, which moves them
 /// with what is drawn of them.
-fn drifted_since(now: [f64; 2], before: [f64; 2]) -> Vec2 {
-    Vec2::new((now[0] - before[0]) as f32, (now[1] - before[1]) as f32)
+fn drifted_since(now: [f64; 3], before: [f64; 3]) -> Vec3 {
+    Vec3::from([0, 1, 2].map(|axis| (now[axis] - before[axis]) as f32))
 }
 
 /// A map or volume placed in the world, while it is made and drawn.
@@ -135,21 +142,21 @@ fn drifted_since(now: [f64; 2], before: [f64; 2]) -> Vec2 {
 struct Placed<const LEVELS: usize> {
     corners: [Vec2; LEVELS],
     /// How far the clouds had drifted then.
-    drifted: [f64; 2],
+    drifted: [f64; 3],
 }
 
 impl<const LEVELS: usize> Default for Placed<LEVELS> {
     fn default() -> Self {
         Self {
             corners: [Vec2::ZERO; LEVELS],
-            drifted: [0.0; 2],
+            drifted: [0.0; 3],
         }
     }
 }
 
 impl<const LEVELS: usize> Placed<LEVELS> {
     /// About `eye`, on whole cells so a moving camera reads the same cells.
-    fn about(eye: Vec3, sides: [f32; LEVELS], cells: u32, drifted: [f64; 2]) -> Self {
+    fn about(eye: Vec3, sides: [f32; LEVELS], cells: u32, drifted: [f64; 3]) -> Self {
         Self {
             corners: sides.map(|side| {
                 let cell = side / cells as f32;
@@ -160,10 +167,10 @@ impl<const LEVELS: usize> Placed<LEVELS> {
     }
 
     /// Its rows now: what it holds has drifted with the layer since.
-    fn rows(&self, sides: [f32; LEVELS], cells: u32, drifted: [f64; 2]) -> [[f32; 4]; LEVELS] {
+    fn rows(&self, sides: [f32; LEVELS], cells: u32, drifted: [f64; 3]) -> [[f32; 4]; LEVELS] {
         let gone = drifted_since(drifted, self.drifted);
         std::array::from_fn(|level| {
-            let corner = self.corners[level] + gone;
+            let corner = self.corners[level] + Vec2::new(gone.x, gone.z);
             [corner.x, corner.y, sides[level], cells as f32]
         })
     }
@@ -777,8 +784,8 @@ impl Kit {
         let drifted = sky.drifted();
         // The eye it was begun about, as the clouds since moved with it.
         let gone =
-            (self.made.as_ref()).map_or(Vec2::ZERO, |made| drifted_since(drifted, made.drifted()));
-        let begun = self.eye + Vec3::new(gone.x, 0.0, gone.y);
+            (self.made.as_ref()).map_or(Vec3::ZERO, |made| drifted_since(drifted, made.drifted()));
+        let begun = self.eye + gone;
         let jumped = eye.distance(begun) > JUMP
             || (self.made.as_ref()).is_none_or(|made| sky.time < made.time);
         let whole = still || jumped;
@@ -956,7 +963,7 @@ impl Kit {
         let gone = drifted.map(|metres| metres as f32);
         put([
             gone[0],
-            gone[1],
+            gone[2],
             layer.scale * SHAPE_TILE,
             layer.scale * DETAIL_TILE,
         ]);
@@ -972,7 +979,7 @@ impl Kit {
             sky.wind.x,
             sky.wind.y,
             SHEAR,
-            WISPS.max(layer.altitude + own),
+            (layer.ground + WISPS).max(layer.altitude + own),
         ]);
         let [steps, shortest, growth, taps] = march_of(sky.quality);
         let (towers, patches): (Vec<_>, Vec<_>) =
@@ -983,7 +990,7 @@ impl Kit {
         put([towers.len() as f32, patches.len() as f32, steps, shortest]);
         put([REACH, HAZE, sky.time as f32, crossed]);
         let raining = sky.regions.iter().any(|(_, region)| region.rain > 0.0);
-        put([growth, taps, f32::from(u8::from(raining)), 0.0]);
+        put([growth, taps, f32::from(u8::from(raining)), layer.ground]);
         for toward in [sky.sun, sky.moon] {
             put(toward.map_or([0.0, 1.0, 0.0, 0.0], |toward| {
                 [toward.x, toward.y, toward.z, 1.0]

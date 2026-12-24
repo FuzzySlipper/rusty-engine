@@ -66,8 +66,8 @@ struct History {
     view_proj: Mat4,
     eye: Vec3,
     time: f64,
-    /// How far the clouds had drifted then.
-    drifted: [f64; 2],
+    /// How far the clouds had drifted then (`clouds::drifted`).
+    drifted: [f64; 3],
     frames: u32,
     used: u64,
 }
@@ -319,7 +319,7 @@ impl CloudViews {
         matrices: &CameraMatrices,
         quality: VolumetricCloudsQuality,
         time: f64,
-        drifted: [f64; 2],
+        drifted: [f64; 3],
         reading: bool,
         still: bool,
     ) -> CloudFrame {
@@ -350,7 +350,7 @@ impl CloudViews {
         history.used = drawn;
         // The eye as the clouds then saw it, who moved since.
         let gone = super::drifted_since(drifted, history.drifted);
-        let eye = history.eye + Vec3::new(gone.x, 0.0, gone.y);
+        let eye = history.eye + gone;
         let cut = still || eye.distance(matrices.eye) > CUT_DISTANCE || time < history.time;
         let frames = if cut { 0 } else { history.frames };
         if !reading {
@@ -371,7 +371,7 @@ impl CloudViews {
             .view_proj
             .to_cols_array()
             .into_iter()
-            .chain([gone.x, gone.y, 0.0, 0.0])
+            .chain([gone.x, gone.y, gone.z, 0.0])
             .chain([weight, phase, size[0] as f32, size[1] as f32])
             .collect();
         gpu.queue
@@ -418,7 +418,7 @@ impl CloudViews {
             view_proj: Mat4::IDENTITY,
             eye: Vec3::ZERO,
             time: 0.0,
-            drifted: [0.0; 2],
+            drifted: [0.0; 3],
             frames: 0,
             used: 0,
         }
@@ -622,7 +622,7 @@ impl CloudViews {
         frame: &CloudFrame,
         matrices: &CameraMatrices,
         time: f64,
-        drifted: [f64; 2],
+        drifted: [f64; 3],
     ) {
         let history = &mut self.histories[frame.index];
         history.gathered.keep(encoder);

@@ -3088,10 +3088,7 @@ impl Renderer {
     fn rebuild_sky(&mut self) {
         self.sky_bind_group = None;
         self.sky_panorama = false;
-        let clouds = drawn_clouds(
-            self.tables.environment.clouds,
-            self.tables.environment.cloud_regions.len(),
-        );
+        let clouds = drawn_clouds(&self.tables.environment);
         let panorama = match &self.tables.environment.background {
             SceneBackground::Sky(sky) => self
                 .tables
@@ -3472,11 +3469,7 @@ impl Renderer {
             .environment
             .sky_light
             .is_some_and(|sky_light| sky_light.intensity > 0.0);
-        let clouds = drawn_clouds(
-            self.tables.environment.clouds,
-            self.tables.environment.cloud_regions.len(),
-        )
-        .is_some();
+        let clouds = drawn_clouds(&self.tables.environment).is_some();
         let wanted = on && (clouds || self.backdrop_shown(camera, camera_id));
         if wanted && !self.sky_capture_ready() {
             return false;
@@ -3767,13 +3760,10 @@ impl Renderer {
         // The cloud layer over the sky or clear colour and the sun, in a
         // pass of its own so `gpu.passes` times it. Without cover there is no
         // pass and the sky is drawn as before.
-        let layer = drawn_clouds(
-            self.tables.environment.clouds,
-            self.tables.environment.cloud_regions.len(),
-        );
+        let layer = drawn_clouds(&self.tables.environment);
         let volumetric = self.volumetric_clouds_drawn();
         if let (true, Some(layer), Some(sky)) = (view.sky, layer, &self.sky_bind_group) {
-            let drifted = layer.drifted_at(self.presentation_time);
+            let drifted = crate::clouds::drifted(&layer, self.presentation_time);
             // Volumetric clouds march into the view's reduced target first,
             // against its history, which keeps the result.
             let marched = volumetric.then(|| self.cloudscape.drawn()).flatten();
@@ -3857,7 +3847,7 @@ impl Renderer {
             .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
             .map(|(id, region)| (*id, *region))
             .collect();
-        let Some(layer) = drawn_clouds(environment.clouds, regions.len()) else {
+        let Some(layer) = drawn_clouds(environment) else {
             return;
         };
         let (_, [moon, moon_color]) = moon_uniform(&environment.moons);
@@ -3938,7 +3928,7 @@ impl Renderer {
         // The least rise either follows to the layer; the ground from the
         // world's zero or the eye's height, the lower.
         let sky = above / FLAT_CLOUD_RISE;
-        let shade = far + above.max(layer.altitude) / CLOUD_LIGHT_RISE;
+        let shade = far + above.max(layer.altitude - layer.ground) / CLOUD_LIGHT_RISE;
         let eye = Vec2::new(camera.eye.x, camera.eye.z);
         drawn
             .filter(|region| {
@@ -4030,10 +4020,7 @@ impl Renderer {
         put(at::WIND, &wind_uniform(self.tables.environment.wind));
         // The cloud layer shades the directional lights (`clouds.wgsl`), and
         // its regions (binding 13).
-        let layer = drawn_clouds(
-            self.tables.environment.clouds,
-            self.tables.environment.cloud_regions.len(),
-        );
+        let layer = drawn_clouds(&self.tables.environment);
         // The volumetric clouds hold their own (`clouds.rs`).
         let volumetric = self.volumetric_clouds_drawn();
         let regions = if volumetric {
@@ -4046,8 +4033,8 @@ impl Renderer {
         put(at::CLOUD_DRIFT, &cloud_drift);
         put(at::CLOUD_SHAPE, &cloud_shape);
         if let Some(layer) = layer {
-            let drifted = layer.drifted_at(self.presentation_time);
-            put(at::CLOUD_DRIFTED, &drifted.map(|metres| metres as f32));
+            let [x, z] = layer.drifted_at(self.presentation_time);
+            put(at::CLOUD_DRIFTED, &[x as f32, z as f32, layer.ground]);
         }
         if !regions.is_empty() {
             let rows: Vec<[f32; 8]> = regions
@@ -4547,13 +4534,19 @@ const DEFAULT_CLOUD_EDGE_SHARPNESS: f32 = 3.0;
 /// The layer the sky draws: the product's, or a default one when only
 /// regions are placed; `None` draws no clouds.
 pub(crate) fn drawn_clouds(
-    clouds: Option<render_model::CloudsDescriptor>,
-    regions: usize,
+    environment: &render_model::SceneEnvironment,
 ) -> Option<render_model::CloudsDescriptor> {
-    match clouds {
-        Some(clouds) if clouds.coverage > 0.0 || regions > 0 => Some(clouds),
-        None if regions > 0 => Some(render_model::CloudsDescriptor::default()),
-        _ => None,
+    let region = environment.cloud_regions.values().next();
+    match environment.clouds {
+        Some(clouds) => (clouds.coverage > 0.0 || region.is_some()).then_some(clouds),
+        None => region.map(|region| {
+            let layer = render_model::CloudsDescriptor::default();
+            render_model::CloudsDescriptor {
+                altitude: layer.altitude + region.ground,
+                ground: region.ground,
+                ..layer
+            }
+        }),
     }
 }
 
@@ -4563,7 +4556,7 @@ pub(crate) fn layer_thickness(clouds: &render_model::CloudsDescriptor) -> f32 {
     if clouds.thickness > 0.0 {
         clouds.thickness
     } else {
-        clouds.altitude * CLOUD_THICKNESS_SHARE
+        (clouds.altitude - clouds.ground) * CLOUD_THICKNESS_SHARE
     }
 }
 

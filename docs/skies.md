@@ -319,9 +319,11 @@ engine.CameraView.RemoveCloudRegion(new(1));
 
 - Within two thirds of its `Radius` (metres) of `Center` (world x, z) the sky
   holds at least the region's `Coverage`; past that it fades to the layer's
-  own. It drifts at `Drift` metres per second from where it was placed, so
-  move it by placing it again. Placing it again with only its other values
-  changed leaves it where it has drifted to. A `Session` keeps it in place in
+  own. It drifts at `Drift` metres per second from where it was placed. Placing
+  it again with the same `Center` leaves it where it has drifted to, so its
+  rain, glow, size and even its `Drift` can change on the way; another
+  `Center` moves it there, and to start one over from the same place, remove
+  it first. A `Session` keeps it in place in
   the world when that session's origin moves. `Darkness` (0 to 1, clamped) darkens its clouds'
   undersides and lets even less sun through them.
 - The flat layer, the volumetric clouds and the shade on the ground all read
@@ -338,8 +340,9 @@ engine.CameraView.RemoveCloudRegion(new(1));
   down the wind, the wider the taller the storm. Its shape comes from its `Id` and it keeps it while it is placed,
   so the storm on the horizon is the storm that arrives overhead, from any
   side. Build a front from several, and let one grow by its `Thickness` and
-  `Coverage`. A storm whose radius over its height changes by more than
-  1.8 times becomes another one.
+  `Radius` together: it stays the same storm, and its anvil spreads as it
+  rises. One whose radius over its height changes by more than 1.8 times
+  becomes another storm.
 - `Rain` (0 to 1) hangs rain or snow from the region's volumetric clouds down
   to the ground, seen from far off and dimming the land behind it. What falls
   about the camera is still the product's

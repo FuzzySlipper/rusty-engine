@@ -235,8 +235,8 @@ impl SkyFrame {
 }
 
 /// The clouds as last emitted, each in the frame it was placed in: a layer
-/// whose drift changes goes on from where it is, a region drifts from where
-/// and when it was placed, and both follow their session's world origin.
+/// whose drift changes goes on from where it is, and so does a region placed
+/// again with the same centre; both follow their session's world origin.
 #[derive(Default)]
 struct PlacedClouds {
     /// The frame of the layer the open call sets.
@@ -244,7 +244,36 @@ struct PlacedClouds {
     layer: Option<(SkyFrame, CloudsDescriptor)>,
     /// The frames of the regions the open call places.
     region_frames: BTreeMap<u32, SkyFrame>,
-    regions: BTreeMap<u32, (SkyFrame, render_model::CloudRegionDescriptor)>,
+    regions: BTreeMap<u32, PlacedRegion>,
+}
+
+/// A cloud region as last emitted.
+struct PlacedRegion {
+    frame: SkyFrame,
+    /// The centre the product gave, and where that place is in the frame now.
+    given: [f32; 2],
+    start: [f64; 2],
+    region: render_model::CloudRegionDescriptor,
+}
+
+impl PlacedRegion {
+    /// Its session's origin moved so many metres.
+    fn shift(&mut self, [x, y, z]: [f64; 3]) {
+        self.start = [self.start[0] - x, self.start[1] - z];
+        let [east, south] = self.region.center;
+        self.region.center = [east - x as f32, south - z as f32];
+        self.region.ground -= y as f32;
+    }
+
+    /// Whether a product that gives this centre leaves it where it is: the
+    /// one it gave before, or the same place from the origin as it is now.
+    fn placed_at(&self, center: [f32; 2]) -> bool {
+        const SAME_PLACE: f64 = 0.1;
+        center == self.given
+            || [0, 1].iter().all(|&axis: &usize| {
+                (f64::from(center[axis]) - self.start[axis]).abs() < SAME_PLACE
+            })
+    }
 }
 
 impl PlacedClouds {
@@ -255,7 +284,8 @@ impl PlacedClouds {
                 clouds: Some(clouds),
             } => {
                 let frame = self.frame;
-                clouds.altitude -= frame.origin[1] as f32;
+                clouds.ground = -frame.origin[1] as f32;
+                clouds.altitude += clouds.ground;
                 if let Some((last_frame, last)) = &self.layer {
                     (clouds.drifted, clouds.since) = if last.drift == clouds.drift {
                         (last.drifted, last.since)
@@ -273,11 +303,33 @@ impl PlacedClouds {
                 self.layer = Some((frame, *clouds));
             }
             EnvironmentOp::SetCloudRegion { id, region } => {
-                if region.drift != [0.0; 2] {
-                    region.since = now;
+                let frame = self.region_frames.get(id).copied().unwrap_or_default();
+                let given = region.center;
+                let mut start = given.map(f64::from);
+                region.ground = -frame.origin[1] as f32;
+                region.since = now;
+                if let Some(last) =
+                    (self.regions.get_mut(id)).filter(|last| last.frame.session == frame.session)
+                {
+                    if let Some(moved) = last.frame.follow(|_| Some(frame.origin)) {
+                        last.shift(moved);
+                    }
+                    if last.placed_at(given) {
+                        start = last.start;
+                        (region.center, region.since) = if last.region.drift == region.drift {
+                            (last.region.center, last.region.since)
+                        } else {
+                            (last.region.center_at(now).map(|metres| metres as f32), now)
+                        };
+                    }
                 }
-                let frame = self.region_frames.remove(id).unwrap_or_default();
-                self.regions.insert(*id, (frame, *region));
+                let placed = PlacedRegion {
+                    frame,
+                    given,
+                    start,
+                    region: *region,
+                };
+                self.regions.insert(*id, placed);
             }
             EnvironmentOp::RemoveCloudRegion { id } => {
                 self.regions.remove(id);
@@ -293,17 +345,18 @@ impl PlacedClouds {
             if let Some([x, y, z]) = frame.follow(&origin) {
                 layer.drifted = [layer.drifted[0] - x, layer.drifted[1] - z];
                 layer.altitude -= y as f32;
+                layer.ground -= y as f32;
                 changes.push(EnvironmentOp::SetClouds {
                     clouds: Some(*layer),
                 });
             }
         }
-        for (id, (frame, region)) in &mut self.regions {
-            if let Some([x, _, z]) = frame.follow(&origin) {
-                region.center = [region.center[0] - x as f32, region.center[1] - z as f32];
+        for (id, placed) in &mut self.regions {
+            if let Some(moved) = placed.frame.follow(&origin) {
+                placed.shift(moved);
                 changes.push(EnvironmentOp::SetCloudRegion {
                     id: *id,
-                    region: *region,
+                    region: placed.region,
                 });
             }
         }
@@ -543,6 +596,7 @@ impl RuntimeCameraViewBridge {
 
     pub(crate) fn begin_call(&mut self) {
         self.changes = CameraChanges::default();
+        self.clouds.region_frames.clear();
     }
 
     /// The composition the call leaves, when a camera change published it.
@@ -1492,7 +1546,7 @@ impl RuntimeCameraViewBridge {
             thickness: request.thickness,
             rain: request.rain.clamp(0.0, 1.0),
             glow: [request.glow.x, request.glow.y, request.glow.z],
-            since: 0.0,
+            ..Default::default()
         };
         let frame = self.sky_frame("CSHARP_CLOUD_REGION", request.session)?;
         let perceived = environment_checked("CSHARP_CLOUD_REGION", region.check())?;
@@ -4516,7 +4570,7 @@ mod viewmodel_field_of_view {
         // world's same height.
         let moved = placed([0.0, 3.0], 110.0, [1024, 64, 0]);
         assert_eq!(moved.drifted_at(110.0), [-224.0, 30.0]);
-        assert_eq!(moved.altitude, 1500.0 - 64.0);
+        assert_eq!((moved.altitude, moved.ground), (1500.0 - 64.0, -64.0));
 
         // A region drifts from the second it was placed.
         let mut change = EnvironmentOp::SetCloudRegion {
@@ -4548,9 +4602,69 @@ mod viewmodel_field_of_view {
             panic!("{changes:?}");
         };
         assert_eq!(sky.drifted_at(110.0), [800.0, 30.0]);
-        assert_eq!(sky.altitude, 1500.0);
+        assert_eq!((sky.altitude, sky.ground), (1500.0, 0.0));
         assert_eq!(region.center_at(121.0), [1534.0, 0.0]);
+        assert_eq!(region.ground, 0.0);
         assert!(clouds.followed(|_| Some([0; 3])).is_empty());
+    }
+
+    #[test]
+    fn a_region_placed_again_goes_on_from_where_it_has_drifted_to() {
+        let mut clouds = super::PlacedClouds::default();
+        let mut placed = |center, drift, rain, now, origin| {
+            clouds
+                .region_frames
+                .insert(2, super::SkyFrame { session: 4, origin });
+            let mut change = EnvironmentOp::SetCloudRegion {
+                id: 2,
+                region: render_model::CloudRegionDescriptor {
+                    center,
+                    drift,
+                    rain,
+                    ..Default::default()
+                },
+            };
+            clouds.place(&mut change, now);
+            let EnvironmentOp::SetCloudRegion { region, .. } = change else {
+                unreachable!()
+            };
+            region
+        };
+        let start = [500.0, 0.0];
+        placed(start, [10.0, 0.0], 0.0, 120.0, [0; 3]);
+        // Only its rain changes, twice; then its wind.
+        for rain in [0.4, 0.8] {
+            let raining = placed(start, [10.0, 0.0], rain, 150.0, [0; 3]);
+            assert_eq!(raining.rain, rain);
+            assert_eq!(raining.center_at(150.0), [800.0, 0.0]);
+            assert_eq!(raining.center_at(160.0), [900.0, 0.0]);
+        }
+        let turned = placed(start, [0.0, 5.0], 0.8, 160.0, [0; 3]);
+        assert_eq!(turned.center_at(170.0), [900.0, 50.0]);
+        // The origin moved 1024 m east and 64 m up: the centre as it was
+        // given, and the same place from the new origin, both leave it.
+        for center in [start, [500.0 - 1024.0, 0.0]] {
+            let seen = placed(center, [0.0, 5.0], 0.8, 170.0, [1024, 64, 0]);
+            assert_eq!(seen.center_at(170.0), [900.0 - 1024.0, 50.0]);
+            assert_eq!(seen.ground, -64.0);
+        }
+        // Another centre is a move, and it drifts from there.
+        let moved = placed([0.0, 0.0], [0.0, 5.0], 0.8, 200.0, [1024, 64, 0]);
+        assert_eq!(moved.center_at(210.0), [0.0, 50.0]);
+        // Removed, the same centre places a new one.
+        clouds.place(&mut EnvironmentOp::RemoveCloudRegion { id: 2 }, 220.0);
+        let mut again = EnvironmentOp::SetCloudRegion {
+            id: 2,
+            region: render_model::CloudRegionDescriptor {
+                drift: [0.0, 5.0],
+                ..Default::default()
+            },
+        };
+        clouds.place(&mut again, 220.0);
+        let EnvironmentOp::SetCloudRegion { region, .. } = again else {
+            unreachable!()
+        };
+        assert_eq!(region.center_at(220.0), [0.0, 0.0]);
     }
 
     #[test]

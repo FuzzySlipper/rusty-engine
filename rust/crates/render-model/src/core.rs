@@ -566,6 +566,10 @@ pub struct CloudRegionDescriptor {
     /// The presentation second it stood at `center`, which it drifts from.
     #[serde(default)]
     pub since: f64,
+    /// The height of the world's zero in the scene, which the default layer
+    /// stands over where regions have no layer.
+    #[serde(default)]
+    pub ground: f32,
 }
 
 impl Default for CloudRegionDescriptor {
@@ -582,6 +586,7 @@ impl Default for CloudRegionDescriptor {
             rain: 0.0,
             glow: [0.0; 3],
             since: 0.0,
+            ground: 0.0,
         }
     }
 }
@@ -1183,6 +1188,11 @@ pub struct CloudsDescriptor {
     pub drifted: [f64; 2],
     #[serde(default)]
     pub since: f64,
+    /// The height of the world's zero in the scene: what the heights above
+    /// that are not given, such as the wisps', are measured from. It is not
+    /// 0 once a spatial session's origin moved up or down.
+    #[serde(default)]
+    pub ground: f32,
 }
 
 /// Where what stood at `from` is after `seconds` at `drift` metres a second.
@@ -1210,6 +1220,7 @@ impl Default for CloudsDescriptor {
             wisps: 0.0,
             drifted: [0.0; 2],
             since: 0.0,
+            ground: 0.0,
         }
     }
 }

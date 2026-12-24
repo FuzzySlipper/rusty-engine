@@ -102,7 +102,7 @@ struct Frame {
     // tallest of it and the regions', which the raymarch spans.
     cloud_shape: vec4<f32>,
     // xy: how far over the ground (world x, z) the layer's clouds have
-    // drifted, metres.
+    // drifted, metres; z: the height of the world's zero in the scene.
     cloud_drifted: vec4<f32>,
     // The surfaces' wetness (`lighting.wgsl` `wetted`): x how wet (0 dry to
     // 1 soaked), y how much standing water gathers in puddles (0 to 1). The

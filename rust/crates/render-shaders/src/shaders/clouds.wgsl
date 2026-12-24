@@ -103,7 +103,7 @@ fn cloud_detail(rise: f32) -> f32 {
     return smoothstep(0.04, 0.4, rise);
 }
 fn cloud_light(position: vec3<f32>, toward: vec3<f32>) -> f32 {
-    if frame.clouds.y <= 0.0 || toward.y <= 0.0 {
+    if frame.clouds.z == 0.0 || toward.y <= 0.0 {
         return 1.0;
     }
     if frame.cloud_drift.w > 0.0 {
@@ -129,7 +129,7 @@ fn marched_shade(position: vec3<f32>, toward: vec3<f32>) -> f32 {
     if dot(toward, cloud_ground.toward[1].xyz) > dot(toward, cloud_ground.toward[0].xyz) {
         light = 1u;
     }
-    let at = position.xz - toward.xz * (position.y / max(toward.y, 0.05));
+    let at = position.xz - toward.xz * ((position.y - frame.cloud_drifted.z) / max(toward.y, 0.05));
     let there = cloud_shade_at(at);
     // A storm's dark cloud lets less through.
     return mix(CLOUD_SHADE * (1.0 - 0.6 * there.w), 1.0, there[light]);
@@ -171,7 +171,8 @@ fn cloud_sunlight(position: vec3<f32>) -> vec3<f32> {
         return sun * smoothstep(-0.05, 0.15, frame.sun.y);
     }
     let below = -asin(clamp(frame.sun.y, -1.0, 1.0));
-    let reach = twilight * sqrt(max(position.y, 1.0) / max(frame.clouds.y, 1.0));
+    let zero = frame.cloud_drifted.z;
+    let reach = twilight * sqrt(max(position.y - zero, 1.0) / max(frame.clouds.y - zero, 1.0));
     let depth = clamp(below / reach, 0.0, 1.0);
     return sun * exp(-TWILIGHT_EXTINCTION * depth) * (1.0 - smoothstep(TWILIGHT_FADE, 1.0, depth));
 }

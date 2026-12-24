@@ -807,3 +807,173 @@ fn a_storm_beyond_the_horizon_leaves_the_sky_here_as_it_was() {
         );
     }
 }
+
+/// A storm 20 km ahead over `radius` metres and so tall, seen level.
+fn grown(harness: &mut Harness, height: f32, radius: f32) -> Vec<u8> {
+    let mut storm = region(3, [0.0, -20_000.0], radius);
+    if let RenderDiff::Environment(EnvironmentOp::SetCloudRegion { region, .. }) = &mut storm {
+        region.kind = CloudKind::Cumulonimbus;
+        region.thickness = height;
+    }
+    harness.apply(vec![storm]);
+    // The light and the march settle.
+    let mut image = Vec::new();
+    for _ in 0..60 {
+        image = harness.render(&camera([0.0, 1.0, 0.0], 0.0, 20.0)).1;
+    }
+    image
+}
+
+#[test]
+fn a_storm_that_grew_tall_has_the_anvil_of_one_placed_tall() {
+    let start = || {
+        let mut harness = scene(VolumetricCloudsQuality::High);
+        harness.apply(vec![layer(0.0)]);
+        harness.renderer.set_animation_time(2.0);
+        harness
+    };
+    let placed = grown(&mut start(), 10_000.0, 7500.0);
+    let mut growing = start();
+    let small = grown(&mut growing, 4000.0, 3000.0);
+    if (growing.renderer.settings_readout().volumetric_clouds).is_some() {
+        // A software adapter draws the flat layer, which has no anvils.
+        return;
+    }
+    let grew = grown(&mut growing, 10_000.0, 7500.0);
+    keep("storm-placed", &placed);
+    keep("storm-grew", &grew);
+    // Against how much growing changed; two runs of one storm differ by the
+    // march's settling noise, some 1/30 of that.
+    let apart = |a: &[u8], b: &[u8]| -> f64 {
+        let sum: u64 = (a.iter().zip(b))
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        sum as f64 / a.len() as f64
+    };
+    let grown_by = apart(&small, &grew);
+    assert!(grown_by > 1.0, "it grew: {grown_by}");
+    let from_placed = apart(&placed, &grew);
+    assert!(from_placed < grown_by / 12.0, "{from_placed} of {grown_by}");
+    // And back: as it was before it grew.
+    let shrunk = grown(&mut growing, 4000.0, 3000.0);
+    let from_small = apart(&small, &shrunk);
+    assert!(from_small < grown_by / 12.0, "{from_small} of {grown_by}");
+}
+
+/// The same sky from an origin a kilometre up, then from one above the clouds'
+/// base: their thickness, their detail, the ice over them, the twilight on
+/// them and their shade are where they were in the world.
+#[test]
+fn clouds_stand_at_their_heights_in_the_world_wherever_the_origin_is() {
+    let views = |quality, own_layer: bool, twilight: bool, up: f32| {
+        let mut harness = scene(quality);
+        let mut storm = region(1, [0.0, -9000.0], 4000.0);
+        if let RenderDiff::Environment(EnvironmentOp::SetCloudRegion { region, .. }) = &mut storm {
+            region.ground = -up;
+            region.rain = 0.8;
+        }
+        harness.apply(vec![
+            RenderDiff::Environment(EnvironmentOp::SetClouds {
+                clouds: own_layer.then(|| CloudsDescriptor {
+                    coverage: 0.4,
+                    altitude: 1500.0 - up,
+                    ground: -up,
+                    wisps: 0.7,
+                    twilight_degrees: 12.0,
+                    ..Default::default()
+                }),
+            }),
+            storm,
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(20),
+            },
+            instance(
+                21,
+                None,
+                "mesh/ground",
+                transform([0.0, -up, 0.0], 0.0, [1.0; 3]),
+            ),
+        ]);
+        if twilight {
+            harness.apply(vec![RenderDiff::Environment(
+                EnvironmentOp::SetAtmosphere {
+                    atmosphere: Some(AtmosphereDescriptor {
+                        sky_sun_direction: [0.2, -0.05, -0.97],
+                        sky_sun_color: [1.0, 0.75, 0.5],
+                        sky_sun_intensity: 1.0,
+                        ..Default::default()
+                    }),
+                },
+            )]);
+        }
+        harness.renderer.set_animation_time(2.0);
+        [25.0, -30.0].map(|pitch| {
+            let eye = [0.0, 1.0 - f64::from(up), 0.0];
+            harness.render(&camera(eye, 0.0, pitch)).1
+        })
+    };
+    for quality in [VolumetricCloudsQuality::Off, VolumetricCloudsQuality::High] {
+        for (own_layer, twilight) in [(true, false), (true, true), (false, false)] {
+            let there = views(quality, own_layer, twilight, 0.0);
+            for up in [1024.0, 2048.0] {
+                let here = views(quality, own_layer, twilight, up);
+                for (view, (there, here)) in there.iter().zip(&here).enumerate() {
+                    let apart = changed(there, here);
+                    assert!(
+                        apart < 0.005,
+                        "{quality:?}, layer {own_layer}, twilight {twilight}, origin {up} m up, view {view}: {apart} of it differs"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The world's origin moves 512 m up between two frames of a running game:
+/// the next frame draws the sky and the shade the last one did.
+#[test]
+fn an_origin_that_moves_up_leaves_no_trace_in_the_next_frame() {
+    let mut harness = scene(VolumetricCloudsQuality::High);
+    let mut settled = Vec::new();
+    for (up, frames) in [(0.0, 60), (512.0, 1)] {
+        let mut storm = region(1, [0.0, -9000.0], 4000.0);
+        if let RenderDiff::Environment(EnvironmentOp::SetCloudRegion { region, .. }) = &mut storm {
+            region.ground = -up;
+        }
+        harness.apply(vec![
+            RenderDiff::Environment(EnvironmentOp::SetClouds {
+                clouds: Some(CloudsDescriptor {
+                    coverage: 0.5,
+                    altitude: 1500.0 - up,
+                    ground: -up,
+                    ..Default::default()
+                }),
+            }),
+            storm,
+            RenderDiff::Destroy {
+                handle: RenderHandle::new(20),
+            },
+            instance(
+                20,
+                None,
+                "mesh/ground",
+                transform([0.0, -up, 0.0], 0.0, [1.0; 3]),
+            ),
+        ]);
+        harness.renderer.set_animation_time(2.0);
+        let view = camera([0.0, 40.0 - f64::from(up), 0.0], 0.0, 0.0);
+        for _ in 0..frames {
+            settled.push(harness.render(&view).1);
+        }
+    }
+    let [.., before, last, moved] = settled.as_slice() else {
+        unreachable!()
+    };
+    keep("origin-before", last);
+    keep("origin-after", moved);
+    let (still, moved) = (changed(before, last), changed(last, moved));
+    assert!(
+        moved < still + 0.005,
+        "{moved} of the picture changed as the origin moved, {still} the frame before"
+    );
+}

@@ -1,6 +1,7 @@
-//! Each storm's own volume (`cloud_noise.wgsl` `cs_storm`): made once, when
-//! its region is first placed, from the region's id, so a storm keeps its
-//! shape for as long as it stands, wherever it goes and however it grows.
+//! Each storm's own volume (`cloud_noise.wgsl` `cs_storm`): made when its
+//! region is first placed, from the region's id, so a storm keeps its shape
+//! for as long as it stands, wherever it goes and however it grows. Only its
+//! anvil follows its height: the same storm is made again as that spreads.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +23,8 @@ pub(super) const TALL: f32 = 1.06;
 const RESHAPED: f32 = 1.8;
 /// The heights a storm's anvil starts to spread at and has spread by.
 const ANVIL: [f32; 2] = [5_000.0, 12_000.0];
+/// An anvil spreads in so many steps, each about 110 m of the storm's height.
+const ANVIL_STEPS: f32 = 64.0;
 
 struct Made {
     slot: u32,
@@ -29,6 +32,10 @@ struct Made {
     breadth: f32,
     /// The cosine and sine of its turn.
     turn: Vec2,
+    /// The wind it was made in, as its own frame sees it.
+    wind: Vec2,
+    /// How far its anvil has spread, 0 to 1.
+    anvil: f32,
 }
 
 pub(super) struct Storms {
@@ -58,14 +65,18 @@ impl Storms {
         &self.volumes
     }
 
-    /// Make the storms of `sky` that have none.
+    /// Make the storms of `sky` that have no volume, and again the one whose
+    /// anvil has spread or drawn in the most since its volume was made: one a
+    /// frame, however many grow.
     pub fn place(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, sky: &Sky) {
         use wgpu::util::DeviceExt as _;
         let storms: Vec<_> = (sky.regions.iter())
             .filter(|(_, region)| region.kind == render_model::CloudKind::Cumulonimbus)
             .map(|(id, region)| {
                 let height = region_thickness(region, Some(sky.layer)).max(1.0);
-                (*id, height, region.radius.abs() / height)
+                let spread = ((height - ANVIL[0]) / (ANVIL[1] - ANVIL[0])).clamp(0.0, 1.0);
+                let anvil = (spread * ANVIL_STEPS).round() / ANVIL_STEPS;
+                (*id, anvil, region.radius.abs() / height)
             })
             .collect();
         self.made.retain(|made, one| {
@@ -74,29 +85,41 @@ impl Storms {
                 id == made && (1.0 / RESHAPED..=RESHAPED).contains(&change)
             })
         });
-        for (id, height, breadth) in storms {
-            if self.made.contains_key(&id) {
-                continue;
-            }
-            let free = (0..CloudRegionDescriptor::MAX_REGIONS as u32)
-                .find(|slot| self.made.values().all(|made| made.slot != *slot));
-            let Some(slot) = free else { break };
-            let turn = Vec2::from_angle(id as f32 * 2.399_963);
-            // The wind as the storm's own frame sees it.
-            let wind = Vec2::new(turn.x, -turn.y).rotate(sky.wind);
-            let towers = (5.0 + 5.0 * breadth).clamp(6.0, 22.0).floor();
-            let anvil = ((height - ANVIL[0]) / (ANVIL[1] - ANVIL[0])).clamp(0.0, 1.0);
+        let behind = (storms.iter())
+            .filter_map(|(id, anvil, _)| Some((*id, (self.made.get(id)?.anvil - anvil).abs())))
+            .filter(|(_, by)| *by > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id);
+        for (id, anvil, breadth) in storms {
+            let made = match self.made.get(&id) {
+                Some(_) if behind != Some(id) => continue,
+                Some(made) => Made { anvil, ..*made },
+                None => {
+                    let free = (0..CloudRegionDescriptor::MAX_REGIONS as u32)
+                        .find(|slot| self.made.values().all(|made| made.slot != *slot));
+                    let Some(slot) = free else { break };
+                    let turn = Vec2::from_angle(id as f32 * 2.399_963);
+                    Made {
+                        slot,
+                        breadth,
+                        turn,
+                        wind: Vec2::new(turn.x, -turn.y).rotate(sky.wind),
+                        anvil,
+                    }
+                }
+            };
+            let towers = (5.0 + 5.0 * made.breadth).clamp(6.0, 22.0).floor();
             let params: [u32; 12] = [
                 CELLS[0],
                 CELLS[1],
                 CELLS[2],
-                slot,
+                made.slot,
                 ((id.wrapping_mul(7919) & 0xffff) as f32).to_bits(),
-                breadth.clamp(0.25, 6.0).to_bits(),
-                anvil.to_bits(),
+                made.breadth.clamp(0.25, 6.0).to_bits(),
+                made.anvil.to_bits(),
                 towers.to_bits(),
-                wind.x.to_bits(),
-                wind.y.to_bits(),
+                made.wind.x.to_bits(),
+                made.wind.y.to_bits(),
                 0,
                 0,
             ];
@@ -121,14 +144,7 @@ impl Storms {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(CELLS[0] / 4, CELLS[1] / 4, CELLS[2] / 4);
             drop(pass);
-            self.made.insert(
-                id,
-                Made {
-                    slot,
-                    breadth,
-                    turn,
-                },
-            );
+            self.made.insert(id, made);
         }
     }
 

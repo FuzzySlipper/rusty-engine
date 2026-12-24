@@ -598,7 +598,9 @@ pub struct NativeSnowReadout {
 /// cloud than the layer's coverage, such as a weather front's storm.
 /// `coverage` (0 to 1, clamped) fills a disc `radius` metres across around
 /// `center` (world x, z), fading over its outer third and drifting from
-/// there at `drift` metres per second from this call on; `darkness` (0 to 1, clamped) darkens its
+/// there at `drift` metres per second. Placed again with the same `center`,
+/// it goes on from where it has drifted to, whatever else changes; another
+/// `center` moves it there. `darkness` (0 to 1, clamped) darkens its
 /// clouds' undersides. The cloud layer, flat or volumetric, and its shade
 /// on the ground take the most cloud of the layer and every region. At most
 /// 32 regions. Its volumetric clouds are of `kind` and stand `thickness`
