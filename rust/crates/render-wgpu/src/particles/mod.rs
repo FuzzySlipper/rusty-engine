@@ -44,7 +44,8 @@ use glam::Vec3;
 use render_presentation::{ParticleAnchor, ParticleEmitterDescriptor, ParticleProjectionOp};
 
 pub(crate) use card::{
-    Air, Bucket, BucketPart, Card, ListView, SeenView, Surface, Waters, DRAW_BYTES, ROW_BYTES,
+    Air, Bucket, BucketPart, Card, Coming, ListView, Pipelines, SeenView, Surface, Waters,
+    DRAW_BYTES, ROW_BYTES,
 };
 pub use carry::LivingParticles;
 pub(crate) use shapes::{picture as shape_picture, sprite as shape_sprite};
@@ -244,6 +245,8 @@ pub(crate) struct Particles {
     software: bool,
     pub air: Air,
     pub card: Option<Card>,
+    /// What the first card is to simulate with.
+    pub coming: Option<Coming>,
 }
 
 fn hold(users: &mut Vec<u32>, slot: Option<u32>) {

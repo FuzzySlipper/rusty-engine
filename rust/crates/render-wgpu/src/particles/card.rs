@@ -10,6 +10,7 @@ use render_model::FogStirrerDescriptor;
 
 use super::{Particles, BLOCK};
 use crate::gpu::Gpu;
+use crate::shaders::{Entry, Shaders};
 use crate::splats::{DIGITS, SORT_SHARED_BYTES, TILE};
 use crate::tables::Aabb;
 use crate::timing::PassTimer;
@@ -232,7 +233,7 @@ struct Groups {
     rows: [wgpu::BindGroup; 2],
 }
 
-struct Pipelines {
+pub(crate) struct Pipelines {
     step_layout: wgpu::BindGroupLayout,
     list_layout: wgpu::BindGroupLayout,
     draws_layout: wgpu::BindGroupLayout,
@@ -307,13 +308,11 @@ impl Card {
         gpu.compute_refusal([256, 1, 1], SORT_SHARED_BYTES)
     }
 
-    /// `shader` the particles', `sorting` the splats', whose sort a list
-    /// takes.
-    pub fn new(gpu: &Gpu, shader: &wgpu::ShaderModule, sorting: &wgpu::ShaderModule) -> Self {
+    pub fn new(gpu: &Gpu, pipelines: Pipelines) -> Self {
         let device = &gpu.device;
         let uniform = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         Self {
-            pipelines: Pipelines::new(device, shader, sorting),
+            pipelines,
             // Read by copies: as it grows, and into a snapshot.
             pool: buffer(
                 device,
@@ -922,12 +921,42 @@ fn layout(device: &wgpu::Device, label: &str, entries: &[(u32, Binding)]) -> wgp
     })
 }
 
+/// What particles are simulated with, being made on a thread of its own from
+/// [`Coming::start`] on, so that a game's first burst doesn't wait for it.
+pub(crate) struct Coming(Option<std::thread::JoinHandle<Pipelines>>);
+
+impl Coming {
+    /// `None` without a thread to spare: they are made as they are needed.
+    pub fn start(gpu: &Gpu) -> Option<Self> {
+        let device = gpu.device.clone();
+        std::thread::Builder::new()
+            .name("rusty-render-particles".to_owned())
+            .spawn(move || Pipelines::new(&device, &mut Shaders::new()))
+            .ok()
+            .map(|thread| Self(Some(thread)))
+    }
+
+    /// What was made, waited for if need be.
+    pub fn take(mut self) -> Option<Pipelines> {
+        self.0.take()?.join().ok()
+    }
+}
+
+/// It ends with the renderer, not while the process is on its way out.
+impl Drop for Coming {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Pipelines {
-    fn new(
-        device: &wgpu::Device,
-        shader: &wgpu::ShaderModule,
-        sorting: &wgpu::ShaderModule,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, shaders: &mut Shaders) -> Self {
+        let mut module =
+            |entry| crate::pipelines::standard(shaders.module(device, entry, Default::default()));
+        // A list is sorted as the splats' are.
+        let (shader, sorting) = (&module(Entry::Particles), &module(Entry::Splats));
         use wgpu::TextureViewDimension::{D2Array, D2};
         use Binding::{Depths, Floats, Read, Slots, Uniform, Write, WriteFloats};
         let step_layout = layout(

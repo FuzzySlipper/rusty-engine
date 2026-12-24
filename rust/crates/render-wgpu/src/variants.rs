@@ -2178,6 +2178,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
+        // What draws particles there is not waited for here.
+        assert!(renderer.settle_prepared().is_empty());
         let material = material(MaterialAlphaModeDescriptor::Opaque);
         let mesh = |asset: &str, deferred| RenderDiff::DefineStaticMesh {
             asset: StaticMeshAsset {

@@ -10,6 +10,9 @@
 //!
 //! Shader variants are made here too, always (`variants.rs`): what draws
 //! one draws nothing until it is taken in.
+//! So are what draws powder smoke (`powder.rs`), likewise, and what draws
+//! particles (`effects/maker.rs`), which an emitter that comes sooner makes
+//! itself.
 //!
 //! Each call's definitions belong to the batch the Engine numbered for it
 //! ([`Renderer::set_preparation_batch`]); the readout says which batches
@@ -47,6 +50,8 @@ pub(crate) enum Definition {
     },
     /// What draws the scene's powder smoke (`powder.rs`).
     Powder,
+    /// What draws the particles of a world view (`effects/maker.rs`).
+    Particles,
 }
 
 /// What a worker made of a definition, boxed: it waits in the finished
@@ -61,6 +66,7 @@ pub(crate) enum Prepared {
     Animated(Box<crate::glb::GlbModel>),
     Variant(Box<crate::variants::MadeVariant>),
     Powder(Box<crate::powder::Powder>),
+    Particles(Box<crate::effects::MadeParticles>),
 }
 
 impl Prepared {

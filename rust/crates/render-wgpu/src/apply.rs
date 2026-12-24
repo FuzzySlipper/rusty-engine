@@ -2423,6 +2423,10 @@ impl Renderer {
                     // A reading may have made its own meanwhile.
                     self.powder.get_or_insert(*made);
                 }
+                (
+                    crate::prepare::Definition::Particles,
+                    Ok(crate::prepare::Prepared::Particles(made)),
+                ) => self.install_particle_pipelines(*made),
                 (definition, result) => issues.push(ApplyIssue {
                     op: match definition {
                         crate::prepare::Definition::Texture(_) => "defineTexture",
@@ -2430,6 +2434,7 @@ impl Renderer {
                         crate::prepare::Definition::Animated(_) => "defineAnimatedMesh",
                         crate::prepare::Definition::Variant { .. } => "defineMaterial",
                         crate::prepare::Definition::Powder => "setPowderSmoke",
+                        crate::prepare::Definition::Particles => "emitParticles",
                     },
                     detail: result.err().unwrap_or_default(),
                 }),

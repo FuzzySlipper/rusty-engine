@@ -13,9 +13,7 @@ const KEPT: u64 = 240;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 pub(super) struct Broad {
-    layout: wgpu::BindGroupLayout,
-    /// By the samples of the world's depth, as the soft billboards' are.
-    pipeline_layouts: [wgpu::PipelineLayout; 2],
+    pub layout: wgpu::BindGroupLayout,
     pictures: Vec<Picture>,
     frames: u64,
 }
@@ -54,25 +52,13 @@ pub(super) fn place(viewport: PixelRect) -> [f32; 4] {
 }
 
 impl Broad {
-    pub fn new(
-        device: &wgpu::Device,
-        frame_layout: &wgpu::BindGroupLayout,
-        soft: &[SoftLayouts; 2],
-    ) -> Self {
+    pub fn new(device: &wgpu::Device) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu broad particles"),
             entries: &[texture_entry(22), texture_entry(23)],
         });
-        let pipeline_layouts = [0, 1].map(|index: usize| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu broad particles"),
-                bind_group_layouts: &[Some(frame_layout), Some(&layout), Some(&soft[index].seen)],
-                immediate_size: 0,
-            })
-        });
         Self {
             layout,
-            pipeline_layouts,
             pictures: Vec::new(),
             frames: 0,
         }
@@ -185,7 +171,8 @@ impl Effects {
         picture: usize,
     ) {
         let set = self.formats.iter().find(|set| set.format == format);
-        let (Some(pipeline), Some(card)) = (set.and_then(|set| set.broad_over.as_ref()), card)
+        let (Some(pipeline), Some(card)) =
+            (set.and_then(|set| set.particles.broad_over.as_ref()), card)
         else {
             return;
         };
@@ -194,29 +181,5 @@ impl Effects {
         // None when the list found none (`particles.wgsl` `cs_draws`).
         let draw = effects.particles.0.len() as u64 * crate::particles::DRAW_BYTES;
         pass.draw_indirect(card.drawn(false).1, draw);
-    }
-
-    pub(super) fn broad_over_pipeline(
-        &self,
-        device: &wgpu::Device,
-        format: ColorTarget,
-    ) -> wgpu::RenderPipeline {
-        let index = soft_index(format.samples);
-        self.pipeline(
-            device,
-            "render-wgpu broad particles over the view",
-            &self.broad.pipeline_layouts[index],
-            (
-                "vs_broad_over",
-                ["fs_broad_over", "fs_broad_over_multisampled"][index],
-            ),
-            &[],
-            wgpu::PrimitiveTopology::TriangleList,
-            None,
-            format,
-            None,
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            MotionWrite::BlendMarked,
-        )
     }
 }

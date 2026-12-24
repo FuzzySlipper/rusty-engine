@@ -1259,7 +1259,9 @@ impl Renderer {
     /// light's one-sample capture of the backdrop while that light is on. A
     /// target an overlay's guides or a reading add is not named.
     pub(crate) fn name_world_targets(&mut self) {
-        self.names_targets = true;
+        if !std::mem::replace(&mut self.names_targets, true) {
+            self.expect_particles();
+        }
         let named = self.world_targets();
         if self.name_targets(named) {
             self.fill_named_targets();
@@ -1363,6 +1365,9 @@ impl Renderer {
                 None => {
                     self.pipelines
                         .push(self.layouts.pipelines(&self.gpu.device, key));
+                    if layers & frame::ViewLayer::World.bit() != 0 {
+                        self.prepare_particle_pipelines(key);
+                    }
                     self.pipelines.len() - 1
                 }
             };

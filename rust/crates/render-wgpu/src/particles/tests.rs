@@ -7,7 +7,7 @@ use render_presentation::{
 };
 
 use super::*;
-use crate::shaders::{Entry, Shaders};
+use crate::shaders::Shaders;
 use crate::Gpu;
 use render_model::FogStirrerDescriptor;
 
@@ -25,15 +25,8 @@ struct Living {
 /// Particles with a card of their own.
 fn simulated(gpu: &Gpu) -> Particles {
     let mut shaders = Shaders::new();
-    let mut module = |entry| {
-        (shaders.module(&gpu.device, entry, Default::default())).expect("the family compiles")
-    };
     Particles {
-        card: Some(Card::new(
-            gpu,
-            &module(Entry::Particles),
-            &module(Entry::Splats),
-        )),
+        card: Some(Card::new(gpu, Pipelines::new(&gpu.device, &mut shaders))),
         ..Default::default()
     }
 }
@@ -763,4 +756,21 @@ fn a_description_keeps_its_room_while_steps_that_read_it_wait() {
     assert!(particles.living(&gpu).is_empty());
     emit(&mut particles, short).unwrap();
     assert_eq!(room(&particles), first);
+}
+
+#[test]
+fn an_output_has_what_simulates_them_made_before_the_first() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    if gpu.is_software() || Card::refusal(&gpu).is_some() {
+        return;
+    }
+    let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
+    assert!(
+        renderer.particles.coming.is_none(),
+        "a reading makes its own"
+    );
+    renderer.name_world_targets();
+    assert!(renderer.particles.coming.is_some());
+    renderer.ready_particles().expect("simulated");
+    assert!(renderer.particles.coming.is_none() && renderer.particles.card.is_some());
 }

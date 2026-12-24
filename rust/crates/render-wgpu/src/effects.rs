@@ -54,7 +54,11 @@ use crate::{ApplyIssue, Gpu, Renderer};
 
 mod broad;
 mod grid;
+mod maker;
+
 pub(crate) use grid::linear_srgb;
+pub(crate) use maker::MadeParticles;
+use maker::{Maker, ParticlePipelines};
 
 pub use grid::PartsRigGridReadout;
 
@@ -459,25 +463,13 @@ fn rows_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     })
 }
 
-/// Billboard pipelines by blend: alpha, additive.
-type BlendPipelines = [wgpu::RenderPipeline; 2];
-
 struct FormatPipelines {
     format: ColorTarget,
     sprites: HashMap<SpriteState, wgpu::RenderPipeline>,
     rigs: HashMap<RigState, wgpu::RenderPipeline>,
     /// Grid rigs' block quads, by depth test and write (`grid.rs`).
     grids: HashMap<(bool, bool), wgpu::RenderPipeline>,
-    /// Billboards by path (`BillboardPath::index`): the hard, unlit ones made
-    /// with the format, the others at the first emitter that takes them. Hard
-    /// ones are depth-tested by the world pass; soft ones test the world's
-    /// depth themselves.
-    billboards: [Option<BlendPipelines>; 6],
-    /// The broad ones' picture over the view.
-    broad_over: Option<wgpu::RenderPipeline>,
-    /// Cubes, unlit and lit, the lit made at the first lit emitter.
-    /// By whether they are lit, and whether they meet the world.
-    cubes: [[Option<wgpu::RenderPipeline>; 2]; 2],
+    particles: ParticlePipelines,
 }
 
 /// The soft billboard pass's layouts for one depth sample count: the world's
@@ -486,7 +478,6 @@ struct FormatPipelines {
 struct SoftLayouts {
     depth: wgpu::BindGroupLayout,
     seen: wgpu::BindGroupLayout,
-    pipeline: wgpu::PipelineLayout,
 }
 
 /// A view's powder smoke for what draws after it (`Powder::seen`).
@@ -504,26 +495,18 @@ fn soft_index(samples: u32) -> usize {
 }
 
 pub(crate) struct Effects {
-    shader: wgpu::ShaderModule,
-    /// The same with MOTION, for particles beside a motion target, made
-    /// when one first draws (`prepare_effects`).
-    motion_shader: Option<wgpu::ShaderModule>,
-    /// The same with SUBMERGED, for the sea's submerged layer, made when
-    /// something first lies there.
-    submerged_shader: Option<wgpu::ShaderModule>,
+    maker: Maker,
     sprite_layout: wgpu::BindGroupLayout,
     particle_layout: wgpu::BindGroupLayout,
     sprite_pipeline_layout: wgpu::PipelineLayout,
     /// Soft sprites: the sprite layout with the world's depth in group 2.
     soft_sprite_layouts: [wgpu::PipelineLayout; 2],
-    particle_pipeline_layout: wgpu::PipelineLayout,
     soft_layouts: [SoftLayouts; 2],
     broad: broad::Broad,
     /// Where the view being encoded lies (`broad::place`).
     broad_place: wgpu::Buffer,
     /// The powder smoke of a view without any.
     clear: SeenSmoke,
-    cube_pipeline_layout: wgpu::PipelineLayout,
     corners: wgpu::Buffer,
     sprite_rows: Rows,
     formats: Vec<FormatPipelines>,
@@ -668,14 +651,7 @@ impl Effects {
                 label: Some("render-wgpu scene depth"),
                 entries: &[depth],
             });
-            SoftLayouts {
-                pipeline: pipeline_layout(
-                    "render-wgpu soft particle",
-                    &[Some(frame_layout), Some(&particle_layout), Some(&seen)],
-                ),
-                depth,
-                seen,
-            }
+            SoftLayouts { depth, seen }
         });
         let soft_sprite_layouts = [0, 1].map(|index| {
             pipeline_layout(
@@ -688,27 +664,44 @@ impl Effects {
             )
         });
         let corners: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-        Self {
+        let broad = broad::Broad::new(device);
+        let maker = Maker {
             shader,
             motion_shader: None,
             submerged_shader: None,
+            hard: pipeline_layout(
+                "render-wgpu particle",
+                &[Some(frame_layout), Some(&particle_layout)],
+            ),
+            soft: soft_layouts.each_ref().map(|scene| {
+                pipeline_layout(
+                    "render-wgpu soft particle",
+                    &[
+                        Some(frame_layout),
+                        Some(&particle_layout),
+                        Some(&scene.seen),
+                    ],
+                )
+            }),
+            broad_over: soft_layouts.each_ref().map(|scene| {
+                pipeline_layout(
+                    "render-wgpu broad particles",
+                    &[Some(frame_layout), Some(&broad.layout), Some(&scene.seen)],
+                )
+            }),
+            cube: pipeline_layout("render-wgpu particle cube", &[Some(frame_layout)]),
+        };
+        Self {
+            maker,
             sprite_pipeline_layout: pipeline_layout(
                 "render-wgpu sprite",
                 &[Some(frame_layout), Some(&sprite_layout)],
             ),
             soft_sprite_layouts,
-            particle_pipeline_layout: pipeline_layout(
-                "render-wgpu particle",
-                &[Some(frame_layout), Some(&particle_layout)],
-            ),
-            broad: broad::Broad::new(device, frame_layout, &soft_layouts),
+            broad,
             broad_place: SeenSmoke::viewport(device),
             soft_layouts,
             clear: SeenSmoke::none(device),
-            cube_pipeline_layout: pipeline_layout(
-                "render-wgpu particle cube",
-                &[Some(frame_layout)],
-            ),
             sprite_layout,
             particle_layout,
             corners: crate::gpu::buffer_init(
@@ -1022,7 +1015,7 @@ impl Effects {
         })
     }
 
-    fn format_index(&mut self, device: &wgpu::Device, format: ColorTarget) -> usize {
+    fn format_index(&mut self, format: ColorTarget) -> usize {
         if let Some(index) = self.formats.iter().position(|set| set.format == format) {
             return index;
         }
@@ -1031,172 +1024,15 @@ impl Effects {
             sprites: HashMap::new(),
             rigs: HashMap::new(),
             grids: HashMap::new(),
-            billboards: Default::default(),
-            broad_over: None,
-            cubes: Default::default(),
+            particles: ParticlePipelines::default(),
         });
-        let path = BillboardPath {
-            soft: false,
-            broad: false,
-            lit: false,
-        };
-        self.ensure_billboards(device, format, path);
-        self.ensure_cubes(device, format, false, false);
         self.formats.len() - 1
     }
 
-    /// The cube pipeline of this format.
-    fn ensure_cubes(
-        &mut self,
-        device: &wgpu::Device,
-        format: ColorTarget,
-        lit: bool,
-        meets_world: bool,
-    ) {
-        let index = self.format_index(device, format);
-        if self.formats[index].cubes[usize::from(lit)][usize::from(meets_world)].is_some() {
-            return;
-        }
-        let cube_vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
-        let row = |location, vector: u64| wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x4,
-            offset: vector * 16,
-            shader_location: location,
-        };
-        let cube_instance = [row(3, 0), row(4, 1), row(6, 2), row(7, 3), row(5, 5)];
-        let cube = self.pipeline(
-            device,
-            "render-wgpu particle cube",
-            &self.cube_pipeline_layout,
-            if lit {
-                ("vs_particle_cube_lit", "fs_particle_cube_lit")
-            } else {
-                ("vs_particle_cube", "fs_particle_cube")
-            },
-            &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: (VERTEX_FLOATS * 4) as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &cube_vertex,
-                }),
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: crate::particles::ROW_BYTES,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &cube_instance[..4 + usize::from(format.motion)],
-                }),
-            ],
-            wgpu::PrimitiveTopology::TriangleList,
-            Some(wgpu::Face::Back),
-            format,
-            // Cube particles are transparent but write depth.
-            Some(depth_state(true, !meets_world)),
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-            MotionWrite::BlendMarked,
-        );
-        self.formats[index].cubes[usize::from(lit)][usize::from(meets_world)] = Some(cube);
-    }
-
-    /// A billboard pipeline: depth-tested by the world pass, or, for the
-    /// particle pass, whose depth has the format's samples, by its own shader.
-    fn billboard_pipeline(
-        &self,
-        device: &wgpu::Device,
-        format: ColorTarget,
-        blend: ParticleBlendMode,
-        path: BillboardPath,
-    ) -> wgpu::RenderPipeline {
-        let corner = wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x2],
-        };
-        let particle_attributes = wgpu::vertex_attr_array![
-            1 => Float32x4, 2 => Float32x4, 6 => Float32x4, 3 => Float32x4, 4 => Float32x4,
-            5 => Float32x4
-        ];
-        let (layout, depth) = if path.soft {
-            (
-                &self.soft_layouts[soft_index(format.samples)].pipeline,
-                None,
-            )
-        } else {
-            (
-                &self.particle_pipeline_layout,
-                Some(depth_state(true, false)),
-            )
-        };
-        let multisampled = format.samples > 1;
-        let fragment = match (path.soft, multisampled, path.lit) {
-            _ if path.broad => match (multisampled, path.lit) {
-                (false, false) => "fs_particle_broad",
-                (false, true) => "fs_particle_broad_lit",
-                (true, false) => "fs_particle_broad_multisampled",
-                (true, true) => "fs_particle_broad_multisampled_lit",
-            },
-            (false, _, false) => "fs_particle",
-            (false, _, true) => "fs_particle_lit",
-            (true, false, false) => "fs_particle_soft",
-            (true, false, true) => "fs_particle_soft_lit",
-            (true, true, false) => "fs_particle_soft_multisampled",
-            (true, true, true) => "fs_particle_soft_multisampled_lit",
-        };
-        let vertex = if path.lit {
-            "vs_particle_lit"
-        } else {
-            "vs_particle"
-        };
-        // An added colour covers nothing in the broad ones' picture.
-        let (target, blend, motion) = if path.broad {
-            let blend = submerged_blend_state(blend_state(blend));
-            (broad::target(format), blend, MotionWrite::Gather)
-        } else {
-            (format, blend_state(blend), MotionWrite::BlendMarked)
-        };
-        self.pipeline(
-            device,
-            "render-wgpu particle billboard",
-            layout,
-            (vertex, fragment),
-            &[
-                Some(corner),
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: crate::particles::ROW_BYTES,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &particle_attributes[..5 + usize::from(format.motion)],
-                }),
-            ],
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            target,
-            depth,
-            Some(blend),
-            motion,
-        )
-    }
-
-    /// The billboard pipelines of this format and path, for both blends.
-    fn ensure_billboards(
-        &mut self,
-        device: &wgpu::Device,
-        format: ColorTarget,
-        path: BillboardPath,
-    ) {
-        let index = self.format_index(device, format);
-        if self.formats[index].billboards[path.index()].is_some() {
-            return;
-        }
-        let pipelines = [ParticleBlendMode::Alpha, ParticleBlendMode::Additive]
-            .map(|blend| self.billboard_pipeline(device, format, blend, path));
-        self.formats[index].billboards[path.index()] = Some(pipelines);
-    }
-
-    /// The same for broad ones, and what draws their picture over the view.
-    fn ensure_broad(&mut self, device: &wgpu::Device, format: ColorTarget, path: BillboardPath) {
-        self.ensure_billboards(device, format, path);
-        let index = self.format_index(device, format);
-        if self.formats[index].broad_over.is_none() {
-            self.formats[index].broad_over = Some(self.broad_over_pipeline(device, format));
-        }
+    /// What draws particles into this format, and what makes it.
+    fn particle_pipelines(&mut self, format: ColorTarget) -> (&mut ParticlePipelines, &Maker) {
+        let index = self.format_index(format);
+        (&mut self.formats[index].particles, &self.maker)
     }
 
     /// The layout of the world's depth for the particle pass, single-sample
@@ -1267,7 +1103,7 @@ impl Effects {
         format: ColorTarget,
         state: SpriteState,
     ) {
-        let index = self.format_index(device, format);
+        let index = self.format_index(format);
         if self.formats[index].sprites.contains_key(&state) {
             return;
         }
@@ -1344,7 +1180,7 @@ impl Effects {
                 ParticleBlendMode::Alpha
             })
         });
-        let pipeline = self.pipeline(
+        let pipeline = self.maker.pipeline(
             device,
             "render-wgpu sprite",
             layout,
@@ -1368,7 +1204,7 @@ impl Effects {
     }
 
     fn ensure_rig_pipeline(&mut self, device: &wgpu::Device, format: ColorTarget, state: RigState) {
-        let index = self.format_index(device, format);
+        let index = self.format_index(format);
         if self.formats[index].rigs.contains_key(&state) {
             return;
         }
@@ -1382,7 +1218,7 @@ impl Effects {
         ];
         let opaque = state.solid && state.blend == PartsRigBlend::Normal;
         if state.finished {
-            let pipeline = self.pipeline(
+            let pipeline = self.maker.pipeline(
                 device,
                 "render-wgpu finished parts rig",
                 &self.sprite_pipeline_layout,
@@ -1431,7 +1267,7 @@ impl Effects {
         } else {
             (!opaque).then(|| rig_blend_state(state.blend))
         };
-        let pipeline = self.pipeline(
+        let pipeline = self.maker.pipeline(
             device,
             "render-wgpu parts rig",
             &self.sprite_pipeline_layout,
@@ -1468,75 +1304,6 @@ impl Effects {
             MotionWrite::None,
         );
         self.formats[index].rigs.insert(state, pipeline);
-    }
-
-    #[allow(clippy::too_many_arguments, reason = "one pipeline description")]
-    fn pipeline(
-        &self,
-        device: &wgpu::Device,
-        label: &str,
-        layout: &wgpu::PipelineLayout,
-        (vertex, fragment): (&str, &str),
-        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-        topology: wgpu::PrimitiveTopology,
-        cull_mode: Option<wgpu::Face>,
-        format: ColorTarget,
-        depth_stencil: Option<wgpu::DepthStencilState>,
-        blend: Option<wgpu::BlendState>,
-        motion: MotionWrite,
-    ) -> wgpu::RenderPipeline {
-        // Only a pipeline writing motion needs the shader that writes it.
-        let shader = match (&self.motion_shader, &self.submerged_shader) {
-            (_, Some(shader)) if format.submerged => shader,
-            (Some(shader), _) if format.motion && motion != MotionWrite::None => shader,
-            _ => &self.shader,
-        };
-        // Into the submerged layer each writes where it stands, tests the
-        // depth of the opaque scene, which the sea reads after it, and
-        // leaves it as it is.
-        let (depth_stencil, blend, motion) = if format.submerged {
-            let test = depth_stencil
-                .is_some_and(|state| state.depth_compare != Some(wgpu::CompareFunction::Always));
-            (
-                Some(depth_state(test, false)),
-                blend.map(submerged_blend_state),
-                MotionWrite::Blend,
-            )
-        } else {
-            (depth_stencil, blend, motion)
-        };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some(vertex),
-                compilation_options: Default::default(),
-                buffers,
-            },
-            primitive: wgpu::PrimitiveState {
-                topology,
-                cull_mode,
-                ..Default::default()
-            },
-            depth_stencil,
-            multisample: format.multisample(),
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(fragment),
-                compilation_options: Default::default(),
-                targets: &format.targets(
-                    wgpu::ColorTargetState {
-                        format: format.format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    },
-                    motion,
-                ),
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
     }
 
     /// Draw the solid sprites, between the world's opaque and blended parts.
@@ -1732,7 +1499,7 @@ impl Effects {
                 label: Some("render-wgpu sprite caster"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &self.shader,
+                    module: &self.maker.shader,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
                     buffers,
@@ -1750,7 +1517,7 @@ impl Effects {
                 }),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
+                    module: &self.maker.shader,
                     entry_point: Some("fs_sprite_caster"),
                     compilation_options: Default::default(),
                     targets: &[],
@@ -1941,7 +1708,7 @@ impl Effects {
             let draw = index as u64 * DRAW_BYTES;
             match run.look {
                 ParticleLook::Cube { lit, meets_world } => {
-                    let pipeline = &set.cubes[usize::from(lit)][usize::from(meets_world)];
+                    let pipeline = &set.particles.cubes[usize::from(lit)][usize::from(meets_world)];
                     let (Some(cube), Some(pipeline)) = (cube, pipeline) else {
                         continue;
                     };
@@ -1958,7 +1725,7 @@ impl Effects {
                 } => {
                     let texture = self.particle_textures.get(texture as usize);
                     let (Some(Some(texture)), Some(pipelines)) =
-                        (texture, &set.billboards[path.index()])
+                        (texture, &set.particles.billboards[path.index()])
                     else {
                         continue;
                     };
@@ -2771,28 +2538,34 @@ impl Renderer {
             .collect()
     }
 
+    /// Have what particles are simulated with made by the time the first come:
+    /// it takes a tenth of a second or more.
+    pub(crate) fn expect_particles(&mut self) {
+        let particles = &mut self.particles;
+        if particles.card.is_none()
+            && particles.coming.is_none()
+            && !self.gpu.is_software()
+            && crate::particles::Card::refusal(&self.gpu).is_none()
+        {
+            particles.coming = crate::particles::Coming::start(&self.gpu);
+        }
+    }
+
     /// Make what particles are simulated with, at the first that come, or
     /// why this device cannot simulate any.
-    fn ready_particles(&mut self) -> Result<(), String> {
+    pub(crate) fn ready_particles(&mut self) -> Result<(), String> {
         if self.particles.card.is_some() {
             return Ok(());
         }
         if let Some(refusal) = crate::particles::Card::refusal(&self.gpu) {
             return Err(refusal);
         }
-        let device = &self.gpu.device;
-        let [shader, sorting] = [
-            crate::shaders::Entry::Particles,
-            crate::shaders::Entry::Splats,
-        ]
-        .map(|entry| {
-            let module = self
-                .layouts
-                .shaders
-                .module(device, entry, Default::default());
-            crate::pipelines::standard(module)
-        });
-        self.particles.card = Some(crate::particles::Card::new(&self.gpu, &shader, &sorting));
+        let pipelines = (self.particles.coming.take())
+            .and_then(crate::particles::Coming::take)
+            .unwrap_or_else(|| {
+                crate::particles::Pipelines::new(&self.gpu.device, &mut self.layouts.shaders)
+            });
+        self.particles.card = Some(crate::particles::Card::new(&self.gpu, pipelines));
         Ok(())
     }
 
@@ -3258,26 +3031,13 @@ impl Renderer {
         sea: Option<SeaOver>,
     ) -> EffectsPass {
         let mut pass = EffectsPass::default();
-        // A sea's layer is ready with the sea, not when something first
-        // sinks.
-        if let Some(sea) = sea {
-            if self.effects.submerged_shader.is_none() {
-                self.effects.submerged_shader =
-                    Some(crate::pipelines::standard(self.layouts.shaders.module(
-                        &self.gpu.device,
-                        crate::shaders::Entry::Effects,
-                        crate::shaders::Features::SUBMERGED,
-                    )));
-            }
-            self.effects.format_index(&self.gpu.device, sea.layer);
-        }
-        if format.motion && self.effects.motion_shader.is_none() {
-            self.effects.motion_shader =
-                Some(crate::pipelines::standard(self.layouts.shaders.module(
-                    &self.gpu.device,
-                    crate::shaders::Entry::Effects,
-                    crate::shaders::Features::MOTION,
-                )));
+        let (device, shaders) = (&self.gpu.device, &mut self.layouts.shaders);
+        for format in [Some(format), sea.map(|sea| sea.layer)]
+            .into_iter()
+            .flatten()
+        {
+            self.effects.maker.ready_shaders(device, shaders, format);
+            self.effects.format_index(format);
         }
         // Sprites draw in their own layer; particles in the world, or in the
         // backdrop when their emitter says so (none in the viewmodel).
@@ -3650,7 +3410,7 @@ impl Renderer {
             if looks.is_empty() {
                 continue;
             }
-            self.effects.format_index(&self.gpu.device, target);
+            self.effects.format_index(target);
             let mut runs = Vec::with_capacity(looks.len());
             let mut buckets = Vec::with_capacity(looks.len());
             let mut bucket_of = Vec::new();
@@ -3661,13 +3421,14 @@ impl Renderer {
             for (look, (most, slots)) in looks {
                 let vertices = match look {
                     ParticleLook::Cube { lit, meets_world } => {
-                        (self.effects).ensure_cubes(&self.gpu.device, target, lit, meets_world);
+                        let (particles, maker) = self.effects.particle_pipelines(target);
+                        particles.ensure_cubes(maker, &self.gpu.device, target, lit, meets_world);
                         sorted |= meets_world || under.is_some();
                         cube
                     }
                     ParticleLook::Billboard { path, additive, .. } => {
-                        self.effects
-                            .ensure_billboards(&self.gpu.device, target, path);
+                        let (particles, maker) = self.effects.particle_pipelines(target);
+                        particles.ensure_billboards(maker, &self.gpu.device, target, path);
                         sorted |= !additive;
                         4
                     }
@@ -3689,8 +3450,8 @@ impl Renderer {
                         texture,
                     } if path.soft && broad => {
                         let path_broad = BillboardPath { broad, ..path };
-                        self.effects
-                            .ensure_broad(&self.gpu.device, target, path_broad);
+                        let (particles, maker) = self.effects.particle_pipelines(target);
+                        particles.ensure_billboards(maker, &self.gpu.device, target, path_broad);
                         run(look, crate::particles::BucketPart::Fine);
                         let look = ParticleLook::Billboard {
                             path: path_broad,

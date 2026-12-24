@@ -430,7 +430,7 @@ impl Effects {
         format: ColorTarget,
         depth: (bool, bool),
     ) {
-        let index = self.format_index(device, format);
+        let index = self.format_index(format);
         if self.formats[index].grids.contains_key(&depth) {
             return;
         }
@@ -443,7 +443,7 @@ impl Effects {
             1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
             5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4
         ];
-        let pipeline = self.pipeline(
+        let pipeline = self.maker.pipeline(
             device,
             "render-wgpu parts rig grid",
             &self.grid.pipeline_layout,
