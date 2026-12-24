@@ -583,7 +583,9 @@ pub struct NativeDynamicsOceanEntry {
     pub angular_drag: f32,
 }
 
-/// Replaces a world's water and the bodies it acts on. A floating body takes
+/// Replaces a world's water and the bodies it acts on: `bodies`, or with
+/// `all_bodies` every dynamic body of the world, each by its own shape and
+/// mass, with those that are made or break off later. A floating body takes
 /// the first place its centre is in, else the first water field whose wet
 /// cells lie under it, else the first plane whose rectangle holds it, else the
 /// first ocean with water there. It floats in that one alone. The water does
@@ -600,7 +602,8 @@ pub struct NativeDynamicsWaterRequest {
     pub oceans_len: usize,
     pub places: *const NativeDynamicsPlaceWaterEntry,
     pub places_len: usize,
-    pub bodies: *const NativeDynamicsBodyHandle,
+    pub all_bodies: bool,
+    pub bodies: *const NativeDynamicsBodyReference,
     pub bodies_len: usize,
 }
 

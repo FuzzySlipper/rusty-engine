@@ -142,7 +142,7 @@ fn parts_of_a_box_weigh_and_float_as_the_box() {
                 linear_drag: 1.0,
                 angular_drag: 1.0,
             }],
-            [1, 2].map(DynamicsBodyId),
+            None,
         )
         .unwrap();
     for step in 0..300 {

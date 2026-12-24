@@ -114,11 +114,11 @@ water owner asks each for its samples.
 ## Floating bodies
 
 An ocean is water for a [Dynamics world](rope-physics.md#floating-bodies): name
-it in `Dynamics.SetWater`, and rafts and barrels ride it by their shapes and
-ships by their [hulls](rope-physics.md#hulls).
+it in `Dynamics.SetWater`, and whatever is loose rides it, rafts and barrels by
+their shapes and ships by their [hulls](rope-physics.md#hulls).
 
 ```csharp
-engine.Dynamics.SetWater(new DynamicsWaterRequest(world, ocean, new[] { ship, raft }));
+engine.Dynamics.SetWater(new DynamicsWaterRequest(world, ocean));
 ```
 
 ## Dry spaces

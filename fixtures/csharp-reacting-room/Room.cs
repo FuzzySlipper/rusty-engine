@@ -79,7 +79,8 @@ internal sealed class Room : IDisposable
         // A door in the doorway and a table to float, burn and fly.
         SetDoor(open: true);
         kept.Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(new(14, 6, 8), Voxel, new Vector3(28, Floor, 16) * Voxel, Furniture())));
-        Float();
+        // Whatever is loose floats, the table and what comes down alike.
+        engine.Dynamics.SetWater(new DynamicsWaterRequest(world, place));
     }
 
     /// <summary>The Engine's materials, changed where the room wants them otherwise: quicker to burn, and with less dust in the way.</summary>
@@ -107,7 +108,6 @@ internal sealed class Room : IDisposable
     {
         // What burnt and broke goes, and what hung on it falls.
         VoxelUpkeepResult done = kept.Follow();
-        if (done.Came.Count + done.Went.Count > 0) Float();
         if (done.Broken.ToArray().Any(piece => piece.Kind == BlastBreakKind.Solid && piece.Id == Door)) DoorStands = false;
         if (steps > 0) engine.Dynamics.Step(new(world, seconds, steps, default));
 
@@ -196,9 +196,6 @@ internal sealed class Room : IDisposable
         world.Dispose();
         session.Dispose();
     }
-
-    /// <summary>Whatever is loose floats, the table and what came down alike.</summary>
-    private void Float() => engine.Dynamics.SetWater(new DynamicsWaterRequest(world, place, kept.Bodies.Select(body => body.Moving).ToArray()));
 
     private static Dictionary<VoxelAddress, Stuff> Build()
     {

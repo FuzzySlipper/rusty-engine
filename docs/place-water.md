@@ -16,7 +16,7 @@ engine.PlaceWater.SetSource(house, new PlaceWaterSource(MainId, burst, default, 
 engine.PlaceWater.Present(house, waterMaterial, fallsMaterial);
 
 PlaceWaterSample here = engine.PlaceWater.Sample(house, eyes);  // here.Wet, here.Depth, here.Velocity
-engine.Dynamics.SetWater(new DynamicsWaterRequest(world, house, crates));
+engine.Dynamics.SetWater(new DynamicsWaterRequest(world, house));     // all that is loose floats
 ```
 
 Use it where water stacks, falls or goes through holes. A river, a lake or a

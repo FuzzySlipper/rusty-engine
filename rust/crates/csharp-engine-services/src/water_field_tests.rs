@@ -738,7 +738,7 @@ fn dynamics_bodies_float_on_a_water_field() {
         linear_drag: 4.0,
         angular_drag: 4.0,
     }];
-    let bodies = [body];
+    let bodies = [NativeDynamicsBodyReference { value: body.value }];
     let water = NativeDynamicsWaterRequest {
         world,
         planes: std::ptr::null(),
@@ -749,6 +749,7 @@ fn dynamics_bodies_float_on_a_water_field() {
         oceans_len: 0,
         places: std::ptr::null(),
         places_len: 0,
+        all_bodies: false,
         bodies: bodies.as_ptr(),
         bodies_len: bodies.len(),
     };

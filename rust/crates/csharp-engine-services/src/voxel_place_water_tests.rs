@@ -806,13 +806,6 @@ fn a_crate_floats_in_the_water_of_its_room_and_in_no_other() {
         };
         let mut statuses =
             vec![unsafe { (dynamics.create_world)(dynamics.context, config, &mut world, error) }];
-        for (body, x) in crates.iter_mut().zip([-1.4, 1.4]) {
-            let mut request =
-                crate::water_field::tests::floating_box(world, at(x, 1.6, 0.0), HALF, MASS);
-            request.body.properties.gravity_scale = if x < 0.0 { 1.0 } else { 0.0 };
-            statuses
-                .push(unsafe { (dynamics.create_body)(dynamics.context, &request, body, error) });
-        }
         let sea = NativeDynamicsWaterPlane {
             min_x: -100.0,
             min_z: -100.0,
@@ -841,13 +834,22 @@ fn a_crate_floats_in_the_water_of_its_room_and_in_no_other() {
                 angular_drag: 3.0,
             },
             places_len: 1,
-            bodies: crates.as_ptr(),
-            bodies_len: crates.len(),
+            all_bodies: true,
+            bodies: std::ptr::null(),
+            bodies_len: 0,
         };
         let mut receipt = NativeDynamicsWaterReceipt::default();
         statuses
             .push(unsafe { (dynamics.set_water)(dynamics.context, &request, &mut receipt, error) });
-        assert_eq!((receipt.places, receipt.planes), (1, 1));
+        assert_eq!((receipt.places, receipt.planes, receipt.bodies), (1, 1, 0));
+        // It takes those that come later too.
+        for (body, x) in crates.iter_mut().zip([-1.4, 1.4]) {
+            let mut request =
+                crate::water_field::tests::floating_box(world, at(x, 1.6, 0.0), HALF, MASS);
+            request.body.properties.gravity_scale = if x < 0.0 { 1.0 } else { 0.0 };
+            statuses
+                .push(unsafe { (dynamics.create_body)(dynamics.context, &request, body, error) });
+        }
         assert!(statuses.iter().all(|&status| status == ABI_OK));
     });
     let readouts = house.call(|_, api| {

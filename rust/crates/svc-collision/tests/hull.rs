@@ -135,12 +135,14 @@ impl Barge {
             linear_drag: 50.0,
             angular_drag: 50.0,
         };
-        self.solver.set_water(vec![harbour], [BARGE]).unwrap();
+        self.solver
+            .set_water(vec![harbour], Some(&[BARGE]))
+            .unwrap();
         self
     }
 
     fn at_sea(mut self) -> Self {
-        self.solver.set_water(Vec::new(), [BARGE]).unwrap();
+        self.solver.set_water(Vec::new(), Some(&[BARGE])).unwrap();
         let sea = DynamicsFluid {
             density: SEA,
             ..Default::default()
@@ -656,9 +658,7 @@ fn a_buoy_and_a_raft_ride_every_crest_at_their_own_draft() {
             })
             .unwrap();
     }
-    solver
-        .set_water(Vec::new(), (0..3).map(DynamicsBodyId))
-        .unwrap();
+    solver.set_water(Vec::new(), None).unwrap();
     solver.set_moving_water(
         &[],
         &[],

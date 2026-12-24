@@ -891,7 +891,7 @@ fn a_post_with_a_heavy_foot_stands_up_in_the_water() {
     solver
         .insert_weighed_voxel_body(input, &post, &[weighs(BRICK, 2000.0)])
         .unwrap();
-    solver.set_water(vec![WATER], [BODY]).unwrap();
+    solver.set_water(vec![WATER], Some(&[BODY])).unwrap();
     step(&mut solver, 900);
     let rotation = Rotation::from_array(solver.body(BODY).unwrap().rotation);
     let up = rotation * Vector::Y;
@@ -901,6 +901,34 @@ fn a_post_with_a_heavy_foot_stands_up_in_the_water() {
     assert!((under - expected).abs() < 0.01, "{under}");
 }
 
+/// Water set once takes what comes into the world after it, and both halves of
+/// what breaks in two; a body that is carried is not in it.
+#[test]
+fn water_that_takes_all_bodies_takes_the_pieces_that_break_off_them() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    solver.set_water(vec![WATER], None).unwrap();
+    let input = DynamicsVoxelBodyInput::new(BODY, 500.0);
+    let mut raft = Edited::insert(&mut solver, input, block([32, 4, 12], at(0.0, -0.2, 0.0)));
+    let carried = DynamicsVoxelBodyInput::new(OTHER, 500.0);
+    let sunk = block([4; 3], at(20.0, -3.0, 0.0));
+    assert_eq!(solver.insert_voxel_body(carried, &sunk), Ok(None));
+    let held = ([20.0, -3.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    solver.set_body_kinematic(OTHER, Some(held)).unwrap();
+    step(&mut solver, 60);
+    assert_eq!(solver.floating().collect::<Vec<_>>(), [BODY, OTHER]);
+    assert_eq!(solver.water_readout(OTHER).unwrap().submerged_fraction, 0.0);
+
+    let edit = raft.cut(&mut solver, |[x, _, _]| (15..17).contains(&x));
+    assert_eq!(edit.children.len(), 1);
+    step(&mut solver, 600);
+    for half in [BODY, PIECE] {
+        let fraction = solver.water_readout(half).unwrap().submerged_fraction;
+        assert!((fraction - 0.5).abs() < 0.02, "{half:?}: {fraction}");
+    }
+    solver.set_water(vec![WATER], Some(&[PIECE])).unwrap();
+    assert_eq!(solver.floating().collect::<Vec<_>>(), [PIECE]);
+}
+
 /// Half as dense as water, a slab floats half under; with cells shot out of
 /// it, the wind has less to push on and the water less to hold.
 #[test]
@@ -908,7 +936,7 @@ fn water_and_wind_take_the_cells_that_are_left() {
     let mut solver = DynamicsSolver::new(GRAVITY);
     let input = DynamicsVoxelBodyInput::new(BODY, 500.0);
     let mut raft = Edited::insert(&mut solver, input, block([16, 4, 16], at(0.0, -0.2, 0.0)));
-    solver.set_water(vec![WATER], [BODY]).unwrap();
+    solver.set_water(vec![WATER], Some(&[BODY])).unwrap();
     step(&mut solver, 600);
     let level = |solver: &DynamicsSolver| solver.body(BODY).unwrap().translation[1];
     assert!((level(&solver) + 0.25).abs() < 0.01, "{}", level(&solver));

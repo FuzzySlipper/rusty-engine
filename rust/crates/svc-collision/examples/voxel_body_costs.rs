@@ -413,7 +413,7 @@ fn queries() {
                         linear_drag: 1.0,
                         angular_drag: 1.0,
                     };
-                    solver.set_water(vec![water], [BODY]).unwrap();
+                    solver.set_water(vec![water], Some(&[BODY])).unwrap();
                 }
                 "wind" => {
                     let wind = DynamicsWind {

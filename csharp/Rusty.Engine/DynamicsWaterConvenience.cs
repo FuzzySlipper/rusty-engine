@@ -42,37 +42,75 @@ public readonly partial record struct DynamicsPlaceWaterEntry
 
 public readonly partial record struct DynamicsWaterRequest
 {
-    /// <summary>Flat planes of water acting on <paramref name="Bodies"/>.</summary>
-    public DynamicsWaterRequest(DynamicsWorld World, ReadOnlyMemory<DynamicsWaterPlane> Planes, ReadOnlyMemory<DynamicsBody> Bodies)
-        : this(World, Planes, ReadOnlyMemory<DynamicsWaterFieldEntry>.Empty, Bodies)
+    /// <summary>
+    /// Flat planes of water that every dynamic body of the world floats in by its own shape and mass, those that are
+    /// made or break off later too.
+    /// </summary>
+    public DynamicsWaterRequest(DynamicsWorld World, ReadOnlyMemory<DynamicsWaterPlane> Planes)
+        : this(World, Planes, default, default, default, true, default)
     {
     }
 
-    /// <summary>Flat planes and water fields acting on <paramref name="Bodies"/>.</summary>
+    /// <summary>
+    /// A voxel place's water that every dynamic body of the world floats in by its own shape and mass, those that are
+    /// made or break off later too. Set it once. Add the sea outside to it with <c>with</c>.
+    /// </summary>
+    public DynamicsWaterRequest(DynamicsWorld World, VoxelPlace Place)
+        : this(World, default, default, default, new[] { new DynamicsPlaceWaterEntry(Place) }, true, default)
+    {
+    }
+
+    /// <summary>
+    /// An ocean of sea water that every dynamic body of the world floats in by its own shape and mass, those that are
+    /// made or break off later too. Add rivers and lakes to it with <c>with</c>.
+    /// </summary>
+    public DynamicsWaterRequest(DynamicsWorld World, Ocean Ocean)
+        : this(World, default, default, new[] { new DynamicsOceanEntry(Ocean) }, default, true, default)
+    {
+    }
+
+    /// <summary>Flat planes of water acting on <paramref name="Bodies"/> alone.</summary>
+    public DynamicsWaterRequest(DynamicsWorld World, ReadOnlyMemory<DynamicsWaterPlane> Planes, ReadOnlyMemory<DynamicsBody> Bodies)
+        : this(World, Planes, default, default, default, false, References(Bodies))
+    {
+    }
+
+    /// <summary>Flat planes and water fields acting on <paramref name="Bodies"/> alone.</summary>
     public DynamicsWaterRequest(DynamicsWorld World, ReadOnlyMemory<DynamicsWaterPlane> Planes,
         ReadOnlyMemory<DynamicsWaterFieldEntry> Fields, ReadOnlyMemory<DynamicsBody> Bodies)
-        : this(World, Planes, Fields, ReadOnlyMemory<DynamicsOceanEntry>.Empty, Bodies)
+        : this(World, Planes, Fields, default, default, false, References(Bodies))
     {
     }
 
-    /// <summary>Flat planes, water fields and oceans acting on <paramref name="Bodies"/>.</summary>
+    /// <summary>Flat planes, water fields and oceans acting on <paramref name="Bodies"/> alone.</summary>
     public DynamicsWaterRequest(DynamicsWorld World, ReadOnlyMemory<DynamicsWaterPlane> Planes,
         ReadOnlyMemory<DynamicsWaterFieldEntry> Fields, ReadOnlyMemory<DynamicsOceanEntry> Oceans, ReadOnlyMemory<DynamicsBody> Bodies)
-        : this(World, Planes, Fields, Oceans, ReadOnlyMemory<DynamicsPlaceWaterEntry>.Empty, Bodies)
+        : this(World, Planes, Fields, Oceans, default, false, References(Bodies))
     {
     }
 
-    /// <summary>A voxel place's water acting on <paramref name="Bodies"/>. Add the sea outside to it with <c>with</c>.</summary>
+    /// <summary>A voxel place's water acting on <paramref name="Bodies"/> alone. Add the sea outside to it with <c>with</c>.</summary>
     public DynamicsWaterRequest(DynamicsWorld World, VoxelPlace Place, ReadOnlyMemory<DynamicsBody> Bodies)
-        : this(World, ReadOnlyMemory<DynamicsWaterPlane>.Empty, ReadOnlyMemory<DynamicsWaterFieldEntry>.Empty,
-            ReadOnlyMemory<DynamicsOceanEntry>.Empty, new[] { new DynamicsPlaceWaterEntry(Place) }, Bodies)
+        : this(World, default, default, default, new[] { new DynamicsPlaceWaterEntry(Place) }, false, References(Bodies))
     {
     }
 
-    /// <summary>An ocean of sea water acting on <paramref name="Bodies"/>. Add rivers and lakes to it with <c>with</c>.</summary>
+    /// <summary>An ocean of sea water acting on <paramref name="Bodies"/> alone. Add rivers and lakes to it with <c>with</c>.</summary>
     public DynamicsWaterRequest(DynamicsWorld World, Ocean Ocean, ReadOnlyMemory<DynamicsBody> Bodies)
-        : this(World, ReadOnlyMemory<DynamicsWaterPlane>.Empty, ReadOnlyMemory<DynamicsWaterFieldEntry>.Empty,
-            new[] { new DynamicsOceanEntry(Ocean) }, Bodies)
+        : this(World, default, default, new[] { new DynamicsOceanEntry(Ocean) }, default, false, References(Bodies))
     {
+    }
+
+    /// <summary>
+    /// This water acting on <paramref name="bodies"/> alone, which may be ones the product does not own: a
+    /// <c>VoxelBodyPiece.Body</c>, a character's <c>CharacterBodyTouch.Body</c>.
+    /// </summary>
+    public DynamicsWaterRequest For(ReadOnlyMemory<DynamicsBodyReference> bodies) => this with { AllBodies = false, Bodies = bodies };
+
+    private static DynamicsBodyReference[] References(ReadOnlyMemory<DynamicsBody> bodies)
+    {
+        var references = new DynamicsBodyReference[bodies.Length];
+        for (int at = 0; at < references.Length; at++) references[at] = bodies.Span[at];
+        return references;
     }
 }

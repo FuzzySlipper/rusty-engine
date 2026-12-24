@@ -32,7 +32,7 @@ internal sealed class Crates : IDisposable
         engine.Dynamics.MoveBodyKinematic(new(gate, new(leaf.Center, leaf.Rotation, Vector3.One)));
         bodies = [.. Stacked.Select(crate => Box(
             new(crate.At, Quaternion.CreateFromAxisAngle(Vector3.UnitY, crate.Turn), Vector3.One), new(crate.Half), Density * MathF.Pow(2 * crate.Half, 3)))];
-        engine.Dynamics.SetWater(new DynamicsWaterRequest(world, works.Place, bodies));
+        engine.Dynamics.SetWater(new DynamicsWaterRequest(world, works.Place));
     }
 
     public int Count => bodies.Length;

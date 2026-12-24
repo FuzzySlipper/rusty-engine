@@ -79,11 +79,8 @@ internal sealed class Quarter : IDisposable
     public double BuiltMilliseconds { get; }
     public int Broken { get; private set; }
     public int Burnt { get; private set; }
-    /// <summary>Counts up whenever a body came or went that may float.</summary>
-    public ulong Fell { get; private set; }
     /// <summary>What has fallen, and what was given to it.</summary>
     public int FallenCount => kept.Bodies.Count;
-    public IEnumerable<DynamicsBody> FallenBodies => kept.Bodies.Select(body => body.Moving);
     /// <summary>Counts up whenever voxels went, for whoever keeps something made of them.</summary>
     public ulong Changed { get; private set; }
 
@@ -221,12 +218,11 @@ internal sealed class Quarter : IDisposable
         return true;
     }
 
-    /// <summary>Keeps the quarter's own copy of its voxels, and tells whoever makes something of them or floats what fell.</summary>
+    /// <summary>Keeps the quarter's own copy of its voxels, and tells whoever makes something of them.</summary>
     private void Note(VoxelUpkeepResult done)
     {
         foreach (VoxelEdit edit in done.Edits.Span) Cells[edit.Address] = edit.Kind == VoxelEditKind.Clear ? Stuff.None : (Stuff)edit.MaterialSlot;
         if (done.Changed) Changed++;
-        if (done.Came.Count + done.Went.Count > 0) Fell++;
         clock.Add("- bodies", done.Times.Bodies.TotalMilliseconds);
         clock.Add("- loose", done.Times.Loosen.TotalMilliseconds);
         clock.Add("- edit", done.Times.Edit.TotalMilliseconds);

@@ -100,7 +100,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (passed > 0)
         {
             time += passed;
-            ulong fell = quarter.Fell;
             ReadOnlyMemory<BlastBreak> breaks = clock.Time("follow", quarter.Follow);
             if (!breaks.IsEmpty)
                 clock.Time("scatter", () =>
@@ -108,7 +107,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                     things.Scatter(breaks.Span);
                     blasts.Break(breaks.Span);
                 });
-            if (quarter.Fell != fell) things.Refloat();
             clock.Time("quarter", () => quarter.Step(passed));
             uint steps = update.Facts.AdmittedStepCount;
             clock.Time("things", () => SetOff(things.Step(step, steps)));
@@ -464,7 +462,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Vector3 at = EyeAt + Forward * (reach + Plan.Voxel / 2);
         (int count, Stuff of) = quarter.Shoot(at, HoleRadius);
         if (count > 0) blasts.Break(at - Forward * Plan.Voxel, -Forward * 4, (uint)of, count, new(0.1f));
-        things.Refloat();
     }
 
     /// <summary>Opens or shuts the door that is nearest to what one looks at.</summary>

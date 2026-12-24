@@ -45,11 +45,13 @@ internal sealed class Things : IDisposable
     private readonly VoxelBody barge;
     private ulong named = FirstThing;
     private float sinceKegs;
-    private bool floats = true, drowned;
+    private bool drowned;
 
     public Things(IEngineContext engine, Quarter quarter)
     {
         (this.engine, this.quarter) = (engine, quarter);
+        // Everything loose floats, and what breaks off or falls later too.
+        engine.Dynamics.SetWater(new DynamicsWaterRequest(quarter.World, quarter.Place));
         VoxelPlaceSolid leaf = quarter.Gate;
         gate = Box(new(leaf.Center, leaf.Rotation, Vector3.One), leaf.HalfExtents, 1);
         engine.Dynamics.MoveBodyKinematic(new(gate, new(leaf.Center, leaf.Rotation, Vector3.One)));
@@ -77,11 +79,6 @@ internal sealed class Things : IDisposable
         VoxelPlaceSolid leaf = quarter.Gate;
         engine.Dynamics.MoveBodyKinematic(new(gate, new(leaf.Center, leaf.Rotation, Vector3.One)));
         Thing[] all = [.. All];
-        if (floats)
-        {
-            floats = false;
-            engine.Dynamics.SetWater(new DynamicsWaterRequest(quarter.World, quarter.Place, all.Select(thing => thing.Body).Concat(quarter.FallenBodies).ToArray()));
-        }
         ReadOnlySpan<DynamicsBodyFact> read = engine.Dynamics.StepAndRead(new(quarter.World, seconds, steps, default, all.Select(thing => thing.Body).ToArray())).Bodies.Span;
         for (int at = 0; at < read.Length; at++) all[at].At = read[at].Readout.Transform with { Scale = all[at].Size };
         for (int at = grenades.Count - 1; at >= 0; at--)
@@ -92,7 +89,6 @@ internal sealed class Things : IDisposable
             due.Add((grenade.At.Translation, GrenadeKilograms));
             grenade.Body.Dispose();
             grenades.RemoveAt(at);
-            floats = true;
         }
         if (Burnt >= 0) Burnt += TrailSpeed * passed;
         if ((sinceKegs += passed) < KegEvery) return due;
@@ -100,9 +96,6 @@ internal sealed class Things : IDisposable
         Watch();
         return due;
     }
-
-    /// <summary>What fell needs the water told of it.</summary>
-    public void Refloat() => floats = true;
 
     /// <summary>Lights the trail so many of its corners from its start.</summary>
     public void LightTrail(int corner = 0)
@@ -137,7 +130,6 @@ internal sealed class Things : IDisposable
         DynamicsBody body = engine.Dynamics.CreateSphereBodyWithProperties(new(quarter.World, new DynamicsSphereBodyPropertiesConfig(new(from + along * 0.5f, Quaternion.Identity, Vector3.One), GrenadeRadius,
             Properties(GrenadeMass, along * ThrowSpeed + new Vector3(0, 2, 0), Vector3.Zero) with { AngularDamping = 2, Restitution = 0.35f, ContinuousCollision = true })));
         grenades.Add((new(named++, Kind.Grenade, new(GrenadeRadius * 2), body), Fuse));
-        floats = true;
     }
 
     /// <summary>Throws the pieces of what broke: a door whole, wood in planks, and walls in lumps.</summary>
@@ -223,7 +215,6 @@ internal sealed class Things : IDisposable
             due.Add((at[keg], Plan.PowderKilograms / Kegs));
             kegs[keg].Body.Dispose();
             loose.Remove(kegs[keg]);
-            floats = true;
         }
         for (int corner = 0; corner < Trail.Length; corner++)
             if (!wet[kegs.Length + corner] && Lights(fires[kegs.Length + corner], TrailGlare)) LightTrail(corner);
@@ -246,7 +237,6 @@ internal sealed class Things : IDisposable
         engine.Impacts.SetBody(body, Sounds.Of(kind));
         pieces.Enqueue(new(named++, kind, half * 2, body) { At = new(at, turn, half * 2) });
         if (pieces.Count > MostPieces) pieces.Dequeue().Body.Dispose();
-        floats = true;
     }
 
     private void Add(Kind kind, Vector3 at, Quaternion turn, Vector3 half, float density)

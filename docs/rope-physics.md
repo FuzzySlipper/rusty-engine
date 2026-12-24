@@ -180,8 +180,10 @@ Dynamics itself.
 
 ## Floating bodies
 
-`Dynamics.SetWater` gives a world water and names the bodies it acts on; it
-replaces both each time and holds until replaced. Water is flat planes
+`Dynamics.SetWater` gives a world water, and holds until replaced. Every dynamic
+body of the world floats in it by its own shape and mass, those that are made later
+or break off a [voxel body](voxel-bodies.md) too, so once is enough. Name bodies in
+the request and it acts on them alone. Water is flat planes
 (`DynamicsWaterPlane`: a horizontal surface over a rectangle of x and z, a
 horizontal current, a density, and linear and angular drag rates),
 [water fields](water-fields.md) (`DynamicsWaterFieldEntry`),
@@ -197,9 +199,13 @@ from the river to the sea and is never carried by both.
 
 ```csharp
 engine.Dynamics.SetWater(new DynamicsWaterRequest(world,
-    new[] { DynamicsWaterPlane.Still(min, max, surface).Flowing(new Vector2(1, 0)) },
-    new[] { raft, barrel }));
+    new[] { DynamicsWaterPlane.Still(min, max, surface).Flowing(new Vector2(1, 0)) }));
 ```
+
+`new DynamicsWaterRequest(world, water, new[] { raft, barrel })` is for those two
+alone, and `request.For(references)` for bodies known by a `DynamicsBodyReference`,
+as the pieces of a voxel body are. A body that floats in none costs about half a
+microsecond a step: 300 dry pieces 0.12 ms.
 
 Every solver substep, the part of the body's shape under the surface pushes up
 at its centroid with the weight of the water it displaces, so an offset load

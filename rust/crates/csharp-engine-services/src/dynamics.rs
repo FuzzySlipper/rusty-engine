@@ -148,13 +148,11 @@ struct DynamicsWorld {
     invalidated_tethers: BTreeSet<u64>,
     chains: BTreeMap<u64, chain::DynamicsChain>,
     invalidated_chains: BTreeSet<u64>,
-    /// The product's water: flat planes, water fields sampled under each
-    /// floating body as a step begins, and the bodies it acts on.
-    water_planes: Vec<DynamicsWaterPlane>,
+    /// The product's water that moves: water fields sampled under each
+    /// floating body as a step begins, oceans and places.
     water_fields: Vec<NativeDynamicsWaterFieldEntry>,
     oceans: Vec<NativeDynamicsOceanEntry>,
     places: Vec<NativeDynamicsPlaceWaterEntry>,
-    floating: Vec<u64>,
     /// The time of its waves, and the call that last set it by.
     water_clock: water::WaterClock,
     /// The spatial session whose scene was last bound, or 0.
@@ -396,11 +394,9 @@ impl RuntimeDynamicsBridge {
                 invalidated_tethers: BTreeSet::new(),
                 chains: BTreeMap::new(),
                 invalidated_chains: BTreeSet::new(),
-                water_planes: Vec::new(),
                 water_fields: Vec::new(),
                 oceans: Vec::new(),
                 places: Vec::new(),
-                floating: Vec::new(),
                 water_clock: Default::default(),
                 session: 0,
                 heard: None,

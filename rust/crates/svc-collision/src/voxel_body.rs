@@ -463,6 +463,7 @@ impl DynamicsSolver {
         look_ahead(&mut self.world, handle, &input);
         self.bodies.insert(input.id, handle);
         self.voxels.insert(input.id, voxels);
+        self.come_to_float(input.id);
     }
 
     /// Change how a voxel body behaves, and its velocities, in place: its

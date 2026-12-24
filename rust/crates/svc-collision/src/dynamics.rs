@@ -265,8 +265,10 @@ pub struct DynamicsSolver {
     /// ends and that ahead of the planes does ([`Self::set_moving_water`]).
     moving: Vec<DynamicsFluid>,
     ahead: [usize; 2],
-    /// The bodies the water acts on.
+    /// The bodies the water acts on, and whether it acts on every one that is
+    /// dynamic, those that come later too.
     floating: BTreeMap<DynamicsBodyId, Floating>,
+    all_float: bool,
     /// The hulls some of them float by.
     hulls: BTreeMap<DynamicsBodyId, SolverHull>,
     /// The bodies the wind blows on.
@@ -316,6 +318,7 @@ impl DynamicsSolver {
             ahead: [0; 2],
             hulls: BTreeMap::new(),
             floating: BTreeMap::new(),
+            all_float: false,
             blown: BTreeMap::new(),
             swept: Vec::new(),
             kinematic_targets: BTreeMap::new(),
@@ -481,6 +484,7 @@ impl DynamicsSolver {
         let handle = self.insert(&body);
         self.bodies.insert(body.id, handle);
         self.shapes.insert(body.id, body.shape);
+        self.come_to_float(body.id);
         Ok(perceived)
     }
 
@@ -959,8 +963,16 @@ impl DynamicsSolver {
         }
     }
 
-    /// Replace the world's flat water and the bodies all water acts on. A body
-    /// takes the first of: its own plane ([`Self::set_body_water`]), the first
+    /// A body that is new to the world is in its water where all are.
+    pub(crate) fn come_to_float(&mut self, id: DynamicsBodyId) {
+        if self.all_float {
+            self.floating.insert(id, Floating::default());
+        }
+    }
+
+    /// Replace the world's flat water and the bodies all water acts on: every
+    /// one that is dynamic, now or later, or only `bodies`. A body takes the
+    /// first of: its own plane ([`Self::set_body_water`]), the first
     /// plane whose rectangle holds its centre, the moving water that comes
     /// after the planes ([`Self::set_moving_water`]). Out of them all, or
     /// above the surface, nothing acts on it.
@@ -970,7 +982,7 @@ impl DynamicsSolver {
     pub fn set_water(
         &mut self,
         mut planes: Vec<DynamicsWaterPlane>,
-        bodies: impl IntoIterator<Item = DynamicsBodyId>,
+        bodies: Option<&[DynamicsBodyId]>,
     ) -> Result<DynamicsPerceived, DynamicsError> {
         let mut perceived = false;
         for (index, plane) in planes.iter_mut().enumerate() {
@@ -979,7 +991,11 @@ impl DynamicsSolver {
                 .map_err(|()| DynamicsError::InvalidWater { plane: index })?;
         }
         let mut floating = BTreeMap::new();
-        for body in bodies {
+        let all: Vec<_> = match bodies {
+            Some(bodies) => bodies.to_vec(),
+            None => self.bodies.keys().copied().collect(),
+        };
+        for body in all {
             self.handle(body)?;
             let readout = self
                 .floating
@@ -996,6 +1012,7 @@ impl DynamicsSolver {
         }
         self.water = planes;
         self.floating = floating;
+        self.all_float = bodies.is_none();
         Ok(perceived.then_some("water"))
     }
 
@@ -1106,6 +1123,11 @@ impl DynamicsSolver {
         }
     }
 
+    /// The bodies the water acts on.
+    pub fn floating(&self) -> impl Iterator<Item = DynamicsBodyId> + '_ {
+        self.floating.keys().copied()
+    }
+
     /// What the water did to a floating body over the latest step.
     pub fn water_readout(&self, id: DynamicsBodyId) -> Option<DynamicsWaterReadout> {
         self.floating.get(&id).map(|floating| floating.readout)
@@ -1133,7 +1155,7 @@ impl DynamicsSolver {
             };
             let shape = self.shapes.get(id);
             let body = &self.world.bodies[handle];
-            if !body.is_enabled() {
+            if !body.is_enabled() || (self.all_float && !body.is_dynamic()) {
                 continue;
             }
             // A voxel body's own origin is a corner of its grid, and that of

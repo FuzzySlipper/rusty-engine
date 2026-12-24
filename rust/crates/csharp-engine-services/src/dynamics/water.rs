@@ -153,6 +153,10 @@ impl RuntimeDynamicsBridge {
         for body in bodies {
             self.world_body(request.world.value, body.value, "CSHARP_DYNAMICS_WATER")?;
         }
+        let named: Vec<_> = (bodies.iter())
+            .map(|body| DynamicsBodyId(body.value))
+            .collect();
+        let named = (!request.all_bodies).then_some(named);
         let water_fields = self.water_fields();
         let living = self.oceans();
         // SAFETY: as `water_fields`, for `bind_places`.
@@ -251,10 +255,7 @@ impl RuntimeDynamicsBridge {
         let world = self.active_world_mut(request.world.value)?;
         let perceived = world
             .solver
-            .set_water(
-                planes.clone(),
-                bodies.iter().map(|body| DynamicsBodyId(body.value)),
-            )
+            .set_water(planes, named.as_deref())
             .map_err(|error| match error {
                 DynamicsError::InvalidWater { plane } => {
                     refused(&format!("Dynamics water plane {plane} is not finite"))
@@ -264,11 +265,10 @@ impl RuntimeDynamicsBridge {
         world
             .solver
             .set_moving_water(&moving_places, &moving_fields, &moving_seas);
-        world.water_planes = planes;
         world.water_fields = entries;
         world.oceans = seas;
         world.places = flooded;
-        world.floating = bodies.iter().map(|body| body.value).collect();
+        let floating = world.solver.floating().count();
         self.warn(
             "CSHARP_DYNAMICS_WATER",
             perceived.or(negative_entry.then_some("water entry")),
@@ -278,7 +278,7 @@ impl RuntimeDynamicsBridge {
             fields: request.fields_len as u32,
             oceans: request.oceans_len as u32,
             places: request.places_len as u32,
-            bodies: request.bodies_len as u32,
+            bodies: floating as u32,
         })
     }
 
@@ -297,8 +297,8 @@ impl RuntimeDynamicsBridge {
             return Ok(());
         };
         let mut local = Vec::new();
-        for &body in &world.floating {
-            let Some(output) = world.solver.body(DynamicsBodyId(body)) else {
+        for body in world.solver.floating() {
+            let Some(output) = world.solver.body(body) else {
                 continue;
             };
             let [x, _, z] = output.translation;
@@ -307,7 +307,7 @@ impl RuntimeDynamicsBridge {
                 sample.wet.then_some((entry, sample))
             });
             local.push((
-                DynamicsBodyId(body),
+                body,
                 sampled.map(|(entry, sample)| DynamicsWaterPlane {
                     min: [x, z],
                     max: [x, z],

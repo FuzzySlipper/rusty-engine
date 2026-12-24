@@ -84,7 +84,7 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges` 
 | --- | --- | --- |
 | Water in a place | fire | Itself: puts out what it stands on or against, and wets it. |
 | Water in a place | smoke and heat | Itself: it takes the room's air. It does not cool it. |
-| Water in a place | bodies | Itself: floats and carries those named in `Dynamics.SetWater`. Name pieces that break off too. |
+| Water in a place | bodies | Itself, after one `Dynamics.SetWater`: floats and carries whatever is loose, pieces that break off too. |
 | Water in a place | doors, windows, walls | Nothing: its weight breaks and pushes nothing that is not a body. |
 | Water in a place | spray where it falls | `WaterPresentation`, once an update. |
 | Water in a place | a shock | Itself: `TraceShock` goes as far as it stands. |
@@ -193,7 +193,8 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
     // A door in the doorway and a table to float, burn and fly.
     SetDoor(open: true);
     kept.Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(new(14, 6, 8), Voxel, new Vector3(28, Floor, 16) * Voxel, Furniture())));
-    Float();
+    // Whatever is loose floats, the table and what comes down alike.
+    engine.Dynamics.SetWater(new DynamicsWaterRequest(world, place));
 }
 
 /// <summary>The Engine's materials, changed where the room wants them otherwise: quicker to burn, and with less dust in the way.</summary>
@@ -227,7 +228,6 @@ public void Update(uint steps, float seconds)
 {
     // What burnt and broke goes, and what hung on it falls.
     VoxelUpkeepResult done = kept.Follow();
-    if (done.Came.Count + done.Went.Count > 0) Float();
     if (done.Broken.ToArray().Any(piece => piece.Kind == BlastBreakKind.Solid && piece.Id == Door)) DoorStands = false;
     if (steps > 0) engine.Dynamics.Step(new(world, seconds, steps, default));
 
@@ -238,11 +238,6 @@ public void Update(uint steps, float seconds)
     spray.Update(steps * seconds);
     drift.Update(steps * seconds, wind);
 }
-```
-
-```csharp
-/// <summary>Whatever is loose floats, the table and what came down alike.</summary>
-private void Float() => engine.Dynamics.SetWater(new DynamicsWaterRequest(world, place, kept.Bodies.Select(body => body.Moving).ToArray()));
 ```
 
 **What the game does to the room** is a call each:

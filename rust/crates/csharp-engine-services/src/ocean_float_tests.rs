@@ -165,7 +165,9 @@ impl Voyage {
             linear_drag: 0.0,
             angular_drag: 0.0,
         }];
-        let bodies = self.fleet.clone();
+        let bodies: Vec<_> = (self.fleet.iter())
+            .map(|body| NativeDynamicsBodyReference { value: body.value })
+            .collect();
         let request = NativeDynamicsWaterRequest {
             world: self.world,
             planes: planes.as_ptr(),
@@ -176,6 +178,7 @@ impl Voyage {
             oceans_len: oceans.len(),
             places: std::ptr::null(),
             places_len: 0,
+            all_bodies: false,
             bodies: bodies.as_ptr(),
             bodies_len: bodies.len(),
         };
@@ -741,7 +744,7 @@ fn a_moored_buoy_follows_the_analytic_crest() {
             }),
         )
         .unwrap();
-    solver.set_water(Vec::new(), [buoy]).unwrap();
+    solver.set_water(Vec::new(), None).unwrap();
     solver.set_moving_water(
         &[],
         &[],

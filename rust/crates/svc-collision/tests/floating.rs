@@ -59,9 +59,8 @@ fn world(bodies: &[DynamicsBodyInput], current: [f64; 2]) -> DynamicsSolver {
     for body in bodies {
         solver.insert_body(body.clone()).unwrap();
     }
-    solver
-        .set_water(vec![lake(current)], bodies.iter().map(|body| body.id))
-        .unwrap();
+    let ids: Vec<_> = bodies.iter().map(|body| body.id).collect();
+    solver.set_water(vec![lake(current)], Some(&ids)).unwrap();
     solver
 }
 
@@ -290,7 +289,7 @@ fn bodies_out_of_the_water_or_not_named_fall() {
     solver
         .set_water(
             vec![lake([0.0, 0.0])],
-            [DynamicsBodyId(1), DynamicsBodyId(2)],
+            Some(&[DynamicsBodyId(1), DynamicsBodyId(2)]),
         )
         .unwrap();
     run(&mut solver, 2.0, &[]);
@@ -442,7 +441,7 @@ impl Floats {
             ..lake([0.0; 2])
         };
         let planes = if way.sea { Vec::new() } else { vec![lake] };
-        solver.set_water(planes, [id]).unwrap();
+        solver.set_water(planes, Some(&[id])).unwrap();
         if way.sea {
             let sea = DynamicsFluid {
                 density: WATER_DENSITY,
