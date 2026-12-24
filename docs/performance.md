@@ -295,7 +295,7 @@ steps before its world pass:
    frame's camera, at its world pass's size and samples per pixel. Only
    materials that keep every sample they cover occlude: a masked material
    never does, since the world pass may share its samples out differently,
-   nor does one with a product shader, whose shade stage may discard.
+   nor does one whose product shader has a `discard` or a caster stage.
    Lines, wireframes and scattered copies never occlude. A
    [voxel volume](voxel-bodies.md#on-the-screen) does, but for its cells
    with holes under MSAA, and its rays are walked once more for it.

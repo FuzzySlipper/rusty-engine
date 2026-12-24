@@ -1025,9 +1025,8 @@ impl Renderer {
 
     /// The occluders are the opaque parts other than scatter copies whose
     /// materials keep every sample they cover, at the view's samples per
-    /// pixel. A product shader's shade stage may discard, so its materials
-    /// never occlude. Makes their pipelines, returning how many it compiled,
-    /// and the depth they draw into.
+    /// pixel. Makes their pipelines, returning how many it compiled, and the
+    /// depth they draw into.
     fn plan_occluders(
         &mut self,
         view: &ViewPass<'_>,

@@ -14,6 +14,26 @@ use support::*;
 
 const PLASTER: &str = "material/occlusion-plaster";
 const SCREEN: &str = "material/occlusion-screen";
+/// Of a product shader that shades every sample, and of one that discards.
+const SHADED: &str = "material/occlusion-shaded";
+const PIERCED: &str = "material/occlusion-pierced";
+const SHADES: &str = "#import rusty::types::Surface
+#import rusty::shade::standard_shade
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return standard_shade(surface);
+}
+";
+const PIERCES: &str = "#import rusty::types::Surface
+#import rusty::shade::standard_shade
+
+fn shade(surface: Surface) -> vec4<f32> {
+    if fract(surface.world_position.x) < 0.5 {
+        discard;
+    }
+    return standard_shade(surface);
+}
+";
 /// Crate meshes, each in its own colour, so a missing crate shows.
 const CRATES: [(&str, &str, [f32; 4]); 4] = [
     (
@@ -68,6 +88,10 @@ fn town(wall_material: &str) -> Vec<RenderDiff> {
             material: material(PLASTER, [0.6, 0.55, 0.5, 1.0], None),
         },
         RenderDiff::DefineMaterial { material: screen },
+        shader("shader/occlusion-shades", SHADES),
+        shader("shader/occlusion-pierces", PIERCES),
+        shaded(SHADED, "shader/occlusion-shades"),
+        shaded(PIERCED, "shader/occlusion-pierces"),
         static_mesh(
             FLOOR,
             box_mesh([-40.0, -0.2, -40.0], [40.0, 0.0, 40.0], |_| 0),
@@ -112,6 +136,29 @@ fn town(wall_material: &str) -> Vec<RenderDiff> {
         crate_at(200 + index, [index as f32 * 2.5 - 2.5, 0.0, -3.0]);
     }
     ops
+}
+
+fn shader(id: &str, source: &str) -> RenderDiff {
+    RenderDiff::DefineShader {
+        shader: ShaderDescriptor {
+            id: id.to_owned(),
+            path: format!("shaders/{}.wgsl", id.trim_start_matches("shader/")),
+            source: source.to_owned(),
+            keywords: Vec::new(),
+        },
+    }
+}
+
+fn shaded(id: &str, shader: &str) -> RenderDiff {
+    let mut material = material(id, [0.6, 0.55, 0.5, 1.0], None);
+    material.shader = Some(MaterialShaderDescriptor {
+        shader: shader.to_owned(),
+        parameters: [[0.0; 4]; 8],
+        textures: [None, None],
+        displacement_bound: 0.0,
+        skinned: false,
+    });
+    RenderDiff::DefineMaterial { material }
 }
 
 fn eye(position: [f64; 3], yaw: f64) -> RendererCompositionCamera {
@@ -276,5 +323,24 @@ fn a_masked_wall_hides_no_parts() {
     );
     for (a, b) in expected.iter().zip(&culled) {
         assert_eq!(differing(a, b, 0), 0.0);
+    }
+}
+
+#[test]
+fn a_product_shaded_wall_hides_parts_unless_its_shader_discards() {
+    let start = vec![eye([0.0, 1.6, 0.0], 0.0); 6];
+    let hidden = (HIDDEN_ROWS * HIDDEN_COLUMNS) as u32;
+    for (wall, occluded) in [(SHADED, hidden), (PIERCED, 0)] {
+        let ops = town(wall);
+        let (expected, _) = walk(false, &ops, &start);
+        let (culled, harness) = walk(true, &ops, &start);
+        let culling = harness.renderer.gpu_readout().gpu_culling;
+        if culling.refused.is_some() {
+            return;
+        }
+        assert_eq!(culling.occluded, occluded, "{wall}");
+        for (frame, (a, b)) in expected.iter().zip(&culled).enumerate() {
+            assert_eq!(differing(a, b, 0), 0.0, "{wall}, frame {frame}");
+        }
     }
 }

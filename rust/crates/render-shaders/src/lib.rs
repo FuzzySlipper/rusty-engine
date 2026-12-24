@@ -346,11 +346,16 @@ impl Features {
         self.with_product(if cells { PRODUCT_STANDARD } else { 0 })
     }
 
+    /// Whether its product shader may discard, in whichever stage.
+    pub fn product_discards(self) -> bool {
+        self.product & PRODUCT_DISCARDS != 0
+    }
+
     /// Whether a voxel volume draws the faces that a material of these
     /// features has by its product shader (`volume_product.wgsl`). One that
     /// discards cannot: what a ray meets is known before it shades.
     pub fn shades_cells(self) -> bool {
-        self.product != 0 && self.product & PRODUCT_DISCARDS == 0 && !self.contains(Self::WATER)
+        self.product != 0 && !self.product_discards() && !self.contains(Self::WATER)
     }
 
     /// What the shadow caster pass compiles: only the alpha mask, the voxel

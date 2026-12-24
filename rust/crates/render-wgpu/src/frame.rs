@@ -4418,7 +4418,7 @@ fn moon_uniform(
 /// pass does: each pixel's ray decides for all the samples it covers.
 pub(crate) fn occludes(features: Features) -> bool {
     let keeps = features.contains(Features::VOLUME) || !features.caster_fragment();
-    keeps && features.product() == 0 && !features.contains(Features::SCATTER)
+    keeps && !features.product_discards() && !features.contains(Features::SCATTER)
 }
 
 /// The frame uniform's wind row (`rusty::wind`): the unit direction over
