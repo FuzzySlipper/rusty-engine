@@ -122,6 +122,13 @@ enum Change<T> {
     Put(T),
 }
 
+/// A retained object that only moves, or shows or hides.
+struct Move {
+    id: u64,
+    transform: Transform,
+    visible: bool,
+}
+
 /// Engine-owned retained objects, lights and resources for one product runtime.
 #[derive(Debug, Clone)]
 pub struct RuntimeAppearanceProjector {
@@ -138,8 +145,9 @@ pub struct RuntimeAppearanceProjector {
     resources_dirty: bool,
     /// Appearance identities changed in the catalog since the last projection.
     dirty_appearances: BTreeSet<String>,
-    /// Objects given a new renderer handle since the caller last took them.
-    created: BTreeSet<u64>,
+    /// Objects given a new renderer handle or another appearance since the
+    /// caller last took them.
+    reshown: BTreeSet<u64>,
     /// Names projections made that it does not hold, since the caller last
     /// took them.
     missing: Vec<MissingReference>,
@@ -172,7 +180,7 @@ impl RuntimeAppearanceProjector {
             users: BTreeMap::new(),
             resources_dirty: true,
             dirty_appearances: BTreeSet::new(),
-            created: BTreeSet::new(),
+            reshown: BTreeSet::new(),
             missing: Vec::new(),
             left_out: BTreeMap::new(),
             noted: BTreeMap::new(),
@@ -334,9 +342,9 @@ impl RuntimeAppearanceProjector {
     }
 
     /// The objects created or recreated, each with a new renderer handle,
-    /// since the last call.
-    pub fn take_created_objects(&mut self) -> BTreeSet<u64> {
-        std::mem::take(&mut self.created)
+    /// and those given another appearance, since the last call.
+    pub fn take_reshown_objects(&mut self) -> BTreeSet<u64> {
+        std::mem::take(&mut self.reshown)
     }
 
     pub fn object_handle(&self, object_id: u64) -> Option<RenderHandle> {
@@ -404,6 +412,11 @@ impl RuntimeAppearanceProjector {
         // wins over a removal.
         // An appearance is resolved for an object's last fact only.
         let mut changes: BTreeMap<u64, Change<NextObject<'_>>> = BTreeMap::new();
+        // What only moves needs nothing worked out, and most of a crowd's
+        // facts only move. They are taken while the facts come in the order
+        // of their identities, so none is named twice here.
+        let mut moves: Vec<Move> = Vec::with_capacity(facts.len());
+        let mut highest = None;
         let mut unknown: BTreeMap<u64, &str> = BTreeMap::new();
         for id in removals {
             if objects.contains_key(id) {
@@ -412,6 +425,12 @@ impl RuntimeAppearanceProjector {
         }
         for fact in facts {
             let id = fact.object_id;
+            let ascends = highest.is_none_or(|highest| id > highest);
+            if ascends {
+                highest = Some(id);
+            } else if let Ok(at) = moves.binary_search_by_key(&id, |moved| moved.id) {
+                moves.remove(at);
+            }
             let Some(appearance) = self.catalog.appearances.get(fact.appearance) else {
                 // Left out: a new object is not created and a retained one
                 // stays as it was. A removal queued for it still goes ahead.
@@ -432,12 +451,29 @@ impl RuntimeAppearanceProjector {
                 shadow_casting: fact.shadow_casting,
                 joint: fact.joint,
             };
-            if objects
-                .get(&id)
-                .is_some_and(|previous| unchanged(previous, &next, &self.dirty_appearances))
-            {
-                changes.remove(&id);
-                continue;
+            if let Some(previous) = objects.get(&id) {
+                if stays(previous, &next, &self.dirty_appearances) {
+                    changes.remove(&id);
+                    let still =
+                        previous.transform == next.transform && previous.visible == next.visible;
+                    if still {
+                        continue;
+                    }
+                    // A joint its parent lacks is noted at each change, and a
+                    // sprite's change has a form of its own.
+                    let sprite = matches!(
+                        **appearance,
+                        Appearance::Sprite { .. } | Appearance::SpriteBatch { .. }
+                    );
+                    if ascends && next.joint.is_none() && !sprite {
+                        moves.push(Move {
+                            id,
+                            transform: next.transform,
+                            visible: next.visible,
+                        });
+                        continue;
+                    }
+                }
             }
             changes.insert(id, Change::Put(next));
         }
@@ -873,6 +909,21 @@ impl RuntimeAppearanceProjector {
             }
         }
 
+        operations.reserve(moves.len());
+        for moved in &moves {
+            if recreate.contains(&moved.id) {
+                continue;
+            }
+            let previous = &objects[&moved.id];
+            operations.push(RenderDiff::Update {
+                handle: handle(RetainedKey::Object(moved.id)),
+                transform: (previous.transform != moved.transform).then_some(moved.transform),
+                material: None,
+                visible: (previous.visible != moved.visible).then_some(moved.visible),
+                metadata: None,
+            });
+        }
+
         // Commit.
         let object_changes: Vec<(u64, Change<ObjectChange>)> = changes
             .into_iter()
@@ -917,6 +968,12 @@ impl RuntimeAppearanceProjector {
         for id in &recreate_lights {
             self.registry.remove(&RetainedKey::Light(*id));
         }
+        for moved in moves {
+            let object = self.objects.get_mut(&moved.id);
+            let object = object.expect("only a retained object moves");
+            object.transform = moved.transform;
+            object.visible = moved.visible;
+        }
         for (id, change) in object_changes {
             self.commit_object(id, change);
         }
@@ -924,7 +981,7 @@ impl RuntimeAppearanceProjector {
             self.commit_light(id, change);
         }
 
-        self.created.extend(&created);
+        self.reshown.extend(&created);
         let mut created = created;
         created.sort_by_key(|id| (depth(*id, |id| self.objects.get(&id)?.parent), *id));
         for id in created {
@@ -1012,6 +1069,7 @@ impl RuntimeAppearanceProjector {
         if let Some(identity) = &next.appearance_id {
             if let Some(object) = self.objects.get(&id) {
                 unlink(&mut self.users, &object.appearance_id, &id);
+                self.reshown.insert(id);
             }
             link(&mut self.users, identity.clone(), id);
         }
@@ -1067,15 +1125,15 @@ impl RuntimeAppearanceProjector {
     }
 }
 
-fn unchanged(
+/// Whether an object keeps its place in the scene and what it shows: at most
+/// it moves, or shows or hides.
+fn stays(
     previous: &RetainedObject,
     next: &NextObject<'_>,
     dirty_appearances: &BTreeSet<String>,
 ) -> bool {
     previous.parent == next.parent
         && previous.appearance_id == next.appearance_id
-        && previous.transform == next.transform
-        && previous.visible == next.visible
         && previous.layer == next.layer
         && previous.shadow_casting == next.shadow_casting
         && previous.joint.as_deref() == next.joint
@@ -1884,6 +1942,16 @@ mod tests {
         );
         assert!(projector.apply(&[moved(1, 2.0)], &[1]).unwrap().is_empty());
         assert_eq!(projector.object_handle(1), Some(handle));
+        // A last fact that needs a new renderer object takes the place of one
+        // that only moved it.
+        let relaid = RuntimeAppearanceFact {
+            layer: RenderLayer::Debug,
+            ..moved(1, 4.0)
+        };
+        assert_eq!(
+            kinds(&projector.apply(&[moved(1, 3.0), relaid], &[]).unwrap()),
+            ["destroy", "create"]
+        );
 
         let light = ambient_light(7, None);
         projector

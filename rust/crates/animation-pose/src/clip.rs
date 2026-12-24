@@ -167,6 +167,21 @@ pub fn sample_locals<H: Hierarchy + ?Sized>(
         weight: f32,
     }
     let count = model.node_count();
+    // One clip at its full weight, as most instances play most of the time,
+    // is the rest pose with its channels in place.
+    let mut heard = actions.iter().filter(|(_, _, weight)| *weight > 0.0);
+    if let (Some((clip, time, 1.0..)), None) = (heard.next(), heard.next()) {
+        let mut locals: Vec<Trs> = (0..count).map(|node| model.rest(node)).collect();
+        for channel in clips.get(*clip).map_or(&[][..], |clip| &clip.channels) {
+            let local = &mut locals[channel.node];
+            match channel.path {
+                Path::Translation => local.translation = channel.sample_vec3(*time),
+                Path::Rotation => local.rotation = channel.sample_quat(*time),
+                Path::Scale => local.scale = channel.sample_vec3(*time),
+            }
+        }
+        return locals;
+    }
     let mut translation: Vec<Option<Mix<Vec3>>> = vec![None; count];
     let mut rotation: Vec<Option<Mix<Quat>>> = vec![None; count];
     let mut scale: Vec<Option<Mix<Vec3>>> = vec![None; count];

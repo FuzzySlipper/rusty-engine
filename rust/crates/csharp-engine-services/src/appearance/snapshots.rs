@@ -88,9 +88,12 @@ impl RuntimeAppearanceBridge {
         for (index, name) in misses.iter().zip(&released) {
             owned[*index].appearance = name;
         }
-        let fact_ids: BTreeSet<u64> = owned.iter().map(|fact| fact.object_id).collect();
+        let mut fact_ids: Vec<u64> = owned.iter().map(|fact| fact.object_id).collect();
+        fact_ids.sort_unstable();
+        fact_ids.dedup();
+        let named = |object: &u64| fact_ids.binary_search(object).is_ok();
         for child in attachments.keys() {
-            if !fact_ids.contains(child) {
+            if !named(child) {
                 return Err(CsharpEngineServicesError::new(
                     "CSHARP_JOINT_ATTACHMENT",
                     format!("attachment child object {child} is not among the changed objects"),
@@ -102,7 +105,7 @@ impl RuntimeAppearanceBridge {
         // recaptured from the source node.
         for ghost in state.ghost_plates.values() {
             let source = ghost.source_object_id;
-            let kept = fact_ids.contains(&source)
+            let kept = named(&source)
                 || removals.is_some_and(|removals| !removals.contains(&source))
                     && state.projector.object_appearance(source).is_some();
             if !kept {
@@ -140,7 +143,7 @@ impl RuntimeAppearanceBridge {
         let mut hidden = Vec::new();
         for handle in removed
             .iter()
-            .filter(|parent| !fact_ids.contains(parent))
+            .filter(|parent| !named(parent))
             .flat_map(lights_of)
         {
             if !state.pending_lights.contains(&handle) {

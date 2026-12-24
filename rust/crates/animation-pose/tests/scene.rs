@@ -45,6 +45,8 @@ struct Scene {
     /// The poses each settle sent, by instance.
     sent: Vec<(u64, EvaluatedPose)>,
     completions: Vec<Completion>,
+    /// The threads that pose many instances.
+    pool: Option<rayon::ThreadPool>,
 }
 
 impl Scene {
@@ -55,6 +57,7 @@ impl Scene {
             resources: HashMap::new(),
             sent: Vec::new(),
             completions: Vec::new(),
+            pool: None,
         }
     }
 
@@ -100,11 +103,12 @@ impl Scene {
     fn settle(&mut self, advance: f64) {
         self.world.advance_elapsed(advance);
         let resources = &self.resources;
-        let settled = self
-            .poses
-            .settle(self.world.elapsed_seconds(), &self.world, &|asset| {
-                decoded(resources, asset)
-            });
+        let settled = self.poses.settle(
+            self.world.elapsed_seconds(),
+            &self.world,
+            &|asset| decoded(resources, asset),
+            self.pool.as_ref(),
+        );
         self.completions.extend(settled.completions);
         for op in &settled.poses.ops {
             if let RenderDiff::SetEvaluatedPose { handle, pose } = op {
@@ -531,6 +535,46 @@ fn a_once_clip_completes_once_then_holds() {
     scene.play(BODY, AnimatedMeshPlaybackCommand::Resume);
     scene.settle(1.0);
     assert_eq!(scene.completions.len(), 1, "resumed to its end");
+}
+
+/// Many instances posed on several threads are posed, sent and completed as
+/// one thread does it: in the order of their handles, those that hang from
+/// others after them.
+#[test]
+fn threads_pose_many_as_one_does() {
+    const MANY: u64 = 300;
+    let settled = |pool| {
+        let mut scene = Scene::new();
+        scene.pool = pool;
+        let body = scene.admit(BODY_GLB);
+        let mut ops = vec![RenderDiff::DefineAnimatedMesh {
+            asset: body.clone(),
+        }];
+        for handle in 1..=MANY {
+            ops.push(animated(handle, None, &body));
+            ops.push(move_to(handle, handle as f32));
+            ops.push(animated(MANY + handle, Some(handle), &body));
+        }
+        scene.change(ops);
+        for handle in 1..=2 * MANY {
+            // `run` lasts 0.667 s, so some end in the first call.
+            let started = started(
+                "run",
+                AnimationLoopMode::Once,
+                None,
+                Some(handle as f64 / (3 * MANY) as f64),
+                false,
+            );
+            scene.play(handle, started);
+        }
+        scene.settle(0.3);
+        scene.call(vec![move_to(7, 2.0)], 0.1);
+        (scene.sent, scene.completions)
+    };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build();
+    let (sent, completions) = settled(Some(pool.unwrap()));
+    assert!(sent.len() > 2 * MANY as usize && completions.len() > 10);
+    assert_eq!((sent, completions), settled(None));
 }
 
 /// A held pose is evaluated once and not sent again; a moved instance reads

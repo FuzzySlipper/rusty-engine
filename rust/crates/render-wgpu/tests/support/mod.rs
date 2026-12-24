@@ -362,11 +362,12 @@ impl Harness {
     /// evaluates them when a call settles, applied like any change.
     fn settle_poses(&mut self) {
         let resources = &self.resources;
-        let settled = self
-            .poses
-            .settle(self.world.elapsed_seconds(), &self.world, &|asset| {
-                decoded(resources, asset)
-            });
+        let settled = self.poses.settle(
+            self.world.elapsed_seconds(),
+            &self.world,
+            &|asset| decoded(resources, asset),
+            None,
+        );
         self.completions.extend(settled.completions);
         if settled.poses.is_empty() {
             return;

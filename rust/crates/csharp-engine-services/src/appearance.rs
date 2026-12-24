@@ -126,7 +126,7 @@ use animation_instances::{
     create_animation_instance, feedback_text, instance_mesh, read_animation,
     read_animation_realization, replace_animation_instance, set_animation_playback,
     set_instance_parameter, set_mesh_inspection, set_splat_appearance, set_splat_color_set,
-    set_splat_group_tint, AnimationInstance,
+    set_splat_group_tint, AnimationInstance, AnimationInstances,
 };
 use ghost_plates::RuntimeGhostPlatePresentation;
 use holds::{
@@ -241,7 +241,7 @@ pub(crate) struct RuntimeAppearanceState {
     character_garment_textures: BTreeMap<(u64, usize, Option<[u8; 3]>), u64>,
     /// Built character bodies, by mesh handle.
     character_bodies: BTreeMap<u64, characters::CharacterBodyState>,
-    animation_instances: BTreeMap<u64, AnimationInstance>,
+    animation_instances: AnimationInstances,
     /// What each animated render node plays, and its pose as the Engine
     /// last evaluated it for every realizer.
     pub(crate) poses: ::animation_pose::AnimatedScene,
@@ -432,7 +432,7 @@ impl RuntimeAppearanceBridge {
             character_piece_textures: BTreeMap::new(),
             character_garment_textures: BTreeMap::new(),
             character_bodies: BTreeMap::new(),
-            animation_instances: BTreeMap::new(),
+            animation_instances: AnimationInstances::default(),
             poses: Default::default(),
             parts_rigs: Default::default(),
             animation_objects: BTreeMap::new(),

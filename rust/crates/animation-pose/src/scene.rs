@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
+use rayon::prelude::*;
 use render_model::{
     AnimatedMeshAsset, AnimatedMeshPlaybackCommand, AnimatedMeshPlaybackTimeline, AnimatedMeshPose,
     AnimationLoopMode, ClipAction, EvaluatedIkChain, EvaluatedPiece, EvaluatedPose, IkChainReach,
@@ -58,6 +59,9 @@ pub struct AnimatedScene {
     generations: BTreeMap<u64, u64>,
 }
 
+/// Fewer instances are posed on the calling thread: handing them out takes
+/// longer.
+const MANY: usize = 64;
 /// A step a call's time reaches by summed frame times still counts as
 /// reached (as `PartsRigScene`'s pose rate takes it).
 const STEP_SLACK: f64 = 1e-6;
@@ -115,6 +119,15 @@ struct Evaluation {
     pose: EvaluatedPose,
     /// The nodes before the placed layers (a ragdoll's), when there are any.
     unlayered: Option<Arc<[[f32; 16]]>>,
+}
+
+/// An instance being posed where it is placed, and what came of it.
+struct Posing<'a> {
+    handle: RenderHandle,
+    instance: &'a mut Instance,
+    world: Mat4,
+    pose: Option<EvaluatedPose>,
+    completion: Option<Completion>,
 }
 
 /// What one settle produced.
@@ -271,47 +284,100 @@ impl AnimatedScene {
     /// Evaluates every pose that can have changed at `now`, the Engine time
     /// the settled call reached, with each instance placed in `world` (the
     /// committed world with the call's changes). `model` decodes an asset's
-    /// mesh; an instance whose mesh it cannot decode is not posed.
+    /// mesh; an instance whose mesh it cannot decode is not posed. Many are
+    /// posed on the threads of `pool`, when there is one.
     pub fn settle(
         &mut self,
         now: f64,
         world: &PresentationWorld,
         model: &dyn Fn(&AnimatedMeshAsset) -> Option<Arc<PoseModel>>,
+        pool: Option<&rayon::ThreadPool>,
     ) -> Settled {
         let mut settled = Settled::default();
         if self.instances.is_empty() {
             return settled;
         }
-        // An instance whose node left the world (under a destroyed or
-        // replaced ancestor) is gone.
-        self.instances
-            .retain(|handle, _| world.node_link(*handle).is_some_and(|link| link.animated));
-        // Parents before children, so a child hanging from a parent's joint
-        // is placed by the parent's new pose.
-        let mut order: Vec<(usize, RenderHandle)> = self
-            .instances
-            .keys()
-            .map(|handle| (depth(world, *handle), *handle))
-            .collect();
-        order.sort_unstable();
-        let mut ops = Vec::new();
-        for (_, handle) in order {
-            let placement = self.placement(world, handle).unwrap_or(Mat4::IDENTITY);
-            let Self {
-                instances, assets, ..
-            } = self;
-            let Some(instance) = instances.get_mut(&handle) else {
-                continue;
+        // Those in the scene itself, placed by their own transform, and those
+        // under other nodes, by how many. An instance whose node left the
+        // world (under a destroyed or replaced ancestor) is gone.
+        let mut placed: Vec<(RenderHandle, Mat4)> = Vec::with_capacity(self.instances.len());
+        let mut below: BTreeMap<usize, Vec<RenderHandle>> = BTreeMap::new();
+        let assets = &self.assets;
+        self.instances.retain(|&handle, instance| {
+            let Some(link) = world.node_link(handle).filter(|link| link.animated) else {
+                return false;
             };
             if instance.model.is_none() {
                 instance.model = assets.get(&instance.asset).and_then(|asset| model(asset));
             }
-            if let Some(pose) = instance.evaluate(now, placement, &mut settled) {
-                ops.push(RenderDiff::SetEvaluatedPose { handle, pose });
+            match link.parent {
+                None => {
+                    let transform = link.transform.map_or(Mat4::IDENTITY, transform_matrix);
+                    placed.push((handle, transform));
+                }
+                Some(_) => below.entry(depth(world, handle)).or_default().push(handle),
             }
+            true
+        });
+        let mut ops = Vec::with_capacity(placed.len());
+        self.pose(now, placed, pool, &mut ops, &mut settled.completions);
+        // Parents before children, so a child hanging from a parent's joint
+        // is placed by the parent's new pose.
+        for handles in below.into_values() {
+            let placed = handles
+                .into_iter()
+                .map(|handle| (handle, self.placement(world, handle).unwrap_or_default()))
+                .collect();
+            self.pose(now, placed, pool, &mut ops, &mut settled.completions);
         }
         settled.poses = RenderFrameDiff::from_ops(ops);
         settled
+    }
+
+    /// Evaluates the poses of the `placed` instances, in handle order, none of
+    /// which hangs from another, and adds the changed ones to `ops`.
+    fn pose(
+        &mut self,
+        now: f64,
+        placed: Vec<(RenderHandle, Mat4)>,
+        pool: Option<&rayon::ThreadPool>,
+        ops: &mut Vec<RenderDiff>,
+        completions: &mut Vec<Completion>,
+    ) {
+        let mut placed = placed.into_iter().peekable();
+        let mut posing: Vec<Posing<'_>> = (self.instances.iter_mut())
+            .filter_map(|(handle, instance)| {
+                let (handle, world) = placed.next_if(|(placed, _)| placed == handle)?;
+                Some(Posing {
+                    handle,
+                    instance,
+                    world,
+                    pose: None,
+                    completion: None,
+                })
+            })
+            .collect();
+        let evaluate = |posing: &mut Posing<'_>| {
+            posing.pose = (posing.instance).evaluate(now, posing.world, &mut posing.completion);
+        };
+        match pool.filter(|_| posing.len() >= MANY) {
+            Some(pool) => pool.install(|| {
+                (posing.par_iter_mut())
+                    .with_min_len(MANY / 4)
+                    .for_each(evaluate);
+            }),
+            None => posing.iter_mut().for_each(evaluate),
+        }
+        for Posing {
+            handle,
+            pose,
+            completion,
+            ..
+        } in posing
+        {
+            ops.extend(pose.map(|pose| RenderDiff::SetEvaluatedPose { handle, pose }));
+            completions.extend(completion);
+        }
     }
 
     /// The clip actions `handle` plays at `now`, resolved against `model`:
@@ -548,8 +614,14 @@ impl Instance {
     }
 
     /// Evaluates the pose at `now` when it can have changed, and records the
-    /// placement when the instance moved. Returns a pose that changed.
-    fn evaluate(&mut self, now: f64, world: Mat4, settled: &mut Settled) -> Option<EvaluatedPose> {
+    /// placement when the instance moved. Returns a pose that changed, and
+    /// gives `completed` a `once` clip that ended.
+    fn evaluate(
+        &mut self,
+        now: f64,
+        world: Mat4,
+        completed: &mut Option<Completion>,
+    ) -> Option<EvaluatedPose> {
         let model = Arc::clone(self.model.as_ref()?);
         let index = |clip: &str| model.clip_index(clip);
         let duration = |clip: usize| model.clip_duration(clip);
@@ -623,7 +695,7 @@ impl Instance {
         self.posed_world = world;
         if finished {
             if let (Some(completing), Some(object_id)) = (self.completion.take(), self.object_id) {
-                settled.completions.push(Completion {
+                *completed = Some(Completion {
                     object_id,
                     generation: self.generation,
                     clip: completing.clip,

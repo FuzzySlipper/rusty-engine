@@ -38,15 +38,36 @@ pub(crate) fn evaluate_poses(
 ) -> ::animation_pose::Settled {
     let state = &mut call.state;
     let (poses, resources) = (&mut state.poses, &state.render_resources);
-    let mut settled = poses.settle(world.elapsed_seconds(), world, &|asset| {
-        decoded_model(resources, asset)
-    });
+    let mut settled = poses.settle(
+        world.elapsed_seconds(),
+        world,
+        &|asset| decoded_model(resources, asset),
+        posers(),
+    );
     settled
         .poses
         .ops
         .extend(state.parts_rigs.settle(world.elapsed_seconds(), world));
     settled
 }
+
+/// The threads that pose many instances beside the settling one, which waits
+/// for them. Where threads cannot be started, that one poses them all.
+fn posers() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((cores / 2).clamp(1, MOST_POSERS))
+            .thread_name(|index| format!("pose-{index}"))
+            .build()
+            .ok()
+    });
+    POOL.as_ref()
+}
+
+/// More threads than this gain little: what is left is done by the settling
+/// thread alone.
+const MOST_POSERS: usize = 6;
 
 /// The decoded mesh of an animated mesh asset a renderer change defines.
 fn decoded_model(
@@ -880,8 +901,8 @@ pub(super) fn tell_node(
     ops
 }
 
-/// Tells each instance's node what the instance holds for it
-/// ([`tell_node`]). It is for the instance's own appearance, so a node that
+/// Tells the node of each instance that changed, or whose object did, what the
+/// instance holds for it ([`tell_node`]). It is for the instance's own appearance, so a node that
 /// shows another goes without, and has it again when the appearance returns.
 /// Runs as the call settles, after every other write of the call. Portraits
 /// play on by the call's host seconds, so they keep moving while gameplay
@@ -897,17 +918,17 @@ pub(super) fn settle_poses(call: &mut RuntimeAppearanceCall) {
         poses,
         ..
     } = &mut call.state;
-    for instance in animation_instances.values_mut() {
+    animation_instances.tell(|instance| {
         if let Some(portrait) = &mut instance.portrait {
             portrait.play(host_seconds);
         }
         let Some(node) = projector.object_handle(instance.object_id) else {
-            continue;
+            return;
         };
         let controls =
             instance_target(projector, instance).map(|_| instance_pose(instance, character_bodies));
         ops.extend(tell_node(instance, node, controls, now, poses));
-    }
+    });
     if !ops.is_empty() {
         push_extra_frame(call, RenderFrameDiff::from_ops(ops));
     }

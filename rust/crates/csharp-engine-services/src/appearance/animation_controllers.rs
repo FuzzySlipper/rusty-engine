@@ -760,10 +760,10 @@ impl RuntimeAppearanceBridge {
         let call = &mut self.call;
         let now = call.clock.0;
         let state = &mut call.state;
-        // Direct playback starts again only on a new renderer object: one
-        // created since the last flush. A command waiting for its object
+        // Direct playback starts again only on a new renderer object, or one
+        // that shows the instance's appearance again. A command waiting for its object
         // starts once that object is created.
-        for object in state.projector.take_created_objects() {
+        for object in state.projector.take_reshown_objects() {
             let Some(instance) = state
                 .animation_objects
                 .get(&object)

@@ -93,6 +93,57 @@ pub(super) struct AnimationInstance {
     pub(super) gaze: parahuman_core::EyeLookState,
 }
 
+/// The live animation instances, by handle, and those whose node may not have
+/// what they hold: a call settles those only, so instances that play on as
+/// they were cost it nothing.
+#[derive(Default)]
+pub(super) struct AnimationInstances {
+    live: BTreeMap<u64, AnimationInstance>,
+    untold: BTreeSet<u64>,
+}
+
+impl std::ops::Deref for AnimationInstances {
+    type Target = BTreeMap<u64, AnimationInstance>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.live
+    }
+}
+
+impl AnimationInstances {
+    pub(super) fn insert(&mut self, handle: u64, instance: AnimationInstance) {
+        self.live.insert(handle, instance);
+        self.untold.insert(handle);
+    }
+
+    pub(super) fn get_mut(&mut self, handle: &u64) -> Option<&mut AnimationInstance> {
+        let instance = self.live.get_mut(handle)?;
+        self.untold.insert(*handle);
+        Some(instance)
+    }
+
+    pub(super) fn remove(&mut self, handle: &u64) -> Option<AnimationInstance> {
+        self.live.remove(handle)
+    }
+
+    /// Has `tell` tell the node of each instance that may not have what the
+    /// instance holds.
+    pub(super) fn tell(&mut self, mut tell: impl FnMut(&mut AnimationInstance)) {
+        let live = &mut self.live;
+        self.untold.retain(|handle| {
+            let Some(instance) = live.get_mut(handle) else {
+                return false;
+            };
+            tell(instance);
+            // A portrait plays on, and eyes that look somewhere take effect
+            // with a character body's joints, whenever they arrive.
+            instance.portrait.is_some()
+                || instance.gaze.yaw_deg != 0.0
+                || instance.gaze.pitch_deg != 0.0
+        });
+    }
+}
+
 impl AnimationInstance {
     /// Takes a playback command given at `now`. A pause or resume says
     /// nothing to a node that plays nothing, so what it leaves playing is

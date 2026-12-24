@@ -337,7 +337,7 @@ impl PresentationWorld {
     /// Upstream projector frontiers are internal to this world.
     pub fn apply(
         &mut self,
-        frame: RenderFrameDiff,
+        mut frame: RenderFrameDiff,
     ) -> Result<RenderFrameDiff, PresentationWorldError> {
         if frame.ops.is_empty() {
             return Ok(RenderFrameDiff::new());
@@ -346,36 +346,41 @@ impl PresentationWorld {
             .revision
             .checked_add(1)
             .ok_or(PresentationWorldError::RevisionExhausted)?;
-        let mut operations = Vec::with_capacity(frame.ops.len());
-        for op in frame.ops {
-            if let RenderDiff::Environment(change) = &op {
-                if self.retained.environment.apply(change) {
-                    operations.push(op);
-                }
-                continue;
+        // Those that change nothing leave the frame, which is otherwise the
+        // one given: a scene of moving figures has thousands.
+        let mut refused = None;
+        frame.ops.retain(|op| {
+            if refused.is_some() {
+                return false;
+            }
+            if let RenderDiff::Environment(change) = op {
+                return self.retained.environment.apply(change);
             }
             // Named services may select the same immutable texture repeatedly
             // (for example, the active sky). Retain that fact once rather than
             // publishing a stale texture-version update to the realization.
-            if matches!(&op, RenderDiff::SetParentJoint { handle, joint } if self.retained.nodes.get(handle).is_some_and(|node| &node.parent_joint == joint))
-                || matches!(&op, RenderDiff::SetMorphFocus { handle, focus } if self.retained.nodes.get(handle).is_some_and(|node| &node.morph_focus == focus))
-                || matches!(&op, RenderDiff::SetMorphFloors { handle, floors } if self.retained.nodes.get(handle).is_some_and(|node| &node.morph_floors == floors))
-                || matches!(&op, RenderDiff::DefineTexture { texture }
+            if matches!(op, RenderDiff::SetParentJoint { handle, joint } if self.retained.nodes.get(handle).is_some_and(|node| &node.parent_joint == joint))
+                || matches!(op, RenderDiff::SetMorphFocus { handle, focus } if self.retained.nodes.get(handle).is_some_and(|node| &node.morph_focus == focus))
+                || matches!(op, RenderDiff::SetMorphFloors { handle, floors } if self.retained.nodes.get(handle).is_some_and(|node| &node.morph_floors == floors))
+                || matches!(op, RenderDiff::DefineTexture { texture }
                 if self.retained.textures.get(&texture.id).is_some_and(|current| current.as_ref() == texture))
-                || matches!(&op, RenderDiff::SetOverlaySet { name, set } if self.retained.overlays.get(name).map_or(set.is_empty(), |current| current.as_ref() == set))
+                || matches!(op, RenderDiff::SetOverlaySet { name, set } if self.retained.overlays.get(name).map_or(set.is_empty(), |current| current.as_ref() == set))
             {
-                continue;
+                return false;
             }
-            self.apply_operation(&op)?;
-            operations.push(op);
+            refused = self.apply_operation(op).err();
+            refused.is_none()
+        });
+        if let Some(error) = refused {
+            return Err(error);
         }
-        if operations.is_empty() {
+        if frame.ops.is_empty() {
             return Ok(RenderFrameDiff::new());
         }
         // Every operation carries values admitted where they entered the
         // Engine, copied without modification.
         self.revision = revision;
-        Ok(RenderFrameDiff { ops: operations })
+        Ok(frame)
     }
 
     /// Complete a baseline that named mechanisms built from their current
