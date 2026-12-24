@@ -231,6 +231,21 @@ impl Told {
 }
 
 impl SoundModule {
+    /// Gives the module a clip it has not had. One with no bytes fails there,
+    /// as it would here.
+    fn give(&mut self, identity: &str, clips: &impl AudioClipSource) {
+        if self.clips.contains(identity) {
+            return;
+        }
+        if let Some(bytes) = clips.clip_bytes(identity) {
+            self.clips.insert(identity.to_owned());
+            send(Sound::Clip {
+                identity: identity.to_owned(),
+                bytes: bytes.to_vec(),
+            });
+        }
+    }
+
     /// Takes in where things touch in a step. A place the module has let go of
     /// starts again there, as a new sound.
     fn touch(&mut self, places: &[ImpactPlace]) {
@@ -422,6 +437,9 @@ impl AudioPlayer for SoundModule {
                 AudioProjectionOp::SetImpacts { sounds } => {
                     self.forget_places(true);
                     self.impacts = sounds.as_ref().map(|sounds| sounds.max_distance);
+                    for (_, clip) in sounds.iter().flat_map(|sounds| &sounds.hits) {
+                        self.give(&clip.identity, clips);
+                    }
                     continue;
                 }
                 AudioProjectionOp::Impacts { places, .. } => {
@@ -435,17 +453,7 @@ impl AudioPlayer for SoundModule {
                 }
                 _ => continue,
             };
-            let identity = &source.clip.identity;
-            if !self.clips.contains(identity) {
-                // A clip with no bytes fails in the module, as it would here.
-                if let Some(bytes) = clips.clip_bytes(identity) {
-                    self.clips.insert(identity.clone());
-                    send(Sound::Clip {
-                        identity: identity.clone(),
-                        bytes: bytes.to_vec(),
-                    });
-                }
-            }
+            self.give(&source.clip.identity, clips);
             if let Some(entity) = attached_to(&source.emitter) {
                 if let Some(voice) = voice {
                     self.attached.insert(voice, entity);

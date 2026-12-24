@@ -39,10 +39,15 @@ pub struct NativeImpactMaterial {
     pub brightness: f32,
     /// How much louder it is (0: 1).
     pub volume: f32,
-    /// How much louder the recorded hits in it are than what is computed for
-    /// its size (0: 1). A small part leaves clear notes, a large one a rougher
-    /// sound.
+    /// How much louder the recorded hits in it are (0: 1). A small part leaves
+    /// clear notes, a large one a rougher sound.
     pub recorded: f32,
+    /// How much louder what is computed for its size is: its notes, its body
+    /// and its weight (0: 1).
+    pub computed: f32,
+    /// Whether only the hits the product gives it are in it, and none of the
+    /// Engine's.
+    pub own_hits_only: bool,
     /// Kilograms a cubic metre (0: the sound's own), for how large a thing
     /// is that a strike gives only the mass of, and the other way round.
     pub density: f32,
@@ -57,6 +62,17 @@ pub struct NativeImpactVoxel {
     pub material: u32,
 }
 
+/// One hit the product recorded for a material: a single blow, dry and near.
+/// Its pitch is measured, and it is chosen and played by size as the Engine's
+/// own hits are.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeImpactHit {
+    pub material: u32,
+    /// Stays open while these sounds are set.
+    pub clip: NativeAudioClipHandle,
+}
+
 /// Everything that can be heard to touch, instead of what was set before.
 /// With no materials nothing is heard.
 #[repr(C)]
@@ -66,6 +82,8 @@ pub struct NativeImpactSoundsRequest {
     pub materials_len: usize,
     pub voxels: *const NativeImpactVoxel,
     pub voxels_len: usize,
+    pub hits: *const NativeImpactHit,
+    pub hits_len: usize,
     pub bus: NativeAudioBus,
     /// How loud all of it is (0: 1).
     pub volume: f32,
@@ -99,7 +117,8 @@ pub struct NativeImpactWorldRequest {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeImpactBodyRequest {
     pub body: NativeDynamicsBodyReference,
-    /// 0: silent, for a body whose sounds the product plays itself.
+    /// 0: silent, and so is what it touches where it does, for a body whose
+    /// sounds the product plays itself.
     pub material: u32,
 }
 
@@ -125,6 +144,17 @@ pub struct NativeImpactStrike {
 pub struct NativeImpactStrikesRequest {
     pub strikes: *const NativeImpactStrike,
     pub strikes_len: usize,
+}
+
+/// What two bodies did in the steps of this call that is not to sound.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeImpactLeaveOutRequest {
+    pub world: NativeDynamicsWorldHandle,
+    pub kind: NativeImpactKind,
+    /// The two as `Read` gives them.
+    pub first: NativeDynamicsBodyReference,
+    pub second: NativeDynamicsBodyReference,
 }
 
 #[repr(u32)]
@@ -187,6 +217,12 @@ pub type NativeStrikeImpacts = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeLeaveOutImpacts = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeImpactLeaveOutRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadImpacts = unsafe extern "C" fn(
     context: *mut c_void,
     world: NativeDynamicsWorldHandle,
@@ -210,4 +246,7 @@ pub struct NativeImpactsApi {
     pub strike: NativeStrikeImpacts,
     /// What the steps of this call had touch in a world, loudest first.
     pub read: NativeReadImpacts,
+    /// Leaves out what `Read` gave, for a contact whose sound the product
+    /// plays itself.
+    pub leave_out: NativeLeaveOutImpacts,
 }

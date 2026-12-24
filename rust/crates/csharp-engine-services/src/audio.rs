@@ -603,19 +603,27 @@ impl RuntimeAudioBridge {
         &mut self,
         value: NativeAudioSourceDescriptor,
     ) -> Result<AudioSourceDescriptor, CsharpEngineServicesError> {
-        let clip = self.state.clips.get(&value.clip.value).ok_or_else(|| {
+        let clip = self.clip_ref(value.clip).ok_or_else(|| {
             CsharpEngineServicesError::new(
                 "CSHARP_AUDIO_CLIP_HANDLE",
                 "audio clip handle is not admitted",
             )
         })?;
-        let clip = render_presentation::AudioClipRef {
+        Ok(Self::descriptor_with(value, clip))
+    }
+
+    /// An open clip as the projection names it.
+    pub(crate) fn clip_ref(
+        &self,
+        clip: NativeAudioClipHandle,
+    ) -> Option<render_presentation::AudioClipRef> {
+        let clip = self.state.clips.get(&clip.value)?;
+        Some(render_presentation::AudioClipRef {
             asset: clip.asset.clone(),
             identity: clip.identity.clone(),
             container: clip.container,
             duration_seconds: clip.duration_seconds,
-        };
-        Ok(Self::descriptor_with(value, clip))
+        })
     }
 
     /// `value` with its clip as given.

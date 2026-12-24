@@ -1,6 +1,7 @@
 use std::f32::consts::TAU;
 use std::sync::{Arc, OnceLock};
 
+use crate::recordings::{OwnHit, RecordedHit};
 use crate::{Chance, ImpactMaterial, CURVE_BANDS, DECAY_BANDS};
 
 /// Samples per second of a bank's sounds.
@@ -48,9 +49,10 @@ struct Mode {
 }
 
 impl SoundBank {
-    pub fn new(material: ImpactMaterial) -> Self {
+    /// Of a material, with `own` hits beside those it has.
+    pub fn new(material: ImpactMaterial, own: &[Arc<OwnHit>]) -> Self {
         let hits: Vec<Arc<[f32]>> = (0..SIZES * TAKES)
-            .map(|at| hit(&material, class_size(at / TAKES), at).into())
+            .map(|at| hit(&material, own, class_size(at / TAKES), at).into())
             .collect();
         let mut bank = Self {
             material,
@@ -122,20 +124,23 @@ impl SoundBank {
 /// not made yet is silent.
 #[derive(Debug, Default)]
 pub struct SoundBanks {
-    banks: Vec<(ImpactMaterial, OnceLock<Arc<SoundBank>>)>,
+    banks: Vec<(Made, OnceLock<Arc<SoundBank>>)>,
 }
+
+/// What a bank is made of: a material and the product's own hits in it.
+type Made = (ImpactMaterial, Vec<Arc<OwnHit>>);
 
 impl SoundBanks {
     /// Those of `known` that are the same are taken over.
-    pub fn new(materials: &[ImpactMaterial], known: &Self) -> Self {
-        let made = |material: &ImpactMaterial| {
+    pub fn new(materials: Vec<Made>, known: &Self) -> Self {
+        let made = |material: &Made| {
             let same = known.banks.iter().find(|(known, _)| known == material);
             same.and_then(|(_, bank)| bank.get().cloned())
         };
-        let banks = (materials.iter())
+        let banks = (materials.into_iter())
             .map(|material| {
-                let bank = made(material).map_or_else(OnceLock::new, OnceLock::from);
-                (*material, bank)
+                let bank = made(&material).map_or_else(OnceLock::new, OnceLock::from);
+                (material, bank)
             })
             .collect();
         Self { banks }
@@ -145,10 +150,10 @@ impl SoundBanks {
     /// all are.
     pub fn make_next(&self) -> bool {
         let next = self.banks.iter().find(|(_, bank)| bank.get().is_none());
-        let Some((material, bank)) = next else {
+        let Some(((material, own), bank)) = next else {
             return false;
         };
-        bank.get_or_init(|| Arc::new(SoundBank::new(*material)));
+        bank.get_or_init(|| Arc::new(SoundBank::new(*material, own)));
         true
     }
 
@@ -243,7 +248,7 @@ fn struck(modes: &mut Vec<Mode>, cutoff: f32, level: f32) {
 
 /// One hit on a thing of `size`: what was recorded of such hits gives it its
 /// first moments, and what is computed its pitch, its ring and its weight.
-fn hit(material: &ImpactMaterial, size: f32, seed: usize) -> Vec<f32> {
+fn hit(material: &ImpactMaterial, own: &[Arc<OwnHit>], size: f32, seed: usize) -> Vec<f32> {
     let mut chance = Chance::new((seed as u64).wrapping_mul(104_729).wrapping_add(7));
     let cutoff = material.hardness * MADE_FOR.powf(0.45) * (size / 0.1).powf(-0.35);
     let mut modes = notes(material, size, &mut chance);
@@ -261,7 +266,7 @@ fn hit(material: &ImpactMaterial, size: f32, seed: usize) -> Vec<f32> {
     sound
         .iter_mut()
         .for_each(|value| *value *= material.computed);
-    recorded(&mut sound, material, size, cutoff, seed, &mut chance);
+    recorded(&mut sound, material, own, size, cutoff, seed, &mut chance);
     let rise = (0.0005 * BANK_RATE) as usize;
     let fall = sound.len().min((0.01 * BANK_RATE) as usize);
     for (at, value) in sound.iter_mut().enumerate().take(rise) {
@@ -294,6 +299,7 @@ fn ring(sound: &mut [f32], mode: &Mode, phase: f32) {
 fn recorded(
     sound: &mut Vec<f32>,
     material: &ImpactMaterial,
+    own: &[Arc<OwnHit>],
     size: f32,
     cutoff: f32,
     take: usize,
@@ -301,8 +307,12 @@ fn recorded(
 ) {
     let wanted = (1.7 * material.pitch / size).min(0.8 * cutoff);
     let away = |hertz: f32| (hertz / wanted).log2().abs();
-    let mut near: Vec<_> = material.recordings.hits().iter().collect();
-    near.sort_by(|one, other| away(one.hertz).total_cmp(&away(other.hertz)));
+    let own = own.iter().map(|hit| hit.as_ref() as &dyn RecordedHit);
+    let mut near: Vec<_> = (material.recordings.hits().iter())
+        .map(|hit| hit as &dyn RecordedHit)
+        .chain(own)
+        .collect();
+    near.sort_by(|one, other| away(one.hertz()).total_cmp(&away(other.hertz())));
     near.truncate(TAKES);
     let Some(hit) = near.get(take % near.len().max(1)) else {
         return;
@@ -311,7 +321,7 @@ fn recorded(
     let early = &samples[..samples.len().min((0.05 * BANK_RATE) as usize)];
     let power = early.iter().map(|value| value * value).sum::<f32>() / early.len().max(1) as f32;
     let level = RECORDED_LEVEL * material.recorded / power.max(1e-12).sqrt();
-    let rate = (wanted / hit.hertz).clamp(0.6, 1.6) * chance.between(0.94, 1.06);
+    let rate = (wanted / hit.hertz()).clamp(0.6, 1.6) * chance.between(0.94, 1.06);
     let length = (samples.len() as f32 / rate) as usize;
     if sound.len() < length {
         sound.resize(length, 0.0);
@@ -368,7 +378,9 @@ mod tests {
     #[test]
     fn a_small_thing_sounds_higher_and_metal_rings_longer() {
         let median = |material: &ImpactMaterial, size, measure: fn(&[f32]) -> f32| {
-            let mut all: Vec<f32> = (0..9).map(|at| measure(&hit(material, size, at))).collect();
+            let mut all: Vec<f32> = (0..9)
+                .map(|at| measure(&hit(material, &[], size, at)))
+                .collect();
             all.sort_by(f32::total_cmp);
             all[4]
         };
@@ -392,10 +404,41 @@ mod tests {
     }
 
     #[test]
+    fn a_products_own_hits_are_in_what_is_made_of_them() {
+        let tone = |hertz: f32| {
+            let turn = TAU * hertz / BANK_RATE;
+            let clip = |at| (turn * at as f32).sin() * (-(at as f32) / 4000.0).exp();
+            let clip: Vec<f32> = (0..20_000).map(clip).collect();
+            Arc::new(OwnHit::new(&clip, BANK_RATE).expect("a hit"))
+        };
+        let only = ImpactMaterial {
+            recordings: crate::Recordings::Own,
+            computed: 0.0,
+            ..ImpactMaterial::STONE
+        };
+        let own = [tone(500.0), tone(4000.0)];
+        let high = |sound: &[f32]| crossings(sound) as f32 / 0.1;
+        // Nothing is in it but the two, each for the size it is near.
+        let large = high(&hit(&only, &own[..1], 0.64, 0));
+        let small = high(&hit(&only, &own[1..], 0.04, 0));
+        assert!((250.0..1000.0).contains(&large), "{large}");
+        assert!((2300.0..7000.0).contains(&small), "{small}");
+        assert!(hit(&only, &[], 0.3, 0).iter().all(|value| *value == 0.0));
+
+        // The same hits are not made again, others are.
+        let banks = SoundBanks::new(vec![(only, own.to_vec())], &SoundBanks::default());
+        while banks.make_next() {}
+        let same = SoundBanks::new(vec![(only, own.to_vec())], &banks);
+        assert!(!same.make_next());
+        let fewer = SoundBanks::new(vec![(only, own[..1].to_vec())], &banks);
+        assert!(fewer.make_next());
+    }
+
+    #[test]
     fn a_bank_is_the_same_every_time_and_its_textures_are_level() {
         let (one, two) = (
-            SoundBank::new(ImpactMaterial::STONE),
-            SoundBank::new(ImpactMaterial::STONE),
+            SoundBank::new(ImpactMaterial::STONE, &[]),
+            SoundBank::new(ImpactMaterial::STONE, &[]),
         );
         assert_eq!(one.hits, two.hits);
         for texture in [one.bed(), one.slide()] {

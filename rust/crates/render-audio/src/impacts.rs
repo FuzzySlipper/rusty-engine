@@ -3,7 +3,7 @@
 //!
 //! [`AudioProjectionOp::Impacts`]: render_presentation::AudioProjectionOp
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use kira::info::Info;
 use kira::sound::{Sound, SoundData};
 use kira::Frame;
-use render_presentation::{AudioBus, AudioImpactSounds, ImpactPlace};
-use svc_impact::{PlaceVoice, SoundBanks};
+use render_presentation::{AudioBus, AudioClipRef, AudioImpactSounds, ImpactPlace};
+use svc_impact::{OwnHit, PlaceVoice, SoundBanks};
 
 use crate::Placed;
 
@@ -31,6 +31,8 @@ pub(crate) struct Impacts {
     sounds: Option<AudioImpactSounds>,
     /// Kept while no sounds are set, for a baseline that sets the same again.
     banks: Arc<SoundBanks>,
+    /// The product's own hits, by their clips' identities.
+    own: HashMap<String, Arc<OwnHit>>,
     pub(crate) places: BTreeMap<u32, PlaceSound>,
 }
 
@@ -69,17 +71,41 @@ impl Impacts {
         self.sounds.as_ref().is_some_and(|sounds| sounds.bus == bus)
     }
 
-    /// What sounds goes on with; places that sound end.
-    pub(crate) fn set(&mut self, sounds: Option<&AudioImpactSounds>) {
+    /// What sounds goes on with; places that sound end. `open` gives a clip's
+    /// hit. One that gives none is left out, and the last such error returned.
+    pub(crate) fn set<E>(
+        &mut self,
+        sounds: Option<&AudioImpactSounds>,
+        mut open: impl FnMut(&AudioClipRef) -> Result<OwnHit, E>,
+    ) -> Result<(), E> {
         if self.sounds.as_ref() == sounds {
-            return;
+            return Ok(());
         }
         self.stop();
         self.sounds = sounds.cloned();
         let Some(sounds) = sounds else {
-            return;
+            return Ok(());
         };
-        self.banks = Arc::new(SoundBanks::new(&sounds.materials, &self.banks));
+        let mut result = Ok(());
+        let mut known = std::mem::take(&mut self.own);
+        for (_, clip) in &sounds.hits {
+            if self.own.contains_key(&clip.identity) {
+                continue;
+            }
+            let hit = known
+                .remove(&clip.identity)
+                .map_or_else(|| open(clip).map(Arc::new), Ok);
+            match hit {
+                Ok(hit) => drop(self.own.insert(clip.identity.clone(), hit)),
+                Err(error) => result = Err(error),
+            }
+        }
+        let made = sounds.materials.iter().enumerate().map(|(at, material)| {
+            let hits = sounds.hits.iter().filter(|(of, _)| *of as usize == at);
+            let hits = hits.filter_map(|(_, clip)| self.own.get(&clip.identity).cloned());
+            (*material, hits.collect())
+        });
+        self.banks = Arc::new(SoundBanks::new(made.collect(), &self.banks));
         // Some tens of milliseconds for each material. A browser's mixer has
         // no thread to give it to and makes one as it refreshes.
         #[cfg(not(target_family = "wasm"))]
@@ -91,6 +117,13 @@ impl Impacts {
                 while self.banks.make_next() {}
             }
         }
+        result
+    }
+
+    /// Nothing sounds until it is set again.
+    pub(crate) fn forget(&mut self) {
+        self.stop();
+        self.sounds = None;
     }
 
     /// Makes the banks that are not made yet, instead of waiting for them.

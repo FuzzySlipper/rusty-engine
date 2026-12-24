@@ -19,6 +19,8 @@ pub enum Recordings {
     Glass,
     Bone,
     Earth,
+    /// None: only the hits a bank is given.
+    Own,
 }
 
 impl Recordings {
@@ -31,6 +33,7 @@ impl Recordings {
             Self::Glass => recordings::GLASS,
             Self::Bone => recordings::BONE,
             Self::Earth => recordings::EARTH,
+            Self::Own => &[],
         }
     }
 }

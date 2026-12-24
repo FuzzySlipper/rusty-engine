@@ -1362,11 +1362,66 @@ fn impact_sounds() -> AudioProjectionOp {
     AudioProjectionOp::SetImpacts {
         sounds: Some(render_presentation::AudioImpactSounds {
             materials: vec![render_presentation::ImpactMaterial::WOOD],
+            hits: Vec::new(),
             bus: AudioBus::Sfx,
             volume: 1.0,
             max_distance: 50.0,
         }),
     }
+}
+
+/// One material that is only the product's own clips.
+fn own_sounds(clips: &[(&str, AudioContainer)]) -> AudioProjectionOp {
+    let AudioProjectionOp::SetImpacts {
+        sounds: Some(mut sounds),
+    } = impact_sounds()
+    else {
+        unreachable!()
+    };
+    sounds.materials[0].recordings = svc_impact::Recordings::Own;
+    sounds.materials[0].computed = 0.0;
+    sounds.hits = (clips.iter())
+        .map(|(identity, container)| {
+            let clip = AudioClipRef {
+                asset: "audio/own".to_owned(),
+                identity: (*identity).to_owned(),
+                container: Some(*container),
+                duration_seconds: None,
+            };
+            (0, clip)
+        })
+        .collect();
+    AudioProjectionOp::SetImpacts {
+        sounds: Some(sounds),
+    }
+}
+
+#[test]
+fn a_products_own_clips_sound_as_a_material_and_a_missing_one_is_told() {
+    use AudioContainer::{Opus, Vorbis, Wave};
+    let mut realizer = capture_realizer();
+    let mut peak = |clips: &[(&str, AudioContainer)]| {
+        let sounds = own_sounds(clips);
+        realizer.apply(&[op(1, sounds)], &Clips::fixtures(), &NoEntityPositions);
+        realizer.impacts.make_banks();
+        hear(&mut realizer, dropped(1, [0.5, 0.0, 0.0]));
+        let peak = realizer.backend_mut().render_peak(0.3);
+        realizer.backend_mut().render_peak(6.0);
+        realizer.refresh(&NoEntityPositions);
+        (peak, realizer.take_facts().len())
+    };
+    let ((silent, _), (wav, told)) = (peak(&[]), peak(&[("sha256:wav", Wave)]));
+    // A blow is heard besides as what crumbles and what the ground gives.
+    assert!(wav > 1.5 * silent, "{wav} beside {silent}");
+    assert_eq!(told, 0);
+    for clip in [("sha256:opus", Opus), ("sha256:ogg", Vorbis)] {
+        let (loud, told) = peak(&[clip]);
+        assert!(loud > 1.5 * silent, "{clip:?}: {loud} beside {silent}");
+        assert_eq!(told, 0);
+    }
+    let (loud, told) = peak(&[("sha256:gone", Wave), ("sha256:wav", Wave)]);
+    assert!(loud > 1.5 * silent, "{loud} beside {silent}");
+    assert_eq!(told, 1);
 }
 
 /// A crate dropped at `at`.

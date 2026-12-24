@@ -394,7 +394,10 @@ mod tests {
     const STEP: f32 = 1.0 / 48_000.0;
 
     fn banks() -> Arc<SoundBanks> {
-        let banks = SoundBanks::new(&[ImpactMaterial::BRICK], &SoundBanks::default());
+        let banks = SoundBanks::new(
+            vec![(ImpactMaterial::BRICK, Vec::new())],
+            &SoundBanks::default(),
+        );
         while banks.make_next() {}
         Arc::new(banks)
     }

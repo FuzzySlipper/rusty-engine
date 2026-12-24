@@ -543,7 +543,7 @@ impl<B: Backend> AudioRealizer<B> {
             .extend(self.one_shots.drain(..).map(|one_shot| one_shot.playback));
         self.released_one_shots
             .retain(|playback| !playback.finished());
-        self.impacts.set(None);
+        self.impacts.forget();
         self.facts.clear();
         let before = self.timing();
         for bus in BUSES {
@@ -1265,7 +1265,10 @@ impl<B: Backend> AudioRealizer<B> {
                 self.apply_bus_gain(*bus);
                 self.follow_timing(before, clips, entities);
             }
-            AudioProjectionOp::SetImpacts { sounds } => self.impacts.set(sounds.as_ref()),
+            AudioProjectionOp::SetImpacts { sounds } => {
+                let open = |clip: &AudioClipRef| own_hit(clip, clips);
+                self.impacts.set(sounds.as_ref(), open)?;
+            }
             AudioProjectionOp::Impacts { seconds, places } => {
                 for place in places {
                     self.play_place(place, *seconds)?;
@@ -1822,6 +1825,44 @@ fn host_failure(error: &impl std::fmt::Display) -> OpError {
         AudioProjectionDiagnosticCode::HostFailure,
         format!("audio device operation failed: {error}"),
     )
+}
+
+/// A clip the product gave as a hit of one of its materials.
+fn own_hit(
+    clip: &AudioClipRef,
+    clips: &impl AudioClipSource,
+) -> Result<svc_impact::OwnHit, OpError> {
+    let bytes = clips.clip_bytes(&clip.identity).ok_or((
+        AudioProjectionDiagnosticCode::AssetMissing,
+        "audio clip bytes are not admitted".to_owned(),
+    ))?;
+    let (frames, rate) = decoded(bytes, clip.container == Some(AudioContainer::Opus))
+        .map_err(|error| decode_failed(&error))?;
+    let one: Vec<f32> = (frames.iter())
+        .map(|frame| 0.5 * (frame.left + frame.right))
+        .collect();
+    svc_impact::OwnHit::new(&one, rate as f32).ok_or((
+        AudioProjectionDiagnosticCode::DecodeFailed,
+        "an impact material's clip is silent; it is left out".to_owned(),
+    ))
+}
+
+/// All of a clip, and its samples a second.
+fn decoded(bytes: Arc<[u8]>, opus: bool) -> Result<(Vec<kira::Frame>, u32), FromFileError> {
+    use kira::sound::streaming::Decoder;
+    if !opus {
+        let data = StaticSoundData::from_cursor(Cursor::new(bytes))?;
+        return Ok((data.frames.to_vec(), data.sample_rate));
+    }
+    let mut decoder = opus::OggOpusDecoder::new(bytes)?;
+    let mut frames = Vec::new();
+    loop {
+        let more = decoder.decode()?;
+        if more.is_empty() {
+            return Ok((frames, decoder.sample_rate()));
+        }
+        frames.extend(more);
+    }
 }
 
 fn decode_failure(

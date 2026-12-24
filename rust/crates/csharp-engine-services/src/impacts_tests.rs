@@ -113,6 +113,10 @@ impl Room {
     }
 
     fn sounds(&mut self, materials: &[NativeImpactMaterial]) {
+        self.sounds_with(materials, &[]);
+    }
+
+    fn sounds_with(&mut self, materials: &[NativeImpactMaterial], hits: &[NativeImpactHit]) {
         let voxels = [(PLANK_SLOT, PLANKS), (FLAG_SLOT, FLAGSTONE)].map(|(slot, material)| {
             NativeImpactVoxel {
                 material_slot: slot,
@@ -124,6 +128,8 @@ impl Room {
             materials_len: materials.len(),
             voxels: voxels.as_ptr(),
             voxels_len: voxels.len(),
+            hits: hits.as_ptr(),
+            hits_len: hits.len(),
             bus: NativeAudioBus::Sfx,
             volume: 0.0,
             max_distance: 0.0,
@@ -271,13 +277,14 @@ fn a_box_sounds_with_the_floor_it_lands_on() {
 #[test]
 fn a_body_sounds_as_the_product_says_and_a_silent_one_is_still_read() {
     let mut room = Room::new();
-    room.sounds(&[material(PLANKS, NativeImpactSound::Wood)]);
-    room.places();
-    // The flagstones have no sound now, and neither has the box.
+    // The floor has a sound, but not where the silent box touches it.
     room.drop_box(1.75, 1.0, Some(0));
     let heard = room.run(1.0);
     assert!(!heard.is_empty(), "the product still reads the blow");
     assert_eq!(room.places(), []);
+    // Now the flagstones have none.
+    room.sounds(&[material(PLANKS, NativeImpactSound::Wood)]);
+    room.places();
     room.drop_box(2.75, 1.0, Some(PLANKS));
     room.run(1.0);
     assert_eq!(struck(&room.places()), [0]);
@@ -465,4 +472,67 @@ fn a_set_that_moved_before_its_call_finished_still_sounds() {
     elsewhere.services.finish_call().expect("an update");
     elsewhere.run(0.5);
     assert!(!elsewhere.places().is_empty());
+}
+
+#[test]
+fn a_contact_left_out_makes_no_sound_and_others_do() {
+    let mut room = Room::new();
+    let left_out = room.drop_box(1.75, 0.5, Some(PLANKS));
+    room.drop_box(-1.75, 0.5, Some(FLAGSTONE));
+    let world = room.world;
+    for _ in 0..40 {
+        room.call(|api| {
+            let request = NativeDynamicsStepRequest {
+                world,
+                step_seconds: TICK as f32,
+                steps: 1,
+                actions: std::ptr::null(),
+                actions_len: 0,
+            };
+            let (dynamics, impacts) = (&api.dynamics, &api.impacts);
+            let leave_out = NativeImpactLeaveOutRequest {
+                world,
+                kind: NativeImpactKind::Blow,
+                first: NativeDynamicsBodyReference { value: left_out },
+                second: NativeDynamicsBodyReference::default(),
+            };
+            unsafe {
+                let mut receipt = std::mem::zeroed();
+                (dynamics.step)(dynamics.context, &request, &mut receipt, null_mut());
+                let mut touched: NativeImpactsResult = std::mem::zeroed();
+                (impacts.read)(impacts.context, world, &mut touched, null_mut());
+                let code = (impacts.leave_out)(impacts.context, &leave_out, null_mut());
+                assert_eq!(code, ABI_OK);
+            }
+        });
+    }
+    let places = room.places();
+    assert!(!places.is_empty());
+    assert!(places.iter().all(|place| place.at[0] < 0.0));
+}
+
+#[test]
+fn a_clip_that_is_not_open_is_left_out_and_the_rest_sounds() {
+    let mut room = Room::new();
+    room.told.clear();
+    let only = NativeImpactMaterial {
+        own_hits_only: true,
+        ..material(PLANKS, NativeImpactSound::Wood)
+    };
+    let gone = NativeImpactHit {
+        material: PLANKS,
+        clip: NativeAudioClipHandle { value: 99 },
+    };
+    room.sounds_with(&[only], &[gone]);
+    let told = room.told.iter().find_map(|op| match op {
+        AudioProjectionOp::SetImpacts { sounds } => sounds.clone(),
+        _ => None,
+    });
+    let told = told.expect("the sounds");
+    assert_eq!(told.materials[0].recordings, Recordings::Own);
+    assert!(told.hits.is_empty());
+    // The same again is nothing new.
+    room.told.clear();
+    room.sounds_with(&[only], &[gone]);
+    assert!(room.told.is_empty());
 }

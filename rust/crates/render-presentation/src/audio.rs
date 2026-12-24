@@ -197,6 +197,9 @@ pub enum AudioVoiceDesiredState {
 pub struct AudioImpactSounds {
     /// What a place's sounds name by number.
     pub materials: Vec<ImpactMaterial>,
+    /// Hits the product recorded, each for the material at a place in
+    /// `materials`.
+    pub hits: Vec<(u32, AudioClipRef)>,
     pub bus: AudioBus,
     pub volume: f32,
     /// Silent at and beyond this distance from the listener.

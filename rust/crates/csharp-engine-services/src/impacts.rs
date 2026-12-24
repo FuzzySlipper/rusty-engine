@@ -10,7 +10,7 @@ use csharp_engine_abi::*;
 use engine_spatial::{VoxelBody, VoxelBodyPose, VoxelCollisionScene};
 use render_presentation::{AudioImpactSounds, AudioProjectionOp};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
-use svc_impact::{EarSide, Gatherer, GathererLimits, ImpactMaterial, Touch, TouchKind};
+use svc_impact::{EarSide, Gatherer, GathererLimits, ImpactMaterial, Recordings, Touch, TouchKind};
 
 use crate::{
     audio::{audio_bus, RuntimeAudioBridge},
@@ -43,6 +43,9 @@ pub(crate) struct RuntimeImpactsBridge {
     dynamics: Option<*mut RuntimeDynamicsBridge>,
     voxel_bodies: Option<*const RuntimeVoxelBodiesBridge>,
     sounds: Option<AudioImpactSounds>,
+    /// The product's clips for the materials at places in `sounds`, which
+    /// gets them as the call finishes.
+    hits: Vec<(u32, NativeAudioClipHandle)>,
     /// The sounds are not what the audio projection was last told.
     changed: bool,
     /// Where in the sounds' materials each of the product's numbers is, and
@@ -64,6 +67,7 @@ impl RuntimeImpactsBridge {
             dynamics: None,
             voxel_bodies: None,
             sounds: None,
+            hits: Vec::new(),
             changed: false,
             places: BTreeMap::new(),
             numbers: Vec::new(),
@@ -122,6 +126,10 @@ impl RuntimeImpactsBridge {
         for (&number, &place) in &places {
             self.numbers[place as usize] = number;
         }
+        let clips = unsafe { borrowed_slice(request.hits, request.hits_len, "hits")? };
+        let hits: Vec<_> = (clips.iter())
+            .filter_map(|hit| Some((*places.get(&hit.material)?, hit.clip)))
+            .collect();
         self.places = places;
         self.voxels = (voxels.iter())
             .filter_map(|voxel| Some((u16::try_from(voxel.material_slot).ok()?, voxel.material)))
@@ -134,6 +142,7 @@ impl RuntimeImpactsBridge {
         };
         let sounds = (!sounds.is_empty()).then(|| AudioImpactSounds {
             materials: sounds,
+            hits: Vec::new(),
             bus: audio_bus(request.bus),
             volume: scale(request.volume),
             max_distance: if request.max_distance > 0.0 {
@@ -142,8 +151,9 @@ impl RuntimeImpactsBridge {
                 MAX_DISTANCE
             },
         });
-        self.changed |= self.sounds != sounds;
+        self.changed |= self.hits != hits || !same_but_hits(self.sounds.as_ref(), sounds.as_ref());
         self.sounds = sounds;
+        self.hits = hits;
         Ok(())
     }
 
@@ -280,6 +290,11 @@ impl RuntimeImpactsBridge {
         };
         for touch in touches {
             let sides = [touch.first.body, touch.second.body];
+            // What a silenced body touches is silent there too: a walker's
+            // capsule would scrape every floor it walks.
+            if (sides.iter()).any(|body| dynamics.body_sound(handle, *body) == Some(0)) {
+                continue;
+            }
             let [first, second] = sides.map(|body| number(body, touch));
             touch.first.material = self.places.get(&first).copied();
             touch.second.material = self.places.get(&second).copied();
@@ -303,11 +318,7 @@ impl RuntimeImpactsBridge {
         let mut impacts: Vec<_> = touches
             .iter()
             .map(|touch| NativeImpact {
-                kind: match touch.kind {
-                    TouchKind::Blow => NativeImpactKind::Blow,
-                    TouchKind::Slide => NativeImpactKind::Slide,
-                    TouchKind::Roll => NativeImpactKind::Roll,
-                },
+                kind: kind(touch.kind),
                 first: NativeDynamicsBodyReference {
                     value: touch.first.body,
                 },
@@ -330,6 +341,24 @@ impl RuntimeImpactsBridge {
         };
         self.borrowed.hold(impacts);
         Ok(result)
+    }
+
+    fn leave_out(
+        &mut self,
+        request: &NativeImpactLeaveOutRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let Some(heard) = self.dynamics()?.heard(request.world.value) else {
+            return Ok(());
+        };
+        let left_out = |touch: &Touch| {
+            kind(touch.kind) == request.kind
+                && touch.first.body == request.first.value
+                && touch.second.body == request.second.value
+        };
+        let told = &heard.touches[..heard.told];
+        heard.told -= told.iter().filter(|touch| left_out(touch)).count();
+        heard.touches.retain(|touch| !left_out(touch));
+        Ok(())
     }
 
     /// As a call finishes: what touched in it goes to the audio projection,
@@ -359,6 +388,18 @@ impl RuntimeImpactsBridge {
             }
         }
         if std::mem::take(&mut self.changed) {
+            if let Some(sounds) = &mut self.sounds {
+                sounds.hits.clear();
+                for (material, clip) in &self.hits {
+                    if let Some(clip) = audio.clip_ref(*clip) {
+                        sounds.hits.push((*material, clip));
+                        continue;
+                    }
+                    self.warnings.warn(CODE, || {
+                        "an impact material's clip is not open; it is left out".to_owned()
+                    });
+                }
+            }
             let sounds = self.sounds.clone();
             audio.stage_op(AudioProjectionOp::SetImpacts { sounds })?;
         }
@@ -379,6 +420,14 @@ impl RuntimeImpactsBridge {
             audio.stage_op(AudioProjectionOp::Impacts { seconds, places })?;
         }
         Ok(())
+    }
+}
+
+fn kind(kind: TouchKind) -> NativeImpactKind {
+    match kind {
+        TouchKind::Blow => NativeImpactKind::Blow,
+        TouchKind::Slide => NativeImpactKind::Slide,
+        TouchKind::Roll => NativeImpactKind::Roll,
     }
 }
 
@@ -409,6 +458,10 @@ fn sound(material: &NativeImpactMaterial) -> ImpactMaterial {
     sound.volume = scale(material.volume);
     sound.hardness *= scale(material.brightness);
     sound.recorded = scale(material.recorded);
+    sound.computed *= scale(material.computed);
+    if material.own_hits_only {
+        sound.recordings = Recordings::Own;
+    }
     sound.ring_seconds *= ring;
     sound.decay = sound.decay.map(|seconds| ring * seconds);
     if material.density > 0.0 {
@@ -440,6 +493,15 @@ fn scene_slot(scene: &VoxelCollisionScene, touch: &Touch) -> Option<u16> {
     })
 }
 
+/// Whether nothing but the clips in them is to be told anew.
+fn same_but_hits(one: Option<&AudioImpactSounds>, other: Option<&AudioImpactSounds>) -> bool {
+    let told = |sounds: &AudioImpactSounds| (sounds.bus, sounds.volume, sounds.max_distance);
+    match (one, other) {
+        (Some(one), Some(other)) => told(one) == told(other) && one.materials == other.materials,
+        (one, other) => one.is_none() && other.is_none(),
+    }
+}
+
 /// The material slot of the cell of a voxel body a touch is on.
 fn body_slot(cells: &VoxelBody, pose: VoxelBodyPose, touch: &Touch) -> Option<u16> {
     around(touch, cells.cell_size()).find_map(|at| {
@@ -466,6 +528,7 @@ pub(crate) fn api(
         set_body,
         strike,
         read,
+        leave_out,
     }
 }
 
@@ -532,6 +595,19 @@ unsafe extern "C" fn read(
         result,
         error,
         |bridge: &mut RuntimeImpactsBridge| bridge.read(world),
+    )
+}
+
+unsafe extern "C" fn leave_out(
+    context: *mut c_void,
+    request: *const NativeImpactLeaveOutRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeImpactsBridge| bridge.leave_out(&*request),
     )
 }
 

@@ -19,6 +19,7 @@ pub use bank::{SoundBank, SoundBanks, BANK_RATE};
 pub use ear::{ContactEar, EarContact, EarSide, Touch, TouchKind};
 pub use gather::{BedLevel, Gatherer, GathererLimits, Hit, Place, SlideLevel, GROUND_LEVEL_ENERGY};
 pub use material::{ImpactMaterial, Recordings, CURVE_BANDS, DECAY_BANDS};
+pub use recordings::OwnHit;
 pub use voice::{PlaceVoice, MAX_PLACE_HITS};
 
 /// A small, fast generator: a sound's chance needs no more, and the same
