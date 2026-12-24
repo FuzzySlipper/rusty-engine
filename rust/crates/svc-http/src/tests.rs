@@ -88,6 +88,15 @@ fn routes(path: &str, stream: &mut TcpStream) {
     }
 }
 
+/// A client that gives up soon, for the tests of the stall limit. The others
+/// keep the real one, which a busy machine does not reach.
+fn impatient() -> HttpClient {
+    HttpClient {
+        stall_after: Duration::from_secs(1),
+        ..HttpClient::default()
+    }
+}
+
 fn wait(transfer: &Transfer) -> TransferSnapshot {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -339,8 +348,8 @@ fn until_no_partials(directory: &Path) -> bool {
     true
 }
 
-fn hanging_download(server: &str, library: &Path) -> Transfer {
-    let transfer = HttpClient::default()
+fn start_hanging_download(client: &HttpClient, server: &str, library: &Path) -> Transfer {
+    client
         .start(
             &format!("{server}/hang"),
             Headers::default(),
@@ -349,7 +358,11 @@ fn hanging_download(server: &str, library: &Path) -> Transfer {
                 file_name: "stuck.rpak".to_owned(),
             },
         )
-        .unwrap();
+        .unwrap()
+}
+
+fn hanging_download(server: &str, library: &Path) -> Transfer {
+    let transfer = start_hanging_download(&HttpClient::default(), server, library);
     let deadline = Instant::now() + Duration::from_secs(5);
     while transfer.snapshot().received_bytes == 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -380,8 +393,13 @@ fn a_cancel_frees_a_read_blocked_on_a_silent_server() {
 fn a_stall_frees_its_worker_even_unobserved() {
     let server = serve(routes);
     let library = tempfile::tempdir().unwrap();
-    let transfer = hanging_download(&server, library.path());
-    // Nobody reads the transfer; the worker notices the stall itself.
+    let transfer = start_hanging_download(&impatient(), &server, library.path());
+    // Nobody takes a snapshot, which would notice the stall too: the worker
+    // does so itself.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while transfer.shared.lock().state == TransferState::Running && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(
         until_no_partials(library.path()),
         "the worker left its partial file"
@@ -541,9 +559,7 @@ fn a_send_to_a_closed_port_fails_to_connect_as_refused() {
                 &format!("http://{CLOSED}/wake"),
                 Headers::default(),
                 payload(Method::Post, "application/json", b"{}"),
-                // In place of these tests' short stall limit, which a busy
-                // machine can pass before the worker runs.
-                Some(Duration::from_secs(20)),
+                None,
             )
             .unwrap(),
     );
@@ -554,15 +570,15 @@ fn a_send_to_a_closed_port_fails_to_connect_as_refused() {
 #[test]
 fn a_deadline_bounds_the_whole_send_and_replaces_the_stall_limit() {
     // Answers after twice the stall limit: a deadline beyond that completes.
-    let slow = serve_sends(STALL_TIMEOUT * 2);
-    let client = HttpClient::default();
+    let client = impatient();
+    let slow = serve_sends(client.stall_after * 2);
     let patient = wait(
         &client
             .send(
                 &format!("{slow}/v1/chat/completions"),
                 Headers::default(),
                 payload(Method::Post, "application/json", b"{}"),
-                Some(STALL_TIMEOUT * 4),
+                Some(Duration::from_secs(60)),
             )
             .unwrap(),
     );
@@ -573,18 +589,18 @@ fn a_deadline_bounds_the_whole_send_and_replaces_the_stall_limit() {
         patient.diagnostic
     );
 
-    // A connected request past its deadline reads as interrupted.
-    let started = Instant::now();
+    // A connected request past its deadline reads as interrupted. `wait` gives
+    // up long before this server answers or the real stall limit passes.
+    let silent = serve_sends(STALL_TIMEOUT);
     let late = wait(
-        &client
+        &HttpClient::default()
             .send(
-                &format!("{slow}/v1/chat/completions"),
+                &format!("{silent}/v1/chat/completions"),
                 Headers::default(),
                 payload(Method::Post, "application/json", b"{}"),
-                Some(Duration::from_millis(300)),
+                Some(Duration::from_secs(2)),
             )
             .unwrap(),
     );
     assert_eq!(late.state, TransferState::Failed(Failure::Interrupted));
-    assert!(started.elapsed() < STALL_TIMEOUT, "{:?}", started.elapsed());
 }

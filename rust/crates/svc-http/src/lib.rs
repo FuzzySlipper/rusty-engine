@@ -38,10 +38,7 @@ pub const MEMORY_BODY_LIMIT: u64 = 32 * 1024 * 1024;
 /// A running transfer that receives nothing for this long fails as
 /// interrupted. Without it a connection that silently drops (a laptop leaving
 /// Wi-Fi) blocks for as long as the operating system keeps the socket.
-#[cfg(not(test))]
 pub const STALL_TIMEOUT: Duration = Duration::from_secs(60);
-#[cfg(test)]
-pub const STALL_TIMEOUT: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 const CHUNK: usize = 256 * 1024;
@@ -119,6 +116,8 @@ pub struct RequestError(pub String);
 #[derive(Clone)]
 pub struct HttpClient {
     config: Config,
+    /// [`STALL_TIMEOUT`], but for the tests of the limit itself.
+    stall_after: Duration,
 }
 
 impl Default for HttpClient {
@@ -138,7 +137,10 @@ impl Default for HttpClient {
                     .build(),
             )
             .build();
-        Self { config }
+        Self {
+            config,
+            stall_after: STALL_TIMEOUT,
+        }
     }
 }
 
@@ -197,7 +199,7 @@ impl HttpClient {
         // longer than a minute before it answers.
         let shared = Arc::new(Shared::new(match deadline {
             Some(_) => None,
-            None => Some(STALL_TIMEOUT),
+            None => Some(self.stall_after),
         }));
         // Each transfer's connections watch its own cancel flag.
         let agent = Agent::with_parts(
@@ -325,7 +327,8 @@ impl Transfer {
         let mut progress = self.shared.lock();
         if progress.state == TransferState::Running && self.shared.stalled_at(&progress) {
             self.shared.cancel.store(true, Ordering::Relaxed);
-            progress.finish(TransferState::Failed(Failure::Interrupted), stall_message());
+            let message = self.shared.stall_message();
+            progress.finish(TransferState::Failed(Failure::Interrupted), message);
         }
         progress.snapshot()
     }
@@ -370,7 +373,7 @@ impl Shared {
                 headers: Arc::new([]),
                 body: Arc::new([]),
                 diagnostic: Arc::from(""),
-                last_progress: Instant::now(),
+                waiting_since: Some(Instant::now()),
             }),
         }
     }
@@ -387,7 +390,12 @@ impl Shared {
     }
     fn stalled_at(&self, progress: &Progress) -> bool {
         self.stall_after
-            .is_some_and(|after| progress.last_progress.elapsed() >= after)
+            .zip(progress.waiting_since)
+            .is_some_and(|(after, since)| since.elapsed() >= after)
+    }
+    fn stall_message(&self) -> String {
+        let after = self.stall_after.unwrap_or_default();
+        format!("no data arrived for {} s", after.as_secs())
     }
 }
 
@@ -399,7 +407,9 @@ struct Progress {
     headers: Arc<[(String, String)]>,
     body: Arc<[u8]>,
     diagnostic: Arc<str>,
-    last_progress: Instant,
+    /// When the last data arrived. None once all of it has: a slow disk that
+    /// is still taking the file is not a stall.
+    waiting_since: Option<Instant>,
 }
 
 impl Progress {
@@ -465,7 +475,8 @@ impl Worker {
                 false
             }
             Err(_) if self.shared.stalled_at(&progress) => {
-                progress.finish(TransferState::Failed(Failure::Interrupted), stall_message());
+                let message = self.shared.stall_message();
+                progress.finish(TransferState::Failed(Failure::Interrupted), message);
                 false
             }
             Err((failure, message)) => {
@@ -556,7 +567,7 @@ impl Worker {
             progress.status = status;
             progress.headers = headers;
             progress.expected_bytes = expected;
-            progress.last_progress = Instant::now();
+            progress.waiting_since = Some(Instant::now());
         }
         let mut reader = response.into_body().into_reader();
         match destination {
@@ -612,13 +623,14 @@ impl Worker {
                 .read(&mut buffer)
                 .map_err(|cause| (Failure::Interrupted, cause.to_string()))?;
             if read == 0 {
+                self.shared.lock().waiting_since = None;
                 break;
             }
             sink(&buffer[..read])?;
             received += read as u64;
             let mut progress = self.shared.lock();
             progress.received_bytes = received;
-            progress.last_progress = Instant::now();
+            progress.waiting_since = Some(Instant::now());
         }
         if expected != 0 && received != expected {
             return Err((
@@ -628,10 +640,6 @@ impl Worker {
         }
         Ok(())
     }
-}
-
-fn stall_message() -> String {
-    format!("no data arrived for {} s", STALL_TIMEOUT.as_secs())
 }
 
 /// A download's hidden partial file. Each has a unique name, so a worker that
