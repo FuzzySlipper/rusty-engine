@@ -235,6 +235,8 @@ pub struct DynamicsSolver {
     environment: Environment,
     tethers: BTreeMap<u64, SolverTether>,
     joints: BTreeMap<u64, SolverJoint>,
+    /// The bodies tethers and joints held as the last step began, in order.
+    held: Vec<RigidBodyHandle>,
     rope_solver: DynamicsRopeSolverConfig,
     contacts: Vec<DynamicsContact>,
     tether_readouts: Vec<DynamicsTetherReadout>,
@@ -288,6 +290,7 @@ impl DynamicsSolver {
             environment,
             tethers: BTreeMap::new(),
             joints: BTreeMap::new(),
+            held: Vec::new(),
             rope_solver: DynamicsRopeSolverConfig::default(),
             contacts: Vec::new(),
             tether_readouts: Vec::new(),
@@ -1178,30 +1181,22 @@ impl DynamicsSolver {
             }
         }
 
-        // Ropes and limited joints need the finer solve; soft bodies take
-        // their own substeps.
+        // Soft bodies take their own substeps. Ropes and limited joints need a
+        // finer solve, which only what they hold and touch gets.
         let roped = !self.tethers.is_empty() || !self.joints.is_empty();
         let soft = !self.soft_bodies.is_empty();
-        let subdivisions = match (roped, soft) {
-            (true, true) => self
-                .rope_solver
-                .substeps
-                .max(self.soft_settings.substeps as usize),
-            (true, false) => self.rope_solver.substeps,
-            (false, true) => self.soft_settings.substeps as usize,
-            (false, false) => 1,
+        let subdivisions = if soft {
+            self.soft_settings.substeps as usize
+        } else {
+            1
         };
         let dt = step_seconds / subdivisions as f64;
         self.world.integration_parameters = IntegrationParameters {
             dt,
-            num_solver_iterations: if roped {
-                self.rope_solver.iterations
-            } else {
-                IntegrationParameters::default().num_solver_iterations
-            },
             soft_bodies: self.soft_settings.rapier(),
             ..IntegrationParameters::default()
         };
+        self.refine_held_bodies(subdivisions);
         #[cfg(not(target_family = "wasm"))]
         {
             let awake = self.bodies.iter().filter_map(|(id, handle)| {
@@ -1239,10 +1234,13 @@ impl DynamicsSolver {
             if !self.floating.is_empty() {
                 // The step this substep is of, and how far into it.
                 let since = (substep % subdivisions) as f64 * dt;
-                let iterations = self.world.integration_parameters.num_solver_iterations;
-                let reading = Substep::new(dt, since, iterations);
+                let reading = Substep {
+                    dt,
+                    since,
+                    iterations: self.world.integration_parameters.num_solver_iterations,
+                };
                 if let Some(waves) = waves.as_mut().filter(|_| since == 0.0) {
-                    waves.advance(substep as f64 * dt + reading.ahead);
+                    waves.advance(substep as f64 * dt + reading.ahead(0));
                 }
                 self.apply_water(reading, waves.as_deref(), &mut water, &mut wet);
             }
@@ -1340,6 +1338,45 @@ impl DynamicsSolver {
                 0
             },
         })
+    }
+
+    /// Have the bodies ropes and limited joints hold solved in
+    /// [`DynamicsRopeSolverConfig`]'s small steps, over a step of
+    /// `subdivisions`, and those they no longer hold in the world's.
+    ///
+    /// Rapier gives the extra steps to each group of bodies that joints and
+    /// contacts connect, so a rope costs nothing it does not touch (#12293).
+    fn refine_held_bodies(&mut self, subdivisions: usize) {
+        let joints = self.joints.values().map(|joint| joint.definition);
+        let mut held = (joints.flat_map(|joint| [joint.first, joint.second]))
+            .map(|body| self.bodies[&body])
+            .chain(self.tethers.values().flat_map(SolverTether::bodies))
+            .collect::<Vec<_>>();
+        held.sort_unstable_by_key(|body| body.into_raw_parts());
+        held.dedup();
+        let DynamicsRopeSolverConfig {
+            substeps,
+            iterations,
+        } = self.rope_solver;
+        let extra = (substeps * iterations)
+            .div_ceil(subdivisions)
+            .saturating_sub(self.world.integration_parameters.num_solver_iterations);
+        let released = std::mem::take(&mut self.held);
+        let released = (released.iter())
+            .filter(|body| {
+                let place = |other: &RigidBodyHandle| other.into_raw_parts();
+                (held.binary_search_by_key(&place(body), place)).is_err()
+            })
+            .map(|&body| (body, 0));
+        for (body, extra) in released.chain(held.iter().map(|&body| (body, extra))) {
+            let bodies = &mut self.world.bodies;
+            // Writing a body has Rapier look at it again.
+            let differs = |body: &RigidBody| body.additional_solver_iterations() != extra;
+            if bodies.get(body).is_some_and(differs) {
+                bodies[body].set_additional_solver_iterations(extra);
+            }
+        }
+        self.held = held;
     }
 
     /// Have what the last step swept looked at in full in the next one.

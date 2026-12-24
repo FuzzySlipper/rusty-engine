@@ -161,8 +161,7 @@ a folding self-colliding sheet steps finite and stays above the floor.
 ## Time
 
 While a world holds a soft body, `ConfigureSoftBodies` sets how many
-substeps each step takes (1 by default; ropes' substeps when the world also
-holds ropes, if more), how many extra substeps a body hit fast may take (4),
+substeps each step takes (1 by default), how many extra substeps a body hit fast may take (4),
 how much stiffer soft contacts are than rigid ones (4) and the strain past
 which a constraint is solved again after the contacts (0.75). A sleeping
 body is not redrawn.

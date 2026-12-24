@@ -408,9 +408,10 @@ Ordinary collision groups select nonadjacent self-collision; terrain collision
 uses the same dynamics scene as other bodies. The segments between beads have
 no collision geometry.
 
-Defaults are four subdivisions and eight solver iterations per supplied tick;
+Defaults are four subdivisions and eight solver iterations per supplied tick,
+for the bodies on ropes and joints and what they touch alone;
 `ConfigureRopes` selects others (each at least one). `Dynamics.Step` reports
-actual rope link/subdivision/iteration work over the requested ticks.
+rope link/subdivision/iteration work over the requested ticks.
 Higher counts cost more work; they do not create a new update clock. Preserve
 ordinary body CCD/sleep policies. Fixed endpoints follow `WorldOrigin` rebasing.
 Force readouts sample terminal solver-substep impulses, so they are not peak

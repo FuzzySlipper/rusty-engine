@@ -327,7 +327,7 @@ impl DynamicsSoftBodyForces {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DynamicsSoftBodySettings {
     /// Each step is split into this many substeps while the world holds a
-    /// soft body (at least ropes' substeps when it also holds ropes).
+    /// soft body.
     pub substeps: u32,
     /// Most extra substeps a body asks for while it is hit fast.
     pub max_extra_substeps: u32,

@@ -187,32 +187,31 @@ pub(crate) struct Substep {
     pub(crate) dt: f64,
     /// Seconds into its step at which it begins.
     pub(crate) since: f64,
-    /// Seconds into it at which the water is read.
-    pub(crate) ahead: f64,
+    /// The small steps the solver takes in it.
+    pub(crate) iterations: usize,
 }
 
 impl Substep {
-    /// The solver moves a body in `iterations` small steps and spreads a force
-    /// over them, so within the substep the force moves the body only part of
-    /// the way its whole push would. Buoyancy read where a body is as the
-    /// substep begins would come late for that, and feed its bobbing until a
-    /// light raft leapt out of the water. Read this far on, a body with
-    /// nothing to slow it bobs as high for ever, and one at rest is where it
-    /// was.
-    pub(crate) fn new(dt: f64, since: f64, iterations: usize) -> Self {
-        let small = iterations.max(1) as f64;
-        Self {
-            dt,
-            since,
-            ahead: dt * (small - 1.0) / (2.0 * small),
-        }
+    /// Seconds into it at which the water is read, for a body the solver
+    /// moves in `extra` small steps more.
+    ///
+    /// The solver moves a body in small steps and spreads a force over them,
+    /// so within the substep the force moves the body only part of the way
+    /// its whole push would. Buoyancy read where a body is as the substep
+    /// begins would come late for that, and feed its bobbing until a light
+    /// raft leapt out of the water. Read this far on, a body with nothing to
+    /// slow it bobs as high for ever, and one at rest is where it was.
+    pub(crate) fn ahead(&self, extra: usize) -> f64 {
+        let small = (self.iterations + extra).max(1) as f64;
+        self.dt * (small - 1.0) / (2.0 * small)
     }
 
     /// Where `body` and its centre of mass are when the water is read.
     pub(crate) fn place(&self, body: &RigidBody) -> (Pose, Vector) {
+        let ahead = self.ahead(body.additional_solver_iterations());
         (
-            body.predict_position_using_velocity(self.ahead),
-            body.center_of_mass() + body.linvel() * self.ahead,
+            body.predict_position_using_velocity(ahead),
+            body.center_of_mass() + body.linvel() * ahead,
         )
     }
 }

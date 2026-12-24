@@ -8,8 +8,10 @@ use std::{
 
 use svc_collision::{
     DynamicsBodyId, DynamicsBodyInput, DynamicsBodyOutput, DynamicsFluid, DynamicsHull,
-    DynamicsHullCell, DynamicsHullDrag, DynamicsMassProperties, DynamicsShape, DynamicsSolver,
-    DynamicsTether, DynamicsTetherEndpoint, DynamicsWaterPlane, DynamicsWave, DynamicsWaves,
+    DynamicsHullCell, DynamicsHullDrag, DynamicsMassProperties, DynamicsShape,
+    DynamicsSoftBodyCellModel, DynamicsSoftBodyId, DynamicsSoftBodyInput, DynamicsSoftBodySettings,
+    DynamicsSoftBodyShape, DynamicsSoftBodySolver, DynamicsSolver, DynamicsTether,
+    DynamicsTetherEndpoint, DynamicsWaterPlane, DynamicsWave, DynamicsWaves,
 };
 
 const GRAVITY: f64 = 9.81;
@@ -27,6 +29,39 @@ const DRAG: DynamicsHullDrag = DynamicsHullDrag {
 
 fn mass() -> f64 {
     SEA * SIZE[0] * SIZE[2] * DRAFT
+}
+
+/// A small cloth far off.
+fn pennant() -> DynamicsSoftBodyInput {
+    DynamicsSoftBodyInput {
+        id: DynamicsSoftBodyId(1),
+        shape: DynamicsSoftBodyShape::Cloth {
+            origin: [500.0, 60.0, 0.0],
+            across: [0.1, 0.0, 0.0],
+            down: [0.0, -0.1, 0.0],
+            columns: 3,
+            rows: 3,
+        },
+        mass: 1.0,
+        particle_radius: None,
+        linear_damping: 0.1,
+        gravity_scale: 1.0,
+        cell_model: DynamicsSoftBodyCellModel::Volume,
+        solver: DynamicsSoftBodySolver::Constraints,
+        material: Default::default(),
+        volume_preservation: false,
+        volume_factor: 1.0,
+        shape_matching: false,
+        self_contacts: false,
+        collision_groups: u32::MAX,
+        collision_mask: u32::MAX,
+        friction: 0.5,
+        restitution: 0.0,
+        extra_substeps: 0,
+        extra_iterations: 3,
+        can_sleep: false,
+        pinned: vec![0],
+    }
 }
 
 /// The barge's box cut into this many cells along x, y and z.
@@ -424,35 +459,22 @@ fn a_beam_swell_leans_a_tender_ship_no_further_than_a_stiff_one() {
     }
 }
 
-/// A tether anywhere has the world step in four substeps. The sea is read once
-/// a step then, and its waves move on between: the barge rides as it does
-/// where the sea is read afresh each time. (Over minutes a swell as long as the
-/// barge carries it off by how the solver steps, whichever way it is read.)
+/// Soft bodies may have the world step in substeps. The sea is read once a step
+/// then, and its waves move on between: the barge rides as it does where the
+/// sea is read afresh each time. (Over minutes a swell as long as the barge
+/// carries it off by how the solver steps, whichever way it is read.)
 #[test]
 fn the_substeps_of_a_step_share_one_reading_of_the_sea() {
     const SUBSTEPS: u32 = 4;
     let counts = [2, 1, 12];
     let barge = || Barge::new(cut(counts), [0.0, -0.5, 0.0], [0.0, 0.5, 0.0]).at_sea();
     let (mut afresh, mut carried) = (barge(), barge());
-    let ball = DynamicsBodyInput {
-        id: DynamicsBodyId(2),
-        translation: [500.0, 50.0, 0.0],
-        ..plain()
+    carried.solver.insert_soft_body(pennant()).unwrap();
+    let settings = DynamicsSoftBodySettings {
+        substeps: SUBSTEPS,
+        ..carried.solver.soft_body_settings()
     };
-    carried.solver.insert_body(ball).unwrap();
-    let rope = DynamicsTether {
-        id: 1,
-        first: DynamicsTetherEndpoint::Fixed([500.0, 60.0, 0.0]),
-        second: DynamicsTetherEndpoint::Body {
-            body: DynamicsBodyId(2),
-            local_anchor: [0.0; 3],
-        },
-        maximum_length: 12.0,
-        target_length: 12.0,
-        reel_speed: 0.0,
-        contacts_enabled: false,
-    };
-    carried.solver.set_tether(rope).unwrap();
+    carried.solver.configure_soft_bodies(settings).unwrap();
     // Steep, and as long as the barge.
     let (mut fine, mut coarse) = (Swell::new(2.0, 40.0), Swell::new(2.0, 40.0));
     let (mut apart, mut turned) = (0.0_f64, 0.0_f64);
@@ -463,8 +485,8 @@ fn the_substeps_of_a_step_share_one_reading_of_the_sea() {
             fine.began += dt;
         }
         coarse.asked.set(0);
-        let receipt = carried.solver.step_on(STEP, 1, &[], Some(&mut coarse));
-        assert_eq!(receipt.unwrap().rope_substeps, SUBSTEPS as usize);
+        let sea: &mut dyn DynamicsWaves = &mut coarse;
+        carried.solver.step_on(STEP, 1, &[], Some(sea)).unwrap();
         coarse.began += STEP;
         // Each cell, and what the barge as a whole stands in.
         assert_eq!(coarse.asked.get(), counts.iter().product::<usize>() + 1);
@@ -478,6 +500,39 @@ fn the_substeps_of_a_step_share_one_reading_of_the_sea() {
     }
     println!("within {apart:.5} m and {turned:.6} rad of a sea read every substep");
     assert!(apart < 0.04 && turned < 0.001, "{apart} m, {turned} rad");
+}
+
+/// A slack rope has the solver move the barge in more, smaller steps. The
+/// water is read as far ahead as suits them, so it rides as it does without.
+#[test]
+fn a_moored_hull_rides_as_a_free_one_while_its_rope_is_slack() {
+    let barge = || Barge::new(cut([2, 1, 12]), [0.0, -0.5, 0.0], [0.0, 0.5, 0.0]).at_sea();
+    let (mut free, mut moored) = (barge(), barge());
+    let rope = DynamicsTether {
+        id: 1,
+        first: DynamicsTetherEndpoint::Fixed([0.0, 20.0, 0.0]),
+        second: DynamicsTetherEndpoint::Body {
+            body: BARGE,
+            local_anchor: [0.0; 3],
+        },
+        maximum_length: 100.0,
+        target_length: 100.0,
+        reel_speed: 0.0,
+        contacts_enabled: false,
+    };
+    moored.solver.set_tether(rope).unwrap();
+    let (mut one, mut other) = (Swell::new(2.0, 40.0), Swell::new(2.0, 40.0));
+    let mut apart = 0.0_f64;
+    while one.began < 10.0 {
+        for (barge, swell) in [(&mut free, &mut one), (&mut moored, &mut other)] {
+            barge.solver.step_on(STEP, 1, &[], Some(swell)).unwrap();
+            swell.began += STEP;
+        }
+        let (a, b) = (free.body().translation, moored.body().translation);
+        apart = (0..3).fold(apart, |apart, axis| apart.max((a[axis] - b[axis]).abs()));
+    }
+    println!("within {apart:.5} m of the free one");
+    assert!(apart < 0.04, "{apart} m");
 }
 
 /// Upside down the barge displaces what it did, and stays that way: a box is
