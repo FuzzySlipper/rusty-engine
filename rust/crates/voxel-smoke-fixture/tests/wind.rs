@@ -54,7 +54,11 @@ impl House {
     }
 
     fn blow(&mut self, wind: [f64; 2]) {
-        self.smoke.set_weather(&self.pockets, Weather { wind });
+        let weather = Weather {
+            wind,
+            ..Weather::default()
+        };
+        self.smoke.set_weather(&self.pockets, weather);
     }
 
     /// A trace of smoke, which keeps the air about it awake.
@@ -308,4 +312,84 @@ fn a_room_that_loses_its_roof_loses_nothing_else() {
         house.run(20.0);
         assert!(house.lost().abs() < 1e-9);
     }
+}
+
+/// A heated house on a cold day draws in below and out above, as much as is
+/// worked out by hand for two holes one over the other, and it rests when
+/// nothing happens in it.
+#[test]
+fn a_warm_house_draws_in_the_cold() {
+    let mut house = House::with(8, 0, |voxels, front| {
+        // Both holes shut, and two of the same size 2 m apart in the front.
+        for wall in [front, front + LONG - 1] {
+            voxels.fill([wall, 13, 42], [wall + 1, 17, 46], WALL);
+        }
+        voxels.fill([front, 4, 42], [front + 1, 8, 46], AIR);
+        voxels.fill([front, 20, 42], [front + 1, 24, 46], AIR);
+    });
+    let cold = Weather {
+        warmth: 20.0,
+        ..Weather::default()
+    };
+    house.smoke.set_weather(&house.pockets, cold);
+    assert!(house.smoke.rests(&house.pockets));
+    house.trace_room();
+    house.run(40.0);
+    let plane = house.front as f32 + 0.5;
+    let middle = |node: voxel_pockets::Node| {
+        house.pockets.pockets(node.cell)[usize::from(node.index)].middle
+    };
+    let [mut low, mut high] = [0.0; 2];
+    for (from, to, flow) in house.smoke.flows() {
+        let (Some(from), Some(to)) = (from.map(middle), to.map(middle)) else {
+            continue;
+        };
+        if from[0] <= plane && to[0] > plane && (30.0..58.0).contains(&from[2]) {
+            match from[1] {
+                y if y < 12.0 => low += flow,
+                y if y < 26.0 => high += flow,
+                _ => {}
+            }
+        }
+    }
+    let expected = 0.6 * 0.25 * (flow_smoke::lift(20.0) * 2.0).sqrt();
+    println!("{low:.3} in below, {high:.3} above, for {expected:.3} m³/s");
+    for flow in [low, -high] {
+        assert!((flow / expected - 1.0).abs() < 0.25);
+    }
+}
+
+/// What is reported to leave is what the account says went.
+#[test]
+fn what_leaves_is_told_where_it_does() {
+    let mut house = House::new(8, 0);
+    let front = house.front as f64;
+    let top = [front + 20.0, 60.0, 44.0];
+    let chimney = Shaft {
+        from: [front + 20.0, 8.0, 44.0],
+        to: top,
+        area: 0.1,
+        fan: None,
+    };
+    house.smoke.set_shaft(1, Some(chimney));
+    house.blow([4.0, 0.0]);
+    house.trace_room();
+    house.run(60.0);
+    let before = house.smoke.readings().accounts.smoke.vented;
+    let (mut told, mut up) = (0.0, 0.0);
+    for _ in 0..100 {
+        house.run(STEP);
+        for out in house.smoke.leaving(&house.pockets) {
+            told += out.smoke * STEP;
+            if out.at == top {
+                up += out.smoke * STEP;
+                assert!(out.velocity[1] > 0.5 && out.velocity[0] == 0.0);
+            } else {
+                assert!(out.at[0] > front + LONG as f64, "{:?}", out.at);
+            }
+        }
+    }
+    let gone = house.smoke.readings().accounts.smoke.vented - before;
+    println!("{told:.4} g told, {up:.4} by the chimney, {gone:.4} gone");
+    assert!((told / gone - 1.0).abs() < 0.05 && up > 0.0);
 }

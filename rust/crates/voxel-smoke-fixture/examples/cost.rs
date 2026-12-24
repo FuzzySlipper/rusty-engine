@@ -3,12 +3,15 @@
 //! burning among many at rest, and each of the scene's edits.
 //!
 //! ```text
-//! cargo run --release -p voxel-smoke-fixture --example cost -- [--places 1,4,16]
+//! cargo run --release -p voxel-smoke-fixture --example cost -- [--places 1,4,16] [--wind 5]
 //! ```
+//!
+//! With `--wind` it blows along x at so many metres a second, and the first
+//! and the next setting of it are timed.
 
 use std::time::Instant;
 
-use flow_smoke::{Smoke, Source, STEP};
+use flow_smoke::{Smoke, Source, Weather, STEP};
 use voxel_pockets::{Pockets, Voxels, AIR};
 use voxel_smoke_fixture::run::Coarse;
 use voxel_smoke_fixture::scene::{Act, Scene, Span, Variant, BOX, FIRE_SMOKE, FIRE_WATTS, VOXEL};
@@ -17,10 +20,12 @@ const TIMED: usize = 101;
 
 fn main() {
     let mut places = "1,4,16".to_owned();
+    let mut wind = None;
     let mut arguments = std::env::args().skip(1);
     while let Some(flag) = arguments.next() {
         match (flag.as_str(), arguments.next()) {
             ("--places", Some(value)) => places = value,
+            ("--wind", Some(value)) => wind = Some(value.parse().expect("a speed")),
             _ => panic!("unknown {flag}"),
         }
     }
@@ -28,19 +33,26 @@ fn main() {
     for count in places.split(',') {
         let count: usize = count.parse().expect("places");
         for side in [8, 4] {
-            tiled(count, count, side);
+            tiled(count, count, side, wind);
             if count > 1 {
-                tiled(count, 1, side);
+                tiled(count, 1, side, wind);
             }
         }
     }
     for side in [8, 4] {
-        edits(side);
+        edits(side, wind);
+    }
+}
+
+fn blowing(speed: f64) -> Weather {
+    Weather {
+        wind: [speed, 0.0],
+        ..Weather::default()
     }
 }
 
 /// The place many times over along x, a fire in the first few of them.
-fn tiled(count: usize, lit: usize, side: usize) {
+fn tiled(count: usize, lit: usize, side: usize, wind: Option<f64>) {
     let mut one = Coarse::new(Scene::still(Variant::default()), side);
     one.act(Act::Door(8));
     let scene = &one.scene;
@@ -77,6 +89,25 @@ fn tiled(count: usize, lit: usize, side: usize) {
     let started = Instant::now();
     smoke.run(&pockets, STEP);
     let first = started.elapsed();
+    if let Some(speed) = wind {
+        smoke.run(&pockets, 125.0);
+        let started = Instant::now();
+        smoke.set_weather(&pockets, blowing(speed));
+        let set = started.elapsed();
+        let started = Instant::now();
+        smoke.run(&pockets, STEP);
+        let next = started.elapsed();
+        smoke.run(&pockets, STEP * 4.0);
+        let started = Instant::now();
+        smoke.set_weather(&pockets, blowing(speed * 1.1));
+        smoke.run(&pockets, STEP);
+        println!(
+            "wind set in {:.2} ms, the step after {:.2} ms, a gust and its step {:.2} ms",
+            set.as_secs_f64() * 1e3,
+            next.as_secs_f64() * 1e3,
+            started.elapsed().as_secs_f64() * 1e3,
+        );
+    }
     // Two minutes in, the smoke is everywhere it will soon get to.
     smoke.run(&pockets, 125.0);
     let mut steps = Vec::new();
@@ -114,12 +145,15 @@ fn tiled(count: usize, lit: usize, side: usize) {
 
 /// What each edit of the scene takes while its fire burns: only the cells it
 /// touches are read and wired again.
-fn edits(side: usize) {
+fn edits(side: usize, wind: Option<f64>) {
     let mut coarse = Coarse::new(Scene::still(Variant::default()), side);
     coarse.act(Act::Fire {
         watts: FIRE_WATTS,
         smoke: FIRE_SMOKE,
     });
+    if let Some(speed) = wind {
+        coarse.smoke.set_weather(&coarse.pockets, blowing(speed));
+    }
     coarse.step(60.0);
     for (name, act) in [
         ("a voxel's step of the door", Act::Door(4)),

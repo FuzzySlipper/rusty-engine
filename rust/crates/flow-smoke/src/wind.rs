@@ -8,7 +8,10 @@
 
 use voxel_pockets::{Node, Opening, Pockets, Sky};
 
-use crate::network::{Index, NONE};
+use crate::{
+    network::{Index, NONE},
+    transport::lift,
+};
 
 /// The widest gap that is still shelter, in metres: a doorway, a hole in a
 /// roof, a passage between two houses.
@@ -24,6 +27,10 @@ const OVER: f64 = -0.6;
 pub struct Weather {
     /// Metres a second along x and z.
     pub wind: [f64; 2],
+    /// Kelvin the place's air is over the outside while nothing happens in
+    /// it, as in a heated house on a cold night. What is warm there is
+    /// reckoned from that.
+    pub warmth: f64,
 }
 
 impl Weather {
@@ -62,6 +69,9 @@ impl Weather {
 #[derive(Debug, Clone)]
 pub(crate) struct Outdoors {
     pub weather: Weather,
+    /// The height that a warm place presses neither in nor out at while it is
+    /// shut, in metres.
+    level: f64,
     sky: Sky,
     /// None until smoke is out of doors, and after an edit there.
     stream: Option<Stream>,
@@ -73,6 +83,7 @@ impl Outdoors {
         let gap = (GAP / edge).ceil() as usize;
         Self {
             weather,
+            level: (pockets.dims()[1] * pockets.side()) as f64 * edge * 0.5,
             sky: Sky::read(pockets, gap),
             stream: None,
         }
@@ -102,6 +113,20 @@ impl Outdoors {
     /// Which sides of an opening are out of doors. Past the place's edge is.
     pub fn sides(&self, pockets: &Pockets, nodes: [Option<Node>; 2]) -> [bool; 2] {
         nodes.map(|node| node.is_none_or(|node| self.holds(pockets, node)))
+    }
+
+    /// What the outside presses with from the first end of a way to its
+    /// second, as metres squared per second squared: the wind, and the weight
+    /// of air colder than the place's. Nothing where not just one end is
+    /// `out`.
+    pub fn press(&self, out: [bool; 2], way: [f64; 3], heights: [f64; 2]) -> f64 {
+        let (at, sign) = match out {
+            [true, false] => (heights[0], 1.0),
+            [false, true] => (heights[1], -1.0),
+            _ => return 0.0,
+        };
+        let wind = self.weather.pressure(way.map(|along| -sign * along));
+        sign * (wind - lift(self.weather.warmth) * (at - self.level))
     }
 
     /// Makes the stream if there is none.
@@ -265,7 +290,10 @@ mod tests {
     /// 0.6 head on, below nothing past the corner, about a third behind.
     #[test]
     fn a_wall_is_pressed_by_the_way_it_faces() {
-        let weather = Weather { wind: [5.0, 0.0] };
+        let weather = Weather {
+            wind: [5.0, 0.0],
+            ..Weather::default()
+        };
         let share = |out: [f64; 3]| weather.pressure(out) / 12.5;
         for (out, expected) in [
             ([-1.0, 0.0, 0.0], 0.60),
@@ -297,7 +325,14 @@ mod tests {
         voxels.fill([0, 0, 0], [160, 3, 128], 1);
         voxels.fill([61, 3, 45], [99, 30, 83], 1);
         let pockets = Pockets::read(&voxels, 8);
-        let mut outdoors = Outdoors::read(&pockets, 0.125, Weather { wind: [4.0, 1.0] });
+        let mut outdoors = Outdoors::read(
+            &pockets,
+            0.125,
+            Weather {
+                wind: [4.0, 1.0],
+                ..Weather::default()
+            },
+        );
         outdoors.flow(&pockets);
         let mut nets = std::collections::HashMap::new();
         let (mut fastest, mut most) = (0.0_f64, 0.0_f64);

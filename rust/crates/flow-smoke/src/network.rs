@@ -68,8 +68,8 @@ pub(crate) struct Link {
     pub out: [bool; 2],
     /// Voxels between the middles of what it joins, along its axis.
     pub apart: f64,
-    /// What the wind presses with from the first end to the second, as metres
-    /// squared per second squared.
+    /// What the outside presses with from the first end to the second, as
+    /// metres squared per second squared.
     pub push: f64,
     /// Metres a second the wind carries air through it at, where both ends are
     /// out of doors.
@@ -495,11 +495,7 @@ impl Network {
             let mut way = [0.0; 3];
             way[usize::from(link.axis)] = 1.0;
             link.drift = None;
-            link.push = match link.out {
-                [true, false] => outdoors.weather.pressure(way.map(|along: f64| -along)),
-                [false, true] => -outdoors.weather.pressure(way),
-                _ => 0.0,
-            };
+            link.push = outdoors.press(link.out, way, link.heights);
             if link.out == [true; 2] {
                 link.drift = Some(0.0);
                 streams = true;

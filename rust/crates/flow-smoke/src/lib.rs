@@ -101,6 +101,19 @@ struct Fire {
     reach: Reach,
 }
 
+/// Smoke on its way out of the place at one spot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leaving {
+    /// In voxels.
+    pub at: [f64; 3],
+    /// Metres a second it goes through there at.
+    pub velocity: [f64; 3],
+    /// Grams a second.
+    pub smoke: f64,
+    /// Kelvin.
+    pub warmth: f64,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Duct {
     shaft: Shaft,
@@ -194,8 +207,9 @@ impl Smoke {
         self.arrange(pockets, pockets, &Change::default(), awake, Again::Awake);
     }
 
-    /// Sets what is outside. Air that nothing happens in is not moved by it:
-    /// a place that rests goes on resting.
+    /// Sets what is outside; until then it is still, and what is out of doors
+    /// is no other than what is within. Air that nothing happens in is not
+    /// moved by it: a place that rests goes on resting.
     pub fn set_weather(&mut self, pockets: &Pockets, weather: Weather) {
         match &mut self.outdoors {
             Some(outdoors) if outdoors.weather == weather => {}
@@ -203,7 +217,6 @@ impl Smoke {
                 outdoors.weather = weather;
                 self.moved = true;
             }
-            None if weather == Weather::default() => {}
             None => {
                 self.outdoors = Some(Outdoors::read(pockets, self.edge, weather));
                 if !self.network.air_of.is_empty() {
@@ -553,11 +566,10 @@ impl Smoke {
             // An end in solid is shut.
             let shut = (0..2).any(|end| nodes[end].is_none() && !outside[end]);
             let wakes = |node: &Option<Node>| node.is_some_and(|node| self.awake.has(node.cell));
+            let outdoors = self.outdoors.as_ref();
+            let out = outdoors.map_or([false; 2], |outdoors| outdoors.sides(pockets, nodes));
             // One from shelter into the weather draws while the house sleeps.
-            let leads_out = (self.outdoors.as_ref()).is_some_and(|outdoors| {
-                let [from, to] = outdoors.sides(pockets, nodes);
-                from != to
-            });
+            let leads_out = out[0] != out[1];
             let link = (!shut && (leads_out || nodes.iter().any(wakes))).then(|| {
                 let ends = nodes.map(|node| {
                     node.and_then(|node| self.network.air_of.slot(node))
@@ -565,6 +577,7 @@ impl Smoke {
                 });
                 let way = [0, 1, 2].map(|axis| (shaft.to[axis] - shaft.from[axis]) * self.edge);
                 let length = way.iter().map(|along| along * along).sum::<f64>().sqrt();
+                let heights = [shaft.from[1] * self.edge, shaft.to[1] * self.edge];
                 let link = self.network.links.put(Link {
                     low: ends[0],
                     high: ends[1],
@@ -572,11 +585,12 @@ impl Smoke {
                     axis: DUCT,
                     area: shaft.area,
                     length: length.max(self.edge),
-                    heights: [shaft.from[1] * self.edge, shaft.to[1] * self.edge],
+                    heights,
                     own: [f64::INFINITY; 2],
                     sections: [f64::INFINITY; 2],
                     fan: shaft.fan,
-                    push: self.blows(pockets, way, nodes),
+                    out,
+                    push: outdoors.map_or(0.0, |all| all.press(out, way, heights)),
                     ..network::Idle::IDLE
                 });
                 self.transport.fit(&self.network);
@@ -590,23 +604,6 @@ impl Smoke {
             .filter(|fire| fire.source.gives())
             .map(|fire| self.feed(&fire.reach))
             .collect();
-    }
-
-    /// What the wind presses a shaft's air with from its first end to its
-    /// second, by the way each end that is out of doors points.
-    fn blows(&self, pockets: &Pockets, way: [f64; 3], nodes: [Option<Node>; 2]) -> f64 {
-        let Some(outdoors) = &self.outdoors else {
-            return 0.0;
-        };
-        let [from, to] = outdoors.sides(pockets, nodes);
-        let press = |out: bool, way: [f64; 3]| {
-            if out {
-                outdoors.weather.pressure(way)
-            } else {
-                0.0
-            }
-        };
-        press(from, way.map(|along| -along)) - press(to, way)
     }
 
     /// Wires the place for the cells `awake`, after an edit from `was` to `is`
@@ -1033,6 +1030,70 @@ impl Smoke {
         links.map(|(link, speed)| (link.nodes[0], link.nodes[1], speed * link.area))
     }
 
+    /// The smoke that leaves the place now, by where it does: past its edge, by
+    /// a shaft, or into the air out of doors that nothing happens in.
+    pub fn leaving(&self, pockets: &Pockets) -> Vec<Leaving> {
+        let (network, transport) = (&self.network, &self.transport);
+        let shafts: BTreeMap<u32, &Shaft> = (self.ducts.values())
+            .filter_map(|duct| Some((duct.link?, &duct.shaft)))
+            .collect();
+        let mut all: BTreeMap<(Option<Node>, Option<Node>, u8, u64), Leaving> = BTreeMap::new();
+        for (index, link) in network.links.iter().enumerate() {
+            let speed = transport.speed[index];
+            let ends = [link.low, link.high];
+            let onward = usize::from(speed > 0.0);
+            let (from, to) = (ends[1 - onward], ends[onward]);
+            let gone = |end: u32| {
+                end == OUTSIDE || network.air[end as usize].state == network::State::Open
+            };
+            if speed == 0.0 || link.area == 0.0 || gone(from) || !gone(to) {
+                continue;
+            }
+            let density = transport.smoke[from as usize] / network.air[from as usize].volume;
+            if density < SEEN {
+                continue;
+            }
+            let middle = |node: Node| {
+                let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
+                pocket.middle.map(f64::from)
+            };
+            let mut velocity = [0.0; 3];
+            let at = match shafts.get(&(index as u32)) {
+                Some(shaft) => {
+                    let way = [0, 1, 2].map(|axis| shaft.to[axis] - shaft.from[axis]);
+                    let long = way.iter().map(|along| along * along).sum::<f64>().sqrt();
+                    velocity = way.map(|along| along / long.max(1e-9) * speed);
+                    [shaft.from, shaft.to][onward]
+                }
+                None => {
+                    let axis = usize::from(link.axis);
+                    velocity[axis] = speed;
+                    let near = link.nodes[1 - onward].map_or([0.0; 3], middle);
+                    let mut at = near;
+                    match link.nodes[onward].map(middle) {
+                        Some(far) => at = [0, 1, 2].map(|axis| 0.5 * (near[axis] + far[axis])),
+                        None => {
+                            let side = pockets.side() as f64;
+                            at[axis] = ((near[axis] / side).floor() + onward as f64) * side;
+                        }
+                    }
+                    at
+                }
+            };
+            let duct = if link.axis == DUCT { index as u64 } else { 0 };
+            let known = all
+                .entry((link.nodes[0], link.nodes[1], link.axis, duct))
+                .or_insert(Leaving {
+                    at,
+                    velocity,
+                    smoke: 0.0,
+                    warmth: transport.warmth(from as usize),
+                });
+            known.smoke += density * speed.abs() * link.area;
+        }
+        all.into_values().collect()
+    }
+
     /// What is there now, for others to read.
     pub fn readings(&self) -> Readings {
         let (network, transport) = (&self.network, &self.transport);
@@ -1053,17 +1114,26 @@ impl Smoke {
                     through[1] += link.area;
                 }
             }
-            Reading {
-                smoke: (transport.smoke[slot] / volume) as f32,
-                warmth: transport.warmth(slot) as f32,
-                burnt: (transport.burnt[slot] / volume) as f32,
-                flow: through.map(|[flow, area]| {
+            // Air that stands has no one way it goes; out of doors that is the
+            // wind's.
+            let state = network.air[slot].state;
+            let wind = self.outdoors.as_ref().map(|all| all.weather.wind);
+            let flow = match (state, wind) {
+                (network::State::Awake, _) | (_, None) => through.map(|[flow, area]| {
                     if area > 0.0 {
                         (flow / area) as f32
                     } else {
                         0.0
                     }
                 }),
+                (network::State::Asleep, _) => [0.0; 3],
+                (network::State::Open, Some([x, z])) => [x as f32, 0.0, z as f32],
+            };
+            Reading {
+                smoke: (transport.smoke[slot] / volume) as f32,
+                warmth: transport.warmth(slot) as f32,
+                burnt: (transport.burnt[slot] / volume) as f32,
+                flow,
             }
         });
         let solids = transport.solid_heat.iter().zip(network.solid.iter());
