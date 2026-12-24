@@ -1295,7 +1295,7 @@ fn trace_pixel(at: vec2<u32>, traced: bool, bowed: bool, workgroup_id: vec2<u32>
     let specular = textureLoad(specular_guide, pixel, 0).rgb;
     let diffuse_weight = luminance(diffuse);
     let specular_weight = luminance(specular);
-    let normal_roughness = textureLoad(normal_guide, pixel, 0);
+    var normal_roughness = textureLoad(normal_guide, pixel, 0);
     var guides = PsrGuides(GUIDE_NONE, vec2<f32>(0.0), 0.0, diffuse, specular, normal_roughness);
     // Nothing there, a surface the guides call unlit, or left to the
     // composite. Alpha 0: nothing a neighbour may borrow.
@@ -1313,6 +1313,14 @@ fn trace_pixel(at: vec2<u32>, traced: bool, bowed: bool, workgroup_id: vec2<u32>
         position = ray_drawn_at(position);
     }
     let wo = normalize(-place);
+    // A Radeon 780M's compression of what is drawn (DCC) now and then loses
+    // this for a few pixels of one frame: all four read zero. Such a pixel is
+    // rough and faces the eye, since without a direction its light would be no
+    // number.
+    if all(normal_roughness == vec4<f32>(0.0)) {
+        normal_roughness = vec4<f32>(wo, 1.0);
+        guides.normal_roughness = normal_roughness;
+    }
     // As the world shaded it, not toward the camera: grass and leaves carry
     // normals that face the sky however they are seen.
     let normal = normalize(normal_roughness.xyz);
