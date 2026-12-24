@@ -238,6 +238,7 @@ nethost-sys = { path = "rust/vendor/nethost-sys" }
 opus-decoder = { path = "rust/vendor/opus-decoder" }
 parry3d-f64 = { path = "rust/vendor/parry3d-f64" }
 rapier3d-f64 = { path = "rust/vendor/rapier3d-f64" }
+servo-allocator = { path = "rust/vendor/servo-allocator" }
 servo-base = { path = "rust/vendor/servo-base" }
 servo-layout = { path = "rust/vendor/servo-layout" }
 servo-script = { path = "rust/vendor/servo-script" }
