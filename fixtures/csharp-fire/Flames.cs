@@ -10,7 +10,7 @@ internal readonly record struct Burning(Vector3 At, float Watts);
 internal sealed class Flames : IDisposable
 {
     // The Engine steps every burst that lives, so a few hold many sprites each and none holds one.
-    private const int Fed = 24, FlamesEach = 3, FlameSteps = 48, MostTongues = 64, MostPatches = 480, MostLights = 8, ShadowedLights = 3, CoalSteps = 30;
+    private const int Fed = 24, FlamesEach = 3, FrontFlamesEach = 2, FlameSteps = 48, MostTongues = 64, MostPatches = 480, MostLights = 8, ShadowedLights = 3, CoalSteps = 30;
     private const float CoalPatch = 2;
     private const float LightEvery = 1.6f, LightWatts = 60_000, LightReach = 9, MostIntensity = 28, Fades = 5;
     private const ulong FirstLight = 200;
@@ -59,7 +59,7 @@ internal sealed class Flames : IDisposable
         Shine(hearths, seconds);
         if (all <= 0) return;
         // A few flames on everything that burns, and more on a small fire.
-        float births = Math.Max(fires.Count * FlamesEach / (float)FlameSteps, Math.Min(40, 2 + fires.Count / 2));
+        float births = Math.Max(fires.Count * (open ? FrontFlamesEach : FlamesEach) / (float)FlameSteps, Math.Min(40, 2 + fires.Count / 2));
         if (open && hearths.Count > Fed)
         {
             // A wide front: each patch of it has its turn, for all the steps until the next, and the wider it is the larger they are.
@@ -74,7 +74,7 @@ internal sealed class Flames : IDisposable
                 Patch patch = patches[turn];
                 uint tongues = (uint)Math.Clamp(MathF.Round(births * patch.Count / fires.Count * patches.Count / Fed), 1, MostTongues);
                 float share = LightEvery * LightEvery / (wide * wide);
-                Rise(new((patch.Low + patch.High) / 2, patch.Watts), Height(patch.Watts * share), tongues, (patch.High - patch.Low) / 2 + new Vector3(0.2f, 0.04f, 0.2f), blocks);
+                Rise(new((patch.Low + patch.High) / 2, patch.Watts), Height(patch.Watts * share), tongues, (patch.High - patch.Low) / 2 + new Vector3(0.2f, 0.04f, 0.2f), blocks, true);
             }
         }
         else
@@ -85,7 +85,7 @@ internal sealed class Flames : IDisposable
             {
                 Burning fire = Draw(fires, all);
                 float near = hearths[((int)MathF.Floor(fire.At.X / LightEvery), (int)MathF.Floor(fire.At.Y / LightEvery), (int)MathF.Floor(fire.At.Z / LightEvery))].Watts;
-                Rise(fire, Height(near), tongues, new(Math.Min(0.2f, 0.05f + 0.05f * (tongues - 1)), 0.04f, Math.Min(0.2f, 0.05f + 0.05f * (tongues - 1))), blocks);
+                Rise(fire, Height(near), tongues, new(Math.Min(0.2f, 0.05f + 0.05f * (tongues - 1)), 0.04f, Math.Min(0.2f, 0.05f + 0.05f * (tongues - 1))), blocks, open);
             }
         }
         Often(Bits.Sparks, all / 300_000, 1, 1, sparks => Fly(Draw(fires, all).At, sparks));
@@ -159,20 +159,27 @@ internal sealed class Flames : IDisposable
     /// <summary>Flames stand as high as what burns about them together makes them.</summary>
     private static float Height(float watts) => Math.Clamp(0.235f * MathF.Pow(watts / 1000, 0.4f), 0.3f, 2.6f);
 
-    private void Rise(Burning fire, float height, uint tongues, Vector3 half, Func<Vector3, bool> blocks)
+    private void Rise(Burning fire, float height, uint tongues, Vector3 half, Func<Vector3, bool> blocks, bool rooted)
     {
         const float look = Plan.Voxel;
         float free = look;
         while (free < height && !blocks(fire.At + new Vector3(0, free, 0))) free += look;
         free = Math.Max(0.15f, Math.Min(height, free));
-        float life = 0.35f + 0.22f * height, speed = free / life, size = 0.16f + 0.2f * height;
+        float life = 0.35f + 0.22f * height, speed = free / life, size = 0.16f + 0.2f * height, soft = 0.12f, uneven = 0.45f;
+        Vector3 from = fire.At;
+        if (rooted)
+        {
+            // Grass burns in a sheet: large flames that lean on each other and hardly leave the ground.
+            (size, speed, soft, uneven) = (0.25f + 0.5f * height, speed * 0.25f, 0.3f, 0.55f);
+            from.Y += size * 0.25f;
+        }
         // What a ceiling keeps from rising runs along under it, as far as the walls.
         float along = chance.NextSingle() * MathF.Tau, reach = Math.Max(0, (height - free) * 0.7f * chance.NextSingle()), clear = 0;
         Vector3 way = new(MathF.Cos(along), 0, MathF.Sin(along)), eaves = fire.At + new Vector3(0, free * 0.8f, 0);
         while (clear < reach + size / 2 && !blocks(eaves + way * clear)) clear += 0.1f;
         Vector3 aside = way * (Math.Clamp(clear - size / 2, 0, reach) / life);
         const float sway = 0.12f;
-        engine.Presentation.EmitParticles(Billboard("fire.flames", fire.At, flame, tongues) with
+        engine.Presentation.EmitParticles(Billboard("fire.flames", from, flame, tongues) with
         {
             Blend = PresentationParticleBlendMode.Alpha,
             SpriteFrameCount = Frames,
@@ -182,13 +189,13 @@ internal sealed class Flames : IDisposable
             VelocityMin = aside + new Vector3(-sway, speed * 0.7f, -sway),
             VelocityMax = aside + new Vector3(sway, speed * 1.2f, sway),
             Acceleration = new(0, speed, 0),
-            SoftnessMetres = 0.12f,
+            SoftnessMetres = soft,
             SizeCurve = new PresentationParticleScalarKey[] { new(0, size * 0.7f), new(0.35f, size * 1.3f), new(1, size * 0.6f) },
             ColorCurve = Colours,
             Motion = new()
             {
                 SpawnHalfExtents = half, Drag = 1, Wind = 0.75f, Turbulence = 0.35f + 0.25f * height, TurbulenceMetres = 0.5f + 0.4f * height,
-                SizeSpread = 0.45f, ShadeSpread = 0.3f,
+                SizeSpread = uneven, ShadeSpread = 0.3f,
             },
         });
     }
