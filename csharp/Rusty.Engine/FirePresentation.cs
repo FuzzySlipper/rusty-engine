@@ -109,7 +109,7 @@ public sealed class FirePresentation : IDisposable
     private readonly Dictionary<(int, int, int), Lamp> lamps = [];
     private readonly Dictionary<(int, int, int), (Vector3 Sum, float Watts)> hearths = [];
     private readonly List<PresentationParticlePlace> byCount = [], byWatts = [], ashes = [];
-    private readonly Emitter flames, sparks, puffs;
+    private readonly FollowingEmitter flames, sparks, puffs;
     private readonly ulong firstId;
     private readonly Random chance;
     private float sparksOwed, coalsOwed, waits;
@@ -166,7 +166,7 @@ public sealed class FirePresentation : IDisposable
     /// <summary>Takes its lamps and emitters away. The fire is the product's.</summary>
     public void Dispose()
     {
-        foreach (Emitter emitter in (Emitter[])[flames, sparks, puffs]) emitter.Dispose();
+        foreach (FollowingEmitter emitter in (FollowingEmitter[])[flames, sparks, puffs]) emitter.Dispose();
         foreach (ulong list in (ulong[])[ByCount, ByWatts, JustBurnt]) engine.Presentation.SetParticlePlaces(new(firstId + list, default));
         foreach (Lamp light in lamps.Values) light.Light.Dispose();
         lamps.Clear();
@@ -222,28 +222,6 @@ public sealed class FirePresentation : IDisposable
             () => Vary(FirePart.Sparks, Sparks(default, 0) with { Places = firstId + ByWatts, MaxParticles = MostSparks }));
         puffs.Give(Look, Look.SmokeAmount * Math.Min(MostPuffsASecond, all * PuffsAWatt),
             () => Vary(FirePart.Smoke, Puffs() with { Places = firstId + ByWatts, MaxParticles = MostPuffs }));
-    }
-
-    /// <summary>An emitter whose rate follows the fire.</summary>
-    private sealed class Emitter(IEngineContext engine, ulong id) : IDisposable
-    {
-        private const float RateChange = 0.1f;
-        private PresentationParticleDescriptor given;
-        private PresentationEmitter? emitter;
-        private FireLook? look;
-
-        public void Give(FireLook wanted, float rate, Func<PresentationParticleDescriptor> make)
-        {
-            // Little changes are not worth a new description.
-            bool same = ReferenceEquals(look, wanted);
-            if (same && Math.Abs(rate - given.RatePerSecond) <= RateChange * given.RatePerSecond) return;
-            given = (same ? given : make() with { LogicalId = id, BurstCount = 0 }) with { RatePerSecond = rate };
-            look = wanted;
-            if (emitter is null) emitter = engine.Presentation.CreateEmitter(given);
-            else engine.Presentation.UpdateEmitter(emitter, given);
-        }
-
-        public void Dispose() => emitter?.Dispose();
     }
 
     private static (int, int, int) Cell(Vector3 at) => ((int)MathF.Floor(at.X / Hearth), (int)MathF.Floor(at.Y / Hearth), (int)MathF.Floor(at.Z / Hearth));

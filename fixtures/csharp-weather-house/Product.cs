@@ -35,6 +35,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private readonly IEngineContext engine;
     private readonly Look look;
+    private readonly SmokePresentation drift;
     private readonly Camera camera;
     private readonly UiStream hud;
     private readonly UiProjectionPublisher hudPublisher;
@@ -54,6 +55,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.CameraView.SetVolumetricFog(new(0, new(0.6f), 0.2f, 0, 0, FogReach, 1));
         look = new(engine);
         house = new(engine, look);
+        drift = new(engine, house.Place);
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
         hud = engine.Ui.OpenStream(new UiStreamRequest(Stream, Contract));
@@ -88,7 +90,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             time += seconds;
             Cue(seconds);
             house.Step(seconds);
-            look.Drift(house, seconds);
+            drift.Update(seconds, house.Blows);
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         look.Publish(house, time);
@@ -105,6 +107,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Dispose()
     {
         hud.Dispose();
+        drift.Dispose();
         house.Dispose();
         look.Dispose();
         camera.Dispose();
@@ -125,6 +128,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         house.Dispose();
         house = new(engine, look);
+        drift.Place = house.Place;
         showAt = -1;
         return "reset";
     }

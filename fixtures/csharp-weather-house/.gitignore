@@ -1,4 +1,3 @@
 # Copies the build makes of other demos' pictures.
 /content/*
 !/content/.gitkeep
-!/content/smoke.png

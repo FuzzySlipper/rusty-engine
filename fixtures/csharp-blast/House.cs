@@ -24,6 +24,7 @@ internal sealed class House : IDisposable
     private readonly VoxelBodyPresentation debris;
     private readonly List<VoxelBody> fallen = [];
     private readonly List<VoxelEdit> edits = [];
+    private readonly FirePresentation flames;
     private VoxelScenePresentation scene;
     private bool roofless, isLit = true;
 
@@ -48,6 +49,7 @@ internal sealed class House : IDisposable
         engine.Fire.SetMatters(Fire, FireMatters.Thatch((uint)Stuff.Straw) with { Seconds = StrawSeconds });
         engine.Fire.SetPlaces(Fire, Place);
         foreach ((ulong torch, Vector3 at) in Kindling()) engine.Fire.SetTorch(Fire, torch, at, TorchWatts);
+        flames = new(engine, Fire, new FireLook { Session = Session, VoxelSize = Plan.Voxel });
 
         Blast = engine.Blast.Create(new BlastCreateRequest(Place, World) with { Throws = Throws, CellSize = roofless ? FineCells : Cells });
         engine.Blast.SetMatters(Blast, BlastMatters.Glass((uint)Stuff.Glass) with { Dust = 0 }, BlastMatters.Boards((uint)Stuff.Boards) with { Dust = 0.2f },
@@ -76,14 +78,13 @@ internal sealed class House : IDisposable
         }
     }
 
-    /// <summary>What burns, once the straw does by itself without the torches it was lit with.</summary>
-    public ReadOnlyMemory<FireSpot> Burning()
+    /// <summary>Draws what burns. Once the straw does by itself, the torches it was lit with go.</summary>
+    public void Burn(float seconds)
     {
-        ReadOnlyMemory<FireSpot> burning = engine.Fire.ReadBurning(Fire);
-        if (burning.Length < Alight || !isLit) return burning;
+        flames.Update(seconds);
+        if (!isLit || engine.Fire.ReadBurning(Fire).Length < Alight) return;
         isLit = false;
         foreach ((ulong torch, _) in Kindling()) engine.Fire.RemoveTorch(Fire, torch);
-        return burning;
     }
 
     /// <summary>Makes the house what the blast says it is, and gives what broke.</summary>
@@ -120,6 +121,7 @@ internal sealed class House : IDisposable
     {
         foreach (VoxelBody body in fallen) body.Dispose();
         Blast.Dispose();
+        flames.Dispose();
         Fire.Dispose();
         Place.Dispose();
         debris.Dispose();

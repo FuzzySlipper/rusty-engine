@@ -3,7 +3,7 @@ using Rusty.Engine;
 
 namespace CsharpWeatherHouse;
 
-/// <summary>What is drawn beside the voxels, the smoke in the place and its water: doors, flames, the light, the rain, and the smoke that has left the place.</summary>
+/// <summary>What is drawn beside the voxels, the smoke in the place and its water: doors, flames, the light and the rain.</summary>
 internal sealed class Look : IDisposable
 {
     private const ulong FirstDoor = 1, FirstFlame = 10, FillId = 20, SunId = 21, FireLightId = 22, OverheadId = 23, FieldsId = 30;
@@ -17,10 +17,6 @@ internal sealed class Look : IDisposable
     private readonly List<IDisposable> owned = [];
     private readonly Appearance door, flame, fields;
     private readonly Light fireLight;
-    private readonly RenderResource billow;
-    private readonly Random chance = new(12357);
-    private float owed;
-    private ulong seed;
 
     public Look(IEngineContext engine)
     {
@@ -43,7 +39,6 @@ internal sealed class Look : IDisposable
         door = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.22f, 0.07f, 0.04f, 1))));
         flame = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Sphere, false, new Color(1, 0.42f, 0.08f, 1))));
         fields = Fields(turf);
-        billow = Keep(engine.Graphics.OpenResource(new("smoke.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle);
         engine.CameraView.SetSkyBackground(Keep(engine.Graphics.OpenResource(new("dusk.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle));
         Keep(engine.Graphics.CreateLight(new(FillId, false, 0, LightDescriptor.Hemisphere(new(0.5f, 0.58f, 0.72f), new(0.3f, 0.28f, 0.25f), 0.55f))));
         Keep(engine.Graphics.CreateLight(new(SunId, false, 0, new LightDescriptor(LightKind.Directional, new(1, 0.82f, 0.62f), 1.6f, true, Vector3.Zero,
@@ -75,49 +70,6 @@ internal sealed class Look : IDisposable
         const float drops = 90, fall = 9;
         engine.CameraView.SetPrecipitation(house.Rain <= 0 ? default : new((uint)(house.Rain * drops), PrecipitationShape.Streak,
             house.Blows + new Vector3(0, -fall, 0), 0.012f, 0.035f, new(0.6f, 0.65f, 0.75f, 0.35f), false, 14, 9));
-    }
-
-    /// <summary>
-    /// Puffs that go with the wind from where smoke leaves the place: from every spot as many as the grams that go there.
-    /// The place's own smoke thins out over the last metre before its edge, where these come in.
-    /// </summary>
-    public void Drift(House house, float seconds)
-    {
-        const float puffsPerGram = 16, most = 8, upwind = 0.3f;
-        const uint together = 2;
-        SmokeLeaving[] leaving = engine.Smoke.ReadLeaving(house.Place).ToArray();
-        float all = leaving.Sum(spot => spot.Smoke);
-        owed = Math.Min(owed + all * puffsPerGram * seconds / together, most);
-        while (owed >= 1)
-        {
-            owed--;
-            float left = chance.NextSingle() * all;
-            SmokeLeaving from = leaving.FirstOrDefault(spot => (left -= spot.Smoke) <= 0, leaving[^1]);
-            Vector3 along = house.Blows;
-            Color thin = new(0.3f, 0.3f, 0.32f, 0.3f);
-            engine.Presentation.EmitParticles(new PresentationParticleDescriptor
-            {
-                SignalId = "weather-house.drift",
-                Visible = true,
-                Anchor = new() { Kind = PresentationAnchorKind.World, Position = from.At - along * upwind },
-                Visual = PresentationParticleVisual.Billboard,
-                Sprite = billow,
-                SpriteFrameCount = 1,
-                SizeMode = PresentationParticleSizeMode.World,
-                BurstCount = together,
-                MaxParticles = together,
-                LifetimeMinSeconds = 5,
-                LifetimeMaxSeconds = 9,
-                VelocityMin = along * 0.9f + new Vector3(-0.1f, 0.05f, -0.1f),
-                VelocityMax = along * 1.1f + new Vector3(0.1f, 0.35f, 0.1f),
-                SoftnessMetres = 0.8f,
-                Lit = true,
-                Seed = seed++,
-                SizeCurve = new PresentationParticleScalarKey[] { new(0, 0.6f), new(0.3f, 1.8f), new(1, 4) },
-                ColorCurve = new PresentationParticleColorKey[] { new(0, thin with { A = 0 }), new(0.04f, thin), new(0.4f, thin with { A = thin.A / 2 }), new(1, thin with { A = 0 }) },
-                Motion = new() { SpawnHalfExtents = new(0.25f), Turbulence = 0.25f, TurbulenceMetres = 2, Turned = true, SpinMinDegreesPerSecond = -12, SpinMaxDegreesPerSecond = 12, SizeSpread = 0.3f },
-            });
-        }
     }
 
     public void Dispose()

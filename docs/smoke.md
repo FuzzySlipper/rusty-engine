@@ -96,15 +96,19 @@ doorway only where the air is stepped, and out of doors the wind.
 ## Past the edge
 
 Smoke that leaves the box is out of the Engine's hands, and so is what the wind
-takes from a chimney's top or a wall into air that is otherwise clear. `ReadLeaving` gives what
-a product needs to show it go on, as the
-[weather house](../fixtures/csharp-weather-house/README.md) does, with puffs that
-go with the wind from each spot, by its grams:
+takes from a chimney's top or a wall into air that is otherwise clear. A
+`SmokePresentation` shows it go on, as in the
+[weather house](../fixtures/csharp-weather-house/README.md): puffs that go with the wind
+from where `ReadLeaving` says it goes, narrow out of a chimney and wide past the edge.
 
 ```csharp
-foreach (SmokeLeaving spot in engine.Smoke.ReadLeaving(house).Span)
-    Drift(spot.At, wind, grams: spot.Smoke * seconds);    // particles, or PowderSmoke
+var drift = new SmokePresentation(engine, house);
+drift.Update(seconds, wind);    // once an update
 ```
+
+The puffs go with the scene's wind (`CameraView.SetWind`) by themselves. `wind` is for
+a scene without one: what the place is told. `DriftLook` has the colour, the amount and
+how long they last. It is one emitter, however many spots there are.
 
 [`PowderSmoke`](powder-smoke.md) drifts and thins by itself, for a few large
 plumes. No weather system carries smoke on for the product, and smoke does not

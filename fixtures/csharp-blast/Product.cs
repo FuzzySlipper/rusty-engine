@@ -42,7 +42,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private readonly IEngineContext engine;
     private readonly Look look;
-    private readonly Effects effects;
+    private readonly BlastPresentation blasts;
     private readonly PressureMap map;
     private readonly Camera camera;
     private readonly UiStream hud;
@@ -66,7 +66,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine = context.Engine;
         look = new(engine);
-        effects = new(engine);
+        blasts = new(engine, new BlastLook { Splinters = Splinters });
         map = new(engine);
         (house, things, person) = Build();
         camera = engine.CameraView.CreateCamera(Camera());
@@ -86,7 +86,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (!breaks.IsEmpty)
         {
             things.Scatter(breaks.Span);
-            effects.Shatter(breaks.Span);
+            blasts.Break(breaks.Span);
         }
         // The world's steps are fine for its slow motion. At full speed several are taken as one.
         double passed = update.Facts.FixedDeltaSeconds * update.Facts.AdmittedStepCount;
@@ -98,7 +98,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             foreach (Vector3 at in things.Step(seconds)) SetOff(at, Grenade);
             if (outside is null) person.Step(house, frame.Movement, aim.YawRadians, frame.SprintHeld, step == 0 && frame.JumpPressed, seconds);
         }
-        if (steps > 0) effects.Step(house.Burning().Span, (float)passed);
+        if (steps > 0)
+        {
+            house.Burn((float)passed);
+            blasts.Update((float)passed);
+        }
         // To look about in while the house stands nearly still.
         if (outside is { } eye)
             outside = eye + (Forward * frame.Movement.Y + Right * frame.Movement.X) * (frame.SprintHeld ? FastSpeed : FlySpeed) * (float)update.Facts.HostElapsedSeconds;
@@ -123,7 +127,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         things.Dispose();
         house.Dispose();
         map.Dispose();
-        effects.Dispose();
+        blasts.Dispose();
         look.Dispose();
         camera.Dispose();
     }
@@ -254,10 +258,17 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return (built, new(engine, built), new(engine, Entrance));
     }
 
+    private static BlastSplinters Splinters(uint slot) => (Stuff)slot switch
+    {
+        Stuff.Glass => BlastSplinters.Glass,
+        Stuff.Brick => BlastSplinters.Masonry with { Colour = new(0.36f, 0.14f, 0.09f, 1) },
+        _ => BlastSplinters.Timber,
+    };
+
     private void SetOff(Vector3 at, float kilograms)
     {
         engine.Blast.Detonate(house.Blast, at, kilograms, SmokePerKilogram * kilograms);
-        effects.Flash(at, kilograms);
+        blasts.GoesOff(at, kilograms);
     }
 
     /// <summary>What a key press changes at once, whether or not the world steps.</summary>

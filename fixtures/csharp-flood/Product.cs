@@ -56,6 +56,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private readonly IEngineContext engine;
     private readonly Look look;
+    private readonly WaterPresentation spray;
     private readonly Camera camera;
     private readonly UiStream hud;
     private readonly UiProjectionPublisher hudPublisher;
@@ -82,6 +83,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine = context.Engine;
         look = new(engine);
         (works, crates, person, wire) = Build(null);
+        spray = new(engine, works.Place);
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
         hud = engine.Ui.OpenStream(new UiStreamRequest(Stream, Contract));
@@ -102,7 +104,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             crates.Step(works, seconds);
             Move(frame, step == 0, seconds);
             wire.Step(works, person, seconds);
-            look.Spray(works, seconds);
+            spray.Update(seconds);
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         look.See(engine.PlaceWater.Sample(works.Place, Eye).Wet);
@@ -121,6 +123,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         hud.Dispose();
         crates.Dispose();
+        spray.Dispose();
         works.Dispose();
         look.Dispose();
         camera.Dispose();
@@ -276,6 +279,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         crates.Dispose();
         works.Dispose();
         (works, crates, person, wire) = Build(from);
+        spray.Place = works.Place;
     }
 
     /// <summary>What a key press changes at once, whether or not the world steps.</summary>

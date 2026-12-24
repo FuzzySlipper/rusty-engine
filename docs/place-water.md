@@ -125,8 +125,18 @@ Behind the voxels of `ClearSlots` (glass) the water's side is drawn too, with
 Voxel that glass [hides nothing](csharp-lifecycle.md#voxel-material-occlusion),
 or the walls it touches are missing behind it.
 
-The surface has no splash, foam trail or spray of its own; `ReadStreams` says
-where a product's particles belong.
+The surface has no splash or foam trail of its own. A `WaterPresentation` draws the
+spray where streams strike: mist and drops, as much as the flow gives and thrown as
+high as the water comes fast.
+
+```csharp
+var spray = new WaterPresentation(engine, place);
+spray.Update(seconds);          // once an update
+```
+
+It is two emitters over [a list of places](csharp-lifecycle.md#particle-bursts), however
+many streams there are. `SprayLook` has the colours and amounts, and `Vary` for sprites
+of the game's own. A game that builds its place anew sets `Place`.
 
 ## What it costs
 

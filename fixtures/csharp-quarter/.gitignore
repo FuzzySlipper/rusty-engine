@@ -2,6 +2,3 @@
 /content/*
 !/content/.gitkeep
 !/content/*.wav
-!/content/flame.png
-!/content/ember.png
-!/content/smoke.png

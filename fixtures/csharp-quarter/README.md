@@ -50,13 +50,16 @@ the product passes on is in these files:
 - `Things.cs`: powder that goes off by fire or by a blast, and not under water.
 - `Folk.cs`: what people notice (smoke, glare, water, a bang) and do about it: which
   way out, what ways cost where it is bad, being thrown, swimming.
-- `Effects.cs`, `Sky.cs`: the flash and dust of a blast, spray, smoke that has left the
-  place, rain, wetness and clouds. The Engine's `FirePresentation` draws the fire.
+- `Sky.cs`: rain, wetness and clouds.
 - `Sounds.cs`: which voxels sound as what, and then `engine.Impacts` makes the sound of
   all that falls and breaks. The bang, the fire and the rain are clips of its own
   (`generate-sounds.py` computes them).
 
 `Clock.cs` times those parts of the update.
+
+The SDK draws the fire (`FirePresentation`), the flash and dust of a blast
+(`BlastPresentation`), spray (`WaterPresentation`) and smoke that has left the place
+(`SmokePresentation`).
 
 Live-debug commands: `quarter.show <true|false>`, `quarter.reset`,
 `quarter.view <name>`, `quarter.eye <x y z> <x y z>`, `quarter.stand <x> <y> <z>`,

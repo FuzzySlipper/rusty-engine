@@ -45,7 +45,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly Look look;
     private readonly Shown shown;
     private readonly Sky sky;
-    private readonly Effects effects;
+    private readonly BlastPresentation blasts;
+    private readonly WaterPresentation spray;
+    private readonly SmokePresentation drift;
     private readonly Sounds sounds;
     private readonly Appearance waterBeyond;
     private readonly Camera camera;
@@ -73,10 +75,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         look = new(engine);
         shown = new(engine);
         sky = new(engine, look);
-        effects = new(engine, look);
+        blasts = new(engine, new BlastLook { Splinters = Splinters });
         sounds = new(engine);
         waterBeyond = look.WaterBeyond();
         (quarter, things, folk, visitor) = Build();
+        spray = new(engine, quarter.Place);
+        drift = new(engine, quarter.Place);
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
         hud = engine.Ui.OpenStream(new UiStreamRequest(Stream, Contract));
@@ -102,7 +106,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                 clock.Time("scatter", () =>
                 {
                     things.Scatter(breaks.Span);
-                    effects.Shatter(breaks.Span);
+                    blasts.Break(breaks.Span);
                 });
             if (quarter.Fell != fell) things.Refloat();
             clock.Time("quarter", () => quarter.Step(passed));
@@ -121,7 +125,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             clock.Time("gather", () => quarter.Gather(burning));
             clock.Time("flames", () => quarter.Flames.Update(passed));
             clock.Time("sounds", () => sounds.Step(burning, quarter.Rain, passed));
-            clock.Time("effects", () => effects.Step(quarter, passed));
+            clock.Time("effects", () =>
+            {
+                blasts.Update(passed);
+                spray.Update(passed);
+                drift.Update(passed);
+            });
             clock.Time("sky", () => sky.Step(quarter, passed));
         }
         if (show is not null && passed > 0)
@@ -158,7 +167,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         folk.Dispose();
         things.Dispose();
         quarter.Dispose();
-        effects.Dispose();
+        drift.Dispose();
+        spray.Dispose();
+        blasts.Dispose();
         sounds.Dispose();
         sky.Dispose();
         camera.Dispose();
@@ -175,6 +186,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         quarter.Dispose();
         shown.Send();
         (quarter, things, folk, visitor) = Build();
+        spray.Place = drift.Place = quarter.Place;
         torch = torchWas = false;
         show = null;
         Array.Fill(sky.Lit, true);
@@ -382,6 +394,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return (built, lying, new(engine, built, shown, clock, without.HasFlag(Without.People) ? 0 : Population), new(engine, Entrance));
     }
 
+    /// <summary>What flies of what a blast or a shot breaks.</summary>
+    private static BlastSplinters Splinters(uint slot) => (Stuff)slot switch
+    {
+        Stuff.Glass => BlastSplinters.Glass,
+        Stuff.Boards or Stuff.Timber or Stuff.Shingle or Stuff.Char => BlastSplinters.Timber,
+        _ => BlastSplinters.Masonry,
+    };
+
     private void SetOff(Vector3 at, float kilograms) => SetOff([(at, kilograms)]);
 
     /// <summary>What goes off in one moment is one flash.</summary>
@@ -391,7 +411,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.Blast.Detonate(new(quarter.Blast, charges.Select(charge => new BlastCharge(charge.At, charge.Kilograms * BlastConvenience.TntJoules, SmokePerKilogram * charge.Kilograms)).ToArray()));
         float all = charges.Sum(charge => charge.Kilograms);
         Vector3 middle = charges.Aggregate(Vector3.Zero, (sum, charge) => sum + charge.At * charge.Kilograms) / all;
-        effects.Flash(middle, all);
+        blasts.GoesOff(middle, all);
         folk.Hear(middle, all);
         sounds.Bang(middle, all, EyeAt);
     }
@@ -451,7 +471,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (things.Knock(EyeAt, Forward, reach) || !hit.Present) return;
         Vector3 at = EyeAt + Forward * (reach + Plan.Voxel / 2);
         (int count, Stuff of) = quarter.Shoot(at, HoleRadius);
-        if (count > 0) effects.Chip(at - Forward * Plan.Voxel, -Forward * 4, of, count, 0.1f);
+        if (count > 0) blasts.Break(at - Forward * Plan.Voxel, -Forward * 4, (uint)of, count, new(0.1f));
         things.Refloat();
     }
 

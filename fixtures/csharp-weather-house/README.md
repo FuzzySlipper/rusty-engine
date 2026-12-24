@@ -24,9 +24,8 @@ rusty demo weather-house
 | R | start over |
 
 The Engine lets the wind through the house, carries the smoke in the place's box
-and lets the rain in (`House.cs`). What leaves the box is the product's to show:
-`Look.Drift` lets puffs go with the wind from where `Smoke.ReadLeaving` says
-smoke does. The rain that is seen is the camera's, and falls as hard as the place
+and lets the rain in (`House.cs`). A `SmokePresentation` shows what leaves the box go on
+with the wind. The rain that is seen is the camera's, and falls as hard as the place
 is told.
 
 Live-debug commands: `weather.play`, `weather.reset`,

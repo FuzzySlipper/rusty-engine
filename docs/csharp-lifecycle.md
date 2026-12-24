@@ -306,6 +306,11 @@ trail = engine.Presentation.CreateEmitter(
 | `Sparks`, `MuzzleFlash`, `MuzzleSparks` | `Embers` |
 | `Splash` | `Leaves`, `Motes` |
 
+What the Engine's own solvers make has a class each that draws it from their readout:
+[`FirePresentation`](fire.md#how-it-looks), [`BlastPresentation`](blast.md#how-it-looks),
+[`WaterPresentation`](place-water.md) for spray, and
+[`SmokePresentation`](smoke.md#past-the-edge) for smoke that has left a place.
+
 They are lit where the scene lights such things, ride the wind, and bounce, lie or
 burst on what is there. The smoke of black powder is
 [a service of its own](powder-smoke.md). The
@@ -379,7 +384,7 @@ nothing more.
 `Puff` (dust, smoke), `Glow` (a soft round light, a drop, a mote), `Flash`
 (burning gas) and `Leaf`. Each particle takes one of four of its kind. `Flame`
 licks upward in eight frames, which play at `FlipbookFramesPerSecond` (14 looks
-right); [`FirePresentation`](fire.md#how-it-looks) draws whole fires with it.
+right).
 
 For a picture of the product's, use an admitted `Graphics.OpenResource` image handle as
 `Sprite`; a `SpriteFrameCount` of 0 or 1 draws one frame. More frames play at

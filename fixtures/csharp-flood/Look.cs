@@ -3,7 +3,7 @@ using Rusty.Engine;
 
 namespace CsharpFlood;
 
-/// <summary>What the works look like: walls, water, crates, gate, lamps, and spray where water strikes.</summary>
+/// <summary>What the works look like: walls, water, crates, gate and lamps.</summary>
 internal sealed class Look : IDisposable
 {
     private const ulong GateId = 1, ShutterId = 2, PipeId = 3, BodyId = 4, HeadId = 5, FirstCrate = 10, FirstLamp = 40, FirstGround = 50, SunId = 60, SkyId = 61, FirstLight = 70, WireLight = 80, CableId = 90, TipId = 91, FirstBar = 100, FirstArc = 200;
@@ -40,10 +40,7 @@ internal sealed class Look : IDisposable
     private readonly List<IDisposable> owned = [];
     private readonly Appearance gate, crate, box, pipe, lamp, earth, body, head, bar, cable, tip, arc;
     private readonly Light[] wireLights;
-    private readonly RenderResource mist;
     private readonly Random flicker = new(1);
-    private double sprayed;
-    private ulong seed;
 
     public Look(IEngineContext engine)
     {
@@ -77,7 +74,6 @@ internal sealed class Look : IDisposable
         cable = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.02f, 0.02f, 0.02f, 1))));
         tip = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, new Color(0.75f, 0.3f, 0.12f, 1))));
         arc = Block(Keep(engine.Graphics.CreateMaterial(new MaterialRequest(new(0, 0, 0, 1), default(RenderResourceReference), 1, White, ArcColour, ArcGlow, false))));
-        mist = Keep(engine.Graphics.OpenResource(new("dust.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle);
 
         engine.CameraView.SetSkyBackground(Keep(engine.Graphics.OpenResource(new("noon.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle));
         engine.CameraView.SetSkyLight(new(SkyLight));
@@ -161,45 +157,6 @@ internal sealed class Look : IDisposable
 
     /// <summary>What an eye sees through: air, or water.</summary>
     public void See(bool under) => engine.CameraView.SetFog(under ? Under : default);
-
-    /// <summary>Spray where falling water strikes, as much as there is of it and as fast as it comes.</summary>
-    public void Spray(Works works, float seconds)
-    {
-        const double every = 1.0 / 15;
-        const float leastFlow = 0.02f, dropsPerFlow = 5, mostDrops = 9, bounce = 0.22f, life = 0.7f, small = 0.05f, grown = 0.34f, over = 0.05f;
-        sprayed += seconds;
-        if (sprayed < every) return;
-        sprayed = 0;
-        foreach (PlaceWaterStream stream in engine.PlaceWater.ReadStreams(works.Place).Span)
-        {
-            if (!stream.Strikes || stream.Flow < leastFlow) continue;
-            uint drops = (uint)Math.Clamp(1 + stream.Flow * dropsPerFlow, 1, mostDrops);
-            float up = stream.Speed * bounce;
-            Color white = new(0.75f, 0.85f, 0.88f, 0.4f);
-            engine.Presentation.EmitParticles(new PresentationParticleDescriptor
-            {
-                SignalId = "flood.spray",
-                Visible = true,
-                Anchor = new() { Kind = PresentationAnchorKind.World, Position = stream.To + new Vector3(0, over, 0) },
-                Visual = PresentationParticleVisual.Billboard,
-                Sprite = mist,
-                SpriteFrameCount = 1,
-                SizeMode = PresentationParticleSizeMode.World,
-                BurstCount = drops,
-                MaxParticles = drops,
-                LifetimeMinSeconds = life / 2,
-                LifetimeMaxSeconds = life,
-                VelocityMin = new(-up, up / 2, -up),
-                VelocityMax = new(up, up * 1.5f, up),
-                Acceleration = new(0, -4, 0),
-                SoftnessMetres = grown / 2,
-                Lit = true,
-                Seed = seed++,
-                SizeCurve = new PresentationParticleScalarKey[] { new(0, small), new(1, grown) },
-                ColorCurve = new PresentationParticleColorKey[] { new(0, white), new(1, white with { A = 0 }) },
-            });
-        }
-    }
 
     public void Dispose()
     {

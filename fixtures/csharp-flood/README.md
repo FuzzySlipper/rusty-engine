@@ -39,8 +39,8 @@ The water is the Engine's (`engine.PlaceWater` over an `engine.VoxelPlace`, in
 (`engine.VoxelPlace.TraceShock`, in `Wire.cs`): laying the grate brings it to the
 pit, the tunnel and the cave, and once water stands on the hall's floor to
 whoever stands there. The arcs and what they do to one are the product's. What a
-shot breaks, how the gate moves, when one swims, the spray and the dimness under
-water are the product's too.
+shot breaks, how the gate moves, when one swims and the dimness under water are the
+product's too. The spray is a `WaterPresentation`'s.
 
 The readout gives each room's water, how deep the eye is under and what the
 water costs. The walls' pictures are copied from the

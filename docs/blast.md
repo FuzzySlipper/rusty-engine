@@ -88,9 +88,33 @@ spares one is the wind: 7 m/s behind it in the demo, 48 before the door. So go b
 hit is told 0.03 s after its front, and the wind through a doorway grows for longer:
 `exposure.Here.Gust` keeps up with it.
 
-What drifts in the air as fog and particles is stirred by
-[a stirrer](weather.md) with `Outward`, as wide as the charge's flash and left there
-for a tenth of a second.
+## How it looks
+
+A `BlastPresentation` draws it, and needs nothing from the game's content: the flash
+and its light, the ball of fire, sparks and dust, the push that parts mist, smoke and
+what drifts, and the bits and dust of all that breaks.
+
+```csharp
+var blasts = new BlastPresentation(engine, new BlastLook
+{
+    Splinters = slot => slot == Glass ? BlastSplinters.Glass : BlastSplinters.Masonry,
+});
+blasts.GoesOff(at, kilograms: 1);                     // beside Detonate
+blasts.Break(engine.Blast.ReadBreaks(blast).Span);    // what broke of voxels
+blasts.Update(seconds);                               // once an update
+```
+
+`BlastSplinters` says what a material breaks into: the bits' colour, size and number,
+how far they spread, and whether it is dusty. Bits fly in a burst for each lump of what
+broke; the more breaks, the larger the lumps, so a house takes no more bursts than a
+wall. `Break` also takes a place, a material and a number of voxels, for what a shot
+breaks. `BlastLook` has the flash's colour, brightness and reach and the amounts, and
+`Vary` has the last word on all the particles. Three flashes shine at once. Charges
+that go off together in one place are one, with all their kilograms.
+
+A look of the game's own makes it from the same calls. What drifts as fog and particles
+is stirred by [a stirrer](weather.md) with `Outward`, as wide as the charge's flash and
+left there for a tenth of a second.
 
 ## How true it is
 
