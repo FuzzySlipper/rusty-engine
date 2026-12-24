@@ -271,11 +271,14 @@ pub(crate) fn view_list(
 /// pass the part draws with)
 type Entry = (Pass, Features, u64, PartId, Pass);
 
-/// Opaque order within a pipeline: by material, so batches sharing one bind
-/// nothing between them when their meshes are pooled (`mesh_pool.rs`),
-/// then by batch key.
+/// Opaque order within a pipeline: by material, then by the buffer the mesh
+/// shares (`arena.rs`), so batches of one material bind nothing between them
+/// but a buffer now and then, then by batch key. Buffers past the 255th are
+/// one to the order, and keys past 24 bits wrap: such batches bind, or part,
+/// more often.
 fn by_material(state: &PartState) -> u64 {
-    (u64::from(state.material) << 32) | u64::from(state.key)
+    let chunk = u64::from(state.chunk.min(0xff));
+    (u64::from(state.material) << 32) | (chunk << 24) | u64::from(state.key & 0xff_ffff)
 }
 
 /// Blended order: larger squared distances sort earlier.

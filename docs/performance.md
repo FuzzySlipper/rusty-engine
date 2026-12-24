@@ -81,15 +81,21 @@ in 1.1 to 1.8 ms instead of 22. A world view with no ranged light loops
 anyway, since there is nothing to bin. GPU culling buys nothing while the
 CPU draw list is cheap, which it is up to a few thousand parts in view.
 
-A draw list's cost follows its materials, not its meshes. Every static
-mesh is also copied into one shared vertex and index buffer when it is
-defined, and opaque batches are ordered by material within a pipeline, so a
-run of batches sharing a pipeline and material binds nothing between them
-and draws as one multi-draw whatever their meshes. Shadow casters and the
-depth pre-passes run across materials too, where the caster shader reads
-none. Nothing is asked of the product. The shared buffer holds a second copy
-of the static meshes' GPU bytes (`static_pool_bytes` in `rusty-scene-render`'s
-`meshMemory`). A device without indirect first instance draws the runs one
+A draw list's cost follows its materials, not its meshes. Meshes share
+vertex and index buffers of 4 to 64 MiB: static meshes, voxel chunks and
+bodies, heightfield and primitive meshes and an animated mesh's rigid parts
+alike. Opaque batches are ordered by material within a pipeline, then by
+buffer, so a run of batches sharing a pipeline, material and buffer binds
+nothing between them and draws as one multi-draw whatever their meshes.
+Shadow casters and the depth pre-passes run across materials too, where the
+caster shader reads none. Nothing is asked of the product. A mesh is written
+into a free range of a buffer when it is defined and keeps it until it goes, so
+an edited voxel chunk moves no other mesh. The buffers hold the meshes
+themselves, not a second copy, with the room free in them
+(`shared_buffer_bytes` in `rusty-scene-render`'s `meshMemory`). A mesh draws
+by itself where it is skinned or deformed, morphs, or has tangents, product
+data, a water channel's bed or a page of samples for vertices, and where it
+draws as wireframe. A device without indirect first instance draws the runs one
 batch at a time, and one whose draws may ignore their base vertex (OpenGL ES
 before 3.2) keeps each mesh in its own buffers.
 Where the adapter has timestamp queries, `gpu.passes` gives the median GPU

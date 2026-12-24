@@ -199,8 +199,8 @@ impl Pool {
             return None;
         }
         encoder.copy_buffer_to_buffer(
-            &mesh.indices,
-            u64::from(masked.first_index) * 4,
+            &mesh.indices.buffer,
+            mesh.indices.offset + u64::from(masked.first_index) * 4,
             &self.indices,
             self.index_end * 4,
             count * 4,

@@ -4,7 +4,7 @@
 //! |---|---|---|---|
 //! | `textures` | texture id | GPU texture view, sampler and pixel size | `DefineTexture` / `ReleaseTexture` |
 //! | `materials` | material id | descriptor and bind group, shared with the parts drawing them; a definition waiting for what it draws with | `DefineMaterial` / `ReleaseMaterial` |
-//! | `static_meshes` | static mesh asset id | vertex/index buffers, groups, default slots, local bounds, shared with the parts drawing them; its place in the static pool | `DefineStaticMesh` / `ReleaseStaticMesh` |
+//! | `static_meshes` | static mesh asset id | vertex/index buffers, groups, default slots, local bounds, shared with the parts drawing them | `DefineStaticMesh` / `ReleaseStaticMesh` |
 //! | `payload_meshes` | node handle | vertex/index buffers of a primitive's replaced payload or line, shared with its parts; its distance field | `ReplaceMeshPayload`, `Create` (line) |
 //! | `nodes` | `RenderHandle` | parent, children, local and world transform, visibility, layer, kind, owned parts | `Create*`, `Update`, `Destroy`, `SetParentJoint`, `UpdateLight`, `SetMaterialInstanceParameters` |
 //! | `users` | asset or material name id (`names`) | the nodes whose parts name it, defined or not | derived from nodes |
@@ -57,6 +57,7 @@ use render_model::{
 };
 
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
+use crate::arena::BufferRange;
 use crate::shaders::Features;
 use crate::volumes::{GlowingFace, Sees};
 
@@ -125,46 +126,14 @@ pub(crate) struct MeshField {
     pub slot: Option<u32>,
 }
 
-/// A mesh's vertex stream: all of its own buffer, or its range of a buffer
-/// it shares (the skin arena, `skin.rs`), whose range it holds.
-#[derive(Clone)]
-pub(crate) struct VertexStream {
-    pub buffer: wgpu::Buffer,
-    /// Where the stream starts in `buffer`, and its bytes.
-    pub offset: u64,
-    pub size: u64,
-    /// The arena range it holds (never read), returned to the arena when
-    /// its last holder drops.
-    pub _slot: Option<std::sync::Arc<crate::skin::Slot>>,
-}
-
-impl VertexStream {
-    /// All of `buffer`.
-    pub fn own(buffer: wgpu::Buffer) -> Self {
-        Self {
-            size: buffer.size(),
-            buffer,
-            offset: 0,
-            _slot: None,
-        }
-    }
-
-    pub fn slice(&self) -> wgpu::BufferSlice<'_> {
-        self.buffer.slice(self.offset..self.offset + self.size)
-    }
-
-    /// Whether it is the same range of the same buffer as `other`.
-    pub fn same(&self, other: &Self) -> bool {
-        self.buffer == other.buffer && self.offset == other.offset
-    }
-}
-
 /// A mesh as it was uploaded. A definition makes a new one; the parts
 /// drawing a static or payload mesh share it with its table, so parts kept
 /// while their node's new ones wait draw the geometry they drew.
 pub(crate) struct GpuMesh {
-    pub vertices: VertexStream,
-    pub indices: wgpu::Buffer,
+    pub vertices: BufferRange,
+    pub indices: BufferRange,
+    /// Where it lies in the device's mesh arena (`arena.rs`), if it does.
+    pub place: Option<crate::arena::Place>,
     pub topology: Topology,
     /// (material slot, first index, index count)
     pub groups: Vec<(u16, u32, u32)>,
@@ -179,13 +148,13 @@ pub(crate) struct GpuMesh {
     pub edges: std::sync::OnceLock<wgpu::Buffer>,
     /// A second vertex stream, tangent (xyz, handedness w) and `TEXCOORD_1`
     /// per vertex: only GLB primitives whose material reads them.
-    pub extra: Option<VertexStream>,
+    pub extra: Option<BufferRange>,
     /// The payload's texture space, for triplanar materials.
     pub texture_space: Option<render_model::MeshTextureSpace>,
     /// Its terrain layer weights (LAYER_WEIGHTS,
     /// `pipelines::LAYER_WEIGHTS_SLOT`): sixteen unorm8 per vertex, for the
     /// layers of `layer_palette`.
-    pub layer_weights: Option<wgpu::Buffer>,
+    pub layer_weights: Option<BufferRange>,
     /// Scattered copies face the camera (`MeshPayloadDescriptor::billboard`).
     pub billboard: bool,
     /// The terrain layers its weights stand for, one per weight, packed
@@ -213,7 +182,7 @@ pub(crate) struct GpuMesh {
     pub skinned: Option<SkinnedHistory>,
     /// The shape a deformed payload moves from, until a frame with motion
     /// has drawn its own: let go of while its parts share the mesh.
-    pub deformed_from: Mutex<Option<VertexStream>>,
+    pub deformed_from: Mutex<Option<BufferRange>>,
     /// Counts the poses the GPU has written into `vertices` (`skin.rs`):
     /// with `cpu`, what a ray scene BLAS built from them was built from.
     pub revision: u64,
@@ -234,12 +203,12 @@ pub(crate) struct GpuMesh {
 pub(crate) struct SkinnedHistory {
     /// The vertices the last frame with motion drew, while a newer pose is
     /// in `GpuMesh::vertices`; none once that one has been drawn.
-    pub previous: Option<VertexStream>,
+    pub previous: Option<BufferRange>,
     /// `previous`'s positions, for laying them out again when the cuts
     /// change which vertices the mesh holds.
     pub previous_positions: Option<std::sync::Arc<CpuGeometry>>,
     /// The other buffer, kept for the next pose while `previous` is none.
-    pub spare: Option<VertexStream>,
+    pub spare: Option<BufferRange>,
 }
 
 /// A mesh's morph targets on the GPU (`MORPH`, the second vertex stream:
@@ -286,7 +255,7 @@ impl GpuMesh {
     }
 
     /// The shape a deformed payload moves from.
-    pub fn deformed_from(&self) -> MutexGuard<'_, Option<VertexStream>> {
+    pub fn deformed_from(&self) -> MutexGuard<'_, Option<BufferRange>> {
         self.deformed_from
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -300,7 +269,7 @@ impl GpuMesh {
     /// Its layer weights, for a vertex buffer binding at
     /// `pipelines::LAYER_WEIGHTS_SLOT`.
     pub fn layer_weights_stream(&self) -> Option<wgpu::BufferSlice<'_>> {
-        self.layer_weights.as_ref().map(|weights| weights.slice(..))
+        self.layer_weights.as_ref().map(BufferRange::slice)
     }
 
     /// The previous vertices' slot: after the mesh's own streams.
@@ -311,21 +280,25 @@ impl GpuMesh {
     /// The vertex stream bound after the interleaved one: tangents or a
     /// morph's targets.
     pub fn second_stream(&self) -> Option<wgpu::BufferSlice<'_>> {
-        self.extra.as_ref().map(VertexStream::slice).or(self
+        self.extra.as_ref().map(BufferRange::slice).or(self
             .morph
             .as_ref()
             .and_then(|morph| morph.targets.as_ref())
             .map(|targets| targets.slice(..)))
     }
 
-    /// Whether it binds a stream beside the interleaved one, or none, which
-    /// the static pool (`mesh_pool.rs`) does not hold.
-    pub fn has_further_streams(&self) -> bool {
-        self.terrain.is_some()
-            || self.second_stream().is_some()
-            || self.layer_weights.is_some()
-            || self.product_data.is_some()
-            || self.water_bed.is_some()
+    /// Its place in the mesh arena, to draw it from there. None for one that
+    /// binds a stream of its own beside the interleaved one, whose vertices
+    /// do not start where these do in their buffer.
+    pub fn shared(&self) -> Option<crate::arena::Place> {
+        self.place.filter(|place| {
+            self.terrain.is_none()
+                && self.second_stream().is_none()
+                && place.weighted == self.layer_weights.is_some()
+                && self.product_data.is_none()
+                && self.water_bed.is_none()
+                && self.skinned.is_none()
+        })
     }
 
     /// The mesh as triangles with a vertex stream: itself, or its page
@@ -352,6 +325,19 @@ impl GpuMesh {
             .get(owner as usize)
             .and_then(|(slot, ..)| triangles.groups.iter().find(|(drawn, ..)| drawn == slot))
             .map_or((0, 0), |(_, first, count)| (*first, *count))
+    }
+
+    /// Bind the arena's buffers it shares, to draw it by its place there
+    /// ([`Self::shared`]).
+    pub fn bind_shared(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+        if let Some(weights) = &self.layer_weights {
+            pass.set_vertex_buffer(
+                crate::pipelines::LAYER_WEIGHTS_SLOT,
+                weights.buffer.slice(..),
+            );
+        }
+        pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
     }
 
     /// Bind its vertex streams at their slots (`pipelines::mesh_buffers`).
@@ -744,10 +730,6 @@ impl<T> Slots<T> {
         self.rows.get(id as usize)?.as_ref()
     }
 
-    pub fn get_mut(&mut self, id: u32) -> Option<&mut T> {
-        self.rows.get_mut(id as usize)?.as_mut()
-    }
-
     /// Insert or replace the row, returning the one it replaced.
     pub fn insert(&mut self, id: u32, row: T) -> Option<T> {
         let index = id as usize;
@@ -776,14 +758,6 @@ impl<T> Slots<T> {
     pub fn len(&self) -> usize {
         self.values().count()
     }
-}
-
-/// A static mesh, and its place in the static pool (`mesh_pool.rs`): its
-/// base vertex and first index there. None until the frame after its
-/// definition, and for a mesh the pool does not take.
-pub(crate) struct StaticMeshRow {
-    pub mesh: Arc<GpuMesh>,
-    pub pooled: Option<(u32, u32)>,
 }
 
 /// A node's own mesh, and its distance field (`distance_fields.rs`).
@@ -1186,6 +1160,9 @@ pub(crate) struct PartState {
     /// (`MaterialRef::order`): batches of one material draw one after
     /// another.
     pub material: u32,
+    /// The mesh arena's buffer its mesh lies in (`Place::chunk`), or
+    /// `u32::MAX`: batches of one buffer draw one after another.
+    pub chunk: u32,
     pub local_bounds: Aabb,
     pub world_bounds: Aabb,
     /// Its world bounds when the shadow layers were last listed, or those of
@@ -1408,12 +1385,14 @@ impl Parts {
         bounds: Aabb,
         displacement: f32,
         class: PartClass,
+        chunk: Option<u32>,
     ) -> PartId {
         let key = self.acquire_key(&part);
         let state = PartState {
             class,
             key,
             material: part.material.order(),
+            chunk: chunk.unwrap_or(u32::MAX),
             local_bounds: bounds,
             world_bounds: Aabb::EMPTY,
             listed_bounds: Aabb::EMPTY,
@@ -1857,7 +1836,7 @@ pub(crate) struct Tables {
     /// them take (`Shaders::product`).
     pub shaders: HashMap<String, (render_model::ShaderDescriptor, u32)>,
     pub materials: Materials,
-    pub static_meshes: Slots<StaticMeshRow>,
+    pub static_meshes: Slots<Arc<GpuMesh>>,
     pub payload_meshes: HashMap<RenderHandle, PayloadRow>,
     pub nodes: HashMap<RenderHandle, NodeRow>,
     /// The sprite and parts rig nodes, so sprite preparation visits them,

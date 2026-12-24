@@ -84,6 +84,8 @@ pub struct Gpu {
     pub(crate) adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
+    /// Where the meshes of every renderer on the device lie (`arena.rs`).
+    pub(crate) meshes: Option<crate::arena::Arena>,
     /// The device has NGX's Vulkan extensions for DLSS.
     #[cfg(feature = "dlss")]
     pub(crate) dlss: bool,
@@ -515,6 +517,7 @@ impl Gpu {
             }
         }));
         Ok(Self {
+            meshes: crate::arena::Arena::meshes(&adapter, &device),
             instance,
             adapter,
             device,
@@ -999,6 +1002,13 @@ impl<A: Allocation, B: Allocation> Allocation for (A, B) {
 impl<A: Allocation, const N: usize> Allocation for [A; N] {
     fn over(&self, limits: &wgpu::Limits) -> Option<String> {
         self.iter().find_map(|made| made.over(limits))
+    }
+}
+
+/// A write into a buffer that was measured when it was made.
+impl Allocation for Option<wgpu::QueueWriteBufferView> {
+    fn over(&self, _: &wgpu::Limits) -> Option<String> {
+        None
     }
 }
 

@@ -945,12 +945,10 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         draws: number;
         copies: number;
         /**
-         * The commands the camera's draws take (a run sharing pass, features
-         * and material is one multi-draw), and the bytes of the mesh pool they
-         * draw from.
+         * The commands the camera's draws take: a run sharing pass, features,
+         * material and a shared mesh buffer is one multi-draw.
          */
         commands: number;
-        poolBytes: number;
         /**
          * From the last read-back pass: copies tested, drawn for the camera (a
          * crossfading copy twice), drawn for the shadows, thinned away,

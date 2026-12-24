@@ -22,8 +22,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use render_model::{MeshPayloadSource, StaticMeshAsset};
 use wgpu::util::DeviceExt;
 
+use crate::arena::BufferRange;
 use crate::shaders::Features;
-use crate::tables::{Aabb, CpuGeometry, GpuMesh, MorphStream, Topology, VertexStream};
+use crate::tables::{Aabb, CpuGeometry, GpuMesh, MorphStream, Topology};
 use crate::volumes::Ranges;
 use crate::Gpu;
 
@@ -368,8 +369,9 @@ impl TerrainPages {
             .as_ref()
             .map_or((0.0, 0.0), |coarser| (coarser.start, coarser.end));
         Some(GpuMesh {
-            vertices: VertexStream::own(self.nothing.clone()),
-            indices: patch,
+            vertices: BufferRange::own(self.nothing.clone()),
+            indices: BufferRange::own(patch),
+            place: None,
             topology: Topology::Triangles,
             groups: payload
                 .groups

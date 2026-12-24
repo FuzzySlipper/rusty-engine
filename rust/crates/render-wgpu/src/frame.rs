@@ -12,7 +12,6 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::{Add, AddAssign, Range};
-use std::sync::Arc;
 use std::task::Poll;
 
 use glam::camera::rh::view::look_to_mat4;
@@ -141,7 +140,7 @@ pub struct FrameStats {
     /// one per run of draws sharing a pass and material features.
     pub pipeline_binds: u32,
     /// The calls those passes' and layers' part batches took: a multi-draw
-    /// of pooled batches sharing a pipeline and material (`draw_args.rs`),
+    /// of batches sharing a pipeline, material and buffer (`draw_args.rs`),
     /// or of GPU-culled batches, is one.
     pub draw_calls: u32,
     /// World, caster and pre-pass pipelines compiled while rendering: the
@@ -239,7 +238,7 @@ impl AddAssign for Encoded {
     }
 }
 
-/// A draw list's runs of pooled batches (`Renderer::draw_list`): the
+/// A draw list's runs of batches in one shared buffer (`arena.rs`): the
 /// arguments of the run being gathered, after those of the runs drawn
 /// before it, and the list's region of the frame's arguments
 /// (`draw_args.rs`), taken at its first multi-draw.
@@ -308,12 +307,14 @@ impl Runs {
 }
 
 /// What a draw list left bound in its pass: its pipeline, material and
-/// whether the static pool's buffers (`Renderer::draw_list_from`).
+/// which of the mesh arena's buffers (`Renderer::draw_list_from`).
 #[derive(Clone, Copy, Default)]
 struct Bound<'a> {
     pipeline: Option<&'a wgpu::RenderPipeline>,
     material: Option<&'a wgpu::BindGroup>,
-    pool: bool,
+    /// The mesh arena's buffers that are bound (`Place::buffers`), if they
+    /// are.
+    buffers: Option<(u32, bool)>,
 }
 
 /// What the shadow layers rendered this frame.
@@ -685,7 +686,6 @@ impl Renderer {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .begin_frame();
         }
-        self.place_static_meshes();
         self.propagate_transforms();
         self.realize_poses();
         self.advance_video();
@@ -841,76 +841,22 @@ impl Renderer {
         uploaded
     }
 
-    /// Copy the static meshes defined since the last frame into the static
-    /// pool, before anything lists their parts; once released meshes hold
-    /// most of it, lay every static mesh out anew.
-    fn place_static_meshes(&mut self) {
-        if std::mem::take(&mut self.static_pool_released) && self.static_pool.wasteful() {
-            self.static_pool.clear();
-            self.static_pool_pending = self.tables.static_meshes.ids().collect();
-            // The GPU cull's arguments hold the old places: every list is
-            // built again.
-            self.views = Default::default();
-            self.culling.invalidate();
-        }
-        if self.static_pool_pending.is_empty() {
-            return;
-        }
-        // A device whose draws may ignore their base vertex (OpenGL ES
-        // before 3.2) keeps every mesh in its own buffers.
-        if !self
-            .gpu
-            .adapter
-            .get_downlevel_capabilities()
-            .flags
-            .contains(wgpu::DownlevelFlags::BASE_VERTEX)
-        {
-            self.static_pool_pending.clear();
-            return;
-        }
-        let mut encoder = self
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("render-wgpu static mesh pool"),
-            });
-        for id in std::mem::take(&mut self.static_pool_pending) {
-            let at = MeshRef::Static(id);
-            let Some(row) = self.tables.static_meshes.get_mut(id) else {
-                continue;
-            };
-            row.pooled = (self.static_pool).place(&self.gpu, &mut encoder, &at, &row.mesh);
-        }
-        self.gpu.queue.submit([encoder.finish()]);
-    }
-
     /// Gather the world's and the backdrop's selections within the instance
-    /// buffer's room (the world's first), and place their meshes in the
-    /// pool.
+    /// buffer's room (the world's first).
     fn select_runs(&mut self) {
         let budget = self.selection_budget();
-        self.scatter_select.build(&self.gpu, &self.tables, budget);
-        let left = budget.saturating_sub(u64::from(self.scatter_select.entries));
-        self.backdrop_select.build(&self.gpu, &self.tables, left);
         let (tables, builtins) = (&self.tables, &self.builtins);
-        // The pool holds each name's present mesh (as `pooled`): a patch still
-        // drawing one since defined again draws from that mesh's own buffers.
         let mesh_of = |part: PartId| {
             let part = tables.parts.meta[part as usize].as_ref()?;
-            match (&part.mesh, &part.held) {
-                (MeshRef::Static(asset), Some(held)) => (tables.static_meshes.get(*asset))
-                    .filter(|row| Arc::ptr_eq(&row.mesh, held))
-                    .map(|row| &*row.mesh),
-                (MeshRef::Builtin(kind), _) => builtins.get(kind),
-                _ => None,
+            match part.mesh {
+                MeshRef::Builtin(kind) => builtins.get(&kind),
+                _ => part.held.as_deref(),
             }
         };
-        self.mesh_pool.begin();
         self.scatter_select
-            .pool_meshes(&self.gpu, &mut self.mesh_pool, mesh_of);
-        self.backdrop_select
-            .pool_meshes(&self.gpu, &mut self.mesh_pool, mesh_of);
-        self.mesh_pool.finish();
+            .build(&self.gpu, tables, mesh_of, budget);
+        let left = budget.saturating_sub(u64::from(self.scatter_select.entries));
+        self.backdrop_select.build(&self.gpu, tables, mesh_of, left);
     }
 
     /// The selection of the scatter runs a view layer draws: the
@@ -2064,13 +2010,13 @@ impl Renderer {
             list,
             visible_base,
             |batch| {
-                let (part, ..) = self.drawn_part(batch.part);
-                match (part.wireframe, self.pooled(part)) {
+                let (part, mesh, ..) = self.drawn_part(batch.part);
+                match (part.wireframe, mesh.shared()) {
                     (true, _) => (part.first_index * 2, part.index_count * 2, 0),
-                    (false, Some((base_vertex, first_index))) => (
-                        first_index + part.first_index,
+                    (false, Some(place)) => (
+                        place.first_index + part.first_index,
                         part.index_count,
-                        base_vertex as i32,
+                        place.base_vertex as i32,
                     ),
                     (false, None) => (part.first_index, part.index_count, 0),
                 }
@@ -2080,15 +2026,16 @@ impl Renderer {
                 batch.pass < batch::Pass::Lines && !part.wireframe && occludes(features)
             },
             // A run shares a pipeline, a material and the buffers it draws
-            // from: one mesh, or the static pool.
+            // from: one mesh's own, or one of the mesh arena's.
             |batch| {
-                let (part, _, _, features) = self.drawn_part(batch.part);
+                let (part, mesh, _, features) = self.drawn_part(batch.part);
+                let shared = mesh.shared().filter(|_| !part.wireframe);
                 (
                     batch.pass,
                     features,
                     part.material.clone(),
                     part.wireframe,
-                    (part.wireframe || self.pooled(part).is_none()).then(|| part.batch_mesh()),
+                    (shared.map(|place| place.buffers())).ok_or_else(|| part.batch_mesh()),
                 )
             },
         )
@@ -2096,8 +2043,9 @@ impl Renderer {
 
     /// Draw a candidate list's batches from the GPU cull's arguments: one
     /// multi-draw per run of batches sharing a pipeline, material and
-    /// buffers (`CandidateList::runs`): one mesh, or the static pool
-    /// (`mesh_pool.rs`), whose places the arguments hold. Neighbouring runs
+    /// buffers (`CandidateList::runs`): one mesh's own, or one of the mesh
+    /// arena's (`arena.rs`), the places in which the arguments hold.
+    /// Neighbouring runs
     /// a pass draws alike join: a `depth_only` pass keeps the bound material
     /// where the caster shader reads none (`draw_depth`). An `occluders`
     /// pass draws only the runs that occlude (`CandidateList::occludes`),
@@ -2123,7 +2071,7 @@ impl Renderer {
         let batches = &candidates.list.batches;
         let mut current: Option<&wgpu::RenderPipeline> = None;
         let mut material_bound: Option<&wgpu::BindGroup> = None;
-        let mut pool_bound = false;
+        let mut buffers_bound: Option<(u32, bool)> = None;
         let mut encoded = Encoded::default();
         let mut multi_draws = 0;
         // The run being gathered: its batches, and how it binds.
@@ -2150,7 +2098,6 @@ impl Renderer {
             }
             encoded.draws += count;
         };
-        let mut gathered_pooled = false;
         for run in &candidates.runs {
             if occluders && !candidates.occludes[run.start] {
                 continue;
@@ -2162,12 +2109,11 @@ impl Renderer {
             }
             let selected = pipeline(draw.pass, features);
             let reads_material = !depth_only || features.caster() != Features::default();
-            let pooled = !part.wireframe && self.pooled(part).is_some();
+            let shared = mesh.shared().filter(|_| !part.wireframe);
             // A run drawing alike continues the gathered one.
             let joins = current.is_some_and(|current| current == selected)
                 && material_bound.is_some_and(|bound| !reads_material || bound == material)
-                && pooled
-                && gathered_pooled
+                && shared.is_some_and(|place| buffers_bound == Some(place.buffers()))
                 && gathered
                     .as_ref()
                     .is_some_and(|range| range.end == run.start);
@@ -2189,27 +2135,24 @@ impl Renderer {
                 pass.set_bind_group(1, material, &[]);
                 material_bound = Some(material);
             }
-            if pooled {
-                if !pool_bound {
-                    pass.set_vertex_buffer(0, self.static_pool.vertices.slice(..));
-                    pass.set_index_buffer(
-                        self.static_pool.indices.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    pool_bound = true;
+            if let Some(place) = shared {
+                if buffers_bound != Some(place.buffers()) {
+                    mesh.bind_shared(pass);
                 }
             } else {
                 let indices = if part.wireframe {
-                    mesh.edges.get().expect("a wireframe part's edges")
+                    mesh.edges
+                        .get()
+                        .expect("a wireframe part's edges")
+                        .slice(..)
                 } else {
-                    &mesh.indices
+                    mesh.indices.slice()
                 };
                 mesh.bind_streams(pass);
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pool_bound = false;
+                pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);
             }
+            buffers_bound = shared.map(|place| place.buffers());
             gathered = Some(run.clone());
-            gathered_pooled = pooled;
         }
         flush(pass, &mut gathered, &mut encoded);
         (encoded, multi_draws)
@@ -2517,17 +2460,6 @@ impl Renderer {
         }
     }
 
-    /// Where a part's mesh is in the static pool (`mesh_pool.rs`): its base
-    /// vertex and first index there. A mesh since defined again or released
-    /// is not.
-    fn pooled(&self, part: &Part) -> Option<(u32, u32)> {
-        let (MeshRef::Static(id), Some(held)) = (&part.mesh, &part.held) else {
-            return None;
-        };
-        let row = self.tables.static_meshes.get(*id)?;
-        row.pooled.filter(|_| Arc::ptr_eq(&row.mesh, held))
-    }
-
     /// A listed part, its mesh, its material's bind group and the features
     /// it draws with. A listed part is live, and holds what it draws, or an
     /// animated one's asset or instance does while it draws.
@@ -2549,9 +2481,9 @@ impl Renderer {
     }
 
     /// Draw the scatter selection from the camera's list or the shadows'
-    /// (only draws that cast). A run of pooled draws sharing pass, features
-    /// and material (`ScatterSelect::pool_meshes`), their arguments side by
-    /// side, is one multi-draw from the mesh pool. What `pipeline` gives no
+    /// (only draws that cast). A run of draws sharing pass, features,
+    /// material and a buffer of the mesh arena (`SelectedDraw::run`), their
+    /// arguments side by side, is one multi-draw. What `pipeline` gives no
     /// pipeline is not drawn.
     fn draw_selected<'a>(
         &'a self,
@@ -2563,7 +2495,7 @@ impl Renderer {
         let selection = self.selection(layer);
         let draws = &selection.draws;
         let mut current: Option<(batch::Pass, Features)> = None;
-        let mut pool_bound = false;
+        let mut buffers_bound: Option<(u32, bool)> = None;
         let mut encoded = Encoded::default();
         let mut index = 0;
         while index < draws.len() {
@@ -2577,7 +2509,7 @@ impl Renderer {
                 continue;
             }
             let mut end = index + 1;
-            while selected.pooled
+            while selected.place.is_some()
                 && end < draws.len()
                 && draws[end].run == selected.run
                 && taken(&draws[end])
@@ -2598,20 +2530,15 @@ impl Renderer {
                 encoded.pipeline_binds += 1;
             }
             pass.set_bind_group(1, material, &[]);
-            if selected.pooled {
-                if !pool_bound {
-                    pass.set_vertex_buffer(0, self.mesh_pool.vertices.slice(..));
-                    pass.set_index_buffer(
-                        self.mesh_pool.indices.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    pool_bound = true;
+            if let Some(place) = selected.place {
+                if buffers_bound != Some(place.buffers()) {
+                    mesh.bind_shared(pass);
                 }
             } else {
                 mesh.bind_streams(pass);
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pool_bound = false;
+                pass.set_index_buffer(mesh.indices.slice(), wgpu::IndexFormat::Uint32);
             }
+            buffers_bound = selected.place.map(|place| place.buffers());
             let first = if shadow {
                 selected.shadow
             } else {
@@ -2668,10 +2595,10 @@ impl Renderer {
         self.draw_list_from(pass, batches, false, pipeline, bind, bound)
     }
 
-    /// Draw batches, binding only what changes between them: a batch of a
-    /// pooled mesh (`mesh_pool.rs`) draws from the static pool's buffers at
-    /// its place there, so a run of one pipeline and material binds nothing
-    /// between its batches, whatever their meshes, and draws as one
+    /// Draw batches, binding only what changes between them: a batch whose
+    /// mesh is in the mesh arena (`arena.rs`) draws from the arena's buffer
+    /// at its place there, so a run of one pipeline and material binds
+    /// nothing between its batches, whatever their meshes, and draws as one
     /// multi-draw over arguments the list writes (`draw_args.rs`). Opaque
     /// lists order batches by material within a pipeline (`batch.rs`).
     fn draw_list<'a>(
@@ -2706,7 +2633,7 @@ impl Renderer {
         let Bound {
             pipeline: mut current,
             material: mut material_bound,
-            pool: mut pool_bound,
+            buffers: mut buffers_bound,
         } = *bound;
         let mut encoded = Encoded::default();
         let mut runs = Runs::default();
@@ -2728,25 +2655,17 @@ impl Renderer {
                 material_bound = Some(material);
             }
             encoded.draws += 1;
-            let pooled = if part.wireframe {
-                None
-            } else {
-                self.pooled(part)
-            };
-            if let Some((base_vertex, first_index)) = pooled {
-                if !pool_bound {
-                    pass.set_vertex_buffer(0, self.static_pool.vertices.slice(..));
-                    pass.set_index_buffer(
-                        self.static_pool.indices.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    pool_bound = true;
+            if let Some(place) = mesh.shared().filter(|_| !part.wireframe) {
+                if buffers_bound != Some(place.buffers()) {
+                    runs.end(self, pass, batches.len(), &mut encoded);
+                    mesh.bind_shared(pass);
+                    buffers_bound = Some(place.buffers());
                 }
                 runs.add(wgpu::util::DrawIndexedIndirectArgs {
                     index_count: part.index_count,
                     instance_count: draw.instances,
-                    first_index: first_index + part.first_index,
-                    base_vertex: base_vertex as i32,
+                    first_index: place.first_index + part.first_index,
+                    base_vertex: place.base_vertex as i32,
                     first_instance: draw.first_instance,
                 });
                 if self.draw_args.is_none() {
@@ -2760,14 +2679,14 @@ impl Renderer {
             let (indices, range) = if part.wireframe {
                 let edges = mesh.edges.get().expect("a wireframe part's edges");
                 let (first, count) = (part.first_index * 2, part.index_count * 2);
-                (edges, first..first + count)
+                (edges.slice(..), first..first + count)
             } else {
                 let (first, count) = (part.first_index, part.index_count);
-                (&mesh.indices, first..first + count)
+                (mesh.indices.slice(), first..first + count)
             };
             mesh.bind_streams(pass);
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            pool_bound = false;
+            pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);
+            buffers_bound = None;
             pass.draw_indexed(
                 range,
                 0,
@@ -2780,7 +2699,7 @@ impl Renderer {
         *bound = Bound {
             pipeline: current,
             material: material_bound,
-            pool: pool_bound,
+            buffers: buffers_bound,
         };
         encoded
     }

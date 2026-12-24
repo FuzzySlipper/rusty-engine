@@ -28,18 +28,17 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 
+use crate::arena::Place;
 use crate::batch::Frustum;
 use crate::batch::Pass;
 use crate::camera::CameraMatrices;
 use crate::frame::ViewLayer;
-use crate::mesh_pool::MeshPool;
 use crate::occlusion::Occluders;
 use crate::readback::CounterReadback;
 use crate::shaders::Features;
 use crate::shadows::CopyReach;
 use crate::sun_squares::SQUARES;
-use crate::tables::{GpuMesh, MeshRef};
-use crate::tables::{PartId, Tables};
+use crate::tables::{GpuMesh, PartId, Tables};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
 
@@ -84,17 +83,18 @@ pub(crate) struct SelectedDraw {
     pub shows: bool,
     camera_entries: u32,
     shadow_entries: u32,
-    /// Its mesh, and its index range there; once pooled
-    /// (`MeshPool`), the range in the pool and the mesh's base vertex.
-    mesh: MeshRef,
+    /// Where its mesh lies in the mesh arena (`arena.rs`), if it does, and
+    /// its index range and base vertex: in the arena's buffer, or in the
+    /// mesh's own.
+    pub place: Option<Place>,
     first_index: u32,
     index_count: u32,
     base_vertex: u32,
-    pub pooled: bool,
-    /// What draws of one command share: pass, features and material.
-    merge: (Pass, Features, (u32, usize)),
-    /// Its run: the draws after it in the same run, pooled, draw in one
-    /// multi-draw with it.
+    /// What draws of one command share: pass, features, material and the
+    /// arena's buffers.
+    merge: (Pass, Features, (u32, usize), Option<(u32, bool)>),
+    /// Its run: the draws after it in the same run, all in one buffer of the
+    /// arena, draw in one multi-draw with it.
     pub run: u32,
 }
 
@@ -110,11 +110,9 @@ pub struct ScatterSelectionReadout {
     pub parts: u32,
     pub draws: u32,
     pub copies: u32,
-    /// The commands the camera's draws take (a run sharing pass, features
-    /// and material is one multi-draw), and the bytes of the mesh pool they
-    /// draw from.
+    /// The commands the camera's draws take: a run sharing pass, features,
+    /// material and a buffer of the mesh arena is one multi-draw.
     pub commands: u32,
-    pub pool_bytes: u64,
     /// From the last read-back pass: copies tested, drawn for the camera
     /// (a crossfading copy twice), drawn for the shadows, thinned away,
     /// outside the frustum and inside it but hidden behind the view's
@@ -230,7 +228,6 @@ pub(crate) struct ScatterSelect {
     casts_windy: bool,
     casts_timed: bool,
     commands: u32,
-    pool_bytes: u64,
     last_eye: Option<Vec3>,
     eye_moved: bool,
     /// The view layer whose runs it selects.
@@ -375,7 +372,6 @@ impl ScatterSelect {
             casts_windy: false,
             casts_timed: false,
             commands: 0,
-            pool_bytes: 0,
             last_eye: None,
             eye_moved: false,
             chunk_count: 0,
@@ -391,46 +387,6 @@ impl ScatterSelect {
 
     pub fn available(&self) -> bool {
         self.pipelines.is_some()
-    }
-
-    /// Place the draws' meshes in `pool` (each its part's, by `mesh_of`) and
-    /// number their runs: a run of draws sharing pass, features and
-    /// material, all pooled, is one command. After [`Self::build`], between
-    /// the pool's `begin` and `finish`, which every selection shares.
-    pub fn pool_meshes<'a>(
-        &mut self,
-        gpu: &Gpu,
-        pool: &mut MeshPool,
-        mesh_of: impl Fn(PartId) -> Option<&'a GpuMesh>,
-    ) {
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("render-wgpu scatter mesh pool"),
-            });
-        for draw in &mut self.draws {
-            let placed =
-                mesh_of(draw.part).and_then(|mesh| pool.place(gpu, &mut encoder, &draw.mesh, mesh));
-            draw.pooled = placed.is_some();
-            if let Some((base_vertex, first_index)) = placed {
-                draw.base_vertex = base_vertex;
-                draw.first_index += first_index;
-            }
-        }
-        gpu.queue.submit([encoder.finish()]);
-        let mut run = 0;
-        let mut commands = 0;
-        let mut previous: Option<(Pass, Features, (u32, usize))> = None;
-        for draw in &mut self.draws {
-            if !draw.pooled || previous != Some(draw.merge) {
-                run += 1;
-                commands += u32::from(draw.shows);
-            }
-            previous = draw.pooled.then_some(draw.merge);
-            draw.run = run;
-        }
-        self.commands = commands;
-        self.pool_bytes = pool.bytes();
     }
 
     /// A draw of the selection casts shadows.
@@ -453,8 +409,15 @@ impl ScatterSelect {
 
     /// Gather its layer's runs and their parts again: after a regroup,
     /// or a run made, changed or removed. Their entries take at most
-    /// `budget`; the runs made last are left out past it.
-    pub fn build(&mut self, gpu: &Gpu, tables: &Tables, budget: u64) {
+    /// `budget`; the runs made last are left out past it. `mesh_of` is a
+    /// part's mesh.
+    pub fn build<'a>(
+        &mut self,
+        gpu: &Gpu,
+        tables: &Tables,
+        mesh_of: impl Fn(PartId) -> Option<&'a GpuMesh>,
+        budget: u64,
+    ) {
         let parts = &tables.parts;
         let live = |id: PartId| {
             let state = &parts.state[id as usize];
@@ -526,6 +489,7 @@ impl ScatterSelect {
                         ))
                         .or_insert_with(|| {
                             let meta = parts.meta[id as usize].as_ref().expect("a live part");
+                            let place = mesh_of(id).and_then(GpuMesh::shared);
                             draws.push(SelectedDraw {
                                 part: id,
                                 camera: 0,
@@ -534,15 +498,16 @@ impl ScatterSelect {
                                 shows: lists[0],
                                 camera_entries: 0,
                                 shadow_entries: 0,
-                                mesh: meta.mesh.clone(),
-                                first_index: meta.first_index,
+                                place,
+                                first_index: meta.first_index
+                                    + place.map_or(0, |place| place.first_index),
                                 index_count: meta.index_count,
-                                base_vertex: 0,
-                                pooled: false,
+                                base_vertex: place.map_or(0, |place| place.base_vertex),
                                 merge: (
                                     Pass::of(state.class, state.mirrored),
                                     state.class.features,
                                     meta.material.bound(),
+                                    place.map(Place::buffers),
                                 ),
                                 run: 0,
                             });
@@ -617,8 +582,8 @@ impl ScatterSelect {
         // bindings change least; the camera's arguments first, then the
         // shadows', and each draw's entries after the last's.
         let mut order: Vec<u32> = (0..draws.len() as u32).collect();
-        // By pass, features and material, so a run of draws sharing them
-        // draws as one command from the mesh pool.
+        // By pass, features, material and the mesh arena's buffer, so a run
+        // of draws sharing them is one command.
         order.sort_by_key(|&draw| {
             let selected = &draws[draw as usize];
             let state = &parts.state[selected.part as usize];
@@ -640,6 +605,16 @@ impl ScatterSelect {
             slots[draw as usize] = slot as u32;
             ordered.push(selected);
         }
+        let mut commands = 0;
+        for index in 0..ordered.len() {
+            let joins = index > 0
+                && ordered[index].place.is_some()
+                && ordered[index].merge == ordered[index - 1].merge;
+            let before = index.checked_sub(1).map_or(0, |before| ordered[before].run);
+            ordered[index].run = before + u32::from(!joins);
+            commands += u32::from(!joins && ordered[index].shows);
+        }
+        self.commands = commands;
         // Each draw's level parts in the order they were gathered: its
         // run's total in the list (camera or shadow, at the part's level)
         // and the part's first entry there, in the scratch's regions.
@@ -1018,7 +993,6 @@ impl ScatterSelect {
             parts: self.part_count,
             draws: self.draws.len() as u32,
             commands: self.commands,
-            pool_bytes: self.pool_bytes,
             copies: self.copy_count,
             tested,
             drawn,

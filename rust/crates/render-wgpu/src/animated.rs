@@ -1373,7 +1373,7 @@ impl Renderer {
                             || {
                                 let count = (mesh.vertices.size / VERTEX_BYTES) as usize;
                                 if in_arena {
-                                    self.skinning.vertices(&gpu.device, count)
+                                    self.skinning.vertices(gpu, count)
                                 } else {
                                     own_vertex_buffer(gpu, mesh.vertices.size)
                                 }
@@ -1606,10 +1606,9 @@ impl Renderer {
                                     [*vertex, set]
                                 })
                                 .collect();
-                            let previous = self.skinning.vertices(
-                                &self.gpu.device,
-                                (mesh.vertices.size / VERTEX_BYTES) as usize,
-                            );
+                            let previous = self
+                                .skinning
+                                .vertices(&self.gpu, (mesh.vertices.size / VERTEX_BYTES) as usize);
                             let table: Option<std::sync::Arc<[u32]>> =
                                 (!previous_copies.is_empty()).then(|| previous_copies.into());
                             if let (Some(previous), Some(source)) = (
@@ -2489,7 +2488,7 @@ impl Renderer {
         label: &str,
         data: &[f32],
         dynamic: bool,
-    ) -> Result<crate::tables::VertexStream, String> {
+    ) -> Result<crate::arena::BufferRange, String> {
         let device = &self.gpu.device;
         // A rewritable stream may become a skinned mesh's vertices, which
         // the ray scene builds from.
@@ -2510,7 +2509,7 @@ impl Renderer {
                 },
             )
         })
-        .map(crate::tables::VertexStream::own)
+        .map(crate::arena::BufferRange::own)
         .map_err(|error| format!("{label} could not be uploaded: {error}"))
     }
 
@@ -2567,8 +2566,9 @@ impl Renderer {
             deformed_from: Default::default(),
             revision: 0,
             terrain: None,
-            vertices: crate::tables::VertexStream::own(vertex_buffer),
-            indices: index_buffer,
+            vertices: crate::arena::BufferRange::own(vertex_buffer),
+            indices: crate::arena::BufferRange::own(index_buffer),
+            place: None,
             topology: Topology::Triangles,
             groups: vec![(0, 0, indices.len() as u32)],
             slots: BTreeMap::new(),
@@ -2591,12 +2591,12 @@ impl Renderer {
         let refused = || format!("{label} has no room in the skinned vertex arena");
         let vertices = self
             .skinning
-            .vertices(device, positions.len())
+            .vertices(&self.gpu, positions.len())
             .ok_or_else(refused)?;
         let extra = match extra {
             true => Some(
                 self.skinning
-                    .extra(device, positions.len())
+                    .extra(&self.gpu, positions.len())
                     .ok_or_else(refused)?,
             ),
             false => None,
@@ -2631,7 +2631,8 @@ impl Renderer {
             revision: 0,
             terrain: None,
             vertices,
-            indices: index_buffer,
+            indices: crate::arena::BufferRange::own(index_buffer),
+            place: None,
             topology: Topology::Triangles,
             groups,
             slots: BTreeMap::new(),
@@ -2945,7 +2946,7 @@ fn gpu_source(asset: &AnimatedAssetRow, key: (u32, u32)) -> Option<&crate::skin:
 
 /// A buffer of its own for `size` bytes of a mesh skinned on the CPU: its
 /// next pose's while the last one's is kept for motion. None without room.
-fn own_vertex_buffer(gpu: &crate::Gpu, size: u64) -> Option<crate::tables::VertexStream> {
+fn own_vertex_buffer(gpu: &crate::Gpu, size: u64) -> Option<crate::arena::BufferRange> {
     crate::gpu::allocating(&gpu.device, || {
         gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-wgpu skinned vertices"),
@@ -2957,7 +2958,7 @@ fn own_vertex_buffer(gpu: &crate::Gpu, size: u64) -> Option<crate::tables::Verte
         })
     })
     .ok()
-    .map(crate::tables::VertexStream::own)
+    .map(crate::arena::BufferRange::own)
 }
 
 /// Bytes per vertex in the renderer's layout.

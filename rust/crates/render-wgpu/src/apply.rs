@@ -26,8 +26,8 @@ use crate::scatter::{CopyMeasure, CopyRange, CopyRow};
 use crate::shaders::Features;
 use crate::tables::{
     Aabb, Builtin, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef, NodeKind,
-    NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, StaticMeshRow, Surface,
-    Topology, VolumeDraw, VolumeSurface, CASTER_LEVELS,
+    NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, Surface, Topology,
+    VolumeDraw, VolumeSurface, CASTER_LEVELS,
 };
 use crate::volume_materials::ProductCells;
 use crate::volumes::Sees;
@@ -296,12 +296,7 @@ impl Renderer {
                 self.preparation.forget(asset);
                 gone.released.extend(self.forget_impostors(asset));
                 if let Some(id) = self.tables.names.get(asset) {
-                    if self.tables.static_meshes.remove(id).is_some() {
-                        self.static_pool.forget(&MeshRef::Static(id));
-                        self.static_pool_released = true;
-                        // Parts still drawing it leave the pool.
-                        self.tables.parts.regrouped = true;
-                    }
+                    self.tables.static_meshes.remove(id);
                     gone.released.push(id);
                 }
             }
@@ -1337,7 +1332,7 @@ impl Renderer {
                 overrides,
                 parameters,
             } => {
-                if let Some((mesh_id, StaticMeshRow { mesh, .. })) =
+                if let Some((mesh_id, mesh)) =
                     wanted(names, &self.tables.static_meshes, &mut used, asset)
                 {
                     // A replaced payload (a deformed mesh) draws its own
@@ -1462,7 +1457,7 @@ impl Renderer {
                     if caster.is_some() && !first_caster && caster_texels.is_empty() {
                         break;
                     }
-                    let Some((mesh_id, StaticMeshRow { mesh, .. })) =
+                    let Some((mesh_id, mesh)) =
                         wanted(names, &self.tables.static_meshes, &mut used, asset)
                     else {
                         if level_starts.is_empty() {
@@ -1775,6 +1770,7 @@ impl Renderer {
                     glow: Vec3::from(mean.emission),
                 }),
             };
+            let chunk = mesh.shared().map(|place| place.chunk);
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 // A negative bound would shrink the culling box; it grows none.
@@ -1839,7 +1835,7 @@ impl Renderer {
                 // Its selected copies draw with their own pipelines.
                 self.prepare_part(selected_class, view_layer, selected_may_cast);
             }
-            made.push((part, row, bounds, displacement, class, surface));
+            made.push((part, row, bounds, displacement, (class, chunk), surface));
         }
         if let Some(sees) = volume_sees {
             // A piece of it is drawn from the frame it breaks off in: what
@@ -1887,7 +1883,7 @@ impl Renderer {
             }
         }
         let mut ids = Vec::with_capacity(made.len());
-        for (index, (part, mut row, bounds, displacement, class, surface)) in
+        for (index, (part, mut row, bounds, displacement, (class, chunk), surface)) in
             made.into_iter().enumerate()
         {
             if let Some((_, _, measure)) = &scattered {
@@ -1902,7 +1898,7 @@ impl Renderer {
             let id = self
                 .tables
                 .parts
-                .insert(part, row, bounds, displacement, class);
+                .insert(part, row, bounds, displacement, class, chunk);
             if let Some(surface) = surface {
                 self.tables.parts.set_surface(id, surface);
             }
@@ -2035,7 +2031,7 @@ impl Renderer {
     /// The uploaded mesh of a name, if it is defined.
     pub(crate) fn mesh(&self, mesh: &MeshRef) -> Option<&GpuMesh> {
         match mesh {
-            MeshRef::Static(asset) => self.tables.static_meshes.get(*asset).map(|row| &*row.mesh),
+            MeshRef::Static(asset) => self.tables.static_meshes.get(*asset).map(|mesh| &**mesh),
             MeshRef::Payload(handle) => {
                 self.tables.payload_meshes.get(handle).map(|row| &*row.mesh)
             }
@@ -2779,15 +2775,7 @@ impl Renderer {
         mesh: GpuMesh,
     ) -> Result<(), String> {
         let id = self.tables.names.id(&asset.asset);
-        let row = StaticMeshRow {
-            mesh: Arc::new(mesh),
-            pooled: None,
-        };
-        if self.tables.static_meshes.insert(id, row).is_some() {
-            // Parts still drawing the one before leave the pool.
-            self.tables.parts.regrouped = true;
-        }
-        self.static_pool_pending.push(id);
+        self.tables.static_meshes.insert(id, Arc::new(mesh));
         // Its instances and scatter patches draw it, including those that
         // arrived before it (scatter patches come from another service's
         // frames than the mesh's appearance), and its cards bake again.
@@ -3008,18 +2996,27 @@ fn attach_layer_weights(
         return Ok(());
     };
     let device = &gpu.device;
-    let buffer = crate::gpu::allocating(device, || {
-        crate::gpu::buffer_init(
-            device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: &weights[..],
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        )
-    })
-    .map_err(|error| format!("{label}'s layer weights could not be uploaded: {error}"))?;
-    mesh.layer_weights = Some(buffer);
+    let shared = match (&gpu.meshes, &mut mesh.place) {
+        (Some(arena), Some(place)) => arena.layer_weights(gpu, place, weights),
+        _ => None,
+    };
+    mesh.layer_weights = Some(match shared {
+        Some(shared) => shared,
+        None => {
+            let own = crate::gpu::allocating(device, || {
+                crate::gpu::buffer_init(
+                    device,
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: &weights[..],
+                        usage: wgpu::BufferUsages::VERTEX,
+                    },
+                )
+            })
+            .map_err(|error| format!("{label}'s layer weights could not be uploaded: {error}"))?;
+            crate::arena::BufferRange::own(own)
+        }
+    });
     mesh.layer_palette = crate::tables::packed_palette(&payload.layer_palette);
     Ok(())
 }
@@ -3130,33 +3127,9 @@ pub(crate) fn upload_vertices(
     groups: Vec<(u16, u32, u32)>,
     slots: BTreeMap<u16, String>,
 ) -> Result<GpuMesh, String> {
-    let device = &gpu.device;
-    // Copied from too: the selected scatter copies draw from a pool of
-    // their meshes (`mesh_pool.rs`). A mesh the device has no room for
-    // is refused, and what draws it draws nothing. Built into the ray
-    // scene's acceleration structures on a device with ray queries.
-    let ray_input = crate::ray_scene::mesh_input(device);
-    let (vertex_buffer, index_buffer) = crate::gpu::allocating(device, || {
-        (
-            crate::gpu::buffer_init(
-                device,
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(vertices),
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC | ray_input,
-                },
-            ),
-            crate::gpu::buffer_init(
-                device,
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(indices),
-                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_SRC | ray_input,
-                },
-            ),
-        )
-    })
-    .map_err(|error| format!("{label} could not be uploaded: {error}"))?;
+    // A mesh the device has no room for is refused, and what draws it draws
+    // nothing.
+    let ranges = crate::arena::upload(gpu, label, vertices, indices)?;
     let mut bounds = Aabb::EMPTY;
     let mut positions = Vec::with_capacity(vertices.len() / VERTEX_FLOATS);
     for vertex in vertices.as_chunks::<VERTEX_FLOATS>().0 {
@@ -3181,8 +3154,9 @@ pub(crate) fn upload_vertices(
         deformed_from: Default::default(),
         revision: 0,
         terrain: None,
-        vertices: crate::tables::VertexStream::own(vertex_buffer),
-        indices: index_buffer,
+        vertices: ranges.vertices,
+        indices: ranges.indices,
+        place: ranges.place,
         topology,
         groups,
         slots,
@@ -4984,9 +4958,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         );
         assert!(renderer.settle_prepared().is_empty());
         let id = renderer.tables.names.id("mesh/card");
-        let defined = |renderer: &Renderer| {
-            Arc::downgrade(&renderer.tables.static_meshes.get(id).unwrap().mesh)
-        };
+        let defined =
+            |renderer: &Renderer| Arc::downgrade(renderer.tables.static_meshes.get(id).unwrap());
         let draws = |renderer: &Renderer, mesh: &std::sync::Weak<GpuMesh>| {
             let parts = &renderer.tables.nodes[&RenderHandle::new(1)].parts;
             parts.len() == 3

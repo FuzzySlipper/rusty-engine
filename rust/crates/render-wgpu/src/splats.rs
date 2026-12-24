@@ -811,7 +811,12 @@ struct CasterLayer {
     ellipsoids: std::ops::Range<u32>,
     /// Each base mesh it casts: its vertices, its indices and their count,
     /// and its row of the ellipsoid buffer (its placing).
-    meshes: Vec<(crate::tables::VertexStream, wgpu::Buffer, u32, u32)>,
+    meshes: Vec<(
+        crate::arena::BufferRange,
+        crate::arena::BufferRange,
+        u32,
+        u32,
+    )>,
 }
 
 /// Splat instances casting into shadow layers: their projection parameters
@@ -1620,7 +1625,7 @@ impl Splats {
             pass.set_pipeline(ellipsoids);
             pass.set_vertex_buffer(0, sphere.vertex_slice());
             pass.set_vertex_buffer(1, self.casters.ellipsoids.slice(..));
-            pass.set_index_buffer(sphere.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(sphere.indices.slice(), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..count, 0, layer.ellipsoids.clone());
             draws += 1;
         }
@@ -1629,7 +1634,7 @@ impl Splats {
             pass.set_vertex_buffer(1, self.casters.ellipsoids.slice(..));
             for (vertices, indices, count, row) in &layer.meshes {
                 pass.set_vertex_buffer(0, vertices.slice());
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(indices.slice(), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*count, 0, *row..*row + 1);
                 draws += 1;
             }
@@ -2576,7 +2581,7 @@ impl Splats {
                 for (base, group) in splat_runs[run].base.iter().zip(meshes) {
                     pass.set_bind_group(0, group, &[]);
                     pass.set_vertex_buffer(0, base.mesh.vertex_slice());
-                    pass.set_index_buffer(base.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_index_buffer(base.mesh.indices.slice(), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..base.mesh.cpu.indices.len() as u32, 0, 0..1);
                 }
             }

@@ -1,6 +1,6 @@
-//! Indirect arguments for runs of pooled batches (#10697): a draw list's
-//! batches of one pipeline and material whose meshes are in the static pool
-//! (`mesh_pool.rs`) draw as one `multi_draw_indexed_indirect` over arguments
+//! Indirect arguments for runs of batches (#10697): a draw list's batches of
+//! one pipeline and material whose meshes are in one buffer of the mesh
+//! arena (`arena.rs`) draw as one `multi_draw_indexed_indirect` over arguments
 //! the CPU writes, rather than a `draw_indexed` each, so a list's draw calls
 //! follow its materials rather than its meshes.
 //!
@@ -13,7 +13,7 @@
 //! keep the one they drew from.
 //!
 //! A device without indirect execution, or without a first instance in
-//! indirect arguments, has no arena: its pooled batches draw one by one.
+//! indirect arguments, has none of this: its batches draw one by one.
 
 use crate::Gpu;
 

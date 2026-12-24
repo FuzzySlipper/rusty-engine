@@ -2317,12 +2317,11 @@ fn patches_of_two_meshes_with_one_material_draw_in_one_command() {
         (2, 1),
         "{selection:?}"
     );
-    assert!(selection.pool_bytes > 0);
     assert_eq!(frame, expected);
 }
 
 #[test]
-fn a_mesh_defined_anew_draws_anew_from_the_pool() {
+fn a_mesh_defined_anew_draws_anew() {
     // The posts' mesh is defined again twice as wide after the copies drew:
     // they draw the new mesh, as a scene that had it from the start does.
     let wide = || {

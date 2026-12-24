@@ -1750,7 +1750,7 @@ impl Effects {
                     .buffer
                     .slice(..),
             );
-            pass.set_index_buffer(cube.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(cube.indices.slice(), wgpu::IndexFormat::Uint32);
             let count = cube.groups.first().map_or(0, |group| group.2);
             for run in &particles.cubes {
                 if let Some(pipeline) = &set.cubes[usize::from(run.lit)] {

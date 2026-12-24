@@ -596,7 +596,7 @@ impl Renderer {
                     continue;
                 };
                 pass.set_vertex_buffer(0, mesh.vertex_slice());
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(mesh.indices.slice(), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(
                     part.first_index..part.first_index + part.index_count,
                     0,

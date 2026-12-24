@@ -1,7 +1,7 @@
 //! A city of static meshes (#10697): 400 meshes of five material slots each,
 //! drawing 120 shared materials, placed 1,414 times, under a sun that casts.
-//! Every static mesh draws from the static pool (`mesh_pool.rs`), which lays
-//! itself out anew once released meshes hold most of it.
+//! The meshes share buffers (`arena.rs`), and what a released one held is
+//! given to the next.
 //!
 //! The draw cost bench is ignored; run it with
 //! `cargo test --release -p render-wgpu --test static_batching -- --ignored --nocapture`.
@@ -249,7 +249,7 @@ fn differing(a: &[u8], b: &[u8]) -> usize {
 }
 
 #[test]
-fn a_city_draws_as_a_fresh_renderer_does_after_its_pool_is_laid_out_anew() {
+fn a_city_draws_as_a_fresh_renderer_does_after_most_of_it_goes() {
     let mut harness = city(RendererOptions {
         default_world_lights: false,
         settings: RendererSettingsDescriptor {
@@ -269,8 +269,8 @@ fn a_city_draws_as_a_fresh_renderer_does_after_its_pool_is_laid_out_anew() {
         stats.draws > 1_000,
         "every material slot of every mesh in view draws: {stats:?}"
     );
-    // Three quarters of the meshes go, which lays the pool out anew; one
-    // that stays is defined again, taller.
+    // Three quarters of the meshes go; one that stays is defined again,
+    // taller, in a range they gave back.
     let gone = |mesh: usize| mesh < MESHES * 3 / 4;
     let mut ops: Vec<RenderDiff> = (0..PLACED)
         .filter(|index| gone(placed_mesh(*index)))
@@ -291,7 +291,7 @@ fn a_city_draws_as_a_fresh_renderer_does_after_its_pool_is_laid_out_anew() {
     assert_eq!(
         differing(&after, &harness.render_fresh(&view).1),
         0,
-        "what stays draws from its new place in the pool"
+        "what stays draws as it did, and the taller one anew"
     );
     assert!(
         differing(&after, &before) > 1_000,

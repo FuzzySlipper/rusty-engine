@@ -886,7 +886,12 @@ fn product_meshes_draw_the_palettes_they_name_and_match_where_their_weights_agre
         instance(2, None, "mesh/right", Transform::IDENTITY),
     ]);
     harness.apply(ops);
-    let (_, pixels) = harness.render(&camera([0.0, 0.0, 0.0], 0.0, 0.0));
+    let (stats, pixels) = harness.render(&camera([0.0, 0.0, 0.0], 0.0, 0.0));
+    assert_eq!(
+        (stats.draws, stats.draw_calls),
+        (2, 1),
+        "layered meshes share buffers, their weights' too (`arena.rs`)"
+    );
     near(
         panel_pixel(&pixels, -0.98),
         SIX[1],

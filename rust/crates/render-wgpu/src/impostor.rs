@@ -731,7 +731,7 @@ impl Renderer {
         let grid = card.grid;
         let mut sources = vec![card.asset.clone()];
         let mesh_id = self.tables.names.get(&card.asset)?;
-        let mesh = self.tables.static_meshes.get(mesh_id)?.mesh.clone();
+        let mesh = self.tables.static_meshes.get(mesh_id)?.clone();
         let extent = Extent::of(&mesh);
         let mut rows = Vec::new();
         for (slot, first, count) in &mesh.groups {
@@ -998,7 +998,7 @@ impl Renderer {
             });
             pass.set_pipeline(&pipelines.bake);
             pass.set_vertex_buffer(0, bake.mesh.vertices.slice());
-            pass.set_index_buffer(bake.mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_index_buffer(bake.mesh.indices.slice(), wgpu::IndexFormat::Uint32);
             for (group, at) in bake.groups.iter().zip(view * bake.groups.len() as u32..) {
                 pass.set_bind_group(0, &bake.views, &[at * bake.view_stride]);
                 pass.set_bind_group(1, &group.material, &[]);

@@ -31,13 +31,14 @@
 //! bounds, a product's bounds request. A device without compute shaders,
 //! or `RendererOptions::cpu_skinning`, skins on the CPU as before.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
+use crate::arena::{Arena, BufferRange};
 use crate::glb::GlbPrimitive;
 use crate::pipelines::{EXTRA_VERTEX_FLOATS, VERTEX_FLOATS};
-use crate::tables::{Aabb, VertexStream};
+use crate::tables::Aabb;
 use crate::timing::PassTimer;
 use crate::Gpu;
 
@@ -53,22 +54,19 @@ const VERTEX_BYTES: u64 = (VERTEX_FLOATS * 4) as u64;
 const EXTRA_BYTES: u64 = (EXTRA_VERTEX_FLOATS * 4) as u64;
 /// `skin.wgsl` `SkinParams`.
 const PARAMS_BYTES: u64 = 32;
-/// An arena's first buffer, and the largest it makes.
-const CHUNK_BYTES: u64 = 4 << 20;
-const MAX_CHUNK_BYTES: u64 = 64 << 20;
 
 /// A skinned primitive at rest, uploaded once per asset into the rest
 /// arenas and read by every instance's dispatch.
 pub(crate) struct SkinSource {
     /// The primitive in the renderer's vertex layout, its `COLOR_0` colours.
-    pub vertices: VertexStream,
+    pub vertices: BufferRange,
     /// The same with a splat core's lit colours (`GlbCore::albedo`).
-    pub lit: Option<VertexStream>,
+    pub lit: Option<BufferRange>,
     /// Joints and weights (`SKIN_WORDS` per vertex), then its morph ranges
     /// and deltas.
-    pub skin: VertexStream,
+    pub skin: BufferRange,
     /// The extra stream at rest (tangent, uv1), when the primitive draws one.
-    pub extra: Option<VertexStream>,
+    pub extra: Option<BufferRange>,
     /// Whether the extra stream's tangents are skinned (the primitive has
     /// tangents) rather than the constant +X.
     pub tangents: bool,
@@ -124,149 +122,6 @@ pub(crate) struct SkinPose {
     pub morph_weights: Arc<[f32]>,
 }
 
-/// A range of an arena buffer, held by the streams in it and returned to
-/// the arena when the last of them drops.
-pub(crate) struct Slot {
-    chunks: Arc<Mutex<Vec<Chunk>>>,
-    chunk: usize,
-    offset: u64,
-    size: u64,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let mut chunks = self
-            .chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(chunk) = chunks.get_mut(self.chunk) {
-            chunk.release(self.offset, self.size);
-        }
-    }
-}
-
-/// One buffer of an arena and its free ranges, in offset order.
-struct Chunk {
-    buffer: wgpu::Buffer,
-    free: Vec<(u64, u64)>,
-}
-
-impl Chunk {
-    /// The first free range of `size` bytes, taken.
-    fn take(&mut self, size: u64) -> Option<u64> {
-        let at = self.free.iter().position(|(_, free)| *free >= size)?;
-        let (offset, free) = self.free[at];
-        if free == size {
-            self.free.remove(at);
-        } else {
-            self.free[at] = (offset + size, free - size);
-        }
-        Some(offset)
-    }
-
-    /// A range given back, joined to its free neighbours.
-    fn release(&mut self, offset: u64, size: u64) {
-        let at = self.free.partition_point(|(free, _)| *free < offset);
-        self.free.insert(at, (offset, size));
-        if at + 1 < self.free.len() && offset + size == self.free[at + 1].0 {
-            self.free[at].1 += self.free[at + 1].1;
-            self.free.remove(at + 1);
-        }
-        if at > 0 && self.free[at - 1].0 + self.free[at - 1].1 == offset {
-            self.free[at - 1].1 += self.free[at].1;
-            self.free.remove(at);
-        }
-    }
-}
-
-/// Buffers that skinned meshes' streams, or their rest data, share, so one
-/// dispatch reads and writes many meshes in place: each allocation a whole
-/// number of `unit` bytes (one vertex, or one skin word), so a range's
-/// first unit is an index into its buffer.
-struct Arena {
-    label: &'static str,
-    unit: u64,
-    /// Rest data, written once from the CPU and read by the pass; otherwise
-    /// posed streams, which the pass writes and draws read.
-    rest: bool,
-    chunks: Arc<Mutex<Vec<Chunk>>>,
-}
-
-impl Arena {
-    fn new(label: &'static str, unit: u64, rest: bool) -> Self {
-        Self {
-            label,
-            unit,
-            rest,
-            chunks: Arc::default(),
-        }
-    }
-
-    /// A stream of `units` vertices; none when the device has no room.
-    fn allocate(&self, device: &wgpu::Device, units: u64) -> Option<VertexStream> {
-        let size = units.max(1) * self.unit;
-        let mut chunks = self
-            .chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let found = chunks
-            .iter_mut()
-            .enumerate()
-            .find_map(|(index, chunk)| Some((index, chunk.take(size)?)));
-        let (chunk, offset) = match found {
-            Some(found) => found,
-            None => {
-                // Each new buffer twice the last, from 4 MiB to 64 MiB, or
-                // the one range when it is larger.
-                let limits = device.limits();
-                let largest = limits
-                    .max_buffer_size
-                    .min(limits.max_storage_buffer_binding_size);
-                let grown = (CHUNK_BYTES << chunks.len().min(4)).min(MAX_CHUNK_BYTES);
-                let bytes = (grown.max(size).min(largest) / self.unit) * self.unit;
-                if bytes < size {
-                    return None;
-                }
-                let usage = if self.rest {
-                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
-                } else {
-                    wgpu::BufferUsages::VERTEX
-                        | wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_SRC
-                        | crate::ray_scene::mesh_input(device)
-                };
-                let buffer = crate::gpu::allocating(device, || {
-                    device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some(self.label),
-                        size: bytes,
-                        usage,
-                        mapped_at_creation: false,
-                    })
-                })
-                .ok()?;
-                let mut chunk = Chunk {
-                    buffer,
-                    free: vec![(0, bytes)],
-                };
-                let offset = chunk.take(size)?;
-                chunks.push(chunk);
-                (chunks.len() - 1, offset)
-            }
-        };
-        Some(VertexStream {
-            buffer: chunks[chunk].buffer.clone(),
-            offset,
-            size,
-            _slot: Some(Arc::new(Slot {
-                chunks: self.chunks.clone(),
-                chunk,
-                offset,
-                size,
-            })),
-        })
-    }
-}
-
 struct Kernel {
     pipeline: wgpu::ComputePipeline,
     frame_layout: wgpu::BindGroupLayout,
@@ -281,16 +136,16 @@ struct Kernel {
 
 /// A queued primitive: what it is posed from and with, and where it goes.
 struct Job {
-    vertices: VertexStream,
-    skin: VertexStream,
-    source_extra: Option<VertexStream>,
+    vertices: BufferRange,
+    skin: BufferRange,
+    source_extra: Option<BufferRange>,
     own: u32,
     palette_first: u32,
     joints: u32,
     copies: Option<Arc<[u32]>>,
     tangents: bool,
-    output: VertexStream,
-    output_extra: Option<VertexStream>,
+    output: BufferRange,
+    output_extra: Option<BufferRange>,
     /// Where its morph ranges start in `skin`, and its first weight row in
     /// the frame's palettes; none when it moves by no morph target.
     morphs: Option<(u32, u32)>,
@@ -416,6 +271,12 @@ impl Skinning {
                     .max(PARAMS_BYTES),
             }
         });
+        // Rest data is written once and read by the kernel; what it writes
+        // is drawn, copied for the frame before and built from by rays.
+        let rest = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let posed = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::VERTEX
+            | crate::arena::mesh_usage(device);
         Self {
             frame: FrameBuffers {
                 palettes: storage_buffer(device, "render-wgpu skin palettes", 4096),
@@ -429,11 +290,11 @@ impl Skinning {
             kernel,
             jobs: Vec::new(),
             palettes: Vec::new(),
-            vertices: Arena::new("render-wgpu skinned vertices", VERTEX_BYTES, false),
-            extra: Arena::new("render-wgpu skinned extra", EXTRA_BYTES, false),
-            rest: Arena::new("render-wgpu skin rest", VERTEX_BYTES, true),
-            skin: Arena::new("render-wgpu skin words", 4, true),
-            rest_extra: Arena::new("render-wgpu skin rest extra", EXTRA_BYTES, true),
+            vertices: Arena::new("render-wgpu skinned vertices", VERTEX_BYTES, posed),
+            extra: Arena::new("render-wgpu skinned extra", EXTRA_BYTES, posed),
+            rest: Arena::new("render-wgpu skin rest", VERTEX_BYTES, rest),
+            skin: Arena::new("render-wgpu skin words", 4, rest),
+            rest_extra: Arena::new("render-wgpu skin rest extra", EXTRA_BYTES, rest),
         }
     }
 
@@ -450,13 +311,13 @@ impl Skinning {
 
     /// Room in the arena for `count` skinned vertices; none when the device
     /// has none.
-    pub fn vertices(&self, device: &wgpu::Device, count: usize) -> Option<VertexStream> {
-        self.vertices.allocate(device, count as u64)
+    pub fn vertices(&self, gpu: &Gpu, count: usize) -> Option<BufferRange> {
+        (self.vertices).allocate(&gpu.device, &gpu.queue, count as u64)
     }
 
     /// Room in the arena for `count` vertices' extra stream.
-    pub fn extra(&self, device: &wgpu::Device, count: usize) -> Option<VertexStream> {
-        self.extra.allocate(device, count as u64)
+    pub fn extra(&self, gpu: &Gpu, count: usize) -> Option<BufferRange> {
+        (self.extra).allocate(&gpu.device, &gpu.queue, count as u64)
     }
 
     /// Upload `primitive` at rest for skinning on the GPU, with the colours
@@ -490,8 +351,8 @@ impl Skinning {
             }
             (ranges, deltas as usize, targets)
         });
-        let device = &gpu.device;
-        let skin_range = self.skin.allocate(device, skin.len() as u64)?;
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let skin_range = self.skin.allocate(device, queue, skin.len() as u64)?;
         // The morph ranges and where their deltas start, as words of the
         // arena buffer.
         let first = (skin_range.offset / 4) as u32;
@@ -502,7 +363,7 @@ impl Skinning {
             (first + ranges as u32, targets)
         });
         let upload = |arena: &Arena, data: &[f32]| {
-            let range = arena.allocate(device, (data.len() * 4) as u64 / arena.unit)?;
+            let range = arena.allocate(device, queue, (data.len() * 4) as u64 / arena.unit)?;
             gpu.queue
                 .write_buffer(&range.buffer, range.offset, bytemuck::cast_slice(data));
             Some(range)
@@ -541,8 +402,8 @@ impl Skinning {
         copies: Option<&Arc<[u32]>>,
         pose: &SkinPose,
         own: u32,
-        vertices: &VertexStream,
-        extra: Option<&VertexStream>,
+        vertices: &BufferRange,
+        extra: Option<&BufferRange>,
     ) {
         if self.kernel.is_none() {
             return;

@@ -26,6 +26,7 @@
 mod ambient_occlusion;
 mod animated;
 mod apply;
+mod arena;
 mod batch;
 mod camera;
 mod capture;
@@ -55,7 +56,6 @@ mod labels;
 mod layers;
 mod light_clusters;
 mod linear_tap;
-mod mesh_pool;
 mod motion;
 mod occlusion;
 mod ocean;
@@ -617,15 +617,7 @@ pub struct Renderer {
     /// Selected scatter copies tested against the view's opaque depth
     /// (`occlusion.rs`).
     occlusion: occlusion::Occlusion,
-    /// The meshes the selected scatter copies draw, pooled (`mesh_pool.rs`).
-    mesh_pool: mesh_pool::MeshPool,
-    /// Every static mesh, pooled so draw lists bind no mesh between batches
-    /// (`mesh_pool.rs`); the static meshes defined since the last frame, to
-    /// copy in; and whether one was released since.
-    static_pool: mesh_pool::MeshPool,
-    static_pool_pending: Vec<u32>,
-    static_pool_released: bool,
-    /// The frame's indirect arguments for runs of pooled batches
+    /// The frame's indirect arguments for runs of batches in one buffer
     /// (`draw_args.rs`); None where indirect draws cannot name their first
     /// instance.
     draw_args: Option<std::sync::Mutex<draw_args::DrawArgs>>,
@@ -1024,10 +1016,6 @@ impl Renderer {
             backdrop_select,
             impostors: impostor::Impostors::new(gpu),
             occlusion,
-            mesh_pool: mesh_pool::MeshPool::new(gpu, "scatter"),
-            static_pool: mesh_pool::MeshPool::new(gpu, "static"),
-            static_pool_pending: Vec::new(),
-            static_pool_released: false,
             draw_args: draw_args::DrawArgs::new(gpu).map(std::sync::Mutex::new),
             composition: Default::default(),
             effects,
@@ -1922,17 +1910,17 @@ impl Renderer {
             // A page's texels and the patch it shares are the pages' own
             // (`GpuReadout::terrain_pages`).
             if mesh.terrain.is_none() {
-                memory.gpu_bytes += mesh.vertices.size + mesh.indices.size();
+                memory.gpu_bytes += mesh.vertices.size + mesh.indices.size;
             }
             if seen.insert(std::sync::Arc::as_ptr(&mesh.cpu)) {
                 memory.cpu_geometry_bytes += mesh.cpu.bytes();
             }
         };
-        let static_meshes = self.tables.static_meshes.values().map(|row| &row.mesh);
+        let static_meshes = self.tables.static_meshes.values();
         let payload_meshes = self.tables.payload_meshes.values().map(|row| &row.mesh);
         (static_meshes.chain(payload_meshes)).for_each(|mesh| count(mesh));
         self.for_each_animated_mesh(&mut count);
-        memory.static_pool_bytes = self.static_pool.bytes();
+        memory.shared_buffer_bytes = (self.gpu.meshes.as_ref()).map_or(0, |arena| arena.bytes());
         memory
     }
 
@@ -2021,10 +2009,10 @@ pub struct MeshMemory {
     pub meshes: usize,
     pub cpu_geometry_bytes: u64,
     pub gpu_bytes: u64,
-    /// The static pool's buffers (`mesh_pool.rs`): a second copy of every
-    /// static mesh's GPU bytes, which lets draws of different meshes share
-    /// one binding.
-    pub static_pool_bytes: u64,
+    /// The buffers the device's meshes share (`arena.rs`), every renderer's
+    /// on it, with the room free in them. `gpu_bytes` lie in them but for
+    /// skinned meshes', which have their own.
+    pub shared_buffer_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
