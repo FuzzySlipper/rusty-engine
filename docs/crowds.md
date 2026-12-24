@@ -124,11 +124,12 @@ somewhere else (milliseconds a step):
 
 | Walkers | all think each step | near 12 m, far 30 m |
 | ---: | ---: | ---: |
-| 100 | 0.3 | 0.1 |
-| 200 | 0.8 | 0.3 |
-| 400 | 1.6 | 0.7 |
-| 800 | 4.4 | 1.8 |
-| 1,600 | 11 | 4.5 |
+| 100 | 0.1 | 0.1 |
+| 200 | 0.3 | 0.2 |
+| 400 | 1.0 | 0.4 |
+| 800 | 1.9 | 0.9 |
+| 1,600 | 4.5 | 2.1 |
+| 3,200 | 11 | 4.6 |
 
 It spreads over up to four workers from 150 walkers on, and an update waits only for
 what isn't done by then.
@@ -158,9 +159,9 @@ stands until it is.
 
 Bodies are upright on a grid. They do not climb or swim, and do not push loose things
 about. The way of a long body is found for its radius, so its ends may turn into a wall
-in a tight bend: give it a grid derived for a wider one. For
-fewer than a dozen walkers in open rooms,
-`Spatial.EvaluateNavigationStep` and the product's own steering do as well.
+in a tight bend: give it a grid derived for a wider one. For fewer than a dozen
+walkers in open rooms, `Spatial.EvaluateNavigationStep` and the product's own steering
+do as well.
 
 The [crowds demo](../fixtures/csharp-crowds/README.md) has a market, a jam at a
 door, a panic and a company on the march.
