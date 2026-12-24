@@ -71,20 +71,19 @@ internal sealed class Town : IDisposable
         }
     }
 
-    /// <summary>Nobody's middle goes through a shut door: the cells under it are closed on the grid.</summary>
+    /// <summary>Nobody's middle goes through a shut door: the grid is closed there.</summary>
     public void Shut(bool[] shut)
     {
-        List<NavigationTraversalCell> closed = [];
+        List<NavigationArea> closed = [];
+        List<ulong> open = [];
         for (int index = 0; index < Doors.Length; index++)
         {
-            if (!shut[index]) continue;
-            Vector3 half = index == 0 ? new(DoorWidth / 2, 0, Wall / 2) : new(Wall / 2, 0, DoorWidth / 2);
-            for (float x = Doors[index].X - half.X + Cell / 2; x < Doors[index].X + half.X; x += Cell)
-            for (float z = Doors[index].Z - half.Z + Cell / 2; z < Doors[index].Z + half.Z; z += Cell)
-            for (int y = -1; y <= 1; y++)
-                closed.Add(new(new((long)MathF.Floor(x / Cell), y, (long)MathF.Floor(z / Cell)), false, 1));
+            ulong id = DoorFact + (ulong)index;
+            Vector3 half = index == 0 ? new(DoorWidth / 2, 0, Wall / 2) : new(Wall / 2, 0, DoorWidth / 2), tall = new(0, 2, 0);
+            if (shut[index]) closed.Add(NavigationArea.Closed(id, Doors[index] - half, Doors[index] + half + tall));
+            else open.Add(id);
         }
-        engine.Spatial.ReplaceNavigationTraversal(new(Session, closed.ToArray(), Grid));
+        engine.Spatial.SetNavigationAreas(new(Session, closed.ToArray(), open.ToArray(), Grid));
     }
 
     /// <summary>Whether anything but the ground is within so many metres of a point.</summary>

@@ -118,6 +118,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                     visitor.Step(quarter, things, frame.Movement, keys.Held(KeyboardControl.Space) ? 1 : 0, aim.YawRadians, frame.SprintHeld, at == 0 && frame.JumpPressed, step);
             clock.Time("folk", () =>
             {
+                folk.Beware(things.KegsLeft > 0);
                 folk.Meet(outside is null ? visitor.Feet : null, aim.YawRadians);
                 folk.Step(passed);
             });
@@ -350,7 +351,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             tavern cellar {Room(Plan.TavernCellar).Volume:0.0} m3, powder cellar {Room(Plan.PowderCellar).Volume:0.0} m3, dock {Room(Plan.Dock).Volume:0.0} m3
             blast: {blast.Charges} charges, {quarter.Broken} broke, {blast.Awake} cells awake, behind {blast.PendingSeconds:0.00} s, dropped {blast.DroppedSeconds:0.00}, work {blast.WorkMicroseconds / 1000.0:0} ms
             things: {things.Count}, {things.KegsLeft} kegs, {quarter.FallenCount} pieces fell, barge {things.BargeAt?.ToString() ?? "gone"}
-            people: {folk.How(Mood.Calm)} calm, {folk.How(Mood.Flees)} flee, {folk.How(Mood.Thrown) + folk.How(Mood.Lies)} down, {folk.How(Mood.Swims)} swim, {folk.How(Mood.Out)} out ({string.Join(", ", Plan.Exits.Select((exit, at) => $"{exit.Name} {folk.By[at]}"))}), {crowd.NoWay} no way, step {crowd.StepMicroseconds / 1000.0:0.00} ms, {folk.Danger.Cells} cells dear
+            people: {folk.How(Mood.Calm)} calm, {folk.How(Mood.Flees)} flee, {folk.How(Mood.Thrown) + folk.How(Mood.Lies)} down, {folk.How(Mood.Swims)} swim, {folk.How(Mood.Out)} out ({string.Join(", ", Plan.Exits.Select((exit, at) => $"{exit.Name} {folk.By[at]}"))}), {crowd.NoWay} no way, {crowd.Afloat} afloat, step {crowd.StepMicroseconds / 1000.0:0.00} ms, waited {crowd.WaitedMicroseconds / 1000.0:0.00}, {crowd.DangerCells} cells dear in {crowd.DangerMicroseconds / 1000.0:0.0} ms
             show: {show?.Name ?? "none"}
             ways: {ways.WalkableCellCount} cells in {ways.DerivationMicroseconds / 1000.0:0} ms
             """);
