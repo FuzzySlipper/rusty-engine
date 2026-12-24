@@ -1,5 +1,7 @@
 use crate::math::{Real, Vector, DIM};
-use crate::shape::{FeatureId, PackedFeatureId, PolygonalFeature, PolygonalFeatureMap, SupportMap};
+use crate::shape::{
+    FeatureId, PackedFeatureId, PolygonalFeature, PolygonalFeatureMap, SupportMap, WideFace,
+};
 // use crate::transformation;
 #[cfg(not(feature = "std"))]
 use crate::math::ComplexField;
@@ -957,7 +959,7 @@ impl PolygonalFeatureMap for ConvexPolyhedron {
 
         let face = &self.faces[best_fid];
         let i1 = face.first_vertex_or_edge;
-        // TODO: if there are more than 4 vertices, we need to select four vertices that maximize the area.
+        // `wide_face` has the rest of a face with more than four.
         let num_vertices = face.num_vertices_or_edges.min(4);
         let i2 = i1 + num_vertices;
 
@@ -973,6 +975,32 @@ impl PolygonalFeatureMap for ConvexPolyhedron {
 
         out_feature.fid = PackedFeatureId::face(best_fid as u32);
         out_feature.num_vertices = num_vertices as usize;
+    }
+
+    fn wide_face(&self, feature: &PolygonalFeature) -> Option<WideFace> {
+        let face = &self.faces[feature.fid.unpack().unwrap_face() as usize];
+        if face.num_vertices_or_edges <= 4 {
+            return None;
+        }
+        let i1 = face.first_vertex_or_edge as usize;
+        let corners = i1..i1 + face.num_vertices_or_edges as usize;
+        let vertices = &self.vertices_adj_to_face[corners.clone()];
+        let edges = &self.edges_adj_to_face[corners];
+        Some(WideFace {
+            vertices: vertices
+                .iter()
+                .map(|vid| self.points[*vid as usize])
+                .collect(),
+            vids: vertices
+                .iter()
+                .map(|vid| PackedFeatureId::vertex(*vid))
+                .collect(),
+            eids: edges
+                .iter()
+                .map(|eid| PackedFeatureId::edge(*eid))
+                .collect(),
+            fid: feature.fid,
+        })
     }
 
     fn is_convex_polyhedron(&self) -> bool {

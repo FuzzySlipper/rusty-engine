@@ -27,6 +27,12 @@ pub trait PolygonalFeatureMap: SupportMap {
         self.local_support_feature(dir, out_feature);
     }
 
+    /// The whole of the face that `feature` holds the first four corners of, if it has more.
+    fn wide_face(&self, feature: &PolygonalFeature) -> Option<crate::shape::WideFace> {
+        let _ = feature;
+        None
+    }
+
     // TODO: this is currently just a workaround for https://github.com/dimforge/rapier/issues/417
     //       until we get a better way to deal with the issue without breaking internal edges
     //       handling.

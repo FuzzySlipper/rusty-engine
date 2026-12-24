@@ -123,6 +123,18 @@ There and in `contact_manifolds_voxels_voxels.rs`, `meets_voxels`:
   point by point, 1 in 700 overlaps with a box less than half a voxel deep is no
   longer found and 1 in 3,800 with a triangle, nearly all of them at such corners.
 
+## Faces with many corners (Engine #12294)
+
+- **All the corners.** A convex polyhedron's face with more than four corners met
+  other shapes as its first four, as upstream's own `TODO` says. Elsewhere on the
+  face a box or barrel stood on the one point the distance query gives, and crept:
+  7 cm in half a minute on a ship's floor with 26 corners, half a degree out of
+  level. `contact_manifolds_pfm_pfm.rs` now asks the polyhedron for the whole face
+  (`PolygonalFeatureMap::wide_face`), and `contacts_face_face` in
+  `src/shape/polygonal_feature3d.rs` clips with as many corners as there are. Faces
+  with four or fewer are clipped as before
+  (`a_face_with_many_corners_holds_things_where_they_stand` in `svc-collision`).
+
 ## Casts at voxels (Engine #12187)
 
 `shape_cast_voxels_shape.rs` and `nonlinear_shape_cast_voxels_shape.rs` in

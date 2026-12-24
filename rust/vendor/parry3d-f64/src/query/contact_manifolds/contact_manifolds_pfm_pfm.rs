@@ -101,16 +101,32 @@ pub fn contact_manifold_pfm_pfm<'a, ManifoldData, ContactData, S1, S2>(
                 &mut feature2,
             );
 
-            PolygonalFeature::contacts(
-                pos12,
-                &pos12.inverse(),
-                local_n1,
-                local_n2,
-                &feature1,
-                &feature2,
-                manifold,
-                false,
-            );
+            let (wide1, wide2) = (pfm1.wide_face(&feature1), pfm2.wide_face(&feature2));
+            if wide1.is_none() && wide2.is_none() {
+                PolygonalFeature::contacts(
+                    pos12,
+                    &pos12.inverse(),
+                    local_n1,
+                    local_n2,
+                    &feature1,
+                    &feature2,
+                    manifold,
+                    false,
+                );
+            } else {
+                PolygonalFeature::contacts_face_face(
+                    pos12,
+                    wide1
+                        .as_ref()
+                        .map_or(feature1.corners(), |face| face.corners()),
+                    local_n1,
+                    wide2
+                        .as_ref()
+                        .map_or(feature2.corners(), |face| face.corners()),
+                    manifold,
+                    false,
+                );
+            }
 
             if (cfg!(feature = "dim3") || cfg!(feature = "dim2") && manifold.points.is_empty())
                 // If normal constraints changed the GJK direction, it is no longer valid so we cant use it for this additional contact.

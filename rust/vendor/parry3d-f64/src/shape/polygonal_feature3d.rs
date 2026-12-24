@@ -7,6 +7,10 @@ use crate::{
     query::{ContactManifold, TrackedContact},
     utils::WBasis,
 };
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+#[cfg(feature = "alloc")]
+use smallvec::SmallVec;
 
 /// A polygonal feature representing the local polygonal approximation of
 /// a vertex, face, or edge of a convex shape.
@@ -34,6 +38,55 @@ impl Default for PolygonalFeature {
             num_vertices: 0,
         }
     }
+}
+
+/// A flat face with more corners than a [`PolygonalFeature`] holds, in order around it.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone)]
+pub struct WideFace {
+    /// The corners.
+    pub vertices: Vec<Vector>,
+    /// The feature IDs of the corners.
+    pub vids: Vec<PackedFeatureId>,
+    /// The feature IDs of the edges, each from the corner of the same index to the next.
+    pub eids: Vec<PackedFeatureId>,
+    /// The feature ID of the face.
+    pub fid: PackedFeatureId,
+}
+
+#[cfg(feature = "alloc")]
+impl WideFace {
+    pub(crate) fn corners(&self) -> Corners<'_> {
+        Corners {
+            vertices: &self.vertices,
+            vids: &self.vids,
+            eids: &self.eids,
+            fid: self.fid,
+        }
+    }
+}
+
+/// A face as clipping reads it, however many corners it has.
+#[cfg(feature = "alloc")]
+#[derive(Copy, Clone)]
+pub(crate) struct Corners<'a> {
+    vertices: &'a [Vector],
+    vids: &'a [PackedFeatureId],
+    eids: &'a [PackedFeatureId],
+    fid: PackedFeatureId,
+}
+
+/// The normal of a face, of any length. The first corners of a wide one may lie almost in line,
+/// so all of them count.
+#[cfg(feature = "alloc")]
+fn face_normal(vertices: &[Vector]) -> Vector {
+    if vertices.len() <= 4 {
+        return (vertices[2] - vertices[1]).cross(vertices[0] - vertices[1]);
+    }
+    vertices[1..]
+        .windows(2)
+        .map(|edge| (edge[0] - vertices[0]).cross(edge[1] - vertices[0]))
+        .fold(Vector::ZERO, |sum, triangle| sum + triangle)
 }
 
 impl From<Triangle> for PolygonalFeature {
@@ -73,6 +126,16 @@ impl PolygonalFeature {
         }
     }
 
+    #[cfg(feature = "alloc")]
+    pub(crate) fn corners(&self) -> Corners<'_> {
+        Corners {
+            vertices: &self.vertices[..self.num_vertices],
+            vids: &self.vids[..self.num_vertices],
+            eids: &self.eids[..self.num_vertices],
+            fid: self.fid,
+        }
+    }
+
     /// Computes all the contacts between two polygonal features.
     #[cfg(feature = "alloc")]
     pub fn contacts<ManifoldData, ContactData: Default + Copy>(
@@ -89,7 +152,14 @@ impl PolygonalFeature {
             (2, 2) => {
                 Self::contacts_edge_edge(pos12, feature1, sep_axis1, feature2, manifold, flipped)
             }
-            _ => Self::contacts_face_face(pos12, feature1, sep_axis1, feature2, manifold, flipped),
+            _ => Self::contacts_face_face(
+                pos12,
+                feature1.corners(),
+                sep_axis1,
+                feature2.corners(),
+                manifold,
+                flipped,
+            ),
         }
     }
 
@@ -196,11 +266,11 @@ impl PolygonalFeature {
     }
 
     #[cfg(feature = "alloc")]
-    fn contacts_face_face<ManifoldData, ContactData: Default + Copy>(
+    pub(crate) fn contacts_face_face<ManifoldData, ContactData: Default + Copy>(
         pos12: &Pose,
-        face1: &PolygonalFeature,
+        face1: Corners,
         sep_axis1: Vector,
-        face2: &PolygonalFeature,
+        face2: Corners,
         manifold: &mut ContactManifold<ManifoldData, ContactData>,
         flipped: bool,
     ) {
@@ -209,49 +279,27 @@ impl PolygonalFeature {
         // and contains the origin (this is numerically OK because
         // we are not working in world-space here).
         let basis = sep_axis1.orthonormal_basis();
-        let projected_face1 = [
-            Vector2::new(
-                face1.vertices[0].dot(basis[0]),
-                face1.vertices[0].dot(basis[1]),
-            ),
-            Vector2::new(
-                face1.vertices[1].dot(basis[0]),
-                face1.vertices[1].dot(basis[1]),
-            ),
-            Vector2::new(
-                face1.vertices[2].dot(basis[0]),
-                face1.vertices[2].dot(basis[1]),
-            ),
-            Vector2::new(
-                face1.vertices[3].dot(basis[0]),
-                face1.vertices[3].dot(basis[1]),
-            ),
-        ];
-
-        let vertices2_1 = [
-            pos12 * face2.vertices[0],
-            pos12 * face2.vertices[1],
-            pos12 * face2.vertices[2],
-            pos12 * face2.vertices[3],
-        ];
-        let projected_face2 = [
-            Vector2::new(vertices2_1[0].dot(basis[0]), vertices2_1[0].dot(basis[1])),
-            Vector2::new(vertices2_1[1].dot(basis[0]), vertices2_1[1].dot(basis[1])),
-            Vector2::new(vertices2_1[2].dot(basis[0]), vertices2_1[2].dot(basis[1])),
-            Vector2::new(vertices2_1[3].dot(basis[0]), vertices2_1[3].dot(basis[1])),
-        ];
+        let project = |vertex: &Vector| Vector2::new(vertex.dot(basis[0]), vertex.dot(basis[1]));
+        let num_vertices1 = face1.vertices.len();
+        let num_vertices2 = face2.vertices.len();
+        let projected_face1: SmallVec<[Vector2; 4]> = face1.vertices.iter().map(project).collect();
+        let vertices2_1: SmallVec<[Vector; 4]> = face2
+            .vertices
+            .iter()
+            .map(|vertex| pos12 * *vertex)
+            .collect();
+        let projected_face2: SmallVec<[Vector2; 4]> = vertices2_1.iter().map(project).collect();
 
         // Also find all the vertices located inside of the other projected face.
-        if face2.num_vertices > 2 {
-            let normal2_1 =
-                (vertices2_1[2] - vertices2_1[1]).cross(vertices2_1[0] - vertices2_1[1]);
+        if num_vertices2 > 2 {
+            let normal2_1 = face_normal(&vertices2_1);
             let denom = normal2_1.dot(sep_axis1);
 
             if !relative_eq!(denom, 0.0) {
-                let last_index2 = face2.num_vertices - 1;
+                let last_index2 = num_vertices2 - 1;
 
                 #[allow(clippy::needless_range_loop)] // Would make it much more verbose.
-                'point_loop1: for i in 0..face1.num_vertices {
+                'point_loop1: for i in 0..num_vertices1 {
                     let p1 = projected_face1[i];
 
                     let mut sign = (projected_face2[0] - projected_face2[last_index2])
@@ -286,14 +334,13 @@ impl PolygonalFeature {
             }
         }
 
-        if face1.num_vertices > 2 {
-            let normal1 = (face1.vertices[2] - face1.vertices[1])
-                .cross(face1.vertices[0] - face1.vertices[1]);
+        if num_vertices1 > 2 {
+            let normal1 = face_normal(face1.vertices);
 
             let denom = -normal1.dot(sep_axis1);
             if !relative_eq!(denom, 0.0) {
-                let last_index1 = face1.num_vertices - 1;
-                'point_loop2: for i in 0..face2.num_vertices {
+                let last_index1 = num_vertices1 - 1;
+                'point_loop2: for i in 0..num_vertices2 {
                     let p2 = projected_face2[i];
 
                     let mut sign = (projected_face1[0] - projected_face1[last_index1])
@@ -330,25 +377,17 @@ impl PolygonalFeature {
 
         // Now we have to compute the intersection between all pairs of
         // edges from the face 1 and from the face2.
-        for j in 0..face2.num_vertices {
-            let projected_edge2 = [
-                projected_face2[j],
-                projected_face2[(j + 1) % face2.num_vertices],
-            ];
+        for j in 0..num_vertices2 {
+            let projected_edge2 = [projected_face2[j], projected_face2[(j + 1) % num_vertices2]];
 
-            for i in 0..face1.num_vertices {
-                let projected_edge1 = [
-                    projected_face1[i],
-                    projected_face1[(i + 1) % face1.num_vertices],
-                ];
+            for i in 0..num_vertices1 {
+                let projected_edge1 =
+                    [projected_face1[i], projected_face1[(i + 1) % num_vertices1]];
                 if let Some(bcoords) = closest_points_line2d(projected_edge1, projected_edge2) {
                     if bcoords.0 > 0.0 && bcoords.0 < 1.0 && bcoords.1 > 0.0 && bcoords.1 < 1.0 {
                         // Found a contact between the two edges.
-                        let edge1 = (
-                            face1.vertices[i],
-                            face1.vertices[(i + 1) % face1.num_vertices],
-                        );
-                        let edge2 = (vertices2_1[j], vertices2_1[(j + 1) % face2.num_vertices]);
+                        let edge1 = (face1.vertices[i], face1.vertices[(i + 1) % num_vertices1]);
+                        let edge2 = (vertices2_1[j], vertices2_1[(j + 1) % num_vertices2]);
                         let local_p1 = edge1.0 * (1.0 - bcoords.0) + edge1.1 * bcoords.0;
                         let local_p2_1 = edge2.0 * (1.0 - bcoords.1) + edge2.1 * bcoords.1;
                         let dist = (local_p2_1 - local_p1).dot(sep_axis1);

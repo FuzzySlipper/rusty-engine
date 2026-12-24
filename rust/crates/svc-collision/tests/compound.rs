@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use rapier3d_f64::prelude::{Rotation, Vector};
+
 use svc_collision::{
     submerged, DynamicsBodyId, DynamicsBodyInput, DynamicsCompound, DynamicsConvex, DynamicsPart,
     DynamicsRayFilter, DynamicsShape, DynamicsSolver, DynamicsWaterPlane, DynamicsWind,
@@ -233,8 +235,8 @@ fn a_part_floats_wherever_it_is_placed() {
     }
 }
 
-fn rotation([x, y, z, w]: [f64; 4]) -> rapier3d_f64::prelude::Rotation {
-    rapier3d_f64::prelude::Rotation::from_xyzw(x, y, z, w)
+fn rotation([x, y, z, w]: [f64; 4]) -> Rotation {
+    Rotation::from_xyzw(x, y, z, w)
 }
 
 /// What is hollow is hollow: a ball dropped into a tray lies on its floor,
@@ -270,8 +272,7 @@ fn a_ball_lies_in_a_tray_made_of_boxes() {
         }
         let ball = solver.body(DynamicsBodyId(ball_id)).unwrap();
         // Against the floor and both walls of the corner, in the tray's space.
-        let local =
-            rotation(tipped).inverse() * rapier3d_f64::prelude::Vector::from(ball.translation);
+        let local = rotation(tipped).inverse() * Vector::from(ball.translation);
         assert!(close(local.to_array(), [0.8, 0.3, 0.8], 0.02), "{local:?}");
         let [contact] = solver.contacts() else {
             panic!("{:?}", solver.contacts());
@@ -405,4 +406,53 @@ fn a_shape_without_a_number_is_refused() {
     let turned = compound(vec![part(cuboid([-1.0, 1.0, 1.0]), [0.0; 3])]);
     let perceived = solver.insert_body(body(1, turned, 1.0, [0.0; 3])).unwrap();
     assert!(perceived.is_some());
+}
+
+/// A hull's flat face may have any number of corners, and holds things level
+/// all over it. Contacts once knew the first four only: elsewhere on the face
+/// a body stood on one point and crept, on this floor 7 cm in half a minute.
+#[test]
+fn a_face_with_many_corners_holds_things_where_they_stand() {
+    // A ship's floor, long and pointed: its flat faces have 26 corners.
+    let floor: Vec<[f64; 3]> = (0..=12)
+        .flat_map(|station| {
+            let along = f64::from(station) / 6.0 - 1.0;
+            let side = 2.5 * (1.0 - 0.8 * along * along);
+            [-0.2, 0.0]
+                .into_iter()
+                .flat_map(move |y| [-side, side].into_iter().map(move |x| [x, y, along * 15.0]))
+        })
+        .collect();
+    let floor = DynamicsShape::Convex(Arc::new(DynamicsConvex::of(&floor).unwrap()));
+    let heel = Rotation::from_axis_angle(Vector::Z, 0.5f64.to_radians());
+    let half_height = 0.5;
+    let barrel = DynamicsShape::CylinderY {
+        half_height,
+        radius: 0.33,
+    };
+    let places = [[0.0, 0.0], [-1.3, 5.2], [1.0, -4.0], [0.2, 13.0]];
+    for shape in [cuboid([0.3, half_height, 0.3]), barrel] {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let mut ground = body(1, floor.clone(), 1000.0, [0.0; 3]);
+        ground.rotation = heel.to_array();
+        solver.insert_body(ground).unwrap();
+        solver
+            .set_body_kinematic(DynamicsBodyId(1), Some(([0.0; 3], heel.to_array())))
+            .unwrap();
+        for (index, [x, z]) in places.into_iter().enumerate() {
+            let at = heel * Vector::new(x, half_height, z);
+            let mut standing = body(2 + index as u64, shape.clone(), 90.0, at.to_array());
+            standing.rotation = heel.to_array();
+            solver.insert_body(standing).unwrap();
+        }
+        for _ in 0..600 {
+            solver.step(TICK, 1, &[]).unwrap();
+        }
+        for (index, [x, z]) in places.into_iter().enumerate() {
+            let now = solver.body(DynamicsBodyId(2 + index as u64)).unwrap();
+            let now = heel.inverse() * Vector::from_array(now.translation);
+            let crept = now.distance(Vector::new(x, half_height, z));
+            assert!(crept < 0.002, "{shape:?} at {x}, {z} crept {crept} m");
+        }
+    }
 }
