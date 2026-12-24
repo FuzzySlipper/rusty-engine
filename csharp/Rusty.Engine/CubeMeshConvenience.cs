@@ -8,8 +8,8 @@ public readonly partial record struct CubeMeshRequest
     /// A mesh of <paramref name="Size"/> cells, <paramref name="CellSize"/> metres wide, filled from
     /// <paramref name="MaterialSlots"/> (x fastest, then y, then z; 0 is empty), whose origin lies at
     /// the grid point <paramref name="Foot"/>. It is drawn as a voxel body of the same cells in the
-    /// same materials is. Use <c>with</c> for corner shade, cell states, face materials, or the
-    /// lighter mesh of a wider <see cref="Step"/>.
+    /// same materials is. Use <c>with</c> for corner shade, cell states, face materials, the
+    /// lighter mesh of a wider <see cref="Step"/>, or a mesh made on a worker (<see cref="Deferred"/>).
     /// </summary>
     public CubeMeshRequest(VoxelBodyCell Size, double CellSize, VoxelBodyCell Foot,
         ReadOnlyMemory<uint> MaterialSlots, ReadOnlyMemory<VoxelSceneMaterialBinding> Materials)

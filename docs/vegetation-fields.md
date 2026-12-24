@@ -436,7 +436,7 @@ same cells.
 
 ```csharp
 CubeMeshRequest tree = new CubeMeshRequest(size, CellSize: 0.125, foot, cells, materials)
-    with { CornerOcclusion = 0.42f };
+    with { CornerOcclusion = 0.42f, Deferred = true };
 MeshResource near = engine.Graphics.CreateCubeMesh(tree);
 MeshResource middle = engine.Graphics.CreateCubeMesh(tree with { Step = 2 });
 MeshResource far = engine.Graphics.CreateCubeMesh(tree with { Step = 4 });
@@ -462,8 +462,12 @@ engine.Vegetation.SetLayerDetail(new(field, Oak,
 - **Cost.** A face that shows takes 8 bytes, once for all copies. So wider steps
   cost next to nothing, and for a few thousand trees they are the better far level:
   [cards](#levels-of-detail-and-thinning) of one kind take as much memory as
-  the meshes of hundreds. The call makes the mesh before it returns; make it while
-  loading.
+  the meshes of hundreds.
+- **`Deferred`** copies the cells in the call and makes the mesh on a worker. It joins the
+  call's [preparation batch](csharp-product-project.md#deferred-textures-and-meshes), and
+  what draws it draws once it is in. A box without a solid cell, or a slot that shows
+  without a material, is a warning then and draws nothing. Without `Deferred` the mesh is
+  made in the call, which throws for these.
 - **Wind.** Give bark and leaves the same `WindBend`, about 0.03, and neither bow nor
   flutter: the whole tree leans, its cubes stay square and nothing opens between them.
   Leaves that lean by themselves part from their branches. `WindFlutter` bends every

@@ -517,7 +517,7 @@ fn wood(gpu: &Gpu, case: &Case, drawn: Drawn, wood: Wood, copies: usize) -> Vec<
                     texture_origin: [0; 3],
                     doublings,
                 };
-                let mesh = cube_mesh(cells, &look, |id| materials.get(id));
+                let mesh = cube_mesh(cells, &look, |id| materials.get(id)?.voxel_tile_period());
                 let mesh = mesh.unwrap().unwrap();
                 mesh.payload.validate().unwrap();
                 let asset = format!("mesh/tree-{doublings}");

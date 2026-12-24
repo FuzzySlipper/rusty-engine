@@ -55,10 +55,9 @@ impl MeshMakings {
     }
 }
 
-/// What a mesh being made is until then: one triangle of no size, within the
-/// bounds of what it is made of.
-fn stand_in(source: &MeshPayloadDescriptor) -> MeshPayloadDescriptor {
-    let bounds = source.bounds;
+/// What a mesh being made is until then: one triangle of no size, within
+/// `bounds`, drawn with `slot`.
+pub(super) fn stand_in(bounds: MeshBoundsDescriptor, slot: Option<u16>) -> MeshPayloadDescriptor {
     let middle: [f32; 3] = std::array::from_fn(|axis| (bounds.min[axis] + bounds.max[axis]) * 0.5);
     let attribute = |name| MeshAttribute {
         name,
@@ -77,11 +76,11 @@ fn stand_in(source: &MeshPayloadDescriptor) -> MeshPayloadDescriptor {
                 attribute(MeshAttributeName::Normal),
             ],
         },
-        groups: (source.groups.first())
-            .map(|group| MeshGroupDescriptor {
+        groups: slot
+            .map(|material_slot| MeshGroupDescriptor {
+                material_slot,
                 start: 0,
                 count: 3,
-                ..*group
             })
             .into_iter()
             .collect(),
@@ -130,52 +129,67 @@ impl RuntimeAppearanceBridge {
             collision: MeshCollisionPolicy::VisualOnly,
             deferred,
         };
-        let (definition, making) = if deferred {
-            let made = Made::default();
-            let definition = made_of(&origin.definition, stand_in(&origin.definition.payload));
-            let (worker, from) = (Arc::clone(&made), origin.source());
-            std::thread::Builder::new()
-                .name("rusty-mesh-made".to_owned())
-                .spawn(move || {
-                    crate::worker_priority::below_normal();
-                    let work = || {
-                        let from = from.whole().map_err(|error| error.detail().to_owned())?;
-                        Ok(Arc::new(made_of(&from, make(&from.payload)?)))
-                    };
-                    let mesh = catch_unwind(AssertUnwindSafe(work))
-                        .unwrap_or_else(|_| Err("the worker making the mesh panicked".to_owned()));
-                    let _ = worker.set(mesh);
-                })
-                .map_err(|error| refused(format!("no worker thread to make the mesh: {error}")))?;
-            (definition, Some(made))
-        } else {
-            let from = origin.source().whole()?;
-            let payload = make(&from.payload).map_err(refused)?;
-            (made_of(&from, payload), None)
-        };
-        let bound = BoundGeneratedMesh {
-            handle,
-            next: handle + 1,
-            definition,
-            material_handles: origin.material_handles.clone(),
-        };
-        let definition = meshes.insert(bound);
-        if let Some(mesh) = meshes.resources.get_mut(&handle) {
-            mesh.made = making.clone();
-        }
-        self.call.state.project_static_mesh(definition);
+        let material_handles = origin.material_handles.clone();
         if deferred {
-            defer_publication(self)?;
-        }
-        if let Some(made) = making {
-            let batch = self.preparation_batch();
-            self.mesh_makings.making.push(Making {
-                mesh: handle,
-                batch,
-                made,
+            let source = &origin.definition.payload;
+            let slot = source.groups.first().map(|group| group.material_slot);
+            let bound = BoundGeneratedMesh {
+                handle,
+                next: handle + 1,
+                definition: made_of(&origin.definition, stand_in(source.bounds, slot)),
+                material_handles,
+            };
+            let from = origin.source();
+            return self.make_on_worker(bound, move || {
+                let from = from.whole().map_err(|error| error.detail().to_owned())?;
+                let payload = make(&from.payload)?;
+                Ok(made_of(&from, payload))
             });
         }
+        let from = origin.source().whole()?;
+        let payload = make(&from.payload).map_err(refused)?;
+        let definition = meshes.insert(BoundGeneratedMesh {
+            handle,
+            next: handle + 1,
+            definition: made_of(&from, payload),
+            material_handles,
+        });
+        self.call.state.project_static_mesh(definition);
         Ok(NativeMeshResourceHandle { value: handle })
+    }
+
+    /// Takes in `bound`, a [`stand_in`], and has a worker `make` the mesh
+    /// that takes its place, for this call's preparation batch.
+    pub(super) fn make_on_worker(
+        &mut self,
+        bound: BoundGeneratedMesh,
+        make: impl FnOnce() -> Result<StaticMeshAsset, String> + Send + 'static,
+    ) -> Result<NativeMeshResourceHandle, CsharpEngineServicesError> {
+        let made = Made::default();
+        let worker = Arc::clone(&made);
+        std::thread::Builder::new()
+            .name("rusty-mesh-made".to_owned())
+            .spawn(move || {
+                crate::worker_priority::below_normal();
+                let mesh = catch_unwind(AssertUnwindSafe(|| make().map(Arc::new)))
+                    .unwrap_or_else(|_| Err("the worker making the mesh panicked".to_owned()));
+                let _ = worker.set(mesh);
+            })
+            .map_err(|error| {
+                let message = format!("no worker thread to make the mesh: {error}");
+                CsharpEngineServicesError::new("CSHARP_MESH_MADE", message)
+            })?;
+        let mesh = bound.handle;
+        let meshes = &mut self.call.state.generated_meshes;
+        let definition = meshes.insert(bound);
+        if let Some(held) = meshes.resources.get_mut(&mesh) {
+            held.made = Some(Arc::clone(&made));
+        }
+        self.call.state.project_static_mesh(definition);
+        defer_publication(self)?;
+        let batch = self.preparation_batch();
+        self.mesh_makings.making.push(Making { mesh, batch, made });
+        Ok(NativeMeshResourceHandle { value: mesh })
     }
 
     /// Takes in the deferred meshes made since the last call, without

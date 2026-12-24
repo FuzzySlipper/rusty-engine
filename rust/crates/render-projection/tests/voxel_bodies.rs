@@ -569,7 +569,7 @@ fn a_cube_mesh_is_what_a_body_of_its_cells_draws() {
             texture_origin: body.texture_origin().to_array(),
             doublings: 0,
         };
-        let mesh = cube_mesh(cells, &look, |id| materials.get(id));
+        let mesh = cube_mesh(cells, &look, |id| materials.get(id)?.voxel_tile_period());
         let mesh = mesh.unwrap().unwrap();
         mesh.payload.validate().unwrap();
         assert!(mesh.unbound.is_empty());
@@ -596,7 +596,7 @@ fn a_cube_mesh_is_what_a_body_of_its_cells_draws() {
         texture_origin: [0; 3],
         doublings: 0,
     };
-    let mesh = cube_mesh(cells, &look, |id| materials.get(id)).unwrap();
+    let mesh = cube_mesh(cells, &look, |id| materials.get(id)?.voxel_tile_period()).unwrap();
     assert_eq!(mesh.unwrap().unbound, [3]);
 }
 
@@ -626,7 +626,7 @@ fn a_cube_mesh_of_wider_cubes_stands_where_the_finer_one_does() {
             texture_origin: [100, 0, 0],
             doublings,
         };
-        let mesh = cube_mesh(cells, &look(), |id| materials.get(id));
+        let mesh = cube_mesh(cells, &look(), |id| materials.get(id)?.voxel_tile_period());
         let mesh = mesh.unwrap().unwrap().payload;
         mesh.validate().unwrap();
         let wide = 0.25 * f32::from(1_u8 << doublings);

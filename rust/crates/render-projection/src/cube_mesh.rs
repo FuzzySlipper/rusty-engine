@@ -3,11 +3,11 @@
 //! ([`crate::VoxelBodyDrawings`]), whole, so a copy that breaks can become
 //! that body without a visible change.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use core_space::ChunkDims;
 use core_voxel::VoxelValue;
-use render_model::{MeshMaterialSlot, MeshPayloadDescriptor, RenderMaterialDescriptor};
+use render_model::{MeshMaterialSlot, MeshPayloadDescriptor};
 use svc_mesh::{coarser_grid, mesh_cube_grid, MeshError, MeshGroup, SurfaceMeshOptions, VoxelMesh};
 use svc_volume::VoxelChunk;
 
@@ -73,14 +73,28 @@ pub struct CubeMesh {
     pub unbound: Vec<u16>,
 }
 
+/// The material slots the meshes of a look draw with, whatever their cells
+/// show: the look's own, then one for each other material its faces have.
+pub fn cube_mesh_slots(look: &VoxelBodyLook) -> Vec<MeshMaterialSlot> {
+    let slot = |(slot, material): (u16, &String)| MeshMaterialSlot {
+        slot,
+        material: material.clone(),
+    };
+    let last = look.materials.keys().max().copied();
+    let after = last.map_or(0, |last| last.saturating_add(1));
+    let faces: BTreeSet<_> = look.face_materials.values().collect();
+    let own = look.materials.iter().map(|(at, material)| (*at, material));
+    own.chain((after..).zip(faces)).map(slot).collect()
+}
+
 /// The mesh of `cells` with a look's materials, corner shade and see-through
-/// slots; `None` when no cell shows a face. A group that draws with its
-/// slot's own material has that slot; those of face materials follow after
-/// the look's last.
-pub fn cube_mesh<'m>(
+/// slots; `None` when no cell shows a face. Its slots are those of
+/// [`cube_mesh_slots`] it shows. `period` is how many cells a material's
+/// pictures repeat after (`RenderMaterialDescriptor::voxel_tile_period`).
+pub fn cube_mesh(
     cells: CubeMeshCells<'_>,
     look: &VoxelBodyLook,
-    material: impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
+    period: impl Fn(&str) -> Option<f64>,
 ) -> Result<Option<CubeMesh>, MeshError> {
     let options = SurfaceMeshOptions {
         vertex_occlusion: look.corner_occlusion,
@@ -107,7 +121,9 @@ pub fn cube_mesh<'m>(
     mesh.shape.tile_scale = wide;
     let origin =
         std::array::from_fn(|axis| texture_origin[axis] + mesh.origin[axis] * i64::from(wide));
-    let mut slots = BTreeMap::new();
+    let slots = cube_mesh_slots(look);
+    let (own_slots, face_slots) = slots.split_at(look.materials.len());
+    let mut shown = BTreeSet::new();
     let mut unbound = Vec::new();
     let mut slot = |group: &MeshGroup| {
         let own = group.material_slot;
@@ -116,31 +132,26 @@ pub fn cube_mesh<'m>(
             unbound.push(own);
             return own;
         };
-        let slot = if look.materials.get(&own).is_some_and(|base| base == id) {
-            own
-        } else {
-            let taken = slots.iter().find(|(_, known)| *known == id);
-            let taken = taken.filter(|(slot, _)| !look.materials.contains_key(*slot));
-            taken.map(|(slot, _)| *slot).unwrap_or_else(|| {
-                let last = slots.keys().chain(look.materials.keys()).max();
-                last.map_or(0, |last| last.saturating_add(1))
-            })
-        };
-        slots.insert(slot, id.to_owned());
-        slot
+        let is_own = |bound: &&MeshMaterialSlot| bound.slot == own && bound.material == id;
+        let bound = (own_slots.iter().find(is_own))
+            .or_else(|| face_slots.iter().find(|bound| bound.material == id))
+            .expect("a slot for each of the look's materials");
+        shown.insert(bound.slot);
+        bound.slot
     };
     let drawn: Vec<u16> = mesh.groups.iter().map(&mut slot).collect();
     unbound.dedup();
-    let period = |(slot, id): (&u16, &String)| Some((*slot, material(id)?.voxel_tile_period()?));
-    let periods: Periods = slots.iter().filter_map(period).collect();
+    let materials: Vec<_> = (slots.into_iter())
+        .filter(|bound| shown.contains(&bound.slot))
+        .collect();
+    let periods: Periods = (materials.iter())
+        .filter_map(|bound| Some((bound.slot, period(&bound.material)?)))
+        .collect();
     let mesh = VoxelMesh::Cubes(Box::new(mesh));
     let payload = voxel_payload(mesh, &drawn, (cells.cell_size, origin), &periods);
-    let materials = slots.into_iter();
     Ok(Some(CubeMesh {
         payload,
-        materials: materials
-            .map(|(slot, material)| MeshMaterialSlot { slot, material })
-            .collect(),
+        materials,
         unbound,
     }))
 }

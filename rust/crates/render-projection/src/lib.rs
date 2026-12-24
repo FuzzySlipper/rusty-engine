@@ -19,7 +19,7 @@ mod voxel_volume;
 mod water_surface;
 
 pub use appearance::*;
-pub use cube_mesh::{cube_mesh, CubeMesh, CubeMeshCells};
+pub use cube_mesh::{cube_mesh, cube_mesh_slots, CubeMesh, CubeMeshCells};
 pub use heightfield::*;
 pub use material::*;
 pub use resource_list::*;

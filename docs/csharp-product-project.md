@@ -819,9 +819,10 @@ A deferred texture or mesh is published when the call that opens it ends, so
 preparation starts then, whether or not anything samples or shows it yet. A
 product can open a location's resources ahead of building it.
 
-`Graphics.CreateFoliageMesh` with `Deferred` makes the lighter mesh itself on
-a worker, then uploads it like these
-([lighter meshes](vegetation-fields.md#lighter-meshes)).
+`Graphics.CreateFoliageMesh` and `Graphics.CreateCubeMesh` with `Deferred` make
+the mesh itself on a worker, then upload it like these
+([lighter meshes](vegetation-fields.md#lighter-meshes),
+[trees of cubes](vegetation-fields.md#trees-of-cubes)).
 
 A product shader is always compiled this way, with no flag: a call that
 creates or updates a material shaded by one joins a batch, and the renderer

@@ -3,9 +3,10 @@
 
 use core_space::{ChunkDims, GridId};
 use csharp_engine_abi::{NativeCubeMeshRequest, NativeMaterialHandle};
-use render_projection::{cube_mesh, CubeMeshCells, VoxelBodyLook};
+use render_projection::{cube_mesh, cube_mesh_slots, CubeMeshCells, VoxelBodyLook};
 use svc_volume::VoxelChunk;
 
+use super::made_meshes::stand_in;
 use super::*;
 use crate::{voxel_bodies::value, voxel_scene_presentation::material_bindings};
 
@@ -14,6 +15,80 @@ const MOST_CELLS_AS_ONE: u32 = 8;
 
 fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_CUBE_MESH", message)
+}
+
+/// What a cube mesh is made with, beside its cells.
+struct CubeWork {
+    asset: String,
+    dims: ChunkDims,
+    cell_size: f64,
+    foot: [u32; 3],
+    texture_origin: [i64; 3],
+    doublings: u32,
+    look: VoxelBodyLook,
+    /// How many cells the pictures of the look's materials repeat after.
+    periods: BTreeMap<String, f64>,
+    deferred: bool,
+}
+
+impl CubeWork {
+    /// The mesh of the cells of these slots and states: in the call, or on a
+    /// worker.
+    fn mesh(&self, slots: &[u32], states: &[u32]) -> Result<StaticMeshAsset, String> {
+        let values = (slots.iter().enumerate())
+            .map(|(index, &slot)| value(slot, states.get(index).copied().unwrap_or(0)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.detail().to_owned())?;
+        let cells = VoxelChunk::from_values(GridId::new(0), self.dims, &values)
+            .expect("a value for each of its cells");
+        let cells = CubeMeshCells {
+            cells: &cells,
+            cell_size: self.cell_size,
+            foot: self.foot,
+            texture_origin: self.texture_origin,
+            doublings: self.doublings,
+        };
+        let mesh = cube_mesh(cells, &self.look, |id| self.periods.get(id).copied())
+            .map_err(|error| format!("the cubes make no mesh: {error:?}"))?
+            .ok_or("a cube mesh has at least one solid cell")?;
+        if !mesh.unbound.is_empty() {
+            return Err(format!(
+                "no live material is bound to material slots {:?}",
+                mesh.unbound
+            ));
+        }
+        Ok(self.asset(mesh.payload, mesh.materials))
+    }
+
+    fn asset(
+        &self,
+        payload: MeshPayloadDescriptor,
+        material_slots: Vec<MeshMaterialSlot>,
+    ) -> StaticMeshAsset {
+        StaticMeshAsset {
+            asset: self.asset.clone(),
+            payload,
+            material_slots,
+            collision: MeshCollisionPolicy::VisualOnly,
+            deferred: self.deferred,
+        }
+    }
+
+    /// What the mesh is until a worker has made it: within its box of cells,
+    /// with every slot it can have.
+    fn stand_in(&self) -> StaticMeshAsset {
+        let size = self.dims.to_array();
+        let place = |cell: u32, axis: usize| {
+            ((f64::from(cell) - f64::from(self.foot[axis])) * self.cell_size) as f32
+        };
+        let bounds = MeshBoundsDescriptor {
+            min: std::array::from_fn(|axis| place(0, axis)),
+            max: std::array::from_fn(|axis| place(size[axis], axis)),
+        };
+        let slots = cube_mesh_slots(&self.look);
+        let first = slots.first().map(|bound| bound.slot);
+        self.asset(stand_in(bounds, first), slots)
+    }
 }
 
 unsafe fn create(
@@ -63,12 +138,6 @@ unsafe fn create(
             request.cell_size
         )));
     }
-    let values = (slots.iter().enumerate())
-        .map(|(index, &slot)| value(slot, states.get(index).copied().unwrap_or(0)))
-        .collect::<Result<Vec<_>, _>>()?;
-    let cells = VoxelChunk::from_values(GridId::new(0), dims, &values)
-        .expect("a value for each of its cells");
-
     let (materials, faces) = material_bindings(materials, faces)?;
     let state = &bridge.call.state;
     // The mesh holds the materials it draws with, by the ids it names.
@@ -92,44 +161,42 @@ unsafe fn create(
             .collect(),
         ..VoxelBodyLook::default()
     };
+    let period = |id: &String| {
+        let period = bridge.catalog_material(id)?.voxel_tile_period()?;
+        Some((id.clone(), period))
+    };
     let origin = request.texture_origin;
-    let cells = CubeMeshCells {
-        cells: &cells,
+    let handle = state.generated_meshes.next_resource;
+    let work = CubeWork {
+        asset: format!("mesh/runtime-{handle}"),
+        dims,
         cell_size: request.cell_size,
         foot: [request.foot.x, request.foot.y, request.foot.z],
         texture_origin: [origin.x, origin.y, origin.z],
         doublings: step.ilog2(),
+        periods: handles.keys().filter_map(period).collect(),
+        look,
+        deferred: request.deferred,
     };
-    let mesh = cube_mesh(cells, &look, |id| bridge.catalog_material(id))
-        .map_err(|error| refused(format!("the cubes make no mesh: {error:?}")))?
-        .ok_or_else(|| refused("a cube mesh has at least one solid cell"))?;
-    if !mesh.unbound.is_empty() {
-        return Err(refused(format!(
-            "no live material is bound to material slots {:?}",
-            mesh.unbound
-        )));
-    }
-    let meshes = &mut bridge.call.state.generated_meshes;
-    let handle = meshes.next_resource;
-    let bound = BoundGeneratedMesh {
+    let bound = |definition: StaticMeshAsset| BoundGeneratedMesh {
         handle,
         next: handle + 1,
-        material_handles: (mesh.materials.iter())
+        material_handles: (definition.material_slots.iter())
             .map(|slot| handles[&slot.material])
             .collect(),
-        definition: StaticMeshAsset {
-            asset: format!("mesh/runtime-{handle}"),
-            payload: mesh.payload,
-            material_slots: mesh.materials,
-            collision: MeshCollisionPolicy::VisualOnly,
-            deferred: request.deferred,
-        },
+        definition,
     };
-    let definition = meshes.insert(bound);
-    bridge.call.state.project_static_mesh(definition);
     if request.deferred {
-        defer_publication(bridge)?;
+        // It holds every material it was given: which of them show is known
+        // once it is made.
+        let bound = bound(work.stand_in());
+        let (slots, states) = (slots.to_vec(), states.to_vec());
+        return bridge.make_on_worker(bound, move || work.mesh(&slots, &states));
     }
+    let bound = bound(work.mesh(slots, states).map_err(refused)?);
+    let state = &mut bridge.call.state;
+    let definition = state.generated_meshes.insert(bound);
+    state.project_static_mesh(definition);
     Ok(NativeMeshResourceHandle { value: handle })
 }
 

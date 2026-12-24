@@ -1158,8 +1158,10 @@ pub struct NativeFoliageMeshRequest {
 /// do, in the material that shows the most, and pictures keep their size.
 /// 1 (or 0) is the cells as they are.
 ///
-/// It is made within the call, for loading; `deferred` as
-/// `NativeMeshResourceCreateRequest::deferred`.
+/// It is made within the call, for tools and small things. `deferred` copies
+/// the cells and makes the mesh on a worker, as
+/// `NativeFoliageMeshRequest::deferred` does: no solid cell, or one that shows
+/// without a live material, is a warning then and no error.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeCubeMeshRequest {
