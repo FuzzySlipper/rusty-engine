@@ -189,10 +189,11 @@ with the distance from the caster; with MSAA the shadows are hard.
 [Volumetric fog](weather.md#volumetric-fog) sends a ray from each cell of its
 grid that has fog in it, timed within `volumetric-fog`, and a lit particle one
 from the middle of each quarter of a billboard, or from a cube's middle
-(`ray-particles`). Sprites, parts rigs, splat figures and
-[powder smoke](powder-smoke.md) send none: they take the sun as if nothing
-stood in its way. The other lights and the
-[backdrop](skies.md#the-backdrop) keep their shadow maps.
+(`ray-particles`). Each lit pixel of a sprite, a parts rig or a splat figure
+sends its own, as blended parts do (a figure on a pixel grid from the middle of
+the pixel's block), and so do the cells of [powder smoke](powder-smoke.md) and
+the ground seen through it. A rig placed in the viewport sends none. The other
+lights and the [backdrop](skies.md#the-backdrop) keep their shadow maps.
 
 The rays meet what the cascades would draw, from the renderer's
 [ray scene](performance.md#renderer-statistics): the scene layer's shown
@@ -256,14 +257,14 @@ Each light has one owner in the picture:
   glowing part with a size. A lamp may stand in its own lantern or flame, by
   the same rule as in a shadow map, and here scatter copies follow it too.
 - **What keeps shadow maps:** rays light only opaque surfaces. Blended
-  materials, sprites, splats, the sea and volumetric fog still read maps. So do
-  opaque surfaces of an ambient light's
+  materials, sprites, splats, lit particles, the sea, volumetric fog and powder
+  smoke still read maps. So do opaque surfaces of an ambient light's
   [sky](#dark-caves-an-ambient-lights-sky), unless global illumination draws,
   and wetness, snow and precipitation always. A layer that none of them can read
   is not rendered, and without any the atlas is not held; `readers` says what
   keeps the rest.
-- **With `RayTracedShadows` too**, a blended part traces its own sun shadow,
-  and the sun's cascades are drawn only for what else reads them.
+- **With `RayTracedShadows` too**, they trace their own sun shadows, and the
+  sun's cascades are not drawn.
 - **Until it is ready** (the ray scene's first build) the shadow maps draw, as
   they do once the setting is off. A mesh stops no ray until its structure is
   built, about a million triangles a frame, so a scene that brings more at once

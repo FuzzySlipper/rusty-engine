@@ -7,6 +7,11 @@
 #import rusty::types::PI
 #import rusty::view::{frame, lights}
 #import rusty::lighting::{light_reaching, sky_reaching, probe_light}
+#ifdef RAY_TRACE
+#import rusty::lighting::traced_sun
+#import rusty::types::RAY_SUN
+#import rusty::ray::{ray_clear, ray_lift, RAY_FAR}
+#endif
 #import rusty::depth::depth_empty
 #import rusty::fog_reach::fogged_premultiplied_at
 #ifdef FOG_APART
@@ -192,6 +197,15 @@ fn shade_on(p: vec3<f32>) -> f32 {
         if taken < 0.01 {
             continue;
         }
+#ifdef RAY_TRACE
+        if u32(light.extra.w) == RAY_SUN {
+            // `p` is as far as a pixel beside its own shows the world, so it
+            // may lie under it by about half a pixel.
+            let away = distance(p, frame.camera.xyz);
+            let lift = ray_lift(away) + 4.0 * away * frame.time.y;
+            traced_sun = select(0.0, 1.0, ray_clear(p + way * lift, way, RAY_FAR));
+        }
+#endif
         var toward: vec3<f32>;
         let given = bright(light_reaching(light, p, &toward)) * max(way.y, 0.05);
         sun += given;

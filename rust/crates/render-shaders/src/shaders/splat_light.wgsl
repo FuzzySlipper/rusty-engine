@@ -10,6 +10,9 @@
 
 #import rusty::view::frame
 #import rusty::lighting::{standard_radiance, diffuse_wrap}
+#ifdef RAY_SHADOWS
+#import rusty::ray::ray_pixel
+#endif
 #import rusty::types::REACTIVE_OVERLAY
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::submerged::{submerged_surface, submerged_light_at}
@@ -38,10 +41,13 @@ fn world_normal(view: vec3<f32>) -> vec3<f32> {
     ));
 }
 
-// `color` (linear, the baked colour as albedo) lit at `position` facing
-// `normal`, kept at least the floor's share of itself.
-fn lit(color: vec3<f32>, normal: vec3<f32>, position: vec3<f32>, material: vec3<f32>) -> vec3<f32> {
+// `color` (linear, the baked colour as albedo) lit at `position`, seen at
+// `pixel`, facing `normal`, kept at least the floor's share of itself.
+fn lit(pixel: vec2<i32>, color: vec3<f32>, normal: vec3<f32>, position: vec3<f32>, material: vec3<f32>) -> vec3<f32> {
     diffuse_wrap = grid.cutoff.w;
+#ifdef RAY_SHADOWS
+    ray_pixel = vec2<u32>(pixel);
+#endif
     let radiance = standard_radiance(color, normal, position, material.y, material.z, material.x);
     return max(radiance, color * grid.cutoff.y);
 }
@@ -58,7 +64,7 @@ fn lit_composite(position: vec4<f32>) -> vec4<f32> {
     let depth = textureLoad(surface_layer, pixel, 0).x / layered.a;
     let normal = world_normal(facing_normal(normal_at(pixel) / layered.a));
     let material = clamp(material_at(pixel) / layered.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    let color = lit(srgb_to_linear(display), normal, world_at(position.xy, depth), material);
+    let color = lit(pixel, srgb_to_linear(display), normal, world_at(position.xy, depth), material);
     return vec4<f32>(color * layered.a, layered.a) * layer_opacity();
 }
 
@@ -137,7 +143,7 @@ fn lit_block(position: vec4<f32>) -> Block {
     let centre = vec2<f32>(sums.corner) + 0.5 * f32(grid.block.z);
     let normal = world_normal(facing_normal(sums.normal / sums.color.a));
     let material = clamp(sums.material / sums.color.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    let color = lit(srgb_to_linear(display), normal, world_at(centre, depth), material);
+    let color = lit(sums.corner, srgb_to_linear(display), normal, world_at(centre, depth), material);
     return Block(snapped(linear_to_srgb(color), color), depth);
 }
 

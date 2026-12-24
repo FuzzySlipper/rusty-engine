@@ -5,6 +5,9 @@
 
 #import rusty::view::{frame, world_fade, mask_coverage, wind_lean, upright_facing, shadow_views}
 #import rusty::lighting::{standard_radiance, irradiance_round, traced_sun}
+#ifdef RAY_SHADOWS
+#import rusty::ray::ray_pixel
+#endif
 #import rusty::types::PI
 #import rusty::finish::finish
 #import rusty::fog_reach::{fogged, fogged_added, fogged_premultiplied, fogged_multiplied}
@@ -240,6 +243,7 @@ fn gl_dpdy2(value: vec2<f32>) -> vec2<f32> {
 // still uniform: its place's and its frame's screen derivatives, and its
 // detail texture.
 struct SpriteSurface {
+    pixel: vec2<u32>,
     world_position: vec3<f32>,
     // Toward the side the fragment is seen from: `face` (1 at the front, -1
     // at the back) times the drawn normal.
@@ -257,8 +261,9 @@ struct SpriteSurface {
     geometry_roughness: f32,
 };
 
-fn sprite_surface(world_position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, cell: vec2<f32>, front: bool) -> SpriteSurface {
+fn sprite_surface(clip: vec4<f32>, world_position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, cell: vec2<f32>, front: bool) -> SpriteSurface {
     var surface: SpriteSurface;
+    surface.pixel = vec2<u32>(clip.xy);
     surface.world_position = world_position;
     surface.cell = cell;
     surface.q0 = dpdx(world_position);
@@ -321,6 +326,9 @@ fn lit_sprite(surface: SpriteSurface, params: vec4<f32>, color: vec4<f32>, emitt
         normal = normalize(abs(determinant) * normal - direction);
     }
     let roughness = min(SPRITE_ROUGHNESS + surface.geometry_roughness, 1.0);
+#ifdef RAY_SHADOWS
+    ray_pixel = surface.pixel;
+#endif
     return finish(
         vec4<f32>(standard_radiance(color.rgb, normal, surface.world_position, roughness, 0.0, 1.0) + emitted, color.a),
         surface.world_position,
@@ -333,7 +341,7 @@ fn shaded_sprite(drawn: SpriteOut, front: bool, masked: bool) -> vec4<f32> {
     in.uv.x += sign(in.sway.y) * shift;
     in.cell.x += shift / max(abs(in.sway.y), 1e-6);
     // Derivatives and samples first: they need uniform control flow.
-    let surface = sprite_surface(in.world_position, in.normal, in.uv, in.cell, front);
+    let surface = sprite_surface(in.clip, in.world_position, in.normal, in.uv, in.cell, front);
     let texel = textureSample(sprite_color, sprite_color_sampler, in.uv);
     // An HDR tint (above 1) brightens unclamped.
     let tinted = mix(vec3<f32>(1.0), in.tint.rgb, textureSample(sprite_tint_mask, sprite_tint_mask_sampler, in.uv).a);
@@ -578,7 +586,7 @@ fn shaded_parts_rig(in: PartsRigOut, masked: bool) -> vec4<f32> {
     // mirrored view's turn over with it.
     let toward_eye = cross(dpdx(in.world_position), gl_dpdy3(in.world_position));
     let facing = dot(toward_eye, in.normal) >= 0.0;
-    var surface = sprite_surface(in.world_position, in.normal, in.uv, cell, facing);
+    var surface = sprite_surface(in.clip, in.world_position, in.normal, in.uv, cell, facing);
     let flags = u32(in.dark.a * 255.0 + 0.5);
     // Authored normals from a page without a normal map: flat.
     if (flags & 2u) == 0u && u32(in.params.x + 0.5) == 2u {

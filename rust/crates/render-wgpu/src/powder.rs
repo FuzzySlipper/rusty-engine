@@ -91,6 +91,8 @@ pub(crate) struct SmokeView<'a> {
     pub samples: u32,
     /// The world's depth, for group 2.
     pub depth: &'a wgpu::BindGroup,
+    /// The ray scene, for group 4, where rays trace the sun (`ready_traced`).
+    pub rays: Option<&'a wgpu::BindGroup>,
     /// A reading leaves the view's own cells and history as they are.
     pub reading: bool,
     /// A still has no frames before it.
@@ -133,9 +135,19 @@ pub struct PowderSmokeReadout {
 
 struct Pipelines {
     fill: wgpu::ComputePipeline,
-    light: wgpu::ComputePipeline,
-    march: [wgpu::RenderPipeline; 2],
+    lit: Lit,
+    /// `lit` for a view whose sun rays trace: a cell and a surface behind the
+    /// smoke send one toward it. Made with the rest while the renderer traces
+    /// them, or else when a view first does.
+    traced: Option<Lit>,
     gather: wgpu::RenderPipeline,
+}
+
+/// The passes that read the scene's lights.
+struct Lit {
+    light: wgpu::ComputePipeline,
+    /// By whether the view's depth is multisampled.
+    march: [wgpu::RenderPipeline; 2],
 }
 
 pub(crate) struct Powder {
@@ -294,6 +306,108 @@ fn picture(
 pub(crate) struct SceneLayouts {
     pub frame: wgpu::BindGroupLayout,
     pub depth: [wgpu::BindGroupLayout; 2],
+    /// The ray scene's, while rays trace the sun's shadows.
+    pub rays: Option<wgpu::BindGroupLayout>,
+}
+
+const LABEL: &str = "render-wgpu powder smoke";
+
+fn pipeline_layout(
+    device: &wgpu::Device,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(LABEL),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    })
+}
+
+fn kernel(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&pipeline_layout(device, groups)),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+/// A pass over the whole of a picture of `formats`.
+fn covering(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+    formats: &[wgpu::TextureFormat],
+) -> wgpu::RenderPipeline {
+    let targets: Vec<Option<wgpu::ColorTargetState>> = (formats.iter())
+        .map(|format| Some((*format).into()))
+        .collect();
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&pipeline_layout(device, groups)),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_whole"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+const PICTURES: [wgpu::TextureFormat; 2] = [CELL_FORMAT, FAR_FORMAT];
+
+impl Lit {
+    fn new(
+        device: &wgpu::Device,
+        [cells, view]: [&wgpu::ShaderModule; 2],
+        scene: &SceneLayouts,
+        [light, march]: [&wgpu::BindGroupLayout; 2],
+        rays: Option<&wgpu::BindGroupLayout>,
+    ) -> Self {
+        let groups = |own, depth| [Some(&scene.frame), Some(own), depth, None, rays];
+        // Without rays, no more groups than what is bound.
+        let march = |kind: usize, entry| {
+            let groups = groups(march, Some(&scene.depth[kind]));
+            let bound = if rays.is_some() { 5 } else { 3 };
+            covering(device, view, entry, &groups[..bound], &PICTURES)
+        };
+        let bound = if rays.is_some() { 5 } else { 2 };
+        Self {
+            light: kernel(device, cells, "cs_light", &groups(light, None)[..bound]),
+            march: [march(0, "fs_march"), march(1, "fs_march_multisampled")],
+        }
+    }
+
+    fn traced(
+        device: &wgpu::Device,
+        shaders: &mut Shaders,
+        scene: &SceneLayouts,
+        own: [&wgpu::BindGroupLayout; 2],
+    ) -> Option<Self> {
+        let rays = scene.rays.as_ref()?;
+        let [cells, view] = [Entry::PowderCells, Entry::PowderView]
+            .map(|entry| standard(shaders.module(device, entry, Features::RAY_TRACE)));
+        Some(Self::new(device, [&cells, &view], scene, own, Some(rays)))
+    }
 }
 
 impl Powder {
@@ -312,11 +426,10 @@ impl Powder {
         targets: &[ColorTarget],
     ) -> Self {
         let frame_layout = &scene.frame;
-        let depth_layouts = scene.depth.each_ref();
         use Binding::{Picture, Read, Sampler, Uniform, Volume, WriteCells};
         let device = &gpu.device;
         let (compute, fragment) = (wgpu::ShaderStages::COMPUTE, wgpu::ShaderStages::FRAGMENT);
-        let label = "render-wgpu powder smoke";
+        let label = LABEL;
         let fill = layout(
             device,
             label,
@@ -382,63 +495,23 @@ impl Powder {
             Features::FOG_APART | Features::MOTION,
         ]
         .map(|features| standard(shaders.module(device, Entry::PowderView, features)));
-        let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: groups,
-                immediate_size: 0,
-            })
-        };
-        let kernel = |own: &wgpu::BindGroupLayout, entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout(&[Some(frame_layout), Some(own)])),
-                module: &cells,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let covering = |own: &wgpu::BindGroupLayout, depth, entry: &str, formats: &[_]| {
-            let targets: Vec<Option<wgpu::ColorTargetState>> = (formats.iter())
-                .map(|format: &wgpu::TextureFormat| Some((*format).into()))
-                .collect();
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout(&[Some(frame_layout), Some(own), depth])),
-                vertex: wgpu::VertexState {
-                    module: &view,
-                    entry_point: Some("vs_whole"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &view,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pictures = [CELL_FORMAT, FAR_FORMAT];
+        let own = [&light, &march];
         let pipelines = Pipelines {
-            fill: kernel(&fill, "cs_fill"),
-            light: kernel(&light, "cs_light"),
-            march: [
-                covering(&march, Some(depth_layouts[0]), "fs_march", &pictures),
-                covering(
-                    &march,
-                    Some(depth_layouts[1]),
-                    "fs_march_multisampled",
-                    &pictures,
-                ),
-            ],
-            gather: covering(&gather, None, "fs_gather", &pictures[..1]),
+            fill: kernel(
+                device,
+                &cells,
+                "cs_fill",
+                &[Some(frame_layout), Some(&fill)],
+            ),
+            lit: Lit::new(device, [&cells, &view], scene, own, None),
+            traced: Lit::traced(device, shaders, scene, own),
+            gather: covering(
+                device,
+                &view,
+                "fs_gather",
+                &[Some(frame_layout), Some(&gather)],
+                &PICTURES[..1],
+            ),
         };
         let noise = noise(gpu, &cells);
         let buffer = |size: usize, usage| {
@@ -460,8 +533,8 @@ impl Powder {
                 ..Default::default()
             })
         };
-        let over_pipeline = depth_layouts
-            .map(|depth| pipeline_layout(&[Some(frame_layout), Some(&over), Some(depth)]));
+        let over_pipeline = (scene.depth.each_ref())
+            .map(|depth| pipeline_layout(device, &[Some(frame_layout), Some(&over), Some(depth)]));
         let mut made = Self {
             pipelines,
             layouts: Layouts {
@@ -596,9 +669,11 @@ impl Powder {
                 (13, Bound::View(&state.marched[1])),
             ],
         );
+        let traced = self.pipelines.traced.as_ref().zip(view.rays);
+        let lit = traced.map_or(&self.pipelines.lit, |(lit, _)| lit);
         for (pipeline, own, first) in [
             (&self.pipelines.fill, &fill, true),
-            (&self.pipelines.light, &light, false),
+            (&lit.light, &light, false),
         ] {
             let stamps = (self.timer.as_ref())
                 .filter(|_| first)
@@ -610,6 +685,9 @@ impl Powder {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, frame, &[]);
             pass.set_bind_group(1, own, &[]);
+            if let Some((_, rays)) = traced {
+                pass.set_bind_group(4, rays, &[]);
+            }
             let [x, y, z] = CELLS.map(|side| side / WORKGROUP[0]);
             pass.dispatch_workgroups(x, y, z * LEVELS as u32);
         }
@@ -617,7 +695,7 @@ impl Powder {
         for (targets, pipeline, own, depth) in [
             (
                 &state.marched[..],
-                &self.pipelines.march[kind],
+                &lit.march[kind],
                 &march,
                 Some(view.depth),
             ),
@@ -651,6 +729,9 @@ impl Powder {
             if let Some(depth) = depth {
                 pass.set_bind_group(2, depth, &[]);
             }
+            if let Some((_, rays)) = traced {
+                pass.set_bind_group(4, rays, &[]);
+            }
             pass.draw(0..3, 0..1);
         }
         let state = &mut self.views[index];
@@ -667,6 +748,15 @@ impl Powder {
             state.frames = state.frames.saturating_add(1);
         }
         Some(index)
+    }
+
+    /// Make what a view takes whose sun rays trace, if it was not made with
+    /// the rest.
+    pub fn ready_traced(&mut self, gpu: &Gpu, shaders: &mut Shaders, scene: &SceneLayouts) {
+        if self.pipelines.traced.is_none() {
+            let own = [&self.layouts.light, &self.layouts.march];
+            self.pipelines.traced = Lit::traced(&gpu.device, shaders, scene, own);
+        }
     }
 
     /// The picture `encode` gathered, and how far off its smoke stands: for
@@ -882,17 +972,26 @@ struct Cells {
     side: f32,
 }
 
+/// None of a cloud's smoke stands outside this.
+pub(crate) fn bounds(cloud: &SmokeCloud) -> crate::tables::Aabb {
+    let [xx, yy, zz, ..] = cloud.spread;
+    let reach = Vec3::new(xx, yy, zz).max(Vec3::ZERO).map(f32::sqrt) * REACH;
+    let at = Vec3::from(cloud.at);
+    let mut min = at - reach;
+    min.y = min.y.max(cloud.ground);
+    crate::tables::Aabb {
+        min,
+        max: at + reach,
+    }
+}
+
 /// The boxes of cells for `eye`, the finest first.
 fn boxes(eye: Vec3, clouds: &[SmokeCloud]) -> [Cells; LEVELS] {
     let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     for cloud in clouds {
-        let [xx, yy, zz, ..] = cloud.spread;
-        let reach = Vec3::new(xx, yy, zz).max(Vec3::ZERO).map(f32::sqrt) * REACH;
-        let at = Vec3::from(cloud.at);
-        let mut least = at - reach;
-        least.y = least.y.max(cloud.ground);
-        low = low.min(least);
-        high = high.max(at + reach);
+        let bounds = bounds(cloud);
+        low = low.min(bounds.min);
+        high = high.max(bounds.max);
     }
     let count = Vec3::from(CELLS.map(|count| count as f32));
     let snapped = |middle: Vec3, side: f32| Cells {

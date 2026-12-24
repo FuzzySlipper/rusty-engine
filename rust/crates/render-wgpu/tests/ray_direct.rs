@@ -8,6 +8,7 @@
 mod support;
 
 use render_model::*;
+use render_presentation::*;
 use render_wgpu::{Gpu, OffscreenTarget, RendererOptions, SettingRefusal, ShadowReader};
 use support::*;
 
@@ -470,6 +471,61 @@ fn fog_bank() -> RenderDiff {
     })
 }
 
+/// A cloud of powder smoke in the hall.
+fn powder() -> RenderDiff {
+    RenderDiff::Environment(EnvironmentOp::SetPowderSmoke {
+        smoke: Some(PowderSmokeDescriptor {
+            clouds: std::sync::Arc::new(SmokeClouds(vec![SmokeCloud {
+                at: [0.0, 1.0, -5.0],
+                hides: 2.0,
+                spread: [0.1, 0.1, 0.1, 0.0, 0.0, 0.0],
+                ground: 0.0,
+            }])),
+            ..PowderSmokeDescriptor::default()
+        }),
+    })
+}
+
+/// A lit cube of a particle at `position`.
+fn cinder(position: [f32; 3]) -> PresentationFrameDiff {
+    let descriptor = ParticleEmitterDescriptor {
+        anchor: ParticleAnchor::World { position },
+        visual: ParticleVisual::Cube,
+        size_mode: ParticleSizeMode::World,
+        blend: ParticleBlendMode::Alpha,
+        softness_metres: 0.0,
+        lit: true,
+        rate_per_second: 0.0,
+        burst_count: 1,
+        lifetime_seconds: [1000.0; 2],
+        velocity_min: [0.0; 3],
+        velocity_max: [0.0; 3],
+        acceleration: [0.0; 3],
+        size_curve: vec![ParticleScalarKey {
+            age: 0.0,
+            value: 0.2,
+        }],
+        color_curve: vec![ParticleColorKey {
+            age: 0.0,
+            color: [1.0; 4],
+        }],
+        flipbook_frames_per_second: 0.0,
+        seed: 5,
+        max_particles: 1,
+        visible: true,
+        collision: None,
+        backdrop: false,
+        motion: Default::default(),
+    };
+    PresentationFrameDiff::from_ops(vec![PresentationOp::Particle {
+        meta: PresentationOpMeta::new(1),
+        op: ParticleProjectionOp::Create {
+            handle: ParticleEmitterHandle::new(1),
+            descriptor,
+        },
+    }])
+}
+
 /// An ambient light's sky keeps its map for the surfaces that take ambient
 /// light by it, for the weather, and for what else of the view draws with
 /// maps where it falls; and for nothing where paths bring the indirect light
@@ -515,7 +571,7 @@ fn an_ambient_sky_is_drawn_for_what_looks_at_it(gpu: &Gpu) {
         }),
     });
     let behind_glass = [vec![glass()], pane()].concat();
-    use ShadowReader::{Blended, Fog, Surfaces, Weather};
+    use ShadowReader::{Blended, Fog, Smoke, Surfaces, Weather};
     let cases = [
         ("dry", true, true, Vec::new(), None),
         ("wet by nothing", true, true, wet(0.0), None),
@@ -524,6 +580,7 @@ fn an_ambient_sky_is_drawn_for_what_looks_at_it(gpu: &Gpu) {
         ("in the rain", true, true, rain, Some(Weather)),
         ("with glass", true, true, behind_glass, Some(Blended)),
         ("in fog", true, true, vec![fog_bank()], Some(Fog)),
+        ("in smoke", true, true, vec![powder()], Some(Smoke)),
         ("without paths", true, false, Vec::new(), Some(Surfaces)),
         ("with paths alone", false, true, Vec::new(), None),
         ("with maps", false, false, Vec::new(), Some(Surfaces)),
@@ -647,6 +704,14 @@ fn glass_reads_maps(gpu: &Gpu, name: &str, pane: &dyn Fn() -> Vec<RenderDiff>) {
         foggy.rendered_layers > 0,
         "the fog's maps draw when it comes"
     );
+
+    let issues = traced.apply_presentation(cinder([-3.0, 1.0, -4.5]));
+    assert!(issues.is_empty(), "{issues:?}");
+    traced.renderer.advance_effects(0.01, NO_ENTITIES);
+    traced.render(&view());
+    let report = traced.renderer.shadow_report();
+    let read = (report.reads.iter()).any(|reads| reads.reader == ShadowReader::Particles);
+    assert!(read, "a lit particle reads its lamp's map: {report:?}");
 }
 
 /// More lamps than a pixel traces rays: over many frames their light is the

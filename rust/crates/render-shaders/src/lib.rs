@@ -150,6 +150,9 @@ impl Features {
     /// RAY_SHADOWS the blended pipelines, which the mask does not hold. The
     /// opaque ones ran three to five times slower with a ray in them.
     pub const RAY_TRACE: Self = Self::bit(33554432);
+    /// What blends into a target with RAY_SHADOWS: each fragment sends a ray
+    /// of its own toward the sun.
+    pub const OWN_SUN: Self = Self::bit(16777216 | 33554432);
     /// The opaque world draws direct light alone: rays bring the indirect
     /// light after it (render-wgpu `ray_gi.rs`). A target's feature, as
     /// RAY_SHADOWS, on the opaque pipelines; blended parts keep the probes
@@ -1958,12 +1961,24 @@ mod tests {
             Entry::RayMask,
             Entry::RayParticles,
             Entry::VolumetricFog,
+            Entry::PowderCells,
+            Entry::PowderView,
             Entry::RayGlow,
             Entry::RayGi,
             Entry::RayDirect,
             Entry::RayReference,
         ] {
             compose_case(&mut shaders, entry, Features::RAY_TRACE);
+        }
+        // What blends into a world target sends a ray toward the sun itself.
+        for (entry, features) in [
+            (Entry::Effects, Features::default()),
+            (Entry::Effects, Features::SUBMERGED),
+            (Entry::Effects, Features::FOG_APART),
+            (Entry::SplatLight, Features::default()),
+            (Entry::SplatLight, Features::FOG_APART),
+        ] {
+            compose_case(&mut shaders, entry, features | Features::OWN_SUN);
         }
         compose_case(&mut shaders, Entry::VolumeRays, Features::MASK);
         for seen_through in [false, true] {

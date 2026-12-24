@@ -917,6 +917,9 @@ struct Pipelines {
     module: wgpu::ShaderModule,
     /// `splat_light.wgsl`: a lit run's composite.
     light_module: wgpu::ShaderModule,
+    /// The layout of a lit run's composite where rays trace the sun, each
+    /// pixel or block sending its own; made when one first draws so.
+    traced_layout: Option<wgpu::PipelineLayout>,
     /// `splat_cards.wgsl`: a card run's projection and draw.
     cards_module: wgpu::ShaderModule,
     /// A card run's draw: the run buffers, then its atlas.
@@ -1102,6 +1105,9 @@ pub(crate) struct Splats {
     /// `splats.wgsl` and `splat_light.wgsl` for composites into a view with
     /// distance fog (FOG_APART), made when one first is.
     fog_modules: [Option<wgpu::ShaderModule>; 2],
+    /// `splat_light.wgsl` where rays trace the sun, without FOG_APART and
+    /// with it.
+    traced_modules: [Option<wgpu::ShaderModule>; 2],
     /// The same: a lit run's colour composite, its pixel grid's and its
     /// see-through pixel grid's (`splat_light.wgsl`).
     lit_composites: HashMap<(ColorTarget, bool), [wgpu::RenderPipeline; 3]>,
@@ -1188,6 +1194,7 @@ impl Splats {
             before_sea: false,
             composites: HashMap::new(),
             fog_modules: [None, None],
+            traced_modules: [None, None],
             lit_composites: HashMap::new(),
             history: HashMap::new(),
             run_generation: 0,
@@ -1771,6 +1778,27 @@ impl Splats {
         self.counts.refused_instances += count;
     }
 
+    /// Ready the layout of what lights runs where rays trace the sun, `rays`
+    /// that of what it binds as group 4 (`ray_shadows.rs`).
+    pub fn ready_traced(
+        &mut self,
+        device: &wgpu::Device,
+        frame: &wgpu::BindGroupLayout,
+        rays: &wgpu::BindGroupLayout,
+    ) {
+        let Some(pipelines) = &mut self.pipelines else {
+            return;
+        };
+        let composite = &pipelines.composite_layout;
+        pipelines.traced_layout.get_or_insert_with(|| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("render-wgpu splat composite traced"),
+                bind_group_layouts: &[Some(frame), Some(composite), None, None, Some(rays)],
+                immediate_size: 0,
+            })
+        });
+    }
+
     /// Make the composite's pipelines for a pass drawing into `format`
     /// before the pass borrows the renderer, a lit run's too when `lit`;
     /// those of layers `tested` as they are composited
@@ -1797,6 +1825,13 @@ impl Splats {
                 });
             }
         }
+        let traced = (pipelines.traced_layout.as_ref()).filter(|_| lit && format.ray_shadows);
+        if traced.is_some() {
+            self.traced_modules[usize::from(apart)].get_or_insert_with(|| {
+                let features = Features::OWN_SUN.with(Features::FOG_APART, apart);
+                crate::pipelines::standard(shaders.module(device, Entry::SplatLight, features))
+            });
+        }
         let [module, light_module] = [&pipelines.module, &pipelines.light_module];
         let [fog_module, fog_light_module] = &self.fog_modules;
         let module_of = |own: &Option<wgpu::ShaderModule>, plain: &wgpu::ShaderModule| {
@@ -1805,7 +1840,9 @@ impl Splats {
                 .unwrap_or_else(|| plain.clone())
         };
         let shown = module_of(fog_module, module);
-        let shown_lit = module_of(fog_light_module, light_module);
+        let shown_lit = (self.traced_modules[usize::from(apart)].clone())
+            .filter(|_| traced.is_some())
+            .unwrap_or_else(|| module_of(fog_light_module, light_module));
         let motion = format.motion;
         let blended = wgpu::ColorTargetState {
             format: format.format,
@@ -1846,10 +1883,11 @@ impl Splats {
         } else {
             either(MotionWrite::Reactive)
         };
+        let plain = &pipelines.composite_pipeline_layout;
         self.composites.entry((format, tested)).or_insert_with(|| {
             let colour = composite_pipeline(
                 device,
-                pipelines,
+                (pipelines, plain),
                 format,
                 ("render-wgpu splat composite", &shown),
                 own(
@@ -1869,7 +1907,7 @@ impl Splats {
             // the analytic fog and what draws after, and its motion.
             let surface = composite_pipeline(
                 device,
-                pipelines,
+                (pipelines, plain),
                 format,
                 ("render-wgpu splat depth", &pipelines.module),
                 pick("fs_composite_depth_motion", "fs_composite_depth"),
@@ -1887,7 +1925,7 @@ impl Splats {
             // A pixel grid's opaque blocks at the figure's depth.
             let grid = composite_pipeline(
                 device,
-                pipelines,
+                (pipelines, plain),
                 format,
                 ("render-wgpu splat grid", &shown),
                 own(
@@ -1903,7 +1941,7 @@ impl Splats {
             // against the world but writing no depth.
             let grid_through = composite_pipeline(
                 device,
-                pipelines,
+                (pipelines, plain),
                 format,
                 ("render-wgpu splat grid see-through", &shown),
                 own(
@@ -1919,10 +1957,11 @@ impl Splats {
         });
         if lit {
             let key = (format, tested);
+            let layout = traced.unwrap_or(plain);
             self.lit_composites.entry(key).or_insert_with(|| {
                 let colour = composite_pipeline(
                     device,
-                    pipelines,
+                    (pipelines, layout),
                     format,
                     ("render-wgpu splat lit composite", &shown_lit),
                     own(
@@ -1943,7 +1982,7 @@ impl Splats {
                 );
                 let grid = composite_pipeline(
                     device,
-                    pipelines,
+                    (pipelines, layout),
                     format,
                     ("render-wgpu splat lit grid", &shown_lit),
                     own(
@@ -1957,7 +1996,7 @@ impl Splats {
                 );
                 let grid_through = composite_pipeline(
                     device,
-                    pipelines,
+                    (pipelines, layout),
                     format,
                     ("render-wgpu splat lit grid see-through", &shown_lit),
                     own(
@@ -3374,7 +3413,7 @@ impl Splats {
 #[allow(clippy::too_many_arguments, reason = "one pipeline's states")]
 fn composite_pipeline(
     device: &wgpu::Device,
-    pipelines: &Pipelines,
+    (pipelines, layout): (&Pipelines, &wgpu::PipelineLayout),
     format: ColorTarget,
     (label, module): (&str, &wgpu::ShaderModule),
     entry: &str,
@@ -3390,7 +3429,7 @@ fn composite_pipeline(
     }
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
-        layout: Some(&pipelines.composite_pipeline_layout),
+        layout: Some(layout),
         vertex: wgpu::VertexState {
             module: &pipelines.module,
             entry_point: Some("vs_composite"),
@@ -3704,6 +3743,7 @@ impl Pipelines {
             composite_pipeline_layout,
             module,
             light_module,
+            traced_layout: None,
             cards_module,
             atlas_layout,
             card_draw_pipeline_layout,

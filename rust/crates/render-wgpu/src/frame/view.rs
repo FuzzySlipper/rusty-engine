@@ -385,7 +385,7 @@ impl Renderer {
         // world pass lights them, before it cuts them into blocks.
         self.effects.encode_grid(
             &mut encoder,
-            &self.frame_bind_group,
+            (&self.frame_bind_group, plan.rays.group.as_ref()),
             &plan.effects,
             view.viewport,
         );
@@ -895,6 +895,11 @@ impl Renderer {
             let lit = splats.iter().any(|instance| instance.light.is_some());
             let under = submerged.as_ref().filter(|submerged| submerged.splats);
             let shaders = &mut self.layouts.shaders;
+            if let Some(rays) =
+                (self.layouts.ray.as_ref()).filter(|_| lit && hdr_format.ray_shadows)
+            {
+                self.splats.ready_traced(device, &self.layouts.frame, rays);
+            }
             self.splats
                 .prepare_target((device, shaders), over_format, lit, under.is_some());
             if let Some(under) = under {
@@ -2466,6 +2471,13 @@ impl Renderer {
                 &[],
             ));
         }
+        let rays = (plan.rays.group.as_ref()).filter(|_| plan.hdr_format.ray_shadows);
+        if rays.is_some() {
+            let layouts = self.powder_layouts();
+            if let Some(powder) = &mut self.powder {
+                powder.ready_traced(&self.gpu, &mut self.layouts.shaders, &layouts);
+            }
+        }
         let samples = view.target.samples;
         let depth =
             (self.effects).scene_depth_bind_group(&self.gpu.device, samples, view.target.depth);
@@ -2482,6 +2494,7 @@ impl Renderer {
             matrices: &view.camera,
             samples,
             depth: &depth,
+            rays,
             reading: self.reading,
             still: self.still,
         };
@@ -2559,6 +2572,9 @@ impl Renderer {
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &scene, &[]);
+        if let Some(rays) = &plan.rays.group {
+            pass.set_bind_group(4, rays, &[]);
+        }
         self.effects
             .draw_soft_sprites(&mut pass, plan.over_format, &plan.effects);
         self.effects.draw_soft_particles(

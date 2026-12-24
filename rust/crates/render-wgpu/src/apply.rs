@@ -2349,6 +2349,7 @@ impl Renderer {
         crate::powder::SceneLayouts {
             frame: self.layouts.frame.clone(),
             depth: self.effects.scene_depth_layouts().map(Clone::clone),
+            rays: (self.layouts.ray.clone()).filter(|_| self.ray_shadows_drawn()),
         }
     }
 

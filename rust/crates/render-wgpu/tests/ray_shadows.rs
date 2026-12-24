@@ -10,6 +10,7 @@ use render_host_contracts::RendererViewport;
 use render_model::*;
 use render_presentation::*;
 use render_wgpu::{Gpu, OffscreenTarget, ProbeRay, RendererOptions, SettingRefusal};
+use support::splat_glb::{splat_glb, Gaussian};
 use support::*;
 
 const GROUND: u64 = 1;
@@ -1265,4 +1266,339 @@ fn lit_particles_take_the_traced_suns_shadow() {
         left * 2.0 < right && right > open[1] * 0.7 && (cube - open[2]).abs() < 4.0,
         "half under it {left:.1}, {right:.1} and a cube {cube:.1}, in the open {open:?}"
     );
+}
+
+/// What the test below stands side by side, a metre apart.
+const LIT_THINGS: [&str; 8] = [
+    "a sprite",
+    "a masked sprite",
+    "a soft sprite",
+    "a rig",
+    "a rig on a grid",
+    "a figure",
+    "a figure on a grid",
+    "a sprite batch",
+];
+
+/// White things that face the camera, their middles at `LIT_THINGS`' places,
+/// 5 m before it, lit by the scene.
+fn lit_things(harness: &mut Harness) -> Vec<RenderDiff> {
+    let place = |at: usize| {
+        let x = at as f32 - (LIT_THINGS.len() - 1) as f32 / 2.0;
+        transform([x, 1.0, -5.0], 0.0, [1.0; 3])
+    };
+    let handle = |at: usize| RenderHandle::new(at as u64 + 10);
+    let (texture, _) =
+        harness
+            .resources
+            .define_texture("texture/white", 2, 2, &[255; 16], TextureFilter::Nearest);
+    let flat = SpriteMaterialDescriptor {
+        lighting: SpriteLightingMode::Synthetic,
+        normal_strength: 0.0,
+        ..Default::default()
+    };
+    let mut ops = vec![
+        texture,
+        RenderDiff::DefineSpriteAtlas {
+            atlas: SpriteAtlasDescriptor {
+                id: "sprite/white".to_owned(),
+                texture: "texture/white".to_owned(),
+                frames: vec![SpriteFrameRect {
+                    frame: 0,
+                    uv_min: [0.0; 2],
+                    uv_max: [1.0; 2],
+                    size: None,
+                }],
+            },
+        },
+    ];
+    let masked = SpriteAlphaMode::Mask { cutoff: 0.5 };
+    for (at, alpha, softness_metres) in [
+        (0, SpriteAlphaMode::Blend, 0.0),
+        (1, masked, 0.0),
+        (2, SpriteAlphaMode::Blend, 0.2),
+        (7, SpriteAlphaMode::Blend, 0.0),
+    ] {
+        let sprite = SpriteInstanceDescriptor {
+            asset: "sprite/white".to_owned(),
+            frame: 0,
+            pivot: [0.5, 0.5],
+            size: [0.7, 0.7],
+            size_mode: SpriteSizeMode::World,
+            billboard: BillboardMode::None,
+            tint: [1.0; 4],
+            render_order: 0,
+            depth: SpriteDepthPolicy::Default,
+            layer: RenderLayer::Scene,
+            viewport_placement: None,
+            shading: SpriteShading::Unlit,
+            material: SpriteMaterialDescriptor {
+                alpha,
+                softness_metres,
+                ..flat.clone()
+            },
+            visible: true,
+            transform: place(at),
+            attachment: SpriteAttachment::default(),
+            metadata: RenderMetadata::default(),
+        };
+        ops.push(if at == 7 {
+            RenderDiff::CreateSpriteBatch {
+                handle: handle(at),
+                parent: None,
+                batch: SpriteBatchDescriptor {
+                    sprite,
+                    instances: vec![SpriteBatchInstance {
+                        position: [0.0; 3],
+                        scale: 0.7,
+                        frame: 0,
+                    }]
+                    .into(),
+                },
+            }
+        } else {
+            RenderDiff::CreateSprite {
+                handle: handle(at),
+                parent: None,
+                sprite,
+            }
+        });
+    }
+    ops.push(RenderDiff::DefinePartsRig {
+        asset: PartsRigAsset {
+            id: "rig/white".to_owned(),
+            pages: vec![PartsRigPage {
+                texture: "texture/white".to_owned(),
+                premultiplied: false,
+                detail: None,
+            }],
+            drawables: vec![PartsRigDrawable {
+                page: 0,
+                uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                triangles: vec![0, 1, 2, 2, 3, 0],
+            }]
+            .into(),
+            figure: [0.0; 4],
+        },
+    });
+    for (at, pixel_grid) in [(3, 0), (4, 4)] {
+        ops.extend([
+            RenderDiff::CreatePartsRig {
+                handle: handle(at),
+                parent: None,
+                rig: PartsRigInstanceDescriptor {
+                    views: vec![PartsRigView {
+                        asset: "rig/white".to_owned(),
+                        heading: 0.0,
+                        mirror: false,
+                    }],
+                    scale: 1.0,
+                    size_mode: SpriteSizeMode::World,
+                    billboard: BillboardMode::None,
+                    tint: [1.0; 4],
+                    render_order: 0,
+                    depth: SpriteDepthPolicy::Default,
+                    layer: RenderLayer::Scene,
+                    material: SpriteMaterialDescriptor {
+                        alpha: masked,
+                        ..flat.clone()
+                    },
+                    texel_snap: 0.0,
+                    figure_dome: false,
+                    pixel_grid,
+                    pixel_coverage: 0.5,
+                    palette: Vec::new(),
+                    pose_rate: 0.0,
+                    viewport_placement: None,
+                    visible: true,
+                    transform: place(at),
+                    metadata: RenderMetadata::default(),
+                },
+            },
+            RenderDiff::SetPartsRigPose {
+                handle: handle(at),
+                view: 0,
+                pose: PartsRigPose {
+                    seconds: 0.0,
+                    pieces: vec![PartsRigPiece {
+                        drawable: 0,
+                        clipped: None,
+                        blend: PartsRigBlend::Normal,
+                        color: [1.0; 4],
+                        dark: [0.0; 3],
+                    }]
+                    .into(),
+                    vertices: vec![[-0.35, -0.35], [0.35, -0.35], [0.35, 0.35], [-0.35, 0.35]]
+                        .into(),
+                    uvs: Default::default(),
+                    triangles: Default::default(),
+                },
+            },
+        ]);
+    }
+    let disc = Gaussian {
+        scale: [0.25, 0.25, 0.005],
+        ..Gaussian::round([0.0; 3], 0.25, [255; 4])
+    };
+    let asset = admit_bytes(harness, splat_glb(&[disc], [0.0; 3]));
+    ops.push(RenderDiff::DefineAnimatedMesh {
+        asset: asset.clone(),
+    });
+    for (at, pixel_grid) in [(5, 0), (6, 4)] {
+        ops.push(RenderDiff::CreateAnimatedMeshInstance {
+            handle: handle(at),
+            parent: None,
+            instance: AnimatedMeshInstanceDescriptor {
+                splat: SplatAppearance {
+                    lighting: SplatLighting::Lit,
+                    light_floor: 0.0,
+                    pixel_grid,
+                    ..SplatAppearance::default()
+                },
+                splat_groups: Vec::new(),
+                splat_color_set: 0,
+                instance_parameter: [0.0; 4],
+                inspection: AnimatedMeshInspection::default(),
+                asset: asset.asset.clone(),
+                transform: place(at),
+                visible: true,
+                material_overrides: Vec::new(),
+                metadata: RenderMetadata::default(),
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+            },
+        });
+    }
+    ops
+}
+
+/// A picture of `things` lit by the sun, under a slab or in the open, its
+/// shadows traced or mapped, or in thin distance fog with a temporal stage;
+/// none where the device traces none.
+fn sunlit(
+    gpu: &Gpu,
+    (traced, slab, foggy): (bool, bool, bool),
+    things: impl FnOnce(&mut Harness) -> Vec<RenderDiff>,
+) -> Option<Vec<u8>> {
+    let mut options = options(traced);
+    if foggy {
+        options.settings.antialiasing = Antialiasing::Temporal;
+    }
+    let mut harness = Harness::on(gpu.clone(), options);
+    if foggy {
+        harness.target = OffscreenTarget::new(gpu, WIDTH, HEIGHT, harness.renderer.samples());
+    }
+    // Somewhere out of the way: rays need a scene.
+    let left = if slab { -20.0 } else { -90.0 };
+    let mut ops = vec![
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.0, 0.0, 0.0, 1.0],
+        }),
+        RenderDiff::DefineMaterial {
+            material: material("material/slab", [0.0, 0.0, 0.0, 1.0], None),
+        },
+        static_mesh(
+            "mesh/slab",
+            box_mesh([left, 5.0, -12.0], [left + 40.0, 5.02, 4.0], |_| 0),
+            "material/slab",
+        ),
+        instance(BOX, None, "mesh/slab", transform([0.0; 3], 0.0, [1.0; 3])),
+        // From behind the camera and above it.
+        directional([0.3, -1.0, -0.7], true),
+    ];
+    ops.extend(
+        foggy.then_some(RenderDiff::Environment(EnvironmentOp::SetFog {
+            fog: Some(FogDescriptor::Exponential {
+                color: [0.0; 3],
+                density: 0.0005,
+            }),
+        })),
+    );
+    ops.extend(things(&mut harness));
+    harness.apply(ops);
+    let eye = camera([0.0, 1.0, 0.0], 0.0, 0.0);
+    let mut last = Vec::new();
+    for frame in 0..12 {
+        harness.renderer.set_animation_time(f64::from(frame) / 60.0);
+        last = harness.render(&eye).1;
+    }
+    let refused = harness.renderer.settings_readout().ray_traced_shadows;
+    (!traced || refused.is_none()).then_some(last)
+}
+
+#[test]
+fn sprites_rigs_and_figures_take_the_traced_suns_shadow() {
+    let (_turn, gpu) = ray_gpu();
+    let metre = HEIGHT as f32 / (2.0 * 5.0 * 30f32.to_radians().tan());
+    let of = |traced: bool, slab: bool, foggy: bool| {
+        let image = sunlit(&gpu, (traced, slab, foggy), lit_things)?;
+        keep(&format!("lit-things-{traced}-{slab}-{foggy}"), &image);
+        let row = HEIGHT / 2;
+        Some(std::array::from_fn::<_, { LIT_THINGS.len() }, _>(|at| {
+            let x = at as f32 - (LIT_THINGS.len() - 1) as f32 / 2.0;
+            let column = (WIDTH as f32 / 2.0 + x * metre) as u32;
+            luminance(&image, row - 4..row + 4, column - 4..column + 4)
+        }))
+    };
+    if of(true, false, false).is_none() {
+        return; // a software adapter
+    }
+    for foggy in [false, true] {
+        let [[open, under], [open_mapped, under_mapped]] = [true, false]
+            .map(|traced| [false, true].map(|slab| of(traced, slab, foggy).expect("drawn")));
+        for (at, what) in LIT_THINGS.iter().enumerate() {
+            assert!(
+                open[at] > 40.0 && (open[at] - open_mapped[at]).abs() < 2.0,
+                "{what} in the open: {}, with maps {}",
+                open[at],
+                open_mapped[at]
+            );
+            assert!(
+                under[at] < 2.0 && (under[at] - under_mapped[at]).abs() < 2.0,
+                "{what} under a slab: {}, with maps {}",
+                under[at],
+                under_mapped[at]
+            );
+        }
+    }
+}
+
+#[test]
+fn powder_smoke_takes_the_traced_suns_shadow() {
+    let (_turn, gpu) = ray_gpu();
+    let smoke = |_: &mut Harness| {
+        vec![RenderDiff::Environment(EnvironmentOp::SetPowderSmoke {
+            smoke: Some(PowderSmokeDescriptor {
+                clouds: std::sync::Arc::new(SmokeClouds(vec![SmokeCloud {
+                    at: [0.0, 1.0, -5.0],
+                    hides: 4.0,
+                    spread: [0.2, 0.2, 0.2, 0.0, 0.0, 0.0],
+                    ground: -4.0,
+                }])),
+                billows: 0.0,
+                ..PowderSmokeDescriptor::default()
+            }),
+        })]
+    };
+    let of = |traced: bool, slab: bool, foggy: bool| {
+        let image = sunlit(&gpu, (traced, slab, foggy), smoke)?;
+        keep(&format!("powder-{traced}-{slab}-{foggy}"), &image);
+        let (row, column) = (HEIGHT / 2, WIDTH / 2);
+        Some(luminance(&image, row - 8..row + 8, column - 8..column + 8))
+    };
+    if of(true, false, false).is_none() {
+        return; // a software adapter
+    }
+    for foggy in [false, true] {
+        let [[open, under], [open_mapped, under_mapped]] = [true, false]
+            .map(|traced| [false, true].map(|slab| of(traced, slab, foggy).expect("drawn")));
+        assert!(
+            open > 40.0 && (open - open_mapped).abs() < 2.0,
+            "in the open {open}, with maps {open_mapped}"
+        );
+        assert!(
+            under < 2.0 && (under - under_mapped).abs() < 2.0,
+            "under a slab {under}, with maps {under_mapped}"
+        );
+    }
 }

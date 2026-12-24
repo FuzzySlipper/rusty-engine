@@ -496,11 +496,11 @@ impl Effects {
 
     /// Draw this pass's grid rigs smooth into their regions of the scratch
     /// image, before the world pass: `frame` is the view's frame binding,
-    /// `viewport` its viewport.
+    /// `rays` what its lit ones trace, `viewport` its viewport.
     pub fn encode_grid(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::BindGroup,
+        (frame, rays): (&wgpu::BindGroup, Option<&wgpu::BindGroup>),
         effects: &EffectsPass,
         viewport: PixelRect,
     ) {
@@ -553,6 +553,9 @@ impl Effects {
                 1.0,
             );
             pass.set_bind_group(0, frame, &[]);
+            if let Some(rays) = rays {
+                pass.set_bind_group(4, rays, &[]);
+            }
             for (sprite, [x, y, width, height]) in &effects.grid {
                 pass.set_scissor_rect(*x, *y, *width, *height);
                 if let Some(key) = sprite.rig {

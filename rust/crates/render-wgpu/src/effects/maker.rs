@@ -13,6 +13,8 @@ type BlendPipelines = [wgpu::RenderPipeline; 2];
 /// What effect pipelines are made of, a copy of which a thread can take.
 #[derive(Clone)]
 pub(super) struct Maker {
+    /// What its shaders have beside a target's.
+    pub features: crate::shaders::Features,
     pub shader: wgpu::ShaderModule,
     /// The same with MOTION, for particles beside a motion target, made
     /// when one first draws (`prepare_effects`).
@@ -30,6 +32,9 @@ pub(super) struct Maker {
     /// The broad ones' picture over the view, by the same samples.
     pub broad_over: [wgpu::PipelineLayout; 2],
     pub cube: wgpu::PipelineLayout,
+    pub sprite: wgpu::PipelineLayout,
+    /// Soft sprites: the sprite layout with the world's depth in group 2.
+    pub soft_sprite: [wgpu::PipelineLayout; 2],
 }
 
 /// What draws particles into one format, each made at the first emitter that
@@ -89,6 +94,43 @@ impl ParticlePipelines {
 }
 
 impl Maker {
+    /// The one that makes the sprites and rigs of a view whose sun rays
+    /// trace: each fragment sends its own toward it, through the ray scene
+    /// `rays` lays out as group 4.
+    pub fn traced(
+        &self,
+        device: &wgpu::Device,
+        shaders: &mut crate::shaders::Shaders,
+        (frame, sprite, soft): (
+            &wgpu::BindGroupLayout,
+            &wgpu::BindGroupLayout,
+            &[SoftLayouts; 2],
+        ),
+        rays: &wgpu::BindGroupLayout,
+    ) -> Self {
+        use crate::shaders::{Entry, Features};
+        let layout = |label, scene| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(frame), Some(sprite), scene, None, Some(rays)],
+                immediate_size: 0,
+            })
+        };
+        let features = Features::OWN_SUN;
+        Self {
+            features,
+            shader: crate::pipelines::standard(shaders.module(device, Entry::Effects, features)),
+            motion_shader: None,
+            submerged_shader: None,
+            fog_shaders: [None, None],
+            sprite: layout("render-wgpu sprite traced", None),
+            soft_sprite: soft
+                .each_ref()
+                .map(|scene| layout("render-wgpu soft sprite traced", Some(&scene.seen))),
+            ..self.clone()
+        }
+    }
+
     /// Makes the shaders of its own that `format` takes.
     pub fn ready_shaders(
         &mut self,
@@ -97,8 +139,10 @@ impl Maker {
         format: ColorTarget,
     ) {
         use crate::shaders::{Entry, Features};
-        let mut module =
-            |features| crate::pipelines::standard(shaders.module(device, Entry::Effects, features));
+        let mut module = |features| {
+            let features = self.features | features;
+            crate::pipelines::standard(shaders.module(device, Entry::Effects, features))
+        };
         if format.submerged {
             (self.submerged_shader).get_or_insert_with(|| module(Features::SUBMERGED));
         }

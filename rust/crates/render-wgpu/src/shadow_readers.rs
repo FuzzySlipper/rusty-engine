@@ -37,21 +37,27 @@ pub enum ShadowReader {
     Splats,
     /// The sea, and the light under it.
     Sea,
+    /// Lit particles.
+    Particles,
     /// Volumetric fog.
     Fog,
+    /// Powder smoke, and the ground it darkens.
+    Smoke,
     /// The backdrop's surfaces, of its own cascades.
     Backdrop,
 }
 
 impl ShadowReader {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Surfaces,
         Self::Weather,
         Self::Blended,
         Self::Sprites,
         Self::Splats,
         Self::Sea,
+        Self::Particles,
         Self::Fog,
+        Self::Smoke,
         Self::Backdrop,
     ];
 
@@ -64,7 +70,9 @@ impl ShadowReader {
             Self::Sprites => "sprites",
             Self::Splats => "splats",
             Self::Sea => "sea",
+            Self::Particles => "particles",
             Self::Fog => "fog",
+            Self::Smoke => "smoke",
             Self::Backdrop => "backdrop",
         }
     }
@@ -240,7 +248,7 @@ impl Renderer {
     }
 
     /// Where each reader stands.
-    fn map_places(&self, readers: &ViewReaders<'_>) -> [(ShadowReader, Vec<Aabb>); 5] {
+    fn map_places(&self, readers: &ViewReaders<'_>) -> [(ShadowReader, Vec<Aabb>); 7] {
         let list = &self.view_cache(ViewLayer::World).list;
         let parts = &self.tables.parts;
         let blended = list
@@ -259,6 +267,18 @@ impl Renderer {
         let splats = (readers.splats.iter())
             .filter(|splat| splat.light.is_some())
             .map(|splat| splat.bounds)
+            .collect();
+        let particles = (self.particles.drawables())
+            .filter(|look| look.descriptor.lit && !look.descriptor.backdrop)
+            .map(|look| Aabb {
+                min: look.low,
+                max: look.high,
+            })
+            .collect();
+        let smoke = (self.tables.environment.powder_smoke.iter())
+            .flat_map(|smoke| smoke.clouds.0.iter())
+            .filter(|_| self.powder.is_some())
+            .map(crate::powder::bounds)
             .collect();
         let sea = match readers.sea {
             // The light falls through the water to whatever depth is seen.
@@ -291,7 +311,9 @@ impl Renderer {
             (ShadowReader::Sprites, readers.sprites.to_vec()),
             (ShadowReader::Splats, splats),
             (ShadowReader::Sea, sea),
+            (ShadowReader::Particles, particles),
             (ShadowReader::Fog, self.fog_places(readers.camera)),
+            (ShadowReader::Smoke, smoke),
         ]
     }
 

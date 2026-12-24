@@ -85,6 +85,8 @@ struct SpriteState {
     soft: bool,
     /// A sprite batch: its instances' rows are its own buffer, drawn at once.
     batch: bool,
+    /// Lit in a view whose sun rays trace: its fragments send theirs.
+    traced: bool,
 }
 
 /// Pipeline state of one run of a parts rig's pieces.
@@ -109,6 +111,8 @@ struct RigState {
     /// A grid rig's, drawn into its scratch image (`effects/grid.rs`), whose
     /// blocks take the volumetric fog.
     scratch: bool,
+    /// See [`SpriteState::traced`].
+    traced: bool,
 }
 
 /// Where a rig's pieces draw.
@@ -518,11 +522,10 @@ fn soft_index(samples: u32) -> usize {
 
 pub(crate) struct Effects {
     maker: Maker,
+    /// See [`Maker::traced`]; made when a lit sprite first draws so.
+    traced: Option<Maker>,
     sprite_layout: wgpu::BindGroupLayout,
     particle_layout: wgpu::BindGroupLayout,
-    sprite_pipeline_layout: wgpu::PipelineLayout,
-    /// Soft sprites: the sprite layout with the world's depth in group 2.
-    soft_sprite_layouts: [wgpu::PipelineLayout; 2],
     soft_layouts: [SoftLayouts; 2],
     broad: broad::Broad,
     /// Where the view being encoded lies (`broad::place`).
@@ -675,19 +678,10 @@ impl Effects {
             });
             SoftLayouts { depth, seen }
         });
-        let soft_sprite_layouts = [0, 1].map(|index| {
-            pipeline_layout(
-                "render-wgpu soft sprite",
-                &[
-                    Some(frame_layout),
-                    Some(&sprite_layout),
-                    Some(&soft_layouts[index].seen),
-                ],
-            )
-        });
         let corners: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let broad = broad::Broad::new(device);
         let maker = Maker {
+            features: crate::shaders::Features::default(),
             shader,
             motion_shader: None,
             fog_shaders: [None, None],
@@ -713,14 +707,20 @@ impl Effects {
                 )
             }),
             cube: pipeline_layout("render-wgpu particle cube", &[Some(frame_layout)]),
-        };
-        Self {
-            maker,
-            sprite_pipeline_layout: pipeline_layout(
+            sprite: pipeline_layout(
                 "render-wgpu sprite",
                 &[Some(frame_layout), Some(&sprite_layout)],
             ),
-            soft_sprite_layouts,
+            soft_sprite: soft_layouts.each_ref().map(|scene| {
+                pipeline_layout(
+                    "render-wgpu soft sprite",
+                    &[Some(frame_layout), Some(&sprite_layout), Some(&scene.seen)],
+                )
+            }),
+        };
+        Self {
+            maker,
+            traced: None,
             broad,
             broad_place: SeenSmoke::viewport(device),
             soft_layouts,
@@ -1122,6 +1122,33 @@ impl Effects {
         })
     }
 
+    fn maker_of(&self, traced: bool) -> &Maker {
+        (self.traced.as_ref().filter(|_| traced)).unwrap_or(&self.maker)
+    }
+
+    /// Ready what the lit sprites and rigs of views into `formats` are made
+    /// with where rays trace the sun, `rays` what those bind.
+    fn ready_traced(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &mut crate::shaders::Shaders,
+        frame: &wgpu::BindGroupLayout,
+        rays: &wgpu::BindGroupLayout,
+        formats: impl Iterator<Item = ColorTarget>,
+    ) {
+        let layouts = (frame, &self.sprite_layout, &self.soft_layouts);
+        let maker =
+            (self.traced).get_or_insert_with(|| self.maker.traced(device, shaders, layouts, rays));
+        for format in formats {
+            // Beside a motion target they write none.
+            let format = ColorTarget {
+                motion: false,
+                ..format
+            };
+            maker.ready_shaders(device, shaders, format);
+        }
+    }
+
     fn ensure_sprite_pipeline(
         &mut self,
         device: &wgpu::Device,
@@ -1172,12 +1199,13 @@ impl Effects {
             ]
         };
         let [first, second] = buffers;
+        let maker = self.maker_of(state.traced);
         // Solid sprites cover their pixel (`finish.rs`); soft ones test the
         // world's depth themselves in the particle pass.
         let (layout, fragment, depth) = if state.soft {
             let soft = soft_index(format.samples);
             (
-                &self.soft_sprite_layouts[soft],
+                &maker.soft_sprite[soft],
                 if soft == 0 {
                     "fs_sprite_soft"
                 } else {
@@ -1187,13 +1215,13 @@ impl Effects {
             )
         } else if state.blend {
             (
-                &self.sprite_pipeline_layout,
+                &maker.sprite,
                 "fs_sprite",
                 Some(depth_state(state.depth_test, state.depth_write)),
             )
         } else {
             (
-                &self.sprite_pipeline_layout,
+                &maker.sprite,
                 "fs_sprite_opaque",
                 Some(depth_state(state.depth_test, state.depth_write)),
             )
@@ -1205,7 +1233,7 @@ impl Effects {
                 ParticleBlendMode::Alpha
             })
         });
-        let pipeline = self.maker.pipeline(
+        let pipeline = maker.pipeline(
             device,
             "render-wgpu sprite",
             layout,
@@ -1241,12 +1269,13 @@ impl Effects {
             5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
             9 => Float32x4, 10 => Float32x4
         ];
+        let maker = self.maker_of(state.traced);
         let opaque = state.solid && state.blend == PartsRigBlend::Normal;
         if state.finished {
-            let pipeline = self.maker.pipeline(
+            let pipeline = maker.pipeline(
                 device,
                 "render-wgpu finished parts rig",
-                &self.sprite_pipeline_layout,
+                &maker.sprite,
                 (
                     "vs_parts_rig",
                     match (opaque, format.motion) {
@@ -1283,10 +1312,10 @@ impl Effects {
         } else {
             (!opaque).then(|| rig_blend_state(state.blend))
         };
-        let pipeline = self.maker.pipeline(
+        let pipeline = maker.pipeline(
             device,
             "render-wgpu parts rig",
-            &self.sprite_pipeline_layout,
+            &maker.sprite,
             (
                 "vs_parts_rig",
                 match (opaque, state.scratch, state.blend) {
@@ -1850,6 +1879,8 @@ fn rig_state(state: SpriteState, blend: PartsRigBlend, place: RigPlace) -> RigSt
         blend,
         finished: place == RigPlace::Finished,
         scratch: place == RigPlace::Scratch,
+        // The finish has no rays.
+        traced: state.traced && place != RigPlace::Finished,
     }
 }
 
@@ -1862,6 +1893,7 @@ fn rig_depth_state(state: SpriteState, place: RigPlace) -> Option<RigState> {
         blend: PartsRigBlend::Normal,
         finished: false,
         scratch: place == RigPlace::Scratch,
+        traced: false,
     })
 }
 
@@ -1890,6 +1922,7 @@ fn parts_rig_state(rig: &PartsRigInstanceDescriptor) -> (SpriteState, f32) {
             additive: false,
             soft: false,
             batch: false,
+            traced: false,
         },
         cutoff,
     )
@@ -1918,6 +1951,7 @@ fn sprite_state(sprite: &SpriteInstanceDescriptor) -> (SpriteState, f32) {
                 && material.softness_metres > 0.0
                 && sprite.depth != SpriteDepthPolicy::DepthTestOff,
             batch: false,
+            traced: false,
         },
         cutoff,
     )
@@ -3226,6 +3260,7 @@ impl Renderer {
                     continue;
                 }
                 pass.batch_instances += buffers.count;
+                state.traced = format.ray_shadows && mode > 0.0;
                 if mode > 0.0 {
                     let centre = node.world.transform_point3(rows.center);
                     let reach =
@@ -3289,6 +3324,9 @@ impl Renderer {
                 },
             });
         }
+        for draw in draws.iter_mut().filter(|draw| draw.batch.is_none()) {
+            draw.state.traced = format.ray_shadows && draw.row[28] > 0.0;
+        }
         // Solid front to back, blended back to front, each by render order.
         draws.sort_by(|a, b| {
             a.late()
@@ -3300,6 +3338,13 @@ impl Renderer {
                     a.depth.total_cmp(&b.depth)
                 })
         });
+        if let Some(rays) =
+            (self.layouts.ray.as_ref()).filter(|_| draws.iter().any(|draw| draw.state.traced))
+        {
+            let formats = std::iter::once(over).chain(sea.map(|sea| sea.layer));
+            let (device, shaders) = (&self.gpu.device, &mut self.layouts.shaders);
+            (self.effects).ready_traced(device, shaders, &self.layouts.frame, rays, formats);
+        }
         let mut rows = std::mem::take(&mut self.effects.row_scratch);
         rows.clear();
         // Grid rigs draw smooth into the scratch image at the world pass's
