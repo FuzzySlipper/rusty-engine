@@ -18,7 +18,7 @@
 // The squares of the finest patch, a side, and the coarser ones after it
 // (`ground_marks.rs`).
 const PATCH_SQUARES: u32 = 32u;
-const PATCH_LEVELS: u32 = 4u;
+const PATCH_LEVELS: u32 = 5u;
 // From which share of a level's range its odd vertices slide.
 const PATCH_SLIDES: f32 = 0.7;
 // From which share of the last one's the marks flatten.

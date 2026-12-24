@@ -37,9 +37,9 @@ const LEAST_PLACES: u32 = 8;
 /// `rusty::ground_patch`: the finest patch's squares a side, and how many
 /// levels there are of half as many each.
 const PATCH_SQUARES: u32 = 32;
-pub(crate) const PATCH_LEVELS: usize = 4;
+pub(crate) const PATCH_LEVELS: usize = 5;
 /// How far from the eye patches draw, metres, when a view's patches are few
-/// enough: the finest are drawn to an eighth of it.
+/// enough: the finest are drawn to a sixteenth of it.
 const PATCH_DISTANCE: f32 = 64.0;
 /// The patches a view draws at most: with more in reach they draw less far.
 const MOST_PATCHES: usize = 8192;
