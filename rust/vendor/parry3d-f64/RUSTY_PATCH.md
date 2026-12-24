@@ -95,6 +95,31 @@ they do on boxes. In 3D:
   of the difference after. They are the same normals
   (`edge_normals_once_touched_are_those_made_at_once` in `svc-collision`).
 
+## Fast voxels on smooth ground (Engine #12312)
+
+300 bodies that came down on flat smooth ground at once cost 6 to 9 ms in their worst
+step, and 2 on cubes. A body looks as far as it moves in the step, on all sides, and each
+of its boxes of voxels was clipped against every triangle there: 35,000 to 67,000 times in
+that step, against 1,000 for the cubes' large faces. Most did meet, and told the same plane
+again. In `contact_manifolds_voxels_composite_shape.rs`:
+
+- **Which way it moves.** The search takes the `VoxelsMotion` that two `Voxels` are
+  given, and looks for a gap only where this step can close it. `None` looks on every side.
+- **What lies on a plane lies on its corners.** `NormalConstraints::is_level` tells that a
+  triangle's plane goes on past all its edges. Over such triangles only the corners of the
+  voxels are met, those where three free faces come together on the side that faces the
+  ground. `TriMesh` knows it of the edges two of its triangles share
+  (`TrianglePseudoNormals::level`); past the end of a mesh the caller has to say
+  (`ground.rs` in `svc-collision`). A chunk of voxels that has anything else near it is
+  met box by box as before.
+- **Corners from further off.** They are looked for four voxels past the prediction. One
+  that hits turns the body and brings the far ones down faster than they moved, and a cube
+  of 1.5 m sank up to 9 cm into the ground
+  (`a_large_body_that_slaps_down_stays_on_the_surface` in `engine-spatial`).
+
+On ground that is nowhere level it costs what it did, twice as much as cubes: every
+triangle there has a plane of its own, and half of those tested do touch.
+
 ## Voxels on a leaning mesh, and empty corners (Engine #12306)
 
 In `contact_manifolds_voxels_composite_shape.rs`, for voxels against a scene, a

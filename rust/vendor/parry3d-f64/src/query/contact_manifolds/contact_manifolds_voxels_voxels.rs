@@ -45,9 +45,10 @@ impl VoxelsMotion {
 ///
 /// A gap goes from a point on the first shape to the one facing it on the second, in the first
 /// one's frame.
-struct Reach {
-    center: Vector,
-    radius: Real,
+#[derive(Copy, Clone)]
+pub(super) struct Reach {
+    pub center: Vector,
+    pub radius: Real,
 }
 
 impl Reach {
@@ -56,7 +57,7 @@ impl Reach {
     /// A gap `g` narrows by the part of the motion along it, so what matters is
     /// `|g| < near - motion . g / |g|`. Without `near` that is the ball which has `-motion` for a
     /// diameter (Thales), and `near` adds that much around it.
-    fn new(prediction: Real, motion: Option<&VoxelsMotion>, middle: Vector) -> Self {
+    pub fn new(prediction: Real, motion: Option<&VoxelsMotion>, middle: Vector) -> Self {
         let everywhere = Self {
             center: Vector::ZERO,
             radius: prediction,

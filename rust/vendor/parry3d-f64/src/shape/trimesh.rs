@@ -518,9 +518,9 @@ bitflags::bitflags! {
     }
 }
 
-/// For each triangle the normals of its edges, of [`TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED`].
+/// The normals of each triangle that has any, of [`TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED`].
 #[cfg(all(feature = "dim3", feature = "std"))]
-type EdgeNormals = std::sync::OnceLock<Vec<[Vector; 3]>>;
+type EdgeNormals = std::sync::OnceLock<Vec<Option<TrianglePseudoNormals>>>;
 
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[cfg_attr(
@@ -860,9 +860,9 @@ impl TriMesh {
         } = self;
         let sz_bvh = bvh.heap_memory_size();
         #[cfg(all(feature = "dim3", feature = "std"))]
-        let sz_edge_normals = edge_normals
-            .get()
-            .map_or(0, |normals| normals.capacity() * size_of::<[Vector; 3]>());
+        let sz_edge_normals = edge_normals.get().map_or(0, |normals| {
+            normals.capacity() * size_of::<Option<TrianglePseudoNormals>>()
+        });
         #[cfg(not(all(feature = "dim3", feature = "std")))]
         let sz_edge_normals = 0;
         let sz_vertices = vertices.capacity() * size_of::<Vector>();
@@ -1531,13 +1531,17 @@ impl TriMesh {
         }
     }
 
-    /// For each edge of each triangle the middle between the normals of the triangles it has.
+    /// The normals of each triangle: for each of its edges the middle between those of the
+    /// triangles that have it.
     #[cfg(all(feature = "dim3", feature = "std"))]
-    fn edge_normals(&self) -> Vec<[Vector; 3]> {
+    fn edge_normals(&self) -> Vec<Option<TrianglePseudoNormals>> {
         const NONE: u32 = u32::MAX;
+        /// By how much, in radians, two triangles may turn from the middle between them.
+        const LEVEL: crate::math::Real = 1.0e-4;
         struct Edge {
             to: u32,
             normal: Vector,
+            triangles: u32,
             /// The next edge of the same first vertex.
             next: u32,
         }
@@ -1555,10 +1559,10 @@ impl TriMesh {
             .collect();
         let mut first = vec![NONE; self.vertices.len()];
         let mut edges: Vec<Edge> = Vec::with_capacity(self.indices.len() * 2);
-        let of_triangles: Vec<(Vector, [u32; 3])> = (0..self.indices.len())
+        let of_triangles: Vec<(Option<Vector>, [u32; 3])> = (0..self.indices.len())
             .map(|triangle| {
-                let normal = self.triangle(triangle as u32).normal();
-                let normal = normal.unwrap_or(Vector::ZERO);
+                let face = self.triangle(triangle as u32).normal();
+                let normal = face.unwrap_or(Vector::ZERO);
                 let [a, b, c] = self.indices[triangle].map(|id| merged[id as usize]);
                 let own = [(a, b), (b, c), (c, a)].map(|(from, to)| {
                     let (from, to) = (from.min(to), from.max(to));
@@ -1571,24 +1575,31 @@ impl TriMesh {
                         edges.push(Edge {
                             to,
                             normal: Vector::ZERO,
+                            triangles: 0,
                             next: first[from as usize],
                         });
                         first[from as usize] = at;
                     }
                     edges[at as usize].normal += normal;
+                    edges[at as usize].triangles += 1;
                     at
                 });
-                (normal, own)
+                (face, own)
             })
             .collect();
         of_triangles
             .into_iter()
-            .map(|(normal, own)| {
-                own.map(|edge| {
-                    edges[edge as usize]
-                        .normal
-                        .try_normalize()
-                        .unwrap_or(normal)
+            .map(|(face, own)| {
+                let face = face?;
+                let middle = |edge: &Edge| edge.normal.try_normalize().unwrap_or(face);
+                Some(TrianglePseudoNormals {
+                    face,
+                    edges: own.map(|edge| middle(&edges[edge as usize])),
+                    two_sided: false,
+                    level: own.map(|edge| {
+                        let edge = &edges[edge as usize];
+                        edge.triangles == 2 && middle(edge).cross(face).length() < LEVEL
+                    }),
                 })
             })
             .collect()
@@ -2096,12 +2107,8 @@ impl TriMesh {
             .flags
             .contains(TriMeshFlags::FIX_INTERNAL_EDGES_ONCE_TOUCHED)
         {
-            let edges = self.edge_normals.get_or_init(|| self.edge_normals());
-            return Some(TrianglePseudoNormals {
-                face: self.triangle(i).normal()?,
-                edges: edges[i as usize],
-                two_sided: false,
-            });
+            let normals = self.edge_normals.get_or_init(|| self.edge_normals());
+            return normals[i as usize].clone();
         }
         if self.flags.contains(TriMeshFlags::FIX_INTERNAL_EDGES) {
             let triangle = self.triangle(i);
@@ -2120,6 +2127,7 @@ impl TriMesh {
                 two_sided: self
                     .flags
                     .contains(TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED),
+                level: [false; 3],
             })
         } else {
             None

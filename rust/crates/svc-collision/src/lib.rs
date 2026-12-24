@@ -37,6 +37,7 @@
 mod character_bodies;
 mod contacts;
 mod dynamics;
+mod ground;
 mod hull;
 mod inspection;
 mod joint;

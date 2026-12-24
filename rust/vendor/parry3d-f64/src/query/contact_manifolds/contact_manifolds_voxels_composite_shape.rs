@@ -1,4 +1,4 @@
-use super::contact_manifolds_voxels_voxels::{merge_same_points, SAME_NORMAL};
+use super::contact_manifolds_voxels_voxels::{merge_same_points, Reach, VoxelsMotion, SAME_NORMAL};
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Pose, Real, Vector};
 use crate::query::details::{
@@ -9,7 +9,8 @@ use crate::query::{
     TypedWorkspaceData, WorkspaceData,
 };
 use crate::shape::{
-    AxisMask, CompositeShape, Cuboid, Shape, SupportMap, Triangle, VoxelData, VoxelType, Voxels,
+    AxisMask, CompositeShape, Cuboid, PackedFeatureId, Shape, SupportMap, Triangle, VoxelData,
+    VoxelType, Voxels,
 };
 use crate::utils::hashset::HashSet;
 use crate::utils::PoseOpt;
@@ -40,7 +41,7 @@ pub fn contact_manifolds_voxels_composite_shape_shapes<ManifoldData, ContactData
 {
     if let (Some(voxels1), Some(shape2)) = (shape1.as_voxels(), shape2.as_composite_shape()) {
         contact_manifolds_voxels_composite_shape(
-            dispatcher, pos12, voxels1, shape2, prediction, manifolds, workspace, false,
+            dispatcher, pos12, voxels1, shape2, prediction, None, manifolds, workspace, false,
         );
     } else if let (Some(shape1), Some(voxels2)) = (shape1.as_composite_shape(), shape2.as_voxels())
     {
@@ -50,6 +51,7 @@ pub fn contact_manifolds_voxels_composite_shape_shapes<ManifoldData, ContactData
             voxels2,
             shape1,
             prediction,
+            None,
             manifolds,
             workspace,
             true,
@@ -58,12 +60,16 @@ pub fn contact_manifolds_voxels_composite_shape_shapes<ManifoldData, ContactData
 }
 
 /// Computes the contact manifold between voxels and a composite shape.
+///
+/// With `motion`, which is how `shape2` moves past the voxels, gaps that it does not narrow to
+/// `motion.near` are left out.
 pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
     dispatcher: &dyn PersistentQueryDispatcher<ManifoldData, ContactData>,
     pos12: &Pose,
     voxels1: &Voxels,
     shape2: &dyn CompositeShape,
     prediction: Real,
+    motion: Option<&VoxelsMotion>,
     manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
     workspace: &mut Option<ContactManifoldsWorkspace>,
     flipped: bool,
@@ -94,15 +100,27 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
         maxs: aabb2_1.maxs + radius1 * 10.0,
     };
 
-    if let Some(intersection_aabb1) = aabb1.intersection(&aabb2_1) {
-        // Only the chunks of voxels that some part of `shape2` is near. The far end of a face that
-        // slaps down counts as near before `prediction` reaches it.
-        let near_by = prediction + voxels1.voxel_size().max_element() * NEAR_VOXELS;
-        let [mins, maxs] = voxels1.voxel_range_intersecting_local_aabb(&intersection_aabb1);
+    // The far end of a face that slaps down counts as near before `prediction` reaches it.
+    let near_by = prediction + voxels1.voxel_size().max_element() * NEAR_VOXELS;
+    let around1 = aabb2_1.loosened(near_by);
+    if aabb1.intersects(&around1) {
+        // Only the chunks of voxels that some part of `shape2` is near.
+        let [mins, maxs] = voxels1.voxel_range_intersecting_local_aabb(&aabb2_1);
         let pos21 = pos12.inverse();
+        // How deep in a corner still counts as on level ground.
+        let sunk = radius1.min_element() * 0.5;
+        let reach = prediction.max(radius1.min_element());
+        // How far beside the voxels within `half` of `middle` a contact with them can be.
+        let ways = |middle: Vector, half: Real| {
+            let gaps = Reach::new(prediction, motion, middle);
+            let turns = motion.map_or(0.0, |motion| motion.angular.length() * half);
+            // What moves in this step came from the other way in the last.
+            let ways = gaps.center.abs() + Vector::splat(gaps.radius + turns);
+            ways.max(radius1).min(Vector::splat(reach)) + point_slack(radius1)
+        };
         let near = voxels1
             .chunk_bvh()
-            .leaves(|node| node.aabb().intersects(&intersection_aabb1))
+            .leaves(|node| node.aabb().intersects(&aabb2_1))
             .map(|chunk_id| voxels1.chunk_ref(chunk_id))
             .filter(|chunk| {
                 let chunk_aabb = chunk.local_aabb().transform_by(&pos21);
@@ -110,7 +128,34 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                     .next()
                     .is_some()
             });
-        for vox1 in near.flat_map(|chunk| chunk.voxels_in_range(mins, maxs)) {
+        // The ways up from level ground near any of them.
+        let mut normals = Vec::new();
+        let mixed = near.filter(|chunk| {
+            !lies_level(
+                &chunk.local_aabb(),
+                &pos21,
+                sunk,
+                shape2,
+                ways,
+                &mut normals,
+            )
+        });
+        let mixed: Vec<_> = mixed.collect();
+        // What only comes near once the body turns is still level ground.
+        if mixed.is_empty() && normals.is_empty() {
+            let under = aabb1.transform_by(&pos21).loosened(near_by);
+            for leaf in bvh2.intersect_aabb(&under) {
+                shape2.map_part_at(leaf, &mut |pose, part, constraints| {
+                    let level = constraints.is_some_and(|constraints| constraints.is_level());
+                    let triangle = part.as_triangle().filter(|_| level && pose.is_none());
+                    if let Some(triangle) = triangle {
+                        note_normal(&mut normals, triangle);
+                    }
+                });
+            }
+        }
+        let voxels = (mixed.iter()).flat_map(|chunk| chunk.voxels_in_range(mins, maxs));
+        for vox1 in voxels {
             let vox_type1 = vox1.state.voxel_type();
 
             // TODO: would be nice to have a strategy to handle interior voxels for depenetration.
@@ -128,25 +173,34 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
             // finds every gap within `prediction` and every overlap up to half a voxel. A deeper
             // one is found too unless its part is beside all the voxels the point can be in.
             let held1 = radius1 + point_slack(radius1);
-            let reach = prediction.max(radius1.min_element());
-            let around1 = Aabb::from_half_extents(vox1.center, held1).loosened(reach);
+            let gaps = Reach::new(prediction, motion, vox1.center);
+            let around1 = Aabb::from_half_extents(vox1.center, radius1 + ways(vox1.center, 0.0));
             let voxel_2 = TurnedBox::new(&pos21, vox1.center, held1);
+            let gaps_2 = Reach {
+                center: pos21.rotation * gaps.center,
+                radius: gaps.radius,
+            };
 
-            let mut meet = |leaf2: u32,
+            let [low, high] = canon1.workspace_key;
+            let mut meet = |met: &mut HashSet<[u32; 3]>,
+                            leaf2: u32,
                             part_pos2: Option<&Pose>,
                             part_shape2: &dyn Shape,
                             normals2: Option<&dyn NormalConstraints>| {
                 let triangle2 = part_shape2.as_triangle();
                 // The bounds of a long triangle that leans hold much that is nowhere near it.
                 if let (None, Some(triangle)) = (part_pos2, triangle2) {
-                    if !voxel_2.is_near(triangle, prediction, reach) {
+                    let level = normals2.is_some_and(|normals| normals.is_level());
+                    // What lies on a plane lies on its corners.
+                    if level && voxel_2.is_over(triangle, sunk + held1.x - radius1.x) {
+                        note_normal(&mut normals, triangle);
+                        return;
+                    }
+                    if !voxel_2.is_near(triangle, level, &gaps_2, reach) {
                         return;
                     }
                 }
-                let [low, high] = canon1.workspace_key;
-                if !met.insert([low, high, leaf2]) {
-                    return;
-                }
+                let _ = met.insert([low, high, leaf2]);
 
                 let relative_pos12 = part_pos2.prepend_to(&canonical_pose12);
                 found.clear();
@@ -261,9 +315,43 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                 manifolds.push(manifold);
             };
             for leaf2 in bvh2.intersect_aabb(&around1.transform_by(&pos21)) {
+                if met.contains(&[low, high, leaf2]) {
+                    continue;
+                }
                 shape2.map_part_at(leaf2, &mut |part_pos2, part_shape2, normals2| {
-                    meet(leaf2, part_pos2, part_shape2, normals2);
+                    meet(&mut met, leaf2, part_pos2, part_shape2, normals2);
                 });
+            }
+        }
+        // A corner that hits turns the body, and brings the far ones down faster than they move now.
+        let [mins, maxs] = voxels1.voxel_range_intersecting_local_aabb(&around1);
+        for normal in &normals {
+            let chunks = voxels1.chunk_bvh().intersect_aabb(&around1);
+            let voxels = chunks.map(|chunk| voxels1.chunk_ref(chunk));
+            let voxels = voxels.flat_map(|chunk| chunk.voxels_in_range(mins, maxs));
+            for vox1 in voxels.filter(|voxel| voxel.state.voxel_type() == VoxelType::Vertex) {
+                for corner1 in facing_corners(radius1, &vox1, pos12.rotation * -*normal) {
+                    let corner2 = pos21 * corner1;
+                    let column = [corner2 + *normal * sunk, corner2 - *normal * near_by];
+                    let column = Aabb::from_points(column).loosened(LEVEL);
+                    for leaf2 in bvh2.intersect_aabb(&column) {
+                        shape2.map_part_at(leaf2, &mut |part_pos2, part_shape2, normals2| {
+                            let level = normals2.is_some_and(|normals| normals.is_level());
+                            let triangle = part_shape2.as_triangle();
+                            let triangle = triangle.filter(|_| level && part_pos2.is_none());
+                            let Some(triangle) = triangle else { return };
+                            meet_corner(
+                                pos12,
+                                (&vox1, corner1, corner2),
+                                (triangle, leaf2),
+                                *normal,
+                                near_by,
+                                manifolds,
+                                flipped,
+                            );
+                        });
+                    }
+                }
             }
         }
     }
@@ -276,6 +364,140 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
     if manifolds.len() == 1 {
         manifolds.push(ContactManifold::new());
     }
+}
+
+/// Whether all that a chunk of voxels can touch of `parts` is level triangles it is in front of, or
+/// `sunk` into at most, and their `normals`: what lies on a plane lies on its corners.
+fn lies_level(
+    chunk: &Aabb,
+    pos21: &Pose,
+    sunk: Real,
+    parts: &dyn CompositeShape,
+    ways: impl Fn(Vector, Real) -> Vector,
+    normals: &mut Vec<Vector>,
+) -> bool {
+    let (center, half) = (chunk.center(), chunk.half_extents());
+    let around = Aabb::from_half_extents(center, half + ways(center, half.length()));
+    let around = around.transform_by(pos21);
+    let whole = TurnedBox::new(pos21, center, half);
+    let mut level = true;
+    for leaf in parts.bvh().intersect_aabb(&around) {
+        parts.map_part_at(leaf, &mut |pose, part, constraints| {
+            let triangle = part.as_triangle().filter(|triangle| {
+                pose.is_none()
+                    && constraints.is_some_and(|constraints| constraints.is_level())
+                    && whole.is_over(triangle, sunk)
+            });
+            match triangle {
+                Some(triangle) => note_normal(normals, triangle),
+                None => level = false,
+            }
+        });
+        if !level {
+            break;
+        }
+    }
+    level
+}
+
+/// Adds the normal of `triangle` to `normals`, if none is the same.
+fn note_normal(normals: &mut Vec<Vector>, triangle: &Triangle) {
+    if let Some(normal) = triangle.normal() {
+        if !(normals.iter()).any(|other| other.dot(normal) > SAME_NORMAL) {
+            normals.push(normal);
+        }
+    }
+}
+
+/// The corners of `voxel`, of those where three of its free faces meet, on the side that faces along
+/// `normal`. Of all the points of a manifold Rapier solves four, and the far side's have no part in
+/// it.
+fn facing_corners(
+    radius: Vector,
+    voxel: &VoxelData,
+    normal: Vector,
+) -> impl Iterator<Item = Vector> {
+    let free = voxel.state.free_faces();
+    let center = voxel.center;
+    let facing = normal.abs().max_position();
+    (0..8).filter_map(move |corner| {
+        let side = |axis: u32, below: AxisMask, above: AxisMask| {
+            if corner >> axis & 1 == 0 {
+                (below, -1.0)
+            } else {
+                (above, 1.0)
+            }
+        };
+        let (x, at_x) = side(0, AxisMask::X_NEG, AxisMask::X_POS);
+        let (y, at_y) = side(1, AxisMask::Y_NEG, AxisMask::Y_POS);
+        let (z, at_z) = side(2, AxisMask::Z_NEG, AxisMask::Z_POS);
+        let out = Vector::new(at_x, at_y, at_z);
+        (free.contains(x | y | z) && out[facing] * normal[facing] >= 0.0)
+            .then(|| center + out * radius)
+    })
+}
+
+/// Finds the contact of a voxel's corner, the same place in both frames, with a triangle that is
+/// level with those around it and has this `normal`, if it is over that and at most `far` from it.
+fn meet_corner<ManifoldData, ContactData>(
+    pos12: &Pose,
+    (voxel, corner1, corner2): (&VoxelData, Vector, Vector),
+    (triangle, leaf2): (&Triangle, u32),
+    normal: Vector,
+    far: Real,
+    manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
+    flipped: bool,
+) where
+    ManifoldData: Default + Clone,
+    ContactData: Default + Copy,
+{
+    let same = triangle
+        .normal()
+        .filter(|own| own.dot(normal) > SAME_NORMAL);
+    let Some(normal) = same else { return };
+    let height = (corner2 - triangle.a).dot(normal);
+    if height > far || !is_above(triangle, normal, corner2) {
+        return;
+    }
+    let normal1 = pos12.rotation * -normal;
+    let (local_n1, local_n2) = if flipped {
+        (normal, normal1)
+    } else {
+        (normal1, normal)
+    };
+    let same = (manifolds.iter()).position(|other| other.local_n1.dot(local_n1) > SAME_NORMAL);
+    let at = same.unwrap_or_else(|| {
+        let voxel = voxel.linear_id.flat_id() as u32;
+        let (id1, id2) = if flipped {
+            (leaf2, voxel)
+        } else {
+            (voxel, leaf2)
+        };
+        let mut manifold = ContactManifold::with_data(id1, id2, ManifoldData::default());
+        manifold.local_n1 = local_n1;
+        manifold.local_n2 = local_n2;
+        manifolds.push(manifold);
+        manifolds.len() - 1
+    });
+    let unknown = PackedFeatureId::UNKNOWN;
+    let on_triangle = corner2 - normal * height;
+    manifolds[at].points.push(TrackedContact::flipped(
+        corner1,
+        on_triangle,
+        unknown,
+        unknown,
+        height,
+        flipped,
+    ));
+}
+
+/// Whether `point` is straight above or below `triangle`, or [`LEVEL`] beside that.
+fn is_above(triangle: &Triangle, normal: Vector, point: Vector) -> bool {
+    let [a, b, c] = [triangle.a, triangle.b, triangle.c];
+    [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| {
+        let inwards = normal.cross(to - from);
+        (point - from).dot(inwards) >= -LEVEL * inwards.length()
+    })
 }
 
 /// The centers of the voxels `point` is in, up to [`point_slack`], out of those with the canonical
@@ -370,11 +592,12 @@ impl TurnedBox {
         }
     }
 
-    /// Whether `triangle` may have a contact here. In front of it that takes a gap of `prediction`
-    /// at most; behind it the box may have sunk in, or got there in one step, by twice `reach`. A
-    /// contact goes from one to the other along the normal, or leans, and then ends beside the box
-    /// by half of `reach` at most.
-    fn is_near(&self, triangle: &Triangle, prediction: Real, reach: Real) -> bool {
+    /// Whether `triangle` may have a contact here. In front of it that takes a gap out of `gaps`;
+    /// behind it the box may have sunk in, or got there in one step, by twice `reach`. A contact
+    /// goes from one to the other along the normal, or leans, and then ends beside the box: by the
+    /// gap, or by half of `reach` at most where they overlap. A `level` triangle has only what is
+    /// above it: what is beside it is above the next.
+    fn is_near(&self, triangle: &Triangle, level: bool, gaps: &Reach, reach: Real) -> bool {
         let [a, b, c] = [triangle.a, triangle.b, triangle.c].map(|corner| corner - self.center);
         // How far the box goes along a direction, as long as that is.
         let along = |dir: Vector| {
@@ -384,16 +607,34 @@ impl TurnedBox {
         let normal = (b - a).cross(c - a);
         let (size, length) = (along(normal), normal.length());
         let in_front = -a.dot(normal);
-        if in_front > size + prediction * length || in_front < -size - 2.0 * reach * length {
+        let widest = gaps.radius * length - gaps.center.dot(normal);
+        if in_front > size + widest || in_front < -size - 2.0 * reach * length {
             return false;
         }
-        let beside = prediction.max(reach * 0.5);
+        let overlaps = if in_front < size { reach * 0.5 } else { 0.0 };
         [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| {
             let inwards = normal.cross(to - from);
-            from.dot(inwards) <= along(inwards) + beside * inwards.length()
+            let length = inwards.length();
+            let gap = gaps.radius * length + gaps.center.dot(inwards);
+            let beside = if level {
+                LEVEL * length
+            } else {
+                gap.max(overlaps * length)
+            };
+            from.dot(inwards) <= along(inwards) + beside
         })
     }
+
+    /// Whether the box is in front of `triangle`, but for `sunk` of it at most.
+    fn is_over(&self, triangle: &Triangle, sunk: Real) -> bool {
+        let normal = (triangle.b - triangle.a).cross(triangle.c - triangle.a);
+        let half: Real = self.sides.iter().map(|side| side.dot(normal).abs()).sum();
+        (self.center - triangle.a).dot(normal) > half - sunk * normal.length()
+    }
 }
+
+/// How far, in metres, a contact may be beside a triangle that goes on level.
+const LEVEL: Real = 1.0e-3;
 
 /// How many voxels away the other shape may be from a chunk that is looked at.
 pub(super) const NEAR_VOXELS: Real = 4.0;

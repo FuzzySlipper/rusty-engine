@@ -497,6 +497,7 @@ impl HeightField {
                 //       guaranteed to be provided in the same order as the triangle’s edge.
                 edges: [pseudo_normal1, pseudo_normal2, pseudo_normal3],
                 two_sided: false,
+                level: [false; 3],
             })
         } else {
             None

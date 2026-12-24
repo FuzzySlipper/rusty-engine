@@ -28,6 +28,9 @@ pub struct TrianglePseudoNormals {
     /// If `true`, a direction pointing to the back of the triangle is projected into the
     /// mirrored cone (`-face`, `-edges`) and kept, instead of being discarded.
     pub two_sided: bool,
+    /// Whether another triangle is known to go on in this one's plane over the edges `ab`, `bc` and
+    /// `ca`.
+    pub level: [bool; 3],
 }
 
 #[cfg(feature = "alloc")]
@@ -44,6 +47,10 @@ impl NormalConstraints for TrianglePseudoNormals {
         }
 
         self.project_front(dir)
+    }
+
+    fn is_level(&self) -> bool {
+        self.level == [true; 3]
     }
 }
 
@@ -82,6 +89,7 @@ mod test {
             face: Vector::Y,
             edges: [Vector::Y; 3],
             two_sided: false,
+            level: [false; 3],
         };
 
         assert_eq!(
@@ -109,6 +117,7 @@ mod test {
             face: Vector::Y,
             edges: cones_axes.map(|v| v.normalize()),
             two_sided: false,
+            level: [false; 3],
         };
 
         for i in 0..3 {
@@ -168,6 +177,7 @@ mod test {
             face: Vector::Y,
             edges: cones_axes.map(|v| v.normalize()),
             two_sided: false,
+            level: [false; 3],
         };
 
         for i in 0..3 {
@@ -200,6 +210,7 @@ mod test {
             face: Vector::Y,
             edges: [Vector::Y; 3],
             two_sided: false,
+            level: [false; 3],
         };
         let two_sided = TrianglePseudoNormals {
             two_sided: true,
@@ -225,6 +236,7 @@ mod test {
             face: Vector::Y,
             edges: cone_axes,
             two_sided: true,
+            level: [false; 3],
         };
         for dir in [
             Vector::new(0.3, 1.0, -0.8).normalize(),

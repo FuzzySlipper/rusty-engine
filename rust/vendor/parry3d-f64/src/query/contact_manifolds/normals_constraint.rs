@@ -20,6 +20,10 @@ pub trait NormalConstraints: 'static {
     /// If this method returns `false` then the contacts associated to that normal should be
     /// considered invalid and be ignored by the collision-detection pipeline.
     fn project_local_normal_mut(&self, normal: &mut Vector) -> bool;
+    /// Whether the shape is part of a surface that goes on in its plane all around it.
+    fn is_level(&self) -> bool {
+        false
+    }
     /// Corrects or discards the specified normal (assumed to be unit-sized) based on the constraints
     /// encoded by `Self`.
     ///

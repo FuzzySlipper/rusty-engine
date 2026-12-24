@@ -6,6 +6,7 @@ use core_space::{ChunkDims, WorldPos};
 use core_voxel::VoxelValue;
 use engine_spatial::{
     MaterialVoxel, SurfaceMeshOptions, SurfaceMode, VoxelBody, VoxelBodyPose, VoxelCollisionScene,
+    VoxelEdit, VoxelEditService,
 };
 use svc_collision::{DynamicsBodyId, DynamicsSolver, DynamicsVoxelBodyInput};
 
@@ -191,5 +192,55 @@ fn a_body_slides_over_the_triangles_as_over_a_box() {
                 "{mode:?}: {smooth:.2} m, and {cubes:.2} m on cubes"
             );
         }
+    }
+}
+
+/// The far end of a body that lands on an edge comes down faster than the body
+/// did (#12312).
+#[test]
+fn a_large_body_that_slaps_down_stays_on_the_surface() {
+    for mode in MODES {
+        let scene = ground(mode, 6);
+        for seed in 0..60 {
+            let start = [0.03, 3.5 + f64::from(seed) * 0.011, 0.04];
+            let mut input = DynamicsVoxelBodyInput::new(BODY, 1000.0);
+            input.linear_velocity = [0.0, -10.0, 0.0];
+            let mut body = Thrown::new(&scene, 12, start, tilted(seed), input);
+            for step in 0..60 {
+                body.step();
+                let low = body.lowest();
+                assert!(
+                    low > -VOXEL * 0.6,
+                    "{mode:?}, throw {seed}: {low:.3} m high after step {step}"
+                );
+            }
+        }
+    }
+}
+
+/// Ground that goes on level holds a body by its corners, also from one chunk
+/// to the next (#12312). Where it does no more, its edge does.
+#[test]
+fn a_body_over_a_new_edge_is_held_by_that() {
+    for mode in MODES {
+        let mut scene = ground(mode, 6);
+        // Two chunks meet at 0, under the body and beside its middle.
+        let start = [-0.7, 0.001, 0.04];
+        let mut input = DynamicsVoxelBodyInput::new(BODY, 1000.0);
+        input.sleeping = false;
+        let mut body = Thrown::new(&scene, 8, start, UPRIGHT, input);
+        for _ in 0..10 {
+            body.step();
+        }
+        let hole =
+            (0..12).flat_map(|x| (-6..16).flat_map(move |z| (-6..0).map(move |y| [x, y, z])));
+        let hole: Vec<_> = hole.map(|address| VoxelEdit::Clear { address }).collect();
+        VoxelEditService::apply(&mut scene, &hole).unwrap();
+        scene.bind_dynamics_environment(&mut body.solver);
+        for _ in 0..120 {
+            body.step();
+        }
+        let low = body.lowest();
+        assert!(low.abs() < 0.01, "{mode:?}: the body is {low:.3} m high");
     }
 }

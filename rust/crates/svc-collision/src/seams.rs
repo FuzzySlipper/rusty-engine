@@ -1,4 +1,4 @@
-//! What the solver finds contacts with: Parry's own, told two things more.
+//! What the solver finds contacts with: Parry's own, told three things more.
 //!
 //! **Sides that are not there.** A chunk collides as merged boxes, each on its
 //! own, and every chunk as its own collider. What slides over the floor they
@@ -8,17 +8,22 @@
 //!
 //! **Which way voxel bodies move.** A fast body looks for contacts as far off
 //! as it moves in the step, and Rapier asks for them on every side: bodies
-//! blown apart look for each other all the way (#12248). [`VoxelMotions`]
-//! tells where one can still matter.
+//! blown apart look for each other all the way (#12248), and one that lands
+//! for every triangle around it (#12312). [`VoxelMotions`] tells where one can
+//! still matter.
+//!
+//! **Where smooth ground goes on level,** also from one of its parts to the
+//! next: there the corners of a voxel body are enough. [`SmoothGround`] tells.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use core_space::{ChunkCoord, VoxelGridSpec, WorldPos, WorldVec};
 use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::{Pose, Real, Vector};
 use parry3d_f64::query::details::{
-    contact_manifolds_voxels_voxels, NormalConstraints, ShapeCastOptions, VoxelsMotion,
+    contact_manifolds_voxels_composite_shape, contact_manifolds_voxels_voxels, NormalConstraints,
+    ShapeCastOptions, VoxelsMotion,
 };
 use parry3d_f64::query::{
     ClosestPoints, Contact, ContactManifold, ContactManifoldsWorkspace, DefaultQueryDispatcher,
@@ -29,6 +34,7 @@ use parry3d_f64::shape::{Compound, Shape};
 use rapier3d_f64::geometry::{ContactData, ContactManifoldData};
 use rapier3d_f64::prelude::{PhysicsWorld, RigidBodyHandle};
 
+use crate::ground::SmoothGround;
 use crate::nested::NestedBodies;
 use crate::CollisionProjection;
 
@@ -158,6 +164,9 @@ pub(crate) struct VoxelMotions {
     /// How near Rapier solves a contact, however slow.
     near: Real,
     of: HashMap<usize, VoxelMotion>,
+    /// Shapes made of parts whose bodies may move and are none of the voxel
+    /// bodies.
+    others: HashSet<usize>,
 }
 
 /// How far a body moves and turns in the step.
@@ -185,6 +194,7 @@ impl VoxelMotions {
         let dt = world.integration_parameters.dt;
         self.near = world.integration_parameters.prediction_distance();
         self.of.clear();
+        self.others.clear();
         let bodies = handles.map(|handle| &world.bodies[handle]);
         // Two of them as fast as this stay near, whichever way they move.
         let slow = 0.5 * self.near / dt;
@@ -206,28 +216,51 @@ impl VoxelMotions {
             };
             self.of.insert(address(shape), motion);
         }
+        for (_, body) in world.bodies.iter().filter(|(_, body)| !body.is_fixed()) {
+            let shapes = body.colliders().iter();
+            let shapes = shapes.map(|collider| world.colliders[*collider].shape());
+            for shape in shapes.filter(|shape| shape.as_composite_shape().is_some()) {
+                if !self.of.contains_key(&address(shape)) {
+                    self.others.insert(address(shape));
+                }
+            }
+        }
     }
 
     /// How the second of two voxel bodies moves past the first in this step.
     fn between(&self, g1: &dyn Shape, g2: &dyn Shape) -> Option<VoxelsMotion> {
-        let one = self.of.get(&address(g1))?;
         let two = self.of.get(&address(g2))?;
+        Some(self.past(self.of.get(&address(g1))?, Some(two)))
+    }
+
+    /// How a shape made of parts moves past a voxel body, if that is known: what
+    /// is no body's stands still. A soft one goes as it likes.
+    fn of_parts(&self, voxels: &dyn Shape, parts: &dyn Shape) -> Option<VoxelsMotion> {
+        let one = self.of.get(&address(voxels))?;
+        let known =
+            !self.others.contains(&address(parts)) && !parts.as_composite_shape()?.is_deformable();
+        known.then(|| self.past(one, self.of.get(&address(parts))))
+    }
+
+    /// How `two`, or what stands still, moves past `one`, in the frame of that.
+    fn past(&self, one: &VoxelMotion, two: Option<&VoxelMotion>) -> VoxelsMotion {
         let at = one.pose.translation;
         let moved = |body: &VoxelMotion| body.linear + body.angular.cross(at - body.center);
         let back = one.pose.rotation.inverse();
-        Some(VoxelsMotion {
-            linear: back * (moved(two) - moved(one)),
-            angular: back * (two.angular - one.angular),
-            swing: one.swing + two.swing,
+        VoxelsMotion {
+            linear: back * (two.map_or(Vector::ZERO, moved) - moved(one)),
+            angular: back * (two.map_or(Vector::ZERO, |two| two.angular) - one.angular),
+            swing: one.swing + two.map_or(0.0, |two| two.swing),
             near: self.near,
-        })
+        }
     }
 }
 
-/// Parry's own answers, but for contacts with [`SceneBoxes`] and between voxel
-/// bodies.
+/// Parry's own answers, but for contacts with [`SceneBoxes`] and
+/// [`SmoothGround`], and of voxel bodies.
 pub(crate) struct SceneContacts {
     pub boxes: Arc<RwLock<SceneBoxes>>,
+    pub ground: Arc<RwLock<SmoothGround>>,
     pub motions: Arc<RwLock<VoxelMotions>>,
     pub nested: Arc<RwLock<NestedBodies>>,
 }
@@ -256,8 +289,33 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContac
             );
             return Ok(());
         }
-        DefaultQueryDispatcher
-            .contact_manifolds(pos12, g1, g2, prediction, manifolds, workspace)?;
+        let of_parts = match (g1.as_voxels(), g2.as_voxels()) {
+            (Some(voxels), _) => g2.as_composite_shape().map(|parts| (voxels, parts, false)),
+            (_, Some(voxels)) => g1.as_composite_shape().map(|parts| (voxels, parts, true)),
+            _ => None,
+        };
+        if let Some((voxels, parts, flipped)) = of_parts {
+            let (body, scene) = if flipped { (g2, g1) } else { (g1, g2) };
+            let motions = self.motions.read().expect("the voxel bodies' motions");
+            let motion = motions.of_parts(body, scene);
+            drop(motions);
+            let ground = self.ground.read().expect("the smooth ground");
+            let ground = ground.part(scene);
+            contact_manifolds_voxels_composite_shape(
+                &DefaultQueryDispatcher,
+                &(if flipped { pos12.inverse() } else { *pos12 }),
+                voxels,
+                ground.as_ref().map_or(parts, |ground| ground),
+                prediction,
+                motion.as_ref(),
+                manifolds,
+                workspace,
+                flipped,
+            );
+        } else {
+            DefaultQueryDispatcher
+                .contact_manifolds(pos12, g1, g2, prediction, manifolds, workspace)?;
+        }
         (self.nested.read().expect("the nested bodies")).ease(g1, g2, manifolds);
         // A compound of boxes is a chunk, one of hulls a voxel body's surface.
         fn chunk(shape: &dyn Shape) -> Option<&Compound> {

@@ -10,6 +10,7 @@ use rapier3d_f64::prelude::{
     Vector,
 };
 
+use crate::ground::SmoothGround;
 use crate::hull::{DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
 use crate::nested::NestedBodies;
@@ -281,6 +282,7 @@ impl DynamicsSolver {
         let nested = Arc::<RwLock<NestedBodies>>::default();
         let contacts = SceneContacts {
             boxes: environment.boxes.clone(),
+            ground: environment.ground.clone(),
             motions: motions.clone(),
             nested: nested.clone(),
         };
@@ -381,6 +383,9 @@ impl DynamicsSolver {
         let mut boxes = self.environment.boxes.write().expect("the scene's boxes");
         boxes.follow(projection, &changed);
         drop(boxes);
+        let mut ground = self.environment.ground.write().expect("the smooth ground");
+        ground.follow(projection, &changed);
+        drop(ground);
         self.environment.static_meshes = bind_shapes(
             &mut self.world,
             std::mem::take(&mut self.environment.static_meshes),
@@ -1898,6 +1903,8 @@ struct Environment {
     static_meshes: BoundShapes,
     /// The chunks' boxes, for the solver's contacts with them.
     boxes: Arc<RwLock<SceneBoxes>>,
+    /// Their reconstructed surfaces, for the same.
+    ground: Arc<RwLock<SmoothGround>>,
 }
 
 /// A chunk's collider as it was bound, and the world's collider for each of
