@@ -842,6 +842,7 @@ dependencies = [
  "crc32fast",
  "csharp-engine-abi",
  "engine-spatial",
+ "flow-smoke",
  "parahuman-core",
  "product-container",
  "render-host-contracts",
@@ -865,8 +866,10 @@ dependencies = [
  "svc-rng",
  "svc-session",
  "svc-spatial",
+ "svc-volume",
  "svc-water",
  "voxel-asset",
+ "voxel-pockets",
  "windows-sys 0.61.2",
 ]
 
@@ -1441,6 +1444,13 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "flow-smoke"
+version = "0.1.0"
+dependencies = [
+ "voxel-pockets",
 ]
 
 [[package]]
@@ -5669,6 +5679,10 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
 ]
+
+[[package]]
+name = "voxel-pockets"
+version = "0.1.0"
 
 [[package]]
 name = "walkdir"
