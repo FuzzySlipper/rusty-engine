@@ -1,0 +1,7 @@
+# Copied from the forest and river fixtures as this one builds.
+/content/*.mesh
+/content/*-bark*.png
+/content/*-leaves*.png
+/content/*-needles.png
+/content/ripples.png
+/content/foam.png

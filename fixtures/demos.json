@@ -402,6 +402,65 @@
       ]
     },
     {
+      "name": "fire",
+      "shows": "fire that spreads: a house of books and timber that smokes, chars and comes down, and a dry field in the wind",
+      "project": "fixtures/csharp-fire/CsharpFire.csproj",
+      "plays": [
+        {
+          "name": "house",
+          "setup": [
+            "fire.play house"
+          ],
+          "frameMs": 100,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "books",
+              "at": 30
+            },
+            {
+              "name": "smoke",
+              "at": 75
+            },
+            {
+              "name": "floor",
+              "at": 150
+            },
+            {
+              "name": "down",
+              "at": 300
+            }
+          ]
+        },
+        {
+          "name": "field",
+          "setup": [
+            "fire.play field"
+          ],
+          "frameMs": 100,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "caught",
+              "at": 12
+            },
+            {
+              "name": "front",
+              "at": 60
+            },
+            {
+              "name": "track",
+              "at": 93
+            },
+            {
+              "name": "across",
+              "at": 130
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "flood",
       "shows": "water that stacks, falls and goes through holes: a tank shot open over halls, a gate, a flooded tunnel, crates afloat",
       "project": "fixtures/csharp-flood/CsharpFlood.csproj",

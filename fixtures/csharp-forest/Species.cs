@@ -66,8 +66,11 @@ internal sealed class Species
         new(engine, Land.Shrub, "shrub", "shrub-leaves", "oak-bark", false, .03f, 0, .03f, new(.5f, .6f, .35f), .39f),
     ];
 
+    /// <summary>Its wood alone, for a tree without leaves.</summary>
+    internal Appearance Bare(IEngineContext engine, Material bark) => engine.Graphics.CreateMeshAppearance(engine.Graphics.CreateMeshResource(Read(engine, $"{Name}.mesh", bark, null)));
+
     /// <summary>A <c>.mesh</c> file: counts, vertices, then the bark's indices and the leaves'.</summary>
-    private MeshResourceCreateRequest Read(IEngineContext engine, string file, Material bark, Material leaves)
+    private MeshResourceCreateRequest Read(IEngineContext engine, string file, Material bark, Material? leaves)
     {
         using ContentReference source = engine.Content.OpenReference(new(file));
         ulong length = engine.Content.ReadReferenceInfo(source).Span[0].ByteLength;
@@ -88,6 +91,9 @@ internal sealed class Species
             Reach = MathF.Max(Reach, positions[i].Length());
         }
 
+        if (leaves is null)
+            return new(positions, normals, uvs, colors, MemoryMarshal.Cast<byte, uint>(bytes[(HeaderBytes + (count * VertexBytes))..])[..(int)barkIndices].ToArray(),
+                new MeshGroup[] { new(0, 0, barkIndices) }, new MeshMaterialBinding[] { new(0, bark) });
         uint[] indices = MemoryMarshal.Cast<byte, uint>(bytes[(HeaderBytes + (count * VertexBytes))..]).ToArray();
         return new(positions, normals, uvs, colors, indices,
             new MeshGroup[] { new(0, 0, barkIndices), new(Leaves, barkIndices, leafIndices) },

@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <RustyEngineProductVolumetricFog>high</RustyEngineProductVolumetricFog>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpFire.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-fire</RustyEngineProductId>
+    <RustyEngineProductTitle>Fire</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>fire</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>fire.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
+      <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- The trees are the forest's, their code and copies of their pictures and meshes, and the brook's pictures the river's. -->
+  <ItemGroup>
+    <Compile Include="../csharp-forest/Species.cs" LinkBase="Shared" />
+    <SharedFireContent Include="../csharp-forest/content/*.mesh;../csharp-forest/content/*.png" Exclude="../csharp-forest/content/sky.png;../csharp-forest/content/ground.png" />
+    <SharedFireContent Include="../csharp-water-field/content/ripples.png;../csharp-water-field/content/foam.png" />
+  </ItemGroup>
+  <Target Name="CopySharedFireContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedFireContent)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
