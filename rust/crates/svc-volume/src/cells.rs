@@ -226,7 +226,7 @@ impl Cells {
                     values: other_values,
                     names: other_names,
                 },
-            ) if values == other_values => names == other_names,
+            ) if values == other_values && names.width == other_names.width => names == other_names,
             _ => (0..count).all(|index| self.at(index) == other.at(index)),
         }
     }
@@ -497,6 +497,24 @@ mod tests {
             assert_eq!(flickering.at(20), solid(edit));
         }
         assert!(matches!(flickering, Cells::Named { names, .. } if names.width.power == 2));
+    }
+
+    #[test]
+    fn cells_are_the_same_however_they_were_edited() {
+        let edited = |values: &[VoxelValue]| {
+            let mut cells = Cells::One(VoxelValue::EMPTY);
+            for value in values {
+                cells.replace(1, *value, 64);
+            }
+            cells
+        };
+        // The same values in the same order, though one has wider names.
+        let direct = edited(&[solid(2)]);
+        let round_about = edited(&[solid(1), VoxelValue::EMPTY, solid(2)]);
+        assert!(direct.same(&round_about, 64) && round_about.same(&direct, 64));
+        let mut other = round_about.clone();
+        other.replace(63, solid(2), 64);
+        assert!(!direct.same(&other, 64) && !other.same(&direct, 64));
     }
 
     #[test]
