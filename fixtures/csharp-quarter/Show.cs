@@ -19,17 +19,24 @@ internal sealed class Show
         new("the quarter in the evening", new(44, 13, 46), new(41, 11.5f, 44), new(20, 4, 20), new(22, 4, 21), 7, 7),
         new("the yard", new(11.4f, 5.6f, 6), new(12.8f, 5.2f, 7), new(25, 3.8f, 17), new(26, 3.8f, 18), 6, 6),
         new("a lamp falls", new(33.6f, 5, 21), new(32.9f, 4.8f, 22), new(28, 3.6f, 27), new(28, 3.8f, 27), 13, 13),
-        new("the lane", new(23.4f, 5.2f, 14), new(24, 4.9f, 16.5f), new(25.4f, 4.4f, 24), new(25, 4.4f, 25), 10, 45, product => product.TrailBurns),
-        new("spilt powder", new(23.6f, 4.8f, 20.4f), new(23.4f, 4.4f, 21), new(24.6f, 3, 23.6f), new(22.6f, 3, 25.2f), 7, 7, null),
-        new("from the quay", new(9.5f, 4.6f, 39), new(10.5f, 4.5f, 38.8f), new(16.5f, 3, 30), new(16.8f, 2.8f, 30), 4, 34, product => product.PowderGone),
-        new("the wall is gone", new(10.5f, 4.5f, 38.8f), new(12, 4, 37.6f), new(16.8f, 2.8f, 30), new(16, 2.2f, 30), 9, 9),
-        new("the tavern's cellar", new(12.2f, 2.35f, 21), new(11.4f, 2.4f, 20.8f), new(8, 1, 29), new(8, 1.4f, 29), 11, 11),
-        new("out by the north", new(19.2f, 6.2f, 1.4f), new(19.2f, 6.6f, 1.2f), new(22, 3.6f, 18), new(23, 4, 20), 10, 10),
-        new("over the roofs", new(43, 14, 44), new(38, 15, 46), new(25, 4, 24), new(24, 4, 25), 14, 14),
+        new("they run", new(19.2f, 6.2f, 1.4f), new(19.2f, 5.8f, 2.2f), new(22, 3.6f, 18), new(23, 3.8f, 19), 14, 14),
+        new("the warehouse burns", new(36, 5, 18.5f), new(35, 4.8f, 19.5f), new(28, 4, 28), new(28, 4.2f, 27), 11, 11),
+        new("the lane", new(23.4f, 5.2f, 14), new(24, 4.9f, 16.5f), new(25.4f, 4.4f, 24), new(25, 4.4f, 25), 5, 60, product => product.TrailBurns),
+        new("spilt powder", new(23.6f, 4.8f, 20.4f), new(23.4f, 4.4f, 21), new(24.6f, 3, 23.6f), new(22.6f, 3, 25.2f), 8, 8),
+        new("over the canal", new(38, 8, 44), new(36, 8, 45), new(27, 4.5f, 27), new(26, 4.5f, 27), 8, 8, Soon),
+        new("the kegs", new(15, 2.2f, 22.5f), new(15.2f, 1.9f, 23), new(20, 0.9f, 24.5f), new(17.4f, 0.8f, 28), 6, 30, Soon),
+        new("from the quay", new(6.5f, 7.5f, 45), new(7, 7.3f, 44.6f), new(17.5f, 3.4f, 29), new(17.5f, 3.2f, 29), 2, 20, product => product.PowderGone),
+        new("the wall is gone", new(7, 7.3f, 44.6f), new(8.5f, 6.4f, 43), new(17.5f, 3.2f, 29), new(17, 2.6f, 29), 9, 9),
+        new("the tavern's cellar", new(12.2f, 2.35f, 21), new(11.4f, 2.4f, 20.8f), new(8, 1, 29), new(8, 1.4f, 29), 7, 7),
+        new("the workshop", new(19.2f, 6.2f, 8), new(19.6f, 5.8f, 10), new(20, 3.6f, 24), new(20, 3.8f, 25), 9, 9),
+        new("over the roofs", new(43, 14, 44), new(38, 15, 46), new(25, 4, 24), new(24, 4, 25), 18, 18),
         new("the lane in the rain", new(23.4f, 5, 14), new(24, 4.7f, 16), new(25, 4.4f, 24), new(25, 4.4f, 25), 12, 12),
         new("the storm", new(6, 12, 45), new(10, 13, 47), new(22, 4, 24), new(23, 4, 24), 16, 16),
         new("what is left", new(12, 7, 5), new(14, 8, 4), new(26, 4, 22), new(26, 4, 22), 25, 25),
     ];
+
+    /// <summary>So long before the powder goes off one wants to be out of the cellar.</summary>
+    private static bool Soon(Product product) => product.PowderGone || product.FuseSeconds is < 4.5f;
 
     private int scene;
     private float since, sinceStart, sinceBang = -1;

@@ -188,6 +188,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     /// <summary>Whether the trail to the powder burns, and whether the powder has gone off.</summary>
     internal bool TrailBurns => things.Burnt >= 0;
     internal bool PowderGone => things.KegsLeft == 0;
+    internal float? FuseSeconds => things.FuseSeconds;
 
     [DebugCommand("quarter.show", Description = "Starts over and plays the evening by itself (true), or gives the eyes back (false).")]
     public string PlayShow(bool play)

@@ -132,6 +132,9 @@ internal sealed class Things : IDisposable
         }
     }
 
+    /// <summary>How long the trail still burns before it comes to the kegs.</summary>
+    public float? FuseSeconds => Spark is null ? null : (Trail.Zip(Trail.Skip(1), Vector3.Distance).Sum() - Burnt) / TrailSpeed;
+
     public void Throw(Vector3 from, Vector3 along)
     {
         DynamicsBody body = engine.Dynamics.CreateSphereBodyWithProperties(new(quarter.World, new DynamicsSphereBodyPropertiesConfig(new(from + along * 0.5f, Quaternion.Identity, Vector3.One), GrenadeRadius,
