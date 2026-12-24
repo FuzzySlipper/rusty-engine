@@ -1,6 +1,9 @@
 //! The pictures of the shapes particles have without a sprite of their own
-//! (`ParticleShape`): drawn here once, at a shape's first particle, as frames
-//! side by side, of which each particle shows one.
+//! (`ParticleShape`): drawn here once a process, before a world's first
+//! particles come (`effects/maker.rs`), as frames side by side, of which each
+//! particle shows one.
+
+use std::sync::OnceLock;
 
 use render_presentation::{ParticleShape, ParticleSpriteRef};
 
@@ -25,7 +28,20 @@ pub(crate) fn sprite(shape: ParticleShape) -> ParticleSpriteRef {
     }
 }
 
-pub(crate) fn picture(shape: ParticleShape) -> DecodedImage {
+pub(crate) const ALL: [ParticleShape; 4] = [
+    ParticleShape::Puff,
+    ParticleShape::Glow,
+    ParticleShape::Flash,
+    ParticleShape::Leaf,
+];
+
+/// Drawn at the first call, which takes some milliseconds.
+pub(crate) fn picture(shape: ParticleShape) -> &'static DecodedImage {
+    static DRAWN: [OnceLock<DecodedImage>; ALL.len()] = [const { OnceLock::new() }; ALL.len()];
+    DRAWN[shape as usize].get_or_init(|| draw(shape))
+}
+
+fn draw(shape: ParticleShape) -> DecodedImage {
     let width = SIDE * usize::from(FRAMES);
     let mut rgba = Vec::with_capacity(width * SIDE * 4);
     for y in 0..SIDE {

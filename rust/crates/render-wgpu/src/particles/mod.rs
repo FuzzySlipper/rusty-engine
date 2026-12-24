@@ -48,7 +48,7 @@ pub(crate) use card::{
     DRAW_BYTES, ROW_BYTES,
 };
 pub use carry::LivingParticles;
-pub(crate) use shapes::{picture as shape_picture, sprite as shape_sprite};
+pub(crate) use shapes::{picture as shape_picture, sprite as shape_sprite, ALL as SHAPES};
 
 use ranges::Ranges;
 use rows::{longest, same_row, Place, Rows};

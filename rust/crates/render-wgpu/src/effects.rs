@@ -57,8 +57,7 @@ mod grid;
 mod maker;
 
 pub(crate) use grid::linear_srgb;
-pub(crate) use maker::MadeParticles;
-use maker::{Maker, ParticlePipelines};
+use maker::{ComingPipelines, Maker, ParticlePipelines};
 
 pub use grid::PartsRigGridReadout;
 
@@ -470,6 +469,8 @@ struct FormatPipelines {
     /// Grid rigs' block quads, by depth test and write (`grid.rs`).
     grids: HashMap<(bool, bool), wgpu::RenderPipeline>,
     particles: ParticlePipelines,
+    /// Those a thread is making (`Renderer::expect_particle_pipelines`).
+    coming: Option<ComingPipelines>,
 }
 
 /// The soft billboard pass's layouts for one depth sample count: the world's
@@ -1026,6 +1027,7 @@ impl Effects {
             rigs: HashMap::new(),
             grids: HashMap::new(),
             particles: ParticlePipelines::default(),
+            coming: None,
         });
         self.formats.len() - 1
     }
@@ -1033,6 +1035,7 @@ impl Effects {
     /// What draws particles into this format, and what makes it.
     fn particle_pipelines(&mut self, format: ColorTarget) -> (&mut ParticlePipelines, &Maker) {
         let index = self.format_index(format);
+        self.formats[index].take_made();
         (&mut self.formats[index].particles, &self.maker)
     }
 
@@ -2657,12 +2660,16 @@ impl Renderer {
                     .unwrap_or(&sprite.identity)
             ))
         };
+        let decoded;
         let image = match shape {
             Some(shape) => Some(crate::particles::shape_picture(shape)),
-            None => (admitted().map(|bytes| resources::decode_png(&bytes))).transpose()?,
+            None => {
+                decoded = (admitted().map(|bytes| resources::decode_png(&bytes))).transpose()?;
+                decoded.as_ref()
+            }
         };
         let view = match (image, self.tables.textures.get(&sprite.asset)) {
-            (Some(image), _) => self.upload_rgba("render-wgpu particle sprite", &image)?,
+            (Some(image), _) => self.upload_rgba("render-wgpu particle sprite", image)?,
             (None, Some(texture)) => texture.view.clone(),
             (None, None) => {
                 return Err(format!("particle sprite {} is unavailable", sprite.asset));

@@ -1382,7 +1382,7 @@ impl Renderer {
                     self.pipelines
                         .push(self.layouts.pipelines(&self.gpu.device, key));
                     if layers & frame::ViewLayer::World.bit() != 0 {
-                        self.prepare_particle_pipelines(key);
+                        self.expect_particle_pipelines(key);
                     }
                     self.pipelines.len() - 1
                 }

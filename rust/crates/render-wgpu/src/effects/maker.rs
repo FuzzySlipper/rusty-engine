@@ -2,12 +2,15 @@
 //! a kind not seen before would otherwise have its frame wait for the driver to
 //! compile them, a hundredth of a second or more each.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+
 use super::*;
 
 /// Billboard pipelines by blend: alpha, additive.
 type BlendPipelines = [wgpu::RenderPipeline; 2];
 
-/// What effect pipelines are made of, a copy of which a worker can take.
+/// What effect pipelines are made of, a copy of which a thread can take.
 #[derive(Clone)]
 pub(super) struct Maker {
     pub shader: wgpu::ShaderModule,
@@ -30,7 +33,7 @@ pub(super) struct Maker {
 }
 
 /// What draws particles into one format, each made at the first emitter that
-/// takes it, unless a worker has by then.
+/// takes it, unless `ComingPipelines` has by then.
 #[derive(Default)]
 pub(crate) struct ParticlePipelines {
     /// Billboards by path (`BillboardPath::index`). Hard ones are
@@ -331,67 +334,92 @@ impl Maker {
     }
 }
 
-/// What a worker made for the particles of a world view into this format.
-pub(crate) struct MadeParticles {
-    format: ColorTarget,
-    motion_shader: Option<wgpu::ShaderModule>,
-    submerged_shader: Option<wgpu::ShaderModule>,
-    fog_shaders: [Option<wgpu::ShaderModule>; 2],
-    pipelines: ParticlePipelines,
+/// The particle pipelines of one format, being made on a thread of their own,
+/// which hands each kind over as it is made: a burst that comes before the
+/// last has those there are, and makes the others itself.
+pub(super) struct ComingPipelines {
+    made: mpsc::Receiver<ParticlePipelines>,
+    unwanted: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ComingPipelines {
+    /// `None` without a thread to spare.
+    fn start(device: wgpu::Device, mut maker: Maker, format: ColorTarget) -> Option<Self> {
+        let (give, made) = mpsc::channel();
+        let unwanted = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&unwanted);
+        let make = move || {
+            for shape in crate::particles::SHAPES {
+                crate::particles::shape_picture(shape);
+            }
+            maker.ready_shaders(&device, &mut crate::shaders::Shaders::new(), format);
+            let hand = |make: &dyn Fn(&mut ParticlePipelines)| {
+                if !stop.load(Ordering::Relaxed) {
+                    let mut kind = ParticlePipelines::default();
+                    make(&mut kind);
+                    let _ = give.send(kind);
+                }
+            };
+            for lit in [true, false] {
+                for meets_world in [true, false] {
+                    hand(&|kind| kind.ensure_cubes(&maker, &device, format, lit, meets_world));
+                }
+                for (soft, broad) in [(true, false), (true, true), (false, false)] {
+                    // None is drawn broad into the submerged layer.
+                    if !(broad && format.submerged) {
+                        let path = BillboardPath { soft, broad, lit };
+                        hand(&|kind| kind.ensure_billboards(&maker, &device, format, path));
+                    }
+                }
+            }
+        };
+        let thread = std::thread::Builder::new()
+            .name("rusty-render-particle-looks".to_owned())
+            .spawn(make)
+            .ok()?;
+        Some(Self {
+            made,
+            unwanted,
+            thread: Some(thread),
+        })
+    }
+}
+
+/// It ends with the renderer, after the kind it is making.
+impl Drop for ComingPipelines {
+    fn drop(&mut self) {
+        self.unwanted.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Renderer {
-    /// Have a worker make every pipeline that particles of a world view into
-    /// `format` may take. What draws before they are in makes its own, as all
-    /// do on a software adapter, whose compiling the draw would wait for.
-    pub(crate) fn prepare_particle_pipelines(&mut self, format: ColorTarget) {
+    /// Have every pipeline that particles of a world view into `format` may
+    /// take made ahead. A software adapter makes each as it is needed: it would
+    /// draw with the processors that compile them.
+    pub(crate) fn expect_particle_pipelines(&mut self, format: ColorTarget) {
         if self.gpu.is_software() {
             return;
         }
-        let device = self.gpu.device.clone();
-        let mut maker = self.effects.maker.clone();
-        self.preparation.start(
-            format!("particles into {format:?}"),
-            crate::prepare::Definition::Particles,
-            Box::new(move || {
-                crate::variants::with_family(|shaders| {
-                    maker.ready_shaders(&device, shaders, format)
-                });
-                let mut pipelines = ParticlePipelines::default();
-                for lit in [false, true] {
-                    for (soft, broad) in [(false, false), (true, false), (true, true)] {
-                        // None is drawn broad into the submerged layer.
-                        if broad && format.submerged {
-                            continue;
-                        }
-                        let path = BillboardPath { soft, broad, lit };
-                        pipelines.ensure_billboards(&maker, &device, format, path);
-                    }
-                    for meets_world in [false, true] {
-                        pipelines.ensure_cubes(&maker, &device, format, lit, meets_world);
-                    }
-                }
-                let made = MadeParticles {
-                    format,
-                    motion_shader: maker.motion_shader,
-                    submerged_shader: maker.submerged_shader,
-                    fog_shaders: maker.fog_shaders,
-                    pipelines,
-                };
-                Ok(crate::prepare::Prepared::Particles(Box::new(made)))
-            }),
-        );
+        let maker = self.effects.maker.clone();
+        let coming = ComingPipelines::start(self.gpu.device.clone(), maker, format);
+        let index = self.effects.format_index(format);
+        self.effects.formats[index].coming = coming;
     }
+}
 
-    pub(crate) fn install_particle_pipelines(&mut self, made: MadeParticles) {
-        let effects = &mut self.effects;
-        let maker = &mut effects.maker;
-        maker.motion_shader = maker.motion_shader.take().or(made.motion_shader);
-        maker.submerged_shader = maker.submerged_shader.take().or(made.submerged_shader);
-        for (held, made) in maker.fog_shaders.iter_mut().zip(made.fog_shaders) {
-            *held = held.take().or(made);
+impl FormatPipelines {
+    /// Takes on the particle pipelines made since.
+    pub(super) fn take_made(&mut self) {
+        while let Some(coming) = &self.coming {
+            match coming.made.try_recv() {
+                Ok(made) => self.particles.keep(made),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => self.coming = None,
+            }
         }
-        let index = effects.format_index(made.format);
-        effects.formats[index].particles.keep(made.pipelines);
     }
 }

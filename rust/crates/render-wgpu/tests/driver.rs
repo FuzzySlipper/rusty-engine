@@ -321,9 +321,10 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
         let read = reads
             .recv_timeout(Duration::from_secs(10))
             .expect("the runtime reads without waiting on the frame");
-        assert_eq!(read, (0, 11, (0, 0)));
+        // First, or a failure below would wait for the frame for good.
         release.send(()).unwrap();
         let ((), shown) = frame.join().unwrap();
+        assert_eq!(read, (0, 11, (0, 0)));
         assert_eq!(
             (shown.step, shown.held),
             (11, true),
