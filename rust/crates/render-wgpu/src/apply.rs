@@ -1964,10 +1964,14 @@ impl Renderer {
                 row.instance = *measure;
             }
             // A volume's first part keeps the faces that its others draw.
-            let is_other = class.features.contains(Features::BLENDED_CELLS)
-                || class.features.is_material_cells();
-            if let (true, Some(&keeper)) = (is_other, ids.first()) {
+            let is_cells = class.features.is_material_cells();
+            let is_other = is_cells || class.features.contains(Features::BLENDED_CELLS);
+            let keeper = ids.first().copied().filter(|_| is_other);
+            if let Some(keeper) = keeper {
                 row.instance[0] = keeper as f32;
+                if is_cells {
+                    row.instance[2] = self.tables.parts.rows[keeper as usize].instance[2];
+                }
             }
             let id = self
                 .tables
@@ -1993,6 +1997,12 @@ impl Renderer {
                 self.tables.parts.state[id as usize].copies = Some(copies);
             }
             self.tables.parts.write(id, &world, shown, layer, casts);
+            if let Some(keeper) = keeper.filter(|_| is_cells) {
+                // It names one of those of one material's, by one more than
+                // its place, and each of them the next.
+                self.tables.parts.rows[keeper as usize].instance[2] = (id + 1) as f32;
+                self.tables.parts.write(keeper, &world, shown, layer, casts);
+            }
             ids.push(id);
         }
         if let (Some((_, rows, _)), Some(NodeKind::Scatter(patch))) = (
@@ -4361,7 +4371,8 @@ fn wanted<'a, T>(
 /// The parts of a volume's node, by what each draws with, and which of the
 /// volumes' materials it is of (`rusty::volume_material` `face_drawer`).
 fn volume_draws(volume: &crate::volumes::VolumePart) -> Vec<(MaterialRef, u32)> {
-    let whole = VolumeDraw::of(volume.sees).map(|draw| (MaterialRef::Volume(draw), 0));
+    let whole =
+        VolumeDraw::of(volume.sees).map(|draw| (MaterialRef::Volume(draw), draw.order() as u32));
     let apart = (volume.products.iter())
         .map(|cells| (MaterialRef::Cells(cells.id, cells.row.clone()), cells.place));
     whole.chain(apart).collect()

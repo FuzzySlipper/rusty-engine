@@ -23,9 +23,12 @@ use std::cell::RefCell;
 
 use crate::batch::Pass;
 use crate::frame::ViewLayer;
-use crate::pipelines::{compiled, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts};
+use crate::pipelines::{
+    compiled, edges_apart, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
+};
 use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
+use crate::volume_edges::EdgesPipelines;
 
 /// What a variant is wanted for. Either makes its casters when it may
 /// cast and shadows may draw, and its pre-pass pipelines once that draws
@@ -80,6 +83,9 @@ enum Need {
         pass: Pass,
         drawn: Drawn,
     },
+    /// What finds the edges of the voxel volumes a view sees, by whether rays
+    /// go through some of them (`volume_edges.rs`).
+    Edges { seen_through: bool },
     Caster {
         features: Features,
         cull: Option<wgpu::Face>,
@@ -110,6 +116,7 @@ pub(crate) struct MadeVariant {
     shadow_shaders: Vec<(Features, wgpu::ShaderModule)>,
     /// Each with the `Need::World` it was made for.
     world: Vec<(Need, wgpu::RenderPipeline)>,
+    volume_edges: Vec<(bool, EdgesPipelines)>,
     casters: Vec<((Features, Option<wgpu::Face>), wgpu::RenderPipeline)>,
     depth_only: Vec<((Features, Pass, u32), wgpu::RenderPipeline)>,
     /// The shader did not compose under some of the features; those draw
@@ -152,6 +159,14 @@ impl Layouts {
                         pass,
                         drawn,
                     }));
+                    let seen_through = features.contains(Features::MASK);
+                    let found = |need: &Need| matches!(need, Need::Edges { .. });
+                    if edges_apart(target, features, pass)
+                        && !self.volume_edges.contains_key(&seen_through)
+                        && !needs.iter().any(found)
+                    {
+                        needs.push(Need::Edges { seen_through });
+                    }
                 }
             }
             let caster = features.map_caster();
@@ -200,7 +215,7 @@ impl Layouts {
         let mut shadow_shaders = Vec::new();
         for need in &needs {
             match *need {
-                Need::Module(_) => {}
+                Need::Module(_) | Need::Edges { .. } => {}
                 Need::World {
                     target,
                     features,
@@ -256,6 +271,9 @@ impl Layouts {
             if let Some(pipelines) = sets.get_mut(set).filter(|set| set.target == target) {
                 (pipelines.held(drawn).entry((features, pass))).or_insert(pipeline);
             }
+        }
+        for (seen_through, pipelines) in made.volume_edges {
+            (self.volume_edges.entry(seen_through)).or_insert(pipelines);
         }
         for (key, pipeline) in made.casters {
             self.shadow.pipelines.entry(key).or_insert(pipeline);
@@ -338,10 +356,15 @@ impl VariantWork {
             }
             module
         };
+        let mut edges = Vec::new();
         for need in self.needs {
             let (entry, features) = match need {
                 Need::Module(features) => {
                     module(&mut made, Entry::World, features);
+                    continue;
+                }
+                Need::Edges { seen_through } => {
+                    edges.push(seen_through);
                     continue;
                 }
                 Need::World {
@@ -358,6 +381,11 @@ impl VariantWork {
             let shader = module(&mut made, entry, features);
             pipeline(&mut made, &self.layouts, need, shader);
         }
+        for seen_through in edges {
+            let layouts = &self.layouts.volume_edges;
+            let pipelines = EdgesPipelines::new(device, family, layouts, seen_through);
+            made.volume_edges.push((seen_through, pipelines));
+        }
         (made, self.layouts)
     }
 }
@@ -371,7 +399,9 @@ fn pipeline_with<R>(
     make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
 ) -> R {
     match need {
-        Need::Module(_) => unreachable!("a module is not a pipeline"),
+        Need::Module(_) | Need::Edges { .. } => {
+            unreachable!("made with the modules")
+        }
         Need::World {
             target,
             features,
@@ -394,7 +424,7 @@ impl MadeVariant {
     /// Keep the pipeline made for `need`.
     fn keep(&mut self, need: Need, pipeline: wgpu::RenderPipeline) {
         match need {
-            Need::Module(_) => {}
+            Need::Module(_) | Need::Edges { .. } => {}
             Need::World { .. } => self.world.push((need, pipeline)),
             Need::Caster { features, cull } => self.casters.push(((features, cull), pipeline)),
             Need::DepthOnly {

@@ -891,7 +891,9 @@ fn a_volumes_cells_move_as_far_as_each_is_from_the_eye() {
         volume("volume/step", [EDGE; 3], step),
         volume_instance(BODY, "volume/step", at(0.0), None),
     ]);
-    let (near, far) = ((CENTRE.0 - 10, CENTRE.1), (CENTRE.0 + 10, CENTRE.1));
+    // The line between them, where a pixel sees both, comes to 10 pixels right
+    // of the centre.
+    let (near, far) = ((CENTRE.0 - 10, CENTRE.1), (CENTRE.0 + 15, CENTRE.1));
     let still = draw(&mut harness, &eye(0.0)).1;
     assert_close(motion(&still, near.0, near.1), [0.0; 2], 0.1, "at rest");
     let expected = |distance: f32| [0.1 * FOCAL_PIXELS / distance, 0.0];

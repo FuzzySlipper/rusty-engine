@@ -6,13 +6,13 @@
 //
 // A product's shader may ask how anything changes over the pixel, as over a
 // mesh's triangle, so the four pixels of a quad shade each face that any of
-// them sees together, each where its own ray meets the face's plane, and keep
-// the light of their own. That is one face for nearly every quad.
+// their own rays met together, each where its ray meets the face's plane, and
+// keep the light of their own. That is one face for nearly every quad.
 
-#import rusty::depth::DEPTH_NEAR
-#import rusty::volume::{volume_grid, volume_row, volume_direction, volume_normal, volume_corner_light, volume_sight, volume_next, near_crossing, box_across, rays_across, kept_face, kept_hit, is_one_surface, Across, VolumeGrid, VolumeHit}
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR}
+#import rusty::volume::{volume_grid, volume_row, volume_direction, volume_normal, volume_corner_light, volume_sight, volume_next, near_crossing, box_across, rays_across, kept_face, kept_hit, cell_met, is_one_surface, VolumeGrid, VolumeHit}
 #import rusty::depth::near_plane
-#import rusty::volume_view::{VolumeFragment, volume_vertex, depth_of, previous_of, cells_origin, follow_ray, hit_drawer, keeper, seen_faces, sample_face, samples_seeing, seen_place, blended_rays, blended_place}
+#import rusty::volume_view::{VolumeFragment, volume_vertex, depth_of, previous_of, cells_origin, follow_ray, hit_drawer, keeper, blended_rays, blended_place, is_scene, edge_vertex, kept_at, samples_kept, samples_beside, samples_midst}
 #import rusty::volume_material::{face_place, face_seen, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
 #ifdef BLENDED_CELLS
 
@@ -87,7 +87,10 @@ fn quad_face(pixel: vec2<f32>, next: vec2<u32>) -> vec2<u32> {
 // What `world.wgsl` makes of a face at the pixel's middle, where its own ray
 // meets the face's plane.
 fn face_color(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> vec4<f32> {
-    let hit = kept_hit(grid, face, in.point, volume_direction(in.point, in.eye));
+    return hit_color(in, grid, kept_hit(grid, face, in.point, volume_direction(in.point, in.eye)));
+}
+
+fn hit_color(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit) -> vec4<f32> {
 #ifdef BLENDED_CELLS
     return world_color(meshed(in, grid, hit), !hit.back, false, false);
 #else
@@ -111,50 +114,19 @@ struct CellsOut {
     @builtin(sample_mask) covers: u32,
 };
 
-@fragment
-#ifdef EARLY_DEPTH
-@early_depth_test(less_equal)
-#endif
-fn fs_world_opaque(in: VolumeFragment) -> CellsOut {
-    let box = box_across(in.point, in.clip_w);
-    let grid = volume_grid(parts[in.part].palette);
-    let seen = seen_faces(in, grid, box, own_drawer(in.part));
-    var color = vec3<f32>(0.0);
-    var remain = seen.covers;
-#ifdef GUIDES
-    var described: Surface;
-#endif
-    // A pixel has a face for each of its samples at most.
-    for (var turn = 0u; turn < 16u; turn++) {
-        let face = quad_face(in.clip.xy, select(vec2<u32>(0u), sample_face(seen, countTrailingZeros(remain)), remain != 0u));
-        if face.x == 0u {
-            break;
-        }
-        let these = samples_seeing(seen, face, remain);
-        remain &= ~these;
-        // In the cell its own ray meets.
-        let shaded = face_color(in, grid, select(face, sample_face(seen, countTrailingZeros(these)), these != 0u));
-        color += shaded.rgb * f32(countOneBits(these));
-#ifdef GUIDES
-        if these != 0u {
-            described = guided;
-        }
-#endif
-    }
+// The surface of `face`, shaded and `guided` by now, for the samples `covers`
+// of the pixel, as deep as the ray `at` so many pixels from its middle meets it.
+fn covered(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>, covers: u32, at: vec2<f32>, color: vec3<f32>) -> CellsOut {
+    let rays = rays_across(box_across(in.point, in.clip_w), at, in.eye);
+    let place = vec4<f32>(kept_hit(grid, face, rays.point, volume_direction(rays.point, rays.eye)).point, 1.0);
     var out: CellsOut;
-    out.covers = seen.covers;
-    if seen.covers == 0u {
-        discard;
-        return out;
-    }
-    let place = seen_place(in, grid, box, seen);
+    out.covers = covers;
     out.depth = clamp(depth_of(in, place), 0.0, 1.0);
-    out.color = vec4<f32>(color / f32(countOneBits(seen.covers)), 1.0);
+    out.color = vec4<f32>(color, 1.0);
 #ifdef MOTION
-    out.motion = surface_motion_output(in.clip, previous_of(in, place));
+    out.motion = surface_motion_output(in.clip + vec4<f32>(at, 0.0, 0.0), previous_of(in, place));
 #endif
 #ifdef GUIDES
-    guided = described;
     var guides: OpaqueOut;
     write_guides(&guides);
     out.diffuse_albedo = guides.diffuse_albedo;
@@ -162,6 +134,68 @@ fn fs_world_opaque(in: VolumeFragment) -> CellsOut {
     out.normal_roughness = guides.normal_roughness;
 #endif
     return out;
+}
+
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_world_opaque(in: VolumeFragment) -> CellsOut {
+    let grid = volume_grid(parts[in.part].palette);
+    let own = kept_at(vec2<i32>(in.clip.xy));
+    let covers = samples_kept(in, grid, own, own_drawer(in.part));
+    var next = select(vec2<u32>(0u), own, covers != 0u);
+    var color = vec3<f32>(0.0);
+#ifdef GUIDES
+    var described: Surface;
+#endif
+    for (var turn = 0u; turn < 4u; turn++) {
+        let face = quad_face(in.clip.xy, next);
+        if face.x == 0u {
+            break;
+        }
+        let is_own = next.x != 0u && is_one_surface(face, next);
+        // In the cell its own ray meets.
+        let shaded = face_color(in, grid, select(face, own, is_own));
+        if is_own {
+            next = vec2<u32>(0u);
+            color = shaded.rgb;
+#ifdef GUIDES
+            described = guided;
+#endif
+        }
+    }
+    if covers == 0u {
+        discard;
+        return CellsOut();
+    }
+#ifdef GUIDES
+    guided = described;
+#endif
+    return covered(in, grid, own, covers, vec2<f32>(0.0), color);
+}
+
+// The surfaces that samples see beside their pixel's own (`edge_vertex`).
+@vertex
+fn vs_edges(@location(0) surface: vec4<u32>, @builtin(vertex_index) vertex: u32) -> VolumeFragment {
+    return edge_vertex(surface, vertex >> 2u, vertex & 3u);
+}
+
+// Each is drawn over a whole quad, whose pixels shade it together.
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_edges(in: VolumeFragment) -> CellsOut {
+    let grid = volume_grid(parts[in.part].palette);
+    let hit = kept_hit(grid, in.edge.yz, in.point, volume_direction(in.point, in.eye));
+    let color = hit_color(in, grid, cell_met(grid, hit)).rgb;
+    let covers = samples_beside(in);
+    if covers == 0u {
+        discard;
+        return CellsOut();
+    }
+    return covered(in, grid, in.edge.yz, covers, samples_midst(covers), color);
 }
 #else
 // The most blended faces a pixel shows, or its samples together where they do
@@ -172,17 +206,18 @@ const MOST_FACES: u32 = 16u;
 fn fs_world(in: VolumeFragment) -> BlendedOut {
     let box = box_across(in.point, in.clip_w);
     let grid = volume_grid(parts[in.part].palette);
-    let looks = blended_rays(in, grid, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0));
+    let samples = blended_rays(in);
+    var behind = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
     let drawer = own_drawer(in.part);
-    let of_each = MOST_FACES / max(looks.samples, 1u);
+    let of_each = MOST_FACES / max(samples, 1u);
 
     // The faces each ray meets, nearest first, and which there are.
     var faces: array<vec2<u32>, MOST_FACES>;
     var held = 0u;
     var nearest = vec4<f32>(0.0);
-    for (var index = 0u; index < looks.samples; index++) {
-        follow_ray(in, index, looks.samples);
-        let rays = rays_across(box, blended_place(index, looks.samples), in.eye);
+    for (var index = 0u; index < samples; index++) {
+        follow_ray(in, index, samples);
+        let rays = rays_across(box, blended_place(index, samples), in.eye);
         let direction = volume_direction(rays.point, rays.eye);
         let start = near_crossing(rays.point, direction, near_plane(in.clip_z, in.clip_w));
         var sight = volume_sight(grid, rays.point, direction, start, true);
@@ -190,13 +225,27 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
         while count < of_each {
             let hit = volume_next(grid, rays.point, direction, &sight);
             let place = vec4<f32>(hit.point, 1.0);
-            if !hit.found || depth_behind(depth_of(in, place), looks.behind) {
+            let is_behind = depth_behind(depth_of(in, place), behind);
+#ifdef ONE_SAMPLE
+            if !hit.found || is_behind {
                 break;
             }
             let means = face_seen(grid, hit, rays, cells_origin(in.part), SEES_SHOWN);
             if means == FACE_STOPS {
                 break;
             }
+#else
+            if !hit.found {
+                break;
+            }
+            let means = face_seen(grid, hit, rays, cells_origin(in.part), SEES_SHOWN);
+            if is_behind || means == FACE_STOPS {
+                if index == 0u && means == FACE_STOPS && is_scene(in, hit, rays, behind) {
+                    behind = DEPTH_FAR;
+                }
+                break;
+            }
+#endif
             if means != FACE_BLENDED || hit_drawer(grid, hit) != drawer {
                 continue;
             }
@@ -242,7 +291,8 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     // Each through those before it, as `volume_world.wgsl` `blended_faces`.
     var light = vec3<f32>(0.0);
     var covers = 0.0;
-    for (var index = 0u; index < looks.samples; index++) {
+    var covered = 0u;
+    for (var index = 0u; index < samples; index++) {
         var through = 1.0;
         for (var at = index * of_each; at < (index + 1u) * of_each && (held & (1u << at)) != 0u; at++) {
             let alpha = saturate(colors[at].a);
@@ -250,12 +300,16 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
             through *= 1.0 - alpha;
         }
         covers += 1.0 - through;
+        covered |= u32(through < 1.0) << index;
     }
     if covers <= 0.0 {
         discard;
         return out;
     }
-    out.color = vec4<f32>(light / covers, covers / f32(looks.samples));
+    out.color = vec4<f32>(light / covers, covers / f32(countOneBits(covered)));
+#ifndef ONE_SAMPLE
+    out.covers = select(covered, 15u, samples == 1u);
+#endif
 #ifdef MOTION
     out.motion = motion_output(in.clip, previous_of(in, nearest), out.color.a);
 #endif

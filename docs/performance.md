@@ -123,6 +123,8 @@ compute limits are beside the passes. The passes are:
   begin at these faces. With occlusion culling on it runs before
   `occlusion-depth`, for the volumes that occlude, and `volume-faces-rest` runs
   after the cull, for those that come into view in that frame;
+- `volume-edges`, with MSAA, which finds what the samples along the edges of
+  those faces see, for the world pass to light;
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
 - the rays that stand in for them, each with the depth pass they start from:
@@ -335,7 +337,7 @@ A [voxel volume](voxel-bodies.md#on-the-screen) is not traced again for the
 depth pass: its rays are followed once, and that depth, the depth that traced
 shadows and ambient occlusion start from and the world pass all begin at what
 they met. In the voxel corridor, all volumes, at 1920×1080 and 4× on a Radeon
-8060S, the depth pass takes 0.3 ms and the pyramid 0.3 ms of a 4 ms frame.
+8060S, the depth pass takes 0.3 ms and the pyramid 0.3 ms of a 3.5 ms frame.
 
 It also costs renderer CPU. A world view records its occlusion passes:
 the selection, the depth pass, the pyramid, the test and, when it draws

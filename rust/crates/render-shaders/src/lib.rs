@@ -352,6 +352,17 @@ impl Features {
         self.product
     }
 
+    /// What finds the edges of the voxel volumes a view sees
+    /// (`Entry::VolumeEdges`) is compiled with, whatever draws their faces:
+    /// where rays go through some of them, for all that takes.
+    pub fn volume_edges(seen_through: bool) -> Self {
+        let any = Self::VOLUME | Self::REFLECTS_APART | Self::PRODUCT_CELLS;
+        any.with(
+            Self::MASK | Self::STOCHASTIC_TILING | Self::FOLIAGE,
+            seen_through,
+        )
+    }
+
     /// `self` with the standard shade stage in place of a product's.
     pub fn standard_shade(self) -> Self {
         let cells = self.is_material_cells();
@@ -939,6 +950,9 @@ pub enum Entry {
     /// Rays walked through one voxel volume for their first solid cells
     /// (`volume_rays.wgsl`, compute).
     VolumeRays,
+    /// What the samples of a view's pixels see of its voxel volumes where they
+    /// do not all see the same (`volume_edges.wgsl`, compute).
+    VolumeEdges,
     /// The sea's wave bands transformed to its surface
     /// (`ocean_waves.wgsl`, compute).
     OceanWaves,
@@ -1086,6 +1100,10 @@ impl Entry {
             Self::VolumeRays => (
                 "shaders/volume_rays.wgsl",
                 include_str!("shaders/volume_rays.wgsl"),
+            ),
+            Self::VolumeEdges => (
+                "shaders/volume_edges.wgsl",
+                include_str!("shaders/volume_edges.wgsl"),
             ),
             Self::OceanWaves => (
                 "shaders/ocean_waves.wgsl",
@@ -1857,6 +1875,10 @@ mod tests {
             compose_case(&mut shaders, entry, Features::RAY_TRACE);
         }
         compose_case(&mut shaders, Entry::VolumeRays, Features::MASK);
+        for seen_through in [false, true] {
+            let features = Features::volume_edges(seen_through);
+            compose_case(&mut shaders, Entry::VolumeEdges, features);
+        }
         // The passes that draw into a world target with its motion target.
         for entry in [
             Entry::Effects,

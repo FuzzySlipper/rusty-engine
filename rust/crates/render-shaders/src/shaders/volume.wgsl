@@ -133,6 +133,32 @@ fn cells_from(model: mat4x4<f32>, size: f32, eye: vec3<f32>) -> mat4x4<f32> {
     return mat4x4<f32>(model[0] * size, model[1] * size, model[2] * size, vec4<f32>(model[3].xyz - eye, 1.0));
 }
 
+// How far in front of the near plane all of the box is, through the rows of
+// cells to clip space: 0 or less where the plane cuts it.
+fn box_clearance(grid: VolumeGrid, rows: mat4x4<f32>) -> f32 {
+    let low = vec3<f32>(grid.low);
+    let high = vec3<f32>(grid.high);
+    let beyond = near_plane(rows[2], rows[3]);
+    return dot(beyond, vec4<f32>((low + high) * 0.5, 1.0)) - dot(abs(beyond.xyz), (high - low) * 0.5);
+}
+
+// The one depth all of a box draws at, seen from `eye` (`VolumeCorner`): a hair
+// nearer than its nearest corner, or the near plane's where that cuts it.
+fn box_depth(grid: VolumeGrid, rows: mat4x4<f32>, eye: vec4<f32>) -> f32 {
+    if box_clearance(grid, rows) <= 0.0 {
+        return DEPTH_NEAR;
+    }
+    let low = vec3<f32>(grid.low);
+    let high = vec3<f32>(grid.high);
+    let middle = vec4<f32>((low + high) * 0.5, 1.0);
+    let half = (high - low) * 0.5;
+    // The nearest corner has the least w and the most z.
+    let w = dot(rows[3], middle) - dot(abs(rows[3].xyz), half);
+    let z = dot(rows[2], middle) + dot(abs(rows[2].xyz), half);
+    let hair = select(DEPTH_HAIR, z / w * DEPTH_HAIR_SHARE, eye.w > 0.0);
+    return min(z / w + hair, DEPTH_NEAR);
+}
+
 // A corner of the box a volume draws, and what its fragments need to find
 // their rays.
 struct VolumeCorner {
@@ -150,8 +176,7 @@ struct VolumeCorner {
 // Each ray must raise one fragment. Where the whole box is in front of the
 // near plane its faces toward the eye do; where the plane cuts it, or the eye
 // is inside, those faces are cut away and the faces turned from the eye do.
-// The other faces draw nothing. All of them draw at one depth, a hair nearer
-// than the box's nearest corner, or the near plane's where that cuts it: so
+// The other faces draw nothing. All of them draw at one depth (`box_depth`): so
 // neither plane clips the box, and no fragment writes a depth nearer than it
 // was drawn at. That promise (EARLY_DEPTH) lets the GPU drop a fragment
 // behind what is drawn already before it walks.
@@ -162,22 +187,10 @@ fn volume_corner(grid: VolumeGrid, corner: vec3<f32>, normal: vec3<f32>, to_clip
     out.point = select(low, high, corner > vec3<f32>(0.0));
     out.eye = projection_eye(to_clip);
     let rows = transpose(to_clip);
-    let middle = vec4<f32>((low + high) * 0.5, 1.0);
-    let half = (high - low) * 0.5;
-    let beyond = near_plane(rows[2], rows[3]);
-    let nearest = dot(beyond, middle) - dot(abs(beyond.xyz), half);
     let toward_eye = dot(normal, out.eye.xyz - out.eye.w * out.point) > 0.0;
-    if toward_eye == (nearest > 0.0) {
+    if toward_eye == (box_clearance(grid, rows) > 0.0) {
         let clip = to_clip * vec4<f32>(out.point, 1.0);
-        var depth = DEPTH_NEAR;
-        if nearest > 0.0 {
-            // The nearest corner has the least w and the most z.
-            let w = dot(rows[3], middle) - dot(abs(rows[3].xyz), half);
-            let z = dot(rows[2], middle) + dot(abs(rows[2].xyz), half);
-            let hair = select(DEPTH_HAIR, z / w * DEPTH_HAIR_SHARE, out.eye.w > 0.0);
-            depth = min(z / w + hair, DEPTH_NEAR);
-        }
-        out.clip = vec4<f32>(clip.xy, depth * clip.w, clip.w);
+        out.clip = vec4<f32>(clip.xy, box_depth(grid, rows, out.eye) * clip.w, clip.w);
     } else {
         out.clip = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     }
@@ -650,12 +663,11 @@ fn kept_clear(face: vec2<u32>, part: u32) -> bool {
     return face.x == 0u || (is_kept_by(face, part) && (face.x & KEPT_THROUGH) == 0u);
 }
 
-// The part whose opaque face it is, met from outside; none for any other.
+// The part whose opaque face it is.
 const NO_PART: u32 = 0xffffffffu;
 
 fn kept_part(face: vec2<u32>) -> u32 {
-    let is_met = (face.x & KEPT_BACK) == 0u && (face.y >> 30u) != NO_AXIS;
-    return select(NO_PART, (face.x & KEPT_PART) - 1u, is_met);
+    return select((face.x & KEPT_PART) - 1u, NO_PART, (face.y >> 30u) == NO_AXIS);
 }
 
 // The bits of a kept face's second word that say which plane it is in.
@@ -664,23 +676,18 @@ fn plane_bits(cell: u32) -> u32 {
 }
 
 // Whether two kept faces are of one surface: in one plane, and of cells that
-// look alike.
+// look alike, which one draw draws.
 fn is_one_surface(a: vec2<u32>, b: vec2<u32>) -> bool {
-    return ((a.x ^ b.x) & ~KEPT_THROUGH) == 0u && ((a.y ^ b.y) & plane_bits(a.y)) == 0u;
+    return ((a.x ^ b.x) & ~(KEPT_THROUGH | KEPT_APART)) == 0u && ((a.y ^ b.y) & plane_bits(a.y)) == 0u;
 }
 
 // When the ray through `point` along `direction` meets the plane of a kept
 // face.
 fn kept_time(face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> f32 {
     let axis = face.y >> 30u;
-    return (kept_plane(face, direction[axis] >= 0.0) - point[axis]) / direction[axis];
-}
-
-// Where along its axis the plane of a kept face is, to a ray that climbs there
-// or one that descends.
-fn kept_plane(face: vec2<u32>, climbs: bool) -> f32 {
     let back = (face.x & KEPT_BACK) != 0u;
-    return f32(unpack_cell(face.y)[face.y >> 30u] + select(1, 0, climbs != back));
+    let plane = f32(unpack_cell(face.y)[axis] + select(1, 0, (direction[axis] >= 0.0) != back));
+    return (plane - point[axis]) / direction[axis];
 }
 
 // Where the ray through `point` along `direction` meets a kept face, or its
@@ -749,6 +756,28 @@ fn point_across(box: Across, at: vec2<f32>) -> vec3<f32> {
     return there.xyz / there.w;
 }
 
+// The box over the pixel of the view whose middle is at `place` of clip space,
+// where a pixel is `pixel` wide, through the rows of cells to clip space.
+// `box_across` where nothing draws the box: its points at any one `depth`, on
+// the same rays.
+fn screen_across(rows: mat4x4<f32>, place: vec2<f32>, pixel: vec2<f32>, depth: f32) -> Across {
+    let middle = screen_point(rows, place, depth);
+    return Across(middle, screen_point(rows, place + vec2<f32>(pixel.x, 0.0), depth) - middle,
+        screen_point(rows, place + vec2<f32>(0.0, pixel.y), depth) - middle);
+}
+
+// The point in cells at `place` and `depth` of clip space, over its clip-space
+// w: where the three planes of those meet.
+fn screen_point(rows: mat4x4<f32>, place: vec2<f32>, depth: f32) -> vec4<f32> {
+    let x = rows[0] - rows[3] * place.x;
+    let y = rows[1] - rows[3] * place.y;
+    let z = rows[2] - rows[3] * depth;
+    let yz = cross(y.xyz, z.xyz);
+    let there = yz * x.w + cross(z.xyz, x.xyz) * y.w + cross(x.xyz, y.xyz) * z.w;
+    let point = vec4<f32>(-there / dot(x.xyz, yz), 1.0);
+    return point / dot(rows[3], point);
+}
+
 fn rays_across(box: Across, at: vec2<f32>, eye: vec4<f32>) -> PixelRays {
     return PixelRays(point_across(box, at), point_across(box, at + vec2<f32>(1.0, 0.0)),
         point_across(box, at + vec2<f32>(0.0, 1.0)), eye);
@@ -768,37 +797,6 @@ fn sample_place(index: u32, samples: u32) -> vec2<f32> {
     return (vec2<f32>(across) - 3.0) * 0.125;
 }
 
-// The share of the numbers it is worked out from that a place on a ray, taken
-// from the cells of one volume to those of another, is out by at most.
-const PLACE_HAIR_SHARE: f32 = 4e-6;
-
-// How far off, either way, the time may be when a ray crosses a plane that it
-// nears by `along` in one unit of time, for places worked out from numbers of
-// the size of `reach`.
-fn time_hair(reach: f32, along: f32) -> f32 {
-    return reach * PLACE_HAIR_SHARE / abs(along);
-}
-
-// Whether a ray that crosses the plane of a kept face at `place`, or up to
-// `hair` from there, meets a cell there that nothing is seen through.
-fn is_met_beside(grid: VolumeGrid, face: vec2<u32>, place: vec3<f32>, hair: f32) -> bool {
-    let axis = face.y >> 30u;
-    let kept = unpack_cell(face.y);
-    var first = vec3<i32>(floor(place - hair));
-    var last = vec3<i32>(floor(place + hair));
-    first[axis] = kept[axis];
-    last[axis] = kept[axis];
-    if !grid.see_through && all(first == kept) && all(last == kept) {
-        return true;
-    }
-    return stops(grid, first) && (all(first == last) || stops(grid, last));
-}
-
-fn stops(grid: VolumeGrid, cell: vec3<i32>) -> bool {
-    let entry = entry_at(grid, cell);
-    return entry != 0u && (!grid.see_through || see_through_kind(grid, entry) == 0u);
-}
-
 // The palette entry of `cell`, which may lie outside the grid: 0 for an empty
 // one.
 fn entry_at(grid: VolumeGrid, cell: vec3<i32>) -> u32 {
@@ -807,6 +805,19 @@ fn entry_at(grid: VolumeGrid, cell: vec3<i32>) -> u32 {
         return 0u;
     }
     return cell_entry(tile_row(grid, cell), cell);
+}
+
+// `hit` in the cell its point is over, of those the surface it is on goes over:
+// one kept for a sample is of the cell another saw. As it is where the surface
+// does not go on there.
+fn cell_met(grid: VolumeGrid, hit: VolumeHit) -> VolumeHit {
+    var out = hit;
+    out.cell = vec3<i32>(floor(hit.point));
+    out.cell[hit.axis] = hit.cell[hit.axis];
+    if entry_at(grid, out.cell) != hit.entry {
+        return hit;
+    }
+    return out;
 }
 
 // How light a corner closed on every side is (svc-mesh

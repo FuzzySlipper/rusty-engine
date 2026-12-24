@@ -14,26 +14,29 @@
 #ifdef MOTION
 #import rusty::motion::{motion as drawn_motion, previous_model}
 #endif
-#import rusty::depth::{DEPTH_FAR, depth_behind, near_plane}
-#import rusty::volume::{NEVER, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, PixelRays, VolumeGrid, VolumeHit}
+#import rusty::depth::near_plane
+#import rusty::eye::projection_eye
+#import rusty::volume::{volume_grid, cells_from, volume_corner, volume_direction, volume_trace, near_crossing, PixelRays, VolumeGrid, VolumeHit}
 #ifdef SEEN_THROUGH
 #import rusty::volume_material::{volume_see, SEES_SHOWN}
 #ifdef CELLS_LEAVES
 #import rusty::view::turned_dither
-#import rusty::volume_material::{foliage_ray, is_leaf}
+#import rusty::volume_material::foliage_ray
 #endif
 #endif
 #ifndef REFERENCE
-#import rusty::volume::{point_across, rays_across, sample_place, kept_face, kept_hit, kept_time, kept_plane, kept_part, is_kept_of, is_one_surface, is_met_beside, time_hair, Across, CELLS_BEFORE, NO_PART}
+#import rusty::volume::{box_depth, screen_point, sample_place, kept_hit, kept_part, is_kept_of, NO_PART}
 #ifdef BLENDED_CELLS
-#import rusty::volume::{DEPTH_HAIR, DEPTH_HAIR_SHARE, kept_through, kept_clear}
+#import rusty::volume::{DEPTH_HAIR, DEPTH_HAIR_SHARE, volume_beside, kept_through, kept_clear}
 #endif
 #ifdef FACES_APART
 #import rusty::volume::{kept_apart, volume_normal}
 #import rusty::volume_material::face_drawer
 #endif
 
-// The view's kept faces, by target pixel.
+// The view's kept faces, by target pixel. A view of several samples a pixel has
+// a second level, by two by two pixels: which of their samples see the surface
+// that the pixel's own ray does (`volume_edges.wgsl`).
 @group(2) @binding(6) var volume_faces: texture_2d<u32>;
 #endif
 
@@ -55,31 +58,44 @@ struct VolumeFragment {
     @location(7) @interpolate(flat) previous_z: vec4<f32>,
     @location(8) @interpolate(flat) previous_w: vec4<f32>,
 #endif
+    // The surface of an edge that is drawn: `EdgeSurface.covers`, then the face
+    // (`volume_edges.wgsl`).
+    @location(9) @interpolate(flat) edge: vec3<u32>,
 };
 
-// A vertex of the unit cube as one of the volume's box.
-fn volume_vertex(corner: vec3<f32>, normal: vec3<f32>, instance: u32) -> VolumeFragment {
-    let part = instances[instance];
+// The cells of `part` to clip space.
+fn cells_to_clip(part: u32) -> mat4x4<f32> {
     let row = parts[part];
-    let size = 1.0 / row.emission.w;
-    let to_clip = frame.relative_view_proj * cells_from(row.model, size, frame.camera.xyz);
-    let placed = volume_corner(volume_grid(row.palette), corner, normal, to_clip);
+    return frame.relative_view_proj * cells_from(row.model, 1.0 / row.emission.w, frame.camera.xyz);
+}
+
+// What every fragment of `part` knows.
+fn volume_fragment(part: u32, to_clip: mat4x4<f32>) -> VolumeFragment {
     let rows = transpose(to_clip);
     var out: VolumeFragment;
-    out.clip = placed.clip;
-    out.point = placed.point;
     out.part = part;
-    out.eye = placed.eye;
+    out.eye = projection_eye(to_clip);
     out.clip_z = rows[2];
     out.clip_w = rows[3];
 #ifdef MOTION
     let previous = transpose(drawn_motion.to_pixels * drawn_motion.previous_view_proj
-        * cells_from(previous_model(part), size, drawn_motion.previous_camera.xyz));
+        * cells_from(previous_model(part), 1.0 / parts[part].emission.w, drawn_motion.previous_camera.xyz));
     out.previous_x = previous[0];
     out.previous_y = previous[1];
     out.previous_z = previous[2];
     out.previous_w = previous[3];
 #endif
+    return out;
+}
+
+// A vertex of the unit cube as one of the volume's box.
+fn volume_vertex(corner: vec3<f32>, normal: vec3<f32>, instance: u32) -> VolumeFragment {
+    let part = instances[instance];
+    let to_clip = cells_to_clip(part);
+    let placed = volume_corner(volume_grid(parts[part].palette), corner, normal, to_clip);
+    var out = volume_fragment(part, to_clip);
+    out.clip = placed.clip;
+    out.point = placed.point;
     return out;
 }
 
@@ -124,6 +140,73 @@ fn first_face(in: VolumeFragment, grid: VolumeGrid, rays: PixelRays, start: f32)
 }
 
 #ifndef REFERENCE
+// Where a place among the target's pixels is in the view's clip space.
+fn screen_place(pixel: vec2<f32>) -> vec2<f32> {
+    let across = (pixel - frame.viewport.xy) / frame.viewport.zw;
+    return vec2<f32>(across.x * 2.0 - 1.0, 1.0 - across.y * 2.0);
+}
+
+// The part of a volume that `draw` is of, for a surface of the volume's own
+// part `whole` that `drawer` draws; none if that is another.
+fn edge_part(whole: u32, drawer: u32, draw: u32) -> u32 {
+#ifdef MATERIAL_CELLS
+    if drawer != draw + 2u {
+        return NO_PART;
+    }
+    // The volume's own part names one of those of one material's faces, by one
+    // more than its place, and each of them the next.
+    var next = u32(parts[whole].instance.z);
+    while next != 0u {
+        if u32(parts[next - 1u].instance.y) == draw {
+            return next - 1u;
+        }
+        next = u32(parts[next - 1u].instance.z);
+    }
+    return NO_PART;
+#else
+#ifdef SCREEN_REFLECTION
+    let is_drawn = drawer == DRAWER_REFLECTS;
+#else
+#ifdef REFLECTS_APART
+    let is_drawn = drawer == DRAWER_OWN;
+#else
+    let is_drawn = drawer <= DRAWER_REFLECTS;
+#endif
+#endif
+    return select(NO_PART, whole, is_drawn && u32(parts[whole].instance.y) == draw);
+#endif
+}
+
+// A corner of two by two pixels with an edge, for one `surface` that is seen
+// there (`volume_edges.wgsl` `EdgeSurface`), in the draw of the parts that have
+// `draw` as their `Part.instance` y: a point on the ray through it, as deep as
+// the box of its part draws.
+fn edge_vertex(surface: vec4<u32>, draw: u32, vertex: u32) -> VolumeFragment {
+    let part = edge_part(kept_part(surface.zw), surface.y >> 16u, draw);
+    if part == NO_PART {
+        var none: VolumeFragment;
+        none.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return none;
+    }
+    let to_clip = cells_to_clip(part);
+    var out = volume_fragment(part, to_clip);
+    let pixels = vec2<u32>(surface.x & 0xffffu, surface.x >> 16u) + vec2<u32>(vertex & 1u, vertex >> 1u);
+    let place = screen_place(vec2<f32>(pixels * 2u));
+    let rows = transpose(to_clip);
+    let depth = box_depth(volume_grid(parts[part].palette), rows, out.eye);
+    let point = screen_point(rows, place, depth);
+    out.clip = vec4<f32>(place, depth, 1.0);
+    out.point = point.xyz / point.w;
+    out.edge = surface.yzw;
+    return out;
+}
+
+// The samples of a pixel, among the sixteen of its two by two: the shift of
+// their bits.
+fn samples_shift(pixel: vec2<u32>) -> u32 {
+    return ((pixel.x & 1u) + (pixel.y & 1u) * 2u) * 4u;
+}
+
 fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
     return textureLoad(volume_faces, pixel, 0).xy;
 }
@@ -173,254 +256,69 @@ fn drawer_of(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> u32 {
     return DRAWER_OWN;
 }
 
-// How many samples a pixel of the view has. Where a pipeline is made for one
-// (ONE_SAMPLE), what several need is left out of it: with it the shader holds
-// twice the registers, and half as many of its fragments run at a time.
-fn pixel_samples() -> u32 {
+#ifndef BLENDED_CELLS
+// Which of its pixel's samples a fragment lights for the draw `drawer`: those
+// that see the surface that the pixel's own ray met, `face`, if that is the
+// draw's. What else they see draws after it (`edge_vertex`).
+fn samples_kept(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>, drawer: u32) -> u32 {
+    if drawer_of(in, grid, face) != drawer {
+        return 0u;
+    }
 #ifdef ONE_SAMPLE
     return 1u;
 #else
-    return frame.counts.z;
+    let pixel = vec2<u32>(in.clip.xy);
+    return (textureLoad(volume_faces, pixel / 2u, 1).x >> samples_shift(pixel)) & ((1u << frame.counts.z) - 1u);
 #endif
 }
 
-#ifndef BLENDED_CELLS
-// The faces a pixel's samples see of one draw's.
-struct SeenFaces {
-    // What the pixel's own ray met, and whether it is one of them.
-    own: vec2<u32>,
-    is_own: bool,
-    // Each sample's, and which samples see one of the draw's.
-    words: vec4<u32>,
-    cells: vec4<u32>,
-    covers: u32,
-};
-
-// When the ray `at` so many pixels from the pixel's middle meets the face kept
-// there, if that is of this volume.
-fn kept_start(in: VolumeFragment, box: Across, face: vec2<u32>, at: vec2<f32>) -> f32 {
-    let point = point_across(box, at);
-    return select(NEVER, kept_time(face, point, volume_direction(point, in.eye)), is_kept_of(face, keeper(in.part)));
+// Which of them see the surface of an edge that is drawn.
+fn samples_beside(in: VolumeFragment) -> u32 {
+    return (in.edge.x >> samples_shift(vec2<u32>(in.clip.xy))) & 15u;
 }
 
-// Which of a pixel's samples, whose rays meet this volume no sooner than at
-// `times`, meet `part`, another, before: in the plane of its face `beside` that
-// is kept in the pixel or next to it. Its draw is given them, since a pixel has
-// one depth, which cannot say that of two surfaces one is in front in some of
-// the samples and the other in the rest.
-fn samples_behind(in: VolumeFragment, box: Across, beside: vec2<u32>, part: u32, times: vec4<f32>, samples: u32) -> u32 {
-    let own = parts[in.part];
-    let other = parts[part];
-    // This volume's cells to the other's; a ray's times are the same in both.
-    let from_world = transpose(mat3x3<f32>(other.normal_x.xyz, other.normal_y.xyz, other.normal_z.xyz)) * other.emission.w;
-    let turn = from_world * (mat3x3<f32>(own.model[0].xyz, own.model[1].xyz, own.model[2].xyz) * (1.0 / own.emission.w));
-    let shift = from_world * (own.model[3].xyz - other.model[3].xyz);
-    let axis = beside.y >> 30u;
-    let across = vec4<f32>(turn[0][axis], turn[1][axis], turn[2][axis], shift[axis]);
-    let near = near_plane(in.clip_z, in.clip_w);
-    var met = vec4<f32>(0.0);
-    var hairs = vec4<f32>(0.0);
-    var before = 0u;
-    for (var index = 0u; index < samples; index++) {
-        let point = point_across(box, sample_place(index, samples));
-        let direction = volume_direction(point, in.eye);
-        let along = dot(across.xyz, direction);
-        met[index] = (kept_plane(beside, along >= 0.0) - dot(across, vec4<f32>(point, 1.0))) / along;
-        // Where either may be before the other, both draw.
-        hairs[index] = time_hair((length(direction) + length(point)) * length(turn[0]) + 2.0 * length(shift), along);
-        before |= u32(met[index] + hairs[index] < times[index]
-            && met[index] - hairs[index] > near_crossing(point, direction, near)) << index;
+// Where in its pixel the midst of the samples `covers` is.
+fn samples_midst(covers: u32) -> vec2<f32> {
+    var midst = vec2<f32>(0.0);
+    for (var left = covers; left != 0u; left &= left - 1u) {
+        midst += sample_place(countTrailingZeros(left), frame.counts.z);
     }
-    if before == 0u {
-        return 0u;
-    }
-    let grid = volume_grid(other.palette);
-    for (var index = 0u; index < samples; index++) {
-        if (before & (1u << index)) != 0u {
-            let point = point_across(box, sample_place(index, samples));
-            let direction = turn * volume_direction(point, in.eye);
-            let place = turn * point + shift + direction * met[index];
-            before &= ~(u32(!is_met_beside(grid, beside, place, hairs[index] * length(direction))) << index);
-        }
-    }
-    return before;
+    return midst / f32(countOneBits(covers));
 }
-
-// Those of the draw `drawer` in the fragment's pixel. Where its neighbours see
-// the surface it does, so do its samples; where they do not, each has a ray.
-fn seen_faces(in: VolumeFragment, grid: VolumeGrid, box: Across, drawer: u32) -> SeenFaces {
+#else
+// By how many of its samples' rays a pixel looks for blended faces: by one
+// through its middle for one, and by none for none.
+fn blended_rays(in: VolumeFragment) -> u32 {
     let pixel = vec2<i32>(in.clip.xy);
-    var out: SeenFaces;
-    out.own = kept_at(pixel);
-    out.words = vec4<u32>(out.own.x);
-    out.cells = vec4<u32>(out.own.y);
-    let own = drawer_of(in, grid, out.own);
-    out.is_own = own == drawer;
-    let samples = pixel_samples();
-    if samples == 1u {
-        // What a pixel of one sample sees is known.
-        out.covers = u32(out.is_own);
-        return out;
-    }
+    let own = kept_at(pixel);
+    let kept_by = keeper(in.part);
+#ifndef ONE_SAMPLE
+    // The edge of what is blended: every sample has a ray.
     let right = kept_at(pixel + vec2<i32>(1, 0));
     let left = kept_at(pixel - vec2<i32>(1, 0));
     let below = kept_at(pixel + vec2<i32>(0, 1));
     let above = kept_at(pixel - vec2<i32>(0, 1));
-    let beside = vec4<u32>(drawer_of(in, grid, right), drawer_of(in, grid, left), drawer_of(in, grid, below),
-        drawer_of(in, grid, above));
-    var whole = is_one_surface(out.own, right) && is_one_surface(out.own, left) && is_one_surface(out.own, below)
-        && is_one_surface(out.own, above);
-    var some = out.is_own || any(beside == vec4<u32>(drawer));
-#ifdef FACES_APART
-    // What no draw finds here but a sample is the volume's own to draw.
-    some = some || (drawer == DRAWER_OWN && !whole && (own != DRAWER_NONE || any(beside != vec4<u32>(DRAWER_NONE))));
+    let starts = kept_through(right, kept_by) || kept_through(left, kept_by)
+        || kept_through(below, kept_by) || kept_through(above, kept_by);
+    let ends = kept_clear(right, kept_by) || kept_clear(left, kept_by)
+        || kept_clear(below, kept_by) || kept_clear(above, kept_by);
+    if (starts && kept_clear(own, kept_by)) || (ends && kept_through(own, kept_by)) {
+        return frame.counts.z;
+    }
 #endif
-    if !some {
-        return out;
-    }
-#ifdef SEEN_THROUGH
-#ifdef CELLS_LEAVES
-    // A leaf may stop some of the samples alone.
-    whole = whole && !(own != DRAWER_NONE
-        && is_leaf(grid, kept_hit(grid, out.own, in.point, volume_direction(in.point, in.eye))));
-#endif
-#endif
-    if whole {
-        out.covers = (1u << samples) - 1u;
-        return out;
-    }
-    // What a sample sees is hardly in front of all that is seen beside it: its
-    // ray starts there.
-    var start = min(kept_start(in, box, out.own, vec2<f32>(0.0)), kept_start(in, box, right, vec2<f32>(1.0, 0.0)));
-    start = min(start, kept_start(in, box, left, vec2<f32>(-1.0, 0.0)));
-    start = min(start, kept_start(in, box, below, vec2<f32>(0.0, 1.0)));
-    start = min(start, kept_start(in, box, above, vec2<f32>(0.0, -1.0)));
-    start -= CELLS_BEFORE / length(volume_direction(in.point, in.eye));
-    var times = vec4<f32>(0.0);
-    for (var index = 0u; index < samples; index++) {
-        follow_ray(in, index, samples);
-        let rays = rays_across(box, sample_place(index, samples), in.eye);
-        let hit = first_face(in, grid, rays, start);
-        if hit.found && depth_of(in, vec4<f32>(hit.point, 1.0)) >= DEPTH_FAR {
-            let by = hit_drawer(grid, hit);
-            let face = kept_face(keeper(in.part), hit, by != DRAWER_OWN);
-            out.words[index] = face.x;
-            out.cells[index] = face.y;
-            let direction = volume_direction(rays.point, rays.eye);
-            times[index] = hit.time - time_hair(length(direction) + length(rays.point), direction[hit.axis]);
-            var is_seen = by == drawer;
-#ifdef FACES_APART
-            is_seen = is_seen || (drawer == DRAWER_OWN && by != own && all(beside != vec4<u32>(by)));
-#endif
-            out.covers |= u32(is_seen) << index;
-        }
-    }
-    if out.covers == 0u {
-        return out;
-    }
-    // Where another volume is seen beside it, the nearer has each sample.
-    var faces = array<vec2<u32>, 5>(out.own, right, left, below, above);
-    var tried = vec2<u32>(0u);
-    for (var index = 0u; index < 5u; index++) {
-        let face = faces[index];
-        let part = kept_part(face);
-        if part != NO_PART && part != keeper(in.part) && !is_one_surface(face, tried) {
-            tried = face;
-            out.covers &= ~samples_behind(in, box, face, part, times, samples);
-        }
-    }
-    return out;
+    return select(1u, 0u, kept_clear(own, kept_by));
 }
 
-fn sample_face(seen: SeenFaces, index: u32) -> vec2<u32> {
-    return vec2<u32>(seen.words[index], seen.cells[index]);
-}
-
-// Which of the samples `of_these` see the surface of `face`.
-fn samples_seeing(seen: SeenFaces, face: vec2<u32>, of_these: u32) -> u32 {
-    let same = vec4<bool>(is_one_surface(face, sample_face(seen, 0u)), is_one_surface(face, sample_face(seen, 1u)),
-        is_one_surface(face, sample_face(seen, 2u)), is_one_surface(face, sample_face(seen, 3u)));
-    return dot(vec4<u32>(same), vec4<u32>(1u, 2u, 4u, 8u)) & of_these;
-}
-
-// Where a pixel's depth is, in cells: where its own ray ends, or if that misses
-// in the midst of the samples that see the nearest surface. What goes on behind
-// the foot of another volume is behind it there, though its nearest sample is
-// not.
-fn seen_place(in: VolumeFragment, grid: VolumeGrid, box: Across, seen: SeenFaces) -> vec4<f32> {
-    if seen.is_own {
-        return vec4<f32>(kept_hit(grid, seen.own, in.point, volume_direction(in.point, in.eye)).point, 1.0);
-    }
-    var nearest = vec4<f32>(0.0);
-    var depth = DEPTH_FAR;
-    let samples = pixel_samples();
-    var remain = seen.covers;
-    loop {
-        if remain == 0u {
-            break;
-        }
-        let face = sample_face(seen, countTrailingZeros(remain));
-        let these = samples_seeing(seen, face, remain);
-        remain &= ~these;
-        // A plane's depth is even across the screen, so that in their midst is
-        // the mean of theirs: `depth_of` a sum of places, each over its `w`.
-        var midst = vec4<f32>(0.0);
-        for (var index = 0u; index < samples; index++) {
-            if (these & (1u << index)) != 0u {
-                let point = point_across(box, sample_place(index, samples));
-                let hit = kept_hit(grid, sample_face(seen, index), point, volume_direction(point, in.eye));
-                let place = vec4<f32>(hit.point, 1.0);
-                midst += place / dot(in.clip_w, place);
-            }
-        }
-        if nearest.w == 0.0 || depth_behind(depth, depth_of(in, midst)) {
-            nearest = midst;
-            depth = depth_of(in, midst);
-        }
-    }
-    return nearest;
-}
-#else
-// How a pixel looks for blended faces: by this many of its samples' rays, one
-// through its middle for one, and none for none, each as far as `behind`.
-struct BlendedRays {
-    samples: u32,
-    behind: f32,
-};
-
-// `scene` is the depth of the opaque world there.
-fn blended_rays(in: VolumeFragment, grid: VolumeGrid, scene: f32) -> BlendedRays {
-    let pixel = vec2<i32>(in.clip.xy);
-    let own = kept_at(pixel);
-    let kept_by = keeper(in.part);
-    // The edge of what is blended: every sample has a ray.
-    var samples = 1u;
-    if pixel_samples() > 1u {
-        let right = kept_at(pixel + vec2<i32>(1, 0));
-        let left = kept_at(pixel - vec2<i32>(1, 0));
-        let below = kept_at(pixel + vec2<i32>(0, 1));
-        let above = kept_at(pixel - vec2<i32>(0, 1));
-        let starts = kept_through(right, kept_by) || kept_through(left, kept_by)
-            || kept_through(below, kept_by) || kept_through(above, kept_by);
-        let ends = kept_clear(right, kept_by) || kept_clear(left, kept_by)
-            || kept_clear(below, kept_by) || kept_clear(above, kept_by);
-        if (starts && kept_clear(own, kept_by)) || (ends && kept_through(own, kept_by)) {
-            samples = pixel_samples();
-        }
-    }
-    if samples == 1u && kept_clear(own, kept_by) {
-        return BlendedRays(0u, scene);
-    }
-    var behind = scene;
-    if samples > 1u && is_kept_of(own, kept_by) {
-        // The volume's own cells end each sample's ray where they do; the
-        // pixel's one depth may be of a cell the others see past.
-        let hit = kept_hit(grid, own, in.point, volume_direction(in.point, in.eye));
-        let ends = depth_of(in, vec4<f32>(hit.point, 1.0));
-        let hair = select(DEPTH_HAIR, ends * DEPTH_HAIR_SHARE, in.eye.w > 0.0);
-        behind = select(behind, DEPTH_FAR, !depth_behind(ends + hair, behind));
-    }
-    return BlendedRays(samples, behind);
+// Whether the face that stopped a pixel's first ray is what `scene`, the depth
+// of that sample, is of: somewhere in the pixel its plane is as deep. The
+// volume's own cells stop each ray where they do, and the others may see past
+// this one.
+fn is_scene(in: VolumeFragment, hit: VolumeHit, rays: PixelRays, scene: f32) -> bool {
+    let depth = depth_of(in, vec4<f32>(hit.point, 1.0));
+    let right = depth_of(in, vec4<f32>(volume_beside(hit, rays.right, rays.eye), 1.0));
+    let below = depth_of(in, vec4<f32>(volume_beside(hit, rays.below, rays.eye), 1.0));
+    let hair = select(DEPTH_HAIR, depth * DEPTH_HAIR_SHARE, in.eye.w > 0.0);
+    return abs(scene - depth) <= hair + abs(right - depth) + abs(below - depth);
 }
 
 // Where in its pixel ray `index` of so many is.

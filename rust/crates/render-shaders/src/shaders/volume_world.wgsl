@@ -10,9 +10,10 @@
 //
 // A view first keeps the face each pixel's own ray meets (`fs_faces`), and both
 // parts read them: no ray is followed twice, nor where nothing is blended. A
-// multisampled pixel whose neighbours see what it does is lit as it is kept,
-// and one where they do not follows a ray through each of its samples. Only the
-// offline reference keeps none and follows its own (REFERENCE).
+// multisampled pixel lights what its own ray met, for the samples that see it
+// too; whatever else they see draws after the boxes, a surface at a time
+// (`fs_edges`, `volume_edges.wgsl`). Only the offline reference keeps none and
+// follows its own (REFERENCE).
 //
 // The faces that reflect the scene draw after the others, over a copy of what
 // is drawn by then (SCREEN_REFLECTION, `rusty::scene_reflection`), as a mesh
@@ -31,8 +32,8 @@
 #import rusty::volume::{NEVER, volume_grid, volume_direction, volume_sight, volume_next, near_crossing, volume_beside, volume_normal, volume_corner_light, PixelRays, VolumeGrid, VolumeHit}
 #import rusty::volume_view::{VolumeFragment, volume_vertex, depth_of, previous_of, cells_origin, follow_ray, first_face}
 #ifndef REFERENCE
-#import rusty::volume::{box_across, rays_across, sample_place, kept_face, kept_hit, is_one_surface}
-#import rusty::volume_view::{hit_drawer, seen_faces, sample_face, samples_seeing, seen_place, pixel_samples, blended_rays, blended_place, DRAWER_OWN, DRAWER_REFLECTS}
+#import rusty::volume::{box_across, rays_across, kept_face, kept_hit, cell_met}
+#import rusty::volume_view::{edge_vertex, hit_drawer, kept_at, samples_kept, samples_beside, samples_midst, blended_rays, blended_place, is_scene, DRAWER_OWN, DRAWER_REFLECTS}
 #endif
 #import rusty::volume_material::volume_surface
 #ifdef SCREEN_REFLECTION
@@ -261,57 +262,70 @@ const DRAWER: u32 = DRAWER_REFLECTS;
 const DRAWER: u32 = DRAWER_OWN;
 #endif
 
-@fragment
-#ifdef EARLY_DEPTH
-@early_depth_test(less_equal)
-#endif
-fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
-    let box = box_across(in.point, in.clip_w);
-    var out: VolumeOut;
+// The surface that `rays`, `at` so many pixels from the pixel's middle, hit,
+// for the samples `covers` of it.
+fn lit(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, covers: u32, at: vec2<f32>) -> VolumeOut {
+    let shown = shown_surface(in, grid, hit, rays.right, rays.below);
 #ifdef SCREEN_REFLECTION
     // Any point of the ray is where the fragment is on the screen.
     let model = parts[in.part].model;
     let clip = projected((model * vec4<f32>(in.point / parts[in.part].emission.w, 1.0)).xyz);
     reflection_viewport = viewport_of(clip.xy / clip.w, in.clip.xy);
+    reflection_pixel = vec3<f32>(in.clip.xy, shown.reflects);
+    reflection_face = normalize((model * vec4<f32>(volume_normal(hit), 0.0)).xyz);
 #endif
-    let grid = volume_grid(parts[in.part].palette);
-    let seen = seen_faces(in, grid, box, DRAWER);
-    out.covers = seen.covers;
-    if out.covers == 0u {
-        discard;
-        return out;
-    }
-    let place = seen_place(in, grid, box, seen);
+    let place = vec4<f32>(hit.point, 1.0);
+    var out: VolumeOut;
+    out.covers = covers;
     out.depth = clamp(depth_of(in, place), 0.0, 1.0);
-    // Each surface is lit once, for all the samples that see it.
-    var color = vec3<f32>(0.0);
-    var remain = out.covers;
-    loop {
-        if remain == 0u {
-            break;
-        }
-        let first = countTrailingZeros(remain);
-        let face = sample_face(seen, first);
-        let these = samples_seeing(seen, face, remain);
-        remain = select(remain & ~these, 0u, pixel_samples() == 1u);
-        let at = select(sample_place(first, pixel_samples()), vec2<f32>(0.0), seen.is_own && is_one_surface(face, seen.own));
-        let rays = rays_across(box, at, in.eye);
-        let hit = kept_hit(grid, face, rays.point, volume_direction(rays.point, rays.eye));
-        let shown = shown_surface(in, grid, hit, rays.right, rays.below);
-#ifdef SCREEN_REFLECTION
-        reflection_pixel = vec3<f32>(in.clip.xy, shown.reflects);
-        reflection_face = normalize((model * vec4<f32>(volume_normal(hit), 0.0)).xyz);
-#endif
-        color += shaded(shown) * f32(countOneBits(these));
+    out.color = vec4<f32>(shaded(shown), 1.0);
 #ifdef GUIDES
-        out = guided(out, shown);
+    out = guided(out, shown);
 #endif
-    }
-    out.color = vec4<f32>(color / f32(countOneBits(out.covers)), 1.0);
 #ifdef MOTION
-    out.motion = surface_motion_output(in.clip, previous_of(in, place));
+    out.motion = surface_motion_output(in.clip + vec4<f32>(at, 0.0, 0.0), previous_of(in, place));
 #endif
     return out;
+}
+
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
+    let grid = volume_grid(parts[in.part].palette);
+    let face = kept_at(vec2<i32>(in.clip.xy));
+    let covers = samples_kept(in, grid, face, DRAWER);
+    if covers == 0u {
+        discard;
+        return VolumeOut();
+    }
+    let rays = rays_across(box_across(in.point, in.clip_w), vec2<f32>(0.0), in.eye);
+    let hit = kept_hit(grid, face, rays.point, volume_direction(rays.point, rays.eye));
+    return lit(in, grid, hit, rays, covers, vec2<f32>(0.0));
+}
+
+// The surfaces that samples see beside their pixel's own (`edge_vertex`).
+@vertex
+fn vs_edges(@location(0) surface: vec4<u32>, @builtin(vertex_index) vertex: u32) -> VolumeFragment {
+    return edge_vertex(surface, vertex >> 2u, vertex & 3u);
+}
+
+@fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
+fn fs_edges(in: VolumeFragment, @builtin(sample_mask) reached: u32) -> VolumeOut {
+    let covers = samples_beside(in);
+    if (covers & reached) == 0u {
+        discard;
+        return VolumeOut();
+    }
+    let at = samples_midst(covers);
+    let grid = volume_grid(parts[in.part].palette);
+    let rays = rays_across(box_across(in.point, in.clip_w), at, in.eye);
+    let hit = cell_met(grid, kept_hit(grid, in.edge.yz, rays.point, volume_direction(rays.point, rays.eye)));
+    return lit(in, grid, hit, rays, covers, at);
 }
 #else
 @fragment
@@ -344,6 +358,9 @@ struct BlendedOut {
 #ifdef SUBMERGED
     @location(1) surface: vec4<f32>,
 #endif
+#ifndef ONE_SAMPLE
+    @builtin(sample_mask) covers: u32,
+#endif
 };
 
 #ifndef REFERENCE
@@ -358,6 +375,8 @@ struct Blended {
     covers: f32,
     // Where the nearest is, in cells.
     nearest: vec4<f32>,
+    // Whether what is at `behind` is the cell that stops the ray (`is_scene`).
+    ends_there: bool,
 };
 
 // Those `rays` meet in front of `behind`.
@@ -373,13 +392,25 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
     loop {
         let hit = volume_next(grid, rays.point, direction, &sight);
         let place = vec4<f32>(hit.point, 1.0);
-        if !hit.found || depth_behind(depth_of(in, place), behind) {
+        let is_behind = depth_behind(depth_of(in, place), behind);
+#ifdef ONE_SAMPLE
+        if !hit.found || is_behind {
             break;
         }
         let seen = face_seen(grid, hit, rays, cells_origin(in.part), SEES_SHOWN);
         if seen == FACE_STOPS {
             break;
         }
+#else
+        if !hit.found {
+            break;
+        }
+        let seen = face_seen(grid, hit, rays, cells_origin(in.part), SEES_SHOWN);
+        if is_behind || seen == FACE_STOPS {
+            out.ends_there = seen == FACE_STOPS && is_scene(in, hit, rays, behind);
+            break;
+        }
+#endif
         if seen != FACE_BLENDED || hit_drawer(grid, hit) != DRAWER_OWN {
             continue;
         }
@@ -405,28 +436,34 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
 @fragment
 fn fs_world(in: VolumeFragment) -> BlendedOut {
     let box = box_across(in.point, in.clip_w);
-    let grid = volume_grid(parts[in.part].palette);
     var out: BlendedOut;
-    let looks = blended_rays(in, grid, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0));
-    if looks.samples == 0u {
+    let samples = blended_rays(in);
+    if samples == 0u {
         discard;
         return out;
     }
+    var behind = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
     var light = vec3<f32>(0.0);
     var covers = 0.0;
+    var covered = 0u;
     var nearest = vec4<f32>(0.0);
-    for (var index = 0u; index < looks.samples; index++) {
-        follow_ray(in, index, looks.samples);
-        let faces = blended_faces(in, rays_across(box, blended_place(index, looks.samples), in.eye), looks.behind);
+    for (var index = 0u; index < samples; index++) {
+        follow_ray(in, index, samples);
+        let faces = blended_faces(in, rays_across(box, blended_place(index, samples), in.eye), behind);
+        behind = select(behind, DEPTH_FAR, index == 0u && faces.ends_there);
         nearest = select(nearest, faces.nearest, covers == 0.0);
         light += faces.light;
         covers += faces.covers;
+        covered |= u32(faces.covers > 0.0) << index;
     }
     if covers <= 0.0 {
         discard;
         return out;
     }
-    out.color = vec4<f32>(light / covers, covers / f32(looks.samples));
+    out.color = vec4<f32>(light / covers, covers / f32(countOneBits(covered)));
+#ifndef ONE_SAMPLE
+    out.covers = select(covered, 15u, samples == 1u);
+#endif
 #ifdef MOTION
     // The nearest one's, by how much they all cover.
     out.motion = motion_output(in.clip, previous_of(in, nearest), out.color.a);

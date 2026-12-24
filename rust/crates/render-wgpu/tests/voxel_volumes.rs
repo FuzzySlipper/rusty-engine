@@ -906,9 +906,10 @@ fn cells_seen_through_look_as_they_do_on_a_mesh() {
             keep(&format!("glass-{samples}-{index}"), &volume);
             keep(&format!("glass-cubes-{samples}-{index}"), mesh);
             let differing = differing_fraction(mesh, &volume);
+            println!("glass {samples} {index}: {differing}");
             // A mesh's holes have stepped edges on any target.
             assert!(
-                differing < if samples == 1 { 3.0 } else { 30.0 } * EDGES,
+                differing < if samples == 1 { 3.0 } else { 8.0 } * EDGES,
                 "view {index} differs in {differing}"
             );
         }
@@ -926,19 +927,26 @@ fn stepped_fraction(a: &[u8], b: &[u8]) -> f64 {
         / f64::from(WIDTH * HEIGHT)
 }
 
-/// On a multisampled target the outlines of a volume's cells and of its glass
-/// are as smooth as those of the cells' mesh.
-#[test]
-fn a_volumes_edges_are_as_smooth_as_its_meshs() {
-    /// The share of such pixels allowed: with one ray a pixel most views have
-    /// 0.01 to 0.02 of them.
-    const SMOOTH: f64 = 0.0025;
+/// The greenhouse without its grates: a mesh's holes have stepped edges on any
+/// target.
+fn glasshouse() -> Cells {
     let mut cells = greenhouse();
     for (slot, _) in cells.cells.iter_mut().flatten() {
         if [GRATE, MESHWORK].contains(slot) {
             *slot = GLASS;
         }
     }
+    cells
+}
+
+/// On a multisampled target the outlines of a volume's cells and of its glass
+/// are as smooth as those of the cells' mesh.
+#[test]
+fn a_volumes_edges_are_as_smooth_as_its_meshs() {
+    /// The share of such pixels allowed: with one ray a pixel most views have
+    /// 0.01 to 0.02 of them.
+    const SMOOTH: f64 = 0.0015;
+    let cells = glasshouse();
     // A software adapter has no targets of two.
     let software = staged(false).gpu.is_software();
     for samples in if software { vec![4] } else { vec![2, 4] } {
@@ -957,8 +965,49 @@ fn a_volumes_edges_are_as_smooth_as_its_meshs() {
             keep(&format!("edges-{samples}-{index}"), &volume);
             keep(&format!("edges-cubes-{samples}-{index}"), mesh);
             let stepped = stepped_fraction(&volume, mesh);
+            println!("edges {samples} {index}: {stepped}");
             assert!(stepped < SMOOTH, "view {index} differs in {stepped}");
         }
+    }
+}
+
+/// They are in each of several views over parts of an output that no two by two
+/// pixels go into, the last of each a part of them.
+#[test]
+fn edges_are_smooth_in_views_beside_one_another() {
+    const SMOOTH: f64 = 0.0015;
+    const SIZE: [u32; 2] = [WIDTH - 1, HEIGHT - 1];
+    let bodies = [glasshouse().body().with_pose(tilted())];
+    let [near, _, _, through, ..] = <[_; 6]>::try_from(views()).expect("six views");
+    let named = |id: &str, camera: RendererCompositionCamera| RendererCompositionCamera {
+        id: id.to_owned(),
+        ..camera
+    };
+    let views = composition(
+        vec![named("near", near), named("through", through)],
+        vec![
+            primary_view("left", "near", viewport(0.0, 0.0, 0.43, 1.0), 0),
+            primary_view("right", "through", viewport(0.43, 0.1, 0.57, 0.9), 1),
+        ],
+    );
+    let software = staged(false).gpu.is_software();
+    for samples in if software { vec![4] } else { vec![2, 4] } {
+        let [volumes, meshes] = drawn_both_ways(&bodies, samples).map(|mut harness| {
+            glazed(&mut harness, true);
+            harness.target = OffscreenTarget::new(&harness.gpu, SIZE[0], SIZE[1], samples);
+            harness.renderer.set_view_composition(&views, 0.0);
+            harness.composition(0.0).1
+        });
+        keep_sized(&format!("beside-{samples}"), SIZE[0], SIZE[1], &volumes);
+        keep_sized(
+            &format!("beside-cubes-{samples}"),
+            SIZE[0],
+            SIZE[1],
+            &meshes,
+        );
+        let stepped = stepped_fraction(&volumes, &meshes);
+        println!("{samples}: {stepped}");
+        assert!(stepped < SMOOTH, "{samples} samples differ in {stepped}");
     }
 }
 
@@ -1036,8 +1085,9 @@ fn polished_cells_reflect_what_they_do_on_a_mesh() {
                     );
                     let differing = differing_fraction(mesh, volume);
                     let changed = differing_fraction(&dull[index], volume);
+                    println!("{name}, {slot}, {what}, {index}: {differing}");
                     assert!(
-                        differing < if samples == 1 { 3.0 } else { 30.0 } * EDGES,
+                        differing < if samples == 1 { 3.0 } else { 8.0 } * EDGES,
                         "{name}, {slot}, {what}, {index}: {differing}"
                     );
                     most = most.max(changed);
@@ -1188,7 +1238,7 @@ fn a_products_shader_shades_cells_as_it_does_a_mesh() {
             for (index, (volume, mesh)) in volumes.iter().zip(&meshes).enumerate() {
                 let differing = differing_fraction(mesh, volume);
                 assert!(
-                    differing < if samples == 1 { 4.0 } else { 40.0 } * EDGES,
+                    differing < if samples == 1 { 4.0 } else { 8.0 } * EDGES,
                     "{what}, {index}: {differing}"
                 );
             }
@@ -1583,8 +1633,9 @@ fn volumes_through_one_another_draw_what_their_cube_meshes_do() {
             keep(&format!("through-{samples}-{index}"), &volume);
             keep(&format!("through-cubes-{samples}-{index}"), &mesh);
             let differing = differing_fraction(&mesh, &volume);
+            println!("through {samples} {index}: {differing}");
             assert!(
-                differing < if samples == 1 { 2.0 } else { 20.0 } * EDGES,
+                differing < if samples == 1 { 2.0 } else { 8.0 } * EDGES,
                 "{samples} samples: view {index} differs in {differing}"
             );
             let stepped = stepped_fraction(&volume, &mesh);

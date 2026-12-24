@@ -16,6 +16,7 @@ use crate::frame::ViewLayer;
 use crate::motion::MotionWrite;
 use crate::shaders::{Entry, Features, Shaders};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
+use crate::volume_edges::{EdgesLayouts, EdgesPipelines};
 use crate::volume_faces::{FacesLayouts, KeepingLayouts};
 
 /// Interleaved position (3), normal (3), uv (2), linear RGBA colour (4;
@@ -183,6 +184,9 @@ pub(crate) struct Layouts {
     pub volume_faces: FacesLayouts,
     /// The groups of what keeps those faces.
     pub volume_keeping: KeepingLayouts,
+    /// What finds the edges of those a multisampled view sees, by whether rays
+    /// go through some of them (`volume_edges.rs`), as they are needed.
+    pub(crate) volume_edges: HashMap<bool, EdgesPipelines>,
     /// The same of the draws of a volume's faces that a product shader
     /// shades (`Features::is_material_cells`): theirs has what finds a cell
     /// of the volume too. None on a device that cannot bind it all.
@@ -287,6 +291,10 @@ pub(crate) struct Pipelines {
     pub(crate) faces: HashMap<(Features, Pass), wgpu::RenderPipeline>,
     /// What draws the faces of those in `world` that reflect the scene.
     reflections: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    /// What draws the edges of those in `world` and in `reflections`
+    /// (`edges_apart`).
+    edges: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    reflected_edges: HashMap<(Features, Pass), wgpu::RenderPipeline>,
     /// The view layers whose passes draw into this target
     /// (`ViewLayer::bit`): it holds every known variant of their parts,
     /// and of no other layer's.
@@ -347,6 +355,13 @@ pub(crate) fn reflects(target: ColorTarget, features: Features, pass: Pass) -> b
         }
 }
 
+/// Whether what the samples of a pixel see besides the surface its own ray met
+/// draws apart, of what `features` draws in `pass` on `target`: the opaque
+/// faces of a voxel volume in a view of several (`volume_edges.rs`).
+pub(crate) fn edges_apart(target: ColorTarget, features: Features, pass: Pass) -> bool {
+    reads_faces(target, features) && target.samples > 1 && !pass.blends()
+}
+
 /// What of a surface a world pipeline draws.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Drawn {
@@ -359,16 +374,24 @@ pub(crate) enum Drawn {
     /// Those of a voxel volume's that reflect the scene (`reflects`), after
     /// the rest of it, which is its light.
     Reflection,
+    /// What samples see besides, of its light and of its reflection
+    /// (`edges_apart`).
+    Edges,
+    ReflectedEdges,
 }
 
 impl Drawn {
     /// What `features` draws in `pass` on `target`, a pipeline each.
     pub fn all(target: ColorTarget, features: Features, pass: Pass) -> impl Iterator<Item = Self> {
+        let reflected = is_volume(features) && reflects(target, features, pass);
+        let edges = edges_apart(target, features, pass);
         [
             Some(Self::Light),
             depth_first(target, features, pass).then_some(Self::Depth),
             (keeps_faces(target, features) && !pass.blends()).then_some(Self::Faces),
-            (is_volume(features) && reflects(target, features, pass)).then_some(Self::Reflection),
+            reflected.then_some(Self::Reflection),
+            edges.then_some(Self::Edges),
+            (edges && reflected).then_some(Self::ReflectedEdges),
         ]
         .into_iter()
         .flatten()
@@ -399,6 +422,15 @@ impl Pipelines {
         }
     }
 
+    /// The pipeline that draws the edges of what [`Self::get`]'s or, as a
+    /// `reflection`, [`Self::reflection`]'s does.
+    pub fn edges(&self, pass: Pass, features: Features, reflection: bool) -> &wgpu::RenderPipeline {
+        match reflection && is_volume(features) {
+            true => &self.reflected_edges[&(features, pass)],
+            false => &self.edges[&(features, pass)],
+        }
+    }
+
     /// Where the pipelines that draw `drawn` are held.
     pub fn held(&mut self, drawn: Drawn) -> &mut HashMap<(Features, Pass), wgpu::RenderPipeline> {
         match drawn {
@@ -406,6 +438,8 @@ impl Pipelines {
             Drawn::Depth => &mut self.cut_out,
             Drawn::Faces => &mut self.faces,
             Drawn::Reflection => &mut self.reflections,
+            Drawn::Edges => &mut self.edges,
+            Drawn::ReflectedEdges => &mut self.reflected_edges,
         }
     }
 
@@ -1063,6 +1097,7 @@ impl Layouts {
                 faces,
                 cells,
                 volume_kept,
+                volume_edges: EdgesLayouts::new(device, &volumes),
                 volume_shadow,
                 volume_depth,
             },
@@ -1071,6 +1106,7 @@ impl Layouts {
             reflect,
             volume_faces,
             volume_keeping,
+            volume_edges: HashMap::new(),
             material_cells,
             sky_pipeline,
             cloud_scape,
@@ -1275,6 +1311,8 @@ impl Layouts {
             cut_out: HashMap::new(),
             faces: HashMap::new(),
             reflections: HashMap::new(),
+            edges: HashMap::new(),
+            reflected_edges: HashMap::new(),
             layers: 0,
         }
     }
@@ -1486,6 +1524,13 @@ impl Layouts {
                 .world_pipeline(device, target, shader, features, pass, drawn);
             pipelines.held(drawn).insert((features, pass), pipeline);
         }
+        if edges_apart(target, features, pass) {
+            let seen_through = features.contains(Features::MASK);
+            let layouts = &self.variant_layouts.volume_edges;
+            (self.volume_edges.entry(seen_through)).or_insert_with(|| {
+                EdgesPipelines::new(device, &mut self.shaders, layouts, seen_through)
+            });
+        }
         true
     }
 
@@ -1576,7 +1621,8 @@ pub(crate) fn compiled(
 ) -> Features {
     let reads_faces = reads_faces(target, features);
     let reflects = reflects(target, features, pass);
-    let apart = reflects && is_volume(features) && drawn != Drawn::Reflection;
+    let reflection = matches!(drawn, Drawn::Reflection | Drawn::ReflectedEdges);
+    let apart = reflects && is_volume(features) && !reflection;
     let features = if reflects && !apart {
         features
     } else {
@@ -1644,6 +1690,8 @@ pub(crate) struct VariantLayouts {
     cells: Option<FacesPipelines>,
     /// Of what keeps them.
     volume_kept: wgpu::PipelineLayout,
+    /// Of what finds the edges among them.
+    pub(crate) volume_edges: EdgesLayouts,
     /// The casters' with a volume's group.
     volume_shadow: wgpu::PipelineLayout,
     /// The casters' with the faces the view kept in group 3, for its depth
@@ -1749,12 +1797,24 @@ impl VariantLayouts {
                 target.write_mask = wgpu::ColorWrites::empty();
             }
         }
+        let edges = matches!(drawn, Drawn::Edges | Drawn::ReflectedEdges);
         let mut multisample = target.multisample();
         if drawn == Drawn::Faces {
             targets = vec![Some(crate::volume_faces::FACES_FORMAT.into())];
             multisample.count = 1;
         }
-        let buffers = mesh_buffers(compiled, true);
+        let (topology, cull_mode, buffers) = match edges {
+            true => (
+                wgpu::PrimitiveTopology::TriangleStrip,
+                None,
+                vec![Some(wgpu::VertexBufferLayout {
+                    array_stride: crate::volume_edges::SURFACE_BYTES,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Uint32x4],
+                })],
+            ),
+            false => (topology, cull_mode, mesh_buffers(compiled, true)),
+        };
         make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu world"),
             layout: Some(
@@ -1801,10 +1861,10 @@ impl VariantLayouts {
             ),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some(if drawn == Drawn::Faces {
-                    "vs_faces"
-                } else {
-                    "vs_world"
+                entry_point: Some(match drawn {
+                    Drawn::Faces => "vs_faces",
+                    _ if edges => "vs_edges",
+                    _ => "vs_world",
                 }),
                 compilation_options: Default::default(),
                 buffers: &buffers,
@@ -1835,6 +1895,7 @@ impl VariantLayouts {
                 entry_point: Some(match (target.reference, blend) {
                     _ if drawn == Drawn::Depth => "fs_world_cut_out",
                     _ if drawn == Drawn::Faces => "fs_faces",
+                    _ if edges => "fs_edges",
                     (false, true) => "fs_world",
                     (false, false) => "fs_world_opaque",
                     (true, true) => "fs_reference_blended",

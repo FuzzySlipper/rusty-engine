@@ -720,7 +720,7 @@ impl VolumeDraw {
         }
     }
 
-    fn order(self) -> usize {
+    pub fn order(self) -> usize {
         let (kind, features) = match self {
             Self::Opaque { through, features } => (usize::from(through), features),
             Self::Blended { features } => (2, features),

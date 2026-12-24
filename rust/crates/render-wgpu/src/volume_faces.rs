@@ -18,13 +18,13 @@
 //! the view that see several surfaces: at half the size, or beside a jittered
 //! picture.
 //!
-//! The world pass then walks no volume where a pixel's four neighbours see
-//! the surface it does: it lights the face that was kept. Where they do not,
-//! it follows a ray through each of the pixel's samples, lights each surface
-//! they meet once, and covers the samples that met one. The blended faces are
-//! walked to only where there are some, by a ray for each sample along their
-//! outline. The volumes keep their faces among themselves alone: a mesh in
-//! front of one is tested in the world pass.
+//! The world pass then walks no volume: it lights the face that was kept. A
+//! pixel of several samples may see more than that where its four neighbours
+//! do not see the surface it does; what those samples see is found, and lit,
+//! apart (`volume_edges.rs`). The blended faces are walked to only where there
+//! are some, by a ray for each sample along their outline. The volumes keep
+//! their faces among themselves alone: a mesh in front of one is tested in the
+//! world pass.
 //!
 //! Which of the faces are of a material with a product shader is known then
 //! too: its own draw shades those (`volume_product.wgsl`), with the material
@@ -40,7 +40,7 @@ use crate::Gpu;
 pub(crate) const FACES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 /// The kept faces beside the occlusion's entries, past those of a reflecting
 /// material's scene (`water::reflect_layout_descriptor`).
-const FACES_BINDING: u32 = 6;
+pub(crate) const FACES_BINDING: u32 = 6;
 /// What finds a volume's cell, for the draws whose group 1 is a material's
 /// (`rusty::volume`, MATERIAL_CELLS).
 const CELLS_BINDING: u32 = 7;
@@ -66,8 +66,16 @@ pub(crate) enum Keeping {
 }
 
 struct Target {
+    /// What a view asked for: its size, and whether its pixels have several
+    /// samples.
     size: (u32, u32),
+    multisampled: bool,
     faces: wgpu::TextureView,
+    /// Of a multisampled view: which samples see them, by two by two pixels, a
+    /// second level of the faces (`volume_edges.wgsl` `own_samples`).
+    covers: Option<wgpu::TextureView>,
+    /// All its levels, as what lights the faces reads them.
+    levels: wgpu::TextureView,
     depth: wgpu::TextureView,
 }
 
@@ -155,7 +163,7 @@ impl KeepingLayouts {
     }
 }
 
-const FACES: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
+pub(crate) const FACES: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
     binding: FACES_BINDING,
     visibility: wgpu::ShaderStages::FRAGMENT,
     ty: wgpu::BindingType::Texture {
@@ -182,13 +190,15 @@ pub(crate) struct VolumeFaces {
 impl VolumeFaces {
     pub fn new(gpu: &Gpu, layouts: &KeepingLayouts) -> Self {
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
-        let none = view_of(
+        let none = target_of(
             gpu,
             (1, 1),
+            1,
             "render-wgpu no volume faces",
             FACES_FORMAT,
             read,
-        );
+        )
+        .create_view(&Default::default());
         Self {
             target: None,
             no_faces: depth_group(gpu, layouts, &none),
@@ -210,24 +220,53 @@ impl VolumeFaces {
     }
 
     /// Ready the faces of a view into a target of `size`.
-    pub fn prepare(&mut self, gpu: &Gpu, size: (u32, u32)) {
+    pub fn prepare(&mut self, gpu: &Gpu, size: (u32, u32), multisampled: bool) {
         for timer in self.timers() {
             timer.collect(gpu);
         }
-        if self.target.as_ref().is_some_and(|held| held.size == size) {
+        let fits = |held: &Target| held.size == size && held.multisampled == multisampled;
+        if self.target.as_ref().is_some_and(fits) {
             return;
         }
-        let view = |label, format, usage| view_of(gpu, size, label, format, usage);
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
+        let (texels, levels, usage) = match multisampled {
+            // Each pixel is one of two by two.
+            true => (
+                (size.0.next_multiple_of(2), size.1.next_multiple_of(2)),
+                2,
+                read | wgpu::TextureUsages::STORAGE_BINDING,
+            ),
+            false => (size, 1, read),
+        };
+        let label = "render-wgpu volume faces";
+        let faces = target_of(gpu, texels, levels, label, FACES_FORMAT, usage);
+        let level = |level| {
+            faces.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let label = "render-wgpu volume faces depth";
+        let none = wgpu::TextureUsages::empty();
+        let depth = target_of(gpu, texels, 1, label, DEPTH_FORMAT, none);
         self.target = Some(Target {
             size,
-            faces: view("render-wgpu volume faces", FACES_FORMAT, read),
-            depth: view(
-                "render-wgpu volume faces depth",
-                DEPTH_FORMAT,
-                wgpu::TextureUsages::empty(),
-            ),
+            multisampled,
+            faces: level(0),
+            covers: multisampled.then(|| level(1)),
+            levels: faces.create_view(&Default::default()),
+            depth: depth.create_view(&Default::default()),
         });
+    }
+
+    /// The faces of a multisampled view, and where which samples see them goes,
+    /// with their size.
+    pub fn sampled(&self) -> (&wgpu::TextureView, &wgpu::TextureView, (u32, u32)) {
+        let target = self.target.as_ref().expect("prepared for this view");
+        let covers = target.covers.as_ref().expect("a multisampled view's");
+        let texture = target.levels.texture();
+        (&target.faces, covers, (texture.width(), texture.height()))
     }
 
     /// Keep the faces a view over `region` sees: `draw` encodes the volumes
@@ -325,7 +364,7 @@ impl VolumeFaces {
         let target = self.target.as_ref().expect("prepared for this view");
         let faces = wgpu::BindGroupEntry {
             binding: FACES_BINDING,
-            resource: wgpu::BindingResource::TextureView(&target.faces),
+            resource: wgpu::BindingResource::TextureView(&target.levels),
         };
         let cells = (cells.into_iter()).flat_map(|volumes| volumes.walked(CELLS_BINDING));
         let entries: Vec<_> = scene.into_iter().chain([faces]).chain(cells).collect();
@@ -359,24 +398,24 @@ impl VolumeFaces {
     }
 }
 
-fn view_of(
+fn target_of(
     gpu: &Gpu,
     size: (u32, u32),
+    levels: u32,
     label: &str,
     format: wgpu::TextureFormat,
     usage: wgpu::TextureUsages,
-) -> wgpu::TextureView {
-    let descriptor = wgpu::TextureDescriptor {
+) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: extent(size.0, size.1),
-        mip_level_count: 1,
+        mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
         view_formats: &[],
-    };
-    (gpu.device.create_texture(&descriptor)).create_view(&Default::default())
+    })
 }
 
 fn depth_group(gpu: &Gpu, layouts: &KeepingLayouts, faces: &wgpu::TextureView) -> wgpu::BindGroup {

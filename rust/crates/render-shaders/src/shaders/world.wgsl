@@ -1483,6 +1483,11 @@ struct BlendedOut {
 #ifdef SUBMERGED
     @location(1) surface: vec4<f32>,
 #endif
+#ifdef VOLUME
+#ifndef ONE_SAMPLE
+    @builtin(sample_mask) covers: u32,
+#endif
+#endif
 };
 
 #ifndef VOLUME

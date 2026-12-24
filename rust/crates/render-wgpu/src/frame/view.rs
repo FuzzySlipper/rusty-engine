@@ -8,7 +8,7 @@ use super::*;
 use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
-use crate::pipelines::{is_volume, keeps_faces, reads_faces, reflects};
+use crate::pipelines::{edges_apart, is_volume, keeps_faces, reads_faces, reflects};
 use crate::shadow_readers::ViewReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
@@ -58,6 +58,9 @@ struct ViewPlan<'a> {
     volume_faces: bool,
     /// Some of them have a draw of their own, by a product shader.
     material_cells: bool,
+    /// The draws of their edges, in a view of several samples a pixel
+    /// (`volume_edges.rs`).
+    volume_edges: Vec<EdgeDraw>,
     occlusion: Option<ViewOcclusion>,
     rays: ViewRays,
     /// The background draws in the view's own encoder.
@@ -99,6 +102,16 @@ struct ViewPlan<'a> {
     /// Parts uploaded and pipelines compiled while deciding.
     instances_uploaded: u32,
     pipelines_created: u32,
+}
+
+/// A draw of the edges of a view's voxel volumes: of all that `part` is one of.
+struct EdgeDraw {
+    /// What the `y` of their rows' `instance` has: their kind, or the place of
+    /// the material whose faces they are.
+    number: u32,
+    part: PartId,
+    pass: batch::Pass,
+    features: Features,
 }
 
 /// Group 2 of what reads the faces a view kept, in one of its passes: a
@@ -775,15 +788,32 @@ impl Renderer {
             Vec::new()
         };
         let cache = self.view_cache(view.layer);
-        let reading: Vec<Features> = (cache.list.batches.iter())
+        let mut volume_faces = false;
+        let mut material_cells = false;
+        let mut volume_edges: Vec<EdgeDraw> = Vec::new();
+        for draw in (cache.list.batches.iter())
             .chain((cache.candidates.iter()).flat_map(|candidates| &candidates.list.batches))
-            .map(|draw| self.features_of(draw))
-            .filter(|features| reads_faces(hdr_format, *features))
-            .collect();
-        let volume_faces = !reading.is_empty();
-        let material_cells = reading.iter().any(|features| features.is_material_cells());
+        {
+            let features = self.features_of(draw);
+            if !reads_faces(hdr_format, features) {
+                continue;
+            }
+            volume_faces = true;
+            material_cells |= features.is_material_cells();
+            let number = self.tables.parts.rows[draw.part as usize].instance[1] as u32;
+            if edges_apart(hdr_format, features, draw.pass)
+                && !volume_edges.iter().any(|known| known.number == number)
+            {
+                volume_edges.push(EdgeDraw {
+                    number,
+                    part: draw.part,
+                    pass: draw.pass,
+                    features,
+                });
+            }
+        }
         if volume_faces {
-            self.volume_faces.prepare(&self.gpu, size);
+            (self.volume_faces).prepare(&self.gpu, size, hdr_format.samples > 1);
         }
         if world && !reference {
             // Ghost plates snap per view; a view is known by its viewport.
@@ -897,6 +927,7 @@ impl Renderer {
             prepass,
             volume_faces,
             material_cells,
+            volume_edges,
             occlusion,
             rays,
             background: world && !backdrop && view.reconstruct.is_none(),
@@ -1699,6 +1730,7 @@ impl Renderer {
         hdr: &HdrViews,
     ) -> PartsDrawn {
         let mut drawn;
+        self.encode_volume_edges(encoder, view, plan);
         if plan.split() {
             {
                 let mut pass = self.begin_opaque(encoder, view, plan, hdr);
@@ -1833,6 +1865,69 @@ impl Renderer {
         pass
     }
 
+    /// Find what the samples of the view's pixels see of its voxel volumes
+    /// besides the faces it kept (`volume_edges.rs`), which its opaque draws
+    /// then light.
+    fn encode_volume_edges(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if plan.volume_edges.is_empty() {
+            return;
+        }
+        let through = |draw: &EdgeDraw| draw.features.contains(Features::MASK);
+        let seen_through = plan.volume_edges.iter().any(through);
+        let (faces, covers, size) = self.volume_faces.sampled();
+        self.volume_edges.encode(
+            &self.gpu,
+            encoder,
+            (
+                &self.layouts.variant_layouts.volume_edges,
+                &self.layouts.volume_edges[&seen_through],
+            ),
+            &crate::volume_edges::Seen {
+                frame: &self.frame_buffer,
+                parts: &self.parts_buffer,
+                volumes: self.volumes.bind_group(),
+                faces,
+                covers,
+                size,
+                region: view.viewport,
+            },
+            plan.volume_edges.iter().map(|draw| draw.number),
+        );
+    }
+
+    /// Light the edges of the view's voxel volumes that a pass draws: those of
+    /// what is in it, `reflection` where that is what reflects the scene.
+    fn draw_volume_edges(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        plan: &ViewPlan<'_>,
+        reflection: bool,
+        bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
+    ) -> Encoded {
+        let pipelines = &self.pipelines[plan.pipelines];
+        let mut encoded = Encoded::default();
+        for (index, draw) in plan.volume_edges.iter().enumerate() {
+            let reflected = reflects(plan.hdr_format, draw.features, draw.pass);
+            if reflected == reflection || (reflected && is_volume(draw.features)) {
+                pass.set_pipeline(pipelines.edges(draw.pass, draw.features, reflection));
+                bind(pass, draw.features);
+                pass.set_bind_group(1, self.drawn_part(draw.part).2, &[]);
+                self.volume_edges.draw(pass, index);
+                encoded += Encoded {
+                    draws: 1,
+                    draw_calls: 1,
+                    pipeline_binds: 1,
+                };
+            }
+        }
+        encoded
+    }
+
     /// What the view sees of those of its voxel volumes that are `keeping`,
     /// for the occluder depth to start from and the world pass to light
     /// (`volume_faces.rs`).
@@ -1939,6 +2034,7 @@ impl Renderer {
         };
         drawn.encoded +=
             self.draw_batches_bound(pass, opaque, pipeline, bind, &mut Bound::default());
+        drawn.encoded += self.draw_volume_edges(pass, plan, false, bind);
         if faces.volumes.is_some() {
             pass.set_bind_group(2, scene, &[]);
         }
@@ -2048,6 +2144,7 @@ impl Renderer {
         }
         let bound = &mut Bound::default();
         drawn.encoded += self.draw_batches_bound(&mut pass, reflecting, pipeline, bind, bound);
+        drawn.encoded += self.draw_volume_edges(&mut pass, plan, true, bind);
         if faces.volumes.is_some() {
             pass.set_bind_group(2, &scene, &[]);
         }
@@ -2907,6 +3004,9 @@ impl Renderer {
         }
         if plan.volume_faces {
             self.volume_faces.submitted();
+        }
+        if !plan.volume_edges.is_empty() {
+            self.volume_edges.submitted();
         }
         if encoded.shadow_layers > 0 {
             let timer = match view.layer {

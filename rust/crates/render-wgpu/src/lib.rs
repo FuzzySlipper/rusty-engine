@@ -103,6 +103,7 @@ mod timing;
 mod upscale;
 mod variants;
 mod video;
+mod volume_edges;
 mod volume_faces;
 mod volume_materials;
 mod volumes;
@@ -628,6 +629,7 @@ pub struct Renderer {
     /// a frame, by its first world view.
     terrain_horizon: terrain_horizon::TerrainHorizon,
     volume_faces: volume_faces::VolumeFaces,
+    volume_edges: volume_edges::VolumeEdges,
     horizon_followed: bool,
     /// Whether a sun's square waits for a later frame, once a world view of
     /// this one has fitted them (`sun_squares.rs`).
@@ -754,6 +756,7 @@ impl Renderer {
             frame::storage_buffer(device, "render-wgpu instances", INITIAL_INSTANCES_BYTES);
         let shadows = shadows::ShadowMaps::new(device, &layouts.shadow_layer);
         let volume_faces = volume_faces::VolumeFaces::new(gpu, &layouts.volume_keeping);
+        let volume_edges = volume_edges::VolumeEdges::new(gpu);
         let sky_light = sky_light::SkyLight::new(gpu);
         let shadow_timer = timing::PassTimer::new(gpu, "shadows");
         let backdrop_shadow_timer = timing::PassTimer::new(gpu, "backdrop-shadows");
@@ -1042,6 +1045,7 @@ impl Renderer {
             ground_marks: Default::default(),
             terrain_horizon: Default::default(),
             volume_faces,
+            volume_edges,
             horizon_followed: false,
             squares_wait: None,
             field_entries: None,
@@ -1784,6 +1788,7 @@ impl Renderer {
                     self.terrain_horizon.timing(),
                 ])
                 .chain(self.volume_faces.timings())
+                .chain([self.volume_edges.timing()])
                 .chain(self.ocean.iter().flat_map(ocean::Ocean::timings))
                 .chain(
                     self.ray_scene
