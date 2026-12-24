@@ -18,7 +18,8 @@ pub trait Decoder: Send {
 	#[must_use]
 	fn num_frames(&self) -> usize;
 
-	/// Decodes the next chunk of audio.
+	/// Decodes the next chunk of audio. Rusty Engine: an empty one is the end
+	/// of the stream.
 	fn decode(&mut self) -> Result<Vec<Frame>, Self::Error>;
 
 	/// Seeks to an audio sample.

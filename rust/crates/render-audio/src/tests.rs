@@ -650,6 +650,32 @@ fn a_streaming_voice_resumes_from_its_held_advance_without_stale_audio() {
     }
 }
 
+/// Waits, however slow the machine's decoder threads are, until the sounds
+/// that played on `bus` have left it.
+fn until_silent(realizer: &mut AudioRealizer<MockBackend>, bus: AudioBus, label: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while realizer.buses[bus_index(bus)].num_sounds() > 0 {
+        assert!(std::time::Instant::now() < deadline, "{label} never ends");
+        run(realizer, 0.05);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A decoder that starts partway primes on its first packet and hears nothing
+/// of it, so it holds fewer frames to the end than kira counts on.
+#[test]
+fn a_sound_started_again_partway_still_ends() {
+    for hash in ["sha256:ogg", "sha256:mp3", "sha256:flac", "sha256:opus"] {
+        let mut realizer = realizer();
+        apply(&mut realizer, &[emit(1, 1, descriptor(hash, false))]);
+        run(&mut realizer, 0.1);
+        realizer.set_suspended(true, &Clips::fixtures(), &NoEntityPositions);
+        realizer.advance_held(0.35);
+        realizer.set_suspended(false, &Clips::fixtures(), &NoEntityPositions);
+        until_silent(&mut realizer, AudioBus::Sfx, hash);
+    }
+}
+
 #[test]
 fn spatial_emitters_play_and_unresolved_entities_are_diagnosed() {
     let mut realizer = realizer();

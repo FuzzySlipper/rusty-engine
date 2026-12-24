@@ -42,8 +42,6 @@ the web pack and opens a page made with it (`pair-web`).
 - [`pack`](pack) is the browser project a product's sources compile in for
   its page (`rusty build --web`, [below](#a-products-page)) and the module's
   entry point.
-- [`vendor/kira`](vendor/kira/RUSTY_PATCH.md) is the mixer's library with
-  streamed music built for Wasm.
 - [`vendor/wgpu`](vendor/wgpu/RUSTY_PATCH.md) is wgpu with a browser's
   asynchronous pipeline creation, which no wgpu release has yet.
 - [`fixture`](fixture) checks a page of the Gameplay Time fixture

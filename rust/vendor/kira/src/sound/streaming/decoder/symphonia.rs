@@ -69,15 +69,20 @@ impl super::Decoder for SymphoniaDecoder {
 	}
 
 	fn decode(&mut self) -> Result<Vec<Frame>, Self::Error> {
-		let packet = loop {
-			match self.format_reader.next_packet()? {
-				Some(packet) if packet.track_id == self.track_id => break packet,
+		// Rusty Engine: a packet that only primes the decoder (the first one of
+		// a Vorbis stream) is not the end of the stream, so it is passed over.
+		loop {
+			let packet = match self.format_reader.next_packet()? {
+				Some(packet) if packet.track_id == self.track_id => packet,
 				Some(_) => continue,
 				None => return Ok(vec![]),
+			};
+			let buffer = self.decoder.decode(&packet)?;
+			let frames = load_frames_from_buffer_ref(&buffer)?;
+			if !frames.is_empty() {
+				return Ok(frames);
 			}
-		};
-		let buffer = self.decoder.decode(&packet)?;
-		load_frames_from_buffer_ref(&buffer)
+		}
 	}
 
 	fn seek(&mut self, index: usize) -> Result<usize, Self::Error> {

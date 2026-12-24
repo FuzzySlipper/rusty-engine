@@ -192,6 +192,12 @@ impl<Error: Send + 'static> DecodeScheduler<Error> {
 				start_index: self.decoder_current_frame_index,
 				frames: self.decoder.decode()?,
 			};
+			// Rusty Engine: a file may hold fewer frames than it declares, and
+			// a decoder that started partway holds fewer to the end. What is
+			// missing is silent; asking on would never end.
+			if decoded_chunk.frames.is_empty() {
+				return Ok(Frame::ZERO);
+			}
 			self.decoder_current_frame_index += decoded_chunk.frames.len();
 			self.decoded_chunk = Some(decoded_chunk);
 			if let Some(chunk) = &self.decoded_chunk {

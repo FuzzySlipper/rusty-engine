@@ -262,6 +262,7 @@ opt-level = 1
 
 [patch.crates-io]
 fidget-mesh = { path = "rust/vendor/fidget-mesh" }
+kira = { path = "rust/vendor/kira" }
 naga = { path = "rust/vendor/naga" }
 nethost-sys = { path = "rust/vendor/nethost-sys" }
 opus-decoder = { path = "rust/vendor/opus-decoder" }
