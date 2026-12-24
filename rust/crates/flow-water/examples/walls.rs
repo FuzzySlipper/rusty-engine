@@ -4,7 +4,7 @@
 //! know of them.
 //!
 //! ```text
-//! cargo run --release -p flow-water --example walls
+//! cargo run --release -p flow-water --example walls -- [Rooms particles ...]
 //! ```
 use std::collections::BTreeMap;
 
@@ -81,13 +81,21 @@ fn walls() -> Vec<(&'static str, Solid)> {
         "wall as a heap",
         Box::new(|x, y, z| (24..28).contains(&x) && (y - 1) % 8 < 4 && z % 8 < 4),
     ));
-    walls.push((
-        "rubble, 4 in 10",
-        Box::new(|x, y, z| {
-            let mixed = (x * 73 + y * 179 + z * 283).wrapping_mul(2_654_435_761);
-            (24..32).contains(&x) && (mixed >> 16) % 10 < 4
-        }),
-    ));
+    /// Lumps of `size` voxels, `solid` in ten of them, eight layers deep.
+    fn rubble(size: u32, solid: u32) -> Solid {
+        Box::new(move |x, y, z| {
+            let lump = [x - x.min(24), y, z].map(|at| at / size);
+            let mut mixed = lump[0] + 101 * lump[1] + 10_007 * lump[2] + 1;
+            for _ in 0..3 {
+                mixed = (mixed ^ mixed >> 15).wrapping_mul(0x2c1b_3c6d);
+            }
+            (24..24 + 8 * size).contains(&x) && (mixed >> 12) % 10 < solid
+        })
+    }
+    walls.push(("rubble, 2 in 10", rubble(1, 2)));
+    walls.push(("rubble, 4 in 10", rubble(1, 4)));
+    walls.push(("lumps, 2 in 10", rubble(2, 2)));
+    walls.push(("lumps, 4 in 10", rubble(2, 4)));
     walls
 }
 
@@ -167,7 +175,12 @@ fn past(scene: &Scene, split: Option<Split>) -> f64 {
 
 fn main() {
     let walls = walls();
-    let columns: Vec<Option<Split>> = SPLITS.into_iter().map(Some).chain([None]).collect();
+    let name =
+        |split: Option<Split>| split.map_or("particles".into(), |split| format!("{split:?}"));
+    let asked: Vec<String> = std::env::args().skip(1).collect();
+    let columns: Vec<Option<Split>> = (SPLITS.into_iter().map(Some).chain([None]))
+        .filter(|&split| asked.is_empty() || asked.contains(&name(split)))
+        .collect();
     let jobs: Vec<_> = (0..walls.len())
         .flat_map(|wall| columns.iter().map(move |&split| (wall, split)))
         .collect();
@@ -186,9 +199,7 @@ fn main() {
         }
     });
     let found = found.into_inner().unwrap();
-    let names = columns
-        .iter()
-        .map(|split| split.map_or("particles".into(), |split| format!("{split:?}")));
+    let names = columns.iter().map(|&split| name(split));
     println!(
         "{:16}{}",
         "m3/s",

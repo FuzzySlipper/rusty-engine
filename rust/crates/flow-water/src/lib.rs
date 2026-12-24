@@ -41,9 +41,6 @@ pub use edit::Edited;
 
 const LAYERS: usize = CELL_VOXELS;
 const GRAVITY: f32 = 9.81;
-/// How much of an opening a stream fills that comes to its sharp edges from
-/// all round. The more of the way the opening takes up, the more it fills.
-const SQUEEZE: f32 = 0.61;
 /// The share of its energy that a stream keeps where it turns.
 const TURN: f32 = 0.8;
 /// The fastest that water falls through air, m/s.
@@ -136,8 +133,6 @@ struct Basin {
     /// The area of its lowest layer, and the share of it that is solid.
     foot: f32,
     bed: f32,
-    /// How far it reaches along each axis.
-    reach: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -441,7 +436,6 @@ impl Water {
                 .find(|&area| area > 0.0)
                 .unwrap_or(0.0),
             bed: 1.0,
-            reach: node.reach,
         };
         self.look(id);
     }
@@ -704,23 +698,6 @@ impl Water {
         self.nodes[node].head >= height - NEARLY * (height - self.basins[node].floor)
     }
 
-    /// What a metre of head a stream pays for the square of the speed it
-    /// takes on through an opening of `area` out of a node: a half where the
-    /// opening is as wide as the node's water, and more the more it squeezes.
-    fn entry(&self, node: usize, axis: usize, area: f32) -> f32 {
-        let basin = &self.basins[node];
-        // A side opening meets the water that stands there, one in the floor
-        // all that is above it.
-        let held = if axis == 1 {
-            basin.volume
-        } else {
-            (self.nodes[node].volume as f32).min(basin.volume)
-        };
-        let share = (area * basin.reach[axis] / held.max(f32::MIN_POSITIVE)).min(1.0);
-        let fills = SQUEEZE + (1.0 - SQUEEZE) * share * share * share;
-        0.5 / (fills * fills)
-    }
-
     fn vertical(&self, link: &Link, speed: f32, dt: f32) -> (f32, f32) {
         let [low, high] = link.nodes.map(|node| node as usize);
         let (below, above) = (&self.nodes[low], &self.nodes[high]);
@@ -735,16 +712,9 @@ impl Water {
                 return (0.0, 0.0);
             }
             let over = answer(link.area, link.length, below, above, dt) / link.length;
-            let entry = self.entry(if up { low } else { high }, 1, link.area);
-            let next = carry(
-                speed,
-                GRAVITY * drive * over,
-                from,
-                1,
-                entry,
-                eddies(speed, dt),
-                over,
-            );
+            let entry = link.entry[usize::from(!up)];
+            let drag = eddies(speed, dt);
+            let next = carry(speed, GRAVITY * drive * over, from, 1, entry, drag, over);
             return (next, next * link.area);
         }
         let basin = &self.basins[high];
@@ -756,14 +726,21 @@ impl Water {
         // the time its speed gives it.
         let arrives = (-above.through[1]).max(0.0);
         let drop = basin.top - height;
-        let entry = self.entry(high, 1, link.area);
+        let entry = link.entry[1];
         let drains = (energy(above, 1) + GRAVITY * depth / entry).sqrt();
+        // A small full node's head falls so fast as it drains that the drain
+        // must come to its speed over some steps, or the two swing about.
+        let swing = link.area * drains * dt / (2.0 * depth.max(FILM) * above.spread);
+        let drains = speed.abs() + (drains - speed.abs()) * SWING / swing.max(SWING);
         let falls = (arrives * arrives + 2.0 * GRAVITY * drop).sqrt();
         let falls = falls.max(drains).min(FALL_LIMIT);
         let drains = drains.min(FALL_LIMIT);
         let pool = drains * link.area;
         let stream = held / drop * falls + 0.01 * link.area;
-        let room = (volume_below(&self.basins[low], height) - below.volume as f32).max(0.0) / dt;
+        let under = &self.basins[low];
+        let room = (volume_below(under, height) - below.volume as f32).max(0.0) / dt
+            + below.falling * (-below.through[1]).max(0.0) * below.volume as f32 / under.volume
+                * under.foot;
         let (falls, wants) = if pool < stream {
             (drains, pool)
         } else {
@@ -807,7 +784,9 @@ impl Water {
             wet += area * share;
             widest = widest.max(area);
             let middle = foot + 0.5 * share * VOXEL_METRES;
-            drive += area * share * (upper - press(to).max(middle));
+            // What falls past the opening does not press back through it.
+            let back = (press(to) - middle).max(0.0) * (1.0 - to.falling).max(0.0);
+            drive += area * share * (upper - middle - back);
         }
         if wet <= 0.0 {
             return (0.0, 0.0);
@@ -824,7 +803,7 @@ impl Water {
         let step = answer(wet, link.length, from, to, dt);
         let over = step / link.length;
         let gain = sign * GRAVITY * drive * over;
-        let entry = self.entry(link.nodes[usize::from(speed < 0.0)] as usize, axis, wet);
+        let entry = link.entry[usize::from(speed < 0.0)];
         let drag = rough * step * speed.abs() + eddies(speed, dt);
         let next = carry(speed, gain, source, axis, entry, drag, over);
         (next, next * wet)

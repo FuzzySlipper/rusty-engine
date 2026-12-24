@@ -36,6 +36,13 @@ pub const VOXEL_AREA: f32 = VOXEL_METRES * VOXEL_METRES;
 pub const VOXEL_VOLUME: f32 = VOXEL_AREA * VOXEL_METRES;
 
 const N: usize = CELL_VOXELS;
+/// The share of an opening that a stream fills which comes to its sharp edges
+/// from all round.
+const SQUEEZE: f32 = 0.61;
+/// Widths past an opening after which a stream strikes its walls again, and
+/// after which it fills all that is between them.
+const SHORT: f32 = 0.5;
+const LONG: f32 = 1.5;
 const NONE: u16 = u16::MAX;
 
 /// Some of a cell's voxels: bit `x + 8 * z` of word `y`.
@@ -60,8 +67,6 @@ pub struct Node {
     pub top: f32,
     pub volume: f32,
     pub centre: [f32; 3],
-    /// How far it reaches along each axis, m.
-    pub reach: [f32; 3],
 }
 
 /// An opening between two nodes.
@@ -85,6 +90,11 @@ pub struct Link {
     /// The box about it, flat along its axis.
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// The head times gravity that a stream pays for the square of the speed
+    /// it takes on here, out of its first node and out of its second: a half
+    /// in a tunnel, more through its mouth and most through a hole in a
+    /// plate.
+    pub entry: [f32; 2],
 }
 
 /// What an edit did to the nodes and links. The ids in `removed` and
@@ -357,7 +367,6 @@ impl Space {
                 node.floor = base[1];
                 node.top = base[1] + CELL_METRES;
                 node.centre = base.map(|at| at + CELL_METRES * 0.5);
-                node.reach = [CELL_METRES; 3];
             }
             let id = place(&mut self.nodes, &mut self.free_nodes, node);
             self.records[cell].nodes.push(id);
@@ -423,6 +432,7 @@ impl Space {
             length: CELL_METRES,
             min,
             max,
+            entry: [0.5; 2],
         }]
     }
 
@@ -508,9 +518,87 @@ impl Space {
                     length: apart,
                     min,
                     max,
+                    entry: self.entry(cell, axis, pairs.iter().map(|pair| pair.1)),
                 }
             })
             .collect()
+    }
+
+    /// What [`Link::entry`] says, by the opening's voxels on its low side.
+    ///
+    /// A stream that comes to sharp edges from all round fills only some of
+    /// the opening. Where walls go on from there for more than about a width
+    /// it spreads again between them and gets back some of what it paid, and
+    /// where they have led it for that long it has paid already.
+    fn entry(
+        &self,
+        cell: usize,
+        axis: usize,
+        faces: impl ExactSizeIterator<Item = [u8; 3]>,
+    ) -> [f32; 2] {
+        let corner = self.cell_place(cell).map(|at| (at * N) as i32);
+        let faces: Vec<[i32; 3]> = faces
+            .map(|at| std::array::from_fn(|k| corner[k] + i32::from(at[k])))
+            .collect();
+        // The voxels that frame it, on the low side, but not where the same
+        // hole goes on in the next cell.
+        let mut frame = Vec::with_capacity(faces.len() * 2);
+        for &face in &faces {
+            for side in [(axis + 1) % 3, (axis + 2) % 3] {
+                for step in [-1, 1] {
+                    let mut at = face;
+                    at[side] += step;
+                    let mut over = at;
+                    over[axis] += 1;
+                    if !(self.is_open(at) && self.is_open(over)) {
+                        frame.push(at);
+                    }
+                }
+            }
+        }
+        if frame.is_empty() {
+            return [0.5; 2];
+        }
+        let width = 4.0 * faces.len() as f32 / frame.len() as f32;
+        // The share of the frame that is wall, so many voxels to one side.
+        let walled = |high: bool, step: i32| {
+            let along = if high { 1 + step } else { -step };
+            let there = |at: &[i32; 3], open: bool| {
+                let mut at = *at;
+                at[axis] += along;
+                self.is_open(at) == open
+            };
+            let open = faces.iter().filter(|at| there(at, true)).count() as f32;
+            let wall = frame.iter().filter(|at| there(at, false)).count() as f32;
+            open / faces.len() as f32 * wall / frame.len() as f32
+        };
+        // How many widths its walls go on, on the low side and on the high.
+        let runs = [false, true].map(|high| {
+            let mut goes_on = 0.0;
+            for step in 0..(LONG * width).ceil() as i32 {
+                let walled = walled(high, step);
+                if walled < 0.5 {
+                    break;
+                }
+                goes_on += walled / width;
+            }
+            goes_on
+        });
+        let fills = |run: f32| ((run - SHORT) / (LONG - SHORT)).clamp(0.0, 1.0);
+        [0, 1].map(|from| {
+            let led = fills(runs[from]);
+            let after = fills(runs[0] + runs[1]);
+            let squeezed = SQUEEZE + (1.0 - SQUEEZE) * led;
+            0.5 / (squeezed * squeezed) - after * (1.0 / squeezed - 1.0)
+        })
+    }
+
+    /// Whether a voxel is open; past the space's edge as at the edge.
+    fn is_open(&self, voxel: [i32; 3]) -> bool {
+        let at: [usize; 3] =
+            std::array::from_fn(|k| voxel[k].clamp(0, (self.cells[k] * N) as i32 - 1) as usize);
+        let [x, y, z] = at.map(|at| at % N);
+        self.open[self.cell_index(at.map(|at| at / N))][y] >> (x + N * z) & 1 == 1
     }
 
     /// Each voxel's place in a cell's list of nodes.
@@ -586,8 +674,6 @@ fn measure(cell: u32, voxels: Mask, base: [f32; 3]) -> Node {
     }
     let first = voxels.iter().position(|&word| word != 0).unwrap_or(0);
     let last = voxels.iter().rposition(|&word| word != 0).unwrap_or(0);
-    let all = voxels.iter().fold(0, |all, word| all | word);
-    let lines = |first: u64, step: usize| (0..N).filter(|k| all & first << (k * step) != 0).count();
     Node {
         cell,
         voxels,
@@ -595,12 +681,6 @@ fn measure(cell: u32, voxels: Mask, base: [f32; 3]) -> Node {
         floor: base[1] + first as f32 * VOXEL_METRES,
         top: base[1] + (last + 1) as f32 * VOXEL_METRES,
         volume: count as f32 * VOXEL_VOLUME,
-        reach: [
-            lines(split::COLUMN, 1),
-            last + 1 - first,
-            lines(split::ROW, N),
-        ]
-        .map(|voxels| voxels as f32 * VOXEL_METRES),
         centre: std::array::from_fn(|k| {
             base[k] + sum[k] as f32 / (2 * count.max(1)) as f32 * VOXEL_METRES
         }),

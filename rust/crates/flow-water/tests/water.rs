@@ -134,6 +134,45 @@ fn a_hole_in_a_slanted_wall_is_as_small_as_it_is() {
     assert!(through(Split::Parted) > 4.0 * fine);
 }
 
+/// The hole of 0.8 m in a slab, with the slab and the hole wherever a level's
+/// grid happens to put them.
+#[test]
+fn a_hole_in_a_floor_drains_alike_wherever_it_lies_in_the_cells() {
+    let through = |floor: u32, corner: [u32; 2]| {
+        let mut scene = rock(
+            [40, 40, 32],
+            &[([0, 0, 0], [40, 40, 32])],
+            CellBox::new([0, floor + 1, 0], [40, floor + 17, 32]),
+        );
+        let hole = CellBox::new(
+            [corner[0], floor, corner[1]],
+            [corner[0] + 6, floor + 1, corner[1] + 6],
+        );
+        scene
+            .grid
+            .fill(CellBox::new([0, floor, 0], [40, floor + 1, 32]), 1);
+        scene.grid.fill(hole, 0);
+        let mut run = Run::new(&scene, Split::Rooms, Params::default());
+        run.advance(1.5);
+        let mut sum = 0.0;
+        run.each_filled(|[_, y, _], share| {
+            if y < floor as usize {
+                sum += share / 512.0;
+            }
+        });
+        sum
+    };
+    let mut drained = Vec::new();
+    for floor in [16, 17, 20, 22, 23] {
+        for corner in [[13, 13], [17, 17], [16, 12]] {
+            drained.push(through(floor, corner));
+        }
+    }
+    let least = drained.iter().copied().fold(f32::MAX, f32::min);
+    let most = drained.iter().copied().fold(0.0, f32::max);
+    assert!(least > 1.0 && most < 1.25 * least, "{drained:.2?}");
+}
+
 #[test]
 fn a_plug_pushes_water_aside_and_loses_none() {
     let mut scene = rock(

@@ -56,7 +56,7 @@ const VOXEL: f32 = 0.125;
 /// The field outside, in cells of a metre.
 const FIELD: [usize; 2] = [16, 4];
 /// Drops that a cubic metre of a stream throws up where it strikes.
-const DROPS_PER_CUBIC_METRE: f32 = 420.0;
+const DROPS_PER_CUBIC_METRE: f32 = 160.0;
 const MOST_DROPS: usize = 2_500;
 
 const CAMERAS: [Camera; 3] = [
