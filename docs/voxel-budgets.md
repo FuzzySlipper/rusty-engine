@@ -130,6 +130,12 @@ wide: 12.5 and 50 cm in the valley, 12.5 cm to 1 m in the woods. Without the two
 options the shadow cascades are drawn again with every step, and the cottage takes 13.9
 and 36.7 ms of the GPU.
 
+A blast that takes 1,000 to 2,000 cubes out of them costs its update 3 to 5 ms. Where
+rock or a tree comes loose with it, 2 to 39 ms: the demo looks for what has lost its
+hold itself. The hall opens in 0.3 s, the cave in 3 to 4 s and the cottage in 3 to 5 s.
+Bounced light is baked on workers and follows after 0.3 to 0.7 s, 2 to 4 s and 18 to
+37 s.
+
 Tracing the level instead, as `Volume` does a [voxel body](voxel-bodies.md#on-the-screen),
 costs the GPU about twice as much at each of these sizes and at 1.6 cm, and in halls
 with relief 1.4 to 3 times as much.
