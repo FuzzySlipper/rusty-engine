@@ -26,6 +26,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `rockfall` | boulders blown out of a smooth voxel cliff: they fall, crack and settle with its surface | [csharp-rockfall](../fixtures/csharp-rockfall/README.md) |
 | `smoke` | smoke and heat that keep to rooms, doors and holes, drawn in fog; a wall warm on one half and cold on the other | [csharp-smoke-house](../fixtures/csharp-smoke-house/README.md) |
 | `fire` | fire that spreads: a house that smokes, chars and comes down, a dry field with a front the wind drives, burning trees | [csharp-fire](../fixtures/csharp-fire/README.md) |
+| `soft-ground` | ground that takes marks: a man, a horse and a cart through snow, mud and sand, and snow that fills their marks | [csharp-soft-ground](../fixtures/csharp-soft-ground/README.md) |
 | `skirmish` | black-powder smoke over two firing lines and a battery; sparks, embers, dust, chips, leaves and splashes with what causes them | [csharp-skirmish](../fixtures/csharp-skirmish/README.md) |
 | `flood` | water that stacks, falls and goes through holes; crates afloat, someone who swims, a tank kept and built again | [csharp-flood](../fixtures/csharp-flood/README.md) |
 | `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |

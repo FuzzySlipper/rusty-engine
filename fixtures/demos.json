@@ -461,6 +461,104 @@
       ]
     },
     {
+      "name": "soft-ground",
+      "shows": "snow, mud and sand that a man, a horse and a cart press into, and that fill again",
+      "project": "fixtures/csharp-soft-ground/CsharpSoftGround.csproj",
+      "plays": [
+        {
+          "name": "walk",
+          "setup": [
+            "soft.reset",
+            "soft.walk true",
+            "soft.view follow"
+          ],
+          "settle": 1,
+          "cues": [
+            {
+              "at": 8,
+              "say": [
+                "soft.view low"
+              ]
+            },
+            {
+              "at": 16,
+              "say": [
+                "soft.view cart"
+              ]
+            },
+            {
+              "at": 26,
+              "say": [
+                "soft.view above"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "follow",
+              "at": 6
+            },
+            {
+              "name": "low",
+              "at": 12
+            },
+            {
+              "name": "cart",
+              "at": 20
+            },
+            {
+              "name": "above",
+              "at": 32
+            }
+          ]
+        },
+        {
+          "name": "fill",
+          "setup": [
+            "soft.reset",
+            "soft.walk true",
+            "soft.view above"
+          ],
+          "settle": 1,
+          "cues": [
+            {
+              "at": 4,
+              "say": [
+                "soft.walk false"
+              ]
+            },
+            {
+              "at": 5,
+              "say": [
+                "soft.snow true",
+                "soft.fill 1 0.08"
+              ]
+            },
+            {
+              "at": 9,
+              "say": [
+                "soft.fill 1 0.4"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "trodden",
+              "at": 4.5
+            },
+            {
+              "name": "filling",
+              "at": 7
+            },
+            {
+              "name": "filled",
+              "at": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "skirmish",
       "shows": "black-powder smoke over two firing lines and a battery, and the common particle effects",
       "project": "fixtures/csharp-skirmish/CsharpSkirmish.csproj",
