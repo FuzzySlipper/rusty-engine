@@ -245,7 +245,9 @@ type Outlines = [[[f32; 2]; 4]; BANDS];
 /// any other, whose copies are mostly too small for more to pay. What a mesh
 /// reaches at each height it reaches all round.
 fn outlines(points: impl Iterator<Item = Vec3>, extent: &Extent) -> [Outlines; 2] {
-    let mut rings = [0f32; RINGS];
+    // How far the mesh reaches at each height, below 0 where it has no point:
+    // a crown's tip alone in its ring reaches 0.
+    let mut rings = [-1f32; RINGS];
     let bottom = extent.middle.y - extent.half.y;
     let tall = extent.half.y * 2.0 / RINGS as f32;
     for point in points {
@@ -267,7 +269,7 @@ fn outlines(points: impl Iterator<Item = Vec3>, extent: &Extent) -> [Outlines; 2
                 for (at, radius) in rings
                     .iter()
                     .enumerate()
-                    .filter(|(_, radius)| **radius > 0.0)
+                    .filter(|(_, radius)| **radius >= 0.0)
                 {
                     let low = at as f32 * tall - extent.half.y;
                     let up = (low * level * along).max((low + tall) * level * along);
@@ -1335,8 +1337,57 @@ fn reduce_pass<'a>(
 mod tests {
     use glam::Vec3;
 
-    use super::{outlines, share_of, Extent};
-    use super::{BANDS, BUDGET_SHARE, LONGEST_FRAME_MS, MARGIN, MOST_VIEWS, VIEW_WORK};
+    use super::{outlines, packed, share_of, Extent, Outlines};
+    use super::{BANDS, BUDGET_SHARE, LONGEST_FRAME_MS, MARGIN, MOST_VIEWS, VIEW_WORK, WIDEST};
+
+    /// Fail where an outline, as the shader reads it, leaves out a point.
+    fn hold_all(points: &[Vec3], extent: &Extent) -> [Outlines; 2] {
+        let all = outlines(points.iter().copied(), extent);
+        for (step, own) in (0..=90u32).flat_map(|step| all.map(|own| (step, own))) {
+            let own = unpacked(&packed(&own));
+            let toward = (step as f32).to_radians();
+            let toward = Vec3::new(0.0, toward.sin(), toward.cos());
+            let up = toward.cross(Vec3::X);
+            let tall = extent.radius * toward.y + extent.half.y * up.y;
+            let corners = own[((toward.y * BANDS as f32) as usize).min(BANDS - 1)];
+            for point in points {
+                let from = *point - extent.middle;
+                let [x, y] = [from.x.abs() / extent.radius, from.dot(up) / tall];
+                assert!(
+                    y >= corners[0][1] && y <= corners[3][1],
+                    "{step} {point} {corners:?}"
+                );
+                let pair = corners.windows(2).find(|pair| y <= pair[1][1]).unwrap();
+                let share = (y - pair[0][1]) / (pair[1][1] - pair[0][1]).max(1e-6);
+                let wide = pair[0][0] + (pair[1][0] - pair[0][0]) * share;
+                assert!(x <= wide + 1e-4, "{step} {point} {corners:?}");
+            }
+        }
+        all
+    }
+
+    /// As `rusty::card` `card_corner` reads them.
+    fn unpacked(packed: &[[f32; 4]; 4]) -> Outlines {
+        let byte = |at: usize| {
+            let whole = packed.as_flattened()[at / 3] as u32;
+            (whole >> (at % 3 * 8) & 255) as f32 / 255.0
+        };
+        std::array::from_fn(|band| {
+            std::array::from_fn(|corner| {
+                let at = (band * 4 + corner) * 2;
+                [byte(at) * WIDEST, byte(at + 1) * 2.0 - 1.0]
+            })
+        })
+    }
+
+    fn extent(half: Vec3, radius: f32) -> Extent {
+        Extent {
+            middle: Vec3::new(0.0, half.y, 0.0),
+            half: half * MARGIN,
+            radius: radius * MARGIN,
+            outlines: Default::default(),
+        }
+    }
 
     #[test]
     fn an_outline_holds_all_of_a_mesh_from_every_side_and_little_else() {
@@ -1353,32 +1404,7 @@ mod tests {
                 Vec3::new(x * radius, height, z * radius)
             })
             .collect();
-        let extent = Extent {
-            middle: Vec3::new(0.0, 10.0, 0.0),
-            half: Vec3::new(4.25, 10.0, 4.25) * MARGIN,
-            radius: 4.25 * MARGIN,
-            outlines: Default::default(),
-        };
-        let outlines = outlines(points.iter().copied(), &extent);
-        for (step, outlines) in (0..=90u32).flat_map(|step| outlines.map(|own| (step, own))) {
-            let toward = (step as f32).to_radians();
-            let toward = Vec3::new(0.0, toward.sin(), toward.cos());
-            let up = toward.cross(Vec3::X);
-            let tall = extent.radius * toward.y + extent.half.y * up.y;
-            let corners = outlines[((toward.y * BANDS as f32) as usize).min(BANDS - 1)];
-            for point in &points {
-                let from = *point - extent.middle;
-                let [x, y] = [from.x.abs() / extent.radius, from.dot(up) / tall];
-                assert!(
-                    y >= corners[0][1] && y <= corners[3][1],
-                    "{step} {point} {corners:?}"
-                );
-                let pair = corners.windows(2).find(|pair| y <= pair[1][1]).unwrap();
-                let share = (y - pair[0][1]) / (pair[1][1] - pair[0][1]).max(1e-6);
-                let wide = pair[0][0] + (pair[1][0] - pair[0][0]) * share;
-                assert!(x <= wide + 1e-4, "{step} {point} {corners:?}");
-            }
-        }
+        let outlines = hold_all(&points, &extent(Vec3::new(4.25, 10.0, 4.25), 4.25));
         // From level, half of the rectangle around it is empty.
         for (outlines, most) in outlines.into_iter().zip([0.6, 0.7]) {
             let area: f32 = (outlines[0].windows(2))
@@ -1386,6 +1412,20 @@ mod tests {
                 .sum();
             assert!(area < most, "{area}");
         }
+    }
+
+    #[test]
+    fn an_outline_holds_a_tip_in_the_middle() {
+        // A cone of five points, and a pole with no width at all.
+        let tip = Vec3::new(0.0, 10.0, 0.0);
+        let foot = [(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0)];
+        let mut cone = foot.map(|(x, z)| Vec3::new(x, 0.0, z)).to_vec();
+        cone.push(tip);
+        hold_all(&cone, &extent(Vec3::new(2.0, 5.0, 2.0), 2.0));
+        hold_all(
+            &[Vec3::ZERO, tip],
+            &extent(Vec3::new(1e-3, 5.0, 1e-3), 1e-3),
+        );
     }
 
     #[test]
