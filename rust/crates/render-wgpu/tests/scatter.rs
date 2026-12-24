@@ -1813,6 +1813,58 @@ fn copies_draw_the_level_before_until_their_cards_are_baked_over_frames() {
 }
 
 #[test]
+fn copies_too_heavy_to_draw_as_meshes_wait_for_their_cards_undrawn() {
+    // A wood of heavy trees drawn whole while its cards bake outlasts the
+    // driver's patience (#12374): a hundred copies of a mesh of 200,000
+    // triangles, all but a few of them empty.
+    let mut heavy = post();
+    if let MeshPayloadSource::Inline { indices, .. } = &mut heavy.source {
+        let mut padded = indices.to_vec();
+        padded.resize(600_000, 0);
+        heavy.layout.index_count = padded.len() as u32;
+        heavy.groups[0].count = padded.len() as u32;
+        *indices = padded.into();
+    }
+    let mut harness = harness(false);
+    let mut ops = stage(false);
+    ops.extend(coloured_mesh(POST, heavy, [0.9, 0.9, 0.9, 1.0]));
+    let copies = whole().into_iter().cycle().take(100).collect();
+    let mut created = patch(20, 5, copies, ScatterFade::default(), false);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+        patch.lods = vec![ScatterLod {
+            asset: format!("mesh/{POST}"),
+            material_overrides: Vec::new(),
+            start: 0.5,
+            size: 0.0,
+            impostor: Some(ScatterImpostor {
+                views: 16,
+                texels: 16,
+                ..Default::default()
+            }),
+        }];
+    }
+    harness.apply(ops);
+    harness.settle = false;
+    harness.apply(vec![created]);
+    let first = render(&mut harness).1;
+    if !harness.renderer.gpu_readout().scatter_selection.enabled {
+        return;
+    }
+    assert_eq!(harness.renderer.gpu_readout().impostors.pending, 1);
+    assert_eq!(bright(&first), 0, "no post draws as its mesh");
+    for _ in 0..400 {
+        if harness.renderer.gpu_readout().impostors.pending == 0 {
+            break;
+        }
+        render(&mut harness);
+    }
+    assert!(
+        bright(&render(&mut harness).1) > 0,
+        "the cards draw once baked"
+    );
+}
+
+#[test]
 fn a_released_meshs_impostor_releases_its_atlases_and_material() {
     // A town's scatter meshes are released when the player travels on: the
     // cards baked from one go with it, not only the record of the bake, or

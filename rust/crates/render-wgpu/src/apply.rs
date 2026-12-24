@@ -1444,9 +1444,12 @@ impl Renderer {
             NodeKind::Scatter(patch) => {
                 // Level 0 is the patch's own mesh, then its farther levels and
                 // its casters; one whose mesh is not defined is left out until
-                // it is, and one drawn as cards until its views are baked. A
-                // patch without its first caster casts as its levels.
+                // it is, and one drawn as cards until its views are baked: its
+                // copies draw the mesh level before it, or nothing where that
+                // would be more than a frame can take. A patch without its
+                // first caster casts as its levels.
                 let mut impostors = impostor_levels.iter();
+                let mut level_triangles = 0;
                 for (index, scattered_mesh) in scatter_meshes(patch).enumerate() {
                     let ScatterMesh {
                         asset,
@@ -1485,6 +1488,10 @@ impl Renderer {
                         let Some((id, row)) =
                             baked.and_then(|baked| wanted(names, materials, &mut used, baked))
                         else {
+                            let instead = patch.instances.len() as u64 * level_triangles;
+                            if caster.is_none() && instead > MOST_TRIANGLES_WAITING {
+                                level_starts.push(start);
+                            }
                             continue;
                         };
                         let level = match caster {
@@ -1547,6 +1554,10 @@ impl Renderer {
                         None => {
                             level_starts.push(start);
                             last_mesh_level = level_starts.len() as u8 - 1;
+                            let indices: u64 = (mesh.groups.iter())
+                                .map(|(_, _, count)| u64::from(*count))
+                                .sum();
+                            level_triangles = indices / 3;
                             last_mesh_level
                         }
                     };
@@ -4388,6 +4399,12 @@ fn billboard_parameters(
         [0.0; 4],
     ]
 }
+
+/// The most triangles a scatter patch's copies may come to as a mesh while the
+/// cards they are to draw as are baked. A field has many patches: a wood of
+/// trees of a hundred thousand triangles drawn whole outlasts the driver's
+/// patience, and the first cards are a few frames away.
+const MOST_TRIANGLES_WAITING: u64 = 10_000_000;
 
 /// A mesh a scatter patch's copies draw or cast as.
 struct ScatterMesh<'a> {

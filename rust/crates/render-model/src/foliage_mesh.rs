@@ -21,15 +21,20 @@ pub struct LighterFoliage {
     pub cover: f32,
 }
 
-/// Most a card grows to cover for those dropped around it.
+/// Most a card grows to cover for those dropped around it, though one stays
+/// free to grow to [`SMALL_CARD`].
 const MOST_GROWTH: f32 = 2.5;
+/// A card this wide, in heights of the plant, is a few pixels at the sizes a
+/// lighter mesh draws at: needles and single leaves may grow to it.
+const SMALL_CARD: f32 = 1.0 / 40.0;
 /// Most of the branches' surface that goes with the twigs dropped.
 const TWIGS_DROPPED: f32 = 0.12;
 /// How far a branch's surface may stray, in heights of the plant: under a
 /// pixel at the sizes a lighter mesh draws at, so a trunk keeps its girth and
 /// a twig is free to lose its sides.
 const MOST_OFF: f64 = 1.0 / 500.0;
-/// The cells that each keep a card, in widths of a usual card.
+/// The cells that each keep a card, in widths of a usual card: at least, for
+/// they widen until each holds one to keep.
 const CELL_CARDS: f32 = 2.5;
 
 /// `mesh` with the groups on `leaf_slots` thinned card by card (a card is the
@@ -53,6 +58,11 @@ pub fn lighter_foliage(
     let at = |vertex: u32| -> [f32; 3] {
         std::array::from_fn(|axis| positions[vertex as usize * 3 + axis])
     };
+    let (low, high) = (positions.iter().skip(1).step_by(3))
+        .fold((f32::MAX, f32::MIN), |(low, high), y| {
+            (low.min(*y), high.max(*y))
+        });
+    let small = (high - low) * SMALL_CARD;
     let mut out = Built::default();
     let opaque = lighter.cover > 0.0;
     let solid = (mesh.groups.iter())
@@ -66,7 +76,7 @@ pub fn lighter_foliage(
         let slot = if opaque { solid } else { group.material_slot };
         if leaf_slots.contains(&group.material_slot) {
             let cover = if opaque { lighter.cover.min(1.0) } else { 1.0 };
-            for (card, growth) in kept_cards(triangles, &at, lighter.leaves) {
+            for (card, growth) in kept_cards(triangles, &at, lighter.leaves, small) {
                 let scale = growth * cover.sqrt();
                 let middle = middle_of(&card, &at);
                 // A card's vertices are its own: each moves with it.
@@ -224,24 +234,22 @@ fn middle_of(card: &[Triangle], at: &impl Fn(u32) -> [f32; 3]) -> [f32; 3] {
 /// `triangles` in the pieces that share vertices, as `name` tells them apart,
 /// in the order the mesh has them.
 fn joined(triangles: &[Triangle], name: impl Fn(u32) -> u32) -> Vec<Vec<Triangle>> {
-    let mut parent: HashMap<u32, u32> = HashMap::new();
-    fn root(parent: &mut HashMap<u32, u32>, vertex: u32) -> u32 {
+    let names = triangles.iter().flatten().map(|vertex| name(*vertex));
+    let mut parent: Vec<u32> = (0..names.max().map_or(0, |last| last + 1)).collect();
+    fn root(parent: &mut [u32], vertex: u32) -> u32 {
         let mut top = vertex;
-        loop {
-            let up = *parent.entry(top).or_insert(top);
-            if up == top {
-                break;
-            }
+        while parent[top as usize] != top {
+            let up = parent[top as usize];
+            parent[top as usize] = parent[up as usize];
             top = up;
         }
-        parent.insert(vertex, top);
         top
     }
     for [a, b, c] in triangles.iter().map(|triangle| triangle.map(&name)) {
         let first = root(&mut parent, a);
         for other in [b, c] {
             let other = root(&mut parent, other);
-            parent.insert(other, first);
+            parent[other as usize] = first;
         }
     }
     let mut order: HashMap<u32, usize> = HashMap::new();
@@ -260,35 +268,50 @@ fn joined(triangles: &[Triangle], name: impl Fn(u32) -> u32) -> Vec<Vec<Triangle
 /// The cards kept, each with how much it grows. The plant is cut into cells
 /// about as wide as a few cards, and each keeps its share of its cards, one
 /// at least, spread evenly over them: a thin crown keeps its last cards, and
-/// what is dropped is covered by its neighbours.
+/// what is dropped is covered by its neighbours. A card may grow to `small`
+/// wide.
 fn kept_cards(
     triangles: &[Triangle],
     at: &impl Fn(u32) -> [f32; 3],
     share: f32,
+    small: f32,
 ) -> Vec<(Vec<Triangle>, f32)> {
     let cards = joined(triangles, |vertex| vertex);
     let mut widths: Vec<f32> = cards.iter().map(|card| area(card, at).sqrt()).collect();
     widths.sort_by(f32::total_cmp);
     let usual = widths.get(widths.len() / 2).copied().unwrap_or(1.0);
-    let cell = (usual * CELL_CARDS).max(1e-6);
-    let mut cells: BTreeMap<[i32; 3], Vec<Vec<Triangle>>> = BTreeMap::new();
-    for card in cards {
-        let key = middle_of(&card, at).map(|value| (value / cell).floor() as i32);
-        cells.entry(key).or_default().push(card);
+    let most_growth = MOST_GROWTH.max(small / usual.max(1e-6));
+    let share = share.clamp(0.0, 1.0);
+    let middles: Vec<[f32; 3]> = cards.iter().map(|card| middle_of(card, at)).collect();
+    let mut cell = (usual * CELL_CARDS).max(1e-6);
+    let mut cells: BTreeMap<[i32; 3], Vec<usize>>;
+    loop {
+        cells = BTreeMap::new();
+        for (card, middle) in middles.iter().enumerate() {
+            let key = middle.map(|value| (value / cell).floor() as i32);
+            cells.entry(key).or_default().push(card);
+        }
+        // Many tiny cards: a cell a few of them wide holds fewer than one to
+        // keep, and wider ones thin them further.
+        let wide = cell * CELL_CARDS.cbrt();
+        if cells.len() as f32 <= cards.len() as f32 * share || wide > small * CELL_CARDS {
+            break;
+        }
+        cell = wide;
     }
     let mut kept = Vec::new();
-    for cards in cells.into_values() {
-        let all: f32 = cards.iter().map(|card| area(card, at)).sum();
-        let count = (cards.len() as f32 * share.clamp(0.0, 1.0)).round() as usize;
-        let count = count.max(1);
-        let total = cards.len();
-        let chosen: Vec<_> = (cards.into_iter().enumerate())
+    for held in cells.into_values() {
+        let area_of = |card: &usize| area(&cards[*card], at);
+        let all: f32 = held.iter().map(area_of).sum();
+        let total = held.len();
+        let count = ((total as f32 * share).round() as usize).max(1);
+        let chosen: Vec<usize> = (held.into_iter().enumerate())
             .filter(|(index, _)| (index + 1) * count / total > index * count / total)
             .map(|(_, card)| card)
             .collect();
-        let covered: f32 = chosen.iter().map(|card| area(card, at)).sum();
-        let growth = (all / covered.max(1e-12)).sqrt().min(MOST_GROWTH);
-        kept.extend(chosen.into_iter().map(|card| (card, growth)));
+        let covered: f32 = chosen.iter().map(area_of).sum();
+        let growth = (all / covered.max(1e-12)).sqrt().min(most_growth);
+        kept.extend(chosen.into_iter().map(|card| (cards[card].clone(), growth)));
     }
     kept
 }
@@ -370,28 +393,31 @@ fn simplified(
     }
     // Vertices at one place are one corner: a seam in the uvs is no edge.
     let mut place: HashMap<[u32; 3], usize> = HashMap::new();
-    let mut corner_of: HashMap<u32, usize> = HashMap::new();
+    let last = triangles.iter().flatten().max().map_or(0, |vertex| *vertex);
+    let mut corner_of = vec![usize::MAX; last as usize + 1];
     let mut points: Vec<[f32; 3]> = Vec::new();
     let mut wedges: Vec<Vec<u32>> = Vec::new();
     for vertex in triangles.iter().flatten() {
-        corner_of.entry(*vertex).or_insert_with(|| {
-            let point = at(*vertex);
-            let corner = *place.entry(point.map(f32::to_bits)).or_insert_with(|| {
-                points.push(point);
-                wedges.push(Vec::new());
-                points.len() - 1
-            });
-            wedges[corner].push(*vertex);
-            corner
+        if corner_of[*vertex as usize] != usize::MAX {
+            continue;
+        }
+        let point = at(*vertex);
+        let corner = *place.entry(point.map(f32::to_bits)).or_insert_with(|| {
+            points.push(point);
+            wedges.push(Vec::new());
+            points.len() - 1
         });
+        wedges[corner].push(*vertex);
+        corner_of[*vertex as usize] = corner;
     }
+    let corner_of = |vertex: u32| corner_of[vertex as usize];
     let mut live: Vec<Option<Triangle>> = triangles.iter().copied().map(Some).collect();
     let mut around: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
     let mut quadrics = vec![Quadric::default(); points.len()];
     let mut edges: HashMap<(usize, usize), (u32, [f64; 3])> = HashMap::new();
     let mut left = 0;
     for (index, triangle) in triangles.iter().enumerate() {
-        let corners = triangle.map(|vertex| corner_of[&vertex]);
+        let corners = triangle.map(corner_of);
         let normal = facing(triangle.map(at));
         let double = dot(normal, normal).sqrt();
         if double <= 0.0
@@ -439,25 +465,36 @@ fn simplified(
         });
     let most = f64::from(high - low) * MOST_OFF;
     let mut stamps = vec![0u32; points.len()];
-    let mut heap = BinaryHeap::new();
-    let cost = |quadrics: &[Quadric], from: usize, onto: usize| {
+    // A collapse that would stray too far is not offered: it stays so until
+    // one of its corners changes, which offers it anew.
+    let offer = |quadrics: &[Quadric], stamps: &[u32], from: usize, onto: usize| {
         let mut both = quadrics[from];
         both.add(&quadrics[onto]);
+        if both.off(points[onto]) > most {
+            return None;
+        }
         let length = sub(points[from], points[onto]);
         // Among flat neighbours, the shortest edge goes first.
-        Cost(both.at(points[onto]).max(0.0) + 1e-6 * dot(length, length).powi(2))
+        let cost = both.at(points[onto]).max(0.0) + 1e-6 * dot(length, length).powi(2);
+        Some(Reverse((
+            Cost(cost),
+            from as u32,
+            onto as u32,
+            stamps[from],
+            stamps[onto],
+        )))
     };
     let mut offered: Vec<_> = edges.keys().copied().collect();
     offered.sort_unstable();
-    for (a, b) in offered {
-        heap.push(Reverse((cost(&quadrics, a, b), a, b, 0, 0)));
-        heap.push(Reverse((cost(&quadrics, b, a), b, a, 0, 0)));
-    }
+    let mut heap: BinaryHeap<_> = (offered.into_iter())
+        .flat_map(|(a, b)| [(a, b), (b, a)])
+        .filter_map(|(from, onto)| offer(&quadrics, &stamps, from, onto))
+        .collect();
     let neighbours = |around: &[Vec<usize>], live: &[Option<Triangle>], corner: usize| {
         let mut found: Vec<usize> = (around[corner].iter())
             .filter_map(|triangle| live[*triangle])
             .flatten()
-            .map(|vertex| corner_of[&vertex])
+            .map(corner_of)
             .filter(|other| *other != corner)
             .collect();
         found.sort_unstable();
@@ -468,19 +505,15 @@ fn simplified(
         let Some(Reverse((_, from, onto, from_stamp, onto_stamp))) = heap.pop() else {
             break;
         };
+        let (from, onto) = (from as usize, onto as usize);
         if stamps[from] != from_stamp || stamps[onto] != onto_stamp {
-            continue;
-        }
-        let mut both = quadrics[from];
-        both.add(&quadrics[onto]);
-        if both.off(points[onto]) > most {
             continue;
         }
         let of = neighbours(&around, &live, from);
         let beside = neighbours(&around, &live, onto);
         let shared = (around[from].iter())
             .filter_map(|triangle| live[*triangle])
-            .filter(|triangle| triangle.iter().any(|vertex| corner_of[vertex] == onto))
+            .filter(|triangle| triangle.iter().any(|vertex| corner_of(*vertex) == onto))
             .count();
         // The two corners share the far corners of the triangles between
         // them and no other: a three-sided tube keeps its sides. One
@@ -492,7 +525,7 @@ fn simplified(
         let turns = (around[from].iter())
             .filter_map(|triangle| live[*triangle])
             .any(|triangle| {
-                let corners = triangle.map(|vertex| corner_of[&vertex]);
+                let corners = triangle.map(corner_of);
                 if corners.contains(&onto) {
                     return false;
                 }
@@ -509,14 +542,14 @@ fn simplified(
             let Some(corners) = live[triangle] else {
                 continue;
             };
-            if corners.iter().any(|vertex| corner_of[vertex] == onto) {
+            if corners.iter().any(|vertex| corner_of(*vertex) == onto) {
                 live[triangle] = None;
                 left -= 1;
                 continue;
             }
             // Its corner becomes the one there that looks most like it.
             live[triangle] = Some(corners.map(|vertex| {
-                if corner_of[&vertex] != from {
+                if corner_of(vertex) != from {
                     return vertex;
                 }
                 let (normal, uv) = attributes(vertex);
@@ -535,20 +568,20 @@ fn simplified(
             }));
             around[onto].push(triangle);
         }
+        around[onto].retain(|triangle| live[*triangle].is_some());
         let moved = quadrics[from];
         quadrics[onto].add(&moved);
         stamps[from] += 1;
         stamps[onto] += 1;
         for other in neighbours(&around, &live, onto) {
-            let (a, b) = (stamps[onto], stamps[other]);
-            heap.push(Reverse((cost(&quadrics, onto, other), onto, other, a, b)));
-            heap.push(Reverse((cost(&quadrics, other, onto), other, onto, b, a)));
+            heap.extend(offer(&quadrics, &stamps, onto, other));
+            heap.extend(offer(&quadrics, &stamps, other, onto));
         }
     }
     // Still more than wanted: the least twigs go, among the leaves that hide
     // them.
     let kept: Vec<Triangle> = live.into_iter().flatten().collect();
-    let mut pieces = joined(&kept, |vertex| corner_of[&vertex] as u32);
+    let mut pieces = joined(&kept, |vertex| corner_of(vertex) as u32);
     let mut areas: Vec<(f32, usize)> = (pieces.iter().enumerate())
         .map(|(piece, triangles)| (area(triangles, at), piece))
         .collect();

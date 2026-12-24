@@ -10,7 +10,8 @@
 //! A card is its views a side, texels a view and lowest elevation, then
 //! `-nearest` for one view a pixel and `-depth` to write the mesh's depth.
 //! `light:0.25/0.35` among them is a lighter mesh (`lighter_foliage`) keeping
-//! those shares of the leaf cards and of the branches.
+//! those shares of the leaf cards and of the branches. The film-quality trees
+//! (`jacaranda,fir-tall,fir,sapling`) are measured only when named.
 //!
 //! `--shadows` compares instead what each casts on level ground, at shadow
 //! maps of 2048, 512 and 256 texels a side: there `opaque:0.25/0.2` is a
@@ -100,7 +101,7 @@ impl Stand {
             ..*light
         };
         let started = std::time::Instant::now();
-        let payload = lighter_foliage(&whole.payload, &[trees::LEAVES], light)
+        let payload = lighter_foliage(&whole.payload, &[tree.leaves], light)
             .expect("a lighter mesh of the tree");
         println!(
             "{}: {:?} of {} triangles, made in {:.1} ms",
@@ -184,8 +185,8 @@ fn arguments() -> Arguments {
             "--out" => parsed.out = value().into(),
             "--species" => {
                 let named = value();
-                parsed.species = trees::SPECIES
-                    .into_iter()
+                parsed.species = (trees::SPECIES.into_iter())
+                    .chain(trees::FILM)
                     .filter(|species| named.split(',').any(|name| name == *species))
                     .collect();
             }

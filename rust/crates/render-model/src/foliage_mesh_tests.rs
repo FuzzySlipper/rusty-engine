@@ -224,3 +224,46 @@ fn a_twig_loses_its_sides_and_stays_a_closed_tube() {
     }
     assert!(edges.values().all(|uses| *uses <= 2));
 }
+
+#[test]
+fn a_crown_of_tiny_leaves_thins_to_its_share_and_covers_as_much() {
+    // A thousand leaves a twentieth of a usual card wide in a crown two metres
+    // across: cells of a leaf's width would each keep theirs.
+    let spots: Vec<[f32; 3]> = (0..1000)
+        .map(|at| [at % 10, at / 10 % 10, at / 100].map(|step| step as f32 * 0.2 + 8.0))
+        .collect();
+    let mut small = plant(3, 40, &spots);
+    if let MeshPayloadSource::Inline { positions, .. } = &mut small.source {
+        let mut points = positions.to_vec();
+        let leaves = points.len() - spots.len() * 12;
+        for (at, value) in points[leaves..].iter_mut().enumerate() {
+            let middle = spots[at / 12][at % 3];
+            *value = middle + (*value - middle) * 0.05;
+        }
+        *positions = points.into();
+    }
+    let light = LighterFoliage {
+        leaves: 0.02,
+        branches: 1.0,
+        cover: 0.0,
+    };
+    let lighter = lighter_foliage(&small, &[LEAVES], light).expect("a lighter crown");
+    let leaves = |mesh: &MeshPayloadDescriptor| {
+        let group = (mesh.groups.iter())
+            .find(|group| group.material_slot == LEAVES)
+            .expect("leaves");
+        let MeshPayloadSource::Inline {
+            positions, indices, ..
+        } = &mesh.source
+        else {
+            unreachable!()
+        };
+        let triangles = &indices[group.start as usize..(group.start + group.count) as usize];
+        let at = |vertex: u32| std::array::from_fn(|axis| positions[vertex as usize * 3 + axis]);
+        let triangles = triangles.as_chunks::<3>().0;
+        (triangles.len(), area(triangles, &at))
+    };
+    let ((whole, covered), (kept, still)) = (leaves(&small), leaves(&lighter));
+    assert!(kept < whole / 25, "{kept} of {whole} triangles");
+    assert!((still / covered - 1.0).abs() < 0.1, "{still} of {covered}");
+}
