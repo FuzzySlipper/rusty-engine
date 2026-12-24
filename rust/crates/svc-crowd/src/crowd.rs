@@ -2,9 +2,9 @@
 
 use crate::field::{Down, Field, Flight};
 use crate::ground::{Air, Ground, Leap, NONE};
-use crate::near::Squares;
+use crate::near::{Squares, Stood};
 use crate::passage::Passages;
-use crate::steer::{self, Near};
+use crate::steer::{self, Near, Walls};
 use std::sync::{Arc, Mutex};
 
 /// Runs `work` for every number below a count, on threads if it has any.
@@ -268,6 +268,21 @@ impl Trail {
     }
 }
 
+/// Where a walker found its way to lead, while it stays in one cell.
+#[derive(Debug, Clone, Copy)]
+struct Aim {
+    /// What it was found from: the goal's point or the danger's, and the cell.
+    to: [f32; 3],
+    cell: u32,
+    until: u64,
+    /// The point it goes toward, the end of its way if that is in sight.
+    point: [f32; 2],
+    straight: bool,
+    field: u32,
+    left: f32,
+    door: Door,
+}
+
 #[derive(Debug, Clone)]
 struct Walker {
     id: u64,
@@ -306,6 +321,7 @@ struct Walker {
     in_ranks: bool,
     trail: Option<Box<Trail>>,
     flies: Option<Flies>,
+    aim: Option<Aim>,
 }
 
 /// What reading a walker gives.
@@ -446,6 +462,7 @@ struct Thought {
     in_ranks: bool,
     /// The leap its way goes on with from here.
     leap: Option<u32>,
+    aim: Option<Aim>,
     ask: Ask,
 }
 
@@ -592,6 +609,9 @@ const PAST: f32 = 12.0;
 const QUEUES: f32 = 0.25;
 /// How much of its radius one saves by turning sideways.
 const SIDEWAYS: f32 = 0.4;
+/// How much of the distance to somebody one may lose in a press at
+/// a door.
+const BRUSH: f32 = 0.2;
 /// Cells a field may grow over in a step, and how many fields grow.
 const GROWTH: usize = 6_000;
 const GROWING: usize = 8;
@@ -605,6 +625,10 @@ const GAINS: f32 = 8.0;
 /// How much more those give way who are further from a door than who they
 /// touch.
 const PRESS: f32 = 0.7;
+/// Metres to a point of its way at which one looks for the next.
+const REACHED: f32 = 0.3;
+/// Steps after which one looks for its way again in the same cell.
+const LOOKS: u64 = 12;
 /// Seconds one waits above for the place where it lands to be free.
 const LETS_LAND: f32 = 2.0;
 /// The most round pieces a long body is gone round as.
@@ -725,6 +749,7 @@ impl Crowd {
             if let Some((_, from)) = &mut walker.leaves {
                 *from = [from[0] + by[0], from[1] + by[2]];
             }
+            walker.aim = None;
             if let Some(flies) = &mut walker.flies {
                 flies.from = moved(flies.from);
                 flies.to = moved(flies.to);
@@ -778,6 +803,7 @@ impl Crowd {
                         in_ranks: false,
                         trail: None,
                         flies: None,
+                        aim: None,
                     },
                 );
                 self.locate(index);
@@ -930,8 +956,11 @@ impl Crowd {
         self.clock += 1;
         self.lead();
         let walkers = &self.walkers;
-        self.squares
-            .sort(walkers.iter().map(|walker| flat(walker.at)));
+        self.squares.sort(walkers.iter().map(|walker| {
+            let met = walker.flies.is_none() && walker.body.half() == 0.0;
+            let y = if met { walker.at[1] } else { f32::INFINITY };
+            (flat(walker.at), y, walker.body.radius)
+        }));
         self.long.clear();
         self.longest = 0.0;
         for (index, walker) in walkers.iter().enumerate() {
@@ -942,7 +971,8 @@ impl Crowd {
             }
         }
         let long = self.long.iter().map(|index| &walkers[*index as usize]);
-        self.long_squares.sort(long.map(|walker| flat(walker.at)));
+        self.long_squares
+            .sort(long.map(|walker| (flat(walker.at), walker.at[1], walker.body.radius)));
         let mut thoughts = std::mem::take(&mut self.thoughts);
         thoughts.clear();
         thoughts.extend(walkers.iter().map(Thought::last));
@@ -992,9 +1022,9 @@ impl Crowd {
                     apart(flat(at), point) < (radius + other) * 0.8 && (at[1] - to[1]).abs() < 1.0
                 };
                 let mut taken = landing.iter().any(|(at, other)| on(*at, *other));
-                self.squares.around(point, radius + 1.0, |who| {
-                    let other = &self.walkers[who as usize];
-                    taken |= who as usize != index
+                self.squares.around(point, radius + 1.0, |stood| {
+                    let other = &self.walkers[stood.who as usize];
+                    taken |= stood.who as usize != index
                         && other.flies.is_none()
                         && on(other.at, other.body.radius);
                 });
@@ -1167,12 +1197,12 @@ impl Crowd {
     fn crowded(&self, index: usize, to: [f32; 3]) -> bool {
         let walker = &self.walkers[index];
         let mut crowded = false;
-        self.squares.around(flat(walker.at), 1.0, |who| {
-            let other = &self.walkers[who as usize];
+        self.squares.around(flat(walker.at), 1.0, |stood| {
+            let other = &self.walkers[stood.who as usize];
             let Goal::Go { to: theirs, .. } = other.goal else {
                 return;
             };
-            crowded |= who as usize != index
+            crowded |= stood.who as usize != index
                 && other.state == State::Stands
                 && other.since > 0.4
                 && apart(flat(theirs), flat(to)) < 0.5
@@ -1224,6 +1254,21 @@ impl Crowd {
         let (ground, passages) = (&*floor.ground, &floor.passages);
         let at = flat(walker.at);
         thought.state = State::Walks;
+        if let Some(aim) = self.aims(walker, to) {
+            thought.field = aim.field;
+            thought.left = if aim.straight {
+                apart(at, aim.point)
+            } else {
+                aim.left
+            };
+            if let Some((way, _)) = unit([aim.point[0] - at[0], aim.point[1] - at[1]]) {
+                thought.ahead = way;
+            }
+            thought.wanted = thought.ahead.map(|along| along * speed);
+            self.pass(floor, walker, aim.door, speed, thought);
+            return;
+        }
+        thought.aim = None;
         let Some(goal) = ground.nearest(to, 2.0, 2.0) else {
             thought.state = State::NoWay;
             return;
@@ -1237,6 +1282,7 @@ impl Crowd {
         let far = apart(at, end);
         // Straight there, if nothing is in the way.
         let mut door = Door::none(walker.cell);
+        let mut toward = Some(end);
         let straight = far < 40.0
             && ground.line(walker.cell, at, end, |cell| {
                 door.meet(ground, passages, cell, at);
@@ -1287,13 +1333,34 @@ impl Crowd {
                 return;
             }
             thought.left = left;
-            door = self.descend(floor, walker, &shared.field, thought);
+            (door, toward) = self.descend(floor, walker, &shared.field, thought);
             if thought.leap.is_some() {
                 return;
             }
         }
+        thought.aim = toward.map(|point| Aim {
+            to,
+            cell: walker.cell,
+            until: self.clock + LOOKS,
+            point,
+            straight,
+            field: thought.field,
+            left: thought.left,
+            door,
+        });
         thought.wanted = [thought.ahead[0] * speed, thought.ahead[1] * speed];
         self.pass(floor, walker, door, speed, thought);
+    }
+
+    /// Where its way led when it last looked, if that still holds.
+    fn aims(&self, walker: &Walker, to: [f32; 3]) -> Option<Aim> {
+        walker.aim.filter(|aim| {
+            !walker.fresh
+                && aim.cell == walker.cell
+                && aim.to == to
+                && aim.until > self.clock
+                && (aim.straight || apart(aim.point, flat(walker.at)) > REACHED)
+        })
     }
 
     fn field(&self, id: u32) -> Option<&Shared> {
@@ -1309,7 +1376,7 @@ impl Crowd {
         walker: &Walker,
         field: &Field,
         thought: &mut Thought,
-    ) -> Door {
+    ) -> (Door, Option<[f32; 2]>) {
         const STRETCH: usize = 20;
         let (ground, passages) = (&*floor.ground, &floor.passages);
         let at = flat(walker.at);
@@ -1325,7 +1392,7 @@ impl Crowd {
                         thought.ahead = way;
                     }
                     thought.leap = Some(leap);
-                    return door;
+                    return (door, None);
                 }
                 // It walks there first.
                 Some(Down::Leap(_)) | None => break,
@@ -1336,6 +1403,7 @@ impl Crowd {
             cell = next;
         }
         let mut look = count;
+        let mut toward = None;
         while look > 0 {
             let to = flat(ground.middle(cells[look - 1]));
             let seen = look == 1
@@ -1347,6 +1415,7 @@ impl Crowd {
             let way = unit([to[0] - at[0], to[1] - at[1]]).filter(|_| seen);
             if let Some((way, _)) = way {
                 thought.ahead = way;
+                toward = Some(to);
                 break;
             }
             look = if look > 3 { look * 2 / 3 } else { look - 1 };
@@ -1354,7 +1423,7 @@ impl Crowd {
         if count == 0 {
             thought.ahead = [0.0; 2];
         }
-        door
+        (door, toward)
     }
 
     /// Asks for its turn at a narrow place and keeps out of the way until
@@ -1411,11 +1480,12 @@ impl Crowd {
             return;
         };
         let queue = passages.all[passage as usize].want[side as usize] as f32;
-        if door.far > ASKS.max(2.0 + QUEUE_GROWS * queue.sqrt()) {
+        let far = apart(at, door.middle);
+        if far > ASKS.max(2.0 + QUEUE_GROWS * queue.sqrt()) {
             return;
         }
         thought.pass = Some((passage, side));
-        thought.far = door.far;
+        thought.far = far;
         if passages.lets(passage, side) || walker.pass == thought.pass && walker.enters(passages) {
             return;
         }
@@ -1447,8 +1517,8 @@ impl Crowd {
             return;
         };
         let mut behind = far < 0.3;
-        self.squares.around(at, 1.5, |who| {
-            let other = &self.walkers[who as usize];
+        self.squares.around(at, 1.5, |stood| {
+            let other = &self.walkers[stood.who as usize];
             let off = [other.at[0] - at[0], other.at[2] - at[1]];
             let apart = off[0].hypot(off[1]);
             behind |= other.id != walker.id
@@ -1529,7 +1599,29 @@ impl Crowd {
                     return;
                 }
                 thought.left = safe - danger;
-                door = self.descend(floor, walker, escape.flight.away(), thought);
+                let from = ground.middle(escape.from);
+                let aim = self.aims(walker, from);
+                let toward = if let Some(aim) = aim {
+                    door = aim.door;
+                    let way = unit([aim.point[0] - at[0], aim.point[1] - at[1]]);
+                    thought.ahead = way.map_or(thought.ahead, |way| way.0);
+                    Some(aim)
+                } else {
+                    let away = escape.flight.away();
+                    let (first, point) = self.descend(floor, walker, away, thought);
+                    door = first;
+                    point.map(|point| Aim {
+                        to: from,
+                        cell: walker.cell,
+                        until: self.clock + LOOKS,
+                        point,
+                        straight: false,
+                        field: NONE,
+                        left: thought.left,
+                        door,
+                    })
+                };
+                thought.aim = toward;
                 if thought.leap.is_some() {
                     return;
                 }
@@ -1558,33 +1650,38 @@ impl Crowd {
         let still = thought.wanted == [0.0; 2];
         let half = walker.half();
         let mut near = [(f32::INFINITY, 0u32); HEEDED];
-        let mut see = |who: u32, long: bool| {
-            let other = &self.walkers[who as usize];
-            if who as usize == index
-                || other.flies.is_some()
-                || (other.body.half() > 0.0) != long
-                || (other.at[1] - walker.at[1]).abs() > walker.body.height.max(1.0)
+        let own = walker.body.half();
+        let tall = walker.body.height.max(1.0);
+        let mut see = |stood: &Stood, who: u32, gap: f32| {
+            // Whoever is not to be met here stands infinitely high.
+            if gap < near[HEEDED - 1].0
+                && gap < SIGHT
+                && (stood.y - walker.at[1]).abs() <= tall
+                && who as usize != index
             {
-                return;
-            }
-            let (me, them) = if long || half != [0.0; 2] {
-                between((at, half), (flat(other.at), other.half()))
-            } else {
-                (at, flat(other.at))
-            };
-            let gap = apart(me, them) - other.body.radius;
-            if gap < SIGHT && gap < near[HEEDED - 1].0 {
                 let place = near.partition_point(|have| (have.0, have.1) < (gap, who));
                 near[place..].rotate_right(1);
                 near[place] = (gap, who);
             }
         };
-        let own = walker.body.half();
-        (self.squares).around(at, SIGHT + own, |who| see(who, false));
+        self.squares.around(at, SIGHT + own, |stood| {
+            let on = if own > 0.0 {
+                point(at, half, along(at, half, stood.at))
+            } else {
+                at
+            };
+            see(stood, stood.who, apart(on, stood.at) - stood.radius);
+        });
         if !self.long.is_empty() {
             let reach = SIGHT + own + self.longest;
-            let long = |who: u32| see(self.long[who as usize], true);
-            self.long_squares.around(at, reach, long);
+            self.long_squares.around(at, reach, |stood| {
+                let who = self.long[stood.who as usize];
+                let other = &self.walkers[who as usize];
+                let (on, under) = between((at, half), (stood.at, other.half()));
+                if other.flies.is_none() {
+                    see(stood, who, apart(on, under) - stood.radius);
+                }
+            });
         }
         let mut heeded = [Near::default(); steer::HEEDS];
         let mut count = 0;
@@ -1669,7 +1766,12 @@ impl Crowd {
             };
             let touch = me + other.body.radius * (1.0 - SIDEWAYS * other.slim);
             let room = touch + walker.body.room * (1.0 - walker.slim);
-            let reach = room.min((far - 0.03).max(touch));
+            let mut reach = room.min((far - 0.03).max(touch));
+            if thought.pass.is_some() {
+                // In the press at a door one brushes past: nobody finds the
+                // one way that just does not touch, and all would stand.
+                reach = reach.min(far * (1.0 - BRUSH * walker.slim));
+            }
             if count < heeded.len() {
                 heeded[count] = Near {
                     away,
@@ -1708,20 +1810,15 @@ impl Crowd {
         if count == 0 {
             return;
         }
-        let ground = &floor.ground;
-        let ahead = thought.ahead;
         thought.wanted = steer::choose(
             thought.wanted,
             walker.velocity,
             top.max(0.5),
             &heeded[..count],
-            |heading| {
+            Walls {
+                open: floor.ground.walls(walker.cell),
                 // The way itself is clear as far as it was looked along.
-                if dot(heading, ahead) > 0.95 {
-                    f32::INFINITY
-                } else {
-                    ground.wall(walker.cell, heading)
-                }
+                clear: thought.ahead,
             },
         );
     }
@@ -1915,9 +2012,14 @@ impl Crowd {
             }
         });
         // Who may touch whom while they are parted.
-        self.squares.sort(stands.iter().map(|stand| stand.at));
-        let long = self.long.iter().map(|index| stands[*index as usize].at);
-        self.long_squares.sort(long);
+        let stood = |stand: &Stand| (stand.at, stand.y, stand.radius);
+        self.squares.sort(stands.iter().map(|stand| {
+            let met = !stand.alone && stand.half == [0.0; 2];
+            let y = if met { stand.y } else { f32::INFINITY };
+            (stand.at, y, stand.radius)
+        }));
+        let long = self.long.iter().map(|index| &stands[*index as usize]);
+        self.long_squares.sort(long.map(stood));
         let mut touching = std::mem::take(&mut self.touching);
         touching.clear();
         touching.resize(stands.len(), [NONE; TOUCHING]);
@@ -1928,23 +2030,12 @@ impl Crowd {
             }
             let mut near = [(f32::INFINITY, NONE); TOUCHING];
             let own = self.walkers[index].body.half();
-            let mut meet = |who: u32, long: bool| {
-                let other = &stands[who as usize];
-                if long != (other.half != [0.0; 2]) {
-                    return;
-                }
-                let far = if long || own > 0.0 {
-                    let (on, under) = between((stand.at, stand.half), (other.at, other.half));
-                    apart(on, under)
-                } else {
-                    apart(stand.at, other.at)
-                };
+            let mut meet = |other: &Stood, who: u32, far: f32| {
                 let gap = far - other.radius - stand.radius;
-                if who as usize != index
-                    && gap < 0.15
-                    && !other.alone
-                    && (other.y - stand.y).abs() < 1.5
+                if gap < 0.15
                     && gap < near[TOUCHING - 1].0
+                    && (other.y - stand.y).abs() < 1.5
+                    && who as usize != index
                 {
                     let place = near.partition_point(|have| (have.0, have.1) < (gap, who));
                     near[place..].rotate_right(1);
@@ -1952,11 +2043,24 @@ impl Crowd {
                 }
             };
             let reach = stand.radius + own + 1.0;
-            (self.squares).around(stand.at, reach, |who| meet(who, false));
+            self.squares.around(stand.at, reach, |other| {
+                let on = if own > 0.0 {
+                    point(stand.at, stand.half, along(stand.at, stand.half, other.at))
+                } else {
+                    stand.at
+                };
+                meet(other, other.who, apart(on, other.at));
+            });
             if !self.long.is_empty() {
-                let long = |who: u32| meet(self.long[who as usize], true);
                 let reach = reach + self.longest + 1.0;
-                self.long_squares.around(stand.at, reach, long);
+                self.long_squares.around(stand.at, reach, |other| {
+                    let who = self.long[other.who as usize];
+                    let long = &stands[who as usize];
+                    let (on, under) = between((stand.at, stand.half), (long.at, long.half));
+                    if !long.alone {
+                        meet(other, who, apart(on, under));
+                    }
+                });
             }
             *touching = near.map(|near| near.1);
         });
@@ -2096,10 +2200,11 @@ fn leader(walker: &Walker) -> Option<u64> {
 }
 
 /// The first narrow place on a way.
+#[derive(Debug, Clone, Copy)]
 struct Door {
     before: u32,
     first: Option<(u32, u8)>,
-    far: f32,
+    middle: [f32; 2],
 }
 
 impl Door {
@@ -2107,7 +2212,7 @@ impl Door {
         Self {
             before: cell,
             first: None,
-            far: f32::INFINITY,
+            middle: [0.0; 2],
         }
     }
 
@@ -2115,7 +2220,7 @@ impl Door {
         let passage = passages.of(cell).filter(|_| self.first.is_none());
         if let Some(passage) = passage {
             self.first = Some((passage, passages.side(passage, self.before, at)));
-            self.far = apart(at, flat(ground.middle(cell)));
+            self.middle = flat(ground.middle(cell));
         }
         self.before = cell;
     }
@@ -2136,6 +2241,7 @@ impl Thought {
             inside: walker.inside,
             in_ranks: walker.in_ranks,
             leap: None,
+            aim: walker.aim,
             ask: Ask::Nothing,
         }
     }
@@ -2208,6 +2314,7 @@ impl Walker {
         self.far = thought.far;
         self.inside = thought.inside;
         self.in_ranks = thought.in_ranks;
+        self.aim = thought.aim;
         self.fresh = false;
     }
 

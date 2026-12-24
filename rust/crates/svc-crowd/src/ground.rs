@@ -658,17 +658,14 @@ impl Ground {
             + corner * x * z
     }
 
-    /// Metres from a cell's middle to the wall in the way nearest a heading;
-    /// what is further than it looks ahead is infinite.
-    pub fn wall(&self, cell: u32, heading: [f32; 2]) -> f32 {
-        let turn = heading[1].atan2(heading[0]) / std::f32::consts::FRAC_PI_4;
-        // Eighths of a turn, from +x towards +z.
-        let way = [0, 4, 1, 5, 2, 6, 3, 7][(turn.round() as i32).rem_euclid(8) as usize];
-        self.wall_in(cell, way)
+    /// Metres from a cell's middle to the wall in each eighth of a turn, from
+    /// +x towards +z; what is further than it looks ahead is infinite.
+    pub fn walls(&self, cell: u32) -> [f32; 8] {
+        [0, 4, 1, 5, 2, 6, 3, 7].map(|way| self.wall_in(cell, way))
     }
 
-    /// [`Self::wall`] in one of [`WAYS`].
-    pub fn wall_in(&self, cell: u32, way: usize) -> f32 {
+    /// The metres in one of [`WAYS`].
+    fn wall_in(&self, cell: u32, way: usize) -> f32 {
         let steps = self.open[cell as usize][way];
         if steps >= FAR_WALL {
             return f32::INFINITY;

@@ -31,62 +31,159 @@ fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
     a[0] * b[0] + a[1] * b[1]
 }
 
+/// Who and what is in the way of one body, for any velocity.
+struct Ways<'a> {
+    wanted: [f32; 2],
+    current: [f32; 2],
+    faster: f32,
+    top: f32,
+    near: &'a [Near],
+    /// Toward each of them.
+    sides: [[f32; 2]; HEEDS],
+    walls: Walls,
+}
+
+/// Metres that are open around a body.
+#[derive(Debug, Clone, Copy)]
+pub struct Walls {
+    /// In each eighth of a turn, from +x towards +z.
+    pub open: [f32; 8],
+    /// A heading that is clear, and those close to it.
+    pub clear: [f32; 2],
+}
+
+impl Walls {
+    #[cfg(test)]
+    const NONE: Self = Self {
+        open: [f32::INFINITY; 8],
+        clear: [0.0; 2],
+    };
+
+    /// Seconds to the wall the way a velocity goes.
+    fn seconds(&self, v: [f32; 2], speed: f32) -> f32 {
+        if speed <= 0.05 || dot(v, self.clear) > 0.95 * speed {
+            return f32::INFINITY;
+        }
+        // Nearer to an axis than the tangent of a sixteenth of a turn.
+        const NARROW: f32 = 0.414_213_57;
+        let (x, z) = (v[0].abs(), v[1].abs());
+        let eighth = if z <= x * NARROW {
+            if v[0] > 0.0 {
+                0
+            } else {
+                4
+            }
+        } else if x <= z * NARROW {
+            if v[1] > 0.0 {
+                2
+            } else {
+                6
+            }
+        } else {
+            match (v[0] > 0.0, v[1] > 0.0) {
+                (true, true) => 1,
+                (false, true) => 3,
+                (false, false) => 5,
+                (true, false) => 7,
+            }
+        };
+        self.open[eighth] / speed * 2.0
+    }
+}
+
+impl Ways<'_> {
+    /// The first of some velocities that has less fault than the best so far,
+    /// and the least of them. They are weighed side by side, without a branch,
+    /// so that the compiler does it with vectors.
+    fn best<const N: usize>(&self, x: [f32; N], z: [f32; N], best: &mut (f32, [f32; 2])) {
+        let (mut fault, mut speed) = ([0.0f32; N], [0.0f32; N]);
+        let mut least = f32::INFINITY;
+        for i in 0..N {
+            let off = |to: [f32; 2]| {
+                let (x, z) = (x[i] - to[0], z[i] - to[1]);
+                (x * x + z * z).sqrt() * self.faster
+            };
+            let square = x[i] * x[i] + z[i] * z[i];
+            speed[i] = square.sqrt();
+            let own = OFF_WANTED * off(self.wanted) + OFF_CURRENT * off(self.current);
+            fault[i] = if square <= self.top * self.top * 1.001 {
+                own
+            } else {
+                f32::INFINITY
+            };
+            least = if fault[i] < least { fault[i] } else { least };
+        }
+        if least >= best.0 {
+            return;
+        }
+        let (mut soonest, mut side) = ([HORIZON; N], [0.0f32; N]);
+        for (near, to) in self.near.iter().zip(&self.sides) {
+            let one = 1.0 / near.share.max(0.15);
+            let add = [0, 1]
+                .map(|axis| self.current[axis] - self.current[axis] * one - near.velocity[axis]);
+            let gap = dot(near.away, near.away) - near.reach * near.reach;
+            for i in 0..N {
+                let (mx, mz) = (x[i] * one + add[0], z[i] * one + add[1]);
+                let toward = mx * to[0] + mz * to[1];
+                let across = mx * to[1] - mz * to[0];
+                side[i] += (toward * 0.5 + 0.5).min(across * 2.0).clamp(0.0, 1.0);
+                // When the two circles touch.
+                let fast = mx * mx + mz * mz;
+                let along = mx * near.away[0] + mz * near.away[1];
+                let under = along * along - fast * gap;
+                let root = under.max(0.0).sqrt();
+                let part = 1.0 / fast.max(1e-6);
+                let (enter, leave) = ((along - root) * part, (along + root) * part);
+                // Within one another: what comes out the soonest.
+                let within = if leave > 0.0 { enter * -0.5 } else { HORIZON };
+                let touch = if enter >= 0.0 { enter } else { within };
+                let meets = (under >= 0.0) & (fast >= 1e-6);
+                let touch = if meets { touch } else { HORIZON };
+                soonest[i] = if touch < soonest[i] {
+                    touch
+                } else {
+                    soonest[i]
+                };
+            }
+        }
+        let all = 1.0 / self.near.len().max(1) as f32;
+        for i in 0..N {
+            if fault[i] >= best.0 {
+                continue;
+            }
+            let v = [x[i], z[i]];
+            let soonest = soonest[i].min(self.walls.seconds(v, speed[i]));
+            let fault = fault[i] + WRONG_SIDE * side[i] * all + MEETS / (0.1 + soonest / HORIZON);
+            if fault < best.0 {
+                *best = (fault, v);
+            }
+        }
+    }
+}
+
 /// The velocity up to `top` that is nearest the wanted one without meeting
-/// anybody soon. `wall` says how many metres are open along a heading.
+/// anybody soon.
 pub fn choose(
     wanted: [f32; 2],
     current: [f32; 2],
     top: f32,
     near: &[Near],
-    wall: impl Fn([f32; 2]) -> f32,
+    walls: Walls,
 ) -> [f32; 2] {
-    let faster = 1.0 / top.max(1e-3);
     // Which side to pass: everybody keeps to the same.
-    let sides: [[f32; 2]; HEEDS] = std::array::from_fn(|index| {
-        let away = near.get(index).map_or([0.0; 2], |near| near.away);
-        let long = dot(away, away).sqrt().max(1e-4);
-        [away[0] / long, away[1] / long]
-    });
-    let fault = |v: [f32; 2], best: f32| -> f32 {
-        let off = |to: [f32; 2]| (v[0] - to[0]).hypot(v[1] - to[1]) * faster;
-        let mut fault = OFF_WANTED * off(wanted) + OFF_CURRENT * off(current);
-        if fault >= best {
-            return fault;
-        }
-        let (mut soonest, mut side) = (HORIZON, 0.0);
-        for (near, to) in near.iter().zip(&sides) {
-            let one = 1.0 / near.share.max(0.15);
-            let meeting = [0, 1]
-                .map(|axis| (v[axis] - current[axis]) * one + current[axis] - near.velocity[axis]);
-            let toward = dot(meeting, *to);
-            let across = meeting[0] * to[1] - meeting[1] * to[0];
-            side += (toward * 0.5 + 0.5).min(across * 2.0).clamp(0.0, 1.0);
-            // When the two circles touch.
-            let speed = dot(meeting, meeting);
-            if speed < 1e-6 {
-                continue;
-            }
-            let along = dot(meeting, near.away);
-            let gap = dot(near.away, near.away) - near.reach * near.reach;
-            let under = along * along - speed * gap;
-            if under < 0.0 {
-                continue;
-            }
-            let root = under.sqrt();
-            let (enter, leave) = ((along - root) / speed, (along + root) / speed);
-            if enter < 0.0 && leave > 0.0 {
-                // Within one another: what comes out the soonest.
-                soonest = soonest.min(-enter * 0.5);
-            } else if enter >= 0.0 {
-                soonest = soonest.min(enter);
-            }
-        }
-        let speed = dot(v, v).sqrt();
-        if speed > 0.05 {
-            soonest = soonest.min(wall([v[0] / speed, v[1] / speed]) / speed * 2.0);
-        }
-        fault += WRONG_SIDE * side / near.len().max(1) as f32;
-        fault + MEETS / (0.1 + soonest / HORIZON)
+    let mut sides = [[0.0f32; 2]; HEEDS];
+    for (side, near) in sides.iter_mut().zip(near) {
+        let part = 1.0 / dot(near.away, near.away).sqrt().max(1e-4);
+        *side = near.away.map(|along| along * part);
+    }
+    let ways = Ways {
+        wanted,
+        current,
+        faster: 1.0 / top.max(1e-3),
+        top,
+        near,
+        sides,
+        walls,
     };
     let long = dot(wanted, wanted).sqrt();
     let ahead = if long > 1e-3 {
@@ -95,17 +192,11 @@ pub fn choose(
         [1.0, 0.0]
     };
     let mut best = (f32::INFINITY, wanted);
-    let attempt = |v: [f32; 2], best: &mut (f32, [f32; 2])| {
-        if dot(v, v) <= (top * top) * 1.001 {
-            let fault = fault(v, best.0);
-            if fault < best.0 {
-                *best = (fault, v);
-            }
-        }
-    };
-    attempt(wanted, &mut best);
-    attempt([0.0; 2], &mut best);
-    attempt(current, &mut best);
+    ways.best(
+        [wanted[0], 0.0, current[0], 0.0],
+        [wanted[1], 0.0, current[1], 0.0],
+        &mut best,
+    );
     const TURN: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const EIGHTHS: [[f32; 2]; AROUND] = [
         [1.0, 0.0],
@@ -120,22 +211,22 @@ pub fn choose(
     let mut middle = [0.0; 2];
     let mut wide = top;
     for round in 0..CLOSER {
+        let (mut x, mut z) = ([0.0; RINGS * AROUND], [0.0; RINGS * AROUND]);
         for ring in 1..=RINGS {
             let far = wide * ring as f32 / RINGS as f32;
-            for [c, s] in EIGHTHS {
+            for (at, [c, s]) in EIGHTHS.into_iter().enumerate() {
                 // The inner ring stands between the outer one's.
                 let (c, s) = if ring == 1 && round > 0 {
                     (c * TURN - s * TURN, s * TURN + c * TURN)
                 } else {
                     (c, s)
                 };
-                let heading = [ahead[0] * c - ahead[1] * s, ahead[1] * c + ahead[0] * s];
-                attempt(
-                    [middle[0] + heading[0] * far, middle[1] + heading[1] * far],
-                    &mut best,
-                );
+                let index = (ring - 1) * AROUND + at;
+                x[index] = middle[0] + (ahead[0] * c - ahead[1] * s) * far;
+                z[index] = middle[1] + (ahead[1] * c + ahead[0] * s) * far;
             }
         }
+        ways.best(x, z, &mut best);
         middle = best.1;
         wide *= 0.45;
     }
@@ -155,7 +246,7 @@ mod tests {
                 reach: 0.6,
                 share: 0.5,
             };
-            choose(wanted, wanted, 1.4, &[near], |_| f32::INFINITY)
+            choose(wanted, wanted, 1.4, &[near], Walls::NONE)
         };
         let (one, other) = (meet([1.3, 0.0]), meet([-1.3, 0.0]));
         assert!(one[1] * other[1] < 0.0, "{one:?} {other:?}");
@@ -165,7 +256,7 @@ mod tests {
     #[test]
     fn nobody_in_the_way_changes_nothing() {
         assert_eq!(
-            choose([1.0, 0.4], [0.0, 0.0], 1.4, &[], |_| f32::INFINITY),
+            choose([1.0, 0.4], [0.0, 0.0], 1.4, &[], Walls::NONE),
             [1.0, 0.4]
         );
     }
