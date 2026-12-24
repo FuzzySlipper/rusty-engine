@@ -789,6 +789,47 @@ pub(crate) mod plans {
         }
         Ground::new(size, cells)
     }
+
+    /// Two storeys of `width` by `depth` quarter-metre cells, the upper eight
+    /// levels up. It has a hole of `wide` by eight cells from row `foot` on, with
+    /// a stair in it that comes down towards row 0.
+    pub(crate) fn storeys(width: i32, depth: i32, wide: i32, foot: i32) -> Ground {
+        const LEVELS: i32 = 8;
+        let floor = |x: i32, z: i32, upper: bool| -> Option<i32> {
+            if !(0..width).contains(&x) || !(0..depth).contains(&z) {
+                return None;
+            }
+            if x < wide && (foot..foot + LEVELS).contains(&z) {
+                return (!upper).then_some(z - foot + 1);
+            }
+            Some(if upper { LEVELS } else { 0 })
+        };
+        let joins = |y: i32, x: i32, z: i32| {
+            let floors = [floor(x, z, false), floor(x, z, true)];
+            let near = floors.into_iter().flatten().find(|to| (to - y).abs() <= 1);
+            near.map(|to| (to - y) as i8)
+        };
+        let mut cells = Vec::new();
+        for (x, z) in (0..width).flat_map(|x| (0..depth).map(move |z| (x, z))) {
+            for y in [false, true]
+                .into_iter()
+                .filter_map(|upper| floor(x, z, upper))
+            {
+                cells.push(CellIn {
+                    at: [x, y, z],
+                    floor: y as f32 * 0.25,
+                    cost: 1.0,
+                    rises: std::array::from_fn(|way| {
+                        let (dx, dz) = WAYS[way];
+                        joins(y, x + dx, z)?;
+                        joins(y, x, z + dz)?;
+                        joins(y, x + dx, z + dz)
+                    }),
+                });
+            }
+        }
+        Ground::new(0.25, cells)
+    }
 }
 
 #[cfg(test)]

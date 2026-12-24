@@ -1,6 +1,6 @@
 //! Small places full of people.
 
-use crate::ground::plans::{drawn, leaping, plan};
+use crate::ground::plans::{drawn, leaping, plan, storeys};
 use crate::*;
 
 const DT: f32 = 1.0 / 60.0;
@@ -620,6 +620,33 @@ fn walkers_find_their_ways_on_grids_of_different_sizes() {
     let small = crowd.read().nth(1).unwrap();
     assert_eq!(small.state, State::Stands, "{small:?}");
     assert!(small.at[0] > 7.0, "{small:?}");
+}
+
+#[test]
+fn a_stair_that_turns_back_under_its_own_floor_is_walked_round_to() {
+    // Two storeys two metres apart. The stair goes down through the upper one
+    // along a wall, from the far end of its hole to the near one.
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(storeys(12, 14, 4, 3)));
+    crowd.set(1, Body::default(), [1.4, 2.0, 1.4], 0.0);
+    crowd.set_goal(1, go(2.4, 1.2));
+    crowd.set(2, Body::default(), [2.4, 0.0, 2.4], 0.0);
+    let up = Goal::Go {
+        to: [1.4, 2.0, 1.4],
+        within: 0.3,
+        yaw: None,
+    };
+    for _ in 0..20 * 60 {
+        crowd.step(DT, &Alone);
+    }
+    let one = crowd.read().find(|walker| walker.id == 1).unwrap();
+    assert!(one.at[1] < 0.1 && one.state == State::Stands, "{one:?}");
+    crowd.set_goal(2, up);
+    for _ in 0..20 * 60 {
+        crowd.step(DT, &Alone);
+    }
+    let two = crowd.read().find(|walker| walker.id == 2).unwrap();
+    assert!(two.at[1] > 1.9 && two.state == State::Stands, "{two:?}");
 }
 
 #[test]

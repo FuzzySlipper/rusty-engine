@@ -1451,12 +1451,11 @@ impl Crowd {
         let mut toward = None;
         while look > 0 {
             let to = flat(ground.middle(cells[look - 1]));
+            // The line may end on another storey, over or under that cell.
             let seen = look == 1
-                || ground
-                    .line(walker.cell, at, to, |cell| {
-                        ground.cost(cell) <= ground.cost(walker.cell).max(1.0)
-                    })
-                    .is_some();
+                || ground.line(walker.cell, at, to, |cell| {
+                    ground.cost(cell) <= ground.cost(walker.cell).max(1.0)
+                }) == Some(cells[look - 1]);
             let way = unit([to[0] - at[0], to[1] - at[1]]).filter(|_| seen);
             if let Some((way, _)) = way {
                 thought.ahead = way;
