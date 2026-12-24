@@ -568,8 +568,9 @@ pub struct Renderer {
     inspection_views: Vec<inspection::InspectionView>,
     /// The ones the last composition frame drew.
     drawn_inspection: Vec<inspection::InspectionView>,
-    /// Counts applied deltas; offscreen composition targets re-render when
-    /// it moves past the value they were drawn at.
+    /// Counts applied deltas, and what workers prepared as it is taken in;
+    /// offscreen composition targets re-render when it moves past the value
+    /// they were drawn at.
     scene_generation: u64,
     /// Counts parts rig definitions (`parts_rigs.rs`).
     parts_rig_generation: u64,

@@ -900,6 +900,40 @@ fn an_open_roof_lets_the_ambient_sky_into_the_room() {
     );
 }
 
+/// What a worker had ready only after the volume baked is a change of the
+/// scene when it is taken in, though nothing else is.
+#[test]
+fn a_roof_taken_in_after_the_bake_keeps_the_sky_out() {
+    let mut harness = own_lights();
+    room(&mut harness, false);
+    harness.settle = false;
+    let RenderDiff::DefineStaticMesh { mut asset } = static_mesh(
+        "mesh/roof",
+        box_mesh([-5.0, 4.0, -5.0], [5.0, 5.0, 5.0], |_| 0),
+        "material/stone",
+    ) else {
+        unreachable!("a static mesh");
+    };
+    asset.deferred = true;
+    harness.apply(vec![
+        ambient(0.6),
+        volume(IndirectAmbient::Sky, 1),
+        RenderDiff::DefineStaticMesh { asset },
+        instance(11, None, "mesh/roof", Transform::IDENTITY),
+    ]);
+    drawn_until_baked(&mut harness);
+    let open = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
+    assert!(open[0] >= 12, "the divider sees part of the sky: {open:?}");
+
+    assert!(harness.renderer.settle_prepared().is_empty());
+    drawn_until_baked(&mut harness);
+    let closed = rgb(&harness.render(&at_the_divider()).1, DIVIDER);
+    assert!(
+        closed.iter().all(|c| *c <= 4),
+        "no sky reaches a closed room: {closed:?}"
+    );
+}
+
 /// Open ground 60 m across under the ambient sky, and a volume of 32 bricks
 /// (4 × 2 × 4 cells of 16 m) over its middle.
 fn ground_with_bricks(harness: &mut Harness) -> IndirectLightDescriptor {

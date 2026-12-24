@@ -2212,6 +2212,8 @@ impl Renderer {
         loop {
             let finished = self.preparation.take_finished(wait);
             let took = !finished.is_empty();
+            // What waited for any of it draws from now on.
+            self.scene_generation += u64::from(took);
             let mut variants = false;
             self.install_finished(finished, &mut issues, &mut variants);
             self.define_ready_materials();
