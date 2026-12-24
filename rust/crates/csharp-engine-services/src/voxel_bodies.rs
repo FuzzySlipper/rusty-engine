@@ -694,7 +694,7 @@ fn variant(value: u32) -> Result<u16, CsharpEngineServicesError> {
 }
 
 /// A cell's value from its slot and state; slot 0 is empty whatever its state.
-fn value(slot_value: u32, state: u32) -> Result<VoxelValue, CsharpEngineServicesError> {
+pub(crate) fn value(slot_value: u32, state: u32) -> Result<VoxelValue, CsharpEngineServicesError> {
     let slot = slot(slot_value)?;
     let state = u16::try_from(state)
         .ok()

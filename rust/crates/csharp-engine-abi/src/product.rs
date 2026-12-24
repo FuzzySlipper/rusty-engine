@@ -908,6 +908,12 @@ pub type NativeCreateFoliageMesh = unsafe extern "C" fn(
     *mut NativeMeshResourceHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeCreateCubeMesh = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCubeMeshRequest,
+    *mut NativeMeshResourceHandle,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativePartitionMesh = unsafe extern "C" fn(
     *mut c_void,
     NativeMeshPartitionRequest,
@@ -1951,6 +1957,7 @@ pub struct NativeGraphicsApi {
     /// published `AppearanceFact` names it, as with every `Appearance`.
     pub create_mesh_appearance: NativeCreateMeshAppearance,
     pub create_foliage_mesh: NativeCreateFoliageMesh,
+    pub create_cube_mesh: NativeCreateCubeMesh,
     pub partition_mesh: NativePartitionMesh,
     pub read_mesh_partition: NativeReadMeshPartition,
     pub take_mesh_partition_part: NativeTakeMeshPartitionPart,

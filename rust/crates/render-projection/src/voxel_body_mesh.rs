@@ -64,7 +64,7 @@ struct BoundLook {
 }
 
 /// Each slot's tile repeat, for the materials that have one.
-type Periods = BTreeMap<u16, f64>;
+pub(crate) type Periods = BTreeMap<u16, f64>;
 
 impl BoundLook {
     fn new(look: Arc<VoxelBodyLook>) -> Self {
@@ -488,14 +488,27 @@ fn region_payload(
             })
         })
         .collect();
-    let drawn = mesh.groups().iter().zip(&slots);
+    let origin = body.texture_origin().to_array();
+    voxel_payload(mesh, &slots, (body.cell_size(), origin), periods)
+}
+
+/// A mesh of a grid's cells as it is drawn: each group with its slot of
+/// `slots`, and pictures that count from `origin`, the address the grid's
+/// first cell has for them.
+pub(crate) fn voxel_payload(
+    mesh: VoxelMesh,
+    slots: &[u16],
+    (cell_size, origin): (f64, [i64; 3]),
+    periods: &Periods,
+) -> MeshPayloadDescriptor {
+    let drawn = mesh.groups().iter().zip(slots);
     let groups = draw_groups(drawn.map(|(group, slot)| MeshGroupDescriptor {
         material_slot: *slot,
         start: group.start,
         count: group.count,
     }));
     let tiled = |groups: &[MeshGroup]| -> Vec<TiledGroup> {
-        let groups = groups.iter().zip(&slots);
+        let groups = groups.iter().zip(slots);
         groups
             .map(|(group, slot)| TiledGroup {
                 slot: *slot,
@@ -506,7 +519,6 @@ fn region_payload(
             })
             .collect()
     };
-    let origin = body.texture_origin().to_array();
     let (mut layer_weights, mut layer_palette) = (None, Vec::new());
     // The corner shade is the vertex colour, as a scene chunk's is.
     let shaded;
@@ -558,7 +570,7 @@ fn region_payload(
         billboard: false,
         vertex_occlusion: shaded,
         texture_space: Some(MeshTextureSpace {
-            cell_size: body.cell_size() as f32,
+            cell_size: cell_size as f32,
             origin: origin.map(|cell| cell as f32),
             plane_uvs: false,
         }),

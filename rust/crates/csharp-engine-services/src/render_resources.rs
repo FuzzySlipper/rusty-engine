@@ -3,6 +3,8 @@
 //! surfaces and spatial collision reach generated meshes here; the decoders
 //! and slot bookkeeping stay private.
 
+mod cube_meshes;
+
 use crate::appearance::RuntimeAppearanceBridge;
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
@@ -39,6 +41,7 @@ use std::{
 
 mod made_meshes;
 
+pub(crate) use cube_meshes::create_cube_mesh;
 use made_meshes::MeshSource;
 pub(crate) use made_meshes::{create_foliage_mesh, MeshMakings};
 

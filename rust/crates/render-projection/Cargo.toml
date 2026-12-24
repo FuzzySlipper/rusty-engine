@@ -17,6 +17,7 @@ render-model.workspace = true
 serde = { workspace = true, features = ["rc"] }
 svc-cube-faces.workspace = true
 svc-mesh.workspace = true
+svc-volume.workspace = true
 
 [dev-dependencies]
 voxel-bodies-fixture.workspace = true

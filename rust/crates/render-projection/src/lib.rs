@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod appearance;
+mod cube_mesh;
 mod heightfield;
 mod material;
 mod resource_list;
@@ -18,6 +19,7 @@ mod voxel_volume;
 mod water_surface;
 
 pub use appearance::*;
+pub use cube_mesh::{cube_mesh, CubeMesh, CubeMeshCells};
 pub use heightfield::*;
 pub use material::*;
 pub use resource_list::*;

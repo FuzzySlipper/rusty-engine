@@ -1136,6 +1136,52 @@ pub struct NativeFoliageMeshRequest {
     pub deferred: bool,
 }
 
+/// A mesh made of cubes, for something that stands in many places: a tree, a
+/// bush, a rock. `material_slots` has a slot for each cell of a grid of
+/// `size`, x fastest, then y, then z, 0 for an empty one, and `states` a
+/// state for each or nothing. An edge is 1 to 256 cells, or that many times
+/// `step`.
+///
+/// It looks as a voxel body of the same cells does that is shown with the
+/// same `materials`, `face_materials`, `see_through_slots`,
+/// `corner_occlusion` and `texture_origin`, so a copy that breaks can become
+/// that body where it stands. Every slot a visible cell has needs a binding.
+/// A group's material slot in the mesh is its cells' own, but those of face
+/// materials, which follow after the last bound one.
+///
+/// `foot` is the point of the grid that is the mesh's origin, which copies
+/// stand on and turn about, in cells from its first corner. The body of a
+/// copy stands `foot` times `cell_size` back from it, turned as the copy is.
+///
+/// `step` 2, 4 or 8 makes cubes of that many cells along each side, for the
+/// meshes a field draws farther away: they stand where the finer cubes mostly
+/// do, in the material that shows the most, and pictures keep their size.
+/// 1 (or 0) is the cells as they are.
+///
+/// It is made within the call, for loading; `deferred` as
+/// `NativeMeshResourceCreateRequest::deferred`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCubeMeshRequest {
+    pub size: crate::NativeVoxelBodyCell,
+    pub cell_size: f64,
+    pub foot: crate::NativeVoxelBodyCell,
+    pub material_slots: *const u32,
+    pub material_slots_len: usize,
+    pub states: *const u32,
+    pub states_len: usize,
+    pub materials: *const crate::NativeVoxelSceneMaterialBinding,
+    pub materials_len: usize,
+    pub face_materials: *const crate::NativeVoxelSceneFaceMaterialBinding,
+    pub face_materials_len: usize,
+    pub see_through_slots: *const u32,
+    pub see_through_slots_len: usize,
+    pub corner_occlusion: f32,
+    pub texture_origin: crate::NativeVoxelAddress,
+    pub step: u32,
+    pub deferred: bool,
+}
+
 /// Selects one not-yet-consumed part from a prepared mesh partition.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

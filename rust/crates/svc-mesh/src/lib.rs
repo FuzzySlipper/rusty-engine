@@ -36,7 +36,7 @@ pub mod scatter;
 mod surface;
 
 pub use cube_faces::CubeFaces;
-pub use levels::{coarser_chunk, mesh_level_seam};
+pub use levels::{coarser_chunk, coarser_grid, mesh_level_seam};
 pub use reach::{reached_chunks, ChunkReach, VoxelChange};
 pub use remesh::{remesh_chunk_in_world, ChunkMesh, Remesh};
 pub use surface::TriangleSource;
@@ -1439,6 +1439,45 @@ pub fn mesh_cube_region(
         options.limits,
     )
     .map(Some)
+}
+
+/// Mesh all of a dense grid of cubes as one mesh, for something that is placed
+/// many times over: the faces [`mesh_cube_region`] finds, those of a slot,
+/// state and direction in one group. `None` when it shows no face.
+///
+/// `foot` is the grid point the mesh's origin lies at, in cells from the
+/// grid's first. Positions and tile coordinates count from it, and
+/// [`CubeFaces::origin`] says where in the grid it is, which places the
+/// pictures as a voxel body of the same cells has them.
+///
+/// A grid with an edge above [`svc_cube_faces::MAX_EDGE`] is refused.
+pub fn mesh_cube_grid(
+    cells: &VoxelChunk,
+    foot: [i32; 3],
+    cell_size: f64,
+    options: &SurfaceMeshOptions,
+) -> Result<Option<CubeFaces>, MeshError> {
+    let dims = cells.dims().to_array();
+    if dims.iter().any(|edge| *edge > svc_cube_faces::MAX_EDGE) {
+        return Err(MeshError::CoordinateRangeTooLarge);
+    }
+    let regions = |axis: usize| (0..dims[axis]).step_by(CUBE_REGION_MAX_EDGE as usize);
+    let mut meshes = Vec::new();
+    for z in regions(2) {
+        for y in regions(1) {
+            for x in regions(0) {
+                let low = [x, y, z];
+                let [right, top, back] =
+                    std::array::from_fn(|axis| (low[axis] + CUBE_REGION_MAX_EDGE).min(dims[axis]));
+                let region = LocalVoxelRegion::new(
+                    LocalVoxelCoord::new(x, y, z),
+                    LocalVoxelCoord::new(right, top, back),
+                );
+                meshes.extend(mesh_cube_region(cells, region, cell_size, options)?);
+            }
+        }
+    }
+    CubeFaces::joined(meshes, foot, options.limits)
 }
 
 /// [`mesh_greedy_chunk`] cell by cell, for a chunk of any size.

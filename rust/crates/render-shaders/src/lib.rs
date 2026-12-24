@@ -600,7 +600,8 @@ impl Features {
                     | Self::PRODUCT_DATA
                     | Self::WATER_BED
                     | Self::PLANE_UVS
-                    | Self::SCATTER
+                    | Self::BILLBOARD
+                    | Self::IMPOSTOR
                     | Self::VOLUME,
             ),
             // Soft ground is lit, dry land, and its patches a page's or a
@@ -1632,9 +1633,21 @@ mod tests {
             Features::TRIPLANAR | Features::NORMAL_MAP,
             Features::STOCHASTIC_TILING | Features::NORMAL_MAP,
         ] {
-            for shaded in [Features::default(), Features::VERTEX_OCCLUSION] {
-                let features = material | shaded | Features::CUBE_FACES;
-                assert!(features.occurs(), "{features:?}");
+            let copies = [
+                Features::default(),
+                Features::SCATTER,
+                Features::SCATTER | Features::SCATTER_SELECTED,
+            ];
+            for (shaded, copies) in [Features::default(), Features::VERTEX_OCCLUSION]
+                .into_iter()
+                .flat_map(|shaded| copies.map(|copies| (shaded, copies)))
+            {
+                let features = material | shaded | copies | Features::CUBE_FACES;
+                if !features.occurs() {
+                    // Water and soft ground are no copies.
+                    assert!(copies != Features::default(), "{features:?}");
+                    continue;
+                }
                 cases.push(FeatureCase::Material(features));
                 if include_casters && casters.insert(features.caster()) {
                     cases.push(FeatureCase::Caster(features.caster()));
@@ -1874,6 +1887,12 @@ mod tests {
             Features::CUBE_FACES,
             Features::CUBE_FACES | Features::VOXEL_SURFACE | Features::MASK | Features::WIND,
             Features::CUBE_FACES | Features::VERTEX_OCCLUSION | Features::TRIPLANAR,
+            Features::CUBE_FACES | Features::SCATTER | Features::MASK | Features::WIND,
+            Features::CUBE_FACES
+                | Features::VERTEX_OCCLUSION
+                | Features::SCATTER
+                | Features::SCATTER_SELECTED
+                | Features::WIND,
         ] {
             compose_case(&mut shaders, Entry::World, features);
             compose_case(&mut shaders, Entry::World, features | Features::MOTION);

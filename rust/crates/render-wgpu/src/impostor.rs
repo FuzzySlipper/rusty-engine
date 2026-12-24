@@ -779,8 +779,16 @@ impl Renderer {
         let grid = card.grid;
         let mut sources = vec![card.asset.clone()];
         let mesh_id = self.tables.names.get(&card.asset)?;
-        let mesh = self.tables.static_meshes.get(mesh_id)?.clone();
+        let mut mesh = self.tables.static_meshes.get(mesh_id)?.clone();
         let extent = Extent::of(&mesh);
+        if mesh.cubes.is_some() {
+            // The bake's pass draws vertex streams, which are there for the
+            // bake alone.
+            match crate::apply::as_streams(&self.gpu, &mesh) {
+                Ok(streams) => mesh = std::sync::Arc::new(streams),
+                Err(_) => return Some(Err(())),
+            }
+        }
         let mut rows = Vec::new();
         for (slot, first, count) in &mesh.groups {
             let name = (card.overrides.iter())
@@ -878,7 +886,7 @@ impl Renderer {
                     f32::from(u8::from(material.normal_map.is_some())),
                     occlusion,
                     f32::from(u8::from(mesh.vertex_occlusion)),
-                    0.0,
+                    f32::from(u8::from(material.voxel_surface.is_some())),
                 ]);
                 draws.push(bytemuck::cast_slice(&floats).to_vec());
             }

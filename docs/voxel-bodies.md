@@ -375,6 +375,11 @@ materials. What lost its support to a cut comes from
 an edit follows here: `BindWorldCollision` before the world's next step, and
 `RefreshScene` for the scene's drawing.
 
+A tree or a rock of cubes that stands in many places need be no body until something
+hits it: `Graphics.CreateCubeMesh` makes one mesh of its cells for all of them, and the
+one that is hit becomes a body in its place
+([trees of cubes](vegetation-fields.md#trees-of-cubes)).
+
 ### What a cut leaves loose
 
 `Voxel.FindLoose` says which pieces beside a cut no longer reach the ground. Voxels

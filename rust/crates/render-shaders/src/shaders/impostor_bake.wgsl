@@ -6,7 +6,7 @@
 // Everything written is multiplied by its coverage, so averages stay right.
 
 #import rusty::material::{material, albedo, albedo_sampler, normal_map, normal_sampler, occlusion_map, occlusion_sampler}
-#import rusty::surface::{transform_uv, perturb_normal}
+#import rusty::surface::{transform_uv, perturb_normal, voxel_uv, voxel_lod}
 
 struct Bake {
     // The mesh's space to the view: x and y from -1 to 1, z toward it from
@@ -19,7 +19,7 @@ struct Bake {
     params: vec4<f32>,
     // x: it has a normal map, y: an occlusion map (1) or one of occlusion,
     // roughness and metalness (2), z: the vertex colours' alpha is
-    // occlusion.
+    // occlusion, w: its uvs are cells of a voxel surface's tiles.
     maps: vec4<f32>,
 };
 
@@ -72,15 +72,32 @@ fn samples_of(share: f32, at: vec3<f32>) -> u32 {
     return ((low << turn) | (low >> (SAMPLES - turn))) & ((1u << SAMPLES) - 1u);
 }
 
+// Where a map's texels are, and the one there, as the world pass reads them.
+fn map_uv(to_u: vec4<f32>, to_v: vec4<f32>, uv: vec2<f32>) -> vec2<f32> {
+    if bake.maps.w > 0.5 {
+        return transform_uv(to_u, to_v, voxel_uv(uv, material.tile, material.sample_rect));
+    }
+    return transform_uv(to_u, to_v, uv);
+}
+
+fn map_texel(map: texture_2d<f32>, map_sampler: sampler, at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+    if bake.maps.w > 0.5 {
+        let size = vec2<f32>(textureDimensions(map));
+        return textureSampleLevel(map, map_sampler, at, voxel_lod(uv, material.tile, material.sample_rect, size));
+    }
+    return textureSample(map, map_sampler, at);
+}
+
 @fragment
 fn fs_bake(in: VsOut, @builtin(front_facing) front: bool) -> BakeOut {
-    let uv = transform_uv(material.base_uv_u, material.base_uv_v, in.uv);
-    let texel = textureSample(albedo, albedo_sampler, uv);
-    let normal_uv = transform_uv(material.normal_uv_u, material.normal_uv_v, in.uv);
-    let normal_texel = textureSample(normal_map, normal_sampler, normal_uv).rgb;
-    let occlusion_texel = textureSample(occlusion_map, occlusion_sampler,
-        transform_uv(material.occlusion_uv_u, material.occlusion_uv_v, in.uv)).rgb;
-    let across = fwidth(uv) * vec2<f32>(textureDimensions(albedo));
+    let uv = map_uv(material.base_uv_u, material.base_uv_v, in.uv);
+    let texel = map_texel(albedo, albedo_sampler, uv, in.uv);
+    let normal_uv = map_uv(material.normal_uv_u, material.normal_uv_v, in.uv);
+    let normal_texel = map_texel(normal_map, normal_sampler, normal_uv, in.uv).rgb;
+    let occlusion_uv = map_uv(material.occlusion_uv_u, material.occlusion_uv_v, in.uv);
+    let occlusion_texel = map_texel(occlusion_map, occlusion_sampler, occlusion_uv, in.uv).rgb;
+    let across = fwidth(select(uv, in.uv / material.tile.xy, bake.maps.w > 0.5))
+        * vec2<f32>(textureDimensions(albedo));
     let sharpened = clamp((texel.a - bake.params.x) / max(fwidth(texel.a), 1e-5) + 0.5, 0.0, 1.0);
     let geometric = normalize(in.normal);
     var normal = geometric;

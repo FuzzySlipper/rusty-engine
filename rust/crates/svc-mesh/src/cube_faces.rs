@@ -136,6 +136,99 @@ impl CubeFaces {
         })
     }
 
+    /// The meshes of a grid's regions as one, from the grid point `foot`: a
+    /// group for each slot, state and direction. `None` of none.
+    pub(crate) fn joined(
+        regions: Vec<Self>,
+        foot: [i32; 3],
+        limits: SurfaceMeshLimits,
+    ) -> Result<Option<Self>, MeshError> {
+        let Some(first) = regions.first() else {
+            return Ok(None);
+        };
+        let shape = CubeShape {
+            base: foot.map(|cell| -cell),
+            ..first.shape
+        };
+        let count = regions.iter().map(|mesh| mesh.faces.len()).sum::<usize>();
+        let vertices = (count * FACE_VERTICES) as u64;
+        if vertices > u64::from(limits.max_vertices) {
+            return Err(MeshError::TooManyVertices { vertices });
+        }
+        let indices = (count * FACE_INDICES) as u64;
+        if indices > u64::from(limits.max_indices) {
+            return Err(MeshError::TooManyIndices {
+                indices,
+                limit: limits.max_indices,
+            });
+        }
+        // In the order a mesh's faces are in: slot, state, direction.
+        let mut runs = Vec::new();
+        for (region, mesh) in regions.iter().enumerate() {
+            for (at, group) in mesh.groups.iter().enumerate() {
+                let start = group.start as usize / FACE_INDICES;
+                let faces = &mesh.faces[start..start + group.count as usize / FACE_INDICES];
+                let toward = CubeFace::unpack(faces[0]).direction as u32;
+                runs.push((
+                    (group.material_slot, group.state, toward),
+                    (region, at),
+                    faces,
+                ));
+            }
+        }
+        runs.sort_by_key(|(like, place, _)| (*like, *place));
+        let mut joined = Self {
+            surface_mode: SurfaceMode::GreedyCubes,
+            faces: Vec::with_capacity(count),
+            shape,
+            origin: foot.map(i64::from),
+            groups: Vec::new(),
+            bounds: MeshBounds {
+                min: [f32::INFINITY; 3],
+                max: [f32::NEG_INFINITY; 3],
+            },
+            stats: MeshStats {
+                vertices: vertices as u32,
+                indices: indices as u32,
+                triangles: count as u32 * 2,
+                quads: count as u32,
+                faces_emitted: count as u32,
+                source_faces: regions.iter().map(|mesh| mesh.stats.source_faces).sum(),
+                faces_culled: regions.iter().map(|mesh| mesh.stats.faces_culled).sum(),
+                ..first.stats
+            },
+            distance_field: None,
+        };
+        let mut last = None;
+        for (like, (region, at), faces) in runs {
+            let mesh = &regions[region];
+            let count = (faces.len() * FACE_INDICES) as u32;
+            match joined.groups.last_mut() {
+                Some(group) if last == Some(like) => group.count += count,
+                _ => joined.groups.push(MeshGroup {
+                    start: (joined.faces.len() * FACE_INDICES) as u32,
+                    count,
+                    ..mesh.groups[at]
+                }),
+            }
+            last = Some(like);
+            // A region's base is the cell of the grid it starts at.
+            let [x, y, z] = mesh.shape.base.map(|cell| cell as u32);
+            let moved = x | y << 8 | z << 16;
+            let faces = faces.iter().map(|[low, high]| [low + moved, *high]);
+            joined.faces.extend(faces);
+        }
+        let from_foot = foot.map(|cell| (f64::from(cell) * shape.cell_size) as f32);
+        for mesh in &regions {
+            for (axis, foot) in from_foot.iter().enumerate() {
+                let bounds = &mut joined.bounds;
+                bounds.min[axis] = bounds.min[axis].min(mesh.bounds.min[axis] - foot);
+                bounds.max[axis] = bounds.max[axis].max(mesh.bounds.max[axis] - foot);
+            }
+        }
+        Ok(Some(joined))
+    }
+
     /// Its faces with their layers' weights at their corners, when `options`
     /// has terrain layers: those are kept by the vertex.
     pub(crate) fn layered(self, options: &SurfaceMeshOptions) -> VoxelMesh {

@@ -8654,6 +8654,7 @@ dependencies = [
  "serde_json",
  "svc-cube-faces",
  "svc-mesh",
+ "svc-volume",
  "voxel-bodies-fixture",
 ]
 

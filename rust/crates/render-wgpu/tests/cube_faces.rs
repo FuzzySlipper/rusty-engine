@@ -6,11 +6,17 @@ mod support;
 
 use std::collections::BTreeMap;
 
+use core_space::{ChunkDims, WorldPos};
+use core_voxel::VoxelValue;
 use engine_spatial::{MaterialVoxel, SurfaceMeshOptions, VoxelCollisionScene};
 use render_model::*;
-use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
+use render_projection::{
+    cube_mesh, voxel_material_id, CubeMeshCells, VoxelBodyDrawing, VoxelBodyDrawings,
+    VoxelBodyLook, VoxelProjectionInstance, VoxelRenderProjector,
+};
 use render_wgpu::{Gpu, OffscreenTarget, RendererOptions};
 use support::*;
+use svc_volume::{VoxelBodies, VoxelBody, VoxelBodyPose};
 
 const CORNER: [i64; 3] = [110_248, 0, -36_920];
 const CHUNKS: usize = 9;
@@ -49,6 +55,7 @@ enum Drawn {
     Streams,
 }
 
+#[derive(Clone, Copy)]
 struct Case {
     name: &'static str,
     settings: RendererSettingsDescriptor,
@@ -366,4 +373,343 @@ fn rays_meet_a_mesh_of_cubes_in_its_faces_as_in_its_streams() {
             assert!(differing < some && apart < all, "{}", case.name);
         }
     }
+
+    // A tree of wider cubes: holes in its leaves let the sun through where
+    // the picture has them.
+    let case = Case {
+        name: "ray-wide",
+        settings: sun,
+        second: masked,
+        frames: 3,
+        ..CASE
+    };
+    let [faces, triangles] = [Drawn::Faces, Drawn::Triangles]
+        .map(|way| wood(&gpu, &case, way, Wood::Copies(&[(1, 0.0)], None), 5));
+    let differing = differing_fraction(&faces, &triangles);
+    assert_eq!(differing, 0.0, "{}", case.name);
+}
+
+const CELL: f64 = 0.125;
+/// A tree's box of cells, and the corner of its trunk that stands on the
+/// ground.
+const BOX: [u32; 3] = [24, 40, 24];
+const FOOT: [u32; 3] = [10, 0, 10];
+
+/// A trunk four cells wide under a crown with holes in it.
+fn tree() -> VoxelBody {
+    let dims = ChunkDims::new(BOX[0], BOX[1], BOX[2]).unwrap();
+    let mut cells = vec![VoxelValue::EMPTY; dims.volume() as usize];
+    for (index, cell) in cells.iter_mut().enumerate() {
+        let index = index as u32;
+        let [x, y, z] = [
+            index % BOX[0],
+            index / BOX[0] % BOX[1],
+            index / BOX[0] / BOX[1],
+        ];
+        let trunk = (10..14).contains(&x) && (10..14).contains(&z) && y < 26;
+        let off = [x as f32 - 11.5, (y as f32 - 28.0) * 0.9, z as f32 - 11.5];
+        let away = off.map(|off| off * off).iter().sum::<f32>().sqrt();
+        let gone = (x / 3 * 7 + y / 2 * 5 + z / 3 * 11) % 5 == 0;
+        if trunk {
+            *cell = VoxelValue::solid_raw(1);
+        } else if away < 10.5 && !gone {
+            *cell = VoxelValue::solid_raw(2);
+        }
+    }
+    VoxelBody::new(dims, CELL, &cells).unwrap()
+}
+
+/// What a wood's trees are drawn as.
+#[derive(Clone, Copy, PartialEq)]
+enum Wood {
+    /// Copies of one mesh, or of its lighter ones, or of its cards.
+    Copies(&'static [(u32, f32)], Option<f32>),
+    /// The first copy's cells as a body in its place.
+    Body,
+}
+
+const PLACES: [([f32; 3], f32); 5] = [
+    ([-1.6, -2.0, -7.0], 0.4),
+    ([2.6, -2.0, -8.5], 2.1),
+    ([-5.5, -2.0, -13.0], 3.3),
+    ([1.0, -2.0, -17.0], 5.0),
+    ([7.5, -2.0, -19.0], 1.2),
+];
+
+fn wood(gpu: &Gpu, case: &Case, drawn: Drawn, wood: Wood, copies: usize) -> Vec<u8> {
+    let mut harness = Harness::on(
+        gpu.clone(),
+        RendererOptions {
+            default_world_lights: false,
+            settings: case.settings,
+            cube_triangles: drawn == Drawn::Triangles,
+            ..RendererOptions::default()
+        },
+    );
+    harness.target = OffscreenTarget::new(gpu, WIDTH, HEIGHT, harness.renderer.samples());
+    let bark: Vec<u8> = (0..32 * 32)
+        .flat_map(|at| match (at % 32 / 8 + at / 32 / 8) % 2 {
+            0 => [240, 200, 150, 255],
+            _ => [130, 90, 60, 90],
+        })
+        .collect();
+    let texture = (harness.resources).texture("texture/bark", 32, 32, &bark, TextureWrap::Repeat);
+    let tiled = |slot: u16, tint| {
+        let mut material = material(&voxel_material_id(slot), tint, Some(&texture.id));
+        material.voxel_surface = Some(VoxelSurfaceDescriptor {
+            schema_version: 1,
+            filter: TextureFilter::Nearest,
+            wrap: TextureWrap::Repeat,
+            alpha_mode: VoxelSurfaceAlphaModeDescriptor::Opaque,
+            mapping: VoxelSurfaceMappingDescriptor::Repeat {
+                texture: texture.id.clone(),
+                texture_version: texture.version,
+                texture_identity: texture.identity.clone().unwrap(),
+                tile_scale_cells: [4.0; 2],
+                tile_origin_cells: [0.0; 2],
+            },
+        });
+        material
+    };
+    let mut leaf = tiled(2, [0.4, 0.8, 0.3, 1.0]);
+    (case.second)(&mut leaf);
+    let materials = BTreeMap::from([
+        (voxel_material_id(1), tiled(1, [1.0; 4])),
+        (voxel_material_id(2), leaf),
+    ]);
+    let look = VoxelBodyLook {
+        materials: [1, 2].map(|slot| (slot, voxel_material_id(slot))).into(),
+        corner_occlusion: 0.7,
+        ..VoxelBodyLook::default()
+    };
+    let tree = tree();
+    let mut ops = vec![
+        RenderDiff::DefineTexture { texture },
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.3, 0.4, 0.6, 1.0],
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetWind {
+            wind: Some(WindDescriptor {
+                direction: [1.0, 0.0],
+                strength: 0.6,
+                gust: 0.0,
+            }),
+        }),
+        directional([-0.6, -0.7, -0.35], true),
+    ];
+    ops.extend(
+        (materials.values()).map(|material| RenderDiff::DefineMaterial {
+            material: material.clone(),
+        }),
+    );
+    ops.extend(coloured_mesh("floor", floor(60.0), [0.5, 0.5, 0.4, 1.0]));
+    let down = transform([0.0, -2.0, 0.0], 0.0, [1.0; 3]);
+    ops.push(instance(400, None, "mesh/floor", down));
+    let turn = |yaw: f32| [0.0, (yaw * 0.5).sin(), 0.0, (yaw * 0.5).cos()];
+    match wood {
+        Wood::Copies(levels, cards) => {
+            let mut named = Vec::new();
+            for &(doublings, start) in levels {
+                let cells = CubeMeshCells {
+                    cells: tree.cells(),
+                    cell_size: CELL,
+                    foot: FOOT,
+                    texture_origin: [0; 3],
+                    doublings,
+                };
+                let mesh = cube_mesh(cells, &look, |id| materials.get(id));
+                let mesh = mesh.unwrap().unwrap();
+                mesh.payload.validate().unwrap();
+                let asset = format!("mesh/tree-{doublings}");
+                ops.push(RenderDiff::DefineStaticMesh {
+                    asset: StaticMeshAsset {
+                        asset: asset.clone(),
+                        payload: mesh.payload,
+                        material_slots: mesh.materials,
+                        collision: MeshCollisionPolicy::VisualOnly,
+                        deferred: false,
+                    },
+                });
+                named.push((asset, start, None));
+            }
+            named.extend(cards.map(|start| {
+                let cards = ScatterImpostor::default();
+                (named[0].0.clone(), start, Some(cards))
+            }));
+            let mut levels = named.into_iter();
+            let (asset, ..) = levels.next().unwrap();
+            ops.push(RenderDiff::CreateScatterPatch {
+                handle: RenderHandle::new(500),
+                parent: None,
+                patch: ScatterPatchDescriptor {
+                    asset,
+                    material_overrides: Vec::new(),
+                    instances: (PLACES[..copies].iter())
+                        .map(|&(translation, yaw)| ScatterInstance {
+                            translation,
+                            rotation: turn(yaw),
+                            scale: 1.0,
+                            tint: [1.0; 3],
+                            rank: 0.5,
+                        })
+                        .collect(),
+                    fade: ScatterFade::default(),
+                    shadow_casting: ShadowCasting::Cast,
+                    lods: levels
+                        .map(|(asset, start, impostor)| ScatterLod {
+                            asset,
+                            material_overrides: Vec::new(),
+                            start,
+                            size: 0.0,
+                            impostor,
+                        })
+                        .collect(),
+                    lod_band: 0.0,
+                    lod_size_band: 0.0,
+                    casters: Vec::new(),
+                    thinning: Default::default(),
+                },
+            });
+        }
+        Wood::Body => {
+            let (place, yaw) = PLACES[0];
+            // Where the grid's corner is, for a foot where the copy's is.
+            let foot = FOOT.map(|at| f64::from(at) * CELL);
+            let (sin, cos) = f64::from(yaw).sin_cos();
+            let place = place.map(f64::from);
+            let pose = VoxelBodyPose {
+                translation: WorldPos::new(
+                    place[0] - foot[0] * cos - foot[2] * sin,
+                    place[1],
+                    place[2] + foot[0] * sin - foot[2] * cos,
+                ),
+                rotation: turn(yaw).map(f64::from),
+            };
+            let mut bodies = VoxelBodies::default();
+            let id = bodies.insert(tree.with_pose(pose));
+            let mut meshes = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
+            let body = bodies.get(id).unwrap();
+            let way = VoxelBodyDrawing::Meshes;
+            ops.extend(meshes.show(id, body, look, way, None, |_| true));
+            let drawn = meshes.draw(&bodies, |id| materials.get(id)).unwrap();
+            ops.extend(drawn.0);
+        }
+    }
+    harness.apply(ops);
+    let view = camera([0.0, 0.0, 0.0], 0.0, 0.0);
+    harness.renderer.set_animation_time(3.0);
+    for _ in 0..case.frames {
+        harness.render(&view);
+    }
+    let picture = harness.render(&view).1;
+    let held = harness.renderer.mesh_memory().gpu_bytes;
+    let way = match wood {
+        Wood::Copies(levels, cards) => format!("{}-{}", levels.len(), cards.is_some()),
+        Wood::Body => "body".to_owned(),
+    };
+    eprintln!("{} {drawn:?} {way}: {held} bytes", case.name);
+    keep(&format!("wood-{}-{drawn:?}-{way}", case.name), &picture);
+    picture
+}
+
+fn swaying(material: &mut RenderMaterialDescriptor) {
+    material.wind = Some(MaterialWindDescriptor {
+        bend: 0.3,
+        flutter: 0.1,
+        bow: 1.5,
+    });
+}
+
+/// Copies of a mesh asset draw from its faces too, in every pass.
+#[test]
+fn placed_copies_of_a_mesh_of_cubes_draw_from_its_faces() {
+    let gpu = gpu();
+    let sunny = RendererSettingsDescriptor {
+        shadows: true,
+        ..RendererSettingsDescriptor::DEFAULT
+    };
+    let chosen = RendererSettingsDescriptor {
+        ambient_occlusion: AmbientOcclusionMode::ScreenSpace,
+        antialiasing: Antialiasing::Temporal,
+        gpu_culling: true,
+        occlusion_culling: true,
+        ..sunny
+    };
+    let plain = Case {
+        name: "plain",
+        settings: sunny,
+        ..CASE
+    };
+    let one: &[(u32, f32)] = &[(0, 0.0)];
+    let lighter: &[(u32, f32)] = &[(0, 0.0), (1, 10.0), (2, 16.0)];
+    let cases = [
+        (plain, Wood::Copies(one, None)),
+        (
+            Case {
+                name: "swaying",
+                second: swaying,
+                ..plain
+            },
+            Wood::Copies(one, None),
+        ),
+        (
+            Case {
+                name: "masked",
+                second: masked,
+                ..plain
+            },
+            Wood::Copies(one, None),
+        ),
+        (
+            Case {
+                name: "chosen",
+                settings: chosen,
+                frames: 4,
+                ..plain
+            },
+            Wood::Copies(lighter, None),
+        ),
+        (
+            Case {
+                name: "cards",
+                frames: 40,
+                ..plain
+            },
+            Wood::Copies(one, Some(10.0)),
+        ),
+    ];
+    for (case, trees) in cases {
+        let [faces, triangles] =
+            [Drawn::Faces, Drawn::Triangles].map(|way| wood(&gpu, &case, way, trees, 5));
+        let differing = differing_fraction(&faces, &triangles);
+        assert_eq!(differing, 0.0, "{}", case.name);
+    }
+}
+
+/// A copy that is hit becomes a voxel body of its cells: nothing shows.
+#[test]
+fn a_placed_tree_becomes_a_body_of_its_cells_unseen() {
+    let gpu = gpu();
+    let case = Case {
+        name: "hit",
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..CASE
+    };
+    let copy = wood(
+        &gpu,
+        &case,
+        Drawn::Faces,
+        Wood::Copies(&[(0, 0.0)], None),
+        1,
+    );
+    let body = wood(&gpu, &case, Drawn::Faces, Wood::Body, 1);
+    let differing = differing_fraction(&copy, &body);
+    let apart = mean_byte_difference(&copy, &body);
+    eprintln!("{differing:.5} differ, by {apart:.5}");
+    // A copy's turn is kept in fewer bits than a body's, so an edge between
+    // two pixels falls to the other one here and there.
+    assert!(differing < 0.004 && apart < 0.12);
 }

@@ -2926,6 +2926,12 @@ impl Renderer {
                 return self.install_static_mesh(asset, mesh);
             }
         }
+        // Its faces are few bytes: there is nothing to defer.
+        if let Some(mut mesh) = self.cube_mesh(&asset.payload) {
+            self.preparation.forget(&asset.asset);
+            mesh.slots = bound_slots(asset);
+            return self.install_static_mesh(asset, mesh);
+        }
         if asset.deferred {
             // The work holds the resource, or the streams the call read when
             // it is not shared; it reads, interleaves and uploads.
@@ -3133,6 +3139,13 @@ fn thumb_of(texture: &TextureDescriptor, image: &resources::DecodedImage) -> cra
     crate::probes::Thumb::of(&image.rgba, image.width, image.height, srgb)
 }
 
+/// The material each of an asset's slots is bound to.
+fn bound_slots(asset: &StaticMeshAsset) -> BTreeMap<u16, String> {
+    (asset.material_slots.iter())
+        .map(|slot| (slot.slot, slot.material.clone()))
+        .collect()
+}
+
 /// A static mesh's streams uploaded as it draws them.
 pub(crate) fn upload_static_mesh(
     gpu: &crate::Gpu,
@@ -3144,19 +3157,28 @@ pub(crate) fn upload_static_mesh(
         &asset.asset,
         data,
         drawn_groups(&asset.payload),
-        asset
-            .material_slots
-            .iter()
-            .map(|slot| (slot.slot, slot.material.clone()))
-            .collect(),
+        bound_slots(asset),
     )?;
     mesh.billboard = asset.payload.billboard;
+    mesh.vertex_occlusion = asset.payload.vertex_occlusion;
     attach_layer_weights(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     mesh.texture_space = asset.payload.texture_space;
     attach_morph(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     attach_product_data(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     attach_water_bed(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     Ok(mesh)
+}
+
+/// A mesh that draws from its faces, with vertex streams instead.
+pub(crate) fn as_streams(gpu: &crate::Gpu, mesh: &GpuMesh) -> Result<GpuMesh, String> {
+    let CpuGeometry::Cubes(cubes) = &*mesh.cpu else {
+        return Err("a mesh without faces".to_owned());
+    };
+    let data = resources::MeshData::Cubes(cubes.clone());
+    let (groups, slots) = (mesh.groups.clone(), mesh.slots.clone());
+    let mut streams = upload_mesh(gpu, "cubes as streams", data, groups, slots)?;
+    streams.vertex_occlusion = mesh.vertex_occlusion;
+    Ok(streams)
 }
 
 /// Upload a payload's morph targets as the mesh's second stream, its

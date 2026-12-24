@@ -11,8 +11,8 @@
 //! A mesh draws as streams of its own instead where the texture has no room
 //! for it, where it carries what a face does not, where its cells are not
 //! once, twice, four times and so on as wide as its pictures', or under
-//! `RendererOptions::cube_triangles`. So does one that is a static asset and
-//! no node's own payload, which no product makes of cubes.
+//! `RendererOptions::cube_triangles`. The mesh an impostor is baked of becomes
+//! streams for the length of the bake.
 
 use render_model::{CubeFaceRun, CubeFacesPayload};
 use svc_cube_faces::FACE_INDICES;

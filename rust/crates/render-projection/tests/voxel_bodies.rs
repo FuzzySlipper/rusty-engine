@@ -14,7 +14,10 @@ use render_model::{
     TextureFilter, TextureWrap, Transform, VoxelSurfaceAlphaModeDescriptor, VoxelSurfaceDescriptor,
     VoxelSurfaceMappingDescriptor,
 };
-use render_projection::{VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook, VoxelBodyMeshReadout};
+use render_projection::{
+    cube_mesh, CubeMeshCells, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook,
+    VoxelBodyMeshReadout,
+};
 
 const EDGE: u32 = 8;
 
@@ -153,15 +156,17 @@ struct Drawing {
 impl Drawing {
     /// Shows every one of `bodies`.
     fn of(bodies: &VoxelBodies, materials: &Materials) -> Self {
+        Self::looking(bodies, materials, look())
+    }
+
+    fn looking(bodies: &VoxelBodies, materials: &Materials, look: VoxelBodyLook) -> Self {
         let mut drawing = Self {
             meshes: VoxelBodyDrawings::new("body", EDGE, SurfaceMeshOptions::default()),
             retained: Retained::default(),
         };
         for (id, body) in bodies.iter() {
-            let shown =
-                drawing
-                    .meshes
-                    .show(id, body, look(), VoxelBodyDrawing::Meshes, None, |_| true);
+            let way = VoxelBodyDrawing::Meshes;
+            let shown = (drawing.meshes).show(id, body, look.clone(), way, None, |_| true);
             drawing.retained.apply(shown);
         }
         drawing.draw(bodies, materials);
@@ -506,4 +511,138 @@ fn a_face_draws_with_its_own_material() {
     assert!(matches!(operations[0], RenderDiff::Destroy { .. }));
     assert_eq!(readout.published_meshes, 1);
     assert_eq!(readout.unbound_slots, BTreeSet::from([1]));
+}
+
+/// A mesh's faces by corner in the grid it was made of, with their tiles and
+/// light, and by the material they are drawn with, whose tiles repeat every 4.
+fn drawn_corners(
+    mesh: &MeshPayloadDescriptor,
+    foot: [f32; 3],
+    material: impl Fn(u16) -> String,
+) -> BTreeSet<(String, [i32; 6], [i32; 2], u32)> {
+    let MeshPayloadSource::CubeFaces(cubes) = &mesh.source else {
+        panic!("a mesh of cubes")
+    };
+    let slot = |face: usize| {
+        let mut groups = mesh.groups.iter();
+        let index = face as u32 * 6;
+        let of = groups.find(|group| (group.start..group.start + group.count).contains(&index));
+        of.unwrap().material_slot
+    };
+    let faces = cubes.faces.iter().zip(cubes.vertices()).enumerate();
+    faces
+        .flat_map(|(index, (face, vertices))| {
+            let (normal, material) = (svc_cube_faces::normal(*face), material(slot(index)));
+            vertices.map(|vertex| {
+                let corner = std::array::from_fn(|part| match part {
+                    0..3 => (vertex.position[part] / 0.25 + foot[part]).round() as i32,
+                    _ => normal[part - 3] as i32,
+                });
+                let tile = vertex
+                    .tile
+                    .map(|at| (at.rem_euclid(4.0) * 16.0).round() as i32);
+                (material.clone(), corner, tile, vertex.light.to_bits())
+            })
+        })
+        .collect()
+}
+
+/// A body as the mesh a resource holds, wherever its foot is.
+#[test]
+fn a_cube_mesh_is_what_a_body_of_its_cells_draws() {
+    let materials = materials(4.0);
+    let body = block(12);
+    let mut bodies = VoxelBodies::default();
+    bodies.insert(body.clone());
+    let mut look = look();
+    look.face_materials
+        .insert((2, 0, Direction6::PosY), "material/3".into());
+    let drawing = Drawing::looking(&bodies, &materials, look.clone());
+    let own = drawing.retained.scene().remove(0).1;
+    // A look's materials are a body's slots in the order of their ids.
+    let expected = drawn_corners(&own[0], [0.0; 3], |slot| format!("material/{}", slot + 1));
+    for foot in [[0, 0, 0], [6, 0, 5]] {
+        let cells = CubeMeshCells {
+            cells: body.cells(),
+            cell_size: body.cell_size(),
+            foot,
+            texture_origin: body.texture_origin().to_array(),
+            doublings: 0,
+        };
+        let mesh = cube_mesh(cells, &look, |id| materials.get(id));
+        let mesh = mesh.unwrap().unwrap();
+        mesh.payload.validate().unwrap();
+        assert!(mesh.unbound.is_empty());
+        let slots: Vec<_> = mesh.materials.iter().map(|slot| slot.slot).collect();
+        assert_eq!(slots, [1, 2, 3, 4], "its cells' own, then the faces'");
+        let material = |slot: u16| {
+            let mut bound = mesh.materials.iter();
+            bound
+                .find(|bound| bound.slot == slot)
+                .unwrap()
+                .material
+                .clone()
+        };
+        let foot = foot.map(|at| at as f32);
+        let drawn = drawn_corners(&mesh.payload, foot, material);
+        assert_eq!(drawn.difference(&expected).next(), None);
+        assert_eq!(drawn.len(), expected.len());
+    }
+    look.materials.remove(&3);
+    let cells = CubeMeshCells {
+        cells: body.cells(),
+        cell_size: 0.25,
+        foot: [0; 3],
+        texture_origin: [0; 3],
+        doublings: 0,
+    };
+    let mesh = cube_mesh(cells, &look, |id| materials.get(id)).unwrap();
+    assert_eq!(mesh.unwrap().unbound, [3]);
+}
+
+/// Wider cubes have a corner at the foot, and pictures as large as before.
+#[test]
+fn a_cube_mesh_of_wider_cubes_stands_where_the_finer_one_does() {
+    let materials = materials(4.0);
+    // A post on an odd cell, 4 wide and 9 high, among empty cells.
+    let dims = ChunkDims::new(11, 9, 11).unwrap();
+    let values: Vec<_> = (0..dims.volume() as u32)
+        .map(|index| {
+            let (x, z) = (index % 11, index / 99);
+            let stands = (3..7).contains(&x) && (3..7).contains(&z);
+            if stands {
+                VoxelValue::solid_raw(1)
+            } else {
+                VoxelValue::EMPTY
+            }
+        })
+        .collect();
+    let body = VoxelBody::new(dims, 0.25, &values).unwrap();
+    for (doublings, height) in [(0, 2.25), (1, 2.5), (2, 3.0)] {
+        let cells = CubeMeshCells {
+            cells: body.cells(),
+            cell_size: 0.25,
+            foot: [3, 0, 3],
+            texture_origin: [100, 0, 0],
+            doublings,
+        };
+        let mesh = cube_mesh(cells, &look(), |id| materials.get(id));
+        let mesh = mesh.unwrap().unwrap().payload;
+        mesh.validate().unwrap();
+        let wide = 0.25 * f32::from(1_u8 << doublings);
+        for axis in 0..3 {
+            for edge in [mesh.bounds.min[axis], mesh.bounds.max[axis]] {
+                assert_eq!(edge % wide, 0.0, "doubled {doublings} times");
+            }
+        }
+        assert_eq!((mesh.bounds.min[1], mesh.bounds.max[1]), (0.0, height));
+        let tiles = drawn_corners(&mesh, [3.0, 0.0, 3.0], |slot| slot.to_string());
+        for (_, corner, tile, _) in tiles {
+            if corner[5] == 1 {
+                // The picture starts 100 cells before the grid.
+                let expected = [corner[0], -corner[1]].map(|at| at.rem_euclid(4) * 16);
+                assert_eq!(tile, expected, "{corner:?}");
+            }
+        }
+    }
 }

@@ -8,8 +8,8 @@ use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
 use crate::{
-    mesh_chunk_in_world_with_options, mesh_cube_region, mesh_greedy_chunk_by_cell, CubeFaces,
-    MeshPayload, Neighbourhood, SurfaceMeshOptions,
+    mesh_chunk_in_world_with_options, mesh_cube_grid, mesh_cube_region, mesh_greedy_chunk_by_cell,
+    CubeFaces, MeshPayload, Neighbourhood, SurfaceMeshOptions,
 };
 
 const WATER: u16 = 7;
@@ -216,11 +216,15 @@ fn a_chunk_wider_than_a_word_still_meshes() {
 
 /// A body's grid with cells and holes of every kind in it.
 fn body_cells() -> VoxelChunk {
-    let dims = ChunkDims::new(40, 21, 33).unwrap();
+    cells_of([40, 21, 33])
+}
+
+fn cells_of([width, height, depth]: [u32; 3]) -> VoxelChunk {
+    let dims = ChunkDims::new(width, height, depth).unwrap();
     let mut cells = VoxelChunk::new(GridId::new(0), dims);
-    for z in 0..33 {
-        for y in 0..21 {
-            for x in 0..40 {
+    for z in 0..depth {
+        for y in 0..height {
+            for x in 0..width {
                 let kind = noise([x, y, z].map(|at| i64::from(at / 3)), 5) % 9;
                 let value = match kind {
                     0..=2 => VoxelValue::EMPTY,
@@ -332,6 +336,56 @@ fn a_body_in_regions_shows_the_faces_of_the_same_scene_chunk() {
                 "regions of {tile}, occlusion {vertex_occlusion}"
             );
         }
+    }
+}
+
+/// A grid meshed whole, its origin at a point of it, shows the faces the same
+/// cells show in a scene, with a group for each slot, state and direction and
+/// its pictures where the grid's origin puts them.
+#[test]
+fn a_grid_meshed_whole_shows_the_faces_of_the_same_scene_chunk() {
+    const CELL: f64 = 0.125;
+    const FOOT: [i32; 3] = [33, 2, -5];
+    let cells = cells_of([70, 21, 130]);
+    let mut world =
+        VoxelWorld::new(VoxelGridSpec::new(GridId::new(0), CELL, cells.dims()).unwrap());
+    world.insert(ChunkCoord::ORIGIN, cells.clone());
+    for vertex_occlusion in [0.0, 0.42] {
+        let options = body_options(vertex_occlusion);
+        let scene = mesh_chunk_in_world_with_options(&world, ChunkCoord::ORIGIN, &options)
+            .unwrap()
+            .unwrap();
+        let mesh = mesh_cube_grid(&cells, FOOT, CELL, &options)
+            .unwrap()
+            .unwrap();
+        assert_eq!(mesh.origin, FOOT.map(i64::from));
+        let kinds = mesh.groups.iter();
+        let kinds: BTreeSet<_> = kinds
+            .map(|group| (group.material_slot, group.state, group.direction))
+            .collect();
+        assert_eq!(kinds.len(), mesh.groups.len());
+        let (bounds, stats) = (mesh.bounds, mesh.stats);
+        let mesh = mesh.into_payload();
+        let points = mesh.positions.as_chunks::<3>().0;
+        for axis in 0..3 {
+            let along = points.iter().map(|point| point[axis]);
+            let (low, high) = along.fold((f32::MAX, f32::MIN), |(low, high), at| {
+                (low.min(at), high.max(at))
+            });
+            assert_eq!((low, high), (bounds.min[axis], bounds.max[axis]));
+        }
+        let drawn: BTreeSet<UnitFace> = unit_faces(&mesh, CELL)
+            .into_iter()
+            .map(|(cell, slot, state, direction, normal, light)| {
+                let cell = std::array::from_fn(|axis| cell[axis] + i64::from(FOOT[axis]));
+                (cell, slot, state, direction, normal, light)
+            })
+            .collect();
+        assert_eq!(drawn.len(), stats.source_faces as usize);
+        assert!(
+            drawn == unit_faces(&scene, CELL),
+            "occlusion {vertex_occlusion}"
+        );
     }
 }
 

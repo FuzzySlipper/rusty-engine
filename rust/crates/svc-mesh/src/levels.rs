@@ -8,7 +8,7 @@
 //! blade goes. The cube is made of what most of its open sides show, not of
 //! what most of it is: turf one cube deep stays green over its earth.
 
-use core_space::{ChunkCoord, Direction6, LocalVoxelCoord};
+use core_space::{ChunkCoord, ChunkDims, Direction6, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::VoxelValue;
 use svc_cube_faces::CubeShape;
 use svc_spatial::VoxelWorld;
@@ -84,6 +84,24 @@ pub fn coarser_chunk(
     let chunk = VoxelChunk::from_values(grid.id(), grid.chunk_dims(), &cells)
         .expect("a cell for each of the chunk's");
     (!chunk.is_empty()).then_some(chunk)
+}
+
+/// The cells of a grid of its own, such as a tree's, with cubes twice as wide:
+/// half as many along each edge, which is even. `None` when none stands.
+pub fn coarser_grid(cells: &VoxelChunk, options: &SurfaceMeshOptions) -> Option<VoxelChunk> {
+    let dims = cells.dims();
+    // As a chunk of a world of it alone, it fills an eighth of the wider one.
+    let grid = VoxelGridSpec::new(cells.grid_id(), 1.0, dims).expect("a cell one wide");
+    let mut world = VoxelWorld::new(grid);
+    world.insert(ChunkCoord::ORIGIN, cells.clone());
+    let wide = coarser_chunk(&world, ChunkCoord::ORIGIN, None, |_| true, options)?;
+    let [width, height, depth] = dims.to_array().map(|edge| edge / 2);
+    let rows = (0..depth).flat_map(|z| (0..height).map(move |y| (y, z)));
+    let values: Vec<_> = rows
+        .flat_map(|(y, z)| wide.row(y, z).columns(0..width as usize).iter())
+        .collect();
+    let dims = ChunkDims::new(width, height, depth)?;
+    VoxelChunk::from_values(cells.grid_id(), dims, &values).ok()
 }
 
 /// A chunk's cells with those its cubes' sides look at: one around it, and
@@ -390,7 +408,7 @@ impl Cells<'_> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use core_space::{ChunkDims, GridId, VoxelCoord, VoxelGridSpec};
+    use core_space::{GridId, VoxelCoord};
     use svc_cube_faces::{CubeFace, CubeMesh};
 
     use super::*;

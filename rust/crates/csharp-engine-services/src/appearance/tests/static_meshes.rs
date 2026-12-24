@@ -681,6 +681,77 @@ fn a_deferred_lighter_mesh_is_made_off_the_call_and_holds_its_batch_until_drawn(
     bridge.end_call();
 }
 
+#[test]
+fn a_mesh_of_cubes_holds_the_materials_it_shows_and_no_other() {
+    let mut bridge =
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+    bridge.begin_call();
+    let [bark, leaf, rock] = std::array::from_fn(|_| plain_material(&mut bridge));
+    // Two cells of bark with one of leaf above them.
+    let cells = [1_u32, 1, 2, 0];
+    let bind = |material_slot, material| NativeVoxelSceneMaterialBinding {
+        material_slot,
+        material,
+    };
+    let bindings = [bind(1, bark), bind(2, leaf), bind(3, rock)];
+    let request = NativeCubeMeshRequest {
+        size: NativeVoxelBodyCell { x: 2, y: 2, z: 1 },
+        cell_size: 0.5,
+        foot: NativeVoxelBodyCell { x: 1, y: 0, z: 0 },
+        material_slots: cells.as_ptr(),
+        material_slots_len: cells.len(),
+        states: std::ptr::null(),
+        states_len: 0,
+        materials: bindings.as_ptr(),
+        materials_len: bindings.len(),
+        face_materials: std::ptr::null(),
+        face_materials_len: 0,
+        see_through_slots: std::ptr::null(),
+        see_through_slots_len: 0,
+        corner_occlusion: 0.5,
+        texture_origin: NativeVoxelAddress::default(),
+        step: 1,
+        deferred: false,
+    };
+    let context = (&mut bridge as *mut RuntimeAppearanceBridge).cast();
+    let create = |request: &NativeCubeMeshRequest| {
+        let mut mesh = NativeMeshResourceHandle::default();
+        let status = unsafe {
+            crate::render_resources::create_cube_mesh(
+                context,
+                request,
+                &mut mesh,
+                std::ptr::null_mut(),
+            )
+        };
+        (status, mesh)
+    };
+    let (status, mesh) = create(&request);
+    assert_eq!(status, ABI_OK);
+    // One material short, a cell short, and cubes three cells wide.
+    for wrong in [
+        NativeCubeMeshRequest {
+            materials_len: 1,
+            ..request
+        },
+        NativeCubeMeshRequest {
+            material_slots_len: 3,
+            ..request
+        },
+        NativeCubeMeshRequest { step: 3, ..request },
+    ] {
+        assert_ne!(create(&wrong).0, ABI_OK);
+    }
+    let meshes = &bridge.call.state.generated_meshes;
+    assert!(meshes.asset(mesh.value).is_some());
+    assert!(meshes.uses_material(bark.value) && meshes.uses_material(leaf.value));
+    assert!(!meshes.uses_material(rock.value));
+    let shown = bridge.call.state.projector.resources_mut();
+    let payload = &shown.static_meshes.iter().last().unwrap().payload;
+    assert_eq!(payload.bounds.min, [-0.5, 0.0, 0.0]);
+    assert_eq!(payload.bounds.max, [0.5, 1.0, 0.5]);
+}
+
 fn partition_request(
     source: NativeMeshResourceHandle,
     cell: f32,

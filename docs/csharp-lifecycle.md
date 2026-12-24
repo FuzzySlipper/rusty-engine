@@ -815,6 +815,11 @@ ordinary owned `MeshResource` on the source's materials. With
 batch; a plant the product ships has its lighter meshes made with its content
 by `rusty asset lighten`.
 
+`Graphics.CreateCubeMesh(new CubeMeshRequest(size, cellSize, foot, cells, materials))`
+makes an ordinary owned `MeshResource` of a box of cubes, for a tree or a rock that
+stands in many places, and with `Step` 2, 4 or 8 the lighter ones for farther
+off ([trees of cubes](vegetation-fields.md#trees-of-cubes)).
+
 A generated level too big for one update builds its streams on the
 [worker lane](world-streaming-contract.md#engine-call-affinity), then creates
 and cuts its mesh off the update. `MeshResourceCreateRequest` with
