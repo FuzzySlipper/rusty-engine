@@ -635,7 +635,8 @@ pond, cave and lamp views, but for direct light:
 - **The size of a scene:** to know what a hit looks like, rays read the
   scene's meshes from one copy of them, 48 bytes a vertex and 4 an index: all
   that light can meet for global illumination and the reference, the cut-out
-  ones alone for shadows and occlusion. It takes up to three buffers of
+  ones alone for shadows and occlusion. Cubes take no part of it: they are read
+  from their faces. It takes up to three buffers of
   vertices and two of indices, each as large as the device binds and at most
   2 GiB: 130 million vertices and a billion indices on a desktop GPU. What does
   not fit still stops rays, uncut, in its material's mean colour, and lights
