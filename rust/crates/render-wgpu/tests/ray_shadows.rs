@@ -1056,10 +1056,10 @@ fn a_part_without_a_texture_slot_moves_alone_and_takes_a_slot_that_falls_free() 
 }
 
 #[test]
-fn mist_takes_a_traced_sun_as_one_that_casts_nothing() {
+fn mist_under_a_roof_takes_no_traced_sun_and_mist_in_the_open_all_of_it() {
     let (_turn, gpu) = ray_gpu();
-    let render = |intent: LightShadowIntent| {
-        let mut options = options(true);
+    let render = |traced: bool, intent: LightShadowIntent, roofed: bool| {
+        let mut options = options(traced);
         options.settings.volumetric_fog = VolumetricFogQuality::Low;
         let mut harness = Harness::on(gpu.clone(), options);
         let mut sun = sun();
@@ -1070,6 +1070,13 @@ fn mist_takes_a_traced_sun_as_one_that_casts_nothing() {
         {
             *shadow_intent = intent;
         }
+        // The roof is the ground again, over the camera and all it sees.
+        let roof = instance(
+            BOX,
+            None,
+            "mesh/ground",
+            transform([0.0, 12.0, 0.0], 0.0, [1.0; 3]),
+        );
         harness.apply(vec![
             RenderDiff::DefineMaterial {
                 material: material("material/ground", [0.4, 0.4, 0.4, 1.0], None),
@@ -1098,19 +1105,27 @@ fn mist_takes_a_traced_sun_as_one_that_casts_nothing() {
                 },
             }),
         ]);
+        if roofed {
+            harness.apply(vec![roof]);
+        }
         frame(&mut harness);
         let image = frame(&mut harness);
-        (harness.renderer.settings_readout().volumetric_fog, image)
+        let refusal = harness.renderer.settings_readout().volumetric_fog;
+        (refusal, luminance(&image, 0..HEIGHT, 0..WIDTH))
     };
-    let (refusal, traced) = render(LightShadowIntent::Requested);
+    let (refusal, open) = render(true, LightShadowIntent::Requested, false);
     if refusal.is_some() {
         return; // a software adapter
     }
-    let (_, open) = render(LightShadowIntent::Disabled);
-    let whole = |image| luminance(image, 0..HEIGHT, 0..WIDTH);
-    let (traced, open) = (whole(&traced), whole(&open));
+    let (_, bare) = render(true, LightShadowIntent::Disabled, false);
     assert!(
-        (traced - open).abs() < 1.0,
-        "traced {traced:.2}, unshadowed {open:.2}"
+        (open - bare).abs() < 1.0,
+        "in the open {open:.2}, with a sun that casts nothing {bare:.2}"
+    );
+    let (_, roofed) = render(true, LightShadowIntent::Requested, true);
+    let (_, mapped) = render(false, LightShadowIntent::Requested, true);
+    assert!(
+        roofed * 4.0 < open && (roofed - mapped).abs() < 2.0,
+        "under the roof {roofed:.2}, with maps {mapped:.2}, in the open {open:.2}"
     );
 }

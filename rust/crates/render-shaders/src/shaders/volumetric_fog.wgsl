@@ -16,9 +16,12 @@
 // view's previous grid (`history`), by `fog.temporal.x` (0: no history,
 // the cell's centre alone).
 
-#import rusty::types::PI
+#import rusty::types::{PI, RAY_SUN}
 #import rusty::view::{frame, lights}
-#import rusty::lighting::{ambient_reaching, light_reaching, probe_light, sky_reaching}
+#import rusty::lighting::{ambient_reaching, light_reaching, probe_light, sky_reaching, traced_sun}
+#ifdef RAY_TRACE
+#import rusty::ray::{ray_clear, RAY_FAR}
+#endif
 
 struct FogParams {
     // xyz: cells across, down and deep; w: fog volumes.
@@ -246,6 +249,11 @@ fn in_scattered(p: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
         if u32(light.color_kind.w) < 2u {
             ambient += ambient_reaching(light, p, probe);
         } else {
+#ifdef RAY_TRACE
+            if u32(light.extra.w) == RAY_SUN {
+                traced_sun = select(0.0, 1.0, ray_clear(p, -normalize(light.direction_decay.xyz), RAY_FAR));
+            }
+#endif
             var toward: vec3<f32>;
             let reaching = light_reaching(light, p, &toward);
             direct += reaching * phase(dot(ray, toward), g);

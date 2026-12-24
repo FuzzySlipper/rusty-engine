@@ -18,6 +18,9 @@
 //! view's history but keeps nothing; a still (`still.rs`) samples cell centres
 //! with no history.
 //!
+//! While rays trace the sun's shadows (`ray_shadows.rs`), which then has no
+//! cascades to read, each cell with fog in it sends one ray toward the sun.
+//!
 //! Fog regions (`fog_regions.rs`) add to the medium like fog volumes; the
 //! light pass reads their cells from the same row buffer as the volumes,
 //! after the volume and region rows, and an output frame moves the cells on
@@ -34,6 +37,7 @@ use glam::{Mat4, Vec3};
 
 use crate::camera::CameraMatrices;
 use crate::fog_regions::{FogRegions, CELL_BYTES};
+use crate::shaders::{Entry, Features, Shaders};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
 
@@ -93,6 +97,18 @@ pub(crate) struct FogScene<'a> {
     pub regions: &'a BTreeMap<u32, FogRegionDescriptor>,
     pub fields: &'a BTreeMap<u32, FogFieldDescriptor>,
     pub stirrers: &'a BTreeMap<u32, FogStirrerDescriptor>,
+}
+
+impl<'a> FogScene<'a> {
+    pub fn of(environment: &'a render_model::SceneEnvironment) -> Self {
+        Self {
+            medium: &environment.volumetric_fog,
+            volumes: &environment.fog_volumes,
+            regions: &environment.fog_regions,
+            fields: &environment.fog_fields,
+            stirrers: &environment.fog_stirrers,
+        }
+    }
 }
 
 /// What the finish pass needs to read a view's fog.
@@ -163,6 +179,9 @@ pub(crate) fn halton(mut n: u32, base: u32) -> f32 {
 
 pub(crate) struct VolumetricFog {
     pipelines: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
+    /// The light pass that sends a ray from each cell with fog toward the sun
+    /// whose shadows rays trace; made for the first frame that has both.
+    traced_light: Option<wgpu::ComputePipeline>,
     refused: Option<String>,
     light_layout: wgpu::BindGroupLayout,
     integrate_layout: wgpu::BindGroupLayout,
@@ -216,6 +235,28 @@ fn texture_3d(
         format: FORMAT,
         usage,
         view_formats: &[],
+    })
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    entry_point: &str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::ComputePipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        module,
+        entry_point: Some(entry_point),
+        compilation_options: Default::default(),
+        cache: None,
     })
 }
 
@@ -294,21 +335,14 @@ impl VolumetricFog {
                 .or_else(|| gpu.compute_refusal(INTEGRATE_WORKGROUP, 0))
         };
         let pipelines = refused.is_none().then(|| {
-            let pipeline = |label, layout: &wgpu::BindGroupLayout, entry_point| {
-                let pipeline_layout =
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[Some(frame_layout), Some(layout)],
-                        immediate_size: 0,
-                    });
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout),
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
+            let pipeline = |label, layout, entry_point| {
+                pipeline(
+                    device,
+                    label,
+                    &shader,
+                    entry_point,
+                    &[Some(frame_layout), Some(layout)],
+                )
             };
             (
                 pipeline(
@@ -356,6 +390,7 @@ impl VolumetricFog {
         };
         Self {
             pipelines,
+            traced_light: None,
             refused,
             light_layout,
             integrate_layout,
@@ -385,6 +420,37 @@ impl VolumetricFog {
             last_volumes: 0,
             last_regions: (0, 0, 0),
         }
+    }
+
+    /// Make the light pass that traces, `rays` the layout of what it binds as
+    /// group 4 (`ray_shadows.rs`).
+    pub fn ready_rays(
+        &mut self,
+        gpu: &Gpu,
+        shaders: &mut Shaders,
+        frame: &wgpu::BindGroupLayout,
+        rays: &wgpu::BindGroupLayout,
+    ) {
+        if self.traced_light.is_some() || self.pipelines.is_none() {
+            return;
+        }
+        let module = shaders
+            .module(&gpu.device, Entry::VolumetricFog, Features::RAY_TRACE)
+            .expect("the fog's rays compose");
+        let groups = [
+            Some(frame),
+            Some(&self.light_layout),
+            None,
+            None,
+            Some(rays),
+        ];
+        self.traced_light = Some(pipeline(
+            &gpu.device,
+            "render-wgpu volumetric fog light traced",
+            &module,
+            "cs_light",
+            &groups,
+        ));
     }
 
     pub fn refused(&self) -> Option<&str> {
@@ -628,6 +694,7 @@ impl VolumetricFog {
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         frame_group: &wgpu::BindGroup,
+        rays: Option<&wgpu::BindGroup>,
         view: FogView<'_>,
         quality: VolumetricFogQuality,
         scene: FogScene<'_>,
@@ -690,7 +757,9 @@ impl VolumetricFog {
             timer.collect(gpu);
         }
         let (light, integrate) = self.pipelines.as_ref().expect("checked above");
-        let (light, integrate) = (light.clone(), integrate.clone());
+        let rays = rays.zip(self.traced_light.as_ref());
+        let light = rays.map_or(light, |(_, traced)| traced).clone();
+        let (rays, integrate) = (rays.map(|(rays, _)| rays), integrate.clone());
         self.grid_for(gpu, size);
         let (index, frames) = self.history_for(
             gpu,
@@ -787,6 +856,9 @@ impl VolumetricFog {
             pass.set_bind_group(0, frame_group, &[]);
             pass.set_pipeline(&light);
             pass.set_bind_group(1, &light_group, &[]);
+            if let Some(rays) = rays {
+                pass.set_bind_group(4, rays, &[]);
+            }
             pass.dispatch_workgroups(
                 size[0].div_ceil(LIGHT_WORKGROUP[0]),
                 size[1].div_ceil(LIGHT_WORKGROUP[1]),

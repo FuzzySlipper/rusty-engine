@@ -58,6 +58,12 @@ const LIGHT_OFFSET: f32 = 0.5;
 // `light_clusters::CLUSTER_STRIDE`.
 const CLUSTER_STRIDE: u32 = 64u;
 
+// How much of the sun whose shadows are rays (`RAY_SUN`) reaches what is
+// being lit, in a pass that does not read them for its fragments
+// (RAY_SHADOWS): such a sun has no cascades. All of it, unless the pass sent
+// rays of its own and says here what they found.
+var<private> traced_sun: f32 = 1.0;
+
 fn distance_attenuation(distance: f32, range: f32, decay: f32) -> f32 {
     var falloff = 1.0 / max(pow(distance, decay), 0.01);
     if range > 0.0 {
@@ -715,11 +721,12 @@ fn add_light(
         if shadow > 0u && attenuation * lit.facing > 0.0 {
             if shadow == RAY_SUN {
                 // The sun whose shadows are traced as rays: its
-                // cascades are not drawn. A pass that does not trace
-                // (`RAY_SHADOWS`) sees it unshadowed.
+                // cascades are not drawn.
 #ifdef RAY_SHADOWS
                 attenuation = attenuation
                     * ray_sun_shadow(world_position, lit.normal, direction, distance(world_position, frame.camera.xyz));
+#else
+                attenuation = attenuation * traced_sun;
 #endif
             } else {
                 attenuation = attenuation
@@ -1185,10 +1192,10 @@ fn light_reaching(light: Light, position: vec3<f32>, toward: ptr<function, vec3<
             attenuation = attenuation * smoothstep(light.extra.x, light.extra.y, angle);
         }
     }
-    // The sun whose shadows are rays has no cascades: it is unshadowed here, as
-    // for a surface whose pass does not trace.
     let shadow = u32(light.extra.w);
-    if shadow > 0u && shadow != RAY_SUN && attenuation > 0.0 {
+    if shadow == RAY_SUN {
+        attenuation = traced_sun;
+    } else if shadow > 0u && attenuation > 0.0 {
         if kind == 2u {
             attenuation = attenuation
                 * cascade_visibility(shadow - 1u, position, *toward, light.position_range, light.extra.xyz);

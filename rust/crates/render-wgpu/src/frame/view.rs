@@ -2648,11 +2648,25 @@ impl Renderer {
             return None;
         }
         let area = view.viewport;
-        let environment = &self.tables.environment;
+        let traced = self.ray_sun_toward.is_some()
+            && self.has_volumetric_fog()
+            && self.refresh_ray_trace_group();
+        let rays = (self.ray_shadows.as_ref())
+            .filter(|_| traced)
+            .and_then(crate::ray_shadows::RayShadows::trace_group);
+        if let Some(layout) = self.layouts.ray.as_ref().filter(|_| rays.is_some()) {
+            self.volumetric_fog.ready_rays(
+                &self.gpu,
+                &mut self.layouts.shaders,
+                &self.layouts.frame,
+                layout,
+            );
+        }
         self.volumetric_fog.encode(
             &self.gpu,
             encoder,
             &self.frame_bind_group,
+            rays,
             FogView {
                 camera: view.camera_id,
                 viewport: [area.x, area.y, area.width, area.height],
@@ -2661,13 +2675,7 @@ impl Renderer {
                 still: self.still,
             },
             self.options.settings.volumetric_fog,
-            crate::volumetric_fog::FogScene {
-                medium: &environment.volumetric_fog,
-                volumes: &environment.fog_volumes,
-                regions: &environment.fog_regions,
-                fields: &environment.fog_fields,
-                stirrers: &environment.fog_stirrers,
-            },
+            crate::volumetric_fog::FogScene::of(&self.tables.environment),
             self.presentation_time,
             true,
         )

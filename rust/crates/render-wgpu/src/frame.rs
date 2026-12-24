@@ -3172,22 +3172,14 @@ impl Renderer {
         }
     }
 
-    /// The scene's fog, as the volumetric fog lights it.
-    fn fog_scene(&self) -> crate::volumetric_fog::FogScene<'_> {
-        crate::volumetric_fog::FogScene {
-            medium: &self.tables.environment.volumetric_fog,
-            volumes: &self.tables.environment.fog_volumes,
-            regions: &self.tables.environment.fog_regions,
-            fields: &self.tables.environment.fog_fields,
-            stirrers: &self.tables.environment.fog_stirrers,
-        }
-    }
-
     /// How far the volumetric fog a world view draws reaches, when it draws
     /// some.
     pub(crate) fn volumetric_fog_reach(&self) -> Option<f32> {
         self.volumetric_fog
-            .would_draw(self.options.settings.volumetric_fog, &self.fog_scene())
+            .would_draw(
+                self.options.settings.volumetric_fog,
+                &crate::volumetric_fog::FogScene::of(&self.tables.environment),
+            )
             .then_some(self.tables.environment.volumetric_fog.distance)
     }
 

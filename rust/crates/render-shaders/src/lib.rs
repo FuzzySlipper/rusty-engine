@@ -1838,6 +1838,7 @@ mod tests {
         }
         for entry in [
             Entry::RayMask,
+            Entry::VolumetricFog,
             Entry::RayGlow,
             Entry::RayGi,
             Entry::RayDirect,
