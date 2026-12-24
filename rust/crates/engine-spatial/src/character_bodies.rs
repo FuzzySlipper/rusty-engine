@@ -40,13 +40,14 @@ impl std::fmt::Debug for CharacterDynamics<'_> {
 }
 
 impl CharacterDynamics<'_> {
-    pub(crate) fn stops(&self, body: &CharacterBody<'_>) -> bool {
-        body.placed || body.mass >= self.solid_mass
-    }
-
-    /// Where a body is now, as what carries a character.
+    /// Where a body is now, as what carries a character: none for one that no
+    /// longer holds it up.
     pub(crate) fn pose(&self, id: DynamicsBodyId) -> Option<EntityTransform> {
-        let body = self.solver.body(id)?;
+        let solver = self.solver;
+        if !solver.may_hold_character(id, self.filter, self.solid_mass) {
+            return None;
+        }
+        let body = solver.body(id)?;
         let [x, y, z, w] = body.rotation.map(|value| value as f32);
         Some(EntityTransform {
             translation: vec3(body.translation),

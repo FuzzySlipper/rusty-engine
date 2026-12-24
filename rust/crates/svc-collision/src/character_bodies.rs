@@ -5,7 +5,7 @@ use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry3d_f64::math::{Pose, Vector};
 use parry3d_f64::query::{contact, ShapeCastHit, ShapeCastOptions};
 use parry3d_f64::shape::{Capsule, Shape};
-use rapier3d_f64::prelude::InteractionGroups;
+use rapier3d_f64::prelude::{Collider, RigidBody};
 
 use core_space::{WorldPos, WorldVec};
 
@@ -22,11 +22,11 @@ use crate::{
 /// One collider of a body near a character.
 pub struct CharacterBody<'a> {
     pub id: DynamicsBodyId,
-    pub mass: f64,
     /// Whether the solver has it at rest and asleep.
     pub sleeping: bool,
-    /// Whether it is fixed or placed rather than pushed, whatever its mass.
-    pub placed: bool,
+    /// Whether it stops a character and holds it up: it has the mass for it, or
+    /// is fixed or placed rather than pushed.
+    pub solid: bool,
     shape: &'a dyn Shape,
     pose: Pose,
     bounds: Aabb,
@@ -45,13 +45,15 @@ impl CharacterBody<'_> {
 impl DynamicsSolver {
     /// Every enabled body with a collider that `capsule` may meet within
     /// `reach` metres, or that came as close in the last `seconds` at the speed
-    /// it has. The static environment is not in it.
+    /// it has. The static environment is not in it. A body lighter than
+    /// `solid_mass`, in kilograms, is not solid to a character.
     pub fn character_bodies(
         &self,
         capsule: CharacterCapsule,
         reach: f64,
         seconds: f64,
         filter: DynamicsRayFilter,
+        solid_mass: f64,
     ) -> Vec<CharacterBody<'_>> {
         let place = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
         let near = Capsule::new_y(capsule.half_height, capsule.radius)
@@ -60,15 +62,14 @@ impl DynamicsSolver {
         let mut bodies = Vec::new();
         for (&id, &handle) in &self.bodies {
             let body = &self.world.bodies[handle];
-            if !body.is_enabled() || filter.ignore == Some(id) {
+            if !meets_characters(id, body, filter) {
                 continue;
             }
             let near = near.loosened(body.linvel().length() * seconds);
             let mut moving = None;
             for &collider in body.colliders() {
                 let collider = &self.world.colliders[collider];
-                let groups: InteractionGroups = collider.collision_groups();
-                if groups.memberships.bits() & filter.collision_mask == 0 {
+                if !in_mask(collider, filter) {
                     continue;
                 }
                 // A collider follows a moved body only in the next step.
@@ -80,9 +81,8 @@ impl DynamicsSolver {
                 }
                 bodies.push(CharacterBody {
                     id,
-                    mass: body.mass(),
                     sleeping: body.is_sleeping(),
-                    placed: !body.is_dynamic(),
+                    solid: is_solid(body, solid_mass),
                     shape: collider.shape(),
                     pose,
                     bounds,
@@ -92,6 +92,35 @@ impl DynamicsSolver {
         }
         bodies
     }
+
+    /// Whether a body that held a character up still can, by the rules of
+    /// [`Self::character_bodies`], wherever it is.
+    pub fn may_hold_character(
+        &self,
+        id: DynamicsBodyId,
+        filter: DynamicsRayFilter,
+        solid_mass: f64,
+    ) -> bool {
+        self.bodies.get(&id).is_some_and(|&handle| {
+            let body = &self.world.bodies[handle];
+            let mut colliders = body.colliders().iter();
+            meets_characters(id, body, filter)
+                && is_solid(body, solid_mass)
+                && colliders.any(|&collider| in_mask(&self.world.colliders[collider], filter))
+        })
+    }
+}
+
+fn meets_characters(id: DynamicsBodyId, body: &RigidBody, filter: DynamicsRayFilter) -> bool {
+    body.is_enabled() && filter.ignore != Some(id)
+}
+
+fn in_mask(collider: &Collider, filter: DynamicsRayFilter) -> bool {
+    collider.collision_groups().memberships.bits() & filter.collision_mask != 0
+}
+
+fn is_solid(body: &RigidBody, solid_mass: f64) -> bool {
+    !body.is_dynamic() || body.mass() >= solid_mass
 }
 
 /// The nearest of `bodies` a capsule meets on its way.

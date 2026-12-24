@@ -50,6 +50,7 @@ struct Stage {
     solver: DynamicsSolver,
     service: CharacterControllerService,
     config: CharacterControllerConfig,
+    filter: DynamicsRayFilter,
     solid_mass: f64,
     position: Vec3,
     motion: CharacterMotion,
@@ -69,6 +70,7 @@ impl Stage {
             solver,
             service: CharacterControllerService::default(),
             config,
+            filter: DynamicsRayFilter::default(),
             solid_mass: 20.0,
             position,
             motion: CharacterMotion::at_rest(position.y),
@@ -115,7 +117,7 @@ impl Stage {
                 CharacterSurroundings {
                     dynamics: Some(CharacterDynamics {
                         solver: &self.solver,
-                        filter: DynamicsRayFilter::default(),
+                        filter: self.filter,
                         solid_mass: self.solid_mass,
                     }),
                     ..CharacterSurroundings::default()
@@ -219,6 +221,32 @@ fn a_character_stands_on_a_sliding_slab_and_goes_with_it() {
         assert_eq!(touch.kind, CharacterBodyTouchKind::Met);
     }
     assert!(stage.position.x > 0.1, "{:?}", stage.position);
+}
+
+/// A character that picks up what it stands on, say, is not carried by it.
+#[test]
+fn a_slab_that_no_longer_holds_a_character_does_not_carry_it() {
+    let ignored = |stage: &mut Stage| stage.filter.ignore = Some(PIECE);
+    let masked = |stage: &mut Stage| stage.filter.collision_mask = 0;
+    let light = |stage: &mut Stage| stage.solid_mass = f64::INFINITY;
+    for leave_out in [ignored, masked, light] {
+        let mut stage = Stage::new(ground(|_| false), Vec3::new(0.0, 0.26, 0.0));
+        stage.config.platform.inherit_departure_velocity = false;
+        stage.piece([16, 2, 16], [-1.0, 0.005, -1.0], UPRIGHT, [1.5, 0.0, 0.0]);
+        for _ in 0..5 {
+            stage.tick(STAY);
+        }
+        assert_eq!(stage.motion.support_body, Some(PIECE));
+
+        leave_out(&mut stage);
+        let receipt = stage.tick(STAY);
+        let platform = receipt.platform.expect("it tells of leaving");
+        assert!(platform.departed, "{platform:?}");
+        assert_eq!(platform.carried_displacement, Vec3::ZERO);
+        assert_eq!(receipt.displacement.x, 0.0);
+        assert_eq!(stage.motion.support_body, None);
+        assert_eq!(stage.motion.external_velocity, Vec3::ZERO);
+    }
 }
 
 #[test]

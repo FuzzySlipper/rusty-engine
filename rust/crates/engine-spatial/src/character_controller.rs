@@ -1586,6 +1586,7 @@ impl CharacterControllerService {
                 f64::from(reach),
                 f64::from(command.step_seconds),
                 dynamics.filter,
+                dynamics.solid_mass,
             )
         });
         let environment = StepEnvironment {
@@ -1661,12 +1662,7 @@ impl CharacterControllerService {
         environment: &StepEnvironment<'_>,
     ) -> Result<CharacterStepSolution, CharacterControllerError> {
         let bodies = environment.bodies;
-        let mut solid = environment
-            .surroundings
-            .dynamics
-            .map_or_else(Vec::new, |dynamics| {
-                bodies.iter().filter(|body| dynamics.stops(body)).collect()
-            });
+        let mut solid: Vec<_> = bodies.iter().filter(|body| body.solid).collect();
         let bodiless = Surfaces {
             obstacles: environment.surroundings.obstacles,
             ..Surfaces::of(&scene.projection)
