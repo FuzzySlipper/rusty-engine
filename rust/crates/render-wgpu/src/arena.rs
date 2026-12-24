@@ -436,10 +436,7 @@ pub(crate) fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn gpu() -> crate::Gpu {
-        crate::Gpu::headless().expect("arena tests need a wgpu adapter")
-    }
+    use crate::gpu::test_device::shared;
 
     fn arena() -> Arena {
         let usage = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
@@ -452,7 +449,7 @@ mod tests {
 
     #[test]
     fn a_range_given_back_is_given_out_again_and_joins_its_neighbours() {
-        let (gpu, arena) = (gpu(), arena());
+        let ((_turn, gpu), arena) = (shared(), arena());
         let [a, b, c] = [10, 20, 30].map(|count| units(&arena, &gpu, count));
         assert_eq!(
             [&a, &b, &c].map(|range| range.offset / VERTEX_BYTES),
@@ -472,7 +469,7 @@ mod tests {
 
     #[test]
     fn empty_buffers_go_but_for_one() {
-        let (gpu, arena) = (gpu(), arena());
+        let ((_turn, gpu), arena) = (shared(), arena());
         let whole = CHUNK_BYTES / VERTEX_BYTES;
         let mut held: Vec<_> = (0..4).map(|_| units(&arena, &gpu, whole)).collect();
         let full = arena.bytes();
@@ -490,7 +487,7 @@ mod tests {
     #[test]
     fn meshes_written_while_another_thread_draws_stay_written() {
         const MESHES: usize = 400;
-        let gpu = gpu();
+        let (_turn, gpu) = shared();
         for round in 0..6u32 {
             let arena = arena();
             let first = units(&arena, &gpu, 1);
