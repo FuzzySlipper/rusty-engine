@@ -270,14 +270,15 @@ pub(crate) fn view_list(
         } else {
             (state.class.features, by_material(state))
         };
-        entries.push((pass.bucket(), features, order, id as PartId, pass));
+        entries.push(((false, pass.bucket()), features, order, id as PartId, pass));
     }
     group(parts, entries, base)
 }
 
-/// (sort bucket, features (opaque passes), order within the bucket, part,
-/// pass the part draws with)
-type Entry = (Pass, Features, u64, PartId, Pass);
+/// ((whether a caster goes after the depth writers of its list, sort bucket),
+/// features (opaque passes), order within the bucket, part, pass the part
+/// draws with)
+type Entry = ((bool, Pass), Features, u64, PartId, Pass);
 
 /// Opaque order within a pipeline: by material, then by the buffer the mesh
 /// shares (`arena.rs`), so batches of one material bind nothing between them
@@ -356,7 +357,7 @@ pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> D
             continue;
         }
         entries.push((
-            pass,
+            (false, pass),
             state.class.features,
             by_material(state),
             id as PartId,
@@ -388,7 +389,7 @@ pub(crate) fn cpu_list(
         }
         let center = (bounds.min + bounds.max) * 0.5;
         entries.push((
-            pass.bucket(),
+            (false, pass.bucket()),
             Features::default(),
             farthest_first(center.distance_squared(eye)),
             id as PartId,
@@ -510,7 +511,23 @@ fn caster_entries(
         .collect()
 }
 
-/// A caster's place among those of a layer. A blended part that casts
+/// A caster whose shader writes its depth: a voxel volume, whose rays meet
+/// its cells, or a distant tree's card.
+fn writes_depth(features: Features) -> bool {
+    is_volume(features) || features.contains(Features::IMPOSTOR)
+}
+
+/// How many of a caster list's batches, all at its front, write their depth
+/// (`writes_depth`).
+pub(crate) fn depth_writers(parts: &Parts, batches: &[Batch]) -> usize {
+    let writes = |batch: &Batch| writes_depth(parts.state[batch.part as usize].class.features);
+    let first = batches.partition_point(writes);
+    debug_assert!(!batches[first..].iter().any(writes));
+    first
+}
+
+/// A caster's place among those of a layer: first those that write their
+/// depth, for `depth_writers`. A blended part that casts
 /// (`translucent_shadow`) casts as opaque. A lamp's `near` view takes the
 /// faces toward the lamp alone (`CastFaces::Toward`), of a double-sided part
 /// too, so there it casts as a single-sided one, apart from mirrored ones.
@@ -528,7 +545,8 @@ fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum, near: bool) -> Ent
     } else {
         by_material(state)
     };
-    (pass, features, order, id, pass)
+    let last = !writes_depth(features);
+    ((last, pass), features, order, id, pass)
 }
 
 /// What a shadow layer draws of some casters: those its own view holds, and

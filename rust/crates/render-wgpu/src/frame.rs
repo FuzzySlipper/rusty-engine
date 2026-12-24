@@ -2435,25 +2435,54 @@ impl Renderer {
                         self.layouts.shadow.get(pass, features, faces)
                     })
                 };
-            // What stands right by a lamp first, at the map's nearest depth.
-            // Of them, where only an area is drawn, those that shade there.
+            // Of the lists `casters`, all that writes its depth goes first
+            // (`batch::depth_writers`): drawn after what does not, some
+            // 4x4 blocks of a tile keep the depth of a volume's box and not
+            // of its cells (RADV on a Radeon 8060S). Then what stands right
+            // by a lamp, at the map's nearest depth. Where only an area is
+            // drawn, those that shade there.
             let casters_into =
-                |pass: &mut wgpu::RenderPass<'_>, casters: &batch::Casters, stale: Stale| {
+                |pass: &mut wgpu::RenderPass<'_>, casters: &[&batch::Casters], stale: Stale| {
+                    let parts = &self.tables.parts;
+                    let within = |list, view| {
+                        let batches = list_within(parts, list, view, tile.size, stale);
+                        (batch::depth_writers(parts, &batches), batches)
+                    };
+                    let lists: Vec<_> = (casters.iter())
+                        .map(|casters| {
+                            let near = within(&casters.near, layer.near_view());
+                            (near, within(&casters.own, Some(layer.view_proj)))
+                        })
+                        .collect();
                     let mut encoded = Encoded::default();
-                    let within =
-                        |list, view| list_within(&self.tables.parts, list, view, tile.size, stale);
-                    let near = within(&casters.near, layer.near_view());
-                    let own = within(&casters.own, Some(layer.view_proj));
-                    if !near.is_empty() {
-                        let (x, y, size) = (tile.x as f32, tile.y as f32, tile.size as f32);
-                        pass.set_viewport(x, y, size, size, depth::NEAR, depth::NEAR);
-                        let slot = self.shadows.near_slot(layer_index);
-                        encoded += list_into(pass, &near, slot, CastFaces::Toward);
-                        pass.set_viewport(x, y, size, size, 0.0, 1.0);
+                    let mut instances = 0;
+                    for writers in [true, false] {
+                        let of = |(first, batches): &'_ (usize, Cow<'_, [batch::Batch]>)| {
+                            if writers {
+                                0..*first
+                            } else {
+                                *first..batches.len()
+                            }
+                        };
+                        for (near, own) in &lists {
+                            let near = &near.1[of(near)];
+                            let own = &own.1[of(own)];
+                            if !near.is_empty() {
+                                let (x, y) = (tile.x as f32, tile.y as f32);
+                                let size = tile.size as f32;
+                                pass.set_viewport(x, y, size, size, depth::NEAR, depth::NEAR);
+                                let slot = self.shadows.near_slot(layer_index);
+                                encoded += list_into(pass, near, slot, CastFaces::Toward);
+                                pass.set_viewport(x, y, size, size, 0.0, 1.0);
+                            }
+                            if !own.is_empty() {
+                                encoded += list_into(pass, own, layer_index, faces);
+                            }
+                            let batches = near.iter().chain(own);
+                            instances += batches.map(|batch| batch.instances).sum::<u32>();
+                        }
                     }
-                    encoded += list_into(pass, &own, layer_index, faces);
-                    let batches = near.iter().chain(own.iter());
-                    (encoded, batches.map(|batch| batch.instances).sum())
+                    (encoded, instances)
                 };
             // Every world layer that sees any takes the selected scatter
             // copies that cast there; they follow the camera, so into a
@@ -2504,7 +2533,7 @@ impl Renderer {
                     // The static casters alone, into the layer's cache tile.
                     let mut pass = tile_pass(encoder, &cache.view, tile, recast, stamps(false));
                     self.clear_tile(&mut pass, tile, recast);
-                    drawn += casters_into(&mut pass, &layer.casters, recast);
+                    drawn += casters_into(&mut pass, &[&layer.casters], recast);
                     if keeps_copies {
                         drawn.encoded += selected_into(&mut pass);
                     }
@@ -2519,7 +2548,7 @@ impl Renderer {
                 pass.set_pipeline(&self.layouts.shadow_restore);
                 pass.set_bind_group(0, &cache.bind_group, &[]);
                 pass.draw(0..3, 0..1);
-                drawn += casters_into(&mut pass, &layer.dynamic, stale);
+                drawn += casters_into(&mut pass, &[&layer.dynamic], stale);
                 if !keeps_copies {
                     drawn.encoded += selected_into(&mut pass);
                 }
@@ -2530,8 +2559,7 @@ impl Renderer {
                 }
                 let mut pass = tile_pass(encoder, tile_view, tile, stale, stamps(ends_frame));
                 self.clear_tile(&mut pass, tile, stale);
-                drawn += casters_into(&mut pass, &layer.casters, stale);
-                drawn += casters_into(&mut pass, &layer.dynamic, stale);
+                drawn += casters_into(&mut pass, &[&layer.casters, &layer.dynamic], stale);
                 drawn.encoded += selected_into(&mut pass);
                 drawn.casters += sprites_into(&mut pass);
             }
