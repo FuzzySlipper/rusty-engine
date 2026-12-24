@@ -103,9 +103,12 @@ impl Maker {
             (self.submerged_shader).get_or_insert_with(|| module(Features::SUBMERGED));
         }
         if format.fog_apart {
-            self.fog_shaders[usize::from(format.motion)].get_or_insert_with(|| {
-                module(Features::FOG_APART.with(Features::MOTION, format.motion))
-            });
+            // Sprites and pieces write no motion, beside a motion target too.
+            self.fog_shaders[0].get_or_insert_with(|| module(Features::FOG_APART));
+            if format.motion {
+                self.fog_shaders[1]
+                    .get_or_insert_with(|| module(Features::FOG_APART | Features::MOTION));
+            }
         }
         if format.motion {
             (self.motion_shader).get_or_insert_with(|| module(Features::MOTION));

@@ -573,11 +573,15 @@ fn blended_in_fog(
     kind: Option<Blends>,
     far: f32,
     (walled, fog): (bool, Option<RenderDiff>),
-    samples: u32,
+    antialiasing: Antialiasing,
 ) -> [f32; 3] {
     harness.clear();
     // Past the last one's life.
     harness.renderer.advance_effects(20.0, NO_ENTITIES);
+    let mut options = harness.renderer.options();
+    options.settings.antialiasing = antialiasing;
+    harness.renderer.set_options(options);
+    let samples = harness.renderer.samples();
     harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
     let mut ops = vec![
         RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
@@ -814,11 +818,28 @@ fn blended_in_fog(
     let frame = PresentationFrameDiff::from_ops(vec![billboard]);
     let issues = (harness.renderer).apply_presentation(&frame, &harness.resources, NO_ENTITIES);
     assert!(issues.is_empty(), "{issues:?}");
-    let seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
-    keep(&format!("{kind:?}-{far}-{walled}-{foggy}-{samples}"), &seen);
+    let mut seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
+    let drawn = harness.renderer.settings_readout().effective.antialiasing;
+    if drawn == Antialiasing::Temporal {
+        // Till nothing of the last scene is left in what it keeps.
+        for _ in 0..12 {
+            seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
+        }
+    }
+    keep(
+        &format!("{kind:?}-{far}-{walled}-{foggy}-{antialiasing:?}"),
+        &seen,
+    );
     let middle = pixel(&seen, WIDTH, WIDTH / 2, HEIGHT / 2);
     [0, 1, 2].map(|channel| srgb_linear(middle[channel]))
 }
+
+/// Each draws into other targets: one sample, four, and one beside motion.
+const ANTIALIASING: [Antialiasing; 3] = [
+    Antialiasing::Off,
+    Antialiasing::Msaa4,
+    Antialiasing::Temporal,
+];
 
 #[test]
 fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
@@ -826,17 +847,26 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
         return;
     }
     let mut harness = Harness::new(options(VolumetricFogQuality::High));
+    let mut drawn_by = None;
     let kinds = [(true, false), (true, true), (false, false), (false, true)]
         .map(|(additive, soft)| Blends::Particle { additive, soft })
         .into_iter()
         .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane])
         .chain([false, true].map(|product| Blends::Cell { product }))
         .chain([BillboardLayer::DepthTested, BillboardLayer::Occluded].map(Blends::Label));
-    for (kind, samples) in kinds.flat_map(|kind| [(kind, 1), (kind, 4)]) {
+    for (antialiasing, kind) in ANTIALIASING
+        .into_iter()
+        .flat_map(|by| kinds.clone().map(move |kind| (by, kind)))
+    {
+        if drawn_by != Some(antialiasing) {
+            // One that holds nothing made for another.
+            drawn_by = Some(antialiasing);
+            harness = Harness::new(options(VolumetricFogQuality::High));
+        }
         for far in [1.0, 3.0] {
             let mut look = |kind, [walled, foggy]: [bool; 2]| {
                 let place = (walled, foggy.then(|| medium(DENSE)));
-                blended_in_fog(&mut harness, kind, far, place, samples)
+                blended_in_fog(&mut harness, kind, far, place, antialiasing)
             };
             let bare = look(Some(kind), [false, false]);
             let over_wall = look(Some(kind), [true, true]);
@@ -853,12 +883,12 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
                 let (wall, nothing) = (over_wall[channel], over_nothing[channel]);
                 assert!(
                     (wall - nothing).abs() < 0.012,
-                    "{kind:?} {far} m off, {samples} samples: {over_wall:?} over a wall, {over_nothing:?} over nothing"
+                    "{kind:?} {far} m off, {antialiasing:?}: {over_wall:?} over a wall, {over_nothing:?} over nothing"
                 );
                 let expected = bare[channel] * through + fog[channel] * before;
                 assert!(
                     (nothing - expected).abs() < 0.03,
-                    "{kind:?} {far} m off, {samples} samples: {over_nothing:?} and not {expected} in channel {channel}; bare {bare:?}, the fog {fog:?}"
+                    "{kind:?} {far} m off, {antialiasing:?}: {over_nothing:?} and not {expected} in channel {channel}; bare {bare:?}, the fog {fog:?}"
                 );
             }
         }
@@ -874,13 +904,22 @@ fn what_blends_over_the_world_stands_in_the_distance_fog_at_its_own_distance() {
     const AIR: [f32; 3] = [0.1, 0.3, 0.5];
     const THICK: f32 = 0.25;
     let mut harness = Harness::new(options(VolumetricFogQuality::Off));
+    let mut drawn_by = None;
     let kinds = [(true, false), (true, true), (false, false), (false, true)]
         .map(|(additive, soft)| Blends::Particle { additive, soft })
         .into_iter()
         .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane])
         .chain([false, true].map(|product| Blends::Cell { product }))
         .chain([BillboardLayer::DepthTested, BillboardLayer::Occluded].map(Blends::Label));
-    for (kind, samples) in kinds.flat_map(|kind| [(kind, 1), (kind, 4)]) {
+    for (antialiasing, kind) in ANTIALIASING
+        .into_iter()
+        .flat_map(|by| kinds.clone().map(move |kind| (by, kind)))
+    {
+        if drawn_by != Some(antialiasing) {
+            // One that holds nothing made for another.
+            drawn_by = Some(antialiasing);
+            harness = Harness::new(options(VolumetricFogQuality::Off));
+        }
         for far in [1.0, 3.0] {
             let mut look = |kind, [walled, foggy]: [bool; 2]| {
                 let fog = foggy.then_some(RenderDiff::Environment(EnvironmentOp::SetFog {
@@ -889,7 +928,7 @@ fn what_blends_over_the_world_stands_in_the_distance_fog_at_its_own_distance() {
                         density: THICK,
                     }),
                 }));
-                blended_in_fog(&mut harness, kind, far, (walled, fog), samples)
+                blended_in_fog(&mut harness, kind, far, (walled, fog), antialiasing)
             };
             let bare = look(Some(kind), [false, false]);
             let over_wall = look(Some(kind), [true, true]);
@@ -913,7 +952,7 @@ fn what_blends_over_the_world_stands_in_the_distance_fog_at_its_own_distance() {
                 ] {
                     assert!(
                         (seen[channel] - expected.min(1.0)).abs() < 0.015,
-                        "{kind:?} {far} m off over {place}, {samples} samples: {seen:?} and not {expected} in channel {channel}; bare {bare:?}, the wall {wall:?}"
+                        "{kind:?} {far} m off over {place}, {antialiasing:?}: {seen:?} and not {expected} in channel {channel}; bare {bare:?}, the wall {wall:?}"
                     );
                 }
             }
@@ -955,7 +994,7 @@ fn a_label_deep_in_fog_shows_the_fog_and_one_on_top_shows_itself() {
                 kind,
                 DEEP,
                 (false, foggy.then(|| medium(DENSE))),
-                1,
+                Antialiasing::Off,
             );
             harness.apply(toned.clone());
             let seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
