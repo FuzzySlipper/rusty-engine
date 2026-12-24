@@ -533,25 +533,31 @@ fn a_figure_and_smoke_that_move_take_the_light_of_where_they_are() {
                     (range.map(|at| (at, sign * (green[at] - green[at - 1]))))
                         .fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a })
                 };
-            for (way, sign) in [("up", 1.0), ("down", -1.0)] {
-                let (at, by) = step(1..OUT as usize, sign);
+            // They walk on in the lamp's light until the volume is baked
+            // without it, the longer the slower the machine bakes.
+            let out = OUT as usize;
+            let dark = (out..green.len()).find(|at| green[*at] < 0.1 * most);
+            let Some(dark) = dark else {
+                panic!("{case}: keeps the light: {:?} of {most}", green.last());
+            };
+            for (way, sign, walked) in [("up", 1.0, 1..dark), ("down", -1.0, 1..out)] {
+                let (at, by) = step(walked, sign);
                 assert!(
                     by < 0.12 * most,
                     "{case}: a step {way} of {by} of {most} at {at}"
                 );
             }
-            let (at, by) = step(OUT as usize + 1..STEPS as usize, 1.0);
+            let (at, by) = step(dark + 1..green.len(), 1.0);
             assert!(
-                by < 0.03 * most,
+                by < 0.01 * most,
                 "{case}: a flash of {by} of {most} at {at}"
             );
-            let last = green[STEPS as usize - 1];
-            assert!(last < 0.1 * most, "{case}: loses it: {last} of {most}");
         }
     }
 }
 
-/// The linear light of the figure and of the smoke at every step of the walk.
+/// The linear light of the figure and of the smoke at every step of the walk,
+/// and where it ends once the volume is baked.
 fn walk_past(gpu: Gpu, global_illumination: GlobalIllumination) -> Vec<[[f32; 3]; 2]> {
     let mut harness = Harness::on(
         gpu,
@@ -571,23 +577,51 @@ fn walk_past(gpu: Gpu, global_illumination: GlobalIllumination) -> Vec<[[f32; 3]
     harness.target = OffscreenTarget::new(&harness.gpu, width, height, harness.renderer.samples());
     walk(&mut harness);
     let eye = camera([0.0; 3], 0.0, 0.0);
-    let started = std::time::Instant::now();
-    while started.elapsed().as_secs() < 30 {
-        harness.render(&eye);
-        if !harness.renderer.indirect_light_readout().pending {
-            break;
+    // Draws until the volume is baked; the last frame.
+    let settled = |harness: &mut Harness| {
+        let started = std::time::Instant::now();
+        loop {
+            let (_, frame) = harness.render(&eye);
+            if !harness.renderer.indirect_light_readout().pending
+                || started.elapsed().as_secs() >= 30
+            {
+                return frame;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(16));
         }
-        std::thread::sleep(std::time::Duration::from_millis(16));
-    }
+    };
+    let place = |step: u32| START - SPEED * step as f32 / 60.0;
+    // The light of both in a frame that has them at `x`.
+    let light_at = |frame: &[u8], x: f32| {
+        HEIGHTS.map(|y| {
+            let scale = height as f32 / 2.0 / -DEPTH / 30f32.to_radians().tan();
+            let column = (width as f32 / 2.0 + scale * x) as i64;
+            let row = (height as f32 / 2.0 - scale * y) as i64;
+            let mut sum = [0.0; 3];
+            for (dx, dy) in (-12..12).flat_map(|dx| (-12..12).map(move |dy| (dx, dy))) {
+                let [r, g, b, _] = pixel(
+                    frame,
+                    width,
+                    (column + dx).clamp(0, i64::from(width) - 1) as u32,
+                    (row + dy) as u32,
+                );
+                for (sum, value) in sum.iter_mut().zip([r, g, b]) {
+                    *sum += srgb_linear(value) / 576.0;
+                }
+            }
+            sum
+        })
+    };
+    settled(&mut harness);
     let started = std::time::Instant::now();
     let mut baked = None;
     let bakes = harness.renderer.indirect_light_readout().bakes;
-    let light = (0..STEPS)
+    let mut light = (0..STEPS)
         .map(|step| {
             let seconds = step as f32 / 60.0;
             let due = std::time::Duration::from_secs_f32(seconds);
             std::thread::sleep(due.saturating_sub(started.elapsed()));
-            let x = START - SPEED * seconds;
+            let x = place(step);
             let mut ops = vec![RenderDiff::Update {
                 handle: RenderHandle::new(FIGURE),
                 transform: Some(transform([x, HEIGHTS[0], DEPTH], 0.0, [1.0; 3])),
@@ -618,26 +652,11 @@ fn walk_past(gpu: Gpu, global_illumination: GlobalIllumination) -> Vec<[[f32; 3]
                     &frame,
                 );
             }
-            HEIGHTS.map(|y| {
-                let scale = height as f32 / 2.0 / -DEPTH / 30f32.to_radians().tan();
-                let column = (width as f32 / 2.0 + scale * x) as i64;
-                let row = (height as f32 / 2.0 - scale * y) as i64;
-                let mut sum = [0.0; 3];
-                for (dx, dy) in (-12..12).flat_map(|dx| (-12..12).map(move |dy| (dx, dy))) {
-                    let [r, g, b, _] = pixel(
-                        &frame,
-                        width,
-                        (column + dx).clamp(0, i64::from(width) - 1) as u32,
-                        (row + dy) as u32,
-                    );
-                    for (sum, value) in sum.iter_mut().zip([r, g, b]) {
-                        *sum += srgb_linear(value) / 576.0;
-                    }
-                }
-                sum
-            })
+            light_at(&frame, x)
         })
         .collect::<Vec<_>>();
+    let frame = settled(&mut harness);
+    light.push(light_at(&frame, place(STEPS - 1)));
     println!(
         "{global_illumination:?}: the volume is baked {baked:?} steps after the lamp goes out"
     );
