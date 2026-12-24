@@ -2,6 +2,8 @@
 //! all alike; here it goes over into its neighbours' instead of stopping at
 //! the side they share, and never through solid.
 
+use std::ops::Range;
+
 use voxel_pockets::Pockets;
 
 use crate::Readings;
@@ -29,79 +31,79 @@ impl Drawn {
     pub fn cells(voxels: [usize; 3], per: usize) -> [usize; 3] {
         voxels.map(|along| along.div_ceil(per))
     }
-}
 
-/// Some of a place's voxels.
-struct Part {
-    low: [usize; 3],
-    size: [usize; 3],
-    air: Vec<bool>,
-    values: Vec<[f32; 4]>,
-}
-
-impl Part {
-    fn stride(&self, axis: usize) -> usize {
-        self.size[..axis].iter().product()
+    fn strides(&self) -> [usize; 3] {
+        [1, self.cells[0], self.cells[0] * self.cells[1]]
     }
 
-    /// Takes each stretch of air along an axis over into itself, within
-    /// `reach` voxels; its ends send back what would leave it.
-    fn spread(&mut self, axis: usize, reach: usize) {
-        let (count, stride) = (self.size[axis], self.stride(axis));
-        let mut line = vec![[0.0; 4]; count];
-        let mut sums = Vec::with_capacity(3 * count + 1);
-        for first in 0..self.values.len() {
-            if first / stride % count != 0 {
-                continue;
-            }
-            let at = |along: usize| first + along * stride;
-            let mut from = 0;
-            while from < count {
-                if !self.air[at(from)] {
-                    from += 1;
-                    continue;
-                }
-                let to = (from..count)
-                    .find(|along| !self.air[at(*along)])
-                    .unwrap_or(count);
-                let run = &mut line[..to - from];
-                for (along, value) in run.iter_mut().enumerate() {
-                    *value = self.values[at(from + along)];
-                }
-                if run.iter().any(|value| *value != [0.0; 4]) {
-                    average(run, reach, &mut sums);
-                    for (along, value) in run.iter().enumerate() {
-                        self.values[at(from + along)] = *value;
+    /// Takes each stretch of open cells along an axis over into itself,
+    /// within `reach` cells; its ends send back what would leave it.
+    fn spread(
+        &mut self,
+        open: &[bool],
+        span: &[Range<usize>; 3],
+        axis: usize,
+        reach: usize,
+        work: &mut Work,
+    ) {
+        let strides = self.strides();
+        let stride = strides[axis];
+        // Neighbouring lines one after the other: they share cache lines.
+        let [near, far] = [[1, 2], [0, 2], [0, 1]][axis];
+        for v in span[far].clone() {
+            for u in span[near].clone() {
+                let line = u * strides[near] + v * strides[far];
+                work.run.clear();
+                let mut some = false;
+                for along in span[axis].start..=span[axis].end {
+                    let at = line + along * stride;
+                    if along < span[axis].end && open[at] {
+                        let value = self.values[at];
+                        some |= value[3] > 0.0;
+                        work.run.push(value);
+                    } else if !work.run.is_empty() {
+                        if some {
+                            let start = at - work.run.len() * stride;
+                            let to = self.values[start..].iter_mut().step_by(stride);
+                            work.average(reach, to);
+                        }
+                        work.run.clear();
+                        some = false;
                     }
                 }
-                from = to;
             }
         }
     }
 }
 
-/// Makes each value the mean of those within `reach`, a run's ends mirrored.
-/// The sum stays as it was.
-fn average(run: &mut [[f32; 4]], reach: usize, sums: &mut Vec<[f64; 4]>) {
-    let count = run.len();
-    let reach = reach.min(count);
-    let mut sum = [0.0; 4];
-    sums.clear();
-    sums.push(sum);
-    let mirrored = (0..reach)
-        .rev()
-        .chain(0..count)
-        .chain((count - reach..count).rev());
-    for along in mirrored {
-        for (sum, value) in sum.iter_mut().zip(run[along]) {
-            *sum += f64::from(value);
-        }
+/// One stretch at a time.
+#[derive(Default)]
+struct Work {
+    run: Vec<[f32; 4]>,
+    sums: Vec<[f32; 4]>,
+}
+
+impl Work {
+    /// The mean of the run's values within `reach` of each, its ends
+    /// mirrored. All of them together are what the run held.
+    fn average<'a>(&mut self, reach: usize, to: impl Iterator<Item = &'a mut [f32; 4]>) {
+        let Self { run, sums } = self;
+        let count = run.len();
+        let reach = reach.min(count);
+        let mut sum = [0.0; 4];
+        sums.clear();
         sums.push(sum);
-    }
-    let window = 2 * reach + 1;
-    for (along, value) in run.iter_mut().enumerate() {
-        for (axis, value) in value.iter_mut().enumerate() {
-            *value = ((sums[along + window][axis] - sums[along][axis]) / window as f64) as f32;
+        let mirrored = (run[..reach].iter().rev())
+            .chain(&*run)
+            .chain(run[count - reach..].iter().rev());
+        sums.extend(mirrored.map(|[a, b, c, d]| {
+            sum = [sum[0] + a, sum[1] + b, sum[2] + c, sum[3] + d];
+            sum
+        }));
+        let window = 2 * reach + 1;
+        let share = 1.0 / window as f32;
+        for ((to, before), after) in to.zip(&*sums).zip(&sums[window..]) {
+            *to = [0, 1, 2, 3].map(|axis| (after[axis] - before[axis]) * share);
         }
     }
 }
@@ -132,49 +134,49 @@ impl Readings {
         if low[0] >= high[0] {
             return None;
         }
-        let mut part = self.part(pockets, low, high);
-        for _ in 0..TURNS {
-            for axis in 0..3 {
-                part.spread(axis, side / 2);
-            }
-        }
         let cells = Drawn::cells(dims.map(|along| along * side), per);
-        let mut values = vec![[0.0f32; 4]; cells.iter().product()];
-        let mut airs = vec![0u32; values.len()];
-        for (index, (value, air)) in part.values.iter().zip(&part.air).enumerate() {
-            if !air {
-                continue;
+        let mut drawn = Drawn {
+            cells,
+            values: vec![[0.0; 4]; cells.iter().product()],
+        };
+        let airs = self.gather(pockets, [low, high], per, &mut drawn);
+        // A cell with solid in it keeps what it has: a wall may run through
+        // the middle of it.
+        let whole = per.pow(3) as u32;
+        let open: Vec<_> = airs.iter().map(|airs| *airs == whole).collect();
+        let span = [0, 1, 2].map(|axis| low[axis] * side / per..(high[axis] * side).div_ceil(per));
+        let reach = side / 2 / per;
+        if reach > 0 {
+            let mut work = Work::default();
+            for _ in 0..TURNS {
+                for axis in 0..3 {
+                    drawn.spread(&open, &span, axis, reach, &mut work);
+                }
             }
-            let [x, y, z] = [0, 1, 2]
-                .map(|axis| (part.low[axis] + index / part.stride(axis) % part.size[axis]) / per);
-            let to = x + cells[0] * (y + cells[1] * z);
-            for (sum, value) in values[to].iter_mut().zip(value) {
-                *sum += value;
-            }
-            airs[to] += 1;
         }
-        let whole = per.pow(3) as f32;
-        for (value, airs) in values.iter_mut().zip(airs) {
+        for (value, airs) in drawn.values.iter_mut().zip(airs) {
             if airs > 0 {
                 for flow in &mut value[..3] {
                     *flow /= airs as f32;
                 }
-                value[3] /= whole;
+                value[3] /= whole as f32;
             }
         }
-        Some(Drawn { cells, values })
+        Some(drawn)
     }
 
-    /// The voxels of the cells from `low` up to but not with `high`.
-    fn part(&self, pockets: &Pockets, low: [usize; 3], high: [usize; 3]) -> Part {
-        let side = pockets.side();
-        let size = [0, 1, 2].map(|axis| (high[axis] - low[axis]) * side);
-        let mut part = Part {
-            low: low.map(|along| along * side),
-            size,
-            air: vec![false; size.iter().product()],
-            values: vec![[0.0; 4]; size.iter().product()],
-        };
+    /// Adds up, in each cell of the grid, the draught and smoke of the voxels
+    /// of air in it, from the place's cells `low` up to but not with `high`,
+    /// and says how many there are.
+    fn gather(
+        &self,
+        pockets: &Pockets,
+        [low, high]: [[usize; 3]; 2],
+        per: usize,
+        drawn: &mut Drawn,
+    ) -> Vec<u32> {
+        let (side, strides) = (pockets.side(), drawn.strides());
+        let mut airs = vec![0; drawn.values.len()];
         for z in low[2]..high[2] {
             for y in low[1]..high[1] {
                 for x in low[0]..high[0] {
@@ -186,21 +188,25 @@ impl Readings {
                             [x, y, z, air.smoke]
                         })
                         .collect();
-                    let corner = [x - low[0], y - low[1], z - low[2]].map(|along| along * side);
-                    for (voxel, pocket) in pockets.pockets_in(cell).enumerate() {
-                        let Some(pocket) = pocket else { continue };
-                        let at = [
-                            corner[0] + voxel % side,
-                            corner[1] + voxel / side % side,
-                            corner[2] + voxel / (side * side),
-                        ];
-                        let at = at[0] + size[0] * (at[1] + size[1] * at[2]);
-                        part.air[at] = true;
-                        part.values[at] = values[pocket];
+                    let mut found = pockets.pockets_in(cell);
+                    let of = |cell: usize, voxel: usize| (cell * side + voxel) / per;
+                    for up in 0..side {
+                        for along in 0..side {
+                            let row = of(y, along) * strides[1] + of(z, up) * strides[2];
+                            for (across, pocket) in found.by_ref().take(side).enumerate() {
+                                let Some(pocket) = pocket else { continue };
+                                let at = row + of(x, across);
+                                airs[at] += 1;
+                                for (sum, value) in drawn.values[at].iter_mut().zip(values[pocket])
+                                {
+                                    *sum += value;
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        part
+        airs
     }
 }

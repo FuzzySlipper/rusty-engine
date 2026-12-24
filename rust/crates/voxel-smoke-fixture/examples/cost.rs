@@ -24,7 +24,7 @@ fn main() {
             _ => panic!("unknown {flag}"),
         }
     }
-    println!("side places lit cells | read ms, first step ms | awake cells, bodies of air | ms a step, worst | ms to read out");
+    println!("side places lit cells | read ms, first step ms | awake cells, bodies of air | ms a step, worst | ms to read out | ms a picture on cells of 1, 2 and 4 voxels");
     for count in places.split(',') {
         let count: usize = count.parse().expect("places");
         for side in [8, 4] {
@@ -89,8 +89,17 @@ fn tiled(count: usize, lit: usize, side: usize) {
     let readings = smoke.readings();
     let told = started.elapsed();
     let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
+    let pictures = [1, 2, 4].map(|per| {
+        let mut taken = [0; 5].map(|_| {
+            let started = Instant::now();
+            readings.drawn(&pockets, per).expect("smoke to draw");
+            started.elapsed()
+        });
+        taken.sort_unstable();
+        ms(taken[2])
+    });
     println!(
-        "{side:4} {count:6} {lit:3} {:5} | {:7.2} {:7.2} | {:6} {:6} | {:7.3} {:7.3} | {:6.3}",
+        "{side:4} {count:6} {lit:3} {:5} | {:7.2} {:7.2} | {:6} {:6} | {:7.3} {:7.3} | {:6.3} | {pictures:7.3?}",
         pockets.cell_count(),
         ms(read),
         ms(first),

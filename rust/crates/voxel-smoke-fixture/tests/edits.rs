@@ -338,13 +338,26 @@ fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
     let coarse = sealed(Span([5, 9, 9], [13, 15, 15]));
     let (grams, low, high) = drawn(&coarse, 3);
     assert!((grams - 0.2).abs() < 1e-6, "{grams}");
-    assert_eq!((low, high), ([1, 3, 3], [4, 4, 4]));
+    // It is in the first cell yet, and goes over into the second up to the
+    // drawn cell that is partly wall.
+    assert_eq!((low, high), ([1, 3, 3], [3, 4, 4]));
     // Along the way from one cell to the next it thins evenly.
     let fine = coarse.readings.drawn(&coarse.pockets, 1).expect("smoke");
     let row: Vec<_> = (5..13)
         .map(|x| fine.values[x + 32 * (12 + 32 * 12)][3])
         .collect();
     assert!(row.windows(2).all(|pair| pair[0] >= pair[1]), "{row:?}");
+    // On cells wider than a wall, wherever the wall lies in them.
+    for span in [
+        Span([9, 9, 9], [15, 15, 15]),
+        Span([10, 10, 10], [16, 16, 16]),
+    ] {
+        let coarse = sealed(span);
+        let (grams, low, high) = drawn(&coarse, 2);
+        assert!((grams - 0.2).abs() < 1e-6, "{grams}");
+        assert_eq!(low, span.0.map(|along| along / 2));
+        assert_eq!(high, span.1.map(|along| (along - 1) / 2));
+    }
     // A burning building: nearly all of it, what hardly shows left out.
     let mut coarse = Coarse::new(Scene::still(Variant::default()), 8);
     assert!(coarse.readings.drawn(&coarse.pockets, 2).is_none());
