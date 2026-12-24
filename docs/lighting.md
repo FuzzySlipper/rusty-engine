@@ -609,14 +609,17 @@ pond, cave and lamp views, but for direct light:
 | The ray scene | 34–39 ms for its first build, then 0.5–0.8 ms a frame |
 | [Ray-traced shadows](#ray-traced-sun-shadows) | Moving frames 0.5–3.3 ms shorter than the cascades', still frames 3.5–7 ms longer, 1–4 ms more CPU to draw |
 | [Ray-traced direct light](#ray-traced-direct-light) | At 1920×1080 on a Radeon 8060S, 2.5 ms for glowing panels alone, 5.9 ms in a cave with torches and 7.4 ms in a market of 77 lamps, whose world pass falls from 4.0 to 1.2 ms and whose 512 MiB of shadow maps go. Moving frames there take 9.5 ms against 6.1, still ones 8.8 against 4.0, as maps that have not moved cost nothing. With global illumination and Ray Reconstruction on an RTX 4090, a moving view of the market takes 6.0 ms against 6.3 with maps, a still one 5.7 against 5.5 |
-| [Ray-traced reflections](#ray-traced-reflections) | At 1920×1080 on a Radeon 8060S, 0.8 ms in the world pass for a pond that fills the view, with 4× multisampling too, and 3.3 ms for wet paving under a market's 77 lamps, besides 0.1 ms for the ray scene |
+| [Ray-traced reflections](#ray-traced-reflections) | At 1920×1080 on a Radeon 8060S, 0.8 ms in the world pass for a pond that fills the view, with 4× multisampling too, and 3.3 ms for wet paving under a market's 77 lamps, besides 0.1 ms for the ray scene. The [coastline](../fixtures/csharp-coastline/README.md)'s sea is dearer: 9–15 ms at 2560×1440 on an RTX 3080 where it fills much of the view |
 | [Ray-traced occlusion](#contact-darkening-ray-traced-ambient-occlusion) | 0.7–2.2 ms, against 0.1 ms screen-space and 0.2–0.3 ms distance field |
 | Ray Reconstruction | 4 ms at 1080p quality, 6.8 ms at 1440p quality, 7.7 ms at 1080p DLAA, 13.5 ms at 1440p DLAA |
 | [Global illumination](#indirect-light-ray-traced-global-illumination) | 9–15 ms over a TAAU frame at DLSS quality, most among foliage: Ray Reconstruction 6.8 ms, paths 2.4–7.5 ms, world cache 0.6–0.9 ms |
 
 - **Rest geometry:** rays meet parts as they stand, swaying with the wind
-  (a trunk that bows leans straight to where its top is). Per-vertex flutter, morph targets and a product shader's `displace` stage are
-  not seen.
+  (a trunk that bows leans straight to where its top is). Per-vertex flutter,
+  morph targets and a product shader's `displace` stage are not seen. A path
+  starts on the surface as drawn, so where the bowed trunk stands inside the
+  straight one it meets that at once: global illumination leaves the trunk
+  black down one side in a strong wind.
 - **Reach:** scatter copies stand in the ray scene only within the sun's shadow
   reach of the eye. Past it they neither shadow nor stop a ray.
 - **NVIDIA only for global illumination:** the Engine has no denoiser of its

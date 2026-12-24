@@ -68,7 +68,9 @@ Live-debug commands:
     (`RustyEngineProductRayTracedReflections=enabled`).
   - Bounces light the cliff and the hull from the sea and the sand
     (`RustyEngineProductGlobalIllumination=rayTraced`). They need an RTX card
-    with DLSS, which smooths the picture while they are on.
+    with DLSS, which smooths the picture while they are on. In a strong wind
+    they leave trunks near the eye black down one side: a tree bows, and rays
+    meet one that [leans straight](../../docs/lighting.md#ray-traced-lighting-cost-and-limits).
 - `coastline.stand <x> <z> <bearing>`, `coastline.walk <x> <z>`,
   `coastline.fell <x> <z> <radius> <bearing>`, `coastline.anchor`.
 - `coastline.look <x> <y> <z> <atX> <atY> <atZ>` holds the camera, and
