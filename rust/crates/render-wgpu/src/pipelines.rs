@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::batch::Pass;
 use crate::depth;
 use crate::frame::ViewLayer;
+use crate::ids::IdMap;
 use crate::motion::MotionWrite;
 use crate::shaders::{Entry, Features, Shaders};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
@@ -289,19 +290,19 @@ pub(crate) struct Pipelines {
     /// clouds, the flat layer or the raymarched clouds (`SkyClouds::index`),
     /// each made as a view first draws it (`Layouts::prepare_sky_motion`).
     sky_motion: [Option<wgpu::RenderPipeline>; 3],
-    pub(crate) world: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    pub(crate) world: IdMap<(Features, Pass), wgpu::RenderPipeline>,
     /// The depth of the variants in `world` that draw it first
     /// (`depth_first`).
-    pub(crate) cut_out: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    pub(crate) cut_out: IdMap<(Features, Pass), wgpu::RenderPipeline>,
     /// What keeps the faces of the voxel volumes in `world` that read them
     /// (`reads_faces`).
-    pub(crate) faces: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    pub(crate) faces: IdMap<(Features, Pass), wgpu::RenderPipeline>,
     /// What draws the faces of those in `world` that reflect the scene.
-    reflections: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    reflections: IdMap<(Features, Pass), wgpu::RenderPipeline>,
     /// What draws the edges of those in `world` and in `reflections`
     /// (`edges_apart`).
-    edges: HashMap<(Features, Pass), wgpu::RenderPipeline>,
-    reflected_edges: HashMap<(Features, Pass), wgpu::RenderPipeline>,
+    edges: IdMap<(Features, Pass), wgpu::RenderPipeline>,
+    reflected_edges: IdMap<(Features, Pass), wgpu::RenderPipeline>,
     /// The view layers whose passes draw into this target
     /// (`ViewLayer::bit`): it holds every known variant of their parts,
     /// and of no other layer's.
@@ -441,7 +442,7 @@ impl Pipelines {
     }
 
     /// Where the pipelines that draw `drawn` are held.
-    pub fn held(&mut self, drawn: Drawn) -> &mut HashMap<(Features, Pass), wgpu::RenderPipeline> {
+    pub fn held(&mut self, drawn: Drawn) -> &mut IdMap<(Features, Pass), wgpu::RenderPipeline> {
         match drawn {
             Drawn::Light => &mut self.world,
             Drawn::Depth => &mut self.cut_out,
@@ -487,7 +488,7 @@ pub(crate) enum CastFaces {
 /// Depth-only caster pipelines by caster features and face culling.
 #[derive(Default)]
 pub(crate) struct ShadowPipelines {
-    pub(crate) pipelines: HashMap<(Features, Option<wgpu::Face>), wgpu::RenderPipeline>,
+    pub(crate) pipelines: IdMap<(Features, Option<wgpu::Face>), wgpu::RenderPipeline>,
 }
 
 impl ShadowPipelines {
@@ -533,7 +534,7 @@ impl ShadowPipelines {
 #[derive(Default)]
 pub(crate) struct PrepassPipelines {
     /// By caster features, pass and samples per pixel.
-    pub(crate) pipelines: HashMap<(Features, Pass, u32), wgpu::RenderPipeline>,
+    pub(crate) pipelines: IdMap<(Features, Pass, u32), wgpu::RenderPipeline>,
 }
 
 impl PrepassPipelines {
@@ -1346,12 +1347,12 @@ impl Layouts {
                 }),
             ),
             sky_motion: [None, None, None],
-            world: HashMap::new(),
-            cut_out: HashMap::new(),
-            faces: HashMap::new(),
-            reflections: HashMap::new(),
-            edges: HashMap::new(),
-            reflected_edges: HashMap::new(),
+            world: IdMap::default(),
+            cut_out: IdMap::default(),
+            faces: IdMap::default(),
+            reflections: IdMap::default(),
+            edges: IdMap::default(),
+            reflected_edges: IdMap::default(),
             layers: 0,
         }
     }

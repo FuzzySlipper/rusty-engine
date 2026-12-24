@@ -895,7 +895,7 @@ impl Renderer {
                 recast |= self.scatter_select.casts();
             }
             let state = &self.tables.parts.state;
-            let moved = (moved.iter()).any(|id| state[*id as usize].scatter_level.is_some());
+            let moved = (moved.iter()).any(|id| state[id as usize].scatter_level.is_some());
             if moved && !rebuilt {
                 self.scatter_select.place_casts(&self.tables);
             }
@@ -932,7 +932,7 @@ impl Renderer {
         // hidden viewmodel kept posed every call leaves the world's list
         // alone.
         let mut moved_layers = [false; 3];
-        for &id in &moved {
+        for id in moved.iter() {
             let state = &self.tables.parts.state[id as usize];
             if state.shown {
                 moved_layers[ViewLayer::of(state.layer) as usize] = true;
@@ -952,7 +952,7 @@ impl Renderer {
         // relisted.
         self.shadow_frame += 1;
         let written: Vec<PartId> = match self.ray_scene {
-            Some(_) => moved.union(&relisted).copied().collect(),
+            Some(_) => moved.union(&relisted).collect(),
             None => Vec::new(),
         };
         let changes = Changes::new(&self.tables.parts, moved, &created, relisted);
@@ -1962,8 +1962,8 @@ impl Renderer {
         let bounds_on_gpu = self.options.settings.gpu_culling || self.occludes_parts();
         let parts = &mut self.tables.parts;
         parts.grown = false;
-        let mut dirty: Vec<u32> = parts.dirty.drain().collect();
-        dirty.sort_unstable();
+        let dirty: Vec<u32> = parts.dirty.iter().collect();
+        parts.dirty.clear();
         let uploaded = dirty.len() as u32;
         let runs = upload_runs(&dirty);
         // The GPU cull reads world bounds beside the rows; a replaced bounds

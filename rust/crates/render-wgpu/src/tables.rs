@@ -64,7 +64,7 @@ use svc_cube_faces::{CubeMesh, FACE_INDICES, FACE_VERTICES};
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
 use crate::arena::BufferRange;
 use crate::batch::copies_may_cast;
-use crate::ids::{IdMap, IdSet};
+use crate::ids::{IdMap, IdSet, PartSet};
 use crate::shaders::Features;
 use crate::volumes::{FaceLamp, GlowingFace, Sees};
 use crate::Instant;
@@ -899,7 +899,7 @@ pub(crate) enum NodeKind {
 /// bound to its name; the table grows with the distinct names seen.
 #[derive(Default)]
 pub(crate) struct Names {
-    ids: HashMap<String, u32>,
+    ids: IdMap<String, u32>,
     names: Vec<String>,
 }
 
@@ -1212,6 +1212,22 @@ pub(crate) enum Surface {
     },
     /// A voxel volume's cells (`Volumes::surface`).
     Volume(VolumeSurface),
+}
+
+impl Surface {
+    /// That of a part drawing `mesh`, if it draws triangles.
+    pub fn of(mesh: &GpuMesh, material: &MaterialRef) -> Option<Self> {
+        let mean = match material {
+            MaterialRef::Retained(_, row) => row.mean,
+            _ => None,
+        };
+        let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
+        (mesh.topology == Topology::Triangles).then(|| Self::Mesh {
+            geometry: mesh.cpu.clone(),
+            mean: Vec3::from(mean.albedo),
+            glow: Vec3::from(mean.emission),
+        })
+    }
 }
 
 /// What the light of a surface is: its colour, and what it gives off, each
@@ -1588,8 +1604,11 @@ pub(crate) struct Parts {
     pub state: Vec<PartState>,
     /// CPU copy of the dense GPU rows, uploaded where dirty.
     pub gpu: Vec<f32>,
-    pub free: Vec<PartId>,
-    pub dirty: IdSet<PartId>,
+    /// Ids to give out again, the last first, and whether any came since
+    /// they were put in order (`order_free`).
+    free: Vec<PartId>,
+    freed: bool,
+    pub dirty: PartSet,
     /// Rows past the GPU buffer's capacity force a buffer reallocation.
     pub grown: bool,
     /// A part was added or removed, or changed visibility, layer or winding,
@@ -1597,10 +1616,10 @@ pub(crate) struct Parts {
     pub regrouped: bool,
     /// The parts it was: a shadow layer lists only these again. One may have
     /// gone, or another taken its id.
-    pub relisted: IdSet<PartId>,
+    pub relisted: PartSet,
     /// Parts whose world transform was rewritten: culling and blend order
     /// may change, the batches do not.
-    pub moved: IdSet<PartId>,
+    pub moved: PartSet,
     /// The parts among them given another shape in place (`reshape`): they
     /// are written, but need not have moved.
     /// Each with the boxes in its own space that hold all that changed, if
@@ -1608,11 +1627,11 @@ pub(crate) struct Parts {
     pub reshaped: IdMap<PartId, Option<Vec<Aabb>>>,
     /// Parts whose morph changed since the last frame: their vertices move
     /// though their model does not (`motion.rs`).
-    pub morphed: IdSet<PartId>,
+    pub morphed: PartSet,
     /// Those among them whose surface moved, so what it casts did: a tile
     /// nearer or farther than its morph's range stands still as the focus
     /// moves.
-    pub resurfaced: IdSet<PartId>,
+    pub resurfaced: PartSet,
     /// The parts drawn from heightfield pages, and a count of the writes to
     /// any: what is made of the shown ground follows it
     /// (`terrain_horizon.rs`).
@@ -1622,13 +1641,14 @@ pub(crate) struct Parts {
     /// any (`ground_marks.rs`).
     pub soft: BTreeSet<PartId>,
     pub soft_revision: u64,
-    /// What the indirect light's bake reads of each part besides its row.
-    pub surfaces: Vec<Option<Surface>>,
+    /// What the indirect light's bake reads besides its row of a part that
+    /// holds no mesh itself (`Part::held`).
+    pub surfaces: IdMap<PartId, Surface>,
     /// There is an indirect light volume: the seven below are kept for its
     /// dirty bricks (`probes`).
     pub lighting: bool,
     /// The parts that moved a short while ago.
-    stirred: HashMap<PartId, Stirred>,
+    stirred: IdMap<PartId, Stirred>,
     /// What each part's bricks were last marked for: compared with this, not
     /// with the last write, a slow drift marks when it adds up.
     marked: Vec<Option<Reading>>,
@@ -1637,10 +1657,10 @@ pub(crate) struct Parts {
     /// changed and gave way to another level of detail within a frame.
     pub former: Vec<Reading>,
     /// Parts whose reading changed.
-    pub relit: IdSet<PartId>,
+    pub relit: PartSet,
     /// Parts that come or go as another level of detail of what is there
     /// (`RenderDiff::ChangeDetail`), which is no change to the bricks.
-    pub redetailed: IdSet<PartId>,
+    pub redetailed: PartSet,
     /// Where such a part gave way to finer ones, the last reading before it
     /// came, and how wide its cubes are, in metres.
     pub refined: Vec<(Aabb, u64, f32)>,
@@ -1656,12 +1676,12 @@ pub(crate) struct Parts {
     /// they gave or give off times its area.
     pub carved: Vec<(Aabb, f32)>,
     /// Parts written since the last batch read them.
-    pub written: IdSet<PartId>,
+    pub written: PartSet,
     /// Parts made since the last frame, whose previous model is their first
     /// (`motion.rs`).
     pub created: Vec<PartId>,
     /// Batch keys in use: key, reference count.
-    keys: HashMap<BatchKey, (u32, u32)>,
+    keys: IdMap<BatchKey, (u32, u32)>,
     free_keys: Vec<u32>,
     next_key: u32,
     /// Scatter runs' rows removed since they were last given back
@@ -1738,7 +1758,6 @@ impl Parts {
             self.meta.push(Some(part));
             self.rows.push(row);
             self.state.push(state);
-            self.surfaces.push(None);
             self.marked.push(None);
             self.since.push(0);
             self.gpu.resize(self.meta.len() * PART_ROW_FLOATS, 0.0);
@@ -1770,14 +1789,22 @@ impl Parts {
         id
     }
 
-    pub fn remove(&mut self, id: PartId) {
-        let marked = self.marked[id as usize].take();
-        if !self.redetailed.remove(&id) {
-            self.pass(id, marked);
+    /// The next to come take the lowest free ids first: made one after
+    /// another, they are written and listed so as well.
+    pub fn order_free(&mut self) {
+        if std::mem::take(&mut self.freed) {
+            self.free.sort_unstable_by_key(|id| std::cmp::Reverse(*id));
         }
-        self.stirred.remove(&id);
-        self.surfaces[id as usize] = None;
+    }
+
+    pub fn remove(&mut self, id: PartId) {
+        self.surfaces.remove(&id);
         if self.lighting {
+            let marked = self.marked[id as usize].take();
+            if !self.redetailed.remove(&id) {
+                self.pass(id, marked);
+            }
+            self.stirred.remove(&id);
             self.written.insert(id);
         }
         if let Some(part) = self.meta[id as usize].take() {
@@ -1797,6 +1824,7 @@ impl Parts {
         self.volumes.remove(&id);
         self.stands.remove(&id);
         self.free.push(id);
+        self.freed = true;
         self.regrouped = true;
         self.relisted.insert(id);
     }
@@ -1887,9 +1915,10 @@ impl Parts {
         self.refined.push((marked.reach, since, wide));
     }
 
-    /// What a part is made of, for the indirect light's bake.
+    /// What a part is made of, for the indirect light's bake, where that is
+    /// not the mesh it holds.
     pub fn set_surface(&mut self, id: PartId, surface: Surface) {
-        self.surfaces[id as usize] = Some(surface);
+        self.surfaces.insert(id, surface);
         self.compare(id);
     }
 
@@ -2047,7 +2076,14 @@ impl Parts {
         {
             return None;
         }
-        let surface = self.surfaces[id as usize].as_ref()?;
+        let held = || {
+            let mesh = part.held.as_ref()?;
+            Surface::of(mesh, &part.material)
+        };
+        let surface = match self.surfaces.get(&id) {
+            Some(surface) => surface,
+            None => &held()?,
+        };
         let row = &self.gpu[id as usize * PART_ROW_FLOATS..][..PART_ROW_FLOATS];
         let shape = match surface {
             Surface::Volume(volume) => Shape::Volume(volume.clone()),
@@ -2156,9 +2192,6 @@ impl Parts {
         };
         self.release_key(&part);
         self.state[id as usize].local_bounds = mesh.bounds;
-        if let Some(Surface::Mesh { geometry, .. }) = &mut self.surfaces[id as usize] {
-            *geometry = mesh.cpu.clone();
-        }
         if self.lighting {
             self.stir(id, false);
         }
@@ -2366,7 +2399,7 @@ pub(crate) struct Tables {
     /// The nodes whose parts name each asset or material (`names` id),
     /// whether it is defined or not: defining, redefining or releasing it
     /// re-derives these nodes and no others.
-    pub users: HashMap<u32, BTreeSet<RenderHandle>>,
+    pub users: IdMap<u32, IdSet<RenderHandle>>,
     /// What the scene is drawn under, but for its decals (`decals.rs`) and
     /// the renderer's settings, which the renderer keeps as it uses them.
     pub environment: SceneEnvironment,
@@ -2480,7 +2513,7 @@ impl Tables {
             animated_assets: Slots::default(),
             parts_rigs: Slots::default(),
             animated: IdMap::default(),
-            users: HashMap::new(),
+            users: IdMap::default(),
             environment: SceneEnvironment::default(),
             dirty_nodes: IdSet::default(),
             lights: IdSet::default(),

@@ -654,6 +654,9 @@ pub struct Renderer {
     /// CPU time this frame spent building draw lists (`batch`), reported as
     /// `FrameStats::cpu_batch_us`.
     batch_time: std::time::Duration,
+    /// How the parts one `apply` has made draw, whose pipelines are made
+    /// (`rebuild_parts`): a town's thousands draw in a few ways.
+    drawable: Vec<(crate::tables::PartClass, crate::frame::ViewLayer, bool)>,
     /// What scattered patches have cost to take in (`ScatterUploadReadout`).
     scatter_upload: ScatterUploadReadout,
     /// Every scatter run's copies (`scatter.rs`).
@@ -1092,6 +1095,7 @@ impl Renderer {
             temporal,
             display_vsync_only: None,
             batch_time: std::time::Duration::ZERO,
+            drawable: Vec::new(),
             scatter_upload: ScatterUploadReadout::default(),
             scatter_copies,
             ambient_occlusion,

@@ -10,7 +10,7 @@ use render_model::RenderLayer;
 
 use super::{Renderer, VIEW_REGIONS};
 use crate::batch::{self, Casters, NearView};
-use crate::ids::{IdMap, IdSet};
+use crate::ids::{IdMap, PartSet};
 use crate::shadow_area::Stale;
 use crate::shadows::ShadowLayer;
 use crate::tables::{PartId, Parts};
@@ -40,18 +40,13 @@ impl Rest {
 pub(crate) struct Changes {
     /// The casters that stand elsewhere (`Parts::moved`), but for those just
     /// made: one often has the id of what it replaces, as an edited mesh does.
-    pub moved: IdSet<PartId>,
+    pub moved: PartSet,
     /// Those that came, went or are listed otherwise (`Parts::relisted`).
-    pub relisted: IdSet<PartId>,
+    pub relisted: PartSet,
 }
 
 impl Changes {
-    pub fn new(
-        parts: &Parts,
-        mut moved: IdSet<PartId>,
-        created: &[PartId],
-        relisted: IdSet<PartId>,
-    ) -> Self {
+    pub fn new(parts: &Parts, mut moved: PartSet, created: &[PartId], relisted: PartSet) -> Self {
         let casts = |id: &PartId| {
             [RenderLayer::Scene, RenderLayer::Backdrop]
                 .into_iter()
@@ -69,7 +64,7 @@ impl Changes {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = PartId> + '_ {
-        self.moved.union(&self.relisted).copied()
+        self.moved.union(&self.relisted)
     }
 }
 
@@ -279,7 +274,7 @@ impl ShadowLayer {
     ) -> bool {
         // Only a caster the layer already drew: a part arriving (or every
         // part, at the first upload) is not moving.
-        for &id in &changes.moved {
+        for id in changes.moved.iter() {
             if !parts.reshaped.contains_key(&id)
                 && self.parts_movers(rest)
                 && (self.holds(id) || self.moving.contains_key(&id))
@@ -411,7 +406,7 @@ impl ShadowLayer {
             self.casters = casters;
         }
         let dynamics: Vec<PartId> = if self.is_fine() {
-            (self.timed_parts.iter().chain(self.moving.keys()).copied()).collect()
+            (self.timed_parts.iter().chain(self.moving.keys().copied())).collect()
         } else {
             Vec::new()
         };

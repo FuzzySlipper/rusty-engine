@@ -71,7 +71,7 @@ use render_model::{
 use crate::batch::{self, Casters, Frustum};
 use crate::camera::CameraMatrices;
 use crate::depth;
-use crate::ids::{IdMap, IdSet};
+use crate::ids::{IdMap, PartSet};
 use crate::shadow_area::Stale;
 use crate::shadow_readers::Readers;
 use crate::tables::{Aabb, PartId, Parts};
@@ -707,7 +707,7 @@ pub(crate) struct ShadowLayer {
     /// which stay dynamic while they are within the light's reach, and those
     /// whose stage reads time.
     pub moving: IdMap<PartId, u64>,
-    pub timed_parts: IdSet<PartId>,
+    pub timed_parts: PartSet,
     /// What the static cache holds for this layer: its static casters'
     /// depth, rendered for this tile, view and list.
     pub cached: Option<CachedStatic>,
@@ -812,7 +812,7 @@ impl ShadowLayer {
             casters_base: 0,
             refit: true,
             moving: IdMap::default(),
-            timed_parts: IdSet::default(),
+            timed_parts: PartSet::default(),
             cached: None,
             recast: Stale::Whole,
             stale: Stale::Whole,
@@ -1335,9 +1335,9 @@ impl ShadowMaps {
 
     /// The layers `parts` cast into draw them again: their surfaces moved
     /// within their bounds, so no list differs.
-    pub fn recast(&mut self, parts: &Parts, surfaces: &IdSet<PartId>) {
+    pub fn recast(&mut self, parts: &Parts, surfaces: &PartSet) {
         for layer in &mut self.layers {
-            for &id in surfaces {
+            for id in surfaces.iter() {
                 let cast = layer.casters.holds(id);
                 if cast || layer.dynamic.holds(id) {
                     let under = layer.under(parts.cull_bounds(id));

@@ -158,6 +158,16 @@ impl Renderer {
         }
         let mut gone = Gone::default();
         for op in &frame.ops {
+            // Another op may name other targets, or turn what they draw on.
+            if !matches!(
+                op,
+                RenderDiff::Create { .. }
+                    | RenderDiff::CreateStaticMeshInstance { .. }
+                    | RenderDiff::Update { .. }
+                    | RenderDiff::Destroy { .. }
+            ) {
+                self.drawable.clear();
+            }
             if let Err(detail) = self.apply_op(op, resources, &mut gone) {
                 issues.push(ApplyIssue {
                     op: op_name(op),
@@ -165,6 +175,7 @@ impl Renderer {
                 });
             }
         }
+        self.drawable.clear();
         for handle in &gone.redetailed {
             self.tables.keep_light(*handle, true);
         }
@@ -172,6 +183,7 @@ impl Renderer {
         for part in gone.drawn.into_values().flatten() {
             self.tables.parts.remove(part);
         }
+        self.tables.parts.order_free();
         self.rebuild_users(&gone.released);
         self.carry_in_place(&gone.in_place);
         // What a waiting material waits on may stop being prepared in the
@@ -990,9 +1002,12 @@ impl Renderer {
         }
         // A child draws in its parent's layer (`update_subtree`), known
         // here so its parts ask for their pipelines in that layer.
-        let world_layer = parent
-            .and_then(|parent| self.tables.nodes.get(&parent))
-            .map_or(layer, |parent| parent.world_layer);
+        let above = parent.and_then(|parent| self.tables.nodes.get(&parent));
+        let (world, world_visible, world_layer) = above.map_or((local, visible, layer), |above| {
+            let world = above.world * local;
+            (world, above.world_visible && visible, above.world_layer)
+        });
+        let carried = above.is_some_and(|above| above.carried);
         // In place of a static mesh instance drawing for the same entity, one
         // keeps that node's parts while its own wait, as one whose material
         // changed in place does (`rebuild_parts`).
@@ -1011,6 +1026,11 @@ impl Renderer {
             .filter(|_| matches!(kind, NodeKind::StaticMesh { .. }))
             .map(|parts| std::mem::take(*parts))
             .unwrap_or_default();
+        // Its parts are written where it is as they are made. That is not
+        // known below a node that is to be placed again, and a light or the
+        // parts it took over are written as it is placed.
+        let placed =
+            parts.is_empty() && !matches!(kind, NodeKind::Light(_)) && !self.below_dirty(parent);
         self.tables.nodes.insert(
             handle,
             NodeRow {
@@ -1019,12 +1039,12 @@ impl Renderer {
                 parent_joint_node: None,
                 children: Vec::new(),
                 local,
-                world: local,
+                world,
                 visible,
-                world_visible: visible,
+                world_visible,
                 layer,
                 world_layer,
-                carried: false,
+                carried,
                 shadow_casting,
                 entity,
                 succeeds_drawn,
@@ -1035,8 +1055,19 @@ impl Renderer {
                 morph_floors: [0; 4],
             },
         );
-        self.tables.dirty_nodes.insert(handle);
+        if !placed {
+            self.tables.dirty_nodes.insert(handle);
+        }
         self.rebuild_parts(handle);
+    }
+
+    /// Whether `node` or one above it is to be placed again
+    /// (`propagate_transforms`).
+    fn below_dirty(&self, node: Option<RenderHandle>) -> bool {
+        let above = |handle: &RenderHandle| self.tables.nodes.get(handle)?.parent;
+        !self.tables.dirty_nodes.is_empty()
+            && std::iter::successors(node, above)
+                .any(|handle| self.tables.dirty_nodes.contains(&handle))
     }
 
     /// What the last frame drew where a node made `in_place_of` it is; `made`
@@ -1810,14 +1841,14 @@ impl Renderer {
                     Err(_) => part.wireframe = false,
                 }
             }
-            let (descriptor, features, mean) = match &part.material {
-                MaterialRef::Retained(_, row) => (Some(&row.descriptor), row.features, row.mean),
-                MaterialRef::Unlit => (None, Features::UNLIT, None),
-                MaterialRef::LitFallback => (None, Features::default(), None),
-                MaterialRef::Volume(draw) => (None, draw.features(), None),
+            let (descriptor, features) = match &part.material {
+                MaterialRef::Retained(_, row) => (Some(&row.descriptor), row.features),
+                MaterialRef::Unlit => (None, Features::UNLIT),
+                MaterialRef::LitFallback => (None, Features::default()),
+                MaterialRef::Volume(draw) => (None, draw.features()),
                 MaterialRef::Cells(_, row) => {
                     let features = crate::volume_materials::cells_features(row);
-                    (Some(&row.descriptor), features, None)
+                    (Some(&row.descriptor), features)
                 }
             };
             let impostor = part_impostors.get(index).copied().unwrap_or(false);
@@ -1860,17 +1891,14 @@ impl Renderer {
             {
                 features = features.without(Features::SOFT_GROUND);
             }
-            let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
             let material_cells = features.is_material_cells();
             let surface = match &volume_surface {
                 // The bake reads a volume whole.
                 Some(_) if material_cells => None,
                 Some(volume) => Some(Surface::Volume(volume.clone())),
-                None => (mesh.topology == Topology::Triangles).then(|| Surface::Mesh {
-                    geometry: mesh.cpu.clone(),
-                    mean: Vec3::from(mean.albedo),
-                    glow: Vec3::from(mean.emission),
-                }),
+                // Read from the mesh, which the part holds.
+                None if held.is_some() => None,
+                None => Surface::of(mesh, &part.material),
             };
             let place = mesh.shared().filter(|_| !part.wireframe);
             let displacement = descriptor
@@ -1939,7 +1967,10 @@ impl Renderer {
             let selected_may_cast =
                 view_layer == ViewLayer::World && crate::batch::copies_may_cast(class, casts);
             let may_wait = !drew || class.features.product() != 0;
-            let ready = !may_wait || self.part_variant_ready(class, Some(view_layer), may_cast);
+            let drawn = (class, view_layer, may_cast);
+            let known = self.drawable.contains(&drawn);
+            let ready =
+                known || !may_wait || self.part_variant_ready(class, Some(view_layer), may_cast);
             // Both asked for, so both are made at once.
             let selected_ready = !(selected && may_wait)
                 || self.part_variant_ready(selected_class, Some(view_layer), selected_may_cast);
@@ -1951,7 +1982,10 @@ impl Renderer {
             if waiting {
                 continue;
             }
-            self.prepare_part(class, view_layer, may_cast);
+            if !known {
+                self.prepare_part(class, view_layer, may_cast);
+                self.drawable.extend(may_wait.then_some(drawn));
+            }
             if patched {
                 // Its marked cells draw with theirs.
                 self.prepare_part(patches, view_layer, false);
@@ -2158,11 +2192,7 @@ impl Renderer {
 
     /// The nodes naming `id`, in handle order.
     pub(crate) fn users_of(&self, id: u32) -> Vec<RenderHandle> {
-        self.tables
-            .users
-            .get(&id)
-            .map(|nodes| nodes.iter().copied().collect())
-            .unwrap_or_default()
+        self.users_of_any(&[id]).into_iter().collect()
     }
 
     /// The mesh a part draws: the one it holds, or a builtin or animated
@@ -2856,10 +2886,6 @@ impl Renderer {
         wanted: crate::variants::Wanted,
         casts: bool,
     ) -> bool {
-        let id = variant_id(features, passes, wanted);
-        if self.preparation.join(&id) {
-            return false;
-        }
         let Some(work) = self.layouts.variant_work(
             &self.pipelines,
             features,
@@ -2870,6 +2896,10 @@ impl Renderer {
         ) else {
             return true;
         };
+        let id = variant_id(features, passes, wanted);
+        if self.preparation.join(&id) {
+            return false;
+        }
         let device = self.gpu.device.clone();
         #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
         let later = work.clone().make_later(&device);
@@ -4542,7 +4572,7 @@ fn drawn_material<'a>(
 
 /// Remove `handle` from the users of each of `names`.
 pub(crate) fn unlink_users(
-    users: &mut std::collections::HashMap<u32, BTreeSet<RenderHandle>>,
+    users: &mut crate::ids::IdMap<u32, crate::ids::IdSet<RenderHandle>>,
     handle: RenderHandle,
     names: &[u32],
 ) {

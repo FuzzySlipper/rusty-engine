@@ -1414,7 +1414,7 @@ impl Renderer {
         let mut row = [0u32; PART_WORDS];
         row[..4].copy_from_slice(&drawn.palette);
         row[12..16].copy_from_slice(&[x, y, z, 1.0 / across].map(f32::to_bits));
-        let surface = self.tables.parts.surfaces[part as usize].as_ref();
+        let surface = self.tables.parts.surfaces.get(&part);
         if let Some(Surface::Volume(VolumeSurface { faces, lamps, .. })) = surface {
             if !faces.is_empty() {
                 let at = part as usize * crate::tables::PART_ROW_FLOATS;

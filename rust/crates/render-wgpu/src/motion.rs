@@ -100,7 +100,7 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use crate::camera::CameraMatrices;
 use crate::frame::{PixelRect, ViewLayer};
-use crate::ids::{IdMap, IdSet};
+use crate::ids::{IdMap, PartSet};
 use crate::shaders::Features;
 use crate::tables::{PartId, Parts, PART_ROW_FLOATS};
 use crate::upscale::FrameResolution;
@@ -464,8 +464,8 @@ struct PreviousModels {
     /// What the GPU reads: the frame before's, for parts that moved.
     rows: Vec<[f32; MODEL_FLOATS]>,
     /// Parts moved or made since the last frame with motion.
-    moved: IdSet<PartId>,
-    created: IdSet<PartId>,
+    moved: PartSet,
+    created: PartSet,
     /// Parts made since in place of others (`Temporal::carry`): the model
     /// the part each replaces was last drawn with.
     carried: IdMap<PartId, [f32; MODEL_FLOATS]>,
@@ -488,8 +488,8 @@ impl PreviousModels {
         Self {
             rows: drawn.clone(),
             drawn,
-            moved: IdSet::default(),
-            created: IdSet::default(),
+            moved: PartSet::default(),
+            created: PartSet::default(),
             carried: IdMap::default(),
             settling: Vec::new(),
             buffer,
@@ -516,7 +516,7 @@ impl PreviousModels {
         self.drawn.resize(count, zero);
         self.rows.resize(count, zero);
         let mut dirty: Vec<PartId> = Vec::new();
-        for id in self.created.drain() {
+        for id in std::mem::take(&mut self.created).iter() {
             if (id as usize) < count {
                 self.drawn[id as usize] = self
                     .carried
@@ -528,8 +528,8 @@ impl PreviousModels {
         // A part moving every frame is in both: it steps once.
         let moved = std::mem::take(&mut self.moved);
         let settling = std::mem::take(&mut self.settling);
-        let settled = settling.iter().filter(|id| !moved.contains(id));
-        for &id in moved.iter().chain(settled) {
+        let settled = settling.iter().copied().filter(|id| !moved.contains(id));
+        for id in moved.iter().chain(settled) {
             let index = id as usize;
             if index >= count {
                 continue;
@@ -538,7 +538,7 @@ impl PreviousModels {
             self.drawn[index] = model(parts, index);
             dirty.push(id);
         }
-        self.settling = moved.into_iter().collect();
+        self.settling = moved.iter().collect();
         let grown = (count * MODEL_FLOATS * 4) as u64 > self.buffer.size();
         if grown {
             self.buffer = models_buffer(gpu, count.next_power_of_two());
@@ -669,9 +669,9 @@ impl Temporal {
 
     /// Note the parts moved and made since `prepare` last ran, while frames
     /// draw motion.
-    pub fn note_parts(&mut self, moved: &IdSet<PartId>, created: &[PartId]) {
+    pub fn note_parts(&mut self, moved: &PartSet, created: &[PartId]) {
         if let Some(previous) = &mut self.previous {
-            previous.moved.extend(moved.iter().copied());
+            previous.moved.extend(moved.iter());
             previous.created.extend(created.iter().copied());
         }
     }

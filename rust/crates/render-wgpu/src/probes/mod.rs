@@ -1527,7 +1527,7 @@ impl Renderer {
         let mut sources = std::mem::take(&mut self.probes.sources);
         let list = Arc::make_mut(&mut sources);
         list.resize(self.tables.parts.meta.len(), None);
-        for id in written {
+        for id in written.iter() {
             list[id as usize] = self.probe_source(id);
         }
         self.probes.sources = sources.clone();
@@ -1605,7 +1605,7 @@ impl Renderer {
             return false;
         }
         let parts = &self.tables.parts;
-        let now: Vec<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();
+        let now: Vec<Reading> = relit.iter().filter_map(|id| parts.reading(id)).collect();
         // Of a scatter run made again, only the copies that differ changed:
         // they are marked by the place, not one by one.
         let copies = |readings: &[Reading]| -> HashSet<Reading> {

@@ -20,6 +20,7 @@ use render_model::RenderLayer;
 
 use crate::depth;
 use crate::frame::ViewLayer;
+use crate::ids::PartSet;
 use crate::pipelines::is_volume;
 use crate::shaders::Features;
 use crate::tables::{Aabb, PartClass, PartId, PartState, Parts};
@@ -136,7 +137,7 @@ impl DrawList {
                 ids
             };
             stay.clear();
-            stay.extend(ids.iter().copied().filter(|&id| !gone.holds(id)));
+            stay.extend(ids.iter().copied().filter(|&id| !gone.contains(&id)));
             let Some(&last) = stay.last() else { continue };
             let last = caster_entry(parts, last, frustum, near);
             if !run && come.peek().is_none_or(|next| *next > last) {
@@ -570,24 +571,6 @@ pub(crate) struct Casters {
     set: Option<PartSet>,
 }
 
-/// Parts, a bit each.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct PartSet(Vec<u64>);
-
-impl PartSet {
-    fn of(parts: &Parts, ids: impl Iterator<Item = PartId>) -> Self {
-        let mut set = vec![0u64; parts.state.len().div_ceil(64)];
-        for id in ids {
-            set[id as usize / 64] |= 1 << (id % 64);
-        }
-        Self(set)
-    }
-
-    fn holds(&self, id: PartId) -> bool {
-        (self.0.get(id as usize / 64)).is_some_and(|bits| bits >> (id % 64) & 1 == 1)
-    }
-}
-
 /// A list this long or shorter is searched.
 const SEARCHED: usize = 16;
 
@@ -676,7 +659,7 @@ impl Casters {
                 base,
             )
         });
-        Self::of(parts, own, near)
+        Self::of(own, near)
     }
 
     /// Those without the parts `gone` and with `come`, each of which may be
@@ -691,7 +674,7 @@ impl Casters {
         views: &CasterViews,
         base: u32,
     ) -> Self {
-        let gone = PartSet::of(parts, gone.iter().copied());
+        let gone: PartSet = gone.iter().copied().collect();
         let own = self.own.edited(parts, &gone, come, &views.own, false, base);
         let near = views.near.map_or_else(DrawList::default, |near| {
             let base = base + own.instances();
@@ -699,17 +682,17 @@ impl Casters {
             self.near
                 .edited(parts, &gone, &come, &near.frustum, true, base)
         });
-        Self::of(parts, own, near)
+        Self::of(own, near)
     }
 
-    fn of(parts: &Parts, own: DrawList, near: DrawList) -> Self {
+    fn of(own: DrawList, near: DrawList) -> Self {
         let mut casters = Self {
             own,
             near,
             set: None,
         };
         if casters.parts().count() > SEARCHED {
-            casters.set = Some(PartSet::of(parts, casters.parts()));
+            casters.set = Some(casters.parts().collect());
         }
         casters
     }
@@ -717,7 +700,7 @@ impl Casters {
     /// Whether they draw a part or scatter run.
     pub fn holds(&self, id: PartId) -> bool {
         match &self.set {
-            Some(set) => set.holds(id),
+            Some(set) => set.contains(&id),
             None => self.parts().any(|part| part == id),
         }
     }
