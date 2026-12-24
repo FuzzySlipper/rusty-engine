@@ -146,6 +146,10 @@ pub struct CubeShape {
     /// origin.
     pub base: [i32; 3],
     pub cell_size: f64,
+    /// How many cells of its pictures a cell covers along each side: 1,
+    /// and more for the wider cells a scene is drawn with far away, so a
+    /// picture is as large on them.
+    pub tile_scale: u32,
     /// The light at a corner of each level, for a mesh that shades them.
     pub corner_light: Option<[f32; 4]>,
     /// Split a face between its brighter pair of opposing corners, and not
@@ -158,7 +162,8 @@ pub struct CubeShape {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
-    /// Where it is on its picture, in cells from the grid's origin.
+    /// Where it is on its picture, in the picture's cells from the grid's
+    /// origin.
     pub tile: [f32; 2],
     /// Its light, 1 in a mesh that does not shade corners.
     pub light: f32,
@@ -186,8 +191,10 @@ impl CubeShape {
         let corners = face.corners();
         std::array::from_fn(|at| {
             let corner = corners[at];
-            let point =
-                std::array::from_fn(|axis| i64::from(self.base[axis]) + i64::from(corner[axis]));
+            let point = std::array::from_fn(|axis| {
+                let cell = i64::from(self.base[axis]) + i64::from(corner[axis]);
+                cell * i64::from(self.tile_scale)
+            });
             Vertex {
                 position: self.position(corner),
                 tile: state_tile_point(face.direction, point, u16::from(face.turns)),
@@ -293,6 +300,7 @@ mod tests {
         let shape = CubeShape {
             base: [-3, 40, 0],
             cell_size: 0.5,
+            tile_scale: 1,
             corner_light: Some([0.25, 0.5, 0.75, 1.0]),
             brighter_diagonal: true,
         };

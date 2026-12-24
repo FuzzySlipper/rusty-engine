@@ -28,6 +28,7 @@ pub mod heightfield;
 pub mod heightfield_collider;
 mod heightfield_levels;
 pub mod heightfield_tiles;
+mod levels;
 mod occlusion;
 mod reach;
 mod remesh;
@@ -35,6 +36,7 @@ pub mod scatter;
 mod surface;
 
 pub use cube_faces::CubeFaces;
+pub use levels::{coarser_chunk, mesh_level_seam};
 pub use reach::{reached_chunks, ChunkReach, VoxelChange};
 pub use remesh::{remesh_chunk_in_world, ChunkMesh, Remesh};
 pub use surface::TriangleSource;
@@ -1361,6 +1363,7 @@ fn mesh_greedy_chunk(
         CubeShape {
             base: [0; 3],
             cell_size: spec.voxel_size(),
+            tile_scale: 1,
             corner_light: occlusion.map(occlusion::corner_light),
             // A scene's cubes keep one diagonal.
             brighter_diagonal: false,
@@ -1427,6 +1430,7 @@ pub fn mesh_cube_region(
         CubeShape {
             base: low.map(|edge| edge as i32),
             cell_size,
+            tile_scale: 1,
             corner_light: shaded.then(|| occlusion::corner_light(options.vertex_occlusion)),
             brighter_diagonal: shaded,
         },
@@ -1918,6 +1922,7 @@ fn mesh_core(
         CubeShape {
             base: base.map(|cell| cell as i32),
             cell_size: spec.voxel_size(),
+            tile_scale: 1,
             corner_light: occlusion.map(|field| occlusion::corner_light(field.strength())),
             brighter_diagonal: false,
         },

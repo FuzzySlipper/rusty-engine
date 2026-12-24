@@ -412,6 +412,7 @@ mod tests {
     const SHAPE: CubeShape = CubeShape {
         base: [-40, 8, 96],
         cell_size: 0.25,
+        tile_scale: 1,
         corner_light: None,
         brighter_diagonal: false,
     };

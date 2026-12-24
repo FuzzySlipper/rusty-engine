@@ -304,6 +304,7 @@ impl Baker {
                 let shape = CubeShape {
                     base: [(); 3].map(|()| read.u32() as i32),
                     cell_size: f64::from_bits(read.number()),
+                    tile_scale: 1,
                     corner_light: None,
                     brighter_diagonal: false,
                 };
@@ -1041,6 +1042,7 @@ mod tests {
             shape: CubeShape {
                 base: [0; 3],
                 cell_size: 0.25,
+                tile_scale: 1,
                 corner_light: None,
                 brighter_diagonal: false,
             },

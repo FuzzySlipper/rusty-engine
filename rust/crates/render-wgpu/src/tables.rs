@@ -2104,6 +2104,7 @@ mod tests {
             shape: svc_cube_faces::CubeShape {
                 base: [-4, 9, 100],
                 cell_size: 0.25,
+                tile_scale: 1,
                 corner_light: Some([0.4, 0.6, 0.8, 1.0]),
                 brighter_diagonal: true,
             },
