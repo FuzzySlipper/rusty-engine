@@ -285,7 +285,7 @@ other polished cells see past it, and a volume keeps only the first cell in a pi
 so they see the sky there.
 
 At 1920×1080 on a Radeon 8060S, polishing the floor of the fixture's corridor adds
-0.2 ms to the 1.7 ms its volumes take. A volume with nothing polished pays nothing.
+0.1 ms to the 1.7 ms its volumes take. A volume with nothing polished pays nothing.
 
 ### Cells with a product's shader
 
@@ -304,7 +304,7 @@ displacement, and the standard shading where the shader discards.
 Each such material is a draw of its own over the volume's box. The fixture's corridor
 draws in 1.7 ms as volumes and in 0.7 ms as meshes, at 1920×1080 on a Radeon 8060S. As
 volumes it takes under 0.1 ms more with its floor shaded, 0.2 ms more with its floor,
-wall panels and concrete shaded, and 1.5 ms more with all of its 21 materials. As
+wall panels and concrete shaded, and 1.4 ms more with all of its 21 materials. As
 meshes it stays under 0.9 ms whichever are. A body covered in many shaded materials that stands
 still is one for meshes, which is what `Automatic` makes it.
 
