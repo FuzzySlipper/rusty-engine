@@ -398,12 +398,12 @@ impl Burns {
                 });
                 if near {
                     let spots = snapshot.spots[cluster.spots.clone()].iter();
-                    spots.map(|spot| from(spot.at, spot.watts)).sum()
+                    spots.fold(0.0, |all, spot| all + from(spot.at, spot.watts))
                 } else {
                     from(cluster.at, cluster.watts)
                 }
             })
-            .sum()
+            .fold(0.0, |all, glare| all + glare)
     }
 
     fn readout(&self) -> NativeFireReadout {
@@ -416,7 +416,7 @@ impl Burns {
         NativeFireReadout {
             at_rest: self.rests(),
             burning: latest.spots.len() as u32,
-            watts: latest.clusters.iter().map(|of| f64::from(of.watts)).sum(),
+            watts: (latest.clusters.iter()).fold(0.0, |all, of| all + f64::from(of.watts)),
             caught: latest.caught,
             burnt: latest.burnt,
             released: account.released,
