@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core_space::Direction6;
 use core_voxel::VoxelValue;
+use svc_volume::CellRow;
 
 use crate::{in_plane_axes, Quad, OPEN_CORNERS};
 
@@ -127,17 +128,12 @@ impl Boards {
     pub(crate) fn put_row(
         &mut self,
         [x, y, z]: [usize; 3],
-        cells: &[VoxelValue],
+        cells: CellRow<'_>,
         non_occluding: &BTreeSet<u16>,
     ) {
         let word = z * self.padded[1] + y;
         let mut start = 0;
-        while start < cells.len() {
-            let value = cells[start];
-            let length = cells[start..]
-                .iter()
-                .position(|other| *other != value)
-                .unwrap_or(cells.len() - start);
+        for (value, length) in cells.runs() {
             if value.is_solid() {
                 let run = low_bits(length) << (x + start);
                 let kind = self.kind_of(value, non_occluding);

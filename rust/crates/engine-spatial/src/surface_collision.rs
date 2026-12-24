@@ -16,6 +16,7 @@ use core_voxel::VoxelValue;
 use svc_collision::{ChunkSurfaceCollider, VoxelBox};
 use svc_mesh::{ChunkReach, SurfaceMeshOptions};
 use svc_spatial::VoxelWorld;
+use svc_volume::CellRow;
 
 use crate::{build_mesh_chunk, CollisionSceneError, VoxelMeshChunk};
 
@@ -104,14 +105,14 @@ pub(crate) fn collider_cubes(
     let origin = grid.chunk_origin_voxel(coordinate);
     let halo = size.map(|value| value + 2);
     let mut solid = vec![0_u8; halo[0] * halo[1] * halo[2]];
-    // Voxels come in runs of one material.
     let mut last = VoxelValue::EMPTY;
     let mut special = false;
-    halo_rows(world, coordinate, |first, row| {
-        for (solid, value) in solid[first..].iter_mut().zip(row) {
-            *solid = u8::from(!value.is_empty());
-            if *value != last {
-                last = *value;
+    halo_rows(world, coordinate, |mut first, row| {
+        for (value, length) in row.runs() {
+            solid[first..][..length].fill(u8::from(!value.is_empty()));
+            first += length;
+            if value != last {
+                last = value;
                 special |= value.material().is_some_and(|material| {
                     options.non_occluding.contains(&material.raw())
                         || noncollidable.contains(&material.raw())
@@ -125,9 +126,11 @@ pub(crate) fn collider_cubes(
     }
     let materials = if special {
         let mut materials = vec![None; solid.len()];
-        halo_rows(world, coordinate, |first, row| {
-            for (material, value) in materials[first..].iter_mut().zip(row) {
-                *material = value.material().map(|material| material.raw());
+        halo_rows(world, coordinate, |mut first, row| {
+            for (value, length) in row.runs() {
+                let material = value.material().map(|material| material.raw());
+                materials[first..][..length].fill(material);
+                first += length;
             }
         });
         materials
@@ -175,11 +178,7 @@ pub(crate) fn collider_cubes(
 
 /// Every row of the voxels of a chunk and one voxel around it, with where
 /// the row starts in a box of them (x-fastest).
-fn halo_rows(
-    world: &VoxelWorld,
-    coordinate: ChunkCoord,
-    mut row: impl FnMut(usize, &[VoxelValue]),
-) {
+fn halo_rows(world: &VoxelWorld, coordinate: ChunkCoord, mut row: impl FnMut(usize, CellRow<'_>)) {
     let size = world.grid().chunk_dims().to_array();
     let halo = size.map(|extent| extent as usize + 2);
     // Each neighbour's voxels within one of this chunk, and where they start
@@ -205,7 +204,7 @@ fn halo_rows(
                     for (y, at_y) in ys.clone().zip(first_y..) {
                         row(
                             (at_z * halo[1] + at_y) * halo[0] + first_x,
-                            &source.row(y, z)[columns(xs.clone())],
+                            source.row(y, z).columns(columns(xs.clone())),
                         );
                     }
                 }

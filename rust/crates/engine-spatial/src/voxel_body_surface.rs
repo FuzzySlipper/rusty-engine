@@ -80,7 +80,8 @@ fn row_ends(body: &VoxelBody, region: LocalVoxelRegion) -> Vec<[f64; 3]> {
     let mut ends = Vec::new();
     for z in region.min.z..region.max.z {
         for y in region.min.y..region.max.y {
-            let row = &body.cells().row(y, z)[region.min.x as usize..region.max.x as usize];
+            let row =
+                (body.cells().row(y, z)).columns(region.min.x as usize..region.max.x as usize);
             let solid = |at: Option<usize>| at.map(|at| region.min.x + at as u32);
             let first = solid(row.iter().position(|value| value.is_solid()));
             let last = solid(row.iter().rposition(|value| value.is_solid()));

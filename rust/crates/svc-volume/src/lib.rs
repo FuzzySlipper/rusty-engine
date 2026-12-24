@@ -9,9 +9,8 @@
 //!
 //! # Design soul
 //!
-//! - **Representation is hidden.** The dense `Vec<VoxelValue>` backing is private;
-//!   callers use `get`/`set`/`iter`. A later palette/sparse/RLE
-//!   representation can replace it without changing the API.
+//! - **Representation is hidden.** A chunk of one value holds that value, and
+//!   others a byte a cell (`cells`); callers use `get`/`set`/`row`/`iter`.
 //! - **No single global chunk size.** A [`VoxelChunk`] carries its own
 //!   [`ChunkDims`] and [`GridId`] (from a [`VoxelGridSpec`]); terrain, object, and
 //!   local grids store at different shapes through the same API.
@@ -28,6 +27,7 @@ mod body;
 mod body_cut;
 mod body_edit;
 mod body_pieces;
+mod cells;
 mod surface_break;
 
 pub use body::{
@@ -39,10 +39,12 @@ pub use body_edit::{
     RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBodyChild, VoxelBodyEdit,
     VoxelBodyPlan, VoxelBodyRubble,
 };
+pub use cells::CellRow;
 pub use surface_break::{
     BreakSide, BrokenSurface, SurfaceBreak, SurfaceSample, BROKEN_SURFACE_REACH,
 };
 
+use cells::Cells;
 use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::VoxelValue;
 use std::collections::BTreeMap;
@@ -83,20 +85,19 @@ impl core::fmt::Display for VolumeError {
 
 impl std::error::Error for VolumeError {}
 
-/// Dense, fixed-size, chunk-local voxel storage.
+/// Fixed-size, chunk-local voxel storage: a value for every cell.
 ///
-/// The backing array is private; its element type and layout are an
-/// implementation detail behind the get/set/fill/iter API.
+/// How they are held is private (`cells`), behind the get/set/row/iter API.
 ///
 /// A chunk may also carry one density per voxel, negative inside, which
 /// reconstructed surfaces use to place the surface between samples. Solidity
 /// stays authoritative: [`density`](Self::density) returns the stored
 /// magnitude with the sign of the voxel's solidity, so the two never disagree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct VoxelChunk {
     grid_id: GridId,
     dims: ChunkDims,
-    cells: Vec<VoxelValue>,
+    cells: Cells,
     densities: Option<Densities>,
     /// Hermite crossings: for a voxel's edge to its +x, +y or +z neighbour
     /// (key `index * 3 + axis`), where the surface crosses it (the fraction
@@ -155,6 +156,15 @@ impl PartialEq for Densities {
 
 impl Eq for Densities {}
 
+/// Two chunks of a grid that hold the same.
+impl PartialEq for VoxelChunk {
+    fn eq(&self, other: &Self) -> bool {
+        self.grid_id == other.grid_id && self.same_content(other)
+    }
+}
+
+impl Eq for VoxelChunk {}
+
 impl VoxelChunk {
     /// A new chunk of `dims`, all [`VoxelValue::Empty`].
     pub fn new(grid_id: GridId, dims: ChunkDims) -> Self {
@@ -166,7 +176,7 @@ impl VoxelChunk {
         Self {
             grid_id,
             dims,
-            cells: vec![value; dims.volume() as usize],
+            cells: Cells::One(value),
             densities: None,
             normals: None,
         }
@@ -193,7 +203,7 @@ impl VoxelChunk {
         Ok(Self {
             grid_id,
             dims,
-            cells: values.to_vec(),
+            cells: Cells::from_values(values),
             densities: None,
             normals: None,
         })
@@ -211,6 +221,12 @@ impl VoxelChunk {
     #[inline]
     pub fn in_bounds(&self, local: LocalVoxelCoord) -> bool {
         local.x < self.dims.x() && local.y < self.dims.y() && local.z < self.dims.z()
+    }
+
+    /// How many cells it has.
+    #[inline]
+    fn count(&self) -> usize {
+        self.dims.volume() as usize
     }
 
     /// Flat storage index for a local coordinate (X-fastest), if in bounds.
@@ -237,15 +253,15 @@ impl VoxelChunk {
     /// The voxel at `local`, or `None` if out of bounds.
     #[inline]
     pub fn get(&self, local: LocalVoxelCoord) -> Option<VoxelValue> {
-        self.index(local).map(|i| self.cells[i])
+        self.index(local).map(|i| self.cells.at(i))
     }
 
     /// The voxels of the row along x at `y`, `z`, which are within the chunk.
     #[inline]
-    pub fn row(&self, y: u32, z: u32) -> &[VoxelValue] {
+    pub fn row(&self, y: u32, z: u32) -> CellRow<'_> {
         let (dx, dy) = (self.dims.x() as usize, self.dims.y() as usize);
         let start = dx * (y as usize + dy * z as usize);
-        &self.cells[start..start + dx]
+        self.cells.row(start, dx)
     }
 
     /// Set the voxel at `local`. Returns whether the value changed.
@@ -254,15 +270,19 @@ impl VoxelChunk {
             local,
             dims: self.dims,
         })?;
-        Ok(std::mem::replace(&mut self.cells[idx], value) != value)
+        let count = self.count();
+        Ok(self.cells.replace(idx, value, count) != value)
     }
 
     /// Deterministic iterator over `(local, value)` in storage order (X-fastest).
     pub fn iter(&self) -> impl Iterator<Item = (LocalVoxelCoord, VoxelValue)> + '_ {
-        self.cells
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| (self.delinearize(i), v))
+        let [_, height, depth] = self.dims.to_array();
+        (0..depth).flat_map(move |z| {
+            (0..height).flat_map(move |y| {
+                let cells = self.row(y, z).iter();
+                (0..).map(move |x| LocalVoxelCoord::new(x, y, z)).zip(cells)
+            })
+        })
     }
 
     /// The signed density at `local`: the stored magnitude (or
@@ -279,7 +299,7 @@ impl VoxelChunk {
             .densities
             .as_ref()
             .map_or(DEFAULT_DENSITY_MAGNITUDE, |values| values.0[index].abs());
-        if self.cells[index].is_empty() {
+        if self.cells.at(index).is_empty() {
             magnitude
         } else {
             -magnitude
@@ -296,7 +316,7 @@ impl VoxelChunk {
     pub fn densities(&self) -> Option<Vec<f32>> {
         self.densities
             .as_ref()
-            .map(|_| (0..self.cells.len()).map(|i| self.density_at(i)).collect())
+            .map(|_| (0..self.count()).map(|i| self.density_at(i)).collect())
     }
 
     /// Replace every density (storage order), or drop them with `None`.
@@ -305,7 +325,7 @@ impl VoxelChunk {
     pub fn set_densities(&mut self, values: Option<&[f32]>) -> Result<bool, VolumeError> {
         let next = match values {
             Some(values) => {
-                if values.len() != self.cells.len() {
+                if values.len() != self.count() {
                     return Err(VolumeError::InvalidDensity);
                 }
                 Some(Densities(values.iter().map(|v| v.abs()).collect()))
@@ -327,8 +347,9 @@ impl VoxelChunk {
             dims: self.dims,
         })?;
         let magnitude = value.abs();
+        let count = self.count();
         let values = self.densities.get_or_insert_with(|| {
-            Densities(vec![DEFAULT_DENSITY_MAGNITUDE; self.cells.len()].into_boxed_slice())
+            Densities(vec![DEFAULT_DENSITY_MAGNITUDE; count].into_boxed_slice())
         });
         if values.0[index].to_bits() == magnitude.to_bits() {
             return Ok(false);
@@ -440,14 +461,14 @@ impl VoxelChunk {
 
     /// `true` if every cell is [`VoxelValue::Empty`].
     pub fn is_empty(&self) -> bool {
-        self.cells.iter().all(|v| v.is_empty())
+        self.cells.all_empty()
     }
 
     /// Whether `other` holds the same voxels, densities and crossings, on
     /// whichever grid.
     pub fn same_content(&self, other: &Self) -> bool {
         self.dims == other.dims
-            && self.cells == other.cells
+            && self.cells.same(&other.cells, self.count())
             && self.densities == other.densities
             && self.normals == other.normals
     }

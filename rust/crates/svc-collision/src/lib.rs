@@ -1995,10 +1995,18 @@ impl CellRows {
         for z in 0..self.size[2] {
             for y in 0..self.size[1] {
                 let row = (z * self.size[1] + y) * self.row_words;
-                let cells = chunk.row(y as u32, z as u32).chunks(64);
-                for (word, cells) in self.words[row..].iter_mut().zip(cells) {
-                    for (bit, value) in cells.iter().enumerate() {
-                        *word |= u64::from(collides(*value)) << bit;
+                let mut x = 0;
+                for (value, length) in chunk.row(y as u32, z as u32).runs() {
+                    let end = x + length;
+                    if !collides(value) {
+                        x = end;
+                    }
+                    while x < end {
+                        // The cells of the run in this word.
+                        let bits = (end - x).min(64 - x % 64);
+                        let run = u64::MAX >> (64 - bits);
+                        self.words[row + x / 64] |= run << (x % 64);
+                        x += bits;
                     }
                 }
             }

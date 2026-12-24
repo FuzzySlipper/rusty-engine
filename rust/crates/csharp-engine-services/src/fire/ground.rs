@@ -100,7 +100,7 @@ impl Land {
         let lowest = at.map(|along| along.div_euclid(self.chunk) * self.chunk);
         let chunk = self.chunks.get(&lowest)?.as_deref()?;
         let [x, y, z] = [0, 1, 2].map(|axis| (at[axis] - lowest[axis]) as u32);
-        Some(chunk.row(y, z)[x as usize].material()?.raw())
+        Some(chunk.row(y, z).at(x as usize).material()?.raw())
     }
 
     /// How high open ground is in a column, in cells.

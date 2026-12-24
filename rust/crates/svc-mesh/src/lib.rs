@@ -1306,7 +1306,7 @@ impl<'a> Neighbourhood<'a> {
                 for (row_index, row) in rows.clone().enumerate() {
                     boards.put_row(
                         [x, y + row_index, z + layer_index],
-                        &chunk.row(row, layer)[columns.clone()],
+                        chunk.row(row, layer).columns(columns.clone()),
                         non_occluding,
                     );
                 }
@@ -1411,7 +1411,7 @@ pub fn mesh_cube_region(
             for y in first[1]..end[1] {
                 boards.put_row(
                     [padded(0, first[0]), padded(1, y), padded(2, z)],
-                    &cells.row(y, z)[first[0] as usize..end[0] as usize],
+                    cells.row(y, z).columns(first[0] as usize..end[0] as usize),
                     &options.non_occluding,
                 );
             }
@@ -1588,9 +1588,9 @@ pub fn mesh_surface_region(
     let smooth = reconstructed_box(&world, options, owned, occlusion.as_ref())?;
     let within = (region.min.z..region.max.z).flat_map(|z| {
         (region.min.y..region.max.y).flat_map(move |y| {
-            let row = &cells.row(y, z)[region.min.x as usize..region.max.x as usize];
+            let row = (cells.row(y, z)).columns(region.min.x as usize..region.max.x as usize);
             let cell = move |x| LocalVoxelCoord::new(x, y, z);
-            (region.min.x..).map(cell).zip(row.iter().copied())
+            (region.min.x..).map(cell).zip(row.iter())
         })
     });
     let mut mesh = with_cube_faces(&world, (coord, within), options, smooth, occlusion.as_ref())?;

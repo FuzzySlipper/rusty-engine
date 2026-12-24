@@ -252,7 +252,7 @@ impl Space {
                 let row = chunk.row(row_y, row_z);
                 for x in min[0]..max[0] {
                     let row_x = (x as i64 + into[0]) as u32;
-                    let material = row[row_x as usize].material().map(|slot| slot.raw());
+                    let material = row.at(row_x as usize).material().map(|slot| slot.raw());
                     if material != last.0 {
                         last = (material, material.map_or(AIR, |raw| self.kind(raw)));
                     }
