@@ -655,3 +655,31 @@ fn a_sharper_edge_and_detail_erosion_crisp_the_volumetric_rims_and_default_to_to
         );
     }
 }
+
+/// A storm past everything a view can meet changes nothing in it: neither
+/// its sky, whose march would take longer steps over a taller storm, nor the
+/// ground's shade.
+#[test]
+fn a_storm_beyond_the_horizon_leaves_the_sky_here_as_it_was() {
+    for quality in [
+        VolumetricCloudsQuality::Off,
+        VolumetricCloudsQuality::Low,
+        VolumetricCloudsQuality::High,
+    ] {
+        // Each from its first frame: the march filters over frames.
+        let sky = |storm: Option<RenderDiff>| {
+            let mut harness = scene(quality);
+            harness.apply(std::iter::once(layer(0.5)).chain(storm).collect());
+            look_up(&mut harness, 0.0)
+        };
+        let mut storm = region(1, [0.0, -400_000.0], 35_000.0);
+        if let RenderDiff::Environment(EnvironmentOp::SetCloudRegion { region, .. }) = &mut storm {
+            region.thickness = 9000.0;
+        }
+        assert_eq!(
+            differing_pixels(&sky(None), &sky(Some(storm))),
+            0,
+            "{quality:?}"
+        );
+    }
+}

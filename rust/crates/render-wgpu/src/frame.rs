@@ -3703,6 +3703,72 @@ impl Renderer {
         }
     }
 
+    /// The cloud regions a view by `camera` can meet, of those drawn (the
+    /// lowest ids): in its sky, or between what it draws and a directional
+    /// light. Every sample of the clouds reads each region passed on, and
+    /// the tallest sets how far the march's steps lie apart, so a storm
+    /// beyond the horizon must not count. A backdrop pass draws ground far
+    /// past the view's reach and takes them all.
+    fn cloud_regions_met(
+        &self,
+        camera: &CameraMatrices,
+        layer: Option<render_model::CloudsDescriptor>,
+        backdrop: bool,
+    ) -> Vec<render_model::CloudRegionDescriptor> {
+        let drawn = (self.tables.environment.cloud_regions.values())
+            .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
+            .copied();
+        let (Some(layer), false) = (layer, backdrop) else {
+            return drawn.collect();
+        };
+        let volumetric = self.volumetric_clouds_drawn();
+        // How steeply the lowest light that the clouds shade comes in.
+        let rise = (self.tables.lights.iter())
+            .filter_map(|handle| self.tables.nodes.get(handle))
+            .filter(|node| node.world_visible)
+            .filter_map(|node| match &node.kind {
+                NodeKind::Light(LightDescriptor::Directional {
+                    direction,
+                    enabled: true,
+                    ..
+                }) => {
+                    let toward = -node
+                        .world
+                        .transform_vector3(crate::convert::vec3(*direction))
+                        .normalize_or_zero();
+                    (toward.y > 0.0).then_some(toward.y)
+                }
+                _ => None,
+            })
+            .fold(1.0, f32::min)
+            .max(CLOUD_LIGHT_RISE);
+        let above = |height: f32| (layer.altitude + height - camera.eye.y).max(0.0);
+        let (_, far, _) = crate::depth::near_far(&camera.projection);
+        let time = self.presentation_time as f32;
+        drawn
+            .filter(|region| {
+                let thickness = if volumetric {
+                    region_thickness(region, Some(layer))
+                } else {
+                    0.0
+                };
+                let sky = if volumetric {
+                    // And the steps toward the light from its last sample.
+                    CLOUD_REACH + thickness
+                } else {
+                    above(0.0) / FLAT_CLOUD_RISE
+                };
+                // From ground at the world's zero or the eye's height, the
+                // lower, up through the clouds.
+                let climb = above(thickness).max(layer.altitude + thickness);
+                let shade = far + climb / rise;
+                let centre = Vec2::from(region.center) + Vec2::from(region.drift) * time;
+                let away = centre.distance(Vec2::new(camera.eye.x, camera.eye.z));
+                away - region.radius.abs() <= sky.max(shade)
+            })
+            .collect()
+    }
+
     /// A view pass's frame uniform (`rusty::types` `Frame`) up to its
     /// cluster fields, with the cloud regions' rows written. A backdrop
     /// pass passes its `Frame.backdrop` row and sees no light probes.
@@ -3793,21 +3859,16 @@ impl Renderer {
         } else {
             0.0
         };
-        let regions: Vec<render_model::CloudRegionDescriptor> = self
-            .tables
-            .environment
-            .cloud_regions
-            .values()
-            .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
-            .copied()
-            .collect();
-        let [clouds, cloud_drift, cloud_shape] =
-            clouds_uniform(self.tables.environment.clouds, &regions, steps);
+        let layer = drawn_clouds(
+            self.tables.environment.clouds,
+            self.tables.environment.cloud_regions.len(),
+        );
+        let regions = self.cloud_regions_met(camera, layer, backdrop.is_some());
+        let [clouds, cloud_drift, cloud_shape] = clouds_uniform(layer, &regions, steps);
         put(at::CLOUDS, &clouds);
         put(at::CLOUD_DRIFT, &cloud_drift);
         put(at::CLOUD_SHAPE, &cloud_shape);
         if !regions.is_empty() {
-            let layer = drawn_clouds(self.tables.environment.clouds, regions.len());
             let rows: Vec<[f32; 12]> = regions
                 .iter()
                 .map(|region| {
@@ -4278,6 +4339,14 @@ pub(crate) const CLOUD_REGION_BYTES: u64 = 48;
 /// Raymarch steps through the volumetric cloud slab: low, high.
 const VOLUMETRIC_CLOUD_STEPS: [f32; 2] = [12.0, 24.0];
 
+/// How far the raymarched clouds reach, metres (`sky.wgsl` `CLOUD_REACH`).
+const CLOUD_REACH: f32 = 30_000.0;
+
+/// The least rise of a ray the flat layer (`sky.wgsl` `flat_layer`) and its
+/// shade on the ground (`clouds.wgsl` `cloud_light`) follow to the clouds.
+const FLAT_CLOUD_RISE: f32 = 0.02;
+const CLOUD_LIGHT_RISE: f32 = 0.05;
+
 /// A cloud layer for regions placed without one: its altitude and cloud
 /// size, metres.
 const DEFAULT_CLOUD_ALTITUDE: f32 = 1500.0;
@@ -4344,11 +4413,11 @@ fn region_thickness(
 /// thickness and kind, its twilight (radians) and its volumetric edge
 /// sharpness. All zero without a layer or regions.
 fn clouds_uniform(
-    clouds: Option<render_model::CloudsDescriptor>,
+    layer: Option<render_model::CloudsDescriptor>,
     regions: &[render_model::CloudRegionDescriptor],
     steps: f32,
 ) -> [[f32; 4]; 3] {
-    match drawn_clouds(clouds, regions.len()) {
+    match layer {
         Some(layer) => {
             let own = layer_thickness(&layer);
             let tallest = regions
