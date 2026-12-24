@@ -3,8 +3,11 @@ using Rusty.Engine;
 
 namespace CsharpVoyage;
 
-/// <summary>Gathers faces for one mesh, sorted by the material that draws them.</summary>
-internal sealed class Shapes
+/// <summary>
+/// Gathers faces for one mesh, sorted by the material that draws them, and for the body it is drawn on what is
+/// solid of it.
+/// </summary>
+internal sealed class Shapes(BodyShape? body = null)
 {
     private readonly List<Vector3> positions = [], normals = [];
     private readonly List<Vector2> uvs = [];
@@ -39,7 +42,23 @@ internal sealed class Shapes
         Face(material, At(1, -1, -1), At(-1, -1, -1), At(-1, 1, -1), At(1, 1, -1));
     }
 
-    /// <summary>A round upright post, narrowing from its foot to its top.</summary>
+    /// <summary>A box to run into as well.</summary>
+    public void Solid(uint material, Vector3 center, Vector3 half) => Solid(material, center, half, Quaternion.Identity);
+
+    public void Solid(uint material, Vector3 center, Vector3 half, Quaternion turn)
+    {
+        Box(material, center, half, turn);
+        body?.Box(center, half, turn);
+    }
+
+    /// <summary>A post to run into as well.</summary>
+    public void SolidPost(uint material, Vector3 foot, float height, float radius, float topRadius, int sides = 12)
+    {
+        Post(material, foot, height, radius, topRadius, sides);
+        body?.Cylinder(foot, foot + Vector3.UnitY * height, (radius + topRadius) / 2);
+    }
+
+    /// <summary>A round upright post, narrowing from its foot to its top and closed at both.</summary>
     public void Post(uint material, Vector3 foot, float height, float radius, float topRadius, int sides = 12)
     {
         Vector3 top = foot + Vector3.UnitY * height;
@@ -50,6 +69,7 @@ internal sealed class Shapes
             Vector3 from = new(sin, 0, cos), to = new(nextSin, 0, nextCos);
             Face(material, foot + from * radius, foot + to * radius, top + to * topRadius, top + from * topRadius);
             Face(material, top, top + from * topRadius, top + to * topRadius, top);
+            Face(material, foot, foot + to * radius, foot + from * radius, foot);
         }
     }
 

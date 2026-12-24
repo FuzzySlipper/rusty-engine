@@ -26,7 +26,7 @@
 
   <!-- The ship is the voyage's and the trees are the forest's: their code, and copies of their pictures and meshes. -->
   <ItemGroup>
-    <Compile Include="../csharp-voyage/Coaster.cs;../csharp-voyage/CoasterLook.cs;../csharp-voyage/Shapes.cs;../csharp-forest/Species.cs" LinkBase="Shared" />
+    <Compile Include="../csharp-voyage/Barrels.cs;../csharp-voyage/Coaster.cs;../csharp-voyage/CoasterLook.cs;../csharp-voyage/Shapes.cs;../csharp-forest/Species.cs" LinkBase="Shared" />
     <SharedCoastlineContent Include="../csharp-forest/content/*.mesh;../csharp-forest/content/*.png" Exclude="../csharp-forest/content/sky.png" />
     <SharedCoastlineContent Include="../csharp-voyage/content/noon.png;../csharp-voyage/content/sunset.png;../csharp-voyage/content/planks.png;../csharp-soft-bodies/content/flag.png" />
   </ItemGroup>

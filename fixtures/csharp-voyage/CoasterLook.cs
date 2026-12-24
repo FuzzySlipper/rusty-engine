@@ -5,7 +5,8 @@ namespace CsharpVoyage;
 
 /// <summary>
 /// What a coaster looks like: planking and hold drawn from the form the hull floats by, so the water meets
-/// the ship where the physics says it does and the hold is dry to its planks.
+/// the ship where the physics says it does and the hold is dry to its planks. What is solid of it is her
+/// <see cref="Body"/>, so whatever runs into her meets what is drawn there.
 /// </summary>
 internal sealed class CoasterLook
 {
@@ -22,7 +23,7 @@ internal sealed class CoasterLook
     private const int Stations = 60, Levels = 8;
     // The hatch over the hold.
     private const float HatchHalfWidth = 1.7f, HatchAft = -5, HatchFore = 5.5f, Coaming = 0.45f;
-    private const float HoldAft = -8, HoldFore = 9.5f, FrameSpacing = 1.5f, FrameDepth = 0.14f, FrameWidth = 0.09f, BarrelRadius = 0.36f;
+    private const float HoldAft = -8, HoldFore = 9.5f, FrameSpacing = 1.5f, FrameDepth = 0.14f, FrameWidth = 0.09f, DeckThickness = 0.12f, Bulkhead = 0.1f;
     // The wheelhouse, open where its windows and its door are.
     private const float HouseHalfWidth = 2.2f, HouseAft = -12.6f, HouseFore = -8.6f, SillHeight = DeckHeight + 0.98f, WindowHeight = 1.2f, Wall = 0.07f, Lining = 0.02f;
     private const float DoorAft = -11.7f, DoorFore = -10.8f;
@@ -30,8 +31,23 @@ internal sealed class CoasterLook
     private const int WheelParts = 20, WheelSpokes = 4;
     private const uint Paint = 0, Antifouling = 1, Planks = 2, Deck = 3, White = 4, Iron = 5, Lamp = 6, Crates = 7, Red = 8, Green = 9;
 
+    /// <summary>Her sides, deck, hold, wheelhouse and gear, and the cargo that is lashed down.</summary>
+    public BodyShape Body { get; } = new BodyShape().Planks(Hull, Planking);
     public Appearance Ship { get; }
     public Appearance Lantern { get; }
+    public Appearance Barrel { get; }
+    public const float BarrelRadius = 0.36f, BarrelEnd = 0.3f, BarrelLength = 1;
+
+    /// <summary>Where a coaster's barrels are put aboard: one on its side in the open hold, the rest upright against the ribs.</summary>
+    public static readonly (Vector3 At, bool Lying)[] Barrels =
+    [
+        (new(0, Level(0, true) + BarrelRadius, 1), true),
+        (Stowed(1, 5.8f), false), (Stowed(1, 4.9f), false), (Stowed(-1, 5.2f), false),
+    ];
+
+    /// <summary>Upright on the floor against the ribs, whose feet stand closer together toward the bow.</summary>
+    private static Vector3 Stowed(int side, float z) =>
+        new(side * (HalfBeam(Level(0, true), z + BarrelRadius, true) - FrameDepth - BarrelRadius), Level(0, true) + BarrelLength / 2, z);
 
     public CoasterLook(IGraphicsService graphics, RenderResource wood)
     {
@@ -47,7 +63,7 @@ internal sealed class CoasterLook
             Plain(0.86f, 0.85f, 0.80f, 0.45f), Plain(0.12f, 0.12f, 0.13f, 0.5f), Glowing(new(9, 5, 1.8f)), Wooden(0.62f, 0.45f, 0.28f, 0.85f),
             Glowing(new(5, 0.2f, 0.1f)), Glowing(new(0.1f, 4, 0.8f)),
         ];
-        Shapes ship = new();
+        Shapes ship = new(Body);
         Skins(ship);
         Decks(ship);
         Hold(ship);
@@ -61,6 +77,13 @@ internal sealed class CoasterLook
         lantern.Post(Lamp, new(0, -LanternDrop - 0.2f, 0), 0.18f, 0.07f, 0.07f);
         lantern.Post(Iron, new(0, -LanternDrop - 0.24f, 0), 0.04f, 0.09f, 0.09f);
         Lantern = graphics.CreateMeshAppearance(graphics.CreateMeshResource(lantern.Mesh(materials)));
+
+        Shapes barrel = new();
+        barrel.Post(Planks, new(0, -BarrelLength / 2, 0), BarrelLength / 2, BarrelEnd, BarrelRadius, 14);
+        barrel.Post(Planks, Vector3.Zero, BarrelLength / 2, BarrelRadius, BarrelEnd, 14);
+        barrel.Post(Iron, new(0, -0.2f, 0), 0.05f, 0.345f, 0.35f, 14);
+        barrel.Post(Iron, new(0, 0.15f, 0), 0.05f, 0.35f, 0.345f, 14);
+        Barrel = graphics.CreateMeshAppearance(graphics.CreateMeshResource(barrel.Mesh(materials)));
     }
 
     /// <summary>Half the beam of the planking's outside, or of its inside, at a height and a place along the hull.</summary>
@@ -134,9 +157,9 @@ internal sealed class CoasterLook
     }
 
     /// <summary>The deck, whole but for the hatch, seen from above and from the hold.</summary>
-    private static void Decks(Shapes ship)
+    private void Decks(Shapes ship)
     {
-        const float under = DeckHeight - 0.12f;
+        const float under = DeckHeight - DeckThickness;
         void Strip(float left, float right, float leftFore, float rightFore, float aft, float fore)
         {
             ship.Face(Deck, new(left, DeckHeight, aft), new(leftFore, DeckHeight, fore), new(rightFore, DeckHeight, fore), new(right, DeckHeight, aft));
@@ -154,18 +177,21 @@ internal sealed class CoasterLook
             }
             else Strip(-a, a, -f, f, aft, fore);
         }
+        Body.Deck(Hull, Planking, DeckHeight, DeckThickness, -Length / 2, HatchAft)
+            .Deck(Hull, Planking, DeckHeight, DeckThickness, HatchAft, HatchFore, HatchHalfWidth)
+            .Deck(Hull, Planking, DeckHeight, DeckThickness, HatchFore, Length / 2);
         float centre = (HatchAft + HatchFore) / 2, reach = (HatchFore - HatchAft) / 2, tall = (Coaming + 0.12f) / 2, at = DeckHeight + Coaming - tall;
         foreach (int side in (int[])[-1, 1])
         {
-            ship.Box(Planks, new(side * HatchHalfWidth, at, centre), new(0.06f, tall, reach + 0.3f));
-            ship.Box(Planks, new(0, at, centre + side * (reach + 0.25f)), new(HatchHalfWidth, tall, 0.06f));
+            ship.Solid(Planks, new(side * HatchHalfWidth, at, centre), new(0.06f, tall, reach + 0.3f));
+            ship.Solid(Planks, new(0, at, centre + side * (reach + 0.25f)), new(HatchHalfWidth, tall, 0.06f));
         }
         // Boards laid over part of the hatch.
         for (int board = 0; board < 4; board++)
-            ship.Box(Crates, new(0.1f * (board % 2), DeckHeight + Coaming + 0.05f, HatchAft + 0.5f + 0.62f * board), new(HatchHalfWidth + 0.1f, 0.04f, 0.29f));
+            ship.Solid(Crates, new(0.1f * (board % 2), DeckHeight + Coaming + 0.05f, HatchAft + 0.5f + 0.62f * board), new(HatchHalfWidth + 0.1f, 0.04f, 0.29f));
     }
 
-    private static void Hold(Shapes ship)
+    private void Hold(Shapes ship)
     {
         float floor = Level(0, true);
         for (float z = HoldAft + FrameSpacing / 2; z < HoldFore; z += FrameSpacing)
@@ -182,6 +208,10 @@ internal sealed class CoasterLook
                     float lean = MathF.Atan2(-along.X, along.Y);
                     ship.Box(Planks, (foot + head) / 2, new(FrameDepth / 2, along.Length() / 2 + 0.02f, FrameWidth), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, lean));
                 }
+                Vector3 In(float y, float depth) => new(side * (HalfBeam(y, z, true) - depth), y, z);
+                Vector3 thick = new(0, 0, FrameWidth);
+                (Vector3 a, Vector3 b, Vector3 c, Vector3 d) = (In(floor, 0), In(floor, FrameDepth), In(DeckHeight - DeckThickness, 0), In(DeckHeight - DeckThickness, FrameDepth));
+                Body.Convex(a - thick, a + thick, b - thick, b + thick, c - thick, c + thick, d - thick, d + thick);
             }
             float beam = HalfBeam(DeckHeight - 0.2f, z, true);
             if (z is < HatchAft or > HatchFore) ship.Box(Planks, new(0, DeckHeight - 0.2f, z), new(beam, 0.09f, FrameWidth));
@@ -190,25 +220,20 @@ internal sealed class CoasterLook
         {
             float low = HalfBeam(floor, z, true) * facing, high = HalfBeam(DeckHeight, z, true) * facing;
             ship.Face(Planks, new(-low, floor, z), new(low, floor, z), new(high, DeckHeight, z), new(-high, DeckHeight, z));
+            Vector3 thick = new(0, 0, -facing * Bulkhead);
+            (Vector3 foot, Vector3 head) = (new(low, floor, z), new(high, DeckHeight, z));
+            (Vector3 otherFoot, Vector3 otherHead) = (foot with { X = -low }, head with { X = -high });
+            Body.Convex(foot, otherFoot, head, otherHead, foot + thick, otherFoot + thick, head + thick, otherHead + thick);
         }
         // The cargo, stowed low and to both sides.
         (float X, float Z, float Size, float Turn)[] cargo =
             [(-1.3f, -6.6f, 0.55f, 0.05f), (1.2f, -6.5f, 0.6f, -0.08f), (0, -5.4f, 0.5f, 0.3f), (-0.75f, 7.2f, 0.5f, 0.1f), (0.5f, 7.7f, 0.45f, -0.2f), (-1.55f, -4.7f, 0.45f, 0)];
         foreach ((float x, float z, float size, float turn) in cargo)
-            ship.Box(Crates, new(x, floor + size, z), new(size, size, size), Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn));
-        ship.Box(Crates, new(-1.25f, floor + 1.1f + 0.4f, -6.6f), new(0.4f, 0.4f, 0.4f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.4f));
-        foreach ((int side, float z) in ((int, float)[])[(1, 5.8f), (1, 4.9f), (1, 4.0f), (-1, 5.2f)])
-        {
-            // Against the ribs, whose feet stand closer together toward the bow.
-            float x = side * (HalfBeam(floor, z + BarrelRadius, true) - FrameDepth - BarrelRadius);
-            ship.Post(Planks, new(x, floor, z), 0.5f, 0.3f, BarrelRadius, 14);
-            ship.Post(Planks, new(x, floor + 0.5f, z), 0.5f, BarrelRadius, 0.3f, 14);
-            ship.Post(Iron, new(x, floor + 0.3f, z), 0.05f, 0.345f, 0.35f, 14);
-            ship.Post(Iron, new(x, floor + 0.65f, z), 0.05f, 0.35f, 0.345f, 14);
-        }
+            ship.Solid(Crates, new(x, floor + size, z), new(size, size, size), Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn));
+        ship.Solid(Crates, new(-1.25f, floor + 1.1f + 0.4f, -6.6f), new(0.4f, 0.4f, 0.4f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.4f));
         // The ladder up to the hatch.
         foreach (int side in (int[])[-1, 1])
-            ship.Box(Planks, new(side * 0.25f, (floor + DeckHeight + 0.6f) / 2, HatchFore - 0.35f), new(0.035f, (DeckHeight + 0.6f - floor) / 2, 0.035f));
+            ship.Solid(Planks, new(side * 0.25f, (floor + DeckHeight + 0.6f) / 2, HatchFore - 0.35f), new(0.035f, (DeckHeight + 0.6f - floor) / 2, 0.035f));
         for (float y = floor + 0.3f; y < DeckHeight + 0.4f; y += 0.3f) ship.Box(Planks, new(0, y, HatchFore - 0.35f), new(0.25f, 0.02f, 0.03f));
     }
 
@@ -218,33 +243,33 @@ internal sealed class CoasterLook
         float sill = (SillHeight - DeckHeight) / 2, lintel = (RoofHeight - (SillHeight + WindowHeight)) / 2;
         foreach (int side in (int[])[-1, 1])
         {
-            ship.Box(White, new(side * HouseHalfWidth, RoofHeight - lintel, centre), new(Wall, lintel, reach));
+            ship.Solid(White, new(side * HouseHalfWidth, RoofHeight - lintel, centre), new(Wall, lintel, reach));
             // Boarded inside, up to the windows and over them.
             float lined = side * (HouseHalfWidth - Wall - Lining);
             // The port side stops at the doorway and goes on after it.
             foreach ((float from, float to) in side > 0 ? [(HouseAft, DoorAft), (DoorFore, HouseFore)] : new[] { (HouseAft, HouseFore) })
             {
-                ship.Box(White, new(side * HouseHalfWidth, DeckHeight + sill, (from + to) / 2), new(Wall, sill, (to - from) / 2));
+                ship.Solid(White, new(side * HouseHalfWidth, DeckHeight + sill, (from + to) / 2), new(Wall, sill, (to - from) / 2));
                 ship.Box(Crates, new(lined, DeckHeight + sill, (from + to) / 2), new(Lining, sill, (to - from) / 2));
             }
             ship.Box(Crates, new(lined, RoofHeight - lintel, centre), new(Lining, lintel, reach));
             foreach (float z in (float[])[HouseAft, centre, HouseFore])
-                ship.Box(White, new(side * HouseHalfWidth, (DeckHeight + RoofHeight) / 2, z), new(Wall + 0.03f, (RoofHeight - DeckHeight) / 2, 0.08f));
-            ship.Box(White, new(side * HouseHalfWidth / 3, (DeckHeight + RoofHeight) / 2, HouseFore), new(0.04f, (RoofHeight - DeckHeight) / 2, Wall));
+                ship.Solid(White, new(side * HouseHalfWidth, (DeckHeight + RoofHeight) / 2, z), new(Wall + 0.03f, (RoofHeight - DeckHeight) / 2, 0.08f));
+            ship.Solid(White, new(side * HouseHalfWidth / 3, (DeckHeight + RoofHeight) / 2, HouseFore), new(0.04f, (RoofHeight - DeckHeight) / 2, Wall));
         }
         foreach (float z in (float[])[HouseAft, HouseFore])
         {
-            ship.Box(White, new(0, DeckHeight + sill, z), new(HouseHalfWidth, sill, Wall));
-            ship.Box(White, new(0, RoofHeight - lintel, z), new(HouseHalfWidth, lintel, Wall));
+            ship.Solid(White, new(0, DeckHeight + sill, z), new(HouseHalfWidth, sill, Wall));
+            ship.Solid(White, new(0, RoofHeight - lintel, z), new(HouseHalfWidth, lintel, Wall));
             float lined = z + MathF.Sign(centre - z) * (Wall + Lining);
             ship.Box(Crates, new(0, DeckHeight + sill, lined), new(HouseHalfWidth, sill, Lining));
             ship.Box(Crates, new(0, RoofHeight - lintel, lined), new(HouseHalfWidth, lintel, Lining));
         }
         foreach (float post in (float[])[DoorAft, DoorFore])
-            ship.Box(White, new(HouseHalfWidth, (DeckHeight + RoofHeight) / 2, post), new(Wall + 0.02f, (RoofHeight - DeckHeight) / 2, 0.05f));
-        ship.Box(Paint, new(0, RoofHeight + 0.05f, centre), new(HouseHalfWidth + 0.25f, 0.06f, reach + 0.3f));
+            ship.Solid(White, new(HouseHalfWidth, (DeckHeight + RoofHeight) / 2, post), new(Wall + 0.02f, (RoofHeight - DeckHeight) / 2, 0.05f));
+        ship.Solid(Paint, new(0, RoofHeight + 0.05f, centre), new(HouseHalfWidth + 0.25f, 0.06f, reach + 0.3f));
         // The wheel and its stand.
-        ship.Box(Planks, new(0, DeckHeight + 0.5f, WheelAt + 0.14f), new(0.09f, 0.5f, 0.08f));
+        ship.Solid(Planks, new(0, DeckHeight + 0.5f, WheelAt + 0.14f), new(0.09f, 0.5f, 0.08f));
         for (int part = 0; part < WheelParts; part++)
         {
             float angle = part * MathF.Tau / WheelParts;
@@ -257,15 +282,15 @@ internal sealed class CoasterLook
         // Port is to the left of the bow: +x.
         ship.Box(Red, new(HouseHalfWidth + 0.18f, RoofHeight - 0.25f, HouseFore), new(0.06f, 0.09f, 0.09f));
         ship.Box(Green, new(-HouseHalfWidth - 0.18f, RoofHeight - 0.25f, HouseFore), new(0.06f, 0.09f, 0.09f));
-        ship.Post(Iron, new(0, RoofHeight, -11.4f), 1.7f, 0.42f, 0.36f, 18);
+        ship.SolidPost(Iron, new(0, RoofHeight, -11.4f), 1.7f, 0.42f, 0.36f, 18);
         ship.Post(Paint, new(0, RoofHeight + 1.0f, -11.4f), 0.35f, 0.41f, 0.40f, 18);
         ship.Box(Lamp, SternLight, new(0.07f, 0.09f, 0.07f));
     }
 
     private static void Gear(Shapes ship)
     {
-        ship.Post(Planks, new(0, DeckHeight, 7.9f), 8.9f, 0.16f, 0.09f);
-        ship.Box(Planks, new(0, DeckHeight + 2.1f, 4.6f), new(0.07f, 0.07f, 3.3f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.16f));
+        ship.SolidPost(Planks, new(0, DeckHeight, 7.9f), 8.9f, 0.16f, 0.09f);
+        ship.Solid(Planks, new(0, DeckHeight + 2.1f, 4.6f), new(0.07f, 0.07f, 3.3f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.16f));
         ship.Box(Lamp, MastLight, new(0.06f, 0.09f, 0.06f));
         // Stays, thin enough to show how steady an edge the sea leaves behind them.
         foreach (Vector3 foot in (Vector3[])[new(3.4f, Depth / 2, 5.5f), new(-3.4f, Depth / 2, 5.5f), new(0, Depth / 2, 14.6f), new(0, RoofHeight, -8.7f)])
@@ -274,8 +299,8 @@ internal sealed class CoasterLook
             Quaternion turn = Turned(Vector3.UnitY, Vector3.Normalize(along));
             ship.Box(Iron, (foot + head) / 2, new(0.018f, along.Length() / 2, 0.018f), turn);
         }
-        ship.Box(Iron, new(0, DeckHeight + 0.25f, 11.6f), new(0.5f, 0.25f, 0.3f));
-        foreach (int side in (int[])[-1, 1]) ship.Post(Iron, new(side * 0.6f, DeckHeight, 12.7f), 0.4f, 0.1f, 0.12f);
+        ship.Solid(Iron, new(0, DeckHeight + 0.25f, 11.6f), new(0.5f, 0.25f, 0.3f));
+        foreach (int side in (int[])[-1, 1]) ship.SolidPost(Iron, new(side * 0.6f, DeckHeight, 12.7f), 0.4f, 0.1f, 0.12f);
     }
 
     private static Quaternion Turned(Vector3 from, Vector3 to)

@@ -62,6 +62,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private ChannelBuoys? buoys;
     private Coaster[] ships = [];
     private DynamicsBody[] floating = [];
+    /// <summary>What floats, and after it what is loose aboard each ship.</summary>
+    private DynamicsBody[] read = [];
     private readonly HashSet<ulong> shown = [];
     private LookState look;
     private View view = View.Helm;
@@ -184,10 +186,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.Dynamics.BindWorldCollision(new(world, session));
         DynamicsAction[] drives = new DynamicsAction[ships.Length];
         for (int i = 0; i < ships.Length; i++) drives[i] = ships[i].Drive();
-        DynamicsStepAndReadResult stepped = engine.Dynamics.StepAndRead(new(world, seconds, 1, drives, floating));
+        DynamicsStepAndReadResult stepped = engine.Dynamics.StepAndRead(new(world, seconds, 1, drives, read));
         waterAhead = stepped.WaterAhead;
         ReadOnlySpan<DynamicsBodyFact> bodies = stepped.Bodies.Span;
-        for (int i = 0; i < ships.Length; i++) ships[i].Follow(bodies[i].Readout, seconds);
+        ReadOnlySpan<DynamicsBodyFact> cargo = bodies[floating.Length..];
+        for (int i = 0; i < ships.Length; i++) ships[i].Follow(bodies[i].Readout, cargo.Slice(i * Barrels.Count, Barrels.Count), seconds);
         stepMilliseconds[steps++ % stepMilliseconds.Length] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         buoys?.Follow();
     }
@@ -260,8 +263,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (count == 0) return;
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -Gravity, 0)));
         buoys = new(engine, world);
-        ships = Enumerable.Range(0, count).Select(index => new Coaster(engine, world, FirstShipId + (ulong)index * Coaster.Ids, BerthOf(index, Quay))).ToArray();
+        ships = Enumerable.Range(0, count).Select(index => new Coaster(engine, world, FirstShipId + (ulong)index * Coaster.Ids, shipLook, BerthOf(index, Quay))).ToArray();
         floating = [.. ships.Select(ship => ship.Body), .. buoys.Bodies];
+        read = [.. floating, .. ships.SelectMany(ship => ship.Cargo)];
         engine.Dynamics.SetWater(new DynamicsWaterRequest(world, ocean, floating) with { Oceans = new[] { ChannelBuoys.Water(ocean) } });
         throttle = 0;
     }
@@ -278,7 +282,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         foreach (Coaster ship in ships) ship.Dispose();
         ships = [];
-        floating = [];
+        floating = read = [];
         buoys?.Dispose();
         buoys = null;
         world?.Dispose();
@@ -324,6 +328,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                 x = ship.Pose.Translation.X, y = ship.Pose.Translation.Y, z = ship.Pose.Translation.Z,
                 knots = ship.Speed * KnotsPerMetre, course = float.RadiansToDegrees(ship.Course),
                 roll = float.RadiansToDegrees(ship.Roll), pitch = float.RadiansToDegrees(ship.Pitch), ship.Submerged,
+                barrels = ship.CargoAboard.Select(at => new { x = MathF.Round(at.X, 2), y = MathF.Round(at.Y, 2), z = MathF.Round(at.Z, 2) }),
             },
             waterAhead,
             eye = new { underEye.Surface, underEye.Submerged, underEye.Dry, underEye.Depth, height = lookout.Eye.Y },

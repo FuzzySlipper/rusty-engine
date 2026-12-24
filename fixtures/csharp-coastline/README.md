@@ -11,7 +11,7 @@ rusty demo coastline
 ```
 
 Click the view first: it takes the mouse, and with it the keys. J then makes
-the whole trip by itself, by the same route each time, in one shot of some five
+the whole trip by itself, by the same route each time, in one shot of some six
 minutes. By hand:
 
 | Where | Key | Does |
@@ -37,8 +37,11 @@ What to look at in the code:
   trees and grass, fills the flags and pushes the ship and what floats; all of
   it turns together as the storm passes.
 - `Timber.cs` turns a tree of the woods into a body: `RemoveCopies` takes the
-  standing one, a tapered bole falls in its place, and it floats at the draft
-  its own density gives.
+  standing one, a tapering bole with its boughs falls in its place, and it
+  floats at the draft its own density gives. A dead tree's stubs snap off as it
+  lands and lie about as bodies of their own. It meets the ship's planks where
+  they are drawn: both are bodies made of
+  [several shapes](../../docs/rope-physics.md#bodies-made-of-several-shapes).
 - `Chain.cs` and `Helm.cs` hold the ship by the weight of her chain, as an
   anchor does.
 - `Watcher.cs` walks the deck in the ship's own space, then swims and walks by

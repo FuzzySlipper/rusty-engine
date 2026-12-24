@@ -101,10 +101,23 @@ internal sealed class Woodland : IDisposable
 internal sealed class SnagLook
 {
     internal const float Height = 13, FootRadius = 0.34f, TopRadius = 0.13f;
-    private const int Sides = 14, Rings = 16, Stubs = 13;
+    private const float StubFoot = 0.055f, StubTip = 0.022f;
+    private const int Sides = 14, Rings = 16, StubCount = 13;
     private const float BarkRoughness = 0.9f, BarkRepeats = 2, Wobble = 0.05f;
 
     internal Appearance Look { get; }
+    /// <summary>The trunk once its stubs have snapped off.</summary>
+    internal Appearance Bare { get; }
+    /// <summary>A stub by itself, a metre long about its middle, its thick end below.</summary>
+    internal Appearance Stick { get; }
+
+    /// <summary>What is left of its boughs: each from the middle of the trunk out to where it broke off.</summary>
+    internal static readonly Limb[] Stubs = Enumerable.Range(0, StubCount).Select(stub =>
+    {
+        float up = 0.24f + 0.72f * stub / StubCount, turn = stub * 2.4f, reach = 0.35f + 0.55f * MathF.Abs(MathF.Sin(stub * 5.1f));
+        Vector3 out_ = new(MathF.Sin(turn), 0.28f, MathF.Cos(turn)), from = new(0, up * Height, 0);
+        return new Limb(from, from + out_ * (float.Lerp(FootRadius, TopRadius, up) + reach) + Vector3.UnitY * 0.06f, StubTip);
+    }).ToArray();
 
     internal SnagLook(IGraphicsService graphics)
     {
@@ -113,23 +126,23 @@ internal sealed class SnagLook
             graphics.OpenResource(new RenderResourceRequest(file, TextureFilter.Linear, TextureWrap.Repeat) with { ColorSpace = space }).Handle;
         Material bark = graphics.CreateMaterial(new MaterialRequest(Color.FromSrgb(0.92f, 0.90f, 0.86f), Bark("pine-bark.png", TextureColorSpace.Srgb), BarkRoughness, white, Vector3.Zero, 0, false)
             with { NormalMap = Bark("pine-bark-normal.png", TextureColorSpace.Linear), NormalScale = 1 });
-        Tubes tubes = new();
         Vector3[] trunk = Enumerable.Range(0, Rings + 1).Select(ring =>
         {
             float up = ring / (float)Rings;
             return new Vector3(Wobble * MathF.Sin(up * 9), up * Height, Wobble * MathF.Cos(up * 7) - Wobble);
         }).ToArray();
-        tubes.Add(trunk, up => float.Lerp(FootRadius, TopRadius, up), Sides, BarkRepeats);
-        for (int stub = 0; stub < Stubs; stub++)
-        {
-            float up = 0.24f + 0.72f * stub / Stubs, turn = stub * 2.4f, reach = 0.35f + 0.55f * MathF.Abs(MathF.Sin(stub * 5.1f));
-            Vector3 out_ = new(MathF.Sin(turn), 0.28f, MathF.Cos(turn)), from = new(0, up * Height, 0);
-            float radius = float.Lerp(FootRadius, TopRadius, up);
-            tubes.Add([from, from + out_ * (radius + reach * 0.5f), from + out_ * (radius + reach) + Vector3.UnitY * 0.06f], along => float.Lerp(0.055f, 0.022f, along), 7, 1);
-        }
-        Look = graphics.CreateMeshAppearance(graphics.CreateMeshResource(tubes.Mesh(bark)));
+        Appearance Of(Tubes tubes) => graphics.CreateMeshAppearance(graphics.CreateMeshResource(tubes.Mesh(bark)));
+        Tubes whole = new(), bare = new(), stick = new();
+        foreach (Tubes tubes in (Tubes[])[whole, bare]) tubes.Add(trunk, up => float.Lerp(FootRadius, TopRadius, up), Sides, BarkRepeats);
+        foreach (Limb stub in Stubs)
+            whole.Add([stub.From, Vector3.Lerp(stub.From, stub.To, 0.6f) - Vector3.UnitY * 0.03f, stub.To], along => float.Lerp(StubFoot, StubTip, along), 7, 1);
+        stick.Add([Vector3.UnitY * -0.5f, Vector3.Zero, Vector3.UnitY * 0.5f], along => float.Lerp(StubFoot, StubTip, along), 7, 1);
+        (Look, Bare, Stick) = (Of(whole), Of(bare), Of(stick));
     }
 }
+
+/// <summary>A bough, or what is left of one, in metres from the foot of its tree.</summary>
+internal readonly record struct Limb(Vector3 From, Vector3 To, float Radius);
 
 /// <summary>Round limbs along lines, closed at their ends.</summary>
 internal sealed class Tubes

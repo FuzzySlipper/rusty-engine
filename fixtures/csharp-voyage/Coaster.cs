@@ -12,36 +12,44 @@ internal readonly record struct Berth(Vector2 Place, float Course);
 /// </summary>
 internal sealed class Coaster : IDisposable
 {
-    /// <summary>Ids for each ship: its hull, and the lantern in its hold.</summary>
-    public const ulong Ids = 2;
+    /// <summary>Ids for each ship: its hull, the lantern in its hold, and the barrels.</summary>
+    public static readonly ulong Ids = 2 + (ulong)Barrels.Count;
     private const float MassHeight = 1.9f, RollGyration = 0.38f, PitchGyration = 0.25f;
     private const int Along = 12, Up = 2, Across = 3;
     private const float Thrust = 62_000, AsternShare = 0.5f, ThrottlePerSecond = 0.35f, RudderPerSecond = 0.9f;
     /// <summary>The rudder's turning moment for each metre a second squared of water past it, and from the screw's wash.</summary>
     private const float RudderMoment = 52_000, WashMoment = 420_000;
+    private const float Friction = 0.5f;
     private const float CourseGain = 1.6f, CourseDamping = 7;
     private static readonly HullDisplacement Laden = CoasterLook.Hull.At(CoasterLook.Draft);
     private static readonly float Mass = DynamicsOceanEntry.SeaWaterDensity * Laden.Volume;
 
     private readonly IEngineContext engine;
     private readonly ulong firstId;
+    private readonly Barrels barrels;
     private Vector2 lanternSwing, lanternSpeed;
     private Vector3 lastVelocity;
 
-    public Coaster(IEngineContext engine, DynamicsWorld world, ulong firstId, Berth berth)
+    public Coaster(IEngineContext engine, DynamicsWorld world, ulong firstId, CoasterLook look, Berth berth)
     {
         this.engine = engine;
         this.firstId = firstId;
         float roll = Mass * Squared(RollGyration * CoasterLook.Beam), pitch = Mass * Squared(PitchGyration * CoasterLook.Length);
         DynamicsMassPolicy laden = new(DynamicsMassPolicyKind.Explicit, new DynamicsExplicitMassProperties(
             Laden.Center with { Y = MassHeight - CoasterLook.Depth / 2 }, new Vector3(pitch, pitch, roll), Quaternion.Identity));
-        Body = engine.Dynamics.CreateBody(new DynamicsCreateBodyRequest(world, new DynamicsBodyConfig(At(berth), CoasterLook.Hull.HalfExtents, Mass, laden, default, GravityScale: 1)));
+        Body = engine.Dynamics.CreateBody(world, At(berth), look.Body, new DynamicsBodyProperties(Mass, laden, default, default, default,
+            0, 0, 1, Friction, 0, uint.MaxValue, uint.MaxValue, true, false, false));
         engine.Dynamics.SetHull(Body, CoasterLook.Hull.Cells(Along, Up, Across), DynamicsHullDrag.Ship);
         engine.Ocean.SetDryVolumes(firstId, CoasterLook.Hull.Inside(CoasterLook.Planking));
         Pose = At(berth);
+        barrels = new(engine, world, firstId + 2, Pose);
     }
 
     public DynamicsBody Body { get; }
+    /// <summary>What is loose aboard, for the world to read with her.</summary>
+    public IEnumerable<DynamicsBody> Cargo => barrels.Bodies;
+    /// <summary>Each barrel's place in the ship.</summary>
+    public IEnumerable<Vector3> CargoAboard => barrels.Aboard(Pose);
     public Transform Pose { get; private set; }
     public Vector3 Velocity { get; private set; }
     public Vector3 Turning { get; private set; }
@@ -58,6 +66,8 @@ internal sealed class Coaster : IDisposable
     public float Pitch => MathF.Asin(float.Clamp(Bow.Y, -1, 1));
 
     public Vector3 Aboard(Vector3 local) => Pose.Translation + Vector3.Transform(local, Pose.Rotation);
+    /// <summary>A place in the world as the ship has it.</summary>
+    public Vector3 Within(Vector3 place) => Vector3.Transform(place - Pose.Translation, Quaternion.Conjugate(Pose.Rotation));
 
     /// <summary>Moves the telegraph and the rudder toward where the hands on them want them.</summary>
     public void Handle(float throttle, float rudder, float seconds)
@@ -83,8 +93,9 @@ internal sealed class Coaster : IDisposable
         return new(Body, Bow * push * bite, Vector3.UnitY * moment * bite, default, default, true);
     }
 
-    public void Follow(DynamicsReadout readout, float seconds)
+    public void Follow(DynamicsReadout readout, ReadOnlySpan<DynamicsBodyFact> cargo, float seconds)
     {
+        barrels.Follow(cargo);
         Pose = readout.Transform;
         Velocity = readout.LinearVelocity;
         Turning = readout.AngularVelocity;
@@ -99,11 +110,13 @@ internal sealed class Coaster : IDisposable
         engine.Dynamics.Reset(new(Body, at, bow * speed, default, false));
         (Pose, Velocity, Turning, Rudder) = (at, bow * speed, default, 0);
         (lanternSwing, lanternSpeed, lastVelocity) = (default, default, Velocity);
+        barrels.Stow(Pose, Velocity);
     }
 
-    /// <summary>The ship, and the lantern hanging plumb in its hold.</summary>
+    /// <summary>The ship, what rolls about in its hold, and the lantern hanging plumb there.</summary>
     public IEnumerable<AppearanceFact> Facts(CoasterLook look)
     {
+        foreach (AppearanceFact barrel in barrels.Facts(look.Barrel)) yield return barrel;
         yield return new(firstId, false, 0, Pose, look.Ship, true, RenderLayer.Scene, ShadowCasting.Cast);
         Transform hung = new(Aboard(CoasterLook.LanternHook), LanternTurn(), Vector3.One);
         yield return new(firstId + 1, false, 0, hung, look.Lantern, true, RenderLayer.Scene, ShadowCasting.None);
@@ -114,6 +127,7 @@ internal sealed class Coaster : IDisposable
     public void Dispose()
     {
         engine.Ocean.SetDryVolumes(firstId);
+        barrels.Dispose();
         Body.Dispose();
     }
 

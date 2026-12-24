@@ -16,9 +16,15 @@ internal sealed class Journey(Product trip)
     internal static readonly Berth Start = new(new(-318, -640), 0.72f);
     internal const float StartSpeed = 4.4f, StartDay = 0.35f, StartStorm = 1, LowSun = 0.84f;
     internal static readonly Vector2 StormWind = Vector2.Normalize(new(0.6f, 0.8f)) * 17, LandWind = Vector2.Normalize(new(-0.5f, -0.87f)) * 10;
-    internal static readonly Vector2 Anchorage = new(-3, 90);
+    /// <summary>Water enough under her all round her chain, blown in or out.</summary>
+    internal static readonly Vector2 Anchorage = new(-3, 78);
     internal static readonly Vector2[] Track = [new(-128, -418), new(-66, -250), new(-22, -70), Anchorage];
     private static readonly Vector2 AxeStands = new(1.5f, 134), Strand = new(6, 121.5f);
+    /// <summary>
+    /// Which way the snag is pushed: aslant to the water. It rolls about its thin end and comes to rest with its
+    /// thick end down the slope, so felled along the shore it would only turn and stay on the beach.
+    /// </summary>
+    private static readonly Vector2 Seaward = new(0.64f, -0.77f);
     private const float LongestDrift = 90, DiveClear = 11;
 
     private IEnumerator<string>? steps;
@@ -87,7 +93,7 @@ internal sealed class Journey(Product trip)
         const string tree = "a tree for the sea";
         foreach (string leg in Until(() => Eyes.WalkTo(AxeStands, 0.8f, 0, trip.Ocean, seconds), 30, tree, () => Look(Land.Point(Foot(Land.Snags[0]), 5), 1.2f))) yield return leg;
         foreach (string leg in For(1.6f, tree, () => Look(Land.Point(Foot(Land.Snags[0]), 4), 1))) yield return leg;
-        trip.Fell(Foot(Land.Snags[0]), 1, new(1, -0.12f));
+        trip.Fell(Foot(Land.Snags[0]), 1, Seaward);
         foreach (string leg in Until(() => trip.Timber.Last is { Water.SubmergedFraction: > 0.4f }, 25, tree, () => { WatchLog(0.9f); Stand(); })) yield return leg;
         // Down after it to the water's edge, to see where it goes.
         const string adrift = "adrift";

@@ -61,6 +61,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private DynamicsWorld world = null!;
     private Banner[] flags = [];
     private DynamicsBody[] floating = [];
+    /// <summary>What floats, and after it what is loose in the hold.</summary>
+    private DynamicsBody[] read = [];
     /// <summary>A tree cut through, the way it was pushed, and the seconds it still stands.</summary>
     private (Appearance Look, Bole Bole, VegetationCopy Tree, Vector2 Toward, float Stands)? cut;
     private Vector2? walksTo;
@@ -123,8 +125,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     internal Helm Helm { get; private set; } = null!;
     internal Timber Timber { get; private set; } = null!;
 
-    /// <summary>Whether what was felled last lies against something that floats: the ship.</summary>
-    internal bool LogMeetsHull => Timber.Last is { FirstContact: { Present: true, Environment: false } };
+    /// <summary>Whether what was felled last touches something that floats, and lies against the ship.</summary>
+    internal bool LogMeetsHull => Timber.Last is { FirstContact: { Present: true, Environment: false } } && Timber.LastLies(9).Any(place =>
+    {
+        const float by = 0.7f;
+        Vector3 at = Vector3.Abs(Ship.Within(place));
+        return at.X < CoasterLook.Beam / 2 + by && at.Z < CoasterLook.Length / 2 + by;
+    });
 
     /// <summary>How deep the water is at a place.</summary>
     internal float Depth(Vector3 at) => engine.Ocean.Sample(Ocean, at).Depth;
@@ -199,10 +206,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Vector2 wind = Weather.Wind;
         foreach (Banner flag in flags) flag.Blow(wind);
         DynamicsAction[] drives = [Ship.Drive(), Helm.Blow(wind), Helm.Hold(), .. Timber.Blow(wind)];
-        ReadOnlySpan<DynamicsBodyFact> bodies = engine.Dynamics.StepAndRead(new(world, seconds, 1, drives, floating)).Bodies.Span;
-        Ship.Follow(bodies[0].Readout, seconds);
+        ReadOnlySpan<DynamicsBodyFact> bodies = engine.Dynamics.StepAndRead(new(world, seconds, 1, drives, read)).Bodies.Span;
+        Ship.Follow(bodies[0].Readout, bodies[floating.Length..], seconds);
         shipContacts = bodies[0].Readout.ContactCount;
-        Timber.Follow(bodies[1..]);
+        if (Timber.Follow(bodies[1..floating.Length])) Float();
         stepMilliseconds[steps++ % stepMilliseconds.Length] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
 
@@ -286,10 +293,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void PutToSea()
     {
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -Gravity, 0)));
-        Ship = new(engine, world, ShipId, Journey.Start);
+        Ship = new(engine, world, ShipId, shipLook, Journey.Start);
         Ship.PutAt(Journey.Start, Journey.StartSpeed);
         Helm = new(Ship);
-        Timber = new(engine, world);
+        Timber = new(engine, world, woods.Snag);
         Fly(!off.Contains(Feature.Flags));
         (throttle, wheel) = (1, true);
         Float();
@@ -305,6 +312,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void Float()
     {
         floating = [Ship.Body, .. Timber.Bodies];
+        read = [.. floating, .. Ship.Cargo];
         engine.Dynamics.SetWater(new DynamicsWaterRequest(world, Ocean, floating) with
         {
             Oceans = new[] { new DynamicsOceanEntry(Ocean) { LinearDrag = Timber.WaterDrag, AngularDrag = Timber.WaterSpinDrag } },
@@ -399,7 +407,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return JsonSerializer.Serialize(new
         {
             leg = journey.Leg, seconds = MathF.Round(journey.Seconds, 2), eye = Spot(Watcher.Eye), looks = Spot(Watcher.Forward), aboard = Watcher.Aboard, stands = Watcher.Stands, moves = Watcher.Moves.ToString(), Watcher.Grounded,
-            ship = new { at = Spot(Ship.Pose.Translation), Ship.Speed, course = float.RadiansToDegrees(Ship.Course), roll = float.RadiansToDegrees(Ship.Roll), pitch = float.RadiansToDegrees(Ship.Pitch), Helm.Anchored, contacts = shipContacts },
+            ship = new { at = Spot(Ship.Pose.Translation), Ship.Speed, course = float.RadiansToDegrees(Ship.Course), roll = float.RadiansToDegrees(Ship.Roll), pitch = float.RadiansToDegrees(Ship.Pitch), Helm.Anchored, contacts = shipContacts, barrels = Ship.CargoAboard.Select(Spot) },
             log = Timber.Last is { } log ? new
             {
                 at = Spot(log.Transform.Translation), speed = log.LinearVelocity.Length(), log.Water.SubmergedFraction, contacts = log.ContactCount, meetsHull = LogMeetsHull,

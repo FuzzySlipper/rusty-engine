@@ -10,7 +10,9 @@ namespace CsharpCoastline;
 /// </summary>
 internal sealed class Helm(Coaster ship)
 {
-    private const float Reached = 40, SlowWithin = 95, DeadSlow = 0.12f, Astern = -0.55f, Stopped = 0.35f;
+    private const float Reached = 40, Stopped = 0.35f;
+    /// <summary>How hard she is sure to slow, in metres a second each second, and what of the engine a metre a second too fast or too slow asks for.</summary>
+    private const float Slowing = 0.1f, Answer = 0.8f;
     /// <summary>The chain let out for each metre from the hawse down to the bottom, and what a metre of it weighs in the water, in newtons.</summary>
     private const float Scope = 2.9f, ChainWeight = 130;
     private const float AirDensity = 1.225f, SideArea = 105, EndArea = 34, AreaCentre = -2.5f;
@@ -27,7 +29,7 @@ internal sealed class Helm(Coaster ship)
 
     internal void Sail(float ahead, params Vector2[] through) => (marks, next, throttle) = (through, 0, ahead);
 
-    /// <summary>The last mark is the anchorage: she slows for it, goes astern over it, and lets go once she has all but stopped.</summary>
+    /// <summary>The last mark is the anchorage: she comes in no faster than she can stop from, and lets go once she lies all but still over it.</summary>
     internal void Steer(float seconds)
     {
         if (Anchored || marks.Length == 0)
@@ -39,7 +41,8 @@ internal sealed class Helm(Coaster ship)
         bool last = next == marks.Length - 1;
         if (!last && way.Length() < Reached) next++;
         bool past = last && Vector2.Dot(way, new(ship.Bow.X, ship.Bow.Z)) < 1.5f;
-        float ahead = past ? Astern : last && way.Length() < SlowWithin ? DeadSlow : throttle;
+        float safe = past ? 0 : MathF.Sqrt(2 * Slowing * way.Length());
+        float ahead = last ? float.Clamp((safe - ship.Speed) * Answer, -1, throttle) : throttle;
         ship.Steer(past ? ship.Course : MathF.Atan2(way.X, way.Y), ahead, seconds);
         if (past && ship.Speed < Stopped) LetGo();
     }
