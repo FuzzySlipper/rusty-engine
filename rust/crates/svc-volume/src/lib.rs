@@ -462,7 +462,14 @@ impl VoxelChunk {
 
     /// `true` if every cell is [`VoxelValue::Empty`].
     pub fn is_empty(&self) -> bool {
-        self.cells.all_empty()
+        self.cells.all_empty(self.count())
+    }
+
+    /// How many cells are solid.
+    pub fn solid_count(&self) -> usize {
+        let runs = self.cells.row(0, self.count()).runs();
+        let solid = runs.filter(|(value, _)| value.is_solid());
+        solid.map(|(_, length)| length).sum()
     }
 
     /// Whether `other` holds the same voxels, densities and crossings, on
@@ -505,6 +512,7 @@ mod tests {
         assert_eq!(c.get(l(1, 2, 3)), Some(VoxelValue::EMPTY));
         assert_eq!(c.set(l(1, 2, 3), VoxelValue::solid_raw(5)), Ok(true));
         assert_eq!(c.get(l(1, 2, 3)), Some(VoxelValue::solid_raw(5)));
+        assert_eq!(c.solid_count(), 1);
         // Out of bounds:
         assert_eq!(c.get(l(4, 0, 0)), None);
         assert_eq!(

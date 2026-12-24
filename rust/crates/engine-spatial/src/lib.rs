@@ -710,7 +710,7 @@ impl VoxelCollisionScene {
         let mut solid_voxel_count = 0usize;
         let mut chunk_accounts = BTreeMap::new();
         for (coordinate, chunk) in voxel_world.resident_chunks() {
-            let count = chunk_account(chunk);
+            let count = chunk.solid_count();
             solid_voxel_count += count;
             chunk_accounts.insert(coordinate, count);
         }
@@ -1779,7 +1779,7 @@ impl VoxelCollisionScene {
                 let Some(chunk) = chunk.or_else(|| self.voxel_world.get(coordinate)) else {
                     return;
                 };
-                chunk_account(chunk)
+                chunk.solid_count()
             }
         };
         if present {
@@ -2549,11 +2549,6 @@ pub(crate) fn coarse_reach(
             })
         })
         .collect()
-}
-
-/// A chunk's share of the solid voxel count.
-fn chunk_account(chunk: &VoxelChunk) -> usize {
-    chunk.iter().filter(|(_, value)| value.is_solid()).count()
 }
 
 fn material_voxel_at(

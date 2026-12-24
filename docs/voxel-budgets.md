@@ -225,9 +225,18 @@ cargo test --release -p csharp-engine-services --lib world_origin_rebase_cost --
 
 A cell's value is six bytes: material, solid tag and 15 state bits. A chunk
 whose cells are all alike keeps that value once. One with up to 256 different
-values keeps those and a byte a cell, 4 KB in 16³ cells and 32 KB in 32³. Only a
-chunk with more values keeps all six bytes of each cell. Optional C# state input
-adds 16,384 bytes per 16³ chunk during admission.
+values, air among them, keeps each once and says for every cell which it has:
+
+| Values in the chunk | Bits a cell | 16³ cells | 32³ cells |
+| --- | ---: | ---: | ---: |
+| 2 | 1 | 0.5 KB | 4 KB |
+| 3 to 4 | 2 | 1 KB | 8 KB |
+| 5 to 16 | 4 | 2 KB | 16 KB |
+| 17 to 256 | 8 | 4 KB | 32 KB |
+
+Only a chunk with more values keeps all six bytes of each cell. Edits widen a
+chunk's cells as it gets more values, and do not narrow them again. Optional C#
+state input adds 16,384 bytes per 16³ chunk during admission.
 
 Mesh cost depends on the surface, not the solid count. A solid 16³ chunk makes
 six quads; a checker chunk makes 12,288. The stateful sample makes 1,536 quads,

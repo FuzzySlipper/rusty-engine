@@ -1,12 +1,16 @@
-//! How a chunk holds its cells' values: one value for all of them, or a byte
-//! a cell that names one of up to 256 values. Most chunks of a landscape are
-//! ground of one stuff or hold a handful of materials, so a cell written out
-//! whole, six bytes, is kept only where a chunk has more values than that.
+//! How a chunk holds its cells' values: one value for all of them, or each
+//! value once and for each cell the name of its own, in as few bits as name
+//! them all. Most chunks of a landscape are ground of one stuff or hold a
+//! handful of materials, so a cell written out whole, six bytes, is kept only
+//! where a chunk has more values than a byte can name.
 
 use core_voxel::VoxelValue;
 
 /// The values a byte can name.
 const NAMED: usize = 256;
+
+/// The names a chunk has at least when some are given to other values.
+const ROOMY: usize = 16;
 
 /// A chunk's values in storage order.
 #[derive(Debug, Clone)]
@@ -15,9 +19,106 @@ pub(crate) enum Cells {
     Named {
         /// Each value once, though a cell need not still hold it.
         values: Vec<VoxelValue>,
-        cells: Box<[u8]>,
+        names: Names,
     },
     Whole(Box<[VoxelValue]>),
+}
+
+/// The names of cells in a row, of 1, 2, 4 or 8 bits each, from the lowest
+/// bits of each word. What is left of the last word is 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Names {
+    width: Width,
+    words: Box<[u64]>,
+}
+
+/// How many bits a name has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Width {
+    /// Their number as a power of two.
+    power: u8,
+    /// The bits themselves.
+    mask: u8,
+    /// The lowest bit of every name in a word.
+    lowest: u64,
+}
+
+impl Width {
+    const ALL: [Self; 4] = [Self::new(0), Self::new(1), Self::new(2), Self::new(3)];
+    const BYTE: Self = Self::ALL[3];
+
+    const fn new(power: u8) -> Self {
+        let mask = u8::MAX >> (8 - (1 << power));
+        Self {
+            power,
+            mask,
+            lowest: u64::MAX / mask as u64,
+        }
+    }
+
+    /// The least that names `values` values, of which there are at most
+    /// [`NAMED`].
+    fn of(values: usize) -> Self {
+        let fits = |width: &Self| values <= width.named();
+        Self::ALL.into_iter().find(fits).unwrap_or(Self::BYTE)
+    }
+
+    /// How many values it can name.
+    fn named(self) -> usize {
+        usize::from(self.mask) + 1
+    }
+
+    /// The word and the bit in it where a cell's name starts.
+    #[inline]
+    fn place(self, cell: usize) -> (usize, usize) {
+        let bit = cell << self.power;
+        (bit / 64, bit % 64)
+    }
+
+    #[inline]
+    fn name(self, words: &[u64], cell: usize) -> usize {
+        let (word, bit) = self.place(cell);
+        usize::from((words[word] >> bit) as u8 & self.mask)
+    }
+}
+
+impl Names {
+    fn new(width: Width, count: usize) -> Self {
+        Self {
+            width,
+            words: vec![0; (count << width.power).div_ceil(64)].into_boxed_slice(),
+        }
+    }
+
+    /// Of cells that have `names`.
+    fn of(width: Width, mut names: Vec<u8>) -> Self {
+        names.resize(names.len().next_multiple_of(64 >> width.power), 0);
+        // Two bytes become one, until its bits are all taken.
+        for power in width.power..Width::BYTE.power {
+            let pairs = names.as_chunks().0.iter().map(|pair| {
+                let pair = u16::from_le_bytes(*pair);
+                (pair | pair >> (8 - (1 << power))) as u8
+            });
+            names = pairs.collect();
+        }
+        let words = names.as_chunks().0.iter();
+        Self {
+            width,
+            words: words.map(|names| u64::from_le_bytes(*names)).collect(),
+        }
+    }
+
+    #[inline]
+    fn at(&self, cell: usize) -> usize {
+        self.width.name(&self.words, cell)
+    }
+
+    #[inline]
+    fn put(&mut self, cell: usize, name: u8) {
+        let (word, bit) = self.width.place(cell);
+        let word = &mut self.words[word];
+        *word = *word & !(u64::from(self.width.mask) << bit) | u64::from(name) << bit;
+    }
 }
 
 impl Cells {
@@ -29,28 +130,29 @@ impl Cells {
             return Self::One(*first);
         };
         let mut values = vec![*first];
-        let mut named = vec![0_u8; cells.len()].into_boxed_slice();
+        let mut names = vec![0_u8; cells.len()];
         // The values named last, by what they encode as: a chunk of many
         // mixed materials is not searched for in full at every cell.
         let mut recent = [(*first, 0_u8); 64];
-        let mut last = (*first, 0_u8);
-        for (cell, value) in named[other..].iter_mut().zip(&cells[other..]) {
-            if last.0 != *value {
+        let (mut last, mut name) = (*first, 0);
+        for (cell, value) in names[other..].iter_mut().zip(&cells[other..]) {
+            if last != *value {
+                last = *value;
                 let at = (value.to_encoded().wrapping_mul(0x9e37_79b1) >> 26) as usize;
                 if recent[at].0 != *value {
-                    let Some(name) = name_of(&mut values, *value) else {
+                    let Some(name) = name_of(&mut values, *value, NAMED) else {
                         return Self::Whole(cells.into());
                     };
                     recent[at] = (*value, name);
                 }
-                last = recent[at];
+                name = recent[at].1;
             }
-            *cell = last.1;
+            *cell = name;
         }
         values.shrink_to_fit();
         Self::Named {
+            names: Names::of(Width::of(values.len()), names),
             values,
-            cells: named,
         }
     }
 
@@ -58,7 +160,7 @@ impl Cells {
     pub fn at(&self, index: usize) -> VoxelValue {
         match self {
             Self::One(value) => *value,
-            Self::Named { values, cells } => values[usize::from(cells[index])],
+            Self::Named { values, names } => values[names.at(index)],
             Self::Whole(cells) => cells[index],
         }
     }
@@ -73,32 +175,20 @@ impl Cells {
         if let Self::One(one) = self {
             *self = Self::Named {
                 values: vec![*one],
-                cells: vec![0; count].into_boxed_slice(),
+                names: Names::new(Width::of(2), count),
             };
         }
-        if let Self::Named { values, cells } = self {
-            let name = name_of(values, value).or_else(|| {
-                // All are taken: by cells, or by values no cell holds now.
-                let mut held = [false; NAMED];
-                for cell in &cells[..] {
-                    held[usize::from(*cell)] = true;
-                }
-                let free = held.iter().position(|held| !held)?;
-                values[free] = value;
-                Some(free as u8)
+        if let Self::Named { values, names } = self {
+            let name = name_of(values, value, names.width.named()).or_else(|| {
+                name_anew(values, names, count);
+                name_of(values, value, names.width.named())
             });
             match name {
-                Some(name) => cells[index] = name,
-                None => {
-                    let mut whole: Box<[VoxelValue]> = cells
-                        .iter()
-                        .map(|name| values[usize::from(*name)])
-                        .collect();
-                    whole[index] = value;
-                    *self = Self::Whole(whole);
-                }
+                Some(name) => names.put(index, name),
+                None => *self = Self::Whole((0..count).map(|cell| self.at(cell)).collect()),
             }
-        } else if let Self::Whole(cells) = self {
+        }
+        if let Self::Whole(cells) = self {
             cells[index] = value;
         }
         was
@@ -109,23 +199,20 @@ impl Cells {
     pub fn row(&self, first: usize, count: usize) -> CellRow<'_> {
         CellRow(match self {
             Self::One(value) => Row::One(*value, count),
-            Self::Named { values, cells } => Row::Named(values, &cells[first..first + count]),
+            Self::Named { values, names } => Row::Named(NamedRow {
+                values,
+                words: &names.words,
+                width: names.width,
+                first: first as u32,
+                count: count as u32,
+            }),
             Self::Whole(cells) => Row::Whole(&cells[first..first + count]),
         })
     }
 
-    pub fn all_empty(&self) -> bool {
-        match self {
-            Self::One(value) => value.is_empty(),
-            Self::Named { values, cells } => {
-                let mut solid = [false; NAMED];
-                for (solid, value) in solid.iter_mut().zip(values) {
-                    *solid = value.is_solid();
-                }
-                !cells.iter().any(|name| solid[usize::from(*name)])
-            }
-            Self::Whole(cells) => cells.iter().all(|value| value.is_empty()),
-        }
+    /// Whether all of its `count` cells are empty.
+    pub fn all_empty(&self, count: usize) -> bool {
+        self.row(0, count).runs().all(|(value, _)| value.is_empty())
     }
 
     /// Whether `count` cells hold the same values here and in `other`,
@@ -134,27 +221,54 @@ impl Cells {
         match (self, other) {
             (Self::One(one), Self::One(other)) => one == other,
             (
-                Self::Named { values, cells },
+                Self::Named { values, names },
                 Self::Named {
                     values: other_values,
-                    cells: other_cells,
+                    names: other_names,
                 },
-            ) if values == other_values => cells == other_cells,
+            ) if values == other_values => names == other_names,
             _ => (0..count).all(|index| self.at(index) == other.at(index)),
         }
     }
 }
 
-/// The name of `value` among `values`, which it joins while there is a name
-/// left.
-fn name_of(values: &mut Vec<VoxelValue>, value: VoxelValue) -> Option<u8> {
+/// The name of `value` among `values`, which it joins unless there are `most`.
+fn name_of(values: &mut Vec<VoxelValue>, value: VoxelValue, most: usize) -> Option<u8> {
     let name = values.iter().position(|held| *held == value).or_else(|| {
-        (values.len() < NAMED).then(|| {
+        (values.len() < most).then(|| {
             values.push(value);
             values.len() - 1
         })
     })?;
     Some(name as u8)
+}
+
+/// Make room for another value where every name is taken: by cells, or by
+/// values none of the `count` cells holds now. Names get wider unless that
+/// leaves room for a good few more values: a cell whose value changes with
+/// every edit must not have the chunk read each time. With names of a byte
+/// there may be no room.
+fn name_anew(values: &mut Vec<VoxelValue>, names: &mut Names, count: usize) {
+    let mut held = [false; NAMED];
+    let mut anew: Vec<_> = (0..count).map(|cell| names.at(cell) as u8).collect();
+    for name in &anew {
+        held[usize::from(*name)] = true;
+    }
+    let mut renamed = [0; NAMED];
+    let mut kept = Vec::with_capacity(names.width.named());
+    for (name, value) in values.iter().enumerate() {
+        renamed[name] = kept.len() as u8;
+        if held[name] {
+            kept.push(*value);
+        }
+    }
+    for name in &mut anew {
+        *name = renamed[usize::from(*name)];
+    }
+    let named = names.width.named();
+    let roomy = named >= ROOMY && kept.len() <= named / 2;
+    let width = Width::of(if roomy { named } else { NAMED.min(2 * named) });
+    (*values, *names) = (kept, Names::of(width, anew));
 }
 
 /// Voxels side by side along x ([`crate::VoxelChunk::row`]).
@@ -164,8 +278,19 @@ pub struct CellRow<'a>(Row<'a>);
 #[derive(Clone, Copy)]
 enum Row<'a> {
     One(VoxelValue, usize),
-    Named(&'a [VoxelValue], &'a [u8]),
+    Named(NamedRow<'a>),
     Whole(&'a [VoxelValue]),
+}
+
+#[derive(Clone, Copy)]
+struct NamedRow<'a> {
+    values: &'a [VoxelValue],
+    /// The whole chunk's names.
+    words: &'a [u64],
+    width: Width,
+    /// The row's first cell in the chunk.
+    first: u32,
+    count: u32,
 }
 
 impl<'a> CellRow<'a> {
@@ -179,7 +304,7 @@ impl<'a> CellRow<'a> {
     pub fn len(self) -> usize {
         match self.0 {
             Row::One(_, count) => count,
-            Row::Named(_, cells) => cells.len(),
+            Row::Named(row) => row.count as usize,
             Row::Whole(cells) => cells.len(),
         }
     }
@@ -189,7 +314,10 @@ impl<'a> CellRow<'a> {
     pub fn at(self, x: usize) -> VoxelValue {
         match self.0 {
             Row::One(value, _) => value,
-            Row::Named(values, cells) => values[usize::from(cells[x])],
+            Row::Named(row) => {
+                debug_assert!(x < row.count as usize);
+                row.values[row.width.name(row.words, row.first as usize + x)]
+            }
             Row::Whole(cells) => cells[x],
         }
     }
@@ -199,7 +327,14 @@ impl<'a> CellRow<'a> {
     pub fn columns(self, xs: std::ops::Range<usize>) -> Self {
         Self(match self.0 {
             Row::One(value, _) => Row::One(value, xs.len()),
-            Row::Named(values, cells) => Row::Named(values, &cells[xs]),
+            Row::Named(row) => {
+                assert!(xs.start <= xs.end && xs.end <= row.count as usize);
+                Row::Named(NamedRow {
+                    first: row.first + xs.start as u32,
+                    count: xs.len() as u32,
+                    ..row
+                })
+            }
             Row::Whole(cells) => Row::Whole(&cells[xs]),
         })
     }
@@ -212,24 +347,99 @@ impl<'a> CellRow<'a> {
     /// long. Two runs beside each other differ.
     #[inline]
     pub fn runs(self) -> impl Iterator<Item = (VoxelValue, usize)> + 'a {
-        let mut start = 0;
-        std::iter::from_fn(move || {
-            if start >= self.len() {
-                return None;
+        match self.0 {
+            Row::One(value, count) => Runs::One(value, count),
+            // Most rows a mesher takes from a chunk's neighbours are.
+            Row::Named(row) if row.count == 1 => Runs::One(self.at(0), 1),
+            Row::Named(row) => Runs::Named(NamedRuns::new(row)),
+            Row::Whole(cells) => Runs::Whole(cells),
+        }
+    }
+}
+
+/// What is left of a row's runs.
+enum Runs<'a> {
+    One(VoxelValue, usize),
+    Named(NamedRuns<'a>),
+    Whole(&'a [VoxelValue]),
+}
+
+impl Iterator for Runs<'_> {
+    type Item = (VoxelValue, usize);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::One(value, count) => {
+                let count = std::mem::take(count);
+                (count > 0).then_some((*value, count))
             }
-            fn same<T: PartialEq>(cells: &[T]) -> usize {
-                let (first, rest) = cells.split_first().expect("a cell is left");
-                1 + (rest.iter().position(|other| other != first)).unwrap_or(rest.len())
+            Self::Named(runs) => runs.next(),
+            Self::Whole(cells) => {
+                let value = *cells.first()?;
+                let length = cells.iter().position(|other| *other != value);
+                let length = length.unwrap_or(cells.len());
+                *cells = &cells[length..];
+                Some((value, length))
             }
-            let value = self.at(start);
-            let length = match self.0 {
-                Row::One(_, count) => count,
-                Row::Named(_, cells) => same(&cells[start..]),
-                Row::Whole(cells) => same(&cells[start..]),
+        }
+    }
+}
+
+struct NamedRuns<'a> {
+    values: &'a [VoxelValue],
+    width: Width,
+    /// The names of the next cells from the lowest bits, of `held` cells.
+    word: u64,
+    held: usize,
+    /// The words after it.
+    words: std::slice::Iter<'a, u64>,
+    /// How many cells of the row are left.
+    left: usize,
+}
+
+impl<'a> NamedRuns<'a> {
+    #[inline]
+    fn new(row: NamedRow<'a>) -> Self {
+        let (word, bit) = row.width.place(row.first as usize);
+        let mut words = row.words[word..].iter();
+        Self {
+            values: row.values,
+            width: row.width,
+            word: words.next().map_or(0, |word| word >> bit),
+            held: (64 - bit) >> row.width.power,
+            words,
+            left: row.count as usize,
+        }
+    }
+
+    #[inline]
+    fn next(&mut self) -> Option<(VoxelValue, usize)> {
+        if self.left == 0 {
+            return None;
+        }
+        let power = self.width.power;
+        let name = self.word as u8 & self.width.mask;
+        // The name in every place of a word.
+        let alike = self.width.lowest * u64::from(name);
+        let mut length = 0;
+        loop {
+            let same = (self.word ^ alike).trailing_zeros() as usize >> power;
+            if same < self.held {
+                self.word >>= same << power;
+                self.held -= same;
+                length += same;
+                break;
+            }
+            length += self.held;
+            let Some(word) = self.words.next().filter(|_| length < self.left) else {
+                break;
             };
-            start += length;
-            Some((value, length))
-        })
+            (self.word, self.held) = (*word, 64 >> power);
+        }
+        let length = length.min(self.left);
+        self.left -= length;
+        Some((self.values[usize::from(name)], length))
     }
 }
 
@@ -243,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_chunk_holds_what_was_put_in_it_however_many_values_it_has() {
-        for kinds in [1, 2, 255, 256, 257, 700] {
+        for kinds in [1, 2, 3, 4, 5, 16, 17, 255, 256, 257, 700] {
             let wanted: Vec<_> = (0..4096).map(|cell| solid(cell * 11 % kinds)).collect();
             let read = Cells::from_values(&wanted);
             assert_eq!(matches!(read, Cells::One(_)), kinds == 1, "{kinds}");
@@ -259,7 +469,7 @@ mod tests {
                 assert_eq!((read.at(index), written.at(index)), (*value, *value));
             }
             assert!(read.same(&written, wanted.len()) && written.same(&read, wanted.len()));
-            assert!(!read.all_empty());
+            assert!(!read.all_empty(wanted.len()));
             written.replace(9, solid(9999), wanted.len());
             assert!(!read.same(&written, wanted.len()));
         }
@@ -271,15 +481,60 @@ mod tests {
         for edit in 0..2000 {
             cells.replace(edit % 8, solid(edit), 64);
         }
-        assert!(matches!(&cells, Cells::Named { values, .. } if values.len() == 256));
+        assert!(matches!(&cells, Cells::Named { .. }));
         for (index, edit) in (1992..2000).enumerate() {
             assert_eq!(cells.at(index), solid(edit));
         }
         for index in 0..8 {
             cells.replace(index, VoxelValue::EMPTY, 64);
         }
-        assert!(cells.all_empty());
+        assert!(cells.all_empty(64));
         assert!(cells.same(&Cells::One(VoxelValue::EMPTY), 64));
+
+        let mut flickering = Cells::One(VoxelValue::EMPTY);
+        for edit in 1..2000 {
+            flickering.replace(20, solid(edit), 64);
+            assert_eq!(flickering.at(20), solid(edit));
+        }
+        assert!(matches!(flickering, Cells::Named { names, .. } if names.width.power == 2));
+    }
+
+    #[test]
+    fn a_name_has_as_few_bits_as_name_the_values() {
+        for (kinds, bits) in [(2, 1), (3, 2), (4, 2), (5, 4), (16, 4), (17, 8), (256, 8)] {
+            let values: Vec<_> = (0..512).map(|cell| solid(cell % kinds)).collect();
+            let Cells::Named { names, .. } = Cells::from_values(&values) else {
+                panic!("{kinds} values are named");
+            };
+            assert_eq!(1 << names.width.power, bits, "{kinds}");
+            assert_eq!(names.words.len() * 64, 512 * bits, "{kinds}");
+        }
+    }
+
+    #[test]
+    fn a_rows_runs_end_where_its_values_change() {
+        for kinds in [2, 4, 16, 200] {
+            // Runs of 1 to 90 cells, in rows that end within a word.
+            let (mut values, mut kind) = (Vec::new(), 0);
+            for run in 0..60 {
+                kind = (kind + 1 + run % (kinds - 1)) % kinds;
+                values.extend(std::iter::repeat_n(solid(kind), 1 + run * 37 % 90));
+            }
+            let cells = Cells::from_values(&values);
+            for count in [1, 7, 31, 32, 64, 65, 130] {
+                for first in (0..values.len() - count).step_by(count) {
+                    let row = cells.row(first, count);
+                    let wanted = values[first..][..count].chunk_by(|left, right| left == right);
+                    assert!(row.runs().eq(wanted.map(|run| (run[0], run.len()))));
+                    let within = row.columns(count / 3..count);
+                    assert!(within
+                        .iter()
+                        .eq(values[first..][count / 3..count].iter().copied()));
+                    let length: usize = within.runs().map(|(_, length)| length).sum();
+                    assert_eq!(length, within.len());
+                }
+            }
+        }
     }
 
     #[test]
