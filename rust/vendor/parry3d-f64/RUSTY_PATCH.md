@@ -136,22 +136,21 @@ compound or a mesh, except deformable surfaces:
   and the triangles that face the same way sharing one. Rapier carries impulses
   over by where they are. As between two `Voxels`, there are never fewer than two.
 
-There and in `contact_manifolds_voxels_voxels.rs`, `meets_voxels`:
+There and in `contact_manifolds_voxels_voxels.rs`, `goes_on` and `voxels_under`:
 
-- **An overlap needs a voxel.** The box a voxel is tested as reaches on past its
-  covered sides, also where those neighbors end: into the empty corner of a step.
-  What stood in the corner was found deep inside. The pieces of a cracked column
-  pushed each other apart, some through the floor
+- **An overlap is as deep as a voxel is in it.** The box a voxel is tested as reaches
+  on past its covered sides, also where those neighbors end: into the empty corner
+  of a step. What stood in the corner was found deep inside. The pieces of a cracked
+  column pushed each other apart, some through the floor
   (`a_cracked_column_nobody_pushes_stays_as_it_stands`, which also holds a body on
-  a box of its own size: that fell through). An overlap now counts only if there
-  is a voxel under it a little further on, by a quarter of its depth, or by all of
-  it for a point just past a voxel's edge. By all of it alone lost what is deeper
-  than it is wide (`a_block_over_an_inside_corner_is_held_by_what_it_is_over`).
-  Set against the same search without this, of 795,590 overlaps with a box less
-  than half a voxel deep 601 are not found: 265 are over no voxel, and the voxels
-  under 306 others are less than a quarter as deep in the box. The other 30 are
-  within a tenth or so of a voxel's edge. With triangles it is 77 of 291,328, one
-  of them such.
+  a box of its own size: that fell through). Where the overlap does not go on over
+  voxels by a quarter of its depth, or by all of it for a point just past a voxel's
+  edge, it is measured with the voxels at the point alone. With none of them it is
+  not a contact, and else it is no deeper than that
+  (`a_block_over_an_inside_corner_is_held_by_what_it_is_over`). Of 795,590 overlaps
+  with a box less than half a voxel deep 260 are not found, and of 291,328 with a
+  triangle 13: none of them is with a voxel at all. At their full depth narrow ones
+  keep a cracked column awake.
 
 ## Faces with many corners (Engine #12294)
 

@@ -270,14 +270,37 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                 };
                 let count = found.points.len() as Real;
                 let middle = found.points.iter().map(own).sum::<Vector>() / count;
-                found.points.retain(|pt| {
+                found.points.retain_mut(|pt| {
                     let point = own(pt);
-                    voxels_at(voxels1, &vox1, point).any(|center| {
+                    let is_own = voxels_at(voxels1, &vox1, point).any(|center| {
                         // If this is a penetration, double-check that we are not hitting the
                         // interior of the infinitely expanded canonical shape by checking if
                         // the opposite normal had led to a better vector.
                         pt.dist >= 0.0 || out_of_front || other_way(center) < pt.dist
-                    }) && meets_voxels(voxels1, point, middle, penetration_dir1, pt.dist)
+                    });
+                    if !is_own || goes_on(voxels1, point, middle, penetration_dir1, pt.dist) {
+                        return is_own;
+                    }
+                    let depth = voxels_under(voxels1, point, penetration_dir1)
+                        .map(|center| {
+                            let aside = Pose::from_translation(canonical_center1 - center);
+                            let voxel = Cuboid::new(radius1);
+                            let pos12 = aside * relative_pos12;
+                            let hit = dispatcher.contact(&pos12, &voxel, part_shape2, 0.0);
+                            hit.ok().flatten().map_or(0.0, |hit| hit.dist)
+                        })
+                        .fold(0.0, Real::min);
+                    if depth > -NO_OVERLAP {
+                        return false;
+                    }
+                    pt.dist = pt.dist.max(depth);
+                    let part = point + penetration_dir1 * pt.dist - canonical_center1;
+                    *(if flipped {
+                        &mut pt.local_p1
+                    } else {
+                        &mut pt.local_p2
+                    }) = relative_pos12.inverse_transform_point(part);
+                    true
                 });
                 if found.points.is_empty() {
                     return;
@@ -537,15 +560,16 @@ fn voxels_at<'a>(
         .filter(move |center| (point - *center).abs().cmple(held).all())
 }
 
-/// Whether two shapes that overlap by `-dist` at `point` do so where there are voxels.
+/// Whether what overlaps the box of a voxel by `-dist` at `point` is over voxels for some way.
 ///
-/// The box a voxel is tested as reaches on past its neighbors, and so over what is empty beyond
-/// their corners. What sits in there touches the voxel along an edge at most, yet it is as deep in
-/// the box as it is long. The two faces meet around `middle`, so going there from the point leads
-/// off the voxels at once under such a corner. Under a contact there is a voxel a little way on,
-/// though it may end further along; or, for a point just past the voxel's edge, as far on as the
-/// two overlap.
-pub(super) fn meets_voxels(
+/// That box reaches on past the voxel's neighbors, and so over what is empty beyond their corners.
+/// What sits in there is over the voxel by little or nothing, yet it is as deep in the box as it is
+/// long. The two faces meet around `middle`: there is a voxel a little way on from the point
+/// towards it, though it may end further along; or, for a point just past the voxel's edge, as far
+/// on as the two overlap.
+///
+/// Where there is none the overlap is no deeper than that with one of [`voxels_under`] it alone.
+pub(super) fn goes_on(
     voxels: &Voxels,
     point: Vector,
     middle: Vector,
@@ -574,12 +598,29 @@ pub(super) fn meets_voxels(
     })
 }
 
-/// How wide an overlap with a voxel is at least, as a share of its depth, to be a contact and not
-/// the edge of an empty corner.
+/// The centers of all voxels `point` is on, up to [`point_slack`], with `normal` out of them.
+pub(super) fn voxels_under(
+    voxels: &Voxels,
+    point: Vector,
+    normal: Vector,
+) -> impl Iterator<Item = Vector> + '_ {
+    let slack = point_slack(voxels.voxel_size() / 2.0);
+    let mins = voxels.voxel_at_point(point - slack);
+    let maxs = voxels.voxel_at_point(point + slack);
+    (mins.z..=maxs.z)
+        .flat_map(move |z| (mins.y..=maxs.y).map(move |y| (y, z)))
+        .flat_map(move |(y, z)| (mins.x..=maxs.x).map(move |x| IVector::new(x, y, z)))
+        .filter(|key| voxels.voxel_state(*key).is_some_and(|state| !state.is_empty()))
+        .map(|key| voxels.voxel_center(key))
+        .filter(move |center| (point - *center).dot(normal) > 0.0)
+}
+
+/// How wide an overlap with a voxel is at least, as a share of its depth, to be as deep as the box
+/// says.
 const WIDTH: Real = 0.25;
 
 /// An overlap this small is no overlap.
-const NO_OVERLAP: Real = 1.0e-6;
+pub(super) const NO_OVERLAP: Real = 1.0e-6;
 
 /// A box in the frame of a shape it is turned to.
 struct TurnedBox {

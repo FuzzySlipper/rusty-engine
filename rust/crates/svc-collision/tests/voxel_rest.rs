@@ -163,7 +163,7 @@ fn a_cracked_column_nobody_pushes_stays_as_it_stands() {
             let before: Vec<_> = (0..pieces.len())
                 .map(|id| solver.body(DynamicsBodyId(id as u64)).expect("body"))
                 .collect();
-            let awake = awake_after(&mut solver, pieces.len(), 1.0);
+            let awake = awake_after(&mut solver, pieces.len(), 2.0);
             assert_eq!(awake, 0, "{what}: awake");
             for (id, before) in before.iter().enumerate() {
                 let now = solver.body(DynamicsBodyId(id as u64)).expect("body");

@@ -1,4 +1,6 @@
-use super::contact_manifolds_voxels_composite_shape::{meets_voxels, point_slack};
+use super::contact_manifolds_voxels_composite_shape::{
+    goes_on, point_slack, voxels_under, NO_OVERLAP,
+};
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, Matrix, Pose, Real, Rotation, Vector};
 use crate::query::contact_manifolds::{CanonicalVoxelShape, VoxelsShapeContactManifoldsWorkspace};
@@ -317,6 +319,8 @@ struct Point<ContactData> {
     /// Neither one of these voxels' nor of any that share their boxes: some have claimed it, or it
     /// is not a contact.
     claimed: bool,
+    /// How deep the voxels are in each other there, which may be less than their boxes are.
+    depth: Real,
 }
 
 const APART: u32 = u32::MAX;
@@ -546,14 +550,29 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
                             dist,
                             ..
                         } = contact;
-                        let meets = meets_voxels(voxels1, local_p1, middle1, normal, dist)
-                            && meets_voxels(voxels2, local_p2, middle2, normal2, dist);
+                        let mut depth = -dist;
+                        if !(goes_on(voxels1, local_p1, middle1, normal, dist)
+                            && goes_on(voxels2, local_p2, middle2, normal2, dist))
+                        {
+                            depth = voxels_under(voxels1, local_p1, normal)
+                                .flat_map(|center1| {
+                                    voxels_under(voxels2, local_p2, normal2)
+                                        .map(move |center2| pos12 * center2 - center1)
+                                })
+                                .filter_map(|between| {
+                                    axes.separation(radius1, radius2, between, 0.0)
+                                })
+                                .map(|(apart, _)| -apart)
+                                .fold(0.0, Real::max)
+                                .min(depth);
+                        }
                         Point {
-                            claimed: !meets
+                            claimed: dist < -NO_OVERLAP && depth < NO_OVERLAP
                                 || motion.is_some_and(|motion| {
                                     let closing = motion.at(contact.local_p1).dot(normal);
                                     contact.dist + closing > motion.near
                                 }),
+                            depth,
                             contact,
                         }
                     }));
@@ -581,12 +600,18 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
                             continue;
                         }
                     }
+                    let mut contact = *contact;
+                    if -contact.dist > point.depth {
+                        contact.dist = -point.depth;
+                        contact.local_p2 =
+                            pos12.inverse_transform_point(contact.local_p1 - normal * point.depth);
+                    }
                     point.claimed = true;
                     add(
                         manifolds,
                         normal,
                         &axes,
-                        contact,
+                        &contact,
                         [&cell1.data, &cell2.data],
                     );
                 }

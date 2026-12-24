@@ -231,20 +231,21 @@ fn a_plate_on_a_leaning_mesh_of_boxes_touches_it_in_few_manifolds() {
     assert!(manifolds.len() < 20, "{} manifolds", manifolds.len());
 }
 
-/// A block in the empty corner of three cells rests on the middle one, as far
-/// over it as it reaches. A tenth of a cell is a hold though its other sides
-/// are over nothing; a hundredth is the edge it stands beside (#12306).
+/// A block in the empty corner of three cells is held up by the middle one if it
+/// is over that at all. Over a sliver it is no deeper than the sliver is wide:
+/// the box the cell is tested as goes on under it, and that is empty (#12306).
 #[test]
 fn a_block_over_an_inside_corner_is_held_by_what_it_is_over() {
-    const DEPTH: f64 = 0.2;
     let cells = [[0, 0, 0], [1, 0, 0], [0, 0, 1]].map(IVector::from_array);
     let corner = Voxels::new(Vector::splat(1.0), &cells);
     let middle = Pose::from_translation(Vector::splat(0.5));
     let block = Compound::new(vec![(middle, SharedShape::cuboid(0.5, 0.5, 0.5))]);
     let cell = Voxels::new(Vector::splat(1.0), &[IVector::ZERO]);
 
-    let holds = |over: f64, block: &dyn Shape| {
-        let place = Vector::new(1.0 - over, 1.0 - DEPTH, 1.0 - over);
+    // How deep it is found along a normal, reaching over the middle cell by as
+    // much both ways and down by `sunk`.
+    let depth = |over: f64, sunk: f64, block: &dyn Shape, normal: Vector| {
+        let place = Vector::new(1.0 - over, 1.0 - sunk, 1.0 - over);
         let mut manifolds: Vec<ContactManifold<(), ()>> = Vec::new();
         DefaultQueryDispatcher
             .contact_manifolds(
@@ -256,12 +257,36 @@ fn a_block_over_an_inside_corner_is_held_by_what_it_is_over() {
                 &mut None,
             )
             .expect("voxels and a block");
-        let up = manifolds.iter().filter(|held| held.local_n1.y > 0.999);
-        up.flat_map(|held| &held.points)
-            .any(|point| (point.dist + DEPTH).abs() < 1.0e-9)
+        let along = manifolds
+            .iter()
+            .filter(|held| held.local_n1.dot(normal) > 0.999);
+        along
+            .flat_map(|held| held.points.iter().map(move |point| (held, point)))
+            .map(|(held, point)| {
+                let part = held.subshape_pos2().copied().unwrap_or(Pose::IDENTITY);
+                let apart = place + part * point.local_p2 - point.local_p1;
+                assert!((apart - normal * point.dist).length() < 1.0e-9);
+                -point.dist
+            })
+            .reduce(f64::max)
+    };
+    let is = |found: Option<f64>, expected: f64| {
+        let found = found.expect("it is over the cell");
+        assert!((found - expected).abs() < 1.0e-6, "{found}, not {expected}");
     };
     for block in [&block as &dyn Shape, &cell] {
-        assert!(holds(0.1, block), "over a tenth of the cell");
-        assert!(!holds(0.01, block), "beside its edge");
+        is(depth(0.1, 0.2, block, Vector::Y), 0.2);
+        is(depth(0.07, 0.4, block, Vector::Y), 0.07);
+        is(depth(0.011, 0.2, block, Vector::Y), 0.011);
+        for sliver in [0.01, 0.001] {
+            is(depth(sliver, 0.4, block, Vector::X), sliver);
+            is(depth(sliver, 0.4, block, Vector::Z), sliver);
+        }
+        for beside in [0.0, -0.001, -0.01] {
+            assert_eq!(depth(beside, 0.2, block, Vector::Y), None, "beside it");
+        }
     }
+    // Two voxels leave so small a sliver to the ones beside.
+    is(depth(0.01, 0.4, &block, Vector::Y), 0.01);
+    is(depth(0.001, 0.4, &block, Vector::Y), 0.001);
 }
