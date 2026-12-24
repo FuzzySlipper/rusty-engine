@@ -701,7 +701,7 @@ host are not in the browser build:
   there too, and a deferred save is written by the call that makes it. A
   service that needs a worker of its own refuses with that error where its
   product reads a refusal (deferred navigation, static collision and mesh
-  partitions, water fields), or goes without (the air graph, so no sound
+  partitions, water fields, voxel places and their smoke), or goes without (the air graph, so no sound
   is heard round a corner). Of those paths only the heightfield's has been
   run here; the rest are read from the source. The SDK's own pool work, a product's heightfield
   and vegetation samplers and its preparation jobs (`EngineWorker`), runs on

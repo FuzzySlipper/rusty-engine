@@ -361,6 +361,47 @@
       ]
     },
     {
+      "name": "smoke",
+      "shows": "smoke and heat in a house: a fire fills a room, a door, shot walls and a vent let it out",
+      "project": "fixtures/csharp-smoke-house/CsharpSmokeHouse.csproj",
+      "plays": [
+        {
+          "name": "show",
+          "setup": [
+            "smokehouse.play"
+          ],
+          "frameMs": 100,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "layer",
+              "at": 14
+            },
+            {
+              "name": "full",
+              "at": 21.5
+            },
+            {
+              "name": "door",
+              "at": 28
+            },
+            {
+              "name": "shut",
+              "at": 45
+            },
+            {
+              "name": "shot",
+              "at": 54
+            },
+            {
+              "name": "aired",
+              "at": 90
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "city",
       "shows": "a town of 47,000 parts under 1,200 lamps, by day and by lamplight",
       "project": "fixtures/csharp-city/CsharpCity.csproj",
