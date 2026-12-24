@@ -1174,8 +1174,10 @@ fn light_reaching(light: Light, position: vec3<f32>, toward: ptr<function, vec3<
             attenuation = attenuation * smoothstep(light.extra.x, light.extra.y, angle);
         }
     }
+    // The sun whose shadows are rays has no cascades: it is unshadowed here, as
+    // for a surface whose pass does not trace.
     let shadow = u32(light.extra.w);
-    if shadow > 0u && attenuation > 0.0 {
+    if shadow > 0u && shadow != RAY_SUN && attenuation > 0.0 {
         if kind == 2u {
             attenuation = attenuation
                 * cascade_visibility(shadow - 1u, position, *toward, light.position_range, light.extra.xyz);

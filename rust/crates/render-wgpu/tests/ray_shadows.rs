@@ -1054,3 +1054,63 @@ fn a_part_without_a_texture_slot_moves_alone_and_takes_a_slot_that_falls_free() 
     assert_eq!(again, laid_out + 1, "a slot fell free");
     assert!(cast < 20, "its texture is read now: {cast}");
 }
+
+#[test]
+fn mist_takes_a_traced_sun_as_one_that_casts_nothing() {
+    let (_turn, gpu) = ray_gpu();
+    let render = |intent: LightShadowIntent| {
+        let mut options = options(true);
+        options.settings.volumetric_fog = VolumetricFogQuality::Low;
+        let mut harness = Harness::on(gpu.clone(), options);
+        let mut sun = sun();
+        if let RenderDiff::CreateLight {
+            light: LightDescriptor::Directional { shadow_intent, .. },
+            ..
+        } = &mut sun
+        {
+            *shadow_intent = intent;
+        }
+        harness.apply(vec![
+            RenderDiff::DefineMaterial {
+                material: material("material/ground", [0.4, 0.4, 0.4, 1.0], None),
+            },
+            static_mesh(
+                "mesh/ground",
+                box_mesh([-60.0, -1.0, -60.0], [60.0, 0.0, 60.0], |_| 0),
+                "material/ground",
+            ),
+            instance(
+                GROUND,
+                None,
+                "mesh/ground",
+                transform([0.0; 3], 0.0, [1.0; 3]),
+            ),
+            sun,
+            RenderDiff::Environment(EnvironmentOp::SetVolumetricFog {
+                fog: VolumetricFogDescriptor {
+                    density: 0.05,
+                    albedo: [0.9; 3],
+                    anisotropy: 0.0,
+                    base_height: 0.0,
+                    falloff_height: 0.0,
+                    distance: 60.0,
+                    ambient: 1.0,
+                },
+            }),
+        ]);
+        frame(&mut harness);
+        let image = frame(&mut harness);
+        (harness.renderer.settings_readout().volumetric_fog, image)
+    };
+    let (refusal, traced) = render(LightShadowIntent::Requested);
+    if refusal.is_some() {
+        return; // a software adapter
+    }
+    let (_, open) = render(LightShadowIntent::Disabled);
+    let whole = |image| luminance(image, 0..HEIGHT, 0..WIDTH);
+    let (traced, open) = (whole(&traced), whole(&open));
+    assert!(
+        (traced - open).abs() < 1.0,
+        "traced {traced:.2}, unshadowed {open:.2}"
+    );
+}

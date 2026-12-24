@@ -185,8 +185,10 @@ cascade seams, no gap where an object meets its shadow. Under a temporal stage
 (`Temporal` or `Dlss` antialiasing) each pixel's ray leans to a point of the
 sun's disc, by blue noise that turns each frame (the atmosphere's `SunRadiusDegrees`, the
 real sun's 0.27° at least), and the stage gathers a penumbra that widens
-with the distance from the caster; with MSAA the shadows are hard. The
-other lights and the [backdrop](skies.md#the-backdrop) keep their shadow maps.
+with the distance from the caster; with MSAA the shadows are hard. Volumetric
+fog and lit particles trace no rays: they take the sun as if nothing stood in
+its way. The other lights and the [backdrop](skies.md#the-backdrop) keep their
+shadow maps.
 
 The rays meet what the cascades would draw, from the renderer's
 [ray scene](performance.md#renderer-statistics): the scene layer's shown
