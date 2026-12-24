@@ -1000,6 +1000,16 @@ impl Part {
             None => self.drawn_mesh(),
         }
     }
+
+    fn batch_key(&self) -> BatchKey {
+        BatchKey {
+            mesh: self.batch_mesh(),
+            first_index: self.first_index,
+            index_count: self.index_count,
+            material: self.material.clone(),
+            wireframe: self.wireframe,
+        }
+    }
 }
 
 /// What a part is made of as the indirect light's bake sees it, besides what
@@ -1457,7 +1467,7 @@ impl Parts {
             self.written.insert(id);
         }
         if let Some(part) = self.meta[id as usize].take() {
-            self.release_key(part);
+            self.release_key(&part);
         }
         if self.terrain.remove(&id) {
             self.terrain_revision += 1;
@@ -1664,6 +1674,26 @@ impl Parts {
         self.reshaped.insert(id, cut);
     }
 
+    /// Give a part the next shape of the deformed mesh it draws, in place: it
+    /// keeps its row, its batch and its place in every list. `mesh` has the
+    /// ranges and features of the one before. Its next write takes its bounds.
+    pub fn deform(&mut self, id: PartId, mesh: Arc<GpuMesh>) {
+        let Some(mut part) = self.meta[id as usize].take() else {
+            return;
+        };
+        self.release_key(&part);
+        self.state[id as usize].local_bounds = mesh.bounds;
+        if let Some(Surface::Mesh { geometry, .. }) = &mut self.surfaces[id as usize] {
+            *geometry = mesh.cpu.clone();
+        }
+        part.held = Some(mesh);
+        let key = self.acquire_key(&part);
+        // Another number only where two of its groups shared one: the lists
+        // hold batches by number.
+        self.regrouped |= std::mem::replace(&mut self.state[id as usize].key, key) != key;
+        self.meta[id as usize] = Some(part);
+    }
+
     /// Write a part's world state into its GPU row and mark it for upload.
     pub fn write(
         &mut self,
@@ -1793,13 +1823,7 @@ impl Parts {
     }
 
     fn acquire_key(&mut self, part: &Part) -> u32 {
-        let key = BatchKey {
-            mesh: part.batch_mesh(),
-            first_index: part.first_index,
-            index_count: part.index_count,
-            material: part.material.clone(),
-            wireframe: part.wireframe,
-        };
+        let key = part.batch_key();
         if let Some((id, references)) = self.keys.get_mut(&key) {
             *references += 1;
             return *id;
@@ -1812,14 +1836,8 @@ impl Parts {
         id
     }
 
-    fn release_key(&mut self, part: Part) {
-        let key = BatchKey {
-            mesh: part.batch_mesh(),
-            first_index: part.first_index,
-            index_count: part.index_count,
-            material: part.material,
-            wireframe: part.wireframe,
-        };
+    fn release_key(&mut self, part: &Part) {
+        let key = part.batch_key();
         if let Some((id, references)) = self.keys.get_mut(&key) {
             *references -= 1;
             if *references == 0 {

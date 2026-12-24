@@ -88,6 +88,39 @@ fn crate_mesh(height: f32) -> MeshPayloadDescriptor {
     box_mesh([-0.5, 0.0, -0.5], [0.5, height, 0.5], |_| 0)
 }
 
+/// Two boxes side by side: more vertices than a crate.
+fn two_crates() -> MeshPayloadDescriptor {
+    let mut mesh = crate_mesh(1.0);
+    let other = box_mesh([0.6, 0.0, -0.5], [1.2, 0.8, 0.5], |_| 0);
+    let count = mesh.layout.vertex_count;
+    let (
+        MeshPayloadSource::Inline {
+            positions,
+            normals,
+            indices,
+            ..
+        },
+        MeshPayloadSource::Inline {
+            positions: more_positions,
+            normals: more_normals,
+            indices: more_indices,
+            ..
+        },
+    ) = (&mut mesh.source, &other.source)
+    else {
+        panic!("box meshes are inline");
+    };
+    *positions = [&positions[..], &more_positions[..]].concat().into();
+    *normals = [&normals[..], &more_normals[..]].concat().into();
+    let shifted: Vec<u32> = more_indices.iter().map(|index| index + count).collect();
+    *indices = [&indices[..], &shifted[..]].concat().into();
+    mesh.layout.vertex_count += other.layout.vertex_count;
+    mesh.layout.index_count += other.layout.index_count;
+    mesh.groups[0].count += other.layout.index_count;
+    mesh.bounds.max[0] = 1.2;
+    mesh
+}
+
 /// Crates: one whose mesh is redefined, and one whose slot material is
 /// defined after it.
 fn crates() -> Vec<RenderDiff> {
@@ -207,6 +240,23 @@ fn changes_redraw_as_the_whole_scene(gpu_culling: bool) {
         "the late crate is taller"
     );
 
+    // Its next shape, which its parts take in place, then one with other
+    // vertices, which takes parts of its own.
+    let mut before = deformed.clone();
+    for (case, payload) in [
+        ("its next shape", crate_mesh(1.2)),
+        ("a shape of other vertices", two_crates()),
+        ("the crate again", crate_mesh(1.6)),
+    ] {
+        harness.apply(vec![RenderDiff::ReplaceMeshPayload {
+            handle: RenderHandle::new(101),
+            payload,
+        }]);
+        let next = assert_fresh(&mut harness, case);
+        assert!(differing_pixels(&next, &before) > 0, "{case} is drawn");
+        before = next;
+    }
+
     // A redefined mesh: its instance draws the new shape.
     harness.apply(vec![static_mesh(
         "mesh/crate",
@@ -288,6 +338,18 @@ fn a_new_target_shadows_and_occlusion_draw_the_variants_already_in_use() {
         differing_pixels(&shadowed, &unshadowed) > 0,
         "the crates cast"
     );
+
+    // A cloth's shapes, one after another: its shadow follows it.
+    let mut before = shadowed;
+    for height in [1.6, 1.2, 1.9] {
+        harness.apply(vec![RenderDiff::ReplaceMeshPayload {
+            handle: RenderHandle::new(101),
+            payload: crate_mesh(height),
+        }]);
+        let next = assert_fresh(&mut harness, "a deformed caster");
+        assert!(differing_pixels(&next, &before) > 0, "it is drawn");
+        before = next;
+    }
 
     // Ambient occlusion turned on: the pre-pass pipelines likewise.
     harness.renderer.set_options(RendererOptions {
