@@ -117,6 +117,12 @@ millisecond for its largest surface, on a busy machine. Cells of half a metre
 took thirteen times as much. The game's thread does nothing but hand over a
 finished surface.
 
+The [flood demo](../fixtures/csharp-flood/README.md), 22 by 10 by 5 m with some
+450 cells moving, takes 2 to 8% of one core and up to a millisecond for a surface
+of 11,500 triangles. A whole frame of it takes 1.2 to 1.5 ms of a Radeon 8060S at
+1920 by 1080, and 1.7 to 5 of an RTX 3080 at 2560 by 1370, which so light a scene
+leaves at a quarter to a half of its clock.
+
 ## How near it is
 
 Checked against particles of water a voxel across and against textbook
