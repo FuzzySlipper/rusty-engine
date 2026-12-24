@@ -103,18 +103,52 @@ fn what_is_asked_beside_the_tape_takes_nothing_in() {
     assert_eq!(tape.unwrap().progress().unwrap().calls, 0);
 }
 
+/// The recorded run dies in its second call: what it was asked and what it had
+/// taken in are on the tape, and a replay has them again.
 #[test]
-fn a_session_without_an_end_is_read_as_far_as_it_was_flushed() {
+fn a_replay_runs_into_the_call_that_crashed_with_what_it_had() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("session.jsonl.zst");
-    let mut tape = Tape::record(&path).unwrap();
-    tape.asked(Duration::ZERO, &1, true);
+    let mut tape = Some(Tape::record(&path).unwrap());
+    let (send, arrived) = channel();
+    let ask = |tape: &mut Option<Tape>, step: u64| {
+        let at = Duration::from_millis(16 * step);
+        tape.as_mut().unwrap().asked(at, &step, false);
+    };
+    ask(&mut tape, 0);
+    let held = hold(&mut tape);
+    call(0, &arrived, &mut Vec::new(), 7);
+    drop(held);
+    ask(&mut tape, 1);
+    let held = hold(&mut tape);
+    begin_call("update", 1);
+    send.send(5).unwrap();
+    arrivals("tiles", &arrived, &mut Vec::new(), |tile| *tile);
+    // The file as it is while the call runs.
+    let crashed = directory.path().join("crashed.jsonl.zst");
     let until = Instant::now() + PATIENCE;
-    while file::read(&path).map_or(0, |lines| lines.len()) == 0 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
+    loop {
+        std::fs::copy(&path, &crashed).unwrap();
+        if file::read(&crashed).unwrap().len() == 5 || Instant::now() > until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(file::read(&path).unwrap().len(), 1);
-    drop(tape);
+    drop(held);
+
+    let mut tape = Some(Tape::replay(&crashed).unwrap());
+    let (send, arrived) = channel();
+    send.send(5).unwrap();
+    let (mut early, mut took) = (Vec::new(), Vec::new());
+    while let Some((_, step)) = tape.as_mut().unwrap().next::<u64>(LONG) {
+        let held = hold(&mut tape);
+        took.push(call(step, &arrived, &mut early, 7));
+        drop(held);
+        tape.as_mut().unwrap().done();
+    }
+    assert_eq!(took, [(vec![], 7), (vec![5], 7)]);
+    let progress = tape.unwrap().progress().unwrap();
+    assert!(progress.finished && progress.differences.is_empty());
 }
 
 #[test]

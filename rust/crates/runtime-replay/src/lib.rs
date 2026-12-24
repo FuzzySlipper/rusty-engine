@@ -45,16 +45,17 @@ enum Line {
         at: u64,
         what: Value,
     },
+    /// What the call that runs took in. Written down at once: of a call that
+    /// never ends, a crash, it is all there is.
+    Door(Answer),
     Call(Call),
 }
 
-/// One product call.
+/// One product call, written down when it ends.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Call {
     kind: String,
     step: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    doors: Vec<Answer>,
     /// A digest of what it published, by part.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     out: BTreeMap<String, u32>,
@@ -184,8 +185,8 @@ impl Session {
 
     fn answered(&mut self, door: &'static str, answer: Value) {
         let ask = self.asks.get(door).copied().unwrap_or_default();
-        if let Some(call) = &mut self.call {
-            call.doors.push(Answer(door.to_owned(), ask, answer));
+        if let (Some(_), Side::Recording(writer)) = (&self.call, &mut self.side) {
+            writer.write(&Line::Door(Answer(door.to_owned(), ask, answer)));
         }
     }
 }
@@ -378,7 +379,7 @@ pub fn begin_call(kind: &str, step: u64) {
         });
         match &mut session.side {
             Side::Recording(writer) => writer.asked_now(),
-            Side::Replay(replay) => replay.begin(kind, step),
+            Side::Replay(replay) => replay.begin(),
         }
     });
 }
@@ -424,7 +425,8 @@ impl Session {
 
     fn differs(&mut self, door: &str) {
         if let Side::Replay(replay) = &mut self.side {
-            replay.differs_at_door(door, self.calls);
+            let none = Call::default();
+            replay.differs_at_door(door, self.call.as_ref().unwrap_or(&none), self.calls);
         }
     }
 }

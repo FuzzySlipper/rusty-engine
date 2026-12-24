@@ -125,6 +125,9 @@
          independently configurable world or viewmodel setting. -->
     <RustyEngineProductDefaultWorldLights Condition="'$(RustyEngineProductDefaultWorldLights)' == ''">neutral</RustyEngineProductDefaultWorldLights>
     <RustyEngineProductDefaultViewmodelLights Condition="'$(RustyEngineProductDefaultViewmodelLights)' == ''">neutral</RustyEngineProductDefaultViewmodelLights>
+    <!-- How many of its last play sessions the product keeps recorded, in
+         the player's data directory (docs/replay.md). -->
+    <RustyEngineProductRecordedSessions Condition="'$(RustyEngineProductRecordedSessions)' == ''">0</RustyEngineProductRecordedSessions>
     <!-- Where the runtime draws: streamed to the browser shell, or presented
          to a native window (the pair's desktop pack). The rusty dev output
          option sets it for one launch. -->
@@ -162,6 +165,8 @@
            Text="RustyEngineProductDefaultViewmodelLights must be neutral or disabled." />
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductInputCursorMode)', '\A(pointer-lock|unlocked|confined)\z'))"
            Text="RustyEngineProductInputCursorMode must be pointer-lock, unlocked or confined." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductRecordedSessions)', '\A[0-9]{1,3}\z'))"
+           Text="RustyEngineProductRecordedSessions must be how many play sessions to keep recorded, such as 5; 0 records none." />
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductRenderOutput)', '\A(stream|window)\z'))"
            Text="RustyEngineProductRenderOutput must be stream or window." />
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RustyEngineProductWindowUi)', '\A(chromium|servo)\z'))"
@@ -405,6 +410,8 @@
 "renderer":{"output":"$(RustyEngineProductRenderOutput)","windowUi":"$(RustyEngineProductWindowUi)"$(_RustyEngineManifestWindowSize)$(_RustyEngineManifestPresentationAspect),"settings":{$(_RustyEngineManifestRendererSettings)},"defaultLights":{"world":"$(RustyEngineProductDefaultWorldLights)","viewmodel":"$(RustyEngineProductDefaultViewmodelLights)"}},
 "audio":{"output":"$(RustyEngineProductAudioOutput)"},
 "server":{"bindHost":"$(RustyEngineProductBindHost)","port":$(RustyEngineProductPort),"liveDebug":$(RustyEngineProductLiveDebug)},
+"build":"$(InformationalVersion)",
+"recordedSessions":$(RustyEngineProductRecordedSessions),
 "tools":[$(_RustyEngineManifestTools)]$(_RustyEngineManifestDevelopment)
 }</_RustyEngineProductManifest>
     </PropertyGroup>

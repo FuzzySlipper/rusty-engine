@@ -4,15 +4,11 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Write},
     path::Path,
-    sync::mpsc::{channel, RecvTimeoutError, Sender},
+    sync::mpsc::{channel, Sender, TryRecvError},
     thread::JoinHandle,
-    time::{Duration, Instant},
 };
 
 use crate::Line;
-
-/// A process that ends without warning loses at most this much of its tape.
-const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
 /// Writes on a thread of its own, so a call only formats its line.
 pub(crate) struct Writer {
@@ -29,25 +25,17 @@ impl Writer {
         let thread = std::thread::Builder::new()
             .name("rusty-recording".to_owned())
             .spawn(move || {
-                // Since when something waits to be flushed.
-                let mut unflushed: Option<Instant> = None;
+                // Written out whenever nothing waits, so the file reaches as
+                // far as a crash.
                 loop {
-                    let result = match written.recv_timeout(FLUSH_EVERY) {
-                        Ok(line) => {
-                            unflushed.get_or_insert_with(Instant::now);
+                    let result = match written.try_recv() {
+                        Ok(line) => encoder.write_all(line.as_bytes()),
+                        Err(TryRecvError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => encoder.flush().and_then(|()| {
+                            let line = written.recv().unwrap_or_default();
                             encoder.write_all(line.as_bytes())
-                        }
-                        Err(RecvTimeoutError::Timeout) => Ok(()),
-                        Err(RecvTimeoutError::Disconnected) => break,
+                        }),
                     };
-                    let due = unflushed.is_some_and(|since| since.elapsed() >= FLUSH_EVERY);
-                    let result = result.and_then(|()| {
-                        if !due {
-                            return Ok(());
-                        }
-                        unflushed = None;
-                        encoder.flush()
-                    });
                     if let Err(error) = result {
                         eprintln!("the recording stopped: {error}");
                         return;

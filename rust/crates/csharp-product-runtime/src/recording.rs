@@ -4,6 +4,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use runtime_replay::Tape;
@@ -14,12 +15,17 @@ const ABOUT: &str = "recording.json";
 const SAVES: &str = "persistence";
 /// Where the window's web engine keeps the UI page's storage, in the saves.
 pub(crate) const UI_PROFILE: &str = "desktop-ui";
+/// Where a product that leaves recording on keeps its sessions, in the saves.
+const KEPT: &str = "play-recordings";
 
 /// What was recorded, for a replay and for who reads it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct About {
     pub product: String,
+    /// The product's version, with the commit it was built from.
+    #[serde(default)]
+    pub build: Option<String>,
     /// The Engine commit of the runtime pack, where it states one.
     pub engine: Option<String>,
     pub target: String,
@@ -43,6 +49,52 @@ impl Drop for SessionFolder {
             let _ = fs::remove_dir_all(scratch);
         }
     }
+}
+
+/// Starts the recording of a product that leaves it on, in a folder named
+/// after the time, and clears away all but the newest `keep` sessions.
+pub(crate) fn record_kept(
+    saves: PathBuf,
+    keep: usize,
+    about: About,
+) -> Result<SessionFolder, String> {
+    let kept = saves.join(KEPT);
+    let session = record(&kept.join(utc(SystemTime::now())), Some(saves), about)?;
+    // Beside the start: a session holds on to a whole set of saves.
+    std::thread::spawn(move || {
+        if let Err(error) = clear(&kept, keep) {
+            eprintln!("RUSTY_HOST clearing {}: {error}", kept.display());
+        }
+    });
+    Ok(session)
+}
+
+/// Removes all but the newest `keep` sessions, whose names sort by time.
+fn clear(kept: &Path, keep: usize) -> std::io::Result<()> {
+    let mut sessions = fs::read_dir(kept)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    sessions.sort();
+    let old = sessions.len().saturating_sub(keep);
+    // One that cannot go, open somewhere, holds up none of the others.
+    (sessions[..old].iter().map(fs::remove_dir_all)).fold(Ok(()), Result::and)
+}
+
+/// `2026-12-24T20-15-03Z`: a file name on every system.
+fn utc(time: SystemTime) -> String {
+    let seconds = (time.duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs());
+    let (days, second) = (seconds / 86_400, seconds % 86_400);
+    // Howard Hinnant's civil_from_days, years that begin in March.
+    let day = days + 719_468;
+    let (era, day) = (day / 146_097, day % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = era * 400 + year + u64::from(month <= 2);
+    let (hour, minute, second) = (second / 3_600, second / 60 % 60, second % 60);
+    format!("{year:04}-{month:02}-{date:02}T{hour:02}-{minute:02}-{second:02}Z")
 }
 
 /// Starts a recording in `folder`, or beside it (`folder-2`) when it holds
@@ -94,8 +146,15 @@ pub(crate) fn replay(folder: &Path, now: &About) -> Result<SessionFolder, String
             println!("RUSTY_REPLAY the {what} is {now}; the recorded one was {recorded}");
         }
     }
-    if about.engine != now.engine {
-        println!("RUSTY_REPLAY the Engine is another one than recorded: expect differences");
+    let name = |name: &Option<String>| name.clone().unwrap_or_else(|| "unknown".to_owned());
+    for (what, recorded, now) in [
+        ("build", &about.build, &now.build),
+        ("Engine", &about.engine, &now.engine),
+    ] {
+        if recorded != now {
+            let (recorded, now) = (name(recorded), name(now));
+            println!("RUSTY_REPLAY the {what} is {now}; the recorded one was {recorded}: expect differences");
+        }
     }
     let tape = Tape::replay(&folder.join(TAPE)).map_err(failed)?;
     let scratch = folder.join(format!("replay-{}", std::process::id()));
@@ -123,6 +182,9 @@ fn snapshot(from: &Path, to: &Path, link: bool) -> std::io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let (kind, target) = (entry.file_type()?, to.join(entry.file_name()));
+        if entry.file_name() == KEPT {
+            continue;
+        }
         if kind.is_dir() {
             let link = link && entry.file_name() != UI_PROFILE;
             snapshot(&entry.path(), &target, link)?;
@@ -144,6 +206,7 @@ mod tests {
     fn about(id: u64) -> About {
         About {
             product: "a-game".to_owned(),
+            build: None,
             engine: None,
             target: "linux-x64".to_owned(),
             runtime_instance_id: id,
@@ -193,5 +256,37 @@ mod tests {
         assert_eq!(fs::read(saves.join(&database)).unwrap(), b"played");
         let kept = folder.join(SAVES).join(&database);
         assert_eq!(fs::read(kept).unwrap(), b"before");
+    }
+
+    #[test]
+    fn the_newest_sessions_are_kept_and_none_holds_another() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = root.path().join("saves");
+        let kept = saves.join(KEPT);
+        for old in ["2026-01-02T00-00-00Z", "2026-01-03T00-00-00Z"] {
+            fs::create_dir_all(kept.join(old).join(SAVES)).unwrap();
+        }
+        fs::write(saves.join("slot"), b"save").unwrap();
+        let session = record_kept(saves.clone(), 9, about(7)).unwrap();
+        assert_eq!(session.persistence_root, Some(saves));
+        clear(&kept, 2).unwrap();
+
+        let mut left = fs::read_dir(&kept)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        left.sort();
+        assert_eq!(left.len(), 2);
+        assert!(left[0].ends_with("2026-01-03T00-00-00Z"));
+        assert!(left[1].join(SAVES).join("slot").exists());
+        assert!(!left[1].join(SAVES).join(KEPT).exists());
+    }
+
+    #[test]
+    fn a_session_is_named_after_its_start() {
+        let at = |seconds| utc(UNIX_EPOCH + std::time::Duration::from_secs(seconds));
+        assert_eq!(at(0), "1970-01-01T00-00-00Z");
+        assert_eq!(at(951_827_696), "2000-02-29T12-34-56Z");
+        assert_eq!(at(1_798_761_599), "2026-12-31T23-59-59Z");
     }
 }

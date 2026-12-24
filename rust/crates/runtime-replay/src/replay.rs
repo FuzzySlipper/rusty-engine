@@ -39,12 +39,19 @@ pub struct Progress {
     pub differences: Vec<Difference>,
 }
 
+/// A recorded call: what it took in, and how it ended. The last one of a
+/// session that crashed has no end.
+struct Recorded {
+    doors: Vec<Answer>,
+    call: Option<Call>,
+}
+
 pub(crate) struct Replay {
     lines: VecDeque<Line>,
     /// The calls recorded for what the host asked last.
-    calls: VecDeque<Call>,
+    calls: VecDeque<Recorded>,
     /// The recorded call that runs.
-    expected: Option<Call>,
+    expected: Option<Recorded>,
     at: u64,
     of: u64,
     pub(crate) live: bool,
@@ -58,7 +65,7 @@ impl Replay {
     pub(crate) fn new(lines: Vec<Line>) -> Self {
         let of = lines.iter().rev().find_map(|line| match line {
             Line::Asked { at, .. } => Some(*at),
-            Line::Call(_) => None,
+            Line::Door(_) | Line::Call(_) => None,
         });
         Self {
             lines: lines.into(),
@@ -82,15 +89,25 @@ impl Replay {
         };
         self.at = at;
         self.calls.clear();
-        while let Some(Line::Call(_)) = self.lines.front() {
-            if let Some(Line::Call(call)) = self.lines.pop_front() {
-                self.calls.push_back(call);
+        let mut doors = Vec::new();
+        while let Some(line) = (self.lines).pop_front_if(|line| !matches!(line, Line::Asked { .. }))
+        {
+            match line {
+                Line::Door(answer) => doors.push(answer),
+                Line::Call(call) => self.calls.push_back(Recorded {
+                    doors: std::mem::take(&mut doors),
+                    call: Some(call),
+                }),
+                Line::Asked { .. } => {}
             }
+        }
+        if self.lines.is_empty() {
+            self.calls.push_back(Recorded { doors, call: None });
         }
         Some((at, what))
     }
 
-    pub(crate) fn begin(&mut self, _kind: &str, _step: u64) {
+    pub(crate) fn begin(&mut self) {
         self.expected = self.calls.pop_front();
     }
 
@@ -116,10 +133,17 @@ impl Replay {
     }
 
     pub(crate) fn compare(&mut self, call: &Call, number: u64) {
-        let Some(expected) = self.expected.take() else {
-            self.differs(CALLS, call, number);
-            self.differing += 1;
-            return;
+        let (doors, expected) = match self.expected.take() {
+            Some(Recorded { doors, call }) => match call {
+                Some(expected) => (doors, expected),
+                // The recording ends in this call, or before it.
+                None => return,
+            },
+            None => {
+                self.differs(CALLS, call, number);
+                self.differing += 1;
+                return;
+            }
         };
         let mut same = expected.kind == call.kind && expected.step == call.step;
         if !same {
@@ -127,7 +151,7 @@ impl Replay {
         }
         // Something the recorded call took in that this one never asked for.
         if !self.live {
-            for Answer(door, ..) in &expected.doors {
+            for Answer(door, ..) in &doors {
                 same = false;
                 self.live = true;
                 self.differs(&format!("door {door}"), call, number);
@@ -149,16 +173,16 @@ impl Replay {
     /// The host has its answer: a recorded call that did not come differs.
     pub(crate) fn done(&mut self, number: u64) {
         while let Some(missing) = self.calls.pop_front() {
-            self.differs(CALLS, &missing, number);
-            self.differing += 1;
+            if let Some(missing) = missing.call {
+                self.differs(CALLS, &missing, number);
+                self.differing += 1;
+            }
         }
     }
 
-    pub(crate) fn differs_at_door(&mut self, door: &str, number: u64) {
+    pub(crate) fn differs_at_door(&mut self, door: &str, call: &Call, number: u64) {
         self.live = true;
-        let call = self.expected.take().unwrap_or_default();
-        self.differs(&format!("door {door}"), &call, number);
-        self.expected = Some(call);
+        self.differs(&format!("door {door}"), call, number);
     }
 
     fn differs(&mut self, part: &str, call: &Call, number: u64) {

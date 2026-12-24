@@ -1029,8 +1029,9 @@ impl Arguments {
             )
     }
 
-    /// Opens the folder `--record` or `--replay` names; a replay's saves and
-    /// runtime number take the place of this launch's.
+    /// Opens the folder `--record` or `--replay` names, else one for a product
+    /// that leaves recording on. A replay's saves and runtime number take the
+    /// place of this launch's.
     fn open_session(&mut self) -> Result<Option<recording::SessionFolder>, String> {
         let instance = *self
             .runtime_instance_id
@@ -1041,12 +1042,28 @@ impl Arguments {
                 .as_ref()
                 .map(|product| product.bootstrap.product.id.clone())
                 .unwrap_or_default(),
+            build: (self.product.as_ref()).and_then(|product| product.build.clone()),
             engine: pack_revision(),
             target: RUNTIME_TARGET.to_owned(),
             runtime_instance_id: instance.value(),
         };
         let session = match (&self.record, &self.replay) {
-            (None, None) => return Ok(None),
+            (None, None) => {
+                let keep = (self.product.as_ref())
+                    .filter(|_| !self.exercise && self.performance_probe.is_none())
+                    .map_or(0, |product| product.recorded_sessions);
+                let (Some(saves), 1..) = (&self.persistence_root, keep) else {
+                    return Ok(None);
+                };
+                match recording::record_kept(saves.clone(), keep, about()) {
+                    Ok(session) => session,
+                    // The player plays on, unrecorded.
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return Ok(None);
+                    }
+                }
+            }
             (Some(folder), None) => {
                 recording::record(folder, self.persistence_root.clone(), about())?
             }

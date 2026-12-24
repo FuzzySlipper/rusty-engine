@@ -17,15 +17,47 @@ rusty dev --replay /tmp/takes/ford
 Every start of the product is a session of its own: a restage while recording
 starts the next one in `FOLDER-2`.
 
+## A game that leaves recording on
+
+A product can keep its last sessions recorded wherever it runs, so a player's
+last minutes are there when something goes wrong:
+
+```xml
+<RustyEngineProductRecordedSessions>5</RustyEngineProductRecordedSessions>
+```
+
+- **Where:** `play-recordings/` in the persistence root, a folder for each
+  start named after its time in UTC. For a
+  [release](desktop-shell.md#shipping-a-product) that is in the player's data
+  directory. `--record` and `--replay` take its place for one run.
+- **How many:** the newest five here; a new start clears the older ones away.
+  Each is a whole session, however long: a replay starts where the session
+  did, so the last minutes cannot be cut out of it, and loading a save in the
+  game starts no new one.
+- **A crash:** the recording reaches into the call that crashed, with what
+  that call had taken in, and its replay runs into the same call.
+- **When it cannot be written,** the game says so in its output and plays on.
+
+A bug report takes the session's whole folder along. It holds what the player
+typed and pressed, and their saves and the UI page's stored data as the
+session found them. The Engine sends it nowhere; asking the player for it is
+the product's to do.
+
+To replay it, check out what `recording.json` names: `build` is the product's
+version with its commit, `engine` the commit whose first twelve digits end the
+pair's version. Then run `rusty dev --replay FOLDER` on the same system. The
+replay says which of them is another. A build from a checkout with uncommitted
+changes names only the commit it stands on.
+
 ## What a recording holds
 
 - `session.jsonl.zst`, the tape: what the host asked of the product and at
   what time (updates, input, pauses, debug commands), what each product call
   took in that the Engine does not decide itself, and a digest of what each
-  call published. It is written once a second, so a crash loses little.
+  call published. It is written out as it comes, so a crash is on it.
 - `persistence/`: the saves and settings as the session found them. A replay
   starts from a copy, and leaves both the recording and your saves alone.
-- `recording.json`: the product, the Engine commit and the system.
+- `recording.json`: the product, its build, the Engine commit and the system.
 
 Ten minutes of play take 1 to 3 MB. Recording adds some 0.05 ms to an update
 of the `coastline` demo (1.8 ms, on a Ryzen AI Max+ 395).

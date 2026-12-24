@@ -69,6 +69,11 @@ pub(super) struct ProductBundle {
     /// `rusty dev` staging named, else the Product's own directory (beside
     /// `product.rpak` in a release).
     pub(super) installed_content: PathBuf,
+    /// The product's version, with the commit it was built from.
+    pub(super) build: Option<String>,
+    /// How many of its last sessions the product keeps recorded; 0 records
+    /// none (docs/replay.md).
+    pub(super) recorded_sessions: usize,
     /// Each declared tool's executable by name: `tools/<name>/<name>` beside
     /// the Product in a release, the build output a `rusty dev` staging
     /// named.
@@ -217,6 +222,8 @@ impl ProductBundle {
             bind_host,
             port: manifest.server.port,
             live_debug: manifest.server.live_debug,
+            build: manifest.build,
+            recorded_sessions: manifest.recorded_sessions,
             installed_content: manifest.development.as_ref().map_or_else(
                 || source.native_root().to_owned(),
                 |development| development.installed_content.clone(),
@@ -447,6 +454,9 @@ struct Manifest {
     /// The project names of the tools a release carries in `tools/`.
     #[serde(default)]
     tools: Vec<String>,
+    build: Option<String>,
+    #[serde(default)]
+    recorded_sessions: usize,
     development: Option<ManifestDevelopment>,
 }
 

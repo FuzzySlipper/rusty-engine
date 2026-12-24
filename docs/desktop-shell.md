@@ -359,6 +359,7 @@ browser downloaded). The release runs where no `rusty`,
   share/third-party/       the licences
   dotnet/                  the .NET runtime the product and tools target
   tools/<project>/         each tool the product names
+  runtime-manifest.json    names the Engine commit
   *.rpak                   containers installed beside the product
 ```
 

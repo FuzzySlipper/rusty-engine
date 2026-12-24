@@ -223,6 +223,10 @@ machine without one runs silent) or `device-required` (the load fails without
 a device). `stream` needs `stream` output. `rusty dev --output` and `--audio-output` set them for one launch.
 Invalid values reject staging.
 
+`RustyEngineProductRecordedSessions`, such as `5`, keeps the last play
+sessions recorded for a replay
+([a game that leaves recording on](replay.md#a-game-that-leaves-recording-on)).
+
 ## Read bundled product files
 
 Set `RustyEngineProductContentRoot` to the authored or build-generated content

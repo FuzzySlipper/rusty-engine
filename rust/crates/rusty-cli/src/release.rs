@@ -87,6 +87,11 @@ pub fn assemble(inputs: &Inputs, release: &Path, compress: bool) -> Result<PathB
     if window && manifest["renderer"]["windowUi"] == "chromium" {
         copy_tree(&inputs.pack.join("lib/cef"), &release.join("lib/cef"))?;
     }
+    // It names the Engine commit, which a recorded session then names too.
+    copy_file(
+        &inputs.pack.join("runtime-manifest.json"),
+        &release.join("runtime-manifest.json"),
+    )?;
     // The host serves the UI page from its browser shell in both outputs.
     copy_tree(
         &inputs.pack.join("share/browser"),
@@ -393,6 +398,7 @@ mod tests {
         write(&pack.join("bin/rusty_product_host.pdb"), b"pdb");
         write(&pack.join("lib/cef/libcef.so"), b"cef");
         write(&pack.join("share/browser/index.html"), b"shell");
+        write(&pack.join("runtime-manifest.json"), b"{}");
         write(&pack.join("share/third-party/NOTICES.txt"), b"notices");
         write(&dotnet.join("host/fxr/10.0.9/libhostfxr.so"), b"old fxr");
         write(&dotnet.join("host/fxr/10.0.12/libhostfxr.so"), b"fxr");
@@ -434,6 +440,7 @@ mod tests {
         assert!(!release.join("bin/rusty_product_host.pdb").exists());
         assert!(!release.join("lib").exists(), "Servo needs no lib/cef");
         assert!(release.join("share/browser/index.html").is_file());
+        assert!(release.join("runtime-manifest.json").is_file());
         assert!(release.join("share/third-party/NOTICES.txt").is_file());
         assert!(release
             .join("share/third-party/dotnet/LICENSE.txt")
@@ -488,6 +495,7 @@ mod tests {
             write(&pack.join(format!("bin/{binary}{exe}")), binary.as_bytes());
         }
         write(&pack.join("share/browser/index.html"), b"shell");
+        write(&pack.join("runtime-manifest.json"), b"{}");
         write(&pack.join("share/third-party/NOTICES.txt"), b"notices");
         write(&dotnet.join("host/fxr/10.0.12/libhostfxr.so"), b"fxr 10");
         write(&dotnet.join("host/fxr/11.0.1/libhostfxr.so"), b"fxr 11");
