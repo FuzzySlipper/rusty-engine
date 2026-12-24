@@ -45,6 +45,17 @@ const LIST_TIMER: &str = "particle-lists";
 pub(crate) struct Bucket {
     pub first: u32,
     pub vertices: u32,
+    pub part: BucketPart,
+}
+
+/// Which of a look's particles a bucket has (`particles.wgsl` `FINE`,
+/// `BROAD`).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum BucketPart {
+    Whole = 0,
+    /// Those that are not broad on the screen, which the next bucket has.
+    Fine = 1,
+    Broad = 2,
 }
 
 /// A view as its list sees it.
@@ -55,6 +66,8 @@ pub(crate) struct ListView {
     /// A screen-sized unit's half extents in clip units, and the
     /// projection's scales.
     pub unit: [f32; 4],
+    /// The view's size in pixels.
+    pub pixels: [f32; 2],
     /// The least size drawn on the screen, in units.
     pub least: f32,
     /// Only what may lie under a sea whose waves reach this high.
@@ -687,7 +700,11 @@ impl Particles {
             words[(slots + slot) as usize] = *bucket;
         }
         let first_bucket = words.len() as u32;
-        words.extend(buckets.iter().flat_map(|of| [of.first, of.vertices]));
+        words.extend(
+            buckets
+                .iter()
+                .flat_map(|of| [of.first, of.vertices, of.part as u32]),
+        );
         let moved = self.moved;
         let Some(card) = &mut self.card else {
             return false;
@@ -713,7 +730,7 @@ impl Particles {
         params.extend(view.eye.extend(view.under.unwrap_or(0.0)).to_array());
         params.extend(view.forward.extend(flag(view.under.is_some())).to_array());
         params.extend(view.unit);
-        params.extend([view.least, flag(!moved), 0.0, 0.0]);
+        params.extend([view.least, flag(!moved), view.pixels[0], view.pixels[1]]);
         params.extend([blocks, slots, first_bucket, buckets.len() as u32].map(f32::from_bits));
         gpu.queue
             .write_buffer(&list.params, 0, bytemuck::cast_slice(&params));
@@ -823,12 +840,14 @@ impl List {
             (
                 &mut self.tally,
                 "render-wgpu particle buckets",
-                buckets as u64 * 4,
+                // Two more for the areas they take.
+                (buckets as u64 + 2) * 4,
             ),
             (
                 &mut self.draws,
                 "render-wgpu particle draws",
-                buckets as u64 * DRAW_BYTES,
+                // One more for the broad ones' picture.
+                (buckets as u64 + 1) * DRAW_BYTES,
             ),
             (
                 &mut self.instances,

@@ -629,11 +629,16 @@ impl Finish {
     }
 
     /// The soft-particle pass's stamps, for a world view.
-    pub fn particles_writes(&self, timed: bool) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    pub fn particles_writes(
+        &self,
+        timed: bool,
+        begin: bool,
+        end: bool,
+    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         self.particles_timer
             .as_ref()
             .filter(|_| timed)
-            .and_then(PassTimer::render_writes)
+            .and_then(|timer| timer.render_writes_between(begin, end))
     }
 
     /// After a timed soft-particle pass, in its encoder.

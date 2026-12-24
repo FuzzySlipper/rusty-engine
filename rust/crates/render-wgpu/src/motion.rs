@@ -153,6 +153,9 @@ pub(crate) enum MotionWrite {
     /// As `Blend`, and it marks the reactive mask wherever it draws, however
     /// faint (`rusty::motion::marked_motion_output`): falling drops, particles.
     BlendMarked,
+    /// Its own motion and mark, times its alpha as a colour's is, into a
+    /// picture that gathers them (`effects/broad.rs`).
+    Gather,
     /// The reactive mask alone, blended over what lies under it by the
     /// fragment's alpha, which keeps its motion: labels and overlay lines.
     Reactive,
@@ -174,11 +177,18 @@ impl MotionWrite {
         };
         wgpu::ColorTargetState {
             format: MOTION_FORMAT,
-            blend: matches!(self, Self::Blend | Self::BlendMarked | Self::Reactive)
-                .then_some(wgpu::BlendState { color, alpha }),
+            blend: match self {
+                Self::None | Self::Cover => None,
+                Self::Gather => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                Self::Blend | Self::BlendMarked | Self::Reactive => {
+                    Some(wgpu::BlendState { color, alpha })
+                }
+            },
             write_mask: match self {
                 Self::None => wgpu::ColorWrites::empty(),
-                Self::Cover | Self::Blend | Self::BlendMarked => wgpu::ColorWrites::ALL,
+                Self::Cover | Self::Blend | Self::BlendMarked | Self::Gather => {
+                    wgpu::ColorWrites::ALL
+                }
                 Self::Reactive => wgpu::ColorWrites::BLUE,
             },
         }

@@ -13,7 +13,7 @@
 #import rusty::submerged::{submerged_surface, submerged_light}
 #endif
 #ifdef MOTION
-#import rusty::motion::{previous_clip, target_pixel_of, previous_pixel, marked_motion_output}
+#import rusty::motion::{previous_clip, target_pixel_of, previous_pixel, motion_at, marked_motion_output}
 #endif
 
 // Sprite: one instanced quad. Rows are built per view pass (billboard
@@ -900,6 +900,10 @@ struct ParticleOut {
 @group(2) @binding(33) var smoke_distances: texture_2d<f32>;
 @group(2) @binding(34) var<uniform> smoke_viewport: vec4<f32>;
 
+// The view's first pixel in its target, and how many of its pixels one of the
+// broad billboards' picture is wide and high.
+@group(2) @binding(35) var<uniform> broad_place: vec4<f32>;
+
 const SMOKE_NOWHERE: f32 = 60000.0;
 // The least depth smoke is taken to have on either side of where it stands,
 // metres, and as a share of how far that is.
@@ -1083,6 +1087,147 @@ fn fs_particle_soft(in: ParticleOut) -> ParticleColor {
 @fragment
 fn fs_particle_soft_lit(in: ParticleOut) -> ParticleColor {
     return particle_output(in, particle_lit(in, particle_color(in, soft_fade(in) * smoke_leaves(in.clip.xy, in.world_position))));
+}
+
+// Broad billboards, which draw into a picture half the view's size of their
+// own (render-wgpu `effects/broad.rs`): each fragment stands for the pixel of
+// the view at its middle, and meets the world there. Its motion is gathered
+// as its colour is, for `fs_broad_over`.
+fn at_view(in: ParticleOut) -> ParticleOut {
+    var out = in;
+    out.clip = vec4<f32>(broad_place.xy + in.clip.xy * broad_place.zw, in.clip.zw);
+    return out;
+}
+
+fn broad_output(in: ParticleOut, color: vec4<f32>) -> ParticleColor {
+    var out = particle_output(in, color);
+#ifdef MOTION
+    out.motion = vec4<f32>(motion_at(in.clip, in.previous), in.passing, 1.0) * color.a;
+#endif
+    return out;
+}
+
+fn broad_color(in: ParticleOut, depth: f32) -> vec4<f32> {
+    let fade = world_fade(in.clip.z, depth, in.params.x);
+    return particle_color(in, fade * smoke_leaves(in.clip.xy, in.world_position));
+}
+
+@fragment
+fn fs_particle_broad(in: ParticleOut) -> ParticleColor {
+    let at = at_view(in);
+    return broad_output(at, broad_color(at, textureLoad(scene_depth, vec2<i32>(at.clip.xy), 0)));
+}
+
+@fragment
+fn fs_particle_broad_lit(in: ParticleOut) -> ParticleColor {
+    let at = at_view(in);
+    return broad_output(at, particle_lit(at, broad_color(at, textureLoad(scene_depth, vec2<i32>(at.clip.xy), 0))));
+}
+
+@fragment
+fn fs_particle_broad_multisampled(in: ParticleOut) -> ParticleColor {
+    let at = at_view(in);
+    return broad_output(at, broad_color(at, textureLoad(scene_depth_multisampled, vec2<i32>(at.clip.xy), 0)));
+}
+
+@fragment
+fn fs_particle_broad_multisampled_lit(in: ParticleOut) -> ParticleColor {
+    let at = at_view(in);
+    return broad_output(at, particle_lit(at, broad_color(at, textureLoad(scene_depth_multisampled, vec2<i32>(at.clip.xy), 0))));
+}
+
+// The broad billboards' picture, and their motion.
+@group(1) @binding(22) var broad_picture: texture_2d<f32>;
+@group(1) @binding(23) var broad_motion: texture_2d<f32>;
+
+@vertex
+fn vs_broad_over(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(vec2<f32>(vec2<u32>((index << 1u) & 2u, index & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// How unlike two depths at one pixel are, as a share of how far off they lie.
+fn depth_unlike(one: f32, other: f32) -> f32 {
+    return abs(one - other) / max(max(one, other), 1e-7);
+}
+
+struct BroadTexels {
+    first: vec2<f32>,
+    part: vec2<f32>,
+    last: vec2<f32>,
+};
+
+fn broad_texels(pixel: vec2<f32>) -> BroadTexels {
+    let at = (pixel - broad_place.xy) / broad_place.zw - 0.5;
+    return BroadTexels(floor(at), fract(at), vec2<f32>(textureDimensions(broad_picture)) - 1.0);
+}
+
+fn broad_texel(texels: BroadTexels, index: u32) -> vec2<f32> {
+    return clamp(texels.first + vec2<f32>(f32(index & 1u), f32(index >> 1u)), vec2<f32>(0.0), texels.last);
+}
+
+// The pixel of the view a texel of the picture met the world at.
+fn broad_met(texel: vec2<f32>) -> vec2<i32> {
+    return vec2<i32>(broad_place.xy + (texel + 0.5) * broad_place.zw);
+}
+
+// The picture at a pixel, of the four texels round it by how near they are
+// and how alike the world lies there (`unlike`).
+fn broad_over(texels: BroadTexels, unlike: vec4<f32>) -> ParticleColor {
+    var color = vec4<f32>(0.0);
+#ifdef MOTION
+    var motion = vec4<f32>(0.0);
+#endif
+    var weights = 0.0;
+    for (var index = 0u; index < 4u; index += 1u) {
+        let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
+        let near = mix(1.0 - texels.part, texels.part, corner);
+        let weight = (near.x * near.y + 0.002) * (exp2(-24.0 * unlike[index]) + 1e-4);
+        let texel = vec2<i32>(broad_texel(texels, index));
+        color += textureLoad(broad_picture, texel, 0) * weight;
+#ifdef MOTION
+        motion += textureLoad(broad_motion, texel, 0) * weight;
+#endif
+        weights += weight;
+    }
+    color /= weights;
+    if all(color <= vec4<f32>(1e-4)) {
+        discard;
+    }
+    var out: ParticleColor;
+    out.color = color;
+#ifdef MOTION
+    // Their mean, where they cover what lies behind (`marked_motion_output`).
+    let mean = motion.xyz / max(motion.w, 1e-6);
+    let covers = step(0.5, motion.w / weights);
+    let marks = select(mean.z, 0.0, covers > 0.0 && mean.z < REACTIVE_JITTERED) * step(1e-6, motion.w);
+    out.motion = vec4<f32>(mean.xy * covers, marks, covers);
+#endif
+#ifdef SUBMERGED
+    out.surface = vec4<f32>(0.0);
+#endif
+    return out;
+}
+
+@fragment
+fn fs_broad_over(@builtin(position) position: vec4<f32>) -> ParticleColor {
+    let texels = broad_texels(position.xy);
+    let own = textureLoad(scene_depth, vec2<i32>(position.xy), 0);
+    var unlike: vec4<f32>;
+    for (var index = 0u; index < 4u; index += 1u) {
+        unlike[index] = depth_unlike(own, textureLoad(scene_depth, broad_met(broad_texel(texels, index)), 0));
+    }
+    return broad_over(texels, unlike);
+}
+
+@fragment
+fn fs_broad_over_multisampled(@builtin(position) position: vec4<f32>) -> ParticleColor {
+    let texels = broad_texels(position.xy);
+    let own = textureLoad(scene_depth_multisampled, vec2<i32>(position.xy), 0);
+    var unlike: vec4<f32>;
+    for (var index = 0u; index < 4u; index += 1u) {
+        unlike[index] = depth_unlike(own, textureLoad(scene_depth_multisampled, broad_met(broad_texel(texels, index)), 0));
+    }
+    return broad_over(texels, unlike);
 }
 
 struct SoftMultisampledOut {

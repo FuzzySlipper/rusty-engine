@@ -44,7 +44,7 @@ use glam::Vec3;
 use render_presentation::{ParticleAnchor, ParticleEmitterDescriptor, ParticleProjectionOp};
 
 pub(crate) use card::{
-    Air, Bucket, Card, ListView, SeenView, Surface, Waters, DRAW_BYTES, ROW_BYTES,
+    Air, Bucket, BucketPart, Card, ListView, SeenView, Surface, Waters, DRAW_BYTES, ROW_BYTES,
 };
 pub use carry::LivingParticles;
 pub(crate) use shapes::{picture as shape_picture, sprite as shape_sprite};

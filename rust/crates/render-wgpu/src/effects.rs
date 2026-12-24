@@ -52,6 +52,7 @@ use crate::tables::{AtlasRow, GpuMesh, GpuTexture, NodeKind, SpriteRow};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::{ApplyIssue, Gpu, Renderer};
 
+mod broad;
 mod grid;
 pub(crate) use grid::linear_srgb;
 
@@ -226,6 +227,7 @@ impl ParticleLook {
                 Some(Self::Billboard {
                     path: BillboardPath {
                         soft: descriptor.softness_metres > 0.0,
+                        broad: false,
                         lit,
                     },
                     additive: descriptor.blend == ParticleBlendMode::Additive,
@@ -235,9 +237,22 @@ impl ParticleLook {
         }
     }
 
-    fn soft(self) -> bool {
-        matches!(self, Self::Billboard { path, .. } if path.soft)
+    fn part(self) -> Part {
+        match self {
+            Self::Billboard { path, .. } if path.broad => Part::Broad,
+            Self::Billboard { path, .. } if path.soft => Part::Soft,
+            _ => Part::Hard,
+        }
     }
+}
+
+/// The particles a pass draws: with the world, after it, or into the broad
+/// ones' picture.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Hard,
+    Soft,
+    Broad,
 }
 
 impl ParticleRuns {
@@ -261,13 +276,15 @@ pub(crate) struct SeaOver {
 struct BillboardPath {
     /// Drawn in the particle pass after the world's, not in the world pass.
     soft: bool,
+    /// Soft, and drawn into the broad ones' picture (`broad.rs`).
+    broad: bool,
     /// The scene lights it.
     lit: bool,
 }
 
 impl BillboardPath {
     fn index(self) -> usize {
-        usize::from(self.soft) << 1 | usize::from(self.lit)
+        ((usize::from(self.soft) + usize::from(self.broad)) << 1) | usize::from(self.lit)
     }
 }
 
@@ -368,7 +385,20 @@ impl EffectsPass {
 
     /// Whether any sprite or billboard needs the particle pass after the world's.
     pub fn soft(&self) -> bool {
-        !self.soft_sprites.is_empty() || self.particles.0.iter().any(|run| run.look.soft())
+        !self.soft_sprites.is_empty()
+            || self
+                .particles
+                .0
+                .iter()
+                .any(|run| run.look.part() == Part::Soft)
+    }
+
+    /// Whether any billboard may be a broad one.
+    pub fn broad(&self) -> bool {
+        self.particles
+            .0
+            .iter()
+            .any(|run| run.look.part() == Part::Broad)
     }
 
     /// The particles drawn into `format`.
@@ -429,7 +459,9 @@ struct FormatPipelines {
     /// with the format, the others at the first emitter that takes them. Hard
     /// ones are depth-tested by the world pass; soft ones test the world's
     /// depth themselves.
-    billboards: [Option<BlendPipelines>; 4],
+    billboards: [Option<BlendPipelines>; 6],
+    /// The broad ones' picture over the view.
+    broad_over: Option<wgpu::RenderPipeline>,
     /// Cubes, unlit and lit, the lit made at the first lit emitter.
     /// By whether they are lit, and whether they meet the world.
     cubes: [[Option<wgpu::RenderPipeline>; 2]; 2],
@@ -473,6 +505,9 @@ pub(crate) struct Effects {
     soft_sprite_layouts: [wgpu::PipelineLayout; 2],
     particle_pipeline_layout: wgpu::PipelineLayout,
     soft_layouts: [SoftLayouts; 2],
+    broad: broad::Broad,
+    /// Where the view being encoded lies (`broad::place`).
+    broad_place: wgpu::Buffer,
     /// The powder smoke of a view without any.
     clear: SeenSmoke,
     cube_pipeline_layout: wgpu::PipelineLayout,
@@ -608,9 +643,13 @@ impl Effects {
                 },
                 ..depth
             };
+            let place = wgpu::BindGroupLayoutEntry {
+                binding: 35,
+                ..viewport
+            };
             let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("render-wgpu particle scene"),
-                entries: &[depth, texture_entry(32), texture_entry(33), viewport],
+                entries: &[depth, texture_entry(32), texture_entry(33), viewport, place],
             });
             let depth = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("render-wgpu scene depth"),
@@ -649,6 +688,8 @@ impl Effects {
                 "render-wgpu particle",
                 &[Some(frame_layout), Some(&particle_layout)],
             ),
+            broad: broad::Broad::new(device, frame_layout, &soft_layouts),
+            broad_place: SeenSmoke::viewport(device),
             soft_layouts,
             clear: SeenSmoke::none(device),
             cube_pipeline_layout: pipeline_layout(
@@ -702,6 +743,7 @@ impl Effects {
     /// At the start of a frame (`grid.rs`).
     pub fn begin_frame(&mut self, gpu: &Gpu) {
         self.grid.begin_frame(gpu);
+        self.broad.begin_frame();
     }
 
     /// What grid rigs drew over the last frame.
@@ -977,10 +1019,12 @@ impl Effects {
             rigs: HashMap::new(),
             grids: HashMap::new(),
             billboards: Default::default(),
+            broad_over: None,
             cubes: Default::default(),
         });
         let path = BillboardPath {
             soft: false,
+            broad: false,
             lit: false,
         };
         self.ensure_billboards(device, format, path);
@@ -1068,7 +1112,14 @@ impl Effects {
                 Some(depth_state(true, false)),
             )
         };
-        let fragment = match (path.soft, format.samples > 1, path.lit) {
+        let multisampled = format.samples > 1;
+        let fragment = match (path.soft, multisampled, path.lit) {
+            _ if path.broad => match (multisampled, path.lit) {
+                (false, false) => "fs_particle_broad",
+                (false, true) => "fs_particle_broad_lit",
+                (true, false) => "fs_particle_broad_multisampled",
+                (true, true) => "fs_particle_broad_multisampled_lit",
+            },
             (false, _, false) => "fs_particle",
             (false, _, true) => "fs_particle_lit",
             (true, false, false) => "fs_particle_soft",
@@ -1080,6 +1131,13 @@ impl Effects {
             "vs_particle_lit"
         } else {
             "vs_particle"
+        };
+        // An added colour covers nothing in the broad ones' picture.
+        let (target, blend, motion) = if path.broad {
+            let blend = submerged_blend_state(blend_state(blend));
+            (broad::target(format), blend, MotionWrite::Gather)
+        } else {
+            (format, blend_state(blend), MotionWrite::BlendMarked)
         };
         self.pipeline(
             device,
@@ -1096,10 +1154,10 @@ impl Effects {
             ],
             wgpu::PrimitiveTopology::TriangleStrip,
             None,
-            format,
+            target,
             depth,
-            Some(blend_state(blend)),
-            MotionWrite::BlendMarked,
+            Some(blend),
+            motion,
         )
     }
 
@@ -1117,6 +1175,15 @@ impl Effects {
         let pipelines = [ParticleBlendMode::Alpha, ParticleBlendMode::Additive]
             .map(|blend| self.billboard_pipeline(device, format, blend, path));
         self.formats[index].billboards[path.index()] = Some(pipelines);
+    }
+
+    /// The same for broad ones, and what draws their picture over the view.
+    fn ensure_broad(&mut self, device: &wgpu::Device, format: ColorTarget, path: BillboardPath) {
+        self.ensure_billboards(device, format, path);
+        let index = self.format_index(device, format);
+        if self.formats[index].broad_over.is_none() {
+            self.formats[index].broad_over = Some(self.broad_over_pipeline(device, format));
+        }
     }
 
     /// The layout of the world's depth for the particle pass, single-sample
@@ -1148,18 +1215,21 @@ impl Effects {
     /// soft sprites and billboards.
     pub fn soft_bind_group(
         &self,
-        device: &wgpu::Device,
-        samples: u32,
+        gpu: &Gpu,
+        (viewport, samples): (PixelRect, u32),
         depth: &wgpu::TextureView,
         smoke: Option<&SeenSmoke>,
     ) -> wgpu::BindGroup {
+        let place = broad::place(viewport);
+        gpu.queue
+            .write_buffer(&self.broad_place, 0, bytemuck::cast_slice(&place));
         let index = soft_index(samples);
         let smoke = smoke.unwrap_or(&self.clear);
         let view = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu particle scene"),
             layout: &self.soft_layouts[index].seen,
             entries: &[
@@ -1169,6 +1239,10 @@ impl Effects {
                 wgpu::BindGroupEntry {
                     binding: 34,
                     resource: smoke.viewport.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 35,
+                    resource: self.broad_place.as_entire_binding(),
                 },
             ],
         })
@@ -1807,7 +1881,7 @@ impl Effects {
         card: Option<&crate::particles::Card>,
         cube: Option<&GpuMesh>,
     ) {
-        self.draw_particle_runs(pass, format, effects, card, cube, false);
+        self.draw_particle_runs(pass, format, effects, card, cube, Part::Hard);
     }
 
     /// Draw the soft billboards in the particle pass, the world's depth
@@ -1819,7 +1893,7 @@ impl Effects {
         effects: &EffectsPass,
         card: Option<&crate::particles::Card>,
     ) {
-        self.draw_particle_runs(pass, format, effects, card, None, true);
+        self.draw_particle_runs(pass, format, effects, card, None, Part::Soft);
     }
 
     fn draw_particle_runs(
@@ -1829,7 +1903,7 @@ impl Effects {
         effects: &EffectsPass,
         card: Option<&crate::particles::Card>,
         cube: Option<&GpuMesh>,
-        soft: bool,
+        part: Part,
     ) {
         use crate::particles::{DRAW_BYTES, ROW_BYTES};
         let runs = &effects.particles_into(format).0;
@@ -1839,7 +1913,7 @@ impl Effects {
         };
         let (rows, draws) = card.drawn(format.submerged);
         for (index, run) in runs.iter().enumerate() {
-            if run.look.soft() != soft {
+            if run.look.part() != part {
                 continue;
             }
             // Its rows begin the buffer it binds: an indirect draw's first
@@ -3561,6 +3635,8 @@ impl Renderer {
             let mut bucket_of = Vec::new();
             let mut rows = 0;
             let mut sorted = false;
+            // The world's soft billboards draw in two parts.
+            let broad = under.is_none() && view.layer == ViewLayer::World && !target.reference;
             for (look, (most, slots)) in looks {
                 let vertices = match look {
                     ParticleLook::Cube { lit, meets_world } => {
@@ -3576,12 +3652,34 @@ impl Renderer {
                     }
                 };
                 bucket_of.extend(slots.iter().map(|slot| (*slot, runs.len() as u32)));
-                runs.push(ParticleRun { look, first: rows });
-                buckets.push(crate::particles::Bucket {
-                    first: rows,
-                    vertices,
-                });
-                rows += most;
+                let mut run = |look, part| {
+                    runs.push(ParticleRun { look, first: rows });
+                    buckets.push(crate::particles::Bucket {
+                        first: rows,
+                        vertices,
+                        part,
+                    });
+                    rows += most;
+                };
+                match look {
+                    ParticleLook::Billboard {
+                        path,
+                        additive,
+                        texture,
+                    } if path.soft && broad => {
+                        let path_broad = BillboardPath { broad, ..path };
+                        self.effects
+                            .ensure_broad(&self.gpu.device, target, path_broad);
+                        run(look, crate::particles::BucketPart::Fine);
+                        let look = ParticleLook::Billboard {
+                            path: path_broad,
+                            additive,
+                            texture,
+                        };
+                        run(look, crate::particles::BucketPart::Broad);
+                    }
+                    _ => run(look, crate::particles::BucketPart::Whole),
+                }
             }
             let list = crate::particles::ListView {
                 view_proj: view.drawn_camera().view_proj,
@@ -3593,6 +3691,7 @@ impl Renderer {
                     projection.x_axis.x,
                     projection.y_axis.y,
                 ],
+                pixels: [view.viewport.width as f32, view.viewport.height as f32],
                 least: 1.0 / PARTICLE_PIXELS_PER_UNIT,
                 under,
                 sorted,

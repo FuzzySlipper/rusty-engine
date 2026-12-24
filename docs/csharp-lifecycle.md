@@ -339,7 +339,14 @@ smoke puff meets a wall without a hard intersection line; 0 (the default) keeps
 the hard depth edge. Soft billboards draw after the world in a pass of their
 own that reads the view's depth, so they cost one more pass per view that has
 any; hard ones draw in the world pass. Powder smoke before a soft billboard hides
-its share of it. The
+its share of it.
+
+Soft billboards at least 128 pixels across draw into a picture half the view's
+size, which goes over the view, and the smaller ones, with the edges of the world
+kept. When the soft ones together cover the view more than 64 times over in that
+picture, or 24 times over at full size, fewer are drawn and each hides or adds as
+much more, so dust or smoke that fills the view has a most it costs. The
+simulation, and what a product is told, are not changed by it. The
 [lighting fixture](../fixtures/csharp-lighting-sky/Product.cs)'s
 `lighting.torch.flame true` lights a torch of a soft additive flame flipbook,
 soft additive embers and soft alpha smoke against a wall.

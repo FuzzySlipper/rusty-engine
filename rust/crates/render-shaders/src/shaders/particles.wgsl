@@ -675,7 +675,7 @@ struct List {
     // projection's scales, a metre's.
     unit: vec4<f32>,
     // x: the least size drawn on the screen, in units; y: 1 when nothing
-    // moved since the last frame drawn.
+    // moved since the last frame drawn; zw: the view's size in pixels.
     sizes: vec4<f32>,
     // x: blocks listed; y: where the descriptions' buckets start in
     // `tables`; z: where the buckets do; w: the buckets.
@@ -684,7 +684,8 @@ struct List {
 
 // `tables` holds the listed blocks, each its block and its segment's serial;
 // by description, its bucket or `INVALID`; and the buckets, each `BUCKET`
-// words: its first row, its vertices (or indices).
+// words: its first row, its vertices (or indices), and which of its look's
+// particles it has (`FINE`, `BROAD`).
 @group(0) @binding(4) var<storage, read> particles: array<Particle>;
 @group(0) @binding(5) var<uniform> list: List;
 
@@ -692,7 +693,21 @@ const INVALID: u32 = 0xffffffffu;
 // The key of a place not listed, which the compaction leaves out
 // (`splat_common.wgsl` `CULLED`): no listed particle's nearness is it.
 const HIDDEN: u32 = 0xffffu;
-const BUCKET: u32 = 2u;
+const BUCKET: u32 = 3u;
+// The third word of a bucket: nothing; the soft billboards of a look that
+// are drawn over the view; or, in the bucket after it, the broad ones, drawn
+// into a picture half the view's size (`effects.wgsl` `fs_broad_over`).
+const FINE: u32 = 1u;
+const BROAD: u32 = 2u;
+// Pixels a billboard is across to be a broad one: magnified, its picture has
+// nothing finer to show.
+const BROAD_PIXELS: f32 = 128.0;
+// The views' worth of pixels a view's fine and its broad billboards take at
+// most. Past it fewer are drawn, each hiding as much more.
+const FINE_LAYERS: f32 = 24.0;
+const BROAD_LAYERS: f32 = 64.0;
+// What the tally counts of a view's worth.
+const LAYER: f32 = 2048.0;
 // The bits of a key under its bucket: how near the eye it is.
 const DEPTH_BITS: u32 = 16u;
 
@@ -797,6 +812,7 @@ fn cs_list(
             return;
         }
     }
+    let across = vec2<f32>(shape.half_x, shape.half_y) * list.sizes.zw;
     // A streak reaches as far past its middle every way.
     let streak = streak_of(particle);
     shape.half_x += 0.5 * streak * list.unit.z * shape.world;
@@ -815,9 +831,21 @@ fn cs_list(
     // Far first, 2 cm apart at 100 m.
     let depth = max(dot(particle.position - list.eye.xyz, list.forward.xyz), 0.0);
     let near = 1.0 - clamp(log2(depth * 20.0 + 1.0) / 24.0, 0.0, 1.0);
-    keys[key] = (bucket << DEPTH_BITS) | u32(near * 65534.0);
+    var into = bucket;
+    if tables[list.counts.z + bucket * BUCKET + 2u] == FINE {
+        let pixels = min(across.x, across.y) / select(1.0, max(clip.w, 1e-3), shape.world > 0.5);
+        let broad = u32(pixels >= BROAD_PIXELS);
+        into += broad;
+        let low = max(clip.xy - half, vec2<f32>(-clip.w));
+        let high = min(clip.xy + half, vec2<f32>(clip.w));
+        let seen = max(high - low, vec2<f32>(0.0)) / (2.0 * max(clip.w, 1e-3));
+        // Rounded up as often as it is over, so that small ones count.
+        let area = u32(min(seen.x * seen.y, 1.0) * LAYER + own(particle.seed, 9u));
+        atomicAdd(&tally[list.counts.w + broad], area);
+    }
+    keys[key] = (into << DEPTH_BITS) | u32(near * 65534.0);
     places[key] = index;
-    atomicAdd(&tally[bucket], 1u);
+    atomicAdd(&tally[into], 1u);
 }
 
 
@@ -830,10 +858,13 @@ fn cs_list(
 const ARGS: u32 = 5u;
 
 // Each bucket's count into its draw, and in its place the first sorted key
-// the bucket has.
+// the bucket has. After them the draw of the broad ones' picture over the
+// view, when there are any, and in place of the two areas the share of the
+// fine and of the broad ones that is drawn.
 @compute @workgroup_size(1)
 fn cs_draws() {
     var first = 0u;
+    var broad = 0u;
     for (var bucket = 0u; bucket < list.counts.w; bucket += 1u) {
         let count = bucket_counts[bucket];
         let vertices = tables[list.counts.z + bucket * BUCKET + 1u];
@@ -844,6 +875,20 @@ fn cs_draws() {
         args[bucket * ARGS + 4u] = 0u;
         bucket_counts[bucket] = first;
         first += count;
+        if tables[list.counts.z + bucket * BUCKET + 2u] == BROAD {
+            broad += count;
+        }
+    }
+    let over = list.counts.w * ARGS;
+    args[over] = 3u;
+    args[over + 1u] = min(broad, 1u);
+    args[over + 2u] = 0u;
+    args[over + 3u] = 0u;
+    args[over + 4u] = 0u;
+    let most = vec2<f32>(FINE_LAYERS, BROAD_LAYERS) * LAYER;
+    for (var kind = 0u; kind < 2u; kind += 1u) {
+        let area = f32(bucket_counts[list.counts.w + kind]);
+        bucket_counts[list.counts.w + kind] = bitcast<u32>(min(most[kind] / max(area, 1.0), 1.0));
     }
     dispatch[0] = (first + 63u) / 64u;
     dispatch[1] = 1u;
@@ -868,6 +913,25 @@ const INSTANCE: u32 = 6u;
 // A turn by `angle` about the unit `axis`, of `v`.
 fn turned_about(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
     return v * cos(angle) + cross(axis, v) * sin(angle) + axis * dot(axis, v) * (1.0 - cos(angle));
+}
+
+// Over what share of the drawn ones they fade out.
+const THINNING: f32 = 0.2;
+
+// `color` of a particle when a `share` of them all is drawn: none past it, by
+// its own number, and those that are left hide or add as much as all would.
+fn thinned(color: vec4<f32>, share: f32, number: f32, additive: bool) -> vec4<f32> {
+    if share >= 1.0 {
+        return color;
+    }
+    let stays = clamp((share * (1.0 + THINNING) - number) / (share * THINNING), 0.0, 1.0);
+    // Half of those that fade count.
+    let stands_for = 1.0 / (share * (1.0 + 0.5 * THINNING));
+    if additive {
+        let alpha = color.a * stands_for;
+        return vec4<f32>(color.rgb * max(alpha, 1.0), min(alpha, 1.0) * stays);
+    }
+    return vec4<f32>(color.rgb, (1.0 - pow(1.0 - clamp(color.a, 0.0, 0.999), stands_for)) * stays);
 }
 
 @compute @workgroup_size(64)
@@ -926,7 +990,11 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
         up = cos(particle.turned) * up - sin(particle.turned) * level;
     }
     let shade = 1.0 - rows[row + 11u].z * own(particle.seed, 7u);
-    let color = color_at(row, age);
+    var color = color_at(row, age);
+    let kind = tables[list.counts.z + bucket * BUCKET + 2u];
+    if kind != 0u {
+        color = thinned(color, bitcast<f32>(bucket_firsts[list.counts.w + kind - 1u]), own(particle.seed, 10u), additive > 0.5);
+    }
     if shape.world < 0.5 {
         // Clip units, by which way it is turned on the screen.
         let turn = select(particle.turned, 0.0, (flags & (FACES_VELOCITY | FACES_WORLD)) != 0u);
@@ -935,6 +1003,11 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         across *= 0.5 * shape.size;
         up *= 0.5 * (shape.size + longer);
+    }
+    if kind != 0u && color.a <= 0.0 {
+        // Of no size, so that it takes no pixel.
+        across = vec3<f32>(0.0);
+        up = vec3<f32>(0.0);
     }
     // A thing in the world lies just off what it lies on.
     let lifted = select(vec3<f32>(0.0), particle.velocity * 0.01, particle.sleeping == 1u && !cube);

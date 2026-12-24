@@ -2319,6 +2319,26 @@ impl Renderer {
         if !plan.effects.soft() {
             return;
         }
+        let smoke = (powder.zip(self.powder.as_ref())).map(|(view, powder)| powder.seen(view));
+        let scene = self.effects.soft_bind_group(
+            &self.gpu,
+            (view.viewport, view.target.samples),
+            view.target.depth,
+            smoke.as_ref(),
+        );
+        let broad = plan.effects.broad().then(|| {
+            self.effects.encode_broad(
+                &self.gpu.device,
+                (
+                    encoder,
+                    self.finish.particles_writes(plan.world, true, false),
+                ),
+                (&self.frame_bind_group, &scene),
+                (view.viewport, plan.hdr_format),
+                &plan.effects,
+                self.particles.card.as_ref(),
+            )
+        });
         let mut pass = later_pass(
             encoder,
             "render-wgpu particles",
@@ -2326,14 +2346,7 @@ impl Renderer {
             plan,
             hdr,
             None,
-            self.finish.particles_writes(plan.world),
-        );
-        let smoke = (powder.zip(self.powder.as_ref())).map(|(view, powder)| powder.seen(view));
-        let scene = self.effects.soft_bind_group(
-            &self.gpu.device,
-            view.target.samples,
-            view.target.depth,
-            smoke.as_ref(),
+            (self.finish).particles_writes(plan.world, broad.is_none(), true),
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &scene, &[]);
@@ -2345,6 +2358,15 @@ impl Renderer {
             &plan.effects,
             self.particles.card.as_ref(),
         );
+        if let Some(picture) = broad {
+            self.effects.draw_broad_over(
+                &mut pass,
+                plan.hdr_format,
+                &plan.effects,
+                self.particles.card.as_ref(),
+                picture,
+            );
+        }
         drop(pass);
         if plan.world {
             self.finish.resolve_particles(encoder);
@@ -2469,7 +2491,7 @@ impl Renderer {
         );
         let scene = self
             .effects
-            .soft_bind_group(&self.gpu.device, 1, depth, None);
+            .soft_bind_group(&self.gpu, (view.viewport, 1), depth, None);
         pass.set_bind_group(2, &scene, &[]);
         self.effects
             .draw_soft_sprites(&mut pass, submerged.format, &plan.effects);
