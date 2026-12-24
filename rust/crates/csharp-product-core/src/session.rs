@@ -4,7 +4,10 @@
 //! the same at the recorded times, whoever is looking on: their input and
 //! control do not reach the product.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use product_host_contracts::{ProductHostDebugCatalog, ProductHostInputResult};
 use runtime_replay::{hold, hold_aside, Progress, Tape};
@@ -74,7 +77,7 @@ struct Playing {
     /// Runs as fast as it can to here, then holds.
     until: Option<Duration>,
     /// What has been said about it: a first difference, and its end.
-    told_difference: bool,
+    told: BTreeSet<String>,
     told_end: bool,
 }
 
@@ -102,7 +105,7 @@ impl<O: RuntimeOutputs> SessionRuntime<O> {
                     position: Duration::ZERO,
                     observed: None,
                     until: None,
-                    told_difference: false,
+                    told: BTreeSet::new(),
                     told_end: false,
                 });
             } else {
@@ -243,11 +246,17 @@ impl<O: RuntimeOutputs> SessionRuntime<O> {
         let Some(playing) = &mut self.playing else {
             return;
         };
-        if let (false, Some(first)) = (playing.told_difference, progress.differences.first()) {
-            playing.told_difference = true;
+        for difference in &progress.differences {
+            if !playing.told.insert(difference.part.clone()) {
+                continue;
+            }
             let message = format!(
-                "the replay first differs from the recording {:.2} s in, in {} at step {} (call {}): {}",
-                first.seconds, first.kind, first.step, first.call, first.part
+                "the replay differs from the recording {:.2} s in, in {} at step {} (call {}): {}",
+                difference.seconds,
+                difference.kind,
+                difference.step,
+                difference.call,
+                difference.part
             );
             println!("RUSTY_REPLAY {message}");
             let _ = self.runtime.diagnostics.publish(

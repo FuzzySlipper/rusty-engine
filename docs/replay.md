@@ -55,17 +55,19 @@ JSON as `engine.replay`.
 
 After each call the replay compares the digest of what was published, by
 part: each kind of frame operation, each field of a UI projection, the view.
-The first call in which a part differs is reported, with its step and time:
+Each part is reported with the step and time of the first call it differs in,
+and the diagnostics warn of it (`REPLAY_DIFFERS`):
 
 ```text
-RUSTY_REPLAY the replay first differs from the recording 0.32 s in, in update at step 5 (call 3): createStaticMeshInstance
+RUSTY_REPLAY the replay differs from the recording 0.32 s in, in update at step 5 (call 3): createStaticMeshInstance
 ```
 
-A UI field that shows a measured time differs in every replay and says
-nothing. The first other part names what the product or the Engine did that
-the tape does not hold. A `door` that differs means that a worker was given
-other work than then; from there on every door answers live, and only the
-input and the times are still the recorded ones.
+The earliest names what the product or the Engine did that the tape does not
+hold; what follows from it is reported after. A field that shows a measured
+time or a name rolled by the product differs in every replay and says nothing.
+A `door` that differs means that a worker was given other work than then; from
+there on every door answers live, and only the input and the times are still
+the recorded ones.
 
 ## What is promised
 
