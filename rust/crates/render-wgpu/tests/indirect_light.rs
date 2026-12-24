@@ -1209,6 +1209,34 @@ fn a_change_the_bake_does_not_read_rebakes_nothing() {
         scale: [0.25, 1.0],
         offset: [0.5, 0.0],
     });
+    let scattered = RenderDiff::CreateScatterPatch {
+        handle: RenderHandle::new(33),
+        parent: None,
+        patch: ScatterPatchDescriptor {
+            asset: "mesh/crate".to_owned(),
+            material_overrides: Vec::new(),
+            instances: vec![ScatterInstance {
+                translation: [1.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                tint: [1.0; 3],
+                rank: 0.5,
+            }],
+            fade: Default::default(),
+            shadow_casting: ShadowCasting::Cast,
+            lods: vec![ScatterLod {
+                asset: "mesh/crate".to_owned(),
+                material_overrides: Vec::new(),
+                start: 20.0,
+                size: 0.0,
+                impostor: None,
+            }],
+            lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
+            thinning: Default::default(),
+        },
+    };
     for (what, change) in [
         ("held, it sways", update(32, [0.0, 0.1, 0.0], None)),
         ("placed where it is", update(31, [0.0; 3], None)),
@@ -1216,6 +1244,7 @@ fn a_change_the_bake_does_not_read_rebakes_nothing() {
             "its texture steps on",
             RenderDiff::DefineMaterial { material: flipbook },
         ),
+        ("scattered beside it, near mesh and far", scattered),
     ] {
         harness.apply(vec![change]);
         harness.render(&over_the_ground());

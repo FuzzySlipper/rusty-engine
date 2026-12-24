@@ -1983,12 +1983,12 @@ impl Renderer {
             if let Some((volume, _)) = &volume_apart {
                 self.tables.parts.volumes.insert(id, volume.clone());
             }
+            // Set before the first write, so that no level of a patch marks
+            // anything the indirect light reads.
             let level = part_levels.get(index).copied();
             self.tables.parts.state[id as usize].scatter_level = level;
             if let (Some((_, rows, _)), Some(0)) = (&scattered, level) {
-                // Set before the first write, so its copies mark nothing the
-                // indirect light reads. A part the selection draws has no
-                // rows of its own.
+                // A part the selection draws has no rows of its own.
                 let copies = if self.tables.parts.whole(class, layer) {
                     (self.scatter_copies).insert(crate::scatter::whole_rows(rows, id))
                 } else {

@@ -1667,7 +1667,7 @@ impl Parts {
         let part = self.meta[id as usize].as_ref()?;
         let state = &self.state[id as usize];
         if !state.shown
-            || state.copies.is_some()
+            || state.scatter_level.is_some()
             || state.layer != RenderLayer::Scene
             || state.class.blend
             || state.class.lines
