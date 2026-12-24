@@ -613,9 +613,74 @@ fn a_presented_place_draws_its_water_and_takes_it_out_again() {
         RenderDiff::CreateStaticMeshInstance { instance, .. }
             if instance.transform.translation == [-3.5, 0.0, -2.5]
     )));
+    let place = house.place.value;
+    let body_of = |ops: &[RenderDiff]| {
+        ops.iter().rev().find_map(|op| match op {
+            RenderDiff::Environment(EnvironmentOp::SetWaterBody { id, body }) => {
+                assert_eq!(*id, place);
+                Some(body.clone())
+            }
+            _ => None,
+        })
+    };
+    let body = body_of(&ops).expect("an eye in it is told where it stands");
+    assert_eq!(body.origin, [-3.5, 0.0, -2.5]);
+    // The two rooms, below the water of the first, above it and in the wall.
+    let points = [
+        [1.5, 0.7, 2.5],
+        [5.5, 0.7, 2.5],
+        [1.5, 1.7, 2.5],
+        [3.5, 0.7, 2.5],
+    ];
+    let held = points.map(|point| body.water.holds(point));
+    assert_eq!(held, [true, false, false, false]);
+    assert!(close(body.water.drawn(1.5, 1.5, 2.5).unwrap(), 1.5, 0.01));
 
     house.call(|house, api| house.edit(api, &[address(0, 3, 0)], 0));
     house.run(2);
+    // As it runs out, an eye in it finds the surface where the mesh has it.
+    ops.clear();
+    house.admit(15);
+    for _ in 0..PATIENCE {
+        house.services.begin_call(binding());
+        take(&mut house, &mut ops);
+        if mesh(&ops).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let moving = mesh(&ops).expect("the water is drawn anew");
+    let body = body_of(&ops).expect("with where it stands").water;
+    let render_model::MeshPayloadSource::Inline {
+        positions, indices, ..
+    } = &moving.payload.source
+    else {
+        panic!("the mesh is not inline");
+    };
+    // What falls is the second part.
+    let level = &moving.payload.groups[0];
+    let indices = &indices[level.start as usize..][..level.count as usize];
+    let (mut compared, mut slopes) = (0, false);
+    for corners in indices.as_chunks::<3>().0 {
+        let [a, b, c] = corners.map(|corner| &positions[3 * corner as usize..][..3]);
+        let [ab, ac] = [b, c].map(|to| [0, 1, 2].map(|axis| to[axis] - a[axis]));
+        let normal = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let up = normal[1] / normal.iter().map(|along| along * along).sum::<f32>().sqrt();
+        // Not the skirts at its edges.
+        if up > 0.3 {
+            let [x, y, z] = [0, 1, 2].map(|axis| (a[axis] + b[axis] + c[axis]) / 3.0);
+            let drawn = body.drawn(x, y, z).expect("the surface is found");
+            assert!(close(drawn, y, 0.001), "{drawn} for {y} at {x}, {z}");
+            compared += 1;
+            slopes |= up < 0.999;
+        }
+    }
+    assert!(compared > 50 && slopes, "{compared} compared, {slopes}");
+
     house.services.begin_call(binding());
     let api = house.services.api();
     let water = &api.place_water;
@@ -641,6 +706,10 @@ fn a_presented_place_draws_its_water_and_takes_it_out_again() {
             .any(|op| matches!(op, RenderDiff::ReleaseStaticMesh { asset } if *asset == released)),
         "{ops:?}"
     );
+    let gone = EnvironmentOp::RemoveWaterBody {
+        id: house.place.value,
+    };
+    assert!(ops.contains(&RenderDiff::Environment(gone)), "{ops:?}");
 }
 
 /// A crate floats in the flooded room at its draft, though a sea is said to

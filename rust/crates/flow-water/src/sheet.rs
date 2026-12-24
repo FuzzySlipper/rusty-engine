@@ -9,11 +9,12 @@
 //! the cost follows the nodes that have a surface. The queries read the same
 //! patches: a point is under water where it is drawn so.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use voxel_pockets::{Change, Pockets, MAX_SIDE};
 
 use crate::{
+    body::{quads, Body, Standing},
     readings::{Readings, Wet},
     space::{Link, LinkId, NodeId, Space},
     Water, GRAVITY,
@@ -28,7 +29,7 @@ const BRINK: f32 = 0.7;
 /// Corners that lie this close to a plane are drawn as one, m.
 const FLAT: f32 = 0.002;
 /// Quads along an open patch that is not flat.
-const FINE: usize = 4;
+pub(crate) const FINE: usize = 4;
 /// Points round a stream, and seconds between two rings of them.
 const ROUND: usize = 10;
 const RING_SECONDS: f32 = 0.045;
@@ -68,7 +69,7 @@ struct Side {
 }
 
 /// A node's surface over the whole of its cell.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Patch {
     /// By corner, `x + 2 * z`: the height, and how it leans along x and z
     /// over a cell's width.
@@ -147,6 +148,8 @@ pub struct Sheet {
     stands: Vec<f32>,
     sides: Vec<[Option<Side>; SIDES]>,
     patches: Vec<Patch>,
+    /// By node: its voxels as [`Standing::open`] has them, once asked for.
+    open: Vec<Option<Arc<[u32]>>>,
     /// By the cell of what is seen through.
     panes: BTreeMap<u32, Vec<Pane>>,
 }
@@ -160,6 +163,7 @@ impl Sheet {
             stands: Vec::new(),
             sides: Vec::new(),
             patches: Vec::new(),
+            open: Vec::new(),
             panes: BTreeMap::new(),
         };
         sheet.arrange(water.space());
@@ -217,6 +221,8 @@ impl Sheet {
         self.sides.clear();
         self.sides.resize(nodes.len(), [None; SIDES]);
         self.patches.resize(nodes.len(), Patch::default());
+        self.open.clear();
+        self.open.resize(nodes.len(), None);
         self.wet.clear();
     }
 
@@ -518,15 +524,10 @@ impl Sheet {
             let corner = place.map(|along| along * side);
             let base = [place[0] as f32 * cell, place[2] as f32 * cell];
             let full = level >= node.top - FILM;
-            let whole = node.is_straight()
-                && node.foot > (cell * cell) * 0.999
-                && (!full
-                    || (space.links_of(id).iter().map(|&link| space.link(link))).any(|link| {
-                        link.axis == 1 && link.nodes[0] == id && link.area > node.foot * 0.999
-                    }));
+            let whole = whole(space, id, full);
             let patch = &self.patches[id as usize];
+            let quads = quads(patch, whole, side);
             if whole {
-                let quads = if patch.flat() { 1 } else { FINE };
                 grid_of(mesh, patch, base, cell, quads, |_, _| true);
                 continue;
             }
@@ -534,13 +535,63 @@ impl Sheet {
             let from = ((node.floor / edge).round() as usize).max(corner[1]);
             let to = (node.top / edge).round() as usize - 1;
             let layer = ((level / edge) as usize).clamp(from, to);
-            grid_of(mesh, patch, base, cell, side, |x, z| {
+            grid_of(mesh, patch, base, cell, quads, |x, z| {
                 let at = [corner[0] + x, layer, corner[2] + z];
                 pockets.pocket_at(at) == Some(pocket)
                     && (!full
                         || layer + 1 == height
                         || pockets.pocket_at([at[0], layer + 1, at[2]]).is_some())
             });
+        }
+    }
+
+    /// Where the water stands that was last read ([`Self::read`]).
+    pub fn body(&mut self, pockets: &Pockets, water: &Water) -> Body {
+        let space = water.space();
+        let side = space.side();
+        let mut standing = Vec::new();
+        for &id in &self.wet {
+            let stands = self.stands[id as usize];
+            if stands.is_nan() {
+                continue;
+            }
+            let node = space.node(id);
+            let pocket = node.pocket.expect("in the place");
+            let patch = self.patches[id as usize];
+            let full = stands >= node.top - FILM;
+            // As `surfaces` draws them.
+            let quads = if stands == water.nodes[id as usize].level {
+                quads(&patch, whole(space, id, full), side) as u32
+            } else {
+                0
+            };
+            let open = if node.volume > 0.999 * space.cell().powi(3) {
+                None
+            } else {
+                let open = self.open[id as usize].get_or_insert_with(|| {
+                    let mut open = vec![0; side.pow(3).div_ceil(32)];
+                    for (voxel, inside) in pockets.pockets_in(pocket.cell).enumerate() {
+                        if inside == Some(usize::from(pocket.index)) {
+                            open[voxel / 32] |= 1 << (voxel % 32);
+                        }
+                    }
+                    open.into()
+                });
+                Some(open.clone())
+            };
+            standing.push(Standing {
+                cell: pocket.cell,
+                patch,
+                quads,
+                open,
+            });
+        }
+        standing.sort_by_key(|standing| standing.cell);
+        Body {
+            edge: space.edge(),
+            side: side as u32,
+            dims: pockets.dims().map(|cells| cells as u32),
+            standing,
         }
     }
 
@@ -792,6 +843,17 @@ fn is_stream(water: &Water, node: NodeId) -> bool {
         }) += flow.abs();
     }
     fell > ran
+}
+
+/// Whether a node's surface covers its cell: open all the way across, and,
+/// where it is `full`, above as well.
+fn whole(space: &Space, id: NodeId, full: bool) -> bool {
+    let node = space.node(id);
+    node.is_straight()
+        && node.foot > space.cell().powi(2) * 0.999
+        && (!full
+            || (space.links_of(id).iter().map(|&link| space.link(link)))
+                .any(|link| link.axis == 1 && link.nodes[0] == id && link.area > node.foot * 0.999))
 }
 
 /// A patch as quads, those that are `shown`.

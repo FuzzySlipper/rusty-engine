@@ -5,10 +5,11 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use flow_water::{Account, Mesh, Outside, Readings, Saved, Sheet, Source, Tank, Water};
+use flow_water::{Account, Body, Mesh, Outside, Readings, Saved, Sheet, Source, Tank, Water};
 use render_model::{MeshBoundsDescriptor, StaticMeshAsset};
 use render_projection::water_asset;
 use voxel_pockets::{Change, Pockets};
@@ -64,6 +65,8 @@ pub(super) struct WaterSnapshot {
     /// or nothing is there to draw.
     pub(super) mesh: Option<StaticMeshAsset>,
     pub(super) triangles: u32,
+    /// Where it stands, for an eye in it; none where there is no mesh.
+    pub(super) body: Option<Arc<Body>>,
     pub(super) account: Account,
     pub(super) volume: f64,
     /// What went out to each outside since the place was made, less what came
@@ -180,6 +183,7 @@ impl WaterHeld {
         let (mesh, readings) = self.sheet.read(pockets, &self.water);
         let triangles = (mesh.indices.len() / 3) as u32;
         let mesh = (self.drawn && triangles > 0).then(|| asset(mesh));
+        let body = (mesh.is_some()).then(|| Arc::new(self.sheet.body(pockets, &self.water)));
         let surface = started.elapsed();
         self.spent += surface;
         if self.ran > 0.0 {
@@ -192,6 +196,7 @@ impl WaterHeld {
             readings,
             triangles: mesh.as_ref().map_or(0, |_| triangles),
             mesh,
+            body,
             account: self.water.account(),
             volume: self.water.volume(),
             crossed: self.water.crossed().clone(),

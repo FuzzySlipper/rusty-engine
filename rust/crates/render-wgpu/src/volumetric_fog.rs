@@ -115,7 +115,7 @@ impl<'a> FogScene<'a> {
 }
 
 /// `fog_pass.wgsl` `TURNS`.
-const PASS_TURNS: u32 = 3;
+pub(crate) const PASS_TURNS: u32 = 3;
 
 /// The view `VolumetricFog::lay` lays its fog over.
 pub(crate) struct LaidView<'a> {

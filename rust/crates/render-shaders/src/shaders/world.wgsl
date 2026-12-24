@@ -110,11 +110,13 @@
 #endif
 #ifdef WATER
 #import rusty::scene_reflection::scene_depth
+#import rusty::eye_water::{in_eye_water, through_eye_water}
 #endif
 #ifdef SCENE_COLOR
 #import rusty::scene_reflection::{scene_reflection, viewport_of, target_pixel, scene_point, scene_color, scene_sampler}
 #ifdef WATER
 #import rusty::lighting::scene_along
+#import rusty::scene_reflection::{scene_reflection_of, reflection_way}
 #endif
 #endif
 #ifdef SCREEN_REFLECTION
@@ -1122,6 +1124,16 @@ const WATER_REFLECTION_ABOVE: f32 = 0.05;
 // over along it: the ray through a metre of water at a grazing angle.
 const WATER_BED_GRAZING: f32 = 0.05;
 #endif
+// Of water to air.
+const WATER_INDEX: f32 = 1.333;
+// How far on the scene past a surface is looked for along the bent ray, and
+// how much water stands for all of it, metres.
+const WATER_BENDS_WITHIN: f32 = 6.0;
+const WATER_WITHIN_FAR: f32 = 1e3;
+// The colour of a fragment that is seen from within (`water_from_within`).
+var<private> water_within: vec4<f32>;
+var<private> seen_from_within: bool;
+
 #ifdef WATER_SCENE
 // The most the refraction shifts the scene, as a share of the viewport's
 // smaller side, and the deepest water whose depth adds to it, metres.
@@ -1150,7 +1162,7 @@ var<private> water_kept: vec3<f32>;
 // With the scene's colour (SCENE_COLOR) the view may reflect the opaque
 // scene in it; reading it (WATER_SCENE) the water absorbs and refracts what
 // shows through.
-fn water_surface(in: VsOut, standard: Surface) -> Surface {
+fn water_surface(in: VsOut, standard: Surface, front: bool) -> Surface {
     var surface = standard;
     let flags = u32(material.factors.w + 0.5);
     let time = frame.time.x;
@@ -1186,6 +1198,27 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     surface.normal = normalize(surface.normal + tilt);
     // What lies behind the surface along this pixel's ray.
     let ndc = in.clip_position.xy / in.clip_position.w;
+#ifdef SCENE_COLOR
+    let viewport = viewport_of(ndc, in.clip.xy);
+#else
+    let viewport = frame.viewport;
+#endif
+#ifndef REFERENCE
+    seen_from_within = in_eye_water((in.clip.xy - frame.viewport.xy) / frame.viewport.zw);
+#ifdef WATER_SCENE
+    if seen_from_within && front && !steep {
+        // The next wave, past the surface the ray left the water by. That
+        // covers it, but the two are in no order.
+        water_within = vec4<f32>(0.0);
+        return surface;
+    }
+#endif
+    seen_from_within = seen_from_within && !front;
+    if seen_from_within {
+        water_within = water_from_within(in, surface.normal, flat, viewport);
+        return surface;
+    }
+#endif
     let scene_z = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
     let behind = frame.inv_view_proj * vec4<f32>(ndc, scene_z, 1.0);
     let scene_world = behind.xyz / behind.w;
@@ -1217,7 +1250,6 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     let fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(surface.normal, view), 0.0), 5.0);
     surface.base = vec4<f32>(base.rgb, max(base.a, fresnel));
 #ifdef SCENE_COLOR
-    let viewport = viewport_of(ndc, in.clip.xy);
     // A ripple tilted far enough reflects the ray under the surface,
     // where it would find the bed: only rays above it reflect.
     let reflected = reflect(-view, surface.normal);
@@ -1271,6 +1303,55 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     water_behind = shown;
 #endif
     return surface;
+}
+
+// The surface of the water the eye is in (`rusty::eye_water`) from beneath,
+// or its side from within: `rgb` straight, `a` how much it covers. Light bends
+// where it comes in, so all that is past the surface is seen in a cone, and
+// around that it mirrors the water. `normal` is its rippled normal toward the
+// eye and `flat` the face's.
+fn water_from_within(in: VsOut, normal: vec3<f32>, flat: vec3<f32>, viewport: vec4<f32>) -> vec4<f32> {
+    let from_eye = in.world_position - frame.camera.xyz;
+    let ray = normalize(from_eye);
+    let up = normalize(normal + flat * max(0.02 - dot(normal, -ray), 0.0));
+    // The mirrored water, and what of the scene is in it.
+    var mirror = reflect(ray, up);
+    mirror = normalize(mirror + flat * max(0.02 - dot(mirror, flat), 0.0));
+    var deep = through_eye_water(from_eye, mirror, WATER_WITHIN_FAR);
+    var color = deep.added;
+#ifdef SCENE_COLOR
+    if frame.water.y > 0.0 {
+        let met = scene_reflection_of(in.world_position, mirror, viewport, in.clip.xy);
+        if met.a > 0.0 {
+            let before = through_eye_water(from_eye, mirror, reflection_way);
+            color = mix(color, met.rgb * before.kept + before.added, met.a);
+        }
+    }
+#endif
+    var mirrors = 1.0;
+    let bent = refract(ray, up, WATER_INDEX);
+    if dot(bent, bent) > 0.0 {
+        mirrors = 0.02 + 0.98 * pow(1.0 - abs(dot(bent, up)), 5.0);
+    }
+    var covers = mirrors;
+#ifdef WATER_SCENE
+    if mirrors < 1.0 {
+        var seen = in.clip.xy;
+        let straight = scene_point(seen, viewport);
+        let way = clamp(distance(straight, in.world_position), 0.0, WATER_BENDS_WITHIN);
+        let at = target_pixel(in.world_position + bent * way, viewport);
+        if at.w > 0.0 {
+            let shifted = clamp(at.xy, viewport.xy + 0.5, viewport.xy + viewport.zw - 0.5);
+            if depth_behind(textureLoad(scene_depth, vec2<i32>(shifted), 0), in.clip.z) {
+                seen = shifted;
+            }
+        }
+        let past = textureSampleLevel(scene_color, scene_sampler, seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
+        covers = mirrors + (1.0 - mirrors) * past.a;
+        color = (color * mirrors + past.rgb * (1.0 - mirrors)) / max(covers, 1e-4);
+    }
+#endif
+    return vec4<f32>(color, covers);
 }
 
 #ifdef WATER_SCENE
@@ -1453,7 +1534,7 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #endif
 #endif
 #ifdef WATER
-    surface = water_surface(in, surface);
+    surface = water_surface(in, surface, front);
 #endif
 #ifdef WATER_BED
     // The bank: the ground rises through the water here.
@@ -1521,6 +1602,11 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #endif
 #ifdef SURFACE_KEPT
     guided = surface;
+#endif
+#ifdef WATER
+    if seen_from_within {
+        return water_within;
+    }
 #endif
 #ifdef PRODUCT_SHADER
     var shaded = shade(surface);

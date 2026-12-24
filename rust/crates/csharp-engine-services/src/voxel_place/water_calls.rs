@@ -12,7 +12,9 @@ use std::{
 use csharp_engine_abi::*;
 use engine_spatial::DynamicsWave;
 use flow_water::{Outside, Pool, Sample, Saved, Source, Tank};
-use render_model::{RenderDiff, RenderFrameDiff, RenderLayer, StaticMeshAsset};
+use render_model::{
+    EnvironmentOp, RenderDiff, RenderFrameDiff, RenderLayer, StaticMeshAsset, WaterBodyDescriptor,
+};
 use render_projection::WaterSurfacePlacement;
 
 use super::{
@@ -96,6 +98,36 @@ pub(super) struct Look {
     ids: [String; 3],
     /// The snapshot drawn last.
     drawn: Option<u64>,
+    /// Where the corner of the place was when an eye in its water was last
+    /// told of it; none while there is nothing to tell of.
+    told: Option<[f32; 3]>,
+}
+
+impl Look {
+    /// Tells what draws of the water that `drawn` of the place `handle`
+    /// stands in, with the place's corner at `origin`.
+    fn tell(
+        &mut self,
+        handle: u64,
+        origin: [f32; 3],
+        drawn: Option<&WaterSnapshot>,
+    ) -> Option<RenderDiff> {
+        let body = drawn.and_then(|water| water.body.clone());
+        let was = std::mem::replace(&mut self.told, body.is_some().then_some(origin));
+        let op = match body {
+            Some(water) => EnvironmentOp::SetWaterBody {
+                id: handle,
+                body: WaterBodyDescriptor {
+                    origin,
+                    material: self.ids[0].clone(),
+                    water,
+                },
+            },
+            None if was.is_some() => EnvironmentOp::RemoveWaterBody { id: handle },
+            None => return None,
+        };
+        Some(RenderDiff::Environment(op))
+    }
 }
 
 impl Place {
@@ -454,10 +486,18 @@ impl RuntimeVoxelPlaceBridge {
             let water = place.latest.water.as_ref();
             let sequence = water.map(|water| water.sequence);
             if look.drawn == sequence {
+                if look.told.is_some_and(|told| told != placement.origin) {
+                    operations.extend(look.tell(
+                        handle,
+                        placement.origin,
+                        water.map(|water| &**water),
+                    ));
+                }
                 operations.extend(self.projector.place(handle, placement));
                 continue;
             }
             look.drawn = sequence;
+            operations.extend(look.tell(handle, placement.origin, water.map(|water| &**water)));
             let mesh = water.and_then(|water| water.mesh.clone());
             let mesh = mesh.map(|mut mesh: StaticMeshAsset| {
                 for part in &mut mesh.material_slots {
@@ -480,11 +520,13 @@ impl RuntimeVoxelPlaceBridge {
     pub(super) fn stop_drawing_water(
         &mut self,
         handle: u64,
-        look: Look,
+        mut look: Look,
     ) -> Result<(), CsharpEngineServicesError> {
         let removals = self.projector.remove(handle);
         self.early.extend(removals.early);
-        self.push_frame(removals.late);
+        let mut late = removals.late;
+        late.extend(look.tell(handle, [0.0; 3], None));
+        self.push_frame(late);
         self.release(&look)
     }
 
@@ -678,6 +720,7 @@ impl RuntimeVoxelPlaceBridge {
                 materials,
                 ids,
                 drawn: None,
+                told: None,
             });
         }
         let clear = look

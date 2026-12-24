@@ -19,8 +19,8 @@ use crate::{
     MoonDescriptor, OceanDescriptor, OceanDryVolumeDescriptor, PowderSmokeDescriptor,
     PrecipitationDescriptor, RendererSettingsDescriptor, SkyBackgroundDescriptor,
     SkyLightDescriptor, SnowDescriptor, StarsDescriptor, SunShaftsDescriptor,
-    ToneMappingDescriptor, VolumetricFogDescriptor, WeatherMapDescriptor, WetnessDescriptor,
-    WindDescriptor, MOON_SLOTS,
+    ToneMappingDescriptor, VolumetricFogDescriptor, WaterBodyDescriptor, WeatherMapDescriptor,
+    WetnessDescriptor, WindDescriptor, MOON_SLOTS,
 };
 
 /// What is drawn behind the scene.
@@ -243,6 +243,8 @@ scene_environment! {
         /// The spaces the sea stays out of.
         ocean_dry_volumes: u32 => OceanDryVolumeDescriptor =
             PlaceOceanDryVolume { volume } / RemoveOceanDryVolume,
+        /// The waters of voxel places, by their places.
+        water_bodies: u64 => WaterBodyDescriptor = SetWaterBody { body } / RemoveWaterBody,
         /// The tiles of marks in soft ground.
         mark_tiles: svc_ground_marks::TileKey => Arc<svc_ground_marks::Marks> =
             SetMarkTile { tile } / RemoveMarkTile,

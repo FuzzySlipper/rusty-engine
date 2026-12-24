@@ -351,6 +351,10 @@ pixel knows what lies behind it along its view ray:
   sky's light; with the sky's light on, the prefiltered sky takes over as
   for every surface.
 
+Seen from inside a voxel place's water, its material gives the water's haze and
+tint and the surface from beneath as well
+([a place's water](place-water.md#seeing-it)).
+
 With `AbsorptionDistance` or `Refraction` above 0, the water reads a copy of
 the opaque scene's colour, taken with the depth copy, and draws what shows
 through it itself:

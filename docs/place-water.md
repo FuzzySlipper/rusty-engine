@@ -141,6 +141,22 @@ It is two emitters over [a list of places](csharp-lifecycle.md#particle-bursts),
 many streams there are. `SprayLook` has the colours and amounts, and `Vary` for sprites
 of the game's own. A game that builds its place anew sets `Place`.
 
+**From inside it** the Engine draws the water by itself, from the same material.
+What stands in it is dimmed by `AbsorptionColor` over each `AbsorptionDistance`
+and turns to the water's own colour, `ShallowColor` near the eye and `DeepColor`
+farther off, by `e` every `DepthScale` metres, lit by the light that reaches the
+water there. What blends there, particles and smoke too, is seen through it as
+what is solid is. The surface, if its material is two-sided, shows what is above
+within 49 degrees of straight up and mirrors the water past that. With the eye at
+the surface the water ends in a line across the picture, where the near plane
+meets the surface as it is drawn. A product has nothing to do for any of this; it
+muffles the sound, with `Wet` at the eyes.
+
+It is drawn for the nearest water about the eye of the view: a glass wall with
+water behind it is the surface's and the side's to draw. The air's fogs stop at the
+surface, for an eye in the water: what is seen through the surface has none. It
+needs compute shaders, and a software adapter draws it too.
+
 ## What it costs
 
 Water at rest (`AtRest`) takes no time at all, and only the bodies of air whose
@@ -162,6 +178,10 @@ The [flood demo](../fixtures/csharp-flood/README.md), 22 by 10 by 5 m with some
 of 11,500 triangles. A whole frame of it takes 1.2 to 1.5 ms of a Radeon 8060S at
 1920 by 1080, and 1.7 to 5 of an RTX 3080 at 2560 by 1370, which so light a scene
 leaves at a quarter to a half of its clock.
+
+With the eye in the water a frame takes 0.1 to 0.35 ms more of a Radeon 8060S at
+1920 by 1080: the `eye-water` pass is 0.2 ms, 0.47 with four samples a pixel, and
+the volumetric fog has less to do. With no eye in any it takes nothing.
 
 ## How near it is
 

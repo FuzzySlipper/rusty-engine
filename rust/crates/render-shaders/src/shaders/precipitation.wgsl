@@ -12,7 +12,8 @@
 
 #import rusty::view::{frame, projected, world_fade}
 #import rusty::lighting::open_sky_filtered
-#import rusty::fog_reach::{fogged, fogged_added}
+#import rusty::fog_reach::{fogged, fogged_added, distance_at}
+#import rusty::eye_water::{in_eye_water, eye_water_reach}
 #ifdef FOG_APART
 #import rusty::distance_fog::{Apart, apart_straight, apart_added, hidden_at}
 #endif
@@ -295,8 +296,13 @@ fn apart_drop(in: DropOut, color: vec4<f32>) -> Apart {
 }
 #endif
 
-// Under cover (an ambient light's sky layer closed overhead) no drop falls.
+// Under cover (an ambient light's sky layer closed overhead) no drop falls,
+// nor in the water the eye is in.
 fn sheltered(in: DropOut) -> bool {
+    let uv = (in.clip.xy - frame.viewport.xy) / frame.viewport.zw;
+    if in_eye_water(uv) && distance_at(in.clip.xy, in.clip.z) < eye_water_reach(uv) {
+        return true;
+    }
     return open_sky_filtered(in.world_position, vec3<f32>(0.0, 1.0, 0.0), 0) < 0.5;
 }
 

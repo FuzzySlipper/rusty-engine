@@ -279,6 +279,10 @@ impl Renderer {
                 environment.apply(change);
                 self.prepare_powder();
             }
+            EnvironmentOp::SetWaterBody { .. } => {
+                environment.apply(change);
+                self.prepare_eye_water();
+            }
             _ => {
                 environment.apply(change);
             }
@@ -2398,6 +2402,40 @@ impl Renderer {
         );
     }
 
+    /// What draws the water of a place from inside it, likewise, from the first
+    /// such water on.
+    fn prepare_eye_water(&mut self) {
+        const ID: &str = "eye water";
+        if self.eye_water.is_some()
+            || self.preparation.join(ID)
+            || crate::eye_water::EyeWater::refusal(&self.gpu).is_some()
+        {
+            return;
+        }
+        let gpu = self.gpu.clone();
+        let layouts = self.eye_water_layouts();
+        let world = |(_, layers): &(_, u8)| layers & crate::frame::ViewLayer::World.bit() != 0;
+        let targets = self.world_targets().into_iter().filter(world);
+        let samples: Vec<_> = targets.map(|(target, _)| target.samples).collect();
+        self.preparation.start(
+            ID.to_owned(),
+            crate::prepare::Definition::EyeWater,
+            Box::new(move || {
+                let made = crate::variants::with_family(|shaders| {
+                    crate::eye_water::EyeWater::new(&gpu, shaders, &layouts, samples)
+                });
+                Ok(crate::prepare::Prepared::EyeWater(Box::new(made)))
+            }),
+        );
+    }
+
+    pub(crate) fn eye_water_layouts(&self) -> crate::eye_water::SceneLayouts {
+        crate::eye_water::SceneLayouts {
+            frame: self.layouts.frame.clone(),
+            depth: self.effects.scene_depth_layouts().map(Clone::clone),
+        }
+    }
+
     pub(crate) fn powder_layouts(&self) -> crate::powder::SceneLayouts {
         crate::powder::SceneLayouts {
             frame: self.layouts.frame.clone(),
@@ -2477,6 +2515,12 @@ impl Renderer {
                     // A reading may have made its own meanwhile.
                     self.powder.get_or_insert(*made);
                 }
+                (
+                    crate::prepare::Definition::EyeWater,
+                    Ok(crate::prepare::Prepared::EyeWater(made)),
+                ) => {
+                    self.eye_water.get_or_insert(*made);
+                }
                 (definition, result) => issues.push(ApplyIssue {
                     op: match definition {
                         crate::prepare::Definition::Texture(_) => "defineTexture",
@@ -2484,6 +2528,7 @@ impl Renderer {
                         crate::prepare::Definition::Animated(_) => "defineAnimatedMesh",
                         crate::prepare::Definition::Variant { .. } => "defineMaterial",
                         crate::prepare::Definition::Powder => "setPowderSmoke",
+                        crate::prepare::Definition::EyeWater => "setWaterBody",
                     },
                     detail: result.err().unwrap_or_default(),
                 }),

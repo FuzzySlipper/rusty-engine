@@ -738,7 +738,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 49] = [
+const MODULES: [(&str, &str); 50] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -765,6 +765,10 @@ const MODULES: [(&str, &str); 49] = [
     (
         "shaders/submerged.wgsl",
         include_str!("shaders/submerged.wgsl"),
+    ),
+    (
+        "shaders/eye_water.wgsl",
+        include_str!("shaders/eye_water.wgsl"),
     ),
     (
         "shaders/fog_reach.wgsl",
@@ -965,6 +969,9 @@ pub enum Entry {
     /// (`volumetric_fog.wgsl`, compute).
     VolumetricFog,
     FogPass,
+    /// The light on the water of a place the eye is in (`eye_water_light.wgsl`,
+    /// compute).
+    EyeWaterLight,
     /// Fog regions' cells moved one step by their flow and stirrers
     /// (`fog_region.wgsl`, compute).
     FogRegion,
@@ -1146,6 +1153,10 @@ impl Entry {
             Self::FogPass => (
                 "shaders/fog_pass.wgsl",
                 include_str!("shaders/fog_pass.wgsl"),
+            ),
+            Self::EyeWaterLight => (
+                "shaders/eye_water_light.wgsl",
+                include_str!("shaders/eye_water_light.wgsl"),
             ),
             Self::FogRegion => (
                 "shaders/fog_region.wgsl",
@@ -1991,6 +2002,7 @@ mod tests {
             Entry::PowderView,
             Entry::VolumetricFog,
             Entry::FogPass,
+            Entry::EyeWaterLight,
             Entry::FogRegion,
             Entry::ScatterSelect,
             Entry::ImpostorBake,
@@ -2023,6 +2035,7 @@ mod tests {
             Entry::RayMask,
             Entry::RayParticles,
             Entry::VolumetricFog,
+            Entry::EyeWaterLight,
             Entry::PowderCells,
             Entry::PowderView,
             Entry::RayGlow,

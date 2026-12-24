@@ -106,9 +106,13 @@ pub(crate) mod frame_float {
     pub const GROUND_MARKS: usize = CLUSTER_DEPTH + 4;
     pub const GROUND_GRID: usize = GROUND_MARKS + 4;
     pub const GROUND_LEVEL: usize = GROUND_GRID + 4;
-    pub const END: usize = GROUND_LEVEL + 4;
+    pub const EYE_WATER: usize = GROUND_LEVEL + 4;
+    /// Written on the GPU.
+    pub const EYE_LIGHT: usize = EYE_WATER + 4 * crate::eye_water::ROWS;
+    pub const END: usize = EYE_LIGHT + 4 * crate::eye_water::PLACES;
 }
 pub(crate) const FRAME_UNIFORM_BYTES: u64 = 4 * frame_float::END as u64;
+pub(crate) const FRAME_EYE_LIGHT_BYTES: u64 = 16 * crate::eye_water::PLACES as u64;
 /// The backdrop camera's depth range reaches this much past what it shows,
 /// either way.
 const BACKDROP_DEPTH_MARGIN: f32 = 1.01;

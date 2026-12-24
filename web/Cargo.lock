@@ -1489,6 +1489,7 @@ dependencies = [
 name = "flow-water"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "voxel-pockets",
 ]
 
@@ -4049,6 +4050,7 @@ name = "render-model"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flow-water",
  "image-webp",
  "jpeg-decoder",
  "png",

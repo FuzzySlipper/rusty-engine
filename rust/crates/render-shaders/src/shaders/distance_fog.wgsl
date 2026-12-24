@@ -14,6 +14,7 @@
 
 #import rusty::view::{frame, world_equivalent}
 #import rusty::land_weather::ground_fog_left
+#import rusty::eye_water::in_eye_water
 
 const FOG_LINEAR: u32 = 1u;
 const FOG_EXPONENTIAL: u32 = 2u;
@@ -77,9 +78,12 @@ fn visibility_past(distance: f32) -> f32 {
 
 // How much the fog hides of what stands at `position` in the target and its
 // depth. The distance fog begins where the volumetric fog ends, as the
-// finish's does.
+// finish's does, and none lies in the water of a place.
 fn hidden_at(position: vec3<f32>) -> f32 {
     let uv = (position.xy - frame.viewport.xy) / frame.viewport.zw;
+    if in_eye_water(uv) {
+        return 0.0;
+    }
     let world = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, position.z, 1.0);
     return hidden_along(world.xyz / world.w - frame.camera.xyz);
 }

@@ -98,6 +98,9 @@ struct ViewPlan<'a> {
     /// Volumetric fog lies over the view's solid surfaces, and before what
     /// blends over them.
     fog: bool,
+    /// The water of a voxel place that the view's eye is in or at, which is
+    /// before all else there (`eye_water.rs`).
+    eye_water: Option<crate::eye_water::EyeWaterSeen>,
     /// Rain or snow draws over the world.
     precipitation: Option<PrecipitationDescriptor>,
     /// What reads the finished HDR colour, single-sample.
@@ -150,6 +153,7 @@ impl ViewPlan<'_> {
             || !self.blended.runs.is_empty()
             || self.reflecting.is_some()
             || self.fog
+            || self.eye_water.is_some()
             || self.over_format.fog_apart
     }
 
@@ -962,10 +966,14 @@ impl Renderer {
         // Ray Reconstruction (both draw motion), an image effect, or a draw
         // that tests against the depth.
         let fog = world && !reference && !wet && self.volumetric_fog_reach().is_some();
+        let eye_water = (world && !reference && !wet)
+            .then(|| self.plan_eye_water(view))
+            .flatten();
         let read_after = view.motion.is_some()
             || view.reconstruct.is_some()
             || self.tables.environment.has_distance_fog()
             || fog
+            || eye_water.is_some()
             || self.image_effect.active()
             || effects.particles()
             || overlay_lines > 0
@@ -1017,6 +1025,7 @@ impl Renderer {
             blended,
             splats_read,
             fog,
+            eye_water,
             precipitation,
             post: self.plan_post(view),
             instances_uploaded,
@@ -1395,6 +1404,13 @@ impl Renderer {
             &self.frame_buffer,
             4 * frame_float::GROUND_MARKS as u64,
             bytemuck::cast_slice(&ground),
+        );
+        let none = [[0.0; 4]; crate::eye_water::ROWS];
+        let water = (plan.eye_water.as_ref()).map_or(&none, |water| &water.rows);
+        self.gpu.queue.write_buffer(
+            &self.frame_buffer,
+            4 * frame_float::EYE_WATER as u64,
+            bytemuck::cast_slice(water),
         );
         if let Some(motion) = &view.motion {
             self.temporal.write(&self.gpu, motion);
@@ -1841,6 +1857,7 @@ impl Renderer {
                 self.encode_splat_runs(encoder, view, plan);
             }
             self.lay_volumetric_fog(encoder, view, plan, hdr);
+            self.lay_eye_water(encoder, view, plan, hdr);
             let mut pass = over_pass(
                 encoder,
                 "render-wgpu world blended",
@@ -2951,6 +2968,83 @@ impl Renderer {
         );
     }
 
+    /// The water of a voxel place that the view's eye is in or at, once there
+    /// is something to draw it with: an output waits for the one being made
+    /// (`prepare_eye_water`).
+    fn plan_eye_water(&mut self, view: &ViewPass<'_>) -> Option<crate::eye_water::EyeWaterSeen> {
+        let tables = &self.tables;
+        let seen = crate::eye_water::seen(
+            &tables.environment.water_bodies,
+            &view.drawn_camera(),
+            |id| {
+                let row = tables.materials.get(tables.names.get(id)?)?;
+                Some((row.descriptor.water.clone()?, row.descriptor.color))
+            },
+        )?;
+        if self.eye_water.is_none() {
+            let waits = self.names_targets && !self.reading && !self.still;
+            if waits || crate::eye_water::EyeWater::refusal(&self.gpu).is_some() {
+                return None;
+            }
+            let layouts = self.eye_water_layouts();
+            self.eye_water = Some(crate::eye_water::EyeWater::new(
+                &self.gpu,
+                &mut self.layouts.shaders,
+                &layouts,
+                [],
+            ));
+        }
+        Some(seen)
+    }
+
+    /// Lay that water over what the view drew so far, where its rays start in
+    /// it, in place of the fog.
+    fn lay_eye_water(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) {
+        let Some(seen) = &plan.eye_water else {
+            return;
+        };
+        let traced = self.ray_sun_toward.is_some() && self.refresh_ray_trace_group();
+        let rays = (self.ray_shadows.as_ref())
+            .filter(|_| traced)
+            .and_then(crate::ray_shadows::RayShadows::trace_group);
+        let Some(water) = &mut self.eye_water else {
+            return;
+        };
+        if let Some(layout) = self.layouts.ray.as_ref().filter(|_| rays.is_some()) {
+            water.ready_traced(
+                &self.gpu,
+                &mut self.layouts.shaders,
+                &self.layouts.frame,
+                layout,
+            );
+        }
+        let samples = view.target.samples;
+        let depth =
+            (self.effects).scene_depth_bind_group(&self.gpu.device, samples, view.target.depth);
+        water.encode(
+            &self.gpu,
+            encoder,
+            &self.frame_buffer,
+            rays,
+            seen,
+            LaidView {
+                color: &hdr.color,
+                samples,
+                area: view.viewport,
+                frame: &self.frame_bind_group,
+                frame_layout: &self.layouts.frame,
+                depth: &depth,
+                depth_layout: self.effects.scene_depth_layouts()[usize::from(samples > 1)],
+            },
+        );
+    }
+
     /// The sun's glow, then the bloom, exposure and sun shafts read from the
     /// finished HDR colour.
     fn encode_view_post(
@@ -3118,6 +3212,9 @@ impl Renderer {
         }
         if plan.fog {
             self.volumetric_fog.submitted();
+        }
+        if let Some(water) = self.eye_water.as_mut().filter(|_| plan.eye_water.is_some()) {
+            water.submitted();
         }
         if let Some(powder) = self.powder.as_mut().filter(|_| encoded.powder) {
             powder.submitted();

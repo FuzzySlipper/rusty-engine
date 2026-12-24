@@ -153,6 +153,7 @@ mod tests {
             ("ground_marks", frame_float::GROUND_MARKS),
             ("ground_grid", frame_float::GROUND_GRID),
             ("ground_level", frame_float::GROUND_LEVEL),
+            ("eye_water", frame_float::EYE_WATER),
         ];
         assert_eq!(
             members,

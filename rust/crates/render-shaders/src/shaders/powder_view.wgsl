@@ -16,6 +16,7 @@
 #import rusty::fog_reach::fogged_premultiplied_at
 #ifdef FOG_APART
 #import rusty::distance_fog::{apart, hidden_along}
+#import rusty::eye_water::in_eye_water
 #endif
 #import rusty::powder::{powder, LEVELS, CELLS, BRICK, BRICKS, BOX_BRICKS, box_of, box_place, cells, smoke_toward, smooth_sampler, texel}
 #ifdef MOTION
@@ -404,7 +405,11 @@ fn over(position: vec4<f32>, depth: f32) -> Over {
     let off = min(stands / weights, own);
     out.color = fogged_premultiplied_at(color, position.xy, off);
 #ifdef FOG_APART
-    let fogged_apart = apart(out.color, hidden_along(normalize(world_at(share, 0.001) - frame.camera.xyz) * off));
+    var hidden = 0.0;
+    if !in_eye_water((position.xy - frame.viewport.xy) / frame.viewport.zw) {
+        hidden = hidden_along(normalize(world_at(share, 0.001) - frame.camera.xyz) * off);
+    }
+    let fogged_apart = apart(out.color, hidden);
     out.fog_light = fogged_apart.light;
     out.fog_hidden_rg = fogged_apart.hidden_rg;
     out.fog_hidden_ba = fogged_apart.hidden_ba;

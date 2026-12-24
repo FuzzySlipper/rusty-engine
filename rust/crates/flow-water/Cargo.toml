@@ -6,6 +6,8 @@ edition.workspace = true
 # Water through the pockets of a voxel place. The Engine's voxel places run it
 # on their worker; it knows nothing of either.
 [dependencies]
+# A scene snapshot holds where the water stands (`Body`).
+serde = { workspace = true, features = ["rc"] }
 voxel-pockets.workspace = true
 
 [lints]

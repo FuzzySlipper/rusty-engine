@@ -21,6 +21,7 @@
 #import rusty::finish::{finish_linear, toned}
 #import rusty::distance_fog::{fog_color, visibility}
 #import rusty::land_weather::ground_fog_left
+#import rusty::eye_water::in_eye_water
 #import rusty::types::NO_MOTION
 
 struct FinishParams {
@@ -85,7 +86,7 @@ const ENDLESS: f32 = 1e6;
 // How much the fog on the land leaves of what stands at `depth` in the pixel,
 // or of the background behind it all.
 fn left_by_ground_fog(position: vec4<f32>, depth: f32) -> f32 {
-    if frame.modes.y == 0u {
+    if frame.modes.y == 0u || in_eye_water((position.xy - params.viewport.xy) / params.viewport.zw) {
         return 1.0;
     }
     if depth_empty(depth) {
@@ -155,7 +156,7 @@ fn finished(color: vec4<f32>, position: vec4<f32>, depth: f32, glow: vec3<f32>, 
     }
     var ray = vec3<f32>(0.0);
     if !depth_empty(depth) && frame.modes.y != 0u {
-        ray = way_to(position, depth);
+        ray = air_to(position, depth);
     }
     return under_ground_fog(vec4<f32>(seen_from(color, glow, ray, exposure), color.a), position, left);
 }
@@ -165,6 +166,15 @@ fn way_to(position: vec4<f32>, depth: f32) -> vec3<f32> {
     let uv = (position.xy - params.viewport.xy) / params.viewport.zw;
     let world = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     return world.xyz / world.w - frame.camera.xyz;
+}
+
+// The same through the air: none where the eye looks from inside the water of a
+// place.
+fn air_to(position: vec4<f32>, depth: f32) -> vec3<f32> {
+    if in_eye_water((position.xy - params.viewport.xy) / params.viewport.zw) {
+        return vec3<f32>(0.0);
+    }
+    return way_to(position, depth);
 }
 
 // Shares this unlike come of the targets' precision, not of the fog.
@@ -188,7 +198,7 @@ fn finished_apart(
     }
     var behind = 0.0;
     if !depth_empty(depth) {
-        let ray = fogged_ray(way_to(position, depth));
+        let ray = fogged_ray(air_to(position, depth));
         behind = select(1.0 - visibility(ray), 0.0, all(ray == vec3<f32>(0.0)));
     }
     let out_of_ground_fog = left_by_ground_fog(position, depth);

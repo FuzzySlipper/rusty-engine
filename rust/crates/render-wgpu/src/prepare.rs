@@ -10,7 +10,8 @@
 //!
 //! Shader variants are made here too, always (`variants.rs`): what draws
 //! one draws nothing until it is taken in.
-//! So is what draws powder smoke (`powder.rs`), likewise. What draws particles
+//! So is what draws powder smoke (`powder.rs`) and the water about the eye
+//! (`eye_water.rs`), likewise. What draws particles
 //! is not (`effects/maker.rs`): nothing waits for it, and a level that has none
 //! would.
 //!
@@ -50,6 +51,8 @@ pub(crate) enum Definition {
     },
     /// What draws the scene's powder smoke (`powder.rs`).
     Powder,
+    /// What draws the water of a place from inside it (`eye_water.rs`).
+    EyeWater,
 }
 
 /// What a worker made of a definition, boxed: it waits in the finished
@@ -64,6 +67,7 @@ pub(crate) enum Prepared {
     Animated(Box<crate::glb::GlbModel>),
     Variant(Box<crate::variants::MadeVariant>),
     Powder(Box<crate::powder::Powder>),
+    EyeWater(Box<crate::eye_water::EyeWater>),
 }
 
 impl Prepared {

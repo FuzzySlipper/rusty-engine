@@ -20,6 +20,34 @@ struct Moon {
     art: vec4<f32>,
 };
 
+// The water of a voxel place the view's eye is in or at (`rusty::eye_water`).
+// Places are metres from the eye.
+struct EyeWater {
+    // rgb: what a metre of it takes of the light behind, by channel, beside
+    // what its own colour hides: w of it a metre (0: the eye is at none).
+    takes: vec4<f32>,
+    // Its colour where it is shallow and where it is deep.
+    shallow: vec4<f32>,
+    deep: vec4<f32>,
+    // The near plane: the top left of the view on it, and the way across the
+    // view and down.
+    near: vec4<f32>,
+    near_right: vec4<f32>,
+    near_down: vec4<f32>,
+    // The box the water is in.
+    low: vec4<f32>,
+    high: vec4<f32>,
+    // xy: the low corner (x, z) of the heights; z: how far apart they are.
+    corner: vec4<f32>,
+    // How high the surface is drawn, by x then z, five ways each.
+    heights: array<vec4<f32>, 7>,
+    // xyz: the corner its light is given from, at low x and z and the top;
+    // w: how far apart.
+    light_corner: vec4<f32>,
+    // rgb: the light at places by x, then down, then z; w: how much one says.
+    light: array<vec4<f32>, 320>,
+};
+
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -168,6 +196,7 @@ struct Frame {
     // drawn as finer patches, metres; z: the texels per metre its marks are
     // drawn in steps of (0: smooth).
     ground_level: vec4<f32>,
+    eye_water: EyeWater,
 };
 
 struct Part {

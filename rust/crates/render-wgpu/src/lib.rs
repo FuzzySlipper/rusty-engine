@@ -44,6 +44,7 @@ mod dlss;
 mod draw_args;
 mod driver;
 mod effects;
+mod eye_water;
 mod finish;
 mod fog_regions;
 mod frame;
@@ -699,6 +700,9 @@ pub struct Renderer {
     /// The powder smoke, from the first view that draws some
     /// (`powder.rs`).
     powder: Option<powder::Powder>,
+    /// What draws the water of a voxel place from inside it, from the first
+    /// such water on (`eye_water.rs`).
+    eye_water: Option<eye_water::EyeWater>,
     /// The sea (`ocean.rs`), made when a scene first has one.
     ocean: Option<ocean::Ocean>,
     /// Why the device draws none, once a scene had one.
@@ -1117,6 +1121,7 @@ impl Renderer {
             ocean_refused: None,
             decals,
             powder: None,
+            eye_water: None,
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
             particles: particles::Particles::new(gpu.is_software()),
@@ -1838,6 +1843,7 @@ impl Renderer {
                 ])
                 .chain(self.volumetric_fog.timings())
                 .chain(self.powder.as_ref().and_then(powder::Powder::timing))
+                .chain((self.eye_water.as_ref()).and_then(eye_water::EyeWater::timing))
                 .chain([self.culling.timing(), self.culling.selection_timing()])
                 .chain(self.occlusion.timings())
                 .chain([
