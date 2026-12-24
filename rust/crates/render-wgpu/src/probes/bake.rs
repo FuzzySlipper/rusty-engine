@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Instant;
 
-use glam::{IVec2, IVec3, Vec3};
+use glam::{IVec2, IVec3, UVec3, Vec3};
 
+use super::pool::{texel, Texel, SLOT};
 use super::trace::{direct, fibonacci, Scene, Sky};
 use super::{BACKFACE_LIMIT, NORMAL_OFFSET, OPEN_SHARE, OPEN_SIDE, RAYS};
 
@@ -216,17 +217,16 @@ impl Field {
                 *whole = [whole[0].min(own[0]), whole[1].max(own[1])];
             }
         }
-        let mut blocks: Vec<Block> = (changed.into_iter())
-            .map(|(brick, range)| Block {
-                brick,
-                range,
-                texels: self.pack(brick, range, compact),
-            })
-            .collect();
-        blocks.sort_unstable_by_key(|block| block.brick.to_array());
+        let mut blocks: Vec<IVec3> = changed.keys().copied().collect();
+        blocks.sort_unstable_by_key(IVec3::to_array);
+        let mut texels = Vec::new();
+        for (block, brick) in (0..).zip(&blocks) {
+            self.pack(block, *brick, changed[brick], compact, &mut texels);
+        }
         Settled {
             bricks: reports,
             blocks,
+            texels,
         }
     }
 
@@ -267,45 +267,49 @@ impl Field {
         }
     }
 
-    /// The texels of `range` of a brick's places as half floats, rows along
-    /// x: red's block of probes, then green's, then blue's, each probe its
-    /// four coefficients, and a last block of each probe's cell walls
-    /// ([`Around::walls`]) and weight; or `compact`, two blocks: the ambient
-    /// coefficient's colour with the vertical coefficient's luminance
-    /// (`lighting.wgsl` gives it the ambient's hue; the horizontal
+    /// Adds the texels of `range` of a brick's places to `texels`, as those of
+    /// `block`, slab after slab of its slot: red's probes, then green's, then
+    /// blue's, each probe its four coefficients, and a last slab of each
+    /// probe's cell walls ([`Around::walls`]) and weight; or `compact`, two
+    /// slabs: the ambient coefficient's colour with the vertical coefficient's
+    /// luminance (`lighting.wgsl` gives it the ambient's hue; the horizontal
     /// coefficients are dropped), and the weight.
-    fn pack(&self, brick: IVec3, range: [IVec3; 2], compact: bool) -> Vec<u16> {
+    fn pack(
+        &self,
+        block: u32,
+        brick: IVec3,
+        range: [IVec3; 2],
+        compact: bool,
+        texels: &mut Vec<Texel>,
+    ) {
         let around = self.around(brick);
         let places = || cells(range);
-        let mut texels = Vec::new();
+        let mut put = |slab: u32, local: IVec3, four: [f32; 4]| {
+            let place = local.as_uvec3() + slab * SLOT * UVec3::Z;
+            texels.push(texel(block, place, &four.map(half_bits)));
+        };
         if compact {
             for local in places() {
                 let (held, index) = around.shown(local);
                 let sh = held.sh[index];
-                for value in [sh[0].x, sh[0].y, sh[0].z, luminance_of(sh[1])] {
-                    texels.push(half_bits(value));
-                }
+                put(0, local, sh[0].extend(luminance_of(sh[1])).to_array());
             }
             for local in places() {
-                texels.extend([0, 0, 0, half_bits(around.weight(local))]);
+                put(1, local, [0.0, 0.0, 0.0, around.weight(local)]);
             }
-            return texels;
+            return;
         }
         for channel in 0..3 {
             for local in places() {
                 let (held, index) = around.shown(local);
-                for coefficient in held.sh[index] {
-                    texels.push(half_bits(coefficient[channel]));
-                }
+                let four = held.sh[index].map(|coefficient| coefficient[channel]);
+                put(channel as u32, local, four);
             }
         }
         for local in places() {
-            let walls = around.walls(local);
-            for value in [walls[0], walls[1], walls[2], around.weight(local)] {
-                texels.push(half_bits(value));
-            }
+            let [x, y, z] = around.walls(local);
+            put(3, local, [x, y, z, around.weight(local)]);
         }
-        texels
     }
 }
 
@@ -543,16 +547,11 @@ pub(super) struct Report {
 /// Bricks as they go to the volume that is drawn.
 pub(super) struct Settled {
     pub bricks: Vec<(IVec3, Report)>,
-    /// What changed, in them and around them.
-    pub blocks: Vec<Block>,
-}
-
-/// The texels of a range of a brick's places ([`Field::pack`]).
-pub(super) struct Block {
-    pub brick: IVec3,
-    /// The first and the last along each axis, 0 to [`SIDE`].
-    pub range: [IVec3; 2],
-    pub texels: Vec<u16>,
+    /// The bricks that hold something else now, these and some around them:
+    /// each a block of `texels`, by its number here.
+    pub blocks: Vec<IVec3>,
+    /// What changed in them ([`Field::pack`]).
+    pub texels: Vec<Texel>,
 }
 
 /// A probe being baked.
@@ -988,6 +987,10 @@ pub(super) mod tests {
         [Vec3::splat(level), Vec3::ZERO, Vec3::ZERO, Vec3::ZERO]
     }
 
+    fn halves([_, two, other]: Texel) -> [u16; 4] {
+        bytemuck::cast([two, other])
+    }
+
     fn all() -> impl Iterator<Item = IVec3> {
         places(ORIGIN)
     }
@@ -1148,10 +1151,11 @@ pub(super) mod tests {
         let mut pair = field([(ORIGIN, even(1.0)), (IVec3::X, even(2.0))]);
         assert!(!pair.frayed());
         let whole = [ORIGIN, IVec3::splat(SIDE)];
-        let texels = pair.pack(ORIGIN, whole, false);
-        // 9 × 9 × 9 places, 4 halfs each, three channels and the walls.
-        assert_eq!(texels.len(), 729 * 4 * 4);
-        let red = |texels: &[u16], [x, y, z]: [usize; 3]| texels[((z * 9 + y) * 9 + x) * 4];
+        let mut texels = Vec::new();
+        pair.pack(0, ORIGIN, whole, false, &mut texels);
+        // 9 × 9 × 9 places, three channels and the walls.
+        assert_eq!(texels.len(), 729 * 4);
+        let red = |texels: &[Texel], [x, y, z]: [usize; 3]| halves(texels[(z * 9 + y) * 9 + x])[0];
         assert_eq!(red(&texels, [7, 4, 4]), half_bits(1.0));
         assert_eq!(red(&texels, [8, 4, 4]), half_bits(2.0), "the next brick's");
         assert_eq!(red(&texels, [4, 8, 4]), half_bits(1.0), "its own nearest");
@@ -1159,9 +1163,9 @@ pub(super) mod tests {
         // where there is none.
         for ([x, y, z], weight) in [([7, 4, 4], 1.0), ([8, 4, 4], 1.0), ([0, 4, 4], 0.0)] {
             assert_eq!(pair.around(ORIGIN).weight(IVec3::new(x, y, z)), weight);
-            let last = &texels[729 * 12..];
-            let at = ((z * 9 + y) * 9 + x) as usize * 4 + 3;
-            assert_eq!(last[at], half_bits(weight));
+            let last = &texels[729 * 3..];
+            let at = ((z * 9 + y) * 9 + x) as usize;
+            assert_eq!(halves(last[at])[3], half_bits(weight));
         }
         assert_eq!(pair.around(ORIGIN).weight(IVec3::new(8, 0, 4)), 0.0);
         // The neighbour goes: what showed it is to pack again.
@@ -1169,9 +1173,9 @@ pub(super) mod tests {
         assert!(pair.frayed());
         let settled = pair.settle(Vec::new(), false);
         assert!(!pair.frayed() && settled.bricks.is_empty());
-        assert_eq!(settled.blocks.len(), 1);
-        assert_eq!(settled.blocks[0].range, whole);
-        assert_eq!(red(&settled.blocks[0].texels, [8, 4, 4]), half_bits(1.0));
+        assert_eq!(settled.blocks, [ORIGIN]);
+        assert_eq!(settled.texels.len(), 729 * 4);
+        assert_eq!(red(&settled.texels, [8, 4, 4]), half_bits(1.0));
     }
 
     #[test]
@@ -1183,10 +1187,11 @@ pub(super) mod tests {
             Vec3::splat(1.0),
         ];
         let lone = field([(ORIGIN, sh)]);
-        let texels = lone.pack(ORIGIN, [IVec3::ONE, IVec3::splat(2)], true);
-        assert_eq!(texels.len(), 8 * 4 * 2);
-        assert_eq!(texels[..4], [1.0, 2.0, 3.0, 0.7152].map(half_bits));
-        assert_eq!(texels[8 * 4..][..4], [0, 0, 0, half_bits(1.0)]);
+        let mut texels = Vec::new();
+        lone.pack(0, ORIGIN, [IVec3::ONE, IVec3::splat(2)], true, &mut texels);
+        assert_eq!(texels.len(), 8 * 2);
+        assert_eq!(halves(texels[0]), [1.0, 2.0, 3.0, 0.7152].map(half_bits));
+        assert_eq!(halves(texels[8]), [0, 0, 0, half_bits(1.0)]);
     }
 
     /// What a brick's bake gives of the probes there: open, or inside geometry
@@ -1223,18 +1228,17 @@ pub(super) mod tests {
     #[test]
     fn what_fills_geometry_is_the_same_in_whatever_order_the_bricks_came() {
         let bricks: Vec<IVec3> = cells([ORIGIN, IVec3::new(2, 2, 2)]).collect();
-        // The bricks' texels, as the texture ends with them.
-        type Drawn = HashMap<([i32; 3], [i32; 3], usize), u16>;
+        // The bricks' texels, as the texture ends with them: by the brick and
+        // the place in its slot.
+        type Drawn = HashMap<([i32; 3], u32), [u16; 4]>;
         let arrive = |field: &mut Field, drawn: &mut Drawn, order: &[IVec3], at_a_time: usize| {
             for some in order.chunks(at_a_time) {
                 let baked = some.iter().map(|brick| (*brick, baked_by_place(*brick)));
-                for block in field.settle(baked.collect(), false).blocks {
-                    let places: Vec<IVec3> = cells(block.range).collect();
-                    for (at, texel) in block.texels.into_iter().enumerate() {
-                        let local = places[at / 4 % places.len()];
-                        let which = at / 4 / places.len() * 4 + at % 4;
-                        drawn.insert((block.brick.to_array(), local.to_array(), which), texel);
-                    }
+                let settled = field.settle(baked.collect(), false);
+                for texel in settled.texels {
+                    let (block, place) = (texel[0] >> 14, texel[0] & 0x3fff);
+                    let brick = settled.blocks[block as usize].to_array();
+                    drawn.insert((brick, place), halves(texel));
                 }
             }
         };

@@ -8,13 +8,12 @@
 
 use glam::{IVec3, UVec3};
 
-use super::bake::{half_bits, Block, SIDE};
+use super::bake::{half_bits, SIDE};
 use super::volume::{Volume, WINDOW};
-use crate::gpu::buffer_init;
 use crate::Gpu;
 
 /// Texels along a slot's side.
-const SLOT: u32 = SIDE as u32 + 1;
+pub(super) const SLOT: u32 = SIDE as u32 + 1;
 /// Slots along each side of a layer of them.
 const SLOTS: u32 = 8;
 /// Layers of texels that say where the bricks are.
@@ -37,14 +36,24 @@ pub(super) struct Pool {
     pub kernel: Option<wgpu::ComputePipeline>,
 }
 
-/// A texel to write: its place and its four halves, as `probe_texels.wgsl`
-/// takes them.
-type Texel = [u32; 3];
+/// A texel to write, as `probe_texels.wgsl` takes it: its place in its block,
+/// over that the block's number, and its four halves.
+pub(super) type Texel = [u32; 3];
 
-fn texel(place: UVec3, halves: &[u16; 4]) -> Texel {
+/// A texel of a block at `place`, which lies in a slot.
+pub(super) fn texel(block: u32, place: UVec3, halves: &[u16; 4]) -> Texel {
     let two = |at: usize| u32::from(halves[at]) | u32::from(halves[at + 1]) << 16;
-    [place.x | place.y << 10 | place.z << 20, two(0), two(2)]
+    let place = place.x | place.y << 4 | place.z << 8;
+    [place | block << 14, two(0), two(2)]
 }
+
+/// A place in the texture, where a block begins.
+fn placed(place: UVec3) -> u32 {
+    place.x | place.y << 10 | place.z << 20
+}
+
+/// No place in the texture: what is written there goes nowhere.
+const NOWHERE: u32 = u32::MAX;
 
 pub(super) fn kernel(gpu: &Gpu, module: &wgpu::ShaderModule) -> wgpu::ComputePipeline {
     (gpu.device).create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -128,42 +137,43 @@ impl Pool {
         had
     }
 
-    /// Write blocks of bricks, each into its brick's slot; answers their
-    /// bytes.
-    pub fn upload(&self, gpu: &Gpu, blocks: &[(u32, &Block)]) -> u64 {
-        let mut texels = Vec::new();
-        for (slot, block) in blocks {
-            let [low, high] = block.range.map(|at| at.as_uvec3());
-            let size = high - low + 1;
+    /// Write the texels of blocks, each into the slot that `slots` gives its
+    /// brick, if there is one; answers their bytes.
+    pub fn upload(
+        &self,
+        gpu: &Gpu,
+        texels: &[Texel],
+        slots: impl Iterator<Item = Option<u32>>,
+    ) -> u64 {
+        let first = |slot: u32| {
             let at = UVec3::new(slot % SLOTS, slot / SLOTS % SLOTS, slot / (SLOTS * SLOTS));
-            let mut first = at * SLOT * UVec3::new(1, 1, slabs(self.compact)) + low;
-            first.z += LAYERS;
-            let halves = block.texels.as_chunks().0;
-            texels.reserve(halves.len());
-            for (at, row) in (0..).zip(halves.chunks(size.x as usize)) {
-                let (y, z) = (at % size.y, at / size.y);
-                let place = first + UVec3::new(0, y, z / size.z * SLOT + z % size.z);
-                let along = (0..).map(|x| place + x * UVec3::X);
-                texels.extend(along.zip(row).map(|(place, halves)| texel(place, halves)));
-            }
-        }
-        self.write(gpu, &texels)
+            let place = at * SLOT * UVec3::new(1, 1, slabs(self.compact));
+            placed(place + LAYERS * UVec3::Z)
+        };
+        let firsts: Vec<u32> = slots.map(|slot| slot.map_or(NOWHERE, first)).collect();
+        self.write(gpu, texels, &firsts)
     }
 
-    /// Write texels wherever they are in one dispatch: a copy for each small
-    /// run of them took most of a frame's preparation. Answers their bytes.
-    fn write(&self, gpu: &Gpu, texels: &[Texel]) -> u64 {
+    /// Write the texels of blocks that begin at `firsts`, wherever they are in
+    /// one dispatch: a copy for each small run of them took most of a frame's
+    /// preparation. Answers their bytes.
+    fn write(&self, gpu: &Gpu, texels: &[Texel], firsts: &[u32]) -> u64 {
         let Some(kernel) = self.kernel.as_ref().filter(|_| !texels.is_empty()) else {
             return 0;
         };
-        let words = buffer_init(
-            &gpu.device,
-            &wgpu::util::BufferInitDescriptor {
+        // Not mapped as it is made: it would be filled with zeros first.
+        let buffer = |contents: &[u8]| {
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("render-wgpu probe texels"),
-                contents: bytemuck::cast_slice(texels),
-                usage: wgpu::BufferUsages::STORAGE,
-            },
-        );
+                size: contents.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            gpu.queue.write_buffer(&buffer, 0, contents);
+            buffer
+        };
+        let words = buffer(bytemuck::cast_slice(texels));
+        let firsts = buffer(bytemuck::cast_slice(firsts));
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu probe texels"),
             layout: &kernel.get_bind_group_layout(0),
@@ -175,6 +185,10 @@ impl Pool {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: words.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: firsts.as_entire_binding(),
                 },
             ],
         });
@@ -232,11 +246,16 @@ impl Pool {
         }
         let deep = WINDOW.z as usize;
         let place = |index: usize| [index % ROW, index / ROW % deep, index / ROW / deep];
-        let texels = texels.iter().map(|&index| {
-            let place = UVec3::from_array(place(index).map(|at| at as u32));
-            texel(place, &self.slots[index])
-        });
-        self.write(gpu, &texels.collect::<Vec<_>>())
+        // Each is a block of its own.
+        let (texels, firsts): (Vec<_>, Vec<_>) = (0..)
+            .zip(&texels)
+            .map(|(block, &index)| {
+                let place = UVec3::from_array(place(index).map(|at| at as u32));
+                let texel = texel(block, UVec3::ZERO, &self.slots[index]);
+                (texel, placed(place))
+            })
+            .unzip();
+        self.write(gpu, &texels, &firsts)
     }
 }
 
@@ -267,24 +286,35 @@ mod tests {
     use super::*;
     use crate::shaders::{Entry, Features, Shaders};
 
-    /// Every half, written across the texture, is in its place as it was: a
-    /// brick's slot is read from one.
+    /// Every half, written into blocks across the texture, is in its place as
+    /// it was: a brick's slot is read from one.
     #[test]
     fn a_texel_lands_in_its_place_to_the_bit() {
         let gpu = Gpu::headless_with_ray_queries().expect("a wgpu adapter");
         let module = Shaders::new().module(&gpu.device, Entry::ProbeTexels, Features::default());
-        let mut pool = Pool::new(&gpu, true);
+        let mut pool = Pool::new(&gpu, false);
         pool.kernel = Some(kernel(&gpu, &module.expect("it composes")));
         pool.grow(&gpu, 1);
         let side = SLOTS * SLOT;
         let written: Vec<[u16; 4]> = (0..1 << 14)
             .map(|index: u16| [0, 1, 2, 3].map(|at| index * 4 + at))
             .collect();
+        // A block for each slot, which begins behind the first layers and
+        // has texels in some of its own.
+        let (behind, apart) = (3, 10);
         let texels = (0..).zip(&written).map(|(index, halves)| {
-            let place = UVec3::new(index % side, index / side % side, index / (side * side));
-            texel(place, halves)
+            let (x, y) = (index % side, index / side % side);
+            let place = UVec3::new(x % SLOT, y % SLOT, index / (side * side) * apart);
+            texel(y / SLOT * SLOTS + x / SLOT, place, halves)
         });
-        pool.write(&gpu, &texels.collect::<Vec<_>>());
+        let mut firsts: Vec<u32> = (0..SLOTS * SLOTS)
+            .map(|block| UVec3::new(block % SLOTS * SLOT, block / SLOTS * SLOT, behind))
+            .map(placed)
+            .collect();
+        // One more whose brick has gone.
+        let gone = texel(firsts.len() as u32, UVec3::ZERO, &[half_bits(1.0); 4]);
+        firsts.push(NOWHERE);
+        pool.write(&gpu, &texels.chain([gone]).collect::<Vec<_>>(), &firsts);
 
         let layers = (written.len() as u32).div_ceil(side * side);
         let row = (side * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -295,22 +325,31 @@ mod tests {
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            pool.texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: Some(side),
+        for layer in 0..layers {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: behind + layer * apart,
+                    },
+                    ..pool.texture.as_image_copy()
                 },
-            },
-            wgpu::Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: layers,
-            },
-        );
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: u64::from(row * side * layer),
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(side),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         gpu.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         assert!(gpu.wait());

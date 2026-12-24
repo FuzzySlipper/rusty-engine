@@ -1271,10 +1271,8 @@ impl ProbeVolume {
                 volume.surveyed(found);
             }
             Answer::Baked(settled) => {
-                let blocks: Vec<_> = (settled.blocks.iter())
-                    .filter_map(|block| Some((volume.brick(block.brick)?.slot, block)))
-                    .collect();
-                self.frame_upload += self.pool.upload(gpu, &blocks);
+                let slots = (settled.blocks.iter()).map(|brick| Some(volume.brick(*brick)?.slot));
+                self.frame_upload += self.pool.upload(gpu, &settled.texels, slots);
                 for (brick, report) in &settled.bricks {
                     if volume.arrived(*brick, report) {
                         self.bake_bricks += 1;

@@ -22,7 +22,7 @@ use svc_cube_faces::{CubeShape, PackedFace};
 use crate::tables::{CellLook, Look};
 use crate::Instant;
 
-use super::bake::{ms, Block, Field, Lattice, Report, Settled};
+use super::bake::{ms, Field, Lattice, Report, Settled};
 use super::cells::{Cells, Head};
 use super::trace::{Mesh, MeshTrees, Placed, Scene, Sky, Solid};
 use super::volume::Work;
@@ -485,19 +485,11 @@ impl Words {
             self.u32s(&[*invalid, *unlit, (*ms as f32).to_bits()]);
         }
         self.0.push(settled.blocks.len() as u32);
-        for Block {
-            brick,
-            range,
-            texels,
-        } in &settled.blocks
-        {
+        for brick in &settled.blocks {
             self.i32s(&brick.to_array());
-            self.i32s(bytemuck::cast_slice(range));
-            self.0.push(texels.len() as u32 / 2);
-            let pairs = texels.as_chunks::<2>().0.iter();
-            self.0
-                .extend(pairs.map(|pair| bytemuck::cast::<[u16; 2], u32>(*pair)));
         }
+        self.0.push(settled.texels.len() as u32);
+        self.u32s(settled.texels.as_flattened());
     }
 
     fn sky(&mut self, sky: &Sky) {
@@ -628,16 +620,11 @@ impl<'a> Read<'a> {
                     (self.place(), report(self))
                 })
                 .collect(),
-            blocks: (0..self.u32())
-                .map(|_| Block {
-                    brick: self.place(),
-                    range: [self.place(), self.place()],
-                    texels: {
-                        let pairs = self.u32() as usize;
-                        bytemuck::cast_slice(self.words(pairs)).to_vec()
-                    },
-                })
-                .collect(),
+            blocks: (0..self.u32()).map(|_| self.place()).collect(),
+            texels: {
+                let texels = self.u32() as usize;
+                self.words(texels * 3).as_chunks().0.to_vec()
+            },
         }
     }
 
@@ -732,7 +719,7 @@ mod tests {
 
     use svc_cube_faces::CubeFace;
 
-    use super::super::bake::cells;
+    use super::super::pool::Texel;
     use super::super::volume::Volume;
     use super::super::{run_batch, LIGHT_ROW};
     use crate::animated::SkinnedPose;
@@ -841,7 +828,7 @@ mod tests {
     /// The bricks of a batch in the order they came, the light the texture
     /// takes of them, the sheltered bricks found, and the triangles the batch
     /// ended with.
-    type Came = (Vec<IVec3>, Vec<u16>, Vec<IVec3>, u32);
+    type Came = (Vec<IVec3>, Vec<Texel>, Vec<IVec3>, u32);
 
     fn came(results: impl Iterator<Item = BrickResult>) -> Came {
         let (mut bricks, mut light, mut sheltered) = (Vec::new(), Vec::new(), Vec::new());
@@ -853,10 +840,12 @@ mod tests {
                     sheltered.extend(found.into_iter().flat_map(|(_, bricks)| bricks));
                 }
                 Answer::Baked(settled) => {
-                    for block in settled.blocks {
-                        assert_eq!(block.texels.len(), cells(block.range).count() * 16);
-                        light.extend(block.texels);
-                    }
+                    let blocks = settled.blocks.len() as u32;
+                    assert!(settled
+                        .texels
+                        .iter()
+                        .all(|[place, ..]| place >> 14 < blocks));
+                    light.extend(settled.texels);
                     bricks.extend(settled.bricks.iter().map(|(brick, _)| *brick));
                 }
             }
