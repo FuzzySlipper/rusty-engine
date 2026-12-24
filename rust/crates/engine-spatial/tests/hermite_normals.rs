@@ -1,7 +1,8 @@
 //! Stored crossing normals (#9504): a density brush records the exact normal
 //! of the shape it cuts at every crossing it sets, Sharp placement puts the
 //! cut's edges where they are, both chunks at a seam read the same normals,
-//! and anything else that changes a voxel clears its edges' normals.
+//! and anything else that changes a voxel's shape clears its edges' normals,
+//! which paint does not.
 
 use engine_spatial::{
     MaterialSurface, MaterialVoxel, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions,
@@ -227,6 +228,97 @@ fn a_voxel_edit_clears_the_normals_of_the_edges_it_touches() {
     .unwrap();
     assert_eq!(receipt.hermite_normals, 0);
     assert!(count(&scene) < after);
+}
+
+/// Paint one voxel past the cut, as a scorch is, with the cut or after it, by
+/// a brush or voxel by voxel: the surface stays where it was cut.
+#[test]
+fn paint_over_a_cut_keeps_its_surface() {
+    const SOOT: u16 = 2;
+    const BLOCKS: u16 = 3;
+    let options = || {
+        let character = |placement| SurfaceCharacter {
+            placement,
+            crease_angle_degrees: 40.0,
+            roughness: 0.0,
+        };
+        let surface = |placement| MaterialSurface {
+            mode: SurfaceMode::DualContouring,
+            character: character(placement),
+        };
+        SurfaceMeshOptions {
+            materials: SurfaceMaterials::new([
+                (ROCK, surface(VertexPlacement::Sharp)),
+                (SOOT, surface(VertexPlacement::Sharp)),
+                (BLOCKS, surface(VertexPlacement::Blocky)),
+            ])
+            .unwrap(),
+            ..options(false)
+        }
+    };
+    let slab = || {
+        let mut scene = slab();
+        scene.set_mesh_options(options()).unwrap();
+        scene
+    };
+    let brush = |material_slot| VoxelDensityEdit::Brush {
+        shape: VoxelDensityShape::Box {
+            min: CUT_MIN.map(|at| at - 1.0),
+            max: CUT_MAX.map(|at| at + 1.0),
+        },
+        operation: VoxelDensityOperation::Paint,
+        material_slot,
+    };
+    let voxels = |material_slot| -> Vec<VoxelEdit> {
+        let around =
+            (9..23).flat_map(|x| (5..12).flat_map(move |y| (4..15).map(move |z| [x, y, z])));
+        around
+            .filter(|&[x, y, z]| y == 5 || !(10..22).contains(&x) || !(6..13).contains(&z))
+            .map(|address| VoxelEdit::Set {
+                address,
+                material_slot,
+            })
+            .collect()
+    };
+    // Triangles by where they are: those of another material are listed apart.
+    let surface = |scene: &VoxelCollisionScene| {
+        let mut triangles = Vec::new();
+        for chunk in scene.mesh_chunks() {
+            let mesh = chunk.triangles();
+            let corners = mesh.positions.as_chunks::<3>().0;
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                triangles.push(triangle.map(|at| corners[at as usize].map(f32::to_bits)));
+            }
+        }
+        triangles.sort_unstable();
+        triangles
+    };
+    let mut plain = slab();
+    VoxelDensityEditService::apply(&mut plain, &[cut()]).unwrap();
+    assert!(crossing_count(&plain) > 0);
+
+    let mut together = slab();
+    VoxelDensityEditService::apply(&mut together, &[cut(), brush(SOOT)]).unwrap();
+    let mut after = slab();
+    VoxelDensityEditService::apply(&mut after, &[cut()]).unwrap();
+    VoxelDensityEditService::apply(&mut after, &[brush(SOOT)]).unwrap();
+    let mut by_voxel = slab();
+    VoxelDensityEditService::apply(&mut by_voxel, &[cut()]).unwrap();
+    VoxelEditService::apply(&mut by_voxel, &voxels(SOOT)).unwrap();
+    for (how, scene) in [
+        ("together", &together),
+        ("after", &after),
+        ("by voxel", &by_voxel),
+    ] {
+        assert_eq!(crossing_count(scene), crossing_count(&plain), "{how}");
+        assert_eq!(surface(scene), surface(&plain), "{how}");
+    }
+
+    // Blocks have their faces on the grid, but what was cut is still known.
+    VoxelDensityEditService::apply(&mut after, &[brush(BLOCKS)]).unwrap();
+    assert_ne!(surface(&after), surface(&plain));
+    VoxelDensityEditService::apply(&mut after, &[brush(ROCK)]).unwrap();
+    assert_eq!(mesh_positions(&after), mesh_positions(&plain));
 }
 
 /// Where a carved sphere's rim meets walls it did not make, their crossings

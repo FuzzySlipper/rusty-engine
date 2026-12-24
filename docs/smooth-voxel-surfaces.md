@@ -294,8 +294,10 @@ one, so a box cut's edges and corners and a sphere's facets land where the
 shape puts them rather than rounded at the cell scale. A cell where the edit's surface meets
 ground it did not make mixes stored and estimated crossings, and is placed from
 the densities alone, as a cell no brush cut is. Smooth placement keeps its
-mass point but shades from the stored normals. Anything else that changes a voxel (a voxel edit, a region write, a
-smoothing brush, another brush over it) clears the crossings of its six edges.
+mass point but shades from the stored normals. Anything else that changes a voxel's shape, whether it is solid or its density
+(a voxel edit, a region write, a smoothing brush, another brush over it), clears
+the crossings of its six edges. Another material or state alone keeps them: a
+scorch painted over a crater leaves its edges as they were cut.
 The density receipt's `HermiteNormals` counts the crossings a batch stored.
 They cost about 20 bytes per crossing and nothing to mesh. `fixtures/csharp-voxel-sharp` cuts a box and adds
 a sphere at Sharp placement with the brushes alone.

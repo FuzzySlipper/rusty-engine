@@ -723,8 +723,8 @@ fn sets_density(operation: VoxelDensityOperation, distance: f32, density: f32) -
 }
 
 /// Fold the updates of edit `number`, one brush, into the batch: the voxels
-/// it changed lose their
-/// edges' crossings, then every crossing on an edge of a changed voxel that
+/// whose shape it changed lose their edges' crossings, then every one of
+/// those that
 /// is the brush's own surface takes the brush's crossing there
 /// (`normal_at(lower voxel, axis)`: where the shape crosses the edge and its
 /// normal, `None` when it does not). A crossing is the brush's when the brush

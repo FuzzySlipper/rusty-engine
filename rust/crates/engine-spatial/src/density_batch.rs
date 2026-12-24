@@ -33,6 +33,13 @@ impl Sample {
             density,
         }
     }
+
+    /// Whether the surface goes through both alike, whatever they are made of.
+    /// Only a density's magnitude is stored, its sign follows the material.
+    fn same_shape(self, other: Self) -> bool {
+        self.material.is_some() == other.material.is_some()
+            && self.density.abs().to_bits() == other.density.abs().to_bits()
+    }
 }
 
 /// The current material and signed density of a chunk's voxel. Voxels
@@ -57,17 +64,15 @@ fn sample(chunk: Option<&VoxelChunk>, local: LocalVoxelCoord) -> Sample {
     }
 }
 
-/// Whether a voxel changes: only a density's magnitude is stored, its sign
-/// follows the material.
+/// Whether a voxel changes.
 fn differs(before: Sample, after: Sample) -> bool {
-    before.material != after.material
-        || before.state != after.state
-        || before.density.abs().to_bits() != after.density.abs().to_bits()
+    before.material != after.material || before.state != after.state || !before.same_shape(after)
 }
 
 /// No edit has touched the edge.
 const UNTOUCHED: u32 = 0;
-/// An edit changed a voxel beside the edge, and its crossing with it.
+/// An edit changed the shape of a voxel beside the edge, and its crossing with
+/// it.
 const CLEARED: u32 = 1;
 
 /// One chunk's share of the batch. The arrays start as untouched zeroed
@@ -123,7 +128,8 @@ pub(crate) struct EdgeChange {
     pub local: LocalVoxelCoord,
     pub axis: usize,
     pub crossing: Option<EdgeCrossing>,
-    /// The batch changed neither voxel of the edge, only its crossing.
+    /// The batch changed the shape of neither voxel of the edge, only its
+    /// crossing.
     pub alone: bool,
 }
 
@@ -222,9 +228,9 @@ impl<'a> Batch<'a> {
     }
 
     /// Write a voxel, and clear the crossings of its edges when that changes
-    /// it: they described another surface. Returns whether it changed.
-    pub fn write(&mut self, address: [i64; 3], after: Sample) -> bool {
-        let changed = self.read(address) != after;
+    /// its shape: they described another surface. Paint keeps them.
+    pub fn write(&mut self, address: [i64; 3], after: Sample) {
+        let reshaped = !self.read(address).same_shape(after);
         let (chunk, local) = self.locate(address);
         let index = self.index(local);
         let page = self.page_mut(chunk);
@@ -233,12 +239,11 @@ impl<'a> Batch<'a> {
         page.materials[index] = after.material.map_or(0, |slot| u32::from(slot) + 1);
         page.states[index] = after.state.raw();
         page.densities[index] = after.density;
-        if changed {
+        if reshaped {
             for (edge, axis) in voxel_edges(address) {
                 self.set_edge(edge, axis, CLEARED);
             }
         }
-        changed
     }
 
     fn set_edge(&mut self, lower: [i64; 3], axis: usize, state: u32) {
@@ -262,8 +267,8 @@ impl<'a> Batch<'a> {
             .is_some_and(|page| page.winners[self.index(local)] == number)
     }
 
-    /// Whether the crossing of an edge beside a changed voxel is cleared and
-    /// not set since.
+    /// Whether the crossing of an edge beside a voxel of another shape is
+    /// cleared and not set since.
     pub fn is_cleared(&self, lower: [i64; 3], axis: usize) -> bool {
         let (chunk, local) = self.locate(lower);
         self.page(chunk)
@@ -333,15 +338,15 @@ impl<'a> Batch<'a> {
                     let lower = self.grid.chunk_local_to_voxel(*chunk, local).to_array();
                     let mut upper = lower;
                     upper[axis] += 1;
-                    let changed = |address: [i64; 3]| {
+                    let reshaped = |address: [i64; 3]| {
                         let (chunk, local) = self.locate(address);
-                        differs(sample(self.world.get(chunk), local), self.read(address))
+                        !sample(self.world.get(chunk), local).same_shape(self.read(address))
                     };
                     edges.push(EdgeChange {
                         local,
                         axis,
                         crossing,
-                        alone: !changed(lower) && !changed(upper),
+                        alone: !reshaped(lower) && !reshaped(upper),
                     });
                 }
                 ChunkChanges {

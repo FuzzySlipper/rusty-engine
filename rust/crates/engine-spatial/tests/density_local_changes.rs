@@ -344,6 +344,13 @@ fn random_batches_and_voxel_edits_match_a_full_reconstruction() {
                 random.below(32) as i64,
             ];
             let edit = match scene.material_voxel(address) {
+                Some(voxel) if step % 8 == 3 => VoxelEdit::Set {
+                    address,
+                    material_slot: match voxel.material_slot {
+                        SCORCH => FLOOR,
+                        _ => SCORCH,
+                    },
+                },
                 Some(_) => VoxelEdit::Clear { address },
                 None => VoxelEdit::Set {
                     address,

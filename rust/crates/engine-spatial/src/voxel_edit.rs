@@ -417,8 +417,9 @@ fn write_cells(
                 .set(change.local, value)
                 .expect("local coordinate from the grid");
         }
-        // The surface through these voxels is no longer the shape that wrote
-        // its crossing normals. A voxel's edges are its own chunk's or a lower
+        // The surface beside a voxel that came or went is no longer the shape
+        // that wrote its crossing normals. Another material moves nothing. A
+        // voxel's edges are its own chunk's or a lower
         // neighbour's, and few chunks have any.
         let ChunkCoord { x, y, z } = coordinate;
         let has_normals = [(x, y, z), (x - 1, y, z), (x, y - 1, z), (x, y, z - 1)]
@@ -426,7 +427,8 @@ fn write_cells(
             .filter_map(|(x, y, z)| scene.voxel_world.get(ChunkCoord::new(x, y, z)))
             .any(|chunk| chunk.edge_crossing_count() > 0);
         if has_normals {
-            for change in run {
+            let reshaped = |change: &&Change| change.before.is_some() != change.after.is_some();
+            for change in run.iter().filter(reshaped) {
                 crate::voxel_density::clear_voxel_edge_normals(scene, change.address);
             }
         }
