@@ -246,11 +246,11 @@ impl GroundMarks {
     }
 
     /// The grid's cells from `first` on, `across` by `down` of them, x
-    /// fastest: how high each stands over the soft layer's surface, metres.
-    pub fn read_area(&self, y: f64, first: [i64; 2], across: usize, down: usize) -> Vec<f32> {
+    /// fastest.
+    pub fn read_area(&self, y: f64, first: [i64; 2], across: usize, down: usize) -> Vec<Mark> {
         let mut marks = Vec::new();
         self.area(self.grid.level(y), first, across, down, &mut marks);
-        marks.iter().map(|mark| mark.rim - mark.pressed).collect()
+        marks
     }
 
     /// Those cells' marks, looking each tile up once.

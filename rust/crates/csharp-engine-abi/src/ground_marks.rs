@@ -202,8 +202,8 @@ pub struct NativeGroundMark {
     pub ground: u32,
 }
 
-/// One mark for each point, in order; borrowed until the next GroundMarks
-/// call.
+/// One mark for each point in order, or for each cell of an area, x fastest;
+/// borrowed until the next GroundMarks call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeGroundMarksSamplesResult {
@@ -221,15 +221,6 @@ pub struct NativeGroundMarksAreaRequest {
     pub corner: NativeVec3,
     pub width: u32,
     pub length: u32,
-}
-
-/// How far each cell stands over the soft ground's surface, metres, below 0
-/// where it is pressed; borrowed until the next GroundMarks call.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct NativeGroundMarksAreaResult {
-    pub heights: *const f32,
-    pub heights_len: usize,
 }
 
 /// Puts captured marks in place of those there, into marks of the same cell
@@ -309,7 +300,7 @@ pub type NativeSampleGroundMarks = unsafe extern "C" fn(
 pub type NativeSampleGroundMarksArea = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeGroundMarksAreaRequest,
-    result: *mut NativeGroundMarksAreaResult,
+    result: *mut NativeGroundMarksSamplesResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
@@ -357,6 +348,7 @@ pub struct NativeGroundMarksApi {
     pub clear: NativeClearGroundMarks,
     /// The marks at points: how deep a foot stands there.
     pub sample: NativeSampleGroundMarks,
+    /// The mark of each cell in a rectangle.
     pub sample_area: NativeSampleGroundMarksArea,
     /// Every mark as bytes, for the product's save.
     pub capture: NativeCaptureGroundMarks,

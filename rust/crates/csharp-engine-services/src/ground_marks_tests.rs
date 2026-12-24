@@ -35,8 +35,12 @@ fn at(x: f32, y: f32, z: f32) -> NativeVec3 {
 }
 
 fn snow(marks: NativeGroundMarksHandle, api: &NativeGroundMarksApi) {
+    soft(marks, api, 1);
+}
+
+fn soft(marks: NativeGroundMarksHandle, api: &NativeGroundMarksApi, id: u32) {
     let ground = NativeSoftGround {
-        id: 1,
+        id,
         depth: 0.3,
         firm: 0.1,
         rim: 0.2,
@@ -163,20 +167,6 @@ fn a_mark_reads_back_in_its_call_and_fills_again() {
             sample(api, marks, at(20.0, 2.5, -1.0)),
             NativeGroundMark::default()
         );
-        let area = NativeGroundMarksAreaRequest {
-            marks,
-            corner: at(11.9, 2.5, -1.1),
-            width: 9,
-            length: 8,
-        };
-        let mut heights = unsafe { std::mem::zeroed::<NativeGroundMarksAreaResult>() };
-        assert_eq!(
-            unsafe { (api.sample_area)(api.context, &area, &mut heights, null_mut()) },
-            ABI_OK
-        );
-        let heights = unsafe { std::slice::from_raw_parts(heights.heights, heights.heights_len) };
-        assert_eq!(heights.len(), 72);
-        assert!((heights[4 * 9 + 4] + 0.05).abs() < 1e-3, "{heights:?}");
         let fill = |metres| NativeGroundFillRequest {
             marks,
             ground: 1,
@@ -193,6 +183,52 @@ fn a_mark_reads_back_in_its_call_and_fills_again() {
             ABI_OK
         );
         assert_eq!(sample(api, marks, here), NativeGroundMark::default());
+    });
+}
+
+#[test]
+fn an_area_has_the_mark_that_a_point_has_in_every_cell() {
+    let mut services = services();
+    told(&mut services, 1, |api| {
+        let api = &api.ground_marks;
+        let marks = create(api, &NativeGroundMarksCreateRequest::default());
+        snow(marks, api);
+        soft(marks, api, 2);
+        // As deep in either, over an edge between tiles.
+        let mud = NativeGroundPress {
+            ground: 2,
+            ..boxed(at(1.9, 0.0, 0.5))
+        };
+        press(api, marks, &[boxed(at(1.5, 0.0, 0.5)), mud]);
+        let (width, length) = (32_u32, 20_u32);
+        let request = NativeGroundMarksAreaRequest {
+            marks,
+            corner: at(1.31, 0.0, 0.26),
+            width,
+            length,
+        };
+        let cells = unsafe {
+            let mut result = std::mem::zeroed::<NativeGroundMarksSamplesResult>();
+            assert_eq!(
+                (api.sample_area)(api.context, &request, &mut result, null_mut()),
+                ABI_OK
+            );
+            std::slice::from_raw_parts(result.marks, result.marks_len).to_vec()
+        };
+        assert_eq!(cells.len(), (width * length) as usize);
+        for (cell, mark) in cells.iter().enumerate() {
+            let (x, z) = (cell as u32 % width, cell as u32 / width);
+            // The corner is in cell 52 by 10; a cell's own middle.
+            let middle = [52 + x, 10 + z].map(|cell| (cell as f32 + 0.5) * 0.025);
+            let point = sample(api, marks, at(middle[0], 0.0, middle[1]));
+            assert_eq!(*mark, point, "{x} {z}");
+        }
+        for ground in [1, 2] {
+            let own = || cells.iter().filter(|mark| mark.ground == ground);
+            assert!(own().any(|mark| (mark.pressed - 0.05).abs() < 1e-3));
+            assert!(own().any(|mark| mark.rim > 1e-3 && mark.pressed == 0.0));
+        }
+        assert!(cells.iter().any(|mark| mark.ground == 0));
     });
 }
 

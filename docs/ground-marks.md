@@ -63,8 +63,8 @@ that lands presses when the product says so.
 ## Reading marks
 
 `Sample` gives the depth, the rim and the soft ground at points: how low a foot
-stands, how slow a wagon goes, whether someone passed. `SampleArea` gives a
-rectangle of cells, to follow a trail or draw a map of it.
+stands, how slow a wagon goes, whether someone passed. `SampleArea` gives the same
+for each cell of a rectangle, to follow a trail or draw a map of it.
 
 ## How long they last
 

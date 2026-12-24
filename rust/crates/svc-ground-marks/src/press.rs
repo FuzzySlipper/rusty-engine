@@ -104,7 +104,9 @@ fn turned_back([x, y, z, w]: Turn, v: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| v[i] + w * t[i] + s[i])
 }
 
-/// The rows of the matrix that turns by `turn`.
+/// The rows of the matrix that turns by `turn`: how much of each of the
+/// shape's axes lies along x, then along y and z. An axis of the shape is a
+/// column.
 fn rows(turn: Turn) -> [[f32; 3]; 3] {
     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| turned_back(turn, axis))
 }
@@ -216,7 +218,7 @@ impl Press {
         };
         [0, 2].map(|axis| {
             (0..3)
-                .map(|i| rows[i][axis].abs() * half[i])
+                .map(|i| rows[axis][i].abs() * half[i])
                 .sum::<f32>()
                 .max(0.0)
         })
@@ -454,7 +456,7 @@ fn sink_in(press: &Press, sink: f32, way: &[[f64; 2]], cell: f64, rect: Rect, in
     let rows = rows(press.turn);
     // The way the shape's length points over the ground.
     let along = {
-        let z = [rows[2][0], rows[2][2]];
+        let z = [rows[0][2], rows[2][2]];
         let length = z[0].hypot(z[1]);
         if length > 1e-6 {
             z.map(|v| v / length)

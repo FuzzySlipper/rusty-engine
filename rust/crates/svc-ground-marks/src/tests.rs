@@ -29,9 +29,9 @@ fn volumes(marks: &GroundMarks) -> (f64, f64) {
     marks
         .read_area(0.0, [-400, -400], 800, 800)
         .iter()
-        .fold((0.0, 0.0), |(down, up), height| {
-            let volume = f64::from(*height) * area;
-            (down - volume.min(0.0), up + volume.max(0.0))
+        .fold((0.0, 0.0), |(down, up), mark| {
+            let [pressed, rim] = [mark.pressed, mark.rim].map(|v| f64::from(v) * area);
+            (down + pressed, up + rim)
         })
 }
 
@@ -68,7 +68,7 @@ fn what_is_pressed_out_heaps_up_beside_the_mark() {
     assert!((down - pressed.volume).abs() < 1e-4);
     assert!(up > 0.35 * down && up < 0.55 * down, "{up} of {down}");
     let area = marks.read_area(0.0, [-40, -40], 80, 80);
-    let highest = area.iter().fold(0.0_f32, |high, v| high.max(*v));
+    let highest = area.iter().fold(0.0_f32, |high, mark| high.max(mark.rim));
     assert!(highest > 0.01 && highest <= 0.08 * 0.6, "{highest}");
     // Nothing heaps up in the mark.
     assert_eq!(marks.read(0.0, 0.0, 0.0).rim, 0.0);
@@ -142,6 +142,67 @@ fn a_stamp_leaves_its_relief_turned_as_it_is() {
     marks.press(&press([0.0, half, 0.0, half])).unwrap();
     assert!(marks.read(0.2, 0.0, 0.0).pressed > 0.049);
     assert_eq!(marks.read(0.0, 0.0, 0.2).pressed, 0.0);
+}
+
+#[test]
+fn a_sole_s_toe_and_its_left_side_lie_where_it_faces() {
+    // Only the left half of its toe touches.
+    let mut relief = vec![f32::NAN; 2 * 4];
+    relief[0] = 0.0;
+    let stamp = Arc::new(Stamp {
+        across: 2,
+        along: 4,
+        relief,
+    });
+    let mut marks = marks(0.0, 8.0);
+    for degrees in [0.0_f64, 35.0, 90.0, 160.0, 215.0, 270.0, 340.0] {
+        // Turned about the vertical, its toe at −z before.
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let half = (degrees as f32).to_radians() / 2.0;
+        let (toward, left) = ([-sin, -cos], [-cos, sin]);
+        marks.clear();
+        marks
+            .press(&Press {
+                shape: Shape::Stamp(stamp.clone()),
+                turn: [0.0, half.sin(), 0.0, half.cos()],
+                ..boxed([0.0; 3], [0.2, 0.0, 0.4], 0.05)
+            })
+            .unwrap();
+        let pressed = |toe: f64, side: f64| {
+            let at = [0, 1].map(|axis| toward[axis] * toe + left[axis] * side);
+            marks.read(at[0], 0.0, at[1]).pressed
+        };
+        assert!(pressed(0.3, 0.1) > 0.049, "{degrees}");
+        for (toe, side) in [(0.3, -0.1), (-0.3, 0.1), (-0.3, -0.1)] {
+            assert_eq!(pressed(toe, side), 0.0, "{degrees}: {toe} {side}");
+        }
+    }
+}
+
+#[test]
+fn a_long_body_presses_its_whole_length_however_it_is_turned() {
+    // Its length, y, comes to lie along x: about x + y − z by 120 degrees.
+    let half = [0.1, 0.6, 0.1];
+    let turn = [0.5, 0.5, -0.5, 0.5];
+    for shape in [
+        Shape::Box,
+        Shape::Cylinder,
+        Shape::Capsule,
+        Shape::Ellipsoid,
+    ] {
+        let mut marks = marks(0.0, 8.0);
+        marks
+            .press(&Press {
+                shape: shape.clone(),
+                turn,
+                ..boxed([0.0; 3], half, 0.05)
+            })
+            .unwrap();
+        for x in [-0.4, 0.0, 0.4] {
+            assert!(marks.read(x, 0.0, 0.0).pressed > 0.01, "{shape:?} {x}");
+        }
+        assert_eq!(marks.read(0.0, 0.0, 0.4).pressed, 0.0, "{shape:?}");
+    }
 }
 
 #[test]

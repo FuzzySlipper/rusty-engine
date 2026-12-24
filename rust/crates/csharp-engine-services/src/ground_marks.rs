@@ -15,7 +15,7 @@ use render_model::{
 };
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use svc_ground_marks::{
-    Grid, Ground, GroundMarks, Press, Pressed, Shape, Stamp, TileKey, MOST_GROUNDS,
+    Grid, Ground, GroundMarks, Mark, Press, Pressed, Shape, Stamp, TileKey, MOST_GROUNDS,
 };
 
 use crate::{
@@ -443,26 +443,26 @@ impl RuntimeGroundMarksBridge {
             .map(|point| {
                 let point = vector(*point);
                 let [x, y, z] = std::array::from_fn(|axis| point[axis] - placement[axis]);
-                let mark = marks.store.read(x, y, z);
-                NativeGroundMark {
-                    pressed: mark.pressed,
-                    rim: mark.rim,
-                    ground: u32::from(mark.ground),
-                }
+                native_mark(marks.store.read(x, y, z))
             })
             .collect();
+        Ok(self.lend(samples))
+    }
+
+    /// Marks for the product to read until its next call.
+    fn lend(&mut self, marks: Vec<NativeGroundMark>) -> NativeGroundMarksSamplesResult {
         let result = NativeGroundMarksSamplesResult {
-            marks: samples.as_ptr(),
-            marks_len: samples.len(),
+            marks: marks.as_ptr(),
+            marks_len: marks.len(),
         };
-        self.borrowed.hold(samples);
-        Ok(result)
+        self.borrowed.hold(marks);
+        result
     }
 
     fn sample_area(
         &mut self,
         request: &NativeGroundMarksAreaRequest,
-    ) -> Result<NativeGroundMarksAreaResult, CsharpEngineServicesError> {
+    ) -> Result<NativeGroundMarksSamplesResult, CsharpEngineServicesError> {
         let (width, length) = (request.width, request.length);
         if u64::from(width) * u64::from(length) > MOST_AREA {
             return Err(refused(format!(
@@ -475,13 +475,9 @@ impl RuntimeGroundMarksBridge {
         let corner = vector(request.corner);
         let [x, y, z] = std::array::from_fn(|axis| corner[axis] - placement[axis]);
         let first = [x, z].map(|v: f64| (v / marks.store.grid().cell_size).floor() as i64);
-        let heights = (marks.store).read_area(y, first, width as usize, length as usize);
-        let result = NativeGroundMarksAreaResult {
-            heights: heights.as_ptr(),
-            heights_len: heights.len(),
-        };
-        self.borrowed.hold(heights);
-        Ok(result)
+        let cells = (marks.store).read_area(y, first, width as usize, length as usize);
+        let cells = cells.into_iter().map(native_mark).collect();
+        Ok(self.lend(cells))
     }
 
     fn capture(
@@ -518,6 +514,14 @@ impl RuntimeGroundMarksBridge {
 
     fn hide(&mut self, handle: NativeGroundMarksHandle) {
         self.shown.marks.take_if(|shown| *shown == handle.value);
+    }
+}
+
+fn native_mark(mark: Mark) -> NativeGroundMark {
+    NativeGroundMark {
+        pressed: mark.pressed,
+        rim: mark.rim,
+        ground: u32::from(mark.ground),
     }
 }
 
@@ -679,7 +683,7 @@ unsafe extern "C" fn sample(
 unsafe extern "C" fn sample_area(
     context: *mut c_void,
     request: *const NativeGroundMarksAreaRequest,
-    result: *mut NativeGroundMarksAreaResult,
+    result: *mut NativeGroundMarksSamplesResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     serve(
