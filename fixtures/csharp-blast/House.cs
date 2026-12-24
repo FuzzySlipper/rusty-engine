@@ -35,6 +35,8 @@ internal sealed class House : IDisposable
         Session = engine.Spatial.CreateSession(new(Plan.Voxel, Plan.ChunkSize, VoxelSurfaceMode.GreedyCubes));
         engine.Voxel.ConfigureVertexOcclusion(new(Session, 0.7f));
         engine.Voxel.ApplyEdits(new(Session, Plan.Build().Select(voxel => new VoxelEdit(0, VoxelEditKind.Set, voxel.Key, (uint)voxel.Value)).ToArray()));
+        // Walls muffle a bang, and it comes round corners.
+        engine.Audio.SetAcousticSpace(Session);
         scene = Project();
         debris = engine.VoxelBodies.CreatePresentation(new VoxelBodyPresentationCreateRequest(looks) with { Drawing = VoxelBodyDrawing.Automatic, CornerOcclusion = 0.7f });
         World = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));

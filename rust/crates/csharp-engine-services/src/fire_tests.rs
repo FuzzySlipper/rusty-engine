@@ -615,6 +615,7 @@ fn a_blast_blows_out_what_has_just_caught() {
                 world: NativeDynamicsWorldHandle::default(),
                 throws: 0.0,
                 cell_size: 0.0,
+                ..Default::default()
             };
             ask!(api.blast, create, &request, &mut blast);
             let charge = NativeBlastCharge {

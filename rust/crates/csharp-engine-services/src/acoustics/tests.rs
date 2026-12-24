@@ -35,6 +35,7 @@ fn a_query_hears_through_a_wall_and_round_its_end() {
         source,
         24.0,
         AudioRolloff::LinearDecibels,
+        false,
         &points,
     );
     let paths: Vec<ArrivalPath> = outcome
@@ -65,6 +66,18 @@ fn a_query_hears_through_a_wall_and_round_its_end() {
     // It arrives from the gap past the wall's end, not from the source.
     assert!(from[2] > 9.0, "{from:?}");
     assert!(outcome.cells_searched > 0 && !outcome.truncated);
+
+    // A bang carries so far that the way round hardly quiets it; the corner
+    // does, and dulls it.
+    let heard = |bang| {
+        let rolloff = AudioRolloff::LinearDecibels;
+        let outcome = query(&scene, &air, source, 800.0, rolloff, bang, &points);
+        outcome.arrivals[2].0
+    };
+    let (shout, bang) = (heard(false), heard(true));
+    assert!(shout.gain > 0.8 && shout.low_pass_hz.is_none(), "{shout:?}");
+    assert!(bang.gain < 0.8 * shout.gain, "{bang:?}");
+    assert!(bang.low_pass_hz.is_some_and(|hertz| hertz < 10_000.0));
 }
 
 /// A closed room 16 × 4 × 16 m (walls, floor and ceiling one voxel thick)
@@ -318,6 +331,7 @@ fn a_door_opening_lets_the_next_query_round_it_after_its_chunks_rebuild() {
             noise,
             64.0,
             AudioRolloff::LinearDecibels,
+            false,
             &[ear],
         )
     };
@@ -368,6 +382,7 @@ fn cave_costs() {
                 position: point.map(|value| value as f32),
                 max_distance: RANGE,
                 rolloff: AudioRolloff::LinearDecibels,
+                bang: false,
             })
             .collect();
 
@@ -442,6 +457,7 @@ fn cave_costs() {
                 listener,
                 RANGE,
                 AudioRolloff::LinearDecibels,
+                false,
                 points,
             );
             for _ in 1..ROUNDS {
@@ -451,6 +467,7 @@ fn cave_costs() {
                     listener,
                     RANGE,
                     AudioRolloff::LinearDecibels,
+                    false,
                     points,
                 );
             }

@@ -34,6 +34,14 @@ pub const OPEN_CUTOFF_HZ: f32 = 20_000.0;
 pub const CUTOFF_HALVING_METRES: f32 = 0.25;
 /// ...down to this.
 pub const FLOOR_CUTOFF_HZ: f32 = 250.0;
+/// What a bang keeps of its treble falls as this many times the metres that a
+/// corner takes it out of its way.
+const CORNER_DULLS: f32 = 2.0;
+/// A bang is far louder than it can be played, so solid and corners take only
+/// this share of the decibels they would...
+const QUIETS_BANG: f32 = 0.6;
+/// ...and solid leaves it this many times the cutoff.
+const SOLID_LEAVES_BANG: f32 = 2.0;
 /// The most listener points one query answers.
 pub const QUERY_POINTS: usize = 64;
 /// How far either side of the straight line the two side rays of an
@@ -75,6 +83,8 @@ pub struct Arrival {
     /// The amplitude it arrives at, as playback plays it, before the
     /// source's own volume and its bus.
     pub gain: f32,
+    /// What solid or corners left of that.
+    pub transmission: f32,
     pub low_pass_hz: Option<f32>,
     /// The length of the path it takes.
     pub metres: f64,
@@ -125,6 +135,16 @@ pub fn transmission(solid_metres: f64) -> (f32, Option<f32>) {
     (10.0_f32.powf(-decibels / 20.0), Some(cutoff))
 }
 
+/// The level and cutoff left of a bang that goes `detour` metres out of its
+/// way. Most sounds are lost over the length of a way round; one heard for
+/// hundreds of metres is not, but a corner turns its bass better than its
+/// treble, and none of it whole.
+fn round_corners(detour: f64) -> (f32, Option<f32>) {
+    let detour = detour.max(0.0) as f32;
+    let cutoff = (OPEN_CUTOFF_HZ / (1.0 + CORNER_DULLS * detour)).max(FLOOR_CUTOFF_HZ);
+    ((1.0 + detour).powf(-0.5 * QUIETS_BANG), Some(cutoff))
+}
+
 /// Measures the straight line from `source` to `point`. A clear centre ray
 /// is the whole measurement; through solid, two side rays
 /// [`SIDE_RAY_METRES`] either side join it and the three are averaged, so
@@ -162,39 +182,55 @@ pub fn direct(scene: &VoxelCollisionScene, source: [f64; 3], point: [f64; 3]) ->
 }
 
 /// How a sound with this range and rolloff arrives, from its straight line
-/// and the open path to the point, if any.
+/// and the open path to the point, if any. A `bang` loses by the corners it
+/// goes round, too, and less in solid.
 pub fn arrival(
     direct: &Direct,
     around: Option<AroundPath>,
     max_distance: f32,
     rolloff: AudioRolloff,
+    bang: bool,
 ) -> Arrival {
     if direct.distance >= f64::from(max_distance) {
         return Arrival {
             path: ArrivalPath::Silent,
             gain: 0.0,
+            transmission: 1.0,
             low_pass_hz: None,
             metres: direct.distance,
             around: None,
         };
     }
-    let straight = rolloff.gain(max_distance, direct.distance as f32) * direct.transmission;
+    let (transmission, low_pass_hz) = if bang {
+        let cutoff = direct.low_pass_hz.map(|hertz| hertz * SOLID_LEAVES_BANG);
+        (direct.transmission.powf(QUIETS_BANG), cutoff)
+    } else {
+        (direct.transmission, direct.low_pass_hz)
+    };
+    let straight = rolloff.gain(max_distance, direct.distance as f32) * transmission;
     if direct.low_pass_hz.is_none() && direct.transmission >= 1.0 {
         return Arrival {
             path: ArrivalPath::Open,
             gain: straight,
+            transmission: 1.0,
             low_pass_hz: None,
             metres: direct.distance,
             around: None,
         };
     }
     if let Some(reach) = around {
-        let gain = rolloff.gain(max_distance, reach.metres as f32);
+        let (transmission, low_pass_hz) = if bang {
+            round_corners(reach.metres - direct.distance)
+        } else {
+            (1.0, None)
+        };
+        let gain = rolloff.gain(max_distance, reach.metres as f32) * transmission;
         if gain > straight {
             return Arrival {
                 path: ArrivalPath::Around,
                 gain,
-                low_pass_hz: None,
+                transmission,
+                low_pass_hz,
                 metres: reach.metres,
                 around: Some(reach),
             };
@@ -203,7 +239,8 @@ pub fn arrival(
     Arrival {
         path: ArrivalPath::Occluded,
         gain: straight,
-        low_pass_hz: direct.low_pass_hz,
+        transmission,
+        low_pass_hz,
         metres: direct.distance,
         around: None,
     }
@@ -230,13 +267,14 @@ pub struct QueryOutcome {
 
 /// How a sound made at `source` arrives at each of `points`, with the way
 /// it arrives from at each. A route over `air` runs only when a point within
-/// range is occluded.
+/// range is occluded. `bang` as for [`arrival`].
 pub fn query(
     scene: &VoxelCollisionScene,
     air: &AirGraph,
     source: [f64; 3],
     range: f32,
     rolloff: AudioRolloff,
+    bang: bool,
     points: &[[f64; 3]],
 ) -> QueryOutcome {
     let directs: Vec<Direct> = points
@@ -275,7 +313,7 @@ pub fn query(
         .iter()
         .zip(around)
         .map(|(direct, around)| {
-            let arrival = arrival(direct, around, range, rolloff);
+            let arrival = arrival(direct, around, range, rolloff, bang);
             let from = arrival.around.map_or(source, |path| path.near_point);
             (arrival, from)
         })
@@ -314,6 +352,8 @@ pub struct Sounding {
     pub position: [f32; 3],
     pub max_distance: f32,
     pub rolloff: AudioRolloff,
+    /// It is a charge that went off ([`arrival`]).
+    pub bang: bool,
 }
 
 /// The listener's side of playback acoustics: routes from the listener to
@@ -564,8 +604,15 @@ impl ListenerAcoustics {
             .zip(&directs)
             .zip(around_by_sound)
             .map(|((sound, direct), around)| {
-                let arrival = arrival(direct, around, sound.max_distance, sound.rolloff);
-                match (arrival.path, arrival.around) {
+                let arrival = arrival(
+                    direct,
+                    around,
+                    sound.max_distance,
+                    sound.rolloff,
+                    sound.bang,
+                );
+                // Round solid it is heard from where the way round leaves.
+                let heard_at = match (arrival.path, arrival.around) {
                     (ArrivalPath::Around, Some(path)) => {
                         let leaves = sub(path.near_point, at);
                         let leaves = if length(leaves) > 1e-6 {
@@ -575,25 +622,15 @@ impl ListenerAcoustics {
                         };
                         let size = length(leaves).max(1e-9);
                         let heard_at = add(at, leaves.map(|value| value / size * path.metres));
-                        Heard {
-                            heard_at: Some(heard_at.map(|value| value as f32)),
-                            transmission: 1.0,
-                            low_pass_hz: None,
-                            path: ArrivalPath::Around,
-                        }
+                        Some(heard_at.map(|value| value as f32))
                     }
-                    (ArrivalPath::Occluded, _) => Heard {
-                        heard_at: None,
-                        transmission: direct.transmission,
-                        low_pass_hz: direct.low_pass_hz,
-                        path: ArrivalPath::Occluded,
-                    },
-                    (path, _) => Heard {
-                        heard_at: None,
-                        transmission: 1.0,
-                        low_pass_hz: None,
-                        path,
-                    },
+                    _ => None,
+                };
+                Heard {
+                    heard_at,
+                    transmission: arrival.transmission,
+                    low_pass_hz: arrival.low_pass_hz,
+                    path: arrival.path,
                 }
             })
             .collect()

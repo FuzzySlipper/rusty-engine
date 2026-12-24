@@ -1558,6 +1558,67 @@ fn a_blow_behind_a_wall_is_muffled() {
     assert!(walled < 0.5 * open, "{walled} beside {open}");
 }
 
+/// A kilogram that goes off at `at`.
+fn bang(at: [f32; 3]) -> AudioProjectionOp {
+    AudioProjectionOp::Bangs {
+        bus: AudioBus::Sfx,
+        volume: 1.0,
+        bangs: vec![Bang {
+            id: 1,
+            at,
+            joules: 4.2e6,
+        }],
+    }
+}
+
+/// 170 m off, half a second away.
+#[test]
+fn a_bang_is_heard_when_its_front_comes_and_waits_with_the_world() {
+    let mut realizer = capture_realizer();
+    realizer.set_listener_pose([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+    hear(&mut realizer, bang([170.0, 0.0, 0.0]));
+    assert_eq!(realizer.backend_mut().render_peak(0.3), 0.0);
+    realizer.set_world_held(true, &Clips::fixtures(), &NoEntityPositions);
+    assert_eq!(realizer.backend_mut().render_peak(1.0), 0.0);
+    // A tenth passes held.
+    realizer.advance_held(0.1);
+    realizer.set_world_held(false, &Clips::fixtures(), &NoEntityPositions);
+    assert_eq!(realizer.backend_mut().render_peak(0.08), 0.0);
+    let [left, right] = realizer.backend_mut().render_peaks(0.1);
+    assert!(right > 0.05 && right > 2.0 * left, "{left} {right}");
+    realizer.backend_mut().render_peaks(6.0);
+    realizer.refresh(&NoEntityPositions);
+    assert!(realizer.acoustic_sources(&NoEntityPositions).is_empty());
+}
+
+/// The way round is longer than through the wall.
+#[test]
+fn a_bang_round_a_corner_comes_later_and_behind_a_wall_it_is_a_thud() {
+    let heard = |acoustics: Option<VoiceAcoustics>| {
+        let mut realizer = capture_realizer();
+        hear(&mut realizer, bang([0.0, 0.0, -34.0]));
+        let key = AcousticKey::Bang(1);
+        realizer.set_acoustics(key, acoustics, &NoEntityPositions);
+        let backend = realizer.backend_mut();
+        [backend.render_peak(0.15), backend.render_peak(0.3)]
+    };
+    let through = VoiceAcoustics {
+        transmission: 0.2,
+        low_pass_hz: Some(250.0),
+        heard_at: None,
+    };
+    let round = VoiceAcoustics {
+        transmission: 1.0,
+        low_pass_hz: None,
+        heard_at: Some([68.0, 0.0, 0.0]),
+    };
+    let [open, _] = heard(None);
+    let [walled, _] = heard(Some(through));
+    assert!(open > 0.1 && walled < 0.3 * open, "{walled} beside {open}");
+    let [early, late] = heard(Some(round));
+    assert!(early == 0.0 && late > 0.1, "{early} {late}");
+}
+
 /// A tenth of a second at one level, 16-bit mono WAV: loud from its first
 /// frame, as a shot is.
 fn hard_start() -> Arc<[u8]> {
@@ -1577,6 +1638,38 @@ fn hard_start() -> Arc<[u8]> {
     bytes.extend((2 * frames).to_le_bytes());
     bytes.extend(16_000_i16.to_le_bytes().repeat(frames as usize));
     bytes.into()
+}
+
+/// What follows a sound of one level in a closed room is not louder than it: the
+/// reverb's echoes all add up in the deepest bass.
+#[test]
+fn a_rooms_reverb_leaves_the_deepest_bass_out() {
+    let mut realizer =
+        AudioRealizer::<OfflineBackend>::with_backend_settings(OfflineBackendSettings {
+            sample_rate: SAMPLE_RATE,
+        })
+        .expect("offline backend opens");
+    realizer.set_space_reverb(Some(SpaceReverb {
+        send: 1.0,
+        feedback: 0.92,
+    }));
+    let near = AudioEmitter::World3d {
+        position: [0.0, 0.0, -1.0],
+    };
+    realizer.apply(
+        &[emit(1, 7, spatial("sha256:wav", near, false))],
+        &|_: &str| Some(hard_start()),
+        &NoEntityPositions,
+    );
+    let mut peak = |seconds: f32| {
+        let heard = realizer
+            .backend_mut()
+            .render((SAMPLE_RATE as f32 * seconds) as usize);
+        heard.iter().fold(0.0_f32, |peak, at| peak.max(at.abs()))
+    };
+    let (sound, _) = (peak(0.04), peak(0.08));
+    let after = peak(0.3);
+    assert!(after < 0.6 * sound, "{after} after {sound}");
 }
 
 /// The walls a sound starts behind are there from its first frame (#12444).

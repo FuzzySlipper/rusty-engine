@@ -7,7 +7,10 @@
 //!    a bounded number of sounds in each, however many touches there were.
 //! 3. [`SoundBank`] holds the sounds of one [`ImpactMaterial`], made once, and
 //!    [`PlaceVoice`] plays one place from it.
+//!
+//! [`BangVoice`] is another's: the sound of a blast, from its energy.
 
+mod bang;
 mod bank;
 mod ear;
 mod gather;
@@ -15,6 +18,7 @@ mod material;
 mod recordings;
 mod voice;
 
+pub use bang::{bang_loudness, bang_reach, Bang, BangVoice, SOUND_SPEED};
 pub use bank::{SoundBank, SoundBanks, BANK_RATE};
 pub use ear::{ContactEar, EarContact, EarSide, Touch, TouchKind};
 pub use gather::{BedLevel, Gatherer, GathererLimits, Hit, Place, SlideLevel, GROUND_LEVEL_ENERGY};

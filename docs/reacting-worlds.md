@@ -71,7 +71,8 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges` 
 | Blast | voxels, voxel bodies, doors, what they held up | `Follow` too. A door comes back when it is set again. |
 | Blast | other charges, powder | Game: ask `Blast.Sample` for the pressure where the powder stands. |
 | Blast | flash, sparks, splinters, dust | `BlastPresentation`, told of each charge and of what broke. |
-| Blast | ears | Nothing: the game plays its own bang. |
+| Blast | the player's ears | Itself: [each charge bangs](blast.md#what-is-heard), late, dull and muffled as it is. |
+| Blast | other ears | Game: ask `Blast.Hear` who hears it, how loud and when. |
 
 ### Water, smoke and weather
 
@@ -182,7 +183,8 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
         Splinters = slot => (Stuff)slot switch { Stuff.Glass => BlastSplinters.Glass, Stuff.Brick => BlastSplinters.Masonry, _ => BlastSplinters.Timber },
     });
 
-    // Sound: what each is like when something hits it.
+    // Sound: walls and doors muffle it, and what each is like when something hits it.
+    engine.Audio.SetAcousticSpace(session);
     engine.Impacts.SetSounds(new ImpactSoundsRequest(
         new ImpactMaterial[] { new((uint)Stuff.Wood, ImpactSound.Wood), new((uint)Stuff.Brick, ImpactSound.Brick), new((uint)Stuff.Glass, ImpactSound.Glass), new((uint)Stuff.Iron, ImpactSound.Metal) },
         new ImpactVoxel[] { new((uint)Stuff.Wood, (uint)Stuff.Wood), new((uint)Stuff.Char, (uint)Stuff.Wood), new((uint)Stuff.Brick, (uint)Stuff.Brick), new((uint)Stuff.Glass, (uint)Stuff.Glass), new((uint)Stuff.Iron, (uint)Stuff.Iron) }));

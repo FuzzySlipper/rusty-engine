@@ -1,6 +1,7 @@
 use super::*;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet, ABI_OK};
 use render_model::{EnvironmentOp, RenderDiff};
+use render_presentation::{AudioProjectionOp, Bang, PresentationOp};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -28,6 +29,8 @@ struct House {
     step: u64,
     /// What its calls did to the scene.
     drawn: Vec<EnvironmentOp>,
+    /// What went off in them, as told to what plays sounds.
+    bangs: Vec<Bang>,
 }
 
 fn binding() -> RuntimeUiRuntimeBinding {
@@ -61,6 +64,7 @@ impl House {
             place: NativeVoxelPlaceHandle::default(),
             step: 0,
             drawn: Vec::new(),
+            bangs: Vec::new(),
         };
         house.call(|house, api| {
             let config = NativeSpatialSessionConfig {
@@ -116,8 +120,16 @@ impl House {
 
     fn finish(&mut self) {
         let mut call = self.services.finish_call().expect("a call");
-        let frames = call.take_output().frames;
-        let ops = frames.into_iter().flat_map(|frame| frame.ops);
+        let output = call.take_output();
+        let ops = output.presentation.into_iter().flat_map(|frame| frame.ops);
+        self.bangs.extend(ops.flat_map(|op| match op {
+            PresentationOp::Audio {
+                op: AudioProjectionOp::Bangs { bangs, .. },
+                ..
+            } => bangs,
+            _ => Vec::new(),
+        }));
+        let ops = output.frames.into_iter().flat_map(|frame| frame.ops);
         self.drawn.extend(ops.filter_map(|op| match op {
             RenderDiff::Environment(op) => Some(op),
             _ => None,

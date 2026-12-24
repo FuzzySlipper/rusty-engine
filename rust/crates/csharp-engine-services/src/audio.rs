@@ -1140,6 +1140,7 @@ impl RuntimeAudioBridge {
                 NativeAudioRolloff::Linear => AudioRolloff::Linear,
                 NativeAudioRolloff::LinearDecibels => AudioRolloff::LinearDecibels,
             },
+            false,
             &points,
         );
         let arrivals: Vec<NativeAudioArrival> = outcome

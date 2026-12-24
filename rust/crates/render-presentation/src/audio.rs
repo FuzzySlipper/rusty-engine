@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use render_model::RenderAssetKind;
 use serde::{Deserialize, Serialize};
-pub use svc_impact::{ImpactMaterial, Place as ImpactPlace};
+pub use svc_impact::{bang_reach, Bang, ImpactMaterial, Place as ImpactPlace};
 
 use crate::{
     verify_asset, PresentationAssetError, PresentationAssetLookup, PresentationOp,
@@ -300,6 +300,13 @@ pub enum AudioProjectionOp {
     Impacts {
         seconds: f32,
         places: Vec<ImpactPlace>,
+    },
+    /// Charges that went off. Each is heard as its front gets to the
+    /// listener. Like a one-shot they are not retained.
+    Bangs {
+        bus: AudioBus,
+        volume: f32,
+        bangs: Vec<Bang>,
     },
 }
 
@@ -645,7 +652,7 @@ impl AudioProjector {
                 }
                 self.impacts.clone_from(sounds);
             }
-            AudioProjectionOp::Impacts { .. } => {}
+            AudioProjectionOp::Impacts { .. } | AudioProjectionOp::Bangs { .. } => {}
         }
         Ok(())
     }
@@ -775,7 +782,8 @@ fn operation_handle(op: &AudioProjectionOp) -> Option<AudioHandle> {
         | AudioProjectionOp::VoiceControl { handle, .. } => Some(*handle),
         AudioProjectionOp::BusControl { .. }
         | AudioProjectionOp::SetImpacts { .. }
-        | AudioProjectionOp::Impacts { .. } => None,
+        | AudioProjectionOp::Impacts { .. }
+        | AudioProjectionOp::Bangs { .. } => None,
     }
 }
 

@@ -3,16 +3,15 @@ using Rusty.Engine;
 
 namespace CsharpQuarter;
 
-/// <summary>What is heard: what falls and breaks through <c>engine.Impacts</c>, and beside it bangs, the fire where it burns most, and the rain.</summary>
+/// <summary>What is heard: what falls and breaks through <c>engine.Impacts</c>, what goes off through <c>engine.Blast</c>, and beside them the fire where it burns most, and the rain.</summary>
 internal sealed class Sounds : IDisposable
 {
     private const uint Hollow = 100, Iron = (uint)Stuff.Iron;
-    private const float BangReach = 250, FireReach = 45, LoudFire = 6_000_000, LoudRain = 60, Changes = 1.5f, Every = 0.25f, Quietest = 0.02f, SpeedOfSound = 340, Kilogram = 1;
+    private const float FireReach = 45, LoudFire = 6_000_000, LoudRain = 60, Changes = 1.5f, Every = 0.25f, Quietest = 0.02f;
 
     private readonly IEngineContext engine;
-    private readonly AudioClip bang, fire, rain;
+    private readonly AudioClip fire, rain;
     private readonly AudioVoice burns, pours;
-    private readonly List<(Vector3 At, float Kilograms, float In)> coming = [];
     private Vector3 hearth;
     private float fireLoud, rainLoud, since;
 
@@ -26,7 +25,7 @@ internal sealed class Sounds : IDisposable
                 new((uint)Stuff.Glass, ImpactSound.Glass), new(Iron, ImpactSound.Metal), new ImpactMaterial(Hollow, ImpactSound.Wood) with { Hollow = 1 },
             },
             Enum.GetValues<Stuff>().Where(stuff => stuff is not (Stuff.None or Stuff.Oil)).Select(stuff => new ImpactVoxel((uint)stuff, (uint)Like(stuff))).ToArray()));
-        (bang, fire, rain) = (engine.Audio.OpenClip(new("bang.wav")), engine.Audio.OpenClip(new("fire.wav")), engine.Audio.OpenClip(new("rain.wav")));
+        (fire, rain) = (engine.Audio.OpenClip(new("fire.wav")), engine.Audio.OpenClip(new("rain.wav")));
         burns = engine.Audio.CreateVoice(Fire());
         pours = engine.Audio.CreateVoice(Rain());
     }
@@ -41,21 +40,8 @@ internal sealed class Sounds : IDisposable
         _ => (uint)Stuff.Boards,
     };
 
-    /// <summary>A bang, which comes as late as sound does.</summary>
-    public void Bang(Vector3 at, float kilograms, Vector3 ear) => coming.Add((at, kilograms, Vector3.Distance(at, ear) / SpeedOfSound));
-
     public void Step(List<(Vector3 At, float Watts)> burning, float rainfall, float seconds)
     {
-        for (int at = coming.Count - 1; at >= 0; at--)
-        {
-            (Vector3 from, float kilograms, float late) = coming[at];
-            coming[at] = (from, kilograms, late - seconds);
-            if (late > seconds) continue;
-            coming.RemoveAt(at);
-            // Deeper and louder the more there is of it.
-            engine.Audio.Emit(new("bang", new(bang, AudioBus.Sfx, Math.Clamp(0.55f * MathF.Cbrt(kilograms / Kilogram), 0.15f, 1), Math.Clamp(1 / MathF.Pow(kilograms / Kilogram, 0.12f), 0.6f, 1.5f),
-                false, 1, BangReach, AudioRolloff.LinearDecibels, 0, AudioEmitterKind.World3d, from, 0, Vector3.Zero)));
-        }
         if ((since += seconds) < Every) return;
         since = 0;
         float watts = burning.Sum(one => one.Watts), loud = Math.Min(1, MathF.Sqrt(watts / LoudFire));
@@ -76,7 +62,6 @@ internal sealed class Sounds : IDisposable
         engine.Impacts.SetSounds(new ImpactSoundsRequest(ReadOnlyMemory<ImpactMaterial>.Empty));
         burns.Dispose();
         pours.Dispose();
-        bang.Dispose();
         fire.Dispose();
         rain.Dispose();
     }

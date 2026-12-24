@@ -32,8 +32,9 @@ pub struct NativeAudioSignalHandle {
 }
 
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeAudioBus {
+    #[default]
     Sfx = 0,
     Ambient = 1,
     Ui = 2,

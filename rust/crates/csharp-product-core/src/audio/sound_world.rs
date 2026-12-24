@@ -187,6 +187,7 @@ fn measure(case: &Case) -> Measured {
         widen(case.emitter),
         case.range,
         AudioRolloff::LinearDecibels,
+        false,
         &[widen(case.listener)],
     );
     let (arrival, _) = answered.arrivals[0];

@@ -36,6 +36,8 @@ internal sealed class Quarter : IDisposable
         Cells = Plan.Build();
         Session = Load(Cells);
         engine.Voxel.ConfigureVertexOcclusion(new(Session, Shade));
+        // Walls muffle what is heard, and it comes round corners.
+        engine.Audio.SetAcousticSpace(Session);
         engine.Voxel.ConfigureMaterialOcclusion(new(Session, new VoxelMaterialOcclusion[] { new((uint)Stuff.Glass, false) }));
         scene = engine.VoxelScenePresentation.ProjectScene(new(Session, look.Walls));
         debris = engine.VoxelBodies.CreatePresentation(new VoxelBodyPresentationCreateRequest(look.Walls) with { Drawing = VoxelBodyDrawing.Automatic, CornerOcclusion = Shade });

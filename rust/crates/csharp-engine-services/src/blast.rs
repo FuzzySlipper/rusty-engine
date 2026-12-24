@@ -4,6 +4,7 @@
 //! call finishes, the bridge hands over the charges and the place as it is
 //! now, and gives the place's smoke and water and the fires in it what the
 //! front did there; a Dynamics world is thrown about as its next step begins.
+//! Each charge that went off is heard (`svc_impact`'s bang).
 //! Calls read what the worker last published.
 
 use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
@@ -12,8 +13,12 @@ use core_space::VoxelCoord;
 use csharp_engine_abi::*;
 use engine_spatial::{DynamicsBlast, DynamicsGust, DynamicsSolver};
 use flow_blast::Readings;
+use render_presentation::{bang_reach, AudioBus, AudioProjectionOp, AudioRolloff, Bang};
+use svc_impact::{bang_loudness, SOUND_SPEED};
 
 use crate::{
+    acoustics,
+    audio::{audio_bus, RuntimeAudioBridge},
     composition::borrowed_slice,
     fire::RuntimeFireBridge,
     operation_diagnostics::{serve, BorrowedResult},
@@ -29,6 +34,8 @@ use worker::{Break, Changes, Charge, Snapshot, Worker};
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
 /// Metres a second that a fire does not mind.
 const DRAUGHT: f32 = 5.0;
+/// Charges that go off at once within so many metres are one bang.
+const ONE_BANG_METRES: f64 = 4.0;
 
 fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_BLAST", message)
@@ -79,6 +86,10 @@ struct Blasts {
     fresh: Vec<Arc<Snapshot>>,
     /// What broke since the product last asked.
     breaks: Vec<Break>,
+    /// The bus its charges are heard on and how loud; none if they are not.
+    heard: Option<(AudioBus, f32)>,
+    /// What went off since the last call, in fine voxels, and its joules.
+    bangs: Vec<([f64; 3], f64)>,
     /// The number of the latest change handed over.
     revision: u64,
     /// The place, and as it was last handed over.
@@ -240,6 +251,8 @@ pub(crate) struct RuntimeBlastBridge {
     admitted: f64,
     /// What fronts did to the air and water of voxel places.
     blown: Vec<(u64, Blown)>,
+    /// Bangs so far.
+    bangs: u32,
     borrowed: BorrowedResult,
 }
 
@@ -252,6 +265,7 @@ impl RuntimeBlastBridge {
             next: 1,
             admitted: 0.0,
             blown: Vec::new(),
+            bangs: 0,
             borrowed: BorrowedResult::default(),
         }
     }
@@ -274,18 +288,20 @@ impl RuntimeBlastBridge {
                 blast.latest = snapshot.clone();
                 blast.fresh.push(snapshot);
                 blast.breaks.extend(done.breaks);
+                blast.bangs.extend(done.bangs);
                 self.blown.push((blast.place, done.blown));
             }
         }
     }
 
     /// As a call finishes: gives places and fires what the fronts did there,
-    /// and hands over the places as they are and the time the call admitted.
+    /// lets what went off be heard, and hands over the places as they are and the time the call admitted.
     pub(crate) fn settle(
         &mut self,
         places: &mut RuntimeVoxelPlaceBridge,
         fires: &mut RuntimeFireBridge,
-    ) {
+        audio: &mut RuntimeAudioBridge,
+    ) -> Result<(), CsharpEngineServicesError> {
         let seconds = std::mem::take(&mut self.admitted);
         for (place, blown) in std::mem::take(&mut self.blown) {
             places.blow(place, blown);
@@ -307,8 +323,29 @@ impl RuntimeBlastBridge {
                     (fastest > DRAUGHT).then_some(fastest)
                 });
             }
+            let bangs = std::mem::take(&mut blast.bangs);
+            // A session that went is heard no more.
+            let heard = blast.heard.filter(|_| !bangs.is_empty());
+            if let (Some((bus, volume)), Ok(frame)) = (heard, frame(&self.spatial, blast)) {
+                let bangs = one_bang_each(
+                    bangs
+                        .iter()
+                        .map(|(at, joules)| (frame.metres(*at), *joules)),
+                );
+                let bangs = bangs.into_iter().map(|(at, joules)| {
+                    self.bangs = self.bangs.wrapping_add(1);
+                    Bang {
+                        id: self.bangs,
+                        at: at.map(|along| along as f32),
+                        joules: joules as f32,
+                    }
+                });
+                let bangs = bangs.collect();
+                audio.stage_op(AudioProjectionOp::Bangs { bus, volume, bangs })?;
+            }
             blast.admit(seconds);
         }
+        Ok(())
     }
 
     /// As a world's step begins: throws its bodies by what the fronts did since
@@ -385,6 +422,15 @@ impl RuntimeBlastBridge {
             latest: Arc::default(),
             fresh: Vec::new(),
             breaks: Vec::new(),
+            heard: (!request.silent).then(|| {
+                let volume = if request.volume > 0.0 {
+                    request.volume
+                } else {
+                    1.0
+                };
+                (audio_bus(request.bus), volume)
+            }),
+            bangs: Vec::new(),
             revision: 0,
             stands,
             given: None,
@@ -498,6 +544,71 @@ impl RuntimeBlastBridge {
         self.borrowed.hold(samples);
         Ok(result)
     }
+
+    fn hear(
+        &mut self,
+        request: &NativeBlastHearRequest,
+    ) -> Result<NativeBlastHeardResult, CsharpEngineServicesError> {
+        let points =
+            unsafe { borrowed_slice(request.points, request.points_len, "blast hear points")? };
+        let session = self.blast(request.blast)?.session;
+        let joules = request.charge.joules as f32;
+        let from = metres(request.charge.position);
+        let (scene, air) = (self.spatial.scene(session)?, self.spatial.air(session)?);
+        air.focus(from);
+        let points: Vec<_> = points.iter().map(|point| metres(*point)).collect();
+        let heard = acoustics::query(
+            &scene,
+            &air.latest(),
+            from,
+            bang_reach(joules),
+            AudioRolloff::LinearDecibels,
+            true,
+            &points,
+        );
+        let loudest = bang_loudness(joules);
+        let heard: Vec<_> = (heard.arrivals.iter())
+            .map(|(arrival, from)| {
+                let seconds = arrival.metres as f32 / SOUND_SPEED;
+                let from = from.map(|along| along as f32);
+                (loudest * arrival.gain, seconds, from)
+            })
+            .collect();
+        // The air it searched is built as time allows.
+        let heard = runtime_replay::value("blast heard", heard);
+        let heard: Vec<_> = (heard.into_iter())
+            .map(|(loudness, seconds, from)| NativeBlastHeard {
+                loudness,
+                seconds,
+                arrives_from: vector(from),
+            })
+            .collect();
+        let result = NativeBlastHeardResult {
+            heard: heard.as_ptr(),
+            heard_len: heard.len(),
+        };
+        self.borrowed.hold(heard);
+        Ok(result)
+    }
+}
+
+/// Brings charges that go off side by side together, each where most of it is.
+fn one_bang_each(charges: impl Iterator<Item = ([f64; 3], f64)>) -> Vec<([f64; 3], f64)> {
+    let mut bangs: Vec<([f64; 3], f64)> = Vec::new();
+    for (at, joules) in charges.filter(|(_, joules)| *joules > 0.0) {
+        let near = |bang: &&mut ([f64; 3], f64)| {
+            let apart = [0, 1, 2].map(|axis| (bang.0[axis] - at[axis]).powi(2));
+            apart.iter().sum::<f64>() < ONE_BANG_METRES.powi(2)
+        };
+        if let Some((middle, all)) = bangs.iter_mut().find(near) {
+            *all += joules;
+            let share = joules / *all;
+            *middle = [0, 1, 2].map(|axis| middle[axis] + share * (at[axis] - middle[axis]));
+        } else {
+            bangs.push((at, joules));
+        }
+    }
+    bangs
 }
 
 fn frame(
@@ -522,6 +633,7 @@ pub(crate) fn api(bridge: &mut RuntimeBlastBridge) -> NativeBlastApi {
         detonate,
         read_breaks,
         sample,
+        hear,
         read,
     }
 }
@@ -595,6 +707,17 @@ unsafe extern "C" fn sample(
 ) -> i32 {
     serve(context, result, error, |bridge: &mut RuntimeBlastBridge| {
         bridge.sample(&*request)
+    })
+}
+
+unsafe extern "C" fn hear(
+    context: *mut c_void,
+    request: *const NativeBlastHearRequest,
+    result: *mut NativeBlastHeardResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeBlastBridge| {
+        bridge.hear(&*request)
     })
 }
 

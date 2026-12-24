@@ -15,8 +15,8 @@ internal sealed class Folk : IDisposable
     private const ulong Grid = 1, FirstPerson = 500_000;
     private const float Cell = 0.25f, Radius = 0.3f, Height = 1.75f, StepHeight = 0.32f, Drop = 3;
     private const float RunSpeed = 3.4f, SenseEvery = 0.25f, MapEvery = 0.2f, RemapEvery = 1.5f;
-    /// <summary>What frightens: grams of smoke in a cubic metre at the head, watts a square metre at the chest, metres of water, pascals. And the metres that a kilogram is heard.</summary>
-    private const float SmokeFear = 0.25f, GlareFear = 700, WaterFear = 0.3f, BlastFear = 400, Shout = 5, Heard = 22;
+    /// <summary>What frightens: grams of smoke in a cubic metre at the head, watts a square metre at the chest, metres of water, pascals. And how loud a bang is that everyone runs from, and one that half of them do.</summary>
+    private const float SmokeFear = 0.25f, GlareFear = 700, WaterFear = 0.3f, BlastFear = 400, Shout = 5, Terrifies = 0.8f, Startles = 0.25f;
     /// <summary>A wind that takes somebody off their feet, in metres a second.</summary>
     private const float Topples = 14, SwimLeans = 0.35f;
     /// <summary>Deeper than this one swims, as fast as this, with so much of one's height under water. Who wades is slower.</summary>
@@ -63,6 +63,7 @@ internal sealed class Folk : IDisposable
     private readonly List<Person> people = [];
     private readonly List<CrowdGoal> goals = [];
     private readonly List<CrowdBody> changed = [];
+    private readonly List<(Person Who, float In)> startled = [];
     private readonly Random chance = new(12502);
     private float sinceSense, sinceMap, sinceMapped;
     private ulong mapped;
@@ -141,6 +142,7 @@ internal sealed class Folk : IDisposable
         Dictionary<ulong, CrowdWalker> walkers = [];
         foreach (CrowdWalker walker in engine.Crowd.ReadWalkers(crowd).Span) walkers[walker.Id] = walker;
         bool blows = !engine.Blast.Read(quarter.Blast).AtRest;
+        Startle(seconds);
         foreach (Person person in people)
         {
             if (person.Mood == Mood.Out) continue;
@@ -239,12 +241,25 @@ internal sealed class Folk : IDisposable
         }
     }
 
-    /// <summary>A bang is heard through walls: whoever is near runs, and half of those farther off.</summary>
+    /// <summary>Who hears a bang loud runs, and half of those who hear it fainter, behind walls or farther off, once it has come to them.</summary>
     public void Hear(Vector3 at, float kilograms)
     {
-        float reach = Heard * MathF.Cbrt(kilograms);
-        foreach (Person person in people)
-            if (person.Mood == Mood.Calm && Vector3.Distance(person.Feet, at) is var far && (far < reach / 2 || far < reach && chance.Next(2) == 0)) Flee(person);
+        Person[] calm = [.. people.Where(person => person.Mood == Mood.Calm)];
+        ReadOnlySpan<BlastHeard> heard = engine.Blast.Hear(quarter.Blast, at, kilograms, Array.ConvertAll(calm, person => person.Feet + new Vector3(0, person.Size * Height, 0))).Span;
+        for (int each = 0; each < calm.Length; each++)
+            if (heard[each].Loudness > Terrifies || heard[each].Loudness > Startles && chance.Next(2) == 0) startled.Add((calm[each], heard[each].Seconds));
+    }
+
+    private void Startle(float seconds)
+    {
+        for (int at = startled.Count - 1; at >= 0; at--)
+        {
+            (Person who, float late) = startled[at];
+            startled[at] = (who, late - seconds);
+            if (late > seconds) continue;
+            startled.RemoveAt(at);
+            if (who.Mood == Mood.Calm) Flee(who);
+        }
     }
 
     /// <summary>Everybody runs.</summary>

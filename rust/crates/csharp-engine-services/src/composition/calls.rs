@@ -246,8 +246,9 @@ impl EngineServiceSet {
         // Crowds take the grids that changed and walk until the next call.
         self.crowd.settle(&self.spatial);
         // Blasts drive the smoke and water of their places and the fires there,
-        // and take the time this call admitted.
-        self.blast.settle(&mut self.voxel_place, &mut self.fire);
+        // are heard, and take the time this call admitted.
+        self.blast
+            .settle(&mut self.voxel_place, &mut self.fire, &mut self.audio)?;
         // Fires give the places they burn in their heat and smoke, and take the
         // time this call admitted.
         self.fire

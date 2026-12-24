@@ -25,6 +25,12 @@ pub struct NativeBlastCreateRequest {
     /// voxels allow. Twice as wide costs an eighth and turns corners as well,
     /// with a softer front.
     pub cell_size: f32,
+    /// Its charges make no sound. Otherwise each bangs, from its place and by
+    /// its joules, as late and as muffled as the listener is far off.
+    pub silent: bool,
+    /// The bus it bangs on, and how loud (0: 1).
+    pub bus: NativeAudioBus,
+    pub volume: f32,
 }
 
 /// What voxels, solids and voxel bodies of a material slot do in a blast. What
@@ -159,6 +165,37 @@ pub struct NativeBlastSamplesResult {
     pub samples_len: usize,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeBlastHearRequest {
+    pub blast: NativeBlastHandle,
+    pub charge: NativeBlastCharge,
+    /// Ears, in the session's frame.
+    pub points: *const NativeVec3,
+    pub points_len: usize,
+}
+
+/// How a charge is heard at a point.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeBlastHeard {
+    /// From 1 for a kilogram of TNT close by to 0 out of earshot: what a player
+    /// there hears, before the bus.
+    pub loudness: f32,
+    /// Seconds from the charge until it is heard, by the way it comes.
+    pub seconds: f32,
+    /// The point it is heard from: the charge, or the corner it comes round.
+    pub arrives_from: NativeVec3,
+}
+
+/// One for each point, in order; borrowed until the next Blast call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeBlastHeardResult {
+    pub heard: *const NativeBlastHeard,
+    pub heard_len: usize,
+}
+
 /// The blasts of a place as their worker last left them.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -230,6 +267,13 @@ pub type NativeSampleBlast = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeHearBlast = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeBlastHearRequest,
+    result: *mut NativeBlastHeardResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadBlast = unsafe extern "C" fn(
     context: *mut c_void,
     blast: NativeBlastHandle,
@@ -254,5 +298,8 @@ pub struct NativeBlastApi {
     pub detonate: NativeDetonateBlast,
     pub read_breaks: NativeReadBlastBreaks,
     pub sample: NativeSampleBlast,
+    /// How a charge is heard by others than the player, whether or not it goes
+    /// off: through walls, round corners and by the way there.
+    pub hear: NativeHearBlast,
     pub read: NativeReadBlast,
 }

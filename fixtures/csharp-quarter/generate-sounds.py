@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Computes the quarter's own sounds into content/: a bang, a fire that burns on and rain. Needs numpy."""
+"""Computes the quarter's own sounds into content/: a fire that burns on and rain. Needs numpy."""
 import os, wave
 import numpy as np
 
@@ -24,14 +24,6 @@ def save(name, sound, loud):
         file.writeframes((sound / np.abs(sound).max() * loud * 32_767).astype('<i2').tobytes())
 
 
-def bang():
-    t = np.arange(int(RATE * 2.8)) / RATE
-    crack = band(2.8, 400, 6_000) * np.exp(-t * 18)
-    boom = np.sin(2 * np.pi * np.cumsum(28 + 70 * np.exp(-t * 9)) / RATE) * np.exp(-t * 3.2)
-    rumble = band(2.8, 25, 220) * np.exp(-t * 1.7)
-    return crack * 0.8 + boom + rumble * 0.9
-
-
 def fire():
     seconds = 5
     sound = band(seconds, 40, 320) * 0.35 + band(seconds, 700, 4_000) * 0.05
@@ -43,6 +35,5 @@ def fire():
     return sound
 
 
-save('bang', bang(), 0.95)
 save('fire', fire(), 0.8)
 save('rain', band(4, 1_200, 7_000) + band(4, 150, 600) * 0.3, 0.5)

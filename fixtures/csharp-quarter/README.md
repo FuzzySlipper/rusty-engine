@@ -50,12 +50,12 @@ the product passes on is in these files:
   the doors as solids of the place, and the wind and rain to the place, which its fire
   takes them from.
 - `Things.cs`: powder that goes off by fire or by a blast, and not under water.
-- `Folk.cs`: what people notice (smoke, glare, water, a bang) and do about it: which
-  way out, what ways cost where it is bad, being thrown, swimming.
+- `Folk.cs`: what people notice (smoke, glare, water, a bang as loud as it gets to
+  them) and do about it: which way out, what ways cost where it is bad, being thrown, swimming.
 - `Sky.cs`: rain, wetness and clouds.
 - `Sounds.cs`: which voxels sound as what, and then `engine.Impacts` makes the sound of
-  all that falls and breaks. The bang, the fire and the rain are clips of its own
-  (`generate-sounds.py` computes them).
+  all that falls and breaks, as `engine.Blast` does of what goes off. The fire and the
+  rain are clips of its own (`generate-sounds.py` computes them).
 
 `Clock.cs` times those parts of the update.
 

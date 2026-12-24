@@ -413,7 +413,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Vector3 middle = charges.Aggregate(Vector3.Zero, (sum, charge) => sum + charge.At * charge.Kilograms) / all;
         blasts.GoesOff(middle, all);
         folk.Hear(middle, all);
-        sounds.Bang(middle, all, EyeAt);
     }
 
     /// <summary>The torch in the visitor's hand is held to what is ahead of it.</summary>

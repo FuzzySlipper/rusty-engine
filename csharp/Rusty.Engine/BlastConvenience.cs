@@ -6,9 +6,12 @@ namespace Rusty.Engine;
 
 public readonly partial record struct BlastCreateRequest
 {
-    /// <summary>Blasts in a place that throw the bodies of a world. Use <c>with</c> for harder throws or wider cells.</summary>
+    /// <summary>
+    /// Blasts in a place that throw the bodies of a world and are heard on <see cref="AudioBus.Sfx"/>. Use <c>with</c> for
+    /// harder throws, wider cells, or none of the sound.
+    /// </summary>
     public BlastCreateRequest(VoxelPlace Place, DynamicsWorld World)
-        : this(Place, World, 1, 0)
+        : this(Place, World, 1, 0, false, AudioBus.Sfx, 1)
     {
     }
 }
@@ -53,6 +56,10 @@ public static class BlastConvenience
         ReadOnlyMemory<Vector3> points = new[] { point };
         return blasts.Sample(new BlastSampleRequest(blast, points)).Span[0];
     }
+
+    /// <summary>How so many kilograms of TNT at a point are heard by each of <paramref name="ears"/>, in their order.</summary>
+    public static ReadOnlyMemory<BlastHeard> Hear(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, ReadOnlyMemory<Vector3> ears) =>
+        blasts.Hear(new BlastHearRequest(blast, new BlastCharge(position, kilograms * TntJoules, 0), ears));
 
     /// <summary>
     /// Adds the edits that take the session's voxels that broke away. Solids and pieces of voxel bodies

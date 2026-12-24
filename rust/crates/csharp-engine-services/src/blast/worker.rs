@@ -90,6 +90,8 @@ pub(super) struct Break {
 pub(super) struct Done {
     pub(super) breaks: Vec<Break>,
     pub(super) blown: Blown,
+    /// What went off: where, in fine voxels, and its joules.
+    pub(super) bangs: Vec<([f64; 3], f64)>,
 }
 
 /// A place's blasts as their worker last left them, never changed after.
@@ -453,6 +455,7 @@ impl Held {
             return;
         }
         self.charges += 1;
+        self.done.bangs.push((at, charge.joules));
         self.done.blown.puffs.push(Puff {
             min: voxel,
             max: voxel.map(|along| along + 1),

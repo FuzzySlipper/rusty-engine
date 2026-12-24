@@ -68,7 +68,8 @@ The root [README](../README.md) is the repository landing page and
 - [Crowds](crowds.md): hundreds of walkers over a session's navigation grids
   that go round one another, take turns at doors, keep ranks, flee and make way.
 - [Blasts](blast.md): charges whose fronts run through a voxel place's rooms and
-  round corners, break what is weaker, and throw bodies, smoke, flames and water.
+  round corners, break what is weaker, throw bodies, smoke, flames and water, and
+  are heard as late and as muffled as they are far off.
 - [Ground that takes marks](ground-marks.md): snow, mud, sand and ash that feet,
   wheels and bodies press into, that hold the mark and fill again.
 - [The sound of what touches](impact-sounds.md): things that hit, scrape, roll and

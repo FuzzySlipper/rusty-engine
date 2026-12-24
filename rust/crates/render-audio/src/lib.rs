@@ -13,6 +13,7 @@
 //! opens no output device and depends on no cpal, as a browser's build does:
 //! there [`OfflineBackend`] mixes each block as the page asks for it.
 
+mod bangs;
 mod impacts;
 mod offline;
 mod opus;
@@ -26,7 +27,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use kira::backend::Backend;
-use kira::effect::filter::{FilterBuilder, FilterHandle};
+use kira::effect::filter::{FilterBuilder, FilterHandle, FilterMode};
 use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
 use kira::listener::ListenerHandle;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
@@ -41,15 +42,15 @@ use kira::{
     StartTime, Tween,
 };
 use render_model::AudioContainer;
+use render_presentation::{
+    bang_reach, AudioAcoustics, AudioBus, AudioBusControl, AudioClipRef, AudioClock, AudioEmitter,
+    AudioHandle, AudioProjectionDiagnostic, AudioProjectionDiagnosticCode, AudioProjectionOp,
+    AudioRolloff, AudioSignalHandle, AudioSourceDescriptor, AudioSourcePatch, AudioVoiceControl,
+    AudioVoiceDesiredState, Bang, ImpactPlace, PresentationOp,
+};
 pub use render_presentation::{
     AcousticKey, AcousticSource, AudioClipSource, AudioEntityPositions, AudioPlayer,
     NoEntityPositions, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
-};
-use render_presentation::{
-    AudioAcoustics, AudioBus, AudioBusControl, AudioClipRef, AudioClock, AudioEmitter, AudioHandle,
-    AudioProjectionDiagnostic, AudioProjectionDiagnosticCode, AudioProjectionOp, AudioRolloff,
-    AudioSignalHandle, AudioSourceDescriptor, AudioSourcePatch, AudioVoiceControl,
-    AudioVoiceDesiredState, ImpactPlace, PresentationOp,
 };
 
 pub use kira::backend::mock::{MockBackend, MockBackendSettings};
@@ -84,11 +85,16 @@ const BEFORE_ACOUSTICS: std::time::Duration = std::time::Duration::from_millis(5
 const OPEN_CUTOFF_HZ: f32 = 20_000.0;
 /// How quickly a space's reverb loses its high frequencies.
 const REVERB_DAMPING: f64 = 0.4;
+/// What is below this, in hertz, stays out of the reverb: all of its echoes add
+/// up there, and a bang in a closed room was drowned in 30 Hz.
+const REVERB_LOWEST_HZ: f64 = 90.0;
 /// kira's reverb takes its input at a low fixed gain; a full send is lifted
 /// by this much so a closed space's reverb sits some 10 dB under the sound.
 const REVERB_SEND_DECIBELS: f32 = 9.0;
 /// A blow is heard far, and ever more quietly.
 const IMPACT_ROLLOFF: AudioRolloff = AudioRolloff::LinearDecibels;
+/// So is a blast, and the Engine tells of it so (`Blast.Hear`).
+const BANG_ROLLOFF: AudioRolloff = AudioRolloff::LinearDecibels;
 const BUSES: [AudioBus; 4] = [
     AudioBus::Sfx,
     AudioBus::Ambient,
@@ -384,6 +390,7 @@ pub struct AudioRealizer<B: Backend = DefaultBackend> {
     released_one_shots: Vec<Playback>,
     /// The places where things that touch sound.
     impacts: impacts::Impacts,
+    bangs: bangs::Bangs,
     facts: Vec<RealizedAudioFact>,
     /// The playing video's own sound, outside the Engine buses.
     soundtrack: Option<StreamingSoundHandle<FromFileError>>,
@@ -460,7 +467,10 @@ impl<B: Backend> AudioRealizer<B> {
         };
         let buses = [bus()?, bus()?, bus()?, bus()?];
         let mut reverb = || {
-            let mut builder = SendTrackBuilder::new();
+            let bass = FilterBuilder::new()
+                .mode(FilterMode::HighPass)
+                .cutoff(REVERB_LOWEST_HZ);
+            let mut builder = SendTrackBuilder::new().with_effect(bass);
             let handle =
                 builder.add_effect(ReverbBuilder::new().damping(REVERB_DAMPING).mix(Mix::WET));
             manager
@@ -481,6 +491,7 @@ impl<B: Backend> AudioRealizer<B> {
             one_shots: Vec::new(),
             released_one_shots: Vec::new(),
             impacts: impacts::Impacts::default(),
+            bangs: bangs::Bangs::default(),
             facts: Vec::new(),
             soundtrack: None,
             soundtrack_clip: None,
@@ -518,7 +529,8 @@ impl<B: Backend> AudioRealizer<B> {
                     | AudioProjectionOp::VoiceControl { handle, .. } => (Some(*handle), None),
                     AudioProjectionOp::BusControl { .. }
                     | AudioProjectionOp::SetImpacts { .. }
-                    | AudioProjectionOp::Impacts { .. } => (None, None),
+                    | AudioProjectionOp::Impacts { .. }
+                    | AudioProjectionOp::Bangs { .. } => (None, None),
                 };
                 self.facts.push(RealizedAudioFact::Diagnostic {
                     diagnostic: AudioProjectionDiagnostic {
@@ -549,6 +561,7 @@ impl<B: Backend> AudioRealizer<B> {
         self.released_one_shots
             .retain(|playback| !playback.finished());
         self.impacts.forget();
+        self.bangs.stop();
         self.facts.clear();
         let before = self.timing();
         for bus in BUSES {
@@ -676,6 +689,10 @@ impl<B: Backend> AudioRealizer<B> {
         {
             self.impacts.stop();
         }
+        // What was on its way has come that much nearer.
+        for (bus, _) in BUSES.iter().zip(moved).filter(|(_, moved)| *moved) {
+            self.bangs.skip(*bus, world_seconds as f32);
+        }
         if !timing.soundtrack_held {
             return;
         }
@@ -794,6 +811,7 @@ impl<B: Backend> AudioRealizer<B> {
         if self.impacts.on(bus) {
             self.impacts.retime(clock_rate);
         }
+        self.bangs.retime(bus, clock_rate);
     }
 
     fn hold_bus(&mut self, bus: AudioBus) {
@@ -803,6 +821,7 @@ impl<B: Backend> AudioRealizer<B> {
         if self.impacts.on(bus) {
             self.impacts.pause(true);
         }
+        self.bangs.pause(bus, true);
     }
 
     fn release_bus(
@@ -855,6 +874,7 @@ impl<B: Backend> AudioRealizer<B> {
         if self.impacts.on(bus) {
             self.impacts.pause(false);
         }
+        self.bangs.pause(bus, false);
     }
 
     /// Play a WebM video clip's own sound from its start, replacing any
@@ -951,6 +971,7 @@ impl<B: Backend> AudioRealizer<B> {
     /// emitters. Call between Engine calls; then [`Self::take_facts`].
     pub fn refresh(&mut self, entities: &impl AudioEntityPositions) {
         self.impacts.refresh();
+        self.bangs.refresh();
         let facts = &mut self.facts;
         self.released_one_shots
             .retain(|playback| !playback.finished());
@@ -1054,6 +1075,7 @@ impl<B: Backend> AudioRealizer<B> {
                 })
             })
             .chain(impacts)
+            .chain(self.bangs.acoustic_sources())
             .collect()
     }
 
@@ -1068,6 +1090,10 @@ impl<B: Backend> AudioRealizer<B> {
         if let AcousticKey::Impacts(id) = key {
             if let Some(place) = self.impacts.places.get_mut(&id) {
                 place.placed.set_acoustics(acoustics, Some(place.at));
+            }
+        } else if let AcousticKey::Bang(id) = key {
+            if let Some(bang) = self.bangs.sounding.get_mut(&id) {
+                bang.placed.set_acoustics(acoustics, Some(bang.at));
             }
         } else if let Some(playback) = self.playback_mut(key) {
             let emitter = emitter_position(&playback.descriptor.emitter, entities);
@@ -1088,6 +1114,7 @@ impl<B: Backend> AudioRealizer<B> {
                 .playback
                 .acoustics(),
             AcousticKey::Impacts(id) => self.impacts.places.get(&id)?.placed.acoustics,
+            AcousticKey::Bang(id) => self.bangs.sounding.get(&id)?.placed.acoustics,
         }
     }
 
@@ -1112,6 +1139,11 @@ impl<B: Backend> AudioRealizer<B> {
         for place in self.impacts.places.values_mut() {
             if place.placed.evaluated {
                 place.placed.set_acoustics(None, Some(place.at));
+            }
+        }
+        for bang in self.bangs.sounding.values_mut() {
+            if bang.placed.evaluated {
+                bang.placed.set_acoustics(None, Some(bang.at));
             }
         }
         self.set_space_reverb(None);
@@ -1156,6 +1188,10 @@ impl<B: Backend> AudioRealizer<B> {
                 let _ = track.set_send(reverbs[bus_index(bus)], send, ACOUSTIC_TWEEN);
             }
         }
+        for bang in self.bangs.sounding.values_mut() {
+            let track = &mut bang.placed.track;
+            let _ = track.set_send(reverbs[bus_index(bang.bus)], send, ACOUSTIC_TWEEN);
+        }
     }
 
     /// The listener's space, while one is set.
@@ -1178,7 +1214,7 @@ impl<B: Backend> AudioRealizer<B> {
                 .iter_mut()
                 .find(|one_shot| one_shot.signal_handle == signal)
                 .map(|one_shot| &mut one_shot.playback),
-            AcousticKey::Impacts(_) => None,
+            AcousticKey::Impacts(_) | AcousticKey::Bang(_) => None,
         }
     }
 
@@ -1284,6 +1320,11 @@ impl<B: Backend> AudioRealizer<B> {
             AudioProjectionOp::Impacts { seconds, places } => {
                 for place in places {
                     self.play_place(place, *seconds)?;
+                }
+            }
+            AudioProjectionOp::Bangs { bus, volume, bangs } => {
+                for bang in bangs {
+                    self.set_off(bang, *bus, *volume)?;
                 }
             }
         }
@@ -1674,6 +1715,26 @@ impl<B: Backend> AudioRealizer<B> {
         let mut place = impacts::PlaceSound::new(placed, step.at, mixing);
         place.play(step, seconds);
         self.impacts.places.insert(step.id, place);
+        Ok(())
+    }
+
+    /// Sets a bang on its way to the listener.
+    fn set_off(&mut self, bang: &Bang, bus: AudioBus, volume: f32) -> Result<(), OpError> {
+        let mut placed = self.place(TrackPlan {
+            bus,
+            position: bang.at,
+            max_distance: bang_reach(bang.joules),
+            rolloff: BANG_ROLLOFF,
+            spatial_blend: 1.0,
+            dry: false,
+            acoustics: None,
+        })?;
+        let sound = bangs::NewBang::new(bang, volume, self.clock_rate(bus), self.holds(bus));
+        let told = placed
+            .track
+            .play(sound)
+            .map_err(|error| host_failure(&error))?;
+        (self.bangs.sounding).insert(bang.id, bangs::BangSound::new(placed, bang, bus, told));
         Ok(())
     }
 

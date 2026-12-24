@@ -39,6 +39,10 @@ struct Struck {
 
 impl Struck {
     fn new(point: NativeVec3) -> Self {
+        Self::with_sound(point, false)
+    }
+
+    fn with_sound(point: NativeVec3, silent: bool) -> Self {
         let mut house = House::new();
         let (mut blast, mut world) = Default::default();
         house.call(|house, api| {
@@ -58,6 +62,8 @@ impl Struck {
                 world,
                 throws: 0.0,
                 cell_size: 0.0,
+                silent,
+                ..Default::default()
             };
             ask!(api.blast, create, &request, &mut blast);
             let matters = [(TIMBER, 5_000.0, 500.0), (GLASS, 2_000.0, 100.0)];
@@ -340,9 +346,68 @@ fn a_charge_goes_off_only_inside_its_place() {
     let readout = struck.run(0.1);
     assert_eq!((readout.charges, readout.duds), (0, 1), "{readout:?}");
     assert_eq!(readout.joules, 0.0);
+    assert!(struck.house.bangs.is_empty());
     struck.charge(at(-3.49, 1.0, 0.0), 1.0e5);
     let readout = struck.run(0.1);
     assert_eq!((readout.charges, readout.duds), (1, 1), "{readout:?}");
+    let [bang] = struck.house.bangs[..] else {
+        panic!("{:?}", struck.house.bangs);
+    };
+    assert_eq!(bang.joules, 1.0e5);
+    assert!((bang.at[0] + 3.49).abs() < 0.2, "{bang:?}");
+}
+
+/// Charges side by side are one bang, and a silent blast has none.
+#[test]
+fn what_goes_off_at_once_is_one_bang() {
+    for silent in [false, true] {
+        let mut struck = Struck::with_sound(at(1.5, 1.0, 0.0), silent);
+        struck.charge(at(-2.0, 1.0, 0.0), 1.0e4);
+        struck.charge(at(-1.0, 1.0, 0.0), 3.0e4);
+        let readout = struck.run(0.1);
+        assert_eq!(readout.charges, 2, "{readout:?}");
+        let bangs: Vec<_> = struck.house.bangs.iter().map(|bang| bang.joules).collect();
+        assert_eq!(bangs, if silent { vec![] } else { vec![4.0e4] });
+    }
+}
+
+/// Behind a wall it is fainter than as far off in the open, and it comes as
+/// late as it has to go.
+#[test]
+fn a_charge_is_heard_by_whoever_is_near() {
+    let mut struck = Struck::new(at(1.5, 1.0, 0.0));
+    let position = at(-2.0, 1.0, -1.5);
+    let ears = [
+        at(-2.0, 1.0, 1.5),
+        at(1.0, 1.0, -1.5),
+        at(-1300.0, 1.0, 0.0),
+    ];
+    let request = NativeBlastHearRequest {
+        blast: struck.blast,
+        charge: NativeBlastCharge {
+            position,
+            joules: 4.2e6,
+            smoke: 0.0,
+        },
+        points: ears.as_ptr(),
+        points_len: ears.len(),
+    };
+    let heard = struck.house.call(|_, api| {
+        let mut result = NativeBlastHeardResult {
+            heard: std::ptr::null(),
+            heard_len: 0,
+        };
+        ask!(api.blast, hear, &request, &mut result);
+        unsafe { borrowed_slice(result.heard, result.heard_len, "heard") }
+            .unwrap()
+            .to_vec()
+    });
+    let [open, walled, far] = heard[..] else {
+        panic!("{heard:?}");
+    };
+    assert!(open.loudness > 0.9 && (open.seconds - 3.0 / 340.0).abs() < 1e-4);
+    assert!(walled.loudness > 0.0 && walled.loudness < 0.6 * open.loudness);
+    assert_eq!(far.loudness, 0.0, "{far:?}");
 }
 
 /// A wall that is a voxel body of its own breaks in pieces with its name on.

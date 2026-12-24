@@ -73,7 +73,8 @@ internal sealed class Room : IDisposable
             Splinters = slot => (Stuff)slot switch { Stuff.Glass => BlastSplinters.Glass, Stuff.Brick => BlastSplinters.Masonry, _ => BlastSplinters.Timber },
         });
 
-        // Sound: what each is like when something hits it.
+        // Sound: walls and doors muffle it, and what each is like when something hits it.
+        engine.Audio.SetAcousticSpace(session);
         engine.Impacts.SetSounds(new ImpactSoundsRequest(
             new ImpactMaterial[] { new((uint)Stuff.Wood, ImpactSound.Wood), new((uint)Stuff.Brick, ImpactSound.Brick), new((uint)Stuff.Glass, ImpactSound.Glass), new((uint)Stuff.Iron, ImpactSound.Metal) },
             new ImpactVoxel[] { new((uint)Stuff.Wood, (uint)Stuff.Wood), new((uint)Stuff.Char, (uint)Stuff.Wood), new((uint)Stuff.Brick, (uint)Stuff.Brick), new((uint)Stuff.Glass, (uint)Stuff.Glass), new((uint)Stuff.Iron, (uint)Stuff.Iron) }));

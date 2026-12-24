@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use render_presentation::{
-    AcousticKey, AcousticPlayer, AcousticSource, AudioAcoustics, AudioClipSource, AudioEmitter,
-    AudioEntityPositions, AudioHandle, AudioPlayer, AudioProjectionOp, AudioRolloff,
-    AudioSignalHandle, AudioSourceDescriptor, AudioVoiceControl, AudioVoiceDesiredState,
+    bang_reach, AcousticKey, AcousticPlayer, AcousticSource, AudioAcoustics, AudioClipSource,
+    AudioEmitter, AudioEntityPositions, AudioHandle, AudioPlayer, AudioProjectionOp, AudioRolloff,
+    AudioSignalHandle, AudioSourceDescriptor, AudioVoiceControl, AudioVoiceDesiredState, Bang,
     ImpactPlace, PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
 };
 use rusty_web_wire::{self as wire, Sound};
@@ -278,11 +278,29 @@ impl SoundModule {
         }
     }
 
-    /// Forgets the places the module has let go of, or `all` of them.
+    /// Takes in charges that went off.
+    fn set_off(&mut self, bangs: &[Bang]) {
+        for bang in bangs {
+            let told = Told {
+                emitter: AudioEmitter::World3d { position: bang.at },
+                max_distance: bang_reach(bang.joules),
+                rolloff: AudioRolloff::LinearDecibels,
+                acoustics: AudioAcoustics::World,
+                fresh: true,
+                paused: false,
+                told_in: link().next(),
+            };
+            self.sounds.insert(AcousticKey::Bang(bang.id), told);
+        }
+    }
+
+    /// Forgets the places and bangs the module has let go of, or `all` places.
     fn forget_places(&mut self, all: bool) {
         let link = link();
-        self.sounds.retain(|key, told| {
-            !matches!(key, AcousticKey::Impacts(_)) || (!all && told.sounding(key, &link))
+        self.sounds.retain(|key, told| match key {
+            AcousticKey::Impacts(_) => !all && told.sounding(key, &link),
+            AcousticKey::Bang(_) => told.sounding(key, &link),
+            _ => true,
         });
     }
 
@@ -444,6 +462,10 @@ impl AudioPlayer for SoundModule {
                 }
                 AudioProjectionOp::Impacts { places, .. } => {
                     self.touch(places);
+                    continue;
+                }
+                AudioProjectionOp::Bangs { bangs, .. } => {
+                    self.set_off(bangs);
                     continue;
                 }
                 AudioProjectionOp::Retire { signal_handle } => {

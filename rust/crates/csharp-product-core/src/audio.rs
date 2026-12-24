@@ -17,8 +17,9 @@ use csharp_engine_services::{AudioRealizationFact, EngineServiceSet};
 use product_host_contracts::RuntimePublication;
 use render_host_contracts::{RendererViewComposition, RendererViewTarget};
 use render_presentation::{
-    AcousticPlayer, AcousticSource, AudioEntityPositions, AudioPlayer, PresentationFrameDiff,
-    PresentationOp, RealizedAudioFact, SpaceReverb, VideoProjectionOp, VoiceAcoustics,
+    AcousticKey, AcousticPlayer, AcousticSource, AudioEntityPositions, AudioPlayer,
+    PresentationFrameDiff, PresentationOp, RealizedAudioFact, SpaceReverb, VideoProjectionOp,
+    VoiceAcoustics,
 };
 
 use crate::{CsharpProductRuntimeError, WorldTime};
@@ -153,6 +154,7 @@ impl Acoustics {
                 position: source.position,
                 max_distance: source.max_distance,
                 rolloff: source.rolloff,
+                bang: matches!(source.key, AcousticKey::Bang(_)),
             })
             .collect();
         let heard = self

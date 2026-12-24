@@ -91,6 +91,8 @@ pub enum AcousticKey {
     OneShot(AudioSignalHandle),
     /// A place where things touch ([`crate::ImpactPlace::id`]).
     Impacts(u32),
+    /// A charge that went off ([`crate::Bang::id`]).
+    Bang(u32),
 }
 
 /// A playing spatial sound with acoustics, where its emitter is now.

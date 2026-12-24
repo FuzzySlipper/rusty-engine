@@ -61,6 +61,42 @@ hung on them. For a product that does otherwise there are `AddEdits` for the vox
 `BreakBodies` for the bodies. What it leaves standing stands again for the next charge, a
 solid once it is set again.
 
+## What is heard
+
+Each charge that goes off bangs, with nothing to set and no clip. More of it is louder
+up to a kilogram, which is as loud as anything is played, and from there only deeper,
+longer and heard farther.
+
+- **Late**: it is heard once it has had the time to get there, at 340 m/s.
+- **Dull**: a crack and a boom near by, a rumble at 300 m. A kilogram is heard for
+  1,200 m, other charges by the cube root of what they are.
+- **Muffled**: name the [acoustic space](recorded-audio.md#world-acoustics), and walls,
+  doors and the listener's room do to it what they do to any sound, with two changes. A
+  bang is louder than it can be played, so solid takes 0.6 of the decibels it takes of
+  other sounds. And it carries too far for the length of a way round to quiet it, so the
+  corner does: 10 m out of its way it is half as loud and keeps what is below 1 kHz.
+  In a cellar it is a thud.
+
+Charges that go off at once within 4 m are one bang. While it sounds, it takes the mixer
+0.6% of a core (den-k8).
+
+It follows the clock of its bus, `Sfx` unless `Bus` names another, so slow motion
+slows and deepens it. `Volume` sets how loud. To play a sound of the product's own
+instead, make the blast without:
+
+```csharp
+engine.Blast.Create(new BlastCreateRequest(house, dynamicsWorld) with { Silent = true });
+```
+
+`Hear` tells how a charge is heard by others than the player, as playback would have it
+at their ears: how loud, after how many seconds, and from where. It may be asked before
+or without a charge.
+
+```csharp
+ReadOnlySpan<BlastHeard> heard = engine.Blast.Hear(blast, position, kilograms: 1, ears).Span;
+if (heard[guard].Loudness > .25f) Alarm(guard, heard[guard].Seconds, heard[guard].ArrivesFrom);
+```
+
 ## What it moves
 
 - **Bodies** of the Dynamics world: rigid ones, voxel bodies and soft ones. Each is

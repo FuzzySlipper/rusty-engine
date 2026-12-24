@@ -170,13 +170,15 @@ A sound reaches the listener the louder of two ways:
   counts the rock it starts in.
 - **Round, by open air.** A route over the session's air graph (below)
   finds the shortest open path; the sound falls off with that path's length,
-  unfiltered, and is heard from the way the path leaves the listener.
+  unfiltered, and is heard from the way the path leaves the listener. (What goes off is
+  heard too far for that to quiet it: [a bang](blast.md#what-is-heard) loses by the corners.)
 
 The listener's space adds reverb on each bus by how enclosed it is: thirteen
 24 m rays (up, eight level bearings, four rising) set the send (the share
 that meets collision, times `reverbLevel`) and how long it rings (their mean
-free length). Open ground does not ring; a cave does. A bus's reverb follows
-its volume and mute.
+free length). Open ground does not ring; a cave does. What is below 90 Hz stays
+out of it, since all the echoes add up there. A bus's reverb follows its volume
+and mute.
 
 `Audio.QueryArrival(session, source, range, points, rolloff)` answers, by the
 same model, how a sound made at `source` arrives at each point: its `Gain`
