@@ -120,6 +120,10 @@ struct Frame {
     // backdrop units: a backdrop point p stands at xyz + p * w in the world
     // (`rusty::view::world_equivalent`). w is 0 in every other pass.
     backdrop: vec4<f32>,
+    // A viewmodel pass's points are seen from the camera, which stands
+    // turned by this quaternion in the world (`rusty::view::seen_in_world`);
+    // `probe_grid` is then measured from it. All 0 in every other pass.
+    held_turn: vec4<f32>,
     // rgb: what a metre of the sea the eye is in takes of the light
     // (`rusty::submerged`); 0 for an eye in the air.
     sea: vec4<f32>,

@@ -854,6 +854,7 @@ impl Renderer {
             clear: [0.0; 4],
             sky: false,
             backdrop: None,
+            held: None,
             camera_id: None,
             overlays: None,
             jitter: Some(jitter),

@@ -632,6 +632,7 @@ impl Renderer {
             clear: view.clear,
             sky: view.sky,
             backdrop: view.backdrop,
+            held: view.held,
             camera_id: view.camera_id,
             overlays: None,
             jitter: None,
@@ -1309,6 +1310,7 @@ impl Renderer {
             view.target.samples,
             view.viewport.height,
             view.backdrop,
+            view.held,
         );
         if plan.wet {
             // No distance fog in the water, which takes the light instead.

@@ -139,6 +139,7 @@ mod tests {
             ("snow_color", frame_float::SNOW_COLOR),
             ("water", frame_float::WATER),
             ("backdrop", frame_float::BACKDROP),
+            ("held_turn", frame_float::HELD_TURN),
             ("sea", frame_float::SEA),
             ("volumetric_fog", frame_float::VOLUMETRIC_FOG),
             ("viewport", frame_float::VIEWPORT),

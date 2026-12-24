@@ -28,7 +28,7 @@
 #ifdef SOFT_GROUND
 #import rusty::ground_marks::marks_light
 #endif
-#import rusty::view::{frame, world_equivalent, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
+#import rusty::view::{frame, world_equivalent, seen_in_world, is_held, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
 
 // The shadow atlas page's side in texels (`shadows.rs` PAGE_SIZE).
 const SHADOW_PAGE_SIZE: f32 = 2048.0;
@@ -1043,6 +1043,16 @@ fn standard_radiance(
     // How open the sky above is, through an ambient light's sky layer.
     var sky_open = 1.0;
     let reflected = reflect(-view, normal);
+    // The place, normal and reflection by which the probes and the sky's light
+    // are read, which stand in the world.
+    var place = world_position;
+    var facing = normal;
+    var along = reflected;
+    if is_held() {
+        place = seen_in_world(place);
+        facing = seen_in_world(facing);
+        along = seen_in_world(along);
+    }
     // Inside the indirect light volume its probes stand in for the ambient
     // and hemisphere rows and the sky's light.
 #ifdef RAY_GI
@@ -1056,7 +1066,7 @@ fn standard_radiance(
 #else
     let mirrors = 0.0;
 #endif
-    let probe = probe_light(world_position, normal, reflected,
+    let probe = probe_light(place, facing, along,
         environment_share > 0.0 || mirrors > 0.0 || frame.sky_light.x > 0.0);
 #endif
     // The lights every fragment takes, by one index for all of them: the
@@ -1140,11 +1150,11 @@ fn standard_radiance(
     let sky_intensity = frame.sky_light.x;
     if sky_intensity > 0.0 {
         let sky = sky_intensity * occlusion * sky_open * probe.outside;
-        irradiance += max(sky_irradiance_along(normal), vec3<f32>(0.0)) * sky;
+        irradiance += max(sky_irradiance_along(facing), vec3<f32>(0.0)) * sky;
 #ifdef FOLIAGE
-        transmitted += max(sky_irradiance_along(-normal), vec3<f32>(0.0)) * sky;
+        transmitted += max(sky_irradiance_along(-facing), vec3<f32>(0.0)) * sky;
 #endif
-        let prefiltered = textureSampleLevel(sky_specular, sky_sampler, reflected, roughness * frame.sky_light.y).rgb;
+        let prefiltered = textureSampleLevel(sky_specular, sky_sampler, along, roughness * frame.sky_light.y).rgb;
         reflection = (prefiltered * sky + probe.reflected / PI * occlusion * probe.coverage)
             * environment_brdf(f0, roughness, n_dot_v);
     }
@@ -1243,7 +1253,11 @@ fn sky_reaching(probe: ProbeLight) -> vec3<f32> {
 // and the indirect light volume give it, the ambient and sky light in the
 // volume's place where it does not reach.
 fn irradiance_round(position: vec3<f32>) -> vec3<f32> {
-    let probe = probe_light(position, vec3<f32>(0.0), vec3<f32>(0.0), false);
+    var place = position;
+    if is_held() {
+        place = seen_in_world(position);
+    }
+    let probe = probe_light(place, vec3<f32>(0.0), vec3<f32>(0.0), false);
     var irradiance = probe.diffuse * probe.coverage + sky_reaching(probe);
     // As `standard_radiance` finds them: the global list, then the cluster's.
     let clustered = frame.cluster_grid.w == 1u;

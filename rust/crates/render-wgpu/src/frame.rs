@@ -92,7 +92,8 @@ pub(crate) mod frame_float {
     pub const SNOW_COLOR: usize = WEATHER + 4;
     pub const WATER: usize = SNOW_COLOR + 4;
     pub const BACKDROP: usize = WATER + 4;
-    pub const SEA: usize = BACKDROP + 4;
+    pub const HELD_TURN: usize = BACKDROP + 4;
+    pub const SEA: usize = HELD_TURN + 4;
     pub const VOLUMETRIC_FOG: usize = SEA + 4;
     pub const VIEWPORT: usize = VOLUMETRIC_FOG + 4;
     pub const CLUSTER_GRID: usize = VIEWPORT + 4;
@@ -552,6 +553,9 @@ pub(crate) struct ViewPass<'a> {
     /// A backdrop pass's `Frame.backdrop` row: where its points stand in
     /// the world.
     pub backdrop: Option<[f32; 4]>,
+    /// The world camera a viewmodel pass's points are seen from: the light of
+    /// its place falls on them (`Frame.held_turn`).
+    pub held: Option<crate::camera::CameraPose>,
     /// The composition camera drawing the view, whose backdrop link it
     /// takes before every view's.
     pub camera_id: Option<&'a str>,
@@ -3456,6 +3460,7 @@ impl Renderer {
             view.target.samples,
             view.viewport.height,
             None,
+            None,
         );
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
         let mut encoder = self
@@ -3481,6 +3486,7 @@ impl Renderer {
             clear: view.clear,
             sky: false,
             backdrop: Some(backdrop.link),
+            held: None,
             camera_id: view.camera_id,
             overlays: None,
             jitter: view.jitter,
@@ -3562,6 +3568,7 @@ impl Renderer {
                 clear,
                 sky: true,
                 backdrop: None,
+                held: None,
                 camera_id: Some(CAPTURE_VIEWS[face as usize]),
                 overlays: None,
                 jitter: None,
@@ -3996,6 +4003,7 @@ impl Renderer {
         samples: u32,
         height: u32,
         backdrop: Option<[f32; 4]>,
+        held: Option<crate::camera::CameraPose>,
     ) -> Vec<u8> {
         use frame_float as at;
         let mut bytes = vec![0; 4 * at::CLUSTER_GRID];
@@ -4061,7 +4069,14 @@ impl Renderer {
         );
         // The light probes stand in the world, not the backdrop.
         if backdrop.is_none() {
-            let [probes, probe_grid] = self.probes.uniform();
+            let [probes, mut probe_grid] = self.probes.uniform();
+            if let Some(held) = held {
+                // The first probe's place from the camera, the origin of
+                // what it holds.
+                for (place, eye) in probe_grid.iter_mut().zip(held.position.to_array()) {
+                    *place -= eye;
+                }
+            }
             put(at::PROBES, &probes);
             put(at::PROBE_GRID, &probe_grid);
         }
@@ -4140,6 +4155,10 @@ impl Renderer {
         let (steps, reach) = self.screen_reflection_march().unwrap_or((0, 0.0));
         put(at::WATER, &[wetness.frozen, steps as f32, reach]);
         put(at::BACKDROP, &backdrop.unwrap_or_default());
+        put(
+            at::HELD_TURN,
+            &held.map_or([0.0; 4], |held| held.orientation.to_array()),
+        );
         bytes
     }
 }
