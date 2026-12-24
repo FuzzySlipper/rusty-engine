@@ -210,7 +210,9 @@ the stage.
 Thin vegetation (grass blades, leaf edges) still reads softer than under
 4× MSAA, which keeps each pixel's shading where it falls (with its
 jaggies), most while it sways or the camera moves. The stage's own cost
-follows the output's size, not the mode.
+follows the output's size far more than the mode's. Up to a render scale of
+0.7, where several output pixels share the same render pixels, it looks at
+each render pixel's neighbours once, in a pass before the resolve.
 
 `engine.renderer` reports the stage's GPU time as `upscale` among
 `gpu.passes`, and the last frame's render and output resolutions and its

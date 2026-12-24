@@ -5,7 +5,7 @@
 // Per output pixel, `fs_resolve`:
 // - reconstructs this frame's colour from the 3×3 render pixels around it,
 //   each weighted by how near its jittered sample stands to the pixel's
-//   centre, and takes their mean and spread;
+//   centre, and takes their colour box (`gather`);
 // - follows the motion back to where the pixel stood in the previous frame:
 //   its own motion, unless one of those 3×3 shows a nearer surface (so a
 //   moving edge carries its own motion over the background it uncovers; the
@@ -30,6 +30,12 @@
 //   cannot ghost far. Where the mask says the pixel was drawn without the
 //   jitter (labels, overlay lines), this frame's colour is the picture
 //   where it stands.
+//
+// Where the output has at least twice the picture's pixels, several of its
+// pixels stand over one 3×3: `fs_gather` then gathers it once a render pixel,
+// in a pass of its own, and `fs_resolve_gathered` reads that. It weighs only
+// the 2×2 render pixels nearest: any other stands at least 1.4 output pixels
+// off and has 1/600 of a near one's weight.
 //
 // Colour works in the finished picture's linear values (it was already tone
 // mapped by the finish pass), averaged as a multisample resolve averages
@@ -61,6 +67,10 @@ struct Params {
 // output pixel, as `rusty::motion::surface_motion_output` measures nearness:
 // the depth, and more than the near plane's on the viewmodel.
 @group(0) @binding(7) var seen: texture_2d<f32>;
+// What `fs_gather` wrote (`Gathered`).
+@group(1) @binding(0) var gathered_middle: texture_2d<f32>;
+@group(1) @binding(1) var gathered_reach: texture_2d<f32>;
+@group(1) @binding(2) var gathered_motion: texture_2d<f32>;
 
 // The most frames' worth of samples the history holds: its share of a still
 // pixel is at least 1 - 1/16.
@@ -189,57 +199,46 @@ fn leads(a: vec4<f32>, b: vec4<f32>) -> bool {
     return blended(a) && (!blended(b) || dot(a.xy, a.xy) > dot(b.xy, b.xy));
 }
 
-struct Resolved {
-    // The new history: its colour and its frames.
-    @location(0) history: vec4<f32>,
-    // What the next frame reads as `seen`.
-    @location(1) seen: f32,
+// What the 3×3 render pixels around one have in common.
+struct Gathered {
+    // xyz: the middle of the 3×3's colour box in YCoCg; w: 1 where what
+    // leads them is of the world, 0 on the viewmodel.
+    @location(0) middle: vec4<f32>,
+    // xyz: how far the box reaches from its middle; w: the deepest of them.
+    @location(1) reach: vec4<f32>,
+    // xy and w: the motion that leads them (`rusty::motion`); z: the least
+    // share of this frame the middle one takes, by its reactive mask, or for
+    // want of a motion of its own.
+    @location(2) motion: vec4<f32>,
 };
 
-fn resolve(in: FullscreenOut) -> Resolved {
-    let render_size = params.sizes.xy;
-    let output_size = params.sizes.zw;
-    let scale = output_size / render_size;
-    let jitter = params.frame.xy;
-    // Below render scale 1 the kernel widens with the render pixels, so
-    // this frame's colour stays smooth between its sparser samples.
-    let widening = max(scale.x, 1.0);
-    let last = vec2<i32>(render_size) - 1;
-    // The output pixel's centre in render pixels; render pixel i's sample
-    // stands at i + 0.5 - jitter there.
-    let centre = in.uv * render_size;
-    let nearest = vec2<i32>(floor(centre + jitter));
-
-    // This frame: the colour, its neighbourhood's moments, how near its
-    // nearest sample stands, and the motion it goes by.
-    var sum = vec3<f32>(0.0);
-    var weights = 0.0;
+// `light` and `closest` take what `weighed` makes of the same nine for the
+// output pixel at `centre`.
+fn gather(
+    own: vec2<i32>,
+    centre: vec2<f32>,
+    light: ptr<function, vec4<f32>>,
+    closest: ptr<function, f32>,
+) -> Gathered {
+    let last = vec2<i32>(params.sizes.xy) - 1;
     var first = vec3<f32>(0.0);
     var second = vec3<f32>(0.0);
     var low = vec3<f32>(1e9);
     var high = vec3<f32>(-1e9);
-    var closest = 1e9;
-    let centre_texel = clamp(nearest, vec2<i32>(0), last);
-    let own = textureLoad(motion, centre_texel, 0);
-    var depth = depth_at(centre_texel);
-    var moved = own;
+    var depth = depth_at(own);
+    let itself = textureLoad(motion, own, 0);
+    var moved = itself;
     var deepest = 2.0 * DEPTH_NEAR;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            let texel = clamp(nearest + vec2<i32>(x, y), vec2<i32>(0), last);
-            let color = ycocg(textureLoad(picture, texel, 0).rgb);
+            let texel = clamp(own + vec2<i32>(x, y), vec2<i32>(0), last);
+            let shown = textureLoad(picture, texel, 0).rgb;
+            *light += weighed(shown, texel, centre, closest);
+            let color = ycocg(shown);
             first += color;
             second += color * color;
             low = min(low, color);
             high = max(high, color);
-            // The sample's distance in output pixels: this frame weighs
-            // most where its samples fall.
-            let offset = (vec2<f32>(texel) + 0.5 - jitter - centre) * scale;
-            let distance = dot(offset, offset);
-            closest = min(closest, distance);
-            let weight = exp(-4.58 * distance / widening);
-            sum += color * weight;
-            weights += weight;
             let at = depth_at(texel);
             deepest = depth_farther(deepest, at);
             let there = textureLoad(motion, texel, 0);
@@ -252,12 +251,70 @@ fn resolve(in: FullscreenOut) -> Resolved {
         }
     }
     let mean = first / 9.0;
-    let deviation = sqrt(max(second / 9.0 - mean * mean, vec3<f32>(0.0)));
-    // Where the weights vanish (no sample within reach), the nearest's
-    // colour carries.
-    var current = ycocg(textureLoad(picture, centre_texel, 0).rgb);
-    if weights > 1e-4 {
-        current = sum / weights;
+    let extent = sqrt(max(second / 9.0 - mean * mean, vec3<f32>(0.0))) * BOX_DEVIATIONS;
+    let box_low = max(mean - extent, low);
+    let box_high = min(mean + extent, high);
+    return Gathered(
+        vec4<f32>(0.5 * (box_low + box_high), select(0.0, 1.0, depth <= DEPTH_NEAR)),
+        vec4<f32>(0.5 * (box_high - box_low), deepest),
+        vec4<f32>(
+            moved.xy,
+            select(clamp(itself.z, 0.0, 1.0), NO_MOTION_SHARE, no_motion(itself.xy)),
+            moved.w,
+        ),
+    );
+}
+
+@fragment
+fn fs_gather(in: FullscreenOut) -> Gathered {
+    // A render pixel has no one output pixel to weigh them for.
+    var light = vec4<f32>(0.0);
+    var closest = 0.0;
+    return gather(vec2<i32>(in.clip.xy), vec2<f32>(0.0), &light, &closest);
+}
+
+struct Resolved {
+    // The new history: its colour and its frames.
+    @location(0) history: vec4<f32>,
+    // What the next frame reads as `seen`.
+    @location(1) seen: f32,
+};
+
+// The picture's sample `color` at `texel` over the output pixel at `centre`
+// (in render pixels): its colour by its weight, and the weight.
+fn weighed(color: vec3<f32>, texel: vec2<i32>, centre: vec2<f32>, closest: ptr<function, f32>) -> vec4<f32> {
+    let scale = params.sizes.zw / params.sizes.xy;
+    // Below render scale 1 the kernel widens with the render pixels, so
+    // this frame's colour stays smooth between its sparser samples.
+    let widening = max(scale.x, 1.0);
+    // The sample's distance in output pixels: this frame weighs most where
+    // its samples fall. Render pixel i's stands at i + 0.5 - jitter.
+    let offset = (vec2<f32>(texel) + 0.5 - params.frame.xy - centre) * scale;
+    let distance = dot(offset, offset);
+    *closest = min(*closest, distance);
+    let weight = exp(-4.58 * distance / widening);
+    return vec4<f32>(color * weight, weight);
+}
+
+// The render pixel whose sample is nearest the output pixel at `centre`.
+fn nearest_texel(centre: vec2<f32>) -> vec2<i32> {
+    return clamp(vec2<i32>(floor(centre + params.frame.xy)), vec2<i32>(0), vec2<i32>(params.sizes.xy) - 1);
+}
+
+// `sampled_light`: this frame's colour by its weights, and their sum;
+// `closest`: how near its nearest sample stands, squared.
+fn resolve(in: FullscreenOut, sampled_light: vec4<f32>, closest: f32, around: Gathered) -> Resolved {
+    let render_size = params.sizes.xy;
+    let output_size = params.sizes.zw;
+    let scale = output_size / render_size;
+    var moved = around.motion.xy;
+    var current: vec3<f32>;
+    if sampled_light.w > 1e-4 {
+        current = ycocg(sampled_light.rgb / sampled_light.w);
+    } else {
+        // The weights vanish (no sample within reach): the nearest's colour
+        // carries.
+        current = ycocg(textureLoad(picture, nearest_texel(in.uv * render_size), 0).rgb);
     }
     // How well this frame samples the pixel: 1 for a sample on its centre.
     let sampled = exp(-2.29 * closest);
@@ -265,7 +322,7 @@ fn resolve(in: FullscreenOut) -> Resolved {
     // The pixel's own motion says whether it has any, and its reactive mask
     // how much of this frame it takes; the dilated motion says where it
     // came from.
-    let reactive = select(clamp(own.z, 0.0, 1.0), NO_MOTION_SHARE, no_motion(own.xy));
+    let reactive = around.motion.z;
     // Above `REACTIVE_JITTERED` the mask says the pixel was drawn without
     // the jitter (labels, overlay lines): this frame's colour is the
     // picture where it stands, which the jittered reconstruction would
@@ -275,24 +332,23 @@ fn resolve(in: FullscreenOut) -> Resolved {
         let standing = ycocg(textureSampleLevel(picture, history_sampler, in.uv, 0.0).rgb);
         current = mix(current, standing, unjittered);
     }
-    if no_motion(moved.xy) {
-        moved = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    var stood = around.motion.w;
+    if no_motion(moved) {
+        moved = vec2<f32>(0.0);
+        stood = 1.0;
     }
-    let previous_uv = in.uv - moved.xy / render_size;
-    let moved_pixels = length(moved.xy * scale);
+    let previous_uv = in.uv - moved / render_size;
+    let moved_pixels = length(moved * scale);
 
     var frames = 0.0;
     var held = current;
     let inside = all(previous_uv >= vec2<f32>(0.0)) && all(previous_uv <= vec2<f32>(1.0));
     let there = clamp(vec2<i32>(previous_uv * output_size), vec2<i32>(0), vec2<i32>(output_size) - 1);
     // The viewmodel is before everything.
-    let hidden = depth <= DEPTH_NEAR && moved.w < textureLoad(seen, there, 0).r * (1.0 - HIDDEN);
+    let hidden = around.middle.w > 0.5 && stood < textureLoad(seen, there, 0).r * (1.0 - HIDDEN);
     if params.frame.z < 0.5 && inside && !hidden {
         let previous = history_at(previous_uv);
-        let extent = deviation * BOX_DEVIATIONS;
-        let box_low = max(mean - extent, low);
-        let box_high = min(mean + extent, high);
-        held = clipped(ycocg(previous.rgb), 0.5 * (box_low + box_high), 0.5 * (box_high - box_low));
+        held = clipped(ycocg(previous.rgb), around.middle.xyz, around.reach.xyz);
         frames = previous.a;
     }
     let moving = mix(HISTORY_FRAMES, MOVING_HISTORY_FRAMES, clamp(moved_pixels / MOVING_PIXELS, 0.0, 1.0));
@@ -310,13 +366,39 @@ fn resolve(in: FullscreenOut) -> Resolved {
         gathered = min(gathered, 1.0 / reactive);
     }
     let color = rgb_of(mix(held, current, share));
-    return Resolved(vec4<f32>(max(color, vec3<f32>(0.0)), gathered), deepest);
+    return Resolved(vec4<f32>(max(color, vec3<f32>(0.0)), gathered), around.reach.w);
 }
 
 // The history, which `fs_sharpen` brings to the output.
 @fragment
 fn fs_resolve(in: FullscreenOut) -> Resolved {
-    return resolve(in);
+    let centre = in.uv * params.sizes.xy;
+    var light = vec4<f32>(0.0);
+    var closest = 1e9;
+    let around = gather(nearest_texel(centre), centre, &light, &closest);
+    return resolve(in, light, closest, around);
+}
+
+@fragment
+fn fs_resolve_gathered(in: FullscreenOut) -> Resolved {
+    let centre = in.uv * params.sizes.xy;
+    let nearest = nearest_texel(centre);
+    let corner = vec2<i32>(floor(centre + params.frame.xy - 0.5));
+    let last = vec2<i32>(params.sizes.xy) - 1;
+    var light = vec4<f32>(0.0);
+    var closest = 1e9;
+    for (var y = 0; y <= 1; y++) {
+        for (var x = 0; x <= 1; x++) {
+            let texel = clamp(corner + vec2<i32>(x, y), vec2<i32>(0), last);
+            light += weighed(textureLoad(picture, texel, 0).rgb, texel, centre, &closest);
+        }
+    }
+    let around = Gathered(
+        textureLoad(gathered_middle, nearest, 0),
+        textureLoad(gathered_reach, nearest, 0),
+        textureLoad(gathered_motion, nearest, 0),
+    );
+    return resolve(in, light, closest, around);
 }
 
 // The history into the output, sharpened by `params.frame.w` with a lobe

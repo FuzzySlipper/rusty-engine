@@ -50,6 +50,9 @@
 //!   `motion.rs`) lean on the current frame. The history is lightly
 //!   sharpened into the output, more below render scale 1. The stage reads
 //!   the finished picture, after tone mapping, so it needs no exposure.
+//!   With at least two output pixels to a render pixel, a pass of its own
+//!   gathers each render pixel's neighbourhood first (`Gather`), which the
+//!   resolve would otherwise do for every output pixel.
 //!
 //!   A software adapter refuses it (`Renderer::temporal_refusal`) and
 //!   draws bilinear at the render scale, without anti-aliasing. Its history
@@ -83,6 +86,10 @@ const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The deepest each frame saw around a pixel (`seen` in `upscale.wgsl`).
 const SEEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+
+/// What `fs_gather` writes for each render pixel (`Gathered` in
+/// `upscale.wgsl`): the colour box's middle and reach, and the motion.
+const GATHERED_FORMATS: [wgpu::TextureFormat; 3] = [wgpu::TextureFormat::Rgba16Float; 3];
 
 /// `Params` in `upscale.wgsl`: sizes, then jitter, reset and sharpening.
 const UNIFORM_FLOATS: usize = 8;
@@ -187,29 +194,134 @@ struct History {
     last: usize,
 }
 
+/// A texture one pass of the stage writes and another reads.
+fn texture(
+    gpu: &Gpu,
+    label: &str,
+    (width, height): (u32, u32),
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
+    gpu.device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: crate::target::extent(width, height),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
 impl History {
-    fn new(gpu: &Gpu, (width, height): (u32, u32)) -> Self {
-        let texture = |format| {
-            gpu.device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("render-wgpu upscale history"),
-                    size: crate::target::extent(width, height),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
+    fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+        let texture = |format| texture(gpu, "render-wgpu upscale history", size, format);
         Self {
-            size: (width, height),
+            size,
             textures: [texture(HISTORY_FORMAT), texture(HISTORY_FORMAT)],
             seen: [texture(SEEN_FORMAT), texture(SEEN_FORMAT)],
             last: 0,
         }
+    }
+}
+
+/// Each render pixel's neighbourhood, gathered once where several output
+/// pixels stand over it (`fs_gather`), and the resolve that reads it.
+struct Gather {
+    gather: wgpu::RenderPipeline,
+    resolve: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    gathered: Gathered,
+}
+
+/// What it gathered, at one render resolution.
+struct Gathered {
+    size: (u32, u32),
+    textures: [wgpu::TextureView; 3],
+    group: wgpu::BindGroup,
+}
+
+impl Gathered {
+    fn new(gpu: &Gpu, layout: &wgpu::BindGroupLayout, size: (u32, u32)) -> Self {
+        let label = "render-wgpu upscale gathered";
+        let textures = GATHERED_FORMATS.map(|format| texture(gpu, label, size, format));
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[0, 1, 2].map(|binding| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(&textures[binding as usize]),
+            }),
+        });
+        Self {
+            size,
+            textures,
+            group,
+        }
+    }
+}
+
+impl Gather {
+    /// Whether it pays: from two output pixels to a render pixel on. Fewer
+    /// gather for themselves, which saves writing and reading the textures.
+    fn pays(render: (u32, u32), output: (u32, u32)) -> bool {
+        2 * u64::from(render.0) * u64::from(render.1) <= u64::from(output.0) * u64::from(output.1)
+    }
+
+    fn new(
+        gpu: &Gpu,
+        module: &wgpu::ShaderModule,
+        taau: &wgpu::BindGroupLayout,
+        size: (u32, u32),
+    ) -> Self {
+        let device = &gpu.device;
+        let label = "render-wgpu upscale gathered";
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[0, 1, 2].map(|binding| {
+                read(
+                    binding,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                )
+            }),
+        });
+        let pipeline = |groups: &[Option<&wgpu::BindGroupLayout>], entry, formats: &[_]| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            });
+            let targets: Vec<_> = (formats.iter())
+                .map(|format: &wgpu::TextureFormat| Some((*format).into()))
+                .collect();
+            pipeline(device, &layout, module, entry, &targets)
+        };
+        Self {
+            gather: pipeline(&[Some(taau)], "fs_gather", &GATHERED_FORMATS),
+            resolve: pipeline(
+                &[Some(taau), Some(&layout)],
+                "fs_resolve_gathered",
+                &[HISTORY_FORMAT, SEEN_FORMAT],
+            ),
+            gathered: Gathered::new(gpu, &layout, size),
+            layout,
+        }
+    }
+}
+
+/// A texture the stage's passes read.
+fn read(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
     }
 }
 
@@ -225,6 +337,7 @@ struct Taau {
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     history: Option<History>,
+    gather: Option<Gather>,
 }
 
 impl Taau {
@@ -233,16 +346,6 @@ impl Taau {
         let module = shaders
             .module(device, Entry::Upscale, Features::default())
             .expect("the upscale shader composes");
-        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu upscale taau"),
             entries: &[
@@ -256,18 +359,18 @@ impl Taau {
                     },
                     count: None,
                 },
-                texture(1, wgpu::TextureSampleType::Float { filterable: true }),
-                texture(2, wgpu::TextureSampleType::Depth),
-                texture(3, wgpu::TextureSampleType::Float { filterable: false }),
-                texture(4, wgpu::TextureSampleType::Float { filterable: true }),
+                read(1, wgpu::TextureSampleType::Float { filterable: true }),
+                read(2, wgpu::TextureSampleType::Depth),
+                read(3, wgpu::TextureSampleType::Float { filterable: false }),
+                read(4, wgpu::TextureSampleType::Float { filterable: true }),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                texture(6, wgpu::TextureSampleType::Depth),
-                texture(7, wgpu::TextureSampleType::Float { filterable: false }),
+                read(6, wgpu::TextureSampleType::Depth),
+                read(7, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -301,6 +404,7 @@ impl Taau {
                 ..Default::default()
             }),
             history: None,
+            gather: None,
         }
     }
 
@@ -575,6 +679,17 @@ impl Upscale {
         ];
         gpu.queue
             .write_buffer(&taau.uniform, 0, bytemuck::cast_slice(&values));
+        let render_size = (width, height);
+        let gather = if Gather::pays(render_size, size) {
+            let gather = (taau.gather)
+                .get_or_insert_with(|| Gather::new(gpu, &taau.module, &taau.layout, render_size));
+            if gather.gathered.size != render_size {
+                gather.gathered = Gathered::new(gpu, &gather.layout, render_size);
+            }
+            Some(&*gather)
+        } else {
+            None
+        };
         let history = taau.history.as_mut().expect("made above");
         let (read, write) = (history.last, 1 - history.last);
         history.last = write;
@@ -626,17 +741,36 @@ impl Upscale {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("render-wgpu upscale taau"),
             });
+        // Each pass paints every pixel, so nothing is cleared first: on an Intel
+        // HD 630 that took 0.4 ms at 1080p.
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 },
             })
         };
+        let writes = |begin, end| {
+            let timer = self.timer.as_ref()?;
+            timer.render_writes_between(begin, end)
+        };
+        if let Some(gather) = gather {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("render-wgpu upscale gather"),
+                color_attachments: &gather.gathered.textures.each_ref().map(attachment),
+                depth_stencil_attachment: None,
+                timestamp_writes: writes(true, false),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&gather.gather);
+            pass.set_bind_group(0, &resolving, &[]);
+            pass.draw(0..3, 0..1);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render-wgpu upscale taau"),
@@ -645,14 +779,17 @@ impl Upscale {
                     attachment(&history.seen[write]),
                 ],
                 depth_stencil_attachment: None,
-                timestamp_writes: self
-                    .timer
-                    .as_ref()
-                    .and_then(|timer| timer.render_writes_between(true, false)),
+                timestamp_writes: writes(gather.is_none(), false),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&taau.resolve);
+            match gather {
+                Some(gather) => {
+                    pass.set_pipeline(&gather.resolve);
+                    pass.set_bind_group(1, &gather.gathered.group, &[]);
+                }
+                None => pass.set_pipeline(&taau.resolve),
+            }
             pass.set_bind_group(0, &resolving, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -670,10 +807,7 @@ impl Upscale {
                 label: Some("render-wgpu upscale sharpen"),
                 color_attachments: &[attachment(output.color)],
                 depth_stencil_attachment: None,
-                timestamp_writes: self
-                    .timer
-                    .as_ref()
-                    .and_then(|timer| timer.render_writes_between(false, true)),
+                timestamp_writes: writes(false, true),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
