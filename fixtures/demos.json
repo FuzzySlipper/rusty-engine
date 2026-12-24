@@ -555,6 +555,43 @@
       ]
     },
     {
+      "name": "impacts",
+      "shows": "a yard of seven materials to knock things over in, a brick wall that comes down and a house to hear it from",
+      "project": "fixtures/csharp-impacts/CsharpImpacts.csproj",
+      "plays": [
+        {
+          "name": "collapse",
+          "setup": [
+            "impacts.reset",
+            "impacts.place 3.5 1.8 0 0 1 -8"
+          ],
+          "frameMs": 50,
+          "cues": [
+            {
+              "at": 1,
+              "say": [
+                "impacts.ram"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "standing",
+              "at": 0.5
+            },
+            {
+              "name": "struck",
+              "at": 2
+            },
+            {
+              "name": "fallen",
+              "at": 6
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "smoke",
       "shows": "smoke and heat in a house: a fire fills a room, a door, shot walls and a vent let it out",
       "project": "fixtures/csharp-smoke-house/CsharpSmokeHouse.csproj",

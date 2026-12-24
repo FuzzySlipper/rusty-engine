@@ -75,6 +75,7 @@ internal sealed class Corridor : IDisposable
     }
 
     public DynamicsWorld World { get; }
+    public DynamicsBodyReference Drone => drone;
     public Damage LastDamage { get; private set; }
     public uint Destroyed { get; private set; }
     public int BodyCount => actors.Count;

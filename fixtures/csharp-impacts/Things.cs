@@ -1,0 +1,204 @@
+using System.Numerics;
+using Rusty.Engine;
+
+namespace CsharpImpacts;
+
+/// <summary>Something to throw or knock over: a box, a ball or a cylinder of one material.</summary>
+/// <param name="Half">Half its size; a ball is as large as X, a cylinder as wide as X and as high as Y.</param>
+/// <param name="Weight">Kilograms for a cubic metre of its outside: a crate is mostly air.</param>
+/// <param name="Bounce">How much of its speed it keeps when it strikes.</param>
+internal sealed record Thing(string Name, Stuff Stuff, DynamicsPartShape Shape, Vector3 Half, float Weight, float Bounce)
+{
+    public static readonly Thing Ram = new("ram", Stuff.Metal, DynamicsPartShape.Sphere, new(0.4f), 3000, 0);
+    public static readonly Thing WallBrick = new("wall brick", Stuff.Brick, DynamicsPartShape.Box, new(0.15f, 0.1f, 0.1f), 1900, 0.05f);
+    /// <summary>What can be thrown, in the order of their keys.</summary>
+    public static readonly Thing[] All =
+    [
+        new("crate", Stuff.Wood, DynamicsPartShape.Box, new(0.3f), 180, 0.1f),
+        new("barrel", Stuff.Wood, DynamicsPartShape.Cylinder, new(0.3f, 0.45f, 0.3f), 200, 0.1f),
+        new("pebble", Stuff.Stone, DynamicsPartShape.Sphere, new(0.02f), 2600, 0.3f),
+        new("boulder", Stuff.Stone, DynamicsPartShape.Sphere, new(0.35f), 2600, 0.05f),
+        new("brick", Stuff.Brick, DynamicsPartShape.Box, new(0.11f, 0.033f, 0.053f), 1900, 0.1f),
+        new("drum", Stuff.Metal, DynamicsPartShape.Cylinder, new(0.29f, 0.44f, 0.29f), 90, 0.2f),
+        new("pipe", Stuff.Metal, DynamicsPartShape.Cylinder, new(0.025f, 0.6f, 0.025f), 3000, 0.35f),
+        new("bottle", Stuff.Glass, DynamicsPartShape.Cylinder, new(0.04f, 0.13f, 0.04f), 900, 0.25f),
+        new("bone", Stuff.Bone, DynamicsPartShape.Cylinder, new(0.018f, 0.2f, 0.018f), 1500, 0.3f),
+        new("clod", Stuff.Earth, DynamicsPartShape.Sphere, new(0.12f), 1500, 0),
+    ];
+
+    public float Mass => Weight * Shape switch
+    {
+        DynamicsPartShape.Sphere => 4f / 3 * MathF.PI * MathF.Pow(Half.X, 3),
+        DynamicsPartShape.Cylinder => MathF.PI * Half.X * Half.X * 2 * Half.Y,
+        _ => 8 * Half.X * Half.Y * Half.Z,
+    };
+}
+
+/// <summary>The bodies in the yard, and how they look.</summary>
+internal sealed class Things : IDisposable
+{
+    private const ulong FirstObject = 100;
+    private const int MostThrown = 60, CylinderSides = 20;
+    private const float Friction = 0.6f;
+    /// <summary>The wall: bricks along, courses, and where it stands.</summary>
+    private const int WallLength = 18, WallCourses = 20;
+    private const float WallZ = -8, WallGap = 0.002f;
+    /// <summary>How far every other course is shifted, in bricks: at a half, the brick at its end tips off.</summary>
+    private const float CourseShift = 0.4f;
+
+    private readonly IEngineContext engine;
+    private readonly DynamicsWorld world;
+    private readonly List<(DynamicsBody Body, Thing Thing)> bodies = [];
+    private readonly Dictionary<Stuff, Appearance> boxes = [], balls = [], cylinders = [];
+    private readonly List<IDisposable> kept = [];
+    private int standing;
+    private AppearanceFact[] facts = [];
+
+    public Things(IEngineContext engine, DynamicsWorld world)
+    {
+        (this.engine, this.world) = (engine, world);
+        foreach (Stuff stuff in Yard.All)
+        {
+            boxes[stuff] = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Cube, false, Yard.Paint(stuff))));
+            balls[stuff] = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Sphere, false, Yard.Paint(stuff))));
+            Material material = Keep(engine.Graphics.CreateMaterial(new MaterialRequest(Yard.Paint(stuff), default, 0.6f, new(1, 1, 1, 1), default, 0, false)));
+            cylinders[stuff] = Keep(engine.Graphics.CreateMeshAppearance(Keep(engine.Graphics.CreateMeshResource(Cylinder(material)))));
+        }
+        Reset();
+    }
+
+    public int Count => bodies.Count;
+    public IReadOnlyList<AppearanceFact> Facts => facts;
+
+    /// <summary>The wall whole again, a row of everything on the strip it is made of, and nothing else.</summary>
+    public void Reset()
+    {
+        Clear();
+        Thing brick = Thing.WallBrick;
+        for (int course = 0; course < WallCourses; course++)
+        for (int at = 0; at < WallLength; at++)
+        {
+            float x = (at - WallLength / 2f + (course % 2) * CourseShift) * 2 * (brick.Half.X + WallGap / 2);
+            Add(brick, new(x, brick.Half.Y + course * 2 * brick.Half.Y, WallZ), Quaternion.Identity, Vector3.Zero, Vector3.Zero);
+        }
+        for (int index = 0; index < Thing.All.Length; index++)
+        {
+            Thing thing = Thing.All[index];
+            bool first = index == 0 || Thing.All[index - 1].Stuff != thing.Stuff;
+            float height = thing.Shape == DynamicsPartShape.Sphere ? thing.Half.X : thing.Half.Y;
+            Vector3 at = new(Yard.Middle(thing.Stuff) + (first ? -0.7f : 0.7f), height, 1);
+            Add(thing, at, Quaternion.Identity, Vector3.Zero, Vector3.Zero);
+        }
+        standing = bodies.Count;
+        Follow(index => engine.Dynamics.Read(new(bodies[index].Body)).Transform);
+    }
+
+    /// <summary>Throws one thing in.</summary>
+    public void Throw(Thing thing, Vector3 from, Vector3 velocity, Vector3 spin)
+    {
+        if (bodies.Count - standing >= MostThrown)
+        {
+            bodies[standing].Body.Dispose();
+            bodies.RemoveAt(standing);
+        }
+        Add(thing, from, Quaternion.CreateFromYawPitchRoll(0.4f, 0.2f, 0.1f), velocity, spin);
+    }
+
+    /// <summary>Pushes the body a ray meets.</summary>
+    public string Push(DynamicsRayHit hit, Vector3 direction, float speed, float mostImpulse)
+    {
+        foreach ((DynamicsBody body, Thing thing) in bodies)
+        {
+            if (hit.Body != body) continue;
+            engine.Dynamics.ApplyPointImpulse(new(body, hit.Point, direction * MathF.Min(thing.Mass * speed, mostImpulse)));
+            return thing.Name;
+        }
+        return "nothing";
+    }
+
+    public string Name(DynamicsBodyReference body) =>
+        body.Value == 0 ? "ground" : bodies.FirstOrDefault(each => body == each.Body).Thing?.Name ?? "walker";
+
+    /// <summary>Lets the world go on by a step, and gives how many contacts it had.</summary>
+    public uint Step(float seconds)
+    {
+        DynamicsStepAndReadResult result = engine.Dynamics.StepAndRead(
+            new(world, seconds, 1, default, bodies.Select(each => each.Body).ToArray()));
+        Follow(index => result.Bodies.Span[index].Readout.Transform);
+        return result.ContactCount;
+    }
+
+    private void Follow(Func<int, Transform> read)
+    {
+        if (facts.Length != bodies.Count) facts = new AppearanceFact[bodies.Count];
+        for (int index = 0; index < facts.Length; index++)
+        {
+            Transform at = read(index);
+            Thing thing = bodies[index].Thing;
+            (Appearance look, Vector3 size) = thing.Shape switch
+            {
+                DynamicsPartShape.Sphere => (balls[thing.Stuff], new Vector3(2 * thing.Half.X)),
+                DynamicsPartShape.Cylinder => (cylinders[thing.Stuff], new Vector3(thing.Half.X, thing.Half.Y, thing.Half.X)),
+                _ => (boxes[thing.Stuff], 2 * thing.Half),
+            };
+            facts[index] = new(FirstObject + (ulong)index, false, 0, new(at.Translation, at.Rotation, size), look, true, RenderLayer.Scene);
+        }
+    }
+
+    public void Dispose()
+    {
+        Clear();
+        for (int index = kept.Count - 1; index >= 0; index--) kept[index].Dispose();
+    }
+
+    private void Add(Thing thing, Vector3 at, Quaternion turned, Vector3 velocity, Vector3 spin)
+    {
+        DynamicsBodyProperties properties = new(thing.Mass, default, velocity, spin, default, 0, 0.1f, 1, Friction, thing.Bounce,
+            uint.MaxValue, uint.MaxValue, true, false, thing.Half.Y < 0.1f);
+        DynamicsPart part = new(thing.Shape, Vector3.Zero, Quaternion.Identity, thing.Half, thing.Half.Y, thing.Half.X, 0, 0);
+        DynamicsBody body = engine.Dynamics.CreateCompoundBody(new(world, new(at, turned, Vector3.One), new[] { part }, default, properties));
+        engine.Impacts.SetBody(body, (uint)thing.Stuff);
+        bodies.Add((body, thing));
+    }
+
+    private void Clear()
+    {
+        foreach ((DynamicsBody body, _) in bodies) body.Dispose();
+        bodies.Clear();
+    }
+
+    private T Keep<T>(T made) where T : IDisposable
+    {
+        kept.Add(made);
+        return made;
+    }
+
+    /// <summary>A cylinder of radius 1 from -1 to 1 along Y.</summary>
+    private static MeshResourceCreateRequest Cylinder(Material material)
+    {
+        List<Vector3> positions = [], normals = [];
+        List<uint> indices = [];
+        void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 left, Vector3 right)
+        {
+            uint first = (uint)positions.Count;
+            positions.AddRange([a, b, c, d]);
+            normals.AddRange([left, right, right, left]);
+            indices.AddRange([first, first + 2, first + 1, first, first + 3, first + 2]);
+        }
+        for (int side = 0; side < CylinderSides; side++)
+        {
+            Vector3 left = Round(side), right = Round(side + 1), up = Vector3.UnitY;
+            Quad(left - up, right - up, right + up, left + up, left, right);
+            Quad(left + up, right + up, up, up, up, up);
+            Quad(right - up, left - up, -up, -up, -up, -up);
+        }
+        return new(positions.ToArray(), normals.ToArray(), new Vector2[positions.Count], indices.ToArray(),
+            new MeshGroup[] { new(0, 0, (uint)indices.Count) }, new MeshMaterialBinding[] { new(0, material) });
+    }
+
+    private static Vector3 Round(int side)
+    {
+        (float sin, float cos) = MathF.SinCos(side * MathF.Tau / CylinderSides);
+        return new(cos, 0, sin);
+    }
+}

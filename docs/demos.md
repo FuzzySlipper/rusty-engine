@@ -25,6 +25,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `corridor` | voxel bodies breaking and falling, as meshes or volumes | [csharp-voxel-bodies](../fixtures/csharp-voxel-bodies/README.md) |
 | `rockfall` | boulders blown out of a smooth voxel cliff: they fall, crack and settle with its surface | [csharp-rockfall](../fixtures/csharp-rockfall/README.md) |
 | `cubes` | detail in small cubes on textured surfaces, inside and in open country: faces by the million, memory over visits, pieces that break off | [csharp-cube-look](../fixtures/csharp-cube-look/README.md) |
+| `impacts` | things that sound as they hit, scrape and roll, a brick wall that comes down, and the same heard from inside a house | [csharp-impacts](../fixtures/csharp-impacts/README.md) |
 | `smoke` | smoke and heat that keep to rooms, doors and holes, drawn in fog; a wall warm on one half and cold on the other | [csharp-smoke-house](../fixtures/csharp-smoke-house/README.md) |
 | `fire` | fire that spreads: a house that smokes, chars and comes down, a dry field with a front the wind drives, burning trees | [csharp-fire](../fixtures/csharp-fire/README.md) |
 | `soft-ground` | ground that takes marks: a man, a horse and a cart through snow, mud and sand, and snow that fills their marks | [csharp-soft-ground](../fixtures/csharp-soft-ground/README.md) |

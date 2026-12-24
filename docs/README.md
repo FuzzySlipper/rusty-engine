@@ -68,6 +68,8 @@ The root [README](../README.md) is the repository landing page and
   round corners, break what is weaker, and throw bodies, smoke, flames and water.
 - [Ground that takes marks](ground-marks.md): snow, mud, sand and ash that feet,
   wheels and bodies press into, that hold the mark and fill again.
+- [The sound of what touches](impact-sounds.md): things that hit, scrape, roll and
+  come down sound by their material, size and force, with no recorded clip.
 - [Water in places](place-water.md): water that stands, falls and presses
   through a voxel place's rooms and holes, floats bodies and is drawn.
 - [Water fields](water-fields.md): regions of moving column water over a

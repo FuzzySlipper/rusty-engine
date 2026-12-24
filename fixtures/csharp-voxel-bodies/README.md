@@ -7,6 +7,10 @@ in one Dynamics world with an ordinary crate, a drone and the walker. Every way
 the Engine has to draw voxel bodies is behind the same gameplay calls and can be
 changed while pieces fall.
 
+What falls, breaks and scrapes is heard by the material of its cells
+(`Sounds.cs`, [impact sounds](../../docs/impact-sounds.md)); the shots themselves
+are silent.
+
 Start it from the checkout, in a window ([demos](../../docs/demos.md)):
 
 ```sh

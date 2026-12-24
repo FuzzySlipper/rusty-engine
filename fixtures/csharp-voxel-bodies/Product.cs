@@ -63,6 +63,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         crateLook = look.Prop(scene.Props.Single(prop => prop.Name == Corridor.CrateName));
         droneLook = look.Prop(scene.Props.Single(prop => prop.Name == Corridor.DroneName));
         flash = engine.Graphics.CreateLight(Flash(Vector3.Zero, false));
+        Sounds.Set(engine.Impacts, scene);
         (corridor, walker) = Build();
         camera = engine.CameraView.CreateCamera(CameraDescriptor());
         engine.CameraView.SetActiveCamera(camera);
@@ -200,7 +201,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Corridor built = new(engine, scene, cells, look, chips, DrawingChoice.All[drawing]);
         CameraFile entrance = scene.Cameras[0];
         aim = new(float.DegreesToRadians(entrance.Yaw), float.DegreesToRadians(entrance.Pitch));
-        return (built, new Walker(engine.Dynamics, built.World, entrance.Position.Vector()));
+        Walker entering = new(engine.Dynamics, built.World, entrance.Position.Vector());
+        Sounds.Listen(engine.Impacts, built.World, entering.Body, built.Drone);
+        return (built, entering);
     }
 
     /// <summary>What a key press changes at once, whether or not the world steps.</summary>
