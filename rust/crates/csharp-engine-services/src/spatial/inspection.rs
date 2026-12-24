@@ -61,7 +61,7 @@ impl RuntimeSpatialBridge {
                     columns
                         .entry((x, z))
                         .or_default()
-                        .push((y, nav.traversal.is_allowed(cell)));
+                        .push((y, nav.traversal().is_allowed(cell)));
                 }
             }
         }

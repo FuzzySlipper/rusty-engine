@@ -68,7 +68,7 @@ fn compose_content_navigation<'a>(
     let projection = NavProjection::from_walkable_cells(grid, supports.keys().copied());
     Ok(NavigationState {
         source: NavigationSource::HostWalkableCells,
-        traversal: NavTraversalOverlay::empty(),
+        traversal: NavigationRules::default(),
         projection_hash: projection.projection_hash(),
         projection,
         policy: PlanarNavNeighborPolicy {
@@ -132,7 +132,7 @@ fn composed_navigation_view(
             navigation.policy.max_step_cells,
             navigation.grid_origin.map(f64::to_bits),
             navigation.revision,
-            navigation.traversal.clone(),
+            navigation.traversal().clone(),
         ),
         (
             vertical.level_quantum.to_bits(),

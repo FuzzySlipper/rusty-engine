@@ -1551,7 +1551,23 @@ impl RuntimeSpatialBridge {
         )
         .map_err(projection_error)?;
         let navigation_revision = session.navigation_revision;
-        let samples: Box<[_]> = samples.into_iter().map(native_sample).collect();
+        let rules = session
+            .grid(request.grid_id)
+            .map(NavigationState::traversal);
+        let samples: Box<[_]> = (samples.into_iter().map(native_sample))
+            .map(|sample| {
+                let supports = sample.outcome == NativeCollisionNavigationSampleOutcome::Support;
+                let Some(rules) = rules.filter(|_| supports) else {
+                    return sample;
+                };
+                let cell = nav_cell(sample.cell);
+                NativeCollisionNavigationSample {
+                    allowed: rules.is_allowed(cell),
+                    traversal_cost: rules.cost_for(cell),
+                    ..sample
+                }
+            })
+            .collect();
         let result = NativeCollisionNavigationColumnResult {
             samples: samples.as_ptr(),
             samples_len: samples.len(),

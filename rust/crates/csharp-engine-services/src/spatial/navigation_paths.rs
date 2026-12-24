@@ -85,7 +85,7 @@ impl RuntimeSpatialBridge {
             || {
                 find_weighted_path_with_policy(
                     &navigation.projection,
-                    &navigation.traversal,
+                    navigation.traversal(),
                     query,
                     navigation.policy,
                 )
@@ -93,7 +93,7 @@ impl RuntimeSpatialBridge {
             |edges| {
                 find_weighted_path_with_edge_admission(
                     &navigation.projection,
-                    &navigation.traversal,
+                    navigation.traversal(),
                     edges,
                     navigation.components.as_ref(),
                     query,
@@ -413,7 +413,7 @@ pub(super) fn evaluate_navigation_step_facts(
         || {
             find_path_with_traversal_policy(
                 &navigation.projection,
-                &navigation.traversal,
+                navigation.traversal(),
                 query,
                 navigation.policy,
             )
@@ -421,7 +421,7 @@ pub(super) fn evaluate_navigation_step_facts(
         |edges| {
             find_path_with_traversal_and_edge_admission(
                 &navigation.projection,
-                &navigation.traversal,
+                navigation.traversal(),
                 edges,
                 navigation.components.as_ref(),
                 query,

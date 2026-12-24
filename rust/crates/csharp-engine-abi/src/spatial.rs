@@ -889,8 +889,9 @@ pub struct NativeNavigationTraversalCell {
     pub traversal_cost: u64,
 }
 
-/// Replaces the retained traversal overlay for the session's existing planar
-/// navigation projection. The records are borrowed only for this call.
+/// Replaces the rules for cells of a planar grid as it is laid now: whichever
+/// is laid under its id after it begins without any. What is to outlast that is
+/// an area. The records are borrowed only for this call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeNavigationTraversalReplaceRequest {
@@ -913,6 +914,42 @@ pub struct NativeNavigationTraversalReplaceReceipt {
 pub struct NativeNavigationTraversalClearRequest {
     pub session: NativeSpatialSessionHandle,
     /// The grid to read; 0 is the one published last.
+    pub grid_id: u64,
+}
+
+/// A box in the session's frame that is closed or dear to walk in: a door that
+/// is shut, a square under fire. It takes every column it reaches into, however
+/// thin it is, where feet stand between its bottom and its top; one it only
+/// touches, by less than a centimetre, it leaves.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeNavigationArea {
+    /// The product's own number, to change it or take it away by.
+    pub id: u64,
+    pub min: NativeVec3,
+    pub max: NativeVec3,
+    /// Whether ways lead through it.
+    pub allowed: bool,
+    /// What a cell in it counts for, against 1 for any other.
+    pub traversal_cost: u64,
+}
+
+/// Sets areas of a planar grid, and takes others away. They belong to the
+/// grid's id: they count at once on the grid that is there and on each one laid
+/// under that id later, deferred or not, until they are taken away or
+/// `ClearNavigation` drops the grid, and they go along when the world's origin
+/// moves. Where areas and listed cells meet, closed wins and else the highest
+/// cost.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeNavigationAreasRequest {
+    pub session: NativeSpatialSessionHandle,
+    pub areas: *const NativeNavigationArea,
+    pub areas_len: usize,
+    pub removed: *const u64,
+    pub removed_len: usize,
+    /// The grid they lie on, which need not be there yet; 0 is the one
+    /// published last.
     pub grid_id: u64,
 }
 
@@ -1110,6 +1147,10 @@ pub struct NativeCollisionNavigationSample {
     pub overlap_chunk_y: i64,
     pub overlap_chunk_z: i64,
     pub overlap_point: NativeVec3,
+    /// For `Support`: whether ways lead over the cell now, and what it counts
+    /// for, by the cells listed and the areas set.
+    pub allowed: bool,
+    pub traversal_cost: u64,
 }
 
 /// One X/Z column of the session's collision-derived navigation, derived

@@ -416,6 +416,11 @@ pub type NativeClearNavigationTraversal = unsafe extern "C" fn(
     *mut NativeNavigationTraversalReplaceReceipt,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetNavigationAreas = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeNavigationAreasRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReplaceVolumetricNavigationTraversal = unsafe extern "C" fn(
     *mut c_void,
     *const NativeNavigationVolumetricTraversalReplaceRequest,
@@ -1870,6 +1875,7 @@ pub struct NativeSpatialApi {
     pub explain_collision_navigation_edge: NativeExplainCollisionNavigationEdge,
     pub replace_navigation_traversal: NativeReplaceNavigationTraversal,
     pub clear_navigation_traversal: NativeClearNavigationTraversal,
+    pub set_navigation_areas: NativeSetNavigationAreas,
     pub replace_volumetric_navigation_traversal: NativeReplaceVolumetricNavigationTraversal,
     pub clear_volumetric_navigation_traversal: NativeClearVolumetricNavigationTraversal,
     pub read_navigation_projection: NativeReadNavigationProjection,

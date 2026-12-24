@@ -5,6 +5,7 @@ use crate::ground::{Air, Ground, Leap, NONE};
 use crate::near::{Squares, Stood};
 use crate::passage::Passages;
 use crate::steer::{self, Near, Walls};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// Runs `work` for every number below a count, on threads if it has any.
@@ -116,6 +117,19 @@ pub enum Goal {
     Follow { whom: u64, back: f32, right: f32 },
     /// Goes where the danger has at least so many metres to come.
     Flee { from: Danger, distance: f32 },
+    /// Goes to whichever of the points with a number has the shortest way.
+    Nearest { of: u64, within: f32 },
+}
+
+/// What it is like where a body is.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Feeling {
+    /// Grams in a cubic metre of the air it breathes.
+    pub smoke: f32,
+    /// Watts of light and heat on a square metre of it.
+    pub glare: f32,
+    /// Metres of water over its feet.
+    pub water: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -130,6 +144,8 @@ pub enum State {
     NoWay,
     /// Drops or jumps, and is in the air.
     Leaps,
+    /// In water too deep to walk in. The crowd leaves it where it is.
+    Afloat,
 }
 
 /// One in the air.
@@ -350,6 +366,10 @@ struct Walker {
     trail: Option<Box<Trail>>,
     flies: Option<Flies>,
     aim: Option<Aim>,
+    feels: Feeling,
+    afloat: bool,
+    /// Put somewhere, and not yet on the ground there: it may be in water.
+    put: bool,
 }
 
 /// What reading a walker gives.
@@ -370,6 +390,7 @@ pub struct Reading {
     pub left: f32,
     /// How far it turns its shoulders to come through, 0 to 1.
     pub sideways: f32,
+    pub feels: Feeling,
 }
 
 /// Who thinks how often.
@@ -390,6 +411,7 @@ pub struct Tally {
     pub waiting: u32,
     pub no_way: u32,
     pub leaping: u32,
+    pub afloat: u32,
     /// Those who thought in the last step.
     pub thought: u32,
     pub fields: u32,
@@ -398,16 +420,26 @@ pub struct Tally {
     pub cells: u32,
 }
 
+/// Where a field leads.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Cell(u32),
+    /// Any of the points with a number.
+    Any(u64),
+}
+
 struct Shared {
     id: u32,
     ground: u64,
-    goal: u32,
+    goal: End,
     /// For those who take drops and jumps.
     leaps: bool,
     field: Field,
     /// Its successor, while the ground or the queues have changed.
     next: Option<Field>,
     stale: bool,
+    /// Costs changed once more while its successor grew.
+    again: bool,
     used: u64,
     wanted: Vec<u32>,
 }
@@ -440,14 +472,28 @@ struct Floor {
 #[derive(Debug, Clone)]
 pub struct Plan {
     ground: Arc<Ground>,
-    passages: Passages,
+    /// None where they are those the crowd has.
+    passages: Option<Passages>,
 }
 
 impl Plan {
     pub fn new(ground: Ground) -> Self {
         Self {
-            passages: Passages::new(&ground),
+            passages: Some(Passages::new(&ground)),
             ground: Arc::new(ground),
+        }
+    }
+
+    /// The ground a crowd has, with what a metre over each cell costs now. It
+    /// is only for that crowd, and until it is given another ground.
+    pub fn with_costs(mut ground: Ground, cost: Vec<f32>) -> Self {
+        if ground.set_costs(cost) {
+            Self::new(ground)
+        } else {
+            Self {
+                ground: Arc::new(ground),
+                passages: None,
+            }
         }
     }
 
@@ -455,7 +501,9 @@ impl Plan {
     pub fn shift(&mut self, by: [f32; 3]) {
         let ground = Arc::make_mut(&mut self.ground);
         ground.set_origin(moved(ground.origin(), by));
-        self.passages.shift([by[0], by[2]]);
+        if let Some(passages) = &mut self.passages {
+            passages.shift([by[0], by[2]]);
+        }
     }
 
     pub fn ground(&self) -> &Ground {
@@ -470,12 +518,36 @@ fn moved(at: [f32; 3], by: [f32; 3]) -> [f32; 3] {
 #[derive(Clone, Copy, PartialEq)]
 enum Ask {
     Nothing,
-    /// A field to a cell.
-    Field(u32),
+    /// A field to an end.
+    Field(End),
     /// A field to grow as far as where the walker stands.
     Grow(u32),
     /// From a danger, that may leap or not, in a cell, with metres to safety.
     Flight(Key, bool, u32, f32),
+}
+
+/// Where a way leads: to a point, or to any of those with a number, of which
+/// it is the first.
+#[derive(Clone, Copy)]
+struct Toward {
+    point: [f32; 3],
+    any: Option<u64>,
+}
+
+impl From<[f32; 3]> for Toward {
+    fn from(point: [f32; 3]) -> Self {
+        Self { point, any: None }
+    }
+}
+
+/// The cells a field to an end grows from.
+fn seeds(end: End, points: &BTreeMap<u64, Vec<[f32; 3]>>, ground: &Ground) -> Vec<(u32, f32)> {
+    match end {
+        End::Cell(cell) => vec![(cell, 0.0)],
+        End::Any(of) => (points.get(&of).into_iter().flatten())
+            .filter_map(|point| Some((ground.nearest(*point, 2.0, 2.0)?, 0.0)))
+            .collect(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -522,6 +594,11 @@ pub struct Crowd {
     next_field: u32,
     clock: u64,
     focus: Focus,
+    points: BTreeMap<u64, Vec<[f32; 3]>>,
+    /// Metres of water from which a body no longer walks; none as long as
+    /// nobody has felt anything.
+    wades: Option<f32>,
+    felt: Vec<Feeling>,
     squares: Squares,
     /// Those longer than wide, and who of them stands where.
     long: Vec<u32>,
@@ -662,6 +739,12 @@ const REACHED: f32 = 0.3;
 const LOOKS: u64 = 12;
 /// Seconds one waits above for the place where it lands to be free.
 const LETS_LAND: f32 = 2.0;
+/// Metres to one of several points at which one goes to that one.
+const CLOSE: f32 = 4.0;
+/// How much slower one is in water in which one only just walks.
+const WADES: f32 = 0.5;
+/// The part of that depth at which one finds the ground again.
+const SHALLOWS: f32 = 0.8;
 /// The most round pieces a long body is gone round as.
 const PIECES: usize = 5;
 
@@ -682,6 +765,10 @@ impl Crowd {
     /// changed, ways are followed on until new ones are found.
     pub fn set_ground(&mut self, id: u64, plan: Plan) {
         let Plan { ground, passages } = plan;
+        let Some(passages) = passages else {
+            self.reprice(id, ground);
+            return;
+        };
         let same = match self.floors.iter_mut().find(|floor| floor.id == id) {
             Some(floor) => {
                 let same = floor.ground.cells() == ground.cells();
@@ -705,6 +792,7 @@ impl Crowd {
         if same {
             for field in self.fields.iter_mut().filter(|field| field.ground == id) {
                 field.stale = true;
+                field.again = false;
                 field.next = None;
             }
         } else {
@@ -717,6 +805,21 @@ impl Crowd {
                 self.walkers[index].fresh = true;
                 self.walkers[index].pass = None;
             }
+        }
+    }
+
+    /// The same cells open, at other costs: nobody has to look where he is, and
+    /// a way that is being found goes on.
+    fn reprice(&mut self, id: u64, ground: Arc<Ground>) {
+        let Some(floor) = self.floors.iter_mut().find(|floor| floor.id == id) else {
+            return;
+        };
+        floor.ground = ground;
+        self.escapes.retain(|escape| escape.ground != id);
+        for field in self.fields.iter_mut().filter(|field| field.ground == id) {
+            field.stale = true;
+            field.next.take_if(|next| !next.bears(&floor.ground));
+            field.again = field.next.is_some();
         }
     }
 
@@ -735,6 +838,72 @@ impl Crowd {
         self.focus = focus;
     }
 
+    /// The points of a number, for [`Goal::Nearest`]; without any it is gone.
+    pub fn set_points(&mut self, id: u64, points: Vec<[f32; 3]>) {
+        if self.points.get(&id).map_or(&[][..], |had| had) == points {
+            return;
+        }
+        if points.is_empty() {
+            self.points.remove(&id);
+        } else {
+            self.points.insert(id, points);
+        }
+        self.fields.retain(|shared| shared.goal != End::Any(id));
+        for walker in &mut self.walkers {
+            if matches!(walker.goal, Goal::Nearest { of, .. } if of == id) {
+                walker.fresh = true;
+                walker.close = 0.0;
+            }
+        }
+    }
+
+    /// Has everybody feel what it is like where they are: `feel` says it for
+    /// feet at a point and a body of so many metres. Who stands in more than
+    /// `wades` metres of water is afloat until there is clearly less.
+    pub fn feel(
+        &mut self,
+        wades: f32,
+        threads: &dyn Threads,
+        feel: &(dyn Fn([f32; 3], f32) -> Feeling + Sync),
+    ) {
+        self.wades = Some(wades);
+        let mut felt = std::mem::take(&mut self.felt);
+        felt.clear();
+        felt.resize(self.walkers.len(), Feeling::default());
+        spread(threads, &mut felt, |index, felt| {
+            let walker = &self.walkers[index];
+            *felt = feel(walker.at, walker.body.height);
+        });
+        for (index, felt) in felt.iter().enumerate() {
+            let walker = &mut self.walkers[index];
+            walker.feels = *felt;
+            let put = std::mem::take(&mut walker.put);
+            let walks = walker.body.mover != Mover::Product && walker.flies.is_none();
+            let least = if walker.afloat {
+                wades * SHALLOWS
+            } else {
+                wades
+            };
+            let deep = walks && felt.water > least;
+            if deep && !walker.afloat {
+                walker.afloat = true;
+                walker.since = 0.0;
+                walker.velocity = [0.0; 2];
+                walker.wanted = [0.0; 2];
+                walker.held = 0.0;
+                walker.pass = None;
+                walker.leaves = None;
+                walker.inside = false;
+                walker.trail = None;
+            } else if put && !deep || walker.afloat && !deep {
+                walker.afloat = false;
+                walker.fresh = true;
+                self.locate(index);
+            }
+        }
+        self.felt = felt;
+    }
+
     /// The grounds bodies walk on.
     pub fn grounds(&self) -> impl Iterator<Item = u64> + '_ {
         let mut grounds: Vec<u64> = self
@@ -748,8 +917,8 @@ impl Crowd {
     }
 
     /// The ground a number stands for now.
-    pub fn ground(&self, id: u64) -> Option<&Ground> {
-        self.floor(id).map(|floor| &*floor.ground)
+    pub fn ground(&self, id: u64) -> Option<&Arc<Ground>> {
+        self.floor(id).map(|floor| &floor.ground)
     }
 
     /// Moves everybody and every ground by a vector: positions are measured
@@ -786,7 +955,8 @@ impl Crowd {
                 flies.to = moved(flies.to);
             }
         }
-        for point in &mut self.focus.points {
+        let points = self.points.values_mut().flatten();
+        for point in points.chain(&mut self.focus.points) {
             *point = moved(*point);
         }
     }
@@ -842,9 +1012,12 @@ impl Crowd {
                         trail: None,
                         flies: None,
                         aim: None,
+                        feels: Feeling::default(),
+                        afloat: false,
+                        put: false,
                     },
                 );
-                self.locate(index);
+                self.put(index);
             }
         }
     }
@@ -876,7 +1049,17 @@ impl Crowd {
             walker.fresh = true;
             walker.flies = None;
         }
-        self.locate(index);
+        self.put(index);
+    }
+
+    /// Finds where a body stands that was put somewhere: at once, or once it is
+    /// known whether that is in water.
+    fn put(&mut self, index: usize) {
+        if self.wades.is_some() && self.walkers[index].body.mover != Mover::Product {
+            self.walkers[index].put = true;
+        } else {
+            self.locate(index);
+        }
     }
 
     pub fn set_goal(&mut self, id: u64, goal: Goal) {
@@ -908,7 +1091,7 @@ impl Crowd {
             let ground = &floor.ground;
             ground.nearest(walker.at, 3.0, walker.body.height.max(1.0))
         });
-        let moves = walker.body.mover == Mover::Crowd && walker.flies.is_none();
+        let moves = walker.body.mover == Mover::Crowd && walker.flies.is_none() && !walker.afloat;
         let floor = self.floor(walker.body.ground);
         let at = match (cell, floor) {
             (Some(cell), Some(floor)) if moves => {
@@ -949,18 +1132,22 @@ impl Crowd {
             yaw: walker.yaw,
             state: if walker.flies.is_some() {
                 State::Leaps
+            } else if walker.afloat {
+                State::Afloat
             } else {
                 walker.state
             },
             held: walker.held,
             left: walker.left,
             sideways: walker.slim,
+            feels: walker.feels,
         })
     }
 
     pub fn tally(&self) -> Tally {
         let of = |state: State| {
-            let on_foot = self.walkers.iter().filter(|walker| walker.flies.is_none());
+            let on_foot =
+                (self.walkers.iter()).filter(|walker| walker.flies.is_none() && !walker.afloat);
             on_foot.filter(|walker| walker.state == state).count() as u32
         };
         Tally {
@@ -968,6 +1155,7 @@ impl Crowd {
             walking: of(State::Walks),
             waiting: of(State::Waits),
             no_way: of(State::NoWay),
+            afloat: self.walkers.iter().filter(|walker| walker.afloat).count() as u32,
             leaping: self
                 .walkers
                 .iter()
@@ -1139,6 +1327,7 @@ impl Crowd {
         let walker = &self.walkers[index];
         walker.body.mover != Mover::Product
             && walker.flies.is_none()
+            && !walker.afloat
             && (walker.fresh || (self.clock + index as u64).is_multiple_of(self.every(walker)))
     }
 
@@ -1158,7 +1347,7 @@ impl Crowd {
             return thought;
         }
         let at = flat(walker.at);
-        let speed = walker.body.speed;
+        let speed = self.pace(walker);
         let mut top = speed;
         match walker.goal {
             Goal::Stand => {
@@ -1169,26 +1358,42 @@ impl Crowd {
                     0.15
                 };
                 if back > near {
-                    self.route(floor, walker, walker.spot, speed * 0.7, &mut thought);
+                    self.route(floor, walker, walker.spot.into(), speed * 0.7, &mut thought);
                 } else {
                     thought.state = State::Stands;
                     thought.left = 0.0;
                 }
             }
-            Goal::Go { to, within, yaw } => {
-                let far = apart(flat(to), at);
-                let level = (to[1] - walker.at[1]).abs() < walker.body.height.max(1.0);
-                let there = walker.state == State::Stands && far <= within + 0.6;
-                // Who has tried for a while is as near as he gets.
-                let near = far <= within + ((walker.close - 1.5) * 0.4).clamp(0.0, 1.5);
-                if level && (near || there || self.crowded(index, to)) {
-                    thought.state = State::Stands;
-                    thought.left = far;
-                    thought.face = yaw;
-                } else {
-                    let pace = speed.min((far - within * 0.5).max(0.2) * 2.5);
-                    self.route(floor, walker, to, pace, &mut thought);
+            Goal::Nearest { of, within } => {
+                let points = self.points.get(&of).map_or(&[][..], |points| points);
+                let far = |point: &[f32; 3]| apart(flat(*point), at);
+                let level = |point: &&[f32; 3]| (point[1] - walker.at[1]).abs() < 1.0;
+                let near = points.iter().filter(level);
+                let near = near.min_by(|one, other| far(one).total_cmp(&far(other)));
+                // Straight there where that costs no more than elsewhere.
+                let sees = |point: &&[f32; 3]| {
+                    let ground = &floor.ground;
+                    let near = far(point) < within + 1.0;
+                    let cheap = |cell: u32| near || ground.cost(cell) <= 1.0;
+                    (near || far(point) < CLOSE)
+                        && ground.line(walker.cell, at, flat(**point), cheap).is_some()
+                };
+                match (near.filter(sees), points.first()) {
+                    (Some(point), _) => {
+                        self.arrive(floor, index, *point, within, None, &mut thought);
+                    }
+                    (None, Some(first)) => {
+                        let to = Toward {
+                            point: *first,
+                            any: Some(of),
+                        };
+                        self.route(floor, walker, to, speed, &mut thought);
+                    }
+                    (None, None) => thought.state = State::NoWay,
                 }
+            }
+            Goal::Go { to, within, yaw } => {
+                self.arrive(floor, index, to, within, yaw, &mut thought);
             }
             Goal::Follow { whom, back, right } => {
                 if let Some((slot, way, going)) = self.slot(floor, whom, back, right) {
@@ -1223,7 +1428,7 @@ impl Crowd {
                         let point = [slot[0], walker.at[1], slot[1]];
                         let leader = self.find(whom).map(|index| self.walkers[index].at[1]);
                         let point = [point[0], leader.unwrap_or(point[1]), point[2]];
-                        self.route(floor, walker, point, top, &mut thought);
+                        self.route(floor, walker, point.into(), top, &mut thought);
                     }
                 } else {
                     thought.state = State::NoWay;
@@ -1239,14 +1444,48 @@ impl Crowd {
         thought
     }
 
+    /// Metres a second it walks where it is: in water it wades.
+    fn pace(&self, walker: &Walker) -> f32 {
+        let deep = walker.feels.water / self.wades.unwrap_or(f32::INFINITY).max(0.01);
+        walker.body.speed * (1.0 - WADES * deep.clamp(0.0, 1.0))
+    }
+
+    /// Goes to a point, and stands there once it is near enough.
+    fn arrive(
+        &self,
+        floor: &Floor,
+        index: usize,
+        to: [f32; 3],
+        within: f32,
+        yaw: Option<f32>,
+        thought: &mut Thought,
+    ) {
+        let walker = &self.walkers[index];
+        let far = apart(flat(to), flat(walker.at));
+        let level = (to[1] - walker.at[1]).abs() < walker.body.height.max(1.0);
+        let there = walker.state == State::Stands && far <= within + 0.6;
+        // Who has tried for a while is as near as he gets.
+        let near = far <= within + ((walker.close - 1.5) * 0.4).clamp(0.0, 1.5);
+        if level && (near || there || self.crowded(index, to)) {
+            thought.state = State::Stands;
+            thought.left = far;
+            thought.face = yaw;
+        } else {
+            let pace = self.pace(walker).min((far - within * 0.5).max(0.2) * 2.5);
+            self.route(floor, walker, to.into(), pace, thought);
+        }
+    }
+
     /// Whether the way ends at somebody who has arrived at the same point.
     fn crowded(&self, index: usize, to: [f32; 3]) -> bool {
         let walker = &self.walkers[index];
         let mut crowded = false;
         self.squares.around(flat(walker.at), 1.0, |stood| {
             let other = &self.walkers[stood.who as usize];
-            let Goal::Go { to: theirs, .. } = other.goal else {
-                return;
+            let theirs = match other.goal {
+                Goal::Go { to, .. } => to,
+                Goal::Nearest { .. } if other.goal == walker.goal => to,
+                _ => return,
             };
             crowded |= stood.who as usize != index
                 && other.state == State::Stands
@@ -1288,17 +1527,18 @@ impl Crowd {
         Some((point, way, if going < 0.05 { 0.0 } else { going }))
     }
 
-    /// Wants to go along the way to a point.
+    /// Wants to go along the way to a point, or to the nearest of several.
     fn route(
         &self,
         floor: &Floor,
         walker: &Walker,
-        to: [f32; 3],
+        toward: Toward,
         speed: f32,
         thought: &mut Thought,
     ) {
         let (ground, passages) = (&*floor.ground, &floor.passages);
         let at = flat(walker.at);
+        let to = toward.point;
         thought.state = State::Walks;
         if let Some(aim) = self.aims(walker, to) {
             thought.field = aim.field;
@@ -1311,31 +1551,34 @@ impl Crowd {
             return;
         }
         thought.aim = None;
-        let Some(goal) = ground.nearest(to, 2.0, 2.0) else {
-            thought.state = State::NoWay;
-            return;
-        };
         let leaps = walker.body.leaps;
-        if !ground.joined(walker.cell, goal, leaps) {
-            thought.state = State::NoWay;
-            return;
-        }
-        let end = ground.within(goal, flat(to));
-        let far = apart(at, end);
-        // Straight there, if nothing is in the way.
         let mut door = Door::none(walker.cell);
+        let (mut end, mut far, mut goal) = (at, 0.0, End::Any(toward.any.unwrap_or(0)));
+        let (mut seen, mut straight) = (None, false);
+        if toward.any.is_none() {
+            let cell = ground.nearest(to, 2.0, 2.0);
+            let Some(cell) = cell.filter(|cell| ground.joined(walker.cell, *cell, leaps)) else {
+                thought.state = State::NoWay;
+                return;
+            };
+            goal = End::Cell(cell);
+            end = ground.within(cell, flat(to));
+            far = apart(at, end);
+            // Straight there, if nothing is in the way.
+            let mut look = || {
+                ground.line(walker.cell, at, end, |cell| {
+                    door.meet(ground, passages, cell, at);
+                    !(ground.cost(cell) > 1.0
+                        || passages
+                            .of(cell)
+                            .is_some_and(|passage| passages.dear(passage)))
+                })
+            };
+            seen = if far < 40.0 { look() } else { None };
+            straight = seen == Some(cell);
+        }
         let mut toward = None;
-        let mut look = || {
-            ground.line(walker.cell, at, end, |cell| {
-                door.meet(ground, passages, cell, at);
-                !(ground.cost(cell) > 1.0
-                    || passages
-                        .of(cell)
-                        .is_some_and(|passage| passages.dear(passage)))
-            })
-        };
-        let seen = if far < 40.0 { look() } else { None };
-        if seen == Some(goal) {
+        if straight {
             thought.left = far;
             thought.field = NONE;
             if let Some((way, _)) = unit([end[0] - at[0], end[1] - at[1]]) {
@@ -1346,9 +1589,14 @@ impl Crowd {
                 // The cells of another ground are not this one's.
                 shared.ground == floor.id
                     && shared.leaps == leaps
-                    && ground.joined(shared.goal, goal, false)
-                    && apart(flat(ground.middle(shared.goal)), end)
-                        <= (far * 0.2).max(ground.size() * 0.75)
+                    && match (shared.goal, goal) {
+                        (End::Cell(theirs), End::Cell(goal)) => {
+                            ground.joined(theirs, goal, false)
+                                && apart(flat(ground.middle(theirs)), end)
+                                    <= (far * 0.2).max(ground.size() * 0.75)
+                        }
+                        (theirs, goal) => theirs == goal,
+                    }
             };
             let own = self.field(thought.field);
             let shared = match own.filter(fits).or_else(|| self.fields.iter().find(fits)) {
@@ -1613,7 +1861,7 @@ impl Crowd {
             return;
         }
         thought.left = safe - far;
-        let speed = walker.body.speed;
+        let speed = self.pace(walker);
         let straight = |thought: &mut Thought| {
             let way = unit([at[0] - danger[0], at[1] - danger[2]]);
             thought.ahead = way.map_or(walker.ahead, |way| way.0);
@@ -1906,9 +2154,14 @@ impl Crowd {
                         ground,
                         goal,
                         leaps,
-                        field: Field::new(&floor.ground, &[(goal, 0.0)], leaps),
+                        field: Field::new(
+                            &floor.ground,
+                            &seeds(goal, &self.points, &floor.ground),
+                            leaps,
+                        ),
                         next: None,
                         stale: false,
+                        again: false,
                         used: clock,
                         wanted: vec![walker.cell],
                     });
@@ -1983,7 +2236,7 @@ impl Crowd {
         }
         self.escapes.retain(|escape| escape.used + KEPT > clock);
         // The longest waiting first, a few each step.
-        let floors = &self.floors;
+        let (floors, points) = (&self.floors, &self.points);
         let mut growing: Vec<(&mut Shared, usize)> = self
             .fields
             .iter_mut()
@@ -2003,13 +2256,12 @@ impl Crowd {
             if shared.stale {
                 let reach = shared.field.reach(ground);
                 let (goal, leaps) = (shared.goal, shared.leaps);
-                let next = shared
-                    .next
-                    .get_or_insert_with(|| Field::new(ground, &[(goal, 0.0)], leaps));
+                let next = (shared.next)
+                    .get_or_insert_with(|| Field::new(ground, &seeds(goal, points, ground), leaps));
                 *over += next.grow(ground, passages, &[], reach, GROWTH);
                 if next.reach(ground) >= reach || next.done() {
                     shared.field = shared.next.take().expect("just grown");
-                    shared.stale = false;
+                    shared.stale = std::mem::take(&mut shared.again);
                 }
             } else {
                 *over += shared
@@ -2045,7 +2297,8 @@ impl Crowd {
                 weight: walker.body.weight.max(1e-3),
                 fixed: walker.body.mover != Mover::Crowd
                     || walker.cell == NONE
-                    || walker.flies.is_some(),
+                    || walker.flies.is_some()
+                    || walker.afloat,
                 alone: walker.flies.is_some() || self.every(walker) == 8,
             };
             if stand.fixed {
@@ -2207,6 +2460,7 @@ impl Crowd {
             for walker in &mut self.walkers {
                 if walker.body.ground != floor.id
                     || walker.flies.is_some()
+                    || walker.afloat
                     || walker.body.mover == Mover::Product
                     || matches!(walker.state, State::Stands | State::NoWay)
                 {
@@ -2250,6 +2504,7 @@ impl Crowd {
                     .filter(|shared| shared.ground == floor.id)
                 {
                     shared.stale = true;
+                    shared.again = false;
                     shared.next = None;
                 }
             }
@@ -2414,7 +2669,7 @@ impl Walker {
             }
             self.cell = stand.cell;
         }
-        if self.body.mover == Mover::Product {
+        if self.body.mover == Mover::Product || self.afloat {
             return;
         }
         let walks = self.state == State::Walks && self.left > 0.3;

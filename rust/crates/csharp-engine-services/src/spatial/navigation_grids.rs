@@ -89,7 +89,7 @@ impl GridFinish {
                 components: Some(components),
                 agent_height_voxels: 0,
                 require_solid_floor: true,
-                traversal: NavTraversalOverlay::empty(),
+                traversal: NavigationRules::default(),
                 volumetric_traversal: VolumetricNavTraversalOverlay::empty(),
                 vertical_mapping: Some(vertical_mapping),
                 revision: 0,
@@ -140,9 +140,10 @@ impl SpatialSession {
     /// Publishes a grid under its id as the latest, over the one there.
     pub(super) fn publish(
         &mut self,
-        navigation: NavigationState,
+        mut navigation: NavigationState,
         cache: Option<CollisionNavigationCache>,
     ) -> Option<NavigationGrid> {
+        self.lay_areas(&mut navigation);
         let grid_id = navigation.grid_id();
         self.latest_grid = Some(grid_id);
         self.grids
@@ -194,7 +195,7 @@ impl SpatialSession {
     }
 
     /// The id a request names; 0 is the grid published last.
-    fn named(&self, grid_id: u64) -> u64 {
+    pub(super) fn named(&self, grid_id: u64) -> u64 {
         match (grid_id, self.latest_grid) {
             (0, Some(latest)) => latest,
             _ => grid_id,
@@ -321,6 +322,7 @@ impl SpatialSession {
             self.content = SpatialContentComposition::default();
         }
         self.grids.remove(&grid_id);
+        self.navigation_areas.remove(&grid_id);
         if self.latest_grid == Some(grid_id) {
             self.latest_grid = self.grids.last_key_value().map(|(id, _)| *id);
         }
@@ -374,7 +376,8 @@ pub(super) struct NavigationState {
     pub(super) components: Option<NavComponents>,
     pub(super) agent_height_voxels: u32,
     pub(super) require_solid_floor: bool,
-    pub(super) traversal: NavTraversalOverlay,
+    /// Read through [`NavigationState::traversal`].
+    pub(super) traversal: NavigationRules,
     pub(super) volumetric_traversal: VolumetricNavTraversalOverlay,
     pub(super) vertical_mapping: Option<NavigationVerticalMapping>,
     pub(super) revision: u64,
@@ -468,6 +471,21 @@ impl NavigationVerticalMapping {
             columns_by_centre,
             columns,
         }
+    }
+
+    /// The cells looked up in a box of columns, and the heights they are
+    /// stood on at.
+    pub(super) fn supports_in(
+        &self,
+        low: [i64; 2],
+        high: [i64; 2],
+    ) -> impl Iterator<Item = (VoxelCoord, f64)> + '_ {
+        let ends = [self.columns.first(), self.columns.last()];
+        let ends = ends.map(|end| end.map_or(0, |(column, _)| column[0]));
+        (low[0].max(ends[0])..=high[0].min(ends[1])).flat_map(move |x| {
+            let cells = self.column_cells(x, low[1]..=high[1]);
+            cells.filter_map(|cell| Some((cell, *self.support_heights.get(&cell)?)))
+        })
     }
 
     /// The cells looked up in column `x` at rows `z`.
@@ -744,7 +762,6 @@ impl RuntimeSpatialBridge {
             })?,
             diagonal: false,
         };
-        let traversal = NavTraversalOverlay::empty();
         let session = self.session_mut(request.session)?;
         session.navigation_revision += 1;
         let navigation_revision = session.navigation_revision;
@@ -762,7 +779,7 @@ impl RuntimeSpatialBridge {
             components: None,
             agent_height_voxels: 0,
             require_solid_floor: false,
-            traversal,
+            traversal: NavigationRules::default(),
             volumetric_traversal: VolumetricNavTraversalOverlay::empty(),
             vertical_mapping: None,
             revision: navigation_revision,
@@ -811,7 +828,6 @@ impl RuntimeSpatialBridge {
         .map_err(|error| {
             CsharpEngineServicesError::new("CSHARP_NAVIGATION_CONFIG", error.label())
         })?;
-        let traversal = NavTraversalOverlay::empty();
         let session = self.session_mut(request.session)?;
         session.navigation_revision += 1;
         let navigation_revision = session.navigation_revision;
@@ -832,7 +848,7 @@ impl RuntimeSpatialBridge {
             components: None,
             agent_height_voxels: request.agent_height_voxels,
             require_solid_floor: request.require_solid_floor,
-            traversal,
+            traversal: NavigationRules::default(),
             volumetric_traversal: VolumetricNavTraversalOverlay::empty(),
             vertical_mapping: None,
             revision: navigation_revision,
@@ -1112,10 +1128,10 @@ impl RuntimeSpatialBridge {
                 "navigation projection is unavailable",
             )
         })?;
-        navigation.traversal = traversal;
+        navigation.traversal.set_rows(traversal);
         navigation.revision = navigation_revision;
         let receipt = NativeNavigationTraversalReplaceReceipt {
-            traversal_cell_count: navigation.traversal.len() as u64,
+            traversal_cell_count: navigation.traversal.rows().len() as u64,
             navigation_revision,
         };
         session.navigation_revision = navigation_revision;
@@ -1135,7 +1151,7 @@ impl RuntimeSpatialBridge {
                 "navigation projection is unavailable",
             )
         })?;
-        navigation.traversal = NavTraversalOverlay::empty();
+        navigation.traversal.set_rows(NavTraversalOverlay::empty());
         navigation.revision = navigation_revision;
         let receipt = NativeNavigationTraversalReplaceReceipt {
             traversal_cell_count: 0,
@@ -1272,7 +1288,7 @@ impl RuntimeSpatialBridge {
             agent_height_voxels: navigation.agent_height_voxels,
             require_solid_floor: navigation.require_solid_floor,
             max_step_cells: u32::from(navigation.policy.max_step_cells),
-            traversal_cell_count: navigation.traversal.len() as u64,
+            traversal_cell_count: navigation.traversal.rows().len() as u64,
         })
     }
 
@@ -1288,6 +1304,7 @@ impl RuntimeSpatialBridge {
             return Ok(());
         }
         session.grids.clear();
+        session.navigation_areas.clear();
         session.latest_grid = None;
         session.derivations.clear();
         session.refused_derivations.clear();

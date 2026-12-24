@@ -13,6 +13,7 @@ mod composition;
 mod content;
 mod content_source;
 mod crowd;
+mod crowd_dangers;
 mod diagnostics;
 mod dynamics;
 mod fire;

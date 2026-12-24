@@ -60,6 +60,7 @@ A **goal** stays until another is set:
 | --- | --- |
 | `Stand` | Stays, steps aside for who cannot get by, and comes back. |
 | `Go`, `GoAndFace` | Goes to a point, or as near as those who were first leave room. |
+| `GoToNearest` | Goes to whichever of several points, set with `SetPoints`, has the shortest way by what ways cost now, and changes its mind on the way when that is another: the way out that does not burn. |
 | `Follow` | Keeps a place so far behind and beside another, along the way that one went. Rows and files of these are a company. They draw in where the way is narrow. |
 | `Flee` | Goes where another body, or a point, has at least so many metres to come, past the danger if it must rather than into a corner. A body it flees comes over drops and jumps only if it has `Leaps` itself, so who has them gets away from who has not. |
 
@@ -71,12 +72,45 @@ follows whom, whether somebody talks at a stall.
 `ReadWalkers` gives every body by number: its feet, velocity, yaw, and
 
 - `State`: `Stands` where it wants to be, `Walks`, `Waits` for the other side of a
-  narrow place, `Leaps` through the air, or `NoWay` when nothing leads there. It stays
-  put then, and goes on by itself when a way opens.
+  narrow place, `Leaps` through the air, is `Afloat` in water too deep to walk in, or
+  has `NoWay` when nothing leads there. It stays put then, and goes on by itself when a
+  way opens.
 - `DistanceLeft` along its way, and `HeldSeconds` for which others kept it from
   getting on: the product may have it give up, or complain.
 - `Sideways`: how far it turns its shoulders in a press, for the figure to do so. It
   then takes six tenths of its radius.
+- `Smoke`, `Glare` and `WaterDepth`: what it is like where it stands, for a crowd that
+  has [dangers](#smoke-fire-and-water).
+
+## Smoke, fire and water
+
+```csharp
+engine.Crowd.SetDangers(crowd, place, fire);
+engine.Crowd.SetPoints(crowd, Exits, new[] { gate, stair, quay });
+engine.Crowd.SetGoals(crowd, people.Select(id => CrowdGoal.GoToNearest(id, Exits)).ToArray());
+```
+
+The crowd then goes round the smoke and the water of [voxel places](voxel-places.md) and
+the glare of [fires](fire.md) by itself. Its workers read what those published, so it costs
+the update nothing. `CrowdDangersRequest` says what each is worth in metres of detour:
+
+| | for a metre of way through | as given |
+| --- | --- | ---: |
+| `SmokeMetres` | 1 g of smoke in a cubic metre, at the head | 100 |
+| `GlareMetres` | 1 kW of glare on a square metre, at the chest; four times that at twice the glare | 5 |
+| `WaterMetres` | water 1 m deep | 20 |
+| `WadesMetres` | the depth from which nobody walks | 1.2 |
+
+Ways are priced anew up to five times a second while something changes, and take over
+twelve updates after they were looked at. The costs come in steps, so that a flicker
+finds no new ways. Who wades goes slower, at most by half.
+
+Each `CrowdWalker` tells what it is like where it stands, so a product need not sample
+that. How frightened somebody is by it and what they do then is the product's.
+
+Who stands in water deeper than `WadesMetres` is `Afloat`. The crowd leaves that body
+where it is, and others go round it. The product has it swim or sink, and says with
+`Place` where it is each update. It keeps its goal: put ashore, it walks on.
 
 ## Doors and narrow places
 
@@ -85,9 +119,23 @@ take turns there: some seconds each while both want through, longer for a long
 queue. Those who wait stand beside the way out and leave it free. A queue makes a
 way dearer, so people take a second door when that is quicker.
 
-A door is the product's. Close the cells under it with
-`Spatial.ReplaceNavigationTraversal`; those with another way take it and the rest
-say `NoWay`. A cost above 1 makes a cell one to avoid, as a flower bed is.
+A door is the product's. Lay a box over it while it is shut; those with another way take
+it and the rest say `NoWay`:
+
+```csharp
+engine.Spatial.SetNavigationArea(session, NavigationArea.Closed(Door, low, high), grid);
+engine.Spatial.RemoveNavigationAreas(session, new[] { Door }, grid);
+```
+
+`NavigationArea.Dear` is a box to avoid, as a flower bed or a keg of powder is: a metre in
+it counts for as many as its cost. A box is in the session's frame and takes every column
+it reaches into, a thin door leaf's too, where feet stand between its bottom and its top.
+It belongs to the grid's id: it stays when the grid is replaced, deferred or not, and
+moves along with the world's origin. Only its removal or `ClearNavigation` ends it.
+
+Single cells can be ruled with `Spatial.ReplaceNavigationTraversal` too. Those rules
+belong to the grid that is there and are gone with it. Where rules meet, closed wins and
+then the highest cost.
 
 A changed grid is taken over six updates after it was published, and the first at
 once.
@@ -180,8 +228,8 @@ stands until it is.
 
 ## What it does not do
 
-Bodies are upright on a grid. They do not climb or swim, and do not push loose things
-about. The way of a long body is found for its radius, so its ends may turn into a wall
+Bodies are upright on a grid. They do not climb, swim only as the product moves them, and
+do not push loose things about. The way of a long body is found for its radius, so its ends may turn into a wall
 in a tight bend: give it a grid derived for a wider one. For fewer than a dozen
 walkers in open rooms, `Spatial.EvaluateNavigationStep` and the product's own steering
 do as well.

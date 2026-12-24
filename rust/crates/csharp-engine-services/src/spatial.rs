@@ -12,6 +12,7 @@ mod crawler;
 mod crowd_ground;
 mod heightfield_collider;
 mod inspection;
+mod navigation_areas;
 mod navigation_grids;
 mod navigation_paths;
 mod queries;
@@ -90,6 +91,7 @@ use content_residency::{
     read_spatial_content_artifact, replace_spatial_content_artifact, ComposedCells,
     ContentAdmission, ContentBatch, PlacedContentArtifact, SpatialContentComposition,
 };
+use navigation_areas::{NavigationArea, NavigationRules};
 use navigation_grids::{
     clear_navigation, clear_spatial_navigation_traversal,
     clear_spatial_volumetric_navigation_traversal, native_nav_cell, nav_cell, navigation_grid,
@@ -154,6 +156,8 @@ pub(crate) struct SpatialSession {
     /// several sizes, beside the composition's; or one of another kind,
     /// alone.
     grids: BTreeMap<u64, NavigationGrid>,
+    /// What is closed or dear on whatever grid is laid under an id.
+    navigation_areas: BTreeMap<u64, navigation_areas::NavigationAreas>,
     /// The grid published last, which a request naming no grid reads.
     latest_grid: Option<u64>,
     navigation_revision: u64,
@@ -245,6 +249,7 @@ impl SpatialSession {
                 cache.rebase(before, after, shift);
             }
         }
+        self.shift_areas(shift);
         self.rebase_surface_grids(shift);
     }
 }
@@ -466,6 +471,7 @@ impl RuntimeSpatialBridge {
                 scene: Arc::clone(&scene),
                 world_origin: engine_spatial::WorldOriginState::default(),
                 grids: BTreeMap::new(),
+                navigation_areas: BTreeMap::new(),
                 latest_grid: None,
                 navigation_revision: 0,
                 derivations: BTreeMap::new(),
@@ -611,6 +617,7 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialApi {
         read_collision_navigation: read_spatial_collision_navigation,
         replace_navigation_traversal: replace_spatial_navigation_traversal,
         clear_navigation_traversal: clear_spatial_navigation_traversal,
+        set_navigation_areas: navigation_areas::set_areas,
         replace_volumetric_navigation_traversal: replace_spatial_volumetric_navigation_traversal,
         clear_volumetric_navigation_traversal: clear_spatial_volumetric_navigation_traversal,
         read_navigation_projection,

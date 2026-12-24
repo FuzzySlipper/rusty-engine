@@ -90,6 +90,10 @@ pub enum NativeCrowdAim {
     /// Goes where `whom`, or `point` where that is 0, has at least `distance`
     /// metres to come.
     Flee = 3,
+    /// Goes to whichever of the points of the number `whom` has the shortest
+    /// way, by what ways cost now, and is there within `distance` metres of it.
+    /// It changes its mind on the way when another becomes the nearest.
+    Nearest = 4,
 }
 
 /// What a body is after. It stays so until it is set again.
@@ -147,6 +151,44 @@ pub struct NativeCrowdFocusRequest {
     pub far: f32,
 }
 
+/// What a crowd keeps away from, instead of what it did before: the smoke and
+/// the water of voxel places and the glare of fires. Its workers look at them a
+/// few times a second, so the update does not pay for it, and the ways through
+/// them cost so many metres more for each metre in them. Everybody then reads
+/// what it is like where he is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCrowdDangersRequest {
+    pub crowd: NativeCrowdHandle,
+    pub places: *const NativeVoxelPlaceHandle,
+    pub places_len: usize,
+    pub fires: *const NativeFireHandle,
+    pub fires_len: usize,
+    /// Metres of detour worth a metre through one gram of smoke in a cubic
+    /// metre,
+    pub smoke_metres: f32,
+    /// through one kilowatt of glare on a square metre, and four times as many
+    /// through twice the glare,
+    pub glare_metres: f32,
+    /// and through water one metre deep.
+    pub water_metres: f32,
+    /// The depth of water from which a body no longer walks: ways do not lead
+    /// through it, and who is in it is `Afloat`. 0 for none.
+    pub wades_metres: f32,
+}
+
+/// Points that `Nearest` chooses among, instead of those the number had
+/// before: ways out, wells, places at a table. Without points it is gone.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCrowdPointsRequest {
+    pub crowd: NativeCrowdHandle,
+    /// The product's own number for them.
+    pub id: u64,
+    pub points: *const NativeVec3,
+    pub points_len: usize,
+}
+
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeCrowdState {
@@ -161,6 +203,11 @@ pub enum NativeCrowdState {
     /// Drops or jumps, and is in the air. A steered one is to leave the ground
     /// when it first reads this, with `velocity.y`.
     Leaps = 4,
+    /// Stands in water deeper than one walks in. The crowd leaves it where it
+    /// is, and others go round it: the product lets it swim or sink, saying
+    /// with `Place` where that comes to. It keeps its goal, and walks on once
+    /// it is out of the deep water.
+    Afloat = 5,
 }
 
 /// A body as the last step left it.
@@ -182,6 +229,13 @@ pub struct NativeCrowdWalker {
     /// How far it turns its shoulders to come through a press, 0 to 1. Its
     /// body then takes six tenths of its radius.
     pub sideways: f32,
+    /// What it is like where it is, by the dangers the crowd was told of:
+    /// grams of smoke in a cubic metre of the air it breathes,
+    pub smoke: f32,
+    /// watts of a fire's light and heat on a square metre of its chest,
+    pub glare: f32,
+    /// and metres of water over its feet, in which it goes slower.
+    pub water_depth: f32,
 }
 
 /// Borrowed until the next call of this service.
@@ -201,6 +255,7 @@ pub struct NativeCrowdReadout {
     pub waiting: u32,
     pub no_way: u32,
     pub leaping: u32,
+    pub afloat: u32,
     /// Those who thought in the last step.
     pub thought: u32,
     /// Ways held, each shared by all who go to one place, and the cells they
@@ -215,6 +270,10 @@ pub struct NativeCrowdReadout {
     /// had to wait for.
     pub step_microseconds: u64,
     pub waited_microseconds: u64,
+    /// Cells of its grids that dangers make dearer or close, and the workers'
+    /// time for the last look at them.
+    pub danger_cells: u32,
+    pub danger_microseconds: u64,
 }
 
 pub type NativeCreateCrowd = unsafe extern "C" fn(
@@ -254,6 +313,18 @@ pub type NativeSetCrowdFocus = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeSetCrowdDangers = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeCrowdDangersRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetCrowdPoints = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeCrowdPointsRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadCrowdWalkers = unsafe extern "C" fn(
     context: *mut c_void,
     crowd: NativeCrowdHandle,
@@ -282,6 +353,8 @@ pub struct NativeCrowdApi {
     pub set_goals: NativeSetCrowdGoals,
     pub place: NativePlaceCrowd,
     pub set_focus: NativeSetCrowdFocus,
+    pub set_dangers: NativeSetCrowdDangers,
+    pub set_points: NativeSetCrowdPoints,
     pub read_walkers: NativeReadCrowdWalkers,
     pub read: NativeReadCrowd,
 }

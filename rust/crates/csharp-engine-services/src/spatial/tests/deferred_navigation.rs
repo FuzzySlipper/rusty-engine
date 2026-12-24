@@ -511,3 +511,114 @@ fn a_replay_waits_for_the_grid_the_recording_had() {
     let replayed = on_tape(runtime_replay::Tape::replay(&path).unwrap(), &scene);
     assert!(replayed == recorded);
 }
+
+fn set_areas(
+    bridge: &mut RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+    areas: &[NativeNavigationArea],
+    removed: &[u64],
+) {
+    let api = api(bridge);
+    let request = NativeNavigationAreasRequest {
+        session,
+        areas: areas.as_ptr(),
+        areas_len: areas.len(),
+        removed: removed.as_ptr(),
+        removed_len: removed.len(),
+        grid_id: GRID,
+    };
+    let set = unsafe { (api.set_navigation_areas)(api.context, &request, std::ptr::null_mut()) };
+    assert_eq!(set, ABI_OK);
+}
+
+/// The columns of the grid that are closed, and those that cost more.
+fn ruled(
+    bridge: &RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+) -> (Vec<[i64; 2]>, Vec<[i64; 2]>) {
+    let rules = bridge.sessions[&session.value].grid(GRID).unwrap();
+    let cells = rules.traversal().cells();
+    let (closed, dear): (Vec<_>, Vec<_>) = cells.partition(|cell| !cell.allowed);
+    let columns = |cells: Vec<&svc_pathfinding::NavTraversalCell>| {
+        (cells.iter())
+            .map(|cell| [cell.coord.x, cell.coord.z])
+            .collect()
+    };
+    (columns(closed), columns(dear))
+}
+
+fn corner([x, y, z]: [f32; 3]) -> NativeVec3 {
+    NativeVec3 { x, y, z }
+}
+
+#[test]
+fn areas_count_on_every_grid_that_is_laid_under_their_id() {
+    let floor = (-2..34).flat_map(|x| (-2..34).map(move |z| [x, 0, z]));
+    let scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, floor).unwrap();
+    let (mut bridge, session) = bridge_with(Arc::new(scene));
+    let door = NativeNavigationArea {
+        id: 1,
+        min: corner([4.0, 1.0, 6.45]),
+        max: corner([6.0, 3.0, 6.5]),
+        ..Default::default()
+    };
+    let square = NativeNavigationArea {
+        id: 2,
+        min: corner([5.0, 0.0, 6.0]),
+        max: corner([7.0, 2.0, 8.0]),
+        allowed: true,
+        traversal_cost: 9,
+    };
+    // Before there is any grid, and one upstairs that nobody stands in.
+    let upstairs = NativeNavigationArea {
+        id: 3,
+        min: corner([0.0, 4.0, 0.0]),
+        max: corner([9.0, 6.0, 9.0]),
+        ..door
+    };
+    set_areas(&mut bridge, session, &[square, door, upstairs], &[]);
+    let expected = (vec![[4, 6], [5, 6]], vec![[5, 7], [6, 6], [6, 7]]);
+    let lay = |bridge: &mut RuntimeSpatialBridge, width: i64, deferred: bool| {
+        bridge
+            .replace_collision_navigation(&request(session, width, deferred))
+            .unwrap()
+    };
+    lay(&mut bridge, 12, false);
+    assert_eq!(ruled(&bridge, session), expected);
+    // One that is changed while the next grid is being derived counts on both.
+    lay(&mut bridge, 20, true);
+    let wide = NativeNavigationArea {
+        max: corner([7.0, 3.0, 6.5]),
+        ..door
+    };
+    set_areas(&mut bridge, session, &[wide], &[]);
+    let expected = (vec![[4, 6], [5, 6], [6, 6]], vec![[5, 7], [6, 7]]);
+    assert_eq!(ruled(&bridge, session), expected);
+    settle(&mut bridge, session);
+    let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+    assert_eq!(grid.projection.walkable_len(), 400);
+    assert_eq!(ruled(&bridge, session), expected);
+    // They go with the world, and lie right on a grid laid afterwards.
+    navigation_grids::commit_world_origin(&mut bridge, session, [30, 0, -7]);
+    assert_eq!(ruled(&bridge, session), expected);
+    let mut moved = request(session, 20, false);
+    (moved.world_min.x, moved.world_max.x) = (-30.0, -10.0);
+    (moved.world_min.z, moved.world_max.z) = (7.0, 27.0);
+    bridge.replace_collision_navigation(&moved).unwrap();
+    let shifted = |columns: &[[i64; 2]]| columns.iter().map(|[x, z]| [x - 30, z + 7]).collect();
+    assert_eq!(
+        ruled(&bridge, session),
+        (shifted(&expected.0), shifted(&expected.1))
+    );
+    // A door that opens is gone, and a grid that is cleared takes the rest.
+    set_areas(&mut bridge, session, &[], &[1]);
+    assert_eq!(ruled(&bridge, session).0, Vec::<[i64; 2]>::new());
+    assert_eq!(ruled(&bridge, session).1.len(), 4);
+    let clear = NativeNavigationClearRequest {
+        session,
+        grid_id: GRID,
+    };
+    bridge.clear_navigation(clear).unwrap();
+    bridge.replace_collision_navigation(&moved).unwrap();
+    assert_eq!(ruled(&bridge, session), (vec![], vec![]));
+}

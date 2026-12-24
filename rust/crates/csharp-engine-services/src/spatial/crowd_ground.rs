@@ -23,9 +23,39 @@ impl GroundMark {
     }
 }
 
-/// What a metre over the cells of a grid that have rules costs, infinite for a
-/// closed one.
-pub(crate) type CellCosts = Vec<([i32; 3], f32)>;
+/// What the product says is closed or dear on a grid.
+pub(crate) struct CellCosts {
+    /// By cell, infinite for a closed one.
+    rows: Vec<([i32; 3], f32)>,
+    areas: Arc<[NavigationArea]>,
+}
+
+impl CellCosts {
+    /// What a metre over each cell of a ground costs, whose corner lies at
+    /// `corner`.
+    pub(crate) fn price(&self, ground: &Ground, corner: [f64; 3]) -> Vec<f32> {
+        let mut cost = vec![1.0f32; ground.len()];
+        let mut put = |cell: u32, dear: f32| {
+            let cost = &mut cost[cell as usize];
+            *cost = cost.max(dear);
+        };
+        for ([x, y, z], dear) in &self.rows {
+            let cell = ground.cell_at(*x, *y, *z);
+            if cell != svc_crowd::NONE {
+                put(cell, *dear);
+            }
+        }
+        for area in self.areas.iter() {
+            let [low, high] = area.columns(corner, f64::from(ground.size()));
+            for cell in ground.within_columns(low, high) {
+                if area.holds(f64::from(ground.middle(cell)[1])) {
+                    put(cell, area.dear());
+                }
+            }
+        }
+        cost
+    }
+}
 
 /// A grid's cells, before a worker makes a ground of them.
 pub(crate) struct CrowdCells {
@@ -60,13 +90,13 @@ impl RuntimeSpatialBridge {
         &self,
         session: NativeSpatialSessionHandle,
         grid_id: u64,
-    ) -> Option<(GroundMark, [f32; 3])> {
+    ) -> Option<(GroundMark, [f64; 3])> {
         let grid = self.crowd_grid(session, grid_id)?;
         let mark = GroundMark {
             revision: grid.revision,
             shape: grid.projection_hash,
         };
-        Some((mark, grid.grid_origin.map(|along| along as f32)))
+        Some((mark, grid.grid_origin))
     }
 
     pub(crate) fn crowd_costs(
@@ -75,17 +105,20 @@ impl RuntimeSpatialBridge {
         grid_id: u64,
     ) -> CellCosts {
         let grid = self.crowd_grid(session, grid_id);
-        let cells = grid.into_iter().flat_map(|grid| grid.traversal.cells());
-        cells
-            .map(|cell| {
-                let cost = if cell.allowed {
-                    cell.cost as f32
-                } else {
-                    f32::INFINITY
-                };
-                (index(cell.coord), cost)
-            })
-            .collect()
+        let rules = grid.map(|grid| &grid.traversal);
+        let rows = rules.into_iter().flat_map(|rules| rules.rows().cells());
+        let rows = rows.map(|cell| {
+            let cost = if cell.allowed {
+                cell.cost as f32
+            } else {
+                f32::INFINITY
+            };
+            (index(cell.coord), cost)
+        });
+        CellCosts {
+            rows: rows.collect(),
+            areas: rules.map_or_else(Default::default, |rules| rules.areas().clone()),
+        }
     }
 
     pub(crate) fn crowd_cells(

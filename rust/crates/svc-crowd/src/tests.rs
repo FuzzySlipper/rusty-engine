@@ -892,3 +892,119 @@ fn measure_steps() {
         }
     }
 }
+
+/// A yard of 20 by 20 m with a wall across that has a gate at either end.
+fn two_gates() -> Plan {
+    Plan::new(plan(0.25, 80, 80, |x, z| x == 40 && (6..74).contains(&z)))
+}
+
+/// What a metre costs everywhere, dearer where a point is.
+fn dear(ground: &Ground, cost: impl Fn([f32; 3]) -> f32) -> Vec<f32> {
+    let cells = 0..ground.len() as u32;
+    cells.map(|cell| cost(ground.middle(cell))).collect()
+}
+
+#[test]
+fn ways_are_found_though_costs_change_faster_than_they_grow() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, two_gates());
+    crowd.set(1, Body::default(), [5.0, 0.0, 5.0], 0.0);
+    crowd.set_goal(1, go(15.0, 5.0));
+    let mut furthest = 0.0f32;
+    for step in 0..60 * 40 {
+        // The near gate is dear, now a little more and now a little less.
+        if step % 3 == 0 {
+            let ground = (**crowd.ground(0).unwrap()).clone();
+            let more = 20.0 + (step % 2) as f32;
+            let cost = dear(&ground, |[_, _, z]| if z < 3.0 { more } else { 1.0 });
+            crowd.set_ground(0, Plan::with_costs(ground, cost));
+        }
+        crowd.step(DT, &Alone);
+        furthest = furthest.max(crowd.read().next().unwrap().at[2]);
+    }
+    let end = crowd.read().next().unwrap();
+    assert!(furthest > 17.0, "went by the near gate, to {furthest}");
+    assert_eq!(end.state, State::Stands);
+    assert!((end.at[0] - 15.0).abs() < 0.6, "{end:?}");
+}
+
+#[test]
+fn who_wants_any_of_several_points_goes_where_the_way_costs_least() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, two_gates());
+    crowd.set_points(7, vec![[15.0, 0.0, 2.0], [15.0, 0.0, 18.0]]);
+    for (id, z) in [(1, 4.0), (2, 16.0)] {
+        crowd.set(id, Body::default(), [5.0, 0.0, z], 0.0);
+        crowd.set_goal(id, Goal::Nearest { of: 7, within: 0.5 });
+    }
+    let run = |crowd: &mut Crowd| {
+        for _ in 0..60 * 30 {
+            crowd.step(DT, &Alone);
+        }
+        let all: Vec<_> = crowd.read().collect();
+        assert!(all.iter().all(|one| one.state == State::Stands), "{all:?}");
+        all.iter().map(|one| one.at[2]).collect::<Vec<_>>()
+    };
+    let ends = run(&mut crowd);
+    assert!(
+        (ends[0] - 2.0).abs() < 1.2 && (ends[1] - 18.0).abs() < 1.2,
+        "{ends:?}"
+    );
+    // The first gate becomes dear: both take the other one.
+    let ground = (**crowd.ground(0).unwrap()).clone();
+    let cost = dear(&ground, |[_, _, z]| if z < 3.0 { 40.0 } else { 1.0 });
+    crowd.set_ground(0, Plan::with_costs(ground, cost));
+    for (id, z) in [(1, 6.0), (2, 16.0)] {
+        crowd.place(id, [5.0, 0.0, z], [0.0; 2], 0.0);
+    }
+    let ends = run(&mut crowd);
+    assert!(ends.iter().all(|z| *z > 16.0), "{ends:?}");
+    // Without points there is no way.
+    crowd.set_points(7, Vec::new());
+    crowd.step(DT, &Alone);
+    assert!(crowd.read().all(|one| one.state == State::NoWay));
+}
+
+#[test]
+fn who_stands_too_deep_is_afloat_until_it_is_put_ashore() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(plan(0.25, 80, 40, |_, _| false)));
+    crowd.set(1, Body::default(), [2.0, 0.0, 5.0], 0.0);
+    crowd.set_goal(1, go(18.0, 5.0));
+    // A ford of half a metre from 5 m on, and a pit from 10 m on.
+    let water = |[x, y, _]: [f32; 3], _: f32| Feeling {
+        water: match x {
+            x if x < 5.0 || x > 12.0 => 0.0,
+            x if x < 10.0 => 0.5 - y,
+            _ => 2.0 - y,
+        },
+        ..Feeling::default()
+    };
+    let run = |crowd: &mut Crowd, seconds: f32| {
+        for _ in 0..(seconds / DT) as u32 {
+            crowd.feel(1.2, &Alone, &water);
+            crowd.step(DT, &Alone);
+        }
+        crowd.read().next().unwrap()
+    };
+    let wades = run(&mut crowd, 5.0);
+    assert_eq!(wades.state, State::Walks);
+    let slow = wades.velocity[0];
+    assert!(wades.feels.water > 0.4 && slow < 1.25, "{wades:?}");
+    let sinks = run(&mut crowd, 5.0);
+    assert_eq!(sinks.state, State::Afloat);
+    assert!((9.9..10.4).contains(&sinks.at[0]), "{sinks:?}");
+    assert_eq!(run(&mut crowd, 1.0).at, sinks.at);
+    // It swims where the product puts it, over the ground.
+    crowd.place(1, [11.0, 0.6, 5.0], [0.9, 0.0], 0.0);
+    let swims = run(&mut crowd, 0.1);
+    assert_eq!((swims.state, swims.at), (State::Afloat, [11.0, 0.6, 5.0]));
+    // Ashore it goes on to where it wanted to go.
+    crowd.place(1, [12.5, 0.4, 5.0], [0.0; 2], 0.0);
+    let there = run(&mut crowd, 8.0);
+    assert_eq!(there.state, State::Stands);
+    assert!(
+        (there.at[0] - 18.0).abs() < 0.6 && there.at[1] == 0.0,
+        "{there:?}"
+    );
+}

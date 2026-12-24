@@ -175,7 +175,7 @@ impl ComposedCells {
         let projection = NavProjection::from_walkable_cells(grid, supports.keys().copied());
         NavigationState {
             source: NavigationSource::HostWalkableCells,
-            traversal: NavTraversalOverlay::empty(),
+            traversal: NavigationRules::default(),
             projection_hash: projection.projection_hash(),
             projection,
             policy: PlanarNavNeighborPolicy {
@@ -307,7 +307,7 @@ impl SpatialContentComposition {
                 max_step_cells,
                 diagonal: false,
             };
-            current.traversal = NavTraversalOverlay::empty();
+            current.traversal.set_rows(NavTraversalOverlay::empty());
             current.volumetric_traversal = VolumetricNavTraversalOverlay::empty();
             current.revision = revision;
             current

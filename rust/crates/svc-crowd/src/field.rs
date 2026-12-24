@@ -22,6 +22,8 @@ pub struct Field {
     forward: bool,
     /// For those who take drops and jumps.
     leaps: bool,
+    /// Whether its queue is long enough for dear ground.
+    dear: bool,
 }
 
 /// What leads down a field.
@@ -62,6 +64,7 @@ impl Field {
             queued: 0,
             forward,
             leaps,
+            dear: ground.dear(),
         };
         for (cell, value) in seeds {
             field.put(*cell, *value, ground.size());
@@ -99,6 +102,12 @@ impl Field {
     /// The metres it has grown to.
     pub fn reach(&self, ground: &Ground) -> f32 {
         self.turn as f32 * ground.size()
+    }
+
+    /// Whether it can go on over a ground whose costs are others now: what it
+    /// has grown so far still leads there, by a way that was the best.
+    pub fn bears(&self, ground: &Ground) -> bool {
+        self.dear || !ground.dear()
     }
 
     /// Whether it leads to all it can.

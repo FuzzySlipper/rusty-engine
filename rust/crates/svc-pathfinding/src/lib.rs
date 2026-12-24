@@ -669,7 +669,7 @@ pub struct NavTraversalCell {
 /// The map deliberately carries no product interpretation: callers decide
 /// the values while this owner keeps deterministic lookup. A record for a cell the projection does not walk is retained but
 /// never read, since search only enters walkable cells.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NavTraversalOverlay {
     cells: BTreeMap<VoxelCoord, NavTraversalCell>,
     /// Whether any allowed cell costs more than one.

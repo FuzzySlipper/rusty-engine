@@ -47,7 +47,7 @@ pub(crate) struct PlaceAir {
     pub(super) water: Option<Arc<Moment<WaterSnapshot>>>,
 }
 
-fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
+pub(super) fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
     one.as_ref().map(Arc::as_ptr) == other.as_ref().map(Arc::as_ptr)
 }
 

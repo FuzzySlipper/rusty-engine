@@ -173,7 +173,8 @@ impl Ground {
                 }
             }
         }
-        ground.set_costs(cells.iter().map(|cell| cell.cost).collect());
+        ground.price(cells.iter().map(|cell| cell.cost).collect());
+        ground.settle();
         ground
     }
 
@@ -275,23 +276,25 @@ impl Ground {
         self.origin
     }
 
-    /// What a metre over the listed cells costs, infinite for a closed one;
-    /// over all others it costs 1.
-    pub fn set_listed_costs(&mut self, listed: impl IntoIterator<Item = ([i32; 3], f32)>) {
-        let mut cost = vec![1.0; self.len()];
-        for ([x, y, z], dear) in listed {
-            let cell = self.cell_at(x, y, z);
-            if cell != NONE {
-                cost[cell as usize] = dear;
-            }
+    /// What a metre over each cell costs, in the order of [`Self::cells`],
+    /// infinite for a closed one. Says whether others are closed now.
+    pub fn set_costs(&mut self, cost: Vec<f32>) -> bool {
+        let shut = |one: &f32, other: &f32| one.is_infinite() != other.is_infinite();
+        let other = (cost.iter().zip(&self.cost)).any(|(one, was)| shut(one, was));
+        self.price(cost);
+        if other {
+            self.settle();
         }
-        self.set_costs(cost);
+        other
     }
 
-    /// What a metre over each cell costs, in the order of [`Self::cells`].
-    pub fn set_costs(&mut self, cost: Vec<f32>) {
+    fn price(&mut self, cost: Vec<f32>) {
         self.dear = cost.iter().any(|cost| *cost > 1.0 && cost.is_finite());
         self.cost = cost;
+    }
+
+    /// Finds what follows from which cells are closed.
+    fn settle(&mut self) {
         self.back.fill([NONE; 8]);
         for from in 0..self.next.len() {
             for way in 0..8 {
@@ -344,21 +347,29 @@ impl Ground {
 
     /// Finds how far every cell is from a wall each way.
     fn look(&mut self) {
+        const UNKNOWN: u8 = u8::MAX;
+        let mut row = Vec::new();
         for way in 0..8 {
-            for cell in 0..self.next.len() {
-                self.open[cell][way] = 0;
+            for open in &mut self.open {
+                open[way] = UNKNOWN;
             }
-            // Each round one step further.
-            for cell in 0..self.next.len() {
-                let (mut at, mut steps) = (cell as u32, 0);
-                while steps < FAR_WALL {
+            for cell in 0..self.next.len() as u32 {
+                // On to a wall or to one that is known, then back again.
+                let mut at = cell;
+                while at != NONE && self.open[at as usize][way] == UNKNOWN {
+                    // Steps that lead in a ring come to no wall.
+                    self.open[at as usize][way] = FAR_WALL;
+                    row.push(at);
                     at = self.step(at, way);
-                    if at == NONE {
-                        break;
-                    }
-                    steps += 1;
                 }
-                self.open[cell][way] = steps;
+                let mut steps = match at {
+                    NONE => 0,
+                    at => (self.open[at as usize][way] + 1).min(FAR_WALL),
+                };
+                while let Some(at) = row.pop() {
+                    self.open[at as usize][way] = steps;
+                    steps = (steps + 1).min(FAR_WALL);
+                }
             }
         }
     }
@@ -394,10 +405,21 @@ impl Ground {
         })
     }
 
-    fn cell_at(&self, x: i32, y: i32, z: i32) -> u32 {
+    /// The cell of a column at a level.
+    pub fn cell_at(&self, x: i32, y: i32, z: i32) -> u32 {
         self.column(x, z)
             .find(|cell| self.at[*cell as usize][1] == y)
             .unwrap_or(NONE)
+    }
+
+    /// The cells of the columns from one to another, both with them.
+    pub fn within_columns(&self, low: [i64; 2], high: [i64; 2]) -> impl Iterator<Item = u32> + '_ {
+        let ends = |axis: usize| {
+            let (first, count) = (i64::from(self.low[axis]), i64::from(self.span[axis]));
+            low[axis].max(first)..=high[axis].min(first + count - 1)
+        };
+        let rows = ends(1);
+        ends(0).flat_map(move |x| (rows.clone()).flat_map(move |z| self.column(x as i32, z as i32)))
     }
 
     pub fn closed(&self, cell: u32) -> bool {

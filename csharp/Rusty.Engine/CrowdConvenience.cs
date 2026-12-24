@@ -22,6 +22,13 @@ public readonly partial record struct CrowdGoal
     public static CrowdGoal Go(ulong id, Vector3 to, float within = 0.3f) =>
         new() { Id = id, Aim = CrowdAim.Go, Point = to, Distance = within };
 
+    /// <summary>
+    /// Goes to whichever of the points set with <see cref="CrowdConvenience.SetPoints"/> under a number has the shortest way,
+    /// by what ways cost now, and changes its mind on the way when that is another.
+    /// </summary>
+    public static CrowdGoal GoToNearest(ulong id, ulong points, float within = 0.3f) =>
+        new() { Id = id, Aim = CrowdAim.Nearest, Whom = points, Distance = within };
+
     /// <summary>Goes to a point and turns to a yaw there.</summary>
     public static CrowdGoal GoAndFace(ulong id, Vector3 to, float yawRadians, float within = 0.3f) =>
         Go(id, to, within) with { Faces = true, YawRadians = yawRadians };
@@ -42,8 +49,30 @@ public readonly partial record struct CrowdGoal
         new() { Id = id, Aim = CrowdAim.Flee, Point = from, Distance = distance };
 }
 
+public readonly partial record struct CrowdDangersRequest
+{
+    /// <summary>
+    /// The smoke, the water and the fires of a place, worth what a frightened person makes of them: a metre through smoke
+    /// of a tenth of a gram a cubic metre, in which one sees some ten metres, is worth a detour of 10 metres, one in
+    /// the glare of 2.5 kilowatts a square metre, which hurts within a minute, 30, and one knee-deep in water 10. Over 1.2
+    /// metres nobody walks. Use <c>with</c> for others.
+    /// </summary>
+    public CrowdDangersRequest(Crowd Crowd, ReadOnlyMemory<VoxelPlace> Places, ReadOnlyMemory<Fire> Fires = default)
+        : this(Crowd, Places, Fires, SmokeMetres: 100, GlareMetres: 5, WaterMetres: 20, WadesMetres: 1.2f)
+    {
+    }
+}
+
 public static class CrowdConvenience
 {
+    /// <summary>Has everybody go round the smoke and the water of a place and the glare of a fire.</summary>
+    public static void SetDangers(this ICrowdService crowds, Crowd crowd, VoxelPlace place, Fire fire) =>
+        crowds.SetDangers(new CrowdDangersRequest(crowd, new[] { place }, new[] { fire }));
+
+    /// <summary>The points of a number, for <see cref="CrowdGoal.GoToNearest"/>, instead of those it had.</summary>
+    public static void SetPoints(this ICrowdService crowds, Crowd crowd, ulong id, ReadOnlyMemory<Vector3> points) =>
+        crowds.SetPoints(new CrowdPointsRequest(crowd, id, points));
+
     /// <summary>A crowd over the navigation grids of a session.</summary>
     public static Crowd Create(this ICrowdService crowds, SpatialSession session) =>
         crowds.Create(new CrowdCreateRequest(session));

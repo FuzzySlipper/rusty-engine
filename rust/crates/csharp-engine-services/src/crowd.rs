@@ -7,7 +7,7 @@
 use std::{
     collections::BTreeMap,
     ffi::c_void,
-    sync::{mpsc, LazyLock},
+    sync::{mpsc, Arc, LazyLock},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -18,14 +18,20 @@ use svc_crowd::{Alone, Body, Danger, Focus, Goal, Mover, Plan, State, Threads};
 
 use crate::{
     composition::borrowed_slice,
+    crowd_dangers::{Dangers, Worth},
+    fire::RuntimeFireBridge,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::{CellCosts, CrowdCells, GroundMark, RuntimeSpatialBridge},
+    voxel_place::RuntimeVoxelPlaceBridge,
     CsharpEngineServicesError,
 };
 
 /// Updates after which a changed grid is taken over, whenever its worker is
 /// done: what a crowd does then does not depend on the machine.
 const TAKES_OVER: u64 = 6;
+/// The same where dangers are looked at, which takes longer, and the updates
+/// from one look at them to the next.
+const LOOKS_OVER: u64 = 12;
 /// The longest a call may step a crowd by.
 const LONGEST: f64 = 0.25;
 /// The longest single step; more time is taken in several.
@@ -63,34 +69,66 @@ impl Threads for Pool {
     }
 }
 
+/// The threads for so many bodies or cells.
+fn threads_for(many: bool) -> Box<dyn Threads> {
+    match (many && threads() > 1).then(|| POOL.as_ref()).flatten() {
+        Some(pool) => Box::new(Pool(pool)),
+        None => Box::new(Alone),
+    }
+}
+
+/// A crowd on its way to be stepped by some seconds.
+struct Job {
+    crowd: Box<svc_crowd::Crowd>,
+    seconds: f32,
+    /// Grounds that take over before.
+    grounds: Vec<(u64, Plan)>,
+    dangers: Option<Arc<Dangers>>,
+}
+
+impl Job {
+    fn run(self) -> Box<svc_crowd::Crowd> {
+        let Self {
+            mut crowd,
+            seconds,
+            grounds,
+            dangers,
+        } = self;
+        for (id, plan) in grounds {
+            crowd.set_ground(id, plan);
+        }
+        let threads = threads_for(crowd.len() >= MANY);
+        if let Some(dangers) = dangers {
+            let feel = |at: [f32; 3], tall: f32| dangers.feel(at, tall);
+            crowd.feel(dangers.wades(), &*threads, &feel);
+        }
+        let steps = (seconds / COARSEST - 0.01).ceil().max(1.0);
+        for _ in 0..steps as u32 {
+            crowd.step(seconds / steps, &*threads);
+        }
+        crowd
+    }
+}
+
 type Away = (Box<svc_crowd::Crowd>, Duration);
 
 /// The thread a crowd is stepped on.
 struct Worker {
-    to: mpsc::Sender<(Box<svc_crowd::Crowd>, f32)>,
+    to: mpsc::Sender<Job>,
     from: mpsc::Receiver<Away>,
 }
 
 impl Worker {
     fn spawn() -> Result<Self, CsharpEngineServicesError> {
-        let (to, work) = mpsc::channel::<(Box<svc_crowd::Crowd>, f32)>();
+        let (to, work) = mpsc::channel::<Job>();
         let (done, from) = mpsc::channel();
         std::thread::Builder::new()
             .name("rusty-crowd".to_owned())
             .spawn(move || {
                 crate::worker_priority::below_normal();
-                while let Ok((mut crowd, seconds)) = work.recv() {
+                while let Ok(job) = work.recv() {
                     let started = Instant::now();
-                    let pool = (crowd.len() >= MANY && threads() > 1)
-                        .then(|| POOL.as_ref())
-                        .flatten();
-                    let steps = (seconds / COARSEST - 0.01).ceil().max(1.0);
-                    for _ in 0..steps as u32 {
-                        match pool {
-                            Some(pool) => crowd.step(seconds / steps, &Pool(pool)),
-                            None => crowd.step(seconds / steps, &Alone),
-                        }
-                    }
+                    let crowd = job.run();
                     if done.send((crowd, started.elapsed())).is_err() {
                         return;
                     }
@@ -101,9 +139,72 @@ impl Worker {
     }
 }
 
+/// What a crowd is to walk on, before a worker makes it.
+struct Making {
+    from: From,
+    costs: Arc<CellCosts>,
+    corner: [f64; 3],
+    dangers: Option<Arc<Dangers>>,
+}
+
+struct Made {
+    /// None where all is as it was.
+    plan: Option<Plan>,
+    /// Cells the dangers make dearer, and the time it took to find them.
+    dearer: u32,
+    took: Duration,
+}
+
+impl Making {
+    fn make(self) -> Made {
+        let Self {
+            from,
+            costs,
+            corner,
+            dangers,
+        } = self;
+        let (ground, new) = match from {
+            From::Cells(cells) => (Arc::new(cells.ground()), true),
+            From::Ground(ground) => (ground, false),
+        };
+        let origin = corner.map(|along| along as f32);
+        let ground = if ground.origin() == origin {
+            ground
+        } else {
+            let mut ground = Arc::unwrap_or_clone(ground);
+            ground.set_origin(origin);
+            Arc::new(ground)
+        };
+        let mut cost = costs.price(&ground, corner);
+        let started = Instant::now();
+        let mut dearer = 0;
+        if let Some(dangers) = &dangers {
+            (cost, dearer) = dangers.price(&ground, cost, &*threads_for(true));
+        }
+        let took = started.elapsed();
+        let same = (cost.iter().zip(0..)).all(|(cost, cell)| *cost == ground.cost(cell));
+        let plan = if new {
+            let mut ground = Arc::unwrap_or_clone(ground);
+            if !same {
+                ground.set_costs(cost);
+            }
+            Some(Plan::new(ground))
+        } else {
+            (!same).then(|| Plan::with_costs(Arc::unwrap_or_clone(ground), cost))
+        };
+        Made { plan, dearer, took }
+    }
+}
+
+/// What a ground is made from: new cells, or those there with other costs.
+enum From {
+    Cells(CrowdCells),
+    Ground(Arc<svc_crowd::Ground>),
+}
+
 /// A grid being made into a ground.
 struct Coming {
-    worker: JoinHandle<Plan>,
+    worker: JoinHandle<Made>,
     due: u64,
     /// How the origin moved since it was begun.
     shift: [f32; 3],
@@ -111,7 +212,35 @@ struct Coming {
 
 struct Known {
     mark: GroundMark,
+    costs: Arc<CellCosts>,
+    /// The dangers that are in it, or are coming.
+    dangers: Option<Arc<Dangers>>,
+    /// The update they were looked at in.
+    looked: u64,
+    dearer: u32,
     coming: Option<Coming>,
+}
+
+/// What a crowd was told to keep away from.
+struct Heeds {
+    places: Vec<u64>,
+    fires: Vec<u64>,
+    worth: Worth,
+}
+
+impl Heeds {
+    fn now(&self, places: &RuntimeVoxelPlaceBridge, fires: &RuntimeFireBridge) -> Dangers {
+        Dangers {
+            worth: self.worth,
+            // What is gone is no danger.
+            places: (self.places.iter())
+                .filter_map(|place| places.at(*place))
+                .collect(),
+            fires: (self.fires.iter())
+                .filter_map(|fire| fires.blaze(*fire))
+                .collect(),
+        }
+    }
 }
 
 struct Walkers {
@@ -120,11 +249,15 @@ struct Walkers {
     crowd: Option<Box<svc_crowd::Crowd>>,
     worker: Worker,
     grids: BTreeMap<u64, Known>,
+    heeds: Option<Heeds>,
     /// The session's origin that positions are measured from.
     origin: Option<[i64; 3]>,
     updates: u64,
     step: Duration,
+    /// What the last update waited for, and what this one did so far.
     waited: Duration,
+    waits: Duration,
+    looked: Duration,
 }
 
 impl Walkers {
@@ -142,7 +275,7 @@ impl Walkers {
                 self.crowd = Some(crowd);
                 self.step = step;
             }
-            self.waited = started.elapsed();
+            self.waited = started.elapsed() + std::mem::take(&mut self.waits);
         }
     }
 
@@ -165,19 +298,38 @@ impl Walkers {
         }
     }
 
-    /// Takes in the grids its bodies walk on where they changed.
-    fn follow_grids(&mut self, spatial: &RuntimeSpatialBridge) {
-        let Some(crowd) = &mut self.crowd else { return };
+    /// Takes in the grids its bodies walk on where they or the dangers on them
+    /// changed. Gives those that take over now.
+    fn follow_grids(
+        &mut self,
+        spatial: &RuntimeSpatialBridge,
+        dangers: &Option<Arc<Dangers>>,
+    ) -> Vec<(u64, Plan)> {
+        let mut grounds = Vec::new();
+        let Some(crowd) = &mut self.crowd else {
+            return grounds;
+        };
         self.updates += 1;
+        let mut settled = Vec::new();
         for (id, grid) in &mut self.grids {
             let due = |coming: &mut Coming| self.updates >= coming.due;
-            if let Some(coming) = grid.coming.take_if(due) {
-                if let Ok(mut plan) = coming.worker.join() {
-                    if coming.shift != [0.0; 3] {
-                        plan.shift(coming.shift);
-                    }
-                    crowd.set_ground(*id, plan);
+            let Some(coming) = grid.coming.take_if(due) else {
+                continue;
+            };
+            settled.push(*id);
+            let started = Instant::now();
+            let made = coming.worker.join();
+            self.waits += started.elapsed();
+            let Ok(Made { plan, dearer, took }) = made else {
+                continue;
+            };
+            grid.dearer = dearer;
+            self.looked = took;
+            if let Some(mut plan) = plan {
+                if coming.shift != [0.0; 3] {
+                    plan.shift(coming.shift);
                 }
+                grounds.push((*id, plan));
             }
         }
         let ids: Vec<u64> = crowd.grounds().collect();
@@ -186,44 +338,82 @@ impl Walkers {
             let Some((mark, corner)) = spatial.crowd_mark(self.session, id) else {
                 if self.grids.remove(&id).is_some() {
                     crowd.remove_ground(id);
+                    grounds.retain(|(of, _)| *of != id);
                 }
                 continue;
             };
             let known = self.grids.get(&id);
-            if known.is_some_and(|known| known.mark == mark || known.coming.is_some()) {
-                continue;
-            }
-            let costs = spatial.crowd_costs(self.session, id);
-            // The first is taken in at once: nobody walks without it.
             let had = known.is_some();
+            if let Some(known) = known {
+                // What takes over now is what the next is made from.
+                if known.coming.is_some() || settled.contains(&id) {
+                    continue;
+                }
+                let other = match (&known.dangers, dangers) {
+                    (Some(was), Some(now)) => !was.same(now),
+                    (was, now) => was.is_some() != now.is_some(),
+                };
+                let looks = other && self.updates >= known.looked + LOOKS_OVER;
+                if known.mark == mark && !looks {
+                    continue;
+                }
+            }
+            let costs = match known.filter(|known| known.mark == mark) {
+                Some(known) => known.costs.clone(),
+                None => Arc::new(spatial.crowd_costs(self.session, id)),
+            };
             let same = known.is_some_and(|known| known.mark.same_cells(&mark));
             let from = if let Some(ground) = crowd.ground(id).filter(|_| same) {
-                From::Ground(Box::new(ground.clone()))
+                From::Ground(ground.clone())
             } else if let Some(cells) = spatial.crowd_cells(self.session, id) {
                 From::Cells(cells)
             } else {
                 continue;
             };
-            let make = move || from.plan(costs, corner);
+            // The first is taken in at once: nobody walks without it. What is
+            // dangerous there comes after.
+            let dangers = dangers.clone().filter(|_| had);
+            let making = Making {
+                from,
+                costs: costs.clone(),
+                corner,
+                dangers: dangers.clone(),
+            };
+            let takes = if dangers.is_some() {
+                LOOKS_OVER
+            } else {
+                TAKES_OVER
+            };
             let coming = if had {
                 std::thread::Builder::new()
                     .name("rusty-crowd-ground".to_owned())
                     .spawn(move || {
                         crate::worker_priority::below_normal();
-                        make()
+                        making.make()
                     })
                     .ok()
                     .map(|worker| Coming {
                         worker,
-                        due: self.updates + TAKES_OVER,
+                        due: self.updates + takes,
                         shift: [0.0; 3],
                     })
             } else {
-                crowd.set_ground(id, make());
+                if let Some(plan) = making.make().plan {
+                    crowd.set_ground(id, plan);
+                }
                 None
             };
-            self.grids.insert(id, Known { mark, coming });
+            let known = Known {
+                mark,
+                costs,
+                dangers,
+                looked: self.updates,
+                dearer: known.map_or(0, |known| known.dearer),
+                coming,
+            };
+            self.grids.insert(id, known);
         }
+        grounds
     }
 
     fn readout(&mut self) -> Result<NativeCrowdReadout, CsharpEngineServicesError> {
@@ -234,6 +424,7 @@ impl Walkers {
             waiting: tally.waiting,
             no_way: tally.no_way,
             leaping: tally.leaping,
+            afloat: tally.afloat,
             thought: tally.thought,
             ways: tally.fields,
             ways_cells: tally.cells,
@@ -241,27 +432,9 @@ impl Walkers {
             grid_pending: self.grids.values().any(|grid| grid.coming.is_some()),
             step_microseconds: self.step.as_micros() as u64,
             waited_microseconds: self.waited.as_micros() as u64,
+            danger_cells: self.grids.values().map(|grid| grid.dearer).sum(),
+            danger_microseconds: self.looked.as_micros() as u64,
         })
-    }
-}
-
-/// What a ground is made from: new cells, or those there with other costs.
-enum From {
-    Cells(CrowdCells),
-    Ground(Box<svc_crowd::Ground>),
-}
-
-impl From {
-    fn plan(self, costs: CellCosts, corner: [f32; 3]) -> Plan {
-        let (mut ground, new) = match self {
-            Self::Cells(cells) => (cells.ground(), true),
-            Self::Ground(ground) => (*ground, false),
-        };
-        if !(new && costs.is_empty()) {
-            ground.set_listed_costs(costs);
-        }
-        ground.set_origin(corner);
-        Plan::new(ground)
     }
 }
 
@@ -305,7 +478,12 @@ impl RuntimeCrowdBridge {
 
     /// As a call settles: gives crowds the grids that changed and has them
     /// stepped by the time it admitted.
-    pub(crate) fn settle(&mut self, spatial: &RuntimeSpatialBridge) {
+    pub(crate) fn settle(
+        &mut self,
+        spatial: &RuntimeSpatialBridge,
+        places: &RuntimeVoxelPlaceBridge,
+        fires: &RuntimeFireBridge,
+    ) {
         let seconds = std::mem::take(&mut self.admitted).min(LONGEST) as f32;
         if seconds <= 0.0 {
             return;
@@ -313,9 +491,16 @@ impl RuntimeCrowdBridge {
         for crowd in self.crowds.values_mut() {
             let origin = self.spatial.world_origin(crowd.session);
             crowd.follow_origin(origin.map(|origin| origin.cell()));
-            crowd.follow_grids(spatial);
+            let heeds = crowd.heeds.as_ref();
+            let dangers = heeds.map(|heeds| Arc::new(heeds.now(places, fires)));
+            let grounds = crowd.follow_grids(spatial, &dangers);
             if let Some(walkers) = crowd.crowd.take() {
-                let _ = crowd.worker.to.send((walkers, seconds));
+                let _ = crowd.worker.to.send(Job {
+                    crowd: walkers,
+                    seconds,
+                    grounds,
+                    dangers,
+                });
             }
         }
     }
@@ -345,10 +530,13 @@ impl RuntimeCrowdBridge {
             crowd: Some(Box::default()),
             worker: Worker::spawn()?,
             grids: BTreeMap::new(),
+            heeds: None,
             origin: None,
             updates: 0,
             step: Duration::ZERO,
             waited: Duration::ZERO,
+            waits: Duration::ZERO,
+            looked: Duration::ZERO,
         };
         self.crowds.insert(value, crowd);
         Ok(NativeCrowdHandle { value })
@@ -418,6 +606,10 @@ impl RuntimeCrowdBridge {
                     },
                     distance: goal.distance,
                 },
+                NativeCrowdAim::Nearest => Goal::Nearest {
+                    of: goal.whom,
+                    within: goal.distance,
+                },
             };
             crowd.set_goal(goal.id, set);
         }
@@ -451,6 +643,32 @@ impl RuntimeCrowdBridge {
         Ok(())
     }
 
+    fn set_dangers(
+        &mut self,
+        request: &NativeCrowdDangersRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let places =
+            unsafe { borrowed_slice(request.places, request.places_len, "crowd voxel places")? };
+        let fires = unsafe { borrowed_slice(request.fires, request.fires_len, "crowd fires")? };
+        self.crowd(request.crowd)?.heeds = Some(Heeds {
+            places: places.iter().map(|place| place.value).collect(),
+            fires: fires.iter().map(|fire| fire.value).collect(),
+            worth: Worth::of(request),
+        });
+        Ok(())
+    }
+
+    fn set_points(
+        &mut self,
+        request: &NativeCrowdPointsRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let points = unsafe { borrowed_slice(request.points, request.points_len, "crowd points")? };
+        let points = points.iter().copied().map(array).collect();
+        let crowd = self.crowd(request.crowd)?.here()?;
+        crowd.set_points(request.id, points);
+        Ok(())
+    }
+
     fn read_walkers(
         &mut self,
         crowd: NativeCrowdHandle,
@@ -467,10 +685,14 @@ impl RuntimeCrowdBridge {
                     State::Waits => NativeCrowdState::Waits,
                     State::NoWay => NativeCrowdState::NoWay,
                     State::Leaps => NativeCrowdState::Leaps,
+                    State::Afloat => NativeCrowdState::Afloat,
                 },
                 held_seconds: walker.held,
                 distance_left: walker.left,
                 sideways: walker.sideways,
+                smoke: walker.feels.smoke,
+                glare: walker.feels.glare,
+                water_depth: walker.feels.water,
             })
             .collect();
         let result = NativeCrowdWalkersResult {
@@ -491,6 +713,8 @@ pub(crate) fn api(bridge: &mut RuntimeCrowdBridge) -> NativeCrowdApi {
         set_goals,
         place,
         set_focus,
+        set_dangers,
+        set_points,
         read_walkers,
         read,
     }
@@ -540,6 +764,8 @@ calls! {
     set_goals(NativeCrowdGoalsRequest);
     place(NativeCrowdPlacesRequest);
     set_focus(NativeCrowdFocusRequest);
+    set_dangers(NativeCrowdDangersRequest);
+    set_points(NativeCrowdPointsRequest);
 }
 
 unsafe extern "C" fn read_walkers(

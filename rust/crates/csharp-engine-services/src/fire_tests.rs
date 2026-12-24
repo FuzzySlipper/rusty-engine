@@ -1307,3 +1307,197 @@ fn a_fire_breaks_its_window_and_breathes() {
     assert!(glass.0 > 40 && bricks.0 == 0);
     assert!(glass.1 > 1.3 * bricks.1);
 }
+
+/// A crowd on the floor of a house, on a grid of quarter metres.
+fn crowd(world: &mut World, bodies: &[NativeCrowdBody]) -> NativeCrowdHandle {
+    world.call(|world, api| {
+        let cells: Vec<_> = (1..21_i64)
+            .flat_map(|x| (1..17_i64).map(move |z| NativePlanarNavCell { x, y: 1, z }))
+            .collect();
+        let request = NativeNavigationReplaceRequest {
+            session: world.session,
+            config: NativePlanarNavConfig {
+                grid_id: 1,
+                cell_size: 0.25,
+                chunk_size: 16,
+                max_step_cells: 1,
+            },
+            cells: cells.as_ptr(),
+            cells_len: cells.len(),
+        };
+        let mut receipt = NativeNavigationReplaceReceipt::default();
+        ask!(api.spatial, replace_navigation, &request, &mut receipt);
+        let mut crowd = NativeCrowdHandle::default();
+        let request = NativeCrowdCreateRequest {
+            session: world.session,
+        };
+        ask!(api.crowd, create, &request, &mut crowd);
+        let request = NativeCrowdBodiesRequest {
+            crowd,
+            bodies: bodies.as_ptr(),
+            bodies_len: bodies.len(),
+            removed: std::ptr::null(),
+            removed_len: 0,
+        };
+        ask!(api.crowd, set_bodies, &request);
+        crowd
+    })
+}
+
+fn walker(id: u64, x: f32, z: f32) -> NativeCrowdBody {
+    NativeCrowdBody {
+        id,
+        position: at(x, 0.375, z),
+        radius: 0.25,
+        height: 1.75,
+        speed: 1.4,
+        weight: 1.0,
+        ..NativeCrowdBody::default()
+    }
+}
+
+fn heed(world: &mut World, crowd: NativeCrowdHandle, place: NativeVoxelPlaceHandle) {
+    world.call(|world, api| {
+        let request = NativeCrowdDangersRequest {
+            crowd,
+            places: &place,
+            places_len: 1,
+            fires: &world.fire,
+            fires_len: 1,
+            smoke_metres: 100.0,
+            glare_metres: 15.0,
+            water_metres: 20.0,
+            wades_metres: 1.2,
+        };
+        ask!(api.crowd, set_dangers, &request);
+    });
+}
+
+fn walkers(
+    world: &mut World,
+    crowd: NativeCrowdHandle,
+) -> (Vec<NativeCrowdWalker>, NativeCrowdReadout) {
+    world.call(|_, api| {
+        let mut result = NativeCrowdWalkersResult {
+            walkers: std::ptr::null(),
+            walkers_len: 0,
+        };
+        ask!(api.crowd, read_walkers, crowd, &mut result);
+        let all = unsafe { borrowed_slice(result.walkers, result.walkers_len, "walkers") };
+        let all = all.unwrap().to_vec();
+        let mut readout = NativeCrowdReadout::default();
+        ask!(api.crowd, read, crowd, &mut readout);
+        (all, readout)
+    })
+}
+
+/// Of two ways out the nearer one leads past a fire.
+#[test]
+fn a_crowd_takes_the_way_that_does_not_burn() {
+    let ends = [false, true].map(|burns| {
+        let (mut world, place) = house(true);
+        let crowd = crowd(&mut world, &[walker(1, 2.4, 1.6)]);
+        heed(&mut world, crowd, place);
+        if burns {
+            world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+            for _ in 0..600 {
+                world.run(0.1);
+                if walkers(&mut world, crowd).0[0].glare > 300.0 {
+                    break;
+                }
+            }
+            // And the ways are priced by it.
+            for _ in 0..30 {
+                world.run(0.1);
+            }
+        }
+        world.call(|_, api| {
+            let points = [at(1.0, 0.375, 0.8), at(4.6, 0.375, 2.0)];
+            let request = NativeCrowdPointsRequest {
+                crowd,
+                id: 3,
+                points: points.as_ptr(),
+                points_len: points.len(),
+            };
+            ask!(api.crowd, set_points, &request);
+            let goal = NativeCrowdGoal {
+                id: 1,
+                aim: NativeCrowdAim::Nearest,
+                whom: 3,
+                distance: 0.3,
+                ..NativeCrowdGoal::default()
+            };
+            let request = NativeCrowdGoalsRequest {
+                crowd,
+                goals: &goal,
+                goals_len: 1,
+            };
+            ask!(api.crowd, set_goals, &request);
+        });
+        // A fire at rest ends a run, and the crowd still has to walk.
+        for _ in 0..80 {
+            world.run(0.1);
+        }
+        let (all, readout) = walkers(&mut world, crowd);
+        println!("{burns}: {:?}\n{readout:?}", all[0]);
+        assert_eq!(all[0].state, NativeCrowdState::Stands);
+        assert_eq!(readout.danger_cells > 20, burns);
+        assert_eq!(all[0].glare > 10.0, burns);
+        all[0].position.x
+    });
+    assert!(ends[0] < 1.5 && ends[1] > 4.0, "{ends:?}");
+}
+
+#[test]
+fn who_stands_in_a_flooded_house_is_afloat() {
+    let (mut world, place) = house(false);
+    let crowd = crowd(&mut world, &[walker(1, 2.4, 1.6), walker(2, 4.0, 3.0)]);
+    heed(&mut world, crowd, place);
+    world.run(0.3);
+    let (all, _) = walkers(&mut world, crowd);
+    assert!(all.iter().all(|one| one.water_depth == 0.0), "{all:?}");
+    world.call(|_, api| {
+        let tank = NativePlaceWaterBox {
+            center: at(2.75, 1.0, 2.25),
+            half_extents: at(2.5, 1.0, 2.0),
+        };
+        let request = NativePlaceWaterFillRequest {
+            place,
+            boxes: &tank,
+            boxes_len: 1,
+        };
+        ask!(api.place_water, fill, &request);
+    });
+    // The place reads it on a worker of its own.
+    for _ in 0..200 {
+        world.run(0.1);
+        std::thread::sleep(Duration::from_millis(2));
+        if walkers(&mut world, crowd).0[0].state == NativeCrowdState::Afloat {
+            break;
+        }
+    }
+    let swims = at(2.6, 0.9, 1.6);
+    world.call(|_, api| {
+        let to = NativeCrowdPlace {
+            id: 1,
+            position: swims,
+            ..NativeCrowdPlace::default()
+        };
+        let request = NativeCrowdPlacesRequest {
+            crowd,
+            places: &to,
+            places_len: 1,
+        };
+        ask!(api.crowd, place, &request);
+    });
+    for _ in 0..5 {
+        world.run(0.1);
+    }
+    let (all, readout) = walkers(&mut world, crowd);
+    println!("{all:?}\n{readout:?}");
+    // One was lifted, over its own depth still less than it wades in.
+    assert_eq!(all[1].state, NativeCrowdState::Afloat);
+    assert!(all[1].water_depth > 1.2, "{:?}", all[1]);
+    assert_eq!((all[0].position.x, all[0].position.y), (swims.x, swims.y));
+    assert!(readout.afloat >= 1);
+}

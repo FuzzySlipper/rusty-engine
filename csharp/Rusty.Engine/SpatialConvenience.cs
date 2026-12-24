@@ -140,6 +140,26 @@ public readonly partial record struct NavigationTraversalClearRequest
     }
 }
 
+public readonly partial record struct NavigationArea
+{
+    /// <summary>A box in which nobody walks: a shut door, a cordon.</summary>
+    public static NavigationArea Closed(ulong id, Vector3 min, Vector3 max) => new(id, min, max, Allowed: false, TraversalCost: 1);
+
+    /// <summary>A box in which a metre costs as much as so many elsewhere.</summary>
+    public static NavigationArea Dear(ulong id, Vector3 min, Vector3 max, uint cost) => new(id, min, max, Allowed: true, cost);
+}
+
+public static class NavigationAreaConvenience
+{
+    /// <summary>Puts a box over a grid's cells, or changes it, by its number.</summary>
+    public static void SetNavigationArea(this ISpatialService spatial, SpatialSession session, NavigationArea area, ulong gridId = 0) =>
+        spatial.SetNavigationAreas(new NavigationAreasRequest(session, new[] { area }, default, gridId));
+
+    /// <summary>Takes boxes off a grid by their numbers.</summary>
+    public static void RemoveNavigationAreas(this ISpatialService spatial, SpatialSession session, ReadOnlyMemory<ulong> ids, ulong gridId = 0) =>
+        spatial.SetNavigationAreas(new NavigationAreasRequest(session, default, ids, gridId));
+}
+
 public readonly partial record struct NavigationVolumetricTraversalReplaceRequest
 {
     /// <summary>A request of the grid published last.</summary>

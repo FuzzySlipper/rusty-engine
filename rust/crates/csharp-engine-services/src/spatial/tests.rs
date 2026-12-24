@@ -137,7 +137,7 @@ fn navigation_state_fingerprint(
         session.navigation_revision,
         navigation.revision,
         navigation.projection_hash(),
-        navigation.traversal.clone(),
+        navigation.traversal().clone(),
         navigation.volumetric_traversal.clone(),
         session.scene.static_mesh_collision_revision(),
     )

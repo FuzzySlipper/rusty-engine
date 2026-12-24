@@ -244,7 +244,8 @@ impl EngineServiceSet {
         // land and their tiles come within reach.
         self.vegetation.settle_colliders(&mut self.spatial);
         // Crowds take the grids that changed and walk until the next call.
-        self.crowd.settle(&self.spatial);
+        self.crowd
+            .settle(&self.spatial, &self.voxel_place, &self.fire);
         // The places ask the voxel bodies, and those the solver, what stands
         // still. A call that made no table has not told them where those are.
         self.voxel_place.bind_bodies(&mut self.voxel_bodies);

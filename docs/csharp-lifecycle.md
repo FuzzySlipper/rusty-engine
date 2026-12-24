@@ -1283,7 +1283,10 @@ checks alongside product traversal overlays. This is a bounded route
 suggestion only: normal character collision and controls remain the authority
 for physical movement. A door that shuts belongs in the collision
 ([below](#doors)); hazards, and cells some agents may not enter, belong in the
-planar traversal overlay. Read-only evaluation honors that overlay, its costs too:
+planar traversal overlay: as cells of the grid that is there
+(`ReplaceNavigationTraversal`), or as boxes that stay under the grid's id whatever is
+laid there later (`SetNavigationAreas`, [an example](crowds.md#doors-and-narrow-places)).
+Read-only evaluation honors that overlay, its costs too:
 while an allowed cell has a `TraversalCost` above one, a step follows the
 cheapest route `RequestWeightedNavigationPath` finds, `JumpCost` included, and
 otherwise the shortest. The cheapest route can take a search over many more
@@ -1664,7 +1667,7 @@ vertex the mesh lacks); bounds, ids and the derivation settings describe the
 artifact and are not checked against its geometry. It prepares collision and
 navigation before changing either. Success replaces all retained
 static-mesh assets/instances and planar navigation and clears the traversal
-overlay; voxel content and residency are untouched. The returned digest,
+cells, not the boxes; voxel content and residency are untouched. The returned digest,
 revisions, counts and projection hashes—and `ReadContentArtifact`—identify the
 admitted source. Disposing the Content reference afterward does not remove the
 copied spatial state.

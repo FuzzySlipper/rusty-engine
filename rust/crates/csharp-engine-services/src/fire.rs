@@ -145,6 +145,66 @@ fn on_body(body: &VoxelBody, own: [u32; 3]) -> NativeVec3 {
     }
 }
 
+impl Snapshot {
+    /// Watts of light on a square metre at a point, in cells: a cluster far off
+    /// is one light.
+    fn glare(&self, at: [f64; 3], edge: f64) -> f32 {
+        let from = |from: [f32; 3], watts: f32| {
+            let square: f64 = (0..3)
+                .map(|axis| (f64::from(from[axis]) - at[axis]).powi(2))
+                .sum();
+            let square = (square.max(1.0) * edge * edge) as f32;
+            SHINES * watts / (4.0 * std::f32::consts::PI * square)
+        };
+        let clusters = self.clusters.iter();
+        clusters
+            .map(|cluster| {
+                let near = (0..3).all(|axis| {
+                    (f64::from(cluster.at[axis]) - at[axis]).abs() < f64::from(FAR) * SIDE as f64
+                });
+                if near {
+                    let spots = self.spots[cluster.spots.clone()].iter();
+                    spots.fold(0.0, |all, spot| all + from(spot.at, spot.watts))
+                } else {
+                    from(cluster.at, cluster.watts)
+                }
+            })
+            .fold(0.0, |all, glare| all + glare)
+    }
+}
+
+/// What a fire was as a call settled, for others' workers.
+pub(crate) struct Blaze {
+    latest: Arc<Snapshot>,
+    frame: Frame,
+}
+
+impl Blaze {
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.latest, &other.latest) && self.frame.corner == other.frame.corner
+    }
+
+    /// Watts of light and heat on a square metre at a point of the session's.
+    pub(crate) fn glare(&self, at: [f64; 3]) -> f32 {
+        if self.latest.clusters.is_empty() {
+            return 0.0;
+        }
+        let at = [0, 1, 2].map(|axis| (at[axis] - self.frame.corner[axis]) / self.frame.edge);
+        self.latest.glare(at, self.frame.edge)
+    }
+}
+
+impl RuntimeFireBridge {
+    /// None for a fire that is gone.
+    pub(crate) fn blaze(&self, fire: u64) -> Option<Blaze> {
+        let fire = self.fires.get(&fire)?;
+        Some(Blaze {
+            latest: fire.latest.clone(),
+            frame: self.frame(fire).ok()?,
+        })
+    }
+}
+
 struct Burns {
     session: NativeSpatialSessionHandle,
     worker: Worker,
@@ -464,33 +524,6 @@ impl Burns {
         if waits || burns {
             self.worker.wake();
         }
-    }
-
-    /// Watts of light on a square metre at a point, in cells: a cluster far off
-    /// is one light.
-    fn glare(&self, at: [f64; 3], edge: f64) -> f32 {
-        let snapshot = &self.latest;
-        let from = |from: [f32; 3], watts: f32| {
-            let square: f64 = (0..3)
-                .map(|axis| (f64::from(from[axis]) - at[axis]).powi(2))
-                .sum();
-            let square = (square.max(1.0) * edge * edge) as f32;
-            SHINES * watts / (4.0 * std::f32::consts::PI * square)
-        };
-        let clusters = snapshot.clusters.iter();
-        clusters
-            .map(|cluster| {
-                let near = (0..3).all(|axis| {
-                    (f64::from(cluster.at[axis]) - at[axis]).abs() < f64::from(FAR) * SIDE as f64
-                });
-                if near {
-                    let spots = snapshot.spots[cluster.spots.clone()].iter();
-                    spots.fold(0.0, |all, spot| all + from(spot.at, spot.watts))
-                } else {
-                    from(cluster.at, cluster.watts)
-                }
-            })
-            .fold(0.0, |all, glare| all + glare)
     }
 
     fn readout(&self) -> NativeFireReadout {
@@ -1015,7 +1048,7 @@ impl RuntimeFireBridge {
                     burning,
                     warmth,
                     flames: flame / (frame.edge * frame.edge) as f32,
-                    glare: fire.glare(frame.cells(*point), frame.edge),
+                    glare: fire.latest.glare(frame.cells(*point), frame.edge),
                 }
             })
             .collect();

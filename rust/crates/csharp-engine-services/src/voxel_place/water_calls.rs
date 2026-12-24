@@ -19,7 +19,7 @@ use render_projection::WaterSurfacePlacement;
 
 use super::{
     metres, refused,
-    smoke::voxels,
+    smoke::{voxels, SmokeSnapshot},
     space::Area,
     water::{Put, WaterChanges, WaterSnapshot},
     worker::Moment,
@@ -393,12 +393,13 @@ fn same(one: &Outside, other: &Outside, passed: f64) -> bool {
         && (most - told).abs() <= (SHARE_STEP * most).max(DROP)
 }
 
-/// A place's water as a call finds it, for what floats in it while a world
-/// steps.
+/// A place's water and smoke as a call finds them, for what floats in it while
+/// a world steps and for who walks there.
 pub(crate) struct PlaceMoment {
     area: Area,
     corner: [f64; 3],
     water: Option<Arc<Moment<WaterSnapshot>>>,
+    smoke: Option<Arc<Moment<SmokeSnapshot>>>,
 }
 
 impl PlaceMoment {
@@ -409,6 +410,31 @@ impl PlaceMoment {
             let along = self.area.size[axis] as f64 * self.area.voxel;
             (0.0..along).contains(&(at[axis] - self.corner[axis]))
         })
+    }
+
+    /// Whether it is the very same moment.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        super::air::same(&self.water, &other.water)
+            && super::air::same(&self.smoke, &other.smoke)
+            && self.corner == other.corner
+    }
+
+    /// Grams of smoke in a cubic metre at a point; none outside the place.
+    pub(crate) fn smoke(&self, at: [f64; 3]) -> f32 {
+        let moment = self.smoke.as_ref().filter(|_| self.holds(at));
+        let both = moment.and_then(|moment| Some((&moment.reading.pockets, moment.of.as_ref()?)));
+        let Some((pockets, smoke)) = both else {
+            return 0.0;
+        };
+        let voxel =
+            [0, 1, 2].map(|axis| ((at[axis] - self.corner[axis]) / self.area.fine()) as usize);
+        smoke.air(pockets, voxel).smoke
+    }
+
+    /// Metres of water over a point that is under it.
+    pub(crate) fn deep(&self, at: [f64; 3]) -> Option<f32> {
+        let sample = self.sample(at);
+        sample.wet.then_some(sample.depth)
     }
 
     /// The water at a point or under it, none over dry ground.
@@ -446,6 +472,7 @@ impl RuntimeVoxelPlaceBridge {
             area: place.area,
             corner: self.corner(place).ok()?,
             water: place.water.latest.clone(),
+            smoke: place.smoke.latest.clone(),
         })
     }
 
