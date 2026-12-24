@@ -879,6 +879,43 @@
       ]
     },
     {
+      "name": "garments",
+      "shows": "a skirt and a cloak moved as cloth by the renderer: walking, turning, running, sitting, on stairs",
+      "project": "fixtures/csharp-garments/CsharpGarments.csproj",
+      "plays": [
+        {
+          "name": "walk",
+          "setup": [
+            "garments.play"
+          ],
+          "frameMs": 16,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "walking",
+              "at": 3.5
+            },
+            {
+              "name": "running",
+              "at": 6.8
+            },
+            {
+              "name": "stopped",
+              "at": 11.4
+            },
+            {
+              "name": "seated",
+              "at": 16.1
+            },
+            {
+              "name": "stairs",
+              "at": 22.1
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "lighting",
       "shows": "a lit room, a cave, sky, clouds, fog, water and a corridor of 50 lamps",
       "project": "fixtures/csharp-lighting-sky/CsharpLightingSky.csproj",

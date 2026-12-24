@@ -27,6 +27,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `smoke` | smoke and heat that keep to rooms, doors and holes, drawn in fog; a wall warm on one half and cold on the other | [csharp-smoke-house](../fixtures/csharp-smoke-house/README.md) |
 | `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |
 | `townsfolk` | splat characters: many at once, on a pixel grid, lit, close up and far, coming and going | [csharp-townsfolk](../fixtures/csharp-townsfolk/README.md) |
+| `garments` | a skirt and a cloak moved as cloth: walking, turning, running, sitting, on stairs | [csharp-garments](../fixtures/csharp-garments/README.md) |
 | `lighting` | lamps, shadows, indirect light, sky, clouds, fog, water, weather | [csharp-lighting-sky](../fixtures/csharp-lighting-sky/README.md) |
 | `heightfield` | terrain streaming in under a flight, layers, snow, decals, the backdrop | [csharp-heightfield](../fixtures/csharp-heightfield/README.md) |
 | `river` | simulated water rising and falling | [csharp-water-field](../fixtures/csharp-water-field/README.md) |
