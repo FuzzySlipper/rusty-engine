@@ -71,7 +71,10 @@ public static class FireConvenience
     public static void SetMatters(this IFireService fires, Fire fire, params FireMatter[] matters) =>
         fires.SetMatters(new FireMattersRequest(fire, matters, default));
 
-    /// <summary>The wind in metres a second, and rain in millimetres an hour.</summary>
+    /// <summary>
+    /// Gives a fire weather of its own, which it keeps: the wind in metres a second, and rain in millimetres an hour.
+    /// One that burns in a voxel place has the place's without this.
+    /// </summary>
     public static void SetWeather(this IFireService fires, Fire fire, Vector3 wind, float rain = 0) =>
         fires.SetWeather(new FireWeatherRequest(fire, wind, rain));
 

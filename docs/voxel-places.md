@@ -86,8 +86,8 @@ engine.VoxelPlace.SetWeather(house, wind: new(5, 0, 2), warmth: 20, rain: 30);
 
 Any product can say so, from a sky of its own or from the scene's `SetWind` and
 `SetPrecipitation`, which this does not read. Set it when it changes; for gusts,
-a few times a second. [Fire](fire.md) has a `SetWeather` of its own, for flames
-in the open: give both the same wind.
+a few times a second. A [fire](fire.md) that burns in the place has the same
+weather by itself.
 
 **What is out of doors** the Engine finds in the voxels: past the box, and in it
 air with nothing but sky above. A gap in what is overhead of less than 2.5 m

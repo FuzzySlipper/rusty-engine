@@ -83,6 +83,8 @@ pub struct NativeFireMattersRequest {
     pub removed_len: usize,
 }
 
+/// Weather of a fire's own. Without, it has that of the first of its places
+/// that was told any.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeFireWeatherRequest {

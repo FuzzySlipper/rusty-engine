@@ -41,7 +41,7 @@ pub(super) enum Put {
     Cover(u16, f32),
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct Weather {
     pub(super) wind: [f32; 3],
     /// Kilograms a square metre and second.

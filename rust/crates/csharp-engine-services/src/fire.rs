@@ -2,7 +2,7 @@
 //! own, which runs [`flow_fire`] in admitted time. As a call finishes, the
 //! bridge hands over what the product changed, the chunks of the session that
 //! the fire asked for or that changed since, and the air of the places it burns
-//! in; the heat and smoke it gave go to those places. Calls read what the
+//! in, and their weather; the heat and smoke it gave go to those places. Calls read what the
 //! worker last published.
 
 use std::{
@@ -133,6 +133,10 @@ struct Burns {
     /// The voxel places it burns in, and their air as it was last told of it.
     places: Vec<u64>,
     airs: Vec<(u64, PlaceAir)>,
+    /// The weather it was last told, and whether that is the product's own for
+    /// it and not its places'.
+    weather: Weather,
+    own_weather: bool,
     /// The bodies in it as they were last told of, and where they stood; none
     /// before that is known.
     bodies: BTreeMap<u64, (VoxelBodyRevisions, Option<Stance>)>,
@@ -344,6 +348,22 @@ impl Burns {
         }
     }
 
+    /// Hands over the weather of the first of its places that has any, unless
+    /// it was told its own. Wind alone does not wake it: it is told that once
+    /// something else does.
+    fn hand_over_weather(&mut self, places: &RuntimeVoxelPlaceBridge) {
+        let outside = || self.places.iter().find_map(|place| places.outside(*place));
+        let Some((wind, rain)) = (!self.own_weather).then(outside).flatten() else {
+            return;
+        };
+        let weather = Weather { wind, rain };
+        if weather == self.weather || self.rests() && rain == self.weather.rain {
+            return;
+        }
+        self.weather = weather;
+        self.change(|changes| changes.weather = Some(weather));
+    }
+
     /// Hands over the time a call admitted.
     fn admit(&mut self, seconds: f64) {
         let waits = self.latest.revision != self.revision;
@@ -493,6 +513,7 @@ impl RuntimeFireBridge {
                 fire.hand_over_ground(&scene, publication);
             }
             fire.hand_over_air(places);
+            fire.hand_over_weather(places);
             fire.admit(seconds);
         }
     }
@@ -574,6 +595,8 @@ impl RuntimeFireBridge {
             publication: None,
             places: Vec::new(),
             airs: Vec::new(),
+            weather: Weather::default(),
+            own_weather: false,
             bodies: BTreeMap::new(),
             admitted: 0.0,
         };
@@ -607,12 +630,12 @@ impl RuntimeFireBridge {
         request: &NativeFireWeatherRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let NativeVec3 { x, y, z } = request.wind;
-        self.change(request.fire, |_, changes| {
-            changes.weather = Some(Weather {
-                wind: [x, y, z],
-                rain: request.rain / 3600.0,
-            });
-        })?;
+        let weather = Weather {
+            wind: [x, y, z],
+            rain: request.rain / 3600.0,
+        };
+        let fire = self.change(request.fire, |_, changes| changes.weather = Some(weather))?;
+        (fire.weather, fire.own_weather) = (weather, true);
         Ok(())
     }
 

@@ -735,6 +735,100 @@ fn rain_wets_what_is_in_the_open_and_not_what_is_under_a_high_roof() {
     }
 }
 
+/// Rain that only the place is told of puts out a strip of grass that burns. It
+/// hangs in the air, so that no water of the place's stands on it.
+#[test]
+fn a_fire_has_the_weather_of_its_place_until_it_is_given_its_own() {
+    let burns = |rain: f32, own: Option<f32>| {
+        let mut world = World::new(0.125, false, &[grass()]);
+        let mut place = NativeVoxelPlaceHandle::default();
+        world.call(|world, api| {
+            let strip = (0..64).flat_map(|x| (0..8).map(move |z| (x, z)));
+            let strip: Vec<_> = strip
+                .map(|(x, z)| (NativeVoxelAddress { x, y: 14, z }, Some(GRASS)))
+                .collect();
+            world.edit(api, &strip);
+            let request = NativeVoxelPlaceCreateRequest {
+                session: world.session,
+                min: NativeVoxelAddress { x: -8, y: 0, z: -8 },
+                size_x: 80,
+                size_y: 32,
+                size_z: 24,
+                cell: 0,
+                subdivide: 0,
+                open_slots: std::ptr::null(),
+                open_slots_len: 0,
+            };
+            ask!(api.voxel_place, create, &request, &mut place);
+            let request = NativeFirePlacesRequest {
+                fire: world.fire,
+                places: &place,
+                places_len: 1,
+            };
+            ask!(api.fire, set_places, &request);
+        });
+        if let Some(rain) = own {
+            world.weather(at(0.0, 0.0, 0.0), rain);
+        }
+        world.torch(at(0.5, 1.94, 0.5), Some(12_000.0));
+        world.run(6.0);
+        world.torch(at(0.0, 0.0, 0.0), None);
+        let lit = world.read();
+        assert!(lit.burning > 4, "{lit:?}");
+        world.call(|_, api| {
+            let request = NativeVoxelPlaceWeatherRequest {
+                place,
+                rain,
+                ..Default::default()
+            };
+            ask!(api.voxel_place, set_weather, &request);
+        });
+        let after = world.run(12.0);
+        println!("rain {rain}, its own {own:?}: {lit:?}, then {after:?}");
+        (after.burning, after.caught - lit.caught)
+    };
+    let (burning, dry) = burns(0.0, None);
+    assert!(
+        burning > 4 && dry > 20,
+        "{burning} burn and {dry} caught in the dry"
+    );
+    let (burning, wet) = burns(600.0, None);
+    assert!(
+        burning == 0 && wet < dry / 2,
+        "{burning} burn and {wet} caught in the rain"
+    );
+    let (burning, own) = burns(600.0, Some(0.0));
+    assert!(
+        burning > 4 && own > dry / 2,
+        "{burning} burn and {own} caught in its own weather"
+    );
+}
+
+/// Gusts told of a few times a second.
+#[test]
+fn wind_does_not_wake_a_fire_at_rest_and_rain_does() {
+    let (mut world, place) = house(true);
+    let blow = |world: &mut World, x: f32, rain: f32| {
+        world.call(|_, api| {
+            let request = NativeVoxelPlaceWeatherRequest {
+                place,
+                wind: at(x, 0.0, 0.0),
+                rain,
+                ..Default::default()
+            };
+            ask!(api.voxel_place, set_weather, &request);
+        });
+    };
+    world.run(1.0);
+    assert!(world.read().at_rest);
+    for gust in 1..5 {
+        blow(&mut world, gust as f32, 0.0);
+        assert!(world.read().at_rest, "gust {gust}");
+    }
+    blow(&mut world, 5.0, 10.0);
+    assert!(!world.read().at_rest, "rain wets what it falls on");
+}
+
 fn turned(position: NativeVec3, degrees: f32) -> NativeTransform {
     let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
     NativeTransform {

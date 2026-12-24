@@ -1,5 +1,5 @@
 //! The air of a place for a fire that burns in it, and the heat and smoke it
-//! gives back ([`crate::fire`]).
+//! gives back, and the weather outside ([`crate::fire`]).
 
 use std::sync::Arc;
 
@@ -100,6 +100,14 @@ impl RuntimeVoxelPlaceBridge {
             area: place.area,
             snapshot: place.latest.clone(),
         })
+    }
+
+    /// The wind in metres a second and the rain in millimetres a second that a
+    /// place was told are outside it.
+    pub(crate) fn outside(&self, place: u64) -> Option<([f32; 3], f32)> {
+        let weather = self.places.get(&place)?.weather?;
+        let [x, z] = weather.outside.wind.map(|along| along as f32);
+        Some(([x, 0.0, z], (weather.rain * 1e3) as f32))
     }
 
     /// The session that a place is of, if it lives.
