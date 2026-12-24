@@ -168,7 +168,10 @@ impl StaticDeferred {
     /// wait.
     pub(crate) fn is_baked(&self) -> bool {
         self.baking.as_ref().is_some_and(|baking| {
-            baking.ready.is_some() || baking.worker.as_ref().is_some_and(JoinHandle::is_finished)
+            baking.ready.is_some()
+                || runtime_replay::ready("collision", || {
+                    baking.worker.as_ref().is_some_and(JoinHandle::is_finished)
+                })
         })
     }
 

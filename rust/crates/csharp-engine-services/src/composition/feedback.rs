@@ -1,5 +1,9 @@
 use super::*;
-use crate::audio::AudioRealizationFact;
+use crate::{
+    appearance::{AnimationRealizationFact, GhostPlateRealizationFact},
+    audio::AudioRealizationFact,
+    video::VideoRealizationFact,
+};
 
 impl EngineServiceSet {
     /// The presentation surface and anchored UI rects the page last
@@ -17,7 +21,9 @@ impl EngineServiceSet {
     /// `Graphics.ReadResourcePreparation` reports it during the next product
     /// call; `None` without a renderer, when nothing waits for one.
     pub fn ingest_renderer_preparation(&mut self, preparation: Option<crate::RendererPreparation>) {
-        self.appearance.ingest_renderer_preparation(preparation);
+        if runtime_replay::report_state("preparation", &preparation) {
+            self.appearance.ingest_renderer_preparation(preparation);
+        }
     }
 
     /// The latest batch of deferred textures and meshes, which the renderer
@@ -30,6 +36,15 @@ impl EngineServiceSet {
     /// The renderer's settings in effect and what the device refused, as
     /// `RendererSettings.Read` returns them during the next product call.
     pub fn ingest_renderer_settings(
+        &mut self,
+        readout: csharp_engine_abi::NativeRendererSettingsReadout,
+    ) {
+        if runtime_replay::report_state("renderer settings", &readout) {
+            self.follow_renderer_settings(readout);
+        }
+    }
+
+    fn follow_renderer_settings(
         &mut self,
         readout: csharp_engine_abi::NativeRendererSettingsReadout,
     ) {
@@ -65,8 +80,14 @@ impl EngineServiceSet {
         evicted_fact_count: u64,
         facts: impl IntoIterator<Item = AudioRealizationFact>,
     ) -> Result<(), CsharpEngineServicesError> {
+        let facts: Vec<_> = facts.into_iter().collect();
+        let nothing = !replace_owner && evicted_fact_count == 0 && facts.is_empty();
+        let report = (replace_owner, evicted_fact_count, facts);
+        if !nothing && !runtime_replay::report("sound", &report) {
+            return Ok(());
+        }
         self.audio
-            .ingest_realized_feedback(replace_owner, evicted_fact_count, facts)
+            .ingest_realized_feedback(report.0, report.1, report.2)
     }
 
     pub fn ingest_video_realization_feedback(
@@ -75,8 +96,16 @@ impl EngineServiceSet {
         evicted_fact_count: u64,
         facts: impl IntoIterator<Item = crate::video::VideoRealizationFact>,
     ) -> Result<(), CsharpEngineServicesError> {
+        let report = (
+            replace_owner,
+            evicted_fact_count,
+            facts.into_iter().collect::<Vec<_>>(),
+        );
+        if !runtime_replay::report("video", &report) {
+            return Ok(());
+        }
         self.video
-            .ingest_realized_feedback(replace_owner, evicted_fact_count, facts)
+            .ingest_realized_feedback(report.0, report.1, report.2)
     }
 
     pub fn ingest_animation_realization_feedback(
@@ -85,18 +114,27 @@ impl EngineServiceSet {
         evicted_fact_count: u64,
         facts: impl IntoIterator<Item = crate::appearance::AnimationRealizationFact>,
     ) {
-        self.appearance.ingest_animation_realization_feedback(
+        let report = (
             replace_owner,
             evicted_fact_count,
-            facts,
+            facts.into_iter().collect::<Vec<_>>(),
         );
+        if runtime_replay::report("animation", &report) {
+            self.appearance
+                .ingest_animation_realization_feedback(report.0, report.1, report.2);
+        }
     }
 
     /// Replaces the overlay sets' landmark measures with the renderer's
     /// latest, measured on a scene showing simulation `step`
     /// (`IGraphicsService.ReadLandmarks`).
     pub fn ingest_landmarks(&mut self, step: u64, sets: Vec<crate::appearance::LandmarkSetReport>) {
-        self.appearance.ingest_landmarks(step, sets);
+        // Without a set, the step it was measured at says nothing.
+        let step = if sets.is_empty() { 0 } else { step };
+        let report = (step, sets);
+        if runtime_replay::report_state("landmarks", &report) {
+            self.appearance.ingest_landmarks(report.0, report.1);
+        }
     }
 
     /// Replaces the renderer's latest ghost-plate realization
@@ -106,8 +144,48 @@ impl EngineServiceSet {
         replace_owner: bool,
         facts: impl IntoIterator<Item = crate::appearance::GhostPlateRealizationFact>,
     ) {
-        self.appearance
-            .ingest_ghost_plate_realization(replace_owner, facts);
+        let report = (replace_owner, facts.into_iter().collect::<Vec<_>>());
+        if runtime_replay::report_state("ghost plates", &report) {
+            self.appearance
+                .ingest_ghost_plate_realization(report.0, report.1);
+        }
+    }
+
+    /// In a replay, takes in what the renderer and the sound device reported
+    /// before the recorded call, in place of what they report now.
+    pub fn take_in_recorded_reports(&mut self) {
+        for readout in runtime_replay::reported("renderer settings") {
+            self.follow_renderer_settings(readout);
+        }
+        for preparation in runtime_replay::reported("preparation") {
+            self.appearance.ingest_renderer_preparation(preparation);
+        }
+        // What the recorded run admitted is admitted again.
+        for (replace, evicted, facts) in
+            runtime_replay::reported::<(bool, u64, Vec<AudioRealizationFact>)>("sound")
+        {
+            let _ = (self.audio).ingest_realized_feedback(replace, evicted, facts);
+        }
+        for (step, sets) in runtime_replay::reported("landmarks") {
+            self.appearance.ingest_landmarks(step, sets);
+        }
+        for (replace, evicted, facts) in
+            runtime_replay::reported::<(bool, u64, Vec<AnimationRealizationFact>)>("animation")
+        {
+            self.appearance
+                .ingest_animation_realization_feedback(replace, evicted, facts);
+        }
+        for (replace, evicted, facts) in
+            runtime_replay::reported::<(bool, u64, Vec<VideoRealizationFact>)>("video")
+        {
+            let _ = (self.video).ingest_realized_feedback(replace, evicted, facts);
+        }
+        for (replace, facts) in
+            runtime_replay::reported::<(bool, Vec<GhostPlateRealizationFact>)>("ghost plates")
+        {
+            self.appearance
+                .ingest_ghost_plate_realization(replace, facts);
+        }
     }
 
     /// Clears realization observations when the exact runtime binding changes.

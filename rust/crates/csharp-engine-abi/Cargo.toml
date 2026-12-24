@@ -6,6 +6,9 @@ edition.workspace = true
 [lib]
 crate-type = ["rlib"]
 
+[dependencies]
+serde.workspace = true
+
 # The ABI is raw pointers and C function types.
 [lints.rust]
 unsafe_code = "allow"

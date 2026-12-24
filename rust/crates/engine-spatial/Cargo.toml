@@ -7,6 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+runtime-replay.workspace = true
 core-ids.workspace = true
 core-math.workspace = true
 core-space.workspace = true

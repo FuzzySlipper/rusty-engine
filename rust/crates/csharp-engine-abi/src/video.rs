@@ -2,6 +2,8 @@
 
 use crate::NativeContentReferenceHandle;
 
+use serde::{Deserialize, Serialize};
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NativeVideoPlaybackHandle {
@@ -31,7 +33,7 @@ pub enum NativeVideoRealizationFactKind {
 }
 
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeVideoFailureCode {
     None = 0,
     DecodeFailed = 1,

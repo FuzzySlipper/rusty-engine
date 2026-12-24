@@ -6,6 +6,8 @@
 
 use crate::{NativeColor, NativeRenderResourceReference, NativeUtf8Slice, NativeVec3};
 
+use serde::{Deserialize, Serialize};
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NativePresentationBillboardHandle {
@@ -628,7 +630,7 @@ pub struct NativeRecaptureGhostPlatePresentationRequest {
 /// or a hard-snapped directional capture bank. Individual bit values remain
 /// named so product code can inspect the closed mask without renderer strings.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeGhostPlateLimitationMask {
     #[default]
     None = 0,

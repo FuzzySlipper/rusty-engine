@@ -399,7 +399,9 @@ impl Presentations {
             backdrop: surroundings.backdrop,
             by_volumes: &by_volumes,
             asleep,
-            more: &mut |beyond| choosing.elapsed() < CHOICE_TIME + beyond,
+            more: &mut |beyond| {
+                !runtime_replay::ready("choice", || choosing.elapsed() >= CHOICE_TIME + beyond)
+            },
         };
         let mut meshed = VoxelBodyMeshReadout::default();
         drawings

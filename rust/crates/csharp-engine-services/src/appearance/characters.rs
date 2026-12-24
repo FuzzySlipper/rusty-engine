@@ -191,6 +191,8 @@ struct CharacterBuildPool {
     #[cfg(test)]
     idle: Arc<Condvar>,
     results: mpsc::Receiver<(u64, Result<BuiltBody, CsharpEngineServicesError>)>,
+    /// What a replayed session built before the recorded one had.
+    early: Vec<(u64, Result<BuiltBody, CsharpEngineServicesError>)>,
     workers: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -281,6 +283,7 @@ impl CharacterBuildPool {
             #[cfg(test)]
             idle,
             results: rx,
+            early: Vec::new(),
             workers,
         })
     }
@@ -1851,13 +1854,10 @@ impl RuntimeAppearanceBridge {
         if self.characters.pending.is_empty() {
             return;
         }
-        let mut finished = Vec::new();
-        if let Some(pool) = &self.characters.pool {
-            while let Ok(item) = pool.results.try_recv() {
-                finished.push(item);
-            }
-        }
-        for (mesh, built) in finished {
+        let finished = self.characters.pool.as_mut().map(|pool| {
+            runtime_replay::arrivals("body", &pool.results, &mut pool.early, |(mesh, _)| *mesh)
+        });
+        for (mesh, built) in finished.unwrap_or_default() {
             let Some(build) = self.characters.pending.remove(&mesh) else {
                 continue;
             };

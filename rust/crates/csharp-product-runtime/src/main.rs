@@ -13,7 +13,7 @@ use std::{
 use csharp_product_runtime::manifest::{parse_direct_intent, parse_physical_mapping};
 use csharp_product_runtime::{
     product_host_runtime_identity, CsharpProductContent, CsharpProductRuntime,
-    CsharpProductRuntimeConfig,
+    CsharpProductRuntimeConfig, ReplayRate, SessionRuntime,
 };
 use product_host::{
     ProductHost, ProductHostAssetReload, ProductHostBundle, ProductHostBundleEntry,
@@ -32,6 +32,7 @@ mod desktop;
 mod headless_browser;
 mod platform;
 mod product_bundle;
+mod recording;
 mod supervisor;
 
 /// Forwarded to a serving runtime after `rusty dev` restaged only UI or
@@ -123,6 +124,7 @@ fn main() -> Result<std::process::ExitCode, String> {
         }
         return supervisor::run(args);
     }
+    let mut session = args.open_session()?;
     // The window's device must exist before the product loads, so its
     // renderer is built on it.
     let render_output = args
@@ -177,7 +179,8 @@ fn main() -> Result<std::process::ExitCode, String> {
         output_config = output_config.with_window_gpu(desktop.gpu());
         runtime_config = runtime_config.with_presentation_cadence(desktop.presentation_cadence());
     }
-    let mut runtime = match args.loader {
+    let tape = session.as_mut().and_then(|session| session.tape.take());
+    let mut session_runtime = SessionRuntime::load(tape, args.replay_rate, || match args.loader {
         ProductLoader::NativeAot => {
             csharp_product_runtime::load_admitted(library, content, runtime_config, output_config)
         }
@@ -188,8 +191,9 @@ fn main() -> Result<std::process::ExitCode, String> {
             runtime_config,
             output_config,
         ),
-    }
+    })
     .map_err(|error| error.to_string())?;
+    let runtime = session_runtime.runtime_mut();
     let bundle = match &args.product {
         Some(product) => load_bundle(&runtime_browser_root()?, product)?,
         None => load_legacy_bundle(args.bundle_dir.as_deref().expect("legacy bundle path"))?,
@@ -235,7 +239,7 @@ fn main() -> Result<std::process::ExitCode, String> {
     }
     if let Some(listener) = args.serve_listener_fd {
         // A supervised product runs from load, with or without a browser.
-        let started = runtime
+        let started = session_runtime
             .connect()
             .map_err(|error| format!("{}: {}", error.code(), error.diagnostic()))?;
         if !started.result().is_accepted() {
@@ -255,13 +259,12 @@ fn main() -> Result<std::process::ExitCode, String> {
         config = config.with_listener(platform::take_listener(listener)?);
     }
     #[cfg(feature = "desktop")]
-    let window_scene = runtime
-        .outputs()
-        .scene_driver()
-        .zip(runtime.outputs().window_timing());
+    let outputs = session_runtime.runtime().outputs();
     #[cfg(feature = "desktop")]
-    let host_exit = runtime.outputs().host_exit();
-    let host = ProductHost::start(runtime, config).map_err(|error| error.to_string())?;
+    let window_scene = outputs.scene_driver().zip(outputs.window_timing());
+    #[cfg(feature = "desktop")]
+    let host_exit = outputs.host_exit();
+    let host = ProductHost::start(session_runtime, config).map_err(|error| error.to_string())?;
     if args.exercise {
         let mut stream = TcpStream::connect(host.address()).map_err(|error| error.to_string())?;
         let request = format!(
@@ -870,6 +873,11 @@ struct Arguments {
     diagnostics_log: Option<PathBuf>,
     /// The file whose time marks the host's last use (`rusty dev` idle expiry).
     activity_file: Option<PathBuf>,
+    /// Records the session in this folder.
+    record: Option<PathBuf>,
+    /// Plays the session recorded in this folder instead of taking input.
+    replay: Option<PathBuf>,
+    replay_rate: ReplayRate,
     /// The build configuration a `--performance-probe` result names.
     performance_configuration: Option<String>,
     runtime_instance_id: Option<RuntimeInstanceId>,
@@ -985,6 +993,13 @@ impl Arguments {
         if let Some(file) = &self.activity_file {
             arguments.extend(["--activity-file".to_owned(), path(file)?]);
         }
+        if let Some(folder) = &self.record {
+            arguments.extend(["--record".to_owned(), path(folder)?]);
+        }
+        if let Some(folder) = &self.replay {
+            arguments.extend(["--replay".to_owned(), path(folder)?]);
+            arguments.extend(["--replay-rate".to_owned(), self.replay_rate.to_string()]);
+        }
         Ok(arguments)
     }
 
@@ -1012,6 +1027,37 @@ impl Arguments {
                 &product.bootstrap.product.id,
                 &product.bootstrap.product.title,
             )
+    }
+
+    /// Opens the folder `--record` or `--replay` names; a replay's saves and
+    /// runtime number take the place of this launch's.
+    fn open_session(&mut self) -> Result<Option<recording::SessionFolder>, String> {
+        let instance = *self
+            .runtime_instance_id
+            .get_or_insert_with(next_direct_runtime_instance_id);
+        let about = || recording::About {
+            product: self
+                .product
+                .as_ref()
+                .map(|product| product.bootstrap.product.id.clone())
+                .unwrap_or_default(),
+            engine: pack_revision(),
+            target: RUNTIME_TARGET.to_owned(),
+            runtime_instance_id: instance.value(),
+        };
+        let session = match (&self.record, &self.replay) {
+            (None, None) => return Ok(None),
+            (Some(folder), None) => {
+                recording::record(folder, self.persistence_root.clone(), about())?
+            }
+            (None, Some(folder)) => recording::replay(folder, &about())?,
+            (Some(_), Some(_)) => {
+                return Err("--record and --replay are two different runs".to_owned())
+            }
+        };
+        self.runtime_instance_id = Some(RuntimeInstanceId::new(session.about.runtime_instance_id));
+        self.persistence_root.clone_from(&session.persistence_root);
+        Ok(Some(session))
     }
 
     fn runtime_config(&self) -> CsharpProductRuntimeConfig {
@@ -1144,6 +1190,9 @@ impl Arguments {
         let mut servo_preferences = Vec::new();
         let mut diagnostics_log = None;
         let mut activity_file = None;
+        let mut record = None;
+        let mut replay = None;
+        let mut replay_rate = ReplayRate::Times(1.0);
         let mut performance_configuration = None;
         let mut runtime_instance_id = None;
         let mut serve_listener_fd = None;
@@ -1249,6 +1298,22 @@ impl Arguments {
                         values.next().ok_or("--activity-file requires a file")?,
                     ))
                 }
+                "--record" => {
+                    record = Some(PathBuf::from(
+                        values.next().ok_or("--record requires a folder")?,
+                    ))
+                }
+                "--replay" => {
+                    replay = Some(PathBuf::from(
+                        values.next().ok_or("--replay requires a folder")?,
+                    ))
+                }
+                "--replay-rate" => {
+                    replay_rate = values
+                        .next()
+                        .and_then(|rate| ReplayRate::parse(&rate))
+                        .ok_or("--replay-rate requires `max` or a number that is not negative")?
+                }
                 "--performance-configuration" => {
                     performance_configuration = Some(
                         values
@@ -1278,7 +1343,7 @@ impl Arguments {
                 }
                 "--help" => {
                     return Err(format!(
-                        "usage: rusty-product-host --product <Product-directory|product.rpak> --loader <nativeaot|coreclr> [--supervised] [--headless [--chromium <executable>]] [--cef-dir <directory>] [--cef-switch <name[=value]>]... [--window-ui <servo|chromium>] [--servo-pref <name=value>]... [--diagnostics-log <file>] [--activity-file <file>] [--runtime-instance-id <nonzero-u64>] [--persistence-root <absolute-path>] [--exercise] [--performance-probe <iterations> [--performance-configuration <label>]]\n\nThe Product directory contains product.json plus its declared managed/native artifacts, UI, and admitted content. A release Product is one container file (`rusty build --pack`) holding product.json, UI and content, with the managed/native artifacts loose beside it. The matched Engine browser shell is discovered beside this runtime-pack binary; Product directories never carry Engine JavaScript. `--loader` chooses one exact optional manifest artifact. `--exercise` runs Engine provider-fixture assertions (voxel/UI/input/fault behavior), not a general product health check; ordinary products should omit it. See docs/csharp-product-project.md#host-exercise-contract. `--supervised` is the explicit rusty-dev stdin-close shutdown hook. `--headless` opens the page in headless Chromium after the listener is ready, so an unattended run keeps drawing and mounts the product UI (animation and video completions flow without it), and closes it with the host; `--chromium` selects its executable, else one on `PATH`. The product manifest's `renderer.output` selects stream or window output; in window output `--window-ui` overrides the manifest's `renderer.windowUi` (the web engine drawing the UI page), `--cef-dir` overrides the runtime pack's `lib/cef`, each `--cef-switch` adds a Chromium switch for the UI page (for example `remote-debugging-port=9333`) and each `--servo-pref` sets a Servo preference. `--diagnostics-log` writes the host's NDJSON diagnostics to that file. `--activity-file` marks the host's last use (input, control, live debug, a page attaching; not frame pulls) in that file's time, which `rusty dev` reads to stop idle sessions. `--runtime-instance-id` names this host-owned runtime incarnation; direct launches allocate a process-local fallback when it is omitted. Server bind/port and explicit liveDebug opt-in are Product metadata. `--identity` prints machine-readable matched runtime identity; `--version` prints a concise diagnostic identity.\n\n{PHYSICAL_MAPPING_USAGE}"
+                        "usage: rusty-product-host --product <Product-directory|product.rpak> --loader <nativeaot|coreclr> [--supervised] [--headless [--chromium <executable>]] [--cef-dir <directory>] [--cef-switch <name[=value]>]... [--window-ui <servo|chromium>] [--servo-pref <name=value>]... [--diagnostics-log <file>] [--activity-file <file>] [--record <folder> | --replay <folder> [--replay-rate <max|number>]] [--runtime-instance-id <nonzero-u64>] [--persistence-root <absolute-path>] [--exercise] [--performance-probe <iterations> [--performance-configuration <label>]]\n\nThe Product directory contains product.json plus its declared managed/native artifacts, UI, and admitted content. A release Product is one container file (`rusty build --pack`) holding product.json, UI and content, with the managed/native artifacts loose beside it. The matched Engine browser shell is discovered beside this runtime-pack binary; Product directories never carry Engine JavaScript. `--loader` chooses one exact optional manifest artifact. `--exercise` runs Engine provider-fixture assertions (voxel/UI/input/fault behavior), not a general product health check; ordinary products should omit it. See docs/csharp-product-project.md#host-exercise-contract. `--supervised` is the explicit rusty-dev stdin-close shutdown hook. `--headless` opens the page in headless Chromium after the listener is ready, so an unattended run keeps drawing and mounts the product UI (animation and video completions flow without it), and closes it with the host; `--chromium` selects its executable, else one on `PATH`. The product manifest's `renderer.output` selects stream or window output; in window output `--window-ui` overrides the manifest's `renderer.windowUi` (the web engine drawing the UI page), `--cef-dir` overrides the runtime pack's `lib/cef`, each `--cef-switch` adds a Chromium switch for the UI page (for example `remote-debugging-port=9333`) and each `--servo-pref` sets a Servo preference. `--diagnostics-log` writes the host's NDJSON diagnostics to that file. `--activity-file` marks the host's last use (input, control, live debug, a page attaching; not frame pulls) in that file's time, which `rusty dev` reads to stop idle sessions. `--record` writes the session into that folder and `--replay` plays it again (docs/replay.md). `--runtime-instance-id` names this host-owned runtime incarnation; direct launches allocate a process-local fallback when it is omitted. Server bind/port and explicit liveDebug opt-in are Product metadata. `--identity` prints machine-readable matched runtime identity; `--version` prints a concise diagnostic identity.\n\n{PHYSICAL_MAPPING_USAGE}"
                     ));
                 }
                 _ => return Err(format!("unknown argument `{arg}`")),
@@ -1348,6 +1413,9 @@ impl Arguments {
             servo_preferences,
             diagnostics_log,
             activity_file,
+            record,
+            replay,
+            replay_rate,
             performance_configuration,
             runtime_instance_id,
             serve_listener_fd,
@@ -1413,6 +1481,15 @@ fn runtime_browser_root() -> Result<PathBuf, String> {
         ));
     }
     Ok(browser)
+}
+
+/// The Engine commit the runtime pack around this program states.
+fn pack_revision() -> Option<String> {
+    let executable = env::current_exe().ok()?;
+    let pack = executable.parent()?.parent()?;
+    let manifest = std::fs::read(pack.join("runtime-manifest.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).ok()?;
+    Some(manifest["sourceRevision"].as_str()?.to_owned())
 }
 
 fn load_bundle(root: &Path, product: &ProductBundle) -> Result<ProductHostBundle, String> {

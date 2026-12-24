@@ -129,6 +129,8 @@ The root [README](../README.md) is the repository landing page and
 
 - [Playtest inspection](playtest-inspection.md): held time, the observer
   camera, drawing mode and the product playtest modules.
+- [Recording and replaying a play session](replay.md): the same minutes
+  again, and where they first differ.
 - [Viewpoints and presentation observations](presentation-capture.md): frame
   identity and captures.
 - [Rendering demos](demos.md): scenes to look at and to measure the renderer

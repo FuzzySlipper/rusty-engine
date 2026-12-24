@@ -121,14 +121,23 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         command: &str,
     ) -> Result<ProductHostRuntimeReceipt<ProductHostDebugResult>, ProductHostRuntimeError> {
         let (execute, release) = (self.api.execute_debug, self.api.release_debug_result);
+        self.begin_recorded_call("debug command");
         // A debug command reads what the renderer observed up to now, as an
         // update does (landmark measures, bounds inspections).
         self.outputs.report_frames(&mut self.services);
+        self.services.take_in_recorded_reports();
 
         // Debug commands may use ordinary generated Engine services, and their
         // changes stay like any other call's.
         self.services.begin_call(ui_binding(&self.lifecycle));
         let callback_result = call_debug(execute, release, self.handle, command);
+        if let (true, Ok(answer)) = (runtime_replay::is_held(), &callback_result) {
+            let answer = answer.message();
+            match serde_json::from_str(answer) {
+                Ok(fields) => runtime_replay::publish_fields("answer", &fields),
+                Err(_) => runtime_replay::publish("answer", &answer),
+            }
+        }
         let finished = self.finish_product_call(callback_result.as_ref().err().cloned());
         self.settle_gameplay_time();
         match (callback_result, finished.failure) {

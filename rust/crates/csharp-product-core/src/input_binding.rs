@@ -13,7 +13,8 @@ pub(crate) struct CarriedPageClaims {
 pub(crate) struct InputClaim {
     pub(crate) label: String,
     pub(crate) lease: std::time::Duration,
-    pub(crate) renewed: std::time::Instant,
+    /// The host time of the first observation since input last renewed it.
+    pub(crate) renewed: Option<u64>,
 }
 
 impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
@@ -53,16 +54,18 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         )
     }
 
-    /// Ends a harness's claim whose lease passed without input: a fresh
-    /// binding clears what it held and hands input back to the page.
+    /// Ends a harness's claim whose lease passed without input by the host
+    /// time `observed`: a fresh binding clears what it held and hands input
+    /// back to the page.
     pub(crate) fn expire_input_claim(
         &mut self,
+        observed: u64,
     ) -> Result<Vec<RuntimePublication>, ProductHostRuntimeError> {
-        if self
-            .input_claim
-            .as_ref()
-            .is_none_or(|claim| claim.renewed.elapsed() < claim.lease)
-        {
+        let Some(claim) = &mut self.input_claim else {
+            return Ok(Vec::new());
+        };
+        let renewed = *claim.renewed.get_or_insert(observed);
+        if u128::from(observed.saturating_sub(renewed)) < claim.lease.as_nanos() {
             return Ok(Vec::new());
         }
         self.input_claim = None;
@@ -226,7 +229,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     ) -> Result<ProductHostRuntimeReceipt<ProductHostInputResult>, ProductHostRuntimeError> {
         // Input under a claim is the harness's: it keeps the lease alive.
         if let Some(claim) = &mut self.input_claim {
-            claim.renewed = std::time::Instant::now();
+            claim.renewed = None;
         }
         // A page keeps sending input while the product is paused (a menu's
         // clears, say). It is admitted for the page's cursor; physical input

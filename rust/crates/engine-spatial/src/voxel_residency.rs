@@ -433,7 +433,7 @@ impl DeferredChunkRebuild {
     /// will not wait.
     pub fn is_built(&self) -> bool {
         match &self.built {
-            Built::Building(worker) => worker.is_finished(),
+            Built::Building(worker) => runtime_replay::ready("chunks", || worker.is_finished()),
             Built::Ready(_) => true,
         }
     }

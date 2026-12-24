@@ -1,10 +1,12 @@
 use std::ffi::c_void;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{NativeOperationErrorReceipt, NativeUtf8Slice};
 
 /// Which pass darkens where surfaces meet.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeAmbientOcclusionMode {
     Disabled = 0,
     /// From the view's depth: what the view shows occludes.
@@ -28,7 +30,7 @@ pub enum NativeAmbientOcclusionMode {
 /// software adapter refuses a temporal stage and draws without
 /// anti-aliasing.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeAntialiasing {
     Off = 0,
     Msaa2 = 2,
@@ -42,7 +44,7 @@ pub enum NativeAntialiasing {
 /// high resolution. Needs compute shaders on a GPU; a software adapter draws
 /// without it.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeVolumetricFogQuality {
     Off = 0,
     Low = 1,
@@ -53,7 +55,7 @@ pub enum NativeVolumetricFogQuality {
 /// with thickness at low or high quality. A software adapter draws the flat
 /// layer.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeVolumetricCloudsQuality {
     Off = 0,
     Low = 1,
@@ -66,7 +68,7 @@ pub enum NativeVolumetricCloudsQuality {
 /// low (the default) or high quality. A software adapter, or a device that
 /// binds too few textures, reflects the sky and probes alone.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeScreenReflectionsQuality {
     Off = 0,
     Low = 1,
@@ -77,7 +79,7 @@ pub enum NativeScreenReflectionsQuality {
 /// or rays traced from each pixel and denoised by DLSS Ray Reconstruction.
 /// Refused, the probes and the sky's light draw.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeGlobalIllumination {
     Off = 0,
     RayTraced = 1,
@@ -87,7 +89,7 @@ pub enum NativeGlobalIllumination {
 /// within the monitor's work area, or borderless fullscreen, covering the
 /// monitor at the desktop's resolution. Streamed output has no window.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeWindowMode {
     Windowed = 0,
     Maximized = 1,
@@ -99,7 +101,7 @@ pub enum NativeWindowMode {
 /// (`RustyEngineProduct*` properties); `Set` replaces them all from the next
 /// frame and `Read` returns what draws.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct NativeRendererSettingsRequest {
     /// Render shadow maps for lights whose shadow intent requests them.
     pub shadows: bool,
@@ -189,7 +191,7 @@ pub struct NativeRendererSettingsRequest {
 
 /// Why the device draws a setting differently from the request.
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeRendererSettingRefusal {
     None = 0,
     NoComputeShaders = 1,
@@ -223,7 +225,7 @@ pub enum NativeRendererSettingRefusal {
 /// options; the settings in effect, with the player's options over the
 /// request and the device's refusals; and each refusal.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct NativeRendererSettingsReadout {
     pub requested: NativeRendererSettingsRequest,
     pub effective: NativeRendererSettingsRequest,

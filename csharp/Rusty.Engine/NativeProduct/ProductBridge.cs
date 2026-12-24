@@ -189,6 +189,7 @@ public static unsafe class ProductBridge
         {
             *error = default;
             if (args is null || handle is null || (args->content_len != 0 && args->content is null) || (args->input.context_len != 0 && args->input.context is null) || (args->input.direct_intents_len != 0 && args->input.direct_intents is null) || (args->input.physical_mappings_len != 0 && args->input.physical_mappings is null)) return 2;
+            RecordedWork.Begin(args->take_in_work);
             ProductInputConfiguration input = CopyInputConfiguration(args->input);
             ProductDebugExecutionContext debugging = new();
             PreparationJobs jobs = new();

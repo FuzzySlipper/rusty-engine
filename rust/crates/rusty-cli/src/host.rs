@@ -272,6 +272,14 @@ fn supervised_host_arguments(
     for preference in &options.servo_preferences {
         arguments.extend(["--servo-pref".to_owned(), preference.clone()]);
     }
+    for (option, folder) in [("--record", &options.record), ("--replay", &options.replay)] {
+        if let Some(folder) = folder {
+            arguments.extend([option.to_owned(), path(&absolute(folder)?, option)?]);
+        }
+    }
+    if let Some(rate) = &options.replay_rate {
+        arguments.extend(["--replay-rate".to_owned(), rate.clone()]);
+    }
     if let Some(log) = &options.diagnostics_log {
         let log = absolute(log)?;
         arguments.extend([
@@ -451,6 +459,10 @@ mod tests {
             "dom_webgl2_enabled=false",
             "--diagnostics-log",
             "/logs/diagnostics.ndjson",
+            "--replay",
+            "/takes/one",
+            "--replay-rate",
+            "max",
         ]);
         let properties = stage_properties(&options).expect("staging properties");
 
@@ -470,6 +482,8 @@ mod tests {
             ["--window-ui", "servo"],
             ["--servo-pref", "dom_webgl2_enabled=false"],
             ["--diagnostics-log", "/logs/diagnostics.ndjson"],
+            ["--replay", "/takes/one"],
+            ["--replay-rate", "max"],
         ] {
             assert!(host.windows(2).any(|window| window == pair), "{pair:?}");
         }

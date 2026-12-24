@@ -7,6 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+runtime-replay.workspace = true
 asset-catalog.workspace = true
 core-assets.workspace = true
 core-space.workspace = true

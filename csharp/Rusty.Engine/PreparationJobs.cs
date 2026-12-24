@@ -58,6 +58,7 @@ public sealed class PreparationJob<T> : IDisposable, IDescribedWork
     private readonly string file;
     private readonly int line;
     private bool finished;
+    private bool settled;
     private bool taken;
     private bool disposed;
     private T? prepared;
@@ -78,8 +79,19 @@ public sealed class PreparationJob<T> : IDisposable, IDescribedWork
     {
         get
         {
-            lock (gate) return finished && !taken && !disposed && !generation.IsCancellationRequested;
+            lock (gate) return Settled();
         }
+    }
+
+    // Under the gate: the update may have the result now. A replayed session has it from the update
+    // that had it in the recorded one, and waits for the worker there.
+    private bool Settled()
+    {
+        if (taken || disposed || generation.IsCancellationRequested) return false;
+        if (settled) return true;
+        if (RecordedWork.TakeIn(WorkKind.Job, finished ? 1UL : 0UL) == 0) return false;
+        if (!finished) Monitor.Wait(gate, RecordedWork.Patience);
+        return settled = finished;
     }
 
     /// <summary>The job was cancelled: disposed, or ended by a restart or shutdown.</summary>
@@ -102,7 +114,7 @@ public sealed class PreparationJob<T> : IDisposable, IDescribedWork
         lock (gate)
         {
             result = default;
-            if (!finished || taken || disposed || generation.IsCancellationRequested) return false;
+            if (!Settled()) return false;
             taken = true;
             taking = prepared;
             thrown = failure;
@@ -148,6 +160,7 @@ public sealed class PreparationJob<T> : IDisposable, IDescribedWork
         lock (gate)
         {
             finished = true;
+            Monitor.PulseAll(gate);
             if (!disposed && !token.IsCancellationRequested)
             {
                 prepared = made;

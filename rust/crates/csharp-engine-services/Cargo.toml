@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+runtime-replay.workspace = true
 animation-pose.workspace = true
 animation-parts-rig.workspace = true
 asset-import.workspace = true

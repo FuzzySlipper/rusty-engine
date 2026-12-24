@@ -647,6 +647,7 @@ impl Field {
         content: Arc<Content>,
     ) -> PlacementJob {
         PlacementJob {
+            job: 0,
             field,
             slot,
             generations,
@@ -1254,16 +1255,21 @@ impl VegetationFields {
     /// Hold what workers have finished for the settles to take in; with
     /// `wait`, until no field has a placement on workers.
     fn take_in(&mut self, wait: bool) {
-        let Some(placer) = &self.placer else {
+        let Some(placer) = &mut self.placer else {
             return;
         };
+        let mut arrived = std::collections::VecDeque::from(runtime_replay::arrivals(
+            "vegetation",
+            &placer.finished,
+            &mut placer.early,
+            |placed| placed.job,
+        ));
         loop {
             let placing = wait && self.fields.values().any(|field| !field.placing.is_empty());
-            let finished = if placing {
-                placer.finished.recv().ok()
-            } else {
-                placer.finished.try_recv().ok()
-            };
+            let mut finished = arrived.pop_front();
+            if finished.is_none() && placing {
+                finished = placer.finished.recv().ok();
+            }
             let Some(placed) = finished else {
                 return;
             };
@@ -2035,6 +2041,8 @@ const MAX_PLACING_WORKERS: usize = 4;
 
 /// A field's layer on a tile to place, for the generations it was asked for.
 struct PlacementJob {
+    /// Counted as they are asked for ([`Placer::start`]).
+    job: u64,
     field: u64,
     slot: VegetationSlot,
     generations: [u64; 2],
@@ -2061,6 +2069,7 @@ impl PlacementJob {
 
 /// What a worker placed, and its time placing it.
 struct Placed {
+    job: u64,
     field: u64,
     slot: VegetationSlot,
     generations: [u64; 2],
@@ -2073,6 +2082,9 @@ struct Placer {
     jobs: Option<mpsc::Sender<PlacementJob>>,
     finished_sender: mpsc::Sender<Placed>,
     finished: mpsc::Receiver<Placed>,
+    /// What a replayed session finished before the recorded one had.
+    early: Vec<Placed>,
+    asked: u64,
 }
 
 impl std::fmt::Debug for Placer {
@@ -2112,10 +2124,14 @@ impl Placer {
             jobs: (started > 0).then_some(jobs),
             finished_sender,
             finished,
+            early: Vec::new(),
+            asked: 0,
         }
     }
 
-    fn start(&self, job: PlacementJob) {
+    fn start(&mut self, mut job: PlacementJob) {
+        self.asked += 1;
+        job.job = self.asked;
         match &self.jobs {
             Some(jobs) => {
                 if let Err(mpsc::SendError(job)) = jobs.send(job) {
@@ -2133,6 +2149,7 @@ fn run(job: PlacementJob, finished: &mpsc::Sender<Placed>) {
     let instances = job.place();
     // Fields dropped since have no use for it.
     let _ = finished.send(Placed {
+        job: job.job,
         field: job.field,
         slot: job.slot,
         generations: job.generations,

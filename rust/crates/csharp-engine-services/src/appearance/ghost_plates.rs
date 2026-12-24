@@ -7,7 +7,7 @@ use render_presentation::{
 
 /// Latest bounded renderer realization snapshot for one opaque ghost owner.
 /// It is observation only: product callbacks continue to own all ghost policy.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GhostPlateRealizationFact {
     pub handle: u64,
     pub source_matches: bool,

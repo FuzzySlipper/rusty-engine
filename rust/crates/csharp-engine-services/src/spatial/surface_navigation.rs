@@ -477,7 +477,9 @@ impl SpatialSession {
         let finished: Vec<u64> = self
             .surface_derivations
             .iter()
-            .filter(|(_, pending)| pending.worker.is_finished())
+            .filter(|(_, pending)| {
+                runtime_replay::ready("surface grid", || pending.worker.is_finished())
+            })
             .map(|(grid_id, _)| *grid_id)
             .collect();
         for grid_id in finished {

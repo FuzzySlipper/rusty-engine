@@ -239,7 +239,14 @@ unsafe extern "C" fn read_renderer(
         readout,
         error,
         |bridge: &mut RuntimeDiagnosticsBridge| {
-            let snapshot = bridge.renderer_json.clone().ok_or_else(|| {
+            let live = bridge.renderer_json().map(str::to_owned);
+            let snapshot = if runtime_replay::is_held() {
+                runtime_replay::value("renderer statistics", live)
+                    .map(|snapshot| Arc::from(snapshot.into_bytes()))
+            } else {
+                bridge.renderer_json.clone()
+            };
+            let snapshot: Arc<[u8]> = snapshot.ok_or_else(|| {
                 CsharpEngineServicesError::new(
                     "CSHARP_DIAGNOSTICS_RENDERER",
                     "the renderer has reported no diagnostics yet",

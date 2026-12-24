@@ -21,6 +21,7 @@ mod outputs;
 mod playtest;
 mod product_calls;
 mod scene_debug;
+mod session;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -40,6 +41,7 @@ pub use config::{CsharpProductRuntimeConfig, PresentationCadence};
 pub use content::CsharpProductContent;
 pub use debug::pretty_json;
 pub use error::CsharpProductRuntimeError;
+pub use session::{ReplayRate, SessionRuntime};
 
 use csharp_engine_services::EngineServiceSet;
 use product_host_contracts::{
@@ -73,7 +75,7 @@ use std::{
     time::Instant,
 };
 
-use baselines::{call_outputs, is_empty_frame};
+use baselines::{call_outputs, digest, is_empty_frame};
 use config::prepare_persistence_root;
 use content::ContentFile;
 use error::{input_error, input_error_code, lifecycle_error, lifecycle_runtime_error};
@@ -86,7 +88,7 @@ use native_input::{
 };
 use product_calls::{
     call_action, call_create, call_debug, call_describe_debug, call_paused_intents, call_update,
-    checked_status, fault_line, observe_product_runtime, operation_name,
+    checked_status, fault_line, observe_product_runtime, operation_name, take_in_work,
 };
 
 const STANDARD_REALTIME_HZ: u32 = 60;
@@ -296,7 +298,9 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
                 },
             )));
         }
+        runtime_replay::begin_call("create", 0);
         outputs.attach(&mut services);
+        services.take_in_recorded_reports();
         let native_content: Vec<NativeContentFile> = content
             .iter()
             .map(|file| NativeContentFile {
@@ -311,6 +315,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             content_len: native_content.len(),
             input: native_input,
             engine: services.api(),
+            take_in_work: runtime_replay::is_held().then_some(take_in_work),
         };
         let mut handle = ptr::null_mut();
         services.set_gameplay_time(
@@ -328,12 +333,14 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             let mut call = services.finish_call()?;
             // Convert once and retain the owned create output for the first Start.
             let initial_output = call_outputs(&outputs, call.take_output())?;
+            digest(&initial_output);
             Ok((
                 initial_output,
                 call.take_input_mapping_replacement(),
                 services.take_gameplay_time_request(),
             ))
         });
+        runtime_replay::end_call();
         let (initial_output, initial_input_mapping_replacement, initial_gameplay_time) =
             match created {
                 Ok(created) => created,
@@ -409,6 +416,12 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             .expect("fixed standard realtime configuration")
     }
 
+    /// A product call begins, before anything it takes in.
+    fn begin_recorded_call(&self, kind: &str) {
+        let step = self.lifecycle.readout().admitted_simulation_steps();
+        runtime_replay::begin_call(kind, step);
+    }
+
     /// Finishes the product call. Engine services keep everything the call
     /// did; nothing is rolled back. The failure is the product's exception,
     /// or an Engine error while settling the call's renderer work.
@@ -416,6 +429,9 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         &mut self,
         callback_error: Option<CsharpProductRuntimeError>,
     ) -> FinishedProductCall {
+        if let Some(error) = &callback_error {
+            runtime_replay::publish("failure", &error.code());
+        }
         let mut finished = FinishedProductCall {
             outputs: Vec::new(),
             input_mapping_replacement: None,
@@ -431,6 +447,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
                 finished.input_mapping_replacement = call.take_input_mapping_replacement();
                 match call_outputs(&self.outputs, call.take_output()) {
                     Ok(mut outputs) => {
+                        digest(&outputs);
                         self.outputs.realize_audio(&self.services, &mut outputs);
                         if self.outputs.draws() {
                             let simulation = self.frame_simulation();
@@ -453,6 +470,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             }
         }
         self.follow_simulation_with_frames();
+        runtime_replay::end_call();
         finished
     }
 
@@ -524,6 +542,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         F: FnOnce(&mut RuntimeLifecycle) -> Result<T, runtime_lifecycle::RuntimeLifecycleError>,
     {
         let call_binding = ui_binding(&self.lifecycle);
+        self.begin_recorded_call(operation_name(operation));
         if matches!(
             operation,
             ProductHostOperationKind::Start
@@ -1014,7 +1033,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
         self.input_claim = Some(InputClaim {
             label,
             lease,
-            renewed: std::time::Instant::now(),
+            renewed: None,
         });
         self.rebind_input_in_place(InputClearReason::ControlRevisionChange)
             .map_err(|error| self.runtime_error(error))?;
@@ -1274,7 +1293,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
     {
         // An expired claim's release is this observation's whole output; the
         // next observation simulates.
-        let released = self.expire_input_claim()?;
+        let released = self.expire_input_claim(observed_time_ns.get())?;
         if !released.is_empty() {
             return self.receipt(ProductHostOperationKind::AdvanceRealtime, released);
         }
@@ -1388,10 +1407,12 @@ impl<O: RuntimeOutputs> Drop for CsharpProductRuntime<O> {
         self.services.reset_audio_realization_owner();
         // Product Dispose may release Engine resources, which it does inside
         // an ordinary call like any other.
+        self.begin_recorded_call("destroy");
         self.services.begin_call(ui_binding(&self.lifecycle));
         // SAFETY: destroy runs exactly once before the `Library` field drops.
         unsafe { (self.api.destroy)(self.handle) };
         let _ = self.services.finish_call();
+        runtime_replay::end_call();
         self.handle = ptr::null_mut();
         // A NativeAOT shared library may retain runtime worker infrastructure
         // beyond its exported destroy function. Process-lifetime mapping keeps

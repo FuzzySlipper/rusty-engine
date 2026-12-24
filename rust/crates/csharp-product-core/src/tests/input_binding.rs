@@ -149,7 +149,7 @@ fn a_harness_claim_holds_input_until_release_or_its_lease_lapses() {
         .into_parts();
     assert_eq!(claim_of(&released), None);
 
-    // A lease that lapses without input is released on the next tick.
+    // A lease that lapses without input is released on the tick that finds it lapsed.
     runtime
         .claim_control(
             runtime.binding(),
@@ -158,9 +158,13 @@ fn a_harness_claim_holds_input_until_release_or_its_lease_lapses() {
         )
         .unwrap();
     let held = runtime.binding();
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let (_, expired) = runtime
+    // The lease counts from the first observation after the claim.
+    runtime
         .advance_realtime(CanonicalU64::new(1_000_000))
+        .unwrap();
+    assert_eq!(runtime.binding(), held);
+    let (_, expired) = runtime
+        .advance_realtime(CanonicalU64::new(2_000_000))
         .unwrap()
         .into_parts();
     assert_eq!(claim_of(&expired), None);

@@ -2,7 +2,7 @@ use super::*;
 
 const MAX_ANIMATION_REALIZATION_FACTS: usize = 128;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum AnimationRealizationFact {
     MeshInspection {
         object_id: u64,

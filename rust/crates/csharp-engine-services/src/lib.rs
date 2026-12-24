@@ -63,7 +63,7 @@ pub use audio::AudioRealizationFact;
 
 /// How far a renderer's deferred preparation is (`render_wgpu`'s
 /// `PreparationReadout`), as the runtime reports it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RendererPreparation {
     pub completed_batch: u64,
     pub pending: u32,

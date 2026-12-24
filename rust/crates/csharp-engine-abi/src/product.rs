@@ -2346,6 +2346,13 @@ pub struct NativeProductCreateArgs {
     pub content_len: usize,
     pub input: NativeInputConfiguration,
     pub engine: NativeEngineApi,
+    /// Present while the session is recorded or replayed: what the SDK's
+    /// workers give back passes through it on its way to the update. It is
+    /// told the oldest finished piece of work of a kind (numbered from 1 as
+    /// it was asked for; 0 for none) and answers which to take in now, or 0.
+    /// A replayed session may name one that has not finished, and waits for
+    /// it. The SDK names the kinds (`RecordedWork.cs`).
+    pub take_in_work: Option<unsafe extern "C" fn(kind: u32, finished: u64) -> u64>,
 }
 
 /// Creates the product. On failure the product fills `NativeProductCallError`,

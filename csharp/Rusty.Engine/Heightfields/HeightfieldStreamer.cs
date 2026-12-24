@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
@@ -197,8 +196,7 @@ public abstract class TileStreamer : IDisposable
     private readonly int commitsPerUpdate;
     private readonly int maxInFlight;
     private readonly HashSet<(uint Ring, long X, long Z, uint Revision)> inFlight = [];
-    private readonly ConcurrentQueue<HeightfieldTileSamples> finished = new();
-    private readonly ConcurrentQueue<(HeightfieldTileRequest Tile, ExceptionDispatchInfo Failure)> failed = new();
+    private readonly FinishedWork<HeightfieldTileSamples> finished = new(WorkKind.HeightfieldTile);
     private readonly CancellationTokenSource stopping = new();
     private long sampleTicks;
 
@@ -208,7 +206,7 @@ public abstract class TileStreamer : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(maxInFlight);
         this.sampler = sampler ?? throw new ArgumentNullException(nameof(sampler));
         this.commitsPerUpdate = commitsPerUpdate;
-        this.maxInFlight = maxInFlight == 0 ? Environment.ProcessorCount * 2 : maxInFlight;
+        this.maxInFlight = maxInFlight == 0 ? RecordedWork.ProcessorCount * 2 : maxInFlight;
     }
 
     /// <summary>Tiles being sampled now.</summary>
@@ -232,17 +230,11 @@ public abstract class TileStreamer : IDisposable
     /// </summary>
     public void Update()
     {
-        if (failed.TryDequeue(out var failure))
-        {
-            HeightfieldTileRequest tile = failure.Tile;
-            inFlight.Remove((tile.Ring, tile.X, tile.Z, tile.Revision));
-            EngineWorker.Rethrow(failure.Failure);
-        }
-
-        for (int committed = 0; committed < commitsPerUpdate && finished.TryDequeue(out HeightfieldTileSamples? samples); committed++)
+        for (int committed = 0; committed < commitsPerUpdate && finished.TryTake(out HeightfieldTileSamples? samples, out ExceptionDispatchInfo? failure); committed++)
         {
             HeightfieldTileRequest tile = samples.Tile;
             inFlight.Remove((tile.Ring, tile.X, tile.Z, tile.Revision));
+            if (failure is not null) EngineWorker.Rethrow(failure);
             if (Commit(samples)) Committed++;
             else Ignored++;
         }
@@ -256,6 +248,7 @@ public abstract class TileStreamer : IDisposable
             if (!inFlight.Add((tile.Ring, tile.X, tile.Z, tile.Revision))) continue;
             free--;
             CancellationToken token = stopping.Token;
+            ulong number = finished.Ask();
             // On Windows a tile samples below normal priority, so a game start whose tiles fill every core leaves
             // the update, the window and the product's own pool work their cores.
             EngineWorker.Run(sampler, belowNormal: true, () =>
@@ -268,12 +261,12 @@ public abstract class TileStreamer : IDisposable
                 }
                 catch (Exception exception)
                 {
-                    failed.Enqueue((tile, ExceptionDispatchInfo.Capture(exception)));
+                    finished.Finish(number, samples, ExceptionDispatchInfo.Capture(exception));
                     return;
                 }
 
                 Interlocked.Add(ref sampleTicks, Stopwatch.GetTimestamp() - started);
-                if (!token.IsCancellationRequested) finished.Enqueue(samples);
+                if (!token.IsCancellationRequested) finished.Finish(number, samples);
             }, token);
         }
     }

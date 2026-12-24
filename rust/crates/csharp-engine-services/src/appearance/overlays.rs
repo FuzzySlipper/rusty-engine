@@ -2,7 +2,7 @@ use super::*;
 
 /// One overlay set's landmark pairs as the renderer measured them, for
 /// [`RuntimeAppearanceBridge::ingest_landmarks`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LandmarkSetReport {
     pub name: String,
     pub revision: u64,
@@ -11,7 +11,7 @@ pub struct LandmarkSetReport {
 
 /// One pair's judging and, when both landmarks were drawn, its measures in
 /// the world (see `NativeLandmarkMeasure`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LandmarkPairReport {
     pub name: String,
     pub tolerance: f32,
@@ -20,7 +20,7 @@ pub struct LandmarkPairReport {
     pub drawn: Option<LandmarkPairDrawn>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LandmarkPairDrawn {
     pub distance: f32,
     pub angle: Option<f32>,

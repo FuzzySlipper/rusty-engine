@@ -1964,7 +1964,7 @@ impl RuntimeAppearanceBridge {
         }
         let (finished, cutting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.partition_cuts)
             .into_iter()
-            .partition(|cut| cut.worker.is_finished());
+            .partition(|cut| runtime_replay::ready("cut", || cut.worker.is_finished()));
         self.partition_cuts = cutting;
         let mut failed = 0;
         for cut in finished {

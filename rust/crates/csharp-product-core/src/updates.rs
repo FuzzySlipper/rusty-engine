@@ -37,10 +37,13 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
                 byte_length: *byte_length,
             })
             .collect::<Vec<_>>();
+        self.begin_recorded_call("update");
         self.outputs.report_audio(&mut self.services)?;
         self.outputs.report_frames(&mut self.services);
-        let watching = self.outputs.watching();
-        let (surface, anchors) = match self.presentation.layout() {
+        self.services.take_in_recorded_reports();
+        let seen = (self.outputs.watching(), self.presentation.layout());
+        let (watching, layout) = runtime_replay::value("surface", seen);
+        let (surface, anchors) = match layout {
             Some(layout) => (
                 NativeCameraSurfaceReadout {
                     reported: true,
@@ -246,6 +249,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         &mut self,
         tween_time: csharp_engine_services::TweenTime,
     ) -> Result<Vec<RuntimePublication>, CsharpProductRuntimeError> {
+        self.begin_recorded_call("tweens");
         self.services
             .begin_tween_call(ui_binding(&self.lifecycle), tween_time);
         let finished = self.finish_product_call(None);
@@ -307,6 +311,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             .iter()
             .map(NativeInputOwned::as_native)
             .collect::<Vec<_>>();
+        self.begin_recorded_call("paused intents");
         self.services.begin_call(ui_binding(&self.lifecycle));
         let callback_result = call_paused_intents(&self.api, self.handle, &events);
         let finished = self.finish_product_call(callback_result.err());

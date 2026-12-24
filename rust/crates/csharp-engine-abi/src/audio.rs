@@ -10,6 +10,8 @@ use crate::{
     NativeContentReferenceHandle, NativeSpatialSessionHandle, NativeUtf8Slice, NativeVec3,
 };
 
+use serde::{Deserialize, Serialize};
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NativeAudioClipHandle {
@@ -97,7 +99,7 @@ pub enum NativeAudioVoiceDesiredState {
 }
 
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeAudioDiagnosticCode {
     None = 0,
     InvalidDescriptor = 1,

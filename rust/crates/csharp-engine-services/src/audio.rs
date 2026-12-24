@@ -125,7 +125,7 @@ impl AudioState {
 /// Copied audio output realization feedback. Kept separate from the
 /// projector state so C# can distinguish desired presentation from what the
 /// audio device actually completed or diagnosed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AudioRealizationFact {
     NaturalCompletionOneShot {
         fact_id: u64,

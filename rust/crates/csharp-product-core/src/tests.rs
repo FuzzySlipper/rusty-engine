@@ -8,6 +8,7 @@ mod input_binding;
 mod input_mappings;
 mod native_input;
 mod paused_input;
+mod session;
 mod shutdown;
 mod tweens;
 

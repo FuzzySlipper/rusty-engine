@@ -164,3 +164,26 @@ pub fn service_outputs(
     }
     Ok(outputs)
 }
+
+/// Adds what a call published to its digest in a recorded or replayed session.
+pub(crate) fn digest(outputs: &[RuntimePublication]) {
+    if !runtime_replay::is_held() {
+        return;
+    }
+    for output in outputs {
+        match output {
+            RuntimePublication::Frame(frame) => {
+                (frame.ops.iter()).for_each(runtime_replay::publish_variant);
+            }
+            RuntimePublication::Presentation(frame) => {
+                (frame.ops.iter()).for_each(runtime_replay::publish_variant);
+            }
+            RuntimePublication::ViewComposition(view) => runtime_replay::publish("view", view),
+            RuntimePublication::UiProjection(projection) => {
+                let part = format!("ui {}", projection.stream());
+                runtime_replay::publish_fields(&part, projection.value());
+            }
+            RuntimePublication::Binding { .. } | RuntimePublication::CompleteBaseline { .. } => {}
+        }
+    }
+}

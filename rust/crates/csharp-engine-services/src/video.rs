@@ -21,7 +21,7 @@ struct VideoState {
 
 /// Renderer realization observations are copied into this Engine owner between
 /// admitted product calls. Renderer timing never mutates product policy.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum VideoRealizationFact {
     Completed {
         fact_id: u64,

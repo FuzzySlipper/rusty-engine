@@ -10,6 +10,7 @@ name = "rusty-product-host"
 path = "src/main.rs"
 
 [dependencies]
+runtime-replay.workspace = true
 libloading = "0.9"
 netcorehost = { version = "=0.22.0", default-features = false, features = ["nethost-download", "net10_0"] }
 # netcorehost's nethost; named for the `servo` feature's `dll` (vendored).

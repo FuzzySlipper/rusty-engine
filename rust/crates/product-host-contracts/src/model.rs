@@ -37,7 +37,7 @@ impl From<RuntimeDiagnosticRuntimeBinding> for ProductHostRuntimeBinding {
 }
 
 /// Closed lifecycle vocabulary with dedicated HTTP routes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProductHostLifecycleOperation {
     Start,
     Pause,
@@ -50,7 +50,7 @@ pub enum ProductHostLifecycleOperation {
 /// Closed host control vocabulary. These operations change only which current
 /// controller binding may submit later input; product simulation meaning stays
 /// with the downstream product.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProductHostControlOperation {
     Replace,
     Release,

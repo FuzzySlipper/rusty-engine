@@ -173,11 +173,32 @@ pub enum ControllerAxis {
 
 /// Instance/generation/control correlation supplied by the explicit product
 /// runtime. It has no global registry or generated identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "[u64; 3]", into = "[u64; 3]")]
 pub struct RuntimeInputBinding {
     instance_id: RuntimeInstanceId,
     generation: RuntimeGeneration,
     control_revision: RuntimeControlRevision,
+}
+
+impl From<RuntimeInputBinding> for [u64; 3] {
+    fn from(binding: RuntimeInputBinding) -> Self {
+        [
+            binding.instance_id.value(),
+            binding.generation.value(),
+            binding.control_revision.value(),
+        ]
+    }
+}
+
+impl From<[u64; 3]> for RuntimeInputBinding {
+    fn from([instance, generation, control]: [u64; 3]) -> Self {
+        Self::new(
+            RuntimeInstanceId::new(instance),
+            RuntimeGeneration::new(generation),
+            RuntimeControlRevision::new(control),
+        )
+    }
 }
 
 impl RuntimeInputBinding {
@@ -219,7 +240,7 @@ pub fn parse_canonical_u64(value: &str) -> Result<u64, RuntimeInputError> {
 }
 
 /// Product-defined input context. It is not a browser focus object.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct InputContext(String);
 
 impl InputContext {
@@ -235,13 +256,13 @@ impl InputContext {
 /// A finite value supplied by normalized physical facts or direct UI intent
 /// claims. Axis policy (deadzone, sensitivity, aggregation) stays with the
 /// host or downstream product rather than this lane.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AxisValue(f32);
 
 /// A cursor position on the presentation surface (the Engine canvas or
 /// window): normalized and bottom-left based like a camera viewport. A
 /// release outside the surface lies outside 0..1.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PointerPosition {
     pub x: AxisValue,
     pub y: AxisValue,
@@ -266,13 +287,13 @@ impl AxisValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PhysicalEdge {
     Pressed,
     Released,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InputClearReason {
     FocusLoss,
     InteractionModeLoss,
@@ -285,7 +306,7 @@ pub enum InputClearReason {
 
 /// Host-neutral physical observation. The browser adapter performs DOM
 /// conversion before constructing one of these values.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RuntimeInputFact {
     Key {
         code: KeyboardControl,
@@ -326,7 +347,7 @@ pub enum RuntimeInputFact {
 
 /// One ordered raw physical ingress. `sequence` is transport-neutral u64; its
 /// browser wire representation is required to use [`parse_canonical_u64`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeInputIngress {
     runtime: RuntimeInputBinding,
     sequence: u64,
@@ -386,11 +407,27 @@ impl RuntimeInputIngress {
 /// Plain JSON provided by a direct product UI claim. Its contract is
 /// later matched with the descriptor-owned contract before it can reach a
 /// Product Runtime Adapter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    from = "(String, serde_json::Value)",
+    into = "(String, serde_json::Value)"
+)]
 pub struct RuntimeProductPayload {
     contract: String,
     data: serde_json::Value,
     bytes: Vec<u8>,
+}
+
+impl From<RuntimeProductPayload> for (String, serde_json::Value) {
+    fn from(payload: RuntimeProductPayload) -> Self {
+        (payload.contract, payload.data)
+    }
+}
+
+impl From<(String, serde_json::Value)> for RuntimeProductPayload {
+    fn from((contract, data): (String, serde_json::Value)) -> Self {
+        Self::new(contract, data)
+    }
 }
 
 impl RuntimeProductPayload {
@@ -420,14 +457,14 @@ impl RuntimeProductPayload {
 /// The closed direct UI claim value vocabulary. Product payloads are data only:
 /// no callback, command route, host handle, timer, or mutable reference enters
 /// this host-neutral lane.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RuntimeIntentValue {
     Digital { active: bool },
     Axis { value: AxisValue },
     ProductPayload { payload: RuntimeProductPayload },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeDirectIntentClaim {
     runtime: RuntimeInputBinding,
     sequence: u64,
@@ -479,7 +516,7 @@ impl RuntimeDirectIntentClaim {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RuntimeInputEvent {
     Physical(RuntimeInputIngress),
     DirectIntent(RuntimeDirectIntentClaim),

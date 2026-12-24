@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+runtime-replay.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 csharp-engine-abi.workspace = true
@@ -18,6 +19,7 @@ runtime-lifecycle.workspace = true
 runtime-ui.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 render-audio.workspace = true
 sha2.workspace = true
 

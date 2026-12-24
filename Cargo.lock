@@ -1963,6 +1963,9 @@ dependencies = [
 [[package]]
 name = "csharp-engine-abi"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "csharp-engine-services"
@@ -1995,6 +1998,7 @@ dependencies = [
  "runtime-diagnostics",
  "runtime-input",
  "runtime-lifecycle",
+ "runtime-replay",
  "runtime-ui",
  "serde",
  "serde_json",
@@ -2044,10 +2048,12 @@ dependencies = [
  "render-presentation",
  "runtime-input",
  "runtime-lifecycle",
+ "runtime-replay",
  "runtime-ui",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -2076,6 +2082,7 @@ dependencies = [
  "render-wgpu",
  "runtime-input",
  "runtime-lifecycle",
+ "runtime-replay",
  "runtime-ui",
  "serde",
  "serde_json",
@@ -2848,6 +2855,7 @@ dependencies = [
  "core-space",
  "core-time",
  "core-voxel",
+ "runtime-replay",
  "serde",
  "serde_json",
  "svc-collision",
@@ -8628,6 +8636,7 @@ dependencies = [
  "core-voxel",
  "engine-spatial",
  "render-model",
+ "runtime-replay",
  "serde",
  "serde_json",
  "svc-cube-faces",
@@ -8936,6 +8945,16 @@ dependencies = [
 [[package]]
 name = "runtime-lifecycle"
 version = "0.1.0"
+
+[[package]]
+name = "runtime-replay"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zstd 0.13.3",
+]
 
 [[package]]
 name = "runtime-ui"

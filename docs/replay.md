@@ -1,0 +1,84 @@
+# Recording and replaying a play session
+
+`rusty dev --record FOLDER` records a session, and `rusty dev --replay FOLDER`
+plays it again: the product gets the same input at the same steps, takes in
+the work of its workers in the order it did then, and publishes the same
+world. A bug a player met can be watched again and debugged, a fight can be
+filmed from another camera, and two builds can be timed on the same minutes.
+
+```bash
+rusty dev --record /tmp/takes/ford
+```
+
+```bash
+rusty dev --replay /tmp/takes/ford
+```
+
+Every start of the product is a session of its own: a restage while recording
+starts the next one in `FOLDER-2`.
+
+## What a recording holds
+
+- `session.jsonl.zst`, the tape: what the host asked of the product and at
+  what time (updates, input, pauses, debug commands), what each product call
+  took in that the Engine does not decide itself, and a digest of what each
+  call published. It is written once a second, so a crash loses little.
+- `persistence/`: the saves and settings as the session found them. A replay
+  starts from a copy, and leaves both the recording and your saves alone.
+- `recording.json`: the product, the Engine commit and the system.
+
+What a call takes in passes a *door* (`rust/crates/runtime-replay`): finished
+chunks, colliders, navigation grids, meshes cut and bodies built, vegetation
+placed, sampled tiles and `Jobs` in C#, saves written, sound routes, the
+renderer's and the sound device's reports, the page's size. Recording writes
+the answer down. In a replay the door gives the recorded answer, and waits
+for the worker where the recorded run already had its work.
+
+## Watching a replay
+
+A replay drives itself. Whoever looks on may move the
+[observer camera](playtest-inspection.md) and read `engine.renderer`, but
+input and control are not taken. With `--live-debug`:
+
+- `engine.replay`: how far it is, and what differs.
+- `engine.replay.rate RATE`: times the recorded speed, `0` to hold, `max` for
+  as fast as the product runs. `--replay-rate` sets it from the start.
+- `engine.replay.to SECONDS`: runs there as fast as it can, and holds.
+
+At its end a replay holds, and prints `RUSTY_REPLAY ended=` with the same
+JSON as `engine.replay`.
+
+## Where a replay first differs
+
+After each call the replay compares the digest of what was published, by
+part: each kind of frame operation, each field of a UI projection, the view.
+The first call in which a part differs is reported, with its step and time:
+
+```text
+RUSTY_REPLAY the replay first differs from the recording 0.32 s in, in update at step 5 (call 3): createStaticMeshInstance
+```
+
+A UI field that shows a measured time differs in every replay and says
+nothing. The first other part names what the product or the Engine did that
+the tape does not hold. A `door` that differs means that a worker was given
+other work than then; from there on every door answers live, and only the
+input and the times are still the recorded ones.
+
+## What is promised
+
+- The same product build, on the same Engine pair and the same kind of
+  machine, publishes the same frames, projections and saves.
+- Another build of either gets the same input at the same steps. What it
+  makes of it may differ, and the replay says where it first does.
+- Pixels are not promised: the renderer draws at its own rate, and effects it
+  keeps itself depend on the frames drawn.
+- A product keeps a replay exact by taking its randomness from the Engine's
+  random service, its time from update facts and its work off the update from
+  `Jobs`. `Guid.NewGuid`, `Random.Shared`, the wall clock and `Task.Run` are
+  not on the tape.
+- Content edited after the recording is not on it either.
+
+Not yet held to the tape: the simulations that run on workers of their own
+([fire](fire.md), [voxel places](voxel-places.md),
+[water fields](water-fields.md)), the air graph behind sound, answers from the
+network and from tools the product runs.

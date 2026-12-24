@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use render_host_contracts::{RendererViewport, RendererViewportAnchors};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// What the page reports about its presentation.
@@ -41,7 +41,7 @@ pub struct ProductHostViewportAnchorReport {
 }
 
 /// The presentation as the page last reported it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProductHostPresentationLayout {
     pub css_width: f64,
     pub css_height: f64,

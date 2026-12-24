@@ -448,7 +448,8 @@ impl ListenerAcoustics {
         let Some(worker) = &self.worker else {
             return;
         };
-        while let Ok(routes) = worker.done.try_recv() {
+        // One thread answers in the order it was asked.
+        for routes in runtime_replay::arrivals("routes", &worker.done, &mut Vec::new(), |_| 0) {
             self.routes = Some(routes);
             self.routing = false;
         }

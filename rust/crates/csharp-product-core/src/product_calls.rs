@@ -2,6 +2,17 @@ use super::*;
 
 pub(crate) const ABI_OK: i32 = 1;
 
+/// `NativeProductCreateArgs::take_in_work` of a recorded or replayed session.
+pub(crate) unsafe extern "C" fn take_in_work(kind: u32, finished: u64) -> u64 {
+    let door = match kind {
+        1 => "job",
+        2 => "sampled tile",
+        3 => "sampled vegetation",
+        _ => "processors",
+    };
+    runtime_replay::take_in(door, finished)
+}
+
 pub(crate) fn call_create(
     api: &LoadedProductApi,
     args: &NativeProductCreateArgs,

@@ -91,6 +91,12 @@ pub struct DevOptions {
     pub chromium: Option<PathBuf>,
     /// Where the host writes its NDJSON diagnostics.
     pub diagnostics_log: Option<PathBuf>,
+    /// The folder the session is recorded in.
+    pub record: Option<PathBuf>,
+    /// The folder of a recorded session to play again.
+    pub replay: Option<PathBuf>,
+    /// `max` or a multiple of the recorded speed.
+    pub replay_rate: Option<String>,
     /// Run as the background session `rusty dev start` launched.
     pub session: bool,
     /// Who or what the session is for, shown by `rusty dev list`.
@@ -334,6 +340,9 @@ pub fn parse_dev(values: Vec<String>) -> Result<DevOptions, String> {
     let mut servo_preferences = Vec::new();
     let mut chromium = None;
     let mut diagnostics_log = None;
+    let mut record = None;
+    let mut replay = None;
+    let mut replay_rate = None;
     let mut session = false;
     let mut label = None;
     let mut keep = false;
@@ -412,6 +421,18 @@ pub fn parse_dev(values: Vec<String>) -> Result<DevOptions, String> {
                     "--diagnostics-log",
                 )?))
             }
+            "--record" => record = Some(PathBuf::from(required_value(&mut values, "--record")?)),
+            "--replay" => replay = Some(PathBuf::from(required_value(&mut values, "--replay")?)),
+            "--replay-rate" => {
+                let value = required_value(&mut values, "--replay-rate")?;
+                if value != "max" && !value.parse::<f64>().is_ok_and(|rate| rate >= 0.0) {
+                    return Err(
+                        "RUSTY_DEV_ARGUMENT: --replay-rate must be max or a number that is not negative"
+                            .to_owned(),
+                    );
+                }
+                replay_rate = Some(value);
+            }
             "--session" => session = true,
             "--label" => label = Some(required_value(&mut values, "--label")?),
             "--keep" => keep = true,
@@ -434,6 +455,9 @@ pub fn parse_dev(values: Vec<String>) -> Result<DevOptions, String> {
             "RUSTY_DEV_ARGUMENT: --runtime and --engine-source are mutually exclusive".to_owned(),
         );
     }
+    if record.is_some() && replay.is_some() {
+        return Err("RUSTY_DEV_ARGUMENT: --record and --replay are two different runs".to_owned());
+    }
     if chromium.is_some() && !headless {
         return Err("RUSTY_DEV_ARGUMENT: --chromium selects the --headless browser".to_owned());
     }
@@ -453,6 +477,9 @@ pub fn parse_dev(values: Vec<String>) -> Result<DevOptions, String> {
         servo_preferences,
         chromium,
         diagnostics_log,
+        record,
+        replay,
+        replay_rate,
         session,
         label,
         keep,
@@ -855,6 +882,7 @@ pub fn dev_usage() -> String {
                  [--headless [--chromium <executable>]] [--output <stream|window>]
                  [--audio-output <stream|device-optional|device-required>] [--window-ui <servo|chromium>]
                  [--cef-switch <name[=value]>]... [--servo-pref <name=value>]...
+                 [--record <folder> | --replay <folder> [--replay-rate <max|number>]]
                  [--diagnostics-log <file>] [--label <text>] [--keep] [--idle-timeout <minutes>]
                  [--instance <name>] [--allow-ephemeral-port]
                  [--runtime <runtime-pack> | --engine-source <rusty-engine-source>]
@@ -928,6 +956,10 @@ runtime for the UI) into the cache beside the pair.
   --window-ui          servo (the default) or chromium draws the window's UI page, for this launch
   --cef-switch         a Chromium switch for the window's UI page, e.g. remote-debugging-port=9333
   --servo-pref         a Servo preference for the window's UI page, name=value
+  --record             record the session in this folder: what the player did, what the workers
+                       answered and when, and the saves it started from
+  --replay             play a recorded session again and say where it first differs
+  --replay-rate        times the recorded speed (1), or max
   --diagnostics-log    write the host's NDJSON diagnostics to this file
   --label              who or what the session is for, shown by `rusty dev list`
   --keep               never stop this session for being idle

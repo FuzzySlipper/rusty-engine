@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
@@ -89,8 +88,7 @@ public sealed class VegetationStreamer : IDisposable
     private readonly int commitsPerUpdate;
     private readonly int maxInFlight;
     private readonly HashSet<(long X, long Z, uint Revision)> inFlight = [];
-    private readonly ConcurrentQueue<VegetationTileSamples> finished = new();
-    private readonly ConcurrentQueue<(VegetationTileRequest Tile, ExceptionDispatchInfo Failure)> failed = new();
+    private readonly FinishedWork<VegetationTileSamples> finished = new(WorkKind.VegetationTile);
     private readonly CancellationTokenSource stopping = new();
     private long sampleTicks;
 
@@ -106,7 +104,7 @@ public sealed class VegetationStreamer : IDisposable
         this.sampler = sampler ?? throw new ArgumentNullException(nameof(sampler));
         this.beforeCommit = beforeCommit;
         this.commitsPerUpdate = commitsPerUpdate;
-        this.maxInFlight = maxInFlight == 0 ? Environment.ProcessorCount * 2 : maxInFlight;
+        this.maxInFlight = maxInFlight == 0 ? RecordedWork.ProcessorCount * 2 : maxInFlight;
     }
 
     /// <summary>Tiles being sampled now.</summary>
@@ -126,17 +124,11 @@ public sealed class VegetationStreamer : IDisposable
     /// </summary>
     public void Update()
     {
-        if (failed.TryDequeue(out var failure))
-        {
-            VegetationTileRequest tile = failure.Tile;
-            inFlight.Remove((tile.X, tile.Z, tile.Revision));
-            EngineWorker.Rethrow(failure.Failure);
-        }
-
-        for (int committed = 0; committed < commitsPerUpdate && finished.TryDequeue(out VegetationTileSamples? samples); committed++)
+        for (int committed = 0; committed < commitsPerUpdate && finished.TryTake(out VegetationTileSamples? samples, out ExceptionDispatchInfo? failure); committed++)
         {
             VegetationTileRequest tile = samples.Tile;
             inFlight.Remove((tile.X, tile.Z, tile.Revision));
+            if (failure is not null) EngineWorker.Rethrow(failure);
             beforeCommit?.Invoke(samples);
             VegetationCommitReceipt receipt = vegetation.CommitTile(new VegetationTileCommit(field, tile.X, tile.Z, tile.Revision,
                 samples.Heights, samples.Grounds ?? ReadOnlyMemory<uint>.Empty, samples.Cover ?? ReadOnlyMemory<float>.Empty,
@@ -155,6 +147,7 @@ public sealed class VegetationStreamer : IDisposable
             if (!inFlight.Add((tile.X, tile.Z, tile.Revision))) continue;
             free--;
             CancellationToken token = stopping.Token;
+            ulong number = finished.Ask();
             EngineWorker.Run(sampler, belowNormal: false, () =>
             {
                 long started = Stopwatch.GetTimestamp();
@@ -165,12 +158,12 @@ public sealed class VegetationStreamer : IDisposable
                 }
                 catch (Exception exception)
                 {
-                    failed.Enqueue((tile, ExceptionDispatchInfo.Capture(exception)));
+                    finished.Finish(number, samples, ExceptionDispatchInfo.Capture(exception));
                     return;
                 }
 
                 Interlocked.Add(ref sampleTicks, Stopwatch.GetTimestamp() - started);
-                if (!token.IsCancellationRequested) finished.Enqueue(samples);
+                if (!token.IsCancellationRequested) finished.Finish(number, samples);
             }, token);
         }
     }

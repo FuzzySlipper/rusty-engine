@@ -3,6 +3,7 @@
 exclude = ["rust/vendor/fidget-mesh", "web"]
 resolver = "2"
 members = [
+    "rust/crates/runtime-replay",
     "rust/crates/render-verify",
     "rust/crates/rusty-cli",
     "rust/crates/render-host-contracts",
@@ -80,6 +81,7 @@ csharp-engine-services = { path = "rust/crates/csharp-engine-services" }
 csharp-product-core = { path = "rust/crates/csharp-product-core" }
 product-container = { path = "rust/crates/product-container" }
 runtime-lifecycle = { path = "rust/crates/runtime-lifecycle" }
+runtime-replay = { path = "rust/crates/runtime-replay" }
 runtime-input = { path = "rust/crates/runtime-input" }
 runtime-ui = { path = "rust/crates/runtime-ui" }
 render-host-contracts = { path = "rust/crates/render-host-contracts" }

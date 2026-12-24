@@ -173,15 +173,14 @@ impl RuntimePersistenceBridge {
         let Some(worker) = &self.worker else {
             return;
         };
-        while self.finished < self.issued {
-            let received = if wait {
-                worker.finished.recv().ok()
-            } else {
-                worker.finished.try_recv().ok()
-            };
-            let Some((job, result)) = received else {
-                return;
-            };
+        // One thread writes in the order it was asked.
+        let mut arrived = Vec::new();
+        if wait {
+            arrived.extend((worker.finished.iter()).take((self.issued - self.finished) as usize));
+        } else if self.finished < self.issued {
+            arrived = runtime_replay::arrivals("save", &worker.finished, &mut Vec::new(), |_| 0);
+        }
+        for (job, result) in arrived {
             self.finished += 1;
             if let Some(saves) = self.saves.get_mut(&job.store) {
                 saves.readout.finished = job.ticket;
