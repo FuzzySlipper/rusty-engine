@@ -161,10 +161,11 @@ says how far it is behind.
 `Read` gives the number of readings, whether a change is waiting, the last one's
 cells and time, and `Load`, the reader's seconds of work for a simulated one. What it
 takes smoke and water to go over to a reading is in their own loads. In a place of 48
-by 16 by 40 cells a reading of some changed voxels takes 1 to 6 ms on a Ryzen AI Max+
-395, and while fire eats at many walls its load is 3 to 5 %. As a
-reading falls due after the session's voxels changed, the call compares the chunks
-in the place's box, one pointer each.
+by 16 by 40 cells on a Ryzen AI Max+ 395, a reading after a few cells changed takes 1
+to 6 ms, and one after 60 did that lie apart 33 ms, as it looks at 700; to go over to
+that takes water 12 ms and smoke 1 ms. While fire eats at many walls the reader's load
+is 3 to 5 %. As a reading falls due after the session's voxels changed, the call
+compares the chunks in the place's box, one pointer each.
 
 On an i7-12700K, a place of 32 by 16 by 32 voxels at `Subdivide` 8 is first read
 in 0.4 s, or 0.5 s on smooth ground. A storey of 62 by 62 m, 7 m high in voxels of
