@@ -61,8 +61,8 @@ GPU-only feature on a software adapter, the temporal stage among them;
 there; and one no setting asks for: `anisotropicFiltering`, where material
 textures sample trilinear),
 `TooFewTextureBindings` (screen reflections on a device that binds fewer
-than 17 sampled textures per shader stage, and one no setting asks for,
-`voxelVolumeShaders`, on fewer than 22: a voxel body shown as a volume has
+than 18 sampled textures per shader stage, and one no setting asks for,
+`voxelVolumeShaders`, on fewer than 23: a voxel body shown as a volume has
 the standard shading where its material has
 [a product's shader](voxel-bodies.md#cells-with-a-products-shader)),
 `NoHalfFloats` ([garment solving](garments.md) on a device without 16-bit

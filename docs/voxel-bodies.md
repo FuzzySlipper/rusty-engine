@@ -307,7 +307,7 @@ panels and concrete shaded, and 1.8 ms more with all of its 21 materials. As mes
 stays under 1.4 ms whichever are. A body covered in many shaded materials that stands
 still is one for meshes, which is what `Automatic` makes it.
 
-A device that binds fewer than 22 sampled textures per shader stage says
+A device that binds fewer than 23 sampled textures per shader stage says
 `TooFewTextureBindings` for `voxelVolumeShaders` in its
 [settings readout](renderer-settings.md#renderer-settings). `Automatic` draws such
 bodies as meshes there, and `Volume` with the standard shading.

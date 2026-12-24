@@ -63,13 +63,13 @@ fn picture(gpu: &Gpu, shaded: bool) -> (Vec<u8>, Option<SettingRefusal>) {
 #[test]
 fn a_volumes_cells_have_the_standard_shading_where_a_product_shader_cannot_bind() {
     // What a volume that reflects may bind, and no more.
-    let limited = Gpu::headless_with_sampled_texture_limit(21).expect("a limited device");
+    let limited = Gpu::headless_with_sampled_texture_limit(22).expect("a limited device");
     let (plain, refused) = picture(&limited, false);
     assert_eq!(refused, Some(SettingRefusal::TooFewTextureBindings));
     let (shaded, _) = picture(&limited, true);
     assert_eq!(differing_pixels(&plain, &shaded), 0);
 
-    let whole = Gpu::headless_with_sampled_texture_limit(22).expect("a device");
+    let whole = Gpu::headless_with_sampled_texture_limit(23).expect("a device");
     let (shaded, refused) = picture(&whole, true);
     assert_eq!(refused, None);
     assert_eq!(

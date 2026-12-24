@@ -382,7 +382,7 @@ particles draw in a second pass after it; views without water draw no copy.
 The copy is timed as the `water-copy` pass. Blended materials cast no shadow unless
 `TranslucentShadow` is set, so a lake does not shadow its own bed.
 
-The water pass with the colour copy binds 13 sampled textures per shader
+The water pass with the colour copy binds 14 sampled textures per shader
 stage, within the 16 WebGPU guarantees, so every device reads the scene for
 absorption and refraction. [Reflections](#screen-reflections) need more.
 
@@ -482,7 +482,7 @@ What it misses:
   and no copy is taken for them.
 
 A software adapter draws without it (`SoftwareAdapter` in the readout), and
-so does a device that binds fewer than 17 sampled textures per shader stage
+so does a device that binds fewer than 18 sampled textures per shader stage
 (`TooFewTextureBindings`): a reflecting material's pass binds the copy
 beside the view's occlusion and the decals. Water still absorbs and refracts
 through the copy there. Views
@@ -585,8 +585,8 @@ DecalReadout decals = engine.CameraView.ReadDecals();
   none placed pays one read, and a decal that emits nothing skips the
   emission. A decal placed again rebuilds the grid like any change, so a
   product cooling its coals every update pays that rebuild each update.
-- The world pass with them binds 15 sampled textures per shader stage,
-  within the 16 WebGPU guarantees, so every device lays them.
+- The world pass with them binds 16 sampled textures per shader stage,
+  all that WebGPU guarantees, so every device lays them.
 
 ### Decal images
 
