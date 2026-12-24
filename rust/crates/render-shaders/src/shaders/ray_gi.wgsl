@@ -1264,6 +1264,17 @@ fn trace_path(
 // to frame.
 @compute @workgroup_size(8, 8, 1)
 fn trace_pixels(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) id: vec3<u32>) {
+    trace_pair(id.xy, false, workgroup_id.xy);
+}
+
+// The same where something bows in the wind. An entry point of its own: the
+// ray that looks for it costs time by being in the shader.
+@compute @workgroup_size(8, 8, 1)
+fn trace_pixels_bowed(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) id: vec3<u32>) {
+    trace_pair(id.xy, true, workgroup_id.xy);
+}
+
+fn trace_pair(id: vec2<u32>, bowed: bool, workgroup_id: vec2<u32>) {
     // The frame's seed is twice an odd number: its second bit turns each frame.
     let traced = vec2<u32>(id.x * 2u + ((id.y + (params.state.x >> 1u)) & 1u), id.y);
     let other = vec2<u32>(traced.x ^ 1u, id.y);
@@ -1273,11 +1284,11 @@ fn trace_pixels(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_
             continue;
         }
         let roughness = textureLoad(normal_guide, at + params.viewport.xy, 0).w;
-        trace_pixel(at, turn == 0u || roughness * roughness <= SPECULAR_MOTION_ALPHA, workgroup_id.xy);
+        trace_pixel(at, turn == 0u || roughness * roughness <= SPECULAR_MOTION_ALPHA, bowed, workgroup_id);
     }
 }
 
-fn trace_pixel(at: vec2<u32>, traced: bool, workgroup_id: vec2<u32>) {
+fn trace_pixel(at: vec2<u32>, traced: bool, bowed: bool, workgroup_id: vec2<u32>) {
     let pixel = at + params.viewport.xy;
     let d = textureLoad(depth, pixel, 0);
     let diffuse = textureLoad(diffuse_guide, pixel, 0).rgb;
@@ -1297,7 +1308,10 @@ fn trace_pixel(at: vec2<u32>, traced: bool, workgroup_id: vec2<u32>) {
     let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(params.viewport.zw);
     let clip = params.inverse_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let place = clip.xyz / clip.w;
-    let position = ray_drawn_at(params.camera.xyz + place);
+    var position = params.camera.xyz + place;
+    if bowed {
+        position = ray_drawn_at(position);
+    }
     let wo = normalize(-place);
     // As the world shaded it, not toward the camera: grass and leaves carry
     // normals that face the sky however they are seen.

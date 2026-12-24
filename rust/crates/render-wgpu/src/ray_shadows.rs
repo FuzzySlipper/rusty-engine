@@ -416,6 +416,8 @@ pub(crate) struct RayShadows {
     rows: HashMap<PartId, [u32; PART_WORDS]>,
     /// The most `sway_gap` of them, or of any since all was last laid out.
     sway_gap: f32,
+    /// Whether the frame's wind blows.
+    windy: bool,
     /// The parts among them that give off light.
     pub glow: RayGlow,
     /// Each slot's texture id, in slot order.
@@ -468,6 +470,16 @@ fn by_rows(model: &[f32], scale: f32) -> [[f32; 4]; 3] {
 }
 
 impl RayShadows {
+    /// Whether a part may bow in a wind (`ray.wgsl` `ray_drawn_at`).
+    pub fn may_bow(&self) -> bool {
+        self.sway_gap > 0.0
+    }
+
+    /// Whether one may in this frame's.
+    pub fn bowed(&self) -> bool {
+        self.windy && self.may_bow()
+    }
+
     /// `page`: the most bytes of one of the pool's buffers.
     pub fn new(gpu: &crate::Gpu, page: u64) -> Self {
         let device = &gpu.device;
@@ -494,6 +506,7 @@ impl RayShadows {
             parts: parts_buffer(device, 1),
             rows: HashMap::new(),
             sway_gap: 0.0,
+            windy: false,
             glow: RayGlow::new(device),
             textures: Vec::new(),
             params: device.create_buffer(&wgpu::BufferDescriptor {
@@ -1500,6 +1513,7 @@ impl Renderer {
         params[4..8].copy_from_slice(&wind);
         params[8] = self.presentation_time as f32;
         params[9] = wind[2] * shadows.sway_gap * SWAY_SIZE;
+        shadows.windy = wind[2] > 0.0;
         self.gpu
             .queue
             .write_buffer(&shadows.params, 0, bytemuck::cast_slice(&params));

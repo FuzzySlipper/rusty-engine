@@ -147,6 +147,11 @@ struct Pipelines {
     sample_gi: wgpu::ComputePipeline,
     blend: wgpu::ComputePipeline,
     paths: wgpu::ComputePipeline,
+    /// The paths where something bows in the wind: the ray that looks for it
+    /// costs a calm frame time by being in the shader. Made once the scene has
+    /// something that may bow, not when a wind rises: it takes a second or
+    /// more.
+    bowed_paths: Option<wgpu::ComputePipeline>,
     resolve: wgpu::ComputePipeline,
     composite: wgpu::RenderPipeline,
 }
@@ -165,6 +170,8 @@ pub(crate) struct RayGi {
     composite_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     pipelines: Option<Pipelines>,
+    /// Whether something bows in this frame's wind.
+    bowed: bool,
     targets: Option<Targets>,
     /// This view's groups, as `prepare_ray_gi` made them.
     view_group: Option<wgpu::BindGroup>,
@@ -243,6 +250,7 @@ impl RayGi {
             composite_layout: composite_layout(device),
             resolve_layout: resolve_layout(device),
             pipelines: None,
+            bowed: false,
             targets: None,
             view_group: None,
             composite_group: None,
@@ -365,7 +373,8 @@ impl RayGi {
                 timestamp_writes: self.timers[2].as_ref().and_then(PassTimer::compute_writes),
             });
             groups(&mut pass);
-            pass.set_pipeline(&pipelines.paths);
+            let bowed = pipelines.bowed_paths.as_ref().filter(|_| self.bowed);
+            pass.set_pipeline(bowed.unwrap_or(&pipelines.paths));
             pass.dispatch_workgroups(
                 self.region.width.div_ceil(2 * PIXEL_WORKGROUP),
                 self.region.height.div_ceil(PIXEL_WORKGROUP),
@@ -762,9 +771,10 @@ impl Renderer {
             let mut rows = Vec::new();
             self.world_light_rows(&mut rows);
             let lights = light_rows(&rows, crate::frame::LIGHT_ROW_FLOATS);
-            let glow = &(self.ray_shadows.as_ref())
-                .expect("traceable rays have their rows")
-                .glow;
+            let shadows = (self.ray_shadows.as_ref()).expect("traceable rays have their rows");
+            gi.bowed = shadows.bowed();
+            let bows = shadows.may_bow();
+            let glow = &shadows.glow;
             gi.write_sources(&self.gpu, &lights.rows, glow);
             gi.frames = gi.frames.wrapping_add(1);
             let state = [
@@ -839,15 +849,18 @@ impl Renderer {
             gi.view_group = Some(view_group);
             gi.composite_group = Some(composite_group);
             gi.resolve_group = Some(resolve_group);
-            self.make_ray_gi_pipelines(&mut gi);
+            self.make_ray_gi_pipelines(&mut gi, bows);
         }
         gi.drew = traceable;
         self.ray_gi = Some(gi);
         traceable
     }
 
-    fn make_ray_gi_pipelines(&mut self, gi: &mut RayGi) {
-        if gi.pipelines.is_some() {
+    /// Make what is missing, with the paths' second pipeline where a part
+    /// `bows`.
+    fn make_ray_gi_pipelines(&mut self, gi: &mut RayGi, bows: bool) {
+        let made = gi.pipelines.as_ref();
+        if made.is_some_and(|made| made.bowed_paths.is_some() || !bows) {
             return;
         }
         let device = &self.gpu.device;
@@ -886,6 +899,11 @@ impl Renderer {
                 cache: None,
             })
         };
+        let bowed_paths = bows.then(|| pipeline(&plain, "trace_pixels_bowed"));
+        if let Some(made) = &mut gi.pipelines {
+            made.bowed_paths = bowed_paths;
+            return;
+        }
         let composite_module = self
             .layouts
             .shaders
@@ -941,6 +959,7 @@ impl Renderer {
             sample_gi: pipeline(&plain, "sample_gi"),
             blend: pipeline(&plain, "blend_new_samples"),
             paths: pipeline(&plain, "trace_pixels"),
+            bowed_paths,
             resolve: pipeline(&resolving, "resolve_guides"),
             composite,
         });
