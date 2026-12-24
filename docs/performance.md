@@ -131,7 +131,7 @@ compute limits are beside the passes. The passes are:
 - the rays that stand in for them, each with the depth pass they start from:
   `ray-mask` ([sun shadows](lighting.md#ray-traced-sun-shadows)) or
   `ray-direct` ([direct light](lighting.md#ray-traced-direct-light));
-- a shown sea's `ocean-waves`, `ocean-submerged`, `ocean-surface` and
+- a shown sea's `ocean-waves`, `ocean-rays`, `ocean-submerged`, `ocean-surface` and
   `ocean-under` ([oceans](ocean.md#what-drawing-costs));
 - the first world view's `world` pass, and inside it (`within: "world"`)
   the [water](materials-and-shaders.md#water)'s copy of the opaque scene

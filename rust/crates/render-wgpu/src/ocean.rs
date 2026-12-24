@@ -27,10 +27,12 @@ use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::timing::{GpuPassTiming, PassTimer};
 
 mod grid;
+pub(crate) mod rays;
 mod shafts;
 mod submerged;
 pub(crate) mod waves;
 
+use rays::{Closeness, Rays, SeaMap, Told};
 use shafts::Shafts;
 pub(crate) use submerged::{Submerged, SURFACE_FORMAT};
 use waves::{Amplitudes, Memory, Spread, Waves};
@@ -160,6 +162,10 @@ pub(crate) struct Ocean {
     selected: Vec<grid::Patch>,
     /// The view last prepared may see the sea from below.
     below: bool,
+    /// The map of it rays read, while any look for a surface, and how many
+    /// were made.
+    rays: Option<Rays>,
+    rays_made: u64,
     surface_timer: Option<PassTimer>,
     under_timer: Option<PassTimer>,
     timed: [bool; 2],
@@ -194,6 +200,8 @@ impl Ocean {
         let plain = wgpu::TextureViewDimension::D2;
         let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fragment = wgpu::ShaderStages::FRAGMENT;
+        // `ocean_rays.wgsl` sums the bands for rays.
+        let rays = wgpu::ShaderStages::COMPUTE;
         let sampler = |binding, stages| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: stages,
@@ -205,7 +213,7 @@ impl Ocean {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: both,
+                    visibility: both | rays,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -213,14 +221,14 @@ impl Ocean {
                     },
                     count: None,
                 },
-                texture(1, both, filtered, array),
+                texture(1, both | rays, filtered, array),
                 texture(2, wgpu::ShaderStages::VERTEX, filtered, array),
-                texture(3, fragment, filtered, array),
-                texture(4, fragment, filtered, array),
-                texture(5, fragment, filtered, array),
-                sampler(6, both),
+                texture(3, fragment | rays, filtered, array),
+                texture(4, fragment | rays, filtered, array),
+                texture(5, fragment | rays, filtered, array),
+                sampler(6, both | rays),
                 sampler(7, fragment),
-                texture(8, both, loaded, plain),
+                texture(8, both | rays, loaded, plain),
                 texture(9, fragment, filtered, plain),
             ],
         });
@@ -326,6 +334,8 @@ impl Ocean {
             placed: [None; 2],
             selected: Vec::new(),
             below: false,
+            rays: None,
+            rays_made: 0,
             surface_timer: PassTimer::new(gpu, SURFACE),
             under_timer: PassTimer::new(gpu, UNDER),
             timed: [false; 2],
@@ -349,6 +359,9 @@ impl Ocean {
             timer.collect(gpu);
         }
         self.submerged.collect(gpu);
+        if let Some(rays) = &mut self.rays {
+            rays.collect(gpu);
+        }
         if !reading {
             self.waves.begin_frame(gpu);
             self.placed[1] = self.placed[0];
@@ -690,6 +703,50 @@ impl Ocean {
         self.sea = Some(sea);
     }
 
+    /// Keep a map of the sea as close as rays `wanted` look, while there is a
+    /// sea; none while none do.
+    pub fn ready_rays(&mut self, gpu: &Gpu, shaders: &mut Shaders, wanted: Option<Closeness>) {
+        let wanted = wanted.filter(|_| self.active());
+        if self.rays.as_ref().map(|rays| rays.closeness) != wanted {
+            self.rays = wanted.map(|closeness| {
+                self.rays_made += 1;
+                Rays::new(gpu, shaders, &self.layout, closeness)
+            });
+        }
+    }
+
+    /// What rays read of the sea, and which making of it this is.
+    pub fn ray_map(&self) -> Option<(u64, &SeaMap)> {
+        Some((self.rays_made, &self.rays.as_ref()?.map))
+    }
+
+    /// The map the rays of `view` read, after `encode_view`.
+    pub fn encode_rays(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &SeaView<'_>,
+    ) {
+        let (Some(rays), Some(sea), Some((_, group))) =
+            (&mut self.rays, &self.sea, &self.bind_group)
+        else {
+            return;
+        };
+        let state = &sea.sea;
+        let eye = view.eye.as_dvec3();
+        let told = Told {
+            eye: view.eye.to_array(),
+            level: (sea.anchor[1] + state.level(view.time)) as f32,
+            deviation: self.spread.deviation(state.blend(view.time)),
+            look: sea.look,
+            dry: nearest_dry(eye, view.dry)
+                .into_iter()
+                .map(|(node, volume)| dry_rows(eye, node, volume))
+                .collect(),
+        };
+        rays.encode(gpu, encoder, group, &told);
+    }
+
     /// Compile what a view drawing into `target` needs, before its passes.
     pub fn prepare_target(&mut self, gpu: &Gpu, shaders: &mut Shaders, target: ColorTarget) {
         if self.surface_pipelines.iter().any(|(key, _)| *key == target) {
@@ -910,6 +967,9 @@ impl Ocean {
     pub fn submitted(&mut self) {
         self.waves.submitted();
         self.submerged.submitted();
+        if let Some(rays) = &mut self.rays {
+            rays.submitted();
+        }
         for (timer, timed) in [&mut self.surface_timer, &mut self.under_timer]
             .into_iter()
             .zip(&mut self.timed)
@@ -921,7 +981,7 @@ impl Ocean {
         }
     }
 
-    pub fn timings(&self) -> [GpuPassTiming; 4] {
+    pub fn timings(&self) -> [GpuPassTiming; 5] {
         let timing = |timer: &Option<PassTimer>, pass| {
             timer
                 .as_ref()
@@ -930,6 +990,9 @@ impl Ocean {
         [
             self.waves.timing(),
             self.submerged.timing(),
+            self.rays
+                .as_ref()
+                .map_or_else(|| crate::timing::untimed(rays::PASS), Rays::timing),
             timing(&self.surface_timer, SURFACE),
             timing(&self.under_timer, UNDER),
         ]
@@ -946,6 +1009,7 @@ impl Ocean {
             bytes: self.waves.bytes()
                 + self.submerged.bytes()
                 + self.shafts.bytes()
+                + self.rays.as_ref().map_or(0, Rays::bytes)
                 + pattern
                 + self.patches.size()
                 + self.indices.size()

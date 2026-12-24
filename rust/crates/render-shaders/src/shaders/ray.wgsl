@@ -23,6 +23,7 @@ enable wgpu_binding_array;
 #import rusty::view::frame
 #endif
 #ifdef RAY_TRACE
+#import rusty::ray_sea::ray_sea_distance
 #import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
 #import rusty::volume::{volume_grid, volume_trace, PixelRays, VolumeHit}
 #import rusty::volume_material::{volume_see, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID, SEES_TOWARD}
@@ -231,6 +232,8 @@ struct RayHit {
     // It is this hit of a voxel volume, which has no triangle.
     in_volume: bool,
     volume: VolumeHit,
+    // It is the sea, which is no part.
+    in_sea: bool,
 };
 
 // The nearest thing within `reach` of `origin` along `direction` that `sees`
@@ -277,6 +280,7 @@ fn ray_trace(flags: u32, sees: u32, origin: vec3<f32>, direction: vec3<f32>, rea
         hit.world_to_object,
         hit.kind == RAY_QUERY_INTERSECTION_GENERATED && hit.sbt_record_offset == RAY_VOLUME,
         volume,
+        false,
     );
 }
 
@@ -323,9 +327,22 @@ fn ray_distance(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> f32 {
     return select(reach, nearest.t, nearest.hit);
 }
 
-// The nearest surface a path stops at along `direction`, within `reach`.
-fn ray_closest(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> RayHit {
+// The nearest part a path stops at along `direction`, within `reach`.
+fn ray_closest_part(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> RayHit {
     return ray_trace(RAY_FLAG_NONE, RAY_MASK_PATH, origin, direction, reach);
+}
+
+// The nearest surface a path stops at: such a part, or the sea.
+fn ray_closest(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> RayHit {
+    var met = ray_closest_part(origin, direction, reach);
+    let sea = ray_sea_distance(origin, direction, select(reach, met.t, met.hit));
+    if sea >= 0.0 {
+        met.hit = true;
+        met.t = sea;
+        met.in_volume = false;
+        met.in_sea = true;
+    }
+    return met;
 }
 
 // Whether nothing that casts shadows stands along `direction` within
@@ -384,7 +401,8 @@ fn ray_lamp_clear(origin: vec3<f32>, lamp: vec3<f32>) -> bool {
 // Whether nothing a path stops at stands along `direction` within `reach`:
 // what `ray_closest` would meet, found at its first hit.
 fn ray_open(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> bool {
-    return !ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_PATH, origin, direction, reach).hit;
+    return !ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_PATH, origin, direction, reach).hit
+        && ray_sea_distance(origin, direction, reach) < 0.0;
 }
 
 // Whether no solid part, nothing with a cut-out, stands along `direction`.

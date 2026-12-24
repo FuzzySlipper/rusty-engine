@@ -288,6 +288,9 @@ the screen. What a pixel reflects comes from the first of these that has it:
   reflections.
 - **It is sharp** and without noise, as the march is: the roughness weights
   it and does not blur it.
+- **The sea** is met as
+  [global illumination meets it](#indirect-light-ray-traced-global-illumination),
+  with the sun's glitter on it.
 - **What it misses:** blended parts, sprites, splats and particles are not in
   the ray scene. Fog is not drawn over what is reflected. The march's view and
   a ray's agree on a surface's colour, not on its highlights.
@@ -552,6 +555,15 @@ colour. It is a port of Bevy's Solari without its ReSTIR.
   Grass that casts no shadow stops no path. A hit reads its base texture at the
   mesh's uv, or its material's mean past 256 textures; a product shader's
   material reads as its mean. Every ray tests masks.
+- **The sea:** a path that comes down on the [sea](ocean.md) mirrors from it or
+  takes its colour: the foam, the water's own, and the bed or the hull under it
+  through the water between. A map that each frame draws around the camera
+  (`ocean-rays`) holds the waves, their slope and foam, in eight levels: the
+  waves a level is too coarse for widen its glints instead. No ray finds sea in a dry
+  volume, under land or where a coast gives the water to another. The bed is
+  lit as the surface above it is, without caustics; foam is even, without its
+  lace; light through a crest, the film of water a wave leaves on a beach and
+  the sea met from below are left out. A shadow ray passes the surface.
 - **Mirrors:** Ray Reconstruction reads what a path found, not the world's
   guides: a smooth surface's reflection has motion of its own, and a mirror
   (the smoothest surface the world pass draws) gives way in depth, motion and
@@ -666,7 +678,10 @@ shows. The report counts it (`leftOut`, `afterTheFirstSurface`), and `absent`
 and `covered` mark the pixels whose own surface the ray scene lacks or hides:
 
 - Not in the reference at all: fog, particles, sprites, splats, precipitation,
-  the sea, the viewmodel, the backdrop and light coming through a leaf.
+  the viewmodel, the backdrop, light coming through a leaf, and the sea for a
+  camera under it. From above it is there as
+  [paths meet it](#indirect-light-ray-traced-global-illumination), from a map
+  four times as fine.
 - Only seen directly: blended parts and water, and parts that cast no shadow.
   Light passes them.
 - Simpler to a later bounce: base colour from one texture level, one roughness,

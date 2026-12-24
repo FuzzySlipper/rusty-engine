@@ -237,7 +237,7 @@ pub fn write_reference(
             "sprites": gaps.sprites,
             "particles": gaps.particles,
             "splats": gaps.splats,
-            "sea": gaps.sea,
+            "seaFromBelow": gaps.sea_from_below,
             "lightThroughLeafParts": gaps.leaf_parts,
             "spreadNormalsOfCards": gaps.card_parts,
             "precipitation": gaps.precipitation,

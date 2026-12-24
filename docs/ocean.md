@@ -200,7 +200,9 @@ draws the same sea, foam included, also while a change is yet to begin.
   shadows, and reflects the sky. With
   [screen reflections](renderer-settings.md) on, it reflects what stands on it
   too, and with [ray-traced ones](lighting.md#ray-traced-reflections) what the
-  view does not show.
+  view does not show. Those rays, and
+  [global illumination](lighting.md#indirect-light-ray-traced-global-illumination)'s,
+  meet the sea too: it lights a cliff or a ship's side, and stands in a mirror.
 - **Foam** forms where waves crush the surface, drifts with the wind and
   fades over about twelve seconds. A held world holds it. After a jump in time
   the renderer runs the last twelve seconds again, so the foam is what it
@@ -227,11 +229,13 @@ do not show through it.
 
 `gpu.passes` times `ocean-waves` (the wave maps, once a frame however many views
 there are), `ocean-surface`, `ocean-submerged` while something blended may lie
-in the water, and `ocean-under` while the camera is in or near the water.
+in the water, `ocean-under` while the camera is in or near the water, and
+`ocean-rays` while traced reflections or global illumination draw.
 `ocean-submerged` draws those things a second time, so it costs what they cost,
 and holds 13 bytes a pixel once there is something to draw. `ocean-under` works
 out the shafts of sunlight at half the view's size each way, and holds 4 bytes a
-pixel for them. Splats are drawn once and only laid over the view twice.
+pixel for them. `ocean-rays` draws the map rays meet the sea by, and holds 8 MiB.
+Splats are drawn once and only laid over the view twice.
 `gpu.ocean` reports the maps' size, the patches drawn and the bytes held. The
 first frame after a start or a jump costs several milliseconds more (30 on a GTX
 1050), for its foam; `ocean-waves` leaves that frame out.

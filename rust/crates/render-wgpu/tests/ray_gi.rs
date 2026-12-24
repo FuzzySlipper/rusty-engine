@@ -910,6 +910,76 @@ fn an_upright_wall_keeps_the_skys_light() {
     assert!(strays.abs() < 0.05, "the wall is off by {strays}");
 }
 
+/// The shaded side of a pale cliff that leans over a sunlit sea takes as much
+/// light from the water as the reference says, at noon and at a low sun
+/// behind the eye.
+#[test]
+fn a_cliff_over_the_sea_is_as_light_as_the_reference() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    for direction in [[0.1, -1.0, -0.2], [0.2, -0.25, -1.0]] {
+        let scene = |harness: &mut Harness| {
+            let sky = [150, 180, 230, 255].repeat(16);
+            let texture = harness
+                .resources
+                .texture("texture/sky", 4, 4, &sky, TextureWrap::Clamp);
+            let mut ops = floor();
+            ops.truncate(1);
+            ops.extend(solid(
+                WALL,
+                "mesh/cliff",
+                "material/floor",
+                [-30.0, 4.0, -14.0],
+                [30.0, 5.0, -2.0],
+            ));
+            ops.extend(solid(
+                WALL + 1,
+                "mesh/face",
+                "material/floor",
+                [-30.0, -4.0, -15.0],
+                [30.0, 5.0, -14.0],
+            ));
+            ops.extend([
+                RenderDiff::DefineTexture { texture },
+                RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
+                    background: Some(SkyBackgroundDescriptor {
+                        texture: "texture/sky".to_owned(),
+                        blend: None,
+                    }),
+                }),
+                RenderDiff::Environment(EnvironmentOp::SetSkyLight {
+                    sky_light: Some(SkyLightDescriptor { intensity: 0.2 }),
+                }),
+                directional(direction, true),
+                RenderDiff::Environment(EnvironmentOp::SetOcean {
+                    ocean: Some(OceanDescriptor {
+                        sea: svc_ocean::SeaState::new(
+                            svc_ocean::Sea {
+                                seed: 3,
+                                depth: 60.0,
+                            },
+                            svc_ocean::SeaConditions::sheltered_bay(),
+                        ),
+                        coming: Vec::new(),
+                        epoch: 0.0,
+                        anchor: [0.0; 3],
+                        look: OceanLook::default(),
+                    }),
+                }),
+            ]);
+            ops
+        };
+        // Up at the overhang's underside, no water in sight.
+        let strays = strays(&gpu, scene, &camera([0.0, 1.5, 0.0], 0.0, 35.0));
+        assert!(
+            strays.abs() < 0.1,
+            "the cliff is off by {strays} at {direction:?}"
+        );
+    }
+}
+
 /// A closed room lit by a glowing panel, all of it by paths that end in the
 /// world cache: what the surfaces a path stops at send on is all they
 /// reflect, their gloss included. The cache is some 3% short still, as it

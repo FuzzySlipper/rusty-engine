@@ -183,28 +183,31 @@ fn ocean_over(offset: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(flat, ocean.level.x + moved.y);
 }
 
-// `offset` from the camera in dry volume `index`'s own box.
-fn ocean_dry_place(index: u32, offset: vec3<f32>) -> vec3<f32> {
-    let row = ocean.dry[index];
+// `offset` from the camera in a dry volume's own box.
+fn ocean_dry_place(volume: OceanDryVolume, offset: vec3<f32>) -> vec3<f32> {
     let at = vec4<f32>(offset, 1.0);
-    return vec3<f32>(dot(row.x, at), dot(row.y, at), dot(row.z, at));
+    return vec3<f32>(dot(volume.x, at), dot(volume.y, at), dot(volume.z, at));
 }
 
-// The share of the volume's width it has at height `y` and length `z`.
-fn ocean_dry_width(index: u32, y: f32, z: f32) -> f32 {
-    let shape = ocean.dry[index].shape;
+// The share of its width it has at height `y` and length `z`.
+fn ocean_dry_width(shape: vec4<f32>, y: f32, z: f32) -> f32 {
     let end = select(shape.x, shape.y, z > 0.0);
     return (1.0 - (1.0 - end) * z * z) * mix(shape.z, 1.0, 0.5 * y + 0.5);
+}
+
+// Whether it holds `offset` from the camera, or has it within `margin`
+// metres of its sides.
+fn ocean_dry_holds(volume: OceanDryVolume, offset: vec3<f32>, margin: f32) -> bool {
+    let at = ocean_dry_place(volume, offset);
+    let past = margin * vec3<f32>(length(volume.x.xyz), length(volume.y.xyz), length(volume.z.xyz));
+    return all(abs(at) <= 1.0 + past) && abs(at.x) <= ocean_dry_width(volume.shape, at.y, at.z) + past.x;
 }
 
 // Whether `offset` from the camera is in a space the sea stays out of, or
 // within `margin` metres of its sides. A hull's planks may lie on them.
 fn ocean_dry(offset: vec3<f32>, margin: f32) -> bool {
     for (var index = 0u; index < u32(ocean.moved.w); index++) {
-        let at = ocean_dry_place(index, offset);
-        let row = ocean.dry[index];
-        let past = margin * vec3<f32>(length(row.x.xyz), length(row.y.xyz), length(row.z.xyz));
-        if all(abs(at) <= 1.0 + past) && abs(at.x) <= ocean_dry_width(index, at.y, at.z) + past.x {
+        if ocean_dry_holds(ocean.dry[index], offset, margin) {
             return true;
         }
     }
@@ -216,11 +219,12 @@ fn ocean_dry(offset: vec3<f32>, margin: f32) -> bool {
 fn ocean_dry_exit(ray: vec3<f32>) -> f32 {
     var far = 0.0;
     for (var index = 0u; index < u32(ocean.moved.w); index++) {
-        let eye_at = ocean_dry_place(index, vec3<f32>(0.0));
-        if any(abs(eye_at) > vec3<f32>(1.0)) || abs(eye_at.x) > ocean_dry_width(index, eye_at.y, eye_at.z) {
+        let volume = ocean.dry[index];
+        let eye_at = ocean_dry_place(volume, vec3<f32>(0.0));
+        if any(abs(eye_at) > vec3<f32>(1.0)) || abs(eye_at.x) > ocean_dry_width(volume.shape, eye_at.y, eye_at.z) {
             continue;
         }
-        let along = ocean_dry_place(index, ray) - eye_at;
+        let along = ocean_dry_place(volume, ray) - eye_at;
         let faces = (sign(along) - eye_at) / select(along, vec3<f32>(1e-9), abs(along) < vec3<f32>(1e-9));
         var leave = min(faces.x, min(faces.y, faces.z));
         // The narrowing sides: the ray has left once it is outside, found
@@ -229,7 +233,7 @@ fn ocean_dry_exit(ray: vec3<f32>) -> f32 {
         for (var step = 0u; step < 12u; step++) {
             let middle = 0.5 * (low + leave);
             let at = eye_at + along * middle;
-            if abs(at.x) <= ocean_dry_width(index, at.y, at.z) {
+            if abs(at.x) <= ocean_dry_width(volume.shape, at.y, at.z) {
                 low = middle;
             } else {
                 leave = middle;
@@ -274,4 +278,50 @@ fn ocean_caustics_over(flat: vec2<f32>, calm: vec4<f32>, depth: f32, width: f32)
 // daylight of `light`: more toward the surface, where it comes from.
 fn ocean_depths(light: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     return (ocean.water.rgb + 0.35 * ocean.crest.rgb) * light / (1.0 - min(direction.y, 0.95));
+}
+
+// The mean normal of water whose bands' maps say `slope`, `squeeze` and
+// `shear` (`svc_ocean::Motion::normal`); a fold keeps its facets the right
+// way up.
+fn ocean_normal(slope: vec2<f32>, squeeze: vec2<f32>, shear: f32) -> vec3<f32> {
+    let stretch = max(1.0 + squeeze, vec2<f32>(0.25));
+    return normalize(vec3<f32>(
+        slope.y * shear - slope.x * stretch.y,
+        max(stretch.x * stretch.y - shear * shear, 0.06),
+        slope.x * shear - slope.y * stretch.x,
+    ));
+}
+
+// How much of the surface foams where it was crushed by `crushed` on
+// average, with a variance of `hidden` about it: the share past breaking,
+// whose edge is `softness` wide.
+fn ocean_foam_cover(crushed: f32, hidden: f32, softness: f32) -> f32 {
+    let past = (crushed - ocean.level.w) / sqrt(hidden + softness * softness);
+    // The normal distribution's integral.
+    return clamp(0.5 + 0.5 * sign(past) * sqrt(max(1.0 - exp(-0.6366198 * past * past), 0.0)), 0.0, 1.0);
+}
+
+// The wash along the shore: the swell breaks over the last of the depth and
+// runs in as bores, each a white front with its foam thinning to lace behind
+// it, and a thin line where the water meets anything. `open` is how much of
+// the sea's height gets there.
+fn ocean_wash(flat: vec2<f32>, depth: f32, open: f32, below: f32) -> f32 {
+    let line = 0.55 * (1.0 - smoothstep(0.02, 0.35, below));
+    // Waves break in water about as deep as they are high.
+    let breaks = 1.2 * 4.0 * ocean.eye.w * open;
+    if ocean.coast.z <= 0.0 || depth > breaks || breaks < 0.05 {
+        return line;
+    }
+    let out = depth / breaks;
+    // A front is never straight: whole waves along the second band's patch,
+    // 80 to 220 m long, bend it and break it up.
+    let along = 6.2831853 * ocean_uv(1u, flat);
+    let bend = 0.10 * sin(dot(along, vec2<f32>(3.0, -2.0))) + 0.07 * sin(dot(along, vec2<f32>(5.0, 7.0)) + 1.3);
+    let strength = 0.75 + 0.25 * sin(dot(along, vec2<f32>(-9.0, 4.0)) + 0.6);
+    // A bore's time to the shore goes with the root of its depth, so they
+    // crowd together as they slow. 0 at a front, 1 just ahead of the next.
+    let behind = fract(1.6 * sqrt(out) + ocean.eye.z + bend);
+    let ahead = smoothstep(0.94, 1.0, behind);
+    let front = max(pow(1.0 - behind, 4.0), ahead * ahead);
+    return max(line, (1.0 - smoothstep(0.55, 1.0, out)) * (0.07 + 0.88 * front * strength));
 }

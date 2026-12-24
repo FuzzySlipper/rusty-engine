@@ -4,9 +4,11 @@
 // paths of global illumination (`ray_gi.wgsl`) and of the offline reference
 // (`ray_reference.wgsl`) read it: the part's rows and pooled vertices
 // (render-wgpu `ray_shadows.rs` `pooled_rows`), which hold less than the
-// world pass draws, a heightfield tile's page or a voxel volume's cell.
+// world pass draws, a heightfield tile's page, a voxel volume's cell or the
+// sea (`rusty::ray_sea`).
 
-#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
+#import rusty::ray::{ray_closest_part, ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
+#import rusty::ray_sea::{ray_sea, ray_sea_surface}
 #import rusty::terrain_ray::{terrain_point, terrain_uv}
 #import rusty::volume::{volume_grid, NO_AXIS}
 #import rusty::volume_material::volume_surface
@@ -23,7 +25,15 @@ struct HitMaterial {
     // Perceptual, and its square (the lobe's width).
     roughness: f32,
     alpha: f32,
+    // The share of light it mirrors straight on where it is no metal.
+    reflectance: f32,
 };
+
+const REFLECTANCE: f32 = 0.04;
+
+fn straight_reflectance(material: HitMaterial) -> vec3<f32> {
+    return mix(vec3<f32>(material.reflectance), material.base_color, material.metallic);
+}
 
 struct SurfaceHit {
     position: vec3<f32>,
@@ -35,6 +45,8 @@ struct SurfaceHit {
     // `aimed_at` there, 0 where its light is left to the rays that reach it: a
     // page's, and a part's drawn in scatter copies.
     aimed: f32,
+    // Whether it is the sea.
+    sea: bool,
 };
 
 fn luminance(color: vec3<f32>) -> f32 {
@@ -75,9 +87,10 @@ fn resolve_page_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Sur
         normal,
         geometric,
         part.emission.rgb,
-        HitMaterial(base, part.emission.w, roughness, roughness * roughness),
+        HitMaterial(base, part.emission.w, roughness, roughness * roughness, REFLECTANCE),
         (part.slots.w & PART_MASKED) != 0u,
         0.0,
+        false,
     );
 }
 
@@ -103,15 +116,16 @@ fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surfa
         normalize((found.normal * edges) * from_world),
         normalize((toward * edges) * from_world),
         found.emission,
-        HitMaterial(found.base.rgb, found.metalness, found.roughness, found.roughness * found.roughness),
+        HitMaterial(found.base.rgb, found.metalness, found.roughness, found.roughness * found.roughness, REFLECTANCE),
         drawn.masked,
         aimed_at(part, found.emission),
+        false,
     );
 }
 
-// What a ray from `origin` along `direction` hit, facing it. Its albedo is
+// The part a ray from `origin` along `direction` hit, facing it. Its albedo is
 // the base texture at the mesh's uv, or the material's mean past the slots.
-fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+fn resolve_part(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
     if hit.in_volume {
         return resolve_volume(hit, origin, direction);
     }
@@ -155,8 +169,75 @@ fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceH
         normal,
         geometric,
         part.emission.rgb,
-        HitMaterial(base, part.emission.w, roughness, roughness * roughness),
+        HitMaterial(base, part.emission.w, roughness, roughness * roughness, REFLECTANCE),
         (part.slots.w & PART_MASKED) != 0u,
         aimed_at(part, part.emission.rgb),
+        false,
     );
+}
+
+// Past this many metres of the clearest channel's extinction, there and back,
+// nothing of the bed comes out of the water.
+const BED_UNSEEN: f32 = 5.0;
+// Broken water between the threads of its lace, and the share of the light
+// they send back (`ocean_surface.wgsl` `foam_lace`, from far off).
+const FOAM_WHOLE: f32 = 0.895;
+const FOAM_THICK: f32 = 0.85;
+const WATER_REFLECTANCE: f32 = 0.02;
+
+// What a ray from `origin` along `direction` hit, facing it. The sea is a
+// smooth surface over what the water sends back: its own colour, and the
+// bed's or a hull's below it where the light still gets there, both as if
+// the same light fell on them as on the surface.
+fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceHit {
+    var met = hit;
+    var start = origin;
+    var toward = direction;
+    var surface: SurfaceHit;
+    var base = vec3<f32>(0.0);
+    if hit.in_sea {
+        let position = origin + direction * hit.t;
+        let sea = ray_sea_surface(position, direction);
+        let past = 1.0 - max(dot(sea.normal, -direction), 0.0);
+        let mirrored = WATER_REFLECTANCE + (1.0 - WATER_REFLECTANCE) * past * past * past * past * past;
+        let foam = FOAM_WHOLE * sea.foam;
+        let white = FOAM_THICK * vec3<f32>(ray_sea.water.w, ray_sea.absorption.w, ray_sea.foam.x);
+        let roughness = mix(sea.roughness, 1.0, foam);
+        // What the water under the foam sends on is added below.
+        surface = SurfaceHit(
+            position,
+            sea.normal,
+            vec3<f32>(0.0, 1.0, 0.0),
+            vec3<f32>(0.0),
+            HitMaterial(foam * white, 0.0, roughness, roughness * roughness, WATER_REFLECTANCE * (1.0 - foam)),
+            false,
+            0.0,
+            true,
+        );
+        base = vec3<f32>((1.0 - foam) * (1.0 - mirrored));
+        start = position;
+        toward = refract(direction, sea.normal, 1.0 / 1.333);
+        met.hit = false;
+        let absorption = ray_sea.absorption.rgb;
+        let least = min(absorption.r, min(absorption.g, absorption.b));
+        // There and back is at least twice its depth.
+        let unseen = BED_UNSEEN / max(least, 1e-3);
+        if 2.0 * sea.depth < unseen {
+            met = ray_closest_part(start, toward, unseen);
+        }
+        if !met.hit {
+            surface.material.base_color += base * ray_sea.water.rgb;
+            return surface;
+        }
+    }
+    let part = resolve_part(met, start, toward);
+    if !hit.in_sea {
+        return part;
+    }
+    let absorption = ray_sea.absorption.rgb;
+    let below = met.t * -toward.y;
+    let kept = exp(-absorption * (met.t + below));
+    let water = ray_sea.water.rgb * (1.0 - exp(-1.6 * absorption * met.t));
+    surface.material.base_color += base * (water + kept * part.material.base_color * (1.0 - part.material.metallic));
+    return surface;
 }

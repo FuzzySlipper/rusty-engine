@@ -20,8 +20,8 @@
 #import rusty::depth::depth_empty
 #import rusty::lighting::{brdf_ggx, distance_attenuation}
 #import rusty::random::random_unit
-#import rusty::ray::{ray_clear, ray_closest, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
-#import rusty::ray_hit::{pooled_vec3, resolve_hit}
+#import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_indices, ray_open, ray_parts, RayHit, PART_MASKED, PART_PAGE}
+#import rusty::ray_hit::{pooled_vec3, resolve_hit, SurfaceHit, REFLECTANCE}
 #import rusty::types::{REFERENCE_SURFACE, REFERENCE_THROUGH}
 #import rusty::view::{frame, lights, sky_sampler, sky_specular, world_equivalent}
 
@@ -157,6 +157,8 @@ struct Vertex {
     base: vec3<f32>,
     metalness: f32,
     roughness: f32,
+    // The share of light it mirrors straight on where it is no metal.
+    reflectance: f32,
     // How far a ray starts off it, metres.
     offset: f32,
 };
@@ -165,11 +167,16 @@ struct Vertex {
 // the least a ray starts off a surface, in metres.
 const UNCERTAIN: f32 = 1e-6;
 const LEAST_START: f32 = 2e-5;
+// The least it starts off the sea, which is met as closely as its map says.
+const SEA_START: f32 = 5e-3;
 
 // How far off the surface a ray hit, `along` it and at `position`, the next
 // ray starts: past what 24 bits leave uncertain of its coordinates, of the
 // way to it, and of its place in its part and between its triangle's corners.
 fn ray_start(hit: RayHit, position: vec3<f32>, along: f32) -> f32 {
+    if hit.in_sea {
+        return SEA_START + UNCERTAIN * max(largest(abs(position)), along);
+    }
     var reach = largest(abs(hit.object_to_world[3] - position));
     let part = ray_parts[hit.part];
     if !hit.in_volume && (part.slots.w & PART_PAGE) == 0u {
@@ -203,7 +210,7 @@ fn reflectance(at: Vertex, toward: vec3<f32>) -> vec3<f32> {
         sum += at.base * (1.0 - at.metalness) / PI;
     }
     if (params.path.w & LOBE_SPECULAR) != 0u {
-        let f0 = mix(vec3<f32>(0.04), at.base, at.metalness);
+        let f0 = mix(vec3<f32>(at.reflectance), at.base, at.metalness);
         sum += brdf_ggx(toward, at.view, at.normal, at.roughness, f0);
     }
     return sum;
@@ -217,7 +224,7 @@ fn specular_share(at: Vertex) -> f32 {
     if params.path.w == LOBE_SPECULAR {
         return 1.0;
     }
-    let f0 = luminance(mix(vec3<f32>(0.04), at.base, at.metalness));
+    let f0 = luminance(mix(vec3<f32>(at.reflectance), at.base, at.metalness));
     let graze = 1.0 - clamp(dot(at.normal, at.view), 0.0, 1.0);
     let specular = f0 + (1.0 - f0) * graze * graze * graze * graze * graze;
     let diffuse = luminance(at.base) * (1.0 - at.metalness);
@@ -456,6 +463,21 @@ fn from_sky(at: Vertex, share: f32, random: ptr<function, Random>) -> vec3<f32> 
     return reflectance(at, toward) * sky_radiance(toward) * (facing * weight / chance);
 }
 
+// The surface a ray along `toward` found, `offset` off which the next starts.
+fn vertex_of(found: SurfaceHit, toward: vec3<f32>, offset: f32) -> Vertex {
+    var at: Vertex;
+    at.position = found.position;
+    at.plane = found.geometric_normal;
+    at.view = -toward;
+    at.normal = facing_normal(found.normal, at.view);
+    at.base = found.material.base_color;
+    at.metalness = found.material.metallic;
+    at.roughness = max(found.material.roughness, LEAST_ROUGHNESS);
+    at.reflectance = found.material.reflectance;
+    at.offset = offset;
+    return at;
+}
+
 // The first surface of a sample.
 struct First {
     // 0: nothing, the pixel shows the background.
@@ -485,7 +507,23 @@ fn first_surface(pixel: vec2<u32>) -> First {
     }
     let base = textureLoad(surface_base, at, layer, 0);
     let depth = textureLoad(surface_depth, at, layer, 0);
-    if base.a < 0.5 * REFERENCE_SURFACE || depth_empty(depth) {
+    let ndc = (vec2<f32>(at) + 0.5) / vec2<f32>(params.view.xy) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let empty = base.a < 0.5 * REFERENCE_SURFACE || depth_empty(depth);
+    // Any depth lies along the same way.
+    let clip = params.inverse_view_proj * vec4<f32>(ndc, select(depth, 0.5, empty), 1.0);
+    let seen = clip.xyz / clip.w;
+    let ray = seen - params.camera.xyz;
+    let distance = length(ray);
+    let direction = ray / max(distance, 1e-6);
+    // The sea is no part the view draws: its rays find it.
+    let water = ray_closest(params.camera.xyz, direction, select(distance, FAR, empty));
+    if water.in_sea {
+        first.met = true;
+        let found = resolve_hit(water, params.camera.xyz, direction);
+        first.vertex = vertex_of(found, direction, ray_start(water, found.position, water.t));
+        return first;
+    }
+    if empty {
         return first;
     }
     first.met = true;
@@ -493,12 +531,6 @@ fn first_surface(pixel: vec2<u32>) -> First {
     let normal = textureLoad(surface_normal, at, layer, 0);
     first.emission = emission.rgb;
     first.unlit = normal.w < 0.0;
-    let ndc = (vec2<f32>(at) + 0.5) / vec2<f32>(params.view.xy) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let clip = params.inverse_view_proj * vec4<f32>(ndc, depth, 1.0);
-    let seen = clip.xyz / clip.w;
-    let ray = seen - params.camera.xyz;
-    let distance = length(ray);
-    let direction = ray / max(distance, 1e-6);
     // The depth buffer places it only so well: the ray scene's own surface
     // about there, when it holds the part, says exactly where it is and the
     // plane it lies in.
@@ -510,7 +542,8 @@ fn first_surface(pixel: vec2<u32>) -> First {
     vertex.base = base.rgb;
     vertex.metalness = emission.a;
     vertex.roughness = clamp(normal.w, LEAST_ROUGHNESS, 1.0);
-    let hit = ray_closest(start, direction, 2.0 * slack);
+    vertex.reflectance = REFLECTANCE;
+    let hit = ray_closest_part(start, direction, 2.0 * slack);
     if hit.hit {
         let surface = resolve_hit(hit, start, direction);
         vertex.position = surface.position;
@@ -587,14 +620,7 @@ fn trace(start: Vertex, random: ptr<function, Random>) -> Gathered {
                 }
                 met = found.emission * weight;
             }
-            at.position = found.position;
-            at.plane = found.geometric_normal;
-            at.view = -toward;
-            at.normal = facing_normal(found.normal, at.view);
-            at.base = found.material.base_color;
-            at.metalness = found.material.metallic;
-            at.roughness = max(found.material.roughness, LEAST_ROUGHNESS);
-            at.offset = ray_start(hit, found.position, hit.t);
+            at = vertex_of(found, toward, ray_start(hit, found.position, hit.t));
         }
         if surface == 0u {
             gathered.area += carried * met;

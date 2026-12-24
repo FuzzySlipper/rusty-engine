@@ -455,6 +455,11 @@ impl Renderer {
         // Rain wets what the sky's layers leave open.
         let shadows = self.encode_shadows(&mut encoder, false);
         let mut reference = self.ray_reference.take().expect("the plan's");
+        // Its samples differ in the pixel alone: the first one's sea is all's.
+        let sea = reference.first_sample();
+        if sea {
+            self.encode_ocean(&mut encoder, view, plan);
+        }
         {
             let mut pass = reference.begin_surfaces(&mut encoder, false);
             self.draw_opaque(&mut pass, view, plan);
@@ -490,6 +495,9 @@ impl Renderer {
         self.ray_reference = Some(reference);
         if plan.water {
             self.water.submitted();
+        }
+        if let Some(ocean) = self.ocean.as_mut().filter(|ocean| sea && ocean.active()) {
+            ocean.submitted();
         }
         if shadows.layers > 0 {
             if let Some(timer) = &mut self.shadow_timer {
@@ -644,7 +652,8 @@ impl Renderer {
             crest: sea.crest(time),
             layer: hdr_format.submerged(),
         });
-        // The reference draws parts alone: `ReferenceGaps` names the rest.
+        // The reference draws parts alone, and its rays the sea:
+        // `ReferenceGaps` names the rest.
         let effects = if reference {
             EffectsPass::default()
         } else {
@@ -2270,23 +2279,25 @@ impl Renderer {
         plan: &ViewPlan<'_>,
     ) {
         let dry = self.ocean_dry_volumes();
-        let Some(ocean) = self.ocean.as_mut().filter(|_| plan.ocean) else {
+        let reference = plan.hdr_format.reference;
+        let drawn = |ocean: &&mut crate::ocean::Ocean| plan.ocean || reference && ocean.active();
+        let Some(ocean) = self.ocean.as_mut().filter(drawn) else {
             return;
         };
         let (near, _, _) = crate::depth::near_far(&view.camera.projection);
         let time = ocean.time(self.presentation_time);
-        ocean.encode_view(
-            &self.gpu,
-            encoder,
-            &crate::ocean::SeaView {
-                eye: view.camera.eye,
-                clip: view.camera.view_proj,
-                near,
-                time,
-                reading: self.reading,
-                dry: &dry,
-            },
-        );
+        let sea = crate::ocean::SeaView {
+            eye: view.camera.eye,
+            clip: view.camera.view_proj,
+            near,
+            time,
+            reading: self.reading,
+            dry: &dry,
+        };
+        ocean.encode_view(&self.gpu, encoder, &sea);
+        if plan.rays.gi || plan.rays.reflections || reference {
+            ocean.encode_rays(&self.gpu, encoder, &sea);
+        }
     }
 
     /// What blends under the sea, into the layer its surface shows, over the

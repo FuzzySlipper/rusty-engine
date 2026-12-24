@@ -29,7 +29,7 @@
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
 #import rusty::depth::depth_empty
 #import rusty::ray::{ray_clear, ray_closest, ray_lift, ray_past_leaves, ray_parts, RayHit}
-#import rusty::ray_hit::{luminance, resolve_hit, HitMaterial, SurfaceHit}
+#import rusty::ray_hit::{luminance, resolve_hit, straight_reflectance, HitMaterial, SurfaceHit, REFLECTANCE}
 #import rusty::ray_lights::{glow_contribution, glow_sample, orthonormalize, paths_find, rand_f, rand_range_u, rand_vec2f, row_contribution, LightContribution, GLOW_TILES, LIGHT_DIRECTION, LIGHT_GLOW}
 #import rusty::view::{frame, sky_specular, sky_sampler}
 
@@ -404,7 +404,7 @@ fn sample_di(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
 }
 
 @compute @workgroup_size(64, 1, 1)
-fn sample_gi(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
+fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     if active_cell_id.x >= world_cache.active_cells_count {
         return;
     }
@@ -414,21 +414,40 @@ fn sample_gi(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
     if cell_skipped(&rng) {
         return;
     }
-    let direction = sample_cosine_hemisphere(geometry.world_normal, &rng);
-    let origin = geometry.world_position + geometry.world_normal * ray_lift(distance(params.camera.xyz, geometry.world_position));
-    let ray = ray_closest(origin, direction, WORLD_CACHE_MAX_GI_RAY_DISTANCE);
-    if ray.hit {
-        let hit = resolve_hit(ray, origin, direction);
-        let life = atomicLoad(&world_cache.life[cell_index]);
-        let radiance = query_world_cache(hit.position, hit.geometric_normal, life, &rng);
-        world_cache.active_cells_new_radiance[active_cell_id.x] += reflected_share(hit, -direction) * radiance;
-        if hit.masked {
-            world_cache.active_cells_new_radiance[active_cell_id.x] += PI * rows_past_leaves(origin, direction);
+    var direction = sample_cosine_hemisphere(geometry.world_normal, &rng);
+    var origin = geometry.world_position + geometry.world_normal * ray_lift(distance(params.camera.xyz, geometry.world_position));
+    var carried = vec3<f32>(PI);
+    var gathered = vec3<f32>(0.0);
+    // The sea mirrors nearly all it sends on, which no cell of its own holds:
+    // the ray goes on from it once.
+    for (var surface = 0u; surface < 2u; surface++) {
+        let ray = ray_closest(origin, direction, WORLD_CACHE_MAX_GI_RAY_DISTANCE);
+        if !ray.hit {
+            // Cut short at the ray's reach: past it a surface may have stood.
+            gathered += carried * sky_radiance(direction);
+            break;
         }
-    } else {
-        // Cut short at the ray's reach: past it a surface may have stood.
-        world_cache.active_cells_new_radiance[active_cell_id.x] += PI * sky_radiance(direction);
+        let hit = resolve_hit(ray, origin, direction);
+        if hit.masked {
+            gathered += carried * rows_past_leaves(origin, direction);
+        }
+        if !hit.sea || surface > 0u {
+            let life = atomicLoad(&world_cache.life[cell_index]);
+            let radiance = query_world_cache(hit.position, hit.geometric_normal, life, &rng);
+            gathered += carried * reflected_share(hit, -direction) / PI * radiance;
+            break;
+        }
+        origin = hit.position + hit.geometric_normal * ray_lift(distance(params.camera.xyz, hit.position));
+        gathered += carried
+            * nee_radiance(hit.position, origin, hit.normal, -direction, hit.material, SECONDARY_DI_SAMPLES, VERTEX_WHOLE, workgroup_id.xy, 1u, &rng);
+        let next = evaluate_and_sample_brdf(-direction, hit.normal, hit.material, &rng);
+        if next.pdf == 0.0 {
+            break;
+        }
+        carried *= next.throughput;
+        direction = next.wi;
     }
+    world_cache.active_cells_new_radiance[active_cell_id.x] += gathered;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -531,7 +550,7 @@ struct LobeReflectances {
 };
 
 fn lobe_reflectances(material: HitMaterial, n_dot_v: f32) -> LobeReflectances {
-    let f0 = mix(vec3<f32>(0.04), material.base_color, material.metallic);
+    let f0 = straight_reflectance(material);
     return LobeReflectances(
         environment_brdf(f0, material.roughness, n_dot_v),
         (1.0 - material.metallic) * material.base_color,
@@ -624,7 +643,7 @@ fn evaluate_brdf(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: HitM
     if material.alpha <= MIRROR_ROUGHNESS_THRESHOLD {
         return diffuse * n_dot_l;
     }
-    let f0 = mix(vec3<f32>(0.04), material.base_color, material.metallic);
+    let f0 = straight_reflectance(material);
     return (diffuse + brdf_ggx(wi, wo, normal, material.roughness, f0)) * n_dot_l;
 }
 
@@ -860,10 +879,10 @@ fn pixel_motion(pixel: vec2<u32>, previous: vec4<f32>) -> vec2<f32> {
     return vec2<f32>(pixel) + 0.5 - previous.xy / previous.w;
 }
 
-// Where a path's hit stood in the previous frame. A scatter copy stands
-// still.
+// Where a path's hit stood in the previous frame. A scatter copy and the sea
+// stand still.
 fn previous_hit_position(ray: RayHit, position: vec3<f32>) -> vec3<f32> {
-    if ray_parts[ray.part].source.z != 0.0 {
+    if ray.in_sea || ray_parts[ray.part].source.z != 0.0 {
         return position;
     }
     var local = ray.world_to_object * vec4<f32>(position, 1.0);
@@ -928,7 +947,7 @@ struct GiPath {
 fn specular_surface(albedo: vec3<f32>, roughness: f32, n_dot_v: f32) -> HitMaterial {
     let least = environment_brdf(vec3<f32>(0.0), roughness, n_dot_v);
     let range = environment_brdf(vec3<f32>(1.0), roughness, n_dot_v) - least;
-    return HitMaterial(saturate((albedo - least) / range), 1.0, roughness, roughness * roughness);
+    return HitMaterial(saturate((albedo - least) / range), 1.0, roughness, roughness * roughness, REFLECTANCE);
 }
 
 // One path from a primary surface. It starts on one of the surface's lobes,
@@ -967,7 +986,7 @@ fn trace_path(
     var throughput = vec3<f32>(1.0 / select(specular_share, 1.0 - specular_share, result.diffuse));
     var wi: vec3<f32>;
     var pdf: f32;
-    var lobe = HitMaterial(vec3<f32>(0.0), 0.0, 1.0, 1.0);
+    var lobe = HitMaterial(vec3<f32>(0.0), 0.0, 1.0, 1.0, REFLECTANCE);
     var facing = surface_normal;
     if !result.diffuse {
         // The lobe as it is, over the fit to its mean the composite puts back.
@@ -1054,8 +1073,10 @@ fn trace_path(
         }
         // Into the cache where the lobe was wide enough for its noise to be
         // worth less than its error. A short ray ends there too: among leaves
-        // most are short, and walking on doubled what a path cost.
-        let wide = 1.0 / pdf >= CACHE_TERMINATION_MIN_SOLID_ANGLE;
+        // most are short, and walking on doubled what a path cost. Never at the
+        // sea: nearly all it sends on is mirrored, one way, which the cache's
+        // even light says nothing of.
+        let wide = !hit.sea && 1.0 / pdf >= CACHE_TERMINATION_MIN_SOLID_ANGLE;
         if wide || bounce == MAX_BOUNCES - 1u {
             let cached = query_world_cache(hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, rng);
             result.radiance += throughput * (reflected_share(hit, -wi) / PI) * cached;

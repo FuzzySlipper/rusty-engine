@@ -21,7 +21,7 @@
 #endif
 #ifdef RAY_REFLECTION
 #import rusty::ray::{ray_clear, ray_closest, ray_lamp_clear, ray_lift, RAY_FAR}
-#import rusty::ray_hit::{resolve_hit, SurfaceHit}
+#import rusty::ray_hit::{resolve_hit, straight_reflectance, SurfaceHit}
 #endif
 #import rusty::view::{frame, world_equivalent, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
 
@@ -797,7 +797,7 @@ fn lamp_irradiance(light: Light, position: vec3<f32>, normal: vec3<f32>) -> vec3
 // own, and what the pass's lights, the probes and the sky give it. It may
 // stand anywhere, outside the view too, where the cascades and the clusters
 // say nothing: every light is looked at, and rays tell which reach it. Its
-// shine is of the sky and the probes alone.
+// shine is of the sky and the probes alone, and on the sea of the sun.
 fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
     let position = hit.position;
     let normal = hit.normal;
@@ -811,6 +811,7 @@ fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
     var rows = vec4<u32>(0u);
     var strengths = vec4<f32>(0.0);
     var others = vec3<f32>(0.0);
+    var glitter = vec3<f32>(0.0);
     for (var index = frame.counts.y; index < frame.counts.y + frame.counts.x; index++) {
         let light = lights[index];
         let kind = u32(light.color_kind.w);
@@ -831,7 +832,11 @@ fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
             let direction = -normalize(light.direction_decay.xyz);
             let facing = max(dot(normal, direction), 0.0);
             if facing > 0.0 && (light.extra.w <= 0.0 || ray_clear(start, direction, RAY_FAR)) {
-                irradiance += color * facing * cloud_light(world_equivalent(position), direction);
+                let given = color * facing * cloud_light(world_equivalent(position), direction);
+                irradiance += given;
+                if hit.sea {
+                    glitter += given * brdf_ggx(direction, view, normal, hit.material.roughness, straight_reflectance(hit.material));
+                }
             }
         } else {
             let given = lamp_irradiance(light, position, normal);
@@ -874,7 +879,7 @@ fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
     irradiance += max(others, vec3<f32>(0.0)) * (reached / max(looked, 1e-9));
     irradiance += probe.diffuse * probe.coverage;
     let material = hit.material;
-    let f0 = mix(vec3<f32>(0.04), material.base_color, material.metallic);
+    let f0 = straight_reflectance(material);
     var shine = material.metallic * (environment + probe.reflected * probe.coverage);
     let sky_intensity = frame.sky_light.x;
     if sky_intensity > 0.0 {
@@ -883,7 +888,7 @@ fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
         shine = textureSampleLevel(sky_specular, sky_sampler, along, material.roughness * frame.sky_light.y).rgb * sky
             + probe.reflected / PI * probe.coverage;
     }
-    return hit.emission + material.base_color * (1.0 - material.metallic) * irradiance / PI
+    return hit.emission + glitter + material.base_color * (1.0 - material.metallic) * irradiance / PI
         + shine * environment_brdf(f0, material.roughness, clamp(dot(normal, view), 0.0, 1.0));
 }
 

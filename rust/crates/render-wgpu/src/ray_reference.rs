@@ -209,7 +209,8 @@ pub struct ReferenceGaps {
     pub sprites: u32,
     pub particles: bool,
     pub splats: bool,
-    pub sea: bool,
+    /// The camera may be in the sea, which rays meet from above alone.
+    pub sea_from_below: bool,
     pub precipitation: bool,
     pub ghost_plates: u32,
     pub viewmodel_parts: u32,
@@ -294,6 +295,11 @@ struct Lights {
 }
 
 impl RayReference {
+    /// Whether the sample drawn is the first.
+    pub(crate) fn first_sample(&self) -> bool {
+        self.sample == 0
+    }
+
     fn new(gpu: &crate::Gpu, request: ReferenceRequest) -> Result<Self, String> {
         let device = &gpu.device;
         let size = (request.width, request.height);
@@ -1120,7 +1126,7 @@ impl Renderer {
         gaps.sprites = self.tables.sprites.len() as u32;
         gaps.particles = !self.particles.is_empty();
         gaps.splats = self.has_splats();
-        gaps.sea = self.ocean.as_ref().is_some_and(|sea| sea.active());
+        gaps.sea_from_below = self.ocean.as_ref().is_some_and(|sea| sea.below());
         gaps.precipitation = environment.precipitation.is_some();
         gaps.ghost_plates = self.ghosts.len() as u32;
         gaps.fog = environment.fog != Default::default();

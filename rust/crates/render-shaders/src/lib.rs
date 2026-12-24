@@ -646,7 +646,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 36] = [
+const MODULES: [(&str, &str); 38] = [
     ("shaders/depth.wgsl", DEPTH),
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
@@ -691,6 +691,12 @@ const MODULES: [(&str, &str); 36] = [
         "shaders/volume_view.wgsl",
         include_str!("shaders/volume_view.wgsl"),
     ),
+    ("shaders/ocean.wgsl", include_str!("shaders/ocean.wgsl")),
+    (
+        "shaders/ray_sea_map.wgsl",
+        include_str!("shaders/ray_sea_map.wgsl"),
+    ),
+    ("shaders/ray_sea.wgsl", include_str!("shaders/ray_sea.wgsl")),
     ("shaders/ray.wgsl", include_str!("shaders/ray.wgsl")),
     (
         "shaders/depth_surface.wgsl",
@@ -710,7 +716,6 @@ const MODULES: [(&str, &str); 36] = [
         include_str!("shaders/ray_lights.wgsl"),
     ),
     ("shaders/decals.wgsl", include_str!("shaders/decals.wgsl")),
-    ("shaders/ocean.wgsl", include_str!("shaders/ocean.wgsl")),
     ("shaders/tonemap.wgsl", include_str!("shaders/tonemap.wgsl")),
     ("shaders/finish.wgsl", include_str!("shaders/finish.wgsl")),
     ("shaders/shade.wgsl", include_str!("shaders/shade.wgsl")),
@@ -880,6 +885,8 @@ pub enum Entry {
     OceanFoam,
     /// The sea's maps' mips (`ocean_mips.wgsl`, compute).
     OceanMips,
+    /// The sea's map for rays (`ocean_rays.wgsl`, compute).
+    OceanRays,
     /// The sea's surface over the opaque scene (render-wgpu `ocean.rs`).
     OceanSurface,
     /// The water between the eye and what it sees (render-wgpu `ocean.rs`).
@@ -1021,6 +1028,10 @@ impl Entry {
             Self::OceanMips => (
                 "shaders/ocean_mips.wgsl",
                 include_str!("shaders/ocean_mips.wgsl"),
+            ),
+            Self::OceanRays => (
+                "shaders/ocean_rays.wgsl",
+                include_str!("shaders/ocean_rays.wgsl"),
             ),
             Self::TerrainHorizon => (
                 "shaders/terrain_horizon.wgsl",
@@ -1737,6 +1748,7 @@ mod tests {
             Entry::OceanWaves,
             Entry::OceanFoam,
             Entry::OceanMips,
+            Entry::OceanRays,
             Entry::TerrainDerive,
             Entry::TerrainBoxes,
             Entry::TerrainHorizon,

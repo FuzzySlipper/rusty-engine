@@ -42,6 +42,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+use crate::ocean::rays::{SeaMap, LIVE, REFERENCE};
 use crate::ray_glow::{EmissivePart, Lamp, RayGlow};
 use crate::shaders::Features;
 use crate::tables::{
@@ -55,6 +56,8 @@ const VOLUMES_BINDING: u32 = 11;
 /// Where it binds the traced direct light, after the store's eight
 /// (`ray_direct.rs`, `ray.wgsl` `ray_direct`).
 const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;
+/// Where it binds the sea's rows and its map (`ray_sea.wgsl`).
+const SEA_BINDING: u32 = DIRECT_BINDING + 2;
 /// Base textures a ray reads masks from, at most (`ray.wgsl`
 /// `ray_textures`).
 pub(crate) const RAY_TEXTURES: u32 = 256;
@@ -257,6 +260,10 @@ pub(crate) struct RayShadows {
     trace_group: Option<(Bound, wgpu::BindGroup)>,
     unbound_mask: wgpu::TextureView,
     unbound_direct: [wgpu::TextureView; 2],
+    /// Which map of the sea the groups bind (`Ocean::ray_map`), and what they
+    /// do without one.
+    sea: Option<u64>,
+    unbound_sea: SeaMap,
     pass_layout: wgpu::BindGroupLayout,
     pipeline: Option<wgpu::ComputePipeline>,
     /// Ambient occlusion's pass: its group 0's layout, its pipeline, what
@@ -325,6 +332,8 @@ impl RayShadows {
             trace_group: None,
             unbound_mask,
             unbound_direct: crate::ray_direct::unbound_stores(device),
+            sea: None,
+            unbound_sea: SeaMap::none(device),
             pass_layout: pass_layout(device),
             pipeline: None,
             occlusion_layout: occlusion_layout(device),
@@ -647,6 +656,19 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             },
             count: None,
         }))
+        .chain([
+            storage(SEA_BINDING),
+            wgpu::BindGroupLayoutEntry {
+                binding: SEA_BINDING + 1,
+                visibility: fragment,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ])
         .collect::<Vec<_>>(),
     })
 }
@@ -1121,6 +1143,20 @@ impl Renderer {
         let (Some(shadows), Some(scene)) = (&mut self.ray_shadows, &self.ray_scene) else {
             return;
         };
+        let sea = self.ocean.as_mut().and_then(|ocean| {
+            // Shadows and occlusion alone look for no surface.
+            let looks = if self.ray_reference_wanted {
+                Some(REFERENCE)
+            } else {
+                (self.traces_reflections || self.ray_gi.is_some()).then_some(LIVE)
+            };
+            ocean.ready_rays(&self.gpu, &mut self.layouts.shaders, looks);
+            ocean.ray_map().map(|(made, _)| made)
+        });
+        if shadows.sea != sea {
+            shadows.sea = sea;
+            shadows.rebind();
+        }
         shadows.bound = scene
             .traced()
             .map(|(_, generation)| (shadows.changes, generation, self.volumes.bound()));
@@ -1179,6 +1215,9 @@ impl Renderer {
         let (white_view, white_sampler) = self.white.material_binding();
         views.resize(RAY_TEXTURES as usize, white_view);
         samplers.resize(RAY_TEXTURES as usize, white_sampler);
+        let sea = (self.ocean.as_ref())
+            .and_then(crate::ocean::Ocean::ray_map)
+            .map_or(&shadows.unbound_sea, |(_, map)| map);
         fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry {
                 binding,
@@ -1227,6 +1266,13 @@ impl Renderer {
                             resource: wgpu::BindingResource::TextureView(store),
                         }
                     }))
+                    .chain([
+                        entry(SEA_BINDING, &sea.rows),
+                        wgpu::BindGroupEntry {
+                            binding: SEA_BINDING + 1,
+                            resource: wgpu::BindingResource::TextureView(&sea.view),
+                        },
+                    ])
                     .collect::<Vec<_>>(),
                 }),
         )
