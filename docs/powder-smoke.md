@@ -75,3 +75,25 @@ It is committed state: a snapshot, a capture and an observer's view show the sam
 smoke. `Read` gives its clouds, for a save, and `Restore` puts them back as they
 were. A product that moves the world's origin calls `Shift` with the same offset.
 `Clear()` takes it all away.
+
+## What it costs
+
+The picture costs by the pixels smoke covers and hardly by the shots in it: past
+the clouds it keeps, a battle costs little more than a volley. On a Radeon 8060S at
+1920 by 1080, in the [skirmish demo](../fixtures/csharp-skirmish/README.md)'s
+field, the `powder-smoke` pass takes
+
+| | |
+| --- | --- |
+| no smoke | nothing |
+| a volley of 240 muskets near the camera | 1.4 ms |
+| the camera inside it | 1.7 ms |
+| a battle of five minutes, from behind, above or within | 1.7 to 2.3 ms |
+| the same, a kilometre off | 1.1 ms |
+
+It holds 33 MB of the card's memory, 2 until the first shot. The call that steps
+the battle's clouds takes about half a millisecond more than one without smoke.
+
+`gpu.powderSmoke` in the renderer's readout has the clouds drawn, the bytes and
+why it was refused: on a software adapter none is drawn, and `ReadAlong` answers
+as it does elsewhere. There is no quality setting.
