@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 
 namespace Rusty.Engine;
@@ -135,9 +134,14 @@ public static class FireConvenience
     /// Makes voxel bodies what the fire says they are, as <see cref="AddEdits"/> does the session's voxels: one edit for
     /// each that changed, which breaks it where it burnt through. <paramref name="then"/> is shown what each edit did, to
     /// take and draw the pieces, which burn on by themselves; pieces of fewer than <paramref name="rubbleBelow"/> cells
-    /// are gone.
+    /// are gone. Bodies that went before are passed over. Where a blast breaks bodies too, make both so in one with
+    /// <see cref="BlastConvenience.BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, ReadOnlyMemory{FireChange}, Action{VoxelBodyEditResult}, uint)"/>.
     /// </summary>
-    public static void BurnBodies(this ReadOnlyMemory<FireChange> changes, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0)
+    public static void BurnBodies(this ReadOnlyMemory<FireChange> changes, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0) =>
+        default(ReadOnlyMemory<BlastBreak>).BreakBodies(bodies, changes, then, rubbleBelow);
+
+    /// <summary>The material that each cell of a body is to have, 0 for none.</summary>
+    internal static Dictionary<VoxelBodyReference, Dictionary<VoxelBodyCell, uint>>? CellsOfBodies(ReadOnlyMemory<FireChange> changes)
     {
         Dictionary<VoxelBodyReference, Dictionary<VoxelBodyCell, uint>>? burnt = null;
         foreach (FireChange change in changes.Span)
@@ -148,12 +152,6 @@ public static class FireConvenience
             // Of what happened to a cell the last holds.
             cells[change.BodyCell] = change.Solid ? change.MaterialSlot : 0;
         }
-        if (burnt is null) return;
-        foreach ((VoxelBodyReference body, Dictionary<VoxelBodyCell, uint> cells) in burnt)
-        {
-            VoxelBodyCellEdit[] edits = [.. cells.Select(cell => new VoxelBodyCellEdit(cell.Key, cell.Value, 0))];
-            VoxelBodyEditResult result = bodies.Edit(new VoxelBodyEditRequest(body, edits) with { RubbleBelow = rubbleBelow });
-            then?.Invoke(result);
-        }
+        return burnt;
     }
 }

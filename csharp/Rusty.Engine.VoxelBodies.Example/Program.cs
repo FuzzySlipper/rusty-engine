@@ -16,6 +16,8 @@ host.Call(Felling.FellFarOut);
 host.Call(Loosening.Undermine);
 host.Call(Loosening.Carve);
 host.Call(Keeping.BurnAndBlast);
+host.Call(Keeping.BurnAndBreakOne);
+host.Call(Keeping.SwapSupport);
 host.Call(Keeping.ByHand);
 host.Call(Keeping.ByItsOwnRule);
 host.Call(Keeping.ByWeight);

@@ -63,7 +63,7 @@ public static class BlastConvenience
 
     /// <summary>
     /// Adds the edits that take the session's voxels that broke away. Solids and pieces of voxel bodies
-    /// (<see cref="BreakBodies"/>) are not among them; what the product leaves stands again for the next charge.
+    /// (<see cref="BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, Action{VoxelBodyEditResult}, uint)"/>) are not among them; what the product leaves stands again for the next charge.
     /// </summary>
     public static void AddEdits(this ReadOnlyMemory<BlastBreak> breaks, ICollection<VoxelEdit> edits)
     {
@@ -79,8 +79,18 @@ public static class BlastConvenience
     /// body. <paramref name="then"/> is shown what each edit did, to take the pieces; those of fewer than
     /// <paramref name="rubbleBelow"/> cells are gone. Bodies that went before are passed over.
     /// </summary>
-    public static void BreakBodies(this ReadOnlyMemory<BlastBreak> breaks, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0)
+    public static void BreakBodies(this ReadOnlyMemory<BlastBreak> breaks, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0) =>
+        breaks.BreakBodies(bodies, default, then, rubbleBelow);
+
+    /// <summary>
+    /// As <see cref="BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, Action{VoxelBodyEditResult}, uint)"/>, with
+    /// what a fire did to bodies since (<see cref="FireConvenience.BurnBodies"/>) in the same edits. One after the other would
+    /// lose what the second did to a piece that the first broke off, which is another body then.
+    /// </summary>
+    public static void BreakBodies(this ReadOnlyMemory<BlastBreak> breaks, IVoxelBodiesService bodies, ReadOnlyMemory<FireChange> burnt,
+        Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0)
     {
+        // Plain loops: a query is compiled for the structs it is first used with, in the update in which something breaks.
         Dictionary<VoxelBodyReference, List<VoxelBodyBrush>>? broke = null;
         foreach (BlastBreak broken in breaks.Span)
         {
@@ -91,12 +101,28 @@ public static class BlastConvenience
             // Boxes, because voxels that broke side by side leave nothing between them.
             brushes.Add(VoxelBodyBrush.Box(broken.Position, new Vector3(broken.Size / 2), Quaternion.Identity));
         }
-        if (broke is null) return;
-        foreach ((VoxelBodyReference body, List<VoxelBodyBrush> brushes) in broke)
+        if (FireConvenience.CellsOfBodies(burnt) is { } burns)
         {
-            if (!bodies.Read(body).State.Present) continue;
-            VoxelBodyEditResult result = bodies.Edit(new VoxelBodyEditRequest(body, brushes.ToArray()) with { RubbleBelow = rubbleBelow });
-            then?.Invoke(result);
+            List<VoxelBodyCellEdit> goes = [], chars = [];
+            foreach ((VoxelBodyReference body, Dictionary<VoxelBodyCell, uint> cells) in burns)
+            {
+                goes.Clear();
+                chars.Clear();
+                List<VoxelBodyBrush>? brushes = null;
+                broke?.Remove(body, out brushes);
+                // An edit's brushes leave the cells it names alone, so what chars where the blast is does so before.
+                foreach ((VoxelBodyCell cell, uint slot) in cells) (brushes is not null && slot != 0 ? chars : goes).Add(new(cell, slot, 0));
+                if (chars.Count > 0) bodies.Edit(new VoxelBodyEditRequest(body, chars.ToArray()) with { Split = false });
+                Edit(new VoxelBodyEditRequest(body, goes.ToArray()) with { Brushes = brushes?.ToArray() });
+            }
+        }
+        if (broke is null) return;
+        foreach ((VoxelBodyReference body, List<VoxelBodyBrush> brushes) in broke) Edit(new VoxelBodyEditRequest(body, brushes.ToArray()));
+
+        void Edit(VoxelBodyEditRequest edit)
+        {
+            VoxelBodyEditResult result = bodies.Edit(edit with { RubbleBelow = rubbleBelow });
+            if (result.Before.Present) then?.Invoke(result);
         }
     }
 }

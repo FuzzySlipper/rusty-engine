@@ -117,8 +117,9 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     private readonly List<LooseVoxelBody> _came = [];
     private readonly List<VoxelBodyReference> _went = [];
     private readonly List<ReadOnlyMemory<VoxelAddress>> _falls = [], _crumbs = [];
-    private readonly List<VoxelAddress> _cut = [];
-    private readonly HashSet<VoxelAddress> _stay = [];
+    private readonly HashSet<VoxelAddress> _cut = [], _stay = [];
+    /// <summary>How many of the edits the session has.</summary>
+    private int _applied;
     /// <summary>
     /// A search for nothing, so that the runtime compiles the call while the product loads and not in the update in which the
     /// first voxel burns through: that took longer than any search does.
@@ -157,8 +158,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         Begin();
         VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken };
         long began = Stopwatch.GetTimestamp();
-        burnt.BurnBodies(engine.VoxelBodies, Break, Rules.SmallestBody);
-        broken.BreakBodies(engine.VoxelBodies, Break, Rules.SmallestBody);
+        broken.BreakBodies(engine.VoxelBodies, burnt, Break, Rules.SmallestBody);
         TimeSpan bodies = Lap(ref began);
         if (Place is not null)
             foreach (BlastBreak solid in broken.Span)
@@ -186,7 +186,8 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
 
     /// <summary>
     /// Makes the product's own edits: a hole that is shot or dug, or a wall that is built. What they leave loose falls at once,
-    /// so that it can be pushed.
+    /// so that it can be pushed; what hangs on something that they set stays. Only a voxel that is cleared lets go of what hung
+    /// on it: where one is set to what holds nothing, such as water, say so with <see cref="Changed"/>.
     /// </summary>
     public VoxelUpkeepResult Edit(IEnumerable<VoxelEdit> edits)
     {
@@ -253,6 +254,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     private void Begin()
     {
         _edits.Clear();
+        _applied = 0;
         _came.Clear();
         _went.Clear();
     }
@@ -294,7 +296,14 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     private void Loosen(VoxelUpkeepResult done, VoxelBodySceneRegion? changed)
     {
         long began = Stopwatch.GetTimestamp();
-        // What falls is looked for before anything is edited, so that crumbs go in the same edit and nothing is meshed twice.
+        TimeSpan edit = default;
+        if (changed is not null || Builds())
+        {
+            // What is set may hold what the rest leaves loose, so that the search has to find it there.
+            Apply(done);
+            edit = Lap(ref began);
+        }
+        // Where edits only take away, it is told of them, so that crumbs go in the same edit and nothing is meshed twice.
         // All of this is plain loops: the generics of a query are compiled for each struct they are first used with, which takes
         // milliseconds of that update.
         Search(done, changed);
@@ -307,7 +316,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         }
         TimeSpan loosen = Lap(ref began);
         Apply(done);
-        TimeSpan edit = Lap(ref began);
+        edit += Lap(ref began);
         foreach (ReadOnlyMemory<VoxelAddress> piece in _falls)
         {
             VoxelBodyDetachReceipt left = engine.VoxelBodies.Detach(new(session, piece));
@@ -352,9 +361,10 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
 
     private void Apply(VoxelUpkeepResult done)
     {
-        if (_edits.Count == 0) return;
+        if (_applied == _edits.Count) return;
         done.Edits = _edits.ToArray();
-        VoxelEditReceipt receipt = engine.Voxel.ApplyEdits(new(session, done.Edits));
+        VoxelEditReceipt receipt = engine.Voxel.ApplyEdits(new(session, done.Edits[_applied..]));
+        _applied = _edits.Count;
         if (receipt.Status == VoxelEditStatus.Accepted) Widen(done, receipt);
     }
 
@@ -382,10 +392,12 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
             return;
         }
         _cut.Clear();
-        AddCut(_made);
-        AddCut(_edits);
+        AddCut(_made, changed);
+        AddCut(_edits, changed);
         if (!rules.HasGround || (_cut.Count == 0 && changed is null)) return;
-        VoxelLooseResult loose = engine.Voxel.FindLoose(new(session, _cut.ToArray(), changed is { } region ? new[] { region } : default,
+        VoxelAddress[] cut = new VoxelAddress[_cut.Count];
+        _cut.CopyTo(cut);
+        VoxelLooseResult loose = engine.Voxel.FindLoose(new(session, cut, changed is { } region ? new[] { region } : default,
             rules.Ground, rules.GroundSlots, rules.IgnoredRegions, rules.IgnoredSlots, rules.MostVoxels));
         done.TooLarge = loose.TooLargeCount;
         foreach (VoxelLoosePiece piece in loose.Pieces.Span) Sort(loose.VoxelsOf(piece));
@@ -393,12 +405,29 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
 
     private void Sort(ReadOnlyMemory<VoxelAddress> piece) => (piece.Length >= Rules.SmallestBody ? _falls : _crumbs).Add(piece);
 
-    /// <summary>The voxels that edits take away. One may be there twice.</summary>
-    private void AddCut(List<VoxelEdit> edits)
+    /// <summary>Whether an edit that is yet to be made sets a voxel.</summary>
+    private bool Builds()
+    {
+        foreach (VoxelEdit edit in _edits)
+            if (edit.Kind != VoxelEditKind.Clear) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// The voxels that are gone once the edits are made, which are empty to the search whatever is there: not those that are
+    /// set after, and not those in the box that changed, where it goes by what it finds.
+    /// </summary>
+    private void AddCut(List<VoxelEdit> edits, VoxelBodySceneRegion? changed)
     {
         foreach (VoxelEdit edit in edits)
-            if (edit.Kind == VoxelEditKind.Clear) _cut.Add(edit.Address);
+        {
+            if (edit.Kind == VoxelEditKind.Clear && !(changed is { } region && Holds(region, edit.Address))) _cut.Add(edit.Address);
+            else _cut.Remove(edit.Address);
+        }
     }
+
+    private static bool Holds(VoxelBodySceneRegion region, VoxelAddress at) =>
+        at.X >= region.Min.X && at.X < region.Max.X && at.Y >= region.Min.Y && at.Y < region.Max.Y && at.Z >= region.Min.Z && at.Z < region.Max.Z;
 
     private static void Widen(VoxelUpkeepResult done, VoxelEditReceipt receipt)
     {

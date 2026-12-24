@@ -77,6 +77,67 @@ internal static class Keeping
         Check.That(kept.Follow().Went.SequenceEqual([(VoxelBodyReference)beam.Body]) && kept.Bodies.Count == 0, "and nothing of the other");
     }
 
+    /// <summary>Fire and a blast take from the same bodies in one update, and neither loses what the other did.</summary>
+    public static void BurnAndBreakOne(IEngineContext real)
+    {
+        const uint Length = 21, Through = 11;
+        using Gate gate = new(real);
+        VoxelUpkeep kept = gate.Kept;
+        LooseVoxelBody Plank(float z) => kept.Keep(real.VoxelBodies.Create(
+            new VoxelBodyCreateRequest(new(Length, 1, 1), VoxelSize, new Vector3(0, 0, z), Enumerable.Repeat(Wood, (int)Length).ToArray())));
+        LooseVoxelBody plank = Plank(3), other = Plank(4);
+        FireChange Burnt(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), FireEvent.Burnt, 0, false, false);
+        FireChange Charred(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), FireEvent.Charred, Char, true, false);
+        BlastBreak Broken(LooseVoxelBody of, int x) => new(BlastBreakKind.Body, Wood, default, of.Body.Handle.Value, gate.CellsOf(of.Body).ElementAt(x), VoxelSize, default);
+
+        // The end breaks off what comes away as another body when the plank burns through.
+        gate.Told.Burnt = [Burnt(plank, Through), Charred(plank, 0), Charred(plank, 1)];
+        gate.Told.Broken = [Broken(plank, (int)Length - 1), Broken(plank, 1), Broken(plank, 0)];
+        VoxelUpkeepResult both = kept.Follow();
+        uint Cells(LooseVoxelBody of) => real.VoxelBodies.Read(of.Body).State.SolidCount;
+        Check.That(both.Came.Count == 1 && Cells(plank) == Through - 2 && Cells(both.Came[0]) == Length - Through - 2,
+            $"both ends are gone, one of which had just charred: {Cells(plank)}, {string.Join(' ', both.Came.Select(Cells))}");
+
+        // And where the fire only chars, the blast still breaks it.
+        gate.Told.Burnt = [Charred(other, 4), Charred(other, 10)];
+        gate.Told.Broken = [Broken(other, 10)];
+        both = kept.Follow();
+        Check.That(both.Came.Count == 1 && Cells(other) == 10 && Cells(both.Came[0]) == 10, "it breaks in two where it charred");
+    }
+
+    /// <summary>What another support holds stays up, however that got there.</summary>
+    public static void SwapSupport(IEngineContext real)
+    {
+        const int Length = 10;
+        using Gate gate = new(real);
+        VoxelUpkeep kept = gate.Kept;
+        VoxelAddress post = new(0, 0, 10), next = new(1, 0, 10), last = new(2, 0, 10);
+        VoxelBodySceneRegion roof = new(new(0, 1, 10), new(Length, 2, 11));
+        static VoxelEdit Put(VoxelAddress at) => new(VoxelEditKind.Set, at, Wood);
+        static VoxelEdit Take(VoxelAddress at) => new(VoxelEditKind.Clear, at, 0);
+        bool Stands(VoxelUpkeepResult did) => did.Came.Count == 0 && did.Crumbs == 0 && Within(roof).All(at => gate.Slot(at) == Wood);
+        Check.That(Stands(kept.Edit([Put(post), .. Within(roof).Select(Put)])), "a roof on a post");
+        Check.That(Stands(kept.Edit([Take(post), Put(next)])) && gate.Slot(post) == 0, "one post for another");
+        Check.That(Stands(kept.Edit([Take(next), Put(next)])), "the same anew");
+
+        // The post is blown out, and there is one again before anything fell.
+        gate.Told.Broken = [Break(next)];
+        Check.That(Stands(kept.Follow()) && gate.Slot(next) == 0, "it falls an update later");
+        Check.That(Stands(kept.Edit([Put(next)])) && Stands(kept.Follow()), "but for a new post");
+        gate.Told.Broken = [Break(next)];
+        kept.Follow();
+        real.Voxel.ApplyEdits(new(gate.Session, new[] { Put(next) }));
+        Check.That(Stands(kept.Changed(VoxelBodySceneRegion.Of(next))) && Stands(kept.Follow()), "which the product may set by itself");
+
+        // What is set on a piece that falls goes with it, and so does a crumb.
+        VoxelUpkeepResult falls = kept.Edit([Take(next), Put(new(0, 2, 10)), Put(last), Take(last)]);
+        Check.That(falls.Came.Count == 1 && real.VoxelBodies.Read(falls.Came[0].Body).State.SolidCount == Length + 1, "with what was put on it");
+        kept.Edit([Put(post), Put(new(0, 1, 10))]);
+        falls = kept.Edit([Take(post), Put(next)]);
+        Check.That(falls.Came.Count == 0 && falls.Crumbs == 1 && gate.Slot(new(0, 1, 10)) == 0 && gate.Slot(next) == Wood, "a crumb goes though something is set");
+        Check.That(falls.Edits.Length == 3 && falls.Changed, "and all three are told");
+    }
+
     /// <summary>The product shoots, builds and digs by itself, and has its own bodies.</summary>
     public static void ByHand(IEngineContext real)
     {

@@ -108,6 +108,9 @@ changes.BurnBodies(engine.VoxelBodies, result =>
 }, rubbleBelow: 8);
 ```
 
+With a blast too, give the changes to its `BreakBodies` instead: a body that burnt through
+is two, and what the blast broke of the second would be lost.
+
 Each cell of a body counts as the voxel its middle is in. Where two share one, or
 the ground is there, one of them waits its turn and does not burn meanwhile.
 

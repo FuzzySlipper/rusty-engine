@@ -59,8 +59,9 @@ The blast goes through what broke at once, without waiting for the product.
 [`VoxelUpkeep`](voxel-bodies.md#kept-up-with-fire-blasts-and-edits) does it for the
 product: it takes the voxels, the door and the pieces of bodies away and lets fall what
 hung on them. For a product that does otherwise there are `AddEdits` for the voxels and
-`BreakBodies` for the bodies. What it leaves standing stands again for the next charge, a
-solid once it is set again.
+`BreakBodies` for the bodies, which takes what a [fire](fire.md#bodies) did to them in the
+same call. What it leaves standing stands again for the next charge, a solid once it is set
+again.
 
 ## What is heard
 

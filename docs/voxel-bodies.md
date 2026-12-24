@@ -472,8 +472,9 @@ house.Edit(hole);
   no update has both to pay for. Each binds the world's collision and refreshes the scene.
   With nothing to do it costs two calls.
 - **`Edit`** makes the product's own edits, and what they leave loose falls at once, so that
-  a shot can push it. **`Changed`** does the same after a change that was made in another
-  way: a density edit, a brush, a body that `Settle` put back.
+  a shot can push it. One post can go and another come in the same call: what hangs on what
+  is set stays. **`Changed`** does the same after a change that was made in another way: a
+  density edit, a brush, a body that `Settle` put back.
 - **`Take`** has the pieces of a body the product cut with `VoxelBodies.Edit`.
 - **The result** has what burnt and broke, the bodies that `Came`, each with its
   `DynamicsBody` to push or to float, those that `Went`, and every voxel that is another now
