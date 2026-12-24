@@ -1738,6 +1738,158 @@ fn gaussian_casters_cover_their_shadow_under_a_narrow_spot() {
     );
 }
 
+/// Long Gaussians in rows, apart from one another, on a plane `turn` lays:
+/// along the plane's x or along its y, and a hair off either way. Each has
+/// its middle on the plane, whether it is long along x, and its Gaussian.
+/// Whether the rounding turns one hangs on its numbers, so each has a length
+/// of its own, and each `set` others.
+fn long_gaussians(turn: glam::Quat, set: usize) -> Vec<([f32; 2], bool, Gaussian)> {
+    const ROWS: usize = 7;
+    const COLUMNS: usize = 12;
+    const HAIRS: [f32; 5] = [0.0, 0.0, 0.0, 6e-5, -6e-5];
+    let mut all = Vec::new();
+    for row in 0..ROWS {
+        for column in 0..COLUMNS {
+            let middle = [(column as f32 - 5.5) * 0.5, (row as f32 - 3.0) * 0.5];
+            let along_x = (row + column) % 2 == 0;
+            let long = 0.13 + 0.00003 * (set * ROWS * COLUMNS + row * COLUMNS + column) as f32;
+            let hair = glam::Quat::from_rotation_z(HAIRS[(column / 2 + row) % HAIRS.len()]);
+            all.push((
+                middle,
+                along_x,
+                Gaussian {
+                    rotation: (turn * hair).to_array(),
+                    scale: if along_x {
+                        [long, 0.03, 0.01]
+                    } else {
+                        [0.03, long, 0.01]
+                    },
+                    ..Gaussian::round(
+                        (turn * glam::vec3(middle[0], middle[1], 0.0)).to_array(),
+                        0.0,
+                        [200, 200, 200, 255],
+                    )
+                },
+            ));
+        }
+    }
+    all
+}
+
+/// How many of `long_gaussians` do not lie along their own axis: `covers`
+/// says how much of a point of their plane is covered.
+fn across_themselves(
+    gaussians: &[([f32; 2], bool, Gaussian)],
+    covers: impl Fn(f32, f32) -> i32,
+) -> usize {
+    const OFF: f32 = 0.14;
+    gaussians
+        .iter()
+        .filter(|&&([x, y], along_x, _)| {
+            let on_x = covers(x + OFF, y) + covers(x - OFF, y);
+            let on_y = covers(x, y + OFF) + covers(x, y - OFF);
+            let (along, across) = if along_x { (on_x, on_y) } else { (on_y, on_x) };
+            along < 100 || along < 2 * across
+        })
+        .count()
+}
+
+const LENGTH_SETS: usize = 8;
+
+/// A Gaussian whose ellipse lies along the view's axes, where the number
+/// that turns it is the rounding of a zero, is drawn along its own axis
+/// (#12371).
+#[test]
+fn a_long_gaussian_along_the_views_axes_draws_along_its_own() {
+    let mut harness = Harness::new(RendererOptions::default());
+    let empty = harness.render(&front()).1;
+    let turned: [usize; LENGTH_SETS] = std::array::from_fn(|set| {
+        let gaussians = long_gaussians(glam::Quat::IDENTITY, set);
+        let figure: Vec<Gaussian> = gaussians.iter().map(|g| g.2).collect();
+        harness.clear();
+        let ops = splats(&mut harness, 1, &figure, [0.0, 0.0, -4.0]);
+        harness.apply(ops);
+        let rgba = harness.render(&front()).1;
+        across_themselves(&gaussians, |x, y| {
+            let pixel = ahead(x, y, -4.0);
+            luminance(at(&rgba, pixel)) - luminance(at(&empty, pixel))
+        })
+    });
+    assert_eq!(turned, [0; LENGTH_SETS], "drawn across themselves");
+}
+
+/// The same into a shadow map: long Gaussians along the light's axes throw
+/// their shadows along their own.
+#[test]
+fn a_long_gaussian_along_the_lights_axes_casts_along_its_own() {
+    // The figure lies flat above the camera, which looks down at the floor.
+    let flat = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    });
+    if harness.gpu.is_software() {
+        not_run::not_run("splats cast ellipsoids on this adapter");
+        return;
+    }
+    let view = camera([0.0, 4.0, 0.0], 0.0, -90.0);
+    // The sun leans along x alone, so its view's axes stay the floor's.
+    const LEAN: f32 = 0.01;
+    const HEIGHT_OVER_FLOOR: f32 = 5.0;
+    let mut floor = |caster, gaussians: &[([f32; 2], bool, Gaussian)]| {
+        let figure: Vec<Gaussian> = gaussians.iter().map(|g| g.2).collect();
+        harness.clear();
+        let mut ops = splats(&mut harness, 1, &figure, [0.0, HEIGHT_OVER_FLOOR, 0.0]);
+        ops.extend([
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(20),
+                parent: None,
+                light: LightDescriptor::Directional {
+                    color: [1.0; 3],
+                    intensity: 3.0,
+                    enabled: true,
+                    direction: [LEAN, -1.0, 0.0],
+                    range: None,
+                    shadow_intent: LightShadowIntent::Requested,
+                    shadow: Default::default(),
+                },
+            },
+            RenderDiff::DefineMaterial {
+                material: material("material/floor", [0.6, 0.6, 0.6, 1.0], None),
+            },
+            static_mesh(
+                "mesh/floor",
+                box_mesh([-8.0, -0.1, -8.0], [8.0, 0.0, 8.0], |_| 0),
+                "material/floor",
+            ),
+            instance(30, None, "mesh/floor", transform([0.0; 3], 0.0, [1.0; 3])),
+            RenderDiff::SetSplatAppearance {
+                handle: RenderHandle::new(1),
+                appearance: SplatAppearance {
+                    shadow_caster: caster,
+                    ..SplatAppearance::default()
+                },
+            },
+        ]);
+        harness.apply(ops);
+        harness.render(&view).1
+    };
+    let open = floor(SplatShadowCaster::None, &long_gaussians(flat, 0));
+    let turned: [usize; LENGTH_SETS] = std::array::from_fn(|set| {
+        let gaussians = long_gaussians(flat, set);
+        let cast = floor(SplatShadowCaster::Splats, &gaussians);
+        across_themselves(&gaussians, |x, y| {
+            let pixel = ahead(x + LEAN * HEIGHT_OVER_FLOOR, y, -4.0);
+            luminance(at(&open, pixel)) - luminance(at(&cast, pixel))
+        })
+    });
+    assert_eq!(turned, [0; LENGTH_SETS], "cast across themselves");
+}
+
 fn decode(byte: u8) -> f32 {
     let c = f32::from(byte) / 255.0;
     if c <= 0.04045 {

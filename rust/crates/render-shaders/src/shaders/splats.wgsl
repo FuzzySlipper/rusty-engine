@@ -267,7 +267,8 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
     let off_diagonal = dot(j0, c1);
     let diagonal2 = dot(j1, c1) + 0.3;
     let mid = 0.5 * (diagonal1 + diagonal2);
-    let radius = length(vec2<f32>(0.5 * (diagonal1 - diagonal2), off_diagonal));
+    let half_difference = 0.5 * (diagonal1 - diagonal2);
+    let radius = length(vec2<f32>(half_difference, off_diagonal));
     let lambda1 = mid + radius;
     let lambda2 = max(mid - radius, 0.1);
     let size = project.lens.zw;
@@ -290,7 +291,14 @@ fn cs_project(@builtin(global_invocation_id) id: vec3<u32>) {
         cull(slot);
         return;
     }
-    var direction = vec2<f32>(off_diagonal, lambda1 - diagonal1);
+    // Its long axis, from the sum that does not cancel: where the ellipse lies
+    // along the view's axes, the difference is only the rounding of a zero.
+    let lengthwise = radius + abs(half_difference);
+    var direction = select(
+        vec2<f32>(off_diagonal, lengthwise),
+        vec2<f32>(lengthwise, off_diagonal),
+        half_difference >= 0.0,
+    );
     let span = length(direction);
     direction = select(vec2<f32>(1.0, 0.0), direction / span, span > 1e-12);
     let to_ndc = 2.0 / size;
