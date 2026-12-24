@@ -28,6 +28,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `impacts` | things that sound as they hit, scrape and roll, a brick wall that comes down, and the same heard from inside a house | [csharp-impacts](../fixtures/csharp-impacts/README.md) |
 | `smoke` | smoke and heat that keep to rooms, doors and holes, drawn in fog; a wall warm on one half and cold on the other | [csharp-smoke-house](../fixtures/csharp-smoke-house/README.md) |
 | `fire` | fire that spreads: a house that smokes, chars and comes down, a dry field with a front the wind drives, burning trees | [csharp-fire](../fixtures/csharp-fire/README.md) |
+| `weather-house` | a cottage in the weather: a chimney's smoke that drifts off, wind in at one door and out at the other, rain through a shot roof | [csharp-weather-house](../fixtures/csharp-weather-house/README.md) |
 | `soft-ground` | ground that takes marks: a man, a horse and a cart through snow, mud and sand, and snow that fills their marks | [csharp-soft-ground](../fixtures/csharp-soft-ground/README.md) |
 | `skirmish` | black-powder smoke over two firing lines and a battery; sparks, embers, dust, chips, leaves and splashes with what causes them | [csharp-skirmish](../fixtures/csharp-skirmish/README.md) |
 | `flood` | water that stacks, falls and goes through holes; crates afloat, someone who swims, a tank kept and built again | [csharp-flood](../fixtures/csharp-flood/README.md) |
@@ -86,7 +87,8 @@ for every moment:
 Wall times need a machine with nothing else on it. GPU times need the graphics
 card alone, and at least two repeats. The pictures hold on a busy machine, but
 for the river's: its water runs on a worker in steps that follow the wall
-clock, so 0.2 to 3% of its pixels differ between two runs of one version.
+clock, so 0.2 to 3% of its pixels differ between two runs of one version. So
+does the smoke of the weather house while its doors are open: up to 4%.
 
 It exits 0 when nothing got slower or looks different, 1 when something did
 (with `review-prompt.md`, as the lane writes) and 2 when the candidate could

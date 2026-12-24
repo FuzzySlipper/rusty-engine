@@ -84,6 +84,8 @@ through:
   the wind airs the house. A shaft is pulled on at an end that is outside, so a
   chimney draws better in the wind.
 - Cold outside draws in low and out high, in a house as in a chimney.
+- Walls are tight. A house with nothing open but its chimney has no air to give
+  it, and the fire smokes into the room: leave a window or a gap open.
 - Out of doors within the place's box the air goes with the wind, round the
   walls, and takes smoke with it.
 
@@ -93,7 +95,8 @@ doorway only where the air is stepped, and out of doors the wind.
 
 ## Past the edge
 
-Smoke that leaves the box is out of the Engine's hands. `ReadLeaving` gives what
+Smoke that leaves the box is out of the Engine's hands, and so is what the wind
+takes from a chimney's top or a wall into air that is otherwise clear. `ReadLeaving` gives what
 a product needs to show it go on, as the
 [weather house](../fixtures/csharp-weather-house/README.md) does, with puffs that
 go with the wind from each spot, by its grams:

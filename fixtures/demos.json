@@ -633,6 +633,47 @@
       ]
     },
     {
+      "name": "weather-house",
+      "shows": "a cottage in the weather: a chimney's smoke that drifts off, wind in at one door and out at the other, rain through a shot roof",
+      "project": "fixtures/csharp-weather-house/CsharpWeatherHouse.csproj",
+      "plays": [
+        {
+          "name": "show",
+          "setup": [
+            "weather.play"
+          ],
+          "frameMs": 100,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "still",
+              "at": 14
+            },
+            {
+              "name": "wind",
+              "at": 28
+            },
+            {
+              "name": "full",
+              "at": 33
+            },
+            {
+              "name": "draught",
+              "at": 39
+            },
+            {
+              "name": "aired",
+              "at": 60
+            },
+            {
+              "name": "rain",
+              "at": 150
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "fire",
       "shows": "fire that spreads: a house of books and timber that smokes, chars and comes down, and a dry field in the wind",
       "project": "fixtures/csharp-fire/CsharpFire.csproj",

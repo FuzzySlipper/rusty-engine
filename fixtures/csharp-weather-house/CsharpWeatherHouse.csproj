@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <RustyEngineProductVolumetricFog>high</RustyEngineProductVolumetricFog>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpWeatherHouse.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-weather-house</RustyEngineProductId>
+    <RustyEngineProductTitle>Weather House</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>weather-house</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>weather-house.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
+      <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- The stone, the boards and the smoke are the fire's pictures, the water is the river's: copies of them, made here. -->
+  <ItemGroup>
+    <SharedWeatherContent Include="../csharp-fire/content/stone.png;../csharp-fire/content/boards.png;../csharp-fire/content/smoke.png;../csharp-fire/content/dusk.png" />
+    <SharedWeatherContent Include="../csharp-water-field/content/ripples.png" />
+  </ItemGroup>
+  <Target Name="CopySharedWeatherContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedWeatherContent)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
