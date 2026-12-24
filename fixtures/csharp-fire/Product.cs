@@ -70,7 +70,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             burning.Clear();
             play.Gather(burning);
             flames.Step(burning, play.Blocks, play.Place is null, seconds);
-            foreach (Vector3 at in play.Smoulder()) flames.Coals(at, 0.25f, 2);
+            foreach (Vector3 at in play.Smoulder()) flames.Smoulder(at);
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         play.Update();
