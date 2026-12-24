@@ -1033,6 +1033,8 @@ impl ShadowLayer {
 /// Floats per `rusty::types::ShadowView`: the view, the tile, the filter,
 /// the origin.
 const VIEW_ROW_FLOATS: usize = 16 + 4 + 4 + 4;
+/// The view slots of a view's own cameras (`view.rs` `DepthCamera`).
+pub(crate) const CAMERA_SLOTS: u32 = 3;
 
 impl ShadowMaps {
     pub fn new(device: &wgpu::Device, layer_layout: &wgpu::BindGroupLayout) -> Self {
@@ -1080,7 +1082,7 @@ impl ShadowMaps {
             .collect();
         // Past the layers' slots a view's camera, that as jittered, and the
         // layers' near views.
-        let slots = 2 * layer_capacity + 2;
+        let slots = 2 * layer_capacity + CAMERA_SLOTS;
         let views_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-wgpu shadow views"),
             size: u64::from(slots) * (VIEW_ROW_FLOATS * 4) as u64,
@@ -1377,28 +1379,31 @@ impl ShadowMaps {
         (u64::from(layer) * LAYER_UNIFORM_STRIDE) as u32
     }
 
-    /// The view slot after the layers' capacity, for a view's camera.
-    pub fn camera_slot(&self) -> u32 {
-        self.layer_capacity
-    }
-
-    /// The slot of the camera a view draws with, jittered.
-    pub fn drawn_camera_slot(&self) -> u32 {
-        self.layer_capacity + 1
+    /// The view slot of the camera of a view's `DepthCamera`, after the
+    /// layers' capacity.
+    pub fn camera_slot(&self, camera: u32) -> u32 {
+        debug_assert!(camera < CAMERA_SLOTS);
+        self.layer_capacity + camera
     }
 
     /// The view slot of layer `layer`'s near view.
     pub fn near_slot(&self, layer: u32) -> u32 {
-        self.drawn_camera_slot() + 1 + layer
+        self.layer_capacity + CAMERA_SLOTS + layer
     }
 
     /// Put a view's camera in `slot` for a depth pre-pass, which projects
-    /// from the eye as the world pass does: the camera slot, or the drawn
-    /// camera's for the pre-pass whose surfaces are the view's own fragments
-    /// (`ray_direct.rs`).
-    pub fn write_camera(&self, queue: &wgpu::Queue, slot: u32, camera: &CameraMatrices) {
+    /// from the eye as the world pass does, each of its pixels `across` of
+    /// those the view keeps faces for, or 0 without them.
+    pub fn write_camera(
+        &self,
+        queue: &wgpu::Queue,
+        slot: u32,
+        camera: &CameraMatrices,
+        across: u32,
+    ) {
         let mut row = [0.0; VIEW_ROW_FLOATS];
         row[..16].copy_from_slice(&camera.relative_view_proj().to_cols_array());
+        row[20] = across as f32;
         row[24..27].copy_from_slice(&camera.eye.to_array());
         queue.write_buffer(
             &self.views_buffer,

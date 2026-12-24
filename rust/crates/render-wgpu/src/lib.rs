@@ -729,6 +729,7 @@ impl Renderer {
         let instances_buffer =
             frame::storage_buffer(device, "render-wgpu instances", INITIAL_INSTANCES_BYTES);
         let shadows = shadows::ShadowMaps::new(device, &layouts.shadow_layer);
+        let volume_faces = volume_faces::VolumeFaces::new(gpu, &layouts.volume_keeping);
         let sky_light = sky_light::SkyLight::new(gpu);
         let shadow_timer = timing::PassTimer::new(gpu, "shadows");
         let backdrop_shadow_timer = timing::PassTimer::new(gpu, "backdrop-shadows");
@@ -1013,7 +1014,7 @@ impl Renderer {
             volumes,
             terrain_pages,
             terrain_horizon: Default::default(),
-            volume_faces: volume_faces::VolumeFaces::new(gpu),
+            volume_faces,
             horizon_followed: false,
             squares_wait: false,
             field_entries: None,
@@ -1274,6 +1275,7 @@ impl Renderer {
             ray_shadows: self.ray_shadows_drawn() && self.world_sun_casts(),
             ray_direct: self.ray_direct_drawn(),
             ray_gi: lit && samples == 1 && (reconstruct || self.ray_gi_without_denoiser),
+            occluders: samples == 1 && self.occludes_parts(),
             ..picture
         };
         let viewmodel = if reconstruct { plain(1) } else { picture };
@@ -1740,8 +1742,8 @@ impl Renderer {
                     self.impostors.timing(),
                     self.terrain_pages.timing(),
                     self.terrain_horizon.timing(),
-                    self.volume_faces.timing(),
                 ])
+                .chain(self.volume_faces.timings())
                 .chain(self.ocean.iter().flat_map(ocean::Ocean::timings))
                 .chain(
                     self.ray_scene

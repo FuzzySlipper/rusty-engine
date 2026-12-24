@@ -113,8 +113,12 @@ compute limits are beside the passes. The passes are:
   ([occlusion culling](#occlusion-culling));
 - `volume-faces`, which finds the face each pixel sees of the
   [voxel volumes](voxel-bodies.md#on-the-screen) for the world pass to light:
-  of every volume under MSAA, and otherwise of those with cells that reflect
-  the view or can be seen through;
+  of every volume under MSAA or with occlusion culling on, and otherwise of
+  those with cells that reflect the view or can be seen through. The occluder
+  depth and the ambient occlusion's depth start from these faces. With
+  occlusion culling on it runs before `occlusion-depth`, for the volumes that
+  occlude, and `volume-faces-rest` runs after the cull, for those that come
+  into view in that frame;
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
 - the rays that stand in for them, each with the depth pass they start from:
@@ -310,6 +314,12 @@ costs GPU time for the depth pass and pyramid:
 | the same, clustered lighting | 1.8 → 1.1 ms | 0.5 ms |
 | CraftSurvive forest (123 of 678 hidden) | 11.6 → 10.9 ms | 0.2 ms |
 | CraftSurvive open terrain (1 of 63 hidden) | 8.2 → 8.1 ms | 0.2 ms |
+
+A [voxel volume](voxel-bodies.md#on-the-screen) is not traced again for the
+depth pass: its rays are followed once, and the depth, the ambient occlusion's
+depth and the world pass start from what they met. In the voxel corridor, all
+volumes, at 1920×1080 and 4× on a Radeon 8060S, the depth pass takes 0.3 ms and
+the pyramid 0.3 ms of a 4 ms frame.
 
 It also costs renderer CPU. A world view records its occlusion passes:
 the selection, the depth pass, the pyramid, the test and, when it draws

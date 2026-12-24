@@ -312,7 +312,10 @@ struct ShadowView {
     tile: vec4<f32>,
     // x: 1 for a soft (5×5) filter; y: the tile's side in texels; of the
     // sun's last cascade, z the layer of its first horizon map and w how
-    // many it has (`rusty::lighting` `horizon_visibility`).
+    // many it has (`rusty::lighting` `horizon_visibility`). Of a camera's
+    // depth pre-pass, x: how many pixels across each of its is of the faces
+    // the view keeps of its voxel volumes, 0 without them
+    // (`volume_shadow.wgsl` `kept_there`).
     params: vec4<f32>,
     // xyz: zero for a shadow layer, whose view takes world positions; the
     // camera for a pre-pass, so its depth is the world pass's

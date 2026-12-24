@@ -12,6 +12,7 @@
 //!     [--antialiasing off|2x|4x|temporal|dlss] [--render-scale S]
 //!     [--glass NAME,...|all] [--grates NAME,...|all] [--polished NAME,...|all]
 //!     [--shaded NAME,...|all] [--occlusion yes] [--gpu-culling yes]
+//!     [--ambient-occlusion yes]
 //! ```
 //!
 //! - `--ticks`: draws each camera after that many ticks of the hero sequence
@@ -39,6 +40,7 @@
 //! - `--shaded`: those with a product's shader, the standard shading in steps
 //!   with a bright rim and a line around each cell.
 //! - `--occlusion yes`: what is hidden behind the rest is not drawn.
+//! - `--ambient-occlusion yes`: corners are darkened from the view's depth.
 //! - `--gpu-culling yes`: the GPU chooses what is in view.
 //! - `--time`: draws no pictures but prints a line of JSON for each phase: the
 //!   named camera (`--camera`) on STILL frames of the undamaged corridor, then
@@ -63,7 +65,7 @@ mod voxel_bodies;
 use std::time::{Duration, Instant};
 
 use render_model::{
-    Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor,
+    AmbientOcclusionMode, Antialiasing, EnvironmentOp, IndirectAmbient, IndirectLightDescriptor,
     MaterialShaderDescriptor, RenderDiff, RenderMaterialDescriptor, RendererSettingsDescriptor,
     ShaderDescriptor, TextureFilter, TextureWrap, VoxelSurfaceAlphaModeDescriptor,
     VoxelSurfaceMappingDescriptor,
@@ -109,6 +111,7 @@ struct Arguments {
     /// its sky.
     probes: Option<f32>,
     occlusion: bool,
+    ambient_occlusion: bool,
     gpu_culling: bool,
     glass: String,
     grates: String,
@@ -141,6 +144,7 @@ fn arguments() -> Arguments {
         render_scale: 1.0,
         probes: None,
         occlusion: false,
+        ambient_occlusion: false,
         gpu_culling: false,
         glass: String::new(),
         grates: String::new(),
@@ -170,6 +174,7 @@ fn arguments() -> Arguments {
             "--replay" => parsed.replay = Some(value.into()),
             "--draw" => parsed.draw = value,
             "--occlusion" => parsed.occlusion = value == "yes",
+            "--ambient-occlusion" => parsed.ambient_occlusion = value == "yes",
             "--gpu-culling" => parsed.gpu_culling = value == "yes",
             "--glass" => parsed.glass = value,
             "--grates" => parsed.grates = value,
@@ -230,6 +235,11 @@ fn harness(a: &Arguments, lights: &[Light], props: bool) -> (Harness, Box<dyn Bo
                 ray_traced_shadows: a.traced,
                 steady_sun_shadows: a.steady,
                 occlusion_culling: a.occlusion,
+                ambient_occlusion: if a.ambient_occlusion {
+                    AmbientOcclusionMode::ScreenSpace
+                } else {
+                    AmbientOcclusionMode::Disabled
+                },
                 gpu_culling: a.gpu_culling,
                 antialiasing: a.antialiasing,
                 render_scale: a.render_scale,

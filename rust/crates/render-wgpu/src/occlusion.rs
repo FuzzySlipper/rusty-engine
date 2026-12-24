@@ -6,7 +6,8 @@
 //! opaque parts other than scatter copies whose materials keep every sample
 //! they cover (none masked, none with a product caster stage that may
 //! discard), and voxel volumes, whose rays meet what they do in the world
-//! pass. Sampling as the world pass does, the depth leaves open every
+//! pass: it starts from the faces the view keeps of them, which the world
+//! pass then lights (`volume_faces.rs`). Sampling as the world pass does, the depth leaves open every
 //! opening a world-pass sample sees through. That depth, each pixel's
 //! farthest sample, is reduced to a farthest-depth pyramid. The GPU cull
 //! (`culling.rs`) drops an opaque part whose bounds lie wholly behind it,

@@ -58,9 +58,13 @@ struct DrawArgs {
 // 0: visible instances, 1: inside the frustum but occluded, 2: occluders
 // selected.
 @group(0) @binding(6) var<storage, read_write> stats: array<atomic<u32>, 4>;
-// Per part slot: 1 when the last cull of its layer found it visible; the
-// cull writes it, then the batches' compaction reads it.
+// Per part slot: SEEN when the last cull of its layer found it visible, which
+// the cull writes and the batches' compaction then reads, and DRAWN when this
+// frame's occluder depth draws it (`volume_world.wgsl` `vs_faces`).
 @group(0) @binding(7) var<storage, read_write> shown: array<u32>;
+
+const SEEN: u32 = 1u;
+const DRAWN: u32 = 2u;
 
 const WORKGROUP: u32 = 64u;
 const NO_OCCLUDER: u32 = 0x80000000u;
@@ -90,13 +94,17 @@ fn occluded(bounds: Bounds) -> bool {
 @compute @workgroup_size(64)
 fn cs_occluders(@builtin(global_invocation_id) id: vec3<u32>) {
     let candidate = id.x;
-    if candidate >= params.counts.x || (candidate_batches[candidate] & NO_OCCLUDER) != 0u {
+    if candidate >= params.counts.x {
         return;
     }
     let part = candidates[candidate];
-    if (params.counts.z == 0u && shown[part] == 0u) || !inside(bounds[part]) {
+    let seen = shown[part] & SEEN;
+    if (candidate_batches[candidate] & NO_OCCLUDER) != 0u || (params.counts.z == 0u && seen == 0u)
+        || !inside(bounds[part]) {
+        shown[part] = seen;
         return;
     }
+    shown[part] = seen | DRAWN;
     let batch = candidate_batches[candidate] & ~NO_OCCLUDER;
     let slot = atomicAdd(&draws[batch].instance_count, 1u);
     visible[draws[batch].first_instance + slot] = part;
@@ -111,7 +119,7 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let part = candidates[candidate];
     let seen = inside(bounds[part]);
-    shown[part] = u32(seen);
+    shown[part] = select(0u, SEEN, seen);
     if seen {
         atomicAdd(&stats[0], 1u);
     }
@@ -125,16 +133,17 @@ fn cs_cull_occluded(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let part = candidates[candidate];
     let box = bounds[part];
+    let drawn = shown[part] & DRAWN;
     if !inside(box) {
-        shown[part] = 0u;
+        shown[part] = drawn;
         return;
     }
     if occluded(box) {
-        shown[part] = 0u;
+        shown[part] = drawn;
         atomicAdd(&stats[1], 1u);
         return;
     }
-    shown[part] = 1u;
+    shown[part] = drawn | SEEN;
     atomicAdd(&stats[0], 1u);
 }
 
@@ -156,7 +165,7 @@ fn cs_compact(@builtin(global_invocation_id) id: vec3<u32>) {
     var count = 0u;
     for (var candidate = first - base; candidate < end; candidate++) {
         let part = candidates[candidate];
-        if shown[part] != 0u {
+        if (shown[part] & SEEN) != 0u {
             visible[first + count] = part;
             count++;
         }

@@ -9,6 +9,14 @@
 //! size, which keeps the opaque face each pixel's ray meets, or none, and
 //! whether it went through a blended one before.
 //!
+//! What else needs those faces takes them from here rather than walking again.
+//! A view that tests what is hidden (`occlusion.rs`) keeps the faces of the
+//! volumes that occlude before their depth, which starts from them, and those
+//! of the volumes its cull then finds in view after it: a volume is walked
+//! once either way. The depth its ambient occlusion and its rays start from
+//! reads them too; a depth pre-pass of half the view's size walks only where
+//! the four pixels in one of its own see several surfaces.
+//!
 //! The world pass then walks no volume where a pixel's four neighbours see
 //! the surface it does: it lights the face that was kept. Where they do not,
 //! it follows a ray through each of the pixel's samples, lights each surface
@@ -39,7 +47,22 @@ const CELLS_BINDING: u32 = 7;
 /// and the cells'.
 pub(crate) const MATERIAL_CELLS_SAMPLED_TEXTURES: u32 =
     crate::water::REFLECT_SAMPLED_TEXTURES + 1 + 4;
+/// `volume_world.wgsl` `shown`.
+const KEPT_BINDING: u32 = 10;
 const PASS: &str = "volume-faces";
+/// The faces of the volumes the occluder depth did not draw, after the cull.
+const REST_PASS: &str = "volume-faces-rest";
+
+/// Which of a view's volumes a pass keeps the faces of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keeping {
+    /// All that are drawn.
+    All,
+    /// Those the view's occluder depth draws, before it does.
+    Occluders,
+    /// After [`Self::Occluders`]: the rest.
+    Rest,
+}
 
 struct Target {
     size: (u32, u32),
@@ -89,6 +112,48 @@ impl FacesLayouts {
     }
 }
 
+/// The groups of what keeps faces, and of the depth pre-passes, which read
+/// them.
+pub(crate) struct KeepingLayouts {
+    /// Group 2 of `vs_faces`: which parts' faces are kept already.
+    pub kept: wgpu::BindGroupLayout,
+    /// Group 3 of a depth pre-pass (`volume_shadow.wgsl`): the faces.
+    pub depth: wgpu::BindGroupLayout,
+}
+
+impl KeepingLayouts {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let layout = |label, entry| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[entry],
+            })
+        };
+        Self {
+            kept: layout(
+                "render-wgpu volumes kept",
+                wgpu::BindGroupLayoutEntry {
+                    binding: KEPT_BINDING,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(4),
+                    },
+                    count: None,
+                },
+            ),
+            depth: layout(
+                "render-wgpu volume depth",
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    ..FACES
+                },
+            ),
+        }
+    }
+}
+
 const FACES: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
     binding: FACES_BINDING,
     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -104,38 +169,54 @@ pub(crate) struct VolumeFaces {
     /// Of the last view that kept faces: views of one size share it, each
     /// done with it before the next begins.
     target: Option<Target>,
+    /// For a pass that keeps the faces of all it draws: the word of one part,
+    /// which nothing drew.
+    none_kept: wgpu::Buffer,
+    /// Group 3 of the depth pre-passes of a view that keeps none.
+    no_faces: wgpu::BindGroup,
     timer: Option<PassTimer>,
+    rest_timer: Option<PassTimer>,
 }
 
 impl VolumeFaces {
-    pub fn new(gpu: &Gpu) -> Self {
+    pub fn new(gpu: &Gpu, layouts: &KeepingLayouts) -> Self {
+        let read = wgpu::TextureUsages::TEXTURE_BINDING;
+        let none = view_of(
+            gpu,
+            (1, 1),
+            "render-wgpu no volume faces",
+            FACES_FORMAT,
+            read,
+        );
         Self {
             target: None,
+            no_faces: depth_group(gpu, layouts, &none),
+            none_kept: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("render-wgpu no volumes kept"),
+                size: 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             timer: PassTimer::new(gpu, PASS),
+            rest_timer: PassTimer::new(gpu, REST_PASS),
         }
+    }
+
+    fn timers(&mut self) -> impl Iterator<Item = &mut PassTimer> {
+        [&mut self.timer, &mut self.rest_timer]
+            .into_iter()
+            .flatten()
     }
 
     /// Ready the faces of a view into a target of `size`.
     pub fn prepare(&mut self, gpu: &Gpu, size: (u32, u32)) {
-        if let Some(timer) = &mut self.timer {
+        for timer in self.timers() {
             timer.collect(gpu);
         }
         if self.target.as_ref().is_some_and(|held| held.size == size) {
             return;
         }
-        let view = |label, format, usage| {
-            let descriptor = wgpu::TextureDescriptor {
-                label: Some(label),
-                size: extent(size.0, size.1),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
-                view_formats: &[],
-            };
-            (gpu.device.create_texture(&descriptor)).create_view(&Default::default())
-        };
+        let view = |label, format, usage| view_of(gpu, size, label, format, usage);
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
         self.target = Some(Target {
             size,
@@ -148,15 +229,18 @@ impl VolumeFaces {
         });
     }
 
-    /// Keep the faces a view over `region` sees: `draw` encodes its volumes
-    /// (`pipelines::Drawn::Faces`).
+    /// Keep the faces a view over `region` sees: `draw` encodes the volumes
+    /// that are `keeping` (`pipelines::Drawn::Faces`), with group 2 bound.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         region: PixelRect,
+        keeping: Keeping,
         draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
         let target = self.target.as_ref().expect("prepared for this view");
+        let rest = keeping == Keeping::Rest;
+        let timer = if rest { &self.rest_timer } else { &self.timer };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("render-wgpu volume faces"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -164,19 +248,31 @@ impl VolumeFaces {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load: if rest {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &target.depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: crate::depth::CLEAR,
-                    store: wgpu::StoreOp::Discard,
+                    load: if rest {
+                        wgpu::LoadOp::Load
+                    } else {
+                        crate::depth::CLEAR
+                    },
+                    store: if keeping == Keeping::Occluders {
+                        wgpu::StoreOp::Store
+                    } else {
+                        wgpu::StoreOp::Discard
+                    },
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.timer.as_ref().and_then(PassTimer::render_writes),
+            timestamp_writes: timer.as_ref().and_then(PassTimer::render_writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -184,11 +280,36 @@ impl VolumeFaces {
         draw(&mut pass);
     }
 
-    /// After [`Self::encode`].
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if let Some(timer) = &mut self.timer {
+    /// After [`Self::encode`] with the same `keeping`.
+    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, keeping: Keeping) {
+        let timer = match keeping {
+            Keeping::Rest => &mut self.rest_timer,
+            Keeping::All | Keeping::Occluders => &mut self.timer,
+        };
+        if let Some(timer) = timer {
             timer.resolve(encoder);
         }
+        if let (Keeping::All, Some(timer)) = (keeping, &mut self.rest_timer) {
+            timer.restart();
+        }
+    }
+
+    /// Group 2 of what keeps faces, beside those of the parts that `shown`
+    /// says the occluder depth drew; of all it draws without.
+    pub fn kept_group(
+        &self,
+        gpu: &Gpu,
+        layouts: &KeepingLayouts,
+        shown: Option<&wgpu::Buffer>,
+    ) -> wgpu::BindGroup {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu volumes kept"),
+            layout: &layouts.kept,
+            entries: &[wgpu::BindGroupEntry {
+                binding: KEPT_BINDING,
+                resource: shown.unwrap_or(&self.none_kept).as_entire_binding(),
+            }],
+        })
     }
 
     /// Group 2 of what reads the faces kept for the view (`FacesLayouts`):
@@ -214,14 +335,56 @@ impl VolumeFaces {
         })
     }
 
+    /// Group 3 of the depth pre-passes (`KeepingLayouts`) of a view that has
+    /// `kept` faces or none.
+    pub fn depth_group(&self, gpu: &Gpu, layouts: &KeepingLayouts, kept: bool) -> wgpu::BindGroup {
+        match self.target.as_ref().filter(|_| kept) {
+            Some(target) => depth_group(gpu, layouts, &target.faces),
+            None => self.no_faces.clone(),
+        }
+    }
+
     /// After the encoder of a view that kept faces was submitted.
     pub fn submitted(&mut self) {
-        if let Some(timer) = &mut self.timer {
+        for timer in self.timers() {
             timer.submitted();
         }
     }
 
-    pub fn timing(&self) -> GpuPassTiming {
-        (self.timer.as_ref()).map_or_else(|| untimed(PASS), PassTimer::readout)
+    /// The time of the faces, then of the rest of them after a cull.
+    pub fn timings(&self) -> [GpuPassTiming; 2] {
+        [(&self.timer, PASS), (&self.rest_timer, REST_PASS)]
+            .map(|(timer, pass)| (timer.as_ref()).map_or_else(|| untimed(pass), PassTimer::readout))
     }
+}
+
+fn view_of(
+    gpu: &Gpu,
+    size: (u32, u32),
+    label: &str,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
+    let descriptor = wgpu::TextureDescriptor {
+        label: Some(label),
+        size: extent(size.0, size.1),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+        view_formats: &[],
+    };
+    (gpu.device.create_texture(&descriptor)).create_view(&Default::default())
+}
+
+fn depth_group(gpu: &Gpu, layouts: &KeepingLayouts, faces: &wgpu::TextureView) -> wgpu::BindGroup {
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("render-wgpu volume depth"),
+        layout: &layouts.depth,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(faces),
+        }],
+    })
 }

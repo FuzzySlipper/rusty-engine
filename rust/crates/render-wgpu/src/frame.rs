@@ -1919,7 +1919,7 @@ impl Renderer {
 
     /// The world layer's opaque parts are GPU-cull candidates tested against
     /// the occlusion pyramid (`occlusion.rs`).
-    fn occludes_parts(&self) -> bool {
+    pub(crate) fn occludes_parts(&self) -> bool {
         self.options.settings.occlusion_culling
             && self.occlusion.available()
             && self.culling.available()
@@ -3514,19 +3514,7 @@ impl Renderer {
         let mut lines = 0;
         if let Some(key) = view.overlays {
             if self.overlays.lines(view.layer, key) > 0 {
-                let target = ColorTarget {
-                    format: HDR_FORMAT,
-                    samples: 1,
-                    motion: false,
-                    guides: false,
-                    ray_shadows: false,
-                    ray_gi: false,
-                    ray_direct: false,
-                    ray_reflections: false,
-                    screen_reflections: false,
-                    reference: false,
-                    submerged: false,
-                };
+                let target = ColorTarget::new(HDR_FORMAT, 1);
                 self.overlays.ensure_pipelines(&self.gpu.device, target);
                 self.overlays
                     .write_camera(&self.gpu.queue, &view.camera.view_proj);

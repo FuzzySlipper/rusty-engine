@@ -1524,7 +1524,7 @@ fn drawn_both_ways(bodies: &[VoxelBody], samples: u32) -> [Harness; 2] {
         harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
         harness
     };
-    let (mut volumes, mut meshes) = (stage(), stage());
+    let mut meshes = stage();
     let scenes: Vec<_> = bodies.iter().map(cubes).collect();
     let instances: Vec<_> = (bodies.iter().zip(&scenes).enumerate())
         .map(|(index, (body, scene))| VoxelProjectionInstance {
@@ -1536,14 +1536,19 @@ fn drawn_both_ways(bodies: &[VoxelBody], samples: u32) -> [Harness; 2] {
         .collect();
     let projected = VoxelRenderProjector::default().project(&instances, &BTreeMap::new());
     meshes.apply(projected.frame.ops);
+    [volumes_on(stage(), bodies), meshes]
+}
+
+/// `bodies` drawn as volumes on `harness`.
+fn volumes_on(mut harness: Harness, bodies: &[VoxelBody]) -> Harness {
     let mut held = VoxelBodies::default();
     let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
     for body in bodies {
         let id = held.insert(body.clone());
         let shown = held.get(id).expect("inserted");
-        volumes.apply(projector.show(id, shown, look(), VoxelBodyDrawing::Volume, None, |_| true));
+        harness.apply(projector.show(id, shown, look(), VoxelBodyDrawing::Volume, None, |_| true));
     }
-    [volumes, meshes]
+    harness
 }
 
 /// Several bodies through and behind one another, some with the camera in
@@ -1978,6 +1983,68 @@ fn a_volume_hides_what_is_behind_it_until_it_is_cut() {
             frames("a hole is cut", &mut shown);
             assert!(frames("a hole is cut", &mut shown).occluded < CRATES as u32);
         }
+    }
+}
+
+/// Volumes behind a wall hide nothing and keep no faces while it hides them,
+/// and are whole in the very frame the camera comes round it: each picture is
+/// the one drawn without the test, with ambient occlusion's depth before it
+/// or not.
+#[test]
+fn volumes_that_come_into_view_are_whole_in_that_frame() {
+    let stands = |dims: [u32; 3], slot, [x, y, z]: [f64; 3]| {
+        let pose = VoxelBodyPose::at(WorldPos::new(x, y, z));
+        Cells::new(dims, |_| Some((slot, 0))).body().with_pose(pose)
+    };
+    let mut bodies = vec![stands([40, 24, 2], PLAIN, [0.0, -1.0, 0.0])];
+    bodies.extend((0..5).map(|index| {
+        let x = 0.8 + 0.5 * f64::from(index);
+        stands([3, 6 + 2 * index, 3], GLOWING, [x, -1.0, -2.0])
+    }));
+    let before = camera([2.0, 0.2, 5.0], 0.0, 0.0);
+    // Past the wall's end, so that the row behind it and its edge show.
+    let beside = camera([6.5, 0.6, 0.6], -62.0, -8.0);
+    for (samples, ambient_occlusion) in [
+        (1, AmbientOcclusionMode::Disabled),
+        (1, AmbientOcclusionMode::ScreenSpace),
+        (4, AmbientOcclusionMode::Disabled),
+        (4, AmbientOcclusionMode::ScreenSpace),
+    ] {
+        let what = format!("{samples} samples, {ambient_occlusion:?}");
+        let mut drawn = [false, true].map(|occlusion_culling| {
+            let mut harness = Harness::new(options(RendererSettingsDescriptor {
+                occlusion_culling,
+                ambient_occlusion,
+                ..RendererSettingsDescriptor::DEFAULT
+            }));
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+            stage(&mut harness);
+            volumes_on(harness, &bodies)
+        });
+        let mut frame = |view: &RendererCompositionCamera, at: &str| {
+            let [plain, culled] = drawn.each_mut().map(|harness| harness.render(view).1);
+            keep(&format!("come-round-{samples}-{at}"), &culled);
+            assert_eq!(differing_fraction(&plain, &culled), 0.0, "{what}: {at}");
+            (culled, drawn[1].renderer.gpu_readout().gpu_culling)
+        };
+        for _ in 0..3 {
+            frame(&before, "before the wall");
+        }
+        let (hidden, culling) = frame(&before, "before the wall");
+        if culling.refused.is_some() {
+            return;
+        }
+        assert!(culling.occluded >= 5, "{what}: {culling:?}");
+        let (shown, _) = frame(&beside, "round it");
+        let glowing = |frame: &[u8]| {
+            (frame.as_chunks::<4>().0.iter())
+                .filter(|pixel| pixel[1] > pixel[0].saturating_add(60))
+                .count()
+        };
+        assert_eq!(glowing(&hidden), 0, "{what}");
+        assert!(glowing(&shown) > 200, "{what}: {}", glowing(&shown));
+        frame(&beside, "round it, a frame later");
+        frame(&before, "back before the wall");
     }
 }
 

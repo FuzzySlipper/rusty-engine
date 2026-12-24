@@ -16,7 +16,7 @@ use crate::frame::ViewLayer;
 use crate::motion::MotionWrite;
 use crate::shaders::{Entry, Features, Shaders};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
-use crate::volume_faces::FacesLayouts;
+use crate::volume_faces::{FacesLayouts, KeepingLayouts};
 
 /// Interleaved position (3), normal (3), uv (2), linear RGBA colour (4;
 /// white unless a static mesh supplies vertex colours).
@@ -176,6 +176,8 @@ pub(crate) struct Layouts {
     /// Group 2 of the pipelines of voxel volumes whose faces the view keeps
     /// (`VOLUME_FACES`, `volume_faces.rs`).
     pub volume_faces: FacesLayouts,
+    /// The groups of what keeps those faces.
+    pub volume_keeping: KeepingLayouts,
     /// The same of the draws of a volume's faces that a product shader
     /// shades (`Features::is_material_cells`): theirs has what finds a cell
     /// of the volume too. None on a device that cannot bind it all.
@@ -317,11 +319,13 @@ pub(crate) fn is_volume(features: Features) -> bool {
 
 /// Whether a view into `target` keeps the faces it sees of a voxel volume
 /// before it draws `features` of it (`volume_faces.rs`): where a pixel has
-/// several samples, and of a volume that can be seen through, reflects or
-/// leaves some of its faces to other draws.
+/// several samples, where the view's occluder depth starts from them, and of
+/// a volume that can be seen through, reflects or leaves some of its faces to
+/// other draws.
 pub(crate) fn reads_faces(target: ColorTarget, features: Features) -> bool {
     features.contains(Features::VOLUME)
         && (target.samples > 1
+            || target.occluders
             || features.contains(Features::MASK)
             || features.contains(Features::PRODUCT_CELLS)
             || features.is_material_cells()
@@ -824,6 +828,7 @@ impl Layouts {
             )
         });
         let volume_faces = FacesLayouts::new(device, reflect.is_some(), false);
+        let volume_keeping = KeepingLayouts::new(device);
         let material_cells = cells.then(|| FacesLayouts::new(device, reflect.is_some(), true));
         // The world pipelines' layouts with one of those in group 2, by
         // what draws with it.
@@ -943,6 +948,22 @@ impl Layouts {
         let volume_shadow = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu volume shadow"),
             bind_group_layouts: &[Some(&casters), Some(&volumes), Some(&shadow_layer)],
+            immediate_size: 0,
+        });
+        let volume_kept = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-wgpu volumes kept"),
+            // The frame's own group leaves a vertex no storage buffer more.
+            bind_group_layouts: &[Some(&casters), Some(&volumes), Some(&volume_keeping.kept)],
+            immediate_size: 0,
+        });
+        let volume_depth = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-wgpu volume depth"),
+            bind_group_layouts: &[
+                Some(&casters),
+                Some(&volumes),
+                Some(&shadow_layer),
+                Some(&volume_keeping.depth),
+            ],
             immediate_size: 0,
         });
         let mut shaders = Shaders::new();
@@ -1097,12 +1118,15 @@ impl Layouts {
                 volume_ray,
                 faces,
                 cells,
+                volume_kept,
                 volume_shadow,
+                volume_depth,
             },
             volumes,
             ray,
             reflect,
             volume_faces,
+            volume_keeping,
             material_cells,
             sky_pipeline,
             cloud_march,
@@ -1615,7 +1639,8 @@ pub(crate) fn compiled(
         features.without(Features::SCREEN_REFLECTION)
     };
     let opaque_guides = target.guides && !pass.blends();
-    if target.motion {
+    // What keeps faces draws no colour.
+    if target.motion && drawn != Drawn::Faces {
         (features | Features::MOTION).with(Features::GUIDES, opaque_guides)
     } else {
         features.without(Features::SKINNED)
@@ -1669,7 +1694,12 @@ pub(crate) struct VariantLayouts {
     /// where the device can bind what they need.
     faces: FacesPipelines,
     cells: Option<FacesPipelines>,
+    /// Of what keeps them.
+    volume_kept: wgpu::PipelineLayout,
     volume_shadow: wgpu::PipelineLayout,
+    /// The casters' with the faces the view kept in group 3, for its depth
+    /// pre-passes.
+    volume_depth: wgpu::PipelineLayout,
 }
 
 /// A pipeline layout, and the same with the ray scene in group 4; none on a
@@ -1784,8 +1814,7 @@ impl VariantLayouts {
                     compiled.contains(Features::SCREEN_REFLECTION),
                     target.binds_rays(),
                 ) {
-                    // Keeping them reads none.
-                    _ if drawn == Drawn::Faces => &self.volume,
+                    _ if drawn == Drawn::Faces => &self.volume_kept,
                     (_, reflects, ray) if compiled.contains(Features::VOLUME_FACES) => {
                         let layouts = match compiled.is_material_cells() {
                             true => self.cells.as_ref().expect("a device that shades cells"),
@@ -1825,7 +1854,11 @@ impl VariantLayouts {
             ),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some("vs_world"),
+                entry_point: Some(if drawn == Drawn::Faces {
+                    "vs_faces"
+                } else {
+                    "vs_world"
+                }),
                 compilation_options: Default::default(),
                 buffers: &buffers,
             },
@@ -1965,7 +1998,11 @@ impl VariantLayouts {
         let buffers = mesh_buffers(features, false);
         make(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu ambient occlusion pre-pass"),
-            layout: Some(self.casting(features)),
+            layout: Some(if features.contains(Features::VOLUME) {
+                &self.volume_depth
+            } else {
+                self.casting(features)
+            }),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_shadow"),

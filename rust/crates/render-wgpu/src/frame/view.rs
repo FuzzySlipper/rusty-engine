@@ -13,7 +13,7 @@ use crate::shadow_area::Stale;
 use crate::shadow_readers::ViewReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
-use crate::volume_faces::FacesLayouts;
+use crate::volume_faces::{FacesLayouts, Keeping};
 use crate::volumes::Volumes;
 use crate::volumetric_fog::{FogLookup, FogView};
 
@@ -173,9 +173,18 @@ impl ViewOutput<'_> {
     }
 }
 
+/// What the GPU cull tests of `layer`, which it culls.
+fn candidates_of(views: &[Option<ViewCache>; 3], layer: ViewLayer) -> &CandidateList {
+    (views[layer as usize].as_ref())
+        .and_then(|cache| cache.candidates.as_ref())
+        .expect("a culled view has candidates")
+}
+
 /// The camera a view's depth-only pass draws with.
 #[derive(Clone, Copy)]
 enum DepthCamera {
+    /// The view's own, a pixel to each two by two of the view's.
+    Halved,
     /// The view's own.
     Steady,
     /// As its world pass jitters it.
@@ -334,7 +343,6 @@ impl Renderer {
         let hdr = &self
             .finish
             .target(&self.gpu, width, height, samples, resolved);
-        self.encode_volume_faces(&mut encoder, view, &plan);
         // Grid rigs draw smooth into their scratch regions, lit as the
         // world pass lights them, before it cuts them into blocks.
         self.effects.encode_grid(
@@ -608,6 +616,7 @@ impl Renderer {
                 // scene (`water.rs`) where the device binds it.
                 screen_reflections: rays.reflections
                     || self.screen_reflection_march().is_some() && self.layouts.reflect.is_some(),
+                occluders: samples == 1 && world && self.occludes_parts(),
                 reference: false,
                 submerged: false,
             }
@@ -1125,10 +1134,7 @@ impl Renderer {
     }
 
     fn view_candidates(&self, layer: ViewLayer) -> &CandidateList {
-        self.view_cache(layer)
-            .candidates
-            .as_ref()
-            .expect("a culled view has candidates")
+        candidates_of(&self.views, layer)
     }
 
     /// The CPU list's opaque batches: every one, or with GPU culling its
@@ -1185,14 +1191,17 @@ impl Renderer {
                 .write_camera(&self.gpu.queue, &view.camera.view_proj);
         }
         if plan.draws_depth() {
-            let steady = self.shadows.camera_slot();
-            self.shadows
-                .write_camera(&self.gpu.queue, steady, &view.camera);
-        }
-        if plan.rays.direct {
-            let drawn = self.shadows.drawn_camera_slot();
-            self.shadows
-                .write_camera(&self.gpu.queue, drawn, &view.drawn_camera());
+            // The faces a view keeps are those its world pass sees.
+            let across = u32::from(plan.volume_faces);
+            let steady = across * u32::from(view.jitter.is_none());
+            for (camera, matrices, across) in [
+                (DepthCamera::Halved, &view.camera, 2 * across),
+                (DepthCamera::Steady, &view.camera, steady),
+                (DepthCamera::Drawn, &view.drawn_camera(), across),
+            ] {
+                let slot = self.shadows.camera_slot(camera as u32);
+                (self.shadows).write_camera(&self.gpu.queue, slot, matrices, across);
+            }
         }
     }
 
@@ -1211,12 +1220,10 @@ impl Renderer {
             self.culling.skipped(view.layer);
             return;
         }
-        let candidates = self.views[view.layer as usize]
-            .as_ref()
-            .and_then(|cache| cache.candidates.as_ref())
-            .expect("a culled view has candidates");
-        let view_proj = &view.camera.view_proj;
         let occluding = matches!(plan.occluding, Occluding::Parts);
+        // What is hidden is hidden from the world pass's own samples.
+        let camera = view.drawn_camera();
+        let view_proj = &camera.view_proj;
         if occluding {
             let samples = view.target.samples;
             self.culling.encode_occluders(
@@ -1224,15 +1231,16 @@ impl Renderer {
                 encoder,
                 &self.instances_buffer,
                 view.layer,
-                candidates,
+                candidates_of(&self.views, view.layer),
                 view_proj,
             );
+            self.encode_volume_faces(encoder, view, plan, Keeping::Occluders);
             self.occlusion.encode_depth(encoder, view.viewport, |pass| {
-                self.bind_view_depth(pass, DepthCamera::Steady);
+                self.bind_view_depth(pass, DepthCamera::Drawn, plan);
                 self.draw_batches_indirect(
                     pass,
                     view.layer,
-                    candidates,
+                    self.view_candidates(view.layer),
                     true,
                     true,
                     |_| true,
@@ -1248,7 +1256,7 @@ impl Renderer {
             encoder,
             &self.instances_buffer,
             view.layer,
-            candidates,
+            candidates_of(&self.views, view.layer),
             view_proj,
             if occluding {
                 self.occlusion.occluders()
@@ -1256,6 +1264,9 @@ impl Renderer {
                 None
             },
         );
+        if occluding {
+            self.encode_volume_faces(encoder, view, plan, Keeping::Rest);
+        }
     }
 
     /// The depth the selected copies are tested against, and its pyramid.
@@ -1268,8 +1279,9 @@ impl Renderer {
         match &plan.occluding {
             Occluding::Copies(occluders) => {
                 let samples = view.target.samples;
+                self.encode_volume_faces(encoder, view, plan, Keeping::All);
                 self.occlusion.encode_depth(encoder, view.viewport, |pass| {
-                    self.bind_view_depth(pass, DepthCamera::Steady);
+                    self.bind_view_depth(pass, DepthCamera::Drawn, plan);
                     self.draw_depth(pass, occluders, |pass, features| {
                         self.layouts.prepass.sampled(pass, features, samples)
                     });
@@ -1277,8 +1289,13 @@ impl Renderer {
                 self.occlusion
                     .build(&self.gpu, encoder, view.viewport, false);
             }
-            Occluding::Nothing if plan.world => self.occlusion.skipped(),
-            Occluding::Nothing | Occluding::Parts => {}
+            Occluding::Nothing => {
+                self.encode_volume_faces(encoder, view, plan, Keeping::All);
+                if plan.world {
+                    self.occlusion.skipped();
+                }
+            }
+            Occluding::Parts => {}
         }
     }
 
@@ -1320,7 +1337,7 @@ impl Renderer {
             encoder,
             buffers,
             base,
-            &view.camera,
+            &view.drawn_camera(),
             // Copies cast only where a world shadow layer reaches.
             if self.options.settings.shadows {
                 self.shadows
@@ -1349,13 +1366,18 @@ impl Renderer {
 
     /// Bind what the pre-pass pipelines read beside a material, with the
     /// view's camera in the shadow matrices' camera slot (`write_view`).
-    fn bind_view_depth(&self, pass: &mut wgpu::RenderPass<'_>, camera: DepthCamera) {
-        let camera_offset = ShadowMaps::layer_offset(match camera {
-            DepthCamera::Steady => self.shadows.camera_slot(),
-            DepthCamera::Drawn => self.shadows.drawn_camera_slot(),
-        });
+    fn bind_view_depth(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        camera: DepthCamera,
+        plan: &ViewPlan<'_>,
+    ) {
+        let camera_offset = ShadowMaps::layer_offset(self.shadows.camera_slot(camera as u32));
         pass.set_bind_group(0, &self.caster_bind_group, &[]);
         pass.set_bind_group(2, &self.shadows.layer_bind_group, &[camera_offset]);
+        let layouts = &self.layouts.volume_keeping;
+        let faces = (self.volume_faces).depth_group(&self.gpu, layouts, plan.volume_faces);
+        pass.set_bind_group(3, &faces, &[]);
     }
 
     /// The view's opaque parts and selected copies, depth-only, at `samples`
@@ -1368,7 +1390,7 @@ impl Renderer {
         camera: DepthCamera,
         samples: u32,
     ) {
-        self.bind_view_depth(pass, camera);
+        self.bind_view_depth(pass, camera, plan);
         let pipeline = |pass, features| self.layouts.prepass.sampled(pass, features, samples);
         if plan.culled {
             self.draw_batches_indirect(
@@ -1402,7 +1424,7 @@ impl Renderer {
         };
         self.ambient_occlusion
             .encode_prepass(encoder, occlusion, |pass| {
-                self.draw_view_depth(pass, view.layer, plan, DepthCamera::Steady, 1);
+                self.draw_view_depth(pass, view.layer, plan, DepthCamera::Halved, 1);
             });
         let region = occlusion.region();
         match occlusion.path() {
@@ -1714,34 +1736,48 @@ impl Renderer {
         pass
     }
 
-    /// What the view sees of its voxel volumes, for its world pass to light
+    /// What the view sees of those of its voxel volumes that are `keeping`,
+    /// for the occluder depth to start from and the world pass to light
     /// (`volume_faces.rs`).
     fn encode_volume_faces(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
+        keeping: Keeping,
     ) {
         if !plan.volume_faces {
             return;
         }
-        self.volume_faces.encode(encoder, view.viewport, |pass| {
-            self.bind_parts(pass, plan, self.ambient_occlusion.apply_bind_group(None));
-            let pipelines = &self.pipelines[plan.pipelines].faces;
-            let pipeline = |pass, features| &pipelines[&(features, pass)];
-            let kept = |features: Features| keeps_faces(plan.hdr_format, features);
-            if plan.culled {
-                let candidates = self.view_candidates(view.layer);
-                let bind = |_: &mut wgpu::RenderPass<'_>, _| {};
-                self.draw_batches_indirect(
-                    pass, view.layer, candidates, false, false, kept, pipeline, bind,
-                );
-            }
-            let mut volumes = self.opaque_batches(view.layer);
-            volumes.retain(|draw| kept(self.features_of(draw)));
-            self.draw_batches(pass, &volumes, pipeline);
-        });
-        self.volume_faces.resolve(encoder);
+        let shown = (keeping == Keeping::Rest).then(|| self.culling.shown());
+        let kept_group =
+            (self.volume_faces).kept_group(&self.gpu, &self.layouts.volume_keeping, shown);
+        self.volume_faces
+            .encode(encoder, view.viewport, keeping, |pass| {
+                pass.set_bind_group(0, &self.caster_bind_group, &[]);
+                pass.set_bind_group(2, &kept_group, &[]);
+                let pipelines = &self.pipelines[plan.pipelines].faces;
+                let pipeline = |pass, features| &pipelines[&(features, pass)];
+                let kept = |features: Features| keeps_faces(plan.hdr_format, features);
+                if plan.culled {
+                    let candidates = self.view_candidates(view.layer);
+                    let bind = |_: &mut wgpu::RenderPass<'_>, _| {};
+                    self.draw_batches_indirect(
+                        pass,
+                        view.layer,
+                        candidates,
+                        false,
+                        keeping == Keeping::Occluders,
+                        kept,
+                        pipeline,
+                        bind,
+                    );
+                }
+                let mut volumes = self.opaque_batches(view.layer);
+                volumes.retain(|draw| kept(self.features_of(draw)));
+                self.draw_batches(pass, &volumes, pipeline);
+            });
+        self.volume_faces.resolve(encoder, keeping);
     }
 
     /// The opaque parts but the reflecting ones, the selected copies, the

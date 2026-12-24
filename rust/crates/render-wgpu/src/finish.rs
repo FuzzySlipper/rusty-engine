@@ -756,17 +756,9 @@ impl Finish {
                         compilation_options: Default::default(),
                         targets: &crate::pipelines::guided(
                             ColorTarget {
-                                format: HDR_FORMAT,
-                                samples,
                                 motion: motion.is_some(),
                                 guides,
-                                ray_shadows: false,
-                                ray_gi: false,
-                                ray_direct: false,
-                                ray_reflections: false,
-                                screen_reflections: false,
-                                reference: false,
-                                submerged: false,
+                                ..ColorTarget::new(HDR_FORMAT, samples)
                             }
                             .targets(
                                 HDR_FORMAT.into(),

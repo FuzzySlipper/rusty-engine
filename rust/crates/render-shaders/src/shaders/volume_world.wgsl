@@ -23,7 +23,7 @@
 #ifdef REFERENCE
 #import rusty::types::{REFERENCE_SURFACE, REFERENCE_UNLIT}
 #endif
-#import rusty::view::{frame, parts}
+#import rusty::view::{frame, parts, instances}
 #ifdef MOTION
 #import rusty::motion::{surface_motion_output, motion_output}
 #endif
@@ -233,6 +233,27 @@ struct FaceOut {
     @location(0) face: vec2<u32>,
     @builtin(frag_depth) depth: f32,
 };
+
+// The cull's word of each part (`cull.wgsl` `shown`), or one of none.
+@group(2) @binding(10) var<storage, read> shown: array<u32>;
+const DRAWN: u32 = 2u;
+
+// The box of a volume whose faces this pass keeps: of the volumes that the
+// occluder depth drew they are kept by then (render-wgpu `volume_faces.rs`).
+@vertex
+fn vs_faces(
+    @location(0) corner: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @builtin(instance_index) instance: u32,
+) -> VolumeFragment {
+    let part = instances[instance];
+    if part < arrayLength(&shown) && (shown[part] & DRAWN) != 0u {
+        var none: VolumeFragment;
+        none.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return none;
+    }
+    return volume_vertex(corner, normal, instance);
+}
 
 // Keeps the face the pixel's own ray meets, and whether it went through a
 // blended one.

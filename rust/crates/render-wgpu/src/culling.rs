@@ -54,7 +54,7 @@ const NO_OCCLUDER: u32 = 1 << 31;
 /// `wgpu::util::DrawIndexedIndirectArgs`.
 const ARGS_BYTES: u64 = 20;
 const STATS: usize = 4;
-/// `shown`: one flag per part slot.
+/// `shown`: one word per part slot.
 const SHOWN_BYTES: u64 = 4;
 const PASS: &str = "gpu-cull";
 /// The selection of the occluders, before the occlusion's depth pass.
@@ -175,7 +175,8 @@ pub(crate) struct GpuCulling {
     params: wgpu::Buffer,
     /// Every part slot's world bounds.
     pub bounds: wgpu::Buffer,
-    /// Every part slot's flag: the last cull of its layer found it visible.
+    /// Every part slot's word: whether the last cull of its layer found it
+    /// visible, and whether this frame's occluder depth draws it.
     shown: wgpu::Buffer,
     /// A cull has written `shown` since it was made.
     shown_marked: bool,
@@ -815,6 +816,11 @@ impl GpuCulling {
         self.last_candidates = count;
         self.last_batches = candidates.list.batches.len() as u32;
         self.last_occlusion = occluders.is_some();
+    }
+
+    /// Every part slot's word of what this frame drew (`cull.wgsl` `shown`).
+    pub fn shown(&self) -> &wgpu::Buffer {
+        &self.shown
     }
 
     /// Note how many multi-draws the pass issued.

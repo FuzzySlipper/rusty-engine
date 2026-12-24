@@ -5,7 +5,7 @@
 
 #import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_farther, far_plane, near_plane}
 #import rusty::view::{parts, instances, shadow_views}
-#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_until, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
+#import rusty::volume::{NEVER, CELLS_BEFORE, is_kept_of, is_one_surface, kept_hit, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_until, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
 #ifdef SEEN_THROUGH
 #import rusty::volume_material::{volume_see, is_whole, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
 #ifdef CELLS_LEAVES
@@ -20,6 +20,10 @@ struct Layer {
 
 @group(2) @binding(0) var<uniform> layer: Layer;
 
+// The faces the view kept (`rusty::volume` `kept_face`), by its pixels: what
+// its depth pre-passes need not walk to.
+@group(3) @binding(0) var volume_faces: texture_2d<u32>;
+
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) point: vec3<f32>,
@@ -27,9 +31,10 @@ struct VsOut {
     @location(2) @interpolate(flat) eye: vec4<f32>,
     @location(3) @interpolate(flat) clip_z: vec4<f32>,
     @location(4) @interpolate(flat) clip_w: vec4<f32>,
+    @location(5) @interpolate(flat) part: u32,
 #ifdef SEEN_THROUGH
     // The texture-space cell of the volume's first.
-    @location(5) @interpolate(flat) origin: vec3<f32>,
+    @location(6) @interpolate(flat) origin: vec3<f32>,
 #endif
 };
 
@@ -39,7 +44,8 @@ fn vs_shadow(
     @location(1) normal: vec3<f32>,
     @builtin(instance_index) instance: u32,
 ) -> VsOut {
-    let row = parts[instances[instance]];
+    let part = instances[instance];
+    let row = parts[part];
     let size = 1.0 / row.emission.w;
     let to_clip = shadow_views[layer.index].view_proj
         * cells_from(row.model, size, shadow_views[layer.index].origin.xyz);
@@ -52,6 +58,7 @@ fn vs_shadow(
     out.eye = placed.eye;
     out.clip_z = rows[2];
     out.clip_w = rows[3];
+    out.part = part;
 #ifdef SEEN_THROUGH
     out.origin = vec3<f32>(row.normal_x.w, row.normal_y.w, row.normal_z.w);
 #endif
@@ -127,12 +134,44 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     return clamp(met.depth - met.slope * CASTER_SLOPE_BIAS, DEPTH_FAR, DEPTH_NEAR);
 }
 
+fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
+    return textureLoad(volume_faces, pixel, 0).xy;
+}
+
+// The face kept where the fragment is, and whether it is what its ray meets:
+// for a pixel as wide as two of the view's, where the four it covers see one
+// surface.
+struct KeptThere {
+    face: vec2<u32>,
+    is_met: bool,
+};
+
+fn kept_there(in: VsOut) -> KeptThere {
+    let across = i32(shadow_views[layer.index].params.x);
+    let pixel = vec2<i32>(in.clip.xy) * across;
+    let face = kept_at(pixel);
+    if across < 2 {
+        return KeptThere(face, across == 1);
+    }
+    return KeptThere(face, is_one_surface(face, kept_at(pixel + vec2<i32>(1, 0)))
+        && is_one_surface(face, kept_at(pixel + vec2<i32>(0, 1)))
+        && is_one_surface(face, kept_at(pixel + vec2<i32>(1, 1))));
+}
+
 // Into a depth pre-pass: the depth the world pass writes.
 @fragment
 #ifdef EARLY_DEPTH
 @early_depth_test(less_equal)
 #endif
 fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
+    let kept = kept_there(in);
+    if kept.is_met {
+        if !is_kept_of(kept.face, in.part) {
+            discard;
+        }
+        let hit = kept_hit(volume_grid(in.grid), kept.face, in.point, volume_direction(in.point, in.eye));
+        return clamp(depth_of(in, hit.point), DEPTH_FAR, DEPTH_NEAR);
+    }
 #ifdef SEEN_THROUGH
 #ifdef CELLS_LEAVES
     foliage_ray = vec3<f32>(turned_dither(in.clip.xy), 0.0, 1.0);
@@ -156,32 +195,42 @@ struct Covered {
 // depth of the farthest.
 fn covered(in: VsOut, samples: u32) -> Covered {
     let box = box_across(in.point, in.clip_w);
-    let own = first_met(in, rays_across(box, vec2<f32>(0.0), in.eye), -NEVER, true, false);
     var out: Covered;
     out.depth = DEPTH_NEAR;
-    if !own.found {
+    let pixel = vec2<i32>(in.clip.xy);
+    let face = kept_at(pixel);
+    if !is_kept_of(face, in.part) {
         return out;
     }
     let grid = volume_grid(in.grid);
+    let own = kept_hit(grid, face, in.point, volume_direction(in.point, in.eye));
 #ifdef SEEN_THROUGH
     // As a mesh with holes hides nothing.
     if !is_whole(grid, own.entry, volume_normal(own)) {
         return out;
     }
 #endif
+    // Where the pixels beside it see the surface it does, so do its samples.
+    let whole = is_one_surface(face, kept_at(pixel + vec2<i32>(1, 0)))
+        && is_one_surface(face, kept_at(pixel - vec2<i32>(1, 0)))
+        && is_one_surface(face, kept_at(pixel + vec2<i32>(0, 1)))
+        && is_one_surface(face, kept_at(pixel - vec2<i32>(0, 1)));
     // What stops a sample's ray is hardly nearer than what stops the pixel's.
     let start = own.time - CELLS_BEFORE / length(volume_direction(in.point, in.eye));
     for (var index = 0u; index < samples; index++) {
         let rays = rays_across(box, sample_place(index, samples), in.eye);
         // Most end at the plane of the face that the pixel's own does.
         var point = volume_beside(own, rays.point, in.eye);
-        var cell = vec3<i32>(floor(point));
-        cell[own.axis] = own.cell[own.axis];
-        let entry = entry_at(grid, cell);
-        var ends = !own.back && entry != 0u;
+        var ends = whole;
+        if !ends {
+            var cell = vec3<i32>(floor(point));
+            cell[own.axis] = own.cell[own.axis];
+            let entry = entry_at(grid, cell);
+            ends = !own.back && entry != 0u;
 #ifdef SEEN_THROUGH
-        ends = ends && is_whole(grid, entry, volume_normal(own));
+            ends = ends && is_whole(grid, entry, volume_normal(own));
 #endif
+        }
         if !ends {
             let hit = first_met(in, rays, start, true, false);
             ends = hit.found;
