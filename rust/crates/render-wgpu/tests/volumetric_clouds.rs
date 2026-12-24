@@ -10,7 +10,7 @@ mod support;
 
 use render_host_contracts::RendererCameraProjection;
 use render_model::*;
-use render_wgpu::RendererOptions;
+use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
 
 const NOON: [f32; 3] = [0.3, 1.0, -0.4];
@@ -787,6 +787,75 @@ fn rain_stands_before_the_land_behind_it_and_behind_the_land_before_it() {
 /// A storm past everything a view can meet changes nothing in it: neither
 /// its sky, whose march would take longer steps over a taller storm, nor the
 /// ground's shade.
+/// Inside a white cloud, black land that ends against the sky is not seen, nor
+/// is its edge: the cloud before it is as thick there as about it.
+#[test]
+fn a_skyline_behind_a_cloud_draws_no_line_through_it() {
+    for (antialiasing, turn) in [
+        (Antialiasing::Off, 0.0),
+        (Antialiasing::Msaa4, 0.0),
+        (Antialiasing::Msaa4, 0.2),
+        (Antialiasing::Temporal, 0.0),
+    ] {
+        let mut harness = scene(VolumetricCloudsQuality::High);
+        let mut options = harness.renderer.options();
+        options.settings.antialiasing = antialiasing;
+        harness.renderer.set_options(options);
+        let samples = harness.renderer.samples();
+        harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+        harness.apply(coloured_mesh(
+            "land",
+            box_mesh([-60e3, -1.0, -60e3], [60e3, 0.0, 60e3], |_| 0),
+            [0.0, 0.0, 0.0, 1.0],
+        ));
+        let place = transform([0.0, 1.0, 0.0], 0.0, [1.0; 3]);
+        harness.apply(vec![
+            instance(21, None, "mesh/land", place),
+            RenderDiff::Environment(EnvironmentOp::SetClouds {
+                clouds: Some(CloudsDescriptor {
+                    coverage: 1.0,
+                    altitude: 1_100.0,
+                    scale: 1_200.0,
+                    thickness: 1_500.0,
+                    kind: CloudKind::Stratus,
+                    ..Default::default()
+                }),
+            }),
+        ]);
+        let mut image = Vec::new();
+        for frame in 0..24 {
+            let mut view = camera([0.0, 1_750.0, 0.0], turn * f64::from(frame), 0.0);
+            if let RendererCameraProjection::Perspective { far, .. } = &mut view.projection {
+                *far = 200_000.0;
+            }
+            image = harness.render(&view).1;
+        }
+        if harness
+            .renderer
+            .settings_readout()
+            .volumetric_clouds
+            .is_some()
+        {
+            // A software adapter draws the flat layer, behind the land.
+            return;
+        }
+        keep(&format!("skyline-{antialiasing:?}-{turn}"), &image);
+        let row = |row| luminance(&image, row..row + 1, 0..WIDTH);
+        let skyline = HEIGHT / 2..HEIGHT / 2 + 12;
+        assert!(row(HEIGHT / 2) > 120.0, "the cloud hides the land");
+        for at in skyline {
+            let about = row(at - 5).min(row(at + 5));
+            assert!(
+                row(at) > about - 1.0,
+                "{antialiasing:?}, turning {turn}: row {at} is {:.1} between {:.1} and {:.1}",
+                row(at),
+                row(at - 5),
+                row(at + 5)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_storm_beyond_the_horizon_leaves_the_sky_here_as_it_was() {
     for quality in [

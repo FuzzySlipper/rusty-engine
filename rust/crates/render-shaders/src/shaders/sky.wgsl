@@ -863,9 +863,30 @@ fn fs_clouds_until_multisampled(in: SkyOut) -> @location(0) vec4<f32> {
     return joined_until(in.clip.xy, distances);
 }
 
+// How far the farthest land stands within `BESIDE` of a pixel of open sky, 0
+// for none. The frames are gathered with the pixels about each
+// (`fs_clouds_resolve`): with nothing marched over the sky, the cloud before a
+// skyline would be thinner along it, and the skyline show through as a line.
+const BESIDE: i32 = 2;
+
+fn land_beside(pixel: vec2<i32>) -> f32 {
+    let last = vec2<i32>(cloud_march.temporal.zw) - 1;
+    var until = 0.0;
+    for (var y = -BESIDE; y <= BESIDE; y++) {
+        for (var x = -BESIDE; x <= BESIDE; x++) {
+            until = max(until, textureLoad(cloud_until, clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), last), 0).x);
+        }
+    }
+    return until;
+}
+
 @fragment
 fn fs_clouds_before(in: SkyOut) -> MarchOut {
-    let until = textureLoad(cloud_until, vec2<i32>(in.clip.xy), 0).x;
+    let pixel = vec2<i32>(in.clip.xy);
+    var until = textureLoad(cloud_until, pixel, 0).x;
+    if until <= 0.0 {
+        until = land_beside(pixel);
+    }
     if until <= 0.0 {
         return MarchOut(vec4<f32>(0.0), vec4<f32>(0.0));
     }
