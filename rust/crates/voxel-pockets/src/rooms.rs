@@ -2,36 +2,32 @@
 //! looked at together with the cells about its own, so that it matters
 //! neither how a wall lies in the cell nor which way it runs.
 
-/// The widest throat looked for is this many voxels to each side of its
-/// middle one: under 0.9 m of the 12.5 cm voxels it was tried on.
-const WIDEST: usize = 3;
+/// A throat is narrower than this many voxels to each side of its middle one,
+/// so up to twice as many wide: a doorway a metre wide in 12.5 cm voxels. One
+/// voxel less and the air before and behind that doorway is one room wherever
+/// its cell reaches both, which lets twice too much air pass each way.
+const WIDEST: usize = 4;
 
 /// A cell of `side` voxels an edge and one more to each side of it: bit `x`
 /// of word `z + wide * y`.
 #[derive(Clone)]
-struct Open {
+pub(crate) struct Open {
     wide: usize,
     rows: Vec<u64>,
 }
 
-/// The room of each voxel of the cell, x fastest, or none where it is solid.
-/// `row` tells which of the voxels along x are open, from `-side` up to
-/// `2 * side`, at some y and z in the same range.
+/// The room of each voxel of the cell in the middle of `whole`, x fastest, or
+/// none where it is solid.
 ///
 /// A box of three voxels a side fits everywhere in a way that wide, one of
-/// five and of seven in wider ones. Where a wider box fits on both sides of a
-/// place and not in it, the place is a throat and the sides are rooms; every
-/// other voxel goes to the room that reaches it first.
-pub(crate) fn rooms(side: usize, row: impl Fn(i64, i64) -> u64) -> Vec<Option<u16>> {
-    let wide = 3 * side;
-    let mut whole = Open::none(wide);
-    for y in 0..wide {
-        for z in 0..wide {
-            whole.rows[z + wide * y] = row(y as i64 - side as i64, z as i64 - side as i64);
-        }
-    }
+/// five, of seven and of nine in wider ones. Where a wider box fits on both
+/// sides of a place and not in it, the place is a throat and the sides are
+/// rooms; every other voxel goes to the room that reaches it first.
+pub(crate) fn rooms(whole: Open) -> Vec<Option<u16>> {
+    let wide = whole.wide;
+    let side = wide / 3;
     let mut widths = vec![whole];
-    for _ in 0..WIDEST.min(side - 1) {
+    for _ in 0..WIDEST.min(side) {
         widths.push(widths.last().expect("one").shrunk());
     }
     let mut rooms: Vec<Open> = Vec::new();
@@ -69,6 +65,34 @@ pub(crate) fn rooms(side: usize, row: impl Fn(i64, i64) -> u64) -> Vec<Option<u1
 }
 
 impl Open {
+    /// `row` tells which of the voxels along x are open, from `-side` up to
+    /// `2 * side`, at some y and z in the same range.
+    pub fn read(side: usize, row: impl Fn(i64, i64) -> u64) -> Self {
+        let wide = 3 * side;
+        let mut whole = Self::none(wide);
+        for y in 0..wide {
+            for z in 0..wide {
+                whole.rows[z + wide * y] = row(y as i64 - side as i64, z as i64 - side as i64);
+            }
+        }
+        whole
+    }
+
+    /// Whether there is solid on two opposite sides of the cell, as there is
+    /// where a way as wide as the cell narrows in it.
+    pub fn between(&self) -> bool {
+        let side = self.wide / 3;
+        let bits = |third: usize| ((1_u64 << side) - 1) << (third * side);
+        let solid = |x: usize, y: usize, z: usize| {
+            (y * side..(y + 1) * side).any(|y| {
+                (z * side..(z + 1) * side).any(|z| !self.rows[z + self.wide * y] & bits(x) != 0)
+            })
+        };
+        solid(0, 1, 1) && solid(2, 1, 1)
+            || solid(1, 0, 1) && solid(1, 2, 1)
+            || solid(1, 1, 0) && solid(1, 1, 2)
+    }
+
     fn none(wide: usize) -> Self {
         Self {
             wide,

@@ -278,3 +278,46 @@ fn a_doorway_as_wide_as_most_of_a_cell_parts_nothing() {
     voxels.fill([4, 0, 0], [5, SIDE, 1], STONE);
     assert_eq!(Pockets::read(&voxels, SIDE).pockets(0).len(), 1);
 }
+
+#[test]
+fn a_doorway_a_cell_wide_parts_the_air_before_it_from_the_air_behind_wherever_it_stands() {
+    for wall in 10..14 {
+        for across in 4..12 {
+            let mut voxels = Voxels::filled([24, 24, 32], AIR);
+            voxels.fill([wall, 0, 0], [wall + 1, 24, 32], 1);
+            voxels.fill([wall, 0, across], [wall + 1, 16, across + 8], AIR);
+            let pockets = Pockets::read(&voxels, 8);
+            for z in across..across + 8 {
+                let sides = [wall - 2, wall + 2].map(|x| pockets.pocket_at([x, 4, z]));
+                assert_ne!(sides[0], sides[1], "a wall at {wall}, a door from {across}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wall_built_beside_open_air_is_read_there_too() {
+    // The cell in the middle holds nothing but air, and is a throat once
+    // there is solid to two sides of it.
+    let mut voxels = Voxels::filled([24, 24, 24], AIR);
+    let mut pockets = Pockets::read(&voxels, 8);
+    let middle = pockets.cell_at([1, 1, 1]);
+    for (min, max) in [
+        ([11, 0, 0], [12, 24, 8]),
+        ([11, 0, 16], [12, 24, 24]),
+        ([11, 16, 8], [12, 24, 16]),
+    ] {
+        let before = pockets.clone();
+        voxels.fill(min, max, STONE);
+        let change = pockets.edit(&voxels, pockets.cells_of(min, max));
+        balanced(&before, &pockets, &change);
+        let fresh = Pockets::read(&voxels, 8);
+        for cell in 0..pockets.cell_count() as u32 {
+            assert_eq!(pockets.pockets(cell), fresh.pockets(cell));
+            assert_eq!(pockets.parts(cell), fresh.parts(cell));
+        }
+        assert!(pockets.openings().eq(fresh.openings()));
+        assert!(pockets.contacts().eq(fresh.contacts()));
+    }
+    assert_eq!(pockets.pockets(middle).len(), 2);
+}

@@ -1,7 +1,7 @@
 //! Reading cells and the faces between them from the fine voxels.
 
 use crate::facts::{Cell, Change, Contact, Face, Label, Moved, Node, Opening, Part, Pocket};
-use crate::rooms::rooms;
+use crate::rooms::{rooms, Open};
 use crate::{Parting, Pockets, Voxels, AIR, MAX_SIDE};
 
 impl Pockets {
@@ -62,9 +62,9 @@ impl Pockets {
                 let place = self.cell_place(cell);
                 let low = place.map(|along| along.saturating_sub(1));
                 let high = [0, 1, 2].map(|axis| (place[axis] + 2).min(self.dims[axis]));
-                // A cell of one material is what it is.
+                // A cell of nothing but solid is what it is.
                 let about = self.cells_in(low, high).into_iter();
-                cells.extend(about.filter(|about| self.cells[*about as usize].labels.is_some()));
+                cells.extend(about.filter(|about| !self.pockets(*about).is_empty()));
             }
         }
         cells.sort_unstable();
@@ -133,7 +133,26 @@ impl Pockets {
         let materials = &materials[..count];
 
         let mut read = Cell::default();
-        if materials.iter().all(|material| *material == materials[0]) {
+        let uniform = materials.iter().all(|material| *material == materials[0]);
+        let around =
+            (self.parting == Parting::Rooms && !(uniform && materials[0] != AIR)).then(|| {
+                // Walls that reach the space's edge go on beyond it.
+                let size = voxels.size();
+                let inside = |axis: usize, along: i64| {
+                    (along + corner[axis] as i64).clamp(0, size[axis] as i64 - 1) as usize
+                };
+                let across = -(side as i64)..2 * side as i64;
+                Open::read(side, |y, z| {
+                    let row = voxels.index([0, inside(1, y), inside(2, z)]);
+                    let row = &voxels.materials()[row..row + size[0]];
+                    (across.clone().enumerate()).fold(0, |open, (bit, x)| {
+                        open | u64::from(row[inside(0, x)] == AIR) << bit
+                    })
+                })
+            });
+        // A cell with no solid in it can still be where a doorway is, between
+        // two that have.
+        if uniform && !around.as_ref().is_some_and(Open::between) {
             let middle = corner.map(|along| along as f32 + side as f32 * 0.5);
             let mut by_layer = [0; MAX_SIDE];
             by_layer[..side].fill((side * side) as u16);
@@ -161,21 +180,7 @@ impl Pockets {
             count: 0,
         };
         let all: Vec<u16> = (0..count as u16).collect();
-        let rooms = (self.parting == Parting::Rooms).then(|| {
-            // Walls that reach the space's edge go on beyond it.
-            let size = voxels.size();
-            let inside = |axis: usize, along: i64| {
-                (along + corner[axis] as i64).clamp(0, size[axis] as i64 - 1) as usize
-            };
-            let across = -(side as i64)..2 * side as i64;
-            rooms(side, |y, z| {
-                let row = voxels.index([0, inside(1, y), inside(2, z)]);
-                let row = &voxels.materials()[row..row + size[0]];
-                (across.clone().enumerate()).fold(0, |open, (bit, x)| {
-                    open | u64::from(row[inside(0, x)] == AIR) << bit
-                })
-            })
-        });
+        let rooms = around.map(rooms);
         let one_room = |a: usize, b: usize| rooms.as_ref().is_none_or(|rooms| rooms[a] == rooms[b]);
         let mut found = bodies.connect(&all, |a, b| materials[a] == materials[b] && one_room(a, b));
         let mut whole = Vec::with_capacity(found.len());
