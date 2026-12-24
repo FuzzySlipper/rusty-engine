@@ -1539,6 +1539,97 @@
       ]
     },
     {
+      "name": "crowds",
+      "shows": "hundreds who walk round one another: a market, a jam at a door, a panic and a company in ranks",
+      "project": "fixtures/csharp-crowds/CsharpCrowds.csproj",
+      "plays": [
+        {
+          "name": "market",
+          "setup": [
+            "crowds.scene market 240"
+          ],
+          "settle": 4,
+          "moments": [
+            {
+              "name": "cart",
+              "at": 10
+            },
+            {
+              "name": "later",
+              "at": 40
+            }
+          ]
+        },
+        {
+          "name": "door",
+          "setup": [
+            "crowds.scene door 120"
+          ],
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "jam",
+              "at": 8
+            },
+            {
+              "name": "through",
+              "at": 40
+            }
+          ]
+        },
+        {
+          "name": "panic",
+          "setup": [
+            "crowds.scene panic 240"
+          ],
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "loose",
+              "at": 10
+            },
+            {
+              "name": "empty",
+              "at": 25
+            },
+            {
+              "name": "back",
+              "at": 70
+            }
+          ]
+        },
+        {
+          "name": "company",
+          "setup": [
+            "crowds.scene company 40"
+          ],
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "gate",
+              "at": 8
+            },
+            {
+              "name": "square",
+              "at": 25
+            },
+            {
+              "name": "halt",
+              "at": 45
+            }
+          ],
+          "cues": [
+            {
+              "at": 40,
+              "say": [
+                "crowds.halt true"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "garments",
       "shows": "a skirt and a cloak moved as cloth by the renderer: walking, turning, running, sitting, on stairs",
       "project": "fixtures/csharp-garments/CsharpGarments.csproj",

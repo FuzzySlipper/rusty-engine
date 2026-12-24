@@ -1,0 +1,133 @@
+# Crowds
+
+`engine.Crowd` walks hundreds of bodies over a session's
+[navigation grids](csharp-capabilities.md) together. They go round one another and
+round the player, pass a narrow door in turn, take another way when there is a
+queue, keep ranks, flee and make way. The product says who is after what; the
+crowd says where everybody stands.
+
+```csharp
+Crowd crowd = engine.Crowd.Create(session);
+
+engine.Crowd.SetBodies(crowd, new[]
+{
+    new CrowdBody(1, door) with { Speed = 1.2f },
+    new CrowdBody(2, stall),
+    new CrowdBody(Player, feet) with { Mover = CrowdMover.Product },
+});
+engine.Crowd.SetGoals(crowd, new[]
+{
+    CrowdGoal.GoAndFace(1, stall, yaw),
+    CrowdGoal.Follow(2, whom: 1, back: 1.2f),
+});
+
+// Each update: where everybody is now, and what the player did.
+foreach (CrowdWalker walker in engine.Crowd.ReadWalkers(crowd).Span) Draw(walker);
+engine.Crowd.Place(crowd, Player, feet, velocity, yaw);
+```
+
+Time is the simulation's admitted time. A crowd is stepped on workers between two
+updates: an update reads the last one's step, and what it sets counts for the next.
+The same calls give the same steps, however fast the machine is or how many threads
+it has, so a [replayed session](replay.md) walks the same.
+
+## What the product states
+
+A **body** has the product's own number, a radius, a height, a speed and manners:
+
+- `Weight` is how much others make way for it, against 1: a child 0.5, a guard 3,
+  an ox cart 20.
+- `Room` is how far it likes to keep from others where there is space.
+- `GridId` is the navigation grid it walks on. Who may pass a door others may not
+  walks on another grid of the session, and they still go round one another.
+- `Mover` says who moves it. `Crowd` does by default. `Product` is the player, a
+  cart, anything that goes where it likes: the others go round it, and `Place` says
+  each update where it is. `Steered` has a character controller of its own: the
+  crowd says in `Velocity` how it should go, the product moves it and says with
+  `Place` where that came to.
+
+Setting a body again changes it where it stands. A new one is put on the grid
+where it is nearest. Positions and goals are where feet stand, in the session's frame;
+floors over one another are told apart by height.
+
+A **goal** stays until another is set:
+
+| `CrowdGoal` | |
+| --- | --- |
+| `Stand` | Stays, steps aside for who cannot get by, and comes back. |
+| `Go`, `GoAndFace` | Goes to a point, or as near as those who were first leave room. |
+| `Follow` | Keeps a place so far behind and beside another, along the way that one went. Rows and files of these are a company. They draw in where the way is narrow. |
+| `Flee` | Goes where another body, or a point, has at least so many metres to come, past the danger if it must rather than into a corner. |
+
+What a goal means stays the product's: who is afraid of what and until when, who
+follows whom, whether somebody talks at a stall.
+
+## What comes back
+
+`ReadWalkers` gives every body by number: its feet, velocity, yaw, and
+
+- `State`: `Stands` where it wants to be, `Walks`, `Waits` for the other side of a
+  narrow place, or `NoWay` when nothing leads there. It stays put then, and goes on
+  by itself when a way opens.
+- `DistanceLeft` along its way, and `HeldSeconds` for which others kept it from
+  getting on: the product may have it give up, or complain.
+- `Sideways`: how far it turns its shoulders in a press, for the figure to do so. It
+  then takes six tenths of its radius.
+
+## Doors and narrow places
+
+The crowd finds the places of its grid where two cannot pass, and has the two sides
+take turns there: some seconds each while both want through, longer for a long
+queue. Those who wait stand beside the way out and leave it free. A queue makes a
+way dearer, so people take a second door when that is quicker.
+
+A door is the product's. Close the cells under it with
+`Spatial.ReplaceNavigationTraversal`; those with another way take it and the rest
+say `NoWay`. A cost above 1 makes a cell one to avoid, as a flower bed is.
+
+A changed grid is taken over six updates after it was published, and the first at
+once. Jumps and drops of a grid derived with them are not walked.
+
+A cell of a quarter of a metre suits people: a door 1.4 m wide is then a few cells
+wide for their middles. The grid has to be derived for the radius of the widest who
+walk on it.
+
+## Far away
+
+`SetFocus` says where somebody looks. Bodies up to `near` metres from there think
+every step, those further every second or fourth. Beyond `far` they think every
+eighth and go through one another. What stays exact everywhere: speeds, ways,
+places in the ranks, and that nobody leaves the grid or goes through a shut door.
+
+## Cost
+
+The simulation, on one core of a Ryzen AI Max+ 395, in a town where all want to be
+somewhere else (milliseconds a step):
+
+| Walkers | all think each step | near 12 m, far 30 m |
+| ---: | ---: | ---: |
+| 100 | 0.3 | 0.1 |
+| 200 | 0.8 | 0.2 |
+| 400 | 1.6 | 0.7 |
+| 800 | 4.4 | 1.8 |
+| 1,600 | 11 | 4.5 |
+
+It spreads over up to four workers from 150 walkers on, and an update waits only for
+what isn't done by then.
+
+`Read` gives the last step's time, what of it the update had to wait for, and how
+many walk, wait and thought.
+
+Many who go to one place share one way there. Hundreds of goals in hundreds of
+places cost a way each, grown over some steps, and someone whose way is not there yet
+stands until it is.
+
+## What it does not do
+
+Bodies are upright cylinders on a grid. They do not climb, jump or swim, and do not
+push loose things about. Beasts longer than wide are as wide as their radius. For
+fewer than a dozen walkers in open rooms,
+`Spatial.EvaluateNavigationStep` and the product's own steering do as well.
+
+The [crowds demo](../fixtures/csharp-crowds/README.md) has a market, a jam at a
+door, a panic and a company on the march.
