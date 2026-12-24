@@ -6,12 +6,13 @@
 // Ray-traced global illumination (render-wgpu `ray_gi.rs`): the light a world
 // view's opaque surfaces receive from everything but what the forward pass
 // lit them with directly. Each frame points are picked of what glows
-// (`ray_glow.wgsl`), which paths aim at beside the light rows, the world cache (a hash grid of irradiance over
-// the surfaces the paths reach) decays, compacts and updates, and each pixel
-// of a checkerboard traces one path from the view's depth and guides, ending
-// in the cache where a wide lobe allows it. A pixel's first lobe is chosen from its guides
-// and its light kept apart: `ray_gi_composite.wgsl` scales the diffuse by the
-// diffuse albedo and the specular by the specular albedo.
+// (`ray_glow.wgsl`), which paths aim at beside the light rows, the world cache
+// (a hash grid of irradiance and its mean direction over the surfaces the
+// paths reach) decays, compacts and updates, and each pixel of a checkerboard
+// traces one path from the view's depth and guides, ending in the cache where
+// a wide lobe allows it. A pixel's first lobe is chosen from its guides and its
+// light kept apart: `ray_gi_composite.wgsl` scales the diffuse by the diffuse
+// albedo and the specular by the specular albedo.
 //
 // A path also writes what Ray Reconstruction reads: on a smooth surface the
 // motion of what it reflects, and on a mirror the surface the mirror chain
@@ -28,7 +29,7 @@
 #import rusty::lighting::{brdf_ggx, environment_brdf}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
 #import rusty::depth::depth_empty
-#import rusty::ray::{ray_clear, ray_closest, ray_lift, ray_past_leaves, ray_parts, RayHit}
+#import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_lift, ray_past_leaves, ray_parts, unfolded_direction, RayHit}
 #import rusty::ray_hit::{luminance, resolve_hit, straight_reflectance, HitMaterial, SurfaceHit, REFLECTANCE}
 #import rusty::ray_lights::{glow_contribution, glow_sample, orthonormalize, paths_find, rand_f, rand_range_u, rand_vec2f, row_contribution, LightContribution, GLOW_TILES, LIGHT_DIRECTION, LIGHT_GLOW}
 #import rusty::view::{frame, sky_specular, sky_sampler}
@@ -54,19 +55,41 @@ struct GiParams {
     hemisphere_ground: vec4<f32>,
 };
 
-struct GeometryData {
-    world_position: vec3<f32>,
-    world_normal: vec3<f32>,
+// What reaches a surface: its irradiance, and `toward`, the mean direction it
+// comes from weighted by its luminance, as long as that luminance if it all
+// comes from one side and shorter the wider it is spread.
+struct Arriving {
+    light: vec3<f32>,
+    toward: vec3<f32>,
+    // Whether the cache had any for the place yet.
+    known: bool,
+};
+
+// `Arriving` as it is read and passed on: its direction over its luminance,
+// and over 127 the samples it is the mean of, in snorm8.
+struct Light {
+    light: vec3<f32>,
+    toward: u32,
+};
+
+// A cell's place, `folded_direction` of its normal, and `Arriving.toward`,
+// which its light's own copy is too coarse to be blended in.
+struct Cell {
+    position: vec3<f32>,
+    normal: u32,
+    toward: vec3<f32>,
 };
 
 // `ray_gi.rs` CACHE_BYTES counts these.
 struct WorldCache {
     checksums: array<atomic<u32>, WORLD_CACHE_SIZE>,
+    // The frames a cell has left above CLAIM_BITS, and below them the highest
+    // number a ray that ended in it has drawn.
     life: array<atomic<u32>, WORLD_CACHE_SIZE>,
-    radiance: array<vec4<f32>, WORLD_CACHE_SIZE>,
-    geometry_data: array<GeometryData, WORLD_CACHE_SIZE>,
+    lights: array<Light, WORLD_CACHE_SIZE>,
+    cells: array<Cell, WORLD_CACHE_SIZE>,
     luminance_deltas: array<f32, WORLD_CACHE_SIZE>,
-    active_cells_new_radiance: array<vec3<f32>, WORLD_CACHE_SIZE>,
+    active_cells_new_light: array<Light, WORLD_CACHE_SIZE>,
     a: array<u32, WORLD_CACHE_SIZE>,
     b: array<u32, 1024>,
     active_cell_indices: array<u32, WORLD_CACHE_SIZE>,
@@ -136,6 +159,7 @@ const SPECULAR_MOTION_ALPHA: f32 = 0.0625;
 // Frames a cell lives for without being queried, and the attempts to find a
 // cell past a hash collision.
 const WORLD_CACHE_CELL_LIFETIME: u32 = 10u;
+const CLAIM_BITS: u32 = 28u;
 const WORLD_CACHE_MAX_SEARCH_STEPS: u32 = 3u;
 const WORLD_CACHE_EMPTY_CELL: u32 = 0u;
 const WORLD_CACHE_MAX_TEMPORAL_SAMPLES: f32 = 32.0;
@@ -251,14 +275,34 @@ fn compute_checksum(position: vec3<u32>, normal: vec3<u32>) -> u32 {
     return max(key, 1u);
 }
 
-// The irradiance the cache holds around a surface, its cell kept alive for
-// `cell_lifetime` frames; a cell not there yet starts here and gives none.
+fn packed(light: vec3<f32>, toward: vec3<f32>, samples: f32) -> Light {
+    return Light(light, pack4x8snorm(vec4<f32>(toward / max(luminance(light), 1e-6), samples / 127.0)));
+}
+
+fn samples_of(held: Light) -> f32 {
+    return unpack4x8snorm(held.toward).w * 127.0;
+}
+
+fn arriving(held: Light) -> Arriving {
+    return Arriving(held.light, unpack4x8snorm(held.toward).xyz * luminance(held.light), held.toward != 0u);
+}
+
+fn place_cell(key: u32, position: vec3<f32>, normal: vec3<f32>) {
+    world_cache.cells[key].position = position;
+    world_cache.cells[key].normal = pack2x16snorm(folded_direction(normal));
+}
+
+// The light the cache holds around a surface, its cell kept alive for
+// `cell_lifetime` frames; a cell not there yet starts here, not known yet.
+// `carried`: how much of that light the asking ray takes on to the picture.
 fn query_world_cache(
     world_position_in: vec3<f32>,
     world_normal: vec3<f32>,
     cell_lifetime: u32,
+    carried: f32,
     rng: ptr<function, u32>,
-) -> vec3<f32> {
+) -> Arriving {
+    let none = Arriving(vec3<f32>(0.0), vec3<f32>(0.0), false);
     var world_position = world_position_in;
     var cell_size = get_cell_size(world_position, rng);
     // Blurs the cache, so it does not read as a grid.
@@ -271,23 +315,32 @@ fn query_world_cache(
     let normal = bitcast<vec3<u32>>(vec3<i32>(floor(world_normal + 0.0001)));
     var key = compute_key(position, normal);
     let checksum = compute_checksum(position, normal);
+    // One of a frame's rays says where the cell takes its next light, whichever
+    // draws the highest, each as likely as its `carried` is great: over the
+    // frames the cell holds what they bring back. A number has a float's order
+    // by its bits.
+    let drawn = carried / -log(clamp(rand_f(rng), 1e-7, 0.9999999));
+    let claim = (cell_lifetime << CLAIM_BITS) | (bitcast<u32>(drawn) >> (32u - CLAIM_BITS));
     for (var step = 0u; step < WORLD_CACHE_MAX_SEARCH_STEPS; step++) {
         let cas = atomicCompareExchangeWeak(&world_cache.checksums[key], WORLD_CACHE_EMPTY_CELL, checksum);
         let existing = cas.old_value;
+        var first = false;
         if existing == checksum || existing == WORLD_CACHE_EMPTY_CELL {
-            atomicMax(&world_cache.life[key], cell_lifetime);
+            first = atomicMax(&world_cache.life[key], claim) < claim;
         }
         if existing == checksum {
-            return world_cache.radiance[key].rgb;
+            if first {
+                place_cell(key, world_position_in, world_normal);
+            }
+            return arriving(world_cache.lights[key]);
         }
         if existing == WORLD_CACHE_EMPTY_CELL && cas.exchanged {
-            world_cache.geometry_data[key].world_position = world_position_in;
-            world_cache.geometry_data[key].world_normal = world_normal;
-            return vec3<f32>(0.0);
+            place_cell(key, world_position_in, world_normal);
+            return none;
         }
         key = (key + 1u) & (WORLD_CACHE_SIZE - 1u);
     }
-    return vec3<f32>(0.0);
+    return none;
 }
 
 var<workgroup> w1: array<u32, 1024>;
@@ -297,11 +350,13 @@ var<workgroup> w2: array<u32, 1024>;
 fn decay_world_cache(@builtin(global_invocation_id) id: vec3<u32>) {
     var life = atomicLoad(&world_cache.life[id.x]);
     if life > 0u {
-        life -= 1u;
-        atomicStore(&world_cache.life[id.x], life);
-        if life == 0u {
+        life -= 1u << CLAIM_BITS;
+        let left = life >> CLAIM_BITS;
+        atomicStore(&world_cache.life[id.x], select(0u, life, left > 0u));
+        if left == 0u {
             atomicStore(&world_cache.checksums[id.x], WORLD_CACHE_EMPTY_CELL);
-            world_cache.radiance[id.x] = vec4<f32>(0.0);
+            world_cache.lights[id.x] = Light(vec3<f32>(0.0), 0u);
+            world_cache.cells[id.x].toward = vec3<f32>(0.0);
             world_cache.luminance_deltas[id.x] = 0.0;
         }
     }
@@ -394,13 +449,14 @@ fn sample_di(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
         return;
     }
     let cell_index = world_cache.active_cell_indices[active_cell_id.x];
-    let geometry = world_cache.geometry_data[cell_index];
+    let position = world_cache.cells[cell_index].position;
+    let normal = unfolded_direction(unpack2x16snorm(world_cache.cells[cell_index].normal));
     var rng = cell_index + params.state.x;
     if cell_skipped(&rng) {
         return;
     }
-    world_cache.active_cells_new_radiance[active_cell_id.x] =
-        sample_random_light_ris(geometry.world_position, geometry.world_normal, workgroup_id.xy, &rng);
+    let sampled = sample_random_light_ris(position, normal, workgroup_id.xy, &rng);
+    world_cache.active_cells_new_light[active_cell_id.x] = packed(sampled.light, sampled.toward, 1.0);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -409,36 +465,43 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
         return;
     }
     let cell_index = world_cache.active_cell_indices[active_cell_id.x];
-    let geometry = world_cache.geometry_data[cell_index];
+    let position = world_cache.cells[cell_index].position;
+    let normal = unfolded_direction(unpack2x16snorm(world_cache.cells[cell_index].normal));
     var rng = cell_index + params.state.x;
     if cell_skipped(&rng) {
         return;
     }
-    var direction = sample_cosine_hemisphere(geometry.world_normal, &rng);
-    var origin = geometry.world_position + geometry.world_normal * ray_lift(distance(params.camera.xyz, geometry.world_position));
+    let first = sample_cosine_hemisphere(normal, &rng);
+    var direction = first;
+    var origin = position + normal * ray_lift(distance(params.camera.xyz, position));
     var carried = vec3<f32>(PI);
-    var gathered = vec3<f32>(0.0);
+    var light = vec3<f32>(0.0);
     // The sea mirrors nearly all it sends on, which no cell of its own holds:
     // the ray goes on from it once.
     for (var surface = 0u; surface < 2u; surface++) {
         let ray = ray_closest(origin, direction, WORLD_CACHE_MAX_GI_RAY_DISTANCE);
         if !ray.hit {
             // Cut short at the ray's reach: past it a surface may have stood.
-            gathered += carried * sky_radiance(direction);
+            light += carried * sky_radiance(direction);
             break;
         }
         let hit = resolve_hit(ray, origin, direction);
         if hit.masked {
-            gathered += carried * rows_past_leaves(origin, direction);
+            light += carried * rows_past_leaves(origin, direction);
         }
         if !hit.sea || surface > 0u {
-            let life = atomicLoad(&world_cache.life[cell_index]);
-            let radiance = query_world_cache(hit.position, hit.geometric_normal, life, &rng);
-            gathered += carried * reflected_share(hit, -direction) / PI * radiance;
+            // It claims no place from a path: much of what cells see never
+            // comes to the picture.
+            let life = atomicLoad(&world_cache.life[cell_index]) >> CLAIM_BITS;
+            var arrives = query_world_cache(hit.position, hit.geometric_normal, life, 0.0, &rng);
+            if !arrives.known {
+                arrives = sample_random_light_ris(hit.position, hit.geometric_normal, workgroup_id.xy, &rng);
+            }
+            light += carried * reflected(hit, -direction, arrives) / PI;
             break;
         }
         origin = hit.position + hit.geometric_normal * ray_lift(distance(params.camera.xyz, hit.position));
-        gathered += carried
+        light += carried
             * nee_radiance(hit.position, origin, hit.normal, -direction, hit.material, SECONDARY_DI_SAMPLES, VERTEX_WHOLE, workgroup_id.xy, 1u, &rng);
         let next = evaluate_and_sample_brdf(-direction, hit.normal, hit.material, &rng);
         if next.pdf == 0.0 {
@@ -447,7 +510,9 @@ fn sample_gi(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_inv
         carried *= next.throughput;
         direction = next.wi;
     }
-    world_cache.active_cells_new_radiance[active_cell_id.x] += gathered;
+    let lit = arriving(world_cache.active_cells_new_light[active_cell_id.x]);
+    world_cache.active_cells_new_light[active_cell_id.x] =
+        packed(lit.light + light, lit.toward + first * luminance(light), 1.0);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -461,16 +526,18 @@ fn blend_new_samples(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
         return;
     }
     let reset = params.state.z != 0u;
-    let old_radiance = world_cache.radiance[cell_index];
-    let new_radiance = world_cache.active_cells_new_radiance[active_cell_id.x];
+    let held = world_cache.lights[cell_index];
+    let arrived = arriving(world_cache.active_cells_new_light[active_cell_id.x]);
     let luminance_delta = world_cache.luminance_deltas[cell_index];
-    let sample_count = min(old_radiance.a + 1.0, WORLD_CACHE_MAX_TEMPORAL_SAMPLES);
-    let alpha = abs(luminance_delta) / max(luminance(old_radiance.rgb), 0.001);
+    let sample_count = min(samples_of(held) + 1.0, WORLD_CACHE_MAX_TEMPORAL_SAMPLES);
+    let alpha = abs(luminance_delta) / max(luminance(held.light), 0.001);
     let max_sample_count = mix(WORLD_CACHE_MAX_TEMPORAL_SAMPLES, 1.0, pow(saturate(alpha), 1.0 / 8.0));
     let blend_amount = select(1.0 / min(sample_count, max_sample_count), 1.0, reset);
-    let blended_radiance = mix(old_radiance.rgb, new_radiance, blend_amount);
-    let moved = luminance(blended_radiance) - luminance(old_radiance.rgb);
-    world_cache.radiance[cell_index] = vec4<f32>(blended_radiance, sample_count);
+    let blended = mix(held.light, arrived.light, blend_amount);
+    let moved = luminance(blended) - luminance(held.light);
+    let toward = mix(world_cache.cells[cell_index].toward, arrived.toward, blend_amount);
+    world_cache.cells[cell_index].toward = toward;
+    world_cache.lights[cell_index] = packed(blended, toward, sample_count);
     world_cache.luminance_deltas[cell_index] = select(mix(luminance_delta, moved, 1.0 / 8.0), 0.0, reset);
 }
 
@@ -510,20 +577,22 @@ fn draw_light(tile: u32, draw: u32, count: u32, lobes: u32, origin: vec3<f32>, r
     return light;
 }
 
+// One light chosen for a surface of all that reach it.
 fn sample_random_light_ris(
     world_position: vec3<f32>,
     world_normal: vec3<f32>,
     workgroup_id: vec2<u32>,
     rng: ptr<function, u32>,
-) -> vec3<f32> {
+) -> Arriving {
     if params.state.y + params.state.w == 0u {
-        return vec3<f32>(0.0);
+        return Arriving(vec3<f32>(0.0), vec3<f32>(0.0), true);
     }
     let tile = glow_tile(workgroup_id, 0u);
     var weight_sum = 0.0;
     var selected_radiance = vec3<f32>(0.0);
     var selected_target = 0.0;
     var selected_place = vec4<f32>(0.0);
+    var selected_wi = vec3<f32>(0.0);
     let mis_weight = 1.0 / f32(WORLD_CACHE_DIRECT_LIGHT_SAMPLES);
     for (var i = 0u; i < WORLD_CACHE_DIRECT_LIGHT_SAMPLES; i++) {
         let light = draw_light(tile, i, WORLD_CACHE_DIRECT_LIGHT_SAMPLES, VERTEX_WHOLE, world_position, rng);
@@ -535,13 +604,15 @@ fn sample_random_light_ris(
             selected_radiance = contribution;
             selected_target = target_function;
             selected_place = light.place;
+            selected_wi = light.wi;
         }
     }
     if selected_target <= 0.0 {
-        return vec3<f32>(0.0);
+        return Arriving(vec3<f32>(0.0), vec3<f32>(0.0), true);
     }
     let origin = world_position + world_normal * ray_lift(distance(params.camera.xyz, world_position));
-    return selected_radiance * (weight_sum / selected_target) * trace_visibility(origin, selected_place);
+    let light = selected_radiance * (weight_sum / selected_target) * trace_visibility(origin, selected_place);
+    return Arriving(light, selected_wi * luminance(light), true);
 }
 
 struct LobeReflectances {
@@ -557,11 +628,37 @@ fn lobe_reflectances(material: HitMaterial, n_dot_v: f32) -> LobeReflectances {
     );
 }
 
-// The share of even light a surface sends back toward `wo`, by both its lobes:
-// what the cache's irradiance over a hit is scaled by.
-fn reflected_share(hit: SurfaceHit, wo: vec3<f32>) -> vec3<f32> {
+// The length of evenly spread light's mean direction, which is the normal.
+const EVEN_MEAN: f32 = 2.0 / 3.0;
+// The least roughness a hit's gloss is given the cache's directed light at:
+// the light comes from around its mean direction, not from one point there.
+const DIRECTED_ROUGHNESS: f32 = 0.5;
+
+// PI times the light a surface sends toward `wo` of what the cache holds
+// there. Its gloss sees part of the light from one direction and the rest
+// evenly spread, as much of each as makes the mean the cache holds: light from
+// overhead leaves little gloss at the grazing angles where even light leaves
+// most.
+fn reflected(hit: SurfaceHit, wo: vec3<f32>, arriving: Arriving) -> vec3<f32> {
     let rho = lobe_reflectances(hit.material, max(dot(hit.normal, wo), 0.0001));
-    return rho.specular + rho.diffuse;
+    // toward = share * direction + (1 - share) * EVEN_MEAN * normal, solved
+    // for the share at which the direction has length 1.
+    let past_even = arriving.toward / max(luminance(arriving.light), 1e-6) - EVEN_MEAN * hit.geometric_normal;
+    let along = EVEN_MEAN * dot(past_even, hit.geometric_normal);
+    let rest = 1.0 - EVEN_MEAN * EVEN_MEAN;
+    let share = saturate((along + sqrt(along * along + rest * dot(past_even, past_even))) / rest);
+    var gloss = rho.specular;
+    if share > 1e-3 {
+        let direction = normalize(past_even / share + EVEN_MEAN * hit.geometric_normal);
+        let f0 = straight_reflectance(hit.material);
+        // As much of it in all as the surface sends on at its own roughness.
+        let roughness = max(hit.material.roughness, DIRECTED_ROUGHNESS);
+        let whole = rho.specular
+            / max(environment_brdf(f0, roughness, max(dot(hit.normal, wo), 0.0001)), vec3<f32>(1e-3));
+        let directed = PI * whole * brdf_ggx(direction, wo, hit.normal, roughness, f0);
+        gloss = mix(gloss, directed * f32(dot(direction, hit.normal) > 0.0), share);
+    }
+    return arriving.light * (gloss + rho.diffuse);
 }
 
 fn specular_lobe_probability(specular: f32, diffuse: f32, roughness: f32) -> f32 {
@@ -1074,12 +1171,13 @@ fn trace_path(
         // Into the cache where the lobe was wide enough for its noise to be
         // worth less than its error. A short ray ends there too: among leaves
         // most are short, and walking on doubled what a path cost. Never at the
-        // sea: nearly all it sends on is mirrored, one way, which the cache's
-        // even light says nothing of.
+        // sea: nearly all it sends on is mirrored, one way, which the cache
+        // says little of.
         let wide = !hit.sea && 1.0 / pdf >= CACHE_TERMINATION_MIN_SOLID_ANGLE;
         if wide || bounce == MAX_BOUNCES - 1u {
-            let cached = query_world_cache(hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, rng);
-            result.radiance += throughput * (reflected_share(hit, -wi) / PI) * cached;
+            let cached = query_world_cache(
+                hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, luminance(throughput), rng);
+            result.radiance += throughput * reflected(hit, -wi, cached) / PI;
             break;
         }
         let away = distance(params.camera.xyz, hit.position);

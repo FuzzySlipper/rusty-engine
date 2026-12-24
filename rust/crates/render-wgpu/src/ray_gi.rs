@@ -47,7 +47,7 @@ use crate::{Renderer, SettingRefusal};
 
 const CACHE_CELLS: u64 = 1 << 20;
 /// `WorldCache` in `ray_gi.wgsl`: the cells' arrays (checksum, life,
-/// radiance, geometry, luminance delta, new radiance, a, active index), then
+/// light, cell, luminance delta, new light, a, active index), then
 /// `b` before the active index, and the count.
 const CACHE_CELL_BYTES: u64 = 4 + 4 + 16 + 32 + 4 + 16 + 4 + 4;
 const CACHE_BLOCKS: u32 = 1024;

@@ -865,6 +865,58 @@ fn a_bright_lamp_and_a_dim_panel_light_as_the_reference_says() {
     assert!(strays.abs() < 0.03, "{strays}");
 }
 
+/// A lamp close under a white board, over a tray that keeps its light off the
+/// floor: what the floor gets comes off the bright spot on the board, and one
+/// cell of the world cache spans much of what is bright there and dim beside it.
+#[test]
+fn a_lamp_close_to_a_board_lights_the_floor_by_the_boards_bright_spot() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let mut off = Vec::new();
+    for away in [0.05, 0.2] {
+        let mut scene = floor();
+        scene.push(RenderDiff::DefineMaterial {
+            material: material("material/black", [0.0, 0.0, 0.0, 1.0], None),
+        });
+        scene.extend(solid(
+            WALL,
+            "mesh/board",
+            "material/floor",
+            [-2.0, 2.0, -6.0],
+            [2.0, 2.1, -2.0],
+        ));
+        scene.extend(solid(
+            LAMP + 1,
+            "mesh/tray",
+            "material/black",
+            [-0.22, 1.96 - away, -4.28],
+            [0.28, 1.97 - away, -3.78],
+        ));
+        scene.push(RenderDiff::CreateLight {
+            handle: RenderHandle::new(LAMP),
+            parent: None,
+            light: LightDescriptor::Point {
+                color: [1.0; 3],
+                intensity: 4.0,
+                enabled: true,
+                position: [0.03, 2.0 - away, -4.03],
+                range: None,
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        });
+        let strays = strays(&gpu, |_| scene, &camera([0.0, 1.5, 0.0], 0.0, -35.0));
+        off.push((away, strays));
+    }
+    assert!(
+        off.iter().all(|(_, strays)| strays.abs() < 0.035),
+        "the lamp's metres from the board, how far off: {off:?}"
+    );
+}
+
 /// A wall on open ground under a sky that is dark below its horizon: the rays
 /// that miss read the sky where they go, not the dark beside it. The world
 /// cache's cells reach past the foot of the wall, which takes some 3%.

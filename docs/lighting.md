@@ -550,9 +550,13 @@ colour. It is a port of Bevy's Solari without its ReSTIR.
   canopy and stay out of a cave, plants and all. A cloud layer does not shade
   the sun for a path.
 - **World cache:** a hash grid of irradiance over the surfaces paths reach, so
-  a path ends at its first wide bounce. `rayGi` in the statistics reports its
-  live cells and the light sources; `gi-light-tiles`, `gi-world-cache` and
-  `gi-paths` are its passes.
+  a path ends at its first wide bounce. A cell takes its light where paths end
+  in it, each as often as the light it carries, and keeps the mean direction the
+  light comes from for a hit's gloss. One direction blurs what a shiny thing
+  throws: the patch of light a steel box casts on the ceiling is a sixth too
+  dark at its middle. `rayGi` in the statistics reports its live cells and the
+  light sources; `gi-light-tiles`, `gi-world-cache` and `gi-paths` are its
+  passes.
 - **What rays meet:** the opaque parts that cast shadows, the
   [ray scene](performance.md#renderer-statistics)'s rest geometry and scatter
   copies within the sun's reach, and voxel volumes, with their materials' maps.
@@ -573,6 +577,10 @@ colour. It is a port of Bevy's Solari without its ReSTIR.
   (the smoothest surface the world pass draws) gives way in depth, motion and
   guides to the surface its chain of mirrors ends on, so a reflection stays
   sharp as it moves. A reflected scatter copy counts as standing still.
+- **Noise is light too under Ray Reconstruction:** it shows light that comes as
+  rare, very bright samples as more than their mean. A wall that few rays found
+  its signs from came out a tenth too bright, and is right with a third of the
+  noise. Judge what the paths sample by one frame's error, not its mean alone.
 - **Look:** light is what the scene lets through. A hemisphere light and the
   sky's light reach every surface in the forward pass; here a surface takes
   them only where its rays get out, so a product tuned without rays looks
