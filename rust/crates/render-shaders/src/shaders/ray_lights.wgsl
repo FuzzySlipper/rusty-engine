@@ -6,9 +6,10 @@
 // sees to the rows itself. Points of what glows are picked ahead of either
 // (`ray_glow.wgsl`), into tiles both read.
 
+#import rusty::clouds::cloud_light
 #import rusty::lighting::distance_attenuation
 #import rusty::ray::{glow_light, glow_toward, ray_params}
-#import rusty::view::lights
+#import rusty::view::{lights, world_equivalent}
 
 const PI_2: f32 = 6.28318531;
 
@@ -132,9 +133,25 @@ struct LightContribution {
     counts: f32,
 };
 
+// What clouds let through of the last directional row drawn for a place. A
+// place draws its rows in their order, so each is asked for once.
+struct CloudShade {
+    row: u32,
+    light: f32,
+};
+
+// Of no row yet.
+const CLOUDS_UNASKED: CloudShade = CloudShade(0xffffffffu, 1.0);
+
 // A light row seen from `origin`: its colour is the irradiance it gives, as
-// `rusty::lighting::add_light` counts it. The sun is a point of its disc.
-fn row_contribution(row: u32, origin: vec3<f32>, rng: ptr<function, u32>) -> LightContribution {
+// `rusty::lighting::add_light` counts it. The sun is a point of its disc, and
+// clouds shade it: `shade` is `origin`'s.
+fn row_contribution(
+    row: u32,
+    origin: vec3<f32>,
+    shade: ptr<function, CloudShade>,
+    rng: ptr<function, u32>,
+) -> LightContribution {
     let light = lights[row];
     let kind = u32(light.color_kind.w);
     if kind == 2u {
@@ -144,7 +161,11 @@ fn row_contribution(row: u32, origin: vec3<f32>, rng: ptr<function, u32>) -> Lig
         let radius = ray_params.shape.x * sqrt(random.x);
         let angle = PI_2 * random.y;
         let direction = normalize(toward + (basis[0] * cos(angle) + basis[1] * sin(angle)) * radius);
-        return LightContribution(vec4<f32>(direction, f32(LIGHT_DIRECTION)), direction, light.color_kind.rgb, 1.0, 0.0, 1.0);
+        if (*shade).row != row {
+            *shade = CloudShade(row, cloud_light(world_equivalent(origin), toward));
+        }
+        let color = light.color_kind.rgb * (*shade).light;
+        return LightContribution(vec4<f32>(direction, f32(LIGHT_DIRECTION)), direction, color, 1.0, 0.0, 1.0);
     }
     let ray = light.position_range.xyz - origin;
     let away = length(ray);

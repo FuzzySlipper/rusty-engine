@@ -819,6 +819,29 @@ fn a_metal_is_as_light_as_the_reference() {
     );
 }
 
+/// Under a closed cloud layer the sun that bounces is the sun that reaches the
+/// ground.
+#[test]
+fn a_cloud_shades_the_sun_that_bounces() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let mut scene = floor();
+    scene.extend(red_wall());
+    scene.push(sun());
+    scene.push(RenderDiff::Environment(EnvironmentOp::SetClouds {
+        clouds: Some(CloudsDescriptor {
+            coverage: 1.0,
+            altitude: 1500.0,
+            scale: 600.0,
+            ..Default::default()
+        }),
+    }));
+    let strays = strays(&gpu, |_| scene, &camera([1.0, 1.5, 0.0], -90.0, -35.0));
+    assert!(strays.abs() < 0.03, "{strays}");
+}
+
 /// A small bright lamp by a wide dim panel over a floor that gleams: some
 /// paths aim at them and some happen on them, and together they bring the
 /// light once.

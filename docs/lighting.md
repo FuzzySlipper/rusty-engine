@@ -548,8 +548,8 @@ colour. It is a port of Bevy's Solari without its ReSTIR.
   scene meets the sky's cube at its sharpest, and the ambient and hemisphere
   rows as radiance. A leaf does not stop the rows: a ray that hits a masked part
   still meets them if nothing solid stands beyond it, so they fill under a
-  canopy and stay out of a cave, plants and all. A cloud layer does not shade
-  the sun for a path.
+  canopy and stay out of a cave, plants and all. Clouds shade the sun and moon
+  for a path as they do for a surface.
 - **World cache:** a hash grid of irradiance over the surfaces paths reach, so
   a path ends at its first wide bounce. A cell takes its light where paths end
   in it, each as often as the light it carries, and keeps the mean direction the

@@ -31,7 +31,7 @@
 #import rusty::depth::depth_empty
 #import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_lift, ray_past_leaves, ray_parts, unfolded_direction, RayHit}
 #import rusty::ray_hit::{luminance, resolve_hit, straight_reflectance, HitMaterial, SurfaceHit, REFLECTANCE}
-#import rusty::ray_lights::{glow_contribution, glow_sample, orthonormalize, paths_find, rand_f, rand_range_u, rand_vec2f, row_contribution, LightContribution, GLOW_TILES, LIGHT_DIRECTION, LIGHT_GLOW}
+#import rusty::ray_lights::{glow_contribution, glow_sample, orthonormalize, paths_find, rand_f, rand_range_u, rand_vec2f, row_contribution, CloudShade, LightContribution, CLOUDS_UNASKED, GLOW_TILES, LIGHT_DIRECTION, LIGHT_GLOW}
 #import rusty::view::{frame, sky_specular, sky_sampler}
 
 const PI: f32 = 3.14159265;
@@ -598,13 +598,21 @@ fn glow_share(lobes: u32) -> f32 {
 }
 
 // The `draw`th of `count` lights a vertex at `origin` chooses among, spread
-// evenly over them all.
-fn draw_light(tile: u32, draw: u32, count: u32, lobes: u32, origin: vec3<f32>, rng: ptr<function, u32>) -> LightContribution {
+// evenly over them all. `shade` is kept from one draw to the next.
+fn draw_light(
+    tile: u32,
+    draw: u32,
+    count: u32,
+    lobes: u32,
+    origin: vec3<f32>,
+    shade: ptr<function, CloudShade>,
+    rng: ptr<function, u32>,
+) -> LightContribution {
     let rows = aimed_rows(lobes);
     let lights = f32(rows + params.state.w);
     let aim = (f32(draw) + rand_f(rng)) / f32(count) * lights;
     if aim < f32(rows) || params.state.w == 0u {
-        var light = row_contribution(sampled_rows[min(u32(aim), rows - 1u)], origin, rng);
+        var light = row_contribution(sampled_rows[min(u32(aim), rows - 1u)], origin, shade, rng);
         light.inverse_pdf = lights;
         return light;
     }
@@ -631,9 +639,10 @@ fn sample_random_light_ris(
     var selected_target = 0.0;
     var selected_place = vec4<f32>(0.0);
     var selected_wi = vec3<f32>(0.0);
+    var shade = CLOUDS_UNASKED;
     let mis_weight = 1.0 / f32(WORLD_CACHE_DIRECT_LIGHT_SAMPLES);
     for (var i = 0u; i < WORLD_CACHE_DIRECT_LIGHT_SAMPLES; i++) {
-        let light = draw_light(tile, i, WORLD_CACHE_DIRECT_LIGHT_SAMPLES, VERTEX_WHOLE, world_position, rng);
+        let light = draw_light(tile, i, WORLD_CACHE_DIRECT_LIGHT_SAMPLES, VERTEX_WHOLE, world_position, &shade, rng);
         let contribution = light.radiance * saturate(dot(light.wi, world_normal));
         let target_function = luminance(contribution) * light.counts;
         let resampling_weight = mis_weight * target_function * light.inverse_pdf;
@@ -874,9 +883,10 @@ fn sample_light_ris(
     let tile = glow_tile(workgroup_id, bounce);
     var weight_sum = 0.0;
     var selected_target = 0.0;
+    var shade = CLOUDS_UNASKED;
     let mis_weight = 1.0 / f32(di_samples);
     for (var i = 0u; i < di_samples; i++) {
-        let light = draw_light(tile, i, di_samples, lobes, position, rng);
+        let light = draw_light(tile, i, di_samples, lobes, position, &shade, rng);
         var brdf: vec3<f32>;
         if lobes == VERTEX_DIFFUSE {
             brdf = vec3<f32>(saturate(dot(normal, light.wi)) / PI);
