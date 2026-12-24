@@ -62,6 +62,8 @@ pub struct Air {
     pub smoke: f32,
     /// How well a fire burns in it: 1 in fresh air, 0 where it goes out.
     pub fresh: f32,
+    /// Metres a second.
+    pub wind: [f32; 3],
 }
 
 impl Air {
@@ -69,6 +71,7 @@ impl Air {
         warmth: 0.0,
         smoke: 0.0,
         fresh: 1.0,
+        wind: [0.0; 3],
     };
 
     /// Watts a square metre as warm as `skin` gets from this air and what lies
@@ -104,7 +107,7 @@ mod tests {
         let hot = Air {
             warmth: 600.0,
             smoke: 2.0,
-            fresh: 1.0,
+            ..Air::OUTSIDE
         };
         // The layer under the ceiling of a room about to flash over.
         let [watts, _] = hot.warms(20.0, 10.0);

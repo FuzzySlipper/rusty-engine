@@ -20,8 +20,8 @@ mod step;
 #[cfg(test)]
 mod tests;
 
-use cells::{beside, cell_of, chunk_of, Chunks, Spot};
-pub use cells::{Cell, CELLS, SIDE};
+use cells::{beside, Chunks, Spot};
+pub use cells::{cell_of, chunk_of, index_of, Cell, CELLS, SIDE};
 pub use matter::{Air, Matter, Remains, AMBIENT};
 
 /// Seconds of one step.
@@ -91,6 +91,8 @@ pub struct Given {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Account {
     pub released: f64,
+    /// The part of it that came of what burns, with all the smoke.
+    pub burnt: f64,
     pub to_air: f64,
     pub to_solids: f64,
     /// Into the skin of what can burn.
@@ -110,6 +112,17 @@ pub struct Burning {
     pub warmth: f32,
     /// What burns: the cover, if there is one.
     pub kind: u8,
+}
+
+/// The cells of a chunk that something happens in.
+#[derive(Debug, Clone, Copy)]
+pub struct Look<'a> {
+    pub chunk: Cell,
+    /// Kelvin over the outside of their skins, how far they are in fire, and
+    /// joules of flame that go through them in a step.
+    pub warm: &'a [f32; CELLS],
+    pub fire: &'a [f32; CELLS],
+    pub flame: &'a [f32; CELLS],
 }
 
 /// What moves or cools, there only near a fire.
@@ -213,8 +226,6 @@ pub struct Fire {
     edge: f32,
     seed: u64,
     matter: Vec<Option<Matter>>,
-    /// Metres a second.
-    wind: [f32; 3],
     /// Kilograms of rain a square metre and second, and what lies on open
     /// ground nothing has happened on.
     rain: f32,
@@ -247,7 +258,6 @@ impl Fire {
             edge: edge as f32,
             seed,
             matter: vec![None; usize::from(u8::MAX) + 1],
-            wind: [0.0; 3],
             rain: 0.0,
             damp: 0.0,
             torches: BTreeMap::new(),
@@ -265,10 +275,6 @@ impl Fire {
     /// How a kind of cell or cover burns; none does not.
     pub fn set_matter(&mut self, kind: u8, matter: Option<Matter>) {
         self.matter[usize::from(kind)] = matter;
-    }
-
-    pub fn set_wind(&mut self, wind: [f32; 3]) {
-        self.wind = wind;
     }
 
     /// Kilograms a square metre and second, on ground open to the sky.
@@ -382,6 +388,11 @@ impl Fire {
             && !(self.chunks.slots().iter()).any(|slot| self.chunks.get(*slot).hot.is_some())
     }
 
+    /// Whether the ground gets wetter or drier, fire or none.
+    pub fn weathers(&self) -> bool {
+        self.rain > 0.0 || self.damp > 0.0
+    }
+
     /// What the air and the solids got since this was last asked.
     pub fn take_given(&mut self) -> Given {
         std::mem::take(&mut self.given)
@@ -467,6 +478,19 @@ impl Fire {
             }
         }
         burning
+    }
+
+    /// The chunks something happens in, with what their cells look like.
+    pub fn looks(&self) -> impl Iterator<Item = Look<'_>> {
+        self.chunks.slots().into_iter().filter_map(|slot| {
+            let hot = self.chunks.get(slot).hot.as_deref()?;
+            Some(Look {
+                chunk: self.chunks.at(slot),
+                warm: &hot.warm,
+                fire: &hot.fire,
+                flame: &hot.flame,
+            })
+        })
     }
 
     /// Chunks something happens in, of those it knows.

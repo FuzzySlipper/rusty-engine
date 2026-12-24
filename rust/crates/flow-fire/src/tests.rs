@@ -64,6 +64,7 @@ fn oil() -> Matter {
 /// A fire with its ground: cells by a rule, handed over as it asks.
 struct World<G: Fn(Cell) -> u8> {
     fire: Fire,
+    wind: [f32; 3],
     ground: G,
     log: Vec<(u64, Change)>,
 }
@@ -83,13 +84,18 @@ impl<G: Fn(Cell) -> u8> World<G> {
         fire.set_matter(OIL, Some(oil()));
         Self {
             fire,
+            wind: [0.0; 3],
             ground,
             log: Vec::new(),
         }
     }
 
     fn run(&mut self, seconds: f64) {
-        self.run_in(seconds, &|_| Air::OUTSIDE);
+        let air = Air {
+            wind: self.wind,
+            ..Air::OUTSIDE
+        };
+        self.run_in(seconds, &|_| air);
     }
 
     fn run_in(&mut self, seconds: f64, air: &impl Fn(Cell) -> Air) {
@@ -173,7 +179,7 @@ fn a_fire_crosses_grass_and_stops_at_a_stone_path() {
 fn the_same_seed_gives_the_same_fire() {
     let story = |seed| {
         let mut world = World::new(1.0, seed, meadow(|_, _| None));
-        world.fire.set_wind([2.0, 0.0, 1.0]);
+        world.wind = [2.0, 0.0, 1.0];
         world.light(&[[0, 1, 0]], 400_000.0, 8.0);
         world.run(20.0);
         world.log
@@ -186,7 +192,7 @@ fn the_same_seed_gives_the_same_fire() {
 /// rows of cells, or nothing if it never gets there.
 fn front(wind: f32, wet: f32, rows: [i32; 2]) -> f32 {
     let mut world = World::new(1.0, 5, meadow(|_, z| (z.abs() > 6).then_some(STONE)));
-    world.fire.set_wind([wind, 0.0, 0.0]);
+    world.wind = [wind, 0.0, 0.0];
     if wet > 0.0 {
         world.fire.set_rain(wet / STEP as f32);
         world.fire.run(STEP, &|_| Air::OUTSIDE);
@@ -380,7 +386,7 @@ fn hot_smoke_sets_a_whole_ceiling_alight() {
         9.. => Air {
             warmth: 600.0,
             smoke: 2.0,
-            fresh: 1.0,
+            ..Air::OUTSIDE
         },
         _ => Air::OUTSIDE,
     };
@@ -398,6 +404,23 @@ fn hot_smoke_sets_a_whole_ceiling_alight() {
     let low = burning.iter().filter(|fire| fire.cell[1] < 8).count();
     println!("{roof} of 576 of the roof, {low} low");
     assert!(roof > 400 && low < 40);
+}
+
+/// A torch heats a few hundredths of a square metre of a field, and that is
+/// enough; not where the grass is wet.
+#[test]
+fn a_torch_lights_dry_grass_and_not_wet() {
+    let caught = |water: f32| {
+        let mut world = World::new(1.0, 2, meadow(|_, _| None));
+        world.fire.wet([-3, 0, -3], [4, 1, 4], water);
+        world.wind = [1.5, 0.0, 0.0];
+        world.light(&[[0, 1, 0]], 3_000.0, 4.0);
+        world.run(41.0);
+        world.count(What::Caught)
+    };
+    let caught = [caught(0.0), caught(0.3)];
+    println!("{caught:?} caught");
+    assert!(caught[0] > 1 && caught[1] == 0);
 }
 
 #[test]
@@ -444,4 +467,31 @@ fn ground_given_again_changes_only_what_was_edited() {
     ground.kinds[cells::index_of([3, 0, 3])] = STONE;
     world.fire.ground([0, 0, 0], ground);
     assert_eq!(world.fire.kind([3, 0, 3]), Some([STONE, 0]));
+}
+
+/// A minute of a torch in a corner of boards 3 m high, and fire is at the top,
+/// however many cells the boards are of.
+#[test]
+fn a_corner_burns_to_the_top_in_coarse_cells_and_fine() {
+    let top = |edge: f64| {
+        let high = (3.0 / edge) as i32;
+        let mut world = World::new(edge, 7, move |[x, y, z]| match (x, y, z) {
+            (_, ..0, _) => STONE,
+            (-1, _, 0..=12) | (0..=12, _, -1) if y < high => TIMBER,
+            _ if y == high => STONE,
+            _ => 0,
+        });
+        let watts = 90_000.0 * (edge / 0.25).powi(2) as f32;
+        world.light(&[[0, 0, 0]], watts, 60.0);
+        let burning = world.fire.all_burning();
+        let highest = burning.iter().map(|fire| fire.cell[1]).max();
+        highest.map_or(0.0, |cell| (cell + 1) as f64 * edge)
+    };
+    let tops = std::thread::scope(|scope| {
+        [0.25, 0.125]
+            .map(|edge| scope.spawn(move || top(edge)))
+            .map(|top| top.join().unwrap())
+    });
+    println!("up to {tops:?} m");
+    assert!(tops.iter().all(|top| *top > 2.6), "{tops:?}");
 }

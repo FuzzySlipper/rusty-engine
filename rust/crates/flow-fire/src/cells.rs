@@ -27,16 +27,18 @@ pub(crate) struct Spot {
     pub index: u16,
 }
 
-pub(crate) fn chunk_of(cell: Cell) -> Cell {
+/// The chunk a cell is in, by its place in chunks.
+pub fn chunk_of(cell: Cell) -> Cell {
     cell.map(|along| along.div_euclid(SIDE as i32))
 }
 
-pub(crate) fn index_of(cell: Cell) -> usize {
+/// A cell's number in its chunk.
+pub fn index_of(cell: Cell) -> usize {
     let [x, y, z] = cell.map(|along| along.rem_euclid(SIDE as i32) as usize);
     x + SIDE * (y + SIDE * z)
 }
 
-pub(crate) fn cell_of(chunk: Cell, index: usize) -> Cell {
+pub fn cell_of(chunk: Cell, index: usize) -> Cell {
     let within = [index % SIDE, index / SIDE % SIDE, index / (SIDE * SIDE)];
     [0, 1, 2].map(|axis| chunk[axis] * SIDE as i32 + within[axis] as i32)
 }

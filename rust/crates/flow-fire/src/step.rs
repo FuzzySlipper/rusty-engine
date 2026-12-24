@@ -21,6 +21,9 @@ const LICKS: f32 = 45_000.0;
 const THICK: f32 = 80_000.0;
 /// The most of a flame one surface takes in a step.
 const TAKES: f32 = 0.2;
+/// How much less of that one in full fire gets: what its own flames give back
+/// to it, [`Matter::sustains`] says.
+const SHIELDS: f32 = 0.7;
 /// Joules a square metre under which a flame is not worth following: it could
 /// not keep what it touches as warm as wood catches at.
 const FAINT: f32 = 1_500.0;
@@ -35,6 +38,9 @@ const LOOKS_BACK: f32 = 0.1;
 const SIGHT: f32 = 24.0;
 /// How much faster a front eats its way down the wind, for each metre a second.
 const LEANS: f32 = 2.0;
+/// How much faster than along its side a cell is crossed from a patch in it,
+/// which spreads all round and has flames of its own.
+const SPREADS: f32 = 3.0;
 /// What a cell starts burning with, and below what it is out.
 const SPARK: f32 = 0.1;
 const DEAD: f32 = 0.02;
@@ -44,8 +50,8 @@ const HOLDS_ON: f32 = 0.9;
 const CHOKES: f32 = 2.0;
 /// How far the warmths that cells of one kind catch at lie apart.
 const UNLIKE: f32 = 0.16;
-/// What counts as warm and as wet (too wet for a front to eat into), and steps before a chunk where nothing is
-/// goes to sleep.
+/// What counts as warm and as wet (too wet for a front to eat into), and steps
+/// before a chunk where nothing is goes to sleep.
 const WARM: f32 = 1.0;
 const WET: f32 = 1e-4;
 const DOZE: u32 = 10;
@@ -53,6 +59,19 @@ const DOZE: u32 = 10;
 /// rain leaves on it.
 const DRIES: f32 = 1.5e-4;
 const PUDDLES: f32 = 1.5;
+
+/// The shares of a flame that a wind and its own rise take through each face in
+/// a step, before anything is in the way.
+fn ways(wind: [f32; 3], edge: f32) -> [f32; FACES] {
+    let gone = |speed: f32| speed * SECONDS / edge;
+    let mut free = [0.0; FACES];
+    free[UP] = gone(RISE);
+    for axis in [0, 2] {
+        free[2 * axis + usize::from(wind[axis] > 0.0)] = gone(wind[axis].abs());
+    }
+    let all: f32 = free.iter().sum();
+    free.map(|share| share / all.max(1.0))
+}
 
 /// The shares of a flame that go through each face, of what would if nothing
 /// were in the way: up along what the wind presses it to, and out along what
@@ -90,9 +109,9 @@ impl Fire {
 
     pub(crate) fn step(&mut self, air: &impl Fn(Cell) -> Air) {
         self.settle_puts();
-        self.move_flames();
+        self.move_flames(air);
         self.light_torches();
-        self.lick();
+        self.lick(air);
         self.burn(air);
         self.skins(air);
         self.sleep();
@@ -225,6 +244,28 @@ impl Fire {
         self.feed(at, joules - below.map_or(0.0, |(_, takes)| takes));
         if let Some((below, takes)) = below {
             self.strike(below, takes);
+            self.light_patch(below, touches / (LICKS * area * SECONDS));
+        }
+    }
+
+    /// Holds a flame to a patch of a cell, `share` of it, that a front can go
+    /// on from by itself. The cell as a whole hardly warms by that.
+    fn light_patch(&mut self, spot: Spot, share: f32) {
+        let index = usize::from(spot.index);
+        let plot = self.chunks.get(spot.slot);
+        let Some(matter) = self.matter[usize::from(plot.burns(index))] else {
+            return;
+        };
+        let creeps = matter.creeps * SECONDS / self.edge;
+        if creeps <= 0.0 || share >= 1.0 || plot.wet[index] > WET {
+            return;
+        }
+        // A step in as many as a patch takes to warm, on the whole.
+        let steps = matter.skin * matter.ignites / (LICKS * SECONDS);
+        let cell = self.chunks.cell(spot);
+        if Draws::of(self.seed, self.steps, cell).draw() * steps < 1.0 {
+            let hot = self.chunks.get_mut(spot.slot).hot();
+            hot.creep[index] = hot.creep[index].max(matter.ignites * creeps * SPREADS);
         }
     }
 
@@ -272,21 +313,8 @@ impl Fire {
 
     /// Flames go up and with the wind, along what is over them, and burn out
     /// by the way they went.
-    fn move_flames(&mut self) {
+    fn move_flames(&mut self, air: &impl Fn(Cell) -> Air) {
         let edge = self.edge;
-        let gone = |speed: f32| speed * SECONDS / edge;
-        // The shares by face, before anything is in the way.
-        let mut free = [0.0; FACES];
-        free[UP] = gone(RISE);
-        for axis in [0, 2] {
-            let along = self.wind[axis];
-            free[2 * axis + usize::from(along > 0.0)] = gone(along.abs());
-        }
-        let all: f32 = free.iter().sum();
-        free = free.map(|share| share / all.max(1.0));
-
-        // Wind draws a flame out, though by less than it goes faster.
-        let drawn = (RISE / (RISE + self.wind[0].hypot(self.wind[2]))).sqrt();
         let flames: Vec<(Spot, f32, f32)> = (self.flames().into_iter())
             .map(|(spot, joules)| {
                 let hot = self.chunks.get_mut(spot.slot).hot();
@@ -307,7 +335,10 @@ impl Fire {
             let cell = self.chunks.cell(spot);
             let beyond = [0, 1, 2, 3, 4, 5].map(|face| self.chunks.beside(spot, face));
             let open = beyond.map(|spot| spot.is_none_or(|spot| !self.solid(spot)));
-            let shares = shares(free, open);
+            let wind = air(cell).wind;
+            let shares = shares(ways(wind, edge), open);
+            // Wind draws a flame out, though by less than it goes faster.
+            let drawn = (RISE / (RISE + wind[0].hypot(wind[2]))).sqrt();
             let goes: f32 = shares.iter().sum();
             let way = goes.max(0.3) * edge * drawn;
             let left = (1.0 - way / (reach * reach).cbrt()).max(0.0);
@@ -360,12 +391,14 @@ impl Fire {
     }
 
     /// Flames warm what they touch.
-    fn lick(&mut self) {
+    fn lick(&mut self, air: &impl Fn(Cell) -> Air) {
         let area = self.edge * self.edge;
-        // A flame stands off the ground it rises from until wind lays it down.
-        let blows = self.wind[0].hypot(self.wind[2]);
-        let lies = (blows / (blows + RISE)).powi(2);
         for (spot, joules) in self.flames() {
+            // A flame stands off the ground it rises from until wind lays it
+            // down.
+            let wind = air(self.chunks.cell(spot)).wind;
+            let blows = wind[0].hypot(wind[2]);
+            let lies = (blows / (blows + RISE)).powi(2);
             let touches = (joules / (SECONDS * area * THICK)).min(1.0);
             let most = (LICKS * touches * area * SECONDS).min(joules * TAKES);
             let mut left = joules;
@@ -375,6 +408,10 @@ impl Fire {
                     continue;
                 };
                 let each = if face == DOWN { most * lies } else { most };
+                // The gas that comes out of a burning surface holds flames off.
+                let burns = (self.chunks.get(solid.slot).hot.as_ref())
+                    .map_or(0.0, |hot| hot.fire[usize::from(solid.index)]);
+                let each = each * (1.0 - SHIELDS * burns);
                 self.strike(solid, each);
                 left -= each;
             }
@@ -418,15 +455,27 @@ impl Fire {
         for (spot, matter) in lit {
             let index = usize::from(spot.index);
             let cell = self.chunks.cell(spot);
-            let faces: Vec<(usize, Option<Spot>)> = [UP, 0, 1, 4, 5, DOWN]
+            let mut faces: Vec<(usize, Option<Spot>)> = [UP, 0, 1, 4, 5, DOWN]
                 .into_iter()
                 .map(|face| (face, self.chunks.beside(spot, face)))
                 .filter(|(_, to)| to.is_none_or(|to| !self.solid(to)))
                 .collect();
-            // Air is told of by the cell over it, or the first beside it.
-            let fresh = faces
-                .first()
-                .map_or(0.0, |(face, _)| air(beside(cell, *face)).fresh);
+            // It burns by its top, or on the sides that flames are at: a wall
+            // on the side of the fire, until it is through.
+            let mut ways = [0.0; FACES];
+            if faces.first().is_some_and(|(face, _)| *face != UP) {
+                for (face, to) in &faces {
+                    let hot = to.and_then(|to| {
+                        let hot = self.chunks.get(to.slot).hot.as_ref()?;
+                        Some(hot.flame[usize::from(to.index)])
+                    });
+                    ways[*face] = hot.unwrap_or(0.0);
+                }
+                faces.sort_by(|a, b| ways[b.0].total_cmp(&ways[a.0]));
+            }
+            let all: f32 = ways.iter().sum();
+            let by = faces.first().map(|(face, _)| air(beside(cell, *face)));
+            let fresh = by.map_or(0.0, |air| air.fresh);
             let hot = self.chunks.get_mut(spot.slot).hot();
             let fire = &mut hot.fire[index];
             let to = fresh.clamp(0.0, 1.0);
@@ -444,19 +493,22 @@ impl Fire {
             }
             let joules = matter.power * area * fire * SECONDS;
             self.account.released += f64::from(joules);
+            self.account.burnt += f64::from(joules);
             let over = beside(cell, faces[0].0);
             let grams = joules * matter.smoke;
             self.account.smoke += f64::from(grams);
             self.given.airs.push((over, [0.0, grams]));
 
-            // Flames leave by the top if they can, or by every open side.
-            let ways = if faces[0].0 == UP {
-                &faces[..1]
-            } else {
-                &faces[..]
-            };
-            for (face, to) in ways {
-                let part = joules * (1.0 - SHINES) / ways.len() as f32;
+            for (face, to) in &faces {
+                let share = match (faces[0].0 == UP, all > 0.0) {
+                    (true, _) => f32::from(u8::from(*face == UP)),
+                    (false, true) => ways[*face] / all,
+                    (false, false) => 1.0 / faces.len() as f32,
+                };
+                let part = joules * (1.0 - SHINES) * share;
+                if part <= 0.0 {
+                    continue;
+                }
                 match to {
                     Some(to) => self.feed(*to, part),
                     None => {
@@ -466,7 +518,8 @@ impl Fire {
                 }
             }
             self.shine(cell, &faces, joules * SHINES, rays);
-            self.creep(spot, matter.creeps * SECONDS / self.edge);
+            let wind = by.map_or([0.0; 3], |air| air.wind);
+            self.creep(spot, matter.creeps * SECONDS / self.edge, wind);
             self.use_up(spot, matter, fire * SECONDS / matter.seconds);
         }
     }
@@ -504,7 +557,7 @@ impl Fire {
 
     /// Eats into the cells beside one on fire, and those a step up or down
     /// from them: `share` of the way through them.
-    fn creep(&mut self, spot: Spot, share: f32) {
+    fn creep(&mut self, spot: Spot, share: f32, wind: [f32; 3]) {
         if share <= 0.0 {
             return;
         }
@@ -525,7 +578,7 @@ impl Fire {
             };
             let index = usize::from(to.index);
             let burns = self.chunks.get(to.slot).burns(index);
-            let along = self.wind[side / 2] * if side % 2 == 1 { 1.0 } else { -1.0 };
+            let along = wind[side / 2] * if side % 2 == 1 { 1.0 } else { -1.0 };
             let share = share * (1.0 + LEANS * along.max(0.0));
             if let Some(matter) = self.matter[usize::from(burns)] {
                 self.wake(to.slot);
