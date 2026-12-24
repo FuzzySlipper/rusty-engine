@@ -46,6 +46,8 @@ Live debug commands:
   1 m, the valley in two. Only the middle can be shot at.
 - `Round.cs` walks the legs each scene lists in `Stage.cs`.
 
+What it costs to draw stands in the [voxel budgets](../../docs/voxel-budgets.md#smaller-cells).
+
 `content/textures` and `content/skies` are written by a script. Run it again after a change:
 
 ```sh

@@ -113,6 +113,23 @@ frame:
 | Relief, 6.25 cm | 143,000 | 31 MB | 2.5 ms, 0.9 ms | 3.9 ms, 2.3 ms |
 | Relief, 3.1 cm | 1,145,000 | 247 MB | 3.7 ms, 2.7 ms | 6.6 ms, 7.9 ms |
 
+Whole scenes with relief everywhere, from the
+[small cubes demo](../fixtures/csharp-cube-look/README.md): walking, at 1920×1080 with
+temporal anti-aliasing,
+[steady sun shadows](lighting.md#steady-sun-shadows) and
+[occlusion culling](performance.md#occlusion-culling):
+
+| Scene | Faces | Meshes | RTX 3080: GPU, CPU | Radeon 8060S: GPU, CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Foundry hall | 144,000 | 31 MB | 2.6 ms, 1.5 ms | 4.2 ms, 1.0 ms |
+| Cave that opens on a valley | 2,512,000 | 543 MB | 2.8 ms, 3.3 ms | 6.1 ms, 2.0 ms |
+| Cottage in the woods | 9,071,000 | 1,959 MB | 6.7 ms, 5.1 ms | 14.2 ms, 3.9 ms |
+
+Cells are 6.25 cm where someone can get to. Beyond, each is still about two pixels
+wide: 12.5 and 50 cm in the valley, 12.5 cm to 1 m in the woods. Without the two
+options the shadow cascades are drawn again with every step, and the cottage takes 13.9
+and 36.7 ms of the GPU.
+
 Tracing the level instead, as `Volume` does a [voxel body](voxel-bodies.md#on-the-screen),
 costs the GPU about twice as much at each of these sizes and at 1.6 cm, and in halls
 with relief 1.4 to 3 times as much.

@@ -7,6 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <!-- A scene is millions of cubes worked out in C#: unoptimised, that takes twice as long. -->
+    <Optimize>true</Optimize>
     <RustyEngineProductEntryType>CsharpCubeLook.Product</RustyEngineProductEntryType>
     <RustyEngineProductId>csharp-cube-look</RustyEngineProductId>
     <RustyEngineProductTitle>Small Cubes</RustyEngineProductTitle>
