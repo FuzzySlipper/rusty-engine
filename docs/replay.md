@@ -63,8 +63,16 @@ changes names only the commit it stands on.
   starts from a copy, and leaves both the recording and your saves alone.
 - `recording.json`: the product, its build, the Engine commit and the system.
 
-Ten minutes of play take 1 to 3 MB. Recording adds some 0.05 ms to an update
-of the `coastline` demo (1.8 ms, on a Ryzen AI Max+ 395).
+What recording adds to an update, and ten minutes of it on the disk, for two
+demos on a Ryzen AI Max+ 395:
+
+| | update | left on | `--record` |
+| --- | --- | --- | --- |
+| `coastline` | 2.0 ms | under 0.01 ms, 3 MB | 0.04 ms, 5 MB |
+| `quarter`, a hundred people | 1.1 ms | 0.04 ms, 4 MB | 0.3 ms, 6 MB |
+
+A start links every save into the recording, on a laptop of 2017 with Windows
+0.15 ms for each file, and copies the UI page's stored data.
 
 What a call takes in passes a *door* (`rust/crates/runtime-replay`): finished
 chunks, colliders, navigation grids, meshes cut and bodies built, vegetation
