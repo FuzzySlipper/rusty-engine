@@ -401,7 +401,10 @@ mod tests {
         .unwrap();
         apply_change(&mut choices, &json!({"preset": "low"})).unwrap();
         assert_eq!(choices.vsync, Some(false));
-        assert_eq!(choices.antialiasing, Some(render_model::Antialiasing::Off));
+        assert_eq!(
+            choices.antialiasing,
+            Some(render_model::Antialiasing::Temporal)
+        );
         apply_change(&mut choices, &json!({"forget": "vsync"})).unwrap();
         assert_eq!(choices.vsync, None);
         apply_change(&mut choices, &json!({"forget": null})).unwrap();

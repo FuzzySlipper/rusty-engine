@@ -728,9 +728,10 @@ impl RendererSettingsOverrides {
     /// The choices a preset makes, over the player's others.
     pub fn preset(id: &str) -> Option<Self> {
         let (scale, antialiasing, budget, occlusion, fog) = match id {
+            // Temporal antialiasing costs less than the pixels it stands in for.
             "low" => (
-                0.75,
-                Antialiasing::Off,
+                0.5,
+                Antialiasing::Temporal,
                 Some(4),
                 AmbientOcclusionMode::Disabled,
                 VolumetricFogQuality::Off,
@@ -1053,7 +1054,7 @@ mod tests {
         let low = RendererSettingsOverrides::preset("low").unwrap();
         let chosen = overrides.with(&low);
         assert_eq!(chosen.vsync, Some(false));
-        assert_eq!(chosen.antialiasing, Some(Antialiasing::Off));
+        assert_eq!(chosen.antialiasing, Some(Antialiasing::Temporal));
         assert_eq!(chosen.voxel_volumes, Some(false));
         for preset in RENDERER_SETTING_PRESETS {
             let applied = RendererSettingsOverrides::preset(preset.id)

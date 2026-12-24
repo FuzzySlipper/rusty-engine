@@ -317,7 +317,9 @@ clamped to their ranges.
 The presets Low, Medium, High and Ultra set render scale, antialiasing,
 shadows, their budget, the occlusion mode, volumetric fog, clouds and
 screen reflections (off, off, low, high), voxel volumes (off in Low) and cloth simulation (on in Ultra alone), over
-the player's other choices. A setting the device refuses is shown with the reason, from the
+the player's other choices. Low draws at half scale and rebuilds the picture
+with temporal antialiasing; a software adapter, which refuses that, stretches
+the half-size picture. A setting the device refuses is shown with the reason, from the
 same refusals the readout carries, and a refused toggle is disabled. A
 ray-traced choice (`rayTracedShadows`, `rayTracedDirectLight`,
 `rayTracedReflections`, `globalIllumination`, `rayTraced` occlusion) refused `NoRayQueries` on a GPU that traces rays on Vulkan,
