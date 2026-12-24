@@ -18,7 +18,7 @@
 #import rusty::depth::{DEPTH_FAR, depth_empty}
 #import rusty::view::{frame, world_equivalent}
 #import rusty::finish::{finish_linear, toned}
-#import rusty::distance_fog::{fog_color, visibility, luminance}
+#import rusty::distance_fog::{fog_color, visibility}
 #import rusty::types::NO_MOTION
 
 struct FinishParams {
@@ -54,9 +54,11 @@ struct FinishParams {
 
 // What the view's blended draws left (`rusty::distance_fog` `Apart`).
 @group(2) @binding(0) var blended_light: texture_2d<f32>;
-@group(2) @binding(1) var blended_share: texture_2d<f32>;
-@group(2) @binding(2) var blended_light_multisampled: texture_multisampled_2d<f32>;
-@group(2) @binding(3) var blended_share_multisampled: texture_multisampled_2d<f32>;
+@group(2) @binding(1) var blended_hidden_rg: texture_2d<f32>;
+@group(2) @binding(2) var blended_hidden_ba: texture_2d<f32>;
+@group(2) @binding(3) var blended_light_multisampled: texture_multisampled_2d<f32>;
+@group(2) @binding(4) var blended_hidden_rg_multisampled: texture_multisampled_2d<f32>;
+@group(2) @binding(5) var blended_hidden_ba_multisampled: texture_multisampled_2d<f32>;
 
 // Any depth between the planes: the way through a pixel.
 const AHEAD: f32 = 0.001;
@@ -134,15 +136,22 @@ fn way_to(position: vec4<f32>, depth: f32) -> vec3<f32> {
     return world.xyz / world.w - frame.camera.xyz;
 }
 
+// Shares this unlike come of the targets' precision, not of the fog.
+const LIKE_SHARES: f32 = 0.002;
+
+fn shown(light: vec3<f32>, exposure: f32) -> vec3<f32> {
+    return min(toned(light * exposure), vec3<f32>(params.output.x));
+}
+
 // The same sample where something that blends lies over it, whose `light` and
-// `share` (`rusty::distance_fog` `Apart`) are what the fog leaves to it: the
+// `hidden` (`rusty::distance_fog` `Apart`) are what the fog leaves to it: the
 // rest of the sample's light is of what stands at its depth, and takes the fog
 // there. Each is finished by what it adds to the other, so that together, in no
 // fog, they are the sample finished as one.
 fn finished_apart(
-    color: vec4<f32>, position: vec4<f32>, depth: f32, glow: vec3<f32>, exposure: f32, light: vec4<f32>, share: vec2<f32>,
+    color: vec4<f32>, position: vec4<f32>, depth: f32, glow: vec3<f32>, exposure: f32, light: vec4<f32>, hidden: vec4<f32>,
 ) -> vec4<f32> {
-    let drawn = luminance(light.rgb);
+    let drawn = dot(light.rgb, vec3<f32>(1.0));
     if color.a <= 0.0 || (light.a <= 0.0 && drawn <= 0.0) {
         return finished(color, position, depth, glow, exposure);
     }
@@ -151,15 +160,21 @@ fn finished_apart(
         let ray = fogged_ray(way_to(position, depth));
         behind = select(1.0 - visibility(ray), 0.0, all(ray == vec3<f32>(0.0)));
     }
-    let ceiling = vec3<f32>(params.output.x);
     // As `seen_from` finishes the light of what volumetric fog covers.
     let cover = select(color.a, 1.0, params.fog.x > 0.5 && depth_empty(depth));
-    let all_light = min(toned((color.rgb / cover + glow) * exposure), ceiling);
-    let others = min(toned((max(color.rgb - light.rgb, vec3<f32>(0.0)) / cover + glow) * exposure), ceiling);
-    let own_hidden = clamp(share.y / max(drawn, 1e-6), 0.0, 1.0);
-    var seen = (others * (1.0 - behind) + (all_light - others) * (1.0 - own_hidden)) * cover;
+    let rest = max(color.rgb - light.rgb, vec3<f32>(0.0));
+    let others = shown(rest / cover + glow, exposure);
+    let clear = clamp(1.0 - dot(hidden.rgb, vec3<f32>(1.0)) / max(drawn, 1e-6), 0.0, 1.0);
+    var own = (shown(color.rgb / cover + glow, exposure) - others) * clear;
+    // Colours that the fog hides unlike shares of: what is left of them is of
+    // another colour than all of it was.
+    let left = max(light.rgb - hidden.rgb, vec3<f32>(0.0));
+    if any(abs(left - light.rgb * clear) > vec3<f32>(LIKE_SHARES * drawn)) {
+        own += shown((rest + left) / cover + glow, exposure) - shown((rest + light.rgb * clear) / cover + glow, exposure);
+    }
+    var seen = max(others * (1.0 - behind) + own, vec3<f32>(0.0)) * cover;
     // The fog that lies before what covers, and before the rest.
-    let hides = min(share.x, light.a) + max(color.a - light.a, 0.0) * behind;
+    let hides = min(hidden.a, light.a) + max(color.a - light.a, 0.0) * behind;
     seen += fog_color(way_to(position, AHEAD)) * hides;
     if cover < 1.0 && glows() {
         seen += glow_alone(glow, exposure) * (1.0 - cover);
@@ -258,11 +273,33 @@ fn fs_finish_apart(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
     let at = vec2<u32>(position.xy * params.fog.y);
     let result = finished_apart(
         textureLoad(scene, pixel, 0), position, textureLoad(scene_depth, pixel, 0), glow_at(position), adapted_exposure(),
-        textureLoad(blended_light, at, 0), textureLoad(blended_share, at, 0).xy);
+        textureLoad(blended_light, at, 0), vec4<f32>(textureLoad(blended_hidden_rg, at, 0).xy, textureLoad(blended_hidden_ba, at, 0).xy));
     if result.a <= 0.0 && all(result.rgb <= vec3<f32>(0.0)) {
         discard;
     }
     return result;
+}
+
+fn hidden_multisampled(pixel: vec2<u32>, sample: i32) -> vec4<f32> {
+    return vec4<f32>(
+        textureLoad(blended_hidden_rg_multisampled, pixel, sample).xy,
+        textureLoad(blended_hidden_ba_multisampled, pixel, sample).xy);
+}
+
+// `alike`, in what the blended draws left as well: the edge of black glass
+// before a black wall is in that alone.
+fn alike_apart(pixel: vec2<u32>) -> bool {
+    if !alike(pixel) {
+        return false;
+    }
+    let light = textureLoad(blended_light_multisampled, pixel, 0);
+    let hidden = hidden_multisampled(pixel, 0);
+    var same = true;
+    for (var sample = 1; sample < i32(textureNumSamples(scene_multisampled)); sample++) {
+        same = same && all(textureLoad(blended_light_multisampled, pixel, sample) == light)
+            && all(hidden_multisampled(pixel, sample) == hidden);
+    }
+    return same;
 }
 
 @fragment
@@ -272,7 +309,7 @@ fn fs_finish_apart_multisampled(@builtin(position) position: vec4<f32>) -> @loca
     let exposure = adapted_exposure();
     // As many samples as differ, as `fs_finish_multisampled`.
     var finishes = textureNumSamples(scene_multisampled);
-    if alike(pixel) {
+    if alike_apart(pixel) {
         finishes = 1u;
     }
     var sum = vec4<f32>(0.0);
@@ -280,8 +317,7 @@ fn fs_finish_apart_multisampled(@builtin(position) position: vec4<f32>) -> @loca
         let sample = i32(index);
         sum += finished_apart(
             textureLoad(scene_multisampled, pixel, sample), position, textureLoad(scene_depth_multisampled, pixel, sample),
-            glow, exposure, textureLoad(blended_light_multisampled, pixel, sample),
-            textureLoad(blended_share_multisampled, pixel, sample).xy);
+            glow, exposure, textureLoad(blended_light_multisampled, pixel, sample), hidden_multisampled(pixel, sample));
     }
     let result = sum / f32(finishes);
     if result.a <= 0.0 && all(result.rgb <= vec3<f32>(0.0)) {

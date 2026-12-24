@@ -368,7 +368,8 @@ struct Over {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_share: vec4<f32>,
+    @location(3) fog_hidden_rg: vec4<f32>,
+    @location(4) fog_hidden_ba: vec4<f32>,
 #endif
 };
 
@@ -405,7 +406,8 @@ fn over(position: vec4<f32>, depth: f32) -> Over {
 #ifdef FOG_APART
     let fogged_apart = apart(out.color, hidden_along(normalize(world_at(share, 0.001) - frame.camera.xyz) * off));
     out.fog_light = fogged_apart.light;
-    out.fog_share = fogged_apart.share;
+    out.fog_hidden_rg = fogged_apart.hidden_rg;
+    out.fog_hidden_ba = fogged_apart.hidden_ba;
 #endif
 #ifdef MOTION
     let way = normalize(world_at(share, 0.001) - frame.camera.xyz);

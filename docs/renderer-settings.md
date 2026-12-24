@@ -452,8 +452,8 @@ engine.CameraView.SetSunShafts(new(Intensity: 0.8f, Length: 0));
   through it at that of what is behind. The background is not fogged, so over
   it only the fog in front of the blended thing is drawn. An added light
   (`Additive`) dims with distance and brings no fog. Debug lines take the fog
-  of what is behind them, and `AlwaysOnTop` labels none. This takes two
-  targets of the picture's size, 25 MB at 1920 × 1080 and 100 MB with 4x MSAA,
+  of what is behind them, and `AlwaysOnTop` labels none. This takes three
+  targets of the picture's size, 33 MB at 1920 × 1080 and 133 MB with 4x MSAA,
   which only a view with this fog and something that blends has.
 - **Atmosphere** makes the fog read as air, and puts the sun in the sky.
   The sky's sun is the brightest enabled directional world light, unless

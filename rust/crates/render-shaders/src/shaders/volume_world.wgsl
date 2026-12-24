@@ -65,7 +65,7 @@
 #else
 #import rusty::fog_reach::fogged
 #ifdef FOG_APART
-#import rusty::distance_fog::{hidden_at, luminance}
+#import rusty::distance_fog::{apart_of, hidden_at}
 #endif
 #endif
 
@@ -364,7 +364,8 @@ struct BlendedOut {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_share: vec4<f32>,
+    @location(3) fog_hidden_rg: vec4<f32>,
+    @location(4) fog_hidden_ba: vec4<f32>,
 #endif
 #ifndef ONE_SAMPLE
     @builtin(sample_mask) covers: u32,
@@ -384,9 +385,9 @@ struct Blended {
     // Where the nearest is, in cells.
     nearest: vec4<f32>,
 #ifdef FOG_APART
-    // What the distance fog hides of that cover and of that light, each face's
+    // What the distance fog hides of that light and of that cover, each face's
     // at its own distance (`rusty::distance_fog` `Apart`).
-    hidden: vec2<f32>,
+    hidden: vec4<f32>,
 #endif
     // Whether what is at `behind` is the cell that stops the ray (`is_scene`).
     ends_there: bool,
@@ -438,7 +439,7 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
 #endif
         out.light += light * (through * alpha);
 #ifdef FOG_APART
-        out.hidden += vec2<f32>(1.0, luminance(light))
+        out.hidden += vec4<f32>(light, 1.0)
             * (through * alpha * hidden_at(vec3<f32>(in.clip.xy, depth_of(in, place))));
 #endif
         through *= 1.0 - alpha;
@@ -465,7 +466,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     var covered = 0u;
     var nearest = vec4<f32>(0.0);
 #ifdef FOG_APART
-    var hidden = vec2<f32>(0.0);
+    var hidden = vec4<f32>(0.0);
 #endif
     for (var index = 0u; index < samples; index++) {
         follow_ray(in, index, samples);
@@ -496,8 +497,10 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #endif
 #ifdef FOG_APART
     let of_each = f32(countOneBits(covered));
-    out.fog_light = vec4<f32>(light / of_each, out.color.a);
-    out.fog_share = vec4<f32>(hidden / of_each, 0.0, out.color.a);
+    let fogged_apart = apart_of(vec4<f32>(light / of_each, out.color.a), hidden / of_each);
+    out.fog_light = fogged_apart.light;
+    out.fog_hidden_rg = fogged_apart.hidden_rg;
+    out.fog_hidden_ba = fogged_apart.hidden_ba;
 #endif
     return out;
 }

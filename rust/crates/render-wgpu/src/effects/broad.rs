@@ -23,7 +23,7 @@ struct Picture {
     color: wgpu::TextureView,
     motion: wgpu::TextureView,
     /// What the distance fog hides of it (`ColorTarget::fog_apart`).
-    share: wgpu::TextureView,
+    hidden: [wgpu::TextureView; 2],
     group: wgpu::BindGroup,
     used: u64,
 }
@@ -58,7 +58,7 @@ impl Broad {
     pub fn new(device: &wgpu::Device) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu broad particles"),
-            entries: &[texture_entry(22), texture_entry(23), texture_entry(24)],
+            entries: &[22, 23, 24, 25].map(texture_entry),
         });
         Self {
             layout,
@@ -98,10 +98,9 @@ impl Broad {
                     "render-wgpu broad particles' motion",
                     crate::motion::MOTION_FORMAT,
                 );
-                let share = texture(
-                    "render-wgpu broad particles' fog",
-                    crate::target::FOG_APART_FORMATS[1],
-                );
+                let [_, first, second] = crate::target::FOG_APART_FORMATS;
+                let hidden = [first, second]
+                    .map(|format| texture("render-wgpu broad particles' fog", format));
                 let view = |binding, view| wgpu::BindGroupEntry {
                     binding,
                     resource: wgpu::BindingResource::TextureView(view),
@@ -109,13 +108,18 @@ impl Broad {
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("render-wgpu broad particles"),
                     layout: &self.layout,
-                    entries: &[view(22, &color), view(23, &motion), view(24, &share)],
+                    entries: &[
+                        view(22, &color),
+                        view(23, &motion),
+                        view(24, &hidden[0]),
+                        view(25, &hidden[1]),
+                    ],
                 });
                 self.pictures.push(Picture {
                     size,
                     color,
                     motion,
-                    share,
+                    hidden,
                     group,
                     used: 0,
                 });
@@ -159,12 +163,13 @@ impl Effects {
             attachment(&picture.color),
             attachment(&picture.motion).filter(|_| format.motion),
             None,
-            attachment(&picture.share),
+            attachment(&picture.hidden[0]),
+            attachment(&picture.hidden[1]),
         ];
         let attached = match format {
             ColorTarget {
                 fog_apart: true, ..
-            } => 4,
+            } => 5,
             ColorTarget { motion, .. } => 1 + usize::from(motion),
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

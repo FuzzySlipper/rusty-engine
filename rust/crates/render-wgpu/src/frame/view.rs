@@ -3293,7 +3293,7 @@ fn over_pass<'e>(
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     first: bool,
 ) -> wgpu::RenderPass<'e> {
-    let Some([light, share]) = &hdr.apart else {
+    let Some([light, hidden, more]) = &hdr.apart else {
         return later_pass(encoder, label, view, plan, hdr, depth, timestamp_writes);
     };
     let left = |view| {
@@ -3309,7 +3309,8 @@ fn over_pass<'e>(
             Some(kept_color(&hdr.color, hdr.resolve.as_ref())),
             (view.motion.as_ref()).map(crate::motion::MotionPass::kept),
             left(light),
-            left(share),
+            left(hidden),
+            left(more),
         ],
         depth_stencil_attachment: depth.map(|depth| depth_attachment(depth, wgpu::LoadOp::Load)),
         timestamp_writes,

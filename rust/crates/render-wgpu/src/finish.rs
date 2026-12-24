@@ -60,7 +60,7 @@ struct HdrTarget {
     resolve: Option<wgpu::TextureView>,
     /// What the draws that blend leave the finish of a view with distance fog
     /// (`target.rs` `FOG_APART_FORMATS`), and the frame that last drew some.
-    apart: Option<([wgpu::TextureView; 2], u64)>,
+    apart: Option<([wgpu::TextureView; 3], u64)>,
     /// Bloom chains and sun shaft targets by viewport size, so each view
     /// treats its own viewport.
     bloom: Vec<Chain>,
@@ -82,7 +82,7 @@ pub(crate) struct HdrViews {
     pub color: wgpu::TextureView,
     pub resolve: Option<wgpu::TextureView>,
     /// What draws into `ColorTarget::fog_apart` draws into beside them.
-    pub apart: Option<[wgpu::TextureView; 2]>,
+    pub apart: Option<[wgpu::TextureView; 3]>,
 }
 
 /// What a view's blended draws left the finish of its distance fog: the size
@@ -245,10 +245,10 @@ impl Finish {
                 },
                 count: None,
             };
-            let first = 2 * u32::from(multisampled);
+            let first = 3 * u32::from(multisampled);
             let group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("render-wgpu finish fogged apart"),
-                entries: &[texture(first), texture(first + 1)],
+                entries: &[0, 1, 2].map(|target| texture(first + target)),
             });
             let own = if multisampled {
                 &multisampled_layout
@@ -1039,8 +1039,8 @@ impl Finish {
                 },
             ],
         });
-        let left = left.map(|[light, share]| {
-            let first = 2 * u32::from(multisampled);
+        let left = left.map(|[light, hidden, more]| {
+            let first = 3 * u32::from(multisampled);
             let entry = |binding, view| wgpu::BindGroupEntry {
                 binding,
                 resource: wgpu::BindingResource::TextureView(view),
@@ -1048,7 +1048,11 @@ impl Finish {
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu finish fogged apart"),
                 layout: &apart_layouts.0,
-                entries: &[entry(first, &light), entry(first + 1, &share)],
+                entries: &[
+                    entry(first, &light),
+                    entry(first + 1, &hidden),
+                    entry(first + 2, &more),
+                ],
             })
         });
         let pipeline = &self

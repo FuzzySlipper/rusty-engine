@@ -905,12 +905,13 @@ struct ApartComposite {
     @location(0) color: vec4<f32>,
     @location(1) motion: vec4<f32>,
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_share: vec4<f32>,
+    @location(3) fog_hidden_rg: vec4<f32>,
+    @location(4) fog_hidden_ba: vec4<f32>,
 };
 
 fn apart_composite(color: vec4<f32>, position: vec4<f32>, depth: f32, mark: f32) -> ApartComposite {
     let left = apart(color, hidden_at(vec3<f32>(position.xy, depth)));
-    return ApartComposite(depth, color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, mark), left.light, left.share);
+    return ApartComposite(depth, color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, mark), left.light, left.hidden_rg, left.hidden_ba);
 }
 
 @fragment

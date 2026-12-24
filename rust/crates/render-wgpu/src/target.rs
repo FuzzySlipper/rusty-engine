@@ -46,13 +46,16 @@ pub(crate) struct ColorTarget {
     pub submerged: bool,
     /// What blends into a view with distance fog (`FOG_APART`): beside its
     /// colour it leaves the finish its light, its cover and what the fog in
-    /// front of it hides of both, in two targets of their own.
+    /// front of it hides of both, in targets of their own.
     pub fog_apart: bool,
 }
 
-/// Those two: the light and the cover, and what the fog hides of each.
-pub(crate) const FOG_APART_FORMATS: [wgpu::TextureFormat; 2] = [
+/// Those: the light and the cover, and what the fog hides of these four, two
+/// in each. With the colour and the motion they take the 32 bytes a sample
+/// that WebGPU guarantees.
+pub(crate) const FOG_APART_FORMATS: [wgpu::TextureFormat; 3] = [
     wgpu::TextureFormat::Rgba16Float,
+    wgpu::TextureFormat::Rg16Float,
     wgpu::TextureFormat::Rg16Float,
 ];
 
@@ -123,7 +126,7 @@ impl ColorTarget {
     /// the motion target written as `motion` says, when there is one (or the
     /// submerged layer's surface, by what would write a motion), then
     /// the guide targets, unwritten (only the opaque world writes them,
-    /// `pipelines.rs`), or the two of `fog_apart`, at a place of their own and
+    /// `pipelines.rs`), or those of `fog_apart`, at a place of their own and
     /// unwritten until [`leaving_fog`].
     pub fn targets(
         self,

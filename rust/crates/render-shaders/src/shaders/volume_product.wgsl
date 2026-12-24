@@ -313,7 +313,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     var covers = 0.0;
     var covered = 0u;
 #ifdef FOG_APART
-    var hidden = vec2<f32>(0.0);
+    var hidden = vec4<f32>(0.0);
 #endif
     for (var index = 0u; index < samples; index++) {
         var through = 1.0;
@@ -321,7 +321,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
             let alpha = saturate(colors[at].a);
             light += colors[at].rgb * (through * alpha);
 #ifdef FOG_APART
-            hidden += vec2<f32>(1.0, luminance(colors[at].rgb)) * (through * alpha * hidden_faces[at]);
+            hidden += vec4<f32>(colors[at].rgb, 1.0) * (through * alpha * hidden_faces[at]);
 #endif
             through *= 1.0 - alpha;
         }
@@ -347,8 +347,10 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #endif
 #ifdef FOG_APART
     let drawn = f32(countOneBits(covered));
-    out.fog_light = vec4<f32>(light / drawn, out.color.a);
-    out.fog_share = vec4<f32>(hidden / drawn, 0.0, out.color.a);
+    let fogged_apart = apart_of(vec4<f32>(light / drawn, out.color.a), hidden / drawn);
+    out.fog_light = fogged_apart.light;
+    out.fog_hidden_rg = fogged_apart.hidden_rg;
+    out.fog_hidden_ba = fogged_apart.hidden_ba;
 #endif
     return out;
 }

@@ -87,24 +87,26 @@ fn hidden_along(ray: vec3<f32>) -> f32 {
     return 1.0 - visibility(ray * (past / reach));
 }
 
-fn luminance(light: vec3<f32>) -> f32 {
-    return dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
-
 #ifdef FOG_APART
 // What a blended draw leaves for the finish, each blended over what the draws
 // behind it left as its colour is over theirs: premultiplied, by its cover.
 struct Apart {
     // rgb: the light it drew; a: how much it covers.
     light: vec4<f32>,
-    // x: the share of its cover that the fog in front of it hides; y: that of
-    // its light, by luminance; a: how much it covers.
-    share: vec4<f32>,
+    // What the fog in front of it hides of those four, two in each: a: how
+    // much it covers, by which each is blended. (More in one target would
+    // leave none of WebGPU's 32 bytes a sample for the cover.)
+    hidden_rg: vec4<f32>,
+    hidden_ba: vec4<f32>,
 };
+
+fn apart_of(light: vec4<f32>, hidden: vec4<f32>) -> Apart {
+    return Apart(light, vec4<f32>(hidden.rg, 0.0, light.a), vec4<f32>(hidden.ba, 0.0, light.a));
+}
 
 // Of a premultiplied colour, `hidden` of it behind the fog.
 fn apart(color: vec4<f32>, hidden: f32) -> Apart {
-    return Apart(color, vec4<f32>(color.a * hidden, luminance(color.rgb) * hidden, 0.0, color.a));
+    return apart_of(color, color * hidden);
 }
 
 // Of one blended by its alpha.

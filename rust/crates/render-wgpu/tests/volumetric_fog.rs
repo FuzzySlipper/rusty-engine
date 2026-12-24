@@ -960,6 +960,120 @@ fn what_blends_over_the_world_stands_in_the_distance_fog_at_its_own_distance() {
     }
 }
 
+/// Unlit panes of half cover, each a colour, how far off it is and how it is
+/// turned, before a black wall 20 m off, in linear distance fog between 2 m
+/// and 6 m.
+fn panes_in_fog(
+    antialiasing: Antialiasing,
+    operator: ToneMappingOperator,
+    air: [f32; 3],
+    panes: &[([f32; 3], f32, f32)],
+) -> Vec<u8> {
+    let mut options = options(VolumetricFogQuality::Off);
+    options.settings.antialiasing = antialiasing;
+    let mut harness = Harness::new(options);
+    let samples = harness.renderer.samples();
+    harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+    let mut ops = vec![
+        RenderDiff::Environment(EnvironmentOp::SetFog {
+            fog: Some(FogDescriptor::Linear {
+                color: air,
+                start: 2.0,
+                end: 6.0,
+            }),
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetToneMapping {
+            tone_mapping: ToneMappingDescriptor {
+                operator,
+                exposure: 1.0,
+            },
+        }),
+    ];
+    ops.extend(coloured_mesh(
+        "wall",
+        box_mesh([-60.0, -60.0, -21.0], [60.0, 60.0, -20.0], |_| 0),
+        [0.0, 0.0, 0.0, 1.0],
+    ));
+    let place = transform([0.0; 3], 0.0, [1.0; 3]);
+    ops.push(instance(30, None, "mesh/wall", place));
+    for (handle, &([red, green, blue], far, yaw)) in (40..).zip(panes) {
+        let (mesh, look) = (format!("mesh/{handle}"), format!("material/{handle}"));
+        ops.push(RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                unlit: true,
+                ..material(&look, [red, green, blue, 0.5], None)
+            },
+        });
+        let half = 0.25 * far;
+        let sheet = box_mesh([-half, -half, -0.01], [half, half, 0.0], |_| 0);
+        ops.push(static_mesh(&mesh, sheet, &look));
+        let place = transform([0.0, 0.0, -far], yaw, [1.0; 3]);
+        ops.push(instance(handle, None, &mesh, place));
+    }
+    harness.apply(ops);
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
+    }
+    keep(
+        &format!("panes-{}-{operator:?}-{antialiasing:?}", panes.len()),
+        &seen,
+    );
+    seen
+}
+
+/// Of a clear red pane before a blue one that the fog hides, the red is left.
+#[test]
+fn fog_hides_the_colour_of_the_layer_behind_it_and_not_of_the_one_before() {
+    let (red, blue) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let toned = [
+        ToneMappingOperator::None,
+        ToneMappingOperator::AcesFilmic,
+        ToneMappingOperator::Neutral,
+    ];
+    for (antialiasing, operator) in ANTIALIASING
+        .into_iter()
+        .flat_map(|by| toned.map(move |operator| (by, operator)))
+    {
+        let look = |panes: &[_]| {
+            let seen = panes_in_fog(antialiasing, operator, [0.0; 3], panes);
+            let [r, g, b, _] = pixel(&seen, WIDTH, WIDTH / 2, HEIGHT / 2);
+            [r, g, b].map(srgb_linear)
+        };
+        let clear = (red, 1.0, 0.0);
+        let hidden = (blue, 8.0, 0.0);
+        assert!(look(&[clear])[0] > 0.2);
+        for (shown, alone, what) in [
+            (look(&[clear, hidden]), look(&[clear]), "both"),
+            (look(&[hidden]), [0.0; 3], "the hidden one"),
+        ] {
+            for channel in 0..3 {
+                assert!(
+                    (shown[channel] - alone[channel]).abs() < 0.02,
+                    "{what}, {operator:?}, {antialiasing:?}: {shown:?} and not {alone:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Black glass before a black wall that white fog hides has its edge in the
+/// fog alone, and that is antialiased as any other.
+#[test]
+fn an_edge_that_only_the_fog_shows_is_antialiased() {
+    let glass = ([0.0; 3], 1.0, 50.0);
+    let none = ToneMappingOperator::None;
+    let seen = panes_in_fog(Antialiasing::Msaa4, none, [1.0; 3], &[glass]);
+    let light = |x, y| srgb_linear(pixel(&seen, WIDTH, x, y)[1]);
+    assert!((light(WIDTH / 2, HEIGHT / 2) - 0.5).abs() < 0.02);
+    assert!((light(2, 2) - 1.0).abs() < 0.02);
+    let between = (0..HEIGHT)
+        .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+        .filter(|&(x, y)| (0.55..0.95).contains(&light(x, y)))
+        .count();
+    assert!(between > 20, "{between} pixels of its edge lie between");
+}
+
 /// A label in the world goes into the fog that the picture shows, whatever its
 /// tone mapping and exposure, and one over everything does not.
 #[test]

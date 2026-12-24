@@ -309,7 +309,8 @@ struct DropColor {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_share: vec4<f32>,
+    @location(3) fog_hidden_rg: vec4<f32>,
+    @location(4) fog_hidden_ba: vec4<f32>,
 #endif
 };
 
@@ -332,7 +333,8 @@ fn fs_drop(in: DropOut) -> DropColor {
 #ifdef FOG_APART
     let fogged_apart = apart_drop(in, out.color);
     out.fog_light = fogged_apart.light;
-    out.fog_share = fogged_apart.share;
+    out.fog_hidden_rg = fogged_apart.hidden_rg;
+    out.fog_hidden_ba = fogged_apart.hidden_ba;
 #endif
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
@@ -348,7 +350,8 @@ struct DropMultisampledOut {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_share: vec4<f32>,
+    @location(3) fog_hidden_rg: vec4<f32>,
+    @location(4) fog_hidden_ba: vec4<f32>,
 #endif
     @builtin(sample_mask) mask: u32,
 };
@@ -386,7 +389,8 @@ fn fs_drop_multisampled(in: DropOut) -> DropMultisampledOut {
 #ifdef FOG_APART
     let fogged_apart = apart_drop(in, out.color);
     out.fog_light = fogged_apart.light;
-    out.fog_share = fogged_apart.share;
+    out.fog_hidden_rg = fogged_apart.hidden_rg;
+    out.fog_hidden_ba = fogged_apart.hidden_ba;
 #endif
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
