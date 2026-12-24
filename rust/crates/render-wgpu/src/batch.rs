@@ -940,10 +940,7 @@ mod tests {
             renderer.render_offscreen(&camera, &target);
             let view = renderer.views[ViewLayer::World as usize].as_ref();
             let Some(candidates) = view.and_then(|view| view.candidates.as_ref()) else {
-                eprintln!(
-                    "no GPU culling here: {:?}",
-                    renderer.gpu_readout().gpu_culling
-                );
+                crate::not_run::not_run("no GPU culling here");
                 return;
             };
             let eye = Vec3::new(x as f32, 0.0, NEAR as f32);

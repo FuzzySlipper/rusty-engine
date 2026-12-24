@@ -14,7 +14,8 @@ pub fn drawn_with(gpu: &Gpu) {
     line(&format!("drawn with: {}{kind}\n", adapter.name));
 }
 
-/// Say that the calling test did not check what it is for, and why.
+/// Say that the calling test did not check what it is for, or only in part,
+/// and why.
 pub fn not_run(why: &str) {
     let thread = std::thread::current();
     line(&format!(
@@ -23,7 +24,7 @@ pub fn not_run(why: &str) {
     ));
 }
 
-/// For a test that asks for rays: say so if the device traces none, or fail
+/// For a test that needs rays: say so if the device traces none, or fail
 /// under `scripts/run_tests.py --rays`. The helpers that hand out a device
 /// with ray queries call this.
 #[track_caller]
@@ -33,7 +34,7 @@ pub fn asked_for_rays(gpu: &Gpu) {
             std::env::var_os("RUSTY_TESTS_NEED_RAYS").is_none(),
             "this test needs rays: {refusal}"
         );
-        not_run(&format!("no rays: {refusal}"));
+        not_run(&format!("no rays ({refusal})"));
     }
 }
 

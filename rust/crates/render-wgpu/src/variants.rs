@@ -829,7 +829,7 @@ mod tests {
         use render_model::{
             AmbientOcclusionMode, GlobalIllumination, LightDescriptor, LightShadowIntent,
         };
-        let (_turn, gpu) = crate::gpu::test_device::alone();
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
         if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
             eprintln!("this device traces no rays ({refusal:?}): nothing to name");
             return;
@@ -1106,7 +1106,7 @@ mod tests {
     /// in, then traced, and no frame makes a world pipeline.
     #[test]
     fn a_sun_published_after_the_level_is_traced_once_its_target_is_filled() {
-        let (_turn, gpu) = crate::gpu::test_device::alone();
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
         if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
             eprintln!("this device traces no rays ({refusal:?}): nothing to fill");
             return;
@@ -1169,7 +1169,7 @@ mod tests {
     /// frame traces the sun and makes no world pipeline.
     #[test]
     fn a_hidden_sun_shown_in_the_levels_batch_is_traced_in_its_first_frame() {
-        let (_turn, gpu) = crate::gpu::test_device::alone();
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
         if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
             eprintln!("this device traces no rays ({refusal:?}): nothing to name");
             return;
@@ -1247,7 +1247,7 @@ mod tests {
     #[test]
     fn light_is_traced_over_a_sea_with_no_change_after_its_first_frame() {
         use svc_ocean::{Sea, SeaConditions, SeaState};
-        let (_turn, gpu) = crate::gpu::test_device::alone();
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
         if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
             eprintln!("this device traces no rays ({refusal:?}): nothing to fill");
             return;

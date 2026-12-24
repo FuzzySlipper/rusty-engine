@@ -1171,7 +1171,7 @@ mod allocation_tests {
 /// while another thread makes or destroys a device
 /// (KhronosGroup/Vulkan-Loader#1863, #11065, #11066). So no lib test makes a
 /// device of its own: each takes this one, which has ray queries where the
-/// adapter has them. A test that traces rays takes it [`alone`]: tests
+/// adapter has them. A test that traces rays takes it [`to_trace`]: tests
 /// tracing beside others on one device hang on RADV (`tests/ray_gi.rs`).
 #[cfg(test)]
 pub(crate) mod test_device {
@@ -1198,10 +1198,15 @@ pub(crate) mod test_device {
         (turn, gpu())
     }
 
-    /// The device, with no other test on it: for a test that traces rays.
+    /// The device, with no other test on it.
     pub(crate) fn alone() -> (RwLockWriteGuard<'static, ()>, Gpu) {
         let turn = TURN.write().unwrap_or_else(PoisonError::into_inner);
-        let gpu = gpu();
+        (turn, gpu())
+    }
+
+    /// The device [`alone`], for a test that needs rays.
+    pub(crate) fn to_trace() -> (RwLockWriteGuard<'static, ()>, Gpu) {
+        let (turn, gpu) = alone();
         not_run::asked_for_rays(&gpu);
         (turn, gpu)
     }

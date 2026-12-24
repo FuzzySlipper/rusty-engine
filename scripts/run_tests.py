@@ -12,7 +12,7 @@ CI runs shares on separate machines. Every test target is in exactly one share:
 they are read from Cargo, so a new one needs nothing here. SECONDS only balances
 the shares and starts the longest programs first.
 
-A test that the adapter keeps from checking what it is for passes, so the end
+A test that the adapter keeps from checking all it is for passes, so the end
 names those tests and the adapter (`tests/support/not_run.rs` in render-wgpu).
 With --rays only the test programs of render-wgpu that ask for rays run, and
 such a test fails if the adapter traces none.
@@ -159,7 +159,7 @@ def run(program: dict) -> tuple[dict, str, str, float]:
 
 
 def not_checked(outputs: dict[str, str]) -> str:
-    """What the programs drew with, and which tests that kept from checking what they are for."""
+    """What the programs drew with, and which tests that kept from checking all they are for."""
     adapters = sorted({name for output in outputs.values() for name in re.findall(r"drawn with: (.+)", output)})
     tests: dict[str, dict[str, set[str]]] = {}
     for program, output in outputs.items():
@@ -167,7 +167,7 @@ def not_checked(outputs: dict[str, str]) -> str:
             tests.setdefault(why, {}).setdefault(program, set()).add(test)
     lines = [f"Drawn with: {', '.join(adapters)}"] if adapters else []
     for why, by_program in sorted(tests.items()):
-        lines.append(f"NOT CHECKED, {why} (tests that passed all the same: {sum(map(len, by_program.values()))}):")
+        lines.append(f"NOT CHECKED, in whole or in part: {why} (tests that passed all the same: {sum(map(len, by_program.values()))}):")
         lines += [f"  {program}: {', '.join(sorted(names))}" for program, names in sorted(by_program.items())]
     if any(why.startswith("no rays") for why in tests):
         lines.append("To run the ray tests on a GPU that traces rays: docs/verification.md#tests-that-trace-rays")

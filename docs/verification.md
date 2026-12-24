@@ -154,10 +154,10 @@ animation lifetime, retained-state and no-consumer/no-work assertions remain
 in this recurring run. Individual hardware-only cases are explicitly
 ignored. Other tests return early, and pass, when the adapter refuses what they
 check. Such a test says so with `not_run` (`tests/support/not_run.rs`), and the
-run ends with the adapter's name and the tests it kept from checking, listed as
-`NOT CHECKED`: they are no evidence. The GPU lane runs the full renderer suite
-and the ignored temporal cases on a real adapter. They can also be run
-separately:
+run ends with the adapter's name and the tests it kept from checking all they
+are for, listed as `NOT CHECKED`: what they left out has no evidence. The GPU
+lane runs the full renderer suite and the ignored temporal cases on a real
+adapter. They can also be run separately:
 
 ```sh
 WGPU_ADAPTER_NAME="AMD Radeon RX 9070 XT" cargo test --release -p render-wgpu --locked

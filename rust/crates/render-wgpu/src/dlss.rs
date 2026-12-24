@@ -1196,7 +1196,7 @@ mod tests {
     #[test]
     fn a_ray_reconstruction_frame_refused_as_it_runs_draws_the_world_scaled() {
         const SIZE: (u32, u32) = (128, 72);
-        let (_turn, gpu) = crate::gpu::test_device::alone();
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
         if gpu.is_software() {
             return;
         }
