@@ -80,17 +80,21 @@ were. A product that moves the world's origin calls `Shift` with the same offset
 ## What it costs
 
 The picture costs by the pixels smoke covers and hardly by the shots in it: past
-the clouds it keeps, a battle costs little more than a volley. On a Radeon 8060S at
-1920 by 1080, in the [skirmish demo](../fixtures/csharp-skirmish/README.md)'s
-field, the `powder-smoke` pass takes
+the clouds it keeps, a battle costs little more than a volley. The
+`powder-smoke` pass at 1920 by 1080 in the
+[skirmish demo](../fixtures/csharp-skirmish/README.md)'s field, in milliseconds:
 
-| | |
-| --- | --- |
-| no smoke | nothing |
-| a volley of 240 muskets near the camera | 1.4 ms |
-| the camera inside it | 1.7 ms |
-| a battle of five minutes, from behind, above or within | 1.7 to 2.3 ms |
-| the same, a kilometre off | 1.1 ms |
+| | Radeon 8060S | RTX 3080 |
+| --- | --- | --- |
+| no smoke | 0 | 0 |
+| a volley of 240 muskets near the camera | 1.4 | 1.8 |
+| the camera inside it | 1.7 | 2.1 |
+| a battle of five minutes, from behind, above or its guns | 1.7 to 2.3 | 2.1 to 2.3 |
+| the camera inside its smoke | 1.7 | 2.8 |
+| the same, a kilometre off | 1.1 | 1.1 |
+
+The RTX 3080 was two fifths busy and mostly below its full clock, so it does
+better than this under load. The camera inside a bank is the dearest there is.
 
 It holds 33 MB of the card's memory, 2 until the first shot. The call that steps
 the battle's clouds takes about half a millisecond more than one without smoke.

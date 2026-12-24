@@ -347,9 +347,12 @@ size, which goes over the view, and the smaller ones, with the edges of the worl
 kept. When the soft ones together cover the view more than 64 times over in that
 picture, or 24 times over at full size, fewer are drawn and each hides or adds as
 much more, so dust or smoke that fills the view has a most it costs. The
-simulation, and what a product is told, are not changed by it. On a Radeon 8060S
-at 1920 by 1080 a thousand lit puffs of 2 m around the camera take 1.1 ms, three
-thousand 2 ms, and 200,000 sparks of 3 cm 1.5 ms and 0.7 ms more to move and sort.
+simulation, and what a product is told, are not changed by it. At 1920 by
+1080 a thousand lit puffs of 2 m around the camera take 1.1 ms on a Radeon 8060S
+and 1.6 ms on an RTX 3080 below its full clock, and three thousand 2 and 2.3 ms;
+200,000 specks of 3 cm take 1.5 and 1 ms, and 0.7 and 0.6 ms more to move and
+sort. The dearest found is many billboards just too small to be drawn at half
+size: 30,000 puffs of half a metre, 3.5 ms on the RTX 3080.
 The
 [lighting fixture](../fixtures/csharp-lighting-sky/Product.cs)'s
 `lighting.torch.flame true` lights a torch of a soft additive flame flipbook,
