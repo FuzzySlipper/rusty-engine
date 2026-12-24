@@ -303,8 +303,11 @@ engine.CameraView.RemoveFogRegion(new(1));
   froxel grid or the output size; the light pass reads a region's cells
   only in the froxels inside its box, which then cost about as a box fog
   volume's do, plus a second noise sample where the flow strays from the
-  current. A field is uploaded once, 16 bytes a cell, when it is set. A sump-sized region with a few stirrers adds a few thousandths of
-  a millisecond on a desktop GPU at either quality.
+  current. A sump-sized region with a few stirrers adds a few thousandths of
+  a millisecond on a desktop GPU at either quality. A field is copied in the
+  call and uploaded once, 16 bytes a cell, in the next frame. On a Core
+  i7-12700K 21,504 cells take 0.1 ms of each, and the most a region holds,
+  131,072, take 0.7 ms.
 - It draws with the volumetric fog, at its quality, and is refused with it
   (a software adapter, a device without compute shaders). `fixtures/csharp-fog-stir`
   shows a body crossing a sump under a sweeping lantern.

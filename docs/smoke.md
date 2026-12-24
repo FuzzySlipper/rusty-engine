@@ -93,6 +93,12 @@ gives the cells stepped, the worker's time for a step and for a picture, and
 its load, seconds of work per simulated second. A worker more than a second
 behind drops time and counts it.
 
+The [smoke house](../fixtures/csharp-smoke-house/README.md), 12 by 4 by 7 m on
+336 cells of a metre, with all its rooms full of smoke, takes 0.3 ms of the
+worker for a step and 1 to 1.4 ms for a picture on a Ryzen AI Max+ 395, a
+hundredth of its time. Its smoke adds 0.2 to 0.35 ms to a frame at 1920 by 1080
+on that machine's Radeon 8060S, nearly all of it in the volumetric fog at `high`.
+
 ## How near it is
 
 Checked against a solver of the moving air on 12.5 cm cells in a building of
