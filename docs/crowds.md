@@ -144,13 +144,16 @@ milliseconds a frame (the step is the mean of 60). The step runs beside the upda
 
 | Walkers | step, on workers | update | GPU, all of it | of it skinning | shadows |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 200 | 0.6 | 2.8 | 1.5 | 0.3 | 0.5 |
-| 400 | 1.0 | 4.4 | 2.5 | 0.5 | 1.1 |
-| 800 | 1.5 | 7.4 | 4.3 | 1.0 | 2.1 |
-| 1,600 | 2.4 | 14 | 7.9 | 1.7 | 4.1 |
+| 200 | 0.6 | 1.7 | 1.6 | 0.3 | 0.5 |
+| 400 | 0.7 | 2.1 | 2.6 | 0.6 | 1.1 |
+| 800 | 1.3 | 3.5 | 4.4 | 1.1 | 2.0 |
+| 1,600 | 2.4 | 6.6 | 8.0 | 1.8 | 4.0 |
+| 2,400 | 3.4 | 9.4 | 11.4 | 2.6 | 5.9 |
 
-The figures are the limit there, not the walking: undrawn, the same 1,600 take an
-update of 3 ms, and the demo's own part of the 14 ms is 1.4.
+Undrawn, 1,600 take an update of 3 ms. Figures are posed on up to six threads, and they
+draw together. What they cost without a crowd is timed part by part by
+`cargo run --release -p csharp-product-runtime --example moving_figures -- fixtures/csharp-crowds/content`:
+there, a frame of 1,600 takes the processor 3.5 ms to prepare and record.
 
 In a window of 2560x1369 on an RTX 3080 with a Ryzen 7 3700X, without waiting for the
 screen, the market keeps 60 frames a second with 1,200 walkers. The update comes from
