@@ -88,7 +88,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Vector3 velocity = (Forward * frame.Movement.Y + Right * frame.Movement.X) * speed;
             eye += velocity * seconds;
             // Whoever goes through the smoke stirs what is seen of it.
-            engine.CameraView.SetFogStirrer(new(EyeStirrer, eye, velocity, EyeRadius, EyePush, EyeClear));
+            engine.CameraView.SetFogStirrer(new(EyeStirrer, eye, velocity, EyeRadius, EyePush, EyeClear, 0));
             time += seconds;
             Cue(seconds);
             house.Step(seconds);

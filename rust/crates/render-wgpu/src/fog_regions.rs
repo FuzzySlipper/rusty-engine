@@ -605,7 +605,7 @@ impl FogRegions {
                     vz,
                     stirrer.push,
                     stirrer.clear,
-                    0.0,
+                    stirrer.outward,
                     0.0,
                     0.0,
                 ]

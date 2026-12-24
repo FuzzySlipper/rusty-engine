@@ -1795,6 +1795,7 @@ impl RuntimeCameraViewBridge {
             radius: request.radius,
             push: request.push.clamp(0.0, 1.0),
             clear: request.clear.clamp(0.0, 1.0),
+            outward: request.outward.max(0.0),
         };
         environment_checked("CSHARP_FOG_STIRRER", stirrer.check())?;
         self.change(EnvironmentOp::SetFogStirrer {

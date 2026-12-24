@@ -122,6 +122,7 @@ fn fog_regions_and_stirrers_publish_in_call_order_and_bad_values_are_refused() {
         radius,
         push: 0.8,
         clear: 1.5,
+        outward: 0.0,
     };
     unsafe {
         let view = &api.camera_view;

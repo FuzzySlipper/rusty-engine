@@ -613,6 +613,7 @@ fn a_stirrer_takes_along_what_it_passes_through_and_sweeps_up_what_lies() {
         radius: 0.6,
         push: 1.0,
         clear: 0.0,
+        outward: 0.0,
     };
     let mut particles = simulated(&gpu);
     let mut descriptor = burst(64);
@@ -648,6 +649,40 @@ fn a_stirrer_takes_along_what_it_passes_through_and_sweeps_up_what_lies() {
     let swept = particles.living(&gpu);
     let along = |of: &[Living]| of.iter().map(|of| of.position.x).sum::<f32>() / of.len() as f32;
     assert!(along(&swept) > along(&lying) + 0.3, "{}", along(&swept));
+}
+
+#[test]
+fn a_blast_blows_away_what_is_round_it() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(64);
+    descriptor.motion = ParticleMotion {
+        drag: 4.0,
+        spawn_half_extents: [1.0; 3],
+        ..Default::default()
+    };
+    descriptor.lifetime_seconds = [20.0, 20.0];
+    descriptor.acceleration = [0.0; 3];
+    (descriptor.velocity_min, descriptor.velocity_max) = ([0.0; 3], [0.0; 3]);
+    emit(&mut particles, descriptor).unwrap();
+    particles.advance(0.01, NO_ENTITIES);
+    let out = |of: &[Living]| of.iter().map(|of| of.position.length()).sum::<f32>() / 64.0;
+    let before = out(&particles.living(&gpu));
+    particles.air.stirrers = vec![FogStirrerDescriptor {
+        position: [0.0; 3],
+        velocity: [0.0; 3],
+        radius: 3.0,
+        push: 0.0,
+        clear: 0.0,
+        outward: 20.0,
+    }];
+    particles.advance(0.1, NO_ENTITIES);
+    particles.flush(&gpu);
+    particles.air.stirrers.clear();
+    particles.advance(0.5, NO_ENTITIES);
+    let after = particles.living(&gpu);
+    assert_eq!(after.len(), 64);
+    assert!(out(&after) > before + 1.0, "{before} to {}", out(&after));
 }
 
 #[test]

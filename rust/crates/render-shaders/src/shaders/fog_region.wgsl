@@ -208,6 +208,8 @@ fn cs_stir(@builtin(global_invocation_id) id: vec3<u32>) {
         let reach = 1.0 - smoothstep((REACH - 1.0) * radius, REACH * radius, distance);
         let weight = clamp(stirrer.velocity.w * reach * dt * STIR_RATE, 0.0, 1.0);
         flow = mix(flow, drag, weight);
+        let blown = current + offset / max(distance, 1e-3) * stirrer.extra.y * reach;
+        flow = mix(flow, blown, select(0.0, clamp(reach * dt * STIR_RATE, 0.0, 1.0), stirrer.extra.y > 0.0));
         let inside = 1.0 - smoothstep(0.75 * radius, radius, distance);
         density = density * (1.0 - clamp(stirrer.extra.x * inside * dt * CLEAR_RATE, 0.0, 1.0));
     }

@@ -101,6 +101,7 @@ fn stirrer(x: f32) -> RenderDiff {
             radius: 1.0,
             push: 0.8,
             clear: 1.0,
+            outward: 0.0,
         },
     })
 }

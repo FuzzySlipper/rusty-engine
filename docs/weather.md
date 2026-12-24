@@ -237,7 +237,7 @@ engine.CameraView.SetFogRegion(new(Id: 1, Center: new(0, 3, 0), HalfExtents: new
     Current: new(.35f, 0, 0), SettleSeconds: 3));
 // Each step a foe moves: where it is, how fast it goes, how big it is.
 engine.CameraView.SetFogStirrer(new(Id: 7, Position: foe, Velocity: foeVelocity, Radius: .7f,
-    Push: .8f, Clear: .7f));
+    Push: .8f, Clear: .7f, Outward: 0));
 engine.CameraView.RemoveFogStirrer(new(7));
 engine.CameraView.RemoveFogRegion(new(1));
 ```
@@ -252,15 +252,18 @@ engine.CameraView.RemoveFogRegion(new(1));
   does. Over `SettleSeconds` (above 0; about two thirds gone after that
   long) a disturbance settles: density refills to 1 and the flow returns
   to the current.
-- **A stirrer** (`SetFogStirrer`, by `Id`; the 32 lowest stir) is a
-  sphere of `Radius` metres at `Position` moving at `Velocity`, which the
-  product gives; it acts on every region it overlaps. `Push` (0 to 1)
-  drags the flow toward the flow round a moving sphere out to three radii:
-  forward ahead of it and behind it, backward at its sides, so the mist
-  parts ahead and swirls in behind. `Clear` (0 to 1) empties the mist
-  inside it. Inside it the flow is the current, so the hole it clears stays
-  where it was made, a wake trailing it that fills back in as it settles.
-  A still stirrer that clears is a clear pocket. A product moves its
+- **A stirrer** (`SetFogStirrer`, by `Id`; the 32 lowest stir) is a sphere of
+  `Radius` metres at `Position` moving at `Velocity`, which the product gives;
+  it acts on every region it overlaps. `Push` (0 to 1) drags the flow toward
+  the flow round a moving sphere out to three radii: forward ahead of it and
+  behind it, backward at its sides, so the mist parts ahead and swirls in
+  behind. `Clear` (0 to 1) empties the mist inside it. Inside it the flow is
+  the current, so the hole it clears stays where it was made, a wake trailing
+  it that fills back in as it settles. A still stirrer that clears is a clear
+  pocket. `Outward` blows what is near away from its middle, at so many metres
+  per second: a blast is a stirrer as wide as it, set for a tenth of a second.
+  Stirrers move [particles](csharp-lifecycle.md#particle-bursts) that have
+  drag, too. A product moves its
   stirrers each step its bodies move; an unchanged one is not sent again.
 - **The noise follows the flow.** Where a region's flow strays from its
   current (in a wake, around a body), its noise is carried along with it, so

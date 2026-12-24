@@ -17,7 +17,7 @@ use crate::timing::PassTimer;
 pub(super) const PARTICLE_BYTES: u64 = 80;
 const STEP_BYTES: u64 = 32;
 const LIST_BYTES: u64 = 64 + 5 * 16;
-const AIR_BYTES: u64 = 2 * 16 + 64 * 16;
+const AIR_BYTES: u64 = 2 * 16 + 96 * 16;
 /// The most views of the scene particles meet it by, and a view's bytes.
 const SURFACES: usize = 6;
 const SURFACE_BYTES: u64 = 2 * 64 + 2 * 16;
@@ -149,6 +149,7 @@ impl Air {
         for stirrer in stirrers {
             let ([x, y, z], [vx, vy, vz]) = (stirrer.position, stirrer.velocity);
             words.extend([x, y, z, stirrer.radius, vx, vy, vz, stirrer.push]);
+            words.extend([stirrer.outward, 0.0, 0.0, 0.0]);
         }
         words
     }

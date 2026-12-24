@@ -979,7 +979,8 @@ impl PartialEq for FogCells {
 /// to 1, is how strongly it drags the flow round it, so the mist parts
 /// ahead and swirls in behind; `clear`, from 0 to 1, how much it empties
 /// the mist inside it, leaving a wake that fills back in. A still stirrer
-/// that clears is a clear pocket.
+/// that clears is a clear pocket, and one with `outward` metres per second,
+/// for a moment, is a blast.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FogStirrerDescriptor {
@@ -989,6 +990,7 @@ pub struct FogStirrerDescriptor {
     pub radius: f32,
     pub push: f32,
     pub clear: f32,
+    pub outward: f32,
 }
 
 impl FogStirrerDescriptor {
@@ -1000,7 +1002,7 @@ impl FogStirrerDescriptor {
     pub fn check(&self) -> EnvironmentCheck {
         if !finite(&self.position)
             || !finite(&self.velocity)
-            || !finite(&[self.radius, self.push, self.clear])
+            || !finite(&[self.radius, self.push, self.clear, self.outward])
         {
             return Err("a fog stirrer's values must be finite");
         }

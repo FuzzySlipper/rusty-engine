@@ -116,7 +116,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         List<AppearanceFact> moved = [Fact(BodyId, bodyLook, body, new Vector3(2 * BodyRadius))];
         if (mode == "region")
         {
-            engine.CameraView.SetFogStirrer(new(BodyStirrerId, body, bodyVelocity, BodyRadius, BodyPush, BodyClear));
+            engine.CameraView.SetFogStirrer(new(BodyStirrerId, body, bodyVelocity, BodyRadius, BodyPush, BodyClear, 0));
             stirrerPublishes++;
         }
         for (int i = 0; i < drifters; i++)
@@ -125,7 +125,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             moved.Add(Fact(FirstDrifterId + (ulong)i, drifterLook, at, new Vector3(2 * DrifterRadius)));
             if (mode == "region")
             {
-                engine.CameraView.SetFogStirrer(new(BodyStirrerId + 1 + (uint)i, at, velocity, DrifterRadius, DrifterPush, DrifterClear));
+                engine.CameraView.SetFogStirrer(new(BodyStirrerId + 1 + (uint)i, at, velocity, DrifterRadius, DrifterPush, DrifterClear, 0));
                 stirrerPublishes++;
             }
         }
@@ -246,10 +246,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (hold && mode == "region")
         {
             bodyVelocity = Vector3.Zero;
-            engine.CameraView.SetFogStirrer(new(BodyStirrerId, body, bodyVelocity, BodyRadius, BodyPush, BodyClear));
+            engine.CameraView.SetFogStirrer(new(BodyStirrerId, body, bodyVelocity, BodyRadius, BodyPush, BodyClear, 0));
             for (int i = 0; i < drifters; i++)
             {
-                engine.CameraView.SetFogStirrer(new(BodyStirrerId + 1 + (uint)i, DrifterAt(i, time).At, Vector3.Zero, DrifterRadius, DrifterPush, DrifterClear));
+                engine.CameraView.SetFogStirrer(new(BodyStirrerId + 1 + (uint)i, DrifterAt(i, time).At, Vector3.Zero, DrifterRadius, DrifterPush, DrifterClear, 0));
             }
         }
         return Observe();

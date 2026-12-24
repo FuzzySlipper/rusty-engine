@@ -94,8 +94,9 @@ struct Air {
     // x: presentation time at the end of the last step; y: the stirrers.
     time: vec4<f32>,
     // Each a body in the air: xyz: its middle, w: its radius; xyz: its
-    // velocity, w: how strongly it drags the air along.
-    stirrers: array<vec4<f32>, 64>,
+    // velocity, w: how strongly it drags the air along; x: how fast it blows
+    // the air away from its middle.
+    stirrers: array<vec4<f32>, 96>,
 };
 
 @group(0) @binding(17) var<uniform> air: Air;
@@ -108,14 +109,15 @@ const WIND_SPEED: f32 = 3.0;
 fn stirred(position: vec3<f32>) -> vec3<f32> {
     var flow = vec3<f32>(0.0);
     for (var index = 0u; index < u32(air.time.y); index += 1u) {
-        let body = air.stirrers[index * 2u];
-        let going = air.stirrers[index * 2u + 1u];
+        let body = air.stirrers[index * 3u];
+        let going = air.stirrers[index * 3u + 1u];
         let away = position - body.xyz;
         let far = length(away);
-        let share = going.w * (1.0 - smoothstep(1.0, 2.0, far / max(body.w, 1e-3)));
-        if share > 0.0 {
+        let blast = air.stirrers[index * 3u + 2u].x;
+        let near = 1.0 - smoothstep(1.0, 2.0, far / max(body.w, 1e-3));
+        if near > 0.0 {
             let aside = away / max(far, 1e-4);
-            flow += share * (going.xyz + 0.6 * length(going.xyz) * aside);
+            flow += near * (going.w * (going.xyz + 0.6 * length(going.xyz) * aside) + blast * aside);
         }
     }
     return flow;

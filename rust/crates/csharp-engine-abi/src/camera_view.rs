@@ -828,7 +828,10 @@ pub struct NativeFogRegionRemoval {
 /// `position`, moving at `velocity` metres per second. `push` (0 to 1,
 /// clamped) drags the flow along and around it, so the mist parts ahead and
 /// swirls into its wake; `clear` (0 to 1, clamped) empties the mist inside
-/// it. A product moves it each step its body moves. At most 32 stirrers.
+/// it. `outward` blows the mist, the smoke and the particles near it away
+/// from its middle at so many metres per second (0: not at all): a blast is
+/// a stirrer as wide as it, left there for a tenth of a second. A product
+/// moves it each step its body moves. At most 32 stirrers.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeFogStirrerRequest {
@@ -838,6 +841,7 @@ pub struct NativeFogStirrerRequest {
     pub radius: f32,
     pub push: f32,
     pub clear: f32,
+    pub outward: f32,
 }
 
 /// Removes fog stirrer `id`; removing one not placed does nothing.
