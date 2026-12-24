@@ -152,7 +152,45 @@ mod platform {
     }
 }
 
-#[cfg(all(not(windows), any(target_env = "ohos", not(feature = "use-jemalloc"))))]
+#[cfg(all(
+    target_os = "linux",
+    not(target_env = "ohos"),
+    not(feature = "use-jemalloc")
+))]
+mod platform {
+    use std::os::raw::c_void;
+
+    pub use mimalloc::MiMalloc as Allocator;
+
+    /// Get the size of a heap block.
+    ///
+    /// # Safety
+    ///
+    /// Passing a non-heap allocated pointer to this function results in undefined behavior.
+    pub unsafe extern "C" fn usable_size(ptr: *const c_void) -> usize {
+        let size = unsafe { libmimalloc_sys::mi_usable_size(ptr) };
+        #[cfg(feature = "allocation-tracking")]
+        crate::ALLOC.note_allocation(ptr, size);
+        size
+    }
+
+    /// Memory allocation APIs compatible with libc
+    pub mod libc_compat {
+        pub use libmimalloc_sys::{mi_free as free, mi_malloc as malloc, mi_realloc as realloc};
+    }
+
+    pub fn heap_reports() -> Vec<crate::HeapReport> {
+        Vec::new()
+    }
+}
+
+#[cfg(all(
+    not(windows),
+    any(
+        target_env = "ohos",
+        all(not(target_os = "linux"), not(feature = "use-jemalloc"))
+    )
+))]
 mod platform {
     pub use std::alloc::System as Allocator;
     use std::os::raw::c_void;

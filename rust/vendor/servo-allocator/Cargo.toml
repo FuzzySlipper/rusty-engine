@@ -70,6 +70,13 @@ optional = true
 [target.'cfg(target_env = "ohos")'.dependencies.libc]
 version = "0.2"
 
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies.libmimalloc-sys]
+version = "0.1.49"
+features = ["extended"]
+
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies.mimalloc]
+version = "0.1.52"
+
 [target."cfg(windows)".dependencies.windows-sys]
 version = "0.61"
 features = ["Win32_System_Memory"]

@@ -172,3 +172,12 @@ recipe does not capture kernel stacks or off-CPU wait stacks.
 (`dotnet-trace collect-linux`) is an alternative where its tracefs access and
 other platform requirements are met, not a dependency of this workflow.
 NativeAOT remains a separate native-debugging lane.
+
+## Heap by call site on Linux
+
+The host's Rust code allocates from mimalloc. A profiler that stands in for
+`malloc` (heaptrack, or jemalloc preloaded with `MALLOC_CONF=prof:true`)
+therefore sees only what C and C++ code allocates. To see the Engine's memory
+too, build a host without the `#[global_allocator]` in
+`rust/crates/csharp-product-runtime/src/main.rs`. The managed heap is
+`dotnet-gcdump`'s to show.

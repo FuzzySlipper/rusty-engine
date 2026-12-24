@@ -49,6 +49,14 @@ pub(crate) const RELOAD_CONTENT_COMMAND: &str = "reload-content";
 pub(crate) const PRODUCT_STOPPED_EXIT_CODE: u8 = 79;
 use product_bundle::{ProductBundle, WindowUi};
 
+/// glibc's malloc keeps what a large scene frees in the arenas of the threads
+/// that built it, so the process grew with each scene shown. mimalloc gives it
+/// back. A program can name only one allocator, and Servo's crate names one:
+/// in a build with Servo, `rust/vendor/servo-allocator` names this same one.
+#[cfg(all(target_os = "linux", not(feature = "servo")))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 static NEXT_DIRECT_RUNTIME_INSTANCE_ID: AtomicU64 = AtomicU64::new(0);
 
 const PHYSICAL_MAPPING_USAGE: &str = "--physical-mapping <mapping-id>=<intent-id>:<trigger>\n\

@@ -53,6 +53,10 @@ dlss = ["render-wgpu/dlss"]
 signal-hook = "0.4"
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Without huge pages, whose unused parts would stay with the process.
+mimalloc = { version = "0.1", features = ["no_thp"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
 
