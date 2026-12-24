@@ -37,6 +37,9 @@
     <None Include="PACKAGE_README.md" Pack="true" PackagePath="PACKAGE_README.md" />
     <None Include="$(RustyEngineProductGeneratorPath)" Pack="true" PackagePath="buildTransitive/analyzers" Visible="false" />
     <None Include="$(RustyEnginePackageMetadataDir)/Rusty.Engine.props" Pack="true" PackagePath="buildTransitive" />
+    <!-- What CoreCLR runs (scripts/pack-csharp-sdk.sh); lib/ keeps the plain
+         assembly for compilers, NativeAOT and the browser build. -->
+    <None Condition="'$(RustyEnginePrecompiledDir)' != ''" Include="$(RustyEnginePrecompiledDir)/**/Rusty.Engine.dll" Pack="true" PackagePath="buildTransitive/coreclr" Visible="false" />
     <None Include="buildTransitive/Rusty.Engine.targets" Pack="true" PackagePath="buildTransitive" />
     <None Include="buildTransitive/Rusty.Engine.NativeAotRestore.props" Pack="true" PackagePath="buildTransitive" />
     <None Include="buildTransitive/rusty-engine-product-ui.d.ts" Pack="true" PackagePath="buildTransitive" />

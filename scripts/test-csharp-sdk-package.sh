@@ -518,6 +518,10 @@ fi
     echo "test-csharp-sdk-package: CoreCLR staging did not retain its managed dependency closure." >&2
     exit 1
 }
+# CoreCLR runs the SDK precompiled for the machine, not the plain assembly the
+# product compiles against.
+cmp "$consumer_packages/rusty.engine/$package_version/buildTransitive/coreclr/linux-x64/Rusty.Engine.dll" \
+    "$staged_product_directory/coreclr/Rusty.Engine.dll"
 [[ -f "$staged_product_directory/ui/main.js" && -f "$staged_product_directory/content/trial.txt" && -f "$staged_product_directory/content/mixed/texture.png" && -f "$staged_product_directory/content/mixed/character.glb" && -f "$staged_product_directory/content/mixed/clip-pack.glb" && -f "$staged_product_directory/content/mixed/NotoSans-Regular.woff2" && -f "$staged_product_directory/content/mixed/tone.wav" ]] || {
     echo "test-csharp-sdk-package: Product UI/content were not staged." >&2
     exit 1

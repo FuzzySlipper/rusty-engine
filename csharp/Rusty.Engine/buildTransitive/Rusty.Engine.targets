@@ -281,6 +281,15 @@
     </ItemGroup>
     <Copy SourceFiles="@(_RustyEngineCoreClrOutputFiles)"
           DestinationFiles="@(_RustyEngineCoreClrOutputFiles->'$(RustyEngineStagedProductDirectory)/coreclr/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <!-- The SDK's assembly precompiled for this machine, where the package has
+         it, so the first use of a service does not compile it within an update.
+         It takes the place of the plain one, which has the same IL. -->
+    <PropertyGroup>
+      <_RustyEnginePrecompiledAssembly>$(MSBuildThisFileDirectory)coreclr/$(NETCoreSdkPortableRuntimeIdentifier)/Rusty.Engine.dll</_RustyEnginePrecompiledAssembly>
+    </PropertyGroup>
+    <Copy Condition="'$(RustyEngineUseSourceDevelopment)' != 'true' and Exists('$(_RustyEnginePrecompiledAssembly)')"
+          SourceFiles="$(_RustyEnginePrecompiledAssembly)"
+          DestinationFolder="$(RustyEngineStagedProductDirectory)/coreclr" />
     <PropertyGroup>
       <_RustyEngineManifestCoreClr>,&quot;coreclr&quot;:{&quot;assembly&quot;:&quot;coreclr/$(TargetFileName)&quot;,&quot;runtimeconfig&quot;:&quot;coreclr/$(TargetName).runtimeconfig.json&quot;}</_RustyEngineManifestCoreClr>
     </PropertyGroup>

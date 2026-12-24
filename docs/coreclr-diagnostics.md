@@ -35,6 +35,22 @@ is normally `${TMPDIR:-/tmp}/dotnet-diagnostic-PID-STARTTIME-socket` on Linux.
 A missing socket can mean startup is incomplete, another user owns the process,
 or diagnostics were disabled with `DOTNET_EnableDiagnostics=0`.
 
+## What is compiled while the game runs
+
+Under CoreCLR a method is compiled when it is first called, within the update
+that calls it. `Rusty.Engine.dll` is staged precompiled for Linux and Windows on
+x64, so the first use of an Engine service costs little of that; methods called
+often are still compiled again, better, on a thread of their own. The product's
+own methods, and .NET's generic types over its value types or the Engine's, are
+compiled at first use: a system that first runs in the middle of a fight can run
+once, on nothing, while the level loads. To list what was compiled, and when:
+
+```bash
+DOTNET_JitStdOutFile=/tmp/compiled.txt DOTNET_JitDisasmSummary=1 rusty dev
+```
+
+NativeAOT compiles nothing while it runs.
+
 ## Capture managed work and allocation
 
 Install the ordinary Microsoft tools where convenient; no product changes are

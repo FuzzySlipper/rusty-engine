@@ -36,6 +36,10 @@ trap 'rm -rf -- "$work_dir"' EXIT
 generated_dir="$work_dir/generated"
 generated_inputs_dir="$generated_dir/GeneratedInputs"
 package_metadata_dir="$work_dir/package-metadata"
+precompiled_dir="$work_dir/precompiled"
+# The platforms CoreCLR gets a precompiled Rusty.Engine.dll for: those pairs
+# are published for.
+precompiled_for="linux-x64 win-x64"
 product_generator_build_dir="$work_dir/product-generator"
 product_generator_output_dir="$product_generator_build_dir/bin"
 product_generator_intermediate_dir="$product_generator_build_dir/obj"
@@ -46,7 +50,9 @@ product_generator_path="$product_generator_output_dir/Rusty.Engine.ProductGenera
 # CI step; later build/pack operations deliberately reuse these restores.
 dotnet restore "$repo_root/csharp/Rusty.Engine.BindingGenerator/Rusty.Engine.BindingGenerator.csproj"
 dotnet restore "$repo_root/csharp/Rusty.Engine.ProductGenerator/Rusty.Engine.ProductGenerator.csproj"
-dotnet restore "$repo_root/csharp/Rusty.Engine/Rusty.Engine.csproj"
+dotnet restore "$repo_root/csharp/Rusty.Engine/Rusty.Engine.csproj" \
+    -p:PublishReadyToRun=true \
+    "-p:RuntimeIdentifiers=\"${precompiled_for// /;}\""
 
 dotnet build "$repo_root/csharp/Rusty.Engine.BindingGenerator/Rusty.Engine.BindingGenerator.csproj" --no-restore
 "$repo_root/scripts/generate-csharp-native-bindings.sh" "$generated_dir" "$generated_inputs_dir"
@@ -80,12 +86,24 @@ sed \
     "$repo_root/csharp/Rusty.Engine/buildTransitive/Rusty.Engine.props.in" \
     > "$package_metadata_dir/Rusty.Engine.props"
 
+generated_inputs=(
+    -p:RustyEngineGeneratedBindingsDir="$generated_dir"
+    -p:RustyEngineGeneratedInputsDir="$generated_inputs_dir"
+    -p:RustyEngineGenerateBindings=false
+)
+for platform in $precompiled_for; do
+    dotnet publish "$repo_root/csharp/Rusty.Engine/Rusty.Engine.csproj" --no-restore --configuration Release \
+        --runtime "$platform" --self-contained false --output "$precompiled_dir/$platform" \
+        -p:PublishReadyToRun=true \
+        "${generated_inputs[@]}"
+done
+
 mkdir -p "$feed_dir"
 dotnet pack "$repo_root/csharp/Rusty.Engine/Rusty.Engine.csproj" --no-restore --configuration Release \
     -p:PackageVersion="$package_version" \
     -p:PackageOutputPath="$feed_dir" \
-    -p:RustyEngineGeneratedBindingsDir="$generated_dir" \
-    -p:RustyEngineGeneratedInputsDir="$generated_inputs_dir" \
+    -p:RustyEnginePrecompiledDir="$precompiled_dir" \
+    "${generated_inputs[@]}" \
     -p:RustyEnginePackageMetadataDir="$package_metadata_dir" \
     -p:RustyEnginePackageAbiIdentity="$sdk_identity" \
     -p:RustyEngineProductGeneratorPath="$product_generator_path" \
@@ -93,8 +111,7 @@ dotnet pack "$repo_root/csharp/Rusty.Engine/Rusty.Engine.csproj" --no-restore --
     -p:RepositoryType=git \
     -p:RepositoryUrl="$repository_url" \
     -p:RepositoryCommit="$repository_commit" \
-    -p:PublishRepositoryUrl=true \
-    -p:RustyEngineGenerateBindings=false
+    -p:PublishRepositoryUrl=true
 
 if [[ ! -f "$package_path" ]]; then
     echo "pack-csharp-sdk: expected package was not produced: $package_path" >&2
