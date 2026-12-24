@@ -4,8 +4,8 @@ using Rusty.Engine;
 
 namespace CsharpCubeLook;
 
-/// <summary>What one shot did.</summary>
-internal readonly record struct Damage(int Gone, int Pieces, int Dust, double Milliseconds);
+/// <summary>What one shot did, the milliseconds it took, and how many of those went into looking for what it left loose.</summary>
+internal readonly record struct Damage(int Gone, int Pieces, int Dust, double Milliseconds, double Looking);
 
 /// <summary>
 /// A scene's cubes in the Engine: drawn, solid, and breakable. The product says which cubes a hit takes and
@@ -18,7 +18,7 @@ internal sealed class CubeWorld : IDisposable
     private const float CornerShade = 0.42f, Gravity = -9.81f, Density = 1900, Reach = 120;
     private const int ChunksAtOnce = 128;
     /// <summary>A lump of more cubes than this counts as part of the building.</summary>
-    private const int HeldFrom = 60_000;
+    private const int HeldFrom = 300_000;
     private const int DustBelow = 14;
     private const uint RubbleBelow = 10;
     private const float Push = 5;
@@ -164,7 +164,9 @@ internal sealed class CubeWorld : IDisposable
         }
         if (gone.Count == 0) return default;
         dust.Burst(at, -forward, stuff, radius * Size);
+        long started = Stopwatch.GetTimestamp();
         List<List<VoxelAddress>> lumps = Loosened(gone);
+        double looking = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         foreach (List<VoxelAddress> small in lumps.Where(lump => lump.Count < DustBelow)) gone.AddRange(small);
         engine.Voxel.ApplyEdits(new(session, gone.Select(cube => new VoxelEdit(VoxelEditKind.Clear, cube, 0)).ToArray()));
         int fallen = 0;
@@ -180,7 +182,7 @@ internal sealed class CubeWorld : IDisposable
         }
         engine.Dynamics.BindWorldCollision(new(world, session));
         engine.VoxelScenePresentation.RefreshScene(presentation);
-        return new(gone.Count, fallen, lumps.Count - fallen, 0);
+        return new(gone.Count, fallen, lumps.Count - fallen, 0, looking);
     }
 
     public string Describe()
@@ -222,38 +224,45 @@ internal sealed class CubeWorld : IDisposable
         }
         if (!cut.After.Present && pieces.Remove(hit.VoxelBody.Value, out (VoxelBody Body, DynamicsBody Moving) lostPiece)) lostPiece.Body.Dispose();
         else if (pieces.TryGetValue(hit.VoxelBody.Value, out (VoxelBody Body, DynamicsBody Moving) left)) Shove(left.Body, left.Moving, hit.Point, forward);
-        return new((int)cut.DestroyedCount, cut.Pieces.Length, cut.Rubble.Length, 0);
+        return new((int)cut.DestroyedCount, cut.Pieces.Length, cut.Rubble.Length, 0, 0);
     }
 
     /// <summary>The lumps next to what is gone that no longer reach the ground, taken out of the field.</summary>
     private List<List<VoxelAddress>> Loosened(List<VoxelAddress> gone)
     {
-        HashSet<(int, int, int)> stands = [], falls = [];
+        CubeSet looked = new(), stands = new();
         List<List<VoxelAddress>> lumps = [];
+        List<(int X, int Y, int Z)> lump = [];
         Stack<(int X, int Y, int Z)> ahead = [];
         foreach (VoxelAddress hole in gone)
         foreach ((int dx, int dy, int dz) in Sides)
         {
             (int X, int Y, int Z) start = ((int)hole.X + dx, (int)hole.Y + dy, (int)hole.Z + dz);
-            if (!cubes.Solid(start.X, start.Y, start.Z) || stands.Contains(start) || falls.Contains(start)) continue;
-            HashSet<(int, int, int)> seen = [start];
+            if (!cubes.Solid(start.X, start.Y, start.Z) || !looked.Add(start.X, start.Y, start.Z)) continue;
+            lump.Clear();
             ahead.Clear();
+            lump.Add(start);
             ahead.Push(start);
             bool held = false;
             while (!held && ahead.TryPop(out (int X, int Y, int Z) cube))
             {
-                held = cube.Y < foundation || seen.Count > HeldFrom;
+                held = cube.Y < foundation || lump.Count > HeldFrom;
                 // Down last, so it is looked at first: what stands is found to stand soon.
                 for (int side = Sides.Length - 1; side >= 0 && !held; side--)
                 {
                     (int X, int Y, int Z) next = (cube.X + Sides[side].X, cube.Y + Sides[side].Y, cube.Z + Sides[side].Z);
                     if (!cubes.Solid(next.X, next.Y, next.Z)) continue;
-                    held = stands.Contains(next);
-                    if (seen.Add(next)) ahead.Push(next);
+                    // One looked at before belongs to this lump, or to one that stands: a lump that falls was looked at to its end.
+                    if (looked.Add(next.X, next.Y, next.Z))
+                    {
+                        lump.Add(next);
+                        ahead.Push(next);
+                    }
+                    else held = stands.Contains(next.X, next.Y, next.Z);
                 }
             }
-            (held ? stands : falls).UnionWith(seen);
-            if (!held) lumps.Add([.. seen.Select(cube => new VoxelAddress(cube.Item1, cube.Item2, cube.Item3))]);
+            if (held) foreach ((int x, int y, int z) in lump) stands.Add(x, y, z);
+            else lumps.Add([.. lump.Select(cube => new VoxelAddress(cube.X, cube.Y, cube.Z))]);
         }
         foreach (VoxelAddress cube in lumps.SelectMany(lump => lump)) cubes[(int)cube.X, (int)cube.Y, (int)cube.Z] = 0;
         return lumps;

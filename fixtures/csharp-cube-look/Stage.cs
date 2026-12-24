@@ -24,6 +24,8 @@ internal abstract class Stage : IDisposable
 
     public abstract string Name { get; }
     public abstract IReadOnlyList<View> Views { get; }
+    /// <summary>The walk round it, from the first view's place.</summary>
+    public abstract IReadOnlyList<Leg> Round { get; }
     public CubeWorld World { get; protected init; } = null!;
     /// <summary>What working the cubes out took, before the Engine had any of them.</summary>
     public double BuildMilliseconds { get; private set; }
@@ -144,6 +146,24 @@ internal sealed class HallStage : Stage
         new("floor", new(14.2f, 1.7f, 22.6f), 62, -32, 60),
     ];
 
+    public override IReadOnlyList<Leg> Round { get; } =
+    [
+        new(17.5f, 22.9f, new(17.5f, 1.1f, 18)),
+        new(20.6f, 21.9f, new(19.6f, 1.5f, 19.6f)),
+        new(20.9f, 21.6f, new(16.0f, 1.3f, 19.9f), "blast", 1.0f),
+        new(20.4f, 21.8f, new(16.0f, 1.2f, 19.9f), "blast", 1.2f),
+        new(17.7f, 21.2f, new(21.6f, 1.5f, 18.4f)),
+        new(17.8f, 18.7f, new(22.0f, 1.6f, 18.6f), "round", 0.9f),
+        new(17.8f, 18.7f, new(22.0f, 1.9f, 18.9f), "round", 0.25f),
+        new(17.8f, 18.7f, new(22.0f, 1.4f, 18.9f), "round", 0.25f),
+        new(17.8f, 18.7f, new(21.4f, 3.4f, 20.6f), "blast", 1.0f),
+        new(17.7f, 18.6f, new(14.0f, 0.5f, 18.6f), "blast", 1.3f),
+        new(17.4f, 21.2f, new(14.4f, 1.4f, 22)),
+        new(14.2f, 21.6f, new(19.5f, 1.4f, 23.4f)),
+        new(14.8f, 21.6f, new(19.2f, 1.6f, 23.5f), "blast", 1.0f),
+        new(12.4f, 21.5f, new(8, 1.5f, 21.5f), "", 0.8f),
+    ];
+
     /// <summary>What has come off, lying as it fell.</summary>
     private void Debris()
     {
@@ -193,6 +213,21 @@ internal sealed class CaveStage : Stage
         new("sand", new(22.5f, 3.2f, 31.0f), 2, 6, 65),
         new("left", new(25.5f, 5.0f, 29.5f), -52, 2, 62),
         new("out", new(19.5f, 5.5f, 9.0f), 14, -3, 60),
+    ];
+
+    public override IReadOnlyList<Leg> Round { get; } =
+    [
+        new(18.6f, 31.0f, new(21, 4, 20)),
+        new(18.6f, 25.6f, new(24, 4, 14)),
+        new(19.6f, 21.0f, new(23.6f, 3.4f, 15.0f)),
+        new(20.4f, 19.6f, new(23.6f, 4.4f, 15.0f), "blast", 1.0f),
+        new(20.4f, 19.6f, new(23.6f, 4.1f, 15.0f), "blast", 1.0f),
+        new(21.4f, 17.8f, new(24, 4, 6), "", 1.0f),
+        new(22.8f, 12.6f, new(24.2f, 9, 4.4f)),
+        new(22.8f, 12.4f, new(24.2f, 10.2f, 4.4f), "blast", 1.0f),
+        new(22.8f, 12.4f, new(24.2f, 9.8f, 4.4f), "blast", 1.0f),
+        new(22.8f, 12.4f, new(24.4f, 5, 4.4f), "", 2.2f),
+        new(24.6f, 9.6f, new(32, 7, -20), "", 2.0f),
     ];
 }
 
@@ -244,6 +279,26 @@ internal sealed class CottageStage : Stage
         new("inside", new(21.6f, 3.2f, 22.4f), 72, -6, 72),
     ];
 
+    public override IReadOnlyList<Leg> Round { get; } =
+    [
+        new(26.0f, 37.6f, new(23.5f, 5, 24)),
+        new(25.4f, 33.0f, new(31.4f, 3.2f, 27.6f)),
+        new(26.2f, 31.0f, new(30.72f, 3.3f, 27.6f), "blast", 1.0f),
+        new(26.2f, 31.0f, new(32.1f, 3.3f, 27.6f), "blast", 1.0f),
+        new(26.0f, 31.0f, new(31.4f, 2.6f, 27.6f), "", 1.4f),
+        new(23.2f, 30.0f, new(15.6f, 2.2f, 27.4f)),
+        new(21.6f, 29.4f, new(15.6f, 2.1f, 27.4f), "round", 1.0f),
+        new(21.6f, 29.4f, new(14.2f, 2.1f, 27.4f), "round", 0.4f),
+        new(23.6f, 26.4f, new(23.2f, 3, 20)),
+        new(23.1f, 23.6f, new(20.5f, 2.6f, 20)),
+        new(21.4f, 20.9f, new(26.1f, 2.6f, 20.1f), "", 1.8f),
+        new(23.2f, 24.0f, new(24, 3, 34)),
+        new(24.6f, 28.0f, new(27, 6, 36)),
+        new(28.0f, 33.4f, new(27.5f, 12.0f, 20.5f), "blast", 1.2f),
+        new(28.0f, 33.4f, new(27.5f, 12.0f, 20.4f), "blast", 0.7f),
+        new(27.4f, 35.4f, new(26.6f, 8, 22), "", 3),
+    ];
+
     public override void Step(float seconds)
     {
         base.Step(seconds);
@@ -252,7 +307,8 @@ internal sealed class CottageStage : Stage
         {
             SignalId = "cube-look.smoke",
             Visible = true,
-            Anchor = new() { Kind = PresentationAnchorKind.World, Position = chimney },
+            // From the top of what is left of it.
+            Anchor = new() { Kind = PresentationAnchorKind.World, Position = chimney with { Y = World.GroundUnder(chimney, 0.2f) } },
             Visual = PresentationParticleVisual.Cube,
             SizeMode = PresentationParticleSizeMode.World,
             BurstCount = 1,

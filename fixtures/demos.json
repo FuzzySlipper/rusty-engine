@@ -361,6 +361,200 @@
       ]
     },
     {
+      "name": "cubes",
+      "shows": "places whose details are small cubes on textured surfaces: a foundry hall, a cave of pillars, a cottage in the woods; shot at",
+      "project": "fixtures/csharp-cube-look/CsharpCubeLook.csproj",
+      "plays": [
+        {
+          "name": "hall",
+          "setup": [
+            "cubes.scene hall",
+            "cubes.round"
+          ],
+          "frameMs": 50,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "in",
+              "at": 1.5
+            },
+            {
+              "name": "blast",
+              "at": 4.5
+            },
+            {
+              "name": "shot-through",
+              "at": 11.5
+            },
+            {
+              "name": "beyond",
+              "at": 17.5
+            }
+          ]
+        },
+        {
+          "name": "cave",
+          "setup": [
+            "cubes.scene cave",
+            "cubes.round"
+          ],
+          "frameMs": 50,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "sand",
+              "at": 2.5
+            },
+            {
+              "name": "under-pillars",
+              "at": 6.5
+            },
+            {
+              "name": "spire-falls",
+              "at": 9.2
+            },
+            {
+              "name": "valley",
+              "at": 15
+            },
+            {
+              "name": "rock-falls",
+              "at": 18
+            },
+            {
+              "name": "out",
+              "at": 24
+            }
+          ]
+        },
+        {
+          "name": "cottage",
+          "setup": [
+            "cubes.scene cottage",
+            "cubes.round"
+          ],
+          "frameMs": 50,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "path",
+              "at": 2
+            },
+            {
+              "name": "well",
+              "at": 8.5
+            },
+            {
+              "name": "garden",
+              "at": 13
+            },
+            {
+              "name": "hearth",
+              "at": 19
+            },
+            {
+              "name": "chimney-falls",
+              "at": 29.5
+            },
+            {
+              "name": "whole",
+              "at": 33
+            }
+          ]
+        },
+        {
+          "name": "visits",
+          "setup": [
+            "cubes.scene cave"
+          ],
+          "frameMs": 100,
+          "settle": 1,
+          "cues": [
+            {
+              "at": 2,
+              "say": [
+                "cubes.scene hall"
+              ]
+            },
+            {
+              "at": 3,
+              "say": [
+                "cubes.scene cave"
+              ]
+            },
+            {
+              "at": 5,
+              "say": [
+                "cubes.scene hall"
+              ]
+            },
+            {
+              "at": 6,
+              "say": [
+                "cubes.scene cave"
+              ]
+            },
+            {
+              "at": 8,
+              "say": [
+                "cubes.scene hall"
+              ]
+            },
+            {
+              "at": 9,
+              "say": [
+                "cubes.scene cave"
+              ]
+            },
+            {
+              "at": 11,
+              "say": [
+                "cubes.scene hall"
+              ]
+            },
+            {
+              "at": 12,
+              "say": [
+                "cubes.scene cave"
+              ]
+            },
+            {
+              "at": 14,
+              "say": [
+                "cubes.scene hall"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "visit-1",
+              "at": 2
+            },
+            {
+              "name": "visit-2",
+              "at": 5
+            },
+            {
+              "name": "visit-3",
+              "at": 8
+            },
+            {
+              "name": "visit-4",
+              "at": 11
+            },
+            {
+              "name": "visit-5",
+              "at": 14
+            },
+            {
+              "name": "left",
+              "at": 16
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "smoke",
       "shows": "smoke and heat in a house: a fire fills a room, a door, shot walls and a vent let it out",
       "project": "fixtures/csharp-smoke-house/CsharpSmokeHouse.csproj",

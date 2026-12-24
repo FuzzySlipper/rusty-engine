@@ -284,24 +284,30 @@ internal sealed class House(Cubes cubes, int originX, int floor, int originZ)
 
     private void Chimney()
     {
+        const int top = 192, roof = 150;
         int z0 = -Deep / 2 - 14;
-        for (int y = -8; y < 192; y++)
+        for (int y = -8; y < top; y++)
         {
-            int inset = y < 40 ? 0 : y < 52 ? (y - 40) / 3 : 4;
+            // It draws in above the hearth, and once more over the roof.
+            int inset = y < 40 ? 0 : y < 52 ? (y - 40) / 3 : y < roof ? 4 : Math.Min(7, 4 + (y - roof) / 2);
+            int near = Wide - 2 + Math.Max(0, inset - 4);
             for (int z = z0 + inset; z < z0 + 28 - inset; z++)
-            for (int x = Wide - 2; x < Wide + 15 - inset / 2; x++)
+            for (int x = near; x < Wide + 15 - inset / 2; x++)
             {
-                bool face = z == z0 + inset || z == z0 + 27 - inset || x == Wide + 14 - inset / 2;
+                bool face = z == z0 + inset || z == z0 + 27 - inset || x == near || x == Wide + 14 - inset / 2;
                 bool joint = y % 6 == 0 || (x + z + y / 6 * 5) % 11 == 0;
                 if (face && joint) this[x, y, z] = 0;
                 else this[x, y, z] = (ushort)(joint ? Stuff.Mortar : Stuff.Brick);
             }
         }
-        for (int step = 0; step < 3; step++) Box(Wide - 3 - step, 186 + step * 2, z0 + 3 - step, 17 + step * 2, 2, 22 + step * 2, Stuff.BrickWorn);
+        for (int step = 0; step < 3; step++) Box(Wide - 1 - step, top - 6 + step * 2, z0 + 5 - step, 15 + step * 2, 2, 18 + step * 2, Stuff.BrickWorn);
+        // The flue, black with soot, and two pots on it.
+        Box(Wide + 3, 56, z0 + 9, 7, top - 58, 10, Stuff.Dark);
+        Box(Wide + 4, 57, z0 + 10, 5, top - 59, 8, Stuff.Air);
         foreach (int z in (int[])[z0 + 6, z0 + 16])
         {
-            Box(Wide + 2, 192, z, 6, 9, 6, Stuff.Shingle);
-            Box(Wide + 3, 194, z + 1, 4, 8, 4, Stuff.Air);
+            Box(Wide + 4, top, z, 6, 9, 6, Stuff.Shingle);
+            Box(Wide + 5, top - 2, z + 1, 4, 12, 4, Stuff.Air);
         }
     }
 

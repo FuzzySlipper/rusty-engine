@@ -16,6 +16,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const double WalkerFieldOfView = 70, Near = 0.05, Far = 600;
     private const float ShotRadius = 3.2f, ShotPower = 3, BlastRadius = 11, BlastPower = 6;
     private const uint ShotEvery = 7, BlastEvery = 40;
+    /// <summary>Updates between saying that a scene is built anew and doing it: enough for the word to reach the screen.</summary>
+    private const int UpdatesToSay = 8;
     /// <summary>Whoever is lower than this has walked off the scene's edge.</summary>
     private const float Lost = -8;
 
@@ -33,7 +35,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private LookState aim;
     private Relief relief = Relief.Rich;
     private View? view;
+    private Round? round;
     private uint step, readyAt;
+    private (string Said, Action Build, int Updates)? wanted;
 
     public Product(ProductCreateContext context)
     {
@@ -62,6 +66,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         FpsInputFrame frame = input.Consume(update.Input, (float)update.Facts.HostElapsedSeconds);
         aim = input.IntegrateLook(aim, frame).After;
         Choose();
+        // Building takes seconds, and nothing is shown meanwhile: the word about it goes out first.
+        if (wanted is { } next && (wanted = next with { Updates = next.Updates - 1 }).Value.Updates == 0)
+        {
+            next.Build();
+            wanted = null;
+        }
         for (uint index = 0; index < update.Facts.AdmittedStepCount; index++) Step((float)update.Facts.FixedDeltaSeconds, frame, index == 0);
         Publish();
         return ProductUpdateResult.None;
@@ -80,7 +90,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         stage.Dispose();
         (stage, walker) = Raise(name);
-        view = null;
+        (view, round) = (null, null);
         return Report();
     }
 
@@ -111,6 +121,15 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return $"{walker.Eye}";
     }
 
+    [DebugCommand("cubes.round", Description = "Walks round the scene from where one comes in, shooting on the way; the same every time.")]
+    public string GoRound()
+    {
+        View first = stage.Views[0];
+        Place(first.Eye.X, first.Eye.Y, first.Eye.Z, first.Yaw, first.Pitch);
+        round = new(stage.Round);
+        return $"{stage.Round.Count} legs";
+    }
+
     [DebugCommand("cubes.fire", Description = "Fires from where the scene is seen: round or blast.")]
     public string Fire(string kind)
     {
@@ -127,9 +146,16 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return flies ? "flies" : "walks";
     }
 
-    [DebugCommand("cubes.report", Description = "Read-only: the scene, its cubes and what loading them took.")]
+    [DebugCommand("cubes.hidden", Description = "Draws what other cubes hide too (true), or leaves it out as at the start (false), to compare their costs.")]
+    internal string Hidden(bool drawn)
+    {
+        engine.RendererSettings.Set(engine.RendererSettings.Read().Requested with { OcclusionCulling = !drawn });
+        return drawn ? "hidden parts drawn too" : "hidden parts left out";
+    }
+
+    [DebugCommand("cubes.report", Description = "Read-only: the scene, its cubes, what loading them took and where the walker's eye is.")]
     public string Report() => FormattableString.Invariant(
-        $"{stage.Name}{(stage is HallStage hall ? $" {hall.Relief}" : "")}: worked out in {stage.BuildMilliseconds:0} ms; {stage.World.Describe()}");
+        $"{stage.Name}{(stage is HallStage hall ? $" {hall.Relief}" : "")}: worked out in {stage.BuildMilliseconds:0} ms; {stage.World.Describe()}; {(round is null ? "" : "on the round, ")}eye at {walker.Eye:0.00}");
 
     [DebugCommand("cubes.faces", Description = "Read-only: the open sides of cubes in each part of the scene.")]
     public string Faces() => stage.Faces();
@@ -158,12 +184,21 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void Choose()
     {
         PhysicalInputState keys = input.Physical;
-        if (keys.Pressed(KeyboardControl.Digit1)) Scene("hall");
-        if (keys.Pressed(KeyboardControl.Digit2)) Scene("cave");
-        if (keys.Pressed(KeyboardControl.Digit3)) Scene("cottage");
-        if (keys.Pressed(KeyboardControl.KeyT) && stage is HallStage) SetRelief($"{(Relief)(((int)relief + 1) % 3)}");
-        if (keys.Pressed(KeyboardControl.KeyR)) Scene(stage.Name);
+        if (keys.Pressed(KeyboardControl.Digit1)) Want("hall");
+        if (keys.Pressed(KeyboardControl.Digit2)) Want("cave");
+        if (keys.Pressed(KeyboardControl.Digit3)) Want("cottage");
+        if (keys.Pressed(KeyboardControl.KeyR)) Want(stage.Name);
+        if (keys.Pressed(KeyboardControl.KeyT) && stage is HallStage)
+        {
+            Relief after = (Relief)(((int)relief + 1) % 3);
+            wanted = ($"the hall, {after} relief".ToLowerInvariant(), () => SetRelief($"{after}"), UpdatesToSay);
+        }
         if (keys.Pressed(KeyboardControl.KeyF)) walker.Flies = !walker.Flies;
+        if (keys.Pressed(KeyboardControl.KeyG))
+        {
+            if (round is null) GoRound();
+            else round = null;
+        }
         if (keys.Pressed(KeyboardControl.KeyV))
         {
             int at = view is null ? -1 : stage.Views.ToList().FindIndex(other => other.Name == view.Name);
@@ -171,15 +206,21 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         }
     }
 
+    private void Want(string name) => wanted = ($"the {name}", () => Scene(name), UpdatesToSay);
+
     private void Step(float seconds, FpsInputFrame frame, bool first)
     {
         step++;
         if (view is null)
         {
+            (Vector2 planar, string fires) = (frame.Movement, "");
+            if (round is not null) (planar, aim, fires) = round.Step(walker.Eye, aim, seconds);
+            if (round is { Done: true }) round = null;
             LookReceipt facing = Facing(aim);
-            walker.Step(stage.World.Session, frame.Movement, facing, aim.YawRadians, frame.SprintHeld, first && frame.JumpPressed, seconds);
+            walker.Step(stage.World.Session, planar, facing, aim.YawRadians, frame.SprintHeld, first && frame.JumpPressed, seconds);
             if (walker.Eye.Y < Lost) walker.PlaceEye(stage.World, stage.Views[0].Eye);
             PhysicalInputState held = input.Physical;
+            if (fires != "") Fire(fires);
             if (step >= readyAt && held.Held(PointerButton.Primary))
             {
                 readyAt = step + ShotEvery;
@@ -212,6 +253,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             ("relief", hudValue.String(stage is HallStage hall ? $"{hall.Relief}".ToLowerInvariant() : "")),
             ("view", hudValue.String(view?.Name ?? "")),
             ("flies", hudValue.Boolean(walker.Flies)),
+            ("building", hudValue.String(wanted?.Said ?? "")),
             ("pieces", hudValue.Number(stage.World.PieceCount)),
             ("gone", hudValue.Number(stage.World.Last.Gone)),
             ("hitMilliseconds", hudValue.Number(stage.World.Last.Milliseconds)));

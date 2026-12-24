@@ -2,7 +2,7 @@ const CONTRACT = 'cube-look.hud.v1';
 const PANEL = 'white-space:pre;line-height:17px;padding:8px 10px;border-radius:6px;background:rgba(12,12,16,.55)';
 const KEYS = [
   ['1 2 3', 'hall, cave, cottage'], ['T', 'hall: plain, light, rich'], ['V', 'next view, then walk'],
-  ['WASD', 'walk'], ['Shift', 'run'], ['Space', 'jump'], ['F', 'fly'],
+  ['WASD', 'walk'], ['Shift', 'run'], ['Space', 'jump'], ['F', 'fly'], ['G', 'be walked round, shooting'],
   ['Left', 'shoot'], ['Right', 'blast'], ['R', 'build it again'],
 ];
 
@@ -28,6 +28,7 @@ export function mountProductUi(root, context) {
     keys.hidden = value.view !== '';
     readout.textContent = [
       `${value.scene}${value.relief ? `, ${value.relief} relief` : ''}`,
+      ...(value.building ? [`building ${value.building} …`] : []),
       ...(value.view ? [`view: ${value.view}`] : value.flies ? ['flying'] : []),
       ...(value.gone > 0 ? [`last hit ${value.gone} cubes in ${value.hitMilliseconds.toFixed(1)} ms, ${value.pieces} loose`] : []),
     ].join('\n');

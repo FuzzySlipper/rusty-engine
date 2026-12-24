@@ -124,6 +124,37 @@ internal sealed class Cubes
     }
 }
 
+/// <summary>A set of cubes, a bit each.</summary>
+internal sealed class CubeSet
+{
+    private const int Shift = 5, Mask = Cubes.Edge - 1;
+
+    private readonly Dictionary<(int X, int Y, int Z), uint[]> chunks = [];
+    private (int X, int Y, int Z) lastAt = (int.MinValue, 0, 0);
+    private uint[] last = [];
+
+    /// <summary>Puts a cube in; false when it was in already.</summary>
+    public bool Add(int x, int y, int z)
+    {
+        ref uint row = ref Chunk(x, y, z)[(y & Mask) | (z & Mask) << Shift];
+        uint bit = 1u << (x & Mask);
+        if ((row & bit) != 0) return false;
+        row |= bit;
+        return true;
+    }
+
+    public bool Contains(int x, int y, int z) => (Chunk(x, y, z)[(y & Mask) | (z & Mask) << Shift] >> (x & Mask) & 1) != 0;
+
+    private uint[] Chunk(int x, int y, int z)
+    {
+        (int, int, int) at = (x >> Shift, y >> Shift, z >> Shift);
+        if (at == lastAt) return last;
+        if (!chunks.TryGetValue(at, out uint[]? chunk)) chunks[at] = chunk = new uint[Cubes.Edge * Cubes.Edge];
+        (lastAt, last) = (at, chunk);
+        return chunk;
+    }
+}
+
 /// <summary>The sides of a cube that nothing stands against.</summary>
 [Flags]
 internal enum Open
