@@ -121,15 +121,17 @@ impl BangVoice {
         }
     }
 
-    /// Lets time go by unheard. What sounded is over after it.
-    pub fn skip(&mut self, seconds: f32) {
+    /// Lets time go by unheard, for an ear `metres` away. What sounded, or came
+    /// in that time, is over after it.
+    pub fn skip(&mut self, seconds: f32, metres: f32) {
         self.front += SOUND_SPEED * seconds;
-        if let Some(heard) = &mut self.heard {
-            heard.lasts = 0.0;
+        if self.heard.take().is_some() || self.front >= metres {
+            self.front = f32::INFINITY;
         }
     }
 
-    /// The next samples, `step` seconds apart, for an ear `metres` away.
+    /// The next samples, `step` seconds apart, for an ear `metres` away; not
+    /// once it is over.
     pub fn render(&mut self, out: &mut [f32], step: f32, metres: f32) {
         for out in out {
             *out = match &mut self.heard {
@@ -394,10 +396,15 @@ mod tests {
         assert!(voice.is_over());
 
         let mut voice = BangVoice::new(TNT, 1);
-        voice.skip(0.9);
+        voice.skip(0.9, 340.0);
         let out = rendered(&mut voice, 0.2, 340.0);
         assert!((silence(&out) - 0.1 - BEFORE).abs() < 1e-3);
-        voice.skip(0.1);
+        voice.skip(0.1, 340.0);
+        assert!(voice.is_over());
+
+        // It came and went meanwhile.
+        let mut voice = BangVoice::new(TNT, 1);
+        voice.skip(1.1, 340.0);
         assert!(voice.is_over());
     }
 }

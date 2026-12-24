@@ -162,13 +162,18 @@ impl Sound for Mixed {
             out.fill(Frame::ZERO);
             return;
         }
-        let skips = f32::from_bits(self.told.skips.swap(0, Ordering::Relaxed));
-        if skips > 0.0 {
-            self.voice.skip(skips);
-        }
-        let step = dt as f32 * f32::from_bits(self.told.rate.load(Ordering::Relaxed));
         // Round a corner this is the length of the way round.
         let metres = info.listener_distance().unwrap_or(0.0);
+        let skips = f32::from_bits(self.told.skips.swap(0, Ordering::Relaxed));
+        if skips > 0.0 {
+            self.voice.skip(skips, metres);
+            if self.voice.is_over() {
+                self.told.over.store(true, Ordering::Relaxed);
+                out.fill(Frame::ZERO);
+                return;
+            }
+        }
+        let step = dt as f32 * f32::from_bits(self.told.rate.load(Ordering::Relaxed));
         for out in out.chunks_mut(BLOCK) {
             let block = &mut self.block[..out.len()];
             self.voice.render(block, step, metres);

@@ -1591,6 +1591,25 @@ fn a_bang_is_heard_when_its_front_comes_and_waits_with_the_world() {
     assert!(realizer.acoustic_sources(&NoEntityPositions).is_empty());
 }
 
+/// One that came while the world was held has been, whether it had begun or not.
+#[test]
+fn a_bang_that_came_in_held_time_is_not_heard_after_it() {
+    for (before, held) in [(0.3, 6.0), (0.3, 0.3), (0.7, 6.0)] {
+        let mut realizer = capture_realizer();
+        realizer.set_listener_pose([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+        hear(&mut realizer, bang([170.0, 0.0, 0.0]));
+        realizer.backend_mut().render_peak(before);
+        realizer.set_world_held(true, &Clips::fixtures(), &NoEntityPositions);
+        realizer.backend_mut().render_peak(0.1);
+        realizer.advance_held(held);
+        realizer.set_world_held(false, &Clips::fixtures(), &NoEntityPositions);
+        let peak = realizer.backend_mut().render_peak(1.0);
+        assert_eq!(peak, 0.0, "{held} s held after {before} s");
+        realizer.refresh(&NoEntityPositions);
+        assert!(realizer.acoustic_sources(&NoEntityPositions).is_empty());
+    }
+}
+
 /// The way round is longer than through the wall.
 #[test]
 fn a_bang_round_a_corner_comes_later_and_behind_a_wall_it_is_a_thud() {
