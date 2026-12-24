@@ -204,7 +204,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         VegetationReadout field = forest.Read();
         HeightfieldReadout land = engine.Heightfield.Read(ground);
-        return Text($"trees={trees} view={view} route={route ?? "none"} at={routeSeconds:F2} eye={sight.Eye.X:F1},{sight.Eye.Y:F1},{sight.Eye.Z:F1} detail={forest.Detail} casting={forest.Casting} shadowCards={forest.ShadowCardTexels} close={forest.ClosePixels} middle={forest.MiddlePixels} card={forest.CardPixels} far={forest.FarPixels} cards={forest.Card.Views}x{forest.Card.Texels} spacing={forest.Spacing} reach={forest.Reach} tiles={field.Tiles} pending={field.PendingTiles} deferred={field.Deferred} patches={field.Patches} trees={field.Instances} overBudget={field.OverBudget} placeMs={field.PlacementMicroseconds / 1e3:F2} groundSettled={land.Settled} fellMs={fellMilliseconds:F3} sun={sunElevation},{sunAzimuth} wind={wind}");
+        return Text($"trees={trees} view={view} route={route ?? "none"} at={routeSeconds:F2} eye={sight.Eye.X:F1},{sight.Eye.Y:F1},{sight.Eye.Z:F1} detail={forest.Detail} ownMetres={forest.OwnMetres} casting={forest.Casting} shadowCards={forest.ShadowCardTexels} close={forest.ClosePixels} middle={forest.MiddlePixels} card={forest.CardPixels} far={forest.FarPixels} cards={forest.Card.Views}x{forest.Card.Texels} spacing={forest.Spacing} reach={forest.Reach} tiles={field.Tiles} pending={field.PendingTiles} deferred={field.Deferred} patches={field.Patches} trees={field.Instances} overBudget={field.OverBudget} placeMs={field.PlacementMicroseconds / 1e3:F2} groundSettled={land.Settled} fellMs={fellMilliseconds:F3} sun={sunElevation},{sunAzimuth} wind={wind}");
     }
 
     [DebugCommand("forest.view", Description = "Where the camera stands: hillside, stand, below, over, edge, glade, species (the comparison plot) or walker.")]
@@ -263,7 +263,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
-    [DebugCommand("forest.detail", Description = "How trees are drawn: Meshes (their own at every distance), NearestView (own, then the nearest baked view from 120 m) or Sizes (own, lighter, cards by size on screen).")]
+    [DebugCommand("forest.detail", Description = "How trees are drawn: Meshes (their own at every distance; the film trees' to 40 m, then cards), NearestView (own, then the nearest baked view from 120 m; the film trees' from 40 m) or Sizes (own, lighter, cards by size on screen).")]
     public string Draw(Detail detail)
     {
         forest.Draw(detail);

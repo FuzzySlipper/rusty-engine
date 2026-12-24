@@ -60,7 +60,9 @@ each other without the product.
 `forest.trees Film` plants the same woods with trees modelled for films: a tall
 fir (4.2 million triangles), a fir (2.3), a jacaranda (3.7) and a
 sapling (2.1). They are there to find where a forest breaks down when its trees
-are far heavier than a game's. They need files that git does not hold: about
+are far heavier than a game's. No way of drawing shows one farther than 40 m
+as its own mesh (`Meshes` and `NearestView` go on with cards there), since the
+whole forest as meshes would be hundreds of billions of triangles. They need files that git does not hold: about
 1 GB of sources from [Poly Haven](https://polyhaven.com), which publishes them
 under CC0, turned into about 650 MB of the fixture's own.
 

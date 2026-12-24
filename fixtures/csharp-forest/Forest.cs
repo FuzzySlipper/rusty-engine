@@ -7,7 +7,10 @@ namespace CsharpForest;
 /// <summary>How the forest's trees are drawn over the distance.</summary>
 public enum Detail
 {
-    /// <summary>Their own meshes at every distance: what the others are judged against.</summary>
+    /// <summary>
+    /// Their own meshes at every distance, what the others are judged against; of a set too heavy for that, as far as
+    /// <see cref="Lightness.OwnMetres"/>, then cards.
+    /// </summary>
     Meshes,
     /// <summary>Their own meshes, then from a distance the nearest baked view on a card.</summary>
     NearestView,
@@ -42,7 +45,7 @@ internal sealed class Forest : IDisposable
     internal Forest(IEngineContext engine, Species[] species, Lightness light, Camera camera)
     {
         (this.engine, this.species) = (engine, species);
-        ShadowCardTexels = light.ShadowCardTexels;
+        (ShadowCardTexels, OwnMetres) = (light.ShadowCardTexels, light.OwnMetres);
         (ClosePixels, MiddlePixels, CardPixels, FarPixels, Card) = (light.ClosePixels, light.MiddlePixels, light.CardPixels, light.FarPixels, light.Card);
         field = engine.Vegetation.Create(new VegetationFieldCreateRequest(default, TileMetres, TileCells, VegetationFocus.Following(camera)));
         streamer = new(engine.Vegetation, field, new Woods(Spacing));
@@ -54,6 +57,7 @@ internal sealed class Forest : IDisposable
     internal Detail Detail { get; private set; } = Detail.Sizes;
     internal Casting Casting { get; private set; } = Casting.BySize;
     internal VegetationCards Card { get; private set; }
+    internal float OwnMetres { get; }
     internal float ClosePixels { get; private set; }
     internal float ShadowCardTexels { get; private set; }
     internal float MiddlePixels { get; private set; }
@@ -138,7 +142,8 @@ internal sealed class Forest : IDisposable
                     VegetationLod.ImpostorAt(kind.Own, VegetationLod.Shown(CardPixels, ViewHeight), Card),
                     VegetationLod.ImpostorAt(kind.Own, VegetationLod.Shown(FarPixels, ViewHeight), VegetationCards.Far),
                 ],
-                Detail.NearestView => [VegetationLod.ImpostorOf(kind.Own, NearestViewMetres, NearestView)],
+                Detail.NearestView => [VegetationLod.ImpostorOf(kind.Own, MathF.Min(NearestViewMetres, OwnMetres), NearestView)],
+                Detail.Meshes when OwnMetres < Reach => [VegetationLod.ImpostorOf(kind.Own, OwnMetres, Card)],
                 _ => [],
             };
             VegetationCaster[] casters = Casting == Casting.BySize

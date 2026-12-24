@@ -19,11 +19,14 @@ public enum TreeSet
 /// How a set's trees are lightened, as shares of their leaves and of their branches' triangles, and where each
 /// way of drawing them starts, in pixels high in a 1080-line view. A set of very heavy trees has a mesh between
 /// its own and the lighter one, <c>Close</c>, and one kind of cards for it: a layer has three levels at most.
-/// A tree no more than <c>ShadowCardTexels</c> high in a shadow map casts as cards there.
+/// A tree no more than <c>ShadowCardTexels</c> high in a shadow map casts as cards there. No tree farther than
+/// <c>OwnMetres</c> draws as its own mesh, whatever the way of drawing: a forest of film trees would be hundreds of
+/// billions of triangles.
 /// </summary>
 internal readonly record struct Lightness(float Leaves, float Branches, float ShadowLeaves, float ShadowBranches,
     float MiddlePixels, float CardPixels, float FarPixels, VegetationCards Card,
-    float ShadowCardTexels = 48, float CloseLeaves = 1, float CloseBranches = 1, float ClosePixels = 0);
+    float ShadowCardTexels = 48, float CloseLeaves = 1, float CloseBranches = 1, float ClosePixels = 0,
+    float OwnMetres = float.PositiveInfinity);
 
 /// <summary>
 /// One of the woods' four species: its own mesh, and what the Engine makes of it: a lighter mesh for the
@@ -67,7 +70,7 @@ internal sealed class Species : IDisposable
         // Their own meshes alias: a twelfth of the leaves is as close to the truth from 480 pixels down, a quarter
         // nearly so from 900, and the sharper cards are closer from 200. Their shadows' cards look the same as the
         // meshes up to 128 texels, and let light through at 256.
-        [TreeSet.Film] = new(.08f, .05f, .02f, .02f, 480, 200, 45, VegetationCards.Near, 128, .25f, .2f, 900),
+        [TreeSet.Film] = new(.08f, .05f, .02f, .02f, 480, 200, 45, VegetationCards.Near, 128, .25f, .2f, 900, OwnMetres: 40),
     };
 
     private readonly IEngineContext engine;
