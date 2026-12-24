@@ -18,13 +18,7 @@ internal sealed class Sounds : IDisposable
     public Sounds(IEngineContext engine)
     {
         this.engine = engine;
-        engine.Impacts.SetSounds(new ImpactSoundsRequest(
-            new ImpactMaterial[]
-            {
-                new((uint)Stuff.Boards, ImpactSound.Wood), new((uint)Stuff.Stone, ImpactSound.Stone), new((uint)Stuff.Brick, ImpactSound.Brick), new((uint)Stuff.Earth, ImpactSound.Earth),
-                new((uint)Stuff.Glass, ImpactSound.Glass), new(Iron, ImpactSound.Metal), new ImpactMaterial(Hollow, ImpactSound.Wood) with { Hollow = 1 },
-            },
-            Enum.GetValues<Stuff>().Where(stuff => stuff is not (Stuff.None or Stuff.Oil)).Select(stuff => new ImpactVoxel((uint)stuff, (uint)Like(stuff))).ToArray()));
+        engine.Impacts.SetSounds(Materials.Table.Sounds(new ImpactMaterial(Hollow, ImpactSound.Wood) with { Hollow = 1 }));
         (fire, rain) = (engine.Audio.OpenClip(new("fire.wav")), engine.Audio.OpenClip(new("rain.wav")));
         burns = engine.Audio.CreateVoice(Fire());
         pours = engine.Audio.CreateVoice(Rain());
@@ -68,13 +62,4 @@ internal sealed class Sounds : IDisposable
 
     private AudioSourceDescriptor Fire() => new(fire, AudioBus.Sfx, fireLoud, 1, true, 1, FireReach, AudioRolloff.LinearDecibels, 0, AudioEmitterKind.World3d, hearth, 0, Vector3.Zero);
     private AudioSourceDescriptor Rain() => new(rain, AudioBus.Sfx, rainLoud, 1, true, 0, 1, AudioRolloff.Linear, 0, AudioEmitterKind.Global2d, Vector3.Zero, 0, Vector3.Zero);
-
-    private static Stuff Like(Stuff stuff) => stuff switch
-    {
-        Stuff.Cobble or Stuff.Stone => Stuff.Stone,
-        Stuff.Brick or Stuff.Plaster or Stuff.Ochre or Stuff.Rose => Stuff.Brick,
-        Stuff.Timber or Stuff.Boards or Stuff.Shingle or Stuff.Char => Stuff.Boards,
-        Stuff.Glass or Stuff.Iron => stuff,
-        _ => Stuff.Earth,
-    };
 }

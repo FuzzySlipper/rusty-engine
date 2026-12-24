@@ -49,6 +49,7 @@ the product passes on is in these files:
   [`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) does,
   the doors as solids of the place, and the wind and rain to the place, which its fire
   takes them from.
+- `Materials.cs`: what each material is to the fire, the blasts, the heat, the ear and the shocks, in one table.
 - `Things.cs`: powder that goes off by fire or by a blast, and not under water.
 - `Folk.cs`: what people notice (smoke, glare, water, a bang as loud as it gets to
   them) and do about it: which way out, what ways cost where it is bad, being thrown, swimming.

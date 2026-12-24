@@ -13,11 +13,11 @@ internal sealed class Quarter : IDisposable
 {
     private const uint FogRegion = 1, FewestToFall = 10, MostToFall = 60_000;
     private const int ChunksAtOnce = 128;
-    private const float FallDensity = 550, TimberSeconds = 60, Reach = 80, Shade = 0.7f;
+    private const float FallDensity = 550, Reach = 80, Shade = 0.7f;
     private const ulong FirstDoor = 1, GateSolid = 50;
     private const ulong WestWater = 1, EastWater = 2;
     /// <summary>Loose things fly this many times as far as they would: as one is used to from films.</summary>
-    private const float Throws = 2.5f, BlastCell = 1, LathPressure = 8_000, BoardPressure = 20_000, WallDust = 0.4f, LittleDust = 0.1f;
+    private const float Throws = 2.5f, BlastCell = 1;
     private const float GateSeconds = 6, DoorSeconds = 0.7f, WeatherEvery = 0.5f, Gusts = 0.25f;
     private static readonly SmokeLook Smoky = new() { Hides = 0.42f, Albedo = new(0.3f, 0.29f, 0.28f), NoiseScale = 0.5f, NoiseStrength = 0.8f };
 
@@ -52,26 +52,15 @@ internal sealed class Quarter : IDisposable
             open[door] = Wanted[door] ? 1 : 0;
         }
         engine.VoxelPlace.SetSolids(new(Place, Enumerable.Range(0, Plan.Doors.Length).Select(Leaf).Append(Gate).ToArray(), default));
-        engine.Smoke.SetMaterials(new(Place, Heats));
         if (!without.HasFlag(Without.Water)) Flood(look);
 
         Fire = engine.Fire.Create(new FireCreateRequest(Session));
-        FireMatter timber = FireMatters.Timber((uint)Stuff.Timber, (uint)Stuff.Char) with { Seconds = TimberSeconds, Grows = 4, Skin = 1_700 };
-        FireMatter straw = FireMatters.Thatch((uint)Stuff.Straw) with { Seconds = 50 };
-        engine.Fire.SetMatters(Fire, timber, timber with { MaterialSlot = (uint)Stuff.Boards }, timber with { MaterialSlot = (uint)Stuff.Shingle, Seconds = 45 },
-            FireMatters.Char((uint)Stuff.Char) with { Seconds = TimberSeconds, Grows = 4, Skin = 1_700 }, straw, straw with { MaterialSlot = (uint)Stuff.Thatch },
-            FireMatters.Cloth((uint)Stuff.Cloth) with { Seconds = 40 }, FireMatters.Cloth((uint)Stuff.Red) with { Seconds = 40 }, FireMatters.Oil((uint)Stuff.Oil));
         engine.Fire.SetPlaces(Fire, Place);
         Flames = new(engine, Fire, Burning);
         Draw(without);
 
         Blast = engine.Blast.Create(new BlastCreateRequest(Place, World) with { Throws = Throws, CellSize = BlastCell });
-        // Walls of plaster on laths stand no more than boards. So much falls at once here that dust as thick as of one wall would hide all of it.
-        BlastMatter Wood(Stuff stuff) => BlastMatters.Boards((uint)stuff) with { Pressure = BoardPressure, Dust = LittleDust };
-        BlastMatter Lath(Stuff stuff) => BlastMatters.Brick((uint)stuff) with { Pressure = LathPressure, Dust = WallDust };
-        engine.Blast.SetMatters(Blast, BlastMatters.Glass((uint)Stuff.Glass) with { Dust = 0 }, Wood(Stuff.Boards), Wood(Stuff.Shingle), Wood(Stuff.Char), Wood(Stuff.Thatch), Wood(Stuff.Straw),
-            Lath(Stuff.Plaster), Lath(Stuff.Ochre), Lath(Stuff.Rose), BlastMatters.Brick((uint)Stuff.Brick) with { Dust = WallDust },
-            BlastMatters.Brick((uint)Stuff.Timber) with { Dust = LittleDust }, BlastMatters.Stone((uint)Stuff.Stone) with { Dust = WallDust });
+        Materials.Table.Tell(engine, Place, Fire, Blast);
         BuiltMilliseconds = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
         kept = new(engine, Session, World)
         {
@@ -125,8 +114,8 @@ internal sealed class Quarter : IDisposable
 
     public bool Holds(VoxelBody body) => kept.Find(body) is not null;
 
-    /// <summary>In single flames, as in a house; the smoke is the place's.</summary>
-    private FireLook Burning => new() { SmokeAmount = 0, Lamps = 9, LampReach = 13, Session = Session, VoxelSize = Plan.Voxel };
+    /// <summary>In one sheet, as a field: a warehouse that burns all over is no heap of single flames. The smoke is the place's.</summary>
+    private FireLook Burning => new() { Open = true, SmokeAmount = 0, Lamps = 9, LampReach = 13, Session = Session, VoxelSize = Plan.Voxel };
 
     /// <summary>The canal, which goes on past both edges and gives what runs out of it here.</summary>
     private void Flood(Look look)
@@ -223,9 +212,6 @@ internal sealed class Quarter : IDisposable
         World.Dispose();
         Session.Dispose();
     }
-
-    private static SmokeMaterial[] Heats =>
-        [.. new[] { Stuff.Timber, Stuff.Boards, Stuff.Shingle, Stuff.Thatch, Stuff.Straw, Stuff.Cloth, Stuff.Red, Stuff.Char }.Select(wood => new SmokeMaterial((uint)wood, 0.15f, 800_000))];
 
     private static bool Moves(ref float at, bool wanted, float most)
     {

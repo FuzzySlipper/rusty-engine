@@ -75,7 +75,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         look = new(engine);
         shown = new(engine);
         sky = new(engine, look);
-        blasts = new(engine, new BlastLook { Splinters = Splinters });
+        blasts = new(engine, new BlastLook { Splinters = Materials.Table.Splinters });
         sounds = new(engine);
         waterBeyond = look.WaterBeyond();
         (quarter, things, folk, visitor) = Build();
@@ -324,7 +324,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         sky.Strike(at);
         SetOff(at + new Vector3(0, 0.2f, 0), BoltKilograms);
         engine.Fire.Flare(quarter.Fire, at, new(0.4f), BoltJoules);
-        VoxelPlaceShockResult shock = engine.VoxelPlace.TraceShock(new VoxelPlaceShockRequest(quarter.Place, at, ShockReach, new[] { (uint)Stuff.Iron }));
+        VoxelPlaceShockResult shock = engine.VoxelPlace.TraceShock(new VoxelPlaceShockRequest(quarter.Place, at, ShockReach, Materials.Table.Conducting));
         foreach (VoxelPlaceShocked piece in shock.Shocked.Span)
             if (chance.Next(4) == 0) engine.Presentation.EmitParticles(ParticleEffects.Sparks(piece.At, Vector3.UnitY, (ulong)chance.Next(), 12, 3));
         return string.Create(CultureInfo.InvariantCulture, $"struck {at}, {shock.Shocked.Length} pieces of water carry it");
@@ -395,13 +395,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     }
 
     /// <summary>What flies of what a blast or a shot breaks.</summary>
-    private static BlastSplinters Splinters(uint slot) => (Stuff)slot switch
-    {
-        Stuff.Glass => BlastSplinters.Glass,
-        Stuff.Boards or Stuff.Timber or Stuff.Shingle or Stuff.Char => BlastSplinters.Timber,
-        _ => BlastSplinters.Masonry,
-    };
-
     private void SetOff(Vector3 at, float kilograms) => SetOff([(at, kilograms)]);
 
     /// <summary>What goes off in one moment is one flash.</summary>
