@@ -32,6 +32,7 @@ mod stars;
 mod static_mesh_file;
 mod texture_period;
 mod voxel_volume;
+mod water_body;
 mod weather_map;
 
 pub use assets::*;
@@ -59,6 +60,7 @@ pub use stars::*;
 pub use static_mesh_file::*;
 pub use texture_period::*;
 pub use voxel_volume::*;
+pub use water_body::*;
 pub use weather_map::*;
 
 mod irradiance;

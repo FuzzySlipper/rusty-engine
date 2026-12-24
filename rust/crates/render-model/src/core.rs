@@ -982,20 +982,6 @@ impl PartialEq for FogCells {
     }
 }
 
-/// The water of a voxel place, as what looks out from inside it needs it: an
-/// eye in it sees everything through it. The surface itself is a mesh of its
-/// own (`render-projection`'s `WaterSurfaceProjector`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WaterBodyDescriptor {
-    /// Where the place's lowest corner is in the world, metres.
-    pub origin: [f32; 3],
-    /// What its surface is drawn with: a water material, whose colours and
-    /// depths are the water's from inside too.
-    pub material: String,
-    pub water: Arc<flow_water::Body>,
-}
-
 /// A fog stirrer (`CameraView.SetFogStirrer`): a moving body in the fog
 /// regions it overlaps, a sphere of `radius` metres at `position` moving at
 /// `velocity` (metres per second, as the product knows it). `push`, from 0

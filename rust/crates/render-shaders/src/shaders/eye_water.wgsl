@@ -1,6 +1,6 @@
 #define_import_path rusty::eye_water
 
-// The water of a voxel place that the view's eye is in, or at the surface of
+// The water of a voxel place or a field that the view's eye is in, or at the surface of
 // (`Frame.eye_water`, render-wgpu `eye_water.rs`): what a pixel's ray goes
 // through before all else. A pixel's ray starts at the near plane, in the
 // water where the plane is under the surface as that is drawn; so while the
@@ -28,7 +28,7 @@ fn eye_water_corner(at: vec2<i32>) -> f32 {
 }
 
 // How high the surface is drawn over a place near the eye: on the triangles
-// of `flow-water`'s mesh.
+// of its mesh.
 fn eye_water_height(at: vec2<f32>) -> f32 {
     let last = f32(HEIGHTS - 1);
     let along = clamp((at - frame.eye_water.corner.xy) / frame.eye_water.corner.z, vec2<f32>(0.0), vec2<f32>(last));

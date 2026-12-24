@@ -12,7 +12,7 @@ serde_json.workspace = true
 base64.workspace = true
 # What a mesh of cubes is drawn from (`CubeFacesPayload`).
 svc-cube-faces.workspace = true
-# Where the water of a voxel place stands (`WaterBodyDescriptor`).
+# Where the water of a voxel place stands (`StandingWater`).
 flow-water.workspace = true
 # The sea's definition, which `OceanDescriptor` carries whole.
 svc-ground-marks.workspace = true

@@ -15,10 +15,12 @@ use std::{
 };
 
 use csharp_engine_abi::*;
-use render_model::{RenderDiff, RenderFrameDiff, RenderLayer};
+use render_model::{
+    RenderDiff, RenderFrameDiff, RenderLayer, StandingWater, WaterBodyDescriptor, WaterBodyId,
+    WaterFieldBody, WaterSurfaceCells,
+};
 use render_projection::{
-    water_field_asset, water_surface_mesh, WaterSurfaceCells, WaterSurfacePlacement,
-    WaterSurfaceProjector,
+    water_field_asset, water_surface_mesh, WaterSurfacePlacement, WaterSurfaceProjector,
 };
 use svc_water::{Boundary, FlowParams, Side, WaterGrid};
 
@@ -27,6 +29,7 @@ use crate::{
     composition::borrowed_slice,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
+    water_body::Told,
     CsharpEngineServicesError,
 };
 
@@ -109,6 +112,8 @@ struct Drawn {
     /// The snapshot last drawn, and with which material and depth.
     drawn: Option<(u64, u64, u32)>,
     drawn_cells: u32,
+    /// The same water, for an eye in it; the backdrop has none.
+    told: Told,
 }
 
 struct Field {
@@ -358,7 +363,9 @@ impl RuntimeWaterFieldBridge {
             };
             let latest = &field.latest;
             let key = (latest.sequence, drawn.material, drawn.drawn_depth.to_bits());
+            let id = WaterBodyId::Field(handle);
             if drawn.drawn == Some(key) {
+                operations.extend(drawn.told.place(id, placement.origin));
                 operations.extend(self.projector.place(handle, placement));
                 continue;
             }
@@ -378,6 +385,21 @@ impl RuntimeWaterFieldBridge {
                 }
             };
             drawn.drawn_cells = mesh.map_or(0, |mesh| mesh.drawn_cells);
+            let water = mesh.filter(|_| drawn.layer == RenderLayer::Scene);
+            let body = water.map(|mesh| WaterBodyDescriptor {
+                origin: placement.origin,
+                material: drawn.material_id.clone(),
+                water: StandingWater::Field(WaterFieldBody {
+                    width: field.width as u32,
+                    length: field.length as u32,
+                    cell_size: field.cell_size,
+                    bed: latest.bed.clone(),
+                    depth: latest.depth.clone(),
+                    drawn_depth: drawn.drawn_depth,
+                    heights: [mesh.lowest_bed, mesh.max[1]],
+                }),
+            });
+            operations.extend(drawn.told.tell(id, body));
             let mesh = mesh.map(|mesh| water_field_asset(mesh, &drawn.material_id));
             operations.extend(self.projector.draw(handle, placement, mesh));
             drawn.drawn = Some(key);
@@ -605,7 +627,7 @@ impl RuntimeWaterFieldBridge {
             sequence: 0,
             time: 0.0,
             bed: shared_bed.clone(),
-            depth: grid.depth().to_vec(),
+            depth: grid.depth().into(),
             velocity: grid.velocity().to_vec(),
             volume: grid.total_volume(),
             totals: Totals::default(),
@@ -651,17 +673,24 @@ impl RuntimeWaterFieldBridge {
             worker.retire(handle.value);
         }
         if let Some(drawn) = field.drawn {
-            self.stop_drawing(handle.value, drawn.material)?;
+            self.stop_drawing(handle.value, drawn)?;
         }
         Ok(())
     }
 
-    fn stop_drawing(&mut self, field: u64, material: u64) -> Result<(), CsharpEngineServicesError> {
+    fn stop_drawing(
+        &mut self,
+        field: u64,
+        mut drawn: Drawn,
+    ) -> Result<(), CsharpEngineServicesError> {
         let removals = self.projector.remove(field);
         self.early.extend(removals.early);
-        push_frame(&mut self.frames, removals.late)?;
+        let mut late = removals.late;
+        let id = WaterBodyId::Field(field);
+        late.extend(drawn.told.tell(id, None));
+        push_frame(&mut self.frames, late)?;
         self.appearance_mut()?
-            .release_for_engine_surface(material)?;
+            .release_for_engine_surface(drawn.material)?;
         Ok(())
     }
 
@@ -787,9 +816,8 @@ impl RuntimeWaterFieldBridge {
             .as_ref()
             .map(|drawn| drawn.material);
         if request.material.value == 0 {
-            if let Some(material) = previous {
-                self.field_mut(request.field)?.drawn = None;
-                self.stop_drawing(handle, material)?;
+            if let Some(drawn) = self.field_mut(request.field)?.drawn.take() {
+                self.stop_drawing(handle, drawn)?;
                 self.change(request.field, |changes| changes.draw = Some(None))?;
             }
             return self.readout(request.field);
@@ -823,7 +851,9 @@ impl RuntimeWaterFieldBridge {
             .drawn
             .as_ref()
             .is_none_or(|drawn| drawn.layer == layer);
+        let told = (field.drawn.take()).map_or_else(Told::default, |drawn| drawn.told);
         field.drawn = Some(Drawn {
+            told,
             material: request.material.value,
             material_id,
             layer,

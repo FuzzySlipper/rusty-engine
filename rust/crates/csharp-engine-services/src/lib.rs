@@ -55,6 +55,7 @@ mod voxel_bodies;
 mod voxel_content;
 mod voxel_place;
 mod voxel_scene_presentation;
+mod water_body;
 mod water_field;
 mod weather;
 mod worker_priority;

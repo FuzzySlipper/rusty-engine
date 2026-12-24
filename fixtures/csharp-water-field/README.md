@@ -31,6 +31,9 @@ Live debug commands:
 - `water.sample <x> <z>`: the water over a cell.
 - `water.swim <x> <z>`: put the swimmer at a scene point.
 - `water.camera <follow|overview>`.
+- `water.eye <x> <z> <over> <yaw> <pitch>`: put the eye over a scene point, so
+  many metres over the water or, below 0, under it, turned by yaw (90 is down
+  the valley) and pitch.
 - `water.expect <stage>`: assert a stage of the headless sequence.
 
 ## Headless sequence

@@ -179,6 +179,16 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
+    [DebugCommand("water.eye", Description = "Put the eye over scene point (x, z), so many metres over the water or, below 0, under it, turned by yaw and pitch, degrees.")]
+    public string Eye(float x, float z, float over, float yaw, float pitch)
+    {
+        follow = false;
+        Vector3 eye = new(x, water.Sample(new(x, 0, z)).Surface + over, z);
+        var turn = Matrix4x4.CreateFromYawPitchRoll(float.DegreesToRadians(-yaw), float.DegreesToRadians(pitch), 0);
+        engine.CameraView.UpdateCamera(new(camera, View(eye, eye + Vector3.TransformNormal(-Vector3.UnitZ, turn))));
+        return Inspect();
+    }
+
     [DebugCommand("water.inspect", Description = "The field's diagnostics, the flood, the hollow and the swimmer.")]
     public string Inspect() => JsonSerializer.Serialize(Observe(), FieldJsonContext.Default.ValleyFacts);
 

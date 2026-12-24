@@ -1,9 +1,9 @@
-//! The water of a voxel place, for an eye in it or at its surface
-//! (`rusty::eye_water`). The surface itself is a mesh the place draws; what is
+//! The water of a voxel place or a water field, for an eye in it or at its
+//! surface (`rusty::eye_water`). The surface itself is a mesh they draw; what is
 //! seen from beneath it is seen through the water
 //! (`WaterBodyDescriptor`), and that is what this adds.
 //!
-//! For a view whose near plane reaches into a place's water ([`seen`]) the
+//! For a view whose near plane reaches into such water ([`seen`]) the
 //! frame says how the water takes the light, where its box is, and how high its
 //! surface is drawn about the eye, to the triangle: every shader tells by those
 //! which of the picture's rays start in it. A compute pass finds the light on
@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use glam::{DVec4, Vec3};
-use render_model::{MaterialWaterDescriptor, WaterBodyDescriptor};
+use render_model::{MaterialWaterDescriptor, WaterBodyDescriptor, WaterBodyId};
 use render_shaders::{Entry, Features};
 
 use crate::camera::CameraMatrices;
@@ -53,7 +53,7 @@ pub(crate) struct EyeWaterSeen {
 /// The water among `bodies` that the near plane of `camera` reaches into.
 /// `material` finds the water and the colour of a material by its id.
 pub(crate) fn seen(
-    bodies: &BTreeMap<u64, WaterBodyDescriptor>,
+    bodies: &BTreeMap<WaterBodyId, WaterBodyDescriptor>,
     camera: &CameraMatrices,
     material: impl Fn(&str) -> Option<(MaterialWaterDescriptor, [f32; 4])>,
 ) -> Option<EyeWaterSeen> {

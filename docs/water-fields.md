@@ -168,6 +168,13 @@ The material is held while
 the field draws with it. A zero material stops drawing. A product may instead
 read cells and draw its own surface.
 
+With the eye in the water the Engine draws it from inside by itself, as it does
+[a place's water](place-water.md#seeing-it): what stands in it dims and turns to
+the water's colour, and the surface, if its material is two-sided, is a window
+overhead and a mirror past that. The water is where the drawn surface is, so a
+field that is not presented, or that a product draws itself, has none of it, nor
+has one in the backdrop.
+
 ## Limits
 
 - One surface per point; no stacked water, falling water or spray

@@ -49,14 +49,19 @@ impl Standing {
         let [low_x, low_z] = [x, z].map(|along| along.floor().min(quads - 1.0));
         let [s, t] = [x - low_x, z - low_z];
         let corner = |x: f32, z: f32| self.patch.at((low_x + x) / quads, (low_z + z) / quads).0;
-        let (near, far) = (corner(0.0, 0.0), corner(1.0, 1.0));
-        if t > s {
-            let side = corner(0.0, 1.0);
-            near + t * (side - near) + s * (far - side)
-        } else {
-            let side = corner(1.0, 0.0);
-            near + s * (side - near) + t * (far - side)
-        }
+        let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[x, z]| corner(x, z));
+        on_triangles(corners, [s, t])
+    }
+}
+
+/// How high a quad is at a place in it, 0 to 1 along x and z, drawn as two
+/// triangles that share the line from its lowest corner to its highest. Its
+/// corners go `x + 2 * z`.
+pub fn on_triangles([low, right, back, high]: [f32; 4], [s, t]: [f32; 2]) -> f32 {
+    if t > s {
+        low + t * (back - low) + s * (high - back)
+    } else {
+        low + s * (right - low) + t * (high - right)
     }
 }
 

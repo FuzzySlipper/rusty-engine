@@ -41,7 +41,7 @@ mod sources;
 pub mod space;
 mod water;
 
-pub use body::{Body, Standing};
+pub use body::{on_triangles, Body, Standing};
 pub use edit::Displaced;
 pub use readings::{Readings, Room, Sample, Wet};
 pub use sheet::{Mesh, Sheet, Stream};

@@ -2,6 +2,7 @@
 //! with a wall between them.
 
 use super::*;
+use render_model::WaterBodyId;
 
 /// The floors' height, and their size: 11 and 10 voxels by 14.
 const FLOOR: f32 = 0.25;
@@ -719,7 +720,7 @@ fn a_presented_place_draws_its_water_and_takes_it_out_again() {
         RenderDiff::CreateStaticMeshInstance { instance, .. }
             if instance.transform.translation == [-3.5, 0.0, -2.5]
     )));
-    let place = house.place.value;
+    let place = WaterBodyId::Place(house.place.value);
     let body_of = |ops: &[RenderDiff]| {
         ops.iter().rev().find_map(|op| match op {
             RenderDiff::Environment(EnvironmentOp::SetWaterBody { id, body }) => {
@@ -813,7 +814,7 @@ fn a_presented_place_draws_its_water_and_takes_it_out_again() {
         "{ops:?}"
     );
     let gone = EnvironmentOp::RemoveWaterBody {
-        id: house.place.value,
+        id: WaterBodyId::Place(house.place.value),
     };
     assert!(ops.contains(&RenderDiff::Environment(gone)), "{ops:?}");
 }

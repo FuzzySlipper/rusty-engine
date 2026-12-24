@@ -98,7 +98,7 @@ struct ViewPlan<'a> {
     /// Volumetric fog lies over the view's solid surfaces, and before what
     /// blends over them.
     fog: bool,
-    /// The water of a voxel place that the view's eye is in or at, which is
+    /// The water (not the sea) that the view's eye is in or at, which is
     /// before all else there (`eye_water.rs`).
     eye_water: Option<crate::eye_water::EyeWaterSeen>,
     /// Rain or snow draws over the world.
@@ -2968,7 +2968,7 @@ impl Renderer {
         );
     }
 
-    /// The water of a voxel place that the view's eye is in or at, once there
+    /// The water (not the sea) that the view's eye is in or at, once there
     /// is something to draw it with: an output waits for the one being made
     /// (`prepare_eye_water`).
     fn plan_eye_water(&mut self, view: &ViewPass<'_>) -> Option<crate::eye_water::EyeWaterSeen> {

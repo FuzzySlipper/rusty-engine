@@ -1,4 +1,5 @@
-//! The water of a voxel place seen from inside it (#12529): what stands in it
+//! The water of a voxel place (#12529) or a water field (#12546) seen from
+//! inside it: what stands in it
 //! is dimmed and tinted by the water between it and the eye, what blends as
 //! much as what is solid; the surface seen from beneath mirrors the water and
 //! shows what is above in a cone overhead; and with the eye at the surface the
@@ -66,11 +67,31 @@ fn pool() -> RenderDiff {
     let body = serde_json::json!({
         "origin": [-4.0, 0.0, -4.0],
         "material": "material/water",
-        "water": { "edge": 0.125, "side": 8, "dims": [8, 4, 8], "standing": standing },
+        "water": { "place": { "edge": 0.125, "side": 8, "dims": [8, 4, 8], "standing": standing } },
     });
     RenderDiff::Environment(EnvironmentOp::SetWaterBody {
-        id: 7,
+        id: WaterBodyId::Place(7),
         body: serde_json::from_value(body).expect("a water body"),
+    })
+}
+
+/// The same water in a field of cells of a metre over a level bed.
+fn field() -> RenderDiff {
+    RenderDiff::Environment(EnvironmentOp::SetWaterBody {
+        id: WaterBodyId::Field(7),
+        body: WaterBodyDescriptor {
+            origin: [-4.0, 0.0, -4.0],
+            material: "material/water".into(),
+            water: StandingWater::Field(WaterFieldBody {
+                width: 8,
+                length: 8,
+                cell_size: 1.0,
+                drawn_depth: 0.01,
+                heights: [0.0, LEVEL],
+                depth: vec![LEVEL; 64].into(),
+                bed: vec![0.0; 64].into(),
+            }),
+        },
     })
 }
 
@@ -347,6 +368,26 @@ fn water_without_a_surface_is_seen_through_too() {
             behind(dry, way, light),
             0.012,
             what,
+        );
+    }
+}
+
+/// A water field's water is seen from inside as a voxel place's is.
+#[test]
+fn a_field_of_water_is_seen_through_as_a_place_full_of_it() {
+    for (height, pitch) in [
+        (0.7, 0.0),
+        (0.5, 60.0),
+        (f64::from(LEVEL) - 0.01, 0.0),
+        (f64::from(LEVEL) + 0.5, -10.0),
+    ] {
+        let view = eye(height, pitch);
+        let place = flooded(true, vec![]).render(&view).1;
+        let field = flooded(false, vec![field()]).render(&view).1;
+        let furthest = place.iter().zip(&field).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(
+            furthest <= Some(1),
+            "from {height} m, {pitch}: {furthest:?}"
         );
     }
 }

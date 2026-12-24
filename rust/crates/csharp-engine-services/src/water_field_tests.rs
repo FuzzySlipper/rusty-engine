@@ -2,6 +2,7 @@ use super::*;
 use crate::composition::ABI_OK;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet};
 use crate::operation_diagnostics::{empty_receipt, receipt_codes};
+use render_model::{EnvironmentOp, StaticMeshAsset};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -499,6 +500,29 @@ fn a_presented_field_draws_its_wet_cells_and_holds_its_material() {
             if instance.transform.translation == [100.0, 10.0, -50.0]
     )));
     assert!(valley.read().drawn_cells > 0);
+    let field = WaterBodyId::Field(valley.field.value);
+    let told = ops.iter().find_map(|op| match op {
+        RenderDiff::Environment(EnvironmentOp::SetWaterBody { id, body }) => {
+            assert_eq!(*id, field);
+            Some(body.clone())
+        }
+        _ => None,
+    });
+    let told = told.expect("an eye in it is told where it stands");
+    assert_eq!(told.origin, [100.0, 10.0, -50.0]);
+    assert_told_as_drawn(&told.water, &defined);
+    // Down in the channel, over its water, and on the dry floodplain.
+    let (x, middle) = (4.5 * CELL, 12.5 * CELL);
+    let bed = valley_bed()[12 * WIDTH as usize + 4];
+    let points = [
+        [x, bed + 0.1, middle],
+        [x, bed + CHANNEL_DEPTH, middle],
+        [x, bed + CHANNEL_DEPTH + 0.05, 2.5 * CELL],
+        [x, bed - 1.0, middle],
+        [-1.0, bed + 0.1, middle],
+    ];
+    let held = points.map(|point| told.water.holds(point));
+    assert_eq!(held, [true, false, false, false, false]);
 
     // Released while the surface draws with it, the material goes; the
     // surface draws the lit fallback and still lets go of it when destroyed.
@@ -528,6 +552,29 @@ fn a_presented_field_draws_its_wet_cells_and_holds_its_material() {
         _ => false,
     });
     assert!(removed, "the surface's meshes go with the field");
+    let gone = RenderDiff::Environment(EnvironmentOp::RemoveWaterBody { id: field });
+    let mut late = output.frames.iter().flat_map(|frame| &frame.ops);
+    assert!(late.any(|op| *op == gone), "and what an eye in it was told");
+}
+
+/// `water` has its surface where `mesh` draws it, in the middle of every
+/// triangle.
+fn assert_told_as_drawn(water: &StandingWater, mesh: &StaticMeshAsset) {
+    let render_model::MeshPayloadSource::Inline {
+        positions, indices, ..
+    } = &mesh.payload.source
+    else {
+        panic!("the mesh is not inline");
+    };
+    let mut uneven = 0;
+    for corners in indices.as_chunks::<3>().0 {
+        let corners = corners.map(|corner| &positions[3 * corner as usize..][..3]);
+        let [x, y, z] = [0, 1, 2].map(|axis| corners.iter().map(|at| at[axis]).sum::<f32>() / 3.0);
+        let drawn = water.drawn(x, y, z).expect("the surface is found");
+        assert!((drawn - y).abs() < 1.0e-4, "{drawn} for {y} at {x}, {z}");
+        uneven += u32::from(corners.iter().any(|at| (at[1] - y).abs() > 1.0e-3));
+    }
+    assert!(uneven > 50, "{uneven} triangles that are not level");
 }
 
 #[test]

@@ -18,21 +18,10 @@ use render_model::{
     MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
     MeshPayloadDescriptor, MeshPayloadSource, MeshProvenance, MeshStream, RenderDiff, RenderLayer,
     RenderMetadata, ShadowCasting, StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
+    WaterSurfaceCells,
 };
 
 use crate::{HeightfieldRemovals, RenderHandleNamespace, StableHandleRegistry};
-
-/// The cells of a field's snapshot a surface is drawn from.
-#[derive(Debug, Clone, Copy)]
-pub struct WaterSurfaceCells<'a> {
-    pub width: usize,
-    pub length: usize,
-    pub cell_size: f32,
-    pub bed: &'a [f32],
-    pub depth: &'a [f32],
-    /// Cells shallower than this are not drawn.
-    pub drawn_depth: f32,
-}
 
 /// A water surface in the field's own frame (its corner at the origin).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -44,6 +33,8 @@ pub struct WaterSurfaceMesh {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub drawn_cells: u32,
+    /// The lowest bed under them.
+    pub lowest_bed: f32,
 }
 
 /// The surface of every cell deeper than the drawn depth, trimmed to the
@@ -54,49 +45,23 @@ pub fn water_surface_mesh(cells: WaterSurfaceCells<'_>) -> Option<WaterSurfaceMe
         length,
         cell_size,
         bed,
-        depth,
-        drawn_depth,
+        ..
     } = cells;
-    let wet = |x: usize, z: usize| depth[z * width + x] > drawn_depth;
     let corners = width + 1;
     let corner_count = corners * (length + 1);
-    // The cells touching a corner.
-    let around = |corner: usize| {
-        let (cx, cz) = ((corner % corners) as isize, (corner / corners) as isize);
-        [(-1, -1), (0, -1), (-1, 0), (0, 0)]
-            .into_iter()
-            .map(move |(dx, dz)| (cx + dx, cz + dz))
-            .filter(|&(x, z)| x >= 0 && z >= 0 && (x as usize) < width && (z as usize) < length)
-            .map(|(x, z)| (x as usize, z as usize))
-    };
-    // Each corner's bed: the mean of the cells around it. Its surface: the
-    // mean surface of the wet cells around it (every corner of a wet cell has
-    // one).
-    let mut corner_bed = vec![0.0f32; corner_count];
-    let mut surface = vec![f32::NAN; corner_count];
-    let mut drawn_cells = 0;
-    for (corner, (bed_slot, surface_slot)) in
-        corner_bed.iter_mut().zip(surface.iter_mut()).enumerate()
-    {
-        let (mut bed_sum, mut beds, mut wet_sum, mut wets) = (0.0, 0.0, 0.0, 0.0);
-        for (x, z) in around(corner) {
-            let i = z * width + x;
-            bed_sum += bed[i];
-            beds += 1.0;
-            if wet(x, z) {
-                wet_sum += bed[i] + depth[i];
-                wets += 1.0;
-            }
-        }
-        *bed_slot = bed_sum / beds;
-        if wets > 0.0 {
-            *surface_slot = wet_sum / wets;
-        }
+    let mut corner_bed = Vec::with_capacity(corner_count);
+    let mut surface = Vec::with_capacity(corner_count);
+    for corner in 0..corner_count {
+        let corner = cells.corner(corner % corners, corner / corners);
+        corner_bed.push(corner.bed);
+        surface.push(corner.surface);
     }
+    let (mut drawn_cells, mut lowest_bed) = (0, f32::INFINITY);
     for z in 0..length {
         for x in 0..width {
-            if wet(x, z) {
+            if cells.wet(x, z) {
                 drawn_cells += 1;
+                lowest_bed = lowest_bed.min(bed[z * width + x]);
             }
         }
     }
@@ -129,6 +94,7 @@ pub fn water_surface_mesh(cells: WaterSurfaceCells<'_>) -> Option<WaterSurfaceMe
         min: [f32::INFINITY; 3],
         max: [f32::NEG_INFINITY; 3],
         drawn_cells,
+        lowest_bed,
         ..WaterSurfaceMesh::default()
     };
     // Vertices by corner, and by the edge between two corners where the
@@ -172,10 +138,11 @@ pub fn water_surface_mesh(cells: WaterSurfaceCells<'_>) -> Option<WaterSurfaceMe
             let (b, c, d) = (a + 1, a + corners, a + corners + 1);
             // Only wet cells hold water: a dry cell is dry however low its
             // ground, as the field's samples say.
-            if !wet(x, z) {
+            if !cells.wet(x, z) {
                 continue;
             }
-            for triangle in [[a, c, b], [b, c, d]] {
+            // They share the line from a to d, as `WaterFieldBody` has it.
+            for triangle in [[a, c, d], [a, d, b]] {
                 // The triangle's part where the water stands above the bed,
                 // as corners and shore crossings in order.
                 let mut polygon: Vec<(usize, usize)> = Vec::with_capacity(4);

@@ -145,7 +145,7 @@ compute limits are beside the passes. The passes are:
   (`water-copy`), the [splats](splat-characters.md)' passes (`splats`,
   `splats-occlusion`), ray-traced GI's (`gi-light-tiles`,
   `gi-world-cache`, `gi-paths`) and, with the eye in
-  [a place's water](place-water.md#seeing-it), that water (`eye-water`). Then its `clouds`, `backdrop`,
+  [a place's or a field's water](place-water.md#seeing-it), that water (`eye-water`). Then its `clouds`, `backdrop`,
   `powder-smoke` ([powder smoke](powder-smoke.md)), `particles`
   (soft sprites and billboards) and `precipitation` passes;
 - its `bloom-exposure` passes (with sun shafts) together and its `finish`

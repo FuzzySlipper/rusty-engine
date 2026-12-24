@@ -704,7 +704,7 @@ pub struct Renderer {
     /// The powder smoke, from the first view that draws some
     /// (`powder.rs`).
     powder: Option<powder::Powder>,
-    /// What draws the water of a voxel place from inside it, from the first
+    /// What draws the water of a voxel place or a field from inside it, from the first
     /// such water on (`eye_water.rs`).
     eye_water: Option<eye_water::EyeWater>,
     /// The sea (`ocean.rs`), made when a scene first has one.

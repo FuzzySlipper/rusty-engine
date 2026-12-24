@@ -13,9 +13,12 @@ use csharp_engine_abi::*;
 use engine_spatial::DynamicsWave;
 use flow_water::{Outside, Pool, Sample, Saved, Source, Tank};
 use render_model::{
-    EnvironmentOp, RenderDiff, RenderFrameDiff, RenderLayer, StaticMeshAsset, WaterBodyDescriptor,
+    RenderDiff, RenderFrameDiff, RenderLayer, StandingWater, StaticMeshAsset, WaterBodyDescriptor,
+    WaterBodyId,
 };
 use render_projection::WaterSurfacePlacement;
+
+use crate::water_body::Told;
 
 use super::{
     metres, refused,
@@ -99,36 +102,8 @@ pub(super) struct Look {
     ids: [String; 3],
     /// The snapshot drawn last.
     drawn: Option<u64>,
-    /// Where the corner of the place was when an eye in its water was last
-    /// told of it; none while there is nothing to tell of.
-    told: Option<[f32; 3]>,
-}
-
-impl Look {
-    /// Tells what draws of the water that `drawn` of the place `handle`
-    /// stands in, with the place's corner at `origin`.
-    fn tell(
-        &mut self,
-        handle: u64,
-        origin: [f32; 3],
-        drawn: Option<&WaterSnapshot>,
-    ) -> Option<RenderDiff> {
-        let body = drawn.and_then(|water| water.body.clone());
-        let was = std::mem::replace(&mut self.told, body.is_some().then_some(origin));
-        let op = match body {
-            Some(water) => EnvironmentOp::SetWaterBody {
-                id: handle,
-                body: WaterBodyDescriptor {
-                    origin,
-                    material: self.ids[0].clone(),
-                    water,
-                },
-            },
-            None if was.is_some() => EnvironmentOp::RemoveWaterBody { id: handle },
-            None => return None,
-        };
-        Some(RenderDiff::Environment(op))
-    }
+    /// The same water, for an eye in it.
+    told: Told,
 }
 
 impl Place {
@@ -511,19 +486,20 @@ impl RuntimeVoxelPlaceBridge {
             };
             let water = place.water.of();
             let sequence = water.map(|water| water.sequence);
+            let id = WaterBodyId::Place(handle);
             if look.drawn == sequence {
-                if look.told.is_some_and(|told| told != placement.origin) {
-                    operations.extend(look.tell(
-                        handle,
-                        placement.origin,
-                        water.map(|water| &**water),
-                    ));
-                }
+                operations.extend(look.told.place(id, placement.origin));
                 operations.extend(self.projector.place(handle, placement));
                 continue;
             }
             look.drawn = sequence;
-            operations.extend(look.tell(handle, placement.origin, water.map(|water| &**water)));
+            let body = water.and_then(|water| water.body.clone());
+            let body = body.map(|body| WaterBodyDescriptor {
+                origin: placement.origin,
+                material: look.ids[0].clone(),
+                water: StandingWater::Place(body),
+            });
+            operations.extend(look.told.tell(id, body));
             let mesh = water.and_then(|water| water.mesh.clone());
             let mesh = mesh.map(|mut mesh: StaticMeshAsset| {
                 for part in &mut mesh.material_slots {
@@ -551,7 +527,7 @@ impl RuntimeVoxelPlaceBridge {
         let removals = self.projector.remove(handle);
         self.early.extend(removals.early);
         let mut late = removals.late;
-        late.extend(look.tell(handle, [0.0; 3], None));
+        late.extend(look.told.tell(WaterBodyId::Place(handle), None));
         self.push_frame(late);
         self.release(&look)
     }
@@ -748,7 +724,7 @@ impl RuntimeVoxelPlaceBridge {
                 materials,
                 ids,
                 drawn: None,
-                told: None,
+                told: Told::default(),
             });
         }
         let clear = look
@@ -759,7 +735,7 @@ impl RuntimeVoxelPlaceBridge {
             changes.drawn = Some(clear);
             was = std::mem::replace(&mut kept.look, look);
             if let (Some(was), Some(look)) = (&was, &mut kept.look) {
-                look.told = was.told;
+                look.told = was.told.clone();
             }
             Ok(())
         })?;

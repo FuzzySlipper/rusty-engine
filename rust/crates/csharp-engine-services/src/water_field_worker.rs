@@ -17,7 +17,8 @@ use std::{
     time::Instant,
 };
 
-use render_projection::{water_surface_mesh, WaterSurfaceCells, WaterSurfaceMesh};
+use render_model::WaterSurfaceCells;
+use render_projection::{water_surface_mesh, WaterSurfaceMesh};
 use svc_water::{Boundary, Side, WaterGrid};
 
 use super::{
@@ -45,7 +46,7 @@ pub(super) struct Snapshot {
     pub(super) sequence: u64,
     pub(super) time: f64,
     pub(super) bed: Arc<[f32]>,
-    pub(super) depth: Vec<f32>,
+    pub(super) depth: Arc<[f32]>,
     pub(super) velocity: Vec<[f32; 2]>,
     pub(super) volume: f64,
     pub(super) totals: Totals,
@@ -285,7 +286,7 @@ impl WorkerField {
                 }),
             )
         });
-        let depth = grid.depth().to_vec();
+        let depth = grid.depth().into();
         let velocity = grid.velocity().to_vec();
         let elapsed = started.elapsed();
         if advanced > 0.0 {

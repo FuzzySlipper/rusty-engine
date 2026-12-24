@@ -20,7 +20,7 @@ struct Moon {
     art: vec4<f32>,
 };
 
-// The water of a voxel place the view's eye is in or at (`rusty::eye_water`).
+// The water of a voxel place or a field the view's eye is in or at (`rusty::eye_water`).
 // Places are metres from the eye.
 struct EyeWater {
     // rgb: what a metre of it takes of the light behind, by channel, beside
