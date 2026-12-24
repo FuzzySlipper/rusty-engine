@@ -110,7 +110,7 @@ fn run(mut command: Command, host: &Path, persistence: &Path) -> Result<ExitCode
         )
     })?;
     let log_path = persistence.join("last-run.log");
-    // Not written over: a recorded session keeps the log it found.
+    // Not written over: a recorded session holds on to its own run's log.
     let _ = std::fs::remove_file(&log_path);
     let log = std::fs::File::create(&log_path).map_err(|error| {
         format!(

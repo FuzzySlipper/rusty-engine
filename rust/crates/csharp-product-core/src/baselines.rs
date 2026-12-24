@@ -167,7 +167,7 @@ pub fn service_outputs(
 
 /// Adds what a call published to its digest in a recorded or replayed session.
 pub(crate) fn digest(outputs: &[RuntimePublication]) {
-    if !runtime_replay::is_held() {
+    if !runtime_replay::digests() {
         return;
     }
     for output in outputs {
