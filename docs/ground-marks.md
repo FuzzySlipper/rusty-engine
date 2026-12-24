@@ -126,14 +126,24 @@ Nothing while no marks are shown. Then, at 1920×1080 with 4x multisampling, the
 ground filling most of the view and the tracks of a man, a horse and a cart in it,
 a frame takes this much longer on the GPU:
 
-- A heightfield's marks, drawn and shaded: 0.9 ms on an RTX 3080, 0.8–0.9 ms on a
-  Radeon 8060S.
+- A heightfield's marks: 0.9 ms on an RTX 3080, 0.8–0.9 ms on a Radeon 8060S.
 - The same in the [weather's snow](weather.md): 0.9–1.0 ms on either.
-- Voxel ground's marks, which are only shaded: 0.4 ms on the RTX 3080, 0.3 ms on
-  the Radeon.
 
-Most of a heightfield's is the finer ground about marks near the camera, so a
-trampled camp costs more than a trail.
+From behind the figures, and then from low down beside a rut, where marks fill the view:
+
+| | RTX 5080 | Radeon 8060S |
+|---|---|---|
+| Smooth voxel ground | 0.4, 1.1 ms | 0.5, 1.4 ms |
+| The same in pixel steps | 0.2, 0.3 ms | 0.3, 0.4 ms |
+| A heightfield | 0.6, 1.2 ms | 0.8, 1.5 ms |
+| The same in pixel steps | 0.5, 0.8 ms | 0.7, 1.1 ms |
+| Marks that are only shaded, on voxels | 0.1, 0.2 ms | 0.2, 0.3 ms |
+
+Most of it is the finer ground about marks near the camera. So a camp costs more than a
+trail: 44 metres square of voxels trodden all over took 2.5 ms on the Radeon. Pixel
+steps need no finer ground, and cost less. A view draws at most 8,192 pieces of ground
+about marks, some 1,000 square metres of voxels trodden all over, nearest first. It
+shades the marks past them.
 
 On the CPU (a Ryzen 7 8845HS), a boot print 18 cm deep takes 0.07 ms and a cart
 wheel's way in one update as much. After a `Fill`, eight tiles of 1.6 metres are
