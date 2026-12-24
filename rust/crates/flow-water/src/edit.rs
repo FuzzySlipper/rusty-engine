@@ -113,6 +113,7 @@ impl Water {
             }
         }
         self.read_springs(is);
+        self.read_rain(is, change);
         self.account.lost += displaced.lost;
         displaced
     }

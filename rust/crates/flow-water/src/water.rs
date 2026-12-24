@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use voxel_pockets::Pockets;
 
 use crate::{
+    rain::Rain,
     sources::{Outside, Spring},
     space::{Link, LinkId, Node, NodeId, Space},
     GRAVITY,
@@ -134,6 +135,7 @@ pub struct Water {
     pub(crate) awake_links: Vec<LinkId>,
     pub(crate) awake_nodes: Vec<NodeId>,
     pub(crate) springs: BTreeMap<u64, Spring>,
+    pub(crate) rain: Option<Rain>,
     pub(crate) outsides: BTreeMap<u64, Outside>,
     /// What ever went out on each account of an outside, m³.
     pub(crate) crossed: BTreeMap<u64, f64>,
@@ -155,6 +157,7 @@ impl Water {
             awake_links: Vec::new(),
             awake_nodes: Vec::new(),
             springs: BTreeMap::new(),
+            rain: None,
             outsides: BTreeMap::new(),
             crossed: BTreeMap::new(),
             past: BTreeMap::new(),
@@ -196,7 +199,9 @@ impl Water {
 
     /// Whether nothing moves and nothing is fed or drained.
     pub fn rests(&self) -> bool {
-        self.awake_nodes.is_empty() && !self.springs.values().any(|spring| spring.runs)
+        self.awake_nodes.is_empty()
+            && !self.rained_on()
+            && !self.springs.values().any(|spring| spring.runs)
     }
 
     /// Seconds it has run.
@@ -404,6 +409,7 @@ impl Water {
     fn step(&mut self, dt: f32) {
         self.time += f64::from(dt);
         self.run_springs(dt);
+        self.run_rain(dt);
         if self.steps.is_multiple_of(REST_STEPS) {
             self.rest(dt);
         }

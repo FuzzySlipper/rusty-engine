@@ -24,7 +24,7 @@
 //!
 //! A step takes from one node exactly what it gives to another, and never more
 //! than is there. Water enters and leaves by what the product feeds, streams and
-//! drains and past the place's edge, all counted in [`Account`]. What has come
+//! drains, by rain and past the place's edge, all counted in [`Account`]. What has come
 //! to rest is not stepped.
 //!
 //! Lengths are metres from the place's lowest corner, y up.
@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod edit;
+mod rain;
 mod readings;
 mod sheet;
 mod shock;
