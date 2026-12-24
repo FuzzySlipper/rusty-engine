@@ -623,3 +623,104 @@ fn shown_smoke_fills_a_fog_region_while_there_is_any() {
         }
     }
 }
+
+impl House {
+    /// Draws every material with one kind of surface.
+    fn draw_with(&mut self, mode: NativeVoxelSurfaceMode) {
+        self.call(|house, api| {
+            let request = NativeVoxelMaterialSurfaceRequest {
+                session: house.session,
+                mode,
+                materials: std::ptr::null(),
+                materials_len: 0,
+            };
+            let mut readout = NativeVoxelSceneReadout::default();
+            let (voxel, error) = (&api.voxel, std::ptr::null_mut());
+            let configure = voxel.configure_material_surfaces;
+            let status = unsafe { configure(voxel.context, &request, &mut readout, error) };
+            assert_eq!(status, ABI_OK);
+        });
+    }
+
+    /// Streams chunks out of the session.
+    fn evict(&mut self, chunks: &[NativeVoxelChunkIdentity]) {
+        self.call(|house, api| {
+            let evict = |chunk: &NativeVoxelChunkIdentity| NativeVoxelResidencyOperation {
+                kind: NativeVoxelResidencyOperationKind::Evict,
+                chunk: *chunk,
+                ..Default::default()
+            };
+            let operations: Vec<_> = chunks.iter().map(evict).collect();
+            let transaction = NativeVoxelResidencyTransaction {
+                states: std::ptr::null(),
+                states_len: 0,
+                session: house.session,
+                operations: operations.as_ptr(),
+                operations_len: operations.len(),
+                material_slots: std::ptr::null(),
+                material_slots_len: 0,
+                densities: std::ptr::null(),
+                densities_len: 0,
+                deferred: false,
+                crossings: std::ptr::null(),
+                crossings_len: 0,
+            };
+            let mut receipt = NativeVoxelResidencyReceipt::default();
+            let (voxel, error) = (&api.voxel, std::ptr::null_mut());
+            let apply = voxel.apply_residency;
+            let status = unsafe { apply(voxel.context, &transaction, &mut receipt, error) };
+            assert_eq!(status, ABI_OK);
+            assert_eq!(receipt.evicted_count, chunks.len() as u32);
+        });
+    }
+}
+
+#[test]
+fn a_room_keeps_its_walls_and_its_smoke_while_its_chunks_are_away() {
+    let mut house = House::new();
+    house.set_fire(3000.0, 0.05);
+    let before = house.burn(30);
+    let read = house.read();
+    house.evict(&[-1, 0].map(|z| NativeVoxelChunkIdentity { x: -1, y: 0, z }));
+    let away = house.burn(1);
+    assert_eq!(house.read().reads, read.reads);
+    assert!(away.smoke > before.smoke, "{away:?}");
+    // What changes there while they are away is not the place's to see, and
+    // an edit elsewhere is.
+    house.call(|house, api| house.edit(api, &[address(0, 5, 0)], 0));
+    assert_eq!(house.read().reads, read.reads + 1);
+}
+
+#[test]
+fn a_place_goes_by_how_its_session_draws_the_ground() {
+    let mut house = House::new();
+    house.call(|house, api| {
+        let request = NativeVoxelPlaceCreateRequest {
+            session: house.session,
+            min: address(-14, 0, -10),
+            size_x: 28,
+            size_y: 14,
+            size_z: 20,
+            cell: 8,
+            subdivide: 4,
+            open_slots: std::ptr::null(),
+            open_slots_len: 0,
+        };
+        let (place, error) = (&api.voxel_place, std::ptr::null_mut());
+        let status = unsafe { (place.create)(place.context, &request, &mut house.place, error) };
+        assert_eq!(status, ABI_OK);
+    });
+    let cubes = house.read();
+    assert_eq!(cubes.reads, 1);
+    house.draw_with(NativeVoxelSurfaceMode::DualContouring);
+    let smooth = house.read();
+    // The edges of the house are rounder, and nothing else is read.
+    assert_eq!(smooth.reads, 2);
+    assert!(smooth.cells_read < smooth.cells_x * smooth.cells_y * smooth.cells_z);
+    house.draw_with(NativeVoxelSurfaceMode::GreedyCubes);
+    let again = house.read();
+    assert_eq!(
+        (again.reads, again.pockets, again.openings),
+        (3, cubes.pockets, cubes.openings)
+    );
+}

@@ -24,6 +24,7 @@ use voxel_pockets::Pockets;
 
 use super::{
     bodies::Block,
+    ground::Surfaces,
     refused,
     smoke::{SmokeChanges, SmokeHeld, SmokeSnapshot},
     space::{Area, Read, Solid, Space},
@@ -37,8 +38,10 @@ use crate::{
 /// Changes made between two admitted intervals, in effect from the next.
 #[derive(Debug, Default)]
 pub(super) struct Changes {
-    /// The session's chunks by their lowest voxel; none for one that went.
-    pub(super) chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+    /// The session's chunks by their lowest voxel, and how it draws them where
+    /// that is another now.
+    pub(super) chunks: BTreeMap<[i64; 3], Arc<VoxelChunk>>,
+    pub(super) surfaces: Option<Surfaces>,
     /// Solids by the product's id; none for one taken away.
     pub(super) solids: BTreeMap<u64, Option<Solid>>,
     /// Voxel bodies that stand still, by id; none for one that no longer does.
@@ -55,6 +58,7 @@ type Segment = admitted_work::Segment<Changes>;
 impl Absorb for Changes {
     fn absorb(&mut self, later: Self) {
         self.chunks.extend(later.chunks);
+        self.surfaces = later.surfaces.or(self.surfaces.take());
         self.solids.extend(later.solids);
         self.bodies.extend(later.bodies);
         self.smoke.absorb(later.smoke);
@@ -176,6 +180,9 @@ impl Held {
 
     fn change(&mut self, changes: Changes) {
         self.snapshot.revision = changes.revision.unwrap_or(self.snapshot.revision);
+        if let Some(surfaces) = changes.surfaces {
+            self.space.draw_by(surfaces);
+        }
         self.read(changes.chunks, changes.solids, changes.bodies);
         let Some(pockets) = &self.snapshot.pockets else {
             return;
@@ -198,7 +205,7 @@ impl Held {
     /// to them.
     fn read(
         &mut self,
-        chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+        chunks: BTreeMap<[i64; 3], Arc<VoxelChunk>>,
         solids: BTreeMap<u64, Option<Solid>>,
         bodies: BTreeMap<u64, Option<Block>>,
     ) {

@@ -96,14 +96,15 @@ pub(super) struct Seen {
 
 /// What a place makes of the bodies that stand still now, given with whether
 /// each is held in place: those to read anew, and by none those that went,
-/// moved off or are in the water, of which `floats` is asked for loose ones
-/// where there is any.
+/// moved off or are in the water, of which `floats` is asked for loose ones,
+/// and again only if it `flowed` since.
 pub(super) fn look(
     seen: &mut BTreeMap<VoxelBodyId, Seen>,
     area: &Area,
     corner: [f64; 3],
     still: &[(VoxelBodyId, bool, &VoxelBody)],
-    floats: Option<&dyn Fn([[f64; 3]; 2]) -> bool>,
+    flowed: bool,
+    floats: impl Fn([[f64; 3]; 2]) -> bool,
 ) -> BTreeMap<u64, Option<Block>> {
     let mut changed = BTreeMap::new();
     let mut gone = std::mem::take(seen);
@@ -116,7 +117,7 @@ pub(super) fn look(
         let last = gone.remove(&id);
         let known = (last.as_ref())
             .is_some_and(|last| last.revisions == revisions && last.corner == corner);
-        if known && (held || floats.is_none()) {
+        if known && (held || !flowed) {
             seen.extend(last.map(|last| (id, last)));
             continue;
         }
@@ -124,7 +125,7 @@ pub(super) fn look(
         let mut stance = Stance::of(body, corner, area.fine());
         let bounds = stance.bounds(occupied);
         let inside = (0..3).all(|along| bounds[1][along] > 0.0 && bounds[0][along] < size[along]);
-        let read = inside && (held || !floats.is_some_and(|floats| floats(bounds)));
+        let read = inside && (held || !floats(bounds));
         let as_it_was = stood.as_ref().filter(|last| {
             last.revisions.occupancy == revisions.occupancy
                 && last.revisions.material == revisions.material
@@ -318,27 +319,30 @@ mod tests {
         let mut seen = BTreeMap::new();
         let id = VoxelBodyId(1);
         let mut look = |corner: [f64; 3], bodies: &[(VoxelBodyId, bool, &VoxelBody)], wet| {
-            let read = super::look(&mut seen, &AREA, corner, bodies, wet);
+            let read = super::look(&mut seen, &AREA, corner, bodies, false, |_| wet);
             read.get(&1).map(Option::is_some)
         };
         let mut body = crate_at(2.0, 0.0, 2.0);
-        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(true));
-        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), None);
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], false), Some(true));
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], false), None);
 
         // The world's origin is put elsewhere, and all with it.
         body.set_pose(VoxelBodyPose::at(WorldPos::new(-998.1, 0.0, 2.0)));
-        assert_eq!(look([-1000.1, 0.0, 0.0], &[(id, false, &body)], None), None);
+        assert_eq!(
+            look([-1000.1, 0.0, 0.0], &[(id, false, &body)], false),
+            None
+        );
 
         // It moves on, comes to rest elsewhere, and is set down outside.
-        assert_eq!(look([-1000.1, 0.0, 0.0], &[], None), Some(false));
-        assert_eq!(look([-1000.1, 0.0, 0.0], &[], None), None);
+        assert_eq!(look([-1000.1, 0.0, 0.0], &[], false), Some(false));
+        assert_eq!(look([-1000.1, 0.0, 0.0], &[], false), None);
         let mut body = crate_at(3.0, 0.0, 2.0);
-        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(true));
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], false), Some(true));
         body.set_pose(VoxelBodyPose::at(WorldPos::new(3.1, 0.0, 2.0)));
-        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(true));
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], false), Some(true));
         body.set_pose(VoxelBodyPose::at(WorldPos::new(30.0, 0.0, 2.0)));
-        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(false));
-        assert_eq!(look([0.0; 3], &[(id, true, &body)], None), None);
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], false), Some(false));
+        assert_eq!(look([0.0; 3], &[(id, true, &body)], false), None);
     }
 
     #[test]
@@ -349,13 +353,14 @@ mod tests {
             (VoxelBodyId(2), true, &held),
         ];
         let mut seen = BTreeMap::new();
-        let mut look = |wet| {
-            let read = super::look(&mut seen, &AREA, [0.0; 3], &still, Some(&|_| wet));
+        let mut look = |wet, flowed| {
+            let read = super::look(&mut seen, &AREA, [0.0; 3], &still, flowed, |_| wet);
             [1, 2].map(|id| read.get(&id).map(Option::is_some))
         };
-        assert_eq!(look(false), [Some(true), Some(true)]);
-        assert_eq!(look(true), [Some(false), None]);
-        assert_eq!(look(true), [None, None]);
-        assert_eq!(look(false), [Some(true), None]);
+        assert_eq!(look(false, false), [Some(true), Some(true)]);
+        assert_eq!(look(true, true), [Some(false), None]);
+        assert_eq!(look(true, true), [None, None]);
+        assert_eq!(look(true, false), [None, None]);
+        assert_eq!(look(false, true), [Some(true), None]);
     }
 }

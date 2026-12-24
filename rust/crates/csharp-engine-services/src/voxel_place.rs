@@ -34,6 +34,7 @@ use crate::{
 
 mod air;
 mod bodies;
+mod ground;
 mod smoke;
 mod smoke_show;
 mod space;
@@ -41,8 +42,10 @@ mod water;
 mod water_calls;
 mod worker;
 pub(crate) use air::{Gift, PlaceAir};
+use ground::Surfaces;
 pub(crate) use smoke::smoke_api;
 use space::{Area, Solid};
+use water::WaterSnapshot;
 pub(crate) use water_calls::{water_api, PlaceMoment};
 use worker::{Changes, Shared, Snapshot, Worker};
 
@@ -68,7 +71,11 @@ struct Place {
     /// chunk is another once it is written to, for as long as this looks on.
     publication: Option<u64>,
     seen: BTreeMap<ChunkCoord, Weak<VoxelChunk>>,
+    /// How the session drew its materials then.
+    surfaces: Surfaces,
     bodies: BTreeMap<VoxelBodyId, bodies::Seen>,
+    /// The water the bodies were last looked at with.
+    bathed: Option<Weak<WaterSnapshot>>,
     /// Simulated seconds it was ever given to run.
     admitted: f64,
     /// Whether the product has put any smoke or heat in it.
@@ -92,8 +99,8 @@ impl Place {
     }
 
     /// The place's chunks in a scene that are not those last seen, by their
-    /// lowest voxels.
-    fn look(&mut self, scene: &VoxelCollisionScene) -> BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>> {
+    /// lowest voxels. One that went stays as it was: its room is still there.
+    fn look(&mut self, scene: &VoxelCollisionScene) -> BTreeMap<[i64; 3], Arc<VoxelChunk>> {
         let (world, area) = (scene.voxel_world(), &self.area);
         let corner = |past: [i64; 3]| {
             let at = [0, 1, 2].map(|axis| area.min[axis] + past[axis]);
@@ -108,21 +115,14 @@ impl Place {
             for y in first.y..=last.y {
                 for z in first.z..=last.z {
                     let at = ChunkCoord::new(x, y, z);
-                    let chunk = world.get_shared(at);
-                    let same = match (chunk, self.seen.get(&at)) {
-                        (Some(chunk), Some(seen)) => seen.as_ptr() == Arc::as_ptr(chunk),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if same {
+                    let Some(chunk) = world.get_shared(at) else {
                         continue;
-                    }
-                    match chunk {
-                        Some(chunk) => self.seen.insert(at, Arc::downgrade(chunk)),
-                        None => self.seen.remove(&at),
                     };
-                    let lowest = world.grid().chunk_origin_voxel(at);
-                    changed.insert(lowest.to_array(), chunk.cloned());
+                    let seen = self.seen.insert(at, Arc::downgrade(chunk));
+                    if !seen.is_some_and(|seen| seen.as_ptr() == Arc::as_ptr(chunk)) {
+                        let lowest = world.grid().chunk_origin_voxel(at);
+                        changed.insert(lowest.to_array(), chunk.clone());
+                    }
                 }
             }
         }
@@ -266,28 +266,46 @@ impl RuntimeVoxelPlaceBridge {
         let Ok(publication) = self.spatial.cursor_identity(place.session) else {
             return;
         };
-        let mut chunks = BTreeMap::new();
+        let (mut chunks, mut surfaces) = (BTreeMap::new(), None);
         if place.publication != Some(publication) {
             if let Ok(scene) = self.spatial.scene(place.session) {
                 place.publication = Some(publication);
+                let drawn = Surfaces::of(scene.mesh_options());
+                if drawn != place.surfaces {
+                    // Every chunk is read again, by how it is drawn now.
+                    place.seen.clear();
+                    place.surfaces = drawn.clone();
+                    surfaces = Some(drawn);
+                }
                 chunks = place.look(&scene);
             }
         }
         let (latest, fine) = (&place.latest, place.area.fine());
-        let water = latest.pockets.as_ref().zip(latest.water.as_ref());
-        let floats = water.map(|(pockets, water)| {
-            move |bounds: [[f64; 3]; 2]| {
-                bodies::beside(bounds).any(|at| {
-                    let at = at.map(|along| (along * fine) as f32);
-                    (water.readings.sample(pockets, at)).is_some_and(|sample| sample.wet)
-                })
-            }
-        });
-        let floats = (floats.as_ref()).map(|floats| floats as &dyn Fn([[f64; 3]; 2]) -> bool);
-        let bodies = bodies::look(&mut place.bodies, &place.area, corner, still, floats);
-        if !chunks.is_empty() || !bodies.is_empty() || place.revision == 0 {
+        let floats = |bounds: [[f64; 3]; 2]| {
+            let (Some(pockets), Some(water)) = (&latest.pockets, &latest.water) else {
+                return false;
+            };
+            bodies::beside(bounds).any(|at| {
+                let at = at.map(|along| (along * fine) as f32);
+                (water.readings.sample(pockets, at)).is_some_and(|sample| sample.wet)
+            })
+        };
+        let water = latest.water.as_ref().map(Arc::downgrade);
+        let flowed = water.as_ref().map(Weak::as_ptr) != place.bathed.as_ref().map(Weak::as_ptr);
+        let bodies = bodies::look(
+            &mut place.bodies,
+            &place.area,
+            corner,
+            still,
+            flowed,
+            floats,
+        );
+        place.bathed = water;
+        let changed = !chunks.is_empty() || surfaces.is_some() || !bodies.is_empty();
+        if changed || place.revision == 0 {
             place.change(|changes| {
                 changes.chunks.extend(chunks);
+                changes.surfaces = surfaces.or(changes.surfaces.take());
                 changes.bodies.extend(bodies);
             });
         }
@@ -404,7 +422,9 @@ impl RuntimeVoxelPlaceBridge {
                 revision: 0,
                 publication: None,
                 seen: BTreeMap::new(),
+                surfaces: Surfaces::default(),
                 bodies: BTreeMap::new(),
+                bathed: None,
                 admitted: 0.0,
                 smokes: false,
                 shown: None,

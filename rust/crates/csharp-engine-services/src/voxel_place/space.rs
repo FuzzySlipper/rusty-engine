@@ -6,10 +6,14 @@ use std::{
     sync::Arc,
 };
 
+use core_space::LocalVoxelCoord;
 use svc_volume::VoxelChunk;
 use voxel_pockets::{Change, Pockets, Voxels, AIR};
 
-use super::bodies::{Block, Cast};
+use super::{
+    bodies::{Block, Cast},
+    ground::{Fill, Ground, Surfaces, Wrote, EMPTY},
+};
 
 /// The most materials a place tells apart; those met after them count as the
 /// last.
@@ -135,8 +139,8 @@ pub(super) struct Space {
     open: BTreeSet<u16>,
     /// The material of each kind of solid voxel, the first being kind 1.
     materials: Vec<u16>,
-    /// The session's voxels by kind, and the fine ones with every solid set in.
-    base: Voxels,
+    /// The session's voxels, and the fine ones with every solid set in.
+    ground: Ground,
     voxels: Voxels,
     solids: BTreeMap<u64, Solid>,
     /// Voxel bodies that stand in it, by their ids.
@@ -150,7 +154,7 @@ impl Space {
             area,
             open,
             materials: Vec::new(),
-            base: Voxels::filled(area.size, AIR),
+            ground: Ground::new(area.size, area.subdivide),
             voxels: Voxels::filled(area.size.map(|along| along * area.subdivide), AIR),
             solids: BTreeMap::new(),
             bodies: BTreeMap::new(),
@@ -167,18 +171,24 @@ impl Space {
         &self.materials
     }
 
-    /// Reads the place with changed chunks of the session, none for one that
-    /// went, and solids and voxel bodies set or, by none, taken away. Only
-    /// cells with a voxel that is not as it was are read again.
+    /// Takes how the session draws its materials, before the chunks that go by
+    /// it.
+    pub(super) fn draw_by(&mut self, surfaces: Surfaces) {
+        self.ground.draw_by(surfaces);
+    }
+
+    /// Reads the place with changed chunks of the session, and solids and voxel
+    /// bodies set or, by none, taken away. Only cells with a voxel that is not
+    /// as it was are read again.
     pub(super) fn change(
         &mut self,
-        chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+        chunks: BTreeMap<[i64; 3], Arc<VoxelChunk>>,
         solids: BTreeMap<u64, Option<Solid>>,
         bodies: BTreeMap<u64, Option<Block>>,
     ) -> (Arc<Pockets>, Read) {
         let mut boxes = Vec::new();
         for (corner, chunk) in chunks {
-            boxes.extend(self.write_chunk(corner, chunk.as_deref()));
+            boxes.extend(self.write_chunk(corner, &chunk));
         }
         for (id, solid) in solids {
             let old = match solid {
@@ -219,43 +229,50 @@ impl Space {
 
     /// Writes a chunk whose lowest voxel is `corner` into the session's
     /// voxels, and gives the fine box around those that are not as they were.
-    fn write_chunk(
-        &mut self,
-        corner: [i64; 3],
-        chunk: Option<&VoxelChunk>,
-    ) -> Option<[[usize; 3]; 2]> {
+    fn write_chunk(&mut self, corner: [i64; 3], chunk: &VoxelChunk) -> Option<[[usize; 3]; 2]> {
         let far = corner.map(|along| along + self.area.chunk);
         let [min, max] = self.area.within(corner, far)?;
         // Where the area's corner is in the chunk.
         let into = [0, 1, 2].map(|axis| self.area.min[axis] - corner[axis]);
         let mut changed: Option<[[usize; 3]; 2]> = None;
+        let mut grow = |at: [usize; 3]| {
+            let [low, high] = changed.get_or_insert([at, at]);
+            for axis in 0..3 {
+                low[axis] = low[axis].min(at[axis]);
+                high[axis] = high[axis].max(at[axis] + 1);
+            }
+        };
+        // Voxels that are as they were but for how deep they are.
+        let mut deeper = Vec::new();
         // The last material looked up: they come in runs.
         let mut last = (None, AIR);
         for z in min[2]..max[2] {
             for y in min[1]..max[1] {
-                let row = chunk.map(|chunk| {
-                    let [y, z] = [y as i64 + into[1], z as i64 + into[2]];
-                    chunk.row(y as u32, z as u32)
-                });
+                let [row_y, row_z] = [y as i64 + into[1], z as i64 + into[2]].map(|at| at as u32);
+                let row = chunk.row(row_y, row_z);
                 for x in min[0]..max[0] {
-                    let material = row
-                        .and_then(|row| row[(x as i64 + into[0]) as usize].material())
-                        .map(|material| material.raw());
+                    let row_x = (x as i64 + into[0]) as u32;
+                    let material = row[row_x as usize].material().map(|slot| slot.raw());
                     if material != last.0 {
                         last = (material, material.map_or(AIR, |raw| self.kind(raw)));
                     }
-                    if self.base.set([x, y, z], last.1) {
-                        let at = [x, y, z];
-                        let [low, high] = changed.get_or_insert([at, at]);
-                        for axis in 0..3 {
-                            low[axis] = low[axis].min(at[axis]);
-                            high[axis] = high[axis].max(at[axis] + 1);
-                        }
+                    let density = (self.ground.smooth())
+                        .then(|| chunk.density(LocalVoxelCoord::new(row_x, row_y, row_z)))
+                        .flatten();
+                    let density = density.unwrap_or(EMPTY);
+                    let at = [x, y, z];
+                    match self.ground.set(at, material, last.1, density) {
+                        Wrote::Same => {}
+                        Wrote::Depth => deeper.push(at),
+                        Wrote::Other => grow(at),
                     }
                 }
             }
         }
-        changed.map(|corners| corners.map(|at| at.map(|along| along * self.area.subdivide)))
+        // That matters only where the surface runs by.
+        let beside = |at: &[usize; 3]| matches!(self.ground.fill(*at), Fill::Cut(_));
+        deeper.into_iter().filter(beside).for_each(grow);
+        changed.map(|corners| self.ground.reach(corners))
     }
 
     /// The kind a material's voxels are, air for one that lets air through.
@@ -294,10 +311,29 @@ impl Space {
             .filter(|(_, bounds)| meet(*bounds, [min, max]))
             .collect();
         let (subdivide, side, cells) = (self.area.subdivide, self.area.side, self.area.cells());
+        // A row of smooth ground's voxels, and where it is; and how far the
+        // middle of each fine voxel in one is from its own, in voxels.
+        let first = min[0] / subdivide;
+        let (mut row, mut row_at): (Vec<Fill>, _) = (Vec::new(), None);
+        let off = |fine: usize| (fine as f32 + 0.5) / subdivide as f32 - 0.5;
+        let offs: Vec<f32> = (0..subdivide).map(off).collect();
         for z in min[2]..max[2] {
             for y in min[1]..max[1] {
+                let now = [y, z].map(|along| along / subdivide);
+                let [off_y, off_z] = [y, z].map(|along| offs[along % subdivide]);
+                if self.ground.smooth() && row_at != Some(now) {
+                    let voxels = first..max[0].div_ceil(subdivide);
+                    row.clear();
+                    row.extend(voxels.map(|x| self.ground.fill([x, now[0], now[1]])));
+                    row_at = Some(now);
+                }
                 for x in min[0]..max[0] {
                     let at = [x, y, z];
+                    let voxel = x / subdivide;
+                    let ground = || match row.get(voxel - first) {
+                        Some(fill) => fill.kind([offs[x - voxel * subdivide], off_y, off_z]),
+                        None => self.ground.whole([voxel, now[0], now[1]]),
+                    };
                     let solid = solids.iter().rev().find(|stamp| stamp.holds(at));
                     let body = || {
                         (bodies.iter().rev())
@@ -307,8 +343,7 @@ impl Space {
                             .map(|(cast, _)| cast.kind(at))
                             .find(|kind| *kind != AIR)
                     };
-                    let kind = (solid.map(|stamp| stamp.kind).or_else(body))
-                        .unwrap_or_else(|| self.base.get(at.map(|along| along / subdivide)));
+                    let kind = (solid.map(|stamp| stamp.kind).or_else(body)).unwrap_or_else(ground);
                     if self.voxels.set(at, kind) {
                         let [x, y, z] = at.map(|along| along / side);
                         touched.insert((x + cells[0] * (y + cells[1] * z)) as u32);
@@ -321,9 +356,9 @@ impl Space {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bodies;
+    use super::super::{bodies, ground::tests::options as ground_options};
     use super::*;
-    use core_space::{ChunkDims, GridId, LocalVoxelCoord, WorldPos};
+    use core_space::{ChunkDims, GridId, WorldPos};
     use core_voxel::VoxelValue;
     use engine_spatial::{VoxelBody, VoxelBodyId, VoxelBodyPose};
 
@@ -342,11 +377,10 @@ mod tests {
         }
     }
 
+    type Chunks = BTreeMap<[i64; 3], Arc<VoxelChunk>>;
+
     /// Chunks holding `material` wherever `at` says, over all of an area.
-    fn chunks(
-        area: &Area,
-        material: impl Fn([i64; 3]) -> Option<u16>,
-    ) -> BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>> {
+    fn chunks(area: &Area, material: impl Fn([i64; 3]) -> Option<u16>) -> Chunks {
         let edge = i64::from(CHUNK);
         let first = area.min.map(|along| along.div_euclid(edge));
         let last = [0, 1, 2].map(|k| (area.min[k] + area.size[k] as i64 - 1).div_euclid(edge));
@@ -374,7 +408,7 @@ mod tests {
                                 .unwrap();
                         }
                     }
-                    chunks.insert(corner, Some(Arc::new(chunk)));
+                    chunks.insert(corner, Arc::new(chunk));
                 }
             }
         }
@@ -451,10 +485,10 @@ mod tests {
         assert!(!joined(&space, [2, 2, 2], [30, 2, 2]));
         as_fresh(&space);
 
-        // A chunk that went leaves air.
-        let gone = first.keys().map(|corner| (*corner, None)).collect();
+        // A chunk with nothing left in it is air.
+        let empty = chunks(&area, |_| None);
         assert!(matches!(
-            space.change(gone, BTreeMap::new(), BTreeMap::new()).1,
+            space.change(empty, BTreeMap::new(), BTreeMap::new()).1,
             Read::Changed(_)
         ));
         assert!(space.voxels.materials().iter().all(|kind| *kind == AIR));
@@ -544,7 +578,7 @@ mod tests {
                 let body = plate(centre, turn, cell, area.fine());
                 let mut seen = BTreeMap::new();
                 let still = [(VoxelBodyId(7), true, &body)];
-                let read = bodies::look(&mut seen, &area, [0.0; 3], &still, None);
+                let read = bodies::look(&mut seen, &area, [0.0; 3], &still, false, |_| false);
                 assert_eq!(read.len(), 1);
                 space.change(BTreeMap::new(), BTreeMap::new(), read);
                 as_fresh(&space);
@@ -556,11 +590,66 @@ mod tests {
                 let parted = !joined(&space, beside(-6.0), beside(6.0));
                 assert!(parted, "cells of {cell} turned by {turn:?}");
 
-                let read = bodies::look(&mut seen, &area, [0.0; 3], &[], None);
+                let read = bodies::look(&mut seen, &area, [0.0; 3], &[], false, |_| false);
                 space.change(BTreeMap::new(), BTreeMap::new(), read);
                 as_fresh(&space);
                 assert!(space.voxels.materials().iter().all(|kind| *kind == AIR));
             }
+        }
+    }
+
+    /// Smooth hills with a ball dug out of them, all of it so much deeper.
+    fn hills(area: &Area, [x, y, z, radius]: [f32; 4], deeper: f32) -> Chunks {
+        let far = |at: [i64; 3]| {
+            let at = [0, 1, 2].map(|axis| (at[axis] - area.min[axis]) as f32 + 0.5);
+            let hill = at[1] - 6.0 - 2.0 * (at[0] * 0.5).sin() * (at[2] * 0.4).cos();
+            let [x, y, z] = [at[0] - x, at[1] - y, at[2] - z];
+            hill.max(radius - (x * x + y * y + z * z).sqrt())
+        };
+        let mut chunks = chunks(area, |at| (far(at) < 0.0).then_some(STONE));
+        for (corner, chunk) in &mut chunks {
+            let chunk = Arc::make_mut(chunk);
+            for index in 0..CHUNK.pow(3) {
+                let local = [index % CHUNK, index / CHUNK % CHUNK, index / CHUNK.pow(2)];
+                let far = far([0, 1, 2].map(|k| corner[k] + i64::from(local[k])));
+                // What is by the surface stays as it is.
+                let far = if far.abs() > 2.0 { far * deeper } else { far };
+                let [x, y, z] = local;
+                chunk
+                    .set_density(LocalVoxelCoord::new(x, y, z), far)
+                    .unwrap();
+            }
+        }
+        chunks
+    }
+
+    #[test]
+    fn a_dig_in_smooth_ground_leaves_what_reading_it_all_anew_does() {
+        let area = area([18, 14, 20], 4);
+        let surfaces = Surfaces::of(&ground_options());
+        let read =
+            |space: &mut Space, chunks| space.change(chunks, BTreeMap::new(), BTreeMap::new()).1;
+        let mut space = Space::new(area, BTreeSet::new());
+        space.draw_by(surfaces.clone());
+        let balls = [
+            [5.0, 5.0, 6.0, 0.0],
+            [5.0, 5.0, 6.0, 1.7],
+            [8.5, 6.0, 7.0, 2.6],
+            [12.0, 2.0, 15.0, 1.2],
+        ];
+        for (turn, ball) in balls.into_iter().enumerate() {
+            let changed = read(&mut space, hills(&area, ball, 1.0));
+            let mut fresh = Space::new(area, BTreeSet::new());
+            fresh.draw_by(surfaces.clone());
+            read(&mut fresh, hills(&area, ball, 1.0));
+            assert!(space.voxels.materials() == fresh.voxels.materials());
+            as_fresh(&space);
+            if turn > 0 {
+                assert!(matches!(changed, Read::Changed(_)), "dig {turn}");
+            }
+            // How deep the rock is, far from its surface, is no change.
+            let deeper = read(&mut space, hills(&area, ball, 3.0));
+            assert!(matches!(deeper, Read::Same));
         }
     }
 }
