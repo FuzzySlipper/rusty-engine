@@ -1,0 +1,644 @@
+//! The cells walkers stand on, and moving over them.
+
+/// No cell.
+pub const NONE: u32 = u32::MAX;
+
+/// The eight ways to a neighbouring column, in the order edges are given in:
+/// first those that share a side.
+pub const WAYS: [(i32, i32); 8] = [
+    (1, 0),
+    (0, 1),
+    (-1, 0),
+    (0, -1),
+    (1, 1),
+    (-1, 1),
+    (-1, -1),
+    (1, -1),
+];
+
+/// How far beyond its middle one may stand in a cell towards a side that is
+/// closed, in cells. The grid was derived for a body on the middles.
+const LEAN: f32 = 0.25;
+
+/// Cells looked ahead for walls.
+const FAR_WALL: u8 = 12;
+
+/// One cell as given: its column, its level there, and the height of its floor.
+#[derive(Debug, Clone, Copy)]
+pub struct CellIn {
+    pub at: [i32; 3],
+    pub floor: f32,
+    /// What a metre over it costs, at least 1; infinite where it is closed.
+    pub cost: f32,
+    /// For each of [`WAYS`], how many levels up the neighbour lies that one
+    /// may step to, if any.
+    pub rises: [Option<i8>; 8],
+}
+
+/// Walkable cells and the steps between them, for bodies of one size.
+#[derive(Debug, Clone, Default)]
+pub struct Ground {
+    size: f32,
+    /// Where column 0, 0 begins and level 0 lies.
+    origin: [f32; 3],
+    low: [i32; 2],
+    span: [i32; 2],
+    /// First cell and count of each column of the box.
+    columns: Vec<(u32, u32)>,
+    at: Vec<[i32; 3]>,
+    floor: Vec<f32>,
+    cost: Vec<f32>,
+    /// The cell one step on in each way, and the one a step comes from.
+    next: Vec<[u32; 8]>,
+    back: Vec<[u32; 8]>,
+    /// Steps to the last cell before a wall in each way, up to `FAR_WALL`.
+    open: Vec<[u8; 8]>,
+    /// Which cells steps join, either way.
+    part: Vec<u32>,
+    dear: bool,
+}
+
+fn way_of(dx: i32, dz: i32) -> usize {
+    match (dx, dz) {
+        (1, 0) => 0,
+        (0, 1) => 1,
+        (-1, 0) => 2,
+        (0, -1) => 3,
+        (1, 1) => 4,
+        (-1, 1) => 5,
+        (-1, -1) => 6,
+        _ => 7,
+    }
+}
+
+impl Ground {
+    /// Cells of `size` metres; column 0, 0 begins at 0, 0, 0.
+    pub fn new(size: f32, mut cells: Vec<CellIn>) -> Self {
+        // Blocks of 16 by 16 columns lie together, so that what is near is
+        // near in memory; a column's cells lie side by side.
+        cells.sort_unstable_by_key(|cell| {
+            let [x, y, z] = cell.at;
+            (x >> 4, z >> 4, x, z, y)
+        });
+        let count = cells.len();
+        let low = [0, 2].map(|axis| cells.iter().map(|cell| cell.at[axis]).min().unwrap_or(0));
+        let high = [0, 2].map(|axis| cells.iter().map(|cell| cell.at[axis]).max().unwrap_or(-1));
+        let span = [high[0] - low[0] + 1, high[1] - low[1] + 1];
+        let mut ground = Self {
+            size,
+            origin: [0.0; 3],
+            low,
+            span,
+            columns: vec![(0, 0); (span[0] as usize) * (span[1] as usize)],
+            at: cells.iter().map(|cell| cell.at).collect(),
+            floor: cells.iter().map(|cell| cell.floor).collect(),
+            cost: vec![1.0; count],
+            next: vec![[NONE; 8]; count],
+            back: vec![[NONE; 8]; count],
+            open: vec![[0; 8]; count],
+            part: vec![NONE; count],
+            dear: false,
+        };
+        for (index, cell) in cells.iter().enumerate() {
+            let slot = ground.slot(cell.at[0], cell.at[2]).expect("in the box");
+            let column = &mut ground.columns[slot];
+            if column.1 == 0 {
+                column.0 = index as u32;
+            }
+            column.1 += 1;
+        }
+        for (index, cell) in cells.iter().enumerate() {
+            let [x, y, z] = cell.at;
+            for (way, rise) in cell.rises.iter().enumerate() {
+                let Some(rise) = rise else { continue };
+                let (dx, dz) = WAYS[way];
+                let to = ground.cell_at(x + dx, y + i32::from(*rise), z + dz);
+                if to != NONE {
+                    ground.next[index][way] = to;
+                }
+            }
+        }
+        ground.set_costs(cells.iter().map(|cell| cell.cost).collect());
+        ground
+    }
+
+    /// Puts the corner of column 0, 0 elsewhere.
+    pub fn set_origin(&mut self, origin: [f32; 3]) {
+        self.origin = origin;
+    }
+
+    pub fn origin(&self) -> [f32; 3] {
+        self.origin
+    }
+
+    /// What a metre over the listed cells costs, infinite for a closed one;
+    /// over all others it costs 1.
+    pub fn set_listed_costs(&mut self, listed: impl IntoIterator<Item = ([i32; 3], f32)>) {
+        let mut cost = vec![1.0; self.len()];
+        for ([x, y, z], dear) in listed {
+            let cell = self.cell_at(x, y, z);
+            if cell != NONE {
+                cost[cell as usize] = dear;
+            }
+        }
+        self.set_costs(cost);
+    }
+
+    /// What a metre over each cell costs, in the order of [`Self::cells`].
+    pub fn set_costs(&mut self, cost: Vec<f32>) {
+        self.dear = cost.iter().any(|cost| *cost > 1.0 && cost.is_finite());
+        self.cost = cost;
+        self.back.fill([NONE; 8]);
+        for from in 0..self.next.len() {
+            for way in 0..8 {
+                let to = self.step(from as u32, way);
+                if to != NONE {
+                    self.back[to as usize][(way + 2) % 4 + way / 4 * 4] = from as u32;
+                }
+            }
+        }
+        self.join();
+        self.look();
+    }
+
+    /// Labels what steps join.
+    fn join(&mut self) {
+        self.part.fill(NONE);
+        let mut stack = Vec::new();
+        for start in 0..self.part.len() {
+            if self.part[start] != NONE || self.closed(start as u32) {
+                continue;
+            }
+            self.part[start] = start as u32;
+            stack.push(start as u32);
+            while let Some(cell) = stack.pop() {
+                for way in 0..8 {
+                    for other in [self.step(cell, way), self.back[cell as usize][way]] {
+                        if other != NONE && self.part[other as usize] == NONE {
+                            self.part[other as usize] = start as u32;
+                            stack.push(other);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds how far every cell is from a wall each way.
+    fn look(&mut self) {
+        for way in 0..8 {
+            for cell in 0..self.next.len() {
+                self.open[cell][way] = 0;
+            }
+            // Each round one step further.
+            for cell in 0..self.next.len() {
+                let (mut at, mut steps) = (cell as u32, 0);
+                while steps < FAR_WALL {
+                    at = self.step(at, way);
+                    if at == NONE {
+                        break;
+                    }
+                    steps += 1;
+                }
+                self.open[cell][way] = steps;
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.at.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.at.is_empty()
+    }
+
+    /// Metres along a cell's side.
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
+    /// The columns and levels of the cells, in their own order.
+    pub fn cells(&self) -> &[[i32; 3]] {
+        &self.at
+    }
+
+    fn slot(&self, x: i32, z: i32) -> Option<usize> {
+        let (across, along) = (x - self.low[0], z - self.low[1]);
+        (across >= 0 && along >= 0 && across < self.span[0] && along < self.span[1])
+            .then(|| (across as usize) * (self.span[1] as usize) + along as usize)
+    }
+
+    fn column(&self, x: i32, z: i32) -> std::ops::Range<u32> {
+        self.slot(x, z).map_or(0..0, |slot| {
+            let (first, count) = self.columns[slot];
+            first..first + count
+        })
+    }
+
+    fn cell_at(&self, x: i32, y: i32, z: i32) -> u32 {
+        self.column(x, z)
+            .find(|cell| self.at[*cell as usize][1] == y)
+            .unwrap_or(NONE)
+    }
+
+    pub fn closed(&self, cell: u32) -> bool {
+        self.cost[cell as usize].is_infinite()
+    }
+
+    pub fn cost(&self, cell: u32) -> f32 {
+        self.cost[cell as usize]
+    }
+
+    /// Whether any open cell costs more than another.
+    pub fn dear(&self) -> bool {
+        self.dear
+    }
+
+    /// The cell a step in one of [`WAYS`] leads to, if it is open.
+    pub fn step(&self, cell: u32, way: usize) -> u32 {
+        let to = self.next[cell as usize][way];
+        if to == NONE || self.closed(to) {
+            NONE
+        } else {
+            to
+        }
+    }
+
+    /// The cell from which a step the way opposite to `way` leads here.
+    pub fn back(&self, cell: u32, way: usize) -> u32 {
+        self.back[cell as usize][way]
+    }
+
+    /// Whether any chain of steps joins two cells, whichever way it leads.
+    pub fn joined(&self, a: u32, b: u32) -> bool {
+        self.part[a as usize] == self.part[b as usize]
+    }
+
+    pub fn part(&self, cell: u32) -> u32 {
+        self.part[cell as usize]
+    }
+
+    /// The middle of a cell, on its floor.
+    pub fn middle(&self, cell: u32) -> [f32; 3] {
+        let [x, _, z] = self.at[cell as usize];
+        let along = |axis: usize, at: i32| self.origin[axis] + (at as f32 + 0.5) * self.size;
+        [
+            along(0, x),
+            self.origin[1] + self.floor[cell as usize],
+            along(2, z),
+        ]
+    }
+
+    /// The columns between two cells, along x and z.
+    pub fn apart(&self, a: u32, b: u32) -> [u32; 2] {
+        let (a, b) = (self.at[a as usize], self.at[b as usize]);
+        [a[0].abs_diff(b[0]), a[2].abs_diff(b[2])]
+    }
+
+    /// The open cell nearest a point: the least away across within `reach`
+    /// metres, then in height within `tall`.
+    pub fn nearest(&self, point: [f32; 3], reach: f32, tall: f32) -> Option<u32> {
+        let column = |axis: usize| ((point[axis] - self.origin[axis]) / self.size).floor() as i32;
+        let (x, z) = (column(0), column(2));
+        let ring = (reach / self.size).ceil() as i32;
+        let mut best: Option<(f32, f32, u32)> = None;
+        for round in 0..=ring {
+            // Whatever lies in a further ring is at least this far off.
+            let least = (round - 1).max(0) as f32 * self.size;
+            if best.is_some_and(|(across, _, _)| across < least) {
+                break;
+            }
+            for dx in -round..=round {
+                let edge = dx.abs() == round;
+                let mut dz = -round;
+                while dz <= round {
+                    for cell in self.column(x + dx, z + dz) {
+                        if self.closed(cell) {
+                            continue;
+                        }
+                        let [mx, floor, mz] = self.middle(cell);
+                        let half = self.size * 0.5;
+                        let off = |at: f32, middle: f32| ((at - middle).abs() - half).max(0.0);
+                        let across = off(point[0], mx).hypot(off(point[2], mz));
+                        let rise = (point[1] - floor).abs();
+                        if across <= reach
+                            && rise <= tall
+                            && best.is_none_or(|(a, r, _)| (across, rise) < (a, r))
+                        {
+                            best = Some((across, rise, cell));
+                        }
+                    }
+                    dz += if edge || round == 0 { 1 } else { 2 * round };
+                }
+            }
+        }
+        best.map(|(_, _, cell)| cell)
+    }
+
+    /// Where from a cell's middle one may stand, in cells: over the side
+    /// towards an open neighbour, a little past the middle towards a wall.
+    fn held(&self, cell: u32, x: f32, z: f32) -> (f32, f32) {
+        let open = |way: usize| self.step(cell, way) != NONE;
+        let limit = |along: f32, up: usize, down: usize| {
+            along.clamp(
+                if open(down) { -0.5 } else { -LEAN },
+                if open(up) { 0.5 } else { LEAN },
+            )
+        };
+        let (mut x, mut z) = (limit(x, 0, 2), limit(z, 1, 3));
+        // The corner of a wall between two open sides is cut off, so that who
+        // walks against it slides round it.
+        let over = [x.abs() - LEAN, z.abs() - LEAN];
+        let deep = over[0] + over[1] - (0.5 - LEAN);
+        if over[0] > 0.0 && over[1] > 0.0 && deep > 0.0 {
+            let corner = way_of(x.signum() as i32, z.signum() as i32);
+            if !open(corner) {
+                let less = (deep * 0.5).min(over[0]).min(over[1]);
+                x -= x.signum() * (deep - less).min(over[0]).max(less);
+                z -= z.signum() * less;
+            }
+        }
+        (x, z)
+    }
+
+    /// The point nearest another at which one may stand in a cell.
+    pub fn within(&self, cell: u32, point: [f32; 2]) -> [f32; 2] {
+        let [mx, _, mz] = self.middle(cell);
+        let (x, z) = self.held(
+            cell,
+            (point[0] - mx) / self.size,
+            (point[1] - mz) / self.size,
+        );
+        [mx + x * self.size, mz + z * self.size]
+    }
+
+    /// Goes from a point in a cell towards another, along walls where they
+    /// are in the way. Says the cell and the point it comes to.
+    pub fn go(&self, mut cell: u32, from: [f32; 2], to: [f32; 2]) -> (u32, [f32; 2]) {
+        let size = self.size;
+        let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
+        let steps = ((dx.abs().max(dz.abs())) / (size * 0.45)).ceil().max(1.0);
+        let mut at = from;
+        for _ in 0..steps as u32 {
+            let [mx, _, mz] = self.middle(cell);
+            let (x, z) = (
+                (at[0] + dx / steps - mx) / size,
+                (at[1] + dz / steps - mz) / size,
+            );
+            let over = |along: f32| i32::from(along > 0.5) - i32::from(along < -0.5);
+            let (mut ox, mut oz) = (over(x), over(z));
+            if (ox, oz) != (0, 0) {
+                let mut to = self.step(cell, way_of(ox, oz));
+                if to == NONE && ox != 0 && oz != 0 {
+                    // Not round the corner: along one side of it.
+                    to = self.step(cell, way_of(ox, 0));
+                    if to != NONE {
+                        oz = 0;
+                    } else {
+                        to = self.step(cell, way_of(0, oz));
+                        ox = 0;
+                    }
+                }
+                if to != NONE {
+                    cell = to;
+                } else {
+                    (ox, oz) = (0, 0);
+                }
+            }
+            let (x, z) = self.held(cell, x - ox as f32, z - oz as f32);
+            let [mx, _, mz] = self.middle(cell);
+            at = [mx + x * size, mz + z * size];
+        }
+        (cell, at)
+    }
+
+    /// Follows the straight line from a point in a cell to another point over
+    /// cells that steps join, showing each to `visit`, which may end it. The
+    /// cell it ends in, if it came there.
+    pub fn line(
+        &self,
+        mut cell: u32,
+        from: [f32; 2],
+        to: [f32; 2],
+        mut visit: impl FnMut(u32) -> bool,
+    ) -> Option<u32> {
+        let size = self.size;
+        let [from, to] = [from, to].map(|at| [at[0] - self.origin[0], at[1] - self.origin[2]]);
+        let way = [to[0] - from[0], to[1] - from[1]];
+        let sign = way.map(|along| if along > 0.0 { 1 } else { -1 });
+        let [x, _, z] = self.at[cell as usize];
+        let mut column = [x, z];
+        let end = [(to[0] / size).floor() as i32, (to[1] / size).floor() as i32];
+        // The share of the line at which it crosses into the next column.
+        let cross = |axis: usize, column: i32| {
+            if way[axis] == 0.0 {
+                f32::INFINITY
+            } else {
+                ((column + i32::from(sign[axis] > 0)) as f32 * size - from[axis]) / way[axis]
+            }
+        };
+        let mut share = [cross(0, column[0]), cross(1, column[1])];
+        let most = (end[0] - x).unsigned_abs() + (end[1] - z).unsigned_abs();
+        // Close by a corner the line may go over it.
+        let close = 0.1 / most.max(1) as f32;
+        for _ in 0..=most {
+            let axis = usize::from(share[1] < share[0]);
+            if column == end || share[axis] > 1.0 {
+                return Some(cell);
+            }
+            let other = 1 - axis;
+            let mut next = NONE;
+            if share[other] - share[axis] < close && share[other] <= 1.0 {
+                next = self.step(cell, way_of(sign[0], sign[1]));
+                if next != NONE {
+                    column[other] += sign[other];
+                    share[other] = cross(other, column[other]);
+                }
+            }
+            if next == NONE {
+                let (dx, dz) = if axis == 0 {
+                    (sign[0], 0)
+                } else {
+                    (0, sign[1])
+                };
+                next = self.step(cell, way_of(dx, dz));
+            }
+            if next == NONE || !visit(next) {
+                return None;
+            }
+            cell = next;
+            column[axis] += sign[axis];
+            share[axis] = cross(axis, column[axis]);
+        }
+        Some(cell)
+    }
+
+    /// The floor under a point in a cell: even between the middles of cells
+    /// that steps join.
+    pub fn floor(&self, cell: u32, at: [f32; 2]) -> f32 {
+        let [mx, own, mz] = self.middle(cell);
+        let (x, z) = ((at[0] - mx) / self.size, (at[1] - mz) / self.size);
+        let (sx, sz) = (if x < 0.0 { -1 } else { 1 }, if z < 0.0 { -1 } else { 1 });
+        let beside = |dx: i32, dz: i32| {
+            let to = self.next[cell as usize][way_of(dx, dz)];
+            (to != NONE).then(|| self.origin[1] + self.floor[to as usize])
+        };
+        let (x, z) = (x.abs().min(1.0), z.abs().min(1.0));
+        let across = beside(sx, 0).unwrap_or(own);
+        let along = beside(0, sz).unwrap_or(own);
+        let corner = beside(sx, sz).unwrap_or(across + along - own);
+        own * (1.0 - x) * (1.0 - z)
+            + across * x * (1.0 - z)
+            + along * (1.0 - x) * z
+            + corner * x * z
+    }
+
+    /// Metres from a cell's middle to the wall in the way nearest a heading;
+    /// what is further than it looks ahead is infinite.
+    pub fn wall(&self, cell: u32, heading: [f32; 2]) -> f32 {
+        let turn = heading[1].atan2(heading[0]) / std::f32::consts::FRAC_PI_4;
+        // Eighths of a turn, from +x towards +z.
+        let way = [0, 4, 1, 5, 2, 6, 3, 7][(turn.round() as i32).rem_euclid(8) as usize];
+        self.wall_in(cell, way)
+    }
+
+    /// [`Self::wall`] in one of [`WAYS`].
+    pub fn wall_in(&self, cell: u32, way: usize) -> f32 {
+        let steps = self.open[cell as usize][way];
+        if steps >= FAR_WALL {
+            return f32::INFINITY;
+        }
+        let long = if way < 4 {
+            1.0
+        } else {
+            std::f32::consts::SQRT_2
+        };
+        (f32::from(steps) + LEAN) * self.size * long
+    }
+
+    /// The least room across a cell, from wall to wall over middles.
+    pub fn width(&self, cell: u32) -> f32 {
+        let open = &self.open[cell as usize];
+        f32::from((open[0] + open[2]).min(open[1] + open[3])) * self.size
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod plans {
+    use super::*;
+
+    /// Ground from a drawing: rows go along z, letters along x. `#` is a wall,
+    /// `~` costs five times as much, digits are floors that many levels up;
+    /// a step goes up or down one level of 0.25 m.
+    pub(crate) fn drawn(size: f32, rows: &[&str]) -> Ground {
+        let level = |x: i32, z: i32| -> Option<i32> {
+            let letter = *rows
+                .get(usize::try_from(z).ok()?)?
+                .as_bytes()
+                .get(usize::try_from(x).ok()?)?;
+            match letter {
+                b'#' => None,
+                b'0'..=b'9' => Some(i32::from(letter - b'0')),
+                _ => Some(0),
+            }
+        };
+        let mut cells = Vec::new();
+        for z in 0..rows.len() as i32 {
+            for x in 0..rows[z as usize].len() as i32 {
+                let Some(y) = level(x, z) else { continue };
+                let rises = std::array::from_fn(|way| {
+                    let (dx, dz) = WAYS[way];
+                    let to = level(x + dx, z + dz)?;
+                    // Never over the corner of a wall.
+                    level(x + dx, z)?;
+                    level(x, z + dz)?;
+                    ((to - y).abs() <= 1).then_some((to - y) as i8)
+                });
+                cells.push(CellIn {
+                    at: [x, y, z],
+                    floor: y as f32 * 0.25,
+                    cost: if rows[z as usize].as_bytes()[x as usize] == b'~' {
+                        5.0
+                    } else {
+                        1.0
+                    },
+                    rises,
+                });
+            }
+        }
+        Ground::new(size, cells)
+    }
+
+    /// `width` by `depth` cells, those `solid` says walls.
+    pub(crate) fn plan(
+        size: f32,
+        width: i32,
+        depth: i32,
+        solid: impl Fn(i32, i32) -> bool,
+    ) -> Ground {
+        let open = |x: i32, z: i32| x >= 0 && z >= 0 && x < width && z < depth && !solid(x, z);
+        let mut cells = Vec::new();
+        for x in 0..width {
+            for z in 0..depth {
+                if open(x, z) {
+                    cells.push(CellIn {
+                        at: [x, 0, z],
+                        floor: 0.0,
+                        cost: 1.0,
+                        rises: std::array::from_fn(|way| {
+                            let (dx, dz) = WAYS[way];
+                            (open(x + dx, z + dz) && open(x + dx, z) && open(x, z + dz))
+                                .then_some(0)
+                        }),
+                    });
+                }
+            }
+        }
+        Ground::new(size, cells)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plans::drawn, *};
+
+    fn cell(ground: &Ground, x: f32, z: f32) -> u32 {
+        ground.nearest([x, 0.0, z], 0.0, 10.0).unwrap()
+    }
+
+    #[test]
+    fn nobody_goes_through_a_wall_or_round_its_corner() {
+        let ground = drawn(0.5, &["......", "..##..", "..##..", "......"]);
+        let from = [0.75, 0.75];
+        let (at, point) = ground.go(cell(&ground, 0.75, 0.75), from, [2.75, 0.75]);
+        assert_eq!(at, cell(&ground, 0.75, 0.75));
+        assert!(point[0] <= 0.75 + 0.25 * 0.5 + 1e-5, "{point:?}");
+        // Along the wall it slides on.
+        let (_, point) = ground.go(at, from, [1.25, 1.75]);
+        assert!(point[1] > 1.5, "{point:?}");
+        assert!(ground.line(at, from, [2.75, 0.75], |_| true).is_none());
+        assert!(ground.line(at, from, [0.75, 1.9], |_| true).is_some());
+    }
+
+    #[test]
+    fn stairs_rise_evenly_and_a_ledge_does_not_join() {
+        let ground = drawn(0.5, &["01234", "0####", "00009"]);
+        let start = cell(&ground, 0.25, 0.25);
+        let (top, point) = ground.go(start, [0.25, 0.25], [2.25, 0.25]);
+        assert_eq!(ground.floor(top, point), 1.0);
+        let (half, point) = ground.go(start, [0.25, 0.25], [1.0, 0.25]);
+        assert!((ground.floor(half, point) - 0.375).abs() < 1e-3);
+        assert!(!ground.joined(start, cell(&ground, 2.25, 1.25)));
+    }
+
+    #[test]
+    fn a_doorway_is_as_wide_as_its_middles_are_apart() {
+        let ground = drawn(
+            0.25,
+            &["........", "........", "###...##", "........", "........"],
+        );
+        assert_eq!(ground.width(cell(&ground, 1.0, 0.6)), 0.5);
+        assert!(ground.width(cell(&ground, 1.0, 0.1)) > 0.9);
+    }
+}

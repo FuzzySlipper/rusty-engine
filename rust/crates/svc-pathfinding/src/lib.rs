@@ -428,6 +428,27 @@ impl NavEdgeAdmission {
             .filter(move |&to| is_far(from, to))
     }
 
+    /// Per direction of [`planar_nav_offsets`], how many levels up the
+    /// admitted step from `from` to that neighbour column leads; the nearest
+    /// level where there are several.
+    pub fn rises(&self, from: VoxelCoord) -> [Option<i8>; 8] {
+        let Some(record) = self.origins.get(from) else {
+            return [None; 8];
+        };
+        let mut rises = record.rise.map(|rise| (rise != NO_EDGE).then_some(rise));
+        if record.others {
+            for to in self.others.get(&from).into_iter().flatten() {
+                if let Some((direction, rise)) = OriginEdges::inline_direction(from, *to) {
+                    let nearer = |held: i8| held.unsigned_abs() > rise.unsigned_abs();
+                    if rises[direction].is_none_or(nearer) {
+                        rises[direction] = Some(rise);
+                    }
+                }
+            }
+        }
+        rises
+    }
+
     /// Whether the directed step is admitted by the owning collision policy.
     pub fn allows(&self, from: VoxelCoord, to: VoxelCoord) -> bool {
         self.origins.get(from).is_some_and(|record| {
@@ -689,6 +710,11 @@ impl NavTraversalOverlay {
 
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
+    }
+
+    /// The rules, by cell.
+    pub fn cells(&self) -> impl Iterator<Item = &NavTraversalCell> {
+        self.cells.values()
     }
 
     pub fn is_allowed(&self, coord: VoxelCoord) -> bool {

@@ -851,6 +851,7 @@ dependencies = [
  "flow-water",
  "parahuman-core",
  "product-container",
+ "rayon",
  "render-host-contracts",
  "render-model",
  "render-presentation",
@@ -864,6 +865,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-crowd",
  "svc-ground-marks",
  "svc-host",
  "svc-http",
@@ -4890,6 +4892,10 @@ dependencies = [
  "svc-spatial",
  "svc-volume",
 ]
+
+[[package]]
+name = "svc-crowd"
+version = "0.1.0"
 
 [[package]]
 name = "svc-cube-faces"

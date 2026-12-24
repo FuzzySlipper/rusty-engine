@@ -56,6 +56,7 @@ members = [
     "rust/crates/svc-collision",
     "rust/crates/svc-mesh",
     "rust/crates/svc-implicit",
+    "rust/crates/svc-crowd",
     "rust/crates/svc-cube-faces",
     "rust/crates/svc-ground-marks",
     "rust/crates/svc-heightfield",
@@ -119,6 +120,7 @@ svc-pathfinding = { path = "rust/crates/svc-pathfinding" }
 svc-rng = { path = "rust/crates/svc-rng" }
 svc-mesh = { path = "rust/crates/svc-mesh" }
 svc-implicit = { path = "rust/crates/svc-implicit" }
+svc-crowd = { path = "rust/crates/svc-crowd" }
 svc-cube-faces = { path = "rust/crates/svc-cube-faces" }
 svc-ground-marks = { path = "rust/crates/svc-ground-marks" }
 svc-heightfield = { path = "rust/crates/svc-heightfield" }
@@ -197,6 +199,10 @@ opt-level = 3
 opt-level = 3
 
 # As every face of a cube mesh does through this.
+# Its tests walk crowds for minutes.
+[profile.dev.package.svc-crowd]
+opt-level = 3
+
 [profile.dev.package.svc-cube-faces]
 opt-level = 3
 

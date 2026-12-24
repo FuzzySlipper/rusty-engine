@@ -348,12 +348,12 @@ def talk(p):
     return pose, place
 
 
-def clips():
+def clips(name="clips.glb", kept=(("walk", 1.12, walk), ("stand", 6.0, stand), ("talk", 5.0, talk))):
     glb = Glb()
     nodes, skin = rig(glb)
     animations = []
-    for name, seconds, pose_at in (("walk", 1.12, walk), ("stand", 6.0, stand), ("talk", 5.0, talk)):
-        keys = CLIP_KEYS if name == "walk" else 3 * CLIP_KEYS
+    for clip, seconds, pose_at in kept:
+        keys = CLIP_KEYS if seconds < 2 else 3 * CLIP_KEYS
         times = glb.add(np.linspace(0, seconds, keys, dtype=np.float32), "SCALAR", bounds=True)
         poses = [pose_at(share) for share in np.linspace(0, 1, keys)]
         samplers, channels = [], []
@@ -363,9 +363,10 @@ def clips():
             channels.append({"sampler": len(samplers) - 1, "target": {"node": JOINT[joint], "path": "rotation"}})
         samplers.append({"input": times, "output": glb.add(np.array([PLACE[0] + place for _, place in poses], np.float32), "VEC3"), "interpolation": "LINEAR"})
         channels.append({"sampler": len(samplers) - 1, "target": {"node": 0, "path": "translation"}})
-        animations.append({"name": name, "samplers": samplers, "channels": channels})
-    glb.save("clips.glb", {"scenes": [{"nodes": [0]}], "nodes": nodes, "skins": [skin], "animations": animations})
+        animations.append({"name": clip, "samplers": samplers, "channels": channels})
+    glb.save(name, {"scenes": [{"nodes": [0]}], "nodes": nodes, "skins": [skin], "animations": animations})
 
 
-for who, look in PEOPLE.items(): person(who, look)
-clips()
+if __name__ == "__main__":
+    for who, look in PEOPLE.items(): person(who, look)
+    clips()

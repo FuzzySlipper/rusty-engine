@@ -1,0 +1,551 @@
+//! Small places full of people.
+
+use crate::ground::plans::{drawn, plan};
+use crate::*;
+
+const DT: f32 = 1.0 / 60.0;
+
+/// The deepest two walkers stand in one another, by their full width.
+fn deepest(crowd: &Crowd, radius: f32) -> f32 {
+    let all: Vec<_> = crowd.read().collect();
+    let mut deepest = 0.0f32;
+    for (index, one) in all.iter().enumerate() {
+        for other in &all[index + 1..] {
+            let far = (one.at[0] - other.at[0]).hypot(one.at[2] - other.at[2]);
+            deepest = deepest.max(radius * 2.0 - far);
+        }
+    }
+    deepest
+}
+
+fn go(x: f32, z: f32) -> Goal {
+    Goal::Go {
+        to: [x, 0.0, z],
+        within: 0.3,
+        yaw: None,
+    }
+}
+
+/// `count` in rows of ten from a corner, half a metre and more apart.
+fn block(crowd: &mut Crowd, first: u64, count: u64, x: f32, z: f32) {
+    for index in 0..count {
+        let at = [
+            x + (index % 10) as f32 * 0.8,
+            0.0,
+            z + (index / 10) as f32 * 0.8,
+        ];
+        crowd.set(first + index, Body::default(), at, 0.0);
+    }
+}
+
+/// Two rooms of 15 m with a door of `cells` quarter metres for the middles.
+fn rooms(cells: i32) -> Plan {
+    Plan::new(plan(0.25, 122, 60, move |x, z| {
+        (60..62).contains(&x) && !(28..28 + cells).contains(&z)
+    }))
+}
+
+#[test]
+fn a_hundred_come_through_one_door() {
+    // Four cells for the middles: a door 1.4 m wide.
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, rooms(4));
+    block(&mut crowd, 0, 100, 2.0, 3.0);
+    for id in 0..100 {
+        let row = [20.0 + (id % 10) as f32, 2.0 + (id / 10) as f32 * 1.2];
+        crowd.set_goal(id, go(row[0], row[1]));
+    }
+    let (mut half, mut worst) = (0, 0.0f32);
+    for step in 0..60 * 60 {
+        crowd.step(DT, &Alone);
+        worst = worst.max(deepest(&crowd, 0.3));
+        if step == 30 * 60 {
+            half = crowd.read().filter(|walker| walker.at[0] > 15.5).count();
+        }
+    }
+    let through = crowd.read().filter(|walker| walker.at[0] > 15.5).count();
+    println!("through in 30 s {half}, in 60 s {through}, deepest {worst:.2}");
+    assert!(half >= 60, "{half}");
+    assert_eq!(through, 100);
+    assert!(worst < 0.3, "{worst}");
+    let there = crowd.read().filter(|walker| walker.state == State::Stands);
+    assert_eq!(there.count(), 100);
+}
+
+/// How many of sixty come through a door of so many cells in thirty seconds.
+fn flow(cells: i32) -> usize {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, rooms(cells));
+    block(&mut crowd, 0, 60, 5.0, 5.0);
+    for id in 0..60 {
+        crowd.set_goal(id, go(20.0 + (id % 8) as f32, 3.0 + (id / 8) as f32));
+    }
+    for _ in 0..30 * 60 {
+        crowd.step(DT, &Alone);
+    }
+    crowd.read().filter(|walker| walker.at[0] > 15.5).count()
+}
+
+#[test]
+fn a_wider_door_lets_more_through() {
+    let through = [1, 2, 3, 4].map(flow);
+    println!("through in 30 s by width {through:?}");
+    assert!(through[0] >= 20 && through[3] >= 50, "{through:?}");
+}
+
+#[test]
+fn two_sides_take_turns_at_a_narrow_door() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, rooms(2));
+    block(&mut crowd, 0, 30, 4.0, 6.0);
+    block(&mut crowd, 100, 30, 18.0, 6.0);
+    for id in 0..30 {
+        crowd.set_goal(id, go(20.0 + (id % 6) as f32, 3.0 + (id / 6) as f32 * 2.0));
+        crowd.set_goal(
+            100 + id,
+            go(4.0 + (id % 6) as f32, 3.0 + (id / 6) as f32 * 2.0),
+        );
+    }
+    let mut done = None;
+    for step in 0..60 * 120 {
+        crowd.step(DT, &Alone);
+        let through = crowd
+            .read()
+            .filter(|walker| (walker.at[0] > 15.5) == (walker.id < 100))
+            .count();
+        if step % 300 == 0 {
+            let door = &crowd.passages().all[0];
+            println!(
+                "{:3.0} s: {through} through, {:?} inside, {:?}",
+                step as f32 * DT,
+                door.inside,
+                door.want
+            );
+        }
+        if through == 60 {
+            done = Some(step as f32 * DT);
+            break;
+        }
+    }
+    println!("all 60 through after {done:?} s");
+    assert!(done.is_some_and(|seconds| seconds < 115.0), "{done:?}");
+}
+
+#[test]
+fn a_full_hall_empties_while_others_come_in() {
+    // Halls of 24 m; the wall and the bodies' radii make the door five cells
+    // deep and three wide.
+    let mut crowd = Crowd::new();
+    crowd.set_ground(
+        0,
+        Plan::new(plan(0.25, 200, 100, |x, z| {
+            (96..101).contains(&x) && !(48..51).contains(&z)
+        })),
+    );
+    let spread = |id: u64, of: f32| 2.0 + (id as f32 * of).fract() * 20.0;
+    for id in 0..120u64 {
+        let inside = id % 4 != 3;
+        let [here, there] = [0.0, 26.0].map(|x| x + spread(id, 0.618));
+        let (from, to) = if inside { (here, there) } else { (there, here) };
+        let body = Body {
+            radius: 0.28,
+            speed: 1.05 + spread(id, 0.377) * 0.025,
+            ..Body::default()
+        };
+        crowd.set(id, body, [from, 0.0, spread(id, 0.755)], 0.0);
+        crowd.set_goal(id, go(to, spread(id, 0.291)));
+    }
+    let (mut last, mut worst) = (None, 0.0f32);
+    let mut seen = Vec::new();
+    for step in 0..60 * 120 {
+        crowd.step(DT, &Alone);
+        worst = worst.max(deepest(&crowd, 0.28));
+        let side = |out: bool| {
+            let through = crowd.read().filter(|walker| {
+                (walker.id % 4 != 3) == out
+                    && (walker.at[0] > 25.2) == out
+                    && !(24.0..25.2).contains(&walker.at[0])
+            });
+            through.count()
+        };
+        if step % 300 == 299 {
+            seen.push((side(true), side(false)));
+        }
+        if side(true) == 90 && side(false) == 30 {
+            last = Some(step as f32 * DT);
+            break;
+        }
+    }
+    println!("out and in, each 5 s: {seen:?}; all through after {last:?} s, deepest {worst:.2}");
+    assert!(last.is_some_and(|seconds| seconds < 100.0), "{last:?}");
+    assert!(worst < 0.35, "{worst}");
+}
+
+#[test]
+fn two_streams_cross() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(plan(0.5, 60, 60, |_, _| false)));
+    block(&mut crowd, 0, 50, 2.0, 13.0);
+    block(&mut crowd, 100, 50, 11.0, 2.0);
+    for id in 0..50 {
+        crowd.set_goal(
+            id,
+            go(20.0 + (id % 10) as f32 * 0.8, 13.0 + (id / 10) as f32 * 0.8),
+        );
+        crowd.set_goal(
+            100 + id,
+            go(11.0 + (id % 10) as f32 * 0.8, 24.0 + (id / 10) as f32 * 0.8),
+        );
+    }
+    let (mut worst, mut last) = (0.0f32, 0);
+    for step in 0..60 * 40 {
+        crowd.step(DT, &Alone);
+        worst = worst.max(deepest(&crowd, 0.3));
+        if crowd.tally().walking > 0 {
+            last = step;
+        }
+    }
+    println!("crossed in {:.1} s, deepest {worst:.2}", last as f32 * DT);
+    for walker in crowd.read().filter(|walker| walker.state != State::Stands) {
+        println!("{walker:?}");
+    }
+    assert_eq!(crowd.tally().walking, 0);
+    assert!(last < 60 * 36 && worst < 0.25, "{last} {worst}");
+}
+
+#[test]
+fn a_company_keeps_its_ranks_round_a_corner() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(
+        0,
+        Plan::new(plan(0.5, 80, 80, |x, z| {
+            x > 20 && z > 20 && x < 60 && z < 60
+        })),
+    );
+    crowd.set(
+        0,
+        Body {
+            speed: 1.2,
+            ..Body::default()
+        },
+        [5.0, 0.0, 14.0],
+        0.0,
+    );
+    for index in 0..40u64 {
+        let (back, right) = (
+            (index / 4 + 1) as f32 * 1.1,
+            (index % 4) as f32 * 0.9 - 1.35,
+        );
+        let body = Body {
+            speed: 1.4,
+            room: 0.0,
+            ..Body::default()
+        };
+        crowd.set(1 + index, body, [5.0 + right, 0.0, 14.0 + back], 0.0);
+        crowd.set_goal(
+            1 + index,
+            Goal::Follow {
+                whom: 0,
+                back,
+                right,
+            },
+        );
+    }
+    crowd.set_goal(0, go(35.0, 5.0));
+    let mut off = 0.0f32;
+    for step in 0..60 * 60 {
+        crowd.step(DT, &Alone);
+        if step > 60 {
+            off = crowd
+                .read()
+                .skip(1)
+                .map(|walker| walker.left)
+                .fold(off, f32::max);
+        }
+    }
+    println!("furthest from a place {off:.2}");
+    for walker in crowd.read().filter(|walker| walker.state != State::Stands) {
+        println!("{walker:?}");
+    }
+    assert!(off < 3.0, "{off}");
+    assert_eq!(crowd.tally().walking, 0);
+    // Along +x now, the ranks behind to the west.
+    let last = crowd.read().last().unwrap();
+    assert!(
+        (last.yaw - std::f32::consts::FRAC_PI_2).abs() < 0.2,
+        "{last:?}"
+    );
+    assert!(last.at[0] < 26.0, "{last:?}");
+}
+
+#[test]
+fn a_panic_empties_the_square_through_its_lanes() {
+    // A square walled in, with two lanes out.
+    let mut crowd = Crowd::new();
+    crowd.set_ground(
+        0,
+        Plan::new(plan(0.5, 100, 40, |x, z| {
+            (x == 30 || x == 70) && !(17..23).contains(&z)
+        })),
+    );
+    block(&mut crowd, 0, 200, 20.0, 2.0);
+    crowd.set(
+        1000,
+        Body {
+            mover: Mover::Product,
+            ..Body::default()
+        },
+        [25.0, 0.0, 10.0],
+        0.0,
+    );
+    for id in 0..200 {
+        crowd.set(
+            id,
+            Body {
+                speed: 4.0,
+                ..Body::default()
+            },
+            [0.0; 3],
+            0.0,
+        );
+        crowd.set_goal(
+            id,
+            Goal::Flee {
+                from: Danger::One(1000),
+                distance: 16.0,
+            },
+        );
+    }
+    for _ in 0..60 * 40 {
+        crowd.step(DT, &Alone);
+    }
+    let near = crowd
+        .read()
+        .filter(|walker| walker.id < 1000 && (walker.at[0] - 25.0).abs() < 10.0)
+        .count();
+    println!("still in the square {near}");
+    assert!(near <= 10, "{near}");
+}
+
+#[test]
+fn everybody_goes_round_the_player_and_nobody_through_a_shut_door() {
+    let mut crowd = Crowd::new();
+    let open = rooms(4);
+    crowd.set_ground(0, open.clone());
+    block(&mut crowd, 0, 20, 2.0, 6.0);
+    crowd.set(
+        500,
+        Body {
+            mover: Mover::Product,
+            ..Body::default()
+        },
+        [12.0, 0.0, 7.3],
+        0.0,
+    );
+    for id in 0..20 {
+        crowd.set_goal(id, go(20.0 + (id % 5) as f32, 5.0 + (id / 5) as f32));
+    }
+    let mut closest = f32::INFINITY;
+    for step in 0..60 * 60 {
+        crowd.step(DT, &Alone);
+        for walker in crowd.read().filter(|walker| walker.id < 500) {
+            closest = closest.min((walker.at[0] - 12.0).hypot(walker.at[2] - 7.3));
+        }
+        if step == 60 * 9 {
+            // The door shuts for those who are still here.
+            let mut shut = open.ground().clone();
+            let costs = shut.cells().iter().map(|cell| {
+                if (60..62).contains(&cell[0]) {
+                    f32::INFINITY
+                } else {
+                    1.0
+                }
+            });
+            shut.set_costs(costs.collect());
+            crowd.set_ground(0, Plan::new(shut));
+        }
+    }
+    println!("closest to the player {closest:.2}, {:?}", crowd.tally());
+    assert!(closest > 0.5, "{closest}");
+    let here = crowd
+        .read()
+        .filter(|walker| walker.id < 500 && walker.at[0] < 15.0);
+    let here: Vec<_> = here.collect();
+    assert!(!here.is_empty() && here.iter().all(|walker| walker.state == State::NoWay));
+}
+
+#[test]
+fn stairs_are_climbed_and_the_floor_below_is_another_place() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(
+        0,
+        Plan::new(drawn(
+            0.5,
+            &[
+                "....#99999",
+                "....#9####",
+                "....#8####",
+                "....#7####",
+                "....#6####",
+                "....#5####",
+                "....#4####",
+                "....#3####",
+                "....#2####",
+                "....#1####",
+                "..........",
+            ],
+        )),
+    );
+    crowd.set(1, Body::default(), [1.0, 0.0, 1.0], 0.0);
+    crowd.set_goal(
+        1,
+        Goal::Go {
+            to: [4.6, 2.25, 0.25],
+            within: 0.3,
+            yaw: None,
+        },
+    );
+    for _ in 0..60 * 15 {
+        crowd.step(DT, &Alone);
+    }
+    let walker = crowd.read().next().unwrap();
+    assert_eq!(walker.state, State::Stands, "{walker:?}");
+    assert!((walker.at[1] - 2.25).abs() < 0.01, "{walker:?}");
+}
+
+#[test]
+fn moving_the_origin_moves_everything() {
+    let run = |shift: bool| {
+        let mut crowd = Crowd::new();
+        crowd.set_ground(0, rooms(2));
+        block(&mut crowd, 0, 20, 4.0, 6.0);
+        for id in 0..20 {
+            crowd.set_goal(id, go(20.0 + (id % 5) as f32, 5.0 + (id / 5) as f32));
+        }
+        for step in 0..60 * 40 {
+            if shift && step == 240 {
+                crowd.shift([-16.0, 0.0, 8.0]);
+            }
+            crowd.step(DT, &Alone);
+        }
+        let by = if shift { 16.0 } else { 0.0 };
+        let sum: f32 = crowd.read().map(|walker| walker.at[0] + by).sum();
+        (crowd.tally().walkers - crowd.tally().walking, sum / 20.0)
+    };
+    let ((here, x), (there, moved)) = (run(false), run(true));
+    assert_eq!((here, there), (20, 20));
+    assert!((x - moved).abs() < 0.3, "{x} {moved}");
+}
+
+struct Scoped(usize);
+
+impl Threads for Scoped {
+    fn each(&self, count: usize, work: &(dyn Fn(usize) + Sync)) {
+        std::thread::scope(|scope| {
+            for thread in 0..self.0 {
+                scope.spawn(move || (thread..count).step_by(self.0).for_each(work));
+            }
+        });
+    }
+}
+
+#[test]
+fn threads_change_nothing() {
+    let run = |threads: &dyn Threads| {
+        let mut crowd = Crowd::new();
+        crowd.set_ground(0, rooms(2));
+        block(&mut crowd, 0, 100, 2.0, 3.0);
+        for id in 0..100 {
+            crowd.set_goal(id, go(18.0 + (id % 10) as f32, 2.0 + (id / 10) as f32));
+        }
+        for _ in 0..600 {
+            crowd.step(DT, threads);
+        }
+        crowd.read().collect::<Vec<_>>()
+    };
+    assert_eq!(run(&Alone), run(&Scoped(3)));
+}
+
+/// What a step costs in a town of 64 by 64 m, with walls every 16 m that have
+/// gaps of 2 m, and stalls between.
+#[test]
+#[ignore = "a measurement"]
+fn measure_steps() {
+    let town = Plan::new(plan(0.5, 128, 128, |x, z| {
+        x % 32 == 0 && !(14..18).contains(&(z % 32))
+            || z % 32 == 0 && !(14..18).contains(&(x % 32))
+            || (6..10).contains(&(x % 16)) && (6..8).contains(&(z % 16))
+    }));
+    let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
+    for count in [100u64, 200, 400, 800, 1600, 3200] {
+        for far in [false, true] {
+            let mut crowd = Crowd::new();
+            crowd.set_ground(0, town.clone());
+            let mut random = 1u64;
+            let mut next = |below: u64| {
+                random = random
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (random >> 33) % below
+            };
+            let spot = |next: &mut dyn FnMut(u64) -> u64| {
+                [
+                    next(630) as f32 * 0.1 + 0.5,
+                    0.0,
+                    next(630) as f32 * 0.1 + 0.5,
+                ]
+            };
+            for id in 0..count {
+                crowd.set(id, Body::default(), spot(&mut next), 0.0);
+            }
+            if far {
+                crowd.set_focus(Focus {
+                    points: vec![[32.0, 0.0, 32.0]],
+                    near: 12.0,
+                    far: 30.0,
+                });
+            }
+            // Forty places that people go between.
+            let places: Vec<[f32; 3]> = (0..40).map(|_| spot(&mut next)).collect();
+            let (mut times, mut cells) = (Vec::new(), 0);
+            for step in 0..240 {
+                let there: Vec<u64> = crowd
+                    .read()
+                    .filter(|walker| matches!(walker.state, State::Stands | State::NoWay))
+                    .map(|walker| walker.id)
+                    .collect();
+                for id in there {
+                    if next(60) == 0 || step == 0 {
+                        let to = places[next(40) as usize];
+                        crowd.set_goal(
+                            id,
+                            Goal::Go {
+                                to,
+                                within: 1.0,
+                                yaw: None,
+                            },
+                        );
+                    }
+                }
+                let start = std::time::Instant::now();
+                crowd.step(DT, &Alone);
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                cells += crowd.tally().cells;
+            }
+            times.drain(..60);
+            times.sort_by(f64::total_cmp);
+            let tally = crowd.tally();
+            println!(
+                "{count:5} walkers{}: {:.3} ms a step on one core, {:.3} at the worst; {} walk, {} fields, {} cells grown a step, {} narrow places, deepest {:.2} ({cores} cores)",
+                if far { ", near 12 m, far 30 m" } else { "" },
+                times[times.len() / 2],
+                times[times.len() - 1],
+                tally.walking,
+                tally.fields,
+                cells / 240,
+                tally.passages,
+                deepest(&crowd, 0.3),
+            );
+        }
+    }
+}

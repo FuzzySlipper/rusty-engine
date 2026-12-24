@@ -1,0 +1,11 @@
+[package]
+name = "svc-crowd"
+version.workspace = true
+edition.workspace = true
+
+# Walkers that go round one another over a grid of cells. The Engine's crowd
+# service runs it on a worker; it knows nothing of sessions or products.
+[dependencies]
+
+[lints]
+workspace = true
