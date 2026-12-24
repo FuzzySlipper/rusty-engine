@@ -2,9 +2,9 @@
 
 A yard to knock things over in, heard through
 [`engine.Impacts`](../../docs/impact-sounds.md): the yard itself has no clip. The
-ground is a strip each of wood, stone, brick, metal, glass, bone and earth, with
-things of each material on it, a wall of 360 loose bricks, and a stone house with a
-doorway to hear it all from.
+ground is a strip each of wood, stone, brick, metal, glass, bone, earth and crystal,
+with things of each material on it, a wall of 360 loose bricks, and a stone house with
+a doorway, which echoes.
 
 ```sh
 rusty demo impacts
@@ -13,23 +13,31 @@ rusty demo impacts
 | Key | Does |
 | --- | --- |
 | WASD, Shift, Space, mouse | walk, run, jump, look |
-| 1 to 0 | choose a crate, barrel, pebble, boulder, brick, drum, pipe, bottle, bone or clod |
+| 1 to 0, C | choose a crate, barrel, pebble, boulder, brick, drum, pipe, bottle, bone, clod or crystal |
 | left button | throw it |
 | right button | push what is near |
+| F | hit what is near with a hammer |
 | E | throw a row of iron balls at the foot of the brick wall |
 | M | hear nothing, or everything again |
 | R | the wall whole again |
+| F3 | the [tunables panel](../../docs/playtest-inspection.md#tunables-panel): how each material sounds |
 
-`Product.cs` says what the seven materials sound like and that its world is heard.
-`Yard.cs` lays the ground, whose voxels say what they are, and `Things.cs` gives each
-body its material. The walker's capsule is silent; `Walker.Footfall` says when a boot
+What meets something fast enough breaks, a bottle sooner than a boulder, and so does
+what the hammer hits; iron does not. A control on the panel is heard as you move it,
+and Save writes `content/tuning/sounds.json`.
+
+`Sounds.cs` says what the materials sound like: seven are the Engine's, tuned by that
+file, and the crystal is four clips of the product's own (`content/crystal`, made for
+this fixture). `Product.cs` says that its world is heard and reads what touched for
+what breaks. `Yard.cs` lays the ground, whose voxels say what they are, and `Things.cs`
+gives each body its material; a thing that breaks is a `Strike` and its pieces are
+bodies. The walker's capsule is silent; `Walker.Footfall` says when a boot
 comes down, which is a `Strike`. The line on the screen is what `Impacts.Read` says
 of the loudest contact.
 
 Live-debug commands: `impacts.reset`, `impacts.ram`, `impacts.drop <thing> <strip>
-<height>`, `impacts.place <x> <y> <z> <targetX> <targetY> <targetZ>`, `impacts.hear
-<true|false>`, `impacts.tune <material> <pitch> <ring> <brightness> <volume>
-<recorded>` (1 is as made) and the read-only `impacts.inspect`, with the most contacts and
+<height>`, `impacts.throw <thing> <speed>`, `impacts.hammer`, `impacts.walk <seconds>`, `impacts.place <x> <y> <z> <targetX> <targetY> <targetZ>`, `impacts.hear
+<true|false>`, the panel's `tunables.*` (`tunables.set wood.ring 2`) and the read-only `impacts.inspect`, with the most contacts and
 touches one step had and what the step took.
 
 What it costs to hear 360 bricks come down, in release builds on one core of an EPYC

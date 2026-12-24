@@ -6,7 +6,7 @@ namespace CsharpImpacts;
 /// <summary>The materials of the yard: the product's numbers for how they sound, and their voxel slots.</summary>
 internal enum Stuff : uint
 {
-    Wood = 1, Stone, Brick, Metal, Glass, Bone, Earth,
+    Wood = 1, Stone, Brick, Metal, Glass, Bone, Earth, Crystal,
 }
 
 /// <summary>
@@ -23,14 +23,17 @@ internal sealed class Yard : IDisposable
     [
         new(0.42f, 0.27f, 0.14f, 1), new(0.42f, 0.42f, 0.43f, 1), new(0.5f, 0.2f, 0.13f, 1), new(0.32f, 0.36f, 0.42f, 1),
         new(0.45f, 0.65f, 0.62f, 1), new(0.75f, 0.71f, 0.6f, 1), new(0.2f, 0.15f, 0.09f, 1),
+        new(0.5f, 0.35f, 0.7f, 1),
     ];
     public static readonly Stuff[] All = Enum.GetValues<Stuff>();
 
+    private readonly IEngineContext engine;
     private readonly VoxelScenePresentation presentation;
     private readonly Material[] materials;
 
     public Yard(IEngineContext engine)
     {
+        this.engine = engine;
         Session = engine.Spatial.CreateSession(new(Cell, 16, VoxelSurfaceMode.GreedyCubes));
         List<VoxelEdit> edits = [];
         void Set(int x, int y, int z, Stuff stuff) => edits.Add(new(0, VoxelEditKind.Set, new(x, y, z), (uint)stuff));
@@ -54,8 +57,19 @@ internal sealed class Yard : IDisposable
 
     public SpatialSession Session { get; }
 
+    /// <summary>How far away the ground or the house is along a ray, if within <paramref name="reach"/>.</summary>
+    public float? Along(Vector3 from, Vector3 direction, float reach)
+    {
+        SpatialHit hit = engine.Spatial.CastRay(new(Session, from, direction, reach, new(uint.MaxValue, uint.MaxValue),
+            ReadOnlyMemory<SpatialEntityCollider>.Empty, ReadOnlyMemory<ulong>.Empty, ReadOnlyMemory<SpatialEntityCollider>.Empty));
+        return hit.Present ? (float)hit.Distance : null;
+    }
+
     /// <summary>The middle of a material's strip.</summary>
     public static float Middle(Stuff stuff) => (((uint)stuff - 1 + 0.5f) * StripWidth - All.Length * StripWidth / 2) * Cell;
+
+    /// <summary>What the ground or the house is made of at a place.</summary>
+    public Stuff At(Vector3 place) => place.Y < 0 ? Ground(place.X) : Stuff.Stone;
 
     /// <summary>What the ground is made of at a place.</summary>
     public static Stuff Ground(float x) => All[Math.Clamp((int)MathF.Floor(x / Cell / StripWidth + All.Length / 2f), 0, All.Length - 1)];

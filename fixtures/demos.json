@@ -556,7 +556,7 @@
     },
     {
       "name": "impacts",
-      "shows": "a yard of seven materials to knock things over in, a brick wall that comes down and a house to hear it from",
+      "shows": "a yard to throw, hammer and break things in, of eight materials: each sounds as what it is, a brick wall comes down, and a house echoes",
       "project": "fixtures/csharp-impacts/CsharpImpacts.csproj",
       "plays": [
         {
@@ -585,6 +585,82 @@
             },
             {
               "name": "fallen",
+              "at": 6
+            }
+          ]
+        },
+        {
+          "name": "breaking",
+          "setup": [
+            "impacts.reset",
+            "impacts.place 14 1.7 7 13 0.6 1"
+          ],
+          "frameMs": 50,
+          "cues": [
+            {
+              "at": 0.5,
+              "say": [
+                "impacts.drop crystal crystal 2"
+              ]
+            },
+            {
+              "at": 2,
+              "say": [
+                "impacts.drop bottle earth 3"
+              ]
+            },
+            {
+              "at": 3.5,
+              "say": [
+                "impacts.throw crate 10"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "standing",
+              "at": 0.3
+            },
+            {
+              "name": "broken",
+              "at": 5
+            }
+          ]
+        },
+        {
+          "name": "echo",
+          "setup": [
+            "impacts.reset",
+            "impacts.place -2.5 1.7 12 1.5 0.6 9"
+          ],
+          "frameMs": 50,
+          "cues": [
+            {
+              "at": 0.5,
+              "say": [
+                "impacts.throw drum 5"
+              ]
+            },
+            {
+              "at": 2.5,
+              "say": [
+                "impacts.throw crate 10"
+              ]
+            },
+            {
+              "at": 4.5,
+              "say": [
+                "impacts.throw bottle 9"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "drum",
+              "at": 1.5
+            },
+            {
+              "name": "all",
               "at": 6
             }
           ]

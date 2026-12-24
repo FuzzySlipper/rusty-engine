@@ -7,23 +7,29 @@ namespace CsharpImpacts;
 /// <param name="Half">Half its size; a ball is as large as X, a cylinder as wide as X and as high as Y.</param>
 /// <param name="Weight">Kilograms for a cubic metre of its outside: a crate is mostly air.</param>
 /// <param name="Bounce">How much of its speed it keeps when it strikes.</param>
-internal sealed record Thing(string Name, Stuff Stuff, DynamicsPartShape Shape, Vector3 Half, float Weight, float Bounce)
+/// <param name="Breaks">How fast it meets something to break, in metres a second.</param>
+internal sealed record Thing(
+    string Name, Stuff Stuff, DynamicsPartShape Shape, Vector3 Half, float Weight, float Bounce, float Breaks = float.PositiveInfinity)
 {
+    /// <summary>What is thinner than this stays whole.</summary>
+    private const float ThinnestHalf = 0.03f;
+
     public static readonly Thing Ram = new("ram", Stuff.Metal, DynamicsPartShape.Sphere, new(0.4f), 3000, 0);
     public static readonly Thing WallBrick = new("wall brick", Stuff.Brick, DynamicsPartShape.Box, new(0.15f, 0.1f, 0.1f), 1900, 0.05f);
     /// <summary>What can be thrown, in the order of their keys.</summary>
     public static readonly Thing[] All =
     [
-        new("crate", Stuff.Wood, DynamicsPartShape.Box, new(0.3f), 180, 0.1f),
-        new("barrel", Stuff.Wood, DynamicsPartShape.Cylinder, new(0.3f, 0.45f, 0.3f), 200, 0.1f),
+        new("crate", Stuff.Wood, DynamicsPartShape.Box, new(0.3f), 180, 0.1f, 8),
+        new("barrel", Stuff.Wood, DynamicsPartShape.Cylinder, new(0.3f, 0.45f, 0.3f), 200, 0.1f, 8),
         new("pebble", Stuff.Stone, DynamicsPartShape.Sphere, new(0.02f), 2600, 0.3f),
-        new("boulder", Stuff.Stone, DynamicsPartShape.Sphere, new(0.35f), 2600, 0.05f),
-        new("brick", Stuff.Brick, DynamicsPartShape.Box, new(0.11f, 0.033f, 0.053f), 1900, 0.1f),
+        new("boulder", Stuff.Stone, DynamicsPartShape.Sphere, new(0.35f), 2600, 0.05f, 9),
+        new("brick", Stuff.Brick, DynamicsPartShape.Box, new(0.11f, 0.033f, 0.053f), 1900, 0.1f, 7),
         new("drum", Stuff.Metal, DynamicsPartShape.Cylinder, new(0.29f, 0.44f, 0.29f), 90, 0.2f),
         new("pipe", Stuff.Metal, DynamicsPartShape.Cylinder, new(0.025f, 0.6f, 0.025f), 3000, 0.35f),
-        new("bottle", Stuff.Glass, DynamicsPartShape.Cylinder, new(0.04f, 0.13f, 0.04f), 900, 0.25f),
-        new("bone", Stuff.Bone, DynamicsPartShape.Cylinder, new(0.018f, 0.2f, 0.018f), 1500, 0.3f),
-        new("clod", Stuff.Earth, DynamicsPartShape.Sphere, new(0.12f), 1500, 0),
+        new("bottle", Stuff.Glass, DynamicsPartShape.Cylinder, new(0.04f, 0.13f, 0.04f), 900, 0.25f, 3.5f),
+        new("bone", Stuff.Bone, DynamicsPartShape.Cylinder, new(0.018f, 0.2f, 0.018f), 1500, 0.3f, 7),
+        new("clod", Stuff.Earth, DynamicsPartShape.Sphere, new(0.12f), 1500, 0, 4),
+        new("crystal", Stuff.Crystal, DynamicsPartShape.Box, new(0.06f, 0.18f, 0.06f), 2650, 0.2f, 5),
     ];
 
     public float Mass => Weight * Shape switch
@@ -32,14 +38,34 @@ internal sealed record Thing(string Name, Stuff Stuff, DynamicsPartShape Shape, 
         DynamicsPartShape.Cylinder => MathF.PI * Half.X * Half.X * 2 * Half.Y,
         _ => 8 * Half.X * Half.Y * Half.Z,
     };
+
+    /// <summary>What it breaks into: boxes of its material that weigh as much together, and where each was in it.</summary>
+    public (Thing Piece, Vector3 At)[] Pieces()
+    {
+        // A box as large as what is round in it.
+        Vector3 box = Shape switch
+        {
+            DynamicsPartShape.Sphere => Half * 0.75f,
+            DynamicsPartShape.Cylinder => Half * new Vector3(0.85f, 1, 0.85f),
+            _ => Half,
+        };
+        int Along(float half) => half < ThinnestHalf ? 1 : half > 3 * ThinnestHalf && half > 1.9f * MathF.Min(box.X, box.Z) ? 4 : 2;
+        (int x, int y, int z) = (Along(box.X), Along(box.Y), Along(box.Z));
+        Vector3 half = box / new Vector3(x, y, z);
+        Thing piece = new($"piece of {Name}", Stuff, DynamicsPartShape.Box, half, Mass / (8 * box.X * box.Y * box.Z), Bounce);
+        return [.. from i in Enumerable.Range(0, x) from j in Enumerable.Range(0, y) from k in Enumerable.Range(0, z)
+                   select (piece, half * new Vector3(2 * i + 1 - x, 2 * j + 1 - y, 2 * k + 1 - z))];
+    }
 }
 
 /// <summary>The bodies in the yard, and how they look.</summary>
 internal sealed class Things : IDisposable
 {
     private const ulong FirstObject = 100;
-    private const int MostThrown = 60, CylinderSides = 20;
+    private const int MostThrown = 240, CylinderSides = 20;
     private const float Friction = 0.6f;
+    /// <summary>How fast the pieces of a thing fly apart.</summary>
+    private const float Apart = 1.2f;
     /// <summary>The wall: bricks along, courses, and where it stands.</summary>
     private const int WallLength = 18, WallCourses = 20;
     private const float WallZ = -8, WallGap = 0.002f;
@@ -96,28 +122,43 @@ internal sealed class Things : IDisposable
     /// <summary>Throws one thing in.</summary>
     public void Throw(Thing thing, Vector3 from, Vector3 velocity, Vector3 spin)
     {
-        if (bodies.Count - standing >= MostThrown)
-        {
-            bodies[standing].Body.Dispose();
-            bodies.RemoveAt(standing);
-        }
+        Room();
         Add(thing, from, Quaternion.CreateFromYawPitchRoll(0.4f, 0.2f, 0.1f), velocity, spin);
     }
 
     /// <summary>Pushes the body a ray meets.</summary>
-    public string Push(DynamicsRayHit hit, Vector3 direction, float speed, float mostImpulse)
+    public void Push(DynamicsRayHit hit, Vector3 direction, float speed, float mostImpulse)
     {
-        foreach ((DynamicsBody body, Thing thing) in bodies)
-        {
-            if (hit.Body != body) continue;
-            engine.Dynamics.ApplyPointImpulse(new(body, hit.Point, direction * MathF.Min(thing.Mass * speed, mostImpulse)));
-            return thing.Name;
-        }
-        return "nothing";
+        if (Find(hit.Body) is not { Thing: { } thing } found) return;
+        engine.Dynamics.ApplyPointImpulse(new(found.Body, hit.Point, direction * MathF.Min(thing.Mass * speed, mostImpulse)));
     }
 
-    public string Name(DynamicsBodyReference body) =>
-        body.Value == 0 ? "ground" : bodies.FirstOrDefault(each => body == each.Body).Thing?.Name ?? "walker";
+    /// <summary>
+    /// Breaks a thing in two or more, if it is one that breaks. Its pieces go on as it did, and that it breaks is a blow of
+    /// its own (<c>Impacts.Strike</c>): the solver only knows that there are other bodies now.
+    /// </summary>
+    public void Break(DynamicsBodyReference broken, float speed)
+    {
+        int at = bodies.FindIndex(each => broken == each.Body);
+        if (at < 0 || !float.IsFinite(bodies[at].Thing.Breaks)) return;
+        (DynamicsBody body, Thing thing) = bodies[at];
+        var was = engine.Dynamics.Read(new(body));
+        engine.Impacts.Strike(was.Transform.Translation, (uint)thing.Stuff, thing.Mass, speed);
+        body.Dispose();
+        bodies.RemoveAt(at);
+        if (at < standing) standing--;
+        foreach ((Thing piece, Vector3 from) in thing.Pieces())
+        {
+            Vector3 away = Vector3.Transform(from, was.Transform.Rotation);
+            Vector3 flies = was.LinearVelocity + Vector3.Cross(was.AngularVelocity, away) + Apart * Vector3.Normalize(away + 0.01f * Vector3.UnitY);
+            Room();
+            Add(piece, was.Transform.Translation + away, was.Transform.Rotation, flies, was.AngularVelocity);
+        }
+    }
+
+    public (DynamicsBody Body, Thing? Thing) Find(DynamicsBodyReference body) => bodies.FirstOrDefault(each => body == each.Body);
+
+    public string Name(DynamicsBodyReference body) => body.Value == 0 ? "ground" : Find(body).Thing?.Name ?? "walker";
 
     /// <summary>Lets the world go on by a step, and gives how many contacts it had.</summary>
     public uint Step(float seconds)
@@ -149,6 +190,14 @@ internal sealed class Things : IDisposable
     {
         Clear();
         for (int index = kept.Count - 1; index >= 0; index--) kept[index].Dispose();
+    }
+
+    /// <summary>Takes the oldest thing away that was thrown, when there are many.</summary>
+    private void Room()
+    {
+        if (bodies.Count - standing < MostThrown) return;
+        bodies[standing].Body.Dispose();
+        bodies.RemoveAt(standing);
     }
 
     private void Add(Thing thing, Vector3 at, Quaternion turned, Vector3 velocity, Vector3 spin)

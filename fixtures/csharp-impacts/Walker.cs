@@ -19,12 +19,14 @@ internal sealed class Walker : IDisposable
     private readonly IDynamicsService dynamics;
     private readonly DynamicsWorld world;
     private readonly DynamicsBody body;
+    private readonly Yard yard;
     private readonly Vector3 start;
     private float walked;
 
     /// <param name="eye">Where its eyes start.</param>
-    public Walker(IDynamicsService dynamics, DynamicsWorld world, Vector3 eye)
+    public Walker(IDynamicsService dynamics, DynamicsWorld world, Yard yard, Vector3 eye)
     {
+        this.yard = yard;
         this.dynamics = dynamics;
         this.world = world;
         start = eye - Vector3.UnitY * EyeAboveCenter;
@@ -79,8 +81,12 @@ internal sealed class Walker : IDisposable
         Center = center;
     }
 
-    private bool OnGround() => dynamics.CastRay(new DynamicsRayCastRequest(
-        world, Center, -Vector3.UnitY, HalfHeight + Radius + GroundReach) with { Ignore = body }).Hit;
+    private bool OnGround()
+    {
+        const float Reach = HalfHeight + Radius + GroundReach;
+        return yard.Along(Center, -Vector3.UnitY, Reach) is not null
+            || dynamics.CastRay(new DynamicsRayCastRequest(world, Center, -Vector3.UnitY, Reach) with { Ignore = body }).Hit;
+    }
 
     private static Transform At(Vector3 center) => new(center, Quaternion.Identity, Vector3.One);
 

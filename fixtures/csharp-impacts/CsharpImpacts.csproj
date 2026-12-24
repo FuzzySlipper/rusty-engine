@@ -23,5 +23,7 @@
     <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
       <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
     </PackageReference>
+    <!-- The tunables panel saves here, and an edit is heard without a restart. -->
+    <RustyEngineLiveContent Include="tuning" />
   </ItemGroup>
 </Project>

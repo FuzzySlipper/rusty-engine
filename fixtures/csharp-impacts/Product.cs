@@ -9,14 +9,16 @@ namespace CsharpImpacts;
 
 /// <summary>
 /// A yard to knock things over in, heard through <c>engine.Impacts</c>: the yard has no clip of its own. The product says what
-/// its seven materials sound like, which voxels and bodies are made of them, and that its world is heard.
+/// its materials sound like, which voxels and bodies are made of them, and that its world is heard.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
     private const string Stream = "impacts", Contract = "impacts.hud.v1";
     private const double FieldOfView = 70, Near = 0.05, Far = 120;
     private const float ThrowSpeed = 9, RamSpeed = 14, RamRise = 2.4f, RamApart = 1, PushSpeed = 4, MostPush = 900, PushReach = 3;
-    private const int ThrowEverySteps = 12;
+    private const int ThrowEverySteps = 12, SampleAfterSteps = 24, StepsASecond = 60;
+    /// <summary>A hammer, and how fast it comes down; and what lets one hear a material that was tuned.</summary>
+    private const float HammerMass = 1.5f, HammerSpeed = 7, SampleMass = 12, SampleSpeed = 4, SampleAhead = 2;
     private static readonly Vector3 Gravity = new(0, -9.81f, 0), Spawn = new(0, 1.7f, 4), RamFrom = new(0, 0.8f, -1);
     private const int Rams = 5;
     private const ulong SunId = 1, SkyId = 2;
@@ -24,6 +26,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [
         KeyboardControl.Digit1, KeyboardControl.Digit2, KeyboardControl.Digit3, KeyboardControl.Digit4, KeyboardControl.Digit5,
         KeyboardControl.Digit6, KeyboardControl.Digit7, KeyboardControl.Digit8, KeyboardControl.Digit9, KeyboardControl.Digit0,
+        KeyboardControl.KeyC,
     ];
 
     private readonly IEngineContext engine;
@@ -31,7 +34,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly DynamicsWorld world;
     private readonly Things things;
     private readonly Walker walker;
-    private readonly ImpactMaterial[] materials;
+    private readonly Sounds sounds;
     private readonly Camera camera;
     private readonly Light sun, sky;
     private readonly UiStream hud;
@@ -42,6 +45,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private LookState aim;
     private int chosen;
     private uint step, thrown;
+    private uint sampleAt, walksUntil;
+    private Stuff sampled;
     private bool heard = true;
     private string last = "nothing yet";
     private uint contacts, mostContacts;
@@ -55,11 +60,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(Gravity));
         engine.Dynamics.BindWorldCollision(new(world, yard.Session));
         engine.Audio.SetAcousticSpace(yard.Session);
-        materials = Yard.All.Select(stuff => new ImpactMaterial((uint)stuff, Sound(stuff))).ToArray();
-        SetSounds();
+        sounds = new(engine, context.Content);
         engine.Impacts.Listen(world);
         things = new(engine, world);
-        walker = new(engine.Dynamics, world, Spawn);
+        walker = new(engine.Dynamics, world, yard, Spawn);
         engine.Impacts.Silence(walker.Body);
         camera = engine.CameraView.CreateCamera(CameraDescriptor());
         engine.CameraView.SetActiveCamera(camera);
@@ -73,6 +77,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     public ProductUpdateResult Update(ProductUpdate update)
     {
+        foreach (ContentChange change in update.ContentChanges)
+            if (change.Path == Sounds.TuningPath) sounds.Read();
         FpsInputFrame frame = input.Consume(update.Input, (float)update.Facts.HostElapsedSeconds);
         aim = input.IntegrateLook(aim, frame).After;
         PhysicalInputState keys = input.Physical;
@@ -82,6 +88,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (keys.Pressed(KeyboardControl.KeyE)) Ram();
         if (keys.Pressed(KeyboardControl.KeyM)) Hear(!heard);
         if (keys.Pressed(PointerButton.Secondary)) Push();
+        if (keys.Pressed(KeyboardControl.KeyF)) Hammer();
         for (uint index = 0; index < update.Facts.AdmittedStepCount; index++)
             Step((float)update.Facts.FixedDeltaSeconds, frame, index == 0);
         Publish();
@@ -94,7 +101,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Restart() { }
     public void Shutdown() { }
 
-    public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar) => registrar.Register(this);
+    public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar)
+    {
+        registrar.Register(this);
+        registrar.Register(new TunablesDebugModule(engine.ContentSource, sounds.Page));
+    }
 
     [DebugCommand("impacts.reset", Description = "Builds the wall again and takes away what was thrown.")]
     public string Reset()
@@ -113,13 +124,47 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return $"{Rams} of {Thing.Ram.Mass:F0} kg at {RamSpeed} m/s";
     }
 
-    [DebugCommand("impacts.drop", Description = "Drops a thing (crate, barrel, pebble, boulder, brick, drum, pipe, bottle, bone or clod) from a height over a strip (wood, stone, brick, metal, glass, bone or earth), 3 m from the middle.")]
+    [DebugCommand("impacts.drop", Description = "Drops a thing (crate, barrel, pebble, boulder, brick, drum, pipe, bottle, bone, clod or crystal) from a height over a strip (wood, stone, brick, metal, glass, bone, earth or crystal), 3 m from the middle.")]
     public string Drop(string thing, string strip, float height)
     {
         if (Thing.All.FirstOrDefault(each => each.Name == thing) is not { } found) return $"no thing {thing}";
         if (!Enum.TryParse(strip, true, out Stuff stuff)) return $"no strip {strip}";
         things.Throw(found, new(Yard.Middle(stuff), height, 3), Vector3.Zero, new(1, 0.5f, 2));
         return $"{found.Mass:F2} kg onto {stuff}";
+    }
+
+    [DebugCommand("impacts.throw", Description = "Throws a thing from the walker's eye the way it looks, in metres a second.")]
+    public string Throw(string thing, float speed)
+    {
+        if (Thing.All.FirstOrDefault(each => each.Name == thing) is not { } found) return $"no thing {thing}";
+        Throw(found, Facing(), speed);
+        return $"{found.Mass:F2} kg at {speed} m/s";
+    }
+
+    [DebugCommand("impacts.hammer", Description = "Strikes what the walker looks at within reach, which may break.")]
+    public string Hammer()
+    {
+        LookReceipt facing = Facing();
+        DynamicsRayHit hit = Reach(facing);
+        if (yard.Along(walker.Eye, facing.Forward, PushReach) is { } away && !(hit.Hit && hit.Distance < away))
+        {
+            Vector3 at = walker.Eye + away * facing.Forward;
+            Stuff ground = yard.At(at + 0.05f * facing.Forward);
+            engine.Impacts.Strike(at, (uint)Stuff.Metal, HammerMass, HammerSpeed, (uint)ground);
+            return $"{ground}";
+        }
+        if (things.Find(hit.Body).Thing is not { Stuff: Stuff struck }) return "nothing in reach";
+        engine.Impacts.Strike(hit.Point, (uint)Stuff.Metal, HammerMass, HammerSpeed, (uint)struck);
+        things.Push(hit, facing.Forward, PushSpeed, HammerMass * HammerSpeed);
+        things.Break(hit.Body, HammerSpeed);
+        return $"{struck}";
+    }
+
+    [DebugCommand("impacts.walk", Description = "Walks the way the walker looks for so many seconds, which its footsteps sound of.")]
+    public string Walk(float seconds)
+    {
+        walksUntil = step + (uint)(seconds * StepsASecond);
+        return "walking";
     }
 
     [DebugCommand("impacts.place", Description = "Puts the walker's eye at x y z metres, looking at x y z.")]
@@ -140,16 +185,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return on ? "heard" : "silent";
     }
 
-    [DebugCommand("impacts.tune", Description = "How a material (wood, stone, brick, metal, glass, bone or earth) sounds: how much higher, longer, brighter and louder than as made, and how much louder the recorded hits in it are. 1 1 1 1 1 is as made.")]
-    public string Tune(string material, float pitch, float ring, float brightness, float volume, float recorded)
-    {
-        if (!Enum.TryParse(material, true, out Stuff stuff)) return $"no material {material}";
-        int at = Array.FindIndex(materials, each => each.Id == (uint)stuff);
-        materials[at] = materials[at] with { Pitch = pitch, Ring = ring, Brightness = brightness, Volume = volume, Recorded = recorded };
-        SetSounds();
-        return $"{stuff}: pitch {pitch}, ring {ring}, brightness {brightness}, volume {volume}, recorded {recorded}";
-    }
-
     [DebugCommand("impacts.inspect", Description = "Read-only: what was last heard, and the contacts, blows and solver time of a step at most since the last reset.")]
     public string Inspect() => FormattableString.Invariant(
         $"step {step}, {things.Count} bodies, {contacts} contacts (at most {mostContacts}), {blows} touches (at most {mostBlows}), stepping {solver:F2} ms (at most {mostSolver:F2}); last {last}");
@@ -164,22 +199,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         walker.Dispose();
         things.Dispose();
         world.Dispose();
+        sounds.Dispose();
         yard.Dispose();
     }
-
-    private void SetSounds() => engine.Impacts.SetSounds(new ImpactSoundsRequest(
-        materials.ToArray(), Yard.All.Select(stuff => new ImpactVoxel((uint)stuff, (uint)stuff)).ToArray()));
-
-    private static ImpactSound Sound(Stuff stuff) => stuff switch
-    {
-        Stuff.Wood => ImpactSound.Wood,
-        Stuff.Stone => ImpactSound.Stone,
-        Stuff.Brick => ImpactSound.Brick,
-        Stuff.Metal => ImpactSound.Metal,
-        Stuff.Glass => ImpactSound.Glass,
-        Stuff.Bone => ImpactSound.Bone,
-        _ => ImpactSound.Earth,
-    };
 
     private void Step(float seconds, FpsInputFrame frame, bool first)
     {
@@ -189,9 +211,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (input.Physical.Held(PointerButton.Primary) && step - thrown >= ThrowEverySteps)
         {
             thrown = step;
-            things.Throw(Thing.All[chosen], walker.Eye + facing.Forward * 0.9f, facing.Forward * ThrowSpeed, facing.Right * -4);
+            Throw(Thing.All[chosen], facing, ThrowSpeed);
         }
-        walker.Walk(ahead * frame.Movement.Y + facing.Right * frame.Movement.X, frame.SprintHeld, first && frame.JumpPressed, true);
+        walker.Walk(ahead * (step < walksUntil ? 1 : frame.Movement.Y) + facing.Right * frame.Movement.X, frame.SprintHeld, first && frame.JumpPressed, true);
         long began = Stopwatch.GetTimestamp();
         contacts = things.Step(seconds);
         solver = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
@@ -199,9 +221,21 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (heard && walker.Footfall(from, frame.SprintHeld) is { } foot)
             engine.Impacts.Strike(foot.At, (uint)Stuff.Earth, foot.Mass, foot.Speed, (uint)Yard.Ground(foot.At.X));
         Listen();
+        Sample(facing);
     }
 
-    /// <summary>What a game reads of the same contacts: here the loudest, for the screen.</summary>
+    /// <summary>A blow on what was just tuned, once its sounds are made.</summary>
+    private void Sample(LookReceipt facing)
+    {
+        if (sounds.Tuned is { } tuned) (sampled, sampleAt, sounds.Tuned) = (tuned, step + SampleAfterSteps, null);
+        if (step == sampleAt)
+            engine.Impacts.Strike(walker.Eye + facing.Forward * SampleAhead, (uint)sampled, SampleMass, SampleSpeed);
+    }
+
+    private void Throw(Thing thing, LookReceipt facing, float speed) =>
+        things.Throw(thing, walker.Eye + facing.Forward * 0.9f, facing.Forward * speed, facing.Right * -4);
+
+    /// <summary>What a game reads of the same contacts: here the loudest, for the screen, and what breaks.</summary>
     private void Listen()
     {
         ReadOnlySpan<Impact> impacts = heard ? engine.Impacts.Read(world).Span : [];
@@ -211,13 +245,26 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Impact loudest = impacts[0];
         last = FormattableString.Invariant(
             $"{loudest.Kind} of {things.Name(loudest.First)} ({(Stuff)loudest.FirstMaterial}) and {things.Name(loudest.Second)} ({(Stuff)loudest.SecondMaterial}) at {loudest.Speed:F1} m/s, {loudest.Energy:F1} J");
+        List<Impact>? broken = null;
+        foreach (Impact impact in impacts)
+            if (impact.Kind == ImpactKind.Blow && (impact.Speed >= Breaks(impact.First) || impact.Speed >= Breaks(impact.Second)))
+                (broken ??= []).Add(impact);
+        foreach (Impact impact in broken ?? [])
+        {
+            if (impact.Speed >= Breaks(impact.First)) things.Break(impact.First, impact.Speed);
+            if (impact.Speed >= Breaks(impact.Second)) things.Break(impact.Second, impact.Speed);
+        }
     }
+
+    private float Breaks(DynamicsBodyReference body) => things.Find(body).Thing?.Breaks ?? float.PositiveInfinity;
+
+    private DynamicsRayHit Reach(LookReceipt facing) => engine.Dynamics.CastRay(
+        new DynamicsRayCastRequest(world, walker.Eye, facing.Forward, PushReach) with { Ignore = walker.Body });
 
     private void Push()
     {
         LookReceipt facing = Facing();
-        DynamicsRayHit hit = engine.Dynamics.CastRay(
-            new DynamicsRayCastRequest(world, walker.Eye, facing.Forward, PushReach) with { Ignore = walker.Body });
+        DynamicsRayHit hit = Reach(facing);
         if (hit.Hit) things.Push(hit, facing.Forward, PushSpeed, MostPush);
     }
 
