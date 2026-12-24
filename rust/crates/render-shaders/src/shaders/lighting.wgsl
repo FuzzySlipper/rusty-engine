@@ -24,6 +24,9 @@
 #import rusty::ray::{ray_clear, ray_closest, ray_lamp_clear, ray_lift, RAY_FAR}
 #import rusty::ray_hit::{resolve_hit, straight_reflectance, SurfaceHit}
 #endif
+#ifdef SOFT_GROUND
+#import rusty::ground_marks::marks_light
+#endif
 #import rusty::view::{frame, world_equivalent, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
 
 // The shadow atlas page's side in texels (`shadows.rs` PAGE_SIZE).
@@ -725,6 +728,10 @@ fn add_light(
         if attenuation * lit.facing > 0.0 {
             // The cloud layer shades the sun and moon, drifting with it.
             attenuation = attenuation * cloud_light(world_equivalent(world_position), direction);
+#ifdef SOFT_GROUND
+            // No map or ray has the marks: they shade themselves.
+            attenuation = attenuation * marks_light(world_position, direction);
+#endif
         }
         add_incident(color, attenuation, facing, direction, f0, view, normal, roughness, irradiance, specular);
     } else {

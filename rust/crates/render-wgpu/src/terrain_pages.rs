@@ -138,6 +138,44 @@ impl TerrainPage {
             .as_ref()
     }
 
+    /// Its last texel, past its vertices': where its cells that patches draw
+    /// are named (`ground_marks.rs`).
+    pub fn end(&self) -> u32 {
+        self.base + self.texels - 1
+    }
+
+    /// Its cells a side, and one's width in its own units.
+    pub fn cells(&self) -> (u32, f32) {
+        match &self.asset.payload.source {
+            MeshPayloadSource::Heightfield(source) => (source.cells, source.cell_size),
+            _ => (0, 0.0),
+        }
+    }
+
+    pub fn is_one_material(&self) -> bool {
+        self.asset.payload.groups.len() == 1
+    }
+
+    /// The lowest and highest corner of a cell of its ground; none of a hole.
+    pub fn cell_heights(&self, [x, z]: [u32; 2]) -> Option<(f32, f32)> {
+        let MeshPayloadSource::Heightfield(source) = &self.asset.payload.source else {
+            return None;
+        };
+        let row = source.cells as usize + 3;
+        let at = (z as usize + 1) * row + x as usize + 1;
+        let corners = [at, at + 1, at + row, at + row + 1].map(|at| source.heights[at]);
+        if corners
+            .iter()
+            .any(|height| svc_heightfield::is_hole(*height))
+        {
+            return None;
+        }
+        Some((
+            corners.into_iter().fold(f32::MAX, f32::min),
+            corners.into_iter().fold(f32::MIN, f32::max),
+        ))
+    }
+
     /// Whether it draws a tile's water, not its ground.
     pub fn is_water(&self) -> bool {
         matches!(&self.asset.payload.source, MeshPayloadSource::Heightfield(page) if page.water)
@@ -341,7 +379,7 @@ impl TerrainPages {
         };
         let stride = 1 + u32::from(source.water) + flags.count_ones();
         let side = source.cells + 1;
-        let texels = 1 + side * side * stride;
+        let texels = 1 + side * side * stride + 1;
         let Some(base) = self.take(gpu, texels) else {
             self.overflowed += 1;
             return None;
@@ -415,7 +453,7 @@ impl TerrainPages {
 
     /// `texels` one after another, in a larger texture where this one is
     /// full; none past the most the device takes.
-    fn take(&mut self, gpu: &Gpu, texels: u32) -> Option<u32> {
+    pub fn take(&mut self, gpu: &Gpu, texels: u32) -> Option<u32> {
         let take = |free: &Mutex<Ranges>| {
             free.lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -458,9 +496,55 @@ impl TerrainPages {
         take(&self.free)
     }
 
+    /// Give back a run of texels taken.
+    pub fn give(&self, first: u32, texels: u32) {
+        self.free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .give(first, texels);
+    }
+
+    /// Write texels of a run, before the next submit.
+    pub fn write(&self, gpu: &Gpu, first: u32, texels: &[[u32; 4]]) {
+        let mut at = first;
+        let mut rest = texels;
+        while !rest.is_empty() {
+            let (x, y) = (at % TEXELS_ACROSS, at / TEXELS_ACROSS);
+            let left = rest.len() as u32;
+            // The rest of a line, or as many whole ones as there are.
+            let [width, height] = if x == 0 && left >= TEXELS_ACROSS {
+                [TEXELS_ACROSS, left / TEXELS_ACROSS]
+            } else {
+                [left.min(TEXELS_ACROSS - x), 1]
+            };
+            let (now, later) = rest.split_at((width * height) as usize);
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    ..self.texture.as_image_copy()
+                },
+                bytemuck::cast_slice(now),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * TEXEL_BYTES as u32),
+                    rows_per_image: None,
+                },
+                crate::target::extent(width, height),
+            );
+            at += width * height;
+            rest = later;
+        }
+    }
+
+    /// Whether the texture was made anew since this was last asked: what
+    /// binds it is stale.
+    pub fn grown(&mut self) -> bool {
+        std::mem::take(&mut self.grown)
+    }
+
     /// Write the pages taken since the last frame, before anything draws
-    /// them. Whether the texture was made anew: the frame binds it.
-    pub fn prepare(&mut self, gpu: &Gpu) -> bool {
+    /// them.
+    pub fn prepare(&mut self, gpu: &Gpu) {
         if let Some(timer) = &mut self.timer {
             timer.collect(gpu);
         }
@@ -473,7 +557,6 @@ impl TerrainPages {
             self.held.retain(|page| page.strong_count() > 0);
             self.derive(gpu, &pending);
         }
-        std::mem::take(&mut self.grown)
     }
 
     fn derive(&mut self, gpu: &Gpu, pages: &[Arc<TerrainPage>]) {

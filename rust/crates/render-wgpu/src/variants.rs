@@ -154,7 +154,7 @@ impl Layouts {
                     }));
                 }
             }
-            let caster = features.caster();
+            let caster = features.map_caster();
             for cull in ShadowPipelines::culls(pass, caster) {
                 let asked = |need: &Need| matches!(need, Need::Caster { cull: asked, .. } if *asked == cull);
                 if casters
@@ -168,6 +168,7 @@ impl Layouts {
                 }
             }
             if prepass && pass < Pass::Lines && !features.is_material_cells() {
+                let caster = features.caster();
                 // A pre-pass draws every opaque part but a volume's draws of
                 // its product shaders' cells, whose depth its own part has;
                 // the occluder depth only what occludes. Each at the sample counts views have drawn

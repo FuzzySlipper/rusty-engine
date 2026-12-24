@@ -15,11 +15,11 @@ use crate::{
     AtmosphereDescriptor, AutoExposureDescriptor, BackdropDescriptor, BloomDescriptor,
     CloudRegionDescriptor, CloudsDescriptor, ColorGradingDescriptor, DecalAtlasDescriptor,
     DecalDescriptor, FogDescriptor, FogFieldDescriptor, FogRegionDescriptor, FogStirrerDescriptor,
-    FogVolumeDescriptor, ImageEffectDescriptor, IndirectLightDescriptor, MoonDescriptor,
-    OceanDescriptor, OceanDryVolumeDescriptor, PowderSmokeDescriptor, PrecipitationDescriptor,
-    RendererSettingsDescriptor, SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor,
-    StarsDescriptor, SunShaftsDescriptor, ToneMappingDescriptor, VolumetricFogDescriptor,
-    WetnessDescriptor, WindDescriptor, MOON_SLOTS,
+    FogVolumeDescriptor, GroundMarksDescriptor, ImageEffectDescriptor, IndirectLightDescriptor,
+    MoonDescriptor, OceanDescriptor, OceanDryVolumeDescriptor, PowderSmokeDescriptor,
+    PrecipitationDescriptor, RendererSettingsDescriptor, SkyBackgroundDescriptor,
+    SkyLightDescriptor, SnowDescriptor, StarsDescriptor, SunShaftsDescriptor,
+    ToneMappingDescriptor, VolumetricFogDescriptor, WetnessDescriptor, WindDescriptor, MOON_SLOTS,
 };
 
 /// What is drawn behind the scene.
@@ -218,6 +218,9 @@ scene_environment! {
         /// The bed and shelter around the sea's shores, in the sea's own
         /// coordinates; None is open water of the sea's depth.
         ocean_coast: Option<Arc<svc_ocean::Coast>> = SetOceanCoast { coast },
+        /// The soft grounds and the grid of the marks in them; None is
+        /// without.
+        ground_marks: Option<GroundMarksDescriptor> = SetGroundMarks { marks },
     }
     placed {
         /// The cloud regions over the cloud layer.
@@ -235,6 +238,9 @@ scene_environment! {
         /// The spaces the sea stays out of.
         ocean_dry_volumes: u32 => OceanDryVolumeDescriptor =
             PlaceOceanDryVolume { volume } / RemoveOceanDryVolume,
+        /// The tiles of marks in soft ground.
+        mark_tiles: svc_ground_marks::TileKey => Arc<svc_ground_marks::Marks> =
+            SetMarkTile { tile } / RemoveMarkTile,
         /// The decals.
         decals: u64 => DecalDescriptor = SetDecal { decal } / RemoveDecal,
     }

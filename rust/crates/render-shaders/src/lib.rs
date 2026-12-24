@@ -251,13 +251,23 @@ impl Features {
     /// unsure (`rusty::lighting::scene_along`): a target's feature, as
     /// RAY_SHADOWS, on the pipelines of those.
     pub const RAY_REFLECTION: Self = Self::bit(1 << 44);
+    /// The material, or one of its terrain layers, is soft ground
+    /// (`rusty::ground_marks`): it takes the marks pressed into it, and a
+    /// heightfield page's vertices are lifted by its depth in the world and
+    /// a view's depth. Never with UNLIT, WATER or SCATTER.
+    pub const SOFT_GROUND: Self = Self::bit(1 << 45);
+    /// The part's marked cells near the eye, drawn as patches of finer
+    /// squares (`rusty::ground_patch`): each instance is an entry in the
+    /// terrain pages naming its part and its place in a cell. Only with
+    /// TERRAIN_PAGE and SOFT_GROUND.
+    pub const GROUND_PATCH: Self = Self::bit(1 << 46);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
     /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART and PRODUCT_CELLS.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 45] = [
+    const DEFS: [(Self, &'static str); 47] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -303,6 +313,8 @@ impl Features {
         (Self::RAY_DIRECT, "RAY_DIRECT"),
         (Self::PRODUCT_CELLS, "PRODUCT_CELLS"),
         (Self::RAY_REFLECTION, "RAY_REFLECTION"),
+        (Self::SOFT_GROUND, "SOFT_GROUND"),
+        (Self::GROUND_PATCH, "GROUND_PATCH"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -380,6 +392,8 @@ impl Features {
                     | Self::PLANE_UVS.bits
                     | Self::VOLUME.bits
                     | Self::TERRAIN_PAGE.bits
+                    | Self::SOFT_GROUND.bits
+                    | Self::GROUND_PATCH.bits
                     // Its pre-pass passes through the leaves its light does.
                     | if self.contains(Self::VOLUME) {
                         Self::FOLIAGE.bits
@@ -392,6 +406,13 @@ impl Features {
                 0
             },
         }
+    }
+
+    /// What a light's map compiles: `caster`, with the ground under its soft
+    /// layer, so no mark lies in the shadow of ground it was pressed out of.
+    pub fn map_caster(self) -> Self {
+        self.caster()
+            .without(Self::SOFT_GROUND | Self::GROUND_PATCH)
     }
 
     /// Whether the caster pass has a fragment stage: the alpha mask, a
@@ -518,6 +539,13 @@ impl Features {
             self.contains(Self::PLANE_UVS | Self::PRODUCT_DATA) && !self.contains(Self::WATER_BED),
             // A page is a morphing heightfield tile's.
             self.contains(Self::TERRAIN_PAGE) && !self.contains(Self::MORPH | Self::PLANE_UVS),
+            // Soft ground is lit, dry land, and its patches a page's.
+            excluded(
+                Self::SOFT_GROUND,
+                Self::UNLIT | Self::WATER | Self::SCATTER | Self::SKINNED,
+            ),
+            self.contains(Self::GROUND_PATCH)
+                && !self.contains(Self::TERRAIN_PAGE | Self::SOFT_GROUND),
             // A billboard is a scattered copy, and an impostor's card its own.
             self.contains(Self::BILLBOARD)
                 && (!self.contains(Self::SCATTER) || self.contains(Self::IMPOSTOR)),
@@ -643,7 +671,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 40] = [
+const MODULES: [(&str, &str); 42] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -679,6 +707,14 @@ const MODULES: [(&str, &str); 40] = [
     (
         "shaders/material.wgsl",
         include_str!("shaders/material.wgsl"),
+    ),
+    (
+        "shaders/ground_marks.wgsl",
+        include_str!("shaders/ground_marks.wgsl"),
+    ),
+    (
+        "shaders/ground_patch.wgsl",
+        include_str!("shaders/ground_patch.wgsl"),
     ),
     ("shaders/wind.wgsl", include_str!("shaders/wind.wgsl")),
     ("shaders/surface.wgsl", include_str!("shaders/surface.wgsl")),
@@ -1639,6 +1675,15 @@ mod tests {
     /// caster feature sets. The exhaustive matrix runs in shaders.yml.
     #[test]
     fn every_entry_composes_for_representative_features() {
+        const SOFT_PAGE: Features = Features::bit(
+            Features::SOFT_GROUND.bits | Features::TERRAIN_PAGE.bits | Features::MORPH.bits,
+        );
+        const LAYERED: Features = Features::bit(
+            Features::VOXEL_SURFACE.bits
+                | Features::TERRAIN_LAYERS.bits
+                | Features::LAYER_WEIGHTS.bits
+                | Features::NORMAL_MAP.bits,
+        );
         let mut shaders = Shaders::new();
         for features in [
             Features::default(),
@@ -1669,6 +1714,13 @@ mod tests {
                 | Features::WATER_BED
                 | Features::PLANE_UVS
                 | Features::MORPH,
+            Features::SOFT_GROUND,
+            Features::SOFT_GROUND | Features::VOXEL_SURFACE | Features::TERRAIN_LAYERS,
+            SOFT_PAGE,
+            SOFT_PAGE | LAYERED,
+            SOFT_PAGE | Features::GROUND_PATCH,
+            SOFT_PAGE | LAYERED | Features::GROUND_PATCH,
+            SOFT_PAGE | LAYERED | Features::GROUND_PATCH | Features::SCREEN_REFLECTION,
         ] {
             compose_case(&mut shaders, Entry::World, features);
             compose_case(&mut shaders, Entry::World, features | Features::MOTION);
@@ -1704,6 +1756,7 @@ mod tests {
                     | Features::RAY_DIRECT,
             );
             compose_case(&mut shaders, Entry::Shadow, features.caster());
+            compose_case(&mut shaders, Entry::Shadow, features.map_caster());
         }
         // What reflects by rays, opaque or blended, beside each way its view
         // has its shadows and its light.

@@ -49,6 +49,7 @@ mod garments;
 mod ghost;
 mod glb;
 mod gpu;
+mod ground_marks;
 mod heightfield_mesh;
 mod image_effect;
 mod impostor;
@@ -160,6 +161,7 @@ pub use driver::{
 };
 pub use effects::PartsRigGridReadout;
 pub use frame::FrameStats;
+pub use ground_marks::GroundMarksReadout;
 pub use impostor::ImpostorReadout;
 pub use occlusion::OcclusionReadout;
 pub use ocean::OceanReadout;
@@ -275,6 +277,8 @@ pub struct GpuReadout {
     /// The voxel volumes drawn from their cells.
     pub volumes: VolumeReadout,
     pub terrain_pages: TerrainPageReadout,
+    /// The marks in soft ground (`ground_marks.rs`).
+    pub ground_marks: GroundMarksReadout,
     pub terrain_shadows: TerrainShadowReadout,
     pub light_clusters: LightClusterReadout,
     pub gpu_culling: GpuCullingReadout,
@@ -617,6 +621,7 @@ pub struct Renderer {
     distance_fields: distance_fields::DistanceFields,
     volumes: volumes::Volumes,
     terrain_pages: terrain_pages::TerrainPages,
+    ground_marks: ground_marks::GroundMarks,
     /// The ground's shadow past the sun's cascades, brought up to date once
     /// a frame, by its first world view.
     terrain_horizon: terrain_horizon::TerrainHorizon,
@@ -1037,6 +1042,7 @@ impl Renderer {
             distance_fields,
             volumes,
             terrain_pages,
+            ground_marks: Default::default(),
             terrain_horizon: Default::default(),
             volume_faces,
             horizon_followed: false,
@@ -1807,6 +1813,7 @@ impl Renderer {
             distance_fields: self.distance_fields.readout(),
             volumes: self.volumes.readout(),
             terrain_pages: self.terrain_pages.readout(),
+            ground_marks: self.ground_marks.readout(),
             terrain_shadows: self.terrain_horizon.readout(),
             light_clusters: self.light_clusters.readout(),
             gpu_culling: self.culling.readout(),

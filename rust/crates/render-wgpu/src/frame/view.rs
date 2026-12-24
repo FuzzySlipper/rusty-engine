@@ -1236,6 +1236,26 @@ impl Renderer {
         }
         // The cluster fields follow once the view's clusters are encoded.
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
+        // Marks lie in the world, and the reference's rays meet the ground
+        // without them.
+        self.ground_marks.list(
+            &self.gpu,
+            &self.terrain_pages,
+            &self.tables.parts,
+            &view.camera.view_proj,
+            view.camera.eye,
+            plan.world && !plan.hdr_format.reference,
+        );
+        let ground = if view.backdrop.is_none() {
+            self.ground_marks.uniform()
+        } else {
+            [[0.0; 4]; 3]
+        };
+        self.gpu.queue.write_buffer(
+            &self.frame_buffer,
+            4 * frame_float::GROUND_MARKS as u64,
+            bytemuck::cast_slice(&ground),
+        );
         if let Some(motion) = &view.motion {
             self.temporal.write(&self.gpu, motion);
         }
@@ -1460,6 +1480,7 @@ impl Renderer {
             );
         }
         self.draw_depth(pass, &plan.prepass, pipeline);
+        self.draw_ground_patches(pass, |pass, features| Some(pipeline(pass, features)));
         if plan.selected {
             self.draw_selected(pass, None, layer, |pass, features| {
                 Some(pipeline(pass, features))
@@ -1633,7 +1654,7 @@ impl Renderer {
             }
         };
         const FIRST: usize = frame_float::CLUSTER_GRID;
-        let mut rows = [0.0; frame_float::END - FIRST];
+        let mut rows = [0.0; frame_float::CLUSTER_DEPTH + 4 - FIRST];
         for (at, row) in [
             (frame_float::CLUSTER_GRID, clusters.grid.map(f32::from_bits)),
             (frame_float::CLUSTER_DEPTH, clusters.depth),
@@ -1900,6 +1921,9 @@ impl Renderer {
         if faces.volumes.is_some() {
             pass.set_bind_group(2, scene, &[]);
         }
+        drawn.encoded += self.draw_ground_patches(pass, |pass, features| {
+            (!reflects(plan.hdr_format, features, pass)).then(|| pipeline(pass, features))
+        });
         if plan.selected {
             // Leaves lie many deep: the nearest is found before any is lit
             // (`pipelines::depth_first`).
@@ -2003,6 +2027,12 @@ impl Renderer {
         }
         let bound = &mut Bound::default();
         drawn.encoded += self.draw_batches_bound(&mut pass, reflecting, pipeline, bind, bound);
+        if faces.volumes.is_some() {
+            pass.set_bind_group(2, &scene, &[]);
+        }
+        drawn.encoded += self.draw_ground_patches(&mut pass, |pass, features| {
+            reflects(plan.hdr_format, features, pass).then(|| pipeline(pass, features))
+        });
         drawn
     }
 

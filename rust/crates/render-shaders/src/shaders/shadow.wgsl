@@ -13,6 +13,11 @@
 #endif
 #ifdef TERRAIN_PAGE
 #import rusty::terrain::{terrain_vertex, terrain_color}
+#ifdef SOFT_GROUND
+#import rusty::ground_marks::{soft_layers, soft_whole, ground_lift}
+#import rusty::terrain::{terrain_weights, TERRAIN_WEIGHTS}
+#import rusty::ground_patch::{ground_patched, patch_vertex, PATCH_UNDER}
+#endif
 #endif
 #import rusty::material::{material, albedo, albedo_sampler}
 #import rusty::surface::{transform_uv, voxel_uv, triplanar_uvs, triplanar_weights, hex_tiles, hex_texture}
@@ -92,11 +97,21 @@ fn vs_shadow(
     let part = bitcast<u32>(scattered.tint.w);
     let row = copy_row(scattered);
 #else
+#ifdef GROUND_PATCH
+    let fine = patch_vertex(instance, vertex_index);
+    let part = fine.part;
+#else
     let part = instances[instance];
+#endif
     let row = parts[part];
 #endif
 #endif
-#ifdef TERRAIN_PAGE
+#ifdef GROUND_PATCH
+    let mesh_position = fine.position;
+    let mesh_normal = fine.normal;
+    let uv = vec2<f32>(0.0);
+    let color = fine.color;
+#else ifdef TERRAIN_PAGE
     let tile = terrain_vertex(row, vertex_index);
     let mesh_position = tile.position;
     let mesh_normal = tile.normal;
@@ -133,7 +148,11 @@ fn vs_shadow(
     var world = card.world;
 #else
 #ifdef MORPH
-#ifdef TERRAIN_PAGE
+#ifdef GROUND_PATCH
+    let share = 0.0;
+    let change = 0.0;
+    let goal = mesh_normal;
+#else ifdef TERRAIN_PAGE
     let share = morph_share(row.fade.xy, row.fade.zw, row.instance.xy, mesh_position.xz, tile.across);
     let change = tile.change;
     let goal = tile.goal;
@@ -149,6 +168,24 @@ fn vs_shadow(
     let position = mesh_position;
     let normal = mesh_normal;
     var world = fade_toward_origin(row, (row.model * vec4<f32>(position, 1.0)).xyz);
+#endif
+#endif
+#endif
+#ifdef SOFT_GROUND
+#ifdef TERRAIN_PAGE
+    // A view's depth has the soft ground as the world pass draws it; a
+    // light's map, whose pipelines leave this out, has the ground under it,
+    // so no mark lies in the shadow of ground it was pressed out of.
+#ifdef GROUND_PATCH
+    world = fine.world;
+#else
+    if ground_patched(row, vertex_index) {
+        world.y -= PATCH_UNDER;
+    } else if (tile.flags & TERRAIN_WEIGHTS) != 0u {
+        world.y += ground_lift(soft_layers(terrain_weights(tile), row.palette).depth.x, world);
+    } else {
+        world.y += ground_lift(soft_whole().depth.x, world);
+    }
 #endif
 #endif
 #endif

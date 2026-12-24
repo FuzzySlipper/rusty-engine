@@ -30,6 +30,12 @@
 #ifdef TERRAIN_PAGE
 #import rusty::terrain::{terrain_vertex, terrain_color, terrain_weights, terrain_bed, terrain_data}
 #endif
+#ifdef SOFT_GROUND
+#import rusty::ground_marks::{Soft, marked, soft_layers, soft_whole, ground_lift}
+#ifdef TERRAIN_PAGE
+#import rusty::ground_patch::{ground_patched, patch_vertex, PATCH_UNDER}
+#endif
+#endif
 #ifdef WIND
 #import rusty::wind::{wind_sway, billboard_lean, billboard_row_uv, billboard_off_frame, billboard_whole_texels}
 #endif
@@ -198,6 +204,12 @@ struct VsOut {
     @location(11) layer_weights_2: vec4<f32>,
     @location(12) layer_weights_3: vec4<f32>,
 #endif
+#ifdef SOFT_GROUND
+    // The soft ground here (`rusty::ground_marks::Soft`), at the locations
+    // of a scatter copy, which has none.
+    @location(13) soft_look: vec4<f32>,
+    @location(14) soft_depth: vec4<f32>,
+#endif
 #ifdef SCATTER_SELECTED
     // The copy's share of the samples (`rusty::view::fade_mask`).
     @location(10) @interpolate(flat) fade: f32,
@@ -281,11 +293,27 @@ fn vs_world(
     let row = copy_row(scattered);
     let top = scattered.detail.y;
 #else
+#ifdef GROUND_PATCH
+    let fine = patch_vertex(instance, vertex_index);
+    let part = fine.part;
+#else
     let part = instances[instance];
+#endif
     let row = parts[part];
 #endif
 #endif
-#ifdef TERRAIN_PAGE
+#ifdef GROUND_PATCH
+    let mesh_position = fine.position;
+    let mesh_normal = fine.normal;
+    let uv = vec2<f32>(0.0);
+    let color = fine.color;
+#ifdef LAYER_WEIGHTS
+    let layer_weights_0 = fine.weights_a;
+    let layer_weights_1 = fine.weights_b;
+    let layer_weights_2 = fine.weights_c;
+    let layer_weights_3 = fine.weights_d;
+#endif
+#else ifdef TERRAIN_PAGE
     let tile = terrain_vertex(row, vertex_index);
     let mesh_position = tile.position;
     let mesh_normal = tile.normal;
@@ -338,7 +366,12 @@ fn vs_world(
     var world = card.world;
 #else
 #ifdef MORPH
-#ifdef TERRAIN_PAGE
+#ifdef GROUND_PATCH
+    // Morphed already, as its cell's corners are.
+    let share = 0.0;
+    let change = 0.0;
+    let goal = mesh_normal;
+#else ifdef TERRAIN_PAGE
     let share = morph_share(row.fade.xy, row.fade.zw, row.instance.xy, mesh_position.xz, tile.across);
     let change = tile.change;
     let goal = tile.goal;
@@ -360,6 +393,32 @@ fn vs_world(
     var world_normal = mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * normal;
 #ifdef BILLBOARD
     world_normal = quad.toward;
+#endif
+#ifdef SOFT_GROUND
+#ifdef GROUND_PATCH
+    let soft = fine.soft;
+    world = fine.world;
+#else
+#ifdef LAYER_WEIGHTS
+#ifdef TERRAIN_PAGE
+    let soft = soft_layers(weights, row.palette);
+#else
+    let soft = soft_layers(vec4<u32>(pack4x8unorm(layer_weights_0), pack4x8unorm(layer_weights_1),
+        pack4x8unorm(layer_weights_2), pack4x8unorm(layer_weights_3)), row.palette);
+#endif
+#else
+    let soft = soft_whole();
+#endif
+#ifdef TERRAIN_PAGE
+    // The soft ground lies over the ground; where patches draw it, this quad
+    // lies under both.
+    if ground_patched(row, vertex_index) {
+        world.y -= PATCH_UNDER;
+    } else {
+        world.y += ground_lift(soft.depth.x, world);
+    }
+#endif
+#endif
 #endif
 #ifdef WIND
 #ifdef VERTEX_OCCLUSION
@@ -427,7 +486,9 @@ fn vs_world(
 #ifdef MORPH
     // A morphing one by its morph, whose focus moves with the camera.
     let morph_then = previous_morph(part);
-#ifdef TERRAIN_PAGE
+#ifdef GROUND_PATCH
+    let across = vec2<f32>(0.0);
+#else ifdef TERRAIN_PAGE
     let across = tile.across;
 #else
     let across = mesh_position.xz / row.instance.z;
@@ -494,6 +555,10 @@ fn vs_world(
     out.layer_weights_1 = layer_weights_1;
     out.layer_weights_2 = layer_weights_2;
     out.layer_weights_3 = layer_weights_3;
+#endif
+#ifdef SOFT_GROUND
+    out.soft_look = soft.look;
+    out.soft_depth = soft.depth;
 #endif
 #ifdef SCATTER_SELECTED
     out.color = vec4<f32>(color.rgb * selected.tint, color.a);
@@ -1287,6 +1352,11 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     reflection_pixel = vec3<f32>(in.clip.xy, material.weather.z);
 #endif
     var surface = standard_surface(in, front);
+#ifdef SOFT_GROUND
+    // How far apart the pixels about this one are over the ground: between
+    // the two ways across the screen, which a low view sets far apart.
+    let ground_wide = sqrt(length(dpdx(in.world_position.xz)) * length(dpdy(in.world_position.xz)));
+#endif
 #ifdef SCREEN_REFLECTION
     let turned = cross(dpdx(in.world_position), dpdy(in.world_position));
     reflection_face = normalize(turned * sign(dot(turned, frame.camera.xyz - in.world_position)));
@@ -1334,6 +1404,10 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     let screen_occlusion = textureSample(ambient_occlusion_map, ambient_occlusion_sampler,
         in.clip.xy * ambient_occlusion.params.yz).r;
     surface.occlusion *= mix(1.0, screen_occlusion, ambient_occlusion.params.x);
+#endif
+#ifdef SOFT_GROUND
+    // What was pressed into the ground, under what falls on it.
+    surface = marked(surface, Soft(in.soft_look, in.soft_depth), ground_wide);
 #endif
     // Rain wets what stands under the open sky (`Frame.weather`), unless
     // the material keeps dry, and snow lies on what faces up there.

@@ -16,6 +16,7 @@ render-host-contracts.workspace = true
 render-presentation.workspace = true
 render-video.workspace = true
 # The sea's definition, which gameplay evaluates too.
+svc-ground-marks.workspace = true
 svc-ocean.workspace = true
 # Only this crate may depend on wgpu (scripts/dependency_boundary_check.py).
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }

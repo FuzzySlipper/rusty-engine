@@ -85,7 +85,7 @@ pub struct ApplyIssue {
 /// product shader's eight parameter vectors; terrain layers 1 to 3's tilings, sample
 /// rects and normal scales, and the layer contrast; the wind; the water
 /// feature's six rows; whether the surface keeps dry.
-pub(crate) const MATERIAL_UNIFORM_BYTES: usize = 480;
+pub(crate) const MATERIAL_UNIFORM_BYTES: usize = 496;
 /// Where `MaterialUniform`'s members start, in floats.
 pub(crate) mod material_float {
     pub const ROUGHNESS: usize = 0;
@@ -108,6 +108,7 @@ pub(crate) mod material_float {
     pub const WATER_REFRACTION: usize = 108;
     pub const WEATHER: usize = 112;
     pub const FOLIAGE: usize = 116;
+    pub const SOFT: usize = 120;
 }
 /// Anisotropic filtering of mipmapped material textures on a GPU. A software
 /// adapter samples them trilinear: the filter is a GPU look feature and
@@ -250,6 +251,15 @@ impl Renderer {
             EnvironmentOp::SetImageEffect { .. } => {
                 environment.apply(change);
                 self.compose_image_effect(false)?;
+            }
+            EnvironmentOp::SetGroundMarks { .. } => {
+                let before = environment.ground_marks.clone();
+                environment.apply(change);
+                self.soften_materials(before)?;
+            }
+            EnvironmentOp::SetMarkTile { id, .. } | EnvironmentOp::RemoveMarkTile { id } => {
+                environment.apply(change);
+                self.ground_marks.changed(*id);
             }
             // Read where they draw. The renderer keeps every fog volume,
             // region and stirrer; the uploads take the first of them up to
@@ -1781,6 +1791,14 @@ impl Renderer {
             } else {
                 features.without(Features::LAYER_WEIGHTS)
             };
+            // Marks are pressed into ground, not into what stands on it.
+            if scattered.is_some()
+                || impostor
+                || features.contains(Features::SKINNED)
+                || features.contains(Features::VOLUME)
+            {
+                features = features.without(Features::SOFT_GROUND);
+            }
             let mean = mean.unwrap_or(crate::probes::MaterialMean::WHITE);
             let material_cells = features.is_material_cells();
             let surface = match &volume_surface {
@@ -1798,6 +1816,14 @@ impl Renderer {
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 // A negative bound would shrink the culling box; it grows none.
                 .map_or(0.0, |shader| shader.displacement_bound.max(0.0));
+            // Soft ground lies over a heightfield, a rim over that.
+            let displacement = if crate::ground_marks::has_patches(features, false) {
+                let deepest = (self.tables.environment.ground_marks.as_ref())
+                    .map_or(0.0, render_model::GroundMarksDescriptor::deepest);
+                displacement + deepest * 1.5
+            } else {
+                displacement
+            };
             let blended_cells = features.contains(Features::BLENDED_CELLS);
             let class = PartClass {
                 blend: row.color[3] < 1.0 || blended_cells || descriptor.is_some_and(blends),
@@ -1829,6 +1855,11 @@ impl Renderer {
             // never leaves the picture for a frame. A product shader's
             // variant is never composed in a call (#10913), so its node
             // waits either way.
+            let patches = PartClass {
+                features: class.features | Features::GROUND_PATCH,
+                ..class
+            };
+            let patched = crate::ground_marks::has_patches(class.features, class.blend);
             let selected = part_levels.get(index).is_some() && self.tables.parts.selecting;
             let selected_class = PartClass {
                 features: class.features | Features::SCATTER_SELECTED,
@@ -1847,13 +1878,19 @@ impl Renderer {
             // Both asked for, so both are made at once.
             let selected_ready = !(selected && may_wait)
                 || self.part_variant_ready(selected_class, Some(view_layer), selected_may_cast);
-            if !(ready && selected_ready) {
+            let patches_ready =
+                !(patched && may_wait) || self.part_variant_ready(patches, Some(view_layer), false);
+            if !(ready && selected_ready && patches_ready) {
                 waiting = true;
             }
             if waiting {
                 continue;
             }
             self.prepare_part(class, view_layer, may_cast);
+            if patched {
+                // Its marked cells draw with theirs.
+                self.prepare_part(patches, view_layer, false);
+            }
             if selected {
                 // Its selected copies draw with their own pipelines.
                 self.prepare_part(selected_class, view_layer, selected_may_cast);
@@ -2346,7 +2383,50 @@ impl Renderer {
                 self.tables.textures.get(id).map(|texture| texture.size)
             })
         });
+        params.soft = self.soft_ground(&descriptor.id);
         self.place_material(descriptor, &params, true)
+    }
+
+    /// The soft ground of each layer of a material (`SetGroundMarks`).
+    fn soft_ground(&self, material: &str) -> [u8; render_model::SOFT_LAYERS] {
+        (self.tables.environment.ground_marks.as_ref())
+            .and_then(|marks| marks.surfaces.get(material).copied())
+            .unwrap_or_default()
+    }
+
+    /// Define the materials again whose soft ground is not what it was
+    /// `before`: they compile it, and their heightfields' bounds hold it.
+    fn soften_materials(
+        &mut self,
+        before: Option<render_model::GroundMarksDescriptor>,
+    ) -> Result<(), String> {
+        let after = self.tables.environment.ground_marks.as_ref();
+        let deepest = |marks: Option<&render_model::GroundMarksDescriptor>| {
+            marks.map_or(0.0, render_model::GroundMarksDescriptor::deepest)
+        };
+        let deeper = deepest(before.as_ref()) != deepest(after);
+        let surface = |marks: Option<&render_model::GroundMarksDescriptor>, id: &str| {
+            marks.and_then(|marks| marks.surfaces.get(id).copied())
+        };
+        let differs = |descriptor: &RenderMaterialDescriptor| {
+            let (was, is) = (
+                surface(before.as_ref(), &descriptor.id),
+                surface(after, &descriptor.id),
+            );
+            was != is || deeper && is.is_some()
+        };
+        let materials = &self.tables.materials;
+        let mut changed = materials.current(|row| differs(&row.descriptor));
+        changed.extend(
+            (materials.waiting().iter())
+                .filter(|(_, (latest, _))| differs(latest))
+                .map(|(_, (latest, _))| latest.clone()),
+        );
+        let mut error = Ok(());
+        for descriptor in changed {
+            error = error.and(self.define_material(descriptor));
+        }
+        error
     }
 
     /// Compose the image effect from its shader as now defined, or turn it
@@ -3364,6 +3444,9 @@ pub(crate) struct MaterialParams {
     /// Terrain layers 1 to 31 over the material's own (a voxel surface's),
     /// drawn from its layer arrays (`layers.rs`).
     pub terrain_layers: Option<TerrainLayerParams>,
+    /// The soft ground of each of its layers, 0 for none
+    /// (`MaterialUniform.soft`).
+    pub soft: [u8; render_model::SOFT_LAYERS],
 }
 
 /// How a card's material draws.
@@ -3528,6 +3611,7 @@ impl MaterialParams {
             },
             card: None,
             terrain_layers: None,
+            soft: Default::default(),
             maps: MaterialMaps {
                 normal: descriptor.normal_map.as_ref().map(|map| {
                     (
@@ -3628,6 +3712,10 @@ impl MaterialParams {
             self.maps.occlusion.is_some() && self.maps.occlusion_roughness_metalness,
         )
         .with(Features::TERRAIN_LAYERS, layers.is_some())
+        .with(
+            Features::SOFT_GROUND,
+            self.water.is_none() && self.soft.iter().any(|ground| *ground != 0),
+        )
     }
 }
 
@@ -3771,6 +3859,10 @@ pub(crate) fn material_bind_group(
     if let Some(foliage) = &params.foliage {
         floats[FOLIAGE..FOLIAGE + 3].copy_from_slice(&foliage.transmission);
     }
+    for (word, layers) in params.soft.chunks(8).enumerate() {
+        let packed = (layers.iter().rev()).fold(0, |word, ground| word << 4 | u32::from(*ground));
+        floats[SOFT + word] = f32::from_bits(packed);
+    }
     let uniform: &[u8] = bytemuck::cast_slice(&floats);
     let buffer = crate::gpu::buffer_init(
         device,
@@ -3885,6 +3977,7 @@ pub(crate) fn builtin_materials(
                 maps: MaterialMaps::default(),
                 card: None,
                 terrain_layers: None,
+                soft: Default::default(),
             },
             white,
             &MapTextures {
@@ -3920,6 +4013,7 @@ pub(crate) fn builtin_materials(
                 maps: MaterialMaps::default(),
                 card: None,
                 terrain_layers: None,
+                soft: Default::default(),
             },
             white,
             &MapTextures {

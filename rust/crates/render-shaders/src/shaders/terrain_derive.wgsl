@@ -193,6 +193,8 @@ fn cs_derive(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if all(vertex == vec2<u32>(0u)) {
         write_texel(job.base, vec4<u32>(job.cells, bitcast<u32>(job.width), bitcast<u32>(job.skirt), job.stride));
+        // No cell of it is drawn as patches (`rusty::ground_patch`).
+        write_texel(job.base + 1u + side * side * job.stride, vec4<u32>(0u));
     }
     let index = vertex.y * side + vertex.x;
     let place = vec2<i32>(vertex);

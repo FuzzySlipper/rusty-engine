@@ -522,7 +522,7 @@ fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum, near: bool) -> Ent
         ..state.class
     };
     let pass = Pass::of(opaque, state.mirrored);
-    let features = state.class.features.caster();
+    let features = state.class.features.map_caster();
     let order = if features.contains(Features::VOLUME) {
         nearest_first(frustum.depth(parts.cull_bounds(id)), 0)
     } else {

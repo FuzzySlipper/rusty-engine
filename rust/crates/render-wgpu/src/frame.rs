@@ -95,7 +95,10 @@ pub(crate) mod frame_float {
     pub const SEA: usize = BACKDROP + 4;
     pub const CLUSTER_GRID: usize = SEA + 4;
     pub const CLUSTER_DEPTH: usize = CLUSTER_GRID + 4;
-    pub const END: usize = CLUSTER_DEPTH + 4;
+    pub const GROUND_MARKS: usize = CLUSTER_DEPTH + 4;
+    pub const GROUND_GRID: usize = GROUND_MARKS + 4;
+    pub const GROUND_LEVEL: usize = GROUND_GRID + 4;
+    pub const END: usize = GROUND_LEVEL + 4;
 }
 pub(crate) const FRAME_UNIFORM_BYTES: u64 = 4 * frame_float::END as u64;
 /// The backdrop camera's depth range reaches this much past what it shows,
@@ -820,7 +823,14 @@ impl Renderer {
         );
         self.volumes
             .prepare(&self.gpu, &self.layer_builder, &self.tables);
-        if self.terrain_pages.prepare(&self.gpu) {
+        self.terrain_pages.prepare(&self.gpu);
+        self.ground_marks.prepare(
+            &self.gpu,
+            &mut self.terrain_pages,
+            &self.tables.environment,
+            &self.tables.parts,
+        );
+        if self.terrain_pages.grown() {
             self.rebind_frame();
         }
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
@@ -2647,6 +2657,41 @@ impl Renderer {
             encoded.draws += 1;
             encoded.draw_calls += 1;
             index = end;
+        }
+        encoded
+    }
+
+    /// Draw the patches of the marked ground the view last listed
+    /// (`ground_marks.rs`). What `pipeline` gives no pipeline is not drawn.
+    fn draw_ground_patches<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: impl Fn(batch::Pass, Features) -> Option<&'a wgpu::RenderPipeline>,
+    ) -> Encoded {
+        let mut encoded = Encoded::default();
+        let Some(grids) = self.ground_marks.grids() else {
+            return encoded;
+        };
+        let mut last = None;
+        for draw in self.ground_marks.draws() {
+            if last != Some(draw.part) {
+                last = None;
+                let (_, _, material, _) = self.drawn_part(draw.part);
+                let (draw_pass, features) =
+                    crate::ground_marks::patch_pass(&self.tables.parts, draw.part);
+                let Some(pipeline) = pipeline(draw_pass, features) else {
+                    continue;
+                };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, material, &[]);
+                pass.set_index_buffer(grids.slice(..), wgpu::IndexFormat::Uint32);
+                encoded.pipeline_binds += 1;
+                last = Some(draw.part);
+            }
+            let indices = crate::ground_marks::grid_range(draw.level);
+            pass.draw_indexed(indices, 0, draw.first..draw.first + draw.count);
+            encoded.draws += 1;
+            encoded.draw_calls += 1;
         }
         encoded
     }

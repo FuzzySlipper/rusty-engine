@@ -129,6 +129,18 @@ struct Frame {
     cluster_grid: vec4<u32>,
     // x: near plane, y: far plane, z: ln(far / near), w: 1 orthographic.
     cluster_depth: vec4<f32>,
+    // The marks in soft ground (`rusty::ground_marks`): x their first texel
+    // in the terrain pages; y the places in their table, a power of two (0:
+    // no ground is soft); zw the tile, over x and z, whose corner
+    // `ground_grid` is at.
+    ground_marks: vec4<u32>,
+    // xy: that corner (world x, z); z: cells per metre; w: levels per metre
+    // (0: one level).
+    ground_grid: vec4<f32>,
+    // x: the lowest level's height; y: how near the eye marked ground is
+    // drawn as finer patches, metres; zw: from where the soft ground's depth
+    // eases out, and where it is gone.
+    ground_level: vec4<f32>,
 };
 
 struct Part {
@@ -410,6 +422,10 @@ struct MaterialUniform {
     // rgb: the share of the light on a leaf's far side that comes through it
     // (FOLIAGE), times its base colour.
     foliage: vec4<f32>,
+    // SOFT_GROUND: the soft ground each terrain layer has, four bits each
+    // (0: none); layer 0's is the material's own
+    // (`rusty::ground_marks::layer_ground`).
+    soft: vec4<u32>,
 };
 
 // What the standard surface stages make of a world fragment, which the shade

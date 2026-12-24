@@ -1758,6 +1758,12 @@ impl Parts {
         Mat4::from_cols_slice(&self.gpu[id as usize * PART_ROW_FLOATS..][..16])
     }
 
+    /// The heightfield page a part draws.
+    pub fn page(&self, id: PartId) -> Option<&Arc<crate::terrain_pages::TerrainPage>> {
+        let part = self.meta.get(id as usize)?.as_ref()?;
+        part.held.as_ref()?.terrain.as_ref()
+    }
+
     /// A live part's world bounds.
     pub fn world_bounds(&self, id: PartId) -> Option<Aabb> {
         self.meta.get(id as usize)?.as_ref()?;

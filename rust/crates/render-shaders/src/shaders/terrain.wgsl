@@ -17,6 +17,7 @@
 // - with TERRAIN_WEIGHTS, its sixteen layer weights;
 // - a water page's has its bed depth and that depth's change by the morph's
 //   end instead, then with TERRAIN_DATA its product data.
+// A last texel names the cells that patches draw (`rusty::ground_patch`).
 // `terrain_derive.wgsl` writes them.
 
 #import rusty::types::Part

@@ -142,6 +142,9 @@ mod tests {
             ("sea", frame_float::SEA),
             ("cluster_grid", frame_float::CLUSTER_GRID),
             ("cluster_depth", frame_float::CLUSTER_DEPTH),
+            ("ground_marks", frame_float::GROUND_MARKS),
+            ("ground_grid", frame_float::GROUND_GRID),
+            ("ground_level", frame_float::GROUND_LEVEL),
         ];
         assert_eq!(
             members,
@@ -177,6 +180,7 @@ mod tests {
             ("water_refraction", material_float::WATER_REFRACTION),
             ("weather", material_float::WEATHER),
             ("foliage", material_float::FOLIAGE),
+            ("soft", material_float::SOFT),
         ];
         assert_eq!(
             members,

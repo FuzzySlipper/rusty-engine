@@ -135,6 +135,18 @@ impl Terrain {
         )
     }
 
+    /// `rings`, weighing `layers` of a terrain layer material.
+    pub fn layered_rings(
+        ground: fn(f64, f64) -> f32,
+        layers: Layers,
+        tile_cells: u32,
+        rings: &[(f64, f64)],
+    ) -> Self {
+        let mut terrain = Self::rings(ground, tile_cells, rings);
+        terrain.layers = Some(layers);
+        terrain
+    }
+
     fn laid_out(
         ground: fn(f64, f64) -> f32,
         layers: Option<Layers>,

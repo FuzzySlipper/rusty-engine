@@ -476,7 +476,7 @@ impl ShadowPipelines {
 
     /// A pipeline `Layouts::prepare_caster` made before the pass was encoded.
     pub fn get(&self, pass: Pass, features: Features, faces: CastFaces) -> &wgpu::RenderPipeline {
-        &self.pipelines[&(features.caster(), Self::cull(pass, features, faces))]
+        &self.pipelines[&(features.map_caster(), Self::cull(pass, features, faces))]
     }
 }
 
@@ -645,8 +645,8 @@ impl Layouts {
             // (`sky.wgsl` `fs_sky_motion`), which reads the uniform.
             uniform_entry(15),
             storage_entry(16),
-            // The heightfield pages (`terrain_pages.rs`), which only vertex
-            // stages read.
+            // The heightfield pages (`terrain_pages.rs`), which vertex stages
+            // read, and fragments the marks in them (`ground_marks.rs`).
             terrain_entry(17),
         ]
         .map(|mut entry| {
@@ -657,6 +657,9 @@ impl Layouts {
             // Paths place what they reflect where it stood (`ray_gi.wgsl`).
             if entry.binding == 15 {
                 entry.visibility |= wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
+            }
+            if entry.binding == 17 {
+                entry.visibility |= wgpu::ShaderStages::FRAGMENT;
             }
             // The sky's irradiance lights fragments and the fog's froxels:
             // its storage leaves the vertex stage room for the previous
@@ -1464,7 +1467,7 @@ impl Layouts {
     /// Casters without an alpha mask write depth with no fragment stage.
     /// Returns how many were made now.
     pub fn prepare_caster(&mut self, device: &wgpu::Device, features: Features, pass: Pass) -> u32 {
-        let features = features.caster();
+        let features = features.map_caster();
         let mut made = 0;
         for cull_mode in ShadowPipelines::culls(pass, features) {
             if self.shadow.pipelines.contains_key(&(features, cull_mode)) {

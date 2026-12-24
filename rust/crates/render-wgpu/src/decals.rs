@@ -54,9 +54,9 @@ const FILTER_CRISP: u32 = 1;
 const FILTER_NEAREST: u32 = 2;
 const FILTER_BASE: u32 = 3;
 /// The sampled textures a world pass binds with decals: the material's 8,
-/// the frame's 3, the view's occlusion, then the decal colour, normal and
-/// emission arrays (15, within WebGPU's guaranteed 16).
-pub(crate) const WORLD_SAMPLED_TEXTURES: u32 = 15;
+/// the frame's 4, the view's occlusion, then the decal colour, normal and
+/// emission arrays (16, all WebGPU guarantees).
+pub(crate) const WORLD_SAMPLED_TEXTURES: u32 = 16;
 /// The channels, and the format of each one's pages: colour and emission
 /// are read as sRGB, normals as linear.
 const COLOR: usize = 0;
