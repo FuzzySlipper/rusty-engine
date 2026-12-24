@@ -37,6 +37,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |
 | `townsfolk` | splat characters: many at once, on a pixel grid, lit, close up and far, coming and going | [csharp-townsfolk](../fixtures/csharp-townsfolk/README.md) |
 | `crowds` | hundreds who walk round one another: a market, a jam at a door, a panic, a company in ranks | [csharp-crowds](../fixtures/csharp-crowds/README.md) |
+| `quarter` | everything at once: fire, smoke, water, a blast, weather, loose things and a crowd in one town quarter, each acting on the others | [csharp-quarter](../fixtures/csharp-quarter/README.md) |
 | `garments` | a skirt and a cloak moved as cloth: walking, turning, running, sitting, on stairs | [csharp-garments](../fixtures/csharp-garments/README.md) |
 | `lighting` | lamps, shadows, indirect light, sky, clouds, fog, water, weather | [csharp-lighting-sky](../fixtures/csharp-lighting-sky/README.md) |
 | `heightfield` | terrain streaming in under a flight, layers, snow, decals, the backdrop | [csharp-heightfield](../fixtures/csharp-heightfield/README.md) |
