@@ -83,8 +83,9 @@ CPU draw list is cheap, which it is up to a few thousand parts in view.
 
 A draw list's cost follows its materials, not its meshes. Meshes share
 vertex and index buffers of 4 to 64 MiB: static meshes, voxel chunks and
-bodies, heightfield and primitive meshes and an animated mesh's rigid parts
-alike. Chunks and bodies of cubes alone draw from their faces, eight bytes
+bodies, heightfield and primitive meshes, an animated mesh's rigid parts and
+the vertices the GPU poses for its skinned ones alike. Instances of one skinned mesh share
+its indices. Chunks and bodies of cubes alone draw from their faces, eight bytes
 each in a texture, and share one index buffer. Opaque batches are ordered by material within a pipeline, then by
 buffer, so a run of batches sharing a pipeline, material and buffer binds
 nothing between them and draws as one multi-draw whatever their meshes.
@@ -94,8 +95,8 @@ into a free range of a buffer when it is defined and keeps it until it goes, so
 an edited voxel chunk moves no other mesh. The buffers hold the meshes
 themselves, not a second copy, with the room free in them
 (`shared_buffer_bytes` in `rusty-scene-render`'s `meshMemory`). A mesh draws
-by itself where it is skinned or deformed, morphs, or has tangents, product
-data, a water channel's bed or a page of samples for vertices, and where it
+by itself where it is skinned on the CPU or deformed, morphs, or has tangents and is
+not skinned, has product data, a water channel's bed or a page of samples for vertices, and where it
 draws as wireframe. A device without indirect first instance draws the runs one
 batch at a time, and one whose draws may ignore their base vertex (OpenGL ES
 before 3.2) keeps each mesh in its own buffers.

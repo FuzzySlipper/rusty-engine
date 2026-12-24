@@ -4,13 +4,13 @@
 //! keeps its lists and its map.
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
 
 use glam::Vec3;
 use render_model::RenderLayer;
 
 use super::{Renderer, VIEW_REGIONS};
 use crate::batch::{self, Casters, NearView};
+use crate::ids::{IdMap, IdSet};
 use crate::shadow_area::Stale;
 use crate::shadows::ShadowLayer;
 use crate::tables::{PartId, Parts};
@@ -40,17 +40,17 @@ impl Rest {
 pub(crate) struct Changes {
     /// The casters that stand elsewhere (`Parts::moved`), but for those just
     /// made: one often has the id of what it replaces, as an edited mesh does.
-    pub moved: HashSet<PartId>,
+    pub moved: IdSet<PartId>,
     /// Those that came, went or are listed otherwise (`Parts::relisted`).
-    pub relisted: HashSet<PartId>,
+    pub relisted: IdSet<PartId>,
 }
 
 impl Changes {
     pub fn new(
         parts: &Parts,
-        mut moved: HashSet<PartId>,
+        mut moved: IdSet<PartId>,
         created: &[PartId],
-        relisted: HashSet<PartId>,
+        relisted: IdSet<PartId>,
     ) -> Self {
         let casts = |id: &PartId| {
             [RenderLayer::Scene, RenderLayer::Backdrop]
@@ -290,7 +290,7 @@ impl ShadowLayer {
         let mut statics = Vec::with_capacity(candidates.len());
         let mut dynamics = Vec::new();
         self.timed_parts.clear();
-        let mut moving = HashMap::new();
+        let mut moving = IdMap::default();
         for &id in candidates {
             if let Some(moved) = self.moving.get(&id) {
                 moving.insert(id, *moved);
@@ -364,7 +364,10 @@ impl ShadowLayer {
             touched = true;
             // Where it shaded and does now, or what an edit in place changed.
             let mut under = Stale::No;
-            if sways {
+            // Of a layer drawn whole already there is nothing to find.
+            let whole =
+                self.stale == Stale::Whole && (self.recast == Stale::Whole || moves && !still);
+            if sways || whole {
                 under = Stale::Whole;
             } else if let Some(cut) = parts.cut(id).filter(|_| still && inside) {
                 cut.for_each(|at| under.add(self.under(&at)));

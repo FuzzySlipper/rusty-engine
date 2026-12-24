@@ -53,6 +53,7 @@ mod glb;
 mod gpu;
 mod ground_marks;
 mod heightfield_mesh;
+mod ids;
 mod image_effect;
 mod impostor;
 mod inspection;
@@ -594,6 +595,8 @@ pub struct Renderer {
     /// Animated instances whose skinned vertices hold a previous pose for
     /// the motion (`animated.rs` `settle_skinned_history`).
     skinned_settling: Vec<render_model::RenderHandle>,
+    /// Skinned meshes were posed that no frame drew the motion of.
+    skinned_stale: bool,
     /// Skinned meshes posed on the GPU (`skin.rs`).
     skinning: skin::Skinning,
     /// Garments solved as cloth (`garments.rs`).
@@ -1061,6 +1064,7 @@ impl Renderer {
             animation_facts: Vec::new(),
             animation_generations: HashMap::new(),
             skinned_settling: Vec::new(),
+            skinned_stale: false,
             skinning,
             garments: garments::Garments::default(),
             deformed_settling: HashMap::new(),

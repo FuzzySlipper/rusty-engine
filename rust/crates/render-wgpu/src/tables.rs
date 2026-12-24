@@ -47,7 +47,7 @@
 //! it (`users`). Nothing is re-derived for unchanged nodes.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use glam::{Mat4, Vec3};
@@ -63,6 +63,7 @@ use svc_cube_faces::{CubeMesh, FACE_INDICES, FACE_VERTICES};
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
 use crate::arena::BufferRange;
 use crate::batch::copies_may_cast;
+use crate::ids::{IdMap, IdSet};
 use crate::shaders::Features;
 use crate::volumes::{FaceLamp, GlowingFace, Sees};
 
@@ -137,9 +138,10 @@ pub(crate) struct MeshField {
 pub(crate) struct GpuMesh {
     pub vertices: BufferRange,
     pub indices: BufferRange,
-    /// Where it lies in the device's mesh arena (`arena.rs`), to be drawn
-    /// from there with others: None for one that draws by itself, as a
-    /// deformed mesh does, whose parts change shape in place.
+    /// Where it lies in the device's mesh arena, or among the vertices the
+    /// GPU skins (`arena.rs`), to be drawn from there with others: None for
+    /// one that draws by itself, as a deformed mesh does, whose parts change
+    /// shape in place.
     pub place: Option<crate::arena::Place>,
     pub topology: Topology,
     /// (material slot, first index, index count)
@@ -190,8 +192,9 @@ pub(crate) struct GpuMesh {
     /// The shape a deformed payload moves from, until a frame with motion
     /// has drawn its own: let go of while its parts share the mesh.
     pub deformed_from: Mutex<Option<BufferRange>>,
-    /// Counts the poses the GPU has written into `vertices` (`skin.rs`):
-    /// with `cpu`, what a ray scene BLAS built from them was built from.
+    /// Which pose the GPU has written into `vertices` (`skin.rs`), a number no
+    /// other pose of any mesh has: with `cpu`, what a ray scene BLAS built
+    /// from them was built from.
     pub revision: u64,
     /// The heightfield page it draws (TERRAIN_PAGE, `terrain_pages.rs`):
     /// then it has no vertex stream, its indices are the patch every tile of
@@ -207,15 +210,19 @@ pub(crate) struct GpuMesh {
 }
 
 /// A skinned mesh's vertices as the last frame with motion drew them
-/// (`animated.rs`). A new pose is written into another buffer of their
-/// size, so the drawn one stays as it was: at most one more per varying
-/// mesh, and none while no frame draws motion. A deformed payload's new
+/// (`animated.rs`). One the GPU skins keeps its place, and `previous` is its
+/// part of the buffer beside it that the kernel copies them into
+/// (`skin.rs`), for as long as frames draw motion. For one the CPU skins a
+/// new pose is written into another buffer of their size, so the drawn one
+/// stays as it was: at most one more per varying mesh, and none while no
+/// frame draws motion. A deformed payload's new
 /// shape is a new mesh, which keeps the drawn one in
 /// `GpuMesh::deformed_from`.
 #[derive(Default)]
 pub(crate) struct SkinnedHistory {
-    /// The vertices the last frame with motion drew, while a newer pose is
-    /// in `GpuMesh::vertices`; none once that one has been drawn.
+    /// The vertices the last frame with motion drew. Skinned on the CPU, only
+    /// while a newer pose is in `GpuMesh::vertices`: none once that one has
+    /// been drawn.
     pub previous: Option<BufferRange>,
     /// `previous`'s positions, for laying them out again when the cuts
     /// change which vertices the mesh holds.
@@ -336,17 +343,20 @@ impl GpuMesh {
             .map(|targets| targets.slice(..)))
     }
 
-    /// Its place in the mesh arena, to draw it from there. None for one that
+    /// Its place in an arena, to draw it from there. None for one that
     /// binds a stream of its own beside the interleaved one, whose vertices
     /// do not start where these do in their buffer.
     pub fn shared(&self) -> Option<crate::arena::Place> {
+        use crate::arena::Streams;
         self.place.filter(|place| {
+            let posed = matches!(place.streams, Streams::Posed { .. });
             self.terrain.is_none()
-                && self.second_stream().is_none()
-                && place.weighted == self.layer_weights.is_some()
+                && self.second_stream().is_some()
+                    == (place.streams == Streams::Posed { extra: true })
+                && self.layer_weights.is_some() == (place.streams == Streams::Weighted)
                 && self.product_data.is_none()
                 && self.water_bed.is_none()
-                && self.skinned.is_none()
+                && self.skinned.is_some() == posed
         })
     }
 
@@ -407,6 +417,13 @@ impl GpuMesh {
     pub fn bind_shared(&self, pass: &mut wgpu::RenderPass<'_>) {
         if self.cubes.is_none() {
             pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+        }
+        if let Some(extra) = &self.extra {
+            pass.set_vertex_buffer(1, extra.buffer.slice(..));
+        }
+        if let Some(history) = &self.skinned {
+            let previous = history.previous.as_ref().unwrap_or(&self.vertices);
+            pass.set_vertex_buffer(self.previous_slot(), previous.buffer.slice(..));
         }
         if let Some(weights) = &self.layer_weights {
             pass.set_vertex_buffer(
@@ -1526,7 +1543,7 @@ pub(crate) struct Parts {
     /// CPU copy of the dense GPU rows, uploaded where dirty.
     pub gpu: Vec<f32>,
     pub free: Vec<PartId>,
-    pub dirty: HashSet<PartId>,
+    pub dirty: IdSet<PartId>,
     /// Rows past the GPU buffer's capacity force a buffer reallocation.
     pub grown: bool,
     /// A part was added or removed, or changed visibility, layer or winding,
@@ -1534,22 +1551,22 @@ pub(crate) struct Parts {
     pub regrouped: bool,
     /// The parts it was: a shadow layer lists only these again. One may have
     /// gone, or another taken its id.
-    pub relisted: HashSet<PartId>,
+    pub relisted: IdSet<PartId>,
     /// Parts whose world transform was rewritten: culling and blend order
     /// may change, the batches do not.
-    pub moved: HashSet<PartId>,
+    pub moved: IdSet<PartId>,
     /// The parts among them given another shape in place (`reshape`): they
     /// are written, but need not have moved.
     /// Each with the boxes in its own space that hold all that changed, if
     /// they are known.
-    pub reshaped: HashMap<PartId, Option<Vec<Aabb>>>,
+    pub reshaped: IdMap<PartId, Option<Vec<Aabb>>>,
     /// Parts whose morph changed since the last frame: their vertices move
     /// though their model does not (`motion.rs`).
-    pub morphed: HashSet<PartId>,
+    pub morphed: IdSet<PartId>,
     /// Those among them whose surface moved, so what it casts did: a tile
     /// nearer or farther than its morph's range stands still as the focus
     /// moves.
-    pub resurfaced: HashSet<PartId>,
+    pub resurfaced: IdSet<PartId>,
     /// The parts drawn from heightfield pages, and a count of the writes to
     /// any: what is made of the shown ground follows it
     /// (`terrain_horizon.rs`).
@@ -1572,11 +1589,11 @@ pub(crate) struct Parts {
     pub former: Vec<Reading>,
     /// Parts whose reading changed, and skinned parts posed anew, whose
     /// reading does not show it.
-    pub relit: HashSet<PartId>,
-    pub posed: HashSet<PartId>,
+    pub relit: IdSet<PartId>,
+    pub posed: IdSet<PartId>,
     /// Parts that come or go as another level of detail of what is there
     /// (`RenderDiff::ChangeDetail`), which is no change to the bricks.
-    pub redetailed: HashSet<PartId>,
+    pub redetailed: IdSet<PartId>,
     /// Where such a part gave way to finer ones, the last reading before it
     /// came, and how wide its cubes are, in metres.
     pub refined: Vec<(Aabb, u64, f32)>,
@@ -1585,14 +1602,14 @@ pub(crate) struct Parts {
     pub readings: u64,
     since: Vec<u64>,
     /// The voxel volume each part of one draws.
-    pub volumes: HashMap<PartId, String>,
+    pub volumes: IdMap<PartId, String>,
     /// The copies the bake reads of each scatter run's parts that have any.
-    pub stands: HashMap<PartId, Arc<Stand>>,
+    pub stands: IdMap<PartId, Arc<Stand>>,
     /// Where cells of voxel volumes changed in the world, and the luminance
     /// they gave or give off times its area.
     pub carved: Vec<(Aabb, f32)>,
     /// Parts written since the last batch read them.
-    pub written: HashSet<PartId>,
+    pub written: IdSet<PartId>,
     /// Parts made since the last frame, whose previous model is their first
     /// (`motion.rs`).
     pub created: Vec<PartId>,
@@ -2157,8 +2174,8 @@ pub(crate) struct Tables {
     pub shaders: HashMap<String, (render_model::ShaderDescriptor, u32)>,
     pub materials: Materials,
     pub static_meshes: Slots<Arc<GpuMesh>>,
-    pub payload_meshes: HashMap<RenderHandle, PayloadRow>,
-    pub nodes: HashMap<RenderHandle, NodeRow>,
+    pub payload_meshes: IdMap<RenderHandle, PayloadRow>,
+    pub nodes: IdMap<RenderHandle, NodeRow>,
     /// The sprite and parts rig nodes, so sprite preparation visits them,
     /// not the scene.
     pub sprites: BTreeSet<RenderHandle>,
@@ -2169,7 +2186,7 @@ pub(crate) struct Tables {
     pub animated_assets: Slots<AnimatedAssetRow>,
     /// Indexed by the parts rig asset name's id in `names`.
     pub parts_rigs: Slots<crate::parts_rigs::PartsRigAssetRow>,
-    pub animated: HashMap<RenderHandle, AnimatedInstance>,
+    pub animated: IdMap<RenderHandle, AnimatedInstance>,
     /// The nodes whose parts name each asset or material (`names` id),
     /// whether it is defined or not: defining, redefining or releasing it
     /// re-derives these nodes and no others.
@@ -2178,17 +2195,17 @@ pub(crate) struct Tables {
     /// the renderer's settings, which the renderer keeps as it uses them.
     pub environment: SceneEnvironment,
     /// Nodes whose transform, visibility or parent changed since `prepare`.
-    pub dirty_nodes: HashSet<RenderHandle>,
+    pub dirty_nodes: IdSet<RenderHandle>,
     /// Light nodes; the light rows are rebuilt when any of them changes.
-    pub lights: HashSet<RenderHandle>,
+    pub lights: IdSet<RenderHandle>,
     pub lights_dirty: bool,
     /// The lights created, changed, moved or destroyed since `prepare`: the
     /// indirect light rebakes where each was and is (`probes`).
-    pub changed_lights: HashSet<RenderHandle>,
+    pub changed_lights: IdSet<RenderHandle>,
     pub environment_dirty: bool,
     /// Every scatter node's run (`scatter_select.rs`), and whether any was
     /// made, changed or removed since the selection's last upload.
-    pub scatter_runs: HashMap<RenderHandle, ScatterRun>,
+    pub scatter_runs: IdMap<RenderHandle, ScatterRun>,
     pub scatter_runs_changed: bool,
 }
 
@@ -2278,22 +2295,22 @@ impl Tables {
             shaders: HashMap::new(),
             materials: Materials::default(),
             static_meshes: Slots::default(),
-            payload_meshes: HashMap::new(),
-            nodes: HashMap::new(),
+            payload_meshes: IdMap::default(),
+            nodes: IdMap::default(),
             sprites: BTreeSet::new(),
             parts: Parts::default(),
             atlases: Slots::default(),
             names: Names::default(),
             animated_assets: Slots::default(),
             parts_rigs: Slots::default(),
-            animated: HashMap::new(),
+            animated: IdMap::default(),
             users: HashMap::new(),
             environment: SceneEnvironment::default(),
-            dirty_nodes: HashSet::new(),
-            lights: HashSet::new(),
+            dirty_nodes: IdSet::default(),
+            lights: IdSet::default(),
             lights_dirty: true,
-            changed_lights: HashSet::new(),
-            scatter_runs: HashMap::new(),
+            changed_lights: IdSet::default(),
+            scatter_runs: IdMap::default(),
             scatter_runs_changed: false,
             environment_dirty: true,
         }

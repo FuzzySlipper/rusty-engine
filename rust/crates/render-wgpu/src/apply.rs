@@ -3126,7 +3126,12 @@ impl Renderer {
             .iter()
             .filter_map(|id| {
                 let part = self.tables.parts.meta[*id as usize].as_ref()?;
-                let mesh = self.part_mesh(part)?;
+                // An animated mesh has no coarser level to morph to.
+                let animated = matches!(
+                    part.mesh,
+                    MeshRef::AnimatedRigid(..) | MeshRef::AnimatedSkinned(..)
+                );
+                let mesh = (!animated).then(|| self.part_mesh(part))??;
                 let fade = self.morph_fade(handle, mesh.morph.as_ref()?);
                 Some((*id, fade, self.morph_instance(handle, mesh, part.owner)))
             })

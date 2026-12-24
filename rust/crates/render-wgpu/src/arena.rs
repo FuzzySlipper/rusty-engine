@@ -3,15 +3,17 @@
 //! is given out again. A mesh keeps its place for as long as it lives, so
 //! what was listed with it stays right.
 //!
-//! Skinned meshes' streams and rest data are in arenas of their own
-//! (`skin.rs`). Every other mesh's vertices and indices are in the device's
+//! Meshes the GPU skins have their vertices in an arena of their own and
+//! their indices, which every instance of an asset shares, in the mesh arena;
+//! their rest data are in arenas too (`skin.rs`). Every other mesh's vertices and indices are in the device's
 //! mesh arena ([`Arena::meshes`]), one range each, vertices first: draws of
 //! different meshes in one buffer bind it once and name a mesh by its base
 //! vertex and first index, so a run of batches with one pipeline and
 //! material is one multi-draw whatever their meshes (`draw_args.rs`). A base
 //! vertex moves every stream alike, so layered meshes' weights are in a
 //! buffer beside it, each vertex's at the vertex's own index
-//! ([`Arena::layer_weights`]).
+//! ([`Arena::layer_weights`]); so are skinned meshes' tangents and previous
+//! positions ([`Beside`]).
 //!
 //! Queue writes run before the next submission and after every earlier one,
 //! so a range is written again without waiting for the frames that drew
@@ -25,6 +27,7 @@ use crate::queue::Queue;
 const VERTEX_BYTES: u64 = (VERTEX_FLOATS * 4) as u64;
 const INDEX_BYTES: u64 = 4;
 const WEIGHTS_BYTES: u64 = render_model::LAYER_WEIGHTS_PER_VERTEX as u64;
+const EXTRA_BYTES: u64 = (crate::pipelines::EXTRA_VERTEX_FLOATS * 4) as u64;
 /// An arena's first buffer, and the largest it makes unless one range needs
 /// a larger one.
 const CHUNK_BYTES: u64 = 4 << 20;
@@ -56,11 +59,6 @@ impl BufferRange {
 
     pub fn slice(&self) -> wgpu::BufferSlice<'_> {
         self.buffer.slice(self.offset..self.offset + self.size)
-    }
-
-    /// Whether it is the same range of the same buffer as `other`.
-    pub fn same(&self, other: &Self) -> bool {
-        self.buffer == other.buffer && self.offset == other.offset
     }
 }
 
@@ -95,9 +93,31 @@ struct Chunk {
     buffer: Option<wgpu::Buffer>,
     size: u64,
     free: Vec<(u64, u64)>,
-    /// The layer weights of the vertices in `buffer`, from the first layered
-    /// mesh in it on.
-    weights: Option<wgpu::Buffer>,
+    /// Further streams of the vertices in `buffer`, by [`Beside`], each from
+    /// the first mesh in it that has one.
+    beside: [Option<wgpu::Buffer>; 3],
+}
+
+/// A stream in a buffer beside its meshes' vertices, each vertex's at the
+/// vertex's own index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Beside {
+    LayerWeights,
+    /// A skinned mesh's tangents and second uvs (`GpuMesh::extra`).
+    Extra,
+    /// A skinned mesh's vertices as the last frame with motion drew them, of
+    /// which the positions are written.
+    Previous,
+}
+
+impl Beside {
+    fn bytes(self) -> u64 {
+        match self {
+            Self::LayerWeights => WEIGHTS_BYTES,
+            Self::Extra => EXTRA_BYTES,
+            Self::Previous => VERTEX_BYTES,
+        }
+    }
 }
 
 impl Chunk {
@@ -143,17 +163,30 @@ pub(crate) struct Arena {
     chunks: Arc<Mutex<Vec<Chunk>>>,
 }
 
-/// What tells the buffers a mesh of the mesh arena draws from: `Place::chunk`
-/// and `Place::weighted`.
-pub(crate) type Buffers = (u32, bool);
+/// What tells the buffers a mesh in an arena draws from: `Place::chunk`,
+/// `Place::index_chunk` and `Place::streams`.
+pub(crate) type Buffers = (u32, u32, Streams);
 
-/// Where a mesh of the mesh arena lies: the buffer, by its place among the
-/// arena's, and the mesh's first vertex and index in it.
+/// The streams a mesh in an arena draws with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Streams {
+    /// Its vertices, in the mesh arena.
+    Plain,
+    /// Its layer weights too, in the buffer beside those.
+    Weighted,
+    /// Vertices the GPU skins, in their own arena (`skin.rs`), with their
+    /// previous positions beside them, and their tangents when `extra`.
+    Posed { extra: bool },
+}
+
+/// Where a mesh in an arena lies: the buffers its vertices and its indices
+/// are in, by their places among their arenas', and its first vertex and
+/// index there. A mesh of the mesh arena has both in one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
     pub chunk: u32,
-    /// Its layer weights are in the buffer beside that one.
-    pub weighted: bool,
+    pub index_chunk: u32,
+    pub streams: Streams,
     pub base_vertex: u32,
     pub first_index: u32,
 }
@@ -162,7 +195,7 @@ impl Place {
     /// What tells the buffers it draws from: meshes alike in it bind the
     /// same.
     pub fn buffers(self) -> Buffers {
-        (self.chunk, self.weighted)
+        (self.chunk, self.index_chunk, self.streams)
     }
 }
 
@@ -205,9 +238,13 @@ impl Arena {
 
     /// Bytes its buffers hold, free ranges included.
     pub fn bytes(&self) -> u64 {
-        let weights = |chunk: &Chunk| chunk.weights.as_ref().map_or(0, wgpu::Buffer::size);
+        let beside = |chunk: &Chunk| -> u64 {
+            (chunk.beside.iter().flatten())
+                .map(wgpu::Buffer::size)
+                .sum()
+        };
         (locked(&self.chunks).iter())
-            .map(|chunk| chunk.size + weights(chunk))
+            .map(|chunk| chunk.size + beside(chunk))
             .sum()
     }
 
@@ -252,12 +289,12 @@ impl Arena {
     }
 
     /// A range of `units` and the place of its buffer among the arena's.
-    fn take(
+    pub fn take(
         &self,
         device: &wgpu::Device,
         queue: &Queue,
         units: u64,
-    ) -> Option<(BufferRange, usize)> {
+    ) -> Option<(BufferRange, u32)> {
         let size = units.max(1) * self.unit;
         let mut chunks = locked(&self.chunks);
         let found = chunks
@@ -286,7 +323,7 @@ impl Arena {
                     buffer: Some(buffer),
                     size: bytes,
                     free: vec![(0, bytes)],
-                    weights: None,
+                    beside: Default::default(),
                 };
                 let offset = chunk.take(size)?;
                 let gone = chunks.iter().position(|chunk| chunk.buffer.is_none());
@@ -309,7 +346,7 @@ impl Arena {
                 size,
             })),
         };
-        Some((range, chunk))
+        Some((range, chunk as u32))
     }
 
     /// Write a mesh into one range: its vertices, then its indices. None when
@@ -343,8 +380,9 @@ impl Arena {
         let first = range.offset + vertex_bytes;
         Some(MeshRanges {
             place: Some(Place {
-                chunk: chunk as u32,
-                weighted: false,
+                chunk,
+                index_chunk: chunk,
+                streams: Streams::Plain,
                 base_vertex: (range.offset / self.unit) as u32,
                 first_index: (first / INDEX_BYTES) as u32,
             }),
@@ -362,20 +400,11 @@ impl Arena {
         place: &mut Place,
         weights: &[u8],
     ) -> Option<BufferRange> {
-        let mut chunks = locked(&self.chunks);
-        let chunk = &mut chunks[place.chunk as usize];
-        let buffer = match &chunk.weights {
-            Some(buffer) => buffer.clone(),
-            None => {
-                let size = chunk.size / self.unit * WEIGHTS_BYTES;
-                let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-                let made = self.made(&gpu.device, &gpu.queue, size, usage)?;
-                chunk.weights.insert(made).clone()
-            }
-        };
-        drop(chunks);
-        place.weighted = true;
-        let offset = u64::from(place.base_vertex) * WEIGHTS_BYTES;
+        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        let vertex = u64::from(place.base_vertex);
+        let buffer = self.beside(gpu, place.chunk, Beside::LayerWeights, usage)?;
+        place.streams = Streams::Weighted;
+        let offset = vertex * WEIGHTS_BYTES;
         gpu.queue.write_buffer(&buffer, offset, weights);
         Some(BufferRange {
             buffer,
@@ -383,6 +412,49 @@ impl Arena {
             size: weights.len() as u64,
             _slot: None,
         })
+    }
+
+    /// The part of `stream` that is `vertices`', a range of this arena's
+    /// buffer `chunk`. None when the device has no room for the buffer.
+    pub fn range_beside(
+        &self,
+        gpu: &crate::Gpu,
+        vertices: &BufferRange,
+        chunk: u32,
+        stream: Beside,
+    ) -> Option<BufferRange> {
+        let scaled = |bytes: u64| bytes / self.unit * stream.bytes();
+        Some(BufferRange {
+            buffer: self.beside(gpu, chunk, stream, self.usage)?,
+            offset: scaled(vertices.offset),
+            size: scaled(vertices.size),
+            _slot: vertices._slot.clone(),
+        })
+    }
+
+    /// The buffer of `stream` beside buffer `chunk`, made at its first use.
+    fn beside(
+        &self,
+        gpu: &crate::Gpu,
+        chunk: u32,
+        stream: Beside,
+        usage: wgpu::BufferUsages,
+    ) -> Option<wgpu::Buffer> {
+        let mut chunks = locked(&self.chunks);
+        let chunk = &mut chunks[chunk as usize];
+        let held = &mut chunk.beside[stream as usize];
+        if held.is_none() {
+            let size = chunk.size / self.unit * stream.bytes();
+            *held = Some(self.made(&gpu.device, &gpu.queue, size, usage)?);
+        }
+        held.clone()
+    }
+
+    /// Let go of `stream` beside every buffer.
+    pub fn drop_beside(&self, stream: Beside) {
+        for chunk in locked(&self.chunks).iter_mut() {
+            chunk.beside[stream as usize] = None;
+        }
     }
 }
 
@@ -465,7 +537,7 @@ mod tests {
         drop((a, small));
         // The first thirty units are one range again.
         assert_eq!(units(&arena, &gpu, 30).offset, 0);
-        assert!(c.same(&c.clone()));
+        drop(c);
     }
 
     #[test]

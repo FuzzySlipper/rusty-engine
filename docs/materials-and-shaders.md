@@ -198,8 +198,8 @@ fn shade(surface: Surface) -> vec4<f32> {
   it, anything that is not a colour. A mesh without them reads zero.
   Partitions carry them as they carry colours. Slots whose material has no
   product shader ignore them. A mesh with them costs 16 bytes a vertex on
-  the GPU and draws by itself, in no multi-draw (as a skinned or
-  tangent-mapped mesh does); one without costs nothing. The displace and
+  the GPU and draws by itself, in no multi-draw (as a
+  tangent-mapped static mesh does); one without costs nothing. The displace and
   caster stages do not see them. `fixtures/csharp-mesh-composition`
   (`mesh.productdata true`) draws them as colour, whole, cut into parts and
   absent.

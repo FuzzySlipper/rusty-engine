@@ -17,7 +17,7 @@
 use render_model::{CubeFaceRun, CubeFacesPayload};
 use svc_cube_faces::FACE_INDICES;
 
-use crate::arena::{BufferRange, Place};
+use crate::arena::{BufferRange, Place, Streams};
 use crate::terrain_pages::{TerrainPages, Texels, TEXEL_BYTES};
 use crate::Gpu;
 
@@ -125,7 +125,8 @@ impl CubePages {
             indices: BufferRange::own(indices),
             place: Place {
                 chunk: PLACES + self.made,
-                weighted: false,
+                index_chunk: PLACES + self.made,
+                streams: Streams::Plain,
                 base_vertex: 0,
                 first_index: 0,
             },

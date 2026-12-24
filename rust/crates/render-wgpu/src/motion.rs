@@ -94,12 +94,13 @@
 //! output's frames, a tool's capture, runs none of it either and leaves
 //! what the output's last frame drew for its next (`Temporal::begin_reading`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use crate::camera::CameraMatrices;
 use crate::frame::{PixelRect, ViewLayer};
+use crate::ids::{IdMap, IdSet};
 use crate::shaders::Features;
 use crate::tables::{PartId, Parts, PART_ROW_FLOATS};
 use crate::upscale::FrameResolution;
@@ -463,11 +464,11 @@ struct PreviousModels {
     /// What the GPU reads: the frame before's, for parts that moved.
     rows: Vec<[f32; MODEL_FLOATS]>,
     /// Parts moved or made since the last frame with motion.
-    moved: HashSet<PartId>,
-    created: HashSet<PartId>,
+    moved: IdSet<PartId>,
+    created: IdSet<PartId>,
     /// Parts made since in place of others (`Temporal::carry`): the model
     /// the part each replaces was last drawn with.
-    carried: HashMap<PartId, [f32; MODEL_FLOATS]>,
+    carried: IdMap<PartId, [f32; MODEL_FLOATS]>,
     /// Parts that moved in the last frame with motion: their previous row
     /// catches up with them in the next.
     settling: Vec<PartId>,
@@ -487,9 +488,9 @@ impl PreviousModels {
         Self {
             rows: drawn.clone(),
             drawn,
-            moved: HashSet::new(),
-            created: HashSet::new(),
-            carried: HashMap::new(),
+            moved: IdSet::default(),
+            created: IdSet::default(),
+            carried: IdMap::default(),
             settling: Vec::new(),
             buffer,
         }
@@ -668,7 +669,7 @@ impl Temporal {
 
     /// Note the parts moved and made since `prepare` last ran, while frames
     /// draw motion.
-    pub fn note_parts(&mut self, moved: &HashSet<PartId>, created: &[PartId]) {
+    pub fn note_parts(&mut self, moved: &IdSet<PartId>, created: &[PartId]) {
         if let Some(previous) = &mut self.previous {
             previous.moved.extend(moved.iter().copied());
             previous.created.extend(created.iter().copied());

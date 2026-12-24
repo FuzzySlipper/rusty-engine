@@ -1227,7 +1227,7 @@ impl Renderer {
     /// Recompute world transform, visibility and layer for each dirty subtree.
     pub(crate) fn propagate_transforms(&mut self) {
         let dirty: Vec<RenderHandle> = self.tables.dirty_nodes.drain().collect();
-        let dirty_set: std::collections::HashSet<RenderHandle> = dirty.iter().copied().collect();
+        let dirty_set: crate::ids::IdSet<RenderHandle> = dirty.iter().copied().collect();
         for root in dirty {
             // An ancestor that is also dirty recomputes this subtree anyway.
             let mut ancestor = self.tables.nodes.get(&root).and_then(|node| node.parent);
@@ -1509,7 +1509,7 @@ impl Renderer {
 
     /// Mark the indirect light's bricks within reach of each changed light,
     /// where it was and where it is, and of the neutral rig if it changed.
-    fn mark_light_changes(&mut self, changed: &HashSet<RenderHandle>) -> bool {
+    fn mark_light_changes(&mut self, changed: &crate::ids::IdSet<RenderHandle>) -> bool {
         let mut marked = self.probes.mark_rig(self.world_rig_rows());
         for &handle in changed {
             let row = self.world_light_row(handle);
@@ -2146,7 +2146,7 @@ impl Renderer {
     /// visible runs start at `visible_base`.
     fn candidate_list(&self, list: DrawList, visible_base: u32) -> CandidateList {
         CandidateList::new(list, visible_base, |batch| {
-            let (part, _, _, features) = self.drawn_part(batch.part);
+            let (part, _, features) = self.drawn_part(batch.part);
             let place = self.tables.parts.state[batch.part as usize].place;
             let range = match place {
                 Some(place) => (
@@ -2235,7 +2235,7 @@ impl Renderer {
                 continue;
             }
             let draw = &batches[run.start];
-            let (part, mesh, material, features) = self.drawn_part(draw.part);
+            let (part, material, features) = self.drawn_part(draw.part);
             if !keep(features) {
                 continue;
             }
@@ -2272,9 +2272,10 @@ impl Renderer {
             }
             if let Some(place) = shared {
                 if buffers_bound != Some(place.buffers()) {
-                    mesh.bind_shared(pass);
+                    self.drawn_mesh(part).bind_shared(pass);
                 }
             } else {
+                let mesh = self.drawn_mesh(part);
                 let indices = if part.wireframe {
                     mesh.edges
                         .get()
@@ -2638,13 +2639,10 @@ impl Renderer {
     /// A listed part, its mesh, its material's bind group and the features
     /// it draws with. A listed part is live, and holds what it draws, or an
     /// animated one's asset or instance does while it draws.
-    fn drawn_part(&self, part: PartId) -> (&Part, &GpuMesh, &wgpu::BindGroup, Features) {
+    fn drawn_part(&self, part: PartId) -> (&Part, &wgpu::BindGroup, Features) {
         let meta = self.tables.parts.meta[part as usize]
             .as_ref()
             .expect("a listed part is live");
-        let mesh = self
-            .part_mesh(meta)
-            .expect("a part's mesh is defined while it draws");
         let material = match &meta.material {
             MaterialRef::Retained(_, row) | MaterialRef::Cells(_, row) => &row.bind_group,
             MaterialRef::Unlit => &self.unlit_material,
@@ -2652,7 +2650,13 @@ impl Renderer {
             MaterialRef::Volume(_) => self.volumes.bind_group(),
         };
         let features = self.tables.parts.state[part as usize].class.features;
-        (meta, mesh, material, features)
+        (meta, material, features)
+    }
+
+    /// The mesh a drawn part draws.
+    fn drawn_mesh<'a>(&'a self, part: &'a Part) -> &'a GpuMesh {
+        self.part_mesh(part)
+            .expect("a part's mesh is defined while it draws")
     }
 
     /// Draw the scatter selection from the camera's lists or those of a
@@ -2693,7 +2697,7 @@ impl Renderer {
                 end += 1;
             }
             let state = &self.tables.parts.state[selected.part as usize];
-            let (_, mesh, material, features) = self.drawn_part(selected.part);
+            let (part, material, features) = self.drawn_part(selected.part);
             let draw_pass = batch::Pass::of(state.class, state.mirrored);
             let features = features | Features::SCATTER_SELECTED;
             if current != Some((draw_pass, features)) {
@@ -2708,9 +2712,10 @@ impl Renderer {
             pass.set_bind_group(1, material, &[]);
             if let Some(place) = selected.place {
                 if buffers_bound != Some(place.buffers()) {
-                    mesh.bind_shared(pass);
+                    self.drawn_mesh(part).bind_shared(pass);
                 }
             } else {
+                let mesh = self.drawn_mesh(part);
                 mesh.bind_streams(pass);
                 pass.set_index_buffer(mesh.indices.slice(), wgpu::IndexFormat::Uint32);
             }
@@ -2745,7 +2750,7 @@ impl Renderer {
         for draw in self.ground_marks.draws() {
             if last != Some(draw.part) {
                 last = None;
-                let (_, _, material, _) = self.drawn_part(draw.part);
+                let (_, material, _) = self.drawn_part(draw.part);
                 let (draw_pass, features) =
                     (self.ground_marks).patch_pass(&self.tables.parts, draw.part);
                 let Some(pipeline) = pipeline(draw_pass, features) else {
@@ -2903,7 +2908,7 @@ impl Renderer {
         // of one kind, and a pipeline is looked up by hash.
         let mut kind: Option<((batch::Pass, Features), &wgpu::RenderPipeline)> = None;
         for draw in batches {
-            let (part, mesh, material, features) = self.drawn_part(draw.part);
+            let (part, material, features) = self.drawn_part(draw.part);
             let selected = match kind {
                 Some((last, selected)) if last == (draw.pass, features) => selected,
                 _ => pipeline(draw.pass, features),
@@ -2938,7 +2943,7 @@ impl Renderer {
             if let Some(place) = state.place {
                 if buffers_bound != Some(place.buffers()) {
                     runs.end(self, pass, most, &mut encoded);
-                    mesh.bind_shared(pass);
+                    self.drawn_mesh(part).bind_shared(pass);
                     buffers_bound = Some(place.buffers());
                 }
                 for range in ranges {
@@ -2956,6 +2961,7 @@ impl Renderer {
                 continue;
             }
             runs.end(self, pass, most, &mut encoded);
+            let mesh = self.drawn_mesh(part);
             // A wireframe part draws its triangles' edges: two edge indices
             // per triangle index.
             let (indices, scale) = if part.wireframe {

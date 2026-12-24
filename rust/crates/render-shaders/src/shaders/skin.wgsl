@@ -22,11 +22,18 @@ struct SkinParams {
 // row in `palettes`; joints per palette set; its first vertex in `output`;
 // its first in `output_extra` (when it writes the extra stream); its first
 // copy in `table`; flags (1: write the extra stream, 2: skin its tangents,
-// 4: move by morph targets, 8: eight influences a vertex); its first
+// 4: move by morph targets, 8: eight influences a vertex, and what it does to
+// `previous`: KEEP, FRESH, ONLY); its first
 // workgroup in the frame; where its vertices' morph ranges start in `skin`;
 // its first weight row in `palettes`; its first rest vertex in `source`; its
 // first word in `skin`; its first rest vertex in `source_extra`.
 const JOB_WORDS: u32 = 14u;
+// The vertices' positions as they are go to `previous` before they are posed.
+const KEEP: u32 = 16u;
+// The posed positions go to `previous` too.
+const FRESH: u32 = 32u;
+// Nothing but `previous` is written.
+const ONLY: u32 = 64u;
 
 // Each joint's matrix, rows 0 to 2 (the fourth is 0, 0, 0, 1); a job's
 // morph target weights, four to a row.
@@ -49,6 +56,9 @@ const JOB_WORDS: u32 = 14u;
 // The arena buffers the jobs' vertices and extra streams are ranges of.
 @group(1) @binding(3) var<storage, read_write> output: array<f32>;
 @group(1) @binding(4) var<storage, read_write> output_extra: array<f32>;
+// The vertices as the last frame with motion drew them, each at its index in
+// `output`, of which only the positions are written.
+@group(1) @binding(5) var<storage, read_write> previous: array<f32>;
 
 const WORKGROUP: u32 = 64u;
 const VERTEX_FLOATS: u32 = 12u;
@@ -109,6 +119,15 @@ fn cs_skin(
     if index >= outputs {
         return;
     }
+    let write_at = (table[job + 4u] + index) * VERTEX_FLOATS;
+    if (flags & KEEP) != 0u {
+        previous[write_at] = output[write_at];
+        previous[write_at + 1u] = output[write_at + 1u];
+        previous[write_at + 2u] = output[write_at + 2u];
+        if (flags & ONLY) != 0u {
+            return;
+        }
+    }
     var vertex = index;
     var palette_set = 0u;
     if index >= own {
@@ -125,7 +144,6 @@ fn cs_skin(
         blend(&rows, skin_at + SKIN_WORDS, first, joints);
     }
     let read_at = (table[job + 11u] + vertex) * VERTEX_FLOATS;
-    let write_at = (table[job + 4u] + index) * VERTEX_FLOATS;
     var position = vec3<f32>(source[read_at], source[read_at + 1u], source[read_at + 2u]);
     if (flags & 4u) != 0u {
         let range = table[job + 9u] + vertex;
@@ -141,6 +159,14 @@ fn cs_skin(
         }
     }
     let placed = rotate(rows, position) + vec3<f32>(rows[0].w, rows[1].w, rows[2].w);
+    if (flags & FRESH) != 0u {
+        previous[write_at] = placed.x;
+        previous[write_at + 1u] = placed.y;
+        previous[write_at + 2u] = placed.z;
+        if (flags & ONLY) != 0u {
+            return;
+        }
+    }
     let normal = normalize_or(
         rotate(rows, vec3<f32>(source[read_at + 3u], source[read_at + 4u], source[read_at + 5u])),
         vec3<f32>(0.0, 1.0, 0.0),

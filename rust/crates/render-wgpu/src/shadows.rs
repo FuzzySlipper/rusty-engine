@@ -60,7 +60,7 @@
 //! into so the caster shaders draw the view's depth
 //! (`ambient_occlusion.rs`), then a slot for each layer's near view.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
@@ -71,6 +71,7 @@ use render_model::{
 use crate::batch::{self, Casters, Frustum};
 use crate::camera::CameraMatrices;
 use crate::depth;
+use crate::ids::{IdMap, IdSet};
 use crate::shadow_area::Stale;
 use crate::shadow_readers::Readers;
 use crate::tables::{Aabb, PartId, Parts};
@@ -705,8 +706,8 @@ pub(crate) struct ShadowLayer {
     /// those that moved, by the frame they last did (`Renderer::shadow_frame`),
     /// which stay dynamic while they are within the light's reach, and those
     /// whose stage reads time.
-    pub moving: HashMap<PartId, u64>,
-    pub timed_parts: HashSet<PartId>,
+    pub moving: IdMap<PartId, u64>,
+    pub timed_parts: IdSet<PartId>,
     /// What the static cache holds for this layer: its static casters'
     /// depth, rendered for this tile, view and list.
     pub cached: Option<CachedStatic>,
@@ -810,8 +811,8 @@ impl ShadowLayer {
             drawn_view: Mat4::ZERO,
             casters_base: 0,
             refit: true,
-            moving: HashMap::new(),
-            timed_parts: HashSet::new(),
+            moving: IdMap::default(),
+            timed_parts: IdSet::default(),
             cached: None,
             recast: Stale::Whole,
             stale: Stale::Whole,
@@ -1334,7 +1335,7 @@ impl ShadowMaps {
 
     /// The layers `parts` cast into draw them again: their surfaces moved
     /// within their bounds, so no list differs.
-    pub fn recast(&mut self, parts: &Parts, surfaces: &HashSet<PartId>) {
+    pub fn recast(&mut self, parts: &Parts, surfaces: &IdSet<PartId>) {
         for layer in &mut self.layers {
             for &id in surfaces {
                 let cast = layer.casters.holds(id);

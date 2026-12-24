@@ -11,7 +11,11 @@
 //!
 //! **Where.** Skinned meshes' vertices, extra streams and motion history
 //! are ranges of shared arena buffers, which the pass writes in place and
-//! draws, BLAS builds and the ray pool read at the range's offset. Their
+//! draws, BLAS builds and the ray pool read at the range's offset. A mesh
+//! keeps its range for as long as it lives, and an asset's instances share
+//! its indices, so posed meshes draw together as others do (`arena.rs`). The
+//! pass keeps the positions a frame with motion drew before it writes over
+//! them ([`Write`]), in the buffer beside, at the same index. Their
 //! rest data (vertices, skin words, extra stream) are ranges of arena
 //! buffers too, which the pass reads at a job's offsets. So every queued
 //! primitive whose ranges lie in the same buffers is one dispatch, whatever
@@ -35,10 +39,10 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::arena::{Arena, BufferRange};
+use crate::arena::{Arena, Beside, BufferRange, Place, Streams};
 use crate::glb::GlbPrimitive;
 use crate::pipelines::{EXTRA_VERTEX_FLOATS, VERTEX_FLOATS};
-use crate::tables::Aabb;
+use crate::tables::{Aabb, CpuGeometry, GpuMesh};
 use crate::timing::PassTimer;
 use crate::Gpu;
 
@@ -83,6 +87,19 @@ pub(crate) struct SkinSource {
     /// Where its vertices' morph ranges start in `skin`'s buffer, and how
     /// many morph targets its deltas name; none without morph targets.
     pub morphs: Option<(u32, u32)>,
+    /// The primitive's triangles at rest, which its uncut instances share.
+    pub cpu: Arc<CpuGeometry>,
+    /// Its indices in the mesh arena, which they share too; none where the
+    /// device has no such arena.
+    pub indices: Option<SharedIndices>,
+}
+
+/// Indices in the mesh arena: their range, and the place it has there.
+#[derive(Clone)]
+pub(crate) struct SharedIndices {
+    range: BufferRange,
+    chunk: u32,
+    first: u32,
 }
 
 impl SkinSource {
@@ -101,28 +118,67 @@ impl SkinSource {
     }
 }
 
-/// What a skinned primitive's instance keeps for its dispatches: its
-/// copies' source vertices and palette sets, and the palettes it was posed
-/// with.
+/// What a skinned primitive's instance keeps for its dispatches.
 #[derive(Default)]
 pub(crate) struct SkinTarget {
     /// Per copy after the primitive's own vertices: its source vertex and
     /// palette set; none without cuts.
     pub copies: Option<Arc<[u32]>>,
-    /// The palettes its current vertices were skinned with.
-    pub pose: Option<Arc<SkinPose>>,
-    /// The palettes of its previous vertices (`SkinnedHistory::previous`),
-    /// while it has them.
-    pub previous_pose: Option<Arc<SkinPose>>,
+    /// Its arena buffer (`Place::chunk`).
+    pub chunk: u32,
+    /// The job queued for it last: the flush it was for, and its place.
+    queued: Option<(u64, usize)>,
 }
 
-/// The palette sets a skinned primitive was posed with: the instance's,
-/// then each severed piece's, `joints` matrices each; and the morph target
-/// weights its vertices were moved by.
-pub(crate) struct SkinPose {
-    pub palettes: Vec<Mat4>,
-    pub joints: usize,
-    pub morph_weights: Arc<[f32]>,
+/// The palette sets of a skin in one pose, among the frame's palettes: the
+/// instance's, then each severed piece's, `joints` matrices each.
+#[derive(Clone, Copy)]
+pub(crate) struct PaletteSets {
+    first: u32,
+    joints: u32,
+}
+
+/// What a job does to a mesh's vertices and to those a frame with motion
+/// drew last, beside them (`Beside::Previous`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Write {
+    /// Poses the vertices.
+    Pose,
+    /// Keeps their positions as the previous ones, then poses them.
+    Keep,
+    /// Poses them, and the previous positions alike: they have not moved.
+    Fresh,
+    /// Poses the previous positions alone.
+    Previous,
+    /// Keeps their positions as the previous ones, and poses nothing.
+    Settle,
+}
+
+impl Write {
+    /// `skin.wgsl` KEEP, FRESH and ONLY.
+    fn flags(self) -> u32 {
+        const KEEP: u32 = 16;
+        const FRESH: u32 = 32;
+        const ONLY: u32 = 64;
+        match self {
+            Self::Pose => 0,
+            Self::Keep => KEEP,
+            Self::Fresh => FRESH,
+            Self::Previous => FRESH | ONLY,
+            Self::Settle => KEEP | ONLY,
+        }
+    }
+
+    /// What one job does in place of this one, queued before `next` for the
+    /// same vertices: the pose is `next`'s, and the vertices the first would
+    /// have kept are still there to keep.
+    fn then(self, next: Self) -> Self {
+        match (self, next) {
+            (first, Self::Pose) if first != Self::Settle => first,
+            (Self::Settle, Self::Pose) => Self::Keep,
+            _ => next,
+        }
+    }
 }
 
 struct Kernel {
@@ -131,48 +187,29 @@ struct Kernel {
     source_layout: wgpu::BindGroupLayout,
     /// Bound where a primitive has no extra stream.
     empty: wgpu::Buffer,
-    /// Bound where a dispatch writes no extra stream.
-    empty_output: wgpu::Buffer,
+    /// Bound where a dispatch writes no extra stream, and where its meshes
+    /// have no previous positions.
+    empty_outputs: [wgpu::Buffer; 2],
     /// Bytes between params entries (the uniform offset alignment).
     stride: u64,
 }
 
+/// The arena buffers a dispatch binds: rest vertices, skin words and rest
+/// extra stream, then the vertices, extra stream and previous positions it
+/// writes.
+type DispatchBuffers = [Option<wgpu::Buffer>; 6];
+
 /// A queued primitive: what it is posed from and with, and where it goes.
 struct Job {
-    vertices: BufferRange,
-    skin: BufferRange,
-    source_extra: Option<BufferRange>,
-    own: u32,
-    palette_first: u32,
-    joints: u32,
+    /// Its buffers, in `Skinning::groups`.
+    group: u32,
+    /// Its words in the frame's table (`skin.wgsl`), but for the first copy
+    /// and first workgroup, which its place among the jobs gives.
+    words: [u32; JOB_WORDS],
+    write: Write,
     copies: Option<Arc<[u32]>>,
-    tangents: bool,
-    /// It has two sets of influences a vertex.
-    eight: bool,
-    output: BufferRange,
-    output_extra: Option<BufferRange>,
-    /// Where its morph ranges start in `skin`, and its first weight row in
-    /// the frame's palettes; none when it moves by no morph target.
-    morphs: Option<(u32, u32)>,
-}
-
-impl Job {
-    fn outputs(&self) -> u32 {
-        (self.output.size / VERTEX_BYTES) as u32
-    }
-
-    /// What it shares a dispatch with others by: the arena buffers it
-    /// reads (rest vertices, skin words) and writes, and its rest and posed
-    /// extra streams' when it has them.
-    fn dispatch_key(&self) -> [Option<&wgpu::Buffer>; 5] {
-        [
-            Some(&self.vertices.buffer),
-            Some(&self.skin.buffer),
-            Some(&self.output.buffer),
-            self.source_extra.as_ref().map(|extra| &extra.buffer),
-            self.output_extra.as_ref().map(|extra| &extra.buffer),
-        ]
-    }
+    /// The ranges it reads and writes, held until it has.
+    _held: (Arc<SkinSource>, BufferRange),
 }
 
 /// The frame's buffers the pass reads, grown as needed.
@@ -187,12 +224,17 @@ pub(crate) struct Skinning {
     /// None on a device without compute shaders, which skins on the CPU.
     kernel: Option<Kernel>,
     jobs: Vec<Job>,
+    /// The jobs' buffers, each once.
+    groups: Vec<DispatchBuffers>,
+    /// Counts the flushes, for `SkinTarget::queued`, and the poses, for
+    /// `GpuMesh::revision`.
+    flushes: u64,
+    poses: u64,
     /// The queued primitives' palettes, three rows per joint, and their
     /// morph weights, four to a row.
     palettes: Vec<[f32; 4]>,
     frame: FrameBuffers,
     vertices: Arena,
-    extra: Arena,
     /// Rest vertices (plain and lit), skin words and rest extra streams.
     rest: Arena,
     skin: Arena,
@@ -204,8 +246,8 @@ impl Skinning {
     pub fn new(gpu: &Gpu, module: impl FnOnce() -> wgpu::ShaderModule) -> Self {
         let device = &gpu.device;
         let refusal = gpu.compute_refusal([WORKGROUP, 1, 1], 0).or_else(|| {
-            (device.limits().max_storage_buffers_per_shader_stage < 7)
-                .then(|| "the device binds fewer than 7 storage buffers to a kernel".to_owned())
+            (device.limits().max_storage_buffers_per_shader_stage < 8)
+                .then(|| "the device binds fewer than 8 storage buffers to a kernel".to_owned())
         });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -243,6 +285,7 @@ impl Skinning {
                     storage(2, true),
                     storage(3, false),
                     storage(4, false),
+                    storage(5, false),
                 ],
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -258,7 +301,7 @@ impl Skinning {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            let empty = |label| {
+            let empty = |label: &str| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(label),
                     size: 16,
@@ -271,7 +314,8 @@ impl Skinning {
                 frame_layout,
                 source_layout,
                 empty: empty("render-wgpu skin empty"),
-                empty_output: empty("render-wgpu skin empty output"),
+                empty_outputs: ["extra", "previous"]
+                    .map(|name| empty(&format!("render-wgpu skin empty {name}"))),
                 stride: u64::from(device.limits().min_uniform_buffer_offset_alignment)
                     .max(PARAMS_BYTES),
             }
@@ -294,9 +338,11 @@ impl Skinning {
                 .and_then(|_| PassTimer::new(gpu, "skinning")),
             kernel,
             jobs: Vec::new(),
+            groups: Vec::new(),
+            flushes: 0,
+            poses: 0,
             palettes: Vec::new(),
             vertices: Arena::new("render-wgpu skinned vertices", VERTEX_BYTES, posed),
-            extra: Arena::new("render-wgpu skinned extra", EXTRA_BYTES, posed),
             rest: Arena::new("render-wgpu skin rest", VERTEX_BYTES, rest),
             skin: Arena::new("render-wgpu skin words", 4, rest),
             rest_extra: Arena::new("render-wgpu skin rest extra", EXTRA_BYTES, rest),
@@ -314,15 +360,90 @@ impl Skinning {
             .map_or_else(|| crate::timing::untimed("skinning"), PassTimer::readout)
     }
 
-    /// Room in the arena for `count` skinned vertices; none when the device
-    /// has none.
-    pub fn vertices(&self, gpu: &Gpu, count: usize) -> Option<BufferRange> {
-        (self.vertices).allocate(&gpu.device, &gpu.queue, count as u64)
+    /// A mesh for the GPU to pose `source` into, with room for the vertices
+    /// of `cpu`, its triangles at rest, and `extra` streams when it has them.
+    /// Its indices are the source's, or `own` when it draws others. None when
+    /// the device has no room for it.
+    pub fn mesh(
+        &self,
+        gpu: &Gpu,
+        source: &SkinSource,
+        cpu: Arc<CpuGeometry>,
+        own: Option<&[u32]>,
+        bounds: Aabb,
+    ) -> Option<(GpuMesh, SkinTarget)> {
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let units = cpu.vertex_count() as u64;
+        let (vertices, chunk) = self.vertices.take(device, queue, units)?;
+        let extra = match &source.extra {
+            Some(_) => Some(
+                self.vertices
+                    .range_beside(gpu, &vertices, chunk, Beside::Extra)?,
+            ),
+            None => None,
+        };
+        let shared = match own {
+            Some(own) => shared_indices(gpu, own),
+            None => source.indices.clone(),
+        };
+        let place = shared.as_ref().map(|indices| Place {
+            chunk,
+            index_chunk: indices.chunk,
+            streams: Streams::Posed {
+                extra: extra.is_some(),
+            },
+            base_vertex: (vertices.offset / VERTEX_BYTES) as u32,
+            first_index: indices.first,
+        });
+        let indices = match shared {
+            Some(indices) => indices.range,
+            None => {
+                let contents = own.map_or_else(|| cpu.indices(), Into::into);
+                let descriptor = wgpu::util::BufferInitDescriptor {
+                    label: Some("render-wgpu skinned indices"),
+                    contents: bytemuck::cast_slice(&contents),
+                    usage: wgpu::BufferUsages::INDEX | crate::arena::mesh_usage(device),
+                };
+                let made =
+                    crate::gpu::allocating(device, || crate::gpu::buffer_init(device, &descriptor));
+                BufferRange::own(made.ok()?)
+            }
+        };
+        let count = (indices.size / 4) as u32;
+        let mesh = GpuMesh {
+            place,
+            extra,
+            skinned: Some(Default::default()),
+            groups: vec![(0, 0, count)],
+            ..GpuMesh::plain(vertices, indices, cpu, bounds)
+        };
+        let target = SkinTarget {
+            chunk,
+            ..Default::default()
+        };
+        Some((mesh, target))
     }
 
-    /// Room in the arena for `count` vertices' extra stream.
-    pub fn extra(&self, gpu: &Gpu, count: usize) -> Option<BufferRange> {
-        (self.extra).allocate(&gpu.device, &gpu.queue, count as u64)
+    /// Give `mesh` its part of the buffer of previous positions beside its
+    /// vertices, unless it has it. Without room for one, it draws without
+    /// motion.
+    pub fn make_previous(&self, gpu: &Gpu, mesh: &mut GpuMesh, target: &SkinTarget) {
+        let history = mesh.skinned.get_or_insert_default();
+        if history.previous.is_none() {
+            history.previous =
+                (self.vertices).range_beside(gpu, &mesh.vertices, target.chunk, Beside::Previous);
+        }
+    }
+
+    /// No frame draws motion: let go of the previous positions.
+    pub fn forget_previous(&self) {
+        self.vertices.drop_beside(Beside::Previous);
+    }
+
+    /// The number of a new pose (`GpuMesh::revision`).
+    pub fn next_pose(&mut self) -> u64 {
+        self.poses += 1;
+        self.poses
     }
 
     /// Upload `primitive` at rest for skinning on the GPU, with the colours
@@ -383,7 +504,11 @@ impl Skinning {
             skin_range.offset,
             bytemuck::cast_slice(&skin),
         );
+        let positions = (primitive.positions.iter().copied()).map(crate::convert::vec3);
+        let cpu = CpuGeometry::new(positions.collect(), primitive.indices.clone());
         Some(SkinSource {
+            indices: shared_indices(gpu, &primitive.indices),
+            cpu: Arc::new(cpu),
             vertices: upload(&self.rest, rest)?,
             lit: match lit {
                 Some(lit) => Some(upload(&self.rest, lit)?),
@@ -401,67 +526,139 @@ impl Skinning {
         })
     }
 
-    /// Queue `vertices` (and `extra`, when given) of a skinned primitive,
-    /// arena streams, to be posed from `source`, with its lit colours when
-    /// `lit`, by `pose`'s palette sets: its own `own` vertices by the first,
-    /// each copy by the set `copies` names.
+    /// Add a skin's palette sets in one pose to the frame's, `joints`
+    /// matrices each: the instance's, then each severed piece's.
+    pub fn palettes<'a>(
+        &mut self,
+        joints: usize,
+        sets: impl IntoIterator<Item = &'a [Mat4]>,
+    ) -> PaletteSets {
+        let first = self.palettes.len() as u32;
+        for matrix in sets.into_iter().flatten() {
+            self.palettes
+                .extend([matrix.row(0), matrix.row(1), matrix.row(2)].map(|row| row.to_array()));
+        }
+        PaletteSets {
+            first,
+            joints: joints as u32,
+        }
+    }
+
+    /// Queue `mesh` to be posed from `source`, with its lit colours when
+    /// `lit`: its own `own` vertices by the first of `sets`, each copy by the
+    /// set `target` names, all moved by the morph targets first as `weights`
+    /// say; and its previous positions as `write` says, which it then has.
     #[allow(clippy::too_many_arguments)]
     pub fn queue(
         &mut self,
-        source: &SkinSource,
+        source: &Arc<SkinSource>,
         lit: bool,
-        copies: Option<&Arc<[u32]>>,
-        pose: &SkinPose,
-        own: u32,
-        vertices: &BufferRange,
-        extra: Option<&BufferRange>,
+        sets: PaletteSets,
+        weights: &[f32],
+        own: usize,
+        mesh: &GpuMesh,
+        target: &mut SkinTarget,
+        write: Write,
     ) {
         if self.kernel.is_none() {
             return;
         }
-        let palette_first = self.palettes.len() as u32;
-        for matrix in &pose.palettes {
-            self.palettes
-                .extend([matrix.row(0), matrix.row(1), matrix.row(2)].map(|row| row.to_array()));
-        }
+        let previous = (mesh.skinned.as_ref()).and_then(|history| history.previous.as_ref());
+        // The device had no room for previous positions.
+        let write = match (previous, write) {
+            (None, Write::Previous | Write::Settle) => return,
+            (None, _) => Write::Pose,
+            (Some(_), write) => write,
+        };
         // Weights for every target the deltas name, the missing ones zero.
-        let morphs = source
-            .morphs
-            .filter(|_| pose.morph_weights.iter().any(|weight| *weight != 0.0))
-            .map(|(ranges, targets)| {
-                let first = self.palettes.len() as u32;
-                let weights = |target: u32| {
-                    pose.morph_weights
-                        .get(target as usize)
-                        .copied()
-                        .unwrap_or(0.0)
-                };
-                for row in 0..targets.div_ceil(4) {
-                    self.palettes
-                        .push([0, 1, 2, 3].map(|lane| weights(row * 4 + lane)));
-                }
-                (ranges, first)
-            });
-        let output_extra = extra.filter(|_| source.extra.is_some());
-        // A newer pose for the same vertices replaces one queued before it.
-        self.jobs.retain(|job| !job.output.same(vertices));
-        self.jobs.push(Job {
-            vertices: match (&source.lit, lit) {
-                (Some(lit), true) => lit.clone(),
-                _ => source.vertices.clone(),
-            },
-            skin: source.skin.clone(),
-            source_extra: output_extra.and(source.extra.clone()),
-            own,
-            palette_first,
-            joints: pose.joints as u32,
-            copies: copies.cloned(),
-            tangents: source.tangents,
-            eight: source.eight,
-            output: vertices.clone(),
-            output_extra: output_extra.cloned(),
-            morphs,
+        let moves = weights.iter().any(|weight| *weight != 0.0);
+        let morphs = source.morphs.filter(|_| moves).map(|(ranges, targets)| {
+            let first = self.palettes.len() as u32;
+            let weight = |target: u32| weights.get(target as usize).copied().unwrap_or(0.0);
+            for row in 0..targets.div_ceil(4) {
+                self.palettes
+                    .push([0, 1, 2, 3].map(|lane| weight(row * 4 + lane)));
+            }
+            (ranges, first)
         });
+        let rest = match &source.lit {
+            Some(colored) if lit => colored,
+            _ => &source.vertices,
+        };
+        let extra = mesh.extra.as_ref().zip(source.extra.as_ref());
+        let group = self.group([
+            Some(&rest.buffer),
+            Some(&source.skin.buffer),
+            extra.map(|(_, rest)| &rest.buffer),
+            Some(&mesh.vertices.buffer),
+            extra.map(|(posed, _)| &posed.buffer),
+            previous.map(|previous| &previous.buffer),
+        ]);
+        let first = |range: &BufferRange, unit: u64| (range.offset / unit) as u32;
+        let (morph_ranges, morph_weights) = morphs.unwrap_or_default();
+        let flags = u32::from(extra.is_some())
+            | u32::from(source.tangents) << 1
+            | u32::from(morphs.is_some()) << 2
+            | u32::from(source.eight) << 3;
+        let mut job = Job {
+            group,
+            words: [
+                (mesh.vertices.size / VERTEX_BYTES) as u32,
+                own as u32,
+                sets.first,
+                sets.joints,
+                first(&mesh.vertices, VERTEX_BYTES),
+                extra.map_or(0, |(posed, _)| first(posed, EXTRA_BYTES)),
+                0,
+                flags,
+                0,
+                morph_ranges,
+                morph_weights,
+                first(rest, VERTEX_BYTES),
+                first(&source.skin, 4),
+                extra.map_or(0, |(_, rest)| first(rest, EXTRA_BYTES)),
+            ],
+            write,
+            copies: target.copies.clone(),
+            _held: (source.clone(), mesh.vertices.clone()),
+        };
+        // The previous positions are written beside the vertices, not in
+        // their place.
+        if write == Write::Previous {
+            self.jobs.push(job);
+            return;
+        }
+        // A newer pose for the same vertices replaces one queued before it.
+        match target.queued {
+            Some((flush, at)) if flush == self.flushes => {
+                job.write = self.jobs[at].write.then(write);
+                self.jobs[at] = job;
+            }
+            _ => {
+                target.queued = Some((self.flushes, self.jobs.len()));
+                self.jobs.push(job);
+            }
+        }
+    }
+
+    /// Queue `mesh`'s vertices to be its previous ones too: it has not moved
+    /// since a frame drew it.
+    pub fn settle(&mut self, source: &Arc<SkinSource>, mesh: &GpuMesh, target: &mut SkinTarget) {
+        let none = PaletteSets {
+            first: 0,
+            joints: 0,
+        };
+        self.queue(source, false, none, &[], 0, mesh, target, Write::Settle);
+    }
+
+    /// The place of `buffers` among the queued jobs'.
+    fn group(&mut self, buffers: [Option<&wgpu::Buffer>; 6]) -> u32 {
+        let same = |held: &DispatchBuffers| held.iter().map(Option::as_ref).eq(buffers);
+        let held = self.groups.iter().rposition(same).unwrap_or_else(|| {
+            self.groups.push(buffers.map(|buffer| buffer.cloned()));
+            self.groups.len() - 1
+        });
+        held as u32
     }
 
     /// Pose every queued primitive in place: one dispatch per arena buffers
@@ -477,63 +674,33 @@ impl Skinning {
         if let Some(timer) = &mut self.timer {
             timer.collect(gpu);
         }
-        self.jobs
-            .sort_by(|a, b| a.dispatch_key().cmp(&b.dispatch_key()));
-        let mut records = Vec::with_capacity(self.jobs.len() * JOB_WORDS);
+        self.jobs.sort_by_key(|job| job.group);
+        let mut table: Vec<u32> = Vec::with_capacity(self.jobs.len() * JOB_WORDS);
         let mut workgroup_jobs = Vec::new();
         let mut copies: Vec<u32> = Vec::new();
-        let mut job_copies = Vec::with_capacity(self.jobs.len());
-        // Each dispatch: its first job, first workgroup and workgroups.
-        let mut dispatches: Vec<(usize, u32, u32)> = Vec::new();
+        // Each dispatch: its buffers, first workgroup and workgroups.
+        let mut dispatches: Vec<(u32, u32, u32)> = Vec::new();
         for (index, job) in self.jobs.iter().enumerate() {
             let first_workgroup = workgroup_jobs.len() as u32;
-            let workgroups = job.outputs().div_ceil(WORKGROUP);
+            let workgroups = job.words[0].div_ceil(WORKGROUP);
             workgroup_jobs.extend(std::iter::repeat_n(index as u32, workgroups as usize));
             match dispatches.last_mut() {
-                Some((first, _, count))
-                    if self.jobs[*first].dispatch_key() == job.dispatch_key() =>
-                {
-                    *count += workgroups;
-                }
-                _ => dispatches.push((index, first_workgroup, workgroups)),
+                Some((group, _, count)) if *group == job.group => *count += workgroups,
+                _ => dispatches.push((job.group, first_workgroup, workgroups)),
             }
-            job_copies.push(copies.len() as u32);
-            if let Some(job_copies) = &job.copies {
-                copies.extend_from_slice(job_copies);
-            }
-            let flags = u32::from(job.output_extra.is_some())
-                | u32::from(job.tangents) << 1
-                | u32::from(job.morphs.is_some()) << 2
-                | u32::from(job.eight) << 3;
-            let (ranges, weights) = job.morphs.unwrap_or_default();
-            records.extend([
-                job.outputs(),
-                job.own,
-                job.palette_first,
-                job.joints,
-                (job.output.offset / VERTEX_BYTES) as u32,
-                job.output_extra
-                    .as_ref()
-                    .map_or(0, |extra| (extra.offset / EXTRA_BYTES) as u32),
-                0,
-                flags,
-                first_workgroup,
-                ranges,
-                weights,
-                (job.vertices.offset / VERTEX_BYTES) as u32,
-                (job.skin.offset / 4) as u32,
-                job.source_extra
-                    .as_ref()
-                    .map_or(0, |extra| (extra.offset / EXTRA_BYTES) as u32),
-            ]);
+            let mut words = job.words;
+            words[6] = copies.len() as u32;
+            words[7] |= job.write.flags();
+            words[8] = first_workgroup;
+            table.extend(words);
+            copies.extend(job.copies.iter().flat_map(|copies| copies.iter()));
         }
         // Each job's first copy, after the jobs and the workgroups' jobs.
-        let groups_at = records.len() as u32;
+        let groups_at = table.len() as u32;
         let copies_start = groups_at + workgroup_jobs.len() as u32;
-        for (index, first) in job_copies.into_iter().enumerate() {
-            records[index * JOB_WORDS + 6] = copies_start + first;
+        for words in table.as_chunks_mut::<JOB_WORDS>().0 {
+            words[6] += copies_start;
         }
-        let mut table = records;
         table.extend_from_slice(&workgroup_jobs);
         table.extend_from_slice(&copies);
 
@@ -609,28 +776,27 @@ impl Skinning {
                 timestamp_writes: self.timer.as_ref().and_then(PassTimer::compute_writes),
             });
             pass.set_pipeline(&kernel.pipeline);
-            for (index, (first, _, workgroups)) in dispatches.iter().enumerate() {
-                let job = &self.jobs[*first];
+            for (index, (group, _, workgroups)) in dispatches.iter().enumerate() {
+                let [extra, previous] = &kernel.empty_outputs;
+                let empty = [
+                    &kernel.empty,
+                    &kernel.empty,
+                    &kernel.empty,
+                    extra,
+                    extra,
+                    previous,
+                ];
+                let buffers = &self.groups[*group as usize];
+                let entries: Vec<_> = (0..)
+                    .zip(buffers.iter().zip(empty))
+                    .map(|(binding, (buffer, empty))| {
+                        entry(binding, buffer.as_ref().unwrap_or(empty))
+                    })
+                    .collect();
                 let source = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("render-wgpu skin source"),
                     layout: &kernel.source_layout,
-                    entries: &[
-                        entry(0, &job.vertices.buffer),
-                        entry(1, &job.skin.buffer),
-                        entry(
-                            2,
-                            job.source_extra
-                                .as_ref()
-                                .map_or(&kernel.empty, |extra| &extra.buffer),
-                        ),
-                        entry(3, &job.output.buffer),
-                        entry(
-                            4,
-                            job.output_extra
-                                .as_ref()
-                                .map_or(&kernel.empty_output, |extra| &extra.buffer),
-                        ),
-                    ],
+                    entries: &entries,
                 });
                 pass.set_bind_group(0, &*frame_group, &[(index as u64 * kernel.stride) as u32]);
                 pass.set_bind_group(1, &source, &[]);
@@ -649,8 +815,22 @@ impl Skinning {
             timer.submitted();
         }
         self.jobs.clear();
+        self.groups.clear();
         self.palettes.clear();
+        self.flushes += 1;
     }
+}
+
+/// `indices` in the device's mesh arena; none where it has none, or no room.
+fn shared_indices(gpu: &Gpu, indices: &[u32]) -> Option<SharedIndices> {
+    let arena = gpu.meshes.as_ref()?;
+    let ranges = arena.mesh(&gpu.device, &gpu.queue, &[], bytemuck::cast_slice(indices))?;
+    let place = ranges.place?;
+    Some(SharedIndices {
+        range: ranges.indices,
+        chunk: place.index_chunk,
+        first: place.first_index,
+    })
 }
 
 /// Each joint's box over the rest positions of the vertices it weights,

@@ -36,6 +36,7 @@ use crate::apply::{MapSlot, MaterialMaps, MaterialParams};
 use crate::glb::{self, GlbAlpha, GlbClip, GlbModel, Trs};
 use crate::pipelines::{EXTRA_VERTEX_FLOATS, VERTEX_FLOATS};
 use crate::resources::ResourceSource;
+use crate::skin::Write;
 use crate::tables::{Aabb, GpuMesh, NodeKind, SkinnedHistory, Topology};
 use crate::Renderer;
 
@@ -63,7 +64,9 @@ pub(crate) struct AnimatedAssetRow {
     /// Uploaded unskinned primitives, by (mesh, primitive).
     rigid: HashMap<(u32, u32), GpuMesh>,
     /// Skinned primitives at rest for the GPU to pose, by (mesh, primitive).
-    skin_sources: HashMap<(u32, u32), crate::skin::SkinSource>,
+    skin_sources: HashMap<(u32, u32), std::sync::Arc<crate::skin::SkinSource>>,
+    /// The nodes that draw a skinned mesh, in the model's order.
+    skinned_nodes: Vec<usize>,
     /// Retained material id per GLB material.
     materials: Vec<String>,
     textures: Vec<String>,
@@ -99,16 +102,18 @@ pub(crate) struct AnimatedInstance {
     /// nodes place it.
     owners: Vec<Option<usize>>,
     /// Per-instance skinned vertex buffers, by (node, primitive).
-    skinned: HashMap<(u32, u32), GpuMesh>,
-    /// What those of them posed on the GPU bind (`skin.rs`), by (node,
-    /// primitive); a primitive skinned on the CPU has none.
-    gpu_skins: HashMap<(u32, u32), crate::skin::SkinTarget>,
+    skinned: SkinnedMeshes,
     /// Each skinned splat set's palette in the current pose, by its GLB node
     /// and set (`splat_draw`): made once per pose, read by every view.
     splat_palettes: Vec<SplatPalette>,
     /// The frames with motion drawn when `skinned` was last written
     /// (`Temporal::motion_frames`): a later frame has drawn it.
     skinned_at: u64,
+    /// What its previous vertices are, and the poses they and `skinned` are
+    /// in.
+    history: History,
+    posed: Option<EvaluatedPose>,
+    posed_before: Option<EvaluatedPose>,
     /// The GLB node each of the node row's parts draws, in part order.
     part_nodes: Vec<usize>,
     /// The skinned triangles split between the instance and its severed
@@ -123,6 +128,37 @@ pub(crate) struct AnimatedInstance {
     /// Why the last of them was refused, until the operation that made the
     /// instance reports it.
     refusal: Option<String>,
+}
+
+/// An instance's skinned primitives, by (node, primitive): few, and all read
+/// at every pose, so they are kept side by side.
+#[derive(Default)]
+struct SkinnedMeshes(Vec<SkinnedMesh>);
+
+struct SkinnedMesh {
+    key: (u32, u32),
+    /// What it binds to be posed on the GPU (`skin.rs`); skinned on the CPU,
+    /// it has none.
+    target: Option<crate::skin::SkinTarget>,
+    mesh: GpuMesh,
+}
+
+impl SkinnedMeshes {
+    fn get(&self, key: &(u32, u32)) -> Option<&GpuMesh> {
+        self.0
+            .iter()
+            .find_map(|skinned| (skinned.key == *key).then_some(&skinned.mesh))
+    }
+
+    fn get_mut(&mut self, key: &(u32, u32)) -> Option<&mut SkinnedMesh> {
+        self.0.iter_mut().find(|skinned| skinned.key == *key)
+    }
+
+    fn on_gpu(&self, key: &(u32, u32)) -> bool {
+        self.0
+            .iter()
+            .any(|skinned| skinned.key == *key && skinned.target.is_some())
+    }
 }
 
 impl AnimatedInstance {
@@ -167,6 +203,19 @@ fn still(before: &EvaluatedPose, now: &EvaluatedPose) -> bool {
 /// each joint's rows (`splat_palette`).
 type SplatPalette = (usize, usize, std::sync::Arc<[[f32; 12]]>);
 
+/// What an instance's skinned meshes have for their previous vertices
+/// (`SkinnedHistory`).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum History {
+    /// Nothing to draw motion from: no frame did since they were posed.
+    #[default]
+    Stale,
+    /// Their own: they have not moved.
+    Settled,
+    /// The last frame's: they are in a newer pose.
+    Moving,
+}
+
 /// A skinned mesh's vertices as the last frame with motion drew them, and
 /// by each copy's source vertex and cut joint, its index and its cut.
 struct DrawnVertices {
@@ -175,10 +224,10 @@ struct DrawnVertices {
 }
 
 /// How a skinned mesh was drawn: its positions (skinned on the CPU), or the
-/// palettes the GPU skinned it with.
+/// pose the GPU skinned it in.
 enum Drawn {
     Positions(std::sync::Arc<crate::tables::CpuGeometry>),
-    Palettes(std::sync::Arc<crate::skin::SkinPose>),
+    Posed,
 }
 
 /// A skinned primitive's new pose: its vertices skinned on the CPU, or what
@@ -189,10 +238,9 @@ enum Skinned {
         extra: Option<Vec<f32>>,
     },
     Gpu {
-        pose: std::sync::Arc<crate::skin::SkinPose>,
+        source: std::sync::Arc<crate::skin::SkinSource>,
+        sets: crate::skin::PaletteSets,
         bounds: Aabb,
-        own: u32,
-        lit: bool,
     },
 }
 
@@ -662,7 +710,10 @@ impl Renderer {
                     lit.as_deref(),
                     extra.as_deref(),
                 ) {
-                    skin_sources.insert((mesh_index as u32, primitive_index as u32), source);
+                    skin_sources.insert(
+                        (mesh_index as u32, primitive_index as u32),
+                        std::sync::Arc::new(source),
+                    );
                 }
             }
         }
@@ -774,6 +825,11 @@ impl Renderer {
             .iter()
             .map(|slot| (slot.slot, usize::from(slot.source_material_slot)))
             .collect();
+        let skinned = |node: &usize| {
+            let node = &model.nodes[*node];
+            node.mesh.is_some() && node.skin.is_some()
+        };
+        let skinned_nodes = model.order.iter().copied().filter(skinned).collect();
         let slot = self.tables.names.id(&asset.asset);
         self.tables.animated_assets.insert(
             slot,
@@ -782,6 +838,7 @@ impl Renderer {
                 rest,
                 rigid,
                 skin_sources,
+                skinned_nodes,
                 materials,
                 textures,
                 linear_textures,
@@ -878,10 +935,12 @@ impl Renderer {
                 lit_pose: None,
                 pose_pending: false,
                 owners: Vec::new(),
-                skinned: HashMap::new(),
-                gpu_skins: HashMap::new(),
+                skinned: SkinnedMeshes::default(),
                 splat_palettes: Vec::new(),
                 skinned_at: 0,
+                history: History::Stale,
+                posed: None,
+                posed_before: None,
                 part_nodes: Vec::new(),
                 split: None,
                 parameters: BTreeMap::new(),
@@ -899,11 +958,11 @@ impl Renderer {
     /// Returns why a skinned primitive was refused, if one was.
     fn reset_animated_instance(&mut self, handle: RenderHandle) -> Option<String> {
         let instance = self.tables.animated.get_mut(&handle)?;
-        instance.skinned.clear();
-        instance.gpu_skins.clear();
+        instance.skinned.0.clear();
         instance.refused.clear();
         instance.split = None;
         instance.pose_pending = false;
+        instance.history = History::Stale;
         self.resolve_attached_joints(handle);
         self.skin_animated_instance(handle);
         self.rebuild_parts(handle);
@@ -1095,6 +1154,10 @@ impl Renderer {
         for handle in pending {
             self.realize_pose(handle);
         }
+        // With the poses, in one submission, while frames draw motion.
+        if self.temporal.keeps_history() {
+            self.queue_settled_history();
+        }
         self.skinning.flush(&self.gpu);
         if worn {
             self.solve_garments();
@@ -1154,6 +1217,9 @@ impl Renderer {
         let Some(asset) = self.tables.animated_assets.get(instance.slot) else {
             return;
         };
+        if asset.splat_nodes.is_empty() {
+            return;
+        }
         let palettes = asset
             .splat_nodes
             .iter()
@@ -1218,32 +1284,30 @@ impl Renderer {
         let Some(asset) = self.tables.animated_assets.get(instance.slot) else {
             return false;
         };
-        let joints: Vec<u32> = instance
-            .pose
-            .iter()
-            .flat_map(|pose| &pose.pieces)
-            .map(|piece| piece.joint)
-            .collect();
-        let resplit = instance
-            .split
-            .as_ref()
-            .map_or(!joints.is_empty(), |split| split.joints != joints);
+        let pieces = (instance.pose.as_ref()).map_or(&[][..], |pose| &pose.pieces);
+        let cut_joints = || pieces.iter().map(|piece| piece.joint);
+        let resplit = match &instance.split {
+            None => !pieces.is_empty(),
+            Some(split) => !split.joints.iter().copied().eq(cut_joints()),
+        };
         // The vertices as the last frame with motion drew them, by the
         // vertex and cut joint each drew, for the meshes the new cuts make.
         let mut drawn_before: HashMap<(u32, u32), DrawnVertices> = HashMap::new();
+        // The pose they were in, for those the GPU skinned.
+        let mut drawn_pose = None;
         if resplit {
+            let cuts: Vec<u32> = cut_joints().collect();
             if keep {
-                for (key, mesh) in &instance.skinned {
-                    // Skinned on the GPU, the palettes it was drawn with;
-                    // on the CPU, its positions.
-                    let drawn_as = match instance.gpu_skins.get(key) {
-                        Some(target) => if drawn {
-                            target.pose.clone()
-                        } else {
-                            target.previous_pose.clone()
-                        }
-                        .map(Drawn::Palettes),
-                        None => if drawn {
+                drawn_pose = match drawn {
+                    true => Some(instance.posed.clone()),
+                    false => {
+                        (instance.history == History::Moving).then(|| instance.posed_before.clone())
+                    }
+                };
+                for SkinnedMesh { key, target, mesh } in &instance.skinned.0 {
+                    let drawn_as = match target.is_some() {
+                        true => drawn_pose.is_some().then_some(Drawn::Posed),
+                        false => if drawn {
                             Some(mesh.cpu.clone())
                         } else {
                             mesh.skinned
@@ -1280,10 +1344,48 @@ impl Renderer {
                 }
             }
             instance.split =
-                (!joints.is_empty()).then(|| CutSplit::new(&asset.model, &asset.rig, joints));
-            instance.skinned.clear();
-            instance.gpu_skins.clear();
+                (!cuts.is_empty()).then(|| CutSplit::new(&asset.model, &asset.rig, cuts));
+            instance.skinned.0.clear();
         }
+        // What becomes of the previous vertices of meshes that stay.
+        let write = match instance.history {
+            _ if !keep => {
+                self.skinned_stale = true;
+                instance.history = History::Stale;
+                Write::Pose
+            }
+            _ if resplit => {
+                instance.history = match drawn_before.is_empty() {
+                    true => History::Settled,
+                    false => History::Moving,
+                };
+                Write::Fresh
+            }
+            History::Stale => {
+                instance.history = History::Settled;
+                Write::Fresh
+            }
+            _ if drawn => {
+                // A set of them, so each is settled once.
+                if instance.history != History::Moving {
+                    self.skinned_settling.push(handle);
+                }
+                instance.history = History::Moving;
+                Write::Keep
+            }
+            History::Settled => Write::Fresh,
+            History::Moving => Write::Pose,
+        };
+        if resplit && instance.history == History::Moving {
+            self.skinned_settling.push(handle);
+        }
+        instance.skinned_at = frames;
+        instance.posed_before = match write {
+            Write::Keep => instance.posed.take(),
+            _ => instance.posed_before.take(),
+        };
+        instance.posed.clone_from(&instance.pose);
+
         let instance = &self.tables.animated[&handle];
         let core_lit = core_look(&self.tables, handle) == Some(true);
         let morph_weights: std::sync::Arc<[f32]> = instance
@@ -1299,16 +1401,16 @@ impl Renderer {
         // What its loose cloth may reach past its pose.
         let loose = self.garment_reach(handle);
         let mut updates = Vec::new();
-        for &node_index in &asset.model.order {
+        for &node_index in &asset.skinned_nodes {
             let node = &asset.model.nodes[node_index];
             let (Some(mesh), Some(skin)) = (node.mesh, node.skin) else {
                 continue;
             };
             let skin = &asset.model.skins[skin];
-            let (palette, piece_palettes) = skin_palettes(instance, asset, skin);
+            let (palette, piece_palettes) = skin_palettes(instance.pose.as_ref(), asset, skin);
             // The palette sets a GPU pose reads: the instance's, then each
             // piece's.
-            let mut pose = None;
+            let mut sets = None;
             for (primitive_index, primitive) in asset.model.meshes[mesh].iter().enumerate() {
                 let (Some(_), Some(_)) = (&primitive.joints, &primitive.weights) else {
                     continue;
@@ -1327,19 +1429,10 @@ impl Renderer {
                     .get(&(mesh as u32, primitive_index as u32))
                     .filter(|_| on_gpu);
                 if let Some(source) = source {
-                    let pose = pose
-                        .get_or_insert_with(|| {
-                            std::sync::Arc::new(crate::skin::SkinPose {
-                                palettes: palette
-                                    .iter()
-                                    .chain(piece_palettes.iter().flatten())
-                                    .copied()
-                                    .collect(),
-                                joints: palette.len(),
-                                morph_weights: morph_weights.clone(),
-                            })
-                        })
-                        .clone();
+                    let sets = *sets.get_or_insert_with(|| {
+                        let sets = std::iter::once(&palette).chain(&piece_palettes);
+                        (self.skinning).palettes(palette.len(), sets.map(Vec::as_slice))
+                    });
                     // Each piece that draws copies of this primitive's
                     // vertices bounds them where it is.
                     let mut bounds = source.bounds(&palette, morph_reach);
@@ -1352,13 +1445,13 @@ impl Renderer {
                         bounds.min -= loose;
                         bounds.max += loose;
                     }
+                    let source = source.clone();
                     updates.push((
                         key,
                         Skinned::Gpu {
-                            pose,
+                            source,
+                            sets,
                             bounds,
-                            own: primitive.positions.len() as u32,
-                            lit: core_lit,
                         },
                     ));
                     continue;
@@ -1383,7 +1476,6 @@ impl Renderer {
                 updates.push((key, Skinned::Cpu { vertices, extra }));
             }
         }
-        let mut kept = drawn;
         for (key, skinned) in updates {
             let gpu = &self.gpu;
             let instance = self
@@ -1391,92 +1483,34 @@ impl Renderer {
                 .animated
                 .get_mut(&handle)
                 .expect("the instance skinned above");
-            if let Some(mesh) = instance.skinned.get_mut(&key) {
-                let target = instance.gpu_skins.get_mut(&key);
-                let in_arena = target.is_some();
-                let history = mesh.skinned.get_or_insert_default();
-                if !keep {
-                    *history = SkinnedHistory::default();
-                    if let Some(target) = target {
-                        target.previous_pose = None;
-                    }
-                } else if drawn {
-                    let next = history
-                        .previous
-                        .take()
-                        .or_else(|| history.spare.take())
-                        .map_or_else(
-                            || {
-                                let count = (mesh.vertices.size / VERTEX_BYTES) as usize;
-                                if in_arena {
-                                    self.skinning.vertices(gpu, count)
-                                } else {
-                                    own_vertex_buffer(gpu, mesh.vertices.size)
-                                }
-                            },
-                            Some,
-                        );
-                    match next {
-                        Some(next) => {
-                            history.previous = Some(std::mem::replace(&mut mesh.vertices, next));
-                            match target {
-                                Some(target) => target.previous_pose = target.pose.take(),
-                                None => history.previous_positions = Some(mesh.cpu.clone()),
-                            }
-                        }
-                        // No room for a second buffer: the mesh draws
-                        // without motion history, as on a frame without
-                        // motion.
-                        None => *history = SkinnedHistory::default(),
-                    }
-                }
+            if let Some(SkinnedMesh { target, mesh, .. }) = instance.skinned.get_mut(&key) {
                 match skinned {
                     Skinned::Cpu { vertices, extra } => {
-                        gpu.queue.write_buffer(
-                            &mesh.vertices.buffer,
-                            mesh.vertices.offset,
-                            bytemuck::cast_slice(&vertices),
-                        );
-                        if let (Some(stream), Some(extra)) = (&mesh.extra, &extra) {
-                            gpu.queue.write_buffer(
-                                &stream.buffer,
-                                stream.offset,
-                                bytemuck::cast_slice(extra),
-                            );
-                        }
-                        mesh.bounds = vertex_bounds(&vertices);
-                        mesh.cpu = std::sync::Arc::new(crate::tables::CpuGeometry::new(
-                            vertex_positions(&vertices),
-                            mesh.cpu.indices().into_owned(),
-                        ));
+                        self.skinned_on_cpu(handle, key, &vertices, extra.as_deref(), keep, drawn);
                     }
                     Skinned::Gpu {
-                        pose,
+                        source,
+                        sets,
                         bounds,
-                        own,
-                        lit,
                     } => {
-                        let (Some(target), Some(source)) = (
-                            instance.gpu_skins.get_mut(&key),
-                            self.tables
-                                .animated_assets
-                                .get(instance.slot)
-                                .and_then(|asset| gpu_source(asset, key)),
-                        ) else {
+                        let Some(target) = target else {
                             continue;
                         };
-                        self.skinning.queue(
-                            source,
-                            lit,
-                            target.copies.as_ref(),
-                            &pose,
-                            own,
-                            &mesh.vertices,
-                            mesh.extra.as_ref(),
-                        );
-                        target.pose = Some(pose);
+                        if write != Write::Pose {
+                            self.skinning.make_previous(gpu, mesh, target);
+                        }
                         mesh.bounds = bounds;
-                        mesh.revision += 1;
+                        mesh.revision = self.skinning.next_pose();
+                        self.skinning.queue(
+                            &source,
+                            core_lit,
+                            sets,
+                            &morph_weights,
+                            source.cpu.vertex_count(),
+                            mesh,
+                            target,
+                            write,
+                        );
                     }
                 }
             } else {
@@ -1493,41 +1527,46 @@ impl Renderer {
                     .split
                     .as_ref()
                     .and_then(|split| split.primitives.get(&key));
-                let indices =
-                    split.map_or_else(|| primitive.indices.clone(), |split| split.indices.clone());
                 let label = format!("animated {} skin {}/{}", handle.raw(), key.0, key.1);
                 let uploaded = match &skinned {
                     Skinned::Cpu { vertices, extra } => self
-                        .upload_dynamic_vertices(&label, vertices, &indices)
+                        .upload_dynamic_vertices(
+                            &label,
+                            vertices,
+                            split.map_or(&primitive.indices, |split| &split.indices),
+                        )
                         .and_then(|mut mesh| {
                             mesh.extra = extra
                                 .as_ref()
                                 .map(|extra| self.vertex_buffer(&label, extra, true))
                                 .transpose()?;
-                            Ok(mesh)
+                            Ok((mesh, None))
                         }),
-                    Skinned::Gpu { bounds, .. } => {
-                        let copies = split.map_or(&[][..], |split| split.copies.as_slice());
-                        let positions = primitive
-                            .positions
-                            .iter()
-                            .copied()
-                            .chain(
-                                copies
-                                    .iter()
-                                    .map(|(vertex, _)| primitive.positions[*vertex as usize]),
-                            )
-                            .map(crate::convert::vec3)
-                            .collect();
-                        let extra = asset
-                            .skin_sources
-                            .get(&(mesh_index as u32, key.1))
-                            .is_some_and(|source| source.extra.is_some());
-                        self.gpu_skinned_mesh(&label, positions, indices, extra, *bounds)
+                    Skinned::Gpu { source, bounds, .. } => {
+                        // Uncut, it draws the source's triangles; cut, the
+                        // copies' vertices too, by indices of its own.
+                        let cpu = match split {
+                            None => source.cpu.clone(),
+                            Some(split) => {
+                                let copied = (split.copies.iter())
+                                    .map(|(vertex, _)| &primitive.positions[*vertex as usize]);
+                                let positions = primitive.positions.iter().chain(copied);
+                                std::sync::Arc::new(crate::tables::CpuGeometry::new(
+                                    positions.copied().map(crate::convert::vec3).collect(),
+                                    split.indices.clone(),
+                                ))
+                            }
+                        };
+                        let own = split.map(|split| split.indices.as_slice());
+                        (self.skinning.mesh(gpu, source, cpu, own, *bounds))
+                            .map(|(mesh, target)| (mesh, Some(target)))
+                            .ok_or_else(|| {
+                                format!("{label} has no room in the skinned vertex arena")
+                            })
                     }
                 };
-                let mut mesh = match uploaded {
-                    Ok(mesh) => mesh,
+                let (mut mesh, mut target) = match uploaded {
+                    Ok(made) => made,
                     Err(refusal) => {
                         if let Some(instance) = self.tables.animated.get_mut(&handle) {
                             instance.refused.insert(key);
@@ -1536,183 +1575,225 @@ impl Renderer {
                         continue;
                     }
                 };
-                // Skinned on the GPU: its copies' source vertices and palette
-                // sets, then the dispatch that poses it.
-                let mut target = None;
-                if let Skinned::Gpu { pose, own, lit, .. } = &skinned {
-                    let copies: Vec<u32> = split
+                let before = drawn_before.get(&key);
+                // Made for new cuts: each vertex's previous position is where
+                // the last frame drew it, a copy's where its source vertex
+                // was, in its cut's piece or in the body.
+                let own = primitive.positions.len();
+                let copies: Vec<(u32, u32)> = split
+                    .filter(|_| before.is_some())
+                    .zip(self.tables.animated[&handle].split.as_ref())
+                    .map_or(Vec::new(), |(primitive, split)| {
+                        (primitive.copies.iter())
+                            .map(|(vertex, cut)| (*vertex, split.joints[*cut]))
+                            .collect()
+                    });
+                if let (Skinned::Gpu { source, sets, .. }, Some(target)) = (&skinned, &mut target) {
+                    // Its copies' source vertices and palette sets.
+                    let table = |copies: Vec<u32>| {
+                        (!copies.is_empty()).then(|| std::sync::Arc::from(copies))
+                    };
+                    let drawn_copies = split
                         .map_or(&[][..], |split| split.copies.as_slice())
                         .iter()
                         .flat_map(|(vertex, cut)| [*vertex, *cut as u32 + 1])
                         .collect();
-                    let made = crate::skin::SkinTarget {
-                        copies: (!copies.is_empty()).then(|| copies.into()),
-                        ..Default::default()
+                    if keep {
+                        self.skinning.make_previous(gpu, &mut mesh, target);
+                    }
+                    mesh.revision = self.skinning.next_pose();
+                    // The previous vertices skinned again in the pose they
+                    // were drawn in: a copy by its piece's palettes, when the
+                    // last cuts had one of its vertex for its joint, else by
+                    // the body's.
+                    let posed_before = before
+                        .filter(|before| matches!(before.drawn, Drawn::Posed))
+                        .zip(drawn_pose.as_ref())
+                        .zip(node.skin);
+                    if let Some(((before, pose), skin)) = posed_before {
+                        let skin = &asset.model.skins[skin];
+                        let (palette, pieces) = skin_palettes(pose.as_ref(), asset, skin);
+                        let sets = std::iter::once(&palette).chain(&pieces);
+                        let sets = (self.skinning).palettes(palette.len(), sets.map(Vec::as_slice));
+                        let set = |copy| (before.copies.get(copy)).map_or(0, |(_, cut)| cut + 1);
+                        target.copies = table(
+                            (copies.iter())
+                                .flat_map(|copy| [copy.0, set(copy) as u32])
+                                .collect(),
+                        );
+                        let weights = pose
+                            .as_ref()
+                            .map_or(&[][..], |pose| &pose.morph_weights[..]);
+                        self.skinning.queue(
+                            source,
+                            core_lit,
+                            sets,
+                            weights,
+                            own,
+                            &mesh,
+                            target,
+                            Write::Previous,
+                        );
+                    }
+                    target.copies = table(drawn_copies);
+                    let write = match (keep, posed_before) {
+                        (true, None) => Write::Fresh,
+                        _ => Write::Pose,
                     };
-                    let source = self
-                        .tables
-                        .animated_assets
-                        .get(slot)
-                        .and_then(|asset| gpu_source(asset, key))
-                        .expect("a source skinned on the GPU");
                     self.skinning.queue(
                         source,
-                        *lit,
-                        made.copies.as_ref(),
-                        pose,
-                        *own,
-                        &mesh.vertices,
-                        mesh.extra.as_ref(),
+                        core_lit,
+                        *sets,
+                        &morph_weights,
+                        own,
+                        &mesh,
+                        target,
+                        write,
                     );
-                    let mut made = made;
-                    made.pose = Some(pose.clone());
-                    target = Some(made);
                 }
-                // Made for new cuts: each vertex's previous position is where
-                // the last frame drew it, a copy's where its source vertex
-                // was, in its cut's piece or in the body.
-                if let Some(before) = drawn_before.get(&key) {
-                    let instance = &self.tables.animated[&handle];
-                    let own = primitive.positions.len();
-                    let copies = instance
-                        .split
-                        .as_ref()
-                        .and_then(|split| Some((split, split.primitives.get(&key)?)))
-                        .map_or(Vec::new(), |(split, primitive)| {
-                            primitive
-                                .copies
-                                .iter()
-                                .map(|(vertex, cut)| (*vertex, split.joints[*cut]))
-                                .collect()
-                        });
-                    match (&before.drawn, target.as_mut()) {
-                        (Drawn::Positions(drawn), None) => {
-                            let current = mesh.cpu.positions().into_owned();
-                            let drawn = drawn.positions();
-                            let positions: Vec<Vec3> = (0..current.len())
-                                .map(|output| {
-                                    let index = match output.checked_sub(own) {
-                                        None => output,
-                                        Some(copy) => {
-                                            let (vertex, joint) = copies[copy];
-                                            before
-                                                .copies
-                                                .get(&(vertex, joint))
-                                                .map_or(vertex as usize, |(index, _)| *index)
-                                        }
-                                    };
-                                    drawn.get(index).copied().unwrap_or(current[output])
-                                })
-                                .collect();
-                            let mut previous = vec![0.0; positions.len() * VERTEX_FLOATS];
-                            for (vertex, position) in previous
-                                .as_chunks_mut::<VERTEX_FLOATS>()
-                                .0
-                                .iter_mut()
-                                .zip(&positions)
-                            {
-                                vertex[..3].copy_from_slice(&position.to_array());
-                            }
-                            // Without room for it, the mesh draws without
-                            // motion history.
-                            if let Ok(buffer) = self.vertex_buffer(&label, &previous, true) {
-                                let history = mesh.skinned.get_or_insert_default();
-                                history.previous = Some(buffer);
-                                history.previous_positions = Some(std::sync::Arc::new(
-                                    crate::tables::CpuGeometry::new(positions, Vec::new()),
-                                ));
-                                kept = true;
-                            }
-                        }
-                        // The previous vertices skinned again by the drawn
-                        // palettes: a copy by its piece's, when the last
-                        // cuts had one of its vertex for its joint, else by
-                        // the body's.
-                        (Drawn::Palettes(drawn), Some(made)) => {
-                            let previous_copies: Vec<u32> = copies
-                                .iter()
-                                .flat_map(|(vertex, joint)| {
-                                    let set = before
-                                        .copies
-                                        .get(&(*vertex, *joint))
-                                        .map_or(0, |(_, cut)| *cut as u32 + 1);
-                                    [*vertex, set]
-                                })
-                                .collect();
-                            let previous = self
-                                .skinning
-                                .vertices(&self.gpu, (mesh.vertices.size / VERTEX_BYTES) as usize);
-                            let table: Option<std::sync::Arc<[u32]>> =
-                                (!previous_copies.is_empty()).then(|| previous_copies.into());
-                            if let (Some(previous), Some(source)) = (
-                                previous,
-                                self.tables
-                                    .animated_assets
-                                    .get(slot)
-                                    .and_then(|asset| gpu_source(asset, key)),
-                            ) {
-                                self.skinning.queue(
-                                    source,
-                                    matches!(&skinned, Skinned::Gpu { lit: true, .. }),
-                                    table.as_ref(),
-                                    drawn,
-                                    own as u32,
-                                    &previous,
-                                    None,
-                                );
-                                mesh.skinned.get_or_insert_default().previous = Some(previous);
-                                made.previous_pose = Some(drawn.clone());
-                                kept = true;
-                            }
-                        }
-                        // Skinned the other way before (the options
-                        // changed): no previous vertices.
-                        _ => {}
+                if let (Some((Drawn::Positions(drawn), placed)), None) = (
+                    before.map(|before| (&before.drawn, &before.copies)),
+                    &target,
+                ) {
+                    let current = mesh.cpu.positions().into_owned();
+                    let drawn = drawn.positions();
+                    let positions: Vec<Vec3> = (0..current.len())
+                        .map(|output| {
+                            let index = match output.checked_sub(own) {
+                                None => output,
+                                Some(copy) => placed
+                                    .get(&copies[copy])
+                                    .map_or(copies[copy].0 as usize, |(index, _)| *index),
+                            };
+                            drawn.get(index).copied().unwrap_or(current[output])
+                        })
+                        .collect();
+                    let mut previous = vec![0.0; positions.len() * VERTEX_FLOATS];
+                    for (vertex, position) in previous
+                        .as_chunks_mut::<VERTEX_FLOATS>()
+                        .0
+                        .iter_mut()
+                        .zip(&positions)
+                    {
+                        vertex[..3].copy_from_slice(&position.to_array());
+                    }
+                    // Without room for it, the mesh draws without motion
+                    // history.
+                    if let Ok(buffer) = self.vertex_buffer(&label, &previous, true) {
+                        let history = mesh.skinned.get_or_insert_default();
+                        history.previous = Some(buffer);
+                        history.previous_positions = Some(std::sync::Arc::new(
+                            crate::tables::CpuGeometry::new(positions, Vec::new()),
+                        ));
                     }
                 }
                 if let Some(instance) = self.tables.animated.get_mut(&handle) {
-                    instance.skinned.insert(key, mesh);
-                    if let Some(target) = target {
-                        instance.gpu_skins.insert(key, target);
-                    }
+                    instance.skinned.0.push(SkinnedMesh { key, target, mesh });
                 }
             }
-        }
-        if let Some(instance) = self.tables.animated.get_mut(&handle) {
-            instance.skinned_at = frames;
-        }
-        if kept && !self.skinned_settling.contains(&handle) {
-            self.skinned_settling.push(handle);
         }
         resplit
     }
 
+    /// Write a primitive's vertices as the CPU skinned them. While frames
+    /// draw motion (`keep`), vertices a frame has `drawn` stay as they were
+    /// for the next frame's motion, and these go into the other buffer.
+    fn skinned_on_cpu(
+        &mut self,
+        handle: RenderHandle,
+        key: (u32, u32),
+        vertices: &[f32],
+        extra: Option<&[f32]>,
+        keep: bool,
+        drawn: bool,
+    ) {
+        let gpu = &self.gpu;
+        let mesh = (self.tables.animated.get_mut(&handle))
+            .and_then(|instance| instance.skinned.get_mut(&key));
+        let Some(SkinnedMesh { mesh, .. }) = mesh else {
+            return;
+        };
+        let history = mesh.skinned.get_or_insert_default();
+        if !keep {
+            *history = SkinnedHistory::default();
+        } else if drawn {
+            let next = (history.previous.take())
+                .or_else(|| history.spare.take())
+                .or_else(|| own_vertex_buffer(gpu, mesh.vertices.size));
+            match next {
+                Some(next) => {
+                    history.previous = Some(std::mem::replace(&mut mesh.vertices, next));
+                    history.previous_positions = Some(mesh.cpu.clone());
+                }
+                // No room for a second buffer: the mesh draws without motion
+                // history, as on a frame without motion.
+                None => *history = SkinnedHistory::default(),
+            }
+        }
+        gpu.queue.write_buffer(
+            &mesh.vertices.buffer,
+            mesh.vertices.offset,
+            bytemuck::cast_slice(vertices),
+        );
+        if let (Some(stream), Some(extra)) = (&mesh.extra, extra) {
+            gpu.queue
+                .write_buffer(&stream.buffer, stream.offset, bytemuck::cast_slice(extra));
+        }
+        mesh.bounds = vertex_bounds(vertices);
+        mesh.cpu = std::sync::Arc::new(crate::tables::CpuGeometry::new(
+            vertex_positions(vertices),
+            mesh.cpu.indices().into_owned(),
+        ));
+    }
+
     /// At the start of a frame with motion: skinned vertices a frame has
-    /// drawn since their pose changed are their own previous vertices again,
-    /// and the buffer that held the previous ones is kept for the next pose.
+    /// drawn since their pose changed are their own previous vertices again.
     pub(crate) fn settle_skinned_history(&mut self) {
+        self.queue_settled_history();
+        self.skinning.flush(&self.gpu);
+    }
+
+    fn queue_settled_history(&mut self) {
         let frames = self.temporal.motion_frames();
-        let animated = &mut self.tables.animated;
+        let tables = &mut self.tables;
+        if std::mem::take(&mut self.skinned_stale) {
+            let stale = (tables.animated.iter())
+                .filter(|(_, instance)| instance.history == History::Stale)
+                .map(|(handle, _)| *handle);
+            self.skinned_settling.extend(stale);
+        }
+        let (gpu, skinning, assets) = (&self.gpu, &mut self.skinning, &tables.animated_assets);
+        let animated = &mut tables.animated;
         self.skinned_settling.retain(|handle| {
             let Some(instance) = animated.get_mut(handle) else {
                 return false;
             };
-            if instance.skinned_at == frames {
+            match instance.history {
+                History::Settled => return false,
                 // Written for this frame: it draws its pose's motion.
-                return true;
+                History::Moving if instance.skinned_at == frames => return true,
+                _ => {}
             }
-            for history in instance
-                .skinned
-                .values_mut()
-                .filter_map(|mesh| mesh.skinned.as_mut())
-            {
-                if let Some(previous) = history.previous.take() {
-                    history.spare = Some(previous);
-                }
-                history.previous_positions = None;
-            }
-            for target in instance.gpu_skins.values_mut() {
-                target.previous_pose = None;
+            instance.history = History::Settled;
+            instance.posed_before = None;
+            let asset = assets.get(instance.slot);
+            for SkinnedMesh { key, target, mesh } in &mut instance.skinned.0 {
+                let Some(target) = target else {
+                    // Skinned on the CPU, the buffer that held the previous
+                    // ones is kept for the next pose.
+                    if let Some(history) = &mut mesh.skinned {
+                        if let Some(previous) = history.previous.take() {
+                            history.spare = Some(previous);
+                        }
+                        history.previous_positions = None;
+                    }
+                    continue;
+                };
+                let Some(source) = asset.and_then(|asset| gpu_source(asset, *key)) else {
+                    continue;
+                };
+                skinning.make_previous(gpu, mesh, target);
+                skinning.settle(source, mesh, target);
             }
             false
         });
@@ -1721,23 +1802,16 @@ impl Renderer {
     /// Frames no longer draw motion: no skinned vertices are kept.
     pub(crate) fn forget_skinned_history(&mut self) {
         self.skinned_settling.clear();
-        for history in self
-            .tables
-            .animated
-            .values_mut()
-            .flat_map(|instance| instance.skinned.values_mut())
-            .filter_map(|mesh| mesh.skinned.as_mut())
-        {
-            *history = SkinnedHistory::default();
+        self.skinned_stale = true;
+        for instance in self.tables.animated.values_mut() {
+            instance.history = History::Stale;
+            instance.posed_before = None;
+            let skinned = instance.skinned.0.iter_mut();
+            for history in skinned.filter_map(|skinned| skinned.mesh.skinned.as_mut()) {
+                *history = SkinnedHistory::default();
+            }
         }
-        for target in self
-            .tables
-            .animated
-            .values_mut()
-            .flat_map(|instance| instance.gpu_skins.values_mut())
-        {
-            target.previous_pose = None;
-        }
+        self.skinning.forget_previous();
     }
 
     /// Re-write the instance's part rows with their node poses (rigid parts)
@@ -1846,7 +1920,7 @@ impl Renderer {
                 if let Some(skinned) = instance.skinned.get(&key) {
                     // Skinned on the GPU, its bounds are its joints' reach:
                     // a bounds request poses its vertices here.
-                    let local = if instance.gpu_skins.contains_key(&key) {
+                    let local = if instance.skinned.on_gpu(&key) {
                         self.skinned_pose(&crate::tables::MeshRef::AnimatedSkinned(
                             handle, key.0, key.1,
                         ))
@@ -2095,21 +2169,25 @@ impl Renderer {
         if !self.splats.draws() {
             return;
         }
-        let casting = self.tables.animated.keys().any(|handle| {
-            self.tables
-                .nodes
-                .get(handle)
-                .is_some_and(|node| match &node.kind {
-                    // A gridded or see-through figure's base meshes and
-                    // core cast here too.
-                    NodeKind::AnimatedMesh(descriptor) => {
-                        descriptor.shadow_casting.is_cast()
-                            && (!descriptor.splat.shadow_caster.is_none()
-                                || layered(&descriptor.splat))
-                    }
-                    _ => false,
-                })
-        });
+        // A crowd of plain meshes is not gone through every frame.
+        let mut assets = self.tables.animated_assets.values();
+        let any = assets.any(|asset| !asset.splat_nodes.is_empty());
+        let casting = any
+            && self.tables.animated.keys().any(|handle| {
+                self.tables
+                    .nodes
+                    .get(handle)
+                    .is_some_and(|node| match &node.kind {
+                        // A gridded or see-through figure's base meshes and
+                        // core cast here too.
+                        NodeKind::AnimatedMesh(descriptor) => {
+                            descriptor.shadow_casting.is_cast()
+                                && (!descriptor.splat.shadow_caster.is_none()
+                                    || layered(&descriptor.splat))
+                        }
+                        _ => false,
+                    })
+            });
         let lights: Vec<_> = self
             .shadows
             .layers
@@ -2288,7 +2366,9 @@ impl Renderer {
             asset.rigid.values().for_each(&mut *visit);
         }
         for instance in self.tables.animated.values() {
-            instance.skinned.values().for_each(&mut *visit);
+            for skinned in &instance.skinned.0 {
+                visit(&skinned.mesh);
+            }
         }
     }
 
@@ -2432,7 +2512,7 @@ impl Renderer {
                 };
                 let uploaded = match &mesh_ref {
                     crate::tables::MeshRef::AnimatedSkinned(_, node, primitive) => {
-                        instance.skinned.contains_key(&(*node, *primitive))
+                        instance.skinned.get(&(*node, *primitive)).is_some()
                     }
                     crate::tables::MeshRef::AnimatedRigid(_, mesh, primitive) => {
                         asset.rigid.contains_key(&(*mesh, *primitive))
@@ -2593,58 +2673,6 @@ impl Renderer {
         })
     }
 
-    /// A skinned primitive's mesh for the GPU to pose (`skin.rs`): its
-    /// vertex buffers, written by the pass, its indices, and its vertices at
-    /// rest for `cpu` (posed ones are made when a reading asks:
-    /// `posed_geometry`). Refused when the device has no room for it.
-    fn gpu_skinned_mesh(
-        &self,
-        label: &str,
-        positions: Vec<Vec3>,
-        indices: Vec<u32>,
-        extra: bool,
-        bounds: Aabb,
-    ) -> Result<GpuMesh, String> {
-        let device = &self.gpu.device;
-        let refused = || format!("{label} has no room in the skinned vertex arena");
-        let vertices = self
-            .skinning
-            .vertices(&self.gpu, positions.len())
-            .ok_or_else(refused)?;
-        let extra = match extra {
-            true => Some(
-                self.skinning
-                    .extra(&self.gpu, positions.len())
-                    .ok_or_else(refused)?,
-            ),
-            false => None,
-        };
-        let index_buffer = crate::gpu::allocating(device, || {
-            crate::gpu::buffer_init(
-                device,
-                &wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(&indices),
-                    usage: wgpu::BufferUsages::INDEX | crate::ray_scene::mesh_input(device),
-                },
-            )
-        })
-        .map_err(|error| format!("{label} could not be uploaded: {error}"))?;
-        let groups = vec![(0, 0, indices.len() as u32)];
-        let geometry = crate::tables::CpuGeometry::new(positions, indices);
-        Ok(GpuMesh {
-            extra,
-            skinned: Some(SkinnedHistory::default()),
-            groups,
-            ..GpuMesh::plain(
-                vertices,
-                crate::arena::BufferRange::own(index_buffer),
-                std::sync::Arc::new(geometry),
-                bounds,
-            )
-        })
-    }
-
     /// Posed positions of a part's mesh as drawn, for a reading on the CPU: a
     /// mesh skinned on the GPU is skinned again here, positions only;
     /// any other mesh's are its own.
@@ -2669,7 +2697,7 @@ impl Renderer {
             return None;
         };
         let instance = self.tables.animated.get(handle)?;
-        if !instance.gpu_skins.contains_key(&(*node, *primitive)) {
+        if !instance.skinned.on_gpu(&(*node, *primitive)) {
             return None;
         }
         let asset = self.tables.animated_assets.get(instance.slot)?;
@@ -2677,7 +2705,7 @@ impl Renderer {
         let skin = asset.model.skins.get(glb_node.skin?)?;
         let glb_primitive = (asset.model.meshes.get(glb_node.mesh?)?).get(*primitive as usize)?;
         (glb_primitive.joints.as_ref()).zip(glb_primitive.weights.as_ref())?;
-        let (palette, pieces) = skin_palettes(instance, asset, skin);
+        let (palette, pieces) = skin_palettes(instance.pose.as_ref(), asset, skin);
         let split = instance.split.as_ref();
         Some(SkinnedPose {
             model: asset.model.clone(),
@@ -2736,11 +2764,12 @@ impl Renderer {
 /// A node of an instance's mesh in the pose it draws, in the instance's
 /// space: its evaluated pose, or the mesh at rest while no pose fits it.
 fn node_matrix(instance: &AnimatedInstance, asset: &AnimatedAssetRow, node: usize) -> Mat4 {
-    match instance
-        .pose
-        .as_ref()
-        .filter(|pose| pose.nodes.len() == asset.rest.len())
-    {
+    pose_matrix(instance.pose.as_ref(), asset, node)
+}
+
+/// [`node_matrix`] in `pose`.
+fn pose_matrix(pose: Option<&EvaluatedPose>, asset: &AnimatedAssetRow, node: usize) -> Mat4 {
+    match pose.filter(|pose| pose.nodes.len() == asset.rest.len()) {
         Some(pose) => Mat4::from_cols_array(&pose.nodes[node]),
         None => asset.rest[node],
     }
@@ -2828,7 +2857,7 @@ impl SkinnedPose {
 /// joint in the piece's own frozen pose where the piece is, so a vertex
 /// weighted partly to a joint another cut owns stays rigid with its piece.
 fn skin_palettes(
-    instance: &AnimatedInstance,
+    pose: Option<&EvaluatedPose>,
     asset: &AnimatedAssetRow,
     skin: &glb::GlbSkin,
 ) -> (Vec<Mat4>, Vec<Vec<Mat4>>) {
@@ -2836,11 +2865,9 @@ fn skin_palettes(
         .joints
         .iter()
         .zip(&skin.inverse_binds)
-        .map(|(joint, inverse)| node_matrix(instance, asset, *joint) * *inverse)
+        .map(|(joint, inverse)| pose_matrix(pose, asset, *joint) * *inverse)
         .collect();
-    let pieces = instance
-        .pose
-        .as_ref()
+    let pieces = pose
         .map_or(&[][..], |pose| pose.pieces.as_slice())
         .iter()
         .map(|piece| {
@@ -2950,7 +2977,10 @@ fn morphed(primitive: &glb::GlbPrimitive, vertex: usize, weights: &[f32]) -> [f3
 
 /// The rest data a skinned primitive of `asset`, by (node, primitive), is
 /// posed from on the GPU.
-fn gpu_source(asset: &AnimatedAssetRow, key: (u32, u32)) -> Option<&crate::skin::SkinSource> {
+fn gpu_source(
+    asset: &AnimatedAssetRow,
+    key: (u32, u32),
+) -> Option<&std::sync::Arc<crate::skin::SkinSource>> {
     let mesh = asset.model.nodes.get(key.0 as usize)?.mesh?;
     asset.skin_sources.get(&(mesh as u32, key.1))
 }
@@ -2971,9 +3001,6 @@ fn own_vertex_buffer(gpu: &crate::Gpu, size: u64) -> Option<crate::arena::Buffer
     .ok()
     .map(crate::arena::BufferRange::own)
 }
-
-/// Bytes per vertex in the renderer's layout.
-const VERTEX_BYTES: u64 = (VERTEX_FLOATS * 4) as u64;
 
 /// A node as drawn: placed by the severed piece that owns it, if any.
 fn placed_node(instance: &AnimatedInstance, asset: &AnimatedAssetRow, node: usize) -> Mat4 {

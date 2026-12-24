@@ -2003,7 +2003,7 @@ impl Renderer {
             if reflected == reflection || (reflected && is_volume(draw.features)) {
                 pass.set_pipeline(pipelines.edges(draw.pass, draw.features, reflection));
                 bind(pass, draw.features);
-                pass.set_bind_group(1, self.drawn_part(draw.part).2, &[]);
+                pass.set_bind_group(1, self.drawn_part(draw.part).1, &[]);
                 self.volume_edges.draw(pass, index);
                 encoded += Encoded {
                     draws: 1,
