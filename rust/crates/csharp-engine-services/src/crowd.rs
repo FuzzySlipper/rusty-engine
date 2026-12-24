@@ -233,6 +233,7 @@ impl Walkers {
             walking: tally.walking,
             waiting: tally.waiting,
             no_way: tally.no_way,
+            leaping: tally.leaping,
             thought: tally.thought,
             ways: tally.fields,
             ways_cells: tally.cells,
@@ -372,11 +373,13 @@ impl RuntimeCrowdBridge {
         for body in bodies {
             let facts = Body {
                 radius: body.radius,
+                length: body.length,
                 height: body.height,
                 speed: body.speed,
                 weight: body.weight,
                 room: body.room,
                 ground: body.grid_id,
+                leaps: body.leaps,
                 mover: match body.mover {
                     NativeCrowdMover::Crowd => Mover::Crowd,
                     NativeCrowdMover::Steered => Mover::Steered,
@@ -456,13 +459,14 @@ impl RuntimeCrowdBridge {
             .map(|walker| NativeCrowdWalker {
                 id: walker.id,
                 position: vector(walker.at),
-                velocity: vector([walker.velocity[0], 0.0, walker.velocity[1]]),
+                velocity: vector([walker.velocity[0], walker.rise, walker.velocity[1]]),
                 yaw_radians: walker.yaw,
                 state: match walker.state {
                     State::Stands => NativeCrowdState::Stands,
                     State::Walks => NativeCrowdState::Walks,
                     State::Waits => NativeCrowdState::Waits,
                     State::NoWay => NativeCrowdState::NoWay,
+                    State::Leaps => NativeCrowdState::Leaps,
                 },
                 held_seconds: walker.held,
                 distance_left: walker.left,

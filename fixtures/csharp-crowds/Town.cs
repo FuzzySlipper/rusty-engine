@@ -170,8 +170,8 @@ internal sealed class Town : IDisposable
                 float height = (step + 1) * Step;
                 Solid(walls, Surface.Stone, new(x + (steps - step - 0.5f) * StepRun, height / 2, stair), new(StepRun, height, 1.8f));
             }
-        // A rail where nobody can step down, and houses behind.
-        foreach ((float from, float to) in ((float, float)[])[(-SquareZ, -9.9f), (-8.1f, 8.1f), (9.9f, SquareZ)])
+        // A rail beyond the stairs; between them the edge is open, where wares are let down to the square.
+        foreach ((float from, float to) in ((float, float)[])[(-SquareZ, -9.9f), (9.9f, SquareZ)])
             Solid(walls, Surface.Timber, new(x - 0.1f, TerraceHeight + 0.5f, (from + to) / 2), new(0.12f, 1, to - from));
         Run(walls, Surface.Stone, TerraceHeight + 1, new(west, -SquareZ), new(west, SquareZ));
         foreach (int side in (int[])[-1, 1]) Run(walls, Surface.Stone, TerraceHeight + 1, new(west, side * (SquareZ + Wall / 2)), new(x, side * (SquareZ + Wall / 2)));
@@ -214,7 +214,8 @@ internal sealed class Town : IDisposable
         for (int index = 0; index < 14; index++)
         {
             Vector3 at = new(index % 2 == 0 ? SquareX - 0.7f : -SquareX + 0.7f, 0, -14 + index * 2.1f);
-            if (index % 2 == 1 && MathF.Abs(MathF.Abs(at.Z) - 9) < 2.4f) continue;
+            // The foot of the terrace stays free, by the stairs and where one can drop down.
+            if (index % 2 == 1 && MathF.Abs(at.Z) < 11.4f) continue;
             Place(Make(Buildings.Prop(index % 3, random)), at, MathF.PI / 2);
             blocks.Add((at + new Vector3(0, 0.4f, 0), new(0.9f, 0.8f, 0.9f)));
         }
@@ -276,7 +277,9 @@ internal sealed class Town : IDisposable
         Vector3 low = new(TerraceWest - 1, -1, -SquareZ - HallDepth - 2), high = new(SquareX + 1, TerraceHeight + 3, FieldEnd + 1);
         return engine.Spatial.ReplaceCollisionNavigation(new(Session, low, high, engine.Spatial.DefaultCollisionNavigationConfig() with
         {
-            GridId = Grid, CellSize = Cell, MaximumCells = 200_000, Character = walker, MaximumDrop = Step + 0.05, DiagonalNeighbors = true,
+            GridId = Grid, CellSize = Cell, MaximumCells = 200_000, Character = walker, DiagonalNeighbors = true,
+            // Down from the terrace, for those in a hurry.
+            MaximumDrop = TerraceHeight + 0.1, VerticalSearchCells = (uint)MathF.Ceiling(TerraceHeight / Cell) + 1,
         }, false));
     }
 

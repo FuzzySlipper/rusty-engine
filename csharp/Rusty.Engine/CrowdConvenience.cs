@@ -8,7 +8,7 @@ public readonly partial record struct CrowdBody
 {
     /// <summary>A grown person at a point, walking at 1.4 m a second. Use <c>with</c> for another.</summary>
     public CrowdBody(ulong Id, Vector3 Position, float YawRadians = 0)
-        : this(Id, Position, YawRadians, Radius: 0.3f, Height: 1.8f, Speed: 1.4f, Weight: 1, Room: 0.2f, GridId: 0, CrowdMover.Crowd)
+        : this(Id, Position, YawRadians, Radius: 0.3f, Length: 0, Height: 1.8f, Speed: 1.4f, Weight: 1, Room: 0.2f, GridId: 0, Leaps: false, CrowdMover.Crowd)
     {
     }
 }

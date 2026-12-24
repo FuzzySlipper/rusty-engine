@@ -15,4 +15,4 @@ mod tests;
 pub use crowd::{
     Alone, Body, Crowd, Danger, Focus, Goal, Mover, Plan, Reading, State, Tally, Threads,
 };
-pub use ground::{CellIn, Ground, NONE, WAYS};
+pub use ground::{Air, CellIn, Ground, LeapIn, NONE, WAYS};

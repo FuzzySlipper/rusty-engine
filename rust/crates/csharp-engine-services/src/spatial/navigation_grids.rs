@@ -393,6 +393,12 @@ pub(super) struct NavigationEdgeKinds {
     pub(super) step_height: f64,
 }
 
+impl NavigationEdgeKinds {
+    pub(super) fn is_jump(&self, from: VoxelCoord, to: VoxelCoord) -> bool {
+        self.jumps.contains(&(from, to))
+    }
+}
+
 pub(super) struct NavigationVerticalMapping {
     pub(super) level_quantum: f64,
     pub(super) support_heights: BTreeMap<VoxelCoord, f64>,
@@ -660,7 +666,7 @@ impl NavigationState {
         };
         std::iter::once(NativeNavigationEdgeKind::Walk)
             .chain(path.windows(2).map(|pair| {
-                if kinds.jumps.contains(&(pair[0], pair[1])) {
+                if kinds.is_jump(pair[0], pair[1]) {
                     NativeNavigationEdgeKind::Jump
                 } else if height(&pair[0])
                     .zip(height(&pair[1]))

@@ -1,6 +1,6 @@
 //! Small places full of people.
 
-use crate::ground::plans::{drawn, plan};
+use crate::ground::plans::{drawn, leaping, plan};
 use crate::*;
 
 const DT: f32 = 1.0 / 60.0;
@@ -411,6 +411,187 @@ fn stairs_are_climbed_and_the_floor_below_is_another_place() {
     let walker = crowd.read().next().unwrap();
     assert_eq!(walker.state, State::Stands, "{walker:?}");
     assert!((walker.at[1] - 2.25).abs() < 0.01, "{walker:?}");
+}
+
+/// A terrace two metres up over a square, both 12 m wide, with stairs far off
+/// at one end and, where a body has no room, a row of no cells under its edge.
+fn terrace() -> Ground {
+    let mut rows = vec!["8".repeat(48); 16];
+    rows.push(format!("{}7", "#".repeat(47)));
+    rows.push(format!("{}6", "#".repeat(47)));
+    rows.extend(
+        (1..6)
+            .rev()
+            .map(|level| format!("{}#{level}", "0".repeat(46))),
+    );
+    rows.extend(vec!["0".repeat(48); 24]);
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    leaping(drawn(0.25, &rows), 3, true)
+}
+
+#[test]
+fn a_panic_drops_off_the_terrace_and_the_calm_take_the_stairs() {
+    let calm = Body::default();
+    let leaps = Body {
+        leaps: true,
+        speed: 3.0,
+        ..calm
+    };
+    let run = |body: Body| {
+        let mut crowd = Crowd::new();
+        crowd.set_ground(0, Plan::new(terrace()));
+        for id in 0..40 {
+            let at = [
+                1.0 + (id % 10) as f32 * 0.7,
+                2.0,
+                0.6 + (id / 10) as f32 * 0.7,
+            ];
+            crowd.set(id, body, at, 0.0);
+            let x = 0.6 + (id % 10) as f32 * 1.1;
+            crowd.set_goal(id, go(x, 7.5 + (id / 10) as f32 * 0.9));
+        }
+        let (mut flew, mut lands, mut worst) = (0.0f32, 0, 0.0f32);
+        let mut in_air = [false; 40];
+        let mut down = None;
+        for step in 0..60 * 100 {
+            crowd.step(DT, &Alone);
+            for (walker, was) in crowd.read().zip(&mut in_air) {
+                let now = walker.state == State::Leaps;
+                if now {
+                    flew = flew.max(walker.rise.abs());
+                }
+                lands += u32::from(*was && !now);
+                *was = now;
+            }
+            if crowd.read().all(|walker| walker.state != State::Leaps) {
+                worst = worst.max(deepest(&crowd, 0.3));
+            }
+            if down.is_none() && crowd.read().all(|walker| walker.at[1] < 0.1) {
+                down = Some(step as f32 * DT);
+            }
+        }
+        let there = crowd.read().filter(|walker| walker.state == State::Stands);
+        (lands, flew, worst, down, there.count())
+    };
+    let (lands, flew, worst, down, there) = run(leaps);
+    println!("{lands} dropped at up to {flew:.1} m/s, all down after {down:?}, deepest {worst:.2}");
+    // Those by the stairs take them.
+    assert!(lands >= 30, "{lands}");
+    assert_eq!(there, 40);
+    // Two metres down.
+    assert!((5.5..6.6).contains(&flew), "{flew}");
+    assert!(worst < 0.35, "{worst}");
+    assert!(down.unwrap() < 12.0);
+    let (lands, _, _, down, there) = run(calm);
+    println!("calm: {there} there, all down after {down:?}");
+    assert_eq!((lands, there), (0, 40));
+}
+
+#[test]
+fn a_jump_goes_up_a_ledge_and_over_a_gap() {
+    // Up half a metre on the right, and a ditch two cells wide on the left.
+    let row = "00000000##000000002222222222";
+    let ground = leaping(drawn(0.5, &[row, row, row]), 3, true);
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(ground));
+    let body = Body {
+        leaps: true,
+        ..Body::default()
+    };
+    crowd.set(1, body, [1.0, 0.0, 0.7], 0.0);
+    crowd.set(2, Body::default(), [1.0, 0.0, 1.2], 0.0);
+    for id in [1, 2] {
+        crowd.set_goal(id, go(13.0, 0.7));
+    }
+    let mut highest = 0.0f32;
+    let mut leaps = 0;
+    let mut was = State::Walks;
+    for _ in 0..60 * 20 {
+        crowd.step(DT, &Alone);
+        let walker = crowd.read().next().unwrap();
+        leaps += u32::from(walker.state == State::Leaps && was != State::Leaps);
+        was = walker.state;
+        highest = highest.max(walker.at[1]);
+    }
+    let all: Vec<_> = crowd.read().collect();
+    assert_eq!((all[0].state, leaps), (State::Stands, 2), "{all:?}");
+    assert!((all[0].at[1] - 0.5).abs() < 0.01, "{:?}", all[0].at);
+    assert!(highest > 0.7, "{highest}");
+    // Who does not leap has no way.
+    assert_eq!(all[1].state, State::NoWay);
+}
+
+#[test]
+fn a_long_cart_parts_the_crowd_along_its_whole_length() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(plan(0.25, 160, 60, |_, _| false)));
+    // Many who stand about, and many who cross.
+    for id in 0..60 {
+        let at = [
+            8.0 + (id % 15) as f32 * 1.6,
+            0.0,
+            5.2 + (id / 15) as f32 * 1.5,
+        ];
+        crowd.set(id, Body::default(), at, 0.0);
+    }
+    for id in 60..90 {
+        let x = 8.0 + (id - 60) as f32 * 0.8;
+        crowd.set(id, Body::default(), [x, 0.0, 1.0], 0.0);
+        crowd.set_goal(id, go(x, 13.5));
+    }
+    let cart = Body {
+        radius: 0.7,
+        length: 4.4,
+        weight: 20.0,
+        mover: Mover::Product,
+        ..Body::default()
+    };
+    let yaw = std::f32::consts::FRAC_PI_2;
+    crowd.set(1000, cart, [3.0, 0.0, 7.5], yaw);
+    let (mut worst, mut x) = (0.0f32, 3.0);
+    while x < 36.0 {
+        x += 1.1 * DT;
+        crowd.place(1000, [x, 0.0, 7.5], [1.1, 0.0], yaw);
+        crowd.step(DT, &Alone);
+        for walker in crowd.read().filter(|walker| walker.id < 1000) {
+            let near = (walker.at[0] - x).clamp(-1.5, 1.5);
+            let far = (walker.at[0] - x - near).hypot(walker.at[2] - 7.5);
+            worst = worst.max(1.0 - far);
+        }
+    }
+    println!("deepest in the cart {worst:.2}");
+    assert!(worst < 0.2, "{worst}");
+    for _ in 0..60 * 15 {
+        crowd.step(DT, &Alone);
+    }
+    let there = crowd
+        .read()
+        .filter(|walker| walker.id < 1000 && walker.state == State::Stands);
+    assert_eq!(there.count(), 90);
+}
+
+#[test]
+fn an_ox_turns_before_it_goes() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(plan(0.25, 80, 80, |_, _| false)));
+    let ox = Body {
+        radius: 0.5,
+        length: 2.6,
+        ..Body::default()
+    };
+    // It looks along −z and goes along +x.
+    crowd.set(1, ox, [4.0, 0.0, 10.0], 0.0);
+    crowd.set_goal(1, go(16.0, 10.0));
+    let mut sideways = 0.0f32;
+    for _ in 0..60 * 14 {
+        crowd.step(DT, &Alone);
+        let ox = crowd.read().next().unwrap();
+        let side = ox.velocity[0] * ox.yaw.cos() + ox.velocity[1] * ox.yaw.sin();
+        sideways = sideways.max(side.abs());
+    }
+    assert!(sideways < 0.35, "{sideways}");
+    let ox = crowd.read().next().unwrap();
+    assert_eq!(ox.state, State::Stands, "{ox:?}");
 }
 
 #[test]

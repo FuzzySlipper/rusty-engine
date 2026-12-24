@@ -2,6 +2,8 @@
 
 /// Seconds looked ahead.
 const HORIZON: f32 = 2.5;
+/// The most gone round at once.
+pub const HEEDS: usize = 14;
 const RINGS: usize = 2;
 const AROUND: usize = 8;
 /// Times the best is looked about more closely.
@@ -40,7 +42,7 @@ pub fn choose(
 ) -> [f32; 2] {
     let faster = 1.0 / top.max(1e-3);
     // Which side to pass: everybody keeps to the same.
-    let sides: [[f32; 2]; 12] = std::array::from_fn(|index| {
+    let sides: [[f32; 2]; HEEDS] = std::array::from_fn(|index| {
         let away = near.get(index).map_or([0.0; 2], |near| near.away);
         let long = dot(away, away).sqrt().max(1e-4);
         [away[0] / long, away[1] / long]

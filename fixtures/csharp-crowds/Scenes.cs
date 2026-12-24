@@ -12,6 +12,8 @@ internal sealed class Scenes : IDisposable
     public const ulong Player = 1, Cart = 2, Beast = 3, Captain = 10;
     private const ulong FirstPerson = 1_000;
     private const float RunAway = 14, SafeAt = 24, BeastSpeed = 4.4f, RunSpeed = 3.6f, CartSpeed = 0.9f;
+    /// <summary>The ox and the wagon it draws, as one body.</summary>
+    private const float CartHalfWidth = 0.75f, CartLength = 4.7f;
     private const float RankGap = 1.1f, FileGap = 0.9f;
     private const int Files = 4;
     public static readonly string[] Names = ["market", "door", "panic", "company"];
@@ -39,7 +41,7 @@ internal sealed class Scenes : IDisposable
     private int leg;
 
     private static readonly Vector3[] CartWay = [new(17.5f, 0, -11.5f), new(17.5f, 0, 11.5f), new(-15.5f, 0, 11.5f), new(-15.5f, 0, -11.5f)];
-    private static readonly Vector3[] BeastWay = [new(-5, 0, 3), new(12, 0, -11), new(18, 0, 10), new(-8, 0, 12), new(-15, 0, -3), new(3, 0, -4)];
+    private static readonly Vector3[] BeastWay = [new(-5, 0, 3), new(-33, Town.TerraceHeight, 6), new(-31, Town.TerraceHeight, -5), new(12, 0, -11), new(18, 0, 10), new(-8, 0, 12), new(-15, 0, -3), new(3, 0, -4)];
     private static readonly Vector3[] March = [new(0, 0, 22), new(0, 0, 11.5f), new(18, 0, 11.5f), new(18, 0, -12), new(-16, 0, -12), new(-16, 0, 11.5f), new(-1, 0, 11.5f), new(0, 0, 24), new(-13, 0, 40), new(13, 0, 54)];
 
     public Scenes(IEngineContext engine, Town town)
@@ -97,7 +99,7 @@ internal sealed class Scenes : IDisposable
                 if (scene == "panic") break;
                 roles[Cart] = new(null, 1);
                 CartPlace = (CartWay[0], MathF.PI);
-                changed.Add(new CrowdBody(Cart, CartWay[0]) with { Radius = 1.1f, Height = 1.8f, Weight = 20, Mover = CrowdMover.Product });
+                changed.Add(new CrowdBody(Cart, CartWay[0]) with { Radius = CartHalfWidth, Length = CartLength, Height = 1.8f, Weight = 20, Mover = CrowdMover.Product });
                 break;
         }
         Send();
@@ -195,7 +197,7 @@ internal sealed class Scenes : IDisposable
     private void Fear(ulong id, Person person, bool afraid)
     {
         person.Afraid = afraid;
-        changed.Add(afraid ? person.Body with { Speed = RunSpeed, Room = 0.05f } : person.Body);
+        changed.Add(afraid ? person.Body with { Speed = RunSpeed, Room = 0.05f, Leaps = true } : person.Body);
         if (afraid) goals.Add(CrowdGoal.Flee(id, Beast, SafeAt + 4));
         else person.Busy = 1 + 5 * random.NextSingle();
     }
@@ -240,7 +242,7 @@ internal sealed class Scenes : IDisposable
 
     private void Hunt()
     {
-        const float comes = 6, leaves = 45;
+        const float comes = 6, leaves = 60;
         if (seconds >= comes && !roles.ContainsKey(Beast) && seconds < leaves)
         {
             roles[Beast] = new(null, 1);

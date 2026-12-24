@@ -73,6 +73,20 @@ def march(p):
     return pose, place
 
 
+def fall(p):
+    """In the air: the arms out and up for balance, the knees drawn in to land on."""
+    sway = np.sin(2 * np.pi * p)
+    pose, _ = people.stand(p)
+    pose |= {"Spine": turn(14), "Chest": turn(4), "Head": turn(12), "Hips": turn()}
+    for side, sign in (("Left", 1), ("Right", -1)):
+        pose[side + "Arm"] = turn(-10 + 8 * sway * sign, 0, sign * (6 + 12 * sway))
+        pose[side + "ForeArm"] = turn(0, -sign * 32)
+        pose[side + "UpLeg"] = turn(-38 - 12 * sign)
+        pose[side + "Leg"] = turn(52 + 10 * sign)
+        pose[side + "Foot"] = turn(10)
+    return pose, (0, 0, 0)
+
+
 def attention(p):
     pose, _ = people.stand(p)
     pose |= {"Head": turn(), "Spine": turn(), "Chest": turn(-2 + 0.6 * np.sin(4 * np.pi * p))}
@@ -82,4 +96,4 @@ def attention(p):
 
 
 for who, look in LOOKS.items(): figure(who, look)
-people.clips("clips.glb", (("walk", 1.12, people.walk), ("run", 0.66, run), ("march", 1.0, march), ("stand", 6.0, people.stand), ("talk", 5.0, people.talk), ("attention", 4.0, attention)))
+people.clips("clips.glb", (("walk", 1.12, people.walk), ("run", 0.66, run), ("march", 1.0, march), ("fall", 0.8, fall), ("stand", 6.0, people.stand), ("talk", 5.0, people.talk), ("attention", 4.0, attention)))

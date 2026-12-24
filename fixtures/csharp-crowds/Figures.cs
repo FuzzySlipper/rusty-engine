@@ -86,10 +86,11 @@ internal sealed class Figures : IDisposable
 
     private void Move(Figure figure, CrowdWalker walker, Role role, float seconds)
     {
-        figure.Pace += (walker.Velocity.Length() - figure.Pace) * Math.Min(1, Smooth * seconds);
+        figure.Pace += (new Vector2(walker.Velocity.X, walker.Velocity.Z).Length() - figure.Pace) * Math.Min(1, Smooth * seconds);
         float edge = figure.Rate > 0 ? Moving * 0.6f : Moving;
         (string clip, float pace) = figure.Pace switch
         {
+            _ when walker.State == CrowdState.Leaps => ("fall", 0f),
             float still when still < edge => (role.Stands, 0f),
             > Runs => ("run", RunPace),
             _ => role.Marches ? ("march", MarchPace) : ("walk", WalkPace),

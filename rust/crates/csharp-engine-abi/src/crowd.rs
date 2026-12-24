@@ -42,6 +42,9 @@ pub struct NativeCrowdBody {
     /// 0 looks along -Z, a quarter turn along +X.
     pub yaw_radians: f32,
     pub radius: f32,
+    /// Metres from front to back, for a cart, a horse or a rowing boat; up to
+    /// twice the radius it is round. Its way is found for its radius.
+    pub length: f32,
     pub height: f32,
     /// Metres a second when nothing hinders it.
     pub speed: f32,
@@ -54,6 +57,9 @@ pub struct NativeCrowdBody {
     /// that may pass other doors walk on other grids, and still go round one
     /// another.
     pub grid_id: u64,
+    /// Whether it takes the drops and jumps the grid was derived with. Who does
+    /// not goes round by the steps.
+    pub leaps: bool,
     pub mover: NativeCrowdMover,
 }
 
@@ -152,6 +158,9 @@ pub enum NativeCrowdState {
     Waits = 2,
     /// No way leads there. It stays where it is.
     NoWay = 3,
+    /// Drops or jumps, and is in the air. A steered one is to leave the ground
+    /// now with its velocity.
+    Leaps = 4,
 }
 
 /// A body as the last step left it.
@@ -160,7 +169,8 @@ pub enum NativeCrowdState {
 pub struct NativeCrowdWalker {
     pub id: u64,
     pub position: NativeVec3,
-    /// How it goes, or for a steered one how it wants to go.
+    /// How it goes, or for a steered one how it wants to go. Upwards only
+    /// while it leaps.
     pub velocity: NativeVec3,
     pub yaw_radians: f32,
     pub state: NativeCrowdState,
@@ -189,6 +199,7 @@ pub struct NativeCrowdReadout {
     pub walking: u32,
     pub waiting: u32,
     pub no_way: u32,
+    pub leaping: u32,
     /// Those who thought in the last step.
     pub thought: u32,
     /// Ways held, each shared by all who go to one place, and the cells they

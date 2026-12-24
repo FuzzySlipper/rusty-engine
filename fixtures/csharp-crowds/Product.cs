@@ -280,21 +280,29 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Keep(engine.Graphics.CreateMeshAppearance(Keep(engine.Graphics.CreateMeshResource(shapes.Mesh(palette.Choose(new(3))).Mesh))));
     }
 
-    /// <summary>A hand cart with sacks on it, 1.8 m long, that rolls along -z.</summary>
+    /// <summary>A wagon with sacks on it behind an ox, 4.7 m long together, that goes along -z.</summary>
     private static Shapes CartShape()
     {
+        const float ox = -0.95f, wagon = 1.2f;
         Shapes cart = new();
-        cart.Box(Surface.Timber, new(0, 0.62f, 0.1f), new(1.1f, 0.12f, 1.9f));
+        cart.Box(Surface.Upper, new(0, 1, ox + 0.15f), new(0.7f, 0.7f, 1.6f));
+        cart.Box(Surface.Upper, new(0, 1.12f, ox - 0.5f), new(0.78f, 0.75f, 0.65f));
+        cart.Box(Surface.Upper, new(0, 1.05f, ox - 1.05f), new(0.42f, 0.46f, 0.6f));
+        cart.Box(Surface.Timber, new(0, 1.55f, ox - 0.55f), new(1.15f, 0.12f, 0.14f));
+        foreach (int side in (int[])[-1, 1])
+        foreach (float z in (float[])[-0.5f, 0.75f])
+            cart.Box(Surface.Upper, new(side * 0.24f, 0.33f, ox + z), new(0.2f, 0.66f, 0.22f));
+        cart.Box(Surface.Timber, new(0, 0.62f, wagon), new(1.1f, 0.12f, 1.9f));
         foreach (int side in (int[])[-1, 1])
         {
-            cart.Box(Surface.Door, new(side * 0.55f, 0.85f, 0.1f), new(0.07f, 0.4f, 1.9f));
-            cart.Box(Surface.Timber, new(side * 0.68f, 0.45f, 0.2f), new(0.1f, 0.9f, 0.34f));
-            cart.Box(Surface.Timber, new(side * 0.68f, 0.45f, 0.2f), new(0.1f, 0.34f, 0.9f));
-            cart.Box(Surface.Timber, new(side * 0.68f, 0.45f, 0.2f), new(0.1f, 0.68f, 0.68f));
-            cart.Box(Surface.Timber, new(side * 0.4f, 0.7f, -1.2f), new(0.07f, 0.07f, 0.9f));
+            cart.Box(Surface.Timber, new(side * 0.55f, 0.85f, wagon), new(0.07f, 0.4f, 1.9f));
+            cart.Box(Surface.Timber, new(side * 0.68f, 0.45f, wagon + 0.1f), new(0.1f, 0.9f, 0.34f));
+            cart.Box(Surface.Timber, new(side * 0.68f, 0.45f, wagon + 0.1f), new(0.1f, 0.34f, 0.9f));
+            cart.Box(Surface.Timber, new(side * 0.68f, 0.45f, wagon + 0.1f), new(0.1f, 0.68f, 0.68f));
+            cart.Box(Surface.Timber, new(side * 0.52f, 0.95f, -0.6f), new(0.07f, 0.07f, 1.9f));
         }
         foreach ((float x, float z, float h) in ((float, float, float)[])[(-0.25f, -0.4f, 0.55f), (0.25f, 0, 0.7f), (-0.2f, 0.5f, 0.6f), (0.27f, 0.7f, 0.45f)])
-            cart.Box(Surface.Upper, new(x, 0.68f + h / 2, z), new(0.46f, h, 0.5f));
+            cart.Box(Surface.Upper, new(x, 0.68f + h / 2, wagon - 0.1f + z), new(0.46f, h, 0.5f));
         return cart;
     }
 
@@ -304,14 +312,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Shapes bull = new();
         bull.Box(Surface.Timber, new(0, 1, 0.15f), new(0.75f, 0.75f, 1.6f));
         bull.Box(Surface.Timber, new(0, 1.2f, -0.55f), new(0.85f, 0.8f, 0.7f));
-        bull.Box(Surface.Door, new(0, 1.2f, -1.1f), new(0.45f, 0.5f, 0.6f));
+        bull.Box(Surface.Timber, new(0, 1.2f, -1.1f), new(0.45f, 0.5f, 0.6f));
         foreach (int side in (int[])[-1, 1])
         {
             bull.Box(Surface.Upper, new(side * 0.36f, 1.5f, -1.15f), new(0.35f, 0.09f, 0.09f));
             bull.Box(Surface.Upper, new(side * 0.52f, 1.62f, -1.2f), new(0.08f, 0.26f, 0.08f));
             foreach (float z in (float[])[-0.55f, 0.75f]) bull.Box(Surface.Timber, new(side * 0.26f, 0.33f, z), new(0.2f, 0.66f, 0.22f));
         }
-        bull.Box(Surface.Door, new(0, 0.95f, 1), new(0.08f, 0.7f, 0.08f));
+        bull.Box(Surface.Timber, new(0, 0.95f, 1), new(0.08f, 0.7f, 0.08f));
         return bull;
     }
 

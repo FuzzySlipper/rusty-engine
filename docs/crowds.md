@@ -35,11 +35,15 @@ it has, so a [replayed session](replay.md) walks the same.
 
 A **body** has the product's own number, a radius, a height, a speed and manners:
 
+- `Length`, for a horse, a wagon or a rowing boat, is how long it is from front to
+  back. The others go round all of it, and one the crowd moves turns before it goes.
 - `Weight` is how much others make way for it, against 1: a child 0.5, a guard 3,
   an ox cart 20.
 - `Room` is how far it likes to keep from others where there is space.
 - `GridId` is the navigation grid it walks on. Who may pass a door others may not
   walks on another grid of the session, and they still go round one another.
+- `Leaps` lets it take the drops and jumps of its grid. Who does not goes round by the
+  steps, so the product may let people drop off a wall only when they flee.
 - `Mover` says who moves it. `Crowd` does by default. `Product` is the player, a
   cart, anything that goes where it likes: the others go round it, and `Place` says
   each update where it is. `Steered` has a character controller of its own: the
@@ -67,8 +71,8 @@ follows whom, whether somebody talks at a stall.
 `ReadWalkers` gives every body by number: its feet, velocity, yaw, and
 
 - `State`: `Stands` where it wants to be, `Walks`, `Waits` for the other side of a
-  narrow place, or `NoWay` when nothing leads there. It stays put then, and goes on
-  by itself when a way opens.
+  narrow place, `Leaps` through the air, or `NoWay` when nothing leads there. It stays
+  put then, and goes on by itself when a way opens.
 - `DistanceLeft` along its way, and `HeldSeconds` for which others kept it from
   getting on: the product may have it give up, or complain.
 - `Sideways`: how far it turns its shoulders in a press, for the figure to do so. It
@@ -86,11 +90,25 @@ A door is the product's. Close the cells under it with
 say `NoWay`. A cost above 1 makes a cell one to avoid, as a flower bed is.
 
 A changed grid is taken over six updates after it was published, and the first at
-once. Jumps and drops of a grid derived with them are not walked.
+once.
 
 A cell of a quarter of a metre suits people: a door 1.4 m wide is then a few cells
 wide for their middles. The grid has to be derived for the radius of the widest who
 walk on it.
+
+## Drops and jumps
+
+A grid [derived](csharp-lifecycle.md) with a `MaximumDrop` over the step height, with
+`JumpLedges` or with `JumpGapCells` holds edges that are no steps. Bodies with `Leaps`
+take them where that is shorter: a drop counts for a metre of way and two more for
+each metre down, a jump for the grid's `JumpCost`. They leap one after the other, when
+the place where they land is free, or after two seconds of waiting.
+
+In the air a body flies the arc of the grid's character: its jump speed, its gravity.
+`State` is `Leaps` until it lands, `Position` is on the arc, and `Velocity.Y` tells
+rising from falling. Nobody pushes it there. A `Steered` body is told once: the first
+`Velocity` with `Leaps` is the one to leave the ground with, and the crowd waits for
+the time the arc takes before it says where to go next.
 
 ## Far away
 
@@ -138,8 +156,9 @@ stands until it is.
 
 ## What it does not do
 
-Bodies are upright cylinders on a grid. They do not climb, jump or swim, and do not
-push loose things about. Beasts longer than wide are as wide as their radius. For
+Bodies are upright on a grid. They do not climb or swim, and do not push loose things
+about. The way of a long body is found for its radius, so its ends may turn into a wall
+in a tight bend: give it a grid derived for a wider one. For
 fewer than a dozen walkers in open rooms,
 `Spatial.EvaluateNavigationStep` and the product's own steering do as well.
 

@@ -20,21 +20,40 @@ pub struct Field {
     queued: usize,
     /// Grown along steps, as from a danger that comes, not against them.
     forward: bool,
+    /// For those who take drops and jumps.
+    leaps: bool,
+}
+
+/// What leads down a field.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Down {
+    /// A step to a cell.
+    Step(u32),
+    /// The ground's leap of this number.
+    Leap(u32),
 }
 
 impl Field {
     /// Grows from cells with the values they begin at.
-    pub fn new(ground: &Ground, seeds: &[(u32, f32)], forward: bool) -> Self {
-        Self::with_dread(ground, seeds, forward, 0.0)
+    pub fn new(ground: &Ground, seeds: &[(u32, f32)], leaps: bool) -> Self {
+        Self::with_dread(ground, seeds, false, leaps, 0.0)
     }
 
     /// One whose metres cost up to `dread` more for what lies near.
-    fn with_dread(ground: &Ground, seeds: &[(u32, f32)], forward: bool, dread: f32) -> Self {
+    fn with_dread(
+        ground: &Ground,
+        seeds: &[(u32, f32)],
+        forward: bool,
+        leaps: bool,
+        dread: f32,
+    ) -> Self {
+        let leaps = leaps && ground.leaps();
         let dearest = if ground.dear() { DEAREST } else { 1.0 };
         let furthest = seeds.iter().map(|seed| seed.1).fold(0.0, f32::max);
         let longest = (std::f32::consts::SQRT_2 * ground.size() * (dearest + dread)
             + crate::passage::PRICE)
-            .max(furthest);
+            .max(furthest)
+            .max(if leaps { ground.longest_leap() } else { 0.0 });
         let mut field = Self {
             pages: vec![NONE; ground.len().div_ceil(PAGE)],
             values: Vec::new(),
@@ -42,6 +61,7 @@ impl Field {
             turn: 0,
             queued: 0,
             forward,
+            leaps,
         };
         for (cell, value) in seeds {
             field.put(*cell, *value, ground.size());
@@ -154,15 +174,43 @@ impl Field {
                         self.put(to, through, size);
                     }
                 }
+                if !self.leaps {
+                    continue;
+                }
+                let forward = self.forward;
+                let mut reach = |to: u32, far: f32| {
+                    let through = value + far;
+                    if through + 1e-4 < self.value(to) {
+                        self.put(to, through, size);
+                    }
+                };
+                if forward {
+                    (ground.leaps_from(cell)).for_each(|(_, leap)| reach(leap.to, leap.far));
+                } else {
+                    (ground.leaps_to(cell)).for_each(|leap| reach(leap.from, leap.far));
+                }
             }
             self.queue[slot] = cells;
         }
         over
     }
 
-    /// The step from a cell that leads down the field the most.
-    pub fn down(&self, cell: u32, ground: &Ground, passages: &Passages) -> Option<u32> {
+    /// The step from a cell that leads down the field the most, or the leap
+    /// that does.
+    pub fn down(&self, cell: u32, ground: &Ground, passages: &Passages) -> Option<Down> {
         let here = self.value(cell);
+        if self.leaps {
+            let mut best = (here + 0.01, None);
+            for (index, leap) in ground.leaps_from(cell) {
+                let through = self.value(leap.to) + leap.far;
+                if through < best.0 {
+                    best = (through, Some(Down::Leap(index)));
+                }
+            }
+            if best.1.is_some() {
+                return best.1;
+            }
+        }
         let mut best = (here, NONE);
         for way in 0..8 {
             let to = ground.step(cell, way);
@@ -183,7 +231,7 @@ impl Field {
                 best = (through, to);
             }
         }
-        (best.1 != NONE).then_some(best.1)
+        (best.1 != NONE).then_some(Down::Step(best.1))
     }
 }
 
@@ -200,9 +248,15 @@ const DREAD: f32 = 6.0;
 
 impl Flight {
     /// Safe is who the danger has `distance` metres to.
-    pub fn new(ground: &Ground, passages: &Passages, from: u32, distance: f32) -> Self {
+    pub fn new(
+        ground: &Ground,
+        passages: &Passages,
+        from: u32,
+        distance: f32,
+        leaps: bool,
+    ) -> Self {
         let reach = distance + 4.0 * ground.size();
-        let mut danger = Field::new(ground, &[(from, 0.0)], true);
+        let mut danger = Field::with_dread(ground, &[(from, 0.0)], true, leaps, 0.0);
         danger.grow(ground, passages, &[], reach, usize::MAX);
         let mut seeds = Vec::new();
         for (page, at) in danger.pages.iter().enumerate() {
@@ -218,7 +272,7 @@ impl Flight {
                 }
             }
         }
-        let mut away = Field::with_dread(ground, &seeds, false, DREAD);
+        let mut away = Field::with_dread(ground, &seeds, false, leaps, DREAD);
         away.grow_by(
             ground,
             passages,
@@ -246,7 +300,7 @@ impl Flight {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ground::plans::{drawn, plan};
+    use crate::ground::plans::{drawn, leaping, plan};
 
     #[test]
     fn a_field_grows_only_as_far_as_asked_and_goes_on_from_there() {
@@ -282,7 +336,7 @@ mod tests {
         let mut field = Field::new(&ground, &[(cell(3.75, 0.75), 0.0)], false);
         field.grow(&ground, &passages, &[], f32::INFINITY, usize::MAX);
         let mut at = cell(0.25, 0.75);
-        while let Some(next) = field.down(at, &ground, &passages) {
+        while let Some(Down::Step(next)) = field.down(at, &ground, &passages) {
             at = next;
             assert_eq!(ground.cost(at), 1.0);
         }
@@ -295,14 +349,49 @@ mod tests {
         let ground = plan(0.5, 60, 60, |x, z| x == 20 && z != 12);
         let passages = Passages::none(&ground);
         let cell = |x: f32, z: f32| ground.nearest([x, 0.0, z], 0.0, 1.0).unwrap();
-        let flight = Flight::new(&ground, &passages, cell(2.0, 20.0), 20.0);
+        let flight = Flight::new(&ground, &passages, cell(2.0, 20.0), 20.0, false);
         let mut at = cell(5.0, 12.0);
         for _ in 0..200 {
             match flight.away().down(at, &ground, &passages) {
-                Some(next) => at = next,
-                None => break,
+                Some(Down::Step(next)) => at = next,
+                _ => break,
             }
         }
         assert!(ground.middle(at)[0] > 10.0, "{:?}", ground.middle(at));
+    }
+
+    #[test]
+    fn who_drops_takes_the_ledge_and_others_the_stairs() {
+        // A terrace four levels up, with stairs at its far end.
+        let ground = leaping(
+            drawn(
+                0.5,
+                &["4444444444", "44444444#3", "########02", "0000000001"],
+            ),
+            2,
+            false,
+        );
+        let passages = Passages::none(&ground);
+        let cell = |x: f32, z: f32| ground.nearest([x, 0.0, z], 0.0, 9.0).unwrap();
+        let (top, under) = (cell(0.25, 0.75), cell(0.25, 1.75));
+        let far = |to: u32, from: u32, leaps: bool| {
+            let mut field = Field::new(&ground, &[(to, 0.0)], leaps);
+            field.grow(&ground, &passages, &[], f32::INFINITY, usize::MAX);
+            (field.at(from, &ground).unwrap(), field)
+        };
+        let (round, field) = far(under, top, false);
+        assert!(round > 9.0, "{round}");
+        assert!(matches!(
+            field.down(top, &ground, &passages),
+            Some(Down::Step(_))
+        ));
+        let (over, field) = far(under, top, true);
+        assert_eq!(over, 4.0);
+        let Some(Down::Leap(leap)) = field.down(top, &ground, &passages) else {
+            panic!("no leap");
+        };
+        assert_eq!(ground.leap(leap).to, under);
+        // Nobody drops upwards.
+        assert_eq!(far(top, under, true).0, far(top, under, false).0);
     }
 }

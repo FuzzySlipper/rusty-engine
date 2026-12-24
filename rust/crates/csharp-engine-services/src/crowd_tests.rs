@@ -294,3 +294,159 @@ fn everybody_walks_on_when_the_world_origin_moves() {
     let there = place.run(16.0)[1];
     assert!((there.position.x + 80.0).abs() < 0.8, "{there:?}");
 }
+
+#[test]
+fn who_leaps_drops_off_a_ledge_and_a_steered_one_is_told_to() {
+    let mut place = Place::new();
+    // Floor half a metre high, two metres to x = 6, and no stairs.
+    let mut config = std::mem::MaybeUninit::<NativeCollisionNavigationConfig>::uninit();
+    place.call(|place, api| {
+        let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+        let mut face = |corners: [[f32; 3]; 4]| {
+            let first = vertices.len() as u32;
+            vertices.extend(corners.map(|[x, y, z]| NativeVec3 { x, y, z }));
+            triangles.extend([[0, 1, 2], [0, 2, 3]].map(|[a, b, c]| NativeTriangle {
+                a: first + a,
+                b: first + b,
+                c: first + c,
+            }));
+        };
+        let floor = |y: f32, from: f32, to: f32| {
+            [[from, y, 0.0], [from, y, 6.0], [to, y, 6.0], [to, y, 0.0]]
+        };
+        face(floor(2.0, 0.0, 6.0));
+        face(floor(0.5, 6.0, 12.0));
+        face([
+            [6.0, 0.5, 0.0],
+            [6.0, 2.0, 0.0],
+            [6.0, 2.0, 6.0],
+            [6.0, 0.5, 6.0],
+        ]);
+        let asset = NativeStaticMeshAsset {
+            id: 1,
+            mesh_resource: unsafe { std::mem::zeroed() },
+            first_vertex: 0,
+            vertex_count: vertices.len() as u32,
+            first_triangle: 0,
+            triangle_count: triangles.len() as u32,
+        };
+        let one = NativeVec3 {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        };
+        let instance = NativeStaticMeshInstance {
+            id: 1,
+            asset: 1,
+            transform: NativeTransform {
+                translation: NativeVec3::default(),
+                rotation: NativeQuat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 1.0,
+                },
+                scale: one,
+            },
+        };
+        let request = NativeCollisionReplaceRequest {
+            session: place.session,
+            assets: &asset,
+            assets_len: 1,
+            vertices: vertices.as_ptr(),
+            vertices_len: vertices.len(),
+            triangles: triangles.as_ptr(),
+            triangles_len: triangles.len(),
+            instances: &instance,
+            instances_len: 1,
+        };
+        let mut receipt = NativeCollisionReplaceReceipt::default();
+        ask!(api.spatial, replace_collision, &request, &mut receipt);
+        let context = api.spatial.context;
+        let default = api.spatial.default_collision_navigation_config;
+        assert_eq!(unsafe { default(context, config.as_mut_ptr()) }, ABI_OK);
+    });
+    let config = NativeCollisionNavigationConfig {
+        grid_id: 2,
+        cell_size: 0.25,
+        maximum_drop: 1.6,
+        vertical_search_cells: 7,
+        diagonal_neighbors: true,
+        ..unsafe { config.assume_init() }
+    };
+    place.call(|place, api| {
+        let request = NativeCollisionNavigationReplaceRequest {
+            session: place.session,
+            world_min: at(0.0, 0.0),
+            world_max: NativeVec3 {
+                x: 12.0,
+                y: 5.0,
+                z: 6.0,
+            },
+            config,
+            deferred: false,
+        };
+        let mut receipt = NativeCollisionNavigationReplaceReceipt::default();
+        ask!(
+            api.spatial,
+            replace_collision_navigation,
+            &request,
+            &mut receipt
+        );
+    });
+    let up = |id: u64, z: f32, leaps: bool| {
+        let mut body = NativeCrowdBody {
+            grid_id: 2,
+            leaps,
+            ..body(id, 3.0, z)
+        };
+        body.position.y = 2.0;
+        body
+    };
+    let steered = NativeCrowdBody {
+        mover: NativeCrowdMover::Steered,
+        ..up(3, 5.0, true)
+    };
+    let mut goals = [go(1, 10.0, 1.0), go(2, 10.0, 3.0), go(3, 10.0, 5.0)];
+    goals.iter_mut().for_each(|goal| goal.point.y = 0.5);
+    place.set(&[up(1, 1.0, true), up(2, 3.0, false), steered], &goals);
+    let (mut falls, mut told) = (0.0f32, None);
+    for _ in 0..60 * 12 {
+        let all = place.run(1.0 / 60.0);
+        falls = falls.min(all[0].velocity.y);
+        assert_eq!(all[1].state, NativeCrowdState::NoWay);
+        let steered = all[2];
+        if steered.state == NativeCrowdState::Leaps {
+            told.get_or_insert(steered);
+            continue;
+        }
+        // Its own controller takes it along the floor.
+        if told.is_none() {
+            let step = |at: f32, velocity: f32| at + velocity / 60.0;
+            let to = NativeCrowdPlace {
+                id: 3,
+                position: NativeVec3 {
+                    x: step(steered.position.x, steered.velocity.x),
+                    y: 2.0,
+                    z: step(steered.position.z, steered.velocity.z),
+                },
+                velocity: steered.velocity,
+                yaw_radians: 0.0,
+            };
+            place.call(|place, api| {
+                let request = NativeCrowdPlacesRequest {
+                    crowd: place.crowd,
+                    places: &to,
+                    places_len: 1,
+                };
+                ask!(api.crowd, place, &request);
+            });
+        }
+    }
+    let all = place.read();
+    assert_eq!(all[0].state, NativeCrowdState::Stands, "{:?}", all[0]);
+    assert!((all[0].position.y - 0.5).abs() < 0.01, "{:?}", all[0]);
+    assert!(falls < -4.0, "{falls}");
+    let told = told.expect("told to drop");
+    assert!(told.position.x > 5.5 && told.velocity.x > 0.5, "{told:?}");
+}

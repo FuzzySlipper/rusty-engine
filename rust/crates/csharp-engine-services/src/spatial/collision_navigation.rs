@@ -724,12 +724,6 @@ pub(super) fn derive_collision_navigation(
             None => &[],
         }
     };
-    let support = |cell: VoxelCoord| {
-        supports_of((cell.x, cell.z))
-            .iter()
-            .find(|support| support.cell == cell)
-            .copied()
-    };
     // An edge depends on the columns it joins, and one that reaches further
     // also on the columns it crosses, so a changed column changes the edges of
     // every support that far from it.
@@ -750,14 +744,8 @@ pub(super) fn derive_collision_navigation(
         .filter(|&&column| bounds.contains(column))
         .flat_map(|&column| supports_of(column).iter().copied())
         .collect();
-    let reach = i64::from(policy.reach_cells());
-    let near_level = |column: Column, level: i64| {
-        supports_of(column)
-            .iter()
-            .any(|support| (support.cell.y - level).abs() <= reach)
-    };
     let Some(targets) = in_parallel(&sources, lane, |&from| {
-        derive_edges(scene, grid, &policy, &support, &near_level, from)
+        derive_edges(scene, grid, &policy, &supports_of, from)
     }) else {
         return Ok(None);
     };
@@ -1194,12 +1182,11 @@ fn placement(
 /// whose columns have no support within the vertical reach of the start. Drops
 /// and ledge jumps reach across such columns too, as far as the body has to
 /// stand from the ledge's side. Also how many edges were tested.
-fn derive_edges(
+fn derive_edges<'a>(
     scene: &VoxelCollisionScene,
     grid: VoxelGridSpec,
     policy: &CollisionNavigationPolicy,
-    support: &(dyn Fn(VoxelCoord) -> Option<Support> + Sync),
-    near_level: &(dyn Fn(Column, i64) -> bool + Sync),
+    supports_of: &(dyn Fn(Column) -> &'a [Support] + Sync),
     from_support: Support,
 ) -> Result<(Vec<EdgeTarget>, u64), CharacterControllerError> {
     let from = from_support.cell;
@@ -1210,58 +1197,59 @@ fn derive_edges(
         jump_outcome(scene, grid, policy, from_support, to)
             .map(|outcome| outcome == CharacterJumpOutcome::Traversable)
     };
-    for to in collision_navigation_neighbors(from, policy) {
-        let Some(to_support) = support(to) else {
-            continue;
-        };
-        tested += 1;
-        // Column sampling admits a support only where the standing capsule
-        // is clear, so the edge need not test either end again.
-        let outcome = character_edge_outcome_between_clear_supports(
+    // Column sampling admits a support only where the standing capsule is
+    // clear, so an edge need not test either end again.
+    let walk = |to: Support, tested: &mut u64| {
+        *tested += 1;
+        character_edge_outcome_between_clear_supports(
             scene,
             &policy.character,
             from_support.position(grid),
-            to_support.position(grid),
+            to.position(grid),
             policy.maximum_drop,
-        )?;
-        match outcome {
-            CharacterEdgeOutcome::Traversable => targets.push(EdgeTarget { to, jump: false }),
-            CharacterEdgeOutcome::RiseOverStep
-                if policy.jump.ledges && jump(to_support, &mut tested)? =>
-            {
-                targets.push(EdgeTarget { to, jump: true });
-            }
-            _ => {}
-        }
-    }
+        )
+    };
     let reach = i64::from(policy.reach_cells());
+    // Few supports lie over one another, so a column's are all looked at.
+    let near = |column: Column| {
+        let within = move |support: &&Support| (support.cell.y - from.y).abs() <= reach;
+        supports_of(column).iter().filter(within).copied()
+    };
     let step = f64::from(policy.character.surface.maximum_step_height);
     for (dx, dz) in planar_nav_offsets(policy.diagonal) {
+        for to in near((from.x + dx, from.z + dz)) {
+            let jumps = match walk(to, &mut tested)? {
+                CharacterEdgeOutcome::Traversable => false,
+                CharacterEdgeOutcome::RiseOverStep
+                    if policy.jump.ledges && jump(to, &mut tested)? =>
+                {
+                    true
+                }
+                _ => continue,
+            };
+            targets.push(EdgeTarget {
+                to: to.cell,
+                jump: jumps,
+            });
+        }
         for distance in 2..=policy.edge_cells() {
             let crossed = (from.x + dx * (distance - 1), from.z + dz * (distance - 1));
-            if near_level(crossed, from.y) {
+            if near(crossed).next().is_some() {
                 break;
             }
-            for dy in -reach..=reach {
-                let to =
-                    VoxelCoord::new(from.x + dx * distance, from.y + dy, from.z + dz * distance);
-                let Some(to_support) = support(to) else {
-                    continue;
-                };
-                let rise = to_support.height - from_support.height;
+            for to in near((from.x + dx * distance, from.z + dz * distance)) {
+                let rise = to.height - from_support.height;
                 let by_ledge = distance <= policy.ledge_cells();
-                if by_ledge && rise < -step {
-                    tested += 1;
-                    let outcome = edge_outcome(scene, grid, policy, from_support, to_support)?;
-                    if outcome == CharacterEdgeOutcome::Traversable {
-                        targets.push(EdgeTarget { to, jump: false });
-                        continue;
-                    }
-                }
                 let across_gap = distance <= i64::from(policy.jump.gap_cells) + 1;
                 let up_ledge = by_ledge && policy.jump.ledges && rise > step;
-                if (across_gap || up_ledge) && jump(to_support, &mut tested)? {
-                    targets.push(EdgeTarget { to, jump: true });
+                let drops = by_ledge
+                    && rise < -step
+                    && walk(to, &mut tested)? == CharacterEdgeOutcome::Traversable;
+                if drops || (across_gap || up_ledge) && jump(to, &mut tested)? {
+                    targets.push(EdgeTarget {
+                        to: to.cell,
+                        jump: !drops,
+                    });
                 }
             }
         }

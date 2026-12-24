@@ -1,7 +1,7 @@
 //! Everybody who walks, stepped together.
 
-use crate::field::{Field, Flight};
-use crate::ground::{Ground, NONE};
+use crate::field::{Down, Field, Flight};
+use crate::ground::{Air, Ground, Leap, NONE};
 use crate::near::Squares;
 use crate::passage::Passages;
 use crate::steer::{self, Near};
@@ -56,6 +56,8 @@ pub enum Mover {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Body {
     pub radius: f32,
+    /// Metres from its front to its back; up to twice the radius it is round.
+    pub length: f32,
     pub height: f32,
     /// Metres a second it walks when nothing hinders it.
     pub speed: f32,
@@ -65,18 +67,29 @@ pub struct Body {
     pub room: f32,
     /// The ground it walks on: by it, which doors it may pass.
     pub ground: u64,
+    /// Whether it takes the ground's drops and jumps.
+    pub leaps: bool,
     pub mover: Mover,
+}
+
+impl Body {
+    /// Metres from its middle to the middle of either end.
+    fn half(&self) -> f32 {
+        (self.length * 0.5 - self.radius).max(0.0)
+    }
 }
 
 impl Default for Body {
     fn default() -> Self {
         Self {
             radius: 0.3,
+            length: 0.0,
             height: 1.8,
             speed: 1.4,
             weight: 1.0,
             room: 0.2,
             ground: 0,
+            leaps: false,
             mover: Mover::Crowd,
         }
     }
@@ -115,6 +128,66 @@ pub enum State {
     Waits,
     /// No way leads there. It stays where it is.
     NoWay,
+    /// Drops or jumps, and is in the air.
+    Leaps,
+}
+
+/// One in the air.
+#[derive(Debug, Clone, Copy)]
+struct Flies {
+    from: [f32; 3],
+    to: [f32; 3],
+    time: f32,
+    takes: f32,
+    /// Metres a second up at first, and lost each second.
+    up: f32,
+    gravity: f32,
+    /// The part of its time it rises before it goes across, so as to come
+    /// over a ledge.
+    late: f32,
+}
+
+impl Flies {
+    fn new(from: [f32; 3], to: [f32; 3], leap: &Leap, air: Air, speed: f32) -> Self {
+        let rise = to[1] - from[1];
+        let gravity = air.gravity.max(1.0);
+        let takes = if leap.jump {
+            let falls = (air.jump * air.jump - 2.0 * gravity * rise).max(0.0).sqrt();
+            (air.jump + falls) / gravity
+        } else {
+            let across = apart(flat(from), flat(to));
+            ((-rise).max(0.0) * 2.0 / gravity)
+                .sqrt()
+                .max(across / (speed.max(1.0) * 1.6))
+        }
+        .max(0.1);
+        Self {
+            from,
+            to,
+            time: 0.0,
+            takes,
+            up: rise / takes + gravity * takes * 0.5,
+            gravity,
+            late: if rise > 0.0 { 0.3 } else { 0.0 },
+        }
+    }
+
+    fn at(&self) -> [f32; 3] {
+        let across = ((self.time / self.takes - self.late) / (1.0 - self.late)).clamp(0.0, 1.0);
+        let [x, z] = mix(flat(self.from), flat(self.to), across);
+        let up = (self.up - self.gravity * self.time * 0.5) * self.time;
+        [x, self.from[1] + up, z]
+    }
+
+    /// Metres a second across.
+    fn velocity(&self) -> [f32; 2] {
+        let across = self.takes * (1.0 - self.late);
+        [0, 2].map(|axis| (self.to[axis] - self.from[axis]) / across)
+    }
+
+    fn rise(&self) -> f32 {
+        self.up - self.gravity * self.time
+    }
 }
 
 /// Points a leader came by, a step apart, the newest last.
@@ -232,6 +305,7 @@ struct Walker {
     fresh: bool,
     in_ranks: bool,
     trail: Option<Box<Trail>>,
+    flies: Option<Flies>,
 }
 
 /// What reading a walker gives.
@@ -242,6 +316,8 @@ pub struct Reading {
     /// Metres a second along x and z: how it went, or for one that is steered
     /// how it wants to go.
     pub velocity: [f32; 2],
+    /// Metres a second up, in the air.
+    pub rise: f32,
     pub yaw: f32,
     pub state: State,
     /// Seconds others have kept it from getting on.
@@ -269,6 +345,7 @@ pub struct Tally {
     pub walking: u32,
     pub waiting: u32,
     pub no_way: u32,
+    pub leaping: u32,
     /// Those who thought in the last step.
     pub thought: u32,
     pub fields: u32,
@@ -281,6 +358,8 @@ struct Shared {
     id: u32,
     ground: u64,
     goal: u32,
+    /// For those who take drops and jumps.
+    leaps: bool,
     field: Field,
     /// Its successor, while the ground or the queues have changed.
     next: Option<Field>,
@@ -298,6 +377,7 @@ enum Key {
 struct Escape {
     key: Key,
     ground: u64,
+    leaps: bool,
     from: u32,
     reach: f32,
     flight: Flight,
@@ -364,6 +444,8 @@ struct Thought {
     far: f32,
     inside: bool,
     in_ranks: bool,
+    /// The leap its way goes on with from here.
+    leap: Option<u32>,
     ask: Ask,
 }
 
@@ -373,6 +455,8 @@ struct Stand {
     y: f32,
     cell: u32,
     radius: f32,
+    /// From its middle to the middle of its front end.
+    half: [f32; 2],
     weight: f32,
     /// Nobody pushes it here.
     fixed: bool,
@@ -391,6 +475,10 @@ pub struct Crowd {
     clock: u64,
     focus: Focus,
     squares: Squares,
+    /// Those longer than wide, and who of them stands where.
+    long: Vec<u32>,
+    longest: f32,
+    long_squares: Squares,
     thoughts: Vec<Thought>,
     stands: Vec<Stand>,
     moved: Vec<Stand>,
@@ -400,6 +488,52 @@ pub struct Crowd {
 
 fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn point(at: [f32; 2], half: [f32; 2], share: f32) -> [f32; 2] {
+    [at[0] + half[0] * share, at[1] + half[1] * share]
+}
+
+/// How far along itself, from its back at −1 to its front at 1, a long body is
+/// nearest to a point.
+fn along(at: [f32; 2], half: [f32; 2], to: [f32; 2]) -> f32 {
+    let long = dot(half, half);
+    if long < 1e-6 {
+        return 0.0;
+    }
+    (dot([to[0] - at[0], to[1] - at[1]], half) / long).clamp(-1.0, 1.0)
+}
+
+/// Where two bodies are nearest to one another, along their middles.
+fn between(a: ([f32; 2], [f32; 2]), b: ([f32; 2], [f32; 2])) -> ([f32; 2], [f32; 2]) {
+    if a.1 == [0.0; 2] && b.1 == [0.0; 2] {
+        return (a.0, b.0);
+    }
+    // Two lines are nearest at an end of one of them, or cross.
+    let mut best = (f32::INFINITY, (a.0, b.0));
+    let mut meet = |on: [f32; 2], under: [f32; 2]| {
+        let far = apart(on, under);
+        if far < best.0 {
+            best = (far, (on, under));
+        }
+    };
+    for end in [-1.0, 1.0] {
+        let on = point(a.0, a.1, end);
+        meet(on, point(b.0, b.1, along(b.0, b.1, on)));
+        let under = point(b.0, b.1, end);
+        meet(point(a.0, a.1, along(a.0, a.1, under)), under);
+    }
+    let cross = a.1[0] * b.1[1] - a.1[1] * b.1[0];
+    if cross.abs() > 1e-6 {
+        let off = [b.0[0] - a.0[0], b.0[1] - a.0[1]];
+        let share = (off[0] * b.1[1] - off[1] * b.1[0]) / cross;
+        let other = (off[0] * a.1[1] - off[1] * a.1[0]) / cross;
+        if share.abs() < 1.0 && other.abs() < 1.0 {
+            let on = point(a.0, a.1, share);
+            meet(on, on);
+        }
+    }
+    best.1
 }
 
 fn mix(a: [f32; 2], b: [f32; 2], share: f32) -> [f32; 2] {
@@ -468,6 +602,13 @@ const LONGEST_STEP: f32 = 1.0 / 20.0;
 /// Metres a second that one who has fallen behind his place adds.
 const CATCH_UP: f32 = 1.4;
 const GAINS: f32 = 8.0;
+/// How much more those give way who are further from a door than who they
+/// touch.
+const PRESS: f32 = 0.7;
+/// Seconds one waits above for the place where it lands to be free.
+const LETS_LAND: f32 = 2.0;
+/// The most round pieces a long body is gone round as.
+const PIECES: usize = 5;
 
 impl Crowd {
     pub fn new() -> Self {
@@ -584,6 +725,10 @@ impl Crowd {
             if let Some((_, from)) = &mut walker.leaves {
                 *from = [from[0] + by[0], from[1] + by[2]];
             }
+            if let Some(flies) = &mut walker.flies {
+                flies.from = moved(flies.from);
+                flies.to = moved(flies.to);
+            }
         }
         for point in &mut self.focus.points {
             *point = moved(*point);
@@ -594,9 +739,9 @@ impl Crowd {
     pub fn set(&mut self, id: u64, body: Body, at: [f32; 3], yaw: f32) {
         match self.find(id) {
             Ok(index) => {
-                let ground = self.walkers[index].body.ground;
+                let was = self.walkers[index].body;
                 self.walkers[index].body = body;
-                if ground != body.ground {
+                if (was.ground, was.leaps) != (body.ground, body.leaps) {
                     self.locate(index);
                     self.walkers[index].field = NONE;
                     self.walkers[index].fresh = true;
@@ -632,6 +777,7 @@ impl Crowd {
                         fresh: true,
                         in_ranks: false,
                         trail: None,
+                        flies: None,
                     },
                 );
                 self.locate(index);
@@ -664,6 +810,7 @@ impl Crowd {
             walker.leaves = None;
             walker.held = 0.0;
             walker.fresh = true;
+            walker.flies = None;
         }
         self.locate(index);
     }
@@ -697,7 +844,7 @@ impl Crowd {
             let ground = &floor.ground;
             ground.nearest(walker.at, 3.0, walker.body.height.max(1.0))
         });
-        let moves = walker.body.mover == Mover::Crowd;
+        let moves = walker.body.mover == Mover::Crowd && walker.flies.is_none();
         let floor = self.floor(walker.body.ground);
         let at = match (cell, floor) {
             (Some(cell), Some(floor)) if moves => {
@@ -729,8 +876,13 @@ impl Crowd {
             } else {
                 walker.velocity
             },
+            rise: walker.flies.map_or(0.0, |flies| flies.rise()),
             yaw: walker.yaw,
-            state: walker.state,
+            state: if walker.flies.is_some() {
+                State::Leaps
+            } else {
+                walker.state
+            },
             held: walker.held,
             left: walker.left,
             sideways: walker.slim,
@@ -739,14 +891,19 @@ impl Crowd {
 
     pub fn tally(&self) -> Tally {
         let of = |state: State| {
-            let among = self.walkers.iter().filter(|walker| walker.state == state);
-            among.count() as u32
+            let on_foot = self.walkers.iter().filter(|walker| walker.flies.is_none());
+            on_foot.filter(|walker| walker.state == state).count() as u32
         };
         Tally {
             walkers: self.walkers.len() as u32,
             walking: of(State::Walks),
             waiting: of(State::Waits),
             no_way: of(State::NoWay),
+            leaping: self
+                .walkers
+                .iter()
+                .filter(|walker| walker.flies.is_some())
+                .count() as u32,
             thought: self.thoughts.iter().filter(|thought| thought.new).count() as u32,
             fields: self.fields.len() as u32,
             passages: self
@@ -775,6 +932,17 @@ impl Crowd {
         let walkers = &self.walkers;
         self.squares
             .sort(walkers.iter().map(|walker| flat(walker.at)));
+        self.long.clear();
+        self.longest = 0.0;
+        for (index, walker) in walkers.iter().enumerate() {
+            let half = walker.body.half();
+            if half > 0.0 {
+                self.long.push(index as u32);
+                self.longest = self.longest.max(half);
+            }
+        }
+        let long = self.long.iter().map(|index| &walkers[*index as usize]);
+        self.long_squares.sort(long.map(|walker| flat(walker.at)));
         let mut thoughts = std::mem::take(&mut self.thoughts);
         thoughts.clear();
         thoughts.extend(walkers.iter().map(Thought::last));
@@ -790,9 +958,61 @@ impl Crowd {
             }
         }
         self.grow(&thoughts, threads);
+        self.leap(&thoughts);
         self.thoughts = thoughts;
         self.go(dt, threads);
         self.turns(dt);
+    }
+
+    /// Lets those go who are to drop or jump, one after the other where they
+    /// land in one place.
+    fn leap(&mut self, thoughts: &[Thought]) {
+        let mut landing: Option<Vec<([f32; 3], f32)>> = None;
+        for (index, thought) in thoughts.iter().enumerate() {
+            let Some(leap) = thought.leap.filter(|_| thought.new) else {
+                continue;
+            };
+            let walker = &self.walkers[index];
+            let Some(floor) = self.floor(walker.body.ground) else {
+                continue;
+            };
+            let landing = landing.get_or_insert_with(|| {
+                let flying = |walker: &Walker| Some((walker.flies?.to, walker.body.radius));
+                self.walkers.iter().filter_map(flying).collect()
+            });
+            let (ground, air) = (&floor.ground, floor.ground.air());
+            let leap = ground.leap(leap);
+            let (from, to) = (ground.middle(leap.from), ground.middle(leap.to));
+            let point = [0, 2].map(|axis| to[axis] + walker.at[axis] - from[axis]);
+            let point = ground.within(leap.to, point);
+            let to = [point[0], ground.floor(leap.to, point), point[1]];
+            let radius = walker.body.radius;
+            if self.every(walker) < 8 && walker.held < LETS_LAND {
+                let on = |at: [f32; 3], other: f32| {
+                    apart(flat(at), point) < (radius + other) * 0.8 && (at[1] - to[1]).abs() < 1.0
+                };
+                let mut taken = landing.iter().any(|(at, other)| on(*at, *other));
+                self.squares.around(point, radius + 1.0, |who| {
+                    let other = &self.walkers[who as usize];
+                    taken |= who as usize != index
+                        && other.flies.is_none()
+                        && on(other.at, other.body.radius);
+                });
+                if taken {
+                    continue;
+                }
+            }
+            landing.push((to, radius));
+            let flies = Flies::new(walker.at, to, &leap, air, walker.body.speed);
+            let walker = &mut self.walkers[index];
+            walker.flies = Some(flies);
+            walker.velocity = flies.velocity();
+            walker.wanted = walker.velocity;
+            walker.held = 0.0;
+            walker.pass = None;
+            walker.leaves = None;
+            walker.inside = false;
+        }
     }
 
     /// Keeps the trails of those who are followed.
@@ -842,6 +1062,7 @@ impl Crowd {
     fn thinks(&self, index: usize) -> bool {
         let walker = &self.walkers[index];
         walker.body.mover != Mover::Product
+            && walker.flies.is_none()
             && (walker.fresh || (self.clock + index as u64).is_multiple_of(self.every(walker)))
     }
 
@@ -851,6 +1072,7 @@ impl Crowd {
         thought.wanted = [0.0; 2];
         thought.face = None;
         thought.in_ranks = false;
+        thought.leap = None;
         let Some(floor) = self.floor(walker.body.ground) else {
             thought.state = State::NoWay;
             return thought;
@@ -935,7 +1157,7 @@ impl Crowd {
                 self.flee(floor, walker, from, distance, &mut thought);
             }
         }
-        if self.every(walker) < 8 {
+        if self.every(walker) < 8 && thought.leap.is_none() {
             self.go_round(floor, index, top, &mut thought);
         }
         thought
@@ -1006,7 +1228,8 @@ impl Crowd {
             thought.state = State::NoWay;
             return;
         };
-        if !ground.joined(walker.cell, goal) {
+        let leaps = walker.body.leaps;
+        if !ground.joined(walker.cell, goal, leaps) {
             thought.state = State::NoWay;
             return;
         }
@@ -1032,7 +1255,8 @@ impl Crowd {
             let fits = |shared: &&Shared| {
                 let middle = flat(ground.middle(shared.goal));
                 shared.ground == floor.id
-                    && ground.joined(shared.goal, goal)
+                    && shared.leaps == leaps
+                    && ground.joined(shared.goal, goal, false)
                     && apart(middle, end) <= (far * 0.2).max(ground.size() * 0.75)
             };
             let own = self.field(thought.field);
@@ -1064,6 +1288,9 @@ impl Crowd {
             }
             thought.left = left;
             door = self.descend(floor, walker, &shared.field, thought);
+            if thought.leap.is_some() {
+                return;
+            }
         }
         thought.wanted = [thought.ahead[0] * speed, thought.ahead[1] * speed];
         self.pass(floor, walker, door, speed, thought);
@@ -1090,8 +1317,18 @@ impl Crowd {
         let mut cells = [NONE; STRETCH];
         let (mut count, mut cell) = (0, walker.cell);
         while count < STRETCH {
-            let Some(next) = field.down(cell, ground, passages) else {
-                break;
+            let next = match field.down(cell, ground, passages) {
+                Some(Down::Step(next)) => next,
+                Some(Down::Leap(leap)) if count == 0 => {
+                    let to = flat(ground.middle(ground.leap(leap).to));
+                    if let Some((way, _)) = unit([to[0] - at[0], to[1] - at[1]]) {
+                        thought.ahead = way;
+                    }
+                    thought.leap = Some(leap);
+                    return door;
+                }
+                // It walks there first.
+                Some(Down::Leap(_)) | None => break,
             };
             door.meet(ground, passages, next, at);
             cells[count] = next;
@@ -1271,7 +1508,10 @@ impl Crowd {
         let key = key.unwrap_or(Key::Cell(cell));
         let reach = distance + 2.0;
         let escape = self.escapes.iter().find(|escape| {
-            escape.ground == floor.id && escape.key == key && escape.reach >= reach * 0.99
+            escape.ground == floor.id
+                && escape.leaps == walker.body.leaps
+                && escape.key == key
+                && escape.reach >= reach * 0.99
         });
         let moved = escape.is_none_or(|escape| {
             apart(flat(ground.middle(escape.from)), flat(ground.middle(cell))) > 1.0
@@ -1290,6 +1530,9 @@ impl Crowd {
                 }
                 thought.left = safe - danger;
                 door = self.descend(floor, walker, escape.flight.away(), thought);
+                if thought.leap.is_some() {
+                    return;
+                }
                 if thought.ahead == [0.0; 2] {
                     // Cornered.
                     thought.state = State::NoWay;
@@ -1313,22 +1556,37 @@ impl Crowd {
         let walker = &self.walkers[index];
         let at = flat(walker.at);
         let still = thought.wanted == [0.0; 2];
+        let half = walker.half();
         let mut near = [(f32::INFINITY, 0u32); HEEDED];
-        self.squares.around(at, SIGHT, |who| {
+        let mut see = |who: u32, long: bool| {
             let other = &self.walkers[who as usize];
             if who as usize == index
+                || other.flies.is_some()
+                || (other.body.half() > 0.0) != long
                 || (other.at[1] - walker.at[1]).abs() > walker.body.height.max(1.0)
             {
                 return;
             }
-            let gap = apart(at, flat(other.at)) - other.body.radius;
+            let (me, them) = if long || half != [0.0; 2] {
+                between((at, half), (flat(other.at), other.half()))
+            } else {
+                (at, flat(other.at))
+            };
+            let gap = apart(me, them) - other.body.radius;
             if gap < SIGHT && gap < near[HEEDED - 1].0 {
                 let place = near.partition_point(|have| (have.0, have.1) < (gap, who));
                 near[place..].rotate_right(1);
                 near[place] = (gap, who);
             }
-        });
-        let mut heeded = [Near::default(); HEEDED];
+        };
+        let own = walker.body.half();
+        (self.squares).around(at, SIGHT + own, |who| see(who, false));
+        if !self.long.is_empty() {
+            let reach = SIGHT + own + self.longest;
+            let long = |who: u32| see(self.long[who as usize], true);
+            self.long_squares.around(at, reach, long);
+        }
+        let mut heeded = [Near::default(); steer::HEEDS];
         let mut count = 0;
         let me = walker.body.radius * (1.0 - SIDEWAYS * walker.slim);
         let mut aside = [0.0f32; 2];
@@ -1369,7 +1627,9 @@ impl Crowd {
                     ];
                 }
             }
-            let away = [other.at[0] - at[0], other.at[2] - at[1]];
+            let them = (flat(other.at), other.half());
+            let (on, under) = between((at, half), them);
+            let away = [under[0] - on[0], under[1] - on[1]];
             let far = away[0].hypot(away[1]);
             let going = other.velocity[0].hypot(other.velocity[1]);
             if still && (going < 0.3 || dot(other.velocity, away) > 0.0) {
@@ -1409,13 +1669,37 @@ impl Crowd {
             };
             let touch = me + other.body.radius * (1.0 - SIDEWAYS * other.slim);
             let room = touch + walker.body.room * (1.0 - walker.slim);
-            heeded[count] = Near {
-                away,
-                velocity: other.velocity,
-                reach: room.min((far - 0.03).max(touch)),
-                share,
-            };
-            count += 1;
+            let reach = room.min((far - 0.03).max(touch));
+            if count < heeded.len() {
+                heeded[count] = Near {
+                    away,
+                    velocity: other.velocity,
+                    reach,
+                    share,
+                };
+                count += 1;
+            }
+            // The rest of a long one, in round pieces.
+            let long = other.body.half();
+            if long > 0.0 {
+                let pieces = (long * 2.0 / (other.body.radius * 1.5)).ceil();
+                let pieces = (pieces as usize + 1).min(PIECES);
+                for piece in 0..pieces {
+                    let share = piece as f32 / (pieces - 1).max(1) as f32 * 2.0 - 1.0;
+                    let middle = point(them.0, them.1, share);
+                    if apart(middle, under) < other.body.radius * 0.5 || count == heeded.len() {
+                        continue;
+                    }
+                    let on = point(at, half, along(at, half, middle));
+                    let away = [middle[0] - on[0], middle[1] - on[1]];
+                    heeded[count] = Near {
+                        away,
+                        reach: reach.min((away[0].hypot(away[1]) - 0.03).max(touch)),
+                        ..heeded[count - 1]
+                    };
+                    count += 1;
+                }
+            }
         }
         if aside != [0.0; 2] {
             thought.wanted = at_most(aside.map(|along| along * 1.5), walker.body.speed * 0.6);
@@ -1446,7 +1730,7 @@ impl Crowd {
     fn grow(&mut self, thoughts: &[Thought], threads: &dyn Threads) {
         let clock = self.clock;
         for (walker, thought) in self.walkers.iter().zip(thoughts) {
-            let ground = walker.body.ground;
+            let (ground, leaps) = (walker.body.ground, walker.body.leaps);
             let by_id = |shared: &Shared| shared.id;
             if let Ok(index) = self.fields.binary_search_by_key(&thought.field, by_id) {
                 self.fields[index].used = clock;
@@ -1459,10 +1743,9 @@ impl Crowd {
                     }
                 }
                 Ask::Field(goal) => {
-                    let had = self
-                        .fields
-                        .iter_mut()
-                        .find(|shared| shared.ground == ground && shared.goal == goal);
+                    let had = self.fields.iter_mut().find(|shared| {
+                        (shared.ground, shared.goal, shared.leaps) == (ground, goal, leaps)
+                    });
                     if let Some(shared) = had {
                         shared.wanted.push(walker.cell);
                         shared.used = clock;
@@ -1477,7 +1760,8 @@ impl Crowd {
                         id,
                         ground,
                         goal,
-                        field: Field::new(&floor.ground, &[(goal, 0.0)], false),
+                        leaps,
+                        field: Field::new(&floor.ground, &[(goal, 0.0)], leaps),
                         next: None,
                         stale: false,
                         used: clock,
@@ -1485,10 +1769,9 @@ impl Crowd {
                     });
                 }
                 Ask::Flight(key, from, reach) => {
-                    let had = self
-                        .escapes
-                        .iter_mut()
-                        .find(|escape| escape.ground == ground && escape.key == key);
+                    let had = self.escapes.iter_mut().find(|escape| {
+                        escape.ground == ground && escape.leaps == leaps && escape.key == key
+                    });
                     if let Some(escape) = had {
                         escape.used = clock;
                         if escape.from == from && escape.reach >= reach {
@@ -1497,7 +1780,7 @@ impl Crowd {
                         let reach = escape.reach.max(reach);
                         if let Some(floor) = self.floors.iter().find(|floor| floor.id == ground) {
                             escape.flight =
-                                Flight::new(&floor.ground, &floor.passages, from, reach);
+                                Flight::new(&floor.ground, &floor.passages, from, reach, leaps);
                             escape.from = from;
                             escape.reach = reach;
                         }
@@ -1506,9 +1789,10 @@ impl Crowd {
                         self.escapes.push(Escape {
                             key,
                             ground,
+                            leaps,
                             from,
                             reach,
-                            flight: Flight::new(&floor.ground, &floor.passages, from, reach),
+                            flight: Flight::new(&floor.ground, &floor.passages, from, reach, leaps),
                             used: clock,
                         });
                     }
@@ -1556,10 +1840,10 @@ impl Crowd {
             let (ground, passages) = (&*floor.ground, &floor.passages);
             if shared.stale {
                 let reach = shared.field.reach(ground);
-                let goal = shared.goal;
+                let (goal, leaps) = (shared.goal, shared.leaps);
                 let next = shared
                     .next
-                    .get_or_insert_with(|| Field::new(ground, &[(goal, 0.0)], false));
+                    .get_or_insert_with(|| Field::new(ground, &[(goal, 0.0)], leaps));
                 *over += next.grow(ground, passages, &[], reach, GROWTH);
                 if next.reach(ground) >= reach || next.done() {
                     shared.field = shared.next.take().expect("just grown");
@@ -1595,17 +1879,29 @@ impl Crowd {
                 y: walker.at[1],
                 cell: walker.cell,
                 radius: walker.body.radius * (1.0 - SIDEWAYS * walker.slim),
+                half: walker.half(),
                 weight: walker.body.weight.max(1e-3),
-                fixed: walker.body.mover != Mover::Crowd || walker.cell == NONE,
-                alone: self.every(walker) == 8,
+                fixed: walker.body.mover != Mover::Crowd
+                    || walker.cell == NONE
+                    || walker.flies.is_some(),
+                alone: walker.flies.is_some() || self.every(walker) == 8,
             };
             if stand.fixed {
                 return;
             }
+            // A long one turns before it goes.
+            let wanted = match unit(walker.wanted).filter(|_| stand.half != [0.0; 2]) {
+                Some((way, speed)) => {
+                    let ahead = heading(walker.yaw);
+                    let speed = speed * dot(ahead, way).max(0.0);
+                    ahead.map(|along| along * speed)
+                }
+                None => walker.wanted,
+            };
             let change = at_most(
                 [
-                    walker.wanted[0] - walker.velocity[0],
-                    walker.wanted[1] - walker.velocity[1],
+                    wanted[0] - walker.velocity[0],
+                    wanted[1] - walker.velocity[1],
                 ],
                 GAINS * dt,
             );
@@ -1620,6 +1916,8 @@ impl Crowd {
         });
         // Who may touch whom while they are parted.
         self.squares.sort(stands.iter().map(|stand| stand.at));
+        let long = self.long.iter().map(|index| stands[*index as usize].at);
+        self.long_squares.sort(long);
         let mut touching = std::mem::take(&mut self.touching);
         touching.clear();
         touching.resize(stands.len(), [NONE; TOUCHING]);
@@ -1629,9 +1927,19 @@ impl Crowd {
                 return;
             }
             let mut near = [(f32::INFINITY, NONE); TOUCHING];
-            self.squares.around(stand.at, stand.radius + 1.0, |who| {
+            let own = self.walkers[index].body.half();
+            let mut meet = |who: u32, long: bool| {
                 let other = &stands[who as usize];
-                let gap = apart(stand.at, other.at) - other.radius - stand.radius;
+                if long != (other.half != [0.0; 2]) {
+                    return;
+                }
+                let far = if long || own > 0.0 {
+                    let (on, under) = between((stand.at, stand.half), (other.at, other.half));
+                    apart(on, under)
+                } else {
+                    apart(stand.at, other.at)
+                };
+                let gap = far - other.radius - stand.radius;
                 if who as usize != index
                     && gap < 0.15
                     && !other.alone
@@ -1642,7 +1950,14 @@ impl Crowd {
                     near[place..].rotate_right(1);
                     near[place] = (gap, who);
                 }
-            });
+            };
+            let reach = stand.radius + own + 1.0;
+            (self.squares).around(stand.at, reach, |who| meet(who, false));
+            if !self.long.is_empty() {
+                let long = |who: u32| meet(self.long[who as usize], true);
+                let reach = reach + self.longest + 1.0;
+                self.long_squares.around(stand.at, reach, long);
+            }
             *touching = near.map(|near| near.1);
         });
         let mut moved = std::mem::take(&mut self.moved);
@@ -1652,7 +1967,8 @@ impl Crowd {
                 let (mut push, mut count) = ([0.0; 2], 0.0f32);
                 for who in touching[index].iter().take_while(|who| **who != NONE) {
                     let other = &stands[*who as usize];
-                    let off = [stand.at[0] - other.at[0], stand.at[1] - other.at[1]];
+                    let (on, under) = between((stand.at, stand.half), (other.at, other.half));
+                    let off = [on[0] - under[0], on[1] - under[1]];
                     let far = off[0].hypot(off[1]);
                     let deep = stand.radius + other.radius - far;
                     if deep <= 0.0 {
@@ -1665,7 +1981,14 @@ impl Crowd {
                         // Nobody is driven on by those who follow.
                         0.0
                     } else {
-                        other.weight / (stand.weight + other.weight)
+                        let share = other.weight / (stand.weight + other.weight);
+                        if me.pass.is_some() && me.pass == them.pass {
+                            // Nor pressed fast before a door by those behind.
+                            let behind = me.far > them.far;
+                            share * if behind { 1.0 + PRESS } else { 1.0 - PRESS }
+                        } else {
+                            share
+                        }
                     };
                     let way = if far > 1e-3 {
                         [off[0] / far, off[1] / far]
@@ -1714,6 +2037,7 @@ impl Crowd {
             }
             for walker in &mut self.walkers {
                 if walker.body.ground != floor.id
+                    || walker.flies.is_some()
                     || walker.body.mover == Mover::Product
                     || matches!(walker.state, State::Stands | State::NoWay)
                 {
@@ -1811,12 +2135,52 @@ impl Thought {
             far: walker.far,
             inside: walker.inside,
             in_ranks: walker.in_ranks,
+            leap: None,
             ask: Ask::Nothing,
         }
     }
 }
 
 impl Walker {
+    /// From its middle to the middle of its front end.
+    fn half(&self) -> [f32; 2] {
+        let half = self.body.half();
+        if half > 0.0 {
+            heading(self.yaw).map(|along| along * half)
+        } else {
+            [0.0; 2]
+        }
+    }
+
+    /// Goes on in the air, and lands.
+    fn fly(&mut self, mut flies: Flies, floors: &[Floor], dt: f32) {
+        flies.time += dt;
+        let lands = flies.time >= flies.takes;
+        self.flies = (!lands).then_some(flies);
+        self.fresh = lands;
+        if self.body.mover == Mover::Crowd {
+            self.at = if lands { flies.to } else { flies.at() };
+            self.turn(Some(flies.velocity()), dt);
+        }
+        let ground = floors.iter().find(|floor| floor.id == self.body.ground);
+        if let Some(floor) = ground.filter(|_| lands) {
+            let cell = floor.ground.nearest(self.at, 1.0, 1.5);
+            self.cell = cell.unwrap_or(NONE);
+        }
+    }
+
+    /// Turns towards where it goes.
+    fn turn(&mut self, way: Option<[f32; 2]>, dt: f32) {
+        let Some([x, z]) = way else { return };
+        let whole = std::f32::consts::TAU;
+        let turn = (x.atan2(-z) - self.yaw + whole * 0.5).rem_euclid(whole) - whole * 0.5;
+        // The ends of a long one go no faster round than others walk.
+        let most = 5.0 * dt / (1.0 + self.body.half() * 3.0);
+        self.yaw = (self.yaw + (turn * (dt * 8.0).min(1.0)).clamp(-most, most) + whole * 0.5)
+            .rem_euclid(whole)
+            - whole * 0.5;
+    }
+
     /// Whether it is so far on its way into a narrow place that it goes in,
     /// though its turn may be over.
     fn enters(&self, passages: &Passages) -> bool {
@@ -1850,6 +2214,10 @@ impl Walker {
     /// Takes on where it came to.
     fn finish(&mut self, stand: &Stand, floors: &[Floor], dt: f32) {
         self.since += dt;
+        if let Some(flies) = self.flies {
+            self.fly(flies, floors, dt);
+            return;
+        }
         let mut went = self.velocity;
         if !stand.fixed {
             went = [
@@ -1887,19 +2255,17 @@ impl Walker {
         if self.body.mover == Mover::Steered {
             return;
         }
-        let going = self.velocity[0].hypot(self.velocity[1]);
-        let to = if self.in_ranks || going < 0.25 {
-            self.face
+        // A long one turns first and then goes.
+        let goes = if self.body.half() > 0.0 {
+            self.wanted
         } else {
-            Some(self.velocity[0].atan2(-self.velocity[1]))
+            self.velocity
         };
-        if let Some(to) = to {
-            let whole = std::f32::consts::TAU;
-            let turn = (to - self.yaw + whole * 0.5).rem_euclid(whole) - whole * 0.5;
-            let most = 5.0 * dt;
-            self.yaw = (self.yaw + (turn * (dt * 8.0).min(1.0)).clamp(-most, most) + whole * 0.5)
-                .rem_euclid(whole)
-                - whole * 0.5;
-        }
+        let way = if self.in_ranks || goes[0].hypot(goes[1]) < 0.25 {
+            self.face.map(heading)
+        } else {
+            Some(goes)
+        };
+        self.turn(way, dt);
     }
 }

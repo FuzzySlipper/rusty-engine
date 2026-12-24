@@ -35,6 +35,59 @@ pub struct CellIn {
     pub rises: [Option<i8>; 8],
 }
 
+/// A drop or a jump from one cell to another, as given.
+#[derive(Debug, Clone, Copy)]
+pub struct LeapIn {
+    pub from: [i32; 3],
+    pub to: [i32; 3],
+    pub jump: bool,
+    /// The metres of way it is worth going to walk round it instead, beside
+    /// its own.
+    pub cost: f32,
+}
+
+/// How bodies go through the air.
+#[derive(Debug, Clone, Copy)]
+pub struct Air {
+    /// Metres a second, each second.
+    pub gravity: f32,
+    /// Metres a second a jump begins with.
+    pub jump: f32,
+}
+
+impl Default for Air {
+    fn default() -> Self {
+        Self {
+            gravity: 9.81,
+            jump: 4.0,
+        }
+    }
+}
+
+/// A drop or a jump between two cells.
+#[derive(Debug, Clone, Copy)]
+pub struct Leap {
+    pub from: u32,
+    pub to: u32,
+    pub jump: bool,
+    /// The metres of way it counts for.
+    pub far: f32,
+}
+
+/// The leaps of a ground: those of each cell lie together.
+#[derive(Debug, Clone, Default)]
+struct Leaps {
+    air: Air,
+    all: Vec<Leap>,
+    /// The first leap from each cell, and the leaps by where they land.
+    from: Vec<u32>,
+    to: Vec<u32>,
+    landing: Vec<u32>,
+    longest: f32,
+    /// Which cells steps and leaps join, either way.
+    part: Vec<u32>,
+}
+
 /// Walkable cells and the steps between them, for bodies of one size.
 #[derive(Debug, Clone, Default)]
 pub struct Ground {
@@ -56,6 +109,7 @@ pub struct Ground {
     /// Which cells steps join, either way.
     part: Vec<u32>,
     dear: bool,
+    leaps: Leaps,
 }
 
 fn way_of(dx: i32, dz: i32) -> usize {
@@ -98,6 +152,7 @@ impl Ground {
             open: vec![[0; 8]; count],
             part: vec![NONE; count],
             dear: false,
+            leaps: Leaps::default(),
         };
         for (index, cell) in cells.iter().enumerate() {
             let slot = ground.slot(cell.at[0], cell.at[2]).expect("in the box");
@@ -120,6 +175,95 @@ impl Ground {
         }
         ground.set_costs(cells.iter().map(|cell| cell.cost).collect());
         ground
+    }
+
+    /// With drops and jumps, for bodies that take them.
+    pub fn with_leaps(mut self, air: Air, leaps: impl IntoIterator<Item = LeapIn>) -> Self {
+        let cell = |[x, y, z]: [i32; 3]| self.cell_at(x, y, z);
+        let mut all: Vec<Leap> = leaps
+            .into_iter()
+            .filter_map(|leap| {
+                let (from, to) = (cell(leap.from), cell(leap.to));
+                let across = |axis: usize| (leap.to[axis] - leap.from[axis]) as f32 * self.size;
+                (from != NONE && to != NONE).then(|| Leap {
+                    from,
+                    to,
+                    jump: leap.jump,
+                    far: across(0).hypot(across(2)) + leap.cost.max(0.0),
+                })
+            })
+            .collect();
+        if all.is_empty() {
+            return self;
+        }
+        all.sort_unstable_by_key(|leap| (leap.from, leap.to));
+        let firsts = |of: &dyn Fn(&Leap) -> u32| {
+            let mut first = vec![0u32; self.len() + 1];
+            for leap in &all {
+                first[of(leap) as usize + 1] += 1;
+            }
+            for cell in 1..first.len() {
+                first[cell] += first[cell - 1];
+            }
+            first
+        };
+        let mut landing: Vec<u32> = (0..all.len() as u32).collect();
+        landing.sort_by_key(|leap| all[*leap as usize].to);
+        self.leaps = Leaps {
+            air,
+            from: firsts(&|leap| leap.from),
+            to: firsts(&|leap| leap.to),
+            landing,
+            longest: all.iter().map(|leap| leap.far).fold(0.0, f32::max),
+            part: Vec::new(),
+            all,
+        };
+        self.join();
+        self
+    }
+
+    /// Whether it has any drop or jump.
+    pub fn leaps(&self) -> bool {
+        !self.leaps.all.is_empty()
+    }
+
+    pub fn leap(&self, index: u32) -> Leap {
+        self.leaps.all[index as usize]
+    }
+
+    /// The most metres of way a leap counts for.
+    pub fn longest_leap(&self) -> f32 {
+        self.leaps.longest
+    }
+
+    pub fn air(&self) -> Air {
+        self.leaps.air
+    }
+
+    fn may(&self, leap: &Leap) -> bool {
+        !self.closed(leap.from) && !self.closed(leap.to)
+    }
+
+    /// The leaps from a cell to open ones.
+    pub fn leaps_from(&self, cell: u32) -> impl Iterator<Item = (u32, Leap)> + '_ {
+        let among = match self.leaps.from.get(cell as usize..cell as usize + 2) {
+            Some(ends) => ends[0]..ends[1],
+            None => 0..0,
+        };
+        among
+            .map(|index| (index, self.leap(index)))
+            .filter(|(_, leap)| self.may(leap))
+    }
+
+    /// The leaps from open cells that land in one.
+    pub fn leaps_to(&self, cell: u32) -> impl Iterator<Item = Leap> + '_ {
+        let among = match self.leaps.to.get(cell as usize..cell as usize + 2) {
+            Some(ends) => ends[0]..ends[1],
+            None => 0..0,
+        };
+        among
+            .map(|index| self.leap(self.leaps.landing[index as usize]))
+            .filter(|leap| self.may(leap))
     }
 
     /// Puts the corner of column 0, 0 elsewhere.
@@ -161,27 +305,41 @@ impl Ground {
         self.look();
     }
 
-    /// Labels what steps join.
+    /// Labels what steps join, and what steps and leaps do.
     fn join(&mut self) {
-        self.part.fill(NONE);
+        self.part = self.parts(false);
+        if self.leaps() {
+            self.leaps.part = self.parts(true);
+        }
+    }
+
+    fn parts(&self, leaps: bool) -> Vec<u32> {
+        let mut part = vec![NONE; self.len()];
         let mut stack = Vec::new();
-        for start in 0..self.part.len() {
-            if self.part[start] != NONE || self.closed(start as u32) {
+        for start in 0..self.len() as u32 {
+            if part[start as usize] != NONE || self.closed(start) {
                 continue;
             }
-            self.part[start] = start as u32;
-            stack.push(start as u32);
+            part[start as usize] = start;
+            stack.push(start);
             while let Some(cell) = stack.pop() {
-                for way in 0..8 {
-                    for other in [self.step(cell, way), self.back[cell as usize][way]] {
-                        if other != NONE && self.part[other as usize] == NONE {
-                            self.part[other as usize] = start as u32;
-                            stack.push(other);
-                        }
+                let mut join = |other: u32| {
+                    if other != NONE && part[other as usize] == NONE {
+                        part[other as usize] = start;
+                        stack.push(other);
                     }
+                };
+                for way in 0..8 {
+                    join(self.step(cell, way));
+                    join(self.back[cell as usize][way]);
+                }
+                if leaps {
+                    self.leaps_from(cell).for_each(|(_, leap)| join(leap.to));
+                    self.leaps_to(cell).for_each(|leap| join(leap.from));
                 }
             }
         }
+        part
     }
 
     /// Finds how far every cell is from a wall each way.
@@ -270,9 +428,15 @@ impl Ground {
         self.back[cell as usize][way]
     }
 
-    /// Whether any chain of steps joins two cells, whichever way it leads.
-    pub fn joined(&self, a: u32, b: u32) -> bool {
-        self.part[a as usize] == self.part[b as usize]
+    /// Whether any chain of steps, and of leaps if it may, joins two cells,
+    /// whichever way it leads.
+    pub fn joined(&self, a: u32, b: u32, leaps: bool) -> bool {
+        let part = if leaps && self.leaps() {
+            &self.leaps.part
+        } else {
+            &self.part
+        };
+        part[a as usize] == part[b as usize]
     }
 
     pub fn part(&self, cell: u32) -> u32 {
@@ -570,6 +734,37 @@ pub(crate) mod plans {
         Ground::new(size, cells)
     }
 
+    /// Leaps from every cell along x and z over at most `across` columns: down
+    /// what is more than one level lower, and with `jumps` up to three levels
+    /// up and over walls.
+    pub(crate) fn leaping(ground: Ground, across: i32, jumps: bool) -> Ground {
+        let mut leaps = Vec::new();
+        for [x, y, z] in ground.cells() {
+            for (dx, dz) in &WAYS[..4] {
+                for far in 1..=across {
+                    let (tx, tz) = (x + dx * far, z + dz * far);
+                    let Some(to) = ground.column(tx, tz).next() else {
+                        continue;
+                    };
+                    let level = ground.cells()[to as usize][1];
+                    let up = level - y;
+                    let jump = up > -2;
+                    if jump && !(jumps && up <= 3 && (up > 1 || far > 1)) {
+                        break;
+                    }
+                    leaps.push(LeapIn {
+                        from: [*x, *y, *z],
+                        to: [tx, level, tz],
+                        jump,
+                        cost: if jump { 1.0 } else { 1.0 - up as f32 * 0.5 },
+                    });
+                    break;
+                }
+            }
+        }
+        ground.with_leaps(Air::default(), leaps)
+    }
+
     /// `width` by `depth` cells, those `solid` says walls.
     pub(crate) fn plan(
         size: f32,
@@ -629,7 +824,7 @@ mod tests {
         assert_eq!(ground.floor(top, point), 1.0);
         let (half, point) = ground.go(start, [0.25, 0.25], [1.0, 0.25]);
         assert!((ground.floor(half, point) - 0.375).abs() < 1e-3);
-        assert!(!ground.joined(start, cell(&ground, 2.25, 1.25)));
+        assert!(!ground.joined(start, cell(&ground, 2.25, 1.25), false));
     }
 
     #[test]

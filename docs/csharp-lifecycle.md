@@ -1338,6 +1338,9 @@ neither, the jump is `JumpArcBlocked`. A mover that stops at the start's
 centre, jumps and holds toward the target from that moment until it lands
 makes the jump.
 
+- Drops below the step height and `JumpLedges` reach past the columns beside a ledge in
+  which the body has no room to stand, up to its radius and a cell, over columns that
+  hold no support near the start's level.
 - `JumpLedges` connects a neighbour too high to step onto when the capsule can
   rise straight up to the peak (`JumpHeadroomBlocked` otherwise) and sweep
   clear over to it (`JumpArcBlocked`). The rise must stay below the peak less

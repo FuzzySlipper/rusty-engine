@@ -1,8 +1,9 @@
 # C# crowds
 
 Hundreds of people in one small town with [`engine.Crowd`](../../docs/crowds.md): a
-market where a cart is pushed about, a jam at a hall's only door, a bull that gets
-loose in the crowd, and a company that marches through all of them.
+market where an ox draws a wagon past the stalls, a jam at a hall's only door, a bull
+that gets loose in the crowd, up onto the terrace, where those in a hurry drop off its
+edge, and a company that marches through all of them.
 
 ```sh
 rusty demo crowds

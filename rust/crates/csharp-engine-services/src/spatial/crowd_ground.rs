@@ -1,8 +1,13 @@
 //! What a crowd walks on: a published navigation grid's cells and the steps
-//! between them, without its jumps and drops.
+//! between them, and its jumps and drops for those who take them.
 
 use super::*;
-use svc_crowd::{CellIn, Ground, WAYS};
+use svc_crowd::{Air, CellIn, Ground, LeapIn, WAYS};
+
+/// The metres of way one goes round rather than drop at all, and for each
+/// metre it is down.
+const DROPS: f32 = 1.0;
+const DROPS_EACH: f32 = 2.0;
 
 /// What a grid was when a crowd took it in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,11 +31,13 @@ pub(crate) type CellCosts = Vec<([i32; 3], f32)>;
 pub(crate) struct CrowdCells {
     size: f32,
     cells: Vec<CellIn>,
+    leaps: Vec<LeapIn>,
+    air: Air,
 }
 
 impl CrowdCells {
     pub(crate) fn ground(self) -> Ground {
-        Ground::new(self.size, self.cells)
+        Ground::new(self.size, self.cells).with_leaps(self.air, self.leaps)
     }
 }
 
@@ -141,9 +148,61 @@ impl RuntimeSpatialBridge {
                 rises: rises(cell, floor),
             }
         });
+        let character = self.sessions.get(&session.value);
+        let character = character.and_then(|session| session.grid_cache(grid_id));
+        let air = character.map_or(Air::default(), |cache| {
+            let vertical = &cache.key().policy.character.vertical;
+            Air {
+                gravity: vertical.gravity,
+                jump: vertical.jump_speed.min(vertical.terminal_rise_speed),
+            }
+        });
         Some(CrowdCells {
             size: spec.voxel_size() as f32,
             cells: cells.collect(),
+            leaps: self.crowd_leaps(grid, height),
+            air,
         })
+    }
+
+    /// What of a grid's edges is no step: its drops and jumps.
+    fn crowd_leaps(
+        &self,
+        grid: &NavigationState,
+        height: impl Fn(VoxelCoord) -> f64,
+    ) -> Vec<LeapIn> {
+        let (Some(kinds), Some(admission)) = (&grid.edge_kinds, &grid.edge_admission) else {
+            return Vec::new();
+        };
+        let size = grid.projection.grid().voxel_size();
+        let mut leaps = Vec::new();
+        for from in grid.projection.walkable_cells() {
+            let floor = height(from);
+            let beside = admission.rises(from).into_iter().enumerate();
+            let beside = beside.filter_map(|(way, rise)| {
+                let (x, z) = WAYS[way];
+                let (x, z) = (from.x + i64::from(x), from.z + i64::from(z));
+                Some(VoxelCoord::new(x, from.y + i64::from(rise?), z))
+            });
+            for to in beside.chain(admission.beyond(from)) {
+                let down = floor - height(to);
+                let jump = kinds.is_jump(from, to);
+                if !jump && down <= kinds.step_height + 0.01 {
+                    continue;
+                }
+                let cost = if jump {
+                    (admission.extra_cost(from, to) as f64 * size) as f32
+                } else {
+                    DROPS + DROPS_EACH * down as f32
+                };
+                leaps.push(LeapIn {
+                    from: index(from),
+                    to: index(to),
+                    jump,
+                    cost,
+                });
+            }
+        }
+        leaps
     }
 }
