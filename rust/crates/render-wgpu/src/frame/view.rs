@@ -1536,12 +1536,12 @@ impl Renderer {
         let samples = view.target.samples;
         self.draw_view_depth(&mut pass, view.layer, plan, DepthCamera::Drawn, samples);
         drop(pass);
-        let rays = self
-            .ray_shadows
-            .as_ref()
-            .and_then(crate::ray_shadows::RayShadows::trace_group);
-        if let (Some(direct), Some(rays)) = (self.ray_direct.as_mut(), rays) {
-            direct.encode(encoder, size, view.viewport, &self.frame_bind_group, rays);
+        let Some(shadows) = &self.ray_shadows else {
+            return;
+        };
+        if let (Some(direct), Some(rays)) = (self.ray_direct.as_mut(), shadows.trace_group()) {
+            let frame = &self.frame_bind_group;
+            direct.encode(encoder, size, view.viewport, frame, rays, &shadows.glow);
         }
     }
 
@@ -1974,12 +1974,11 @@ impl Renderer {
         if !plan.rays.gi {
             return;
         }
-        let rays = self
-            .ray_shadows
-            .as_ref()
-            .and_then(crate::ray_shadows::RayShadows::trace_group);
-        if let (Some(gi), Some(rays)) = (self.ray_gi.as_mut(), rays) {
-            gi.encode(encoder, &self.frame_bind_group, rays);
+        let Some(shadows) = &self.ray_shadows else {
+            return;
+        };
+        if let (Some(gi), Some(rays)) = (self.ray_gi.as_mut(), shadows.trace_group()) {
+            gi.encode(encoder, &self.frame_bind_group, rays, &shadows.glow);
             if !self.ray_gi_withheld {
                 gi.composite(encoder, &hdr.color);
             }

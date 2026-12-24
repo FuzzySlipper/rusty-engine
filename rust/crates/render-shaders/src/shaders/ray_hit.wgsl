@@ -6,7 +6,7 @@
 // (render-wgpu `ray_shadows.rs` `pooled_rows`), which hold less than the
 // world pass draws, a heightfield tile's page or a voxel volume's cell.
 
-#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
+#import rusty::ray::{ray_indices, ray_parts, ray_samplers, ray_textures, ray_vertices, ray_voxel_uv, RayHit, RayPart, NO_TEXTURE, PART_MASKED, PART_PAGE, VERTEX_FLOATS}
 #import rusty::terrain_ray::{terrain_point, terrain_uv}
 #import rusty::volume::{volume_grid, NO_AXIS}
 #import rusty::volume_material::volume_surface
@@ -32,12 +32,21 @@ struct SurfaceHit {
     emission: vec3<f32>,
     material: HitMaterial,
     masked: bool,
-    triangle_area: f32,
-    // The triangles of its part when it is a source, else 0: of a voxel
-    // volume, two for each open face that gives off light. A page is none:
-    // only the rays that reach it find its light.
-    triangles: f32,
+    // `aimed_at` there, 0 where its light is left to the rays that reach it: a
+    // page's, and a part's drawn in scatter copies.
+    aimed: f32,
 };
+
+fn luminance(color: vec3<f32>) -> f32 {
+    return dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// How likely light sampling aims at a point of `part` that gives off
+// `emission`, per square metre, among all that glows (render-wgpu
+// `ray_glow.rs` `Aimed`).
+fn aimed_at(part: RayPart, emission: vec3<f32>) -> f32 {
+    return part.source.x + part.source.y * luminance(emission);
+}
 
 fn pooled_vec3(vertex: u32, float: u32) -> vec3<f32> {
     let at = vertex * VERTEX_FLOATS + float;
@@ -68,7 +77,6 @@ fn resolve_page_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Sur
         part.emission.rgb,
         HitMaterial(base, part.emission.w, roughness, roughness * roughness),
         (part.slots.w & PART_MASKED) != 0u,
-        0.5 * point.width * point.width,
         0.0,
     );
 }
@@ -90,9 +98,6 @@ fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surfa
     // Its instance's space is the box around its cells, one along each edge.
     let edges = vec3<f32>(grid.high - grid.low);
     let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
-    let u = (axis + 1u) % 3u;
-    let v = (axis + 2u) % 3u;
-    let side = length(cross(hit.object_to_world[u], hit.object_to_world[v])) / (edges[u] * edges[v]);
     return SurfaceHit(
         origin + direction * hit.t,
         normalize((found.normal * edges) * from_world),
@@ -100,8 +105,7 @@ fn resolve_volume(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surfa
         found.emission,
         HitMaterial(found.base.rgb, found.metalness, found.roughness, found.roughness * found.roughness),
         drawn.masked,
-        0.5 * side,
-        f32(part.source.x),
+        aimed_at(part, found.emission),
     );
 }
 
@@ -124,8 +128,7 @@ fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceH
     let from_world = mat3x3<f32>(hit.world_to_object[0], hit.world_to_object[1], hit.world_to_object[2]);
     let pa = pooled_vec3(a, 0u);
     let edges = cross(to_world * (pooled_vec3(b, 0u) - pa), to_world * (pooled_vec3(c, 0u) - pa));
-    let area = length(edges);
-    var geometric = edges / max(area, 1e-12);
+    var geometric = edges / max(length(edges), 1e-12);
     geometric = select(geometric, -geometric, dot(geometric, direction) > 0.0);
     let local_normal = weights.x * pooled_vec3(a, NORMAL_FLOAT)
         + weights.y * pooled_vec3(b, NORMAL_FLOAT)
@@ -154,7 +157,6 @@ fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceH
         part.emission.rgb,
         HitMaterial(base, part.emission.w, roughness, roughness * roughness),
         (part.slots.w & PART_MASKED) != 0u,
-        0.5 * area,
-        f32(part.source.x),
+        aimed_at(part, part.emission.rgb),
     );
 }

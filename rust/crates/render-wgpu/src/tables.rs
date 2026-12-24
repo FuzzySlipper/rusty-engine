@@ -61,7 +61,7 @@ use crate::arena::BufferRange;
 use crate::batch::copies_may_cast;
 use crate::frame::ViewLayer;
 use crate::shaders::Features;
-use crate::volumes::{GlowingFace, Sees};
+use crate::volumes::{FaceLamp, GlowingFace, Sees};
 
 pub(crate) struct GpuTexture {
     /// The texture itself: decals view it as an array and copy it into
@@ -1035,8 +1035,9 @@ pub(crate) struct VolumeSurface {
     pub number: u64,
     /// Its materials', in its order. An edit adds to them at the end.
     pub looks: std::sync::Arc<[CellLook]>,
-    /// The open faces of its cells that give off light.
+    /// The open faces of its cells that give off light, by material.
     pub faces: std::sync::Arc<[GlowingFace]>,
+    pub lamps: std::sync::Arc<[FaceLamp]>,
     /// The luminance of those, times their area in the volume's own space.
     pub glow: f32,
 }

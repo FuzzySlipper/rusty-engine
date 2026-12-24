@@ -478,16 +478,28 @@ struct Stored {
     /// Each entry's faces that give off light, a bit a face.
     glowing: Vec<u8>,
     /// The faces that do and are open to it, by the tile their cells are in,
-    /// in their numbers' order; and all of them, for whoever lights by them.
+    /// in their numbers' order; and all of them by material, for whoever
+    /// lights by them, with how many each material has.
     lit: BTreeMap<u32, Vec<GlowingFace>>,
     faces: Arc<[GlowingFace]>,
+    faces_of: Vec<(u16, u32)>,
 }
 
-/// An open face of a voxel volume that gives off light, as `ray_gi.wgsl`
-/// `sample_cell_face` reads it: its cell ([`packed_cell`]), then which of
+/// An open face of a voxel volume that gives off light, as `ray_glow.wgsl`
+/// `pick_face` reads it: its cell ([`packed_cell`]), then which of
 /// the cell's faces it is, by a palette entry's, under the cell's entry.
 pub(crate) type GlowingFace = [u32; 2];
 const FACE_BITS: u32 = 3;
+
+/// The faces of one material among a volume's glowing ones: those from
+/// `first`, `count` of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FaceLamp {
+    pub first: u32,
+    pub count: u32,
+    /// Of the material's mean emission.
+    pub luminance: f32,
+}
 
 /// What a ray may see through a volume, by the looks its cells may have.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -586,7 +598,24 @@ impl Stored {
             .map(|tile| (tile, self.lit_faces(tile, everywhere)))
             .filter(|(_, lit)| !lit.is_empty())
             .collect();
-        self.faces = self.lit.values().flatten().copied().collect();
+        self.gather();
+    }
+
+    /// Put the faces that give off light in one list, by material.
+    fn gather(&mut self) {
+        let mut faces: BTreeMap<u16, Vec<GlowingFace>> = BTreeMap::new();
+        for &face in self.lit.values().flatten() {
+            faces.entry(self.material_of(face)).or_default().push(face);
+        }
+        self.faces_of = (faces.iter())
+            .map(|(&material, faces)| (material, faces.len() as u32))
+            .collect();
+        self.faces = faces.into_values().flatten().collect();
+    }
+
+    fn material_of(&self, [_, face]: GlowingFace) -> u16 {
+        let look = &self.volume.palette[(face >> FACE_BITS) as usize];
+        look.faces[(face & ((1 << FACE_BITS) - 1)) as usize]
     }
 
     /// The luminance of a material's mean emission.
@@ -597,10 +626,8 @@ impl Stored {
     /// The light `faces` give off: their luminance times their area.
     fn glow<'a>(&self, faces: impl IntoIterator<Item = &'a GlowingFace>) -> f32 {
         let area = self.volume.cell_size * self.volume.cell_size;
-        faces.into_iter().fold(0.0, |glow, &[_, face]| {
-            let look = &self.volume.palette[(face >> FACE_BITS) as usize];
-            let material = look.faces[(face & ((1 << FACE_BITS) - 1)) as usize];
-            glow + self.luminance(material) * area
+        faces.into_iter().fold(0.0, |glow, &face| {
+            glow + self.luminance(self.material_of(face)) * area
         })
     }
 
@@ -672,7 +699,7 @@ impl Stored {
             }
         }
         if glow > 0.0 {
-            self.faces = self.lit.values().flatten().copied().collect();
+            self.gather();
         }
         glow
     }
@@ -917,6 +944,7 @@ impl Volumes {
             glowing: Vec::new(),
             lit: BTreeMap::new(),
             faces: Arc::default(),
+            faces_of: Vec::new(),
         };
         self.extend_look(gpu, &mut stored, &volume.palette, &volume.materials);
         stored.look(&self.materials, tables);
@@ -1307,11 +1335,26 @@ impl Volumes {
     /// A stored volume as the indirect light's bake reads it.
     pub fn surface(&self, id: &str) -> Option<VolumeSurface> {
         let stored = self.volumes.get(id)?;
+        let mut first = 0;
+        let lamps: Arc<[FaceLamp]> = (stored.faces_of.iter())
+            .map(|&(material, count)| {
+                let lamp = FaceLamp {
+                    first,
+                    count,
+                    luminance: stored.luminance(material),
+                };
+                first += count;
+                lamp
+            })
+            .collect();
+        let area = stored.volume.cell_size * stored.volume.cell_size;
+        let glow = |lamp: &FaceLamp| lamp.luminance * lamp.count as f32 * area;
         Some(VolumeSurface {
             number: stored.number,
             looks: stored.looks.clone(),
             faces: stored.faces.clone(),
-            glow: stored.glow(&*stored.faces),
+            glow: lamps.iter().map(glow).sum(),
+            lamps,
         })
     }
 
@@ -2332,6 +2375,7 @@ mod tests {
             glowing: vec![0, 0, 0b11_1111, 0b100],
             lit: BTreeMap::new(),
             faces: Arc::default(),
+            faces_of: Vec::new(),
         };
         for round in 0..200 {
             let patches: Vec<_> = (0..1 + random.next() % 2)

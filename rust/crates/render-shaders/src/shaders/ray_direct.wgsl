@@ -24,7 +24,8 @@
 #import rusty::depth::depth_empty
 #import rusty::depth_surface::{depth_pixel_width, depth_surface, DepthSurface}
 #import rusty::ray::{ray_params, ray_clear, ray_lift, ray_noise, ray_sun_visibility, ray_lamp_clear, direct_words, glow_words, DIRECT_EXACT, RAY_FAR}
-#import rusty::ray_lights::{light_contribution, luminance, rand_f, rand_vec2f, sample_cell_face, sample_triangle, LightSample, LightSource}
+#import rusty::ray_hit::luminance
+#import rusty::ray_lights::{glow_contribution, glow_sample, rand_range_u, GLOW_TILES}
 
 struct DirectParams {
     // Places from the camera, by the pre-pass's clip space.
@@ -33,18 +34,14 @@ struct DirectParams {
     camera: vec4<f32>,
     // The viewport's origin and size, pixels.
     viewport: vec4<u32>,
-    // x: how many parts glow, 0 where they are not traced to.
+    // x: how many sources glow, 0 where they are not traced to.
     glowing: vec4<u32>,
 };
 
 @group(1) @binding(0) var depth: texture_depth_2d;
 @group(1) @binding(1) var reached: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(2) var<uniform> params: DirectParams;
-@group(1) @binding(3) var<storage, read> glowing: array<LightSource>;
-@group(1) @binding(4) var glow: texture_storage_2d<rg32uint, write>;
-// The open faces of the volumes' cells that give off light (render-wgpu
-// `volumes.rs` `GlowingFace`).
-@group(1) @binding(5) var<storage, read> glowing_faces: array<vec2<u32>>;
+@group(1) @binding(3) var glow: texture_storage_2d<rg32uint, write>;
 
 // The distance of a pixel that shows no surface.
 const NOTHING: f32 = 3.4e38;
@@ -64,12 +61,6 @@ const HIGHLIGHT_POWER: f32 = 16.0;
 const GLOW_CANDIDATES: u32 = 32u;
 // Where in its tile the noise that spreads and draws them is read.
 const GLOW_STEP: vec2<u32> = vec2<u32>(47u, 11u);
-// The step between two candidates' numbers, which spreads any run of them
-// evenly over three dimensions (the R3 sequence).
-const GLOW_SPREAD: vec3<f32> = vec3<f32>(0.8191725, 0.6710436, 0.5497005);
-// The share a point on a triangle's back counts: on a closed part it is behind
-// the part.
-const GLOW_BACK: f32 = 0.05;
 
 // The brightest lights, strongest first, and one drawn from the rest.
 struct Chosen {
@@ -180,10 +171,10 @@ fn reaches(pixel: vec2<u32>, row: u32, at: DepthSurface, position: vec3<f32>, of
 
 // What the parts that glow bring the surface, as one light's `glow_words`.
 fn glow_reaching(pixel: vec2<u32>, at: DepthSurface, position: vec3<f32>, off: Off) -> vec2<u32> {
-    // A frame's own numbers where a temporal stage gathers them.
-    var rng = (((pixel.y << 16u) | pixel.x) ^ (u32(ray_params.shape.y) * 0x85EBCA6Bu)) * 0x9E3779B9u;
-    let start = vec3<f32>(rand_f(&rng), rand_vec2f(&rng));
-    let count = params.glowing.x;
+    // A workgroup's pixels share a tile, and what they read of it.
+    let group = pixel / 8u;
+    var rng = (((group.y << 16u) | group.x) ^ (u32(ray_params.shape.y) * 0x85EBCA6Bu)) * 0x9E3779B9u;
+    let tile = rand_range_u(GLOW_TILES, &rng);
     let turn = ray_noise(pixel + GLOW_STEP);
     // The number that draws, turned at each choice as `Chosen`'s is.
     var noise = turn.y;
@@ -191,23 +182,13 @@ fn glow_reaching(pixel: vec2<u32>, at: DepthSurface, position: vec3<f32>, off: O
     var point = vec3<f32>(0.0);
     var light = vec3<f32>(0.0);
     for (var candidate = 0u; candidate < GLOW_CANDIDATES; candidate++) {
-        // Each part gives its share of the candidates, and each candidate of
-        // itself is any point of any part.
-        let place = (f32(candidate) + turn.x) / f32(GLOW_CANDIDATES);
-        let source = glowing[min(u32(place * f32(count)), count - 1u)];
-        let numbers = fract(start + f32(candidate) * GLOW_SPREAD);
-        let piece = min(u32(numbers.x * f32(source.kind.y)), source.kind.y - 1u);
-        var sample: LightSample;
-        if source.kind.w != 0u {
-            sample = sample_cell_face(source, glowing_faces[source.kind.z + piece], numbers.yz);
-        } else {
-            sample = sample_triangle(source, piece, numbers.yz);
-        }
-        let brought = light_contribution(sample, position);
+        // They are spread evenly over all that glows, and each of itself is
+        // any point of it.
+        let aim = (f32(candidate) + turn.x) / f32(GLOW_CANDIDATES);
+        let brought = glow_contribution(glow_sample(tile, aim), position);
         let facing = dot(at.normal, brought.wi);
         // As `strength` counts a light row.
-        let counted = luminance(brought.radiance) * select(BEHIND * -facing, facing, facing > 0.0)
-            * select(1.0, GLOW_BACK, dot(sample.axis.xyz, brought.wi) > 0.0);
+        let counted = luminance(brought.radiance) * brought.counts * select(BEHIND * -facing, facing, facing > 0.0);
         let weight = counted * brought.inverse_pdf;
         if !(weight > 0.0) {
             continue;
@@ -215,7 +196,7 @@ fn glow_reaching(pixel: vec2<u32>, at: DepthSurface, position: vec3<f32>, off: O
         total += weight;
         let chance = weight / total;
         if noise < chance {
-            point = sample.place.xyz;
+            point = brought.place.xyz;
             light = brought.radiance / counted;
             noise = noise / chance;
         } else {
@@ -236,7 +217,7 @@ fn glow_reaching(pixel: vec2<u32>, at: DepthSurface, position: vec3<f32>, off: O
     if reach > 0.0 && !ray_clear(origin, ray / distance, reach) {
         return vec2<u32>(0u);
     }
-    return glow_words(toward, light * total * f32(count) / f32(GLOW_CANDIDATES));
+    return glow_words(toward, light * total / f32(GLOW_CANDIDATES));
 }
 
 @compute @workgroup_size(8, 8)

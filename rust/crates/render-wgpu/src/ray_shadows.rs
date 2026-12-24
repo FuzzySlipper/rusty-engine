@@ -42,7 +42,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use crate::ray_gi::{EmissivePart, Lamp};
+use crate::ray_glow::{EmissivePart, Lamp, RayGlow};
 use crate::shaders::Features;
 use crate::tables::{
     CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Surface, VolumeSurface,
@@ -63,6 +63,9 @@ pub(crate) const RAY_TEXTURES: u32 = 256;
 pub(crate) const RAY_SUN: f32 = 1_048_576.0;
 /// `RayPart` in `ray.wgsl`: eight vectors.
 const PART_WORDS: usize = 32;
+/// Where a row says how light sampling aims at the part (`Aimed`), 0 where it
+/// does not.
+const AIMED: std::ops::Range<usize> = 28..30;
 /// `ray_blue_noise` in `ray.wgsl`: a 64×64 tile, two bytes a texel, made by
 /// void and cluster.
 const BLUE_NOISE: &[u8; 8192] = include_bytes!("blue_noise.bin");
@@ -235,8 +238,8 @@ pub(crate) struct RayShadows {
     parts: wgpu::Buffer,
     /// Each pooled part's row as last written.
     rows: HashMap<PartId, [u32; PART_WORDS]>,
-    /// The emissive parts among them, for global illumination's light tiles.
-    emissive: Vec<EmissivePart>,
+    /// The parts among them that give off light.
+    pub glow: RayGlow,
     /// Each slot's texture id, in slot order.
     textures: Vec<String>,
     params: wgpu::Buffer,
@@ -299,7 +302,7 @@ impl RayShadows {
             pool: Pool::new(device, POOL_VERTICES, POOL_INDICES),
             parts: parts_buffer(device, 1),
             rows: HashMap::new(),
-            emissive: Vec::new(),
+            glow: RayGlow::new(device),
             textures: Vec::new(),
             params: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("render-wgpu ray shadows params"),
@@ -367,10 +370,6 @@ impl RayShadows {
     /// What rays bind beside a pass's own groups, once a TLAS is built.
     pub fn trace_group(&self) -> Option<&wgpu::BindGroup> {
         self.trace_group.as_ref().map(|(_, group)| group)
-    }
-
-    pub fn emissive(&self) -> &[EmissivePart] {
-        &self.emissive
     }
 
     /// The depth a view of `size` draws its pre-pass into.
@@ -711,9 +710,15 @@ impl Renderer {
         let queue = &self.gpu.queue;
         let mut glowing = false;
         for &part in parts {
-            let Some((row, emissive)) = self.lay_out_part(shadows, scene, part, encoder) else {
+            let Some((mut row, emissive)) = self.lay_out_part(shadows, scene, part, encoder) else {
                 return false;
             };
+            // How it is aimed at stands until all that glows is listed.
+            if let (Some(row), true, Some(was)) =
+                (&mut row, emissive.is_some(), shadows.rows.get(&part))
+            {
+                row[AIMED].copy_from_slice(&was[AIMED]);
+            }
             let at = u64::from(part) * PART_BYTES;
             if row.is_some() && at + PART_BYTES > shadows.parts.size() {
                 return false;
@@ -726,10 +731,9 @@ impl Renderer {
                 let words = row.unwrap_or([0; PART_WORDS]);
                 queue.write_buffer(&shadows.parts, at, bytemuck::cast_slice(&words));
             }
-            // An emissive part's row counts its triangles.
-            if emissive.is_some() || was.is_some_and(|was| was[28] != 0) {
-                shadows.emissive.retain(|held| held.part != part);
-                shadows.emissive.extend(emissive);
+            if emissive.is_some() || was.is_some_and(|was| was[AIMED] != [0; 2]) {
+                shadows.glow.parts.retain(|held| held.part != part);
+                shadows.glow.parts.extend(emissive);
                 glowing = true;
             }
             // The slot it gave up may be another's.
@@ -738,11 +742,14 @@ impl Renderer {
             }
         }
         if glowing {
-            // As `lay_out_all` orders them.
-            shadows.emissive.sort_unstable_by_key(|emissive| {
-                let volume = matches!(emissive.lamp, Lamp::Faces(_));
-                (volume, !self.masks(emissive.part), emissive.part)
-            });
+            for (part, aimed) in shadows.glow.list(&self.gpu) {
+                let row = shadows.rows.get_mut(&part).expect("what glows has a row");
+                if row[AIMED] != aimed.words() {
+                    row[AIMED].copy_from_slice(&aimed.words());
+                    let at = u64::from(part) * PART_BYTES;
+                    queue.write_buffer(&shadows.parts, at, bytemuck::cast_slice(&row[..]));
+                }
+            }
         }
         shadows.pool.vertex_end <= POOL_VERTICES.max(2 * shadows.pool.live)
     }
@@ -778,7 +785,7 @@ impl Renderer {
                 }
             }
         };
-        match self.pooled_row(&mut shadows.textures, masked, place) {
+        match self.pooled_row(&mut shadows.textures, &mut shadows.glow, masked, place) {
             Some(row) => row.slotted.then_some((Some(row.words), row.emissive)),
             None => Some((None, None)),
         }
@@ -844,13 +851,13 @@ impl Renderer {
         let mut rows = HashMap::with_capacity(placed.len());
         let mut textures = Vec::new();
         shadows.short_of_slots = false;
-        shadows.emissive.clear();
+        shadows.glow.parts.clear();
         for (masked, place) in placed {
-            let Some(row) = self.pooled_row(&mut textures, masked, place) else {
+            let Some(row) = self.pooled_row(&mut textures, &mut shadows.glow, masked, place) else {
                 continue;
             };
             shadows.short_of_slots |= !row.slotted;
-            shadows.emissive.extend(row.emissive);
+            shadows.glow.parts.extend(row.emissive);
             rows.insert(masked.part, row.words);
         }
         if textures != shadows.textures {
@@ -859,8 +866,12 @@ impl Renderer {
         }
         for part in (0..self.tables.parts.meta.len() as PartId).filter(|&id| scene.is_volume(id)) {
             let (row, emissive) = self.volume_row(part);
-            shadows.emissive.extend(emissive);
+            shadows.glow.parts.extend(emissive);
             rows.insert(part, row);
+        }
+        for (part, aimed) in shadows.glow.list(&self.gpu) {
+            let row = rows.get_mut(&part).expect("what glows has a row");
+            row[AIMED].copy_from_slice(&aimed.words());
         }
         self.write_ray_rows(shadows, rows);
         self.gpu.queue.submit([encoder.finish()]);
@@ -899,6 +910,7 @@ impl Renderer {
     fn pooled_row(
         &self,
         textures: &mut Vec<String>,
+        glow: &mut RayGlow,
         entry: &Masked,
         (first_index, first_vertex): (u32, u32),
     ) -> Option<PooledRow> {
@@ -1011,16 +1023,20 @@ impl Renderer {
             && !entry.page
             && parts.state[entry.part as usize].scatter_level.is_none()
         {
-            let triangles = entry.index_count / 3;
-            row[28] = triangles;
+            let range = (entry.mesh.clone(), entry.first_index, entry.index_count);
+            let luminance = crate::probes::luminance_of(glam::Vec3::from_slice(emission));
             let model = &parts.gpu[at..at + 16];
-            emissive = Some(EmissivePart {
+            emissive = self.masked_mesh(entry).map(|mesh| EmissivePart {
                 part: entry.part,
                 rows: by_rows(model, 1.0),
-                lamp: Lamp::Triangles(triangles),
+                bounds: parts.state[entry.part as usize].world_bounds,
+                cut_out: row[3] & PART_MASKED != 0,
+                lamp: Lamp::Triangles(glow.shares(range, &mesh.cpu), luminance),
             });
         }
-        row[29] = u32::from(parts.state[entry.part as usize].scatter_level.is_some());
+        if parts.state[entry.part as usize].scatter_level.is_some() {
+            row[30] = 1.0f32.to_bits();
+        }
         Some(PooledRow {
             words: row,
             slotted,
@@ -1039,15 +1055,15 @@ impl Renderer {
         row[..4].copy_from_slice(&drawn.palette);
         row[12..16].copy_from_slice(&[x, y, z, 1.0 / across].map(f32::to_bits));
         let surface = self.tables.parts.surfaces[part as usize].as_ref();
-        if let Some(Surface::Volume(VolumeSurface { faces, .. })) = surface {
+        if let Some(Surface::Volume(VolumeSurface { faces, lamps, .. })) = surface {
             if !faces.is_empty() {
-                // Two triangles a face, as a hit counts them.
-                row[28] = faces.len() as u32 * 2;
                 let at = part as usize * crate::tables::PART_ROW_FLOATS;
                 emissive = Some(EmissivePart {
                     part,
                     rows: by_rows(&self.tables.parts.gpu[at..at + 16], 1.0 / across),
-                    lamp: Lamp::Faces(faces.clone()),
+                    bounds: self.tables.parts.state[part as usize].world_bounds,
+                    cut_out: false,
+                    lamp: Lamp::Faces(faces.clone(), lamps.clone()),
                 });
             }
         }

@@ -237,8 +237,13 @@ Each light has one owner in the picture:
   with the fragment's own normal and material. Where clustered lighting is off,
   or a cluster holds more lights than it names, the choice is among all of them.
 - **Glowing materials** take one more ray, to a point chosen among 32 on the
-  parts that glow, a voxel volume's open faces among them. A small bright part
-  far from others is the noisiest case.
+  parts that glow, a voxel volume's open faces among them. Half of the 32 go to
+  parts by the light they give off (their area times how bright they are) and
+  half to every part alike, and within a part to a triangle by its area. A mesh
+  that closes on itself is the least noisy: no candidate behind it is chosen
+  from outside. The noisiest places are those within a few centimetres of a
+  glowing part, and those where many parts glow and one small one beside the
+  surface lights it most.
 - **Edges:** a point, spot or directional light throws a hard shadow, as thin
   as what casts it, down to the contact. The sun has its disc under a temporal
   stage, as [above](#ray-traced-sun-shadows). For a soft lamp shadow, use a
@@ -529,14 +534,14 @@ colour. It is a port of Bevy's Solari without its ReSTIR.
   draws with whatever the product set besides: the probe volume, the ambient
   and hemisphere rows and the sky's light. A cave with none of them is black
   there, so set a probe volume (`SetIndirectLight`) or an ambient row as well.
-- **Lights:** a path samples the light rows and the emissive parts through 128
-  presampled tiles, from each lobe of the surfaces it meets: a glowing mesh by
-  its triangles, a voxel volume by the open faces of its glowing cells, which
-  follow every edit. A ray that leaves the scene meets the sky's cube at its
-  sharpest, and the ambient and hemisphere rows as radiance. A leaf does not stop
-  the rows: a ray that hits a masked part still meets them if nothing solid
-  stands beyond it, so they fill under a canopy and stay out of a cave, plants
-  and all. A cloud layer does not shade the sun for a path.
+- **Lights:** a path samples the light rows and the parts that glow, from each
+  lobe of the surfaces it meets. It aims at what glows as
+  [traced direct light](#ray-traced-direct-light) does. A ray that leaves the
+  scene meets the sky's cube at its sharpest, and the ambient and hemisphere
+  rows as radiance. A leaf does not stop the rows: a ray that hits a masked part
+  still meets them if nothing solid stands beyond it, so they fill under a
+  canopy and stay out of a cave, plants and all. A cloud layer does not shade
+  the sun for a path.
 - **World cache:** a hash grid of irradiance over the surfaces paths reach, so
   a path ends at its first wide bounce. `rayGi` in the statistics reports its
   live cells and the light sources; `gi-light-tiles`, `gi-world-cache` and
@@ -578,7 +583,7 @@ pond, cave and lamp views, but for direct light:
 | Asking for ray queries at start | About 52 ms of device creation and 37 MiB |
 | The ray scene | 34–39 ms for its first build, then 0.5–0.8 ms a frame |
 | [Ray-traced shadows](#ray-traced-sun-shadows) | Moving frames 0.5–3.3 ms shorter than the cascades', still frames 3.5–7 ms longer, 1–4 ms more CPU to draw |
-| [Ray-traced direct light](#ray-traced-direct-light) | At 1920×1080 on a Radeon 8060S, 2.7 ms for glowing panels alone, 5.9 ms in a cave with torches and 7.4 ms in a market of 77 lamps, whose world pass falls from 4.0 to 1.2 ms and whose 512 MiB of shadow maps go. Moving frames there take 9.5 ms against 6.1, still ones 8.8 against 4.0, as maps that have not moved cost nothing. With global illumination and Ray Reconstruction on an RTX 4090, a moving view of the market takes 6.0 ms against 6.3 with maps, a still one 5.7 against 5.5 |
+| [Ray-traced direct light](#ray-traced-direct-light) | At 1920×1080 on a Radeon 8060S, 2.5 ms for glowing panels alone, 5.9 ms in a cave with torches and 7.4 ms in a market of 77 lamps, whose world pass falls from 4.0 to 1.2 ms and whose 512 MiB of shadow maps go. Moving frames there take 9.5 ms against 6.1, still ones 8.8 against 4.0, as maps that have not moved cost nothing. With global illumination and Ray Reconstruction on an RTX 4090, a moving view of the market takes 6.0 ms against 6.3 with maps, a still one 5.7 against 5.5 |
 | [Ray-traced reflections](#ray-traced-reflections) | At 1920×1080 on a Radeon 8060S, 0.8 ms in the world pass for a pond that fills the view, with 4× multisampling too, and 3.3 ms for wet paving under a market's 77 lamps, besides 0.1 ms for the ray scene |
 | [Ray-traced occlusion](#contact-darkening-ray-traced-ambient-occlusion) | 0.7–2.2 ms, against 0.1 ms screen-space and 0.2–0.3 ms distance field |
 | Ray Reconstruction | 4 ms at 1080p quality, 6.8 ms at 1440p quality, 7.7 ms at 1080p DLAA, 13.5 ms at 1440p DLAA |

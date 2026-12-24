@@ -70,6 +70,7 @@ mod primitives;
 mod probes;
 mod ray_direct;
 mod ray_gi;
+mod ray_glow;
 mod ray_reference;
 mod ray_scene;
 mod ray_shadows;

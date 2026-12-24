@@ -20,7 +20,8 @@ use render_model::{RenderLayer, SettingRefusal};
 
 use crate::camera::{self, CameraMatrices};
 use crate::frame::{PassStart, PixelRect, ViewLayer, ViewPass};
-use crate::ray_gi::{light_rows, EmissivePart, Lamp};
+use crate::ray_gi::light_rows;
+use crate::ray_glow::{EmissivePart, Lamp};
 use crate::shaders::{Entry, Features};
 use crate::target::{extent, TargetView, DEPTH_FORMAT};
 use crate::Renderer;
@@ -977,11 +978,11 @@ impl Renderer {
         let emissive: &[EmissivePart] = self
             .ray_shadows
             .as_ref()
-            .map_or(&[], crate::ray_shadows::RayShadows::emissive);
+            .map_or(&[], |shadows| &shadows.glow.parts);
         // A volume's glowing cells are left to the rays that meet them.
-        let emissive = emissive.iter().filter_map(|part| match part.lamp {
-            Lamp::Triangles(triangles) => Some((part, triangles)),
-            Lamp::Faces(_) => None,
+        let emissive = emissive.iter().filter_map(|part| match &part.lamp {
+            Lamp::Triangles(shares, _) => Some((part, shares.triangles())),
+            Lamp::Faces(..) => None,
         });
         let triangles: usize = (emissive.clone())
             .map(|(_, triangles)| triangles as usize)

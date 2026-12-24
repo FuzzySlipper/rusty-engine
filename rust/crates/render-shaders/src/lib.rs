@@ -838,7 +838,10 @@ pub enum Entry {
     /// The sun's traced shadow for a world view, one ray per pixel
     /// (`ray_mask.wgsl`, compute; needs ray queries).
     RayMask,
-    /// Ray-traced global illumination's light tiles, world cache and paths
+    /// Points of what glows picked for the rays aimed at it
+    /// (`ray_glow.wgsl`, compute; needs ray queries).
+    RayGlow,
+    /// Ray-traced global illumination's world cache and paths
     /// (`ray_gi.wgsl`, compute; needs ray queries).
     RayGi,
     /// Its light added to the opaque world (`ray_gi_composite.wgsl`).
@@ -1043,6 +1046,10 @@ impl Entry {
             Self::RayMask => (
                 "shaders/ray_mask.wgsl",
                 include_str!("shaders/ray_mask.wgsl"),
+            ),
+            Self::RayGlow => (
+                "shaders/ray_glow.wgsl",
+                include_str!("shaders/ray_glow.wgsl"),
             ),
             Self::RayGi => ("shaders/ray_gi.wgsl", include_str!("shaders/ray_gi.wgsl")),
             Self::RayGiComposite => (
@@ -1740,6 +1747,7 @@ mod tests {
         }
         for entry in [
             Entry::RayMask,
+            Entry::RayGlow,
             Entry::RayGi,
             Entry::RayDirect,
             Entry::RayReference,

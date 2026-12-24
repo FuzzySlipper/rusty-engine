@@ -52,9 +52,10 @@ struct RayPart {
     surface: vec4<f32>,
     // rgb: the radiance it leaves with; w: its metalness.
     emission: vec4<f32>,
-    // x: its triangles when it is a light source, else 0; y: 1 for a part
-    // drawn in scatter copies, which has no one previous place.
-    source: vec4<u32>,
+    // x, y: how likely light sampling aims at a point of it, 0 where it does
+    // not (`rusty::ray_hit` `aimed_at`); z: 1 for a part drawn in scatter
+    // copies, which has no one previous place.
+    source: vec4<f32>,
     // A volume's `slots` are its grid (`rusty::volume` `volume_grid`), and
     // its `tile` its texture space's first cell and, in w, its cells' size.
     // It fills nothing else in.

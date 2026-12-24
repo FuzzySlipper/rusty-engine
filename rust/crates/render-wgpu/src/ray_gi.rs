@@ -5,9 +5,8 @@
 //! A world view's opaque pipelines draw direct light alone (`RAY_GI`). The
 //! world pass then splits, as it does for water, and between its halves:
 //!
-//! - **Light tiles:** 128 tiles of 1024 samples of the light rows and the
-//!   emissive parts (`GiSource`), which every path's light sampling reads. Of
-//!   a voxel volume the open faces of its glowing cells are sampled.
+//! - **Light tiles:** points picked of the parts that glow (`ray_glow.rs`),
+//!   which every path's light sampling reads beside the light rows.
 //! - **World cache:** a hash grid of irradiance over the surfaces paths
 //!   reach. Cells a path queried live on; each frame a share of the active
 //!   ones samples the lights and one bounce into the cache.
@@ -37,15 +36,13 @@
 //! world's guides, and blended parts draw into the world's motion after the
 //! paths. `resolve_guides` merges them once those have drawn.
 
-use std::sync::Arc;
-
 use glam::{Mat4, Vec3};
 
 use crate::frame::PixelRect;
+use crate::ray_glow::RayGlow;
 use crate::readback::CounterReadback;
 use crate::shaders::Entry;
 use crate::timing::{untimed, GpuPassTiming, PassTimer};
-use crate::volumes::GlowingFace;
 use crate::{Renderer, SettingRefusal};
 
 const CACHE_CELLS: u64 = 1 << 20;
@@ -56,13 +53,6 @@ const CACHE_CELL_BYTES: u64 = 4 + 4 + 16 + 32 + 4 + 16 + 4 + 4;
 const CACHE_BLOCKS: u32 = 1024;
 const CACHE_COUNT_OFFSET: u64 = CACHE_CELLS * CACHE_CELL_BYTES + CACHE_BLOCKS as u64 * 4;
 const CACHE_BYTES: u64 = CACHE_COUNT_OFFSET + 16;
-const LIGHT_TILES: u32 = 128;
-const TILE_SAMPLES: u64 = 1024;
-/// `GiLight` in `ray_gi.wgsl`: four vectors.
-const LIGHT_BYTES: u64 = 64;
-/// `LightSource` in `ray_lights.wgsl`: four vectors.
-pub(crate) const SOURCE_WORDS: usize = 16;
-pub(crate) const SOURCE_BYTES: u64 = (SOURCE_WORDS * 4) as u64;
 /// `GiParams` in `ray_gi.wgsl`.
 const PARAMS_BYTES: u64 = 64 * 2 + 16 * 6;
 const PIXEL_WORKGROUP: u32 = 8;
@@ -79,25 +69,7 @@ const TILES_PASS: &str = "gi-light-tiles";
 const CACHE_PASS: &str = "gi-world-cache";
 const PATHS_PASS: &str = "gi-paths";
 
-/// An emissive part a path's light sampling may land on.
-#[derive(Clone)]
-pub(crate) struct EmissivePart {
-    pub part: crate::tables::PartId,
-    /// Into the world, by rows: from a mesh's own space, or a volume's cells.
-    pub rows: [[f32; 4]; 3],
-    pub lamp: Lamp,
-}
-
-/// What of an emissive part gives its light.
-#[derive(Clone)]
-pub(crate) enum Lamp {
-    /// Every triangle, this many.
-    Triangles(u32),
-    /// These faces of a voxel volume's cells.
-    Faces(Arc<[GlowingFace]>),
-}
-
-/// What the light tiles and a miss read of the world's light rows.
+/// What light sampling and a miss read of the world's light rows.
 #[derive(Default)]
 pub(crate) struct LightRows {
     pub rows: Vec<u32>,
@@ -107,7 +79,7 @@ pub(crate) struct LightRows {
     pub ground: [f32; 3],
 }
 
-/// A kind of light row (`ray_lights.wgsl` `sample_source`, `rusty::lighting`).
+/// A kind of light row (`ray_lights.wgsl` `sample_row`, `rusty::lighting`).
 const LIGHT_AMBIENT: u32 = 0;
 const LIGHT_HEMISPHERE: u32 = 1;
 
@@ -166,7 +138,6 @@ pub(crate) struct RayGuides<'a> {
 }
 
 struct Pipelines {
-    presample: wgpu::ComputePipeline,
     decay: wgpu::ComputePipeline,
     compact_block: wgpu::ComputePipeline,
     compact_blocks: wgpu::ComputePipeline,
@@ -181,9 +152,8 @@ struct Pipelines {
 
 pub(crate) struct RayGi {
     cache: wgpu::Buffer,
-    tiles: wgpu::Buffer,
-    sources: wgpu::Buffer,
-    faces: GlowingFaces,
+    /// The light rows the paths sample.
+    rows: wgpu::Buffer,
     /// The dispatch of the cache's active cells, which the compaction
     /// writes: bound alone, as a dispatch may not read what it binds.
     dispatch: wgpu::Buffer,
@@ -201,13 +171,14 @@ pub(crate) struct RayGi {
     resolve_group: Option<wgpu::BindGroup>,
     /// Whether the last view drew: it holds what Ray Reconstruction reads.
     drew: bool,
-    scene_group: wgpu::BindGroup,
+    /// Over the parts that glow too, by what of theirs it binds.
+    scene_group: Option<(u64, wgpu::BindGroup)>,
     dispatch_group: wgpu::BindGroup,
     region: PixelRect,
     frames: u32,
     /// The next frame starts the cache's history again.
     reset: bool,
-    /// Sources the tiles sample, and the cells a readback last counted.
+    /// Lights the paths sample, and the cells a readback last counted.
     sources_count: u32,
     active_cells: u32,
     count_readback: CounterReadback,
@@ -219,7 +190,7 @@ pub(crate) struct RayGi {
 pub struct RayGiReadout {
     /// World cache cells alive at the last count.
     pub world_cache_cells: u32,
-    /// The tiles of samples, and the lights they sample.
+    /// The tiles of points picked of what glows, and the lights paths sample.
     pub light_tiles: u32,
     pub light_sources: u32,
 }
@@ -241,13 +212,6 @@ impl RayGi {
             CACHE_BYTES,
             storage | wgpu::BufferUsages::COPY_SRC,
         );
-        let tiles = buffer(
-            "render-wgpu ray gi light tiles",
-            u64::from(LIGHT_TILES) * TILE_SAMPLES * LIGHT_BYTES,
-            storage,
-        );
-        let sources = sources_buffer(device, 1);
-        let faces = GlowingFaces::new(device);
         let dispatch = buffer(
             "render-wgpu ray gi dispatch",
             16,
@@ -255,11 +219,6 @@ impl RayGi {
         );
         let scene_layout = scene_layout(device);
         let dispatch_layout = dispatch_layout(device);
-        let scene_group = scene_group(
-            device,
-            &scene_layout,
-            [&cache, &tiles, &sources, &faces.buffer],
-        );
         let dispatch_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu ray gi dispatch"),
             layout: &dispatch_layout,
@@ -270,9 +229,7 @@ impl RayGi {
         });
         Self {
             cache,
-            tiles,
-            sources,
-            faces,
+            rows: rows_buffer(device, 1),
             dispatch,
             params: buffer(
                 "render-wgpu ray gi params",
@@ -290,7 +247,7 @@ impl RayGi {
             composite_group: None,
             resolve_group: None,
             drew: false,
-            scene_group,
+            scene_group: None,
             dispatch_group,
             region: PixelRect {
                 x: 0,
@@ -310,7 +267,7 @@ impl RayGi {
     pub fn readout(&self) -> RayGiReadout {
         RayGiReadout {
             world_cache_cells: self.active_cells,
-            light_tiles: LIGHT_TILES,
+            light_tiles: crate::ray_glow::TILES,
             light_sources: self.sources_count,
         }
     }
@@ -357,14 +314,17 @@ impl RayGi {
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::BindGroup,
         rays: &wgpu::BindGroup,
+        glow: &RayGlow,
     ) {
-        let (Some(pipelines), Some(view)) = (&self.pipelines, &self.view_group) else {
+        let (Some(pipelines), Some(view), Some((_, scene))) =
+            (&self.pipelines, &self.view_group, &self.scene_group)
+        else {
             return;
         };
         let groups = |pass: &mut wgpu::ComputePass<'_>| {
             pass.set_bind_group(0, frame, &[]);
             pass.set_bind_group(1, view, &[]);
-            pass.set_bind_group(2, &self.scene_group, &[]);
+            pass.set_bind_group(2, scene, &[]);
             pass.set_bind_group(4, rays, &[]);
         };
         let cells = (CACHE_CELLS / u64::from(CELL_WORKGROUP)) as u32;
@@ -373,10 +333,11 @@ impl RayGi {
                 label: Some("render-wgpu ray gi light tiles"),
                 timestamp_writes: self.timers[0].as_ref().and_then(PassTimer::compute_writes),
             });
+            if glow.count() > 0 {
+                glow.pick(&mut pass, frame, rays);
+            }
             groups(&mut pass);
             pass.set_bind_group(3, &self.dispatch_group, &[]);
-            pass.set_pipeline(&pipelines.presample);
-            pass.dispatch_workgroups(LIGHT_TILES, 1, 1);
             pass.set_pipeline(&pipelines.decay);
             pass.dispatch_workgroups(cells, 1, 1);
             pass.set_pipeline(&pipelines.compact_block);
@@ -482,31 +443,32 @@ impl RayGi {
         }
     }
 
-    /// What the tiles sample now: the world's other light rows, then the
-    /// emissive parts.
-    fn write_sources(&mut self, gpu: &crate::Gpu, rows: &[u32], emissive: &[EmissivePart]) {
-        let (words, lit) = source_words(rows, emissive);
-        if self.faces.write(gpu, lit) {
-            self.bind_scene(&gpu.device);
+    /// What the paths sample now: these light rows, and what glows.
+    fn write_sources(&mut self, gpu: &crate::Gpu, rows: &[u32], glow: &RayGlow) {
+        self.sources_count = rows.len() as u32 + glow.count();
+        let needed = rows.len() as u64 * 4;
+        if needed > self.rows.size() {
+            self.rows = rows_buffer(&gpu.device, rows.len().next_power_of_two());
+            self.scene_group = None;
         }
-        self.sources_count = (rows.len() + emissive.len()) as u32;
-        let needed = words.len() as u64 * 4;
-        if needed > self.sources.size() {
-            self.sources = sources_buffer(&gpu.device, (needed / SOURCE_BYTES).next_power_of_two());
-            self.bind_scene(&gpu.device);
-        }
-        if !words.is_empty() {
+        if !rows.is_empty() {
             gpu.queue
-                .write_buffer(&self.sources, 0, bytemuck::cast_slice(&words));
+                .write_buffer(&self.rows, 0, bytemuck::cast_slice(rows));
         }
-    }
-
-    fn bind_scene(&mut self, device: &wgpu::Device) {
-        self.scene_group = scene_group(
-            device,
-            &self.scene_layout,
-            [&self.cache, &self.tiles, &self.sources, &self.faces.buffer],
-        );
+        if (self.scene_group.as_ref()).is_none_or(|(made, _)| *made != glow.made) {
+            let [tiles, sources] = glow.bound();
+            let group = scene_group(
+                &gpu.device,
+                &self.scene_layout,
+                [
+                    self.cache.as_entire_binding(),
+                    tiles,
+                    sources,
+                    self.rows.as_entire_binding(),
+                ],
+            );
+            self.scene_group = Some((glow.made, group));
+        }
     }
 
     /// The targets of a view of `size`.
@@ -547,81 +509,11 @@ impl RayGi {
     }
 }
 
-/// `rusty::ray_lights` `LightSource` for each light row, then for each
-/// emissive part.
-pub(crate) fn source_words(
-    rows: &[u32],
-    emissive: &[EmissivePart],
-) -> (Vec<u32>, Vec<Arc<[GlowingFace]>>) {
-    let mut words: Vec<u32> = Vec::with_capacity((rows.len() + emissive.len()) * SOURCE_WORDS);
-    for row in rows {
-        words.extend([*row, 0, 0, 0]);
-        words.extend([0; SOURCE_WORDS - 4]);
-    }
-    let mut lit: Vec<Arc<[GlowingFace]>> = Vec::new();
-    let mut faces = 0;
-    for part in emissive {
-        words.extend(match &part.lamp {
-            Lamp::Triangles(triangles) => [part.part, *triangles, 0, 0],
-            Lamp::Faces(own) => {
-                let first = faces;
-                faces += own.len() as u32;
-                lit.push(own.clone());
-                [part.part, own.len() as u32, first, 1]
-            }
-        });
-        words.extend(part.rows.iter().flatten().map(|value| value.to_bits()));
-    }
-    (words, lit)
-}
-
-/// The volumes' faces a list of sources names, in a buffer.
-pub(crate) struct GlowingFaces {
-    pub buffer: wgpu::Buffer,
-    /// The lists it holds, one volume's after another's.
-    held: Vec<Arc<[GlowingFace]>>,
-}
-
-impl GlowingFaces {
-    pub fn new(device: &wgpu::Device) -> Self {
-        Self {
-            buffer: faces_buffer(device, 1),
-            held: Vec::new(),
-        }
-    }
-
-    /// Hold `lit`, unless it is what is held. Whether that took a new buffer.
-    pub fn write(&mut self, gpu: &crate::Gpu, lit: Vec<Arc<[GlowingFace]>>) -> bool {
-        let held = self.held.len() == lit.len()
-            && (self.held.iter().zip(&lit)).all(|(held, lit)| Arc::ptr_eq(held, lit));
-        if held {
-            return false;
-        }
-        let faces = lit.concat();
-        self.held = lit;
-        let grows = (faces.len() * size_of::<GlowingFace>()) as u64 > self.buffer.size();
-        if grows {
-            self.buffer = faces_buffer(&gpu.device, faces.len().next_power_of_two());
-        }
-        (gpu.queue).write_buffer(&self.buffer, 0, bytemuck::cast_slice(&faces));
-        grows
-    }
-}
-
-/// A buffer of room for `sources` of them.
-pub(crate) fn sources_buffer(device: &wgpu::Device, sources: u64) -> wgpu::Buffer {
+/// A buffer of room for the numbers of `rows` light rows.
+fn rows_buffer(device: &wgpu::Device, rows: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("render-wgpu ray gi sources"),
-        size: sources.max(1) * SOURCE_BYTES,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-fn faces_buffer(device: &wgpu::Device, faces: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("render-wgpu ray gi glowing faces"),
-        size: (faces.max(1) * size_of::<GlowingFace>()) as u64,
+        label: Some("render-wgpu ray gi light rows"),
+        size: rows.max(1) as u64 * 4,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -630,12 +522,12 @@ fn faces_buffer(device: &wgpu::Device, faces: usize) -> wgpu::Buffer {
 fn scene_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    buffers: [&wgpu::Buffer; 4],
+    bound: [wgpu::BindingResource<'_>; 4],
 ) -> wgpu::BindGroup {
     let mut binding = 0..;
-    let entries = buffers.map(|buffer| wgpu::BindGroupEntry {
+    let entries = bound.map(|resource| wgpu::BindGroupEntry {
         binding: binding.next().expect("endless"),
-        resource: buffer.as_entire_binding(),
+        resource,
     });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("render-wgpu ray gi scene"),
@@ -760,7 +652,7 @@ fn scene_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         label: Some("render-wgpu ray gi scene"),
         entries: &[
             storage_entry(0, false),
-            storage_entry(1, false),
+            storage_entry(1, true),
             storage_entry(2, true),
             storage_entry(3, true),
         ],
@@ -864,22 +756,21 @@ impl Renderer {
         } = surfaces;
         let traceable = self.refresh_ray_trace_group();
         if traceable {
+            self.prepare_ray_glow();
             gi.collect(&self.gpu);
             let mut rows = Vec::new();
             self.world_light_rows(&mut rows);
             let lights = light_rows(&rows, crate::frame::LIGHT_ROW_FLOATS);
-            let emissive = self
-                .ray_shadows
-                .as_ref()
-                .map_or(&[][..], crate::ray_shadows::RayShadows::emissive);
-            let emissive_count = emissive.len() as u32;
-            gi.write_sources(&self.gpu, &lights.rows, emissive);
+            let glow = &(self.ray_shadows.as_ref())
+                .expect("traceable rays have their rows")
+                .glow;
+            gi.write_sources(&self.gpu, &lights.rows, glow);
             gi.frames = gi.frames.wrapping_add(1);
             let state = [
                 gi.frames.wrapping_mul(FRAME_SEED),
-                gi.sources_count,
+                lights.rows.len() as u32,
                 u32::from(std::mem::take(&mut gi.reset)),
-                emissive_count,
+                glow.count(),
             ];
             let params = params_words(view_proj, eye, region, state, &lights);
             self.gpu
@@ -1041,7 +932,6 @@ impl Renderer {
             cache: None,
         });
         gi.pipelines = Some(Pipelines {
-            presample: pipeline(&plain, "presample_light_tiles"),
             decay: pipeline(&plain, "decay_world_cache"),
             compact_block: pipeline(&plain, "compact_world_cache_single_block"),
             compact_blocks: pipeline(&plain, "compact_world_cache_blocks"),

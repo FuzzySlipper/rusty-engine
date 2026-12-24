@@ -1,12 +1,12 @@
 // Adapted from Bevy's bevy_solari (https://github.com/bevyengine/bevy, MIT OR
-// Apache-2.0), commit 84e2d2cc5: `presample_light_tiles`, `world_cache_query`,
+// Apache-2.0), commit 84e2d2cc5: `world_cache_query`,
 // `world_cache_compact`, `world_cache_update`, `initial_path`, `no_restir` and
 // `resolve_dlss_rr_textures` in `realtime/`, `sampling` and `brdf` in `scene/`.
 //
 // Ray-traced global illumination (render-wgpu `ray_gi.rs`): the light a world
 // view's opaque surfaces receive from everything but what the forward pass
-// lit them with directly. Each frame the light tiles presample the light
-// rows and emissive parts, the world cache (a hash grid of irradiance over
+// lit them with directly. Each frame points are picked of what glows
+// (`ray_glow.wgsl`), which paths aim at beside the light rows, the world cache (a hash grid of irradiance over
 // the surfaces the paths reach) decays, compacts and updates, and each pixel
 // of a checkerboard traces one path from the view's depth and guides, ending
 // in the cache where a wide lobe allows it. A pixel's first lobe is chosen from its guides
@@ -29,8 +29,8 @@
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
 #import rusty::depth::depth_empty
 #import rusty::ray::{ray_clear, ray_closest, ray_lift, ray_past_leaves, ray_parts, RayHit}
-#import rusty::ray_hit::{resolve_hit, HitMaterial, SurfaceHit}
-#import rusty::ray_lights::{light_contribution, empty_light, sample_cell_face, sample_source, LightSource, LightSample, LIGHT_DIRECTION, LIGHT_TRIANGLE, luminance, orthonormalize, rand_f, rand_range_u, rand_vec2f}
+#import rusty::ray_hit::{luminance, resolve_hit, HitMaterial, SurfaceHit}
+#import rusty::ray_lights::{glow_contribution, glow_sample, orthonormalize, paths_find, rand_f, rand_range_u, rand_vec2f, row_contribution, LightContribution, GLOW_TILES, LIGHT_DIRECTION, LIGHT_GLOW}
 #import rusty::view::{frame, sky_specular, sky_sampler}
 
 const PI: f32 = 3.14159265;
@@ -44,8 +44,8 @@ struct GiParams {
     camera: vec4<f32>,
     // The viewport's origin and size, pixels.
     viewport: vec4<u32>,
-    // x: the frame's random seed; y: the sources; z: 1 to start the cache's
-    // history again; w: how many sources are emissive parts.
+    // x: the frame's random seed; y: the light rows a path samples; z: 1 to
+    // start the cache's history again; w: the sources among what glows.
     state: vec4<u32>,
     // The ambient rows' radiance, and the hemisphere rows' above and below,
     // which a ray that leaves the scene meets.
@@ -89,11 +89,9 @@ struct WorldCache {
 @group(1) @binding(10) var normal_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(11) var<storage, read> previous_models: array<mat4x4<f32>>;
 @group(2) @binding(0) var<storage, read_write> world_cache: WorldCache;
-@group(2) @binding(1) var<storage, read_write> light_tiles: array<LightSample>;
-@group(2) @binding(2) var<storage, read> sources: array<LightSource>;
-// The open faces of the volumes' cells that give off light (render-wgpu
-// `volumes.rs` `GlowingFace`).
-@group(2) @binding(3) var<storage, read> glowing_faces: array<vec2<u32>>;
+// What glows is at 1 and 2 (`rusty::ray_lights`).
+// The light rows a path samples: all but the ambient and hemisphere ones.
+@group(2) @binding(3) var<storage, read> sampled_rows: array<u32>;
 @group(3) @binding(0) var<storage, read_write> active_cells_dispatch: vec3<u32>;
 // `resolve_guides`, which binds nothing else.
 @group(3) @binding(1) var resolve_depth: texture_depth_2d;
@@ -106,8 +104,6 @@ struct WorldCache {
 @group(3) @binding(8) var<uniform> resolve_params: GiParams;
 
 const WORLD_CACHE_SIZE: u32 = 1048576u;
-const LIGHT_TILES: u32 = 128u;
-const TILE_SAMPLES: u32 = 1024u;
 
 const RAY_T_MAX: f32 = 100000.0;
 // The lobe width of the smoothest surface the world pass draws
@@ -181,7 +177,7 @@ fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> f32 {
         // Short of the light: an emissive part must not hide itself. A part's far
         // side shines away from here and is lit like any other, so the ray
         // stops only just short, and a thin lamp's near side still hides it.
-        reach = select(away - LAMP_SIZE, 0.999 * away - 0.001, u32(place.w) >= LIGHT_TRIANGLE);
+        reach = select(away - LAMP_SIZE, 0.999 * away - 0.001, u32(place.w) == LIGHT_GLOW);
     }
     if reach <= 0.0 {
         return 0.0;
@@ -213,33 +209,6 @@ fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
         radiance += frame.sky_light.x * textureSampleLevel(sky_specular, sky_sampler, direction, 0.0).rgb;
     }
     return radiance;
-}
-
-// One sample of any source.
-fn sample_light(source: LightSource, rng: ptr<function, u32>) -> LightSample {
-    if source.kind.w != 0u {
-        let listed = glowing_faces[source.kind.z + rand_range_u(source.kind.y, rng)];
-        return sample_cell_face(source, listed, rand_vec2f(rng));
-    }
-    return sample_source(source, rng);
-}
-
-@compute @workgroup_size(1024, 1, 1)
-fn presample_light_tiles(
-    @builtin(workgroup_id) workgroup_id: vec3<u32>,
-    @builtin(local_invocation_index) sample_index: u32,
-) {
-    let tile = workgroup_id.x;
-    var rng = (tile * 0x9E3779B9u) + sample_index + params.state.x;
-    let at = tile * TILE_SAMPLES + sample_index;
-    let count = params.state.y;
-    if count == 0u {
-        light_tiles[at] = empty_light();
-        return;
-    }
-    var sample = sample_light(sources[rand_range_u(count, &rng)], &rng);
-    sample.radiance.a *= f32(count);
-    light_tiles[at] = sample;
 }
 
 fn get_cell_size(world_position: vec3<f32>, rng: ptr<function, u32>) -> f32 {
@@ -487,9 +456,39 @@ fn blend_new_samples(@builtin(global_invocation_id) active_cell_id: vec3<u32>) {
 }
 
 // A tile for a workgroup: its threads share what they read.
-fn light_tile_start(workgroup_id: vec2<u32>, bounce: u32) -> u32 {
+fn glow_tile(workgroup_id: vec2<u32>, bounce: u32) -> u32 {
     var workgroup_rng = (workgroup_id.x * 5782582u) + workgroup_id.y + bounce;
-    return rand_range_u(LIGHT_TILES, &workgroup_rng) * TILE_SAMPLES;
+    return rand_range_u(GLOW_TILES, &workgroup_rng);
+}
+
+// The light rows a vertex aims at: a primary surface leaves them to the
+// forward pass.
+fn aimed_rows(lobes: u32) -> u32 {
+    return select(0u, params.state.y, lobes == VERTEX_WHOLE);
+}
+
+// The share of a vertex's aim that goes to what glows: each of its sources
+// takes as much as a light row.
+fn glow_share(lobes: u32) -> f32 {
+    return f32(params.state.w) / f32(max(aimed_rows(lobes) + params.state.w, 1u));
+}
+
+// The `draw`th of `count` lights a vertex at `origin` chooses among, spread
+// evenly over them all.
+fn draw_light(tile: u32, draw: u32, count: u32, lobes: u32, origin: vec3<f32>, rng: ptr<function, u32>) -> LightContribution {
+    let rows = aimed_rows(lobes);
+    let lights = f32(rows + params.state.w);
+    let aim = (f32(draw) + rand_f(rng)) / f32(count) * lights;
+    if aim < f32(rows) || params.state.w == 0u {
+        var light = row_contribution(sampled_rows[min(u32(aim), rows - 1u)], origin, rng);
+        light.inverse_pdf = lights;
+        return light;
+    }
+    var light = glow_contribution(glow_sample(tile, (aim - f32(rows)) / f32(params.state.w)), origin);
+    let share = glow_share(lobes);
+    light.inverse_pdf /= share;
+    light.inverse_solid_angle_pdf /= share;
+    return light;
 }
 
 fn sample_random_light_ris(
@@ -498,23 +497,25 @@ fn sample_random_light_ris(
     workgroup_id: vec2<u32>,
     rng: ptr<function, u32>,
 ) -> vec3<f32> {
-    let tile_start = light_tile_start(workgroup_id, 0u);
+    if params.state.y + params.state.w == 0u {
+        return vec3<f32>(0.0);
+    }
+    let tile = glow_tile(workgroup_id, 0u);
     var weight_sum = 0.0;
     var selected_radiance = vec3<f32>(0.0);
     var selected_target = 0.0;
     var selected_place = vec4<f32>(0.0);
     let mis_weight = 1.0 / f32(WORLD_CACHE_DIRECT_LIGHT_SAMPLES);
     for (var i = 0u; i < WORLD_CACHE_DIRECT_LIGHT_SAMPLES; i++) {
-        let sample = light_tiles[tile_start + rand_range_u(TILE_SAMPLES, rng)];
-        let light = light_contribution(sample, world_position);
+        let light = draw_light(tile, i, WORLD_CACHE_DIRECT_LIGHT_SAMPLES, VERTEX_WHOLE, world_position, rng);
         let contribution = light.radiance * saturate(dot(light.wi, world_normal));
-        let target_function = luminance(contribution);
+        let target_function = luminance(contribution) * light.counts;
         let resampling_weight = mis_weight * target_function * light.inverse_pdf;
         weight_sum += resampling_weight;
         if rand_f(rng) * weight_sum < resampling_weight {
             selected_radiance = contribution;
             selected_target = target_function;
-            selected_place = sample.place;
+            selected_place = light.place;
         }
     }
     if selected_target <= 0.0 {
@@ -700,7 +701,7 @@ const VERTEX_WHOLE: u32 = 0u;
 const VERTEX_DIFFUSE: u32 = 1u;
 const VERTEX_SPECULAR: u32 = 2u;
 
-// Resample a light from a tile.
+// Choose a light by what it brings of a few.
 fn sample_light_ris(
     position: vec3<f32>,
     normal: vec3<f32>,
@@ -712,29 +713,29 @@ fn sample_light_ris(
     bounce: u32,
     rng: ptr<function, u32>,
 ) -> DiSample {
-    let tile_start = light_tile_start(workgroup_id, bounce);
-    var weight_sum = 0.0;
     var selected = DiSample(0.0, vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0, false);
+    if aimed_rows(lobes) + params.state.w == 0u {
+        return selected;
+    }
+    let tile = glow_tile(workgroup_id, bounce);
+    var weight_sum = 0.0;
     var selected_target = 0.0;
     let mis_weight = 1.0 / f32(di_samples);
     for (var i = 0u; i < di_samples; i++) {
-        let sample = light_tiles[tile_start + rand_range_u(TILE_SAMPLES, rng)];
-        let light = light_contribution(sample, position);
+        let light = draw_light(tile, i, di_samples, lobes, position, rng);
         var brdf: vec3<f32>;
-        if lobes != VERTEX_WHOLE && !light.brdf_rays_can_hit {
-            brdf = vec3<f32>(0.0);
-        } else if lobes == VERTEX_DIFFUSE {
+        if lobes == VERTEX_DIFFUSE {
             brdf = vec3<f32>(saturate(dot(normal, light.wi)) / PI);
         } else {
             brdf = evaluate_brdf(wo, light.wi, normal, material);
         }
         let brdf_radiance = brdf * light.radiance;
-        let target_function = luminance(brdf_radiance);
+        let target_function = luminance(brdf_radiance) * light.counts;
         let resampling_weight = mis_weight * target_function * light.inverse_pdf;
         weight_sum += resampling_weight;
         if rand_f(rng) * weight_sum < resampling_weight {
             selected_target = target_function;
-            selected = DiSample(0.0, sample.place, light.wi, brdf_radiance, light.inverse_solid_angle_pdf, light.brdf_rays_can_hit);
+            selected = DiSample(0.0, light.place, light.wi, brdf_radiance, light.inverse_solid_angle_pdf, paths_find(light));
         }
     }
     if selected_target > 0.0 {
@@ -862,7 +863,7 @@ fn pixel_motion(pixel: vec2<u32>, previous: vec4<f32>) -> vec2<f32> {
 // Where a path's hit stood in the previous frame. A scatter copy stands
 // still.
 fn previous_hit_position(ray: RayHit, position: vec3<f32>) -> vec3<f32> {
-    if ray_parts[ray.part].source.y != 0u {
+    if ray_parts[ray.part].source.z != 0.0 {
         return position;
     }
     var local = ray.world_to_object * vec4<f32>(position, 1.0);
@@ -978,6 +979,7 @@ fn trace_path(
     // Whether light sampling at the last vertex could have found what a ray
     // finds next.
     var nee_samples = 0u;
+    var nee_lobes = VERTEX_WHOLE;
     var p_nee = 0.0;
     // The forward pass drew the light rows: only emissive parts are left. The
     // specular lobe samples them too: found by its ray alone, a small light is
@@ -988,6 +990,7 @@ fn trace_path(
         result.radiance += throughput
             * nee_radiance(position, origin, facing, wo, lobe, PRIMARY_DI_SAMPLES, lobes, workgroup_id, 0u, rng);
         nee_samples = PRIMARY_DI_SAMPLES;
+        nee_lobes = lobes;
         p_nee = nee_probability(lobe);
     }
     if result.diffuse {
@@ -1040,12 +1043,11 @@ fn trace_path(
         // An emissive surface a ray found, weighted against NEE finding it.
         if any(hit.emission > vec3<f32>(0.0)) {
             var mis = 1.0;
-            if hit.triangles > 0.0 && nee_samples > 0u {
+            if hit.aimed > 0.0 && nee_samples > 0u {
                 // By the face itself, as its sampling picks a point of it:
                 // a normal map turns none of its area.
                 let cosine = max(dot(hit.geometric_normal, -wi), 0.0001);
-                let area_pdf = 1.0 / (f32(params.state.y) * hit.triangles * hit.triangle_area);
-                let p_light = area_pdf * ray.t * ray.t / cosine;
+                let p_light = glow_share(nee_lobes) * hit.aimed * ray.t * ray.t / cosine;
                 mis = power_heuristic(pdf, p_light * p_nee * f32(nee_samples));
             }
             result.radiance += throughput * hit.emission * mis;
@@ -1073,6 +1075,7 @@ fn trace_path(
         lobe_diffuse = next.diffuse;
         reflectance = lobe_reflectances(hit.material, max(dot(hit.normal, -wi), 0.0001)).specular;
         nee_samples = SECONDARY_DI_SAMPLES;
+        nee_lobes = VERTEX_WHOLE;
         p_nee = nee_probability(hit.material);
         // Russian roulette, past the first bounce's surface.
         if bounce > 0u {

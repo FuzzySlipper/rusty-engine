@@ -819,6 +819,52 @@ fn a_metal_is_as_light_as_the_reference() {
     );
 }
 
+/// A small bright lamp by a wide dim panel over a floor that gleams: some
+/// paths aim at them and some happen on them, and together they bring the
+/// light once.
+#[test]
+fn a_bright_lamp_and_a_dim_panel_light_as_the_reference_says() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let glowing = |id: &str, intensity: f32| RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            emission_color: [1.0; 3],
+            emission_intensity: intensity,
+            ..material(id, [0.0, 0.0, 0.0, 1.0], None)
+        },
+    };
+    let mut scene = floor();
+    scene[0] = RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            roughness: 0.5,
+            metalness: 0.5,
+            ..material("material/floor", [0.8, 0.8, 0.8, 1.0], None)
+        },
+    };
+    scene.extend([
+        glowing("material/lamp", 60.0),
+        glowing("material/panel", 0.5),
+    ]);
+    scene.extend(solid(
+        LAMP,
+        "mesh/lamp",
+        "material/lamp",
+        [-1.6, 1.0, -3.2],
+        [-1.4, 1.04, -3.0],
+    ));
+    scene.extend(solid(
+        LAMP + 1,
+        "mesh/panel",
+        "material/panel",
+        [-4.0, 3.0, -7.0],
+        [4.0, 3.2, -2.0],
+    ));
+    let strays = strays(&gpu, |_| scene, &camera([0.0, 1.5, 0.0], 0.0, -35.0));
+    assert!(strays.abs() < 0.03, "{strays}");
+}
+
 /// A wall on open ground under a sky that is dark below its horizon: the rays
 /// that miss read the sky where they go, not the dark beside it. The world
 /// cache's cells reach past the foot of the wall, which takes some 3%.

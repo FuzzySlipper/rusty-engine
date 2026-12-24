@@ -708,9 +708,10 @@ fn many_lights_are_the_sum_of_each(gpu: &Gpu) {
     }
 }
 
-/// Two boxes that start to glow while the hall is drawn, and a slab of a voxel
-/// volume's glowing cells half of which is carved away meanwhile, light it as
-/// the reference says.
+/// Two boxes that start to glow while the hall is drawn, a slab of a voxel
+/// volume's glowing cells half of which is carved away meanwhile, and a dim
+/// shell around it all with a small bright lamp inside light it as the
+/// reference says.
 fn what_glows_lights_what_is_around_it(gpu: &Gpu) {
     let glowing = |id: &str, emission: [f32; 3]| RenderDiff::DefineMaterial {
         material: RenderMaterialDescriptor {
@@ -745,7 +746,7 @@ fn what_glows_lights_what_is_around_it(gpu: &Gpu) {
         glowing("material/coal", [1.0, 0.4, 0.1]),
         glowing("material/tube", [0.2, 0.6, 1.0]),
     ];
-    glow_is_the_references(gpu, "glow", boxes, lit, 1024);
+    glow_is_the_references(gpu, "glow", boxes, lit, 1024, 0.1);
 
     const DIMS: [u32; 3] = [16, 2, 8];
     const LOST: VolumeBox = VolumeBox {
@@ -775,17 +776,53 @@ fn what_glows_lights_what_is_around_it(gpu: &Gpu) {
         },
     }];
     // The reference's paths only happen on a volume's cells, so it takes many.
-    glow_is_the_references(gpu, "cells", cells, carved, 4096);
+    glow_is_the_references(gpu, "cells", cells, carved, 4096, 0.2);
+
+    // The shell closes on itself, as the lamp does, and is seen from inside.
+    let mut inside = box_mesh([-14.0, -1.0, -18.0], [14.0, 9.0, 6.0], |_| 0);
+    let MeshPayloadSource::Inline { indices, .. } = &mut inside.source else {
+        unreachable!("a box carries its triangles");
+    };
+    *indices = (indices.as_chunks::<3>().0.iter())
+        .flat_map(|[a, b, c]| [*a, *c, *b])
+        .collect();
+    let shell = vec![
+        glowing("material/shell", [0.0; 3]),
+        glowing("material/lamp", [1.0, 0.7, 0.3]),
+        static_mesh("mesh/shell", inside, "material/shell"),
+        static_mesh(
+            "mesh/lamp",
+            box_mesh([-0.2, -0.02, -0.2], [0.2, 0.02, 0.2], |_| 0),
+            "material/lamp",
+        ),
+        instance(
+            GLOWING,
+            None,
+            "mesh/shell",
+            transform([0.0; 3], 0.0, [1.0; 3]),
+        ),
+        instance(
+            GLOWING + 1,
+            None,
+            "mesh/lamp",
+            transform([-2.0, 2.5, -5.0], 10.0, [1.0; 3]),
+        ),
+    ];
+    let lit = vec![glowing("material/shell", [0.01, 0.015, 0.02])];
+    // Its light and the lamp's come from two sides of what stands in it, and a
+    // picture has one ray for both.
+    glow_is_the_references(gpu, "shell", shell, lit, 1024, 0.45);
 }
 
 /// The hall with `parts` in it is lit as the reference says once `change` is
-/// made, and by that light mostly.
+/// made, and by that light mostly, one picture no more than `noise` from it.
 fn glow_is_the_references(
     gpu: &Gpu,
     name: &str,
     parts: Vec<RenderDiff>,
     change: Vec<RenderDiff>,
     samples: u32,
+    noise: f64,
 ) {
     use render_wgpu::ReferencePart::{Area, Emission, LightRows};
     let mut harness = harness(
@@ -824,10 +861,14 @@ fn glow_is_the_references(
         .expect("rays trace here");
     let (off, blocks) = (apart(&light, &reference), blocks_apart(&light, &reference));
     let was = blocks_apart(&dark, &reference);
-    println!("{name}: {off:.4} by pixels, {blocks:.4} by blocks, {was:.4} before it");
+    let one = apart(&harness.world_light(&view()), &reference);
+    println!(
+        "{name}: {off:.4} by pixels, {blocks:.4} by blocks, {was:.4} before it, {one:.4} in one"
+    );
     assert!(was > 0.5, "the {name} is most of the light: {was}");
     assert!(blocks < 0.05, "a block is {blocks} from the reference");
     assert!(off < 0.04, "the {name} is {off} from the reference");
+    assert!(one < noise, "a picture of the {name} is {one} from it");
 }
 
 /// A lamp in the closed box that shows it lights the ground around, and a

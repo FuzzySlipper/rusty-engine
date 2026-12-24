@@ -22,6 +22,7 @@
 //!   target's first use compiles), the world is lit through its shadow maps.
 
 use crate::frame::PixelRect;
+use crate::ray_glow::RayGlow;
 use crate::Renderer;
 
 /// Two light rows a word, the last one's share, the distance to the surface
@@ -64,11 +65,10 @@ pub(crate) struct RayDirect {
     /// that has several.
     nearest: Option<wgpu::RenderPipeline>,
     views: Vec<View>,
-    /// The parts that glow, as `ray_gi::source_words` lists them, and what
-    /// is written into `sources`.
-    glowing: Vec<u32>,
-    sources: wgpu::Buffer,
-    faces: crate::ray_gi::GlowingFaces,
+    /// The pass's group 2 over the parts that glow (`ray_glow.rs`), by what
+    /// of theirs it binds.
+    glow_layout: wgpu::BindGroupLayout,
+    glow_group: Option<(u64, wgpu::BindGroup)>,
     /// In place of a view's glow while nothing glows.
     unbound_glow: wgpu::TextureView,
     timer: Option<crate::timing::PassTimer>,
@@ -81,9 +81,8 @@ impl RayDirect {
             pipeline: None,
             nearest: None,
             views: Vec::new(),
-            glowing: Vec::new(),
-            sources: crate::ray_gi::sources_buffer(&gpu.device, 1),
-            faces: crate::ray_gi::GlowingFaces::new(&gpu.device),
+            glow_layout: glow_layout(&gpu.device),
+            glow_group: None,
             unbound_glow: store(&gpu.device, (1, 1), GLOW_FORMAT),
             timer: crate::timing::PassTimer::new(gpu, "ray-direct"),
         }
@@ -119,10 +118,12 @@ impl RayDirect {
         viewport: PixelRect,
         frame: &wgpu::BindGroup,
         rays: &wgpu::BindGroup,
+        glow: &RayGlow,
     ) {
         let view = self.views.iter().find(|view| view.size == size);
-        let (Some(group), Some(pipeline)) = (
+        let (Some(group), Some((_, glowing)), Some(pipeline)) = (
             view.and_then(|view| view.pass_group.as_ref()),
+            &self.glow_group,
             &self.pipeline,
         ) else {
             return;
@@ -155,9 +156,13 @@ impl RayDirect {
                     .as_ref()
                     .and_then(|timer| timer.compute_writes_between(false, true)),
             });
+            if view.is_some_and(|view| view.glow.is_some()) {
+                glow.pick(&mut pass, frame, rays);
+            }
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, frame, &[]);
             pass.set_bind_group(1, group, &[]);
+            pass.set_bind_group(2, glowing, &[]);
             pass.set_bind_group(4, rays, &[]);
             pass.dispatch_workgroups(
                 viewport.width.div_ceil(WORKGROUP),
@@ -248,53 +253,21 @@ impl RayDirect {
                 binding,
                 resource: wgpu::BindingResource::TextureView(view),
             };
-            fn buffer(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-                wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
-                }
-            }
             view.pass_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu ray direct light"),
                 layout: &self.layout,
                 entries: &[
                     texture(0, &view.depth),
                     texture(1, &view.light),
-                    buffer(2, &view.params),
-                    buffer(3, &self.sources),
-                    texture(4, view.glow.as_ref().unwrap_or(&self.unbound_glow)),
-                    buffer(5, &self.faces.buffer),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: view.params.as_entire_binding(),
+                    },
+                    texture(3, view.glow.as_ref().unwrap_or(&self.unbound_glow)),
                 ],
             }));
         }
         at
-    }
-
-    /// List the parts that glow for the pass, `emissive` or none; how many.
-    fn write_glowing(&mut self, gpu: &crate::Gpu, emissive: &[crate::ray_gi::EmissivePart]) -> u32 {
-        let (words, lit) = crate::ray_gi::source_words(&[], emissive);
-        let mut grows = self.faces.write(gpu, lit);
-        if words != self.glowing {
-            let needed = words.len() as u64 * 4;
-            if needed > self.sources.size() {
-                self.sources = crate::ray_gi::sources_buffer(
-                    &gpu.device,
-                    (emissive.len() as u64).next_power_of_two(),
-                );
-                grows = true;
-            }
-            if !words.is_empty() {
-                gpu.queue
-                    .write_buffer(&self.sources, 0, bytemuck::cast_slice(&words));
-            }
-            self.glowing = words;
-        }
-        if grows {
-            for view in &mut self.views {
-                view.pass_group = None;
-            }
-        }
-        emissive.len() as u32
     }
 }
 
@@ -371,24 +344,26 @@ fn pass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                     min_binding_size: None,
                 },
             ),
-            entry(
-                3,
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            ),
-            entry(4, stored(GLOW_FORMAT)),
-            entry(
-                5,
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            ),
+            entry(3, stored(GLOW_FORMAT)),
         ],
+    })
+}
+
+/// Group 2 of the pass: the points picked of what glows and its sources,
+/// where `ray_lights.wgsl` binds them.
+fn glow_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("render-wgpu ray direct glow"),
+        entries: &[1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }),
     })
 }
 
@@ -417,11 +392,32 @@ impl Renderer {
             return None;
         }
         self.refresh_ray_trace_group().then_some(())?;
+        if glow {
+            self.prepare_ray_glow();
+        }
         let mut direct = self.ray_direct.take()?;
-        let emissive = (self.ray_shadows.as_ref())
-            .filter(|_| glow)
-            .map_or(&[][..], crate::ray_shadows::RayShadows::emissive);
-        let glowing = direct.write_glowing(&self.gpu, emissive);
+        let mut glowing = 0;
+        if let Some(shadows) = &self.ray_shadows {
+            let list = &shadows.glow;
+            if glow {
+                glowing = list.count();
+            }
+            if (direct.glow_group.as_ref()).is_none_or(|(made, _)| *made != list.made) {
+                let mut binding = 1..;
+                let group = self
+                    .gpu
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("render-wgpu ray direct glow"),
+                        layout: &direct.glow_layout,
+                        entries: &list.bound().map(|resource| wgpu::BindGroupEntry {
+                            binding: binding.next().expect("endless"),
+                            resource,
+                        }),
+                    });
+                direct.glow_group = Some((list.made, group));
+            }
+        }
         let at = direct.view(&self.gpu.device, size, samples, glowing > 0);
         let group = self.ray_shadows.as_ref().and_then(|shadows| {
             let bound = shadows.bound()?;
@@ -524,7 +520,7 @@ impl Renderer {
             bind_group_layouts: &[
                 Some(&self.layouts.frame),
                 Some(&direct.layout),
-                None,
+                Some(&direct.glow_layout),
                 None,
                 self.layouts.ray.as_ref(),
             ],
