@@ -1,12 +1,13 @@
 name: pair
 
 # Build, exercise and publish the matched C# SDK/runtime pair for each main
-# revision that changes what the pair contains: linux-x64 on GitHub's runner,
-# then win-x64 with DLSS on den-win11's self-hosted runner, reusing the Linux
-# pair's SDK package, and beside it the web pack, one for every platform. The
-# `pair` job publishes them all at once, or nothing when any build or the web
-# workspace's own checks fail. The consumer checks and the publication use the
-# same archives.
+# revision that changes what the pair contains. The SDK package comes first, the
+# same one for every target. Then side by side: linux-x64 on GitHub's runner,
+# win-x64 with DLSS on den-win11's self-hosted runner, and the web pack, one for
+# every platform, whose page is tried once the Linux pair is there. The `pair`
+# job publishes them all at once, or nothing when any build or the checks of the
+# web workspace or the desktop window's UI fail. The consumer checks and the
+# publication use the same archives.
 # Documentation-only changes do not produce a pair.
 #
 # The repository is public: only a push to main and a manual dispatch (which
@@ -52,7 +53,8 @@ permissions:
   contents: write
 
 jobs:
-  pair-linux:
+  # The SDK package, which the Linux and Windows pairs both carry.
+  sdk-feed:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -61,10 +63,6 @@ jobs:
     steps:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
-        with:
-          # Release notes read commit messages back to the previous pair.
-          fetch-depth: 0
-          filter: blob:none
 
       - name: Skip an already published revision
         id: published
@@ -86,32 +84,12 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
-          components: clippy
 
       - name: Install .NET SDK
         if: steps.published.outputs.skip != 'true'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-
-      - name: Install pnpm
-        if: steps.published.outputs.skip != 'true'
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.7.0
-
-      - name: Install Node.js
-        if: steps.published.outputs.skip != 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Restore Rust build cache
-        if: steps.published.outputs.skip != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: engine-pair
-          workspaces: . -> target
 
       - name: Read the binding tool version
         id: cbindgen
@@ -125,14 +103,74 @@ jobs:
           path: ~/.cache/rusty-engine/tools/cbindgen-${{ steps.cbindgen.outputs.version }}
           key: cbindgen-${{ runner.os }}-${{ runner.arch }}-${{ steps.cbindgen.outputs.version }}
 
-      - name: Install the Rust compiler cache
+      - name: Install the binding generator's Clang
         if: steps.published.outputs.skip != 'true'
+        run: sudo apt-get update && sudo apt-get install --yes clang libclang-dev
+
+      - name: Pack the SDK
+        if: steps.published.outputs.skip != 'true'
+        run: ./scripts/pack-csharp-sdk.sh "${{ steps.published.outputs.version }}" "$RUNNER_TEMP/sdk-feed"
+
+      # The Windows job may wait up to a day for den-win11 before it starts,
+      # so every artifact outlives that wait plus the builds and publication.
+      - name: Keep the SDK package for both pairs
+        if: steps.published.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-feed
+          path: ${{ runner.temp }}/sdk-feed
+          retention-days: 3
+
+  pair-linux:
+    needs: sdk-feed
+    if: needs.sdk-feed.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out Rusty Engine
+        uses: actions/checkout@v4
+        with:
+          # Release notes read commit messages back to the previous pair.
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Read the Rust toolchain version
+        id: rust
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-pair
+          workspaces: . -> target
+
+      - name: Install the Rust compiler cache
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
 
       - name: Cache unchanged Rust compilation across checkouts
-        if: steps.published.outputs.skip != 'true'
         run: |
           echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
           echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
@@ -140,11 +178,9 @@ jobs:
 
       # The desktop pack builds Servo, whose release target is several GB.
       - name: Free disk space
-        if: steps.published.outputs.skip != 'true'
         run: |
           # A measured release target, CEF and staged desktop pack occupy
-          # about 22 GiB, and the desktop lints and tests about 4 more. Leave
-          # 30 GiB of headroom after cache restoration for compilation,
+          # about 22 GiB. Leave 30 GiB of headroom after cache restoration for compilation,
           # linking and both packs' temporary outputs.
           available_kib=$(df --output=avail -k / | tail -n 1)
           if ((available_kib < 30 * 1024 * 1024)); then
@@ -153,14 +189,18 @@ jobs:
           df -h /
 
       - name: Install pair build dependencies
-        if: steps.published.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang libclang-dev jq unzip ripgrep libasound2-dev libudev-dev libfontconfig-dev mesa-vulkan-drivers libvulkan1 cmake ninja-build
 
+      - name: Fetch the SDK package
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-feed
+          path: ${{ runner.temp }}/sdk-feed
+
       - name: Build the pair and exercise it with a packaged consumer
-        if: steps.published.outputs.skip != 'true'
-        run: ./scripts/build-and-test-csharp-release-pair.sh "$RUNNER_TEMP/pair" "$RUNNER_TEMP/debug"
+        run: ./scripts/build-and-test-csharp-release-pair.sh "$RUNNER_TEMP/pair" "$RUNNER_TEMP/debug" "$RUNNER_TEMP/sdk-feed"
 
       # The desktop runtime pack is the same host built with the desktop shell
       # and Chromium's runtime; `rusty dev` fetches it for window mode (#8860).
@@ -171,18 +211,15 @@ jobs:
       # beside it.
       - name: Read the CEF version
         id: cef
-        if: steps.published.outputs.skip != 'true'
         run: echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Chromium distribution
-        if: steps.published.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/cef
           key: cef-${{ runner.os }}-${{ steps.cef.outputs.version }}
 
       - name: Build the desktop runtime pack
-        if: steps.published.outputs.skip != 'true'
         env:
           CEF_PATH: ${{ runner.temp }}/cef
         run: |
@@ -194,19 +231,10 @@ jobs:
             exit 1
           fi
 
-      # verify.sh builds without the UI engines, which are compiled here.
-      - name: Lint and test the desktop window's UI code
-        if: steps.published.outputs.skip != 'true'
-        env:
-          CEF_PATH: ${{ runner.temp }}/cef
-        run: ./scripts/verify-desktop.sh
-
       - name: Archive both packs' debug information
-        if: steps.published.outputs.skip != 'true'
         run: ./scripts/build-symbols-archive.sh --symbols "$RUNNER_TEMP/debug" --output "$RUNNER_TEMP/symbols"
 
       - name: Build release information against the current Latest pair
-        if: steps.published.outputs.skip != 'true'
         run: |
           previous=()
           if latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null); then
@@ -216,23 +244,7 @@ jobs:
           ./scripts/build-csharp-release-info.sh --pair "$RUNNER_TEMP"/pair/*.tar.gz \
             --output "$RUNNER_TEMP/release-info" "${previous[@]}"
 
-      # The Windows pair reuses this pair's SDK package.
-      - name: Extract the SDK feed for the Windows pair
-        if: steps.published.outputs.skip != 'true'
-        run: tar -xzf "$RUNNER_TEMP"/pair/*.tar.gz -C "$RUNNER_TEMP" --wildcards --strip-components=1 '*/sdk-feed'
-
-      # The Windows job may wait up to a day for den-win11 before it starts,
-      # so every artifact outlives that wait plus the builds and publication.
-      - name: Keep the SDK feed for the Windows pair
-        if: steps.published.outputs.skip != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: sdk-feed
-          path: ${{ runner.temp }}/sdk-feed
-          retention-days: 3
-
       - name: Keep the Linux pair for publication
-        if: steps.published.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: pair-linux-x64
@@ -243,6 +255,73 @@ jobs:
             ${{ runner.temp }}/release-info
           compression-level: 0
           retention-days: 3
+
+  # The desktop window's UI code, which verify.sh builds without
+  # (scripts/verify-desktop.sh).
+  verify-desktop:
+    needs: sdk-feed
+    if: needs.sdk-feed.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Rusty Engine
+        uses: actions/checkout@v4
+
+      - name: Read the Rust toolchain version
+        id: rust
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+          components: clippy
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-desktop-checks
+          workspaces: . -> target
+
+      - name: Install the Rust compiler cache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+
+      - name: Cache unchanged Rust compilation across checkouts
+        run: |
+          echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+          echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
+          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+
+      # Servo's release target is several GB.
+      - name: Free disk space
+        run: |
+          available_kib=$(df --output=avail -k / | tail -n 1)
+          if ((available_kib < 30 * 1024 * 1024)); then
+            sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift
+          fi
+          df -h /
+
+      - name: Install pair build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang libclang-dev jq unzip ripgrep libasound2-dev libudev-dev libfontconfig-dev mesa-vulkan-drivers libvulkan1 cmake ninja-build
+
+      # Outside target/, as in pair-linux.
+      - name: Read the CEF version
+        id: cef
+        run: echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Chromium distribution
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cef
+          key: cef-${{ runner.os }}-${{ steps.cef.outputs.version }}
+
+      - name: Verify
+        env:
+          CEF_PATH: ${{ runner.temp }}/cef
+        run: ./scripts/verify-desktop.sh
 
   # The web workspace's lockfile, lints and tests (scripts/verify-web.sh).
   verify-web:
@@ -281,14 +360,10 @@ jobs:
           WGPU_BACKEND: vulkan
         run: ./scripts/verify-web.sh
 
-  # The web pack (`rusty build --web`, web/README.md), one for every
-  # platform, built from this revision beside the Windows pair and checked as
-  # a product's machine gets it: the Linux pair installed, the pack fetched
-  # from a release mirror, and the Gameplay Time fixture's page built and
-  # opened in headless Chromium.
+  # The web pack (`rusty build --web`, web/README.md), one for every platform.
   pair-web:
-    needs: pair-linux
-    if: needs.pair-linux.outputs.skip != 'true'
+    needs: sdk-feed
+    if: needs.sdk-feed.outputs.skip != 'true'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -347,11 +422,46 @@ jobs:
       - name: Build the web pack
         run: ./scripts/build-web-pack-archive.sh --output "$RUNNER_TEMP/web"
 
+      - name: Keep the web pack for publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: pair-web
+          path: ${{ runner.temp }}/web/*.tar.xz*
+          compression-level: 0
+          retention-days: 3
+
+  # The web pack as a product's machine gets it: the Linux pair installed, the
+  # pack fetched from a release mirror, and the Gameplay Time fixture's page
+  # built and opened in headless Chromium.
+  web-page:
+    needs: [pair-linux, pair-web]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Rusty Engine
+        uses: actions/checkout@v4
+
+      # Where the job's own user can install the workload.
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install the browser workload
+        run: dotnet workload install wasm-tools
+
       - name: Fetch the Linux pair
         uses: actions/download-artifact@v4
         with:
           name: pair-linux-x64
           path: ${{ runner.temp }}/linux
+
+      - name: Fetch the web pack
+        uses: actions/download-artifact@v4
+        with:
+          name: pair-web
+          path: ${{ runner.temp }}/web
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -371,20 +481,12 @@ jobs:
       - name: Build and open a product's page with the pair and the web pack
         run: ./scripts/test-web-pack.sh "$RUNNER_TEMP"/linux/pair/*.tar.gz "$RUNNER_TEMP"/web/rusty-engine-web-pack-*.tar.xz
 
-      - name: Keep the web pack for publication
-        uses: actions/upload-artifact@v4
-        with:
-          name: pair-web
-          path: ${{ runner.temp }}/web/*.tar.xz*
-          compression-level: 0
-          retention-days: 3
-
   # den-win11 (crew-services docs/playtest-windows.md) keeps its Cargo target
   # and Chromium distribution in C:/ci between runs, and holds the DLSS SDK,
   # which is not redistributable and never leaves the machine.
   pair-windows:
-    needs: pair-linux
-    if: needs.pair-linux.outputs.skip != 'true'
+    needs: sdk-feed
+    if: needs.sdk-feed.outputs.skip != 'true'
     runs-on: [self-hosted, windows, den-win11]
     env:
       CARGO_TARGET_DIR: C:/ci/target
@@ -396,7 +498,7 @@ jobs:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
 
-      - name: Fetch the Linux pair's SDK feed
+      - name: Fetch the SDK package
         uses: actions/download-artifact@v4
         with:
           name: sdk-feed
@@ -446,7 +548,7 @@ jobs:
   # Windows break fails `pair` on the commit that caused it, and publishes only
   # on main.
   pair:
-    needs: [pair-linux, pair-windows, pair-web, verify-web]
+    needs: [sdk-feed, pair-linux, pair-windows, pair-web, web-page, verify-web, verify-desktop]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -459,16 +561,14 @@ jobs:
       - name: Require every build
         id: builds
         env:
-          LINUX: ${{ needs.pair-linux.result }}
-          SKIP: ${{ needs.pair-linux.outputs.skip }}
-          WINDOWS: ${{ needs.pair-windows.result }}
-          WEB: ${{ needs.pair-web.result }}
-          WEB_CHECKS: ${{ needs.verify-web.result }}
+          SDK: ${{ needs.sdk-feed.result }}
+          SKIP: ${{ needs.sdk-feed.outputs.skip }}
+          REST: ${{ needs.pair-linux.result }} ${{ needs.pair-windows.result }} ${{ needs.pair-web.result }} ${{ needs.web-page.result }} ${{ needs.verify-web.result }} ${{ needs.verify-desktop.result }}
         run: |
-          echo "pair-linux: $LINUX, pair-windows: $WINDOWS, pair-web: $WEB, verify-web: $WEB_CHECKS"
-          if [[ $LINUX == success && $SKIP == true ]]; then
+          echo "sdk-feed: $SDK; pair-linux, pair-windows, pair-web, web-page, verify-web, verify-desktop: $REST"
+          if [[ $SDK == success && $SKIP == true ]]; then
             echo "this revision's pair is already published"
-          elif [[ $LINUX != success || $WINDOWS != success || $WEB != success || $WEB_CHECKS != success ]]; then
+          elif [[ $SDK != success || $REST != 'success success success success success success' ]]; then
             echo "a build or check failed; nothing is published" >&2
             exit 1
           elif [[ $GITHUB_REF != refs/heads/main ]]; then
