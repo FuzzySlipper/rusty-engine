@@ -94,12 +94,13 @@ for a tenth of a second.
 
 ## How true it is
 
-The air is solved as a gas in cells of half a metre, or of `CellSize`. Fronts arrive
-in time to a millisecond, push as hard as they should to a third, and leave the
-pressure in a shut room that their energy makes. What a cell cannot show is a front
-thinner than itself: in the open the highest pressure, `Peak`, comes out at a third to a
-half of what a gauge would show. Finer cells show more of it and cost some sixteen
-times as much for half the width.
+The air is solved as a gas in cells of half a metre, or of `CellSize`. It has been
+held against known solutions, not against measured blasts. Beside a charge in the
+open solved in shells of a centimetre, fronts arrive in time to a millisecond and push
+as hard to a third. A shut room keeps the pressure that the charge's energy makes.
+What a cell cannot show is a front thinner than itself: in the open the highest
+pressure, `Peak`, comes out at 0.3 to 0.6 of the fine solution's. Finer cells show more
+of it and cost some sixteen times as much for half the width.
 
 A blast is followed as far as it does harm. On open ground it ends some tens of
 metres off; a tunnel leads it on.
