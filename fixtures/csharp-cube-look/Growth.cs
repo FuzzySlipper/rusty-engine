@@ -157,28 +157,41 @@ internal static class Growth
         Clump(cubes, at + out_ * leaves * 0.6f - side * leaves * 0.7f - new Vector3(0, leaves * 0.18f, 0), leaves * 0.62f, wood, seed + 110);
     }
 
-    /// <summary>A rounded mass of leaves: ragged, lighter on top and darker under it.</summary>
+    /// <summary>
+    /// A mass of leaves: rounded bunches about a dark middle, each light on top and dark under it. Whole
+    /// stretches of a bunch are one stuff, which draws as few faces, and hollows are left between bunches.
+    /// </summary>
     public static void Clump(Cubes cubes, Vector3 at, float radius, Wood wood, uint seed)
     {
-        const float flat = 0.74f;
-        int reach = (int)(radius * 1.25f) + 1;
-        (int cx, int cy, int cz) = ((int)at.X, (int)at.Y, (int)at.Z);
-        for (int dz = -reach; dz <= reach; dz++)
-        for (int dy = (int)(-reach * flat); dy <= reach * flat; dy++)
-        for (int dx = -reach; dx <= reach; dx++)
+        const float flat = 0.76f, golden = 2.39996f, packed = 3.1f;
+        float bunch = Math.Clamp(radius * 0.30f, 1.5f, 5.2f);
+        Bunch(cubes, at, radius * 0.80f, flat, wood with { Light = wood.Dark, Leaf = wood.Dark }, 0);
+        int count = Math.Max(6, (int)(packed * radius * radius / (bunch * bunch)));
+        for (int index = 0; index < count; index++)
         {
-            float off = MathF.Sqrt(dx * dx + dy * dy / (flat * flat) + dz * dz) / radius;
-            if (off > 1.25f) continue;
-            (int x, int y, int z) = (cx + dx, cy + dy, cz + dz);
-            // Only near its skin is it worth asking how ragged it is.
-            if (off > 0.62f)
+            // Evenly about it, each a little off its place.
+            float up = 1 - 2 * (index + 0.5f) / count, ring = MathF.Sqrt(1 - up * up), turn = index * golden + 1.1f * Chance.Of(index, 0, 0, seed);
+            Vector3 way = new(ring * MathF.Cos(turn), up * flat, ring * MathF.Sin(turn));
+            Bunch(cubes, at + way * radius * (0.76f + 0.22f * Chance.Of(index, 1, 0, seed)), bunch * (0.72f + 0.62f * Chance.Of(index, 2, 0, seed)), 0.82f, wood, up);
+        }
+    }
+
+    /// <summary>One bunch of leaves; <paramref name="faces"/> is how far its place on the crown looks up, 1, or down, -1.</summary>
+    private static void Bunch(Cubes cubes, Vector3 at, float radius, float flat, Wood wood, float faces)
+    {
+        float high = radius * flat;
+        for (int y = (int)MathF.Floor(at.Y - high); y <= at.Y + high; y++)
+        {
+            float up = (y + 0.5f - at.Y) / high, reach = radius * radius * (1 - up * up);
+            if (reach <= 0) continue;
+            float light = up + 0.55f * faces;
+            ushort stuff = (ushort)(light > 0.42f ? wood.Light : light < -0.42f ? wood.Dark : wood.Leaf);
+            for (int z = (int)MathF.Floor(at.Z - radius); z <= at.Z + radius; z++)
+            for (int x = (int)MathF.Floor(at.X - radius); x <= at.X + radius; x++)
             {
-                float swell = Chance.Noise(x / 5.2f, y / 5.2f, z / 5.2f, 511) - 0.5f;
-                if (off + 0.62f * swell + 0.20f * (Chance.Of(x, y, z, seed) - 0.5f) > 0.94f) continue;
+                float dx = x + 0.5f - at.X, dz = z + 0.5f - at.Z;
+                if (dx * dx + dz * dz <= reach && cubes[x, y, z] == 0) cubes[x, y, z] = stuff;
             }
-            if (cubes[x, y, z] != 0) continue;
-            float up = dy / (radius * flat) + 0.7f * (Chance.Of(x, y, z, seed + 1) - 0.5f);
-            cubes[x, y, z] = (ushort)(up > 0.42f ? wood.Light : up < -0.34f ? wood.Dark : wood.Leaf);
         }
     }
 

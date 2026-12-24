@@ -259,7 +259,7 @@ internal sealed class Woods : Land
     public static Woods Far()
     {
         Woods woods = new(1f / 2);
-        woods.Lay(-330, -400, 380, 260, 2, (x, z) => x is > -45.5f and < 93.5f && z is > -45.5f and < 93.5f);
+        woods.Lay(-330, -400, 380, 260, 4, (x, z) => x is > -45.5f and < 93.5f && z is > -45.5f and < 93.5f);
         woods.Plant(-326, -396, 376, 256, 11, (x, z) => x is > -50 and < 98 && z is > -50 and < 98);
         return woods;
     }
@@ -270,7 +270,7 @@ internal sealed class Woods : Land
     {
         Cubes.Column(x, z, low, high - 1, Stuff.Earth);
         Cubes.Column(x, z, high - 1, high, Stuff.Turf);
-        if (Size < 0.2f && Chance.Of(x, z, 0, 391) < 0.10f) Growth.Blade(Cubes, x, high, z, Chance.Between(1, 4, x, z, 1, 391), Stuff.TurfBlade, Stuff.TurfTip);
+        if (Size < 0.2f && Chance.Of(x, z, 0, 391) < 0.05f) Growth.Blade(Cubes, x, high, z, Chance.Between(1, 4, x, z, 1, 391), Stuff.TurfBlade, Stuff.TurfTip);
     }
 
     private void Plant(float x0, float z0, float x1, float z1, float apart, Func<float, float, bool> skip)
