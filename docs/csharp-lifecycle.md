@@ -1233,8 +1233,9 @@ capsule casts and step solver: a traversable floor lip can connect without admit
 headroom. Path, weighted-path and navigation-step queries apply these edge
 checks alongside product traversal overlays. This is a bounded route
 suggestion only: normal character collision and controls remain the authority
-for physical movement. Product door and hazard state belongs in the planar
-traversal overlay; read-only evaluation honors that overlay, its costs too:
+for physical movement. A door that shuts belongs in the collision
+([below](#doors)); hazards, and cells some agents may not enter, belong in the
+planar traversal overlay. Read-only evaluation honors that overlay, its costs too:
 while an allowed cell has a `TraversalCost` above one, a step follows the
 cheapest route `RequestWeightedNavigationPath` finds, `JumpCost` included, and
 otherwise the shortest. The cheapest route can take a search over many more
@@ -1391,6 +1392,35 @@ box, where many goals are unreachable.
 Reconstructed surfaces cost more than cubes because each capsule cast meets
 triangles rather than boxes, and rough facets send more level edges through the
 step solver.
+
+#### Doors
+
+The overlay closes whole cells, and a thin leaf seldom lies on a cell's edge:
+closing the cells it covers closes ground beside the door where a body fits, and
+closing fewer lets routes through. Give the session the shut leaf as collision
+instead, and publish the grid again:
+
+```csharp
+// Shut: one box, as a static mesh the size of the leaf.
+engine.Spatial.ApplyCollisionResidency(new(session, leafAsset, leafVertices, leafTriangles, leafInstance, default, default));
+engine.Spatial.ReplaceCollisionNavigation(new(session, worldMin, worldMax, config));
+// Open: the same with nothing added and the instance's id removed.
+```
+
+The grid is then the one a wall there would give, and opening the door gives
+back the grid from before. Each publication derives only the columns within
+about a cell of the leaf: a 1.4 m door on a 30 m square box took 1 to 3 ms on a
+16-core machine, and 3 to 7 ms among 2,000 other colliders. So change every door
+that moves in an update first, then publish each grid once, not `Deferred`,
+over the box it already covers. If a deferred derivation of that grid is
+running, wait until it installs, since publishing drops it.
+
+The leaf is in the session's collision, so it stops bodies and rays as a wall
+does. Take it out as the door starts to open. Make it a little thinner than the
+door if a ray must meet the door's own collider first.
+
+Every grid of a session reads the same collision. For a door that only some
+agents may pass, refuse its cells in the overlay of the grid the others walk on.
 
 #### Deriving a grid off the update
 
