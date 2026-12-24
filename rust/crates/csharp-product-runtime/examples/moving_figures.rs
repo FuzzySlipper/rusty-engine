@@ -40,7 +40,8 @@ use runtime_diagnostics::{RuntimeDiagnosticsConfig, RuntimeDiagnosticsSink};
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
 
-#[cfg(target_os = "linux")]
+// As the host: with Servo, its crate names the allocator.
+#[cfg(all(target_os = "linux", not(feature = "servo")))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
