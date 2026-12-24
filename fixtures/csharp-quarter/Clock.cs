@@ -3,6 +3,10 @@ using System.Globalization;
 
 namespace CsharpQuarter;
 
+/// <summary>What one can leave out, to see what it costs or does.</summary>
+[Flags]
+internal enum Without { Nothing = 0, People = 1, Water = 2, Smoke = 4, Flames = 8 }
+
 /// <summary>What the update spends on each part, on average and at worst, since it was last asked.</summary>
 internal sealed class Clock
 {
@@ -25,9 +29,10 @@ internal sealed class Clock
         Add(part, Stopwatch.GetElapsedTime(began).TotalMilliseconds);
     }
 
-    /// <summary>Ends an update.</summary>
-    public void Tick()
+    /// <summary>Ends an update that took so long altogether.</summary>
+    public void Tick(double milliseconds)
     {
+        Add("all", milliseconds);
         updates++;
         foreach ((string part, double spent) in now)
         {

@@ -1,3 +1,4 @@
-# Copies the build makes of other demos' pictures and people.
+# Copies the build makes of other demos' pictures and people; the sounds are its own (generate-sounds.py).
 /content/*
 !/content/.gitkeep
+!/content/*.wav

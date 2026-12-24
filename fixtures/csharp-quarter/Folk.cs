@@ -520,7 +520,7 @@ internal sealed class Folk : IDisposable
 internal sealed class Danger
 {
     private const int Wide = Plan.Width / Plan.PerMetre, Deep = Plan.Depth / Plan.PerMetre;
-    private const float Worth = 25, Step = 1;
+    private const float Worth = 25, Step = 1.5f;
     private static readonly float[] Floors = [Plan.Cellar, Plan.Street, 6];
 
     private readonly IEngineContext engine;
@@ -553,7 +553,7 @@ internal sealed class Danger
         for (int at = 0; at < here.Length; at++) here[at] = Math.Clamp(smoke[at].Smoke * 4 - 0.2f, 0, 3);
         At(1);
         ReadOnlySpan<FireSample> fire = engine.Fire.Sample(new(quarter.Fire, points)).Span;
-        for (int at = 0; at < here.Length; at++) here[at] += Math.Clamp(fire[at].Glare / 1_500 - 0.2f, 0, 6) + (fire[at].Flames > 0 ? 3 : 0);
+        for (int at = 0; at < here.Length; at++) here[at] += Math.Clamp(fire[at].Glare / 1_500 - 1, 0, 6) + (fire[at].Flames > 0 ? 3 : 0);
         At(0.1f);
         ReadOnlySpan<PlaceWaterSample> water = engine.PlaceWater.Sample(new(quarter.Place, points)).Span;
         for (int at = 0; at < here.Length; at++)

@@ -39,7 +39,7 @@ internal sealed class Quarter : IDisposable
     private float gate, time, told = -WeatherEvery;
     private ulong named;
 
-    public Quarter(IEngineContext engine, Look look, Clock clock)
+    public Quarter(IEngineContext engine, Look look, Clock clock, Without without)
     {
         (this.engine, this.clock) = (engine, clock);
         long began = Stopwatch.GetTimestamp();
@@ -51,6 +51,7 @@ internal sealed class Quarter : IDisposable
         debris = engine.VoxelBodies.CreatePresentation(new VoxelBodyPresentationCreateRequest(look.Walls) with { Drawing = VoxelBodyDrawing.Automatic, CornerOcclusion = Shade });
         World = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
         engine.Dynamics.BindWorldCollision(new(World, Session));
+        engine.Impacts.Listen(World);
 
         Place = engine.VoxelPlace.Create(new VoxelPlaceCreateRequest(Session, default, Plan.Width, Plan.Height, Plan.Depth));
         for (int door = 0; door < Plan.Doors.Length; door++)
@@ -60,12 +61,8 @@ internal sealed class Quarter : IDisposable
         }
         engine.VoxelPlace.SetSolids(new(Place, Enumerable.Range(0, Plan.Doors.Length).Select(Leaf).Append(Gate).ToArray(), default));
         engine.Smoke.SetMaterials(new(Place, Heats));
-        engine.Smoke.Show(Place, FogRegion, Smoky);
-        engine.PlaceWater.Fill(Place, (Plan.Canal.Low + Plan.Canal.High with { Y = Plan.Water }) / 2, (Plan.Canal.High with { Y = Plan.Water } - Plan.Canal.Low) / 2);
-        // The canal goes on past both edges and gives what runs out of it here.
-        foreach ((ulong id, float x) in ((ulong, float)[])[(WestWater, 0), (EastWater, Plan.Width * Plan.Voxel)])
-            engine.PlaceWater.SetOutside(Place, new(id, Plan.Canal.Middle with { X = x }, new(0.5f, 3, Plan.Canal.Half.Z + 0.5f), Plan.Water));
-        engine.PlaceWater.Present(Place, look.Water, look.Falls, new[] { (uint)Stuff.Glass });
+        ShowSmoke(!without.HasFlag(Without.Smoke));
+        if (!without.HasFlag(Without.Water)) Flood(look);
 
         Fire = engine.Fire.Create(new FireCreateRequest(Session));
         FireMatter timber = FireMatters.Timber((uint)Stuff.Timber, (uint)Stuff.Char) with { Seconds = TimberSeconds, Grows = 4, Skin = 1_700 };
@@ -112,6 +109,21 @@ internal sealed class Quarter : IDisposable
 
     /// <summary>The sluice gate, which goes up out of the water.</summary>
     public VoxelPlaceSolid Gate => new(GateSolid, Plan.Gate.Middle + new Vector3(0, gate * Plan.Gate.Half.Y * 2, 0), Quaternion.Identity, Plan.Gate.Half, (uint)Stuff.Boards);
+
+    public void ShowSmoke(bool shown)
+    {
+        if (shown) engine.Smoke.Show(Place, FogRegion, Smoky);
+        else engine.Smoke.Hide(Place);
+    }
+
+    /// <summary>The canal, which goes on past both edges and gives what runs out of it here.</summary>
+    private void Flood(Look look)
+    {
+        engine.PlaceWater.Fill(Place, (Plan.Canal.Low + Plan.Canal.High with { Y = Plan.Water }) / 2, (Plan.Canal.High with { Y = Plan.Water } - Plan.Canal.Low) / 2);
+        foreach ((ulong id, float x) in ((ulong, float)[])[(WestWater, 0), (EastWater, Plan.Width * Plan.Voxel)])
+            engine.PlaceWater.SetOutside(Place, new(id, Plan.Canal.Middle with { X = x }, new(0.5f, 3, Plan.Canal.Half.Z + 0.5f), Plan.Water));
+        engine.PlaceWater.Present(Place, look.Water, look.Falls, new[] { (uint)Stuff.Glass });
+    }
 
     /// <summary>A door's leaf as it hangs now.</summary>
     public VoxelPlaceSolid Leaf(int door)

@@ -47,6 +47,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly Sky sky;
     private readonly Flames flames;
     private readonly Effects effects;
+    private readonly Sounds sounds;
     private readonly Appearance waterBeyond;
     private readonly Camera camera;
     private readonly UiStream hud;
@@ -62,6 +63,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private Visitor visitor;
     private Vector3? outside;
     private Show? show;
+    private Without without;
     private LookState aim;
     private bool torch, torchWas;
     private float time, sinceHud, updateMs, worstMs, sinceWorst;
@@ -74,6 +76,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         sky = new(engine, look);
         flames = new(engine, look);
         effects = new(engine, look);
+        sounds = new(engine);
         waterBeyond = look.WaterBeyond();
         (quarter, things, folk, visitor) = Build();
         camera = engine.CameraView.CreateCamera(Camera());
@@ -119,7 +122,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Pass();
             burning.Clear();
             clock.Time("gather", () => quarter.Gather(burning));
-            clock.Time("flames", () => flames.Step(burning, quarter.Cells, passed));
+            clock.Time("flames", () => flames.Step(without.HasFlag(Without.Flames) ? [] : burning, quarter.Cells, passed));
+            clock.Time("sounds", () => sounds.Step(burning, quarter.Rain, passed));
             clock.Time("effects", () => effects.Step(quarter, passed));
             clock.Time("sky", () => sky.Step(quarter, passed));
         }
@@ -139,7 +143,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             clock.Time("hud", PublishHud);
         }
         updateMs = (float)Stopwatch.GetElapsedTime(began).TotalMilliseconds;
-        clock.Tick();
+        clock.Tick(updateMs);
         if (updateMs > worstMs || (sinceWorst += (float)update.Facts.HostElapsedSeconds) > 1) (worstMs, sinceWorst) = (updateMs, 0);
         return ProductUpdateResult.None;
     }
@@ -158,6 +162,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         things.Dispose();
         quarter.Dispose();
         effects.Dispose();
+        sounds.Dispose();
         flames.Dispose();
         sky.Dispose();
         camera.Dispose();
@@ -342,6 +347,17 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             """);
     }
 
+    [DebugCommand("quarter.without", Description = "Leaves out some of nothing, people, water, smoke and flames, to see what each costs. Of the last two only the drawing goes, at once; the others start over.")]
+    public string Leave(string parts)
+    {
+        if (!Enum.TryParse(parts, true, out Without left)) return "a list of nothing, people, water, smoke, flames";
+        bool over = ((left ^ without) & (Without.People | Without.Water)) != 0;
+        without = left;
+        if (over) Reset();
+        else quarter.ShowSmoke(!without.HasFlag(Without.Smoke));
+        return $"without {without}";
+    }
+
     [DebugCommand("quarter.parts", Description = "What the update spent on each part since this was last asked.")]
     public string Parts() => clock.Read();
 
@@ -364,9 +380,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private (Quarter, Things, Folk, Visitor) Build()
     {
-        Quarter built = new(engine, look, clock) { Wind = Breezy * Breeze };
+        Quarter built = new(engine, look, clock, without) { Wind = Breezy * Breeze };
         Things lying = new(engine, built, look);
-        return (built, lying, new(engine, built, shown, clock, Population), new(engine, Entrance));
+        return (built, lying, new(engine, built, shown, clock, without.HasFlag(Without.People) ? 0 : Population), new(engine, Entrance));
     }
 
     private void SetOff(Vector3 at, float kilograms) => SetOff([(at, kilograms)]);
@@ -380,6 +396,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Vector3 middle = charges.Aggregate(Vector3.Zero, (sum, charge) => sum + charge.At * charge.Kilograms) / all;
         effects.Flash(middle, all);
         folk.Hear(middle, all);
+        sounds.Bang(middle, all, EyeAt);
     }
 
     /// <summary>What one system does to another that neither does by itself.</summary>

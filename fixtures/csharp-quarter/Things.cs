@@ -245,13 +245,18 @@ internal sealed class Things : IDisposable
     private void Piece(Kind kind, Vector3 at, Vector3 half, float density, Vector3 goes, Vector3 spins, Quaternion turn)
     {
         DynamicsBody body = Box(new(at, turn, Vector3.One), half, 8 * half.X * half.Y * half.Z * density, goes, spins);
+        engine.Impacts.SetBody(body, Sounds.Of(kind));
         pieces.Enqueue(new(named++, kind, half * 2, body) { At = new(at, turn, half * 2) });
         if (pieces.Count > MostPieces) pieces.Dequeue().Body.Dispose();
         floats = true;
     }
 
-    private void Add(Kind kind, Vector3 at, Quaternion turn, Vector3 half, float density) =>
-        loose.Add(new(named++, kind, kind == Kind.Cart ? Vector3.One : half * 2, Box(new(at, turn, Vector3.One), half, 8 * half.X * half.Y * half.Z * density)) { At = new(at, turn, half * 2) });
+    private void Add(Kind kind, Vector3 at, Quaternion turn, Vector3 half, float density)
+    {
+        DynamicsBody body = Box(new(at, turn, Vector3.One), half, 8 * half.X * half.Y * half.Z * density);
+        engine.Impacts.SetBody(body, Sounds.Of(kind));
+        loose.Add(new(named++, kind, kind == Kind.Cart ? Vector3.One : half * 2, body) { At = new(at, turn, half * 2) });
+    }
 
     private Vector3 Spin()
     {

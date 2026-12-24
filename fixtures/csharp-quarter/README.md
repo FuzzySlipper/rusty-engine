@@ -61,5 +61,5 @@ Live-debug commands: `quarter.show <true|false>`, `quarter.reset`,
 `quarter.lamp`, `quarter.fuse`, `quarter.torch <x> <y> <z> <watts>`,
 `quarter.blast <kg> <x> <y> <z>`, `quarter.sluice <true|false>`,
 `quarter.door <name> <true|false>`, `quarter.lightning <x> <z>`,
-`quarter.alarm <true|false>`, and the read-only `quarter.inspect`,
+`quarter.alarm <true|false>`, `quarter.without <parts>` to see what one costs, and the read-only `quarter.inspect`,
 `quarter.parts`, `quarter.people <n>`, `quarter.ways` and `quarter.count`.
