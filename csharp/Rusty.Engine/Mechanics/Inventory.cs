@@ -1257,6 +1257,12 @@ public sealed partial class InventoryEdit : IDisposable
 
     public InventoryView View(EntityId owner) => Execute(working => working.View(owner));
 
+    /// <summary>
+    /// A unique item as this edit has it, with the costs it was added or changed with here, so
+    /// what it weighs can be read before a transfer whose refusal would drop the edit.
+    /// </summary>
+    public bool TryGetItem(EntityId item, out ItemState? state) => EnsureOpen().TryGetItem(item, out state);
+
     public void Publish()
     {
         try

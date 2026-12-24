@@ -110,6 +110,8 @@ internal static class ItemCapacityCostExercise
 
         RestoreAboveALoweredLimit(weight, lantern);
 
+        LeaveATooHeavyItemBehind(weight, lantern);
+
         // Removing an item removes its own weight.
         store.DestroyUnique(heavy);
         Require(Weight(store, wagon, weight) == 0, "a destroyed item still weighed");
@@ -161,6 +163,38 @@ internal static class ItemCapacityCostExercise
         store.Consume(owner, apples, 9);
         store.DestroyUnique(heavy);
         Require(Weight(store, owner, weight) == LanternWeight, "a restored inventory could not shed its load");
+    }
+
+    /// <summary>An edit reads the costs it gave its items, and so moves only what fits.</summary>
+    private static void LeaveATooHeavyItemBehind(CapacityMetricId weight, ItemDefinition lantern)
+    {
+        EntityId chest = new(84);
+        EntityId pack = new(85);
+        EntityId changed = new(95);
+        EntityId added = new(96);
+        var store = new InventoryStore();
+        store.RegisterInventory(new InventoryState(chest));
+        store.RegisterInventory(new InventoryState(pack, [new InventoryCapacityLimit(weight, 30)]));
+        store.MaterializeUnique(new ItemState(changed, lantern), chest);
+
+        using (InventoryEdit edit = store.Prepare())
+        {
+            Require(!edit.TryGetItem(added, out ItemState? absent) && absent is null, "an edit reported an item it does not have");
+            edit.MaterializeUnique(new ItemState(added, lantern, [new ItemCapacityCost(weight, 35)]), chest);
+            edit.SetCapacityCosts(changed, [new ItemCapacityCost(weight, 25)]);
+            foreach (EntityId item in new[] { added, changed })
+            {
+                Require(edit.TryGetItem(item, out ItemState? state), "an edit did not report its item");
+                if (state!.CapacityCosts.Single().Units <= 30) edit.TransferUnique(item, chest, pack);
+            }
+
+            Require(!store.TryGetItem(added, out _)
+                && store.TryGetItem(changed, out ItemState? before) && before!.CapacityCosts.Single().Units == LanternWeight,
+                "an unpublished edit changed the store's items");
+            edit.Publish();
+        }
+        Require(Weight(store, pack, weight) == 25 && Weight(store, chest, weight) == 35,
+            "the edit did not leave the too-heavy item behind");
     }
 
     private static ulong Weight(InventoryStore store, EntityId owner, CapacityMetricId metric) =>

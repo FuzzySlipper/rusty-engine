@@ -392,7 +392,9 @@ contained or equipped, keeping its entity, definition, container and equipment;
 change is admitted against the container's capacity limits like any other
 inventory change (`Capacity` refusal, nothing changed) and advances its
 revision. `ItemState.CapacityCosts` is what the item counts;
-`CapacityCostOverride` is its own costs, or null.
+`CapacityCostOverride` is its own costs, or null. `TryGetItem(item, out state)`
+reads it, on the store or, as the edit has it, on an edit. A refused transfer
+drops the whole edit, so read the costs first to leave a too-heavy item behind.
 
 After registering an owner's inventory/equipment, attach live facades if useful:
 
