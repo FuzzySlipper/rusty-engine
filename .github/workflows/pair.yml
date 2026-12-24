@@ -45,6 +45,11 @@ on:
       - '.github/workflows/pair.yml'
       - '!**/*.md'
   workflow_dispatch:
+    inputs:
+      urgent:
+        description: Build for Windows at once, beside whatever runs on den-win11
+        type: boolean
+        default: false
 
 # Publications run one at a time and are never cancelled midway, so each job has
 # a time limit: one that hangs would hold every later release.
@@ -558,7 +563,8 @@ jobs:
     needs: sdk-feed
     if: needs.sdk-feed.outputs.skip != 'true'
     runs-on: [self-hosted, windows, den-win11]
-    timeout-minutes: 90
+    # At most 30 of them waiting for the machine.
+    timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: C:/ci/target
       CEF_PATH: C:/ci/cef
@@ -597,12 +603,22 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           "VS_INSTALL=$vs" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
+      # Others time their work on den-win11, so the build takes its turn there: it
+      # waits for the running job, though at most 30 minutes, and after a build of
+      # ours it lets one waiting job go first. An urgent release doesn't wait.
+      # den-tool's own messages name other people's work, so they stay on the
+      # machine; the build writes all of its output to stdout.
       # Git Bash inside vcvars64's environment, as the pair scripts expect.
       - name: Build the win-x64 pair and desktop pack
         shell: cmd
+        env:
+          TURN: ${{ !inputs.urgent && '--wait --next --max-wait 30m' || '' }}
         run: |
           call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
-          "%ProgramFiles%\Git\bin\bash.exe" scripts/build-windows-pair.sh --sdk-feed "%RUNNER_TEMP%\sdk-feed" --output "%RUNNER_TEMP%\windows" --dlss C:/Users/agent/sdk/nvidia-dlss-310.9.1
+          if defined TURN echo Waiting for a turn on den-win11, at most 30 minutes. The build's output starts below.
+          C:\ci\board\den-tool.exe resources run %TURN% --host den-win11 --owner "GitHub Actions" --project rusty-engine --purpose "%GITHUB_REPOSITORY% %GITHUB_JOB% at %GITHUB_SHA:~0,9%" -- "%ProgramFiles%\Git\bin\bash.exe" scripts/build-windows-pair.sh --sdk-feed "%RUNNER_TEMP%\sdk-feed" --output "%RUNNER_TEMP%\windows" --dlss C:/Users/agent/sdk/nvidia-dlss-310.9.1 2>C:\ci\board\turn.log && exit /b 0
+          echo The build failed, or never started: den-tool's own messages are in C:\ci\board\turn.log on den-win11.
+          exit /b 1
 
       - name: Keep the win-x64 pair for publication
         uses: actions/upload-artifact@v4

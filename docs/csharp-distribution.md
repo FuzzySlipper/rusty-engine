@@ -312,6 +312,27 @@ gh variable set LINUX_PAIR_RUNNER --body '["self-hosted", "linux", "gpu-lab"]'
 gh variable delete LINUX_PAIR_RUNNER
 ```
 
+The Windows build takes its turn on den-win11, where others time their work. It
+books a place on the Resources board (den-services `docs/resources-operations.md`)
+and starts when the running job has ended, before the jobs that wait there. After
+a Windows build one of those goes first, so two builds never follow each other
+while someone waits. It waits at most 30 minutes and then starts beside whatever
+runs.
+
+- **What to expect:** a release takes about 15 minutes while nobody uses
+  den-win11 and up to about 45 when it has to wait. One release at a time is
+  under way; pushes meanwhile go out together in the next one.
+- **A release at once:** start an urgent one, which builds for Windows without
+  waiting and disturbs what is being timed there. It takes the place of the
+  release that is next in line. A release that still waits for den-win11 holds it
+  up, so cancel that one; its commits are in the urgent one.
+
+  ```bash
+  gh workflow run pair.yml --ref main -f urgent=true
+  gh run list --workflow pair.yml --status in_progress
+  gh run cancel <run-id>
+  ```
+
 On GitHub's image, sccache spares unchanged Rust library compilation across
 fresh checkouts; final binary and test-host linking still runs. The pinned cbindgen
 tool lives under `${XDG_CACHE_HOME:-$HOME/.cache}/rusty-engine/tools`, outside

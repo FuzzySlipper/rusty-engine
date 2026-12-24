@@ -15,6 +15,10 @@ set -euo pipefail
 # <output>/symbols/rusty-engine-symbols-<version>-win-x64.tar.xz, each with its
 # .sha256. Windows paths are accepted (C:\... or C:/...).
 
+# The job keeps stderr out of its public log: den-tool, which runs this script,
+# writes there.
+exec 2>&1
+
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/.." && pwd)
 usage() { echo "usage: scripts/build-windows-pair.sh --sdk-feed <dir> --output <new-dir> [--dlss <dlss-sdk>]" >&2; }
