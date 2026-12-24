@@ -5,7 +5,7 @@ use flow_smoke::{Shaft, AIR_CAPACITY, STEP};
 use voxel_pockets::{Node, Voxels, AIR};
 use voxel_smoke_fixture::run::Coarse;
 use voxel_smoke_fixture::scene::{
-    Act, Scene, Span, Variant, BEND, FIRE_SMOKE, FIRE_WATTS, PASSAGE, VOXEL,
+    Act, Scene, Span, Variant, BEND, FIRE_SMOKE, FIRE_WATTS, PASSAGE, ROOM, VOXEL,
 };
 
 const FIRE: Act = Act::Fire {
@@ -16,12 +16,13 @@ const FIRE: Act = Act::Fire {
 /// What is held is what the accounts say was put in and has not left.
 fn balanced(coarse: &Coarse, when: &str) {
     let readings = &coarse.readings;
-    let held = [readings.smoke, readings.heat];
-    let accounts = [readings.accounts.smoke, readings.accounts.heat];
-    for kind in 0..2 {
+    let held = [readings.smoke, readings.heat, readings.burnt];
+    let accounts = &readings.accounts;
+    let accounts = [accounts.smoke, accounts.heat, accounts.burnt];
+    for kind in 0..3 {
         let account = accounts[kind];
         let owed = account.added - account.vented - account.removed;
-        let whole = [FIRE_SMOKE, FIRE_WATTS][kind] * 60.0;
+        let whole = [FIRE_SMOKE, FIRE_WATTS, FIRE_WATTS][kind] * 60.0;
         let off = (held[kind] - owed).abs();
         assert!(off < 1e-9 * whole, "{when}: held {held:?}, {accounts:?}");
     }
@@ -29,7 +30,7 @@ fn balanced(coarse: &Coarse, when: &str) {
 
 fn put(coarse: &mut Coarse, voxel: [usize; 3], joules: f64, grams: f64) {
     let air = coarse.pockets.pocket_at(voxel).expect("air");
-    let airs = vec![(air, [joules, grams])];
+    let airs = vec![(air, [joules, grams, 0.0])];
     coarse.smoke.give(&coarse.pockets, airs, Vec::new());
     coarse.readings = coarse.smoke.readings();
 }
@@ -286,6 +287,40 @@ fn smoke_settles_in_a_room_it_cannot_leave() {
         "{left} g of 0.2 after two halvings"
     );
     balanced(&coarse, "settling");
+}
+
+/// What a fire used of a shut room's air stays used once the smoke of it has
+/// settled, until the door lets fresh air in.
+#[test]
+fn a_shut_room_keeps_its_used_up_air_until_its_door_opens() {
+    let variant = Variant {
+        vent: false,
+        ..Variant::default()
+    };
+    let mut coarse = Coarse::new(Scene::still(variant), 8);
+    coarse.smoke.set_half_life(Some(5.0));
+    coarse.act(FIRE);
+    coarse.step(30.0);
+    coarse.act(Act::Fire {
+        watts: 0.0,
+        smoke: 0.0,
+    });
+    coarse.step(90.0);
+    let burnt = |coarse: &Coarse| {
+        let used = (ROOM.moved(variant.offset).voxels())
+            .map(|voxel| f64::from(coarse.readings.air(&coarse.pockets, voxel).burnt));
+        used.sum::<f64>() * VOXEL.powi(3) / (30.0 * FIRE_WATTS)
+    };
+    let shut = burnt(&coarse);
+    assert!((shut - 1.0).abs() < 1e-3, "{shut} of it is there");
+    assert!(coarse.readings.smoke < 1e-4 * 30.0 * FIRE_SMOKE);
+    coarse.act(Act::Door(8));
+    coarse.step(120.0);
+    let open = burnt(&coarse);
+    println!("{open} of it is left");
+    // Only by the little warmth that is left in the walls.
+    assert!(open < 0.9);
+    balanced(&coarse, "aired");
 }
 
 /// A shaft between two rooms: the warm one below sends its smoke up it.

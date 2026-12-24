@@ -70,6 +70,7 @@ fn tiled(count: usize, lit: usize, side: usize) {
             watts: FIRE_WATTS,
             smoke: FIRE_SMOKE,
             radiant: 0.0,
+            burnt: FIRE_WATTS,
         };
         smoke.set_source(&pockets, place as u64, Some(source));
     }

@@ -3,7 +3,8 @@
 //! Air moves because warm air is light: every link is pushed by the weight of
 //! the air on its two sides at its own height, slowed by what it loses where
 //! the way widens, and the pressures are solved so that no node gives more
-//! than it gets. Smoke and heat go where the air goes, and mix a little.
+//! than it gets. Smoke, heat and what was burnt in the air go where it goes,
+//! and mix a little.
 //! Heat also crosses into solids by the surface they share with air, and
 //! through them.
 //!
@@ -20,6 +21,9 @@ const AIR_DENSITY: f64 = 1.2;
 const AIR_HEAT: f64 = 1005.0;
 /// Joules per cubic metre of air and kelvin.
 pub const AIR_CAPACITY: f64 = AIR_DENSITY * AIR_HEAT;
+/// Joules a cubic metre of fresh air can burn: 3 MJ a kilogram, whatever the
+/// fuel. Most flames die long before all of it is used.
+pub const BREATH: f64 = AIR_DENSITY * 3.0e6;
 const GRAVITY: f64 = 9.81;
 /// What a sharp opening costs over what the widening behind it does: the jet
 /// is narrower than its hole.
@@ -65,13 +69,15 @@ pub struct Accounts {
     pub smoke: Account,
     /// Joules over the outside's temperature.
     pub heat: Account,
+    /// Joules burnt in the air.
+    pub burnt: Account,
 }
 
-/// What a source gives each second, by slot: watts and grams to an air, and
-/// watts to a solid.
+/// What a source gives each second, by slot: watts, grams and watts burnt to
+/// an air, and watts to a solid.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Feed {
-    pub airs: Vec<(u32, [f64; 2])>,
+    pub airs: Vec<(u32, [f64; 3])>,
     pub solids: Vec<(u32, f64)>,
 }
 
@@ -85,6 +91,8 @@ pub(crate) struct Transport {
     /// Joules over the outside in each node's air, and in each solid.
     pub heat: Vec<f64>,
     pub solid_heat: Vec<f64>,
+    /// Joules burnt in each node's air.
+    pub burnt: Vec<f64>,
     pub pressure: Vec<f64>,
     /// Metres a second along each link.
     pub speed: Vec<f64>,
@@ -101,7 +109,7 @@ struct Work {
     search: Vec<f64>,
     image: Vec<f64>,
     stream: Vec<[[f64; 2]; 3]>,
-    level: Vec<[f64; 2]>,
+    level: Vec<[f64; 3]>,
 }
 
 impl Transport {
@@ -111,6 +119,7 @@ impl Transport {
         self.air.resize(network.air.len(), 1.0);
         self.smoke.resize(network.air.len(), 0.0);
         self.heat.resize(network.air.len(), 0.0);
+        self.burnt.resize(network.air.len(), 0.0);
         self.pressure.resize(network.air.len(), 0.0);
         self.solid_heat.resize(network.solid.len(), 0.0);
         self.speed.resize(network.links.len(), 0.0);
@@ -123,11 +132,13 @@ impl Transport {
 
     pub fn step(&mut self, network: &Network, feeds: &[Feed], seconds: f64) {
         for feed in feeds {
-            for &(air, [watts, smoke]) in &feed.airs {
+            for &(air, [watts, smoke, burnt]) in &feed.airs {
                 self.heat[air as usize] += watts * seconds;
                 self.smoke[air as usize] += smoke * seconds;
                 self.accounts.heat.added += watts * seconds;
+                self.burnt[air as usize] += burnt * seconds;
                 self.accounts.smoke.added += smoke * seconds;
+                self.accounts.burnt.added += burnt * seconds;
             }
             for &(solid, watts) in &feed.solids {
                 self.solid_heat[solid as usize] += watts * seconds;
@@ -294,7 +305,7 @@ impl Transport {
         }
     }
 
-    /// Smoke and heat go with the air: each node ends at the level its own
+    /// What the air holds goes with it: each node ends at the level its own
     /// and what arrives make together, so no step is too long for a small
     /// pocket.
     fn carry_along(&mut self, network: &Network, seconds: f64) {
@@ -322,18 +333,18 @@ impl Transport {
             .for_each(|held| *held = held.max(1e-12));
         work.level.clear();
         work.level.extend(
-            (self.smoke.iter().zip(&self.heat))
+            (self.smoke.iter().zip(&self.heat).zip(&self.burnt))
                 .zip(&work.diagonal)
-                .map(|((smoke, heat), held)| [smoke / held, heat / held]),
+                .map(|(((smoke, heat), burnt), held)| [smoke, heat, burnt].map(|all| all / held)),
         );
         let mut passes = 0;
         loop {
-            let mut change = [0.0_f64; 2];
-            let mut most = [1e-12_f64; 2];
+            let mut change = [0.0_f64; 3];
+            let mut most = [1e-12_f64; 3];
             let forward = passes % 2 == 0;
             for turn in 0..count {
                 let node = if forward { turn } else { count - 1 - turn };
-                let mut sum = [self.smoke[node], self.heat[node]];
+                let mut sum = [self.smoke[node], self.heat[node], self.burnt[node]];
                 for &link in
                     &network.around[network.first[node] as usize..network.first[node + 1] as usize]
                 {
@@ -351,7 +362,7 @@ impl Transport {
                         }
                     }
                 }
-                for kind in 0..2 {
+                for kind in 0..3 {
                     let level = sum[kind] / work.diagonal[node];
                     change[kind] = change[kind].max((level - work.level[node][kind]).abs());
                     most[kind] = most[kind].max(level.abs());
@@ -359,7 +370,7 @@ impl Transport {
                 }
             }
             passes += 1;
-            if (change[0] <= 1e-6 * most[0] && change[1] <= 1e-6 * most[1]) || passes == 60 {
+            if (0..3).all(|kind| change[kind] <= 1e-6 * most[kind]) || passes == 60 {
                 break;
             }
         }
@@ -374,13 +385,13 @@ impl Transport {
             let moved = flow(index, &self.speed);
             let level = |end: u32| {
                 if end == OUTSIDE {
-                    [0.0; 2]
+                    [0.0; 3]
                 } else {
                     work.level[end as usize]
                 }
             };
             let (low, high) = (level(link.low), level(link.high));
-            let carried = [0, 1].map(|kind| {
+            let carried = [0, 1, 2].map(|kind| {
                 moved.max(0.0) * low[kind]
                     + moved.min(0.0) * high[kind]
                     + mixed(index) * (low[kind] - high[kind])
@@ -390,9 +401,11 @@ impl Transport {
                     let account = &mut self.accounts;
                     account.smoke.vented += sign * carried[0];
                     account.heat.vented += sign * carried[1];
+                    account.burnt.vented += sign * carried[2];
                 } else {
                     self.smoke[end as usize] += sign * carried[0];
                     self.heat[end as usize] += sign * carried[1];
+                    self.burnt[end as usize] += sign * carried[2];
                 }
             }
         }

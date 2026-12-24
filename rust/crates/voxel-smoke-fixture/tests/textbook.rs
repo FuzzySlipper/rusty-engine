@@ -61,10 +61,10 @@ impl Place {
                 let pocket = &self.pockets.pockets(node.cell)[usize::from(node.index)];
                 let volume = f64::from(pocket.voxels) * VOXEL.powi(3);
                 let is = f64::from(self.readings.air(&self.pockets, voxel).warmth);
-                (node, [(warmth - is) * AIR_CAPACITY * volume, 0.0])
+                (node, [(warmth - is) * AIR_CAPACITY * volume, 0.0, 0.0])
             })
             .collect();
-        let given = gives.iter().map(|(_, [joules, _])| joules).sum();
+        let given = gives.iter().map(|(_, [joules, ..])| joules).sum();
         self.smoke.give(&self.pockets, gives, Vec::new());
         given
     }

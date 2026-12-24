@@ -19,6 +19,8 @@ pub struct Source {
     /// The share of its heat that leaves it as light and warms the solid it
     /// meets, not the air.
     pub radiant: f64,
+    /// Watts burnt in the air it fills, which uses that up.
+    pub burnt: f64,
 }
 
 /// A shaft or a pipe that is not in the voxels: air goes from one end to the
@@ -38,16 +40,17 @@ pub struct Shaft {
 /// the sphere, a patch 13 cm wide from 2 m.
 const RAYS: usize = 4096;
 
-/// What a source reaches, by node, with the watts and grams each second.
+/// What a source reaches, by node, with the watts, grams and watts burnt each
+/// second.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Reach {
-    pub airs: Vec<(Node, [f64; 2])>,
+    pub airs: Vec<(Node, [f64; 3])>,
     pub solids: Vec<(Node, f64)>,
 }
 
 impl Source {
     pub(crate) fn gives(&self) -> bool {
-        self.watts != 0.0 || self.smoke != 0.0
+        self.watts != 0.0 || self.smoke != 0.0 || self.burnt != 0.0
     }
 
     /// The air its voxels are part of gets its smoke and heat. One with no air
@@ -89,7 +92,10 @@ impl Source {
         let warm = self.watts - light;
         Reach {
             airs: (airs.into_iter())
-                .map(|(pocket, count)| (pocket, [warm, self.smoke].map(|all| all * count / air)))
+                .map(|(pocket, count)| {
+                    let gives = [warm, self.smoke, self.burnt];
+                    (pocket, gives.map(|all| all * count / air))
+                })
                 .collect(),
             solids: solids.into_iter().collect(),
         }
@@ -168,6 +174,7 @@ mod tests {
             watts: 1000.0,
             smoke: 1.0,
             radiant: 1.0,
+            burnt: 0.0,
         };
         let reach = fire.reach(&pockets);
         let lit: f64 = reach.solids.iter().map(|(_, watts)| watts).sum();
@@ -178,7 +185,7 @@ mod tests {
         println!("{lit:.1} W of {expected:.1} W");
         assert!((lit / expected - 1.0).abs() < 0.02);
         assert_eq!(
-            reach.airs.iter().map(|(_, [watts, _])| watts).sum::<f64>(),
+            reach.airs.iter().map(|(_, [watts, ..])| watts).sum::<f64>(),
             0.0
         );
     }

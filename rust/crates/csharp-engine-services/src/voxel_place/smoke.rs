@@ -350,6 +350,7 @@ impl RuntimeVoxelPlaceBridge {
                         watts: source.watts.into(),
                         smoke: source.smoke.max(0.0).into(),
                         radiant: source.radiant.clamp(0.0, 1.0).into(),
+                        burnt: 0.0,
                     }),
                 );
                 changes.sources.extend([source]);
@@ -409,6 +410,7 @@ impl RuntimeVoxelPlaceBridge {
                     max,
                     joules: puff.joules.into(),
                     smoke: puff.smoke.into(),
+                    burnt: 0.0,
                 });
             }
             Ok(())

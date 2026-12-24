@@ -66,6 +66,7 @@ impl Coarse {
                 watts,
                 smoke,
                 radiant: self.scene.variant.radiant,
+                burnt: watts,
             };
             self.smoke.set_source(&self.pockets, 0, Some(source));
             return;

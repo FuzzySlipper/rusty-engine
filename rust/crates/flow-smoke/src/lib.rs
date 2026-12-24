@@ -31,7 +31,7 @@ use network::{Air, Index, Link, Network, Solid, State, DUCT, OUTSIDE};
 pub use readings::{Reading, Readings, Room};
 use sources::Reach;
 pub use sources::{Shaft, Source};
-pub use transport::{lift, Account, Accounts, AIR_CAPACITY, AMBIENT, SURFACE};
+pub use transport::{lift, Account, Accounts, AIR_CAPACITY, AMBIENT, BREATH, SURFACE};
 use transport::{Feed, Transport};
 
 /// Seconds of one step.
@@ -73,6 +73,8 @@ pub struct Puff {
     pub max: [usize; 3],
     pub joules: f64,
     pub smoke: f64,
+    /// Joules burnt in that air, which uses it up.
+    pub burnt: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +121,7 @@ struct Held {
     air: f64,
     smoke: f64,
     heat: f64,
+    burnt: f64,
     pressure: f64,
 }
 
@@ -205,6 +208,7 @@ impl Smoke {
                 watts: puff.joules,
                 smoke: puff.smoke,
                 radiant: 0.0,
+                burnt: puff.burnt,
             }
             .reach(pockets);
             into.airs.extend(reach.airs);
@@ -213,12 +217,12 @@ impl Smoke {
         self.put(pockets, &into);
     }
 
-    /// Puts joules and grams into bodies of air, and joules into solids, at
-    /// once.
+    /// Puts joules, grams and joules burnt into bodies of air, and joules into
+    /// solids, at once.
     pub fn give(
         &mut self,
         pockets: &Pockets,
-        airs: Vec<(Node, [f64; 2])>,
+        airs: Vec<(Node, [f64; 3])>,
         solids: Vec<(Node, f64)>,
     ) {
         self.put(pockets, &Reach { airs, solids });
@@ -346,13 +350,15 @@ impl Smoke {
         }
         let feed = self.feed(into);
         let accounts = &mut self.transport.accounts;
-        for (air, [joules, grams]) in feed.airs {
+        for (air, [joules, grams, burnt]) in feed.airs {
             let smoke = &mut self.transport.smoke[air as usize];
             let grams = grams.max(-*smoke);
             *smoke += grams;
             self.transport.heat[air as usize] += joules;
+            self.transport.burnt[air as usize] += burnt;
             accounts.smoke.added += grams;
             accounts.heat.added += joules;
+            accounts.burnt.added += burnt;
         }
         for (solid, joules) in feed.solids {
             self.transport.solid_heat[solid as usize] += joules;
@@ -568,7 +574,8 @@ impl Smoke {
         };
         for ((from, to), part) in gives {
             let held = held[&from];
-            let [air, smoke, heat] = [held.air, held.smoke, held.heat].map(|all| all * part);
+            let [air, smoke, heat, burnt] =
+                [held.air, held.smoke, held.heat, held.burnt].map(|all| all * part);
             let transport = &mut self.transport;
             if let Some(to) = to {
                 let to = to as usize;
@@ -577,6 +584,7 @@ impl Smoke {
                 }
                 transport.smoke[to] += smoke;
                 transport.heat[to] += heat;
+                transport.burnt[to] += burnt;
                 if part > 0.5 {
                     transport.pressure[to] = held.pressure;
                 }
@@ -600,10 +608,12 @@ impl Smoke {
                 transport.air[*to] += air * share;
                 transport.smoke[*to] += smoke * share;
                 transport.heat[*to] += heat * share;
+                transport.burnt[*to] += burnt * share;
             }
             if beyond.is_empty() {
                 transport.accounts.smoke.removed += smoke;
                 transport.accounts.heat.removed += heat;
+                transport.accounts.burnt.removed += burnt;
             }
         }
 
@@ -707,6 +717,7 @@ impl Smoke {
             air: std::mem::replace(&mut transport.air[index], 1.0),
             smoke: std::mem::take(&mut transport.smoke[index]),
             heat: std::mem::take(&mut transport.heat[index]),
+            burnt: std::mem::take(&mut transport.burnt[index]),
             pressure: std::mem::take(&mut transport.pressure[index]),
         }
     }
@@ -818,6 +829,7 @@ impl Smoke {
             Reading {
                 smoke: (transport.smoke[slot] / volume) as f32,
                 warmth: transport.warmth(slot) as f32,
+                burnt: (transport.burnt[slot] / volume) as f32,
                 flow: through.map(|[flow, area]| {
                     if area > 0.0 {
                         (flow / area) as f32
@@ -840,6 +852,7 @@ impl Smoke {
             edge: self.edge,
             accounts: transport.accounts,
             smoke: total(&transport.smoke),
+            burnt: total(&transport.burnt),
             heat: total(
                 (transport.heat.iter())
                     .chain(&transport.solid_heat)

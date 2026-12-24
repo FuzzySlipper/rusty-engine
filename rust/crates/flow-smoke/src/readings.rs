@@ -13,6 +13,9 @@ pub struct Reading {
     pub smoke: f32,
     /// Kelvin over the outside.
     pub warmth: f32,
+    /// Joules burnt in a cubic metre of it, of the [`crate::BREATH`] that
+    /// fresh air has in it.
+    pub burnt: f32,
     /// Metres a second.
     pub flow: [f32; 3],
 }
@@ -43,10 +46,11 @@ pub struct Readings {
     /// Metres along a voxel's side.
     pub(crate) edge: f64,
     pub accounts: Accounts,
-    /// Grams of smoke in the air, and joules over the outside in air and
-    /// solid.
+    /// Grams of smoke in the air, joules over the outside in air and solid,
+    /// and joules burnt in the air that is still there.
     pub smoke: f64,
     pub heat: f64,
+    pub burnt: f64,
     /// Cells something happens in, and the bodies of air among them.
     pub cells: u32,
     pub nodes: u32,
