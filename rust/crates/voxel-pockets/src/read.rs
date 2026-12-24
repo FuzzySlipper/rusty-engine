@@ -1,6 +1,9 @@
 //! Reading cells and the faces between them from the fine voxels.
 
+use std::num::NonZero;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread;
 
 use crate::facts::{Cell, Change, Contact, Face, Label, Moved, Node, Opening, Part, Pocket};
 use crate::rooms::{rooms, Open};
@@ -25,31 +28,22 @@ impl Pockets {
             "{size:?} voxels are not whole cells of {side}"
         );
         let dims = size.map(|along| along / side);
-        let unread = Arc::new(Face::default());
         let mut space = Self {
             side,
             dims,
             parting,
             cells: Vec::new(),
-            faces: [0, 1, 2].map(|axis| {
-                let mut faces = dims;
-                faces[axis] += 1;
-                vec![unread.clone(); faces.iter().product()]
-            }),
+            faces: Default::default(),
         };
-        space.cells = (0..dims.iter().product::<usize>())
-            .map(|cell| Arc::new(space.read_cell(voxels, cell as u32)))
-            .collect();
+        space.cells = spread(dims.iter().product(), |cell| {
+            Arc::new(space.read_cell(voxels, cell as u32))
+        });
         for axis in 0..3 {
-            let mut last = dims;
-            last[axis] += 1;
-            for z in 0..last[2] {
-                for y in 0..last[1] {
-                    for x in 0..last[0] {
-                        space.read_face(axis, [x, y, z]);
-                    }
-                }
-            }
+            let [across, up, deep] = space.face_dims(axis);
+            space.faces[axis] = spread(across * up * deep, |face| {
+                let at = [face % across, face / across % up, face / (across * up)];
+                Arc::new(space.read_face(axis, at))
+            });
         }
         space
     }
@@ -91,10 +85,12 @@ impl Pockets {
         for &cell in &change.cells {
             let at = self.cell_place(cell);
             for axis in 0..3 {
-                self.read_face(axis, at);
                 let mut next = at;
                 next[axis] += 1;
-                self.read_face(axis, next);
+                for at in [at, next] {
+                    let index = self.face_index(axis, at);
+                    self.faces[axis][index] = Arc::new(self.read_face(axis, at));
+                }
             }
         }
         change
@@ -270,7 +266,7 @@ impl Pockets {
         read
     }
 
-    fn read_face(&mut self, axis: usize, at: [usize; 3]) {
+    fn read_face(&self, axis: usize, at: [usize; 3]) -> Face {
         let side = self.side;
         let stride = [1, side, side * side][axis];
         let low = (at[axis] > 0).then(|| {
@@ -320,10 +316,47 @@ impl Pockets {
             (Some(low), Some(high)) => met.contacts([low, high]),
             _ => Vec::new(),
         };
-        let index = self.face_index(axis, at);
-        self.faces[axis][index] = Arc::new(Face { openings, contacts });
+        Face { openings, contacts }
     }
 }
+
+/// Reads `count` things in order, a large space's by half of the machine's
+/// threads: the first reading of a building of 60 by 60 m takes one thread
+/// seconds, and nothing flows there until it is done.
+fn spread<T: Send>(count: usize, read: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = thread::available_parallelism().map_or(1, NonZero::get) / 2;
+    let threads = threads.min(count / BATCH);
+    if threads < 2 {
+        return (0..count).map(read).collect();
+    }
+    // Rock is read at once and rooms are not, so each thread takes a batch when
+    // it is done with its last.
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let from = next.fetch_add(BATCH, Ordering::Relaxed);
+            if from >= count {
+                return done;
+            }
+            let batch: Vec<T> = (from..(from + BATCH).min(count)).map(&read).collect();
+            done.push((from, batch));
+        }
+    };
+    let mut batches = thread::scope(|scope| {
+        let others: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        let mut batches = work();
+        for other in others {
+            batches.extend(other.join().expect("a reader panicked"));
+        }
+        batches
+    });
+    batches.sort_unstable_by_key(|(from, _)| *from);
+    batches.into_iter().flat_map(|(_, batch)| batch).collect()
+}
+
+/// Cells or faces a thread reads at a time.
+const BATCH: usize = 256;
 
 const UNREAD: u16 = u16::MAX;
 

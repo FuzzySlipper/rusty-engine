@@ -216,6 +216,33 @@ fn an_edit_reads_what_a_fresh_reading_does_and_shares_every_voxel() {
     }
 }
 
+#[test]
+fn a_space_read_by_many_threads_is_as_one_reads_it() {
+    const ACROSS: usize = 4;
+    let size = [20 * ACROSS, 4 * ACROSS, 20 * ACROSS];
+    let mut voxels = Voxels::filled(size, AIR);
+    // An edit is read by one thread.
+    let mut by_one = Pockets::read(&voxels, ACROSS);
+    for at in 0..size.iter().product() {
+        let [x, y, z] = [
+            at % size[0],
+            at / size[0] % size[1],
+            at / (size[0] * size[1]),
+        ];
+        if x % 11 == 0 && z % 7 > 1 || y == 9 && x * z % 5 != 0 {
+            voxels.set([x, y, z], if x % 2 == 0 { STONE } else { METAL });
+        }
+    }
+    by_one.edit(&voxels, 0..by_one.cell_count() as u32);
+    let by_many = Pockets::read(&voxels, ACROSS);
+    for cell in 0..by_many.cell_count() as u32 {
+        assert_eq!(by_many.pockets(cell), by_one.pockets(cell));
+        assert_eq!(by_many.parts(cell), by_one.parts(cell));
+    }
+    assert!(by_many.openings().eq(by_one.openings()));
+    assert!(by_many.contacts().eq(by_one.contacts()));
+}
+
 /// A wall one voxel thick at 45 degrees to the cells, and a small hole in it:
 /// no plane along an axis is narrow there.
 #[test]

@@ -320,6 +320,8 @@ impl Space {
             for y in min[1]..max[1] {
                 let [row_y, row_z] = [y as i64 + into[1], z as i64 + into[2]].map(|at| at as u32);
                 let row = chunk.row(row_y, row_z);
+                // The first and the last in the row that are not as they were.
+                let mut others: Option<[usize; 2]> = None;
                 for x in min[0]..max[0] {
                     let row_x = (x as i64 + into[0]) as u32;
                     let material = row.at(row_x as usize).material().map(|slot| slot.raw());
@@ -334,8 +336,11 @@ impl Space {
                     match self.ground.set(at, material, last.1, density) {
                         Wrote::Same => {}
                         Wrote::Depth => deeper.push(at),
-                        Wrote::Other => grow(at),
+                        Wrote::Other => others = Some([others.map_or(x, |[first, _]| first), x]),
                     }
+                }
+                for x in others.into_iter().flatten() {
+                    grow([x, y, z]);
                 }
             }
         }
@@ -382,6 +387,7 @@ impl Space {
         let (mut row, mut row_at): (Vec<Fill>, _) = (Vec::new(), None);
         let off = |fine: usize| (fine as f32 + 0.5) / subdivide as f32 - 0.5;
         let offs: Vec<f32> = (0..subdivide).map(off).collect();
+        let (mut row_solids, mut row_bodies) = (Vec::new(), Vec::new());
         for z in min[2]..max[2] {
             for y in min[1]..max[1] {
                 let now = [y, z].map(|along| along / subdivide);
@@ -392,6 +398,15 @@ impl Space {
                     row.extend(voxels.map(|x| self.ground.fill([x, now[0], now[1]])));
                     row_at = Some(now);
                 }
+                // Few rows of a building have a door or a body in them.
+                let on_row = |[low, high]: [[usize; 3]; 2]| {
+                    (low[1]..high[1]).contains(&y) && (low[2]..high[2]).contains(&z)
+                };
+                row_solids.clear();
+                row_solids.extend(solids.iter().filter(|stamp| on_row(stamp.bounds)));
+                row_bodies.clear();
+                row_bodies.extend(bodies.iter().filter(|(_, bounds)| on_row(*bounds)));
+                let mut last = None;
                 for x in min[0]..max[0] {
                     let at = [x, y, z];
                     let voxel = x / subdivide;
@@ -399,17 +414,15 @@ impl Space {
                         Some(fill) => fill.kind([offs[x - voxel * subdivide], off_y, off_z]),
                         None => self.ground.whole([voxel, now[0], now[1]]),
                     };
-                    let solid = solids.iter().rev().find(|stamp| stamp.holds(at));
+                    let solid = row_solids.iter().rev().find(|stamp| stamp.holds(at));
                     let body = || {
-                        (bodies.iter().rev())
-                            .filter(|(_, [low, high])| {
-                                (0..3).all(|axis| (low[axis]..high[axis]).contains(&at[axis]))
-                            })
+                        (row_bodies.iter().rev())
+                            .filter(|(_, [low, high])| (low[0]..high[0]).contains(&x))
                             .map(|(cast, _)| cast.kind(at))
                             .find(|kind| *kind != AIR)
                     };
                     let kind = (solid.map(|stamp| stamp.kind).or_else(body)).unwrap_or_else(ground);
-                    if self.voxels.set(at, kind) {
+                    if self.voxels.set(at, kind) && last.replace(x / side) != Some(x / side) {
                         let [x, y, z] = at.map(|along| along / side);
                         touched.insert((x + cells[0] * (y + cells[1] * z)) as u32);
                     }

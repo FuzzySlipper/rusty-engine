@@ -140,7 +140,8 @@ try it with.
 ## Time and cost
 
 One worker thread reads every place and runs what flows there. Creating a place
-reads all of it; after that only the cells an edit or a door changed, and those
+reads all of it, a large one with the help of up to half of the machine's
+threads, and nothing flows there until that is done; after that only the cells an edit or a door changed, and those
 about them, are read again. The call that made the edit does not wait: what
 flows goes on by the last reading until the next is there. `Read` gives the
 number of readings, whether one is waiting, and the last one's cells and time.
@@ -148,7 +149,8 @@ A call that changes the session's voxels compares the chunks in the place's
 box, one pointer each.
 
 On an i7-12700K, a place of 32 by 16 by 32 voxels at `Subdivide` 8 is first read
-in 0.4 s, or 0.5 s on smooth ground. A hole of 3 voxels across is read again in
+in 0.4 s, or 0.5 s on smooth ground. A storey of 62 by 62 m, 7 m high in voxels of
+1/16 m and with 30 doors, takes 2.5 s. A hole of 3 voxels across is read again in
 under 1 ms in cubes and in about 15 ms in smooth ground, whose surface it moves
 farther around. 500 voxel bodies at rest add less than 0.1 ms to a call.
 

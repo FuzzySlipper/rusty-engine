@@ -341,9 +341,15 @@ impl Pockets {
 
     /// The face at the low side of the cell `at`, along `axis`.
     pub(crate) fn face_index(&self, axis: usize, at: [usize; 3]) -> usize {
+        let [across, up, _] = self.face_dims(axis);
+        at[0] + across * (at[1] + up * at[2])
+    }
+
+    /// How many faces along `axis` there are each way: one more along it than cells.
+    pub(crate) fn face_dims(&self, axis: usize) -> [usize; 3] {
         let mut dims = self.dims;
         dims[axis] += 1;
-        at[0] + dims[0] * (at[1] + dims[1] * at[2])
+        dims
     }
 }
 
