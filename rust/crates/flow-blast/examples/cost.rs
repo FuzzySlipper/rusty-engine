@@ -68,6 +68,13 @@ fn main() {
         ),
         ("two rooms, 1 kg", house([2, 1, 1]), two, 1.0, 4),
         (
+            "two rooms, 1 kg, in cells half as wide",
+            house([2, 1, 1]),
+            two,
+            1.0,
+            2,
+        ),
+        (
             "12 rooms on two floors, 1 kg",
             house([3, 2, 2]),
             two,

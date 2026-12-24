@@ -58,11 +58,11 @@ const LOOKS: u32 = 16;
 /// What wakes a cell beside a waking one: pascals off its own, and metres a
 /// second through the opening.
 const WAKES: [f32; 2] = [200.0, 0.5];
-/// The cubic metres that stir, and the cells where those are fewer, before it
-/// takes more than that to wake others. A quarter more doubles it: on open
-/// ground a front is let go of where it is weak, and in a house or a tunnel it
-/// runs to the end.
-const MANY: (f64, f64) = (750.0, 6_000.0);
+/// Cells that stir before it takes more than that to wake others, and how wide
+/// they are in metres: of cells half as wide it is twice as many. A quarter more
+/// doubles what it takes. So a front is let go of on open ground where it is weak,
+/// and in a house or a tunnel it runs to the end.
+const MANY: (f64, f64) = (6_000.0, 0.5);
 /// What a cell may do between two looks and be at rest.
 const RESTS: [f32; 2] = [50.0, 1.0];
 /// The part of a sound that a wall takes in as it throws it back.
@@ -499,7 +499,7 @@ impl Blast {
             self.net.span();
         }
         let run = (dt / self.cell()) as f32;
-        let many = (MANY.0 / self.cell().powi(3)).max(MANY.1) as f32;
+        let many = (MANY.0 * (MANY.1 / self.cell()).max(1.0)) as f32;
         let more = (self.awake.len() as f32 / many - 1.0).max(0.0);
         let wakes = WAKES[0] * (4.0 * more).exp2();
         let dt = dt as f32;
