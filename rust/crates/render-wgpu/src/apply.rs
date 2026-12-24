@@ -1770,7 +1770,7 @@ impl Renderer {
                     glow: Vec3::from(mean.emission),
                 }),
             };
-            let chunk = mesh.shared().map(|place| place.chunk);
+            let place = mesh.shared().filter(|_| !part.wireframe);
             let displacement = descriptor
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 // A negative bound would shrink the culling box; it grows none.
@@ -1835,7 +1835,7 @@ impl Renderer {
                 // Its selected copies draw with their own pipelines.
                 self.prepare_part(selected_class, view_layer, selected_may_cast);
             }
-            made.push((part, row, bounds, displacement, (class, chunk), surface));
+            made.push((part, row, bounds, displacement, (class, place), surface));
         }
         if let Some(sees) = volume_sees {
             // A piece of it is drawn from the frame it breaks off in: what
@@ -1883,7 +1883,7 @@ impl Renderer {
             }
         }
         let mut ids = Vec::with_capacity(made.len());
-        for (index, (part, mut row, bounds, displacement, (class, chunk), surface)) in
+        for (index, (part, mut row, bounds, displacement, (class, place), surface)) in
             made.into_iter().enumerate()
         {
             if let Some((_, _, measure)) = &scattered {
@@ -1898,7 +1898,7 @@ impl Renderer {
             let id = self
                 .tables
                 .parts
-                .insert(part, row, bounds, displacement, class, chunk);
+                .insert(part, row, bounds, displacement, class, place);
             if let Some(surface) = surface {
                 self.tables.parts.set_surface(id, surface);
             }

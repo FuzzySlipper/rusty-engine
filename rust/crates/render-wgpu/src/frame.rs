@@ -2006,39 +2006,31 @@ impl Renderer {
     /// `list`'s opaque batches as GPU-cull candidates (`culling.rs`), whose
     /// visible runs start at `visible_base`.
     fn candidate_list(&self, list: DrawList, visible_base: u32) -> CandidateList {
-        CandidateList::new(
-            list,
-            visible_base,
-            |batch| {
-                let (part, mesh, ..) = self.drawn_part(batch.part);
-                match (part.wireframe, mesh.shared()) {
-                    (true, _) => (part.first_index * 2, part.index_count * 2, 0),
-                    (false, Some(place)) => (
-                        place.first_index + part.first_index,
-                        part.index_count,
-                        place.base_vertex as i32,
-                    ),
-                    (false, None) => (part.first_index, part.index_count, 0),
-                }
-            },
-            |batch| {
-                let (part, _, _, features) = self.drawn_part(batch.part);
-                batch.pass < batch::Pass::Lines && !part.wireframe && occludes(features)
-            },
+        CandidateList::new(list, visible_base, |batch| {
+            let (part, _, _, features) = self.drawn_part(batch.part);
+            let place = self.tables.parts.state[batch.part as usize].place;
+            let range = match place {
+                Some(place) => (
+                    place.first_index + part.first_index,
+                    part.index_count,
+                    place.base_vertex as i32,
+                ),
+                None if part.wireframe => (part.first_index * 2, part.index_count * 2, 0),
+                None => (part.first_index, part.index_count, 0),
+            };
+            let occludes = batch.pass < batch::Pass::Lines && !part.wireframe && occludes(features);
             // A run shares a pipeline, a material and the buffers it draws
             // from: one mesh's own, or one of the mesh arena's.
-            |batch| {
-                let (part, mesh, _, features) = self.drawn_part(batch.part);
-                let shared = mesh.shared().filter(|_| !part.wireframe);
-                (
-                    batch.pass,
-                    features,
-                    part.material.clone(),
-                    part.wireframe,
-                    (shared.map(|place| place.buffers())).ok_or_else(|| part.batch_mesh()),
-                )
-            },
-        )
+            let buffers = (place.map(|place| place.buffers())).ok_or_else(|| part.batch_mesh());
+            let key = (
+                batch.pass,
+                features,
+                &part.material,
+                part.wireframe,
+                buffers,
+            );
+            (range, occludes, key)
+        })
     }
 
     /// Draw a candidate list's batches from the GPU cull's arguments: one
@@ -2109,7 +2101,7 @@ impl Renderer {
             }
             let selected = pipeline(draw.pass, features);
             let reads_material = !depth_only || features.caster() != Features::default();
-            let shared = mesh.shared().filter(|_| !part.wireframe);
+            let shared = self.tables.parts.state[draw.part as usize].place;
             // A run drawing alike continues the gathered one.
             let joins = current.is_some_and(|current| current == selected)
                 && material_bound.is_some_and(|bound| !reads_material || bound == material)
@@ -2655,7 +2647,7 @@ impl Renderer {
                 material_bound = Some(material);
             }
             encoded.draws += 1;
-            if let Some(place) = mesh.shared().filter(|_| !part.wireframe) {
+            if let Some(place) = self.tables.parts.state[draw.part as usize].place {
                 if buffers_bound != Some(place.buffers()) {
                     runs.end(self, pass, batches.len(), &mut encoded);
                     mesh.bind_shared(pass);

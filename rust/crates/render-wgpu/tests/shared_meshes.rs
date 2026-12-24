@@ -210,16 +210,33 @@ fn median(values: &mut [f64]) -> f64 {
 fn chunk_draw_and_edit_cost() {
     const FRAMES: usize = 90;
     println!("adapter: {}", gpu().adapter_summary().name);
+    // `SHARED_MESHES=5000` times that wall alone.
+    let only: Option<usize> =
+        (std::env::var("SHARED_MESHES").ok()).and_then(|count| count.parse().ok());
+    let default = RendererSettingsDescriptor::DEFAULT;
+    let culled = [
+        ("cpu lists", default),
+        (
+            "occlusion",
+            RendererSettingsDescriptor {
+                occlusion_culling: true,
+                ..default
+            },
+        ),
+        (
+            "gpu culling",
+            RendererSettingsDescriptor {
+                gpu_culling: true,
+                ..default
+            },
+        ),
+    ];
     for (across, up) in [(32, 16), (50, 25), (72, 36), (100, 50)] {
-        for (name, gpu_culling) in [("cpu lists", false), ("gpu culling", true)] {
-            let mut harness = wall(
-                plain(RendererSettingsDescriptor {
-                    gpu_culling,
-                    ..RendererSettingsDescriptor::DEFAULT
-                }),
-                across,
-                up,
-            );
+        if only.is_some_and(|only| only != across * up) {
+            continue;
+        }
+        for (name, settings) in culled {
+            let mut harness = wall(plain(settings), across, up);
             harness.target = OffscreenTarget::new(&harness.gpu, 1920, 1080, 4);
             for frame in 0..10 {
                 harness.render(&view(up, f64::from(frame) * 0.1));

@@ -277,7 +277,7 @@ type Entry = (Pass, Features, u64, PartId, Pass);
 /// one to the order, and keys past 24 bits wrap: such batches bind, or part,
 /// more often.
 fn by_material(state: &PartState) -> u64 {
-    let chunk = u64::from(state.chunk.min(0xff));
+    let chunk = (state.place).map_or(0xff, |place| u64::from(place.chunk.min(0xff)));
     (u64::from(state.material) << 32) | (chunk << 24) | u64::from(state.key & 0xff_ffff)
 }
 

@@ -203,21 +203,28 @@ pub(crate) struct GpuCulling {
 }
 
 impl CandidateList {
-    /// Arguments for `list`'s batches over `meshes`: each batch's index
-    /// range, the base vertex its mesh starts at in the buffers it draws
-    /// from, and its visible run.
-    /// `run_key`: batches with equal keys next to each other draw as one
-    /// run.
+    /// Arguments for `list`'s batches: each one's index range, the base
+    /// vertex its mesh starts at in the buffers it draws from, and its
+    /// visible run. `drawn` gives a batch's first index, index count and
+    /// base vertex, whether it occludes, and its run's key: batches with
+    /// equal keys next to each other draw as one run.
     pub fn new<K: PartialEq>(
         list: DrawList,
         visible_base: u32,
-        index_range: impl Fn(&Batch) -> (u32, u32, i32),
-        occludes: impl Fn(&Batch) -> bool,
-        run_key: impl Fn(&Batch) -> K,
+        drawn: impl Fn(&Batch) -> ((u32, u32, i32), bool, K),
     ) -> Self {
         let mut template = Vec::with_capacity(list.batches.len() * ARGS_BYTES as usize);
-        for batch in &list.batches {
-            let (first_index, index_count, base_vertex) = index_range(batch);
+        let mut occludes = Vec::with_capacity(list.batches.len());
+        let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut previous: Option<K> = None;
+        for (index, batch) in list.batches.iter().enumerate() {
+            let ((first_index, index_count, base_vertex), occluder, key) = drawn(batch);
+            occludes.push(occluder);
+            match runs.last_mut() {
+                Some(run) if previous.as_ref() == Some(&key) => run.end = index + 1,
+                _ => runs.push(index..index + 1),
+            }
+            previous = Some(key);
             template.extend_from_slice(
                 wgpu::util::DrawIndexedIndirectArgs {
                     index_count,
@@ -228,17 +235,6 @@ impl CandidateList {
                 }
                 .as_bytes(),
             );
-        }
-        let occludes = list.batches.iter().map(occludes).collect();
-        let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-        let mut previous: Option<K> = None;
-        for (index, batch) in list.batches.iter().enumerate() {
-            let key = run_key(batch);
-            match runs.last_mut() {
-                Some(run) if previous.as_ref() == Some(&key) => run.end = index + 1,
-                _ => runs.push(index..index + 1),
-            }
-            previous = Some(key);
         }
         Self {
             list,

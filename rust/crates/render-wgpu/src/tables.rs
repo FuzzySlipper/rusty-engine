@@ -1160,9 +1160,10 @@ pub(crate) struct PartState {
     /// (`MaterialRef::order`): batches of one material draw one after
     /// another.
     pub material: u32,
-    /// The mesh arena's buffer its mesh lies in (`Place::chunk`), or
-    /// `u32::MAX`: batches of one buffer draw one after another.
-    pub chunk: u32,
+    /// Where its mesh lies in the mesh arena, when it draws from there
+    /// (`GpuMesh::shared`; its edges do not): batches of one buffer draw one
+    /// after another. Kept here so a list reads no mesh.
+    pub place: Option<crate::arena::Place>,
     pub local_bounds: Aabb,
     pub world_bounds: Aabb,
     /// Its world bounds when the shadow layers were last listed, or those of
@@ -1385,14 +1386,14 @@ impl Parts {
         bounds: Aabb,
         displacement: f32,
         class: PartClass,
-        chunk: Option<u32>,
+        place: Option<crate::arena::Place>,
     ) -> PartId {
         let key = self.acquire_key(&part);
         let state = PartState {
             class,
             key,
             material: part.material.order(),
-            chunk: chunk.unwrap_or(u32::MAX),
+            place,
             local_bounds: bounds,
             world_bounds: Aabb::EMPTY,
             listed_bounds: Aabb::EMPTY,
