@@ -140,6 +140,10 @@ pub(super) struct Words {
     lists: Vec<u32>,
     pub body_vertices: u32,
     pub body_triangles: Vec<u32>,
+    /// The bone each triangle of a body follows most.
+    pub limbs: Vec<usize>,
+    /// For each of `body_triangles`, a bit for every garment worn round it.
+    worn: Vec<u32>,
 }
 
 impl Words {
@@ -270,6 +274,18 @@ impl Words {
         })
     }
 
+    /// Each garment's limbs, by bone; after [`Self::layers`].
+    pub fn wear(&mut self, garments: &[BTreeSet<usize>]) {
+        let round = |limb: &usize| {
+            let garments = garments.iter().enumerate();
+            garments.fold(0, |bits, (garment, bones)| {
+                bits | u32::from(bones.contains(limb)) << garment
+            })
+        };
+        self.worn = self.limbs.iter().map(round).collect();
+        self.worn.resize(self.body_triangles.len() / 3, 0);
+    }
+
     /// Adds a body's triangles; answers its first body vertex.
     pub fn body(&mut self, vertices: u32, indices: &[u32]) -> u32 {
         let first = self.body_vertices;
@@ -308,6 +324,7 @@ impl Words {
         rest.extend(&self.lists);
         let bodies_at = rest.len() as u32;
         rest.extend(&self.body_triangles);
+        rest.extend(&self.worn);
         let garments = rest.len() as u32;
         for [first, count, loose, samples, drawn_count, drawn, rests] in &self.garments {
             let words: [u32; GARMENT_WORDS] = [

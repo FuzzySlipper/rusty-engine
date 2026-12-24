@@ -51,6 +51,9 @@ A character from [Parahuman](parahuman-characters.md#bodies) has it all from
   it: a cloak on a skirt.
 - Hold the inner garment wherever the one over it is held. Held cloth does not
   give way, so a loose skirt under a coat's held waist comes out through it.
+- Skin a skirt's loose part to the legs as well as the hips, and to nothing it is
+  not worn round: that is how the solver tells a leg, which holds the cloth,
+  from an arm it catches on.
 - Leave a part cloth would catch on out of `_OUTSIDE`: a cloak winds round
   swinging forearms, and a hem hooks on the lining of a boot.
 
@@ -83,9 +86,13 @@ vectors and rays see the cloth. A learned optimizer, NeDO, finds each step in
 five iterations; its weights (227 KB) and the notice are in
 `render-wgpu/src/garments`, under the Apache License 2.0.
 
-Cloth is kept off the triangle of the body nearest it, looked up once a frame,
-or twice in one longer than 20 ms. Where a leg has come out of a skirt, so that
-the whole leg is between the cloth and its pose, the cloth goes back through it.
+Cloth is kept off the triangle of the body nearest it, looked up 120 times a
+second: a running leg goes five centimetres in a sixtieth. A garment is worn
+round the limbs its loose vertices are skinned to, by a tenth or more, and its
+held ones are not: a skirt round the legs, a cloak round nothing. It never goes
+through those. On the wrong side of anything else, such as a skirt that a
+swinging arm has taken up, it goes back through.
 
-The demo's skirt and cloak, 3,968 vertices, take 8 to 9 ms on an RTX 3080 and
-5.1 ms on a Radeon 8060S.
+The demo's skirt and cloak, 3,968 vertices, take 4.7 ms on a Radeon 8060S and
+about twice that on an RTX 3080. A finely meshed body costs more to look up
+contacts on: with 37,000 triangles to rest on, 6.5 ms.

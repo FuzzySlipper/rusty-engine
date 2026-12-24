@@ -75,11 +75,11 @@ const SLIP: f32 = 0.01;
 const COMES_OUT: f32 = 1.0;
 // How far contacts are looked for; the cells' size.
 const QUERY: f32 = 0.06;
-// Cloth is caught on the wrong side of a leg where its pose is this far
-// behind the surface it touches, though no farther than this away: it goes
-// back through the leg.
+// Cloth is caught on the wrong side of an arm, or of another garment, where
+// its pose is this far behind the surface it touches: it goes back through.
+// Never through a limb the garment is worn round: one swung fast at the cloth
+// looks the same.
 const CAUGHT: f32 = 0.15;
-const CAUGHT_WITHIN: f32 = 0.35;
 // What NeDO's truncation keeps an update under: the logarithm of 8.5 mm.
 const MOST_LOG_SCALE: f32 = -4.7676891;
 // A vertex the pose moves farther than this in a frame, or left farther than
@@ -719,8 +719,10 @@ fn nearest(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> 
     return vec3<f32>(va * whole, vb * whole, vc * whole);
 }
 
-// Triangles by the cell their middle is in, hashed: `SLOTS` to a cell, the
-// first word how many.
+// Triangles by the cell their middle is in, hashed. A cell's word is its first
+// triangle and, after the cells, a triangle's word is the next in its cell;
+// one more than its number, and 0 ends the list. A calf of small triangles has
+// a hundred to a cell.
 
 fn cell_of(p: vec3<f32>) -> vec3<i32> {
     return vec3<i32>(floor(p / QUERY));
@@ -728,12 +730,12 @@ fn cell_of(p: vec3<f32>) -> vec3<i32> {
 
 fn slot_of(cell: vec3<i32>) -> u32 {
     let c = bitcast<vec3<u32>>(cell);
-    return (((c.x * 73856093u) ^ (c.y * 19349663u) ^ (c.z * 83492791u)) % CELLS) * SLOTS;
+    return ((c.x * 73856093u) ^ (c.y * 19349663u) ^ (c.z * 83492791u)) % CELLS;
 }
 
 @compute @workgroup_size(64)
 fn cs_clear(@builtin(global_invocation_id) id: vec3<u32>) {
-    atomicStore(&grid[id.x * SLOTS], 0u);
+    atomicStore(&grid[id.x], 0u);
 }
 
 // The character's posed body: this frame's after the last one's. `garment`
@@ -763,6 +765,12 @@ fn cs_layers(@builtin(global_invocation_id) id: vec3<u32>) {
     state[step.body_after + step.layers + id.x] = vec4<f32>(p + (1.0 - step.looked) * goes, 0.0);
 }
 
+// A body triangle's middle, and how far its corners are from it.
+fn middle_of(triangle: u32) -> u32 {
+    // They lie before both of the body's halves, which change places.
+    return min(step.body_before, step.body_after) - step.body_triangles + triangle;
+}
+
 // Body triangles, where they are now.
 @compute @workgroup_size(64)
 fn cs_body_cells(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -770,12 +778,14 @@ fn cs_body_cells(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = step.bodies_at + id.x * 3u;
-    let middle = (body_at(rest[at], step.looked) + body_at(rest[at + 1u], step.looked) + body_at(rest[at + 2u], step.looked)) / 3.0;
+    let a = body_at(rest[at], step.looked);
+    let b = body_at(rest[at + 1u], step.looked);
+    let c = body_at(rest[at + 2u], step.looked);
+    let middle = (a + b + c) / 3.0;
+    let reach = max(distance(a, middle), max(distance(b, middle), distance(c, middle)));
+    state[middle_of(id.x)] = vec4<f32>(middle, reach);
     let cell = slot_of(cell_of(middle));
-    let slot = atomicAdd(&grid[cell], 1u);
-    if slot + 1u < SLOTS {
-        atomicStore(&grid[cell + 1u + slot], id.x);
-    }
+    atomicStore(&grid[CELLS + id.x], atomicExchange(&grid[cell], id.x + 1u));
 }
 
 @compute @workgroup_size(64)
@@ -784,7 +794,8 @@ fn cs_body_near(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup
     if held(vertex) >= 1.0 {
         return;
     }
-    let rests = garment_of(rest[step.groups_at + group.x]).rests;
+    let garment = rest[step.groups_at + group.x];
+    let rests = garment_of(garment).rests;
     let p = state[row(POSITION, vertex)].xyz;
     let pose = mix(state[row(TARGET_BEFORE, vertex)].xyz, state[row(TARGET, vertex)].xyz, step.looked) - p;
     // The eight cells about it: all within half a cell.
@@ -794,10 +805,15 @@ fn cs_body_near(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup
     for (var n = 0; n < 8; n += 1) {
         let cell = corner_cell + vec3<i32>(n & 1, (n >> 1u) & 1, n >> 2u);
         let at = slot_of(cell);
-        let count = min(atomicLoad(&grid[at]), SLOTS - 1u);
-        for (var slot = 0u; slot < count; slot += 1u) {
-            let triangle = atomicLoad(&grid[at + 1u + slot]);
+        var next = atomicLoad(&grid[at]);
+        while next != 0u {
+            let triangle = next - 1u;
+            next = atomicLoad(&grid[CELLS + triangle]);
             if triangle >= rests {
+                continue;
+            }
+            let middle = state[middle_of(triangle)];
+            if distance(p, middle.xyz) - middle.w >= best {
                 continue;
             }
             let words = step.bodies_at + triangle * 3u;
@@ -812,7 +828,8 @@ fn cs_body_near(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup
                 let across = cross(b - a, c - a);
                 let normal = across / max(length(across), 1e-12);
                 let gap = dot(off, normal);
-                let caught = gap + dot(pose, normal) < -CAUGHT && length(pose) < CAUGHT_WITHIN;
+                let worn_round = (rest[step.bodies_at + 3u * step.body_triangles + triangle] >> garment) & 1u;
+                let caught = worn_round == 0u && gap + dot(pose, normal) < -CAUGHT;
                 found = select(vec4<f32>(f32(triangle + 1u), gap, 0.0, 0.0), vec4<f32>(0.0), caught);
             }
         }

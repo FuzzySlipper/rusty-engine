@@ -12,17 +12,20 @@ use support::*;
 const AROUND: usize = 20;
 const DOWN: usize = 10;
 const STEP: f64 = 1.0 / 60.0;
+/// How far the clip "swing" turns the pillar towards the camera.
+const SWUNG: f32 = 0.6;
 
-/// A character of one joint: a pillar of 24 cm to stand in for hips and
+/// A character: a pillar of 24 cm to stand in for hips and
 /// legs, all of it outermost, and a skirt around it from 1 m down to 0.4,
 /// whose first two rows of vertices are held.
 fn skirted() -> Vec<u8> {
-    wearing(0)
+    wearing(0, (8, AROUND), None)
 }
 
 /// The same with `under` shorter green skirts listed before it and worn
-/// under it.
-fn wearing(under: usize) -> Vec<u8> {
+/// under it, over a pillar of so many rows and vertices around; on a joint of
+/// its own, at its top, where `follows` is how much the skirt is on it too.
+fn wearing(under: usize, pillar: (usize, usize), follows: Option<f32>) -> Vec<u8> {
     let ring = |radius: f32, y: f32, around: usize| {
         (0..around).map(move |at| {
             let turn = at as f32 / around as f32 * std::f32::consts::TAU;
@@ -32,16 +35,16 @@ fn wearing(under: usize) -> Vec<u8> {
             )
         })
     };
-    let tube = |rows: usize, shape: &dyn Fn(f32) -> (f32, f32)| {
+    let tube = |(rows, around): (usize, usize), shape: &dyn Fn(f32) -> (f32, f32)| {
         let vertices: Vec<([f32; 3], [f32; 3])> = (0..rows)
             .flat_map(|row| {
                 let (radius, y) = shape(row as f32 / (rows - 1) as f32);
-                ring(radius, y, AROUND)
+                ring(radius, y, around)
             })
             .collect();
-        let at = |row: usize, column: usize| (row * AROUND + column % AROUND) as u32;
+        let at = |row: usize, column: usize| (row * around + column % around) as u32;
         let indices: Vec<u32> = (0..rows - 1)
-            .flat_map(|row| (0..AROUND).map(move |column| (row, column)))
+            .flat_map(|row| (0..around).map(move |column| (row, column)))
             .flat_map(|(row, column)| {
                 let [a, b] = [at(row, column), at(row, column + 1)];
                 let [c, d] = [at(row + 1, column), at(row + 1, column + 1)];
@@ -50,9 +53,12 @@ fn wearing(under: usize) -> Vec<u8> {
             .collect();
         (vertices, indices)
     };
-    let pillar = tube(8, &|down| (0.12, 1.1 - 1.1 * down));
-    let skirt =
-        |out: f32, long: f32| tube(DOWN, &|down| (out + 0.15 * long * down, 1.0 - long * down));
+    let pillar = tube(pillar, &|down| (0.12, 1.1 - 1.1 * down));
+    let skirt = |out: f32, long: f32| {
+        tube((DOWN, AROUND), &|down| {
+            (out + 0.15 * long * down, 1.0 - long * down)
+        })
+    };
     let held: Vec<f32> = (0..DOWN * AROUND)
         .map(|vertex| if vertex < 2 * AROUND { 1.0 } else { 0.0 })
         .collect();
@@ -91,12 +97,16 @@ fn wearing(under: usize) -> Vec<u8> {
             .flat_map(|(position, _)| *position)
             .collect();
         let normals: Vec<f32> = vertices.iter().flat_map(|(_, normal)| *normal).collect();
+        let on_leg = match held {
+            Some(_) => follows.unwrap_or(0.0),
+            None => f32::from(follows.is_some()),
+        };
         let mut attributes = json!({
             "POSITION": add(floats(&positions), 5126, count, "VEC3",
                 json!({"min": [-0.5, 0.0, -0.5], "max": [0.5, 1.1, 0.5]})),
             "NORMAL": add(floats(&normals), 5126, count, "VEC3", json!({})),
-            "JOINTS_0": add(vec![0; count * 4], 5121, count, "VEC4", json!({})),
-            "WEIGHTS_0": add(floats(&[1.0, 0.0, 0.0, 0.0].repeat(count)), 5126, count, "VEC4", json!({})),
+            "JOINTS_0": add([0, 1, 0, 0].repeat(count), 5121, count, "VEC4", json!({})),
+            "WEIGHTS_0": add(floats(&[1.0 - on_leg, on_leg, 0.0, 0.0].repeat(count)), 5126, count, "VEC4", json!({})),
         });
         let extra = match &held {
             Some(held) => ("_HELD", floats(held)),
@@ -110,8 +120,9 @@ fn wearing(under: usize) -> Vec<u8> {
         let index = add(index, 5125, indices.len(), "SCALAR", json!({}));
         primitives.push(json!({"attributes": attributes, "indices": index, "material": material}));
     }
-    let identity = glam::Mat4::IDENTITY.to_cols_array();
-    let inverse = add(floats(&identity), 5126, 1, "MAT4", json!({}));
+    let inverses = [0.0, -1.1].map(|y| glam::Mat4::from_translation(glam::vec3(0.0, y, 0.0)));
+    let inverses = inverses.map(|inverse| inverse.to_cols_array());
+    let inverse = add(floats(inverses.as_flattened()), 5126, 2, "MAT4", json!({}));
     let time = add(
         floats(&[0.0, 1.0]),
         5126,
@@ -126,16 +137,32 @@ fn wearing(under: usize) -> Vec<u8> {
         "VEC4",
         json!({}),
     );
+    let forward = glam::Quat::from_rotation_x(-SWUNG).to_array();
+    let swung = add(
+        floats(&[[0.0, 0.0, 0.0, 1.0], forward].concat()),
+        5126,
+        2,
+        "VEC4",
+        json!({}),
+    );
     let document = json!({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0, 1]}],
-        "nodes": [{"mesh": 0, "skin": 0}, {"name": "root"}],
-        "skins": [{"joints": [1], "inverseBindMatrices": inverse}],
+        "nodes": [
+            {"mesh": 0, "skin": 0},
+            {"name": "root", "children": [2]},
+            {"name": "leg", "translation": [0.0, 1.1, 0.0]},
+        ],
+        "skins": [{"joints": [1, 2], "inverseBindMatrices": inverse}],
         "animations": [{
             "name": "rest",
             "samplers": [{"input": time, "output": still}],
             "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}],
+        }, {
+            "name": "swing",
+            "samplers": [{"input": time, "output": swung}],
+            "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
         }],
         "materials": [
             {"pbrMetallicRoughness": {"baseColorFactor": [0.05, 0.05, 1.0, 1.0]}},
@@ -292,6 +319,29 @@ fn swing(rgba: &[u8]) -> f32 {
     (least + most) as f32 / 2.0 - (WIDTH - 1) as f32 / 2.0
 }
 
+/// How many pixels of the leg show with cloth both above and below them.
+fn bare(rgba: &[u8]) -> usize {
+    (0..WIDTH)
+        .map(|x| {
+            let cloth = |y: &u32| {
+                let [r, _, b, _] = pixel(rgba, WIDTH, x, *y);
+                r > 60 && r > b.saturating_mul(2)
+            };
+            let (Some(first), Some(last)) =
+                ((0..HEIGHT).find(cloth), (0..HEIGHT).rev().find(cloth))
+            else {
+                return 0;
+            };
+            (first..last)
+                .filter(|&y| {
+                    let [r, _, b, _] = pixel(rgba, WIDTH, x, y);
+                    b > 60 && b > r.saturating_mul(2)
+                })
+                .count()
+        })
+        .sum()
+}
+
 #[test]
 fn a_skirt_trails_a_walk_and_swings_on_past_its_stop() {
     let Some(mut scene) = Scene::new(true) else {
@@ -327,6 +377,66 @@ fn a_skirt_trails_a_walk_and_swings_on_past_its_stop() {
     // Its waist is where the pose has it.
     let waist = (0..HEIGHT).find(|&y| skirt(&skinned, y).is_some()).unwrap() + 1;
     assert_eq!(skirt(&walking, waist), skirt(&skinned, waist));
+}
+
+/// A leg of 1 cm triangles, a hundred and more to a cell of the contacts'
+/// grid, holds the cloth off as one of a few large ones does.
+#[test]
+fn a_leg_of_small_triangles_does_not_come_through() {
+    let Some(mut scene) = Scene::of(true, wearing(0, (110, 76), None)) else {
+        return;
+    };
+    scene.walk(0.0, 0.0, 30);
+    let bare: Vec<usize> = (0..40)
+        .map(|frame| frame as f32 / 20.0)
+        .map(|x| bare(&scene.walk(x, x + 1.0 / 20.0, 1)))
+        .collect();
+    assert!(bare.iter().sum::<usize>() < 8, "{bare:?}");
+}
+
+/// Contacts looked up once a frame let it.
+#[test]
+fn a_leg_does_not_come_through_in_a_quick_turn() {
+    let Some(mut scene) = Scene::new(true) else {
+        return;
+    };
+    scene.walk(0.0, 0.0, 30);
+    let bare: Vec<usize> = (1..=30)
+        .map(|frame| {
+            let x = frame as f32 / 20.0;
+            let turned = 18.0 * frame.min(10) as f32;
+            scene.harness.apply(vec![RenderDiff::Update {
+                handle: RenderHandle::new(1),
+                transform: Some(transform([x, 0.0, 0.0], turned, [1.0; 3])),
+                material: None,
+                visible: None,
+                metadata: None,
+            }]);
+            bare(&scene.frame(x))
+        })
+        .collect();
+    assert!(bare.iter().sum::<usize>() < 40, "{bare:?}");
+}
+
+/// A skirt holds a leg it is worn round, however far that swings ahead of the
+/// pose, and lets through a limb it is not: an arm would hold it up.
+#[test]
+fn cloth_holds_the_limbs_it_is_worn_round() {
+    let swings = |follows: f32| {
+        let mut scene = Scene::of(true, wearing(0, (8, AROUND), Some(follows)))?;
+        scene.walk(0.0, 0.0, 30);
+        let bare = (1..=60).map(|frame| {
+            let share = (frame as f32 / 12.0).min(1.0);
+            scene.harness.play(1, sample("swing", share * 0.999));
+            bare(&scene.frame(0.0))
+        });
+        Some(bare.collect::<Vec<usize>>())
+    };
+    let (Some(worn), Some(not)) = (swings(0.15), swings(0.0)) else {
+        return;
+    };
+    assert!(worn.iter().sum::<usize>() < 40, "{worn:?}");
+    assert!(not.iter().sum::<usize>() > 400, "{not:?}");
 }
 
 #[test]
@@ -395,7 +505,7 @@ fn cloth_starts_from_the_pose_at_a_camera_cut() {
 #[test]
 fn a_garment_over_the_limit_follows_the_pose_and_is_named() {
     for (under, over_limit) in [(1, vec![]), (2, vec!["red".to_owned()])] {
-        let Some(mut scene) = Scene::of(true, wearing(under)) else {
+        let Some(mut scene) = Scene::of(true, wearing(under, (8, AROUND), None)) else {
             return;
         };
         scene.walk(0.0, 0.0, 30);

@@ -32,13 +32,14 @@
 mod mesh;
 mod network;
 
+use std::collections::BTreeSet;
 use std::sync::{mpsc, Arc};
 
 use glam::{Mat4, Vec3};
 use render_model::{RenderHandle, SettingRefusal};
 
 use crate::arena::BufferRange;
-use crate::glb::GlbModel;
+use crate::glb::{GlbModel, GlbPrimitive};
 use crate::pipelines::VERTEX_FLOATS;
 use crate::timing::PassTimer;
 use crate::{Gpu, Renderer};
@@ -60,9 +61,8 @@ const STEP_WORDS: usize = 32;
 const SECTIONS: u32 = 13;
 /// Rows of a garment in `frame`.
 const FRAME_ROWS: usize = 7;
-/// Hashed cells and their slots, for the body's triangles.
+/// Hashed cells for the body's triangles.
 const CELLS: u32 = 16_384;
-const SLOTS: u32 = 32;
 
 /// How near the primary camera a character's garments are solved from, and
 /// until, in metres. One behind the camera counts as twice as far.
@@ -80,9 +80,14 @@ const MOST_GARMENTS: usize = 2;
 /// cloth falls a little behind rather than apart.
 const SUBSTEP_SECONDS: f64 = 1.0 / 240.0;
 const MOST_SUBSTEPS: u32 = 4;
-/// Contacts are looked up again halfway through a frame longer than this: a
-/// running leg goes farther in it than they are looked for.
-const LOOK_SECONDS: f64 = 0.02;
+/// Contacts are looked up again at the substep nearest this long after: a
+/// running leg goes five centimetres in twice that, and cloth slides off the
+/// triangle it touched. Twice as often shows little less of the leg.
+const LOOK_SECONDS: f64 = 1.0 / 120.0;
+/// A garment is worn round a limb some loose vertex of it follows this much,
+/// unless it hangs from it, its held vertices there: a skirt is worn round the
+/// legs, and a cloak, which hangs from the chest, round nothing.
+const FOLLOWS: f32 = 0.1;
 const MOST_SECONDS: f64 = 1.0 / 30.0;
 /// After this long without a frame the cloth starts again from the pose.
 const PAUSE_SECONDS: f64 = 0.5;
@@ -502,7 +507,7 @@ impl Kernels {
         let (packed, functions) = network::Packed::read(WEIGHTS);
         let source = format!(
             "enable f16;\nalias h = f16;\nconst CELLS: u32 = {CELLS}u;\n\
-             const SLOTS: u32 = {SLOTS}u;\nconst POOLED: u32 = {POOLED}u;\n{}\n{functions}",
+             const POOLED: u32 = {POOLED}u;\n{}\n{functions}",
             include_str!("garments/garments.wgsl")
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -612,6 +617,25 @@ fn empty(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsage
     })
 }
 
+/// The bones a vertex follows, by GLB node, and how much.
+fn influences<'a>(
+    primitive: &'a GlbPrimitive,
+    bones: &'a [usize],
+    vertex: usize,
+) -> impl Iterator<Item = (usize, f32)> + 'a {
+    let joints = primitive.joints.as_ref().map(|joints| joints[vertex]);
+    let weights = primitive.weights.as_ref().map(|weights| weights[vertex]);
+    (joints.into_iter().flatten())
+        .zip(weights.into_iter().flatten())
+        .map(|(joint, weight)| (bones[joint as usize], weight))
+}
+
+fn most_followed(primitive: &GlbPrimitive, bones: &[usize], vertex: usize) -> usize {
+    influences(primitive, bones, vertex)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(usize::MAX, |(bone, _)| bone)
+}
+
 impl Wardrobe {
     fn new(
         device: &wgpu::Device,
@@ -626,11 +650,13 @@ impl Wardrobe {
         let mut meshes = Vec::new();
         let mut bodies = Vec::new();
         let mut body_words = Vec::new();
+        let mut worn_round: Vec<BTreeSet<usize>> = Vec::new();
         for &node in &model.order {
             let row = &model.nodes[node];
-            let (Some(mesh), Some(_)) = (row.mesh, row.skin) else {
+            let (Some(mesh), Some(skin)) = (row.mesh, row.skin) else {
                 continue;
             };
+            let bones = &model.skins[skin].joints;
             for (index, primitive) in model.meshes[mesh].iter().enumerate() {
                 let key = (node as u32, index as u32);
                 let solved =
@@ -640,6 +666,18 @@ impl Wardrobe {
                     let mesh =
                         GarmentMesh::weld(&primitive.positions, size, &primitive.indices, held);
                     words.garment(&mesh);
+                    let vertices = |loose: bool| {
+                        (0..held.len()).filter(move |at| (held[*at] < mesh::HELD) == loose)
+                    };
+                    let mut limbs: BTreeSet<usize> = vertices(true)
+                        .flat_map(|vertex| influences(primitive, bones, vertex))
+                        .filter(|(_, weight)| *weight >= FOLLOWS)
+                        .map(|(bone, _)| bone)
+                        .collect();
+                    for vertex in vertices(false) {
+                        limbs.remove(&most_followed(primitive, bones, vertex));
+                    }
+                    worn_round.push(limbs);
                     garments.push(Garment {
                         key,
                         vertices: mesh.positions.len() as u32,
@@ -667,11 +705,19 @@ impl Wardrobe {
                 if !triangles.is_empty() {
                     let count = primitive.positions.len() as u32;
                     body_words.push([words.body(count, &triangles), count]);
+                    words.limbs.extend(
+                        triangles
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|corners| most_followed(primitive, bones, corners[0] as usize)),
+                    );
                     bodies.push((key, count));
                 }
             }
         }
         let layers = words.layers(&meshes);
+        words.wear(&worn_round);
         let vertices = words.vertices();
         let body_vertices = words.body_vertices;
         let body_triangles = (words.body_triangles.len() / 3) as u32;
@@ -684,6 +730,8 @@ impl Wardrobe {
         };
         tables.partials = take(vertices / WORKGROUP + vertices / POOLED * network::LANES as u32);
         tables.scales = take(garments.len() as u32);
+        // The triangles' middles, before the vertices.
+        take(body_triangles);
         tables.body = [take(body_vertices), take(body_vertices)];
 
         let rest = filled(
@@ -713,15 +761,15 @@ impl Wardrobe {
         let grid = empty(
             device,
             "render-wgpu garment cells",
-            u64::from(CELLS * SLOTS) * 4,
+            u64::from(CELLS + body_triangles) * 4,
             STORAGE,
         );
         let stride = u64::from(device.limits().min_uniform_buffer_offset_alignment)
             .max(STEP_WORDS as u64 * 4);
         let most = garments.len() as u64 * 2
             + bodies.len() as u64
-            // Contacts looked up twice, and the substep before each ended.
-            + 10
+            // Contacts looked up again, and the substep before each ended.
+            + 5 * u64::from(MOST_SUBSTEPS)
             + u64::from(MOST_SUBSTEPS) * (1 + 4 * u64::from(ITERATIONS));
         let steps = empty(
             device,
@@ -897,8 +945,9 @@ impl Wardrobe {
         // Started again, it is where the pose has it.
         if seconds > 0.0 && !again {
             let mut last = Told::default();
+            let apart = (LOOK_SECONDS * f64::from(substeps) / seconds).round() as u32;
             for substep in 0..substeps {
-                let look = substep == 0 || (seconds > LOOK_SECONDS && substep == substeps / 2);
+                let look = substep.is_multiple_of(apart.max(1));
                 if look && self.body_triangles > 0 {
                     if substep > 0 {
                         work.push((&kernels.settle, last, all, None));
