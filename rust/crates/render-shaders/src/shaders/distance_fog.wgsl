@@ -18,15 +18,21 @@ const FOG_EXPONENTIAL: u32 = 2u;
 const FOG_EXPONENTIAL_SQUARED: u32 = 3u;
 
 // The fog's mean density along `ray` from the camera, relative to its
-// density at the base height: density falls by `e` every falloff height up,
-// so the ray's mean is (e0 - e1) / (Δy / falloff) of its ends' densities.
+// density at the base height.
 fn height_density(ray: vec3<f32>) -> f32 {
-    let falloff = frame.atmosphere.y;
+    return mean_density(world_equivalent(frame.camera.xyz).y, ray.y, frame.atmosphere.x, frame.atmosphere.y);
+}
+
+// The mean density over a way that starts at height `low` and climbs by
+// `rise`, relative to that at the height `base`: density falls by `e` every
+// `falloff` up (0: it does not), so the way's mean is (e0 - e1) /
+// (Δy / falloff) of its ends' densities.
+fn mean_density(low: f32, rise: f32, base: f32, falloff: f32) -> f32 {
     if falloff <= 0.0 {
         return 1.0;
     }
-    let start = min((frame.atmosphere.x - world_equivalent(frame.camera.xyz).y) / falloff, 80.0);
-    let climb = ray.y / falloff;
+    let start = min((base - low) / falloff, 80.0);
+    let climb = rise / falloff;
     if abs(climb) < 1e-4 {
         return exp(start - climb * 0.5);
     }
@@ -47,7 +53,11 @@ fn fog_color(ray: vec3<f32>) -> vec3<f32> {
 // How much of what is seen along `ray` from the camera the fog leaves.
 fn visibility(ray: vec3<f32>) -> f32 {
     // Thinner air above the base height reads as a shorter distance.
-    let distance = length(ray) * height_density(ray);
+    return visibility_past(length(ray) * height_density(ray));
+}
+
+// How much `distance` metres of the fog as it is at its base height leave.
+fn visibility_past(distance: f32) -> f32 {
     let fog = frame.modes.y;
     if fog == FOG_LINEAR {
         return clamp((frame.finish.z - distance) / (frame.finish.z - frame.finish.y), 0.0, 1.0);

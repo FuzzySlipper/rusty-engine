@@ -341,6 +341,16 @@ impl Renderer {
             return self.encode_reference(view, &plan, encoder);
         }
 
+        let environment = &self.tables.environment;
+        if plan.world && environment.fog.is_some() && environment.auto_exposure.is_some() {
+            // The fog's colour is one the finish shows, so what fogs light
+            // before it has to know the exposure (`light_shown_as`).
+            (self.finish.post).copy_exposure(
+                &mut encoder,
+                &self.frame_buffer,
+                4 * (frame_float::VOLUMETRIC_FOG + 2) as u64,
+            );
+        }
         self.encode_particle_lists(&mut encoder, &plan.effects, plan.world);
         if plan.world && !plan.fog {
             self.volumetric_fog.skipped();
@@ -1338,13 +1348,22 @@ impl Renderer {
             bytes[at..at + 4].copy_from_slice(&word.to_ne_bytes());
         }
         let area = view.viewport;
-        let mut rows = [0.0; 8];
+        let mut rows = [[0.0, 0.0, 1.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4]];
         if plan.fog {
-            rows[0] = self.tables.environment.volumetric_fog.distance;
-            rows[1] = VolumetricFog::slices(self.options.settings.volumetric_fog) as f32;
+            let medium = &self.tables.environment.volumetric_fog;
+            rows[0][0] = medium.distance;
+            rows[0][1] = VolumetricFog::slices(self.options.settings.volumetric_fog) as f32;
+            rows[1] = [
+                medium.density,
+                medium.base_height,
+                medium.falloff_height,
+                medium.anisotropy,
+            ];
+            let [red, green, blue] = medium.albedo;
+            rows[2] = [red, green, blue, medium.ambient];
         }
-        rows[4..].copy_from_slice(&[area.x, area.y, area.width, area.height].map(|v| v as f32));
-        bytes[4 * frame_float::VOLUMETRIC_FOG..][..32].copy_from_slice(bytemuck::cast_slice(&rows));
+        rows[3] = [area.x, area.y, area.width, area.height].map(|v| v as f32);
+        bytes[4 * frame_float::VOLUMETRIC_FOG..][..64].copy_from_slice(bytemuck::cast_slice(&rows));
         // The cluster fields follow once the view's clusters are encoded.
         self.gpu.queue.write_buffer(&self.frame_buffer, 0, &bytes);
         // Marks lie in the world, and the reference's rays meet the ground
@@ -1796,6 +1815,7 @@ impl Renderer {
                 let mut pass = self.begin_opaque(encoder, view, plan, hdr);
                 drawn = self.draw_opaque(&mut pass, view, plan);
             }
+            self.encode_volumetric_fog(encoder, view, plan);
             drawn += self.encode_reflecting(encoder, view, plan, hdr);
             self.encode_ray_light(encoder, plan, hdr);
             self.encode_ocean_surface(encoder, view, plan, hdr);
@@ -1810,7 +1830,7 @@ impl Renderer {
             if !plan.submerged.as_ref().is_some_and(|under| under.splats) {
                 self.encode_splat_runs(encoder, view, plan);
             }
-            self.encode_volumetric_fog(encoder, view, plan, hdr);
+            self.lay_volumetric_fog(encoder, view, plan, hdr);
             let mut pass = over_pass(
                 encoder,
                 "render-wgpu world blended",
@@ -2848,14 +2868,13 @@ impl Renderer {
     }
 
     /// Volumetric fog: a world view's froxel grid lit through its shadows and
-    /// integrated, then laid over what the view drew so far, for the draws
-    /// that blend over that to read.
+    /// integrated, for what mirrors the view to read
+    /// (`rusty::lighting::through_seen_fog`) and what blends over it.
     fn encode_volumetric_fog(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
-        hdr: &HdrViews,
     ) {
         if !plan.fog {
             return;
@@ -2889,6 +2908,21 @@ impl Renderer {
             crate::volumetric_fog::FogScene::of(&self.tables.environment),
             self.presentation_time,
         );
+    }
+
+    /// Lay that fog over what the view drew so far, once its solid surfaces
+    /// and its seas have.
+    fn lay_volumetric_fog(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) {
+        if !plan.fog {
+            return;
+        }
+        let area = view.viewport;
         let samples = view.target.samples;
         let depth =
             (self.effects).scene_depth_bind_group(&self.gpu.device, samples, view.target.depth);

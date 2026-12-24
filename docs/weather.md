@@ -200,7 +200,8 @@ engine.CameraView.RemoveFogVolume(new(1));
   the fog scatters, and the background is seen through the grid's whole
   depth. A surface reads the grid a cell nearer than itself, so fog behind it
   does not leak through. Bloom, auto exposure and sun shafts read the picture
-  with its fog.
+  with its fog. What water, the sea and glossy materials mirror stands behind
+  fog too ([reflections](lighting.md#ray-traced-reflections)).
 - **What light goes through.** Particles, flames, sprites, parts rigs, splats,
   glass and other blended materials, water, blended voxels, powder smoke, rain
   and snow draw over the fogged picture, and each takes only the fog between

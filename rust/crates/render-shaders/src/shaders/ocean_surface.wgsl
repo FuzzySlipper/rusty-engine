@@ -12,9 +12,9 @@
 #import rusty::types::{PI, Light, REACTIVE_WATER, REACTIVE_JITTERED}
 #import rusty::submerged::{submerged_depth, submerged_undimmed}
 #import rusty::view::{frame, lights, clusters, sky_specular, sky_sampler}
-#import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, sky_irradiance_along, CLUSTER_STRIDE}
+#import rusty::lighting::{add_light, add_ranged_light, fragment_cluster, sky_irradiance_along, through_seen_fog, CLUSTER_STRIDE}
 #import rusty::depth::{DEPTH_LAST, depth_behind, depth_empty}
-#import rusty::scene_reflection::{scene_reflection_of, viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
+#import rusty::scene_reflection::{scene_reflection_of, reflection_at, reflection_way, viewport_of, target_pixel, scene_point, point_at, scene_depth, scene_color, scene_sampler}
 #ifdef MOTION
 #import rusty::motion::{previous_pixel_from, reactive_motion_output}
 #endif
@@ -355,7 +355,7 @@ fn fs_ocean(in: SurfaceOut, @builtin(front_facing) front: bool) -> SurfaceColor 
     if clear > 0.0 && frame.water.y > 0.0 {
         let met = scene_reflection_of(world, toward, viewport, in.clip.xy);
         if met.a > 0.0 {
-            sky = mix(sky, met.rgb, met.a * clear);
+            sky = mix(sky, through_seen_fog(met.rgb, world, toward, reflection_way, reflection_at), met.a * clear);
             unseen *= 1.0 - met.a;
         }
     }

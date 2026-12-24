@@ -191,6 +191,29 @@ fn rays_reflect_what_the_view_does_not_show() {
     }
     a_part_that_fades_takes_its_reflection_with_it(&gpu, traced);
     a_mirror_shows_what_is_lit_as_it_is_lit(&gpu, traced);
+    for screen_reflections in [
+        ScreenReflectionsQuality::High,
+        ScreenReflectionsQuality::Off,
+    ] {
+        a_mirror_shows_the_fog_before_what_it_shows(
+            &gpu,
+            RendererSettingsDescriptor {
+                screen_reflections,
+                volumetric_fog: VolumetricFogQuality::High,
+                ..traced
+            },
+        );
+    }
+    // The paths of global illumination mirror for opaque materials.
+    a_mirror_shows_the_fog_before_what_it_shows(
+        &gpu,
+        RendererSettingsDescriptor {
+            global_illumination: GlobalIllumination::RayTraced,
+            screen_reflections: ScreenReflectionsQuality::Off,
+            volumetric_fog: VolumetricFogQuality::High,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+    );
 }
 
 fn a_tower_stays_when_it_leaves_the_frame(
@@ -469,6 +492,202 @@ fn a_mirror_shows_what_is_lit_as_it_is_lit(gpu: &Gpu, settings: RendererSettings
         apart < 0.03,
         "the mirror's picture is {apart} from the scene's"
     );
+}
+
+/// What a mirror shows stands behind as much fog as the eye would see before
+/// it from as far off: a tower in a mirror at the eye's feet, and seen from
+/// under it, the mirror gone.
+fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSettingsDescriptor) {
+    const AHEAD: f64 = 3.0;
+    const TOWER_LIGHT: [f32; 3] = [0.5, 0.1, 0.1];
+    const FOG: [f32; 3] = [0.2, 0.4, 0.6];
+    let environment = |op| vec![RenderDiff::Environment(op)];
+    let fog = |fog| environment(EnvironmentOp::SetFog { fog: Some(fog) });
+    let height = |falloff_height| {
+        environment(EnvironmentOp::SetAtmosphere {
+            atmosphere: Some(AtmosphereDescriptor {
+                fog_base_height: 0.0,
+                fog_falloff_height: falloff_height,
+                ..AtmosphereDescriptor::default()
+            }),
+        })
+    };
+    let mist = |density, falloff_height, distance| {
+        vec![
+            RenderDiff::Environment(EnvironmentOp::SetVolumetricFog {
+                fog: VolumetricFogDescriptor {
+                    density,
+                    albedo: [0.9, 0.8, 0.7],
+                    anisotropy: 0.4,
+                    base_height: 0.0,
+                    falloff_height,
+                    distance,
+                    ambient: 1.0,
+                },
+            }),
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(LIGHTS),
+                parent: None,
+                light: LightDescriptor::Directional {
+                    color: [1.0, 0.9, 0.8],
+                    intensity: 4.0,
+                    enabled: true,
+                    // Level, so that it meets both ways alike.
+                    direction: [1.0, 0.0, -0.3],
+                    range: None,
+                    shadow_intent: LightShadowIntent::Disabled,
+                    shadow: Default::default(),
+                },
+            },
+            RenderDiff::CreateLight {
+                handle: RenderHandle::new(LIGHTS + 1),
+                parent: None,
+                light: LightDescriptor::Ambient {
+                    color: [0.6, 0.8, 1.0],
+                    intensity: 0.8,
+                    enabled: true,
+                    range: None,
+                    shadow_intent: LightShadowIntent::Disabled,
+                    shadow: Default::default(),
+                },
+            },
+        ]
+    };
+    let thin = FogDescriptor::Exponential {
+        color: FOG,
+        density: 0.08,
+    };
+    // Clear as far as the mirror and nothing left at the tower.
+    let wall = FogDescriptor::Linear {
+        color: FOG,
+        start: 4.0,
+        end: 8.8,
+    };
+    let toned = |operator| {
+        let mut ops = fog(wall);
+        ops.extend(environment(EnvironmentOp::SetToneMapping {
+            tone_mapping: ToneMappingDescriptor {
+                operator,
+                exposure: 1.7,
+            },
+        }));
+        ops.extend(environment(EnvironmentOp::SetColorGrading {
+            color_grading: Some(ColorGradingDescriptor {
+                temperature: 0.2,
+                tint: -0.1,
+                contrast: 0.2,
+                saturation: -0.2,
+            }),
+        }));
+        ops
+    };
+    let mut cases = vec![
+        ("exponential", fog(thin)),
+        (
+            "squared",
+            fog(FogDescriptor::ExponentialSquared {
+                color: FOG,
+                density: 0.08,
+            }),
+        ),
+        (
+            "linear",
+            fog(FogDescriptor::Linear {
+                color: FOG,
+                start: 2.0,
+                end: 20.0,
+            }),
+        ),
+        ("thinning upward", [fog(thin), height(20.0)].concat()),
+        ("no operator", toned(ToneMappingOperator::None)),
+        ("neutral", toned(ToneMappingOperator::Neutral)),
+        ("filmic", toned(ToneMappingOperator::AcesFilmic)),
+        ("rolloff", toned(ToneMappingOperator::Rolloff)),
+        ("adapted", {
+            let mut ops = toned(ToneMappingOperator::Neutral);
+            ops.extend(environment(EnvironmentOp::SetAutoExposure {
+                auto_exposure: Some(AutoExposureDescriptor {
+                    speed: 5.0,
+                    min_exposure: 0.2,
+                    max_exposure: 4.0,
+                    target_luminance: AutoExposureDescriptor::MIDDLE_GREY,
+                }),
+            }));
+            ops
+        }),
+    ];
+    cases.extend([
+        ("mist", mist(0.08, 0.0, 40.0)),
+        ("mist lying low", mist(0.08, 20.0, 40.0)),
+        ("mist, then fog", [mist(0.08, 0.0, 6.0), fog(thin)].concat()),
+    ]);
+    let paths = settings.global_illumination == GlobalIllumination::RayTraced;
+    let seen = |mirror: bool, ops: Vec<RenderDiff>| {
+        let mut harness = harness(gpu, settings);
+        if paths {
+            harness.renderer.set_ray_gi_without_denoiser(true);
+        }
+        let mut scene = tower_over(Surface::Glossy);
+        if let RenderDiff::DefineMaterial { material } = &mut scene[0] {
+            material.color = [1.0; 4];
+            material.metalness = 1.0;
+        }
+        if !mirror {
+            scene.retain(|op| !matches!(op, RenderDiff::CreateStaticMeshInstance { handle, .. } if handle.raw() == SURFACE));
+        }
+        scene.push(glow(TOWER_LIGHT));
+        // It hangs down past the mirror's face, where the other eye is.
+        scene.push(RenderDiff::Update {
+            handle: RenderHandle::new(TOWER),
+            transform: Some(transform(
+                [0.0, if mirror { 0.0 } else { -0.5 }, -9.0],
+                0.0,
+                [1.0; 3],
+            )),
+            material: None,
+            visible: None,
+            metadata: None,
+        });
+        harness.apply(scene);
+        harness.apply(ops);
+        let eye = if mirror {
+            camera([0.0, 1.0, 0.0], 0.0, -20.0)
+        } else {
+            camera([0.0, -1.0, 0.0], 0.0, 20.0)
+        };
+        // The first frame builds the ray scene, and mist gathers over a few.
+        let mut image = Vec::new();
+        for _ in 0..6 {
+            image = harness.render(&eye).1;
+        }
+        let light: Vec<[f32; 3]> = (image.as_chunks::<4>().0.iter())
+            .map(|p| [p[0], p[1], p[2]].map(srgb_linear))
+            .collect();
+        if mirror {
+            at(&light, AHEAD, -20.0)
+        } else {
+            let flipped: Vec<[f32; 3]> = (light.as_chunks::<{ WIDTH as usize }>().0.iter().rev())
+                .flatten()
+                .copied()
+                .collect();
+            at(&flipped, AHEAD, -20.0)
+        }
+    };
+    let march = settings.screen_reflections;
+    if paths || march != ScreenReflectionsQuality::Off {
+        // They take the fog as a ray does, once for each kind.
+        cases.retain(|(name, _)| ["exponential", "mist"].contains(name));
+    }
+    for (name, ops) in cases {
+        let (mirrored, direct) = (seen(true, ops.clone()), seen(false, ops));
+        println!("{name}, {march:?} march, paths {paths}: {mirrored:?} mirrored, {direct:?} seen");
+        let apart = (0..3).map(|c| (mirrored[c] - direct[c]).abs());
+        assert!(
+            apart.fold(0.0, f32::max) < 0.03,
+            "{name}, {march:?} march, paths {paths}: {mirrored:?} mirrored, {direct:?} seen"
+        );
+        assert!(direct[2] > 0.15, "{name}: the fog shows, {direct:?}");
+    }
 }
 
 /// A pane and a glossy floor of black that mirror nothing of the scene mirror

@@ -26,7 +26,7 @@
 // for light a canopy scatters down, which its few layers of dark leaves
 // would not carry as a path; a cave keeps them out, plants and all.
 
-#import rusty::lighting::{brdf_ggx, environment_brdf}
+#import rusty::lighting::{brdf_ggx, environment_brdf, fog_between}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
 #import rusty::depth::depth_empty
 #import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_drawn_at, ray_lift, ray_past_leaves, ray_parts, unfolded_direction, RayHit}
@@ -1181,6 +1181,13 @@ fn trace_path(
             break;
         }
         let hit = resolve_hit(ray, origin, wi);
+        if bounce == 0u && !result.diffuse {
+            // What a surface mirrors stands in the fog as the view does. Light
+            // that comes from all round is much the same with it and without.
+            let fog = fog_between(position, wi, ray.t);
+            result.radiance += throughput * fog.rgb;
+            throughput *= fog.a;
+        }
         if hit.masked {
             result.radiance += throughput * rows_past_leaves(origin, wi);
         }

@@ -49,6 +49,10 @@ var<private> reflection_face: vec3<f32>;
 // the standard reflection taking the rest (`rusty::lighting`
 // `standard_radiance`).
 var<private> scene_reflection: vec4<f32>;
+// How far along its ray `scene_reflection_of` last found the scene, metres.
+var<private> reflection_way: f32;
+// And where the view shows it, target pixels.
+var<private> reflection_at: vec2<f32>;
 
 // The view's viewport in its target, pixels (xy origin, zw size), from a
 // fragment's place in it: `ndc` its normalized device xy, `pixel` its
@@ -147,6 +151,8 @@ fn scene_reflection_of(origin: vec3<f32>, direction: vec3<f32>, viewport: vec4<f
                 min(hit.y - viewport.y, viewport.y + viewport.w - hit.y));
             let fade = smoothstep(0.0, REFLECTION_EDGE * min(viewport.z, viewport.w), edge)
                 * (1.0 - smoothstep(0.75, 1.0, hit.w / reach)) * colour.a;
+            reflection_way = hit.w;
+            reflection_at = hit.xy;
             return vec4<f32>(colour.rgb / max(colour.a, 1e-4), fade);
         }
         previous = share;

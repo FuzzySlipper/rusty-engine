@@ -16,12 +16,8 @@
 // view's previous grid (`history`), by `fog.temporal.x` (0: no history,
 // the cell's centre alone).
 
-#import rusty::types::{PI, RAY_SUN}
-#import rusty::view::{frame, lights}
-#import rusty::lighting::{ambient_reaching, light_reaching, probe_light, sky_reaching, traced_sun}
-#ifdef RAY_TRACE
-#import rusty::ray::{ray_clear, RAY_FAR}
-#endif
+#import rusty::view::frame
+#import rusty::lighting::air_light
 
 struct FogParams {
     // xyz: cells across, down and deep; w: fog volumes.
@@ -225,45 +221,6 @@ fn volume_density(v: FogVolume, p: vec3<f32>) -> f32 {
     return density;
 }
 
-// Henyey–Greenstein: how much of light travelling along `toward_light`
-// reversed scatters toward the camera along `ray`, normalized over the
-// sphere.
-fn phase(cos_theta: f32, g: f32) -> f32 {
-    let g2 = g * g;
-    return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4), 1.5));
-}
-
-// The light the fog at `p` scatters toward the camera along `ray`, per unit
-// of scattering: each light row through its shadows and phase, plus the
-// ambient, sky and indirect light (radiance from all round, so its phase
-// integrates to one). The indirect light volume, where it covers the fog,
-// takes the place of the ambient and sky light as it does on a surface: its
-// mean over every way a surface may face.
-fn in_scattered(p: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
-    let g = fog.albedo.w;
-    var direct = vec3<f32>(0.0);
-    let probe = probe_light(p, vec3<f32>(0.0), vec3<f32>(0.0), false);
-    var ambient = probe.diffuse * probe.coverage;
-    for (var index = frame.counts.y; index < frame.counts.y + frame.counts.x; index = index + 1u) {
-        let light = lights[index];
-        if u32(light.color_kind.w) < 2u {
-            ambient += ambient_reaching(light, p, probe);
-        } else {
-#ifdef RAY_TRACE
-            if u32(light.extra.w) == RAY_SUN {
-                traced_sun = select(0.0, 1.0, ray_clear(p, -normalize(light.direction_decay.xyz), RAY_FAR));
-            }
-#endif
-            var toward: vec3<f32>;
-            let reaching = light_reaching(light, p, &toward);
-            direct += reaching * phase(dot(ray, toward), g);
-        }
-    }
-    ambient += sky_reaching(probe);
-    // Irradiance from all round over pi is the radiance of a uniform sky.
-    return direct + ambient / PI * fog.extra.x;
-}
-
 @compute @workgroup_size(4, 4, 4)
 fn cs_light(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id >= fog.grid.xyz) {
@@ -303,7 +260,7 @@ fn cs_light(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var current = vec4<f32>(0.0);
     if density > 1e-6 {
-        current = vec4<f32>(scattering * in_scattered(p, ray) + emission, density);
+        current = vec4<f32>(scattering * air_light(p, ray, fog.albedo.w, fog.extra.x) + emission, density);
     }
     textureStore(scatter_out, id, filtered(id, current));
 }

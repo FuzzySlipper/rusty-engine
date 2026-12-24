@@ -824,6 +824,12 @@ const MODULES: [(&str, &str); 47] = [
         "shaders/scene_reflection.wgsl",
         include_str!("shaders/scene_reflection.wgsl"),
     ),
+    ("shaders/tonemap.wgsl", include_str!("shaders/tonemap.wgsl")),
+    (
+        "shaders/distance_fog.wgsl",
+        include_str!("shaders/distance_fog.wgsl"),
+    ),
+    ("shaders/finish.wgsl", include_str!("shaders/finish.wgsl")),
     (
         "shaders/lighting.wgsl",
         include_str!("shaders/lighting.wgsl"),
@@ -833,12 +839,6 @@ const MODULES: [(&str, &str); 47] = [
         include_str!("shaders/ray_lights.wgsl"),
     ),
     ("shaders/decals.wgsl", include_str!("shaders/decals.wgsl")),
-    ("shaders/tonemap.wgsl", include_str!("shaders/tonemap.wgsl")),
-    (
-        "shaders/distance_fog.wgsl",
-        include_str!("shaders/distance_fog.wgsl"),
-    ),
-    ("shaders/finish.wgsl", include_str!("shaders/finish.wgsl")),
     ("shaders/shade.wgsl", include_str!("shaders/shade.wgsl")),
     ("shaders/image.wgsl", include_str!("shaders/image.wgsl")),
     (

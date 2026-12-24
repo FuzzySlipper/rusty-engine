@@ -9,7 +9,7 @@
 
 #import rusty::view::frame
 #import rusty::distance_fog::{fog_color, visibility}
-#import rusty::tonemap::{aces_filmic, neutral, rolloff}
+#import rusty::tonemap::{aces_filmic, aces_filmic_of, neutral, neutral_of, rolloff, rolloff_of}
 
 const TONE_NEUTRAL: u32 = 1u;
 const TONE_ACES_FILMIC: u32 = 2u;
@@ -60,6 +60,34 @@ fn toned(rgb: vec3<f32>) -> vec3<f32> {
         return rolloff(color);
     }
     return color;
+}
+
+// The light that `graded` makes `rgb`.
+fn ungraded(rgb: vec3<f32>) -> vec3<f32> {
+    if frame.modes.z != GRADED {
+        return rgb;
+    }
+    let luminance = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let contrasted = max(mix(vec3<f32>(luminance), rgb, 1.0 / max(frame.grading.y, 1e-2)), vec3<f32>(0.0));
+    let balanced = MIDDLE_GREY * pow(contrasted / MIDDLE_GREY, vec3<f32>(1.0 / max(frame.grading.x, 1e-2)));
+    return max(((balanced * LINEAR_TO_LMS) / frame.balance.xyz) * LMS_TO_LINEAR, vec3<f32>(0.0));
+}
+
+// The brightest a colour is taken for: no light shows as white.
+const SHOWN_MOST: f32 = 0.98;
+
+// The world's light that the finish shows as `shown` (display-linear): what
+// something seen in another has to give to look as it would by itself.
+fn light_shown_as(shown: vec3<f32>) -> vec3<f32> {
+    var color = clamp(shown, vec3<f32>(0.0), vec3<f32>(SHOWN_MOST));
+    if frame.modes.x == TONE_NEUTRAL {
+        color = neutral_of(color);
+    } else if frame.modes.x == TONE_ACES_FILMIC {
+        color = aces_filmic_of(color);
+    } else if frame.modes.x == TONE_ROLLOFF {
+        color = rolloff_of(color);
+    }
+    return ungraded(color) / max(frame.finish.x * frame.volumetric_fog.z, 1e-6);
 }
 
 // Finish linear `rgb` seen along `ray` from the camera (zero: not fogged),

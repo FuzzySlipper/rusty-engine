@@ -211,6 +211,8 @@ pub(crate) struct VolumetricFog {
     pass_shader: wgpu::ShaderModule,
     passes: Vec<(u32, wgpu::RenderPipeline)>,
     timer: Option<PassTimer>,
+    /// The pass that lays it over the view.
+    lay_timer: Option<PassTimer>,
     last_grid: Option<[u32; 3]>,
     last_volumes: u32,
     last_regions: (u32, u32, u32),
@@ -409,6 +411,7 @@ impl VolumetricFog {
             pass_shader,
             passes: Vec::new(),
             timer: PassTimer::new(gpu, PASS),
+            lay_timer: PassTimer::new(gpu, PASS),
             last_grid: None,
             last_volumes: 0,
             last_regions: (0, 0, 0),
@@ -750,7 +753,7 @@ impl VolumetricFog {
             })
             .collect();
         let region_rows = self.lay_out_regions(gpu, scene.regions, scene.fields);
-        if let Some(timer) = &mut self.timer {
+        for timer in [&mut self.timer, &mut self.lay_timer].into_iter().flatten() {
             timer.collect(gpu);
         }
         let (light, integrate) = self.pipelines.as_ref().expect("fog this device draws");
@@ -876,7 +879,10 @@ impl VolumetricFog {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu volumetric fog integrate"),
-                timestamp_writes: None,
+                timestamp_writes: self
+                    .timer
+                    .as_ref()
+                    .and_then(|timer| timer.compute_writes_between(false, true)),
             });
             pass.set_pipeline(&integrate);
             pass.set_bind_group(1, &integrate_group, &[]);
@@ -885,6 +891,9 @@ impl VolumetricFog {
                 size[1].div_ceil(INTEGRATE_WORKGROUP[1]),
                 1,
             );
+        }
+        if let Some(timer) = &mut self.timer {
+            timer.resolve(encoder);
         }
         if !view.reading {
             let history = &mut self.histories[index];
@@ -909,7 +918,7 @@ impl VolumetricFog {
         );
     }
 
-    /// Lay the fog `encode` integrated over the solid surfaces and the
+    /// Lay the fog [`Self::encode`] integrated over the solid surfaces and the
     /// background of a view's linear HDR `color`, by its depth.
     pub fn lay(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: LaidView<'_>) {
         let index = match (self.passes.iter()).position(|(samples, _)| *samples == view.samples) {
@@ -932,10 +941,7 @@ impl VolumetricFog {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: self
-                .timer
-                .as_ref()
-                .and_then(|timer| timer.render_writes_between(false, true)),
+            timestamp_writes: self.lay_timer.as_ref().and_then(PassTimer::render_writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -946,7 +952,7 @@ impl VolumetricFog {
         let turns = if view.samples > 1 { PASS_TURNS } else { 1 };
         pass.draw(0..3, 0..turns);
         drop(pass);
-        if let Some(timer) = &mut self.timer {
+        if let Some(timer) = &mut self.lay_timer {
             timer.resolve(encoder);
         }
     }
@@ -1007,7 +1013,7 @@ impl VolumetricFog {
 
     /// After the frame that drew fog is submitted.
     pub fn submitted(&mut self) {
-        if let Some(timer) = &mut self.timer {
+        for timer in [&mut self.timer, &mut self.lay_timer].into_iter().flatten() {
             timer.submitted();
         }
         self.regions.submitted();
@@ -1029,9 +1035,10 @@ impl VolumetricFog {
     /// regions' step.
     pub fn timings(&self) -> [GpuPassTiming; 2] {
         [
-            self.timer
-                .as_ref()
-                .map_or_else(|| crate::timing::untimed(PASS), PassTimer::readout),
+            self.timer.as_ref().map_or_else(
+                || crate::timing::untimed(PASS),
+                |timer| timer.readout_with(self.lay_timer.iter()),
+            ),
             self.regions.timing(),
         ]
     }

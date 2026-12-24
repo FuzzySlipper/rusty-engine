@@ -299,8 +299,18 @@ the screen. What a pixel reflects comes from the first of these that has it:
   [global illumination meets it](#indirect-light-ray-traced-global-illumination),
   with the sun's glitter on it.
 - **What it misses:** blended parts, sprites, splats and particles are not in
-  the ray scene. Fog is not drawn over what is reflected. The march's view and
-  a ray's agree on a surface's colour, not on its highlights.
+  the ray scene. The march's view and a ray's agree on a surface's colour, not
+  on its highlights.
+- **Fog** lies before what is reflected as it does in the view: a cliff in the
+  water is as pale as the cliff, less what the water takes. That holds for the
+  march and for rays, in water, the sea, glass and glossy materials, with
+  [distance, height](renderer-settings.md#exposure-tone-mapping-and-fog) and
+  [volumetric fog](weather.md#volumetric-fog), and for what global
+  illumination's paths mirror. Of volumetric fog it is the medium that fills the
+  air, not fog volumes and regions. What the march finds takes it as bright as
+  the view shows it there, shafts and all; what a ray meets takes it as it is
+  lit half way into what it hides, without shafts. The sky a surface mirrors
+  is not fogged. Without fog it costs nothing.
 - **What it costs:** a ray for each pixel that reflects something the view
   does not show, up to five shadow rays where it hits, and a look at every
   light row there. For water, glass and glossy materials `gpu.passes` has it in

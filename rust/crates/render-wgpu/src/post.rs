@@ -256,7 +256,8 @@ impl Post {
                         dimension: wgpu::TextureDimension::D2,
                         format,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING
-                            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            | wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
@@ -298,6 +299,27 @@ impl Post {
     /// The exposure auto exposure has adapted to.
     pub fn exposure(&self) -> &wgpu::TextureView {
         &self.exposure[self.current]
+    }
+
+    /// The same, as a float at byte `at` of `buffer`.
+    pub fn copy_exposure(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        at: u64,
+    ) {
+        encoder.copy_texture_to_buffer(
+            self.exposure().texture().as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: at,
+                    bytes_per_row: None,
+                    rows_per_image: None,
+                },
+            },
+            crate::target::extent(1, 1),
+        );
     }
 
     /// Auto exposure was turned off: the next adaptation starts afresh.

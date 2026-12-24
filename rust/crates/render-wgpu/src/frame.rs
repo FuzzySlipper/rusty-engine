@@ -95,7 +95,9 @@ pub(crate) mod frame_float {
     pub const HELD_TURN: usize = BACKDROP + 4;
     pub const SEA: usize = HELD_TURN + 4;
     pub const VOLUMETRIC_FOG: usize = SEA + 4;
-    pub const VIEWPORT: usize = VOLUMETRIC_FOG + 4;
+    pub const MIST: usize = VOLUMETRIC_FOG + 4;
+    pub const MIST_ALBEDO: usize = MIST + 4;
+    pub const VIEWPORT: usize = MIST_ALBEDO + 4;
     pub const CLUSTER_GRID: usize = VIEWPORT + 4;
     pub const CLUSTER_DEPTH: usize = CLUSTER_GRID + 4;
     pub const GROUND_MARKS: usize = CLUSTER_DEPTH + 4;

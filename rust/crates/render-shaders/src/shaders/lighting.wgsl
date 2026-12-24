@@ -9,20 +9,26 @@
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_sun_shadow
 #endif
+#ifdef RAY_TRACE
+#import rusty::ray::{ray_clear, RAY_FAR}
+#endif
 #ifdef RAY_DIRECT
 #import rusty::ray::{ray_direct_lights, DIRECT_EXACT}
 #endif
 #import rusty::clouds::{cloud_light, cloud_noise}
 #import rusty::snow::{snow_cover, snow_texel, SNOW_STEEPEST, SNOW_ROUGHNESS}
 #import rusty::types::Surface
+#import rusty::distance_fog::{fog_color, mean_density, visibility_past}
+#import rusty::finish::light_shown_as
+#import rusty::fog_reach::seen_fog_glow
 #ifdef SCENE_COLOR
-#import rusty::scene_reflection::{scene_reflection, scene_reflection_of}
+#import rusty::scene_reflection::{scene_reflection, scene_reflection_of, reflection_at, reflection_way}
 #endif
 #ifdef SCREEN_REFLECTION
 #import rusty::scene_reflection::{reflection_viewport, reflection_pixel, reflection_face}
 #endif
 #ifdef RAY_REFLECTION
-#import rusty::ray::{ray_clear, ray_closest, ray_lamp_clear, ray_lift, RAY_FAR}
+#import rusty::ray::{ray_closest, ray_lamp_clear, ray_lift}
 #import rusty::ray_hit::{resolve_hit, straight_reflectance, SurfaceHit}
 #endif
 #ifdef SOFT_GROUND
@@ -947,7 +953,8 @@ fn traced_reflection(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32
     if !met.hit {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(hit_radiance(resolve_hit(met, origin, direction), -direction), 1.0);
+    let hit = resolve_hit(met, origin, direction);
+    return vec4<f32>(through_fog(hit_radiance(hit, -direction), position, direction, distance(origin, hit.position)), 1.0);
 }
 #endif
 
@@ -967,6 +974,9 @@ fn scene_along(
     var found = vec4<f32>(0.0);
     if frame.water.y > 0.0 {
         found = scene_reflection_of(position, direction, viewport, pixel);
+        if found.a > 0.0 {
+            found = vec4<f32>(through_seen_fog(found.rgb, position, direction, reflection_way, reflection_at), found.a);
+        }
     }
 #ifdef RAY_REFLECTION
     if found.a < 1.0 {
@@ -1248,6 +1258,168 @@ fn sky_reaching(probe: ProbeLight) -> vec3<f32> {
     let up = vec3<f32>(0.0, 1.0, 0.0);
     let sky = 0.5 * (sky_irradiance_along(up) + sky_irradiance_along(-up));
     return max(sky, vec3<f32>(0.0)) * frame.sky_light.x * probe.outside;
+}
+
+// Henyey–Greenstein: how much of light travelling along `toward_light`
+// reversed scatters toward the camera along `ray`, normalized over the
+// sphere.
+fn phase(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4), 1.5));
+}
+
+// The light that air at `p` scatters toward an eye that looks along `ray`, per
+// unit of scattering: each light row through its shadows and a phase of
+// anisotropy `g`, plus `around` of the ambient, sky and indirect light
+// (radiance from all round, so its phase integrates to one). The indirect
+// light volume, where it covers the air, takes the place of the ambient and
+// sky light as it does on a surface: its mean over every way a surface may
+// face.
+fn air_light(p: vec3<f32>, ray: vec3<f32>, g: f32, around: f32) -> vec3<f32> {
+    var direct = vec3<f32>(0.0);
+    let probe = probe_light(p, vec3<f32>(0.0), vec3<f32>(0.0), false);
+    var ambient = probe.diffuse * probe.coverage;
+    for (var index = frame.counts.y; index < frame.counts.y + frame.counts.x; index = index + 1u) {
+        let light = lights[index];
+        if u32(light.color_kind.w) < 2u {
+            ambient += ambient_reaching(light, p, probe);
+        } else {
+#ifdef RAY_TRACE
+            if u32(light.extra.w) == RAY_SUN {
+                traced_sun = select(0.0, 1.0, ray_clear(p, -normalize(light.direction_decay.xyz), RAY_FAR));
+            }
+#endif
+            var toward: vec3<f32>;
+            let reaching = light_reaching(light, p, &toward);
+            direct += reaching * phase(dot(ray, toward), g);
+        }
+    }
+    ambient += sky_reaching(probe);
+    // Irradiance from all round over pi is the radiance of a uniform sky.
+    return direct + ambient / PI * around;
+}
+
+// The view's fog before what stands in a reflection, `far` metres along
+// `direction` from `position`, a place the view shows. The thing is so as pale
+// as the view shows it from as far off. The fog between the eye and `position`
+// lies over that place itself.
+//
+// The way back is the end of the way to the eye. So the volumetric fog takes
+// what is left of its reach, and the distance fog what is past that. Of the
+// volumetric fog this is the medium that fills the air, not the fog volumes
+// and regions in it.
+struct FogWay {
+    // From here, in the world's metres, which the eye is `before` away from.
+    start: vec3<f32>,
+    before: f32,
+    whole: f32,
+    // As far as this in volumetric fog, which leaves `through` of the thing's
+    // light.
+    misty: f32,
+    through: f32,
+    // How far along half of the light it adds is behind and half before.
+    midst: f32,
+};
+
+fn fog_way(position: vec3<f32>, direction: vec3<f32>, far: f32) -> FogWay {
+    var way: FogWay;
+    let scale = select(1.0, frame.backdrop.w, frame.backdrop.w > 0.0);
+    way.start = world_equivalent(position);
+    way.before = distance(way.start, world_equivalent(frame.camera.xyz));
+    way.whole = far * scale;
+    way.misty = clamp(frame.volumetric_fog.x - way.before, 0.0, way.whole);
+    way.through = 1.0;
+    if frame.mist.x > 0.0 && way.misty > 0.0 {
+        let density = frame.mist.x
+            * mean_density(way.start.y, direction.y * way.misty, frame.mist.y, frame.mist.z);
+        way.through = exp(-density * way.misty);
+        way.midst = min(-log(0.5 + 0.5 * way.through) / max(density, 1e-9), way.misty) / scale;
+    }
+    return way;
+}
+
+// What it does to the thing's light: rgb the light it adds, a how much it
+// leaves, the volumetric fog as bright as `glow` where nothing is seen through
+// it.
+fn fog_on(way: FogWay, direction: vec3<f32>, glow: vec3<f32>) -> vec4<f32> {
+    let fog = vec4<f32>(glow * (1.0 - way.through), way.through);
+    if frame.modes.y == 0u || way.whole <= way.misty {
+        return fog;
+    }
+    // Over the other, as the finish lays it over the whole picture.
+    let eye = world_equivalent(frame.camera.xyz);
+    let to_start = max(way.before - frame.volumetric_fog.x, 0.0)
+        * mean_density(eye.y, way.start.y - eye.y, frame.atmosphere.x, frame.atmosphere.y);
+    let rest = way.whole - way.misty;
+    let past = rest * mean_density(way.start.y + direction.y * way.misty, direction.y * rest,
+        frame.atmosphere.x, frame.atmosphere.y);
+    let left = clamp(visibility_past(to_start + past) / max(visibility_past(to_start), 1e-3), 0.0, 1.0);
+    return fog * left + vec4<f32>(light_shown_as(fog_color(direction)) * (1.0 - left), 0.0);
+}
+
+fn any_fog() -> bool {
+    return frame.modes.y != 0u || frame.mist.x > 0.0;
+}
+
+// The light the volumetric fog in that way gives off where nothing is seen
+// through it, as it is in the midst of the way: no shafts.
+fn fog_glow(way: FogWay, position: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
+    let sun_before = traced_sun;
+#ifndef RAY_TRACE
+#ifdef RAY_SHADOWS
+    // A pipeline that sends no rays has the mask of the surface.
+    traced_sun = ray_sun_shadow(position, vec3<f32>(0.0, 1.0, 0.0), frame.sun.xyz, way.before);
+#endif
+#endif
+    let given = air_light(position + direction * way.midst, direction, frame.mist.w, frame.mist_albedo.w);
+    traced_sun = sun_before;
+    return frame.mist_albedo.rgb * given;
+}
+
+// `light` from what a ray met there, as it comes back to `position`.
+fn through_fog(light: vec3<f32>, position: vec3<f32>, direction: vec3<f32>, far: f32) -> vec3<f32> {
+    let fog = fog_between(position, direction, far);
+    return light * fog.a + fog.rgb;
+}
+
+// That fog as a ray finds it, which knows nothing of the view.
+fn fog_between(position: vec3<f32>, direction: vec3<f32>, far: f32) -> vec4<f32> {
+    if !any_fog() {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let way = fog_way(position, direction, far);
+    var glow = vec3<f32>(0.0);
+    if way.through < 0.999 {
+        glow = fog_glow(way, position, direction);
+    }
+    return fog_on(way, direction, glow);
+}
+
+// `light` from what the view shows there, at pixel `at` of its target: through
+// fog as bright as the view's own before it, shafts and all. That is one look
+// into the view's grid, so surfaces that shade a pixel many times over can ask
+// for it.
+fn through_seen_fog(light: vec3<f32>, position: vec3<f32>, direction: vec3<f32>, far: f32, at: vec2<f32>) -> vec3<f32> {
+    if !any_fog() {
+        return light;
+    }
+    let way = fog_way(position, direction, far);
+    var glow = vec3<f32>(0.0);
+    if way.through < 0.999 {
+        var lit = false;
+#ifdef SOFT_GROUND
+#ifndef BLENDED_GROUND
+        // It has the marks in the grid's place.
+        glow = fog_glow(way, position, direction);
+        lit = true;
+#endif
+#endif
+        if !lit {
+            glow = seen_fog_glow(at, distance(position + direction * far, frame.camera.xyz));
+        }
+    }
+    let fog = fog_on(way, direction, glow);
+    return light * fog.a + fog.rgb;
 }
 
 // The light on what has no side to face it with, a particle at `position`:

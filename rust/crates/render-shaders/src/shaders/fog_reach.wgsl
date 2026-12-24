@@ -29,6 +29,13 @@ fn fog_along(uv: vec2<f32>, distance: f32, nearer: f32) -> vec4<f32> {
     return mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), cell, clamp(depth, 0.0, 1.0));
 }
 
+// The light that fog gives off where nothing is seen through it, by what it
+// adds and hides before what stands `distance` metres away at `position`.
+fn seen_fog_glow(position: vec2<f32>, distance: f32) -> vec3<f32> {
+    let fog = fog_to(position, distance, 0.0);
+    return fog.rgb / max(1.0 - fog.a, 1e-4);
+}
+
 // How far from the eye the view's pixel at `position` stands at depth `z`,
 // metres.
 fn distance_at(position: vec2<f32>, z: f32) -> f32 {

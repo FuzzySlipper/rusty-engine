@@ -128,8 +128,17 @@ struct Frame {
     // (`rusty::submerged`); 0 for an eye in the air.
     sea: vec4<f32>,
     // The view's volumetric fog (`rusty::fog_reach`): x the grid's reach,
-    // metres (0: the pass draws none), y its depth in cells.
+    // metres (0: the pass draws none), y its depth in cells; z what auto
+    // exposure has adapted to (1 without it).
     volumetric_fog: vec4<f32>,
+    // Its medium, which fills the air (`rusty::lighting::through_fog`): x the
+    // density at its base height (0: only volumes and regions hold fog), y
+    // the base height, z the falloff height (0: one density everywhere), w
+    // its phase's anisotropy.
+    mist: vec4<f32>,
+    // rgb: its albedo; w: the share of ambient, sky and indirect light it
+    // scatters.
+    mist_albedo: vec4<f32>,
     // The view's viewport in target pixels: x, y, width, height.
     viewport: vec4<f32>,
     // Clustered lighting (`light_clusters.wgsl`): xyz: tiles across, tiles
