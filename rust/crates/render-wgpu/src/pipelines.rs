@@ -445,17 +445,6 @@ pub(crate) enum CastFaces {
     Toward,
 }
 
-impl CastFaces {
-    /// Those `features` may cast from.
-    pub(crate) fn of(features: Features) -> &'static [Self] {
-        if crate::batch::casts_near(features) {
-            &[Self::Both, Self::Back, Self::Toward]
-        } else {
-            &[Self::Both, Self::Back]
-        }
-    }
-}
-
 /// Depth-only caster pipelines by caster features and face culling.
 #[derive(Default)]
 pub(crate) struct ShadowPipelines {
@@ -478,6 +467,20 @@ impl ShadowPipelines {
             CastFaces::Toward if mirrored => Some(wgpu::Face::Front),
             CastFaces::Toward => Some(wgpu::Face::Back),
         }
+    }
+
+    /// What `cull` answers for the parts of `pass` with `features`, whichever
+    /// faces they cast from. Through a near view, one casts from its front
+    /// faces or, mirrored, its back ones, a double-sided part too.
+    pub(crate) fn culls(
+        pass: Pass,
+        features: Features,
+    ) -> impl Iterator<Item = Option<wgpu::Face>> {
+        let near = crate::batch::casts_near(features) && !features.contains(Features::VOLUME);
+        let away = Self::cull(pass, features, CastFaces::Back);
+        [None, Some(wgpu::Face::Front), Some(wgpu::Face::Back)]
+            .into_iter()
+            .filter(move |cull| cull.is_none() || near || *cull == away)
     }
 
     /// A pipeline `Layouts::prepare_caster` made before the pass was encoded.
@@ -1526,8 +1529,7 @@ impl Layouts {
     pub fn prepare_caster(&mut self, device: &wgpu::Device, features: Features, pass: Pass) -> u32 {
         let features = features.caster();
         let mut made = 0;
-        for faces in CastFaces::of(features) {
-            let cull_mode = ShadowPipelines::cull(pass, features, *faces);
+        for cull_mode in ShadowPipelines::culls(pass, features) {
             if self.shadow.pipelines.contains_key(&(features, cull_mode)) {
                 continue;
             }

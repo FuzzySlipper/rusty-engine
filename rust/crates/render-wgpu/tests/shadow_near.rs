@@ -9,11 +9,13 @@ use render_model::{
     RendererSettingsDescriptor, Transform,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions};
-use support::{box_mesh, camera, coloured_mesh, instance, Harness};
+use support::{box_mesh, camera, coloured_mesh, instance, transform, Harness};
 
 const SIZE: (u32, u32) = (1280, 720);
 /// The lamp's height over the floor.
 const LAMP: f32 = 2.0;
+
+const GREY: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 
 type Box3 = ([f32; 3], [f32; 3]);
 
@@ -72,11 +74,7 @@ fn show(harness: &mut Harness, light: LightDescriptor, boxes: &[Box3]) {
     }];
     for (index, &(low, high)) in boxes.iter().enumerate() {
         let name = format!("box{index}");
-        ops.extend(coloured_mesh(
-            &name,
-            box_mesh(low, high, |_| 0),
-            [0.5, 0.5, 0.5, 1.0],
-        ));
+        ops.extend(coloured_mesh(&name, box_mesh(low, high, |_| 0), GREY));
         ops.push(instance(
             index as u64 + 1,
             None,
@@ -90,6 +88,10 @@ fn show(harness: &mut Harness, light: LightDescriptor, boxes: &[Box3]) {
 fn floor(harness: &mut Harness, light: LightDescriptor, boxes: &[Box3]) -> Floor {
     const GROUND: Box3 = ([-8.0, -0.5, -8.0], [8.0, 0.0, 8.0]);
     show(harness, light, &[&[GROUND], boxes].concat());
+    look(harness)
+}
+
+fn look(harness: &mut Harness) -> Floor {
     let picture = harness
         .render(&camera([0.0, Floor::UP, 0.0], 0.0, -89.99))
         .1;
@@ -125,15 +127,37 @@ fn what_stands_right_by_a_lamp_throws_its_shadow() {
 }
 
 /// A lantern's shell about the lamp, 30 cm across, leaves the floor as lit as
-/// without it.
+/// without it, whether its material is double-sided or it is mirrored; a
+/// flame's block under the lamp shades the floor all the same.
 #[test]
 fn a_lantern_does_not_shut_its_lamp_in() {
     let mut harness = harness();
     let lamp = || point([0.0, LAMP, 0.0], LightShadowIntent::Requested, false);
     let open = floor(&mut harness, lamp(), &[]);
-    let shut = floor(&mut harness, lamp(), &[under(0.0, 0.15)]);
-    for (x, z) in [(0.0, 0.0), (0.4, 0.2), (-0.9, 0.5)] {
-        assert_eq!(shut.at(x, z), open.at(x, z), "at {x}, {z}");
+    for double_sided in [false, true] {
+        for mirrored in [false, true] {
+            // Each lies the same on both sides of the plane it is mirrored in.
+            let mut beside = |(low, high): Box3| {
+                floor(&mut harness, lamp(), &[]);
+                let mut ops = coloured_mesh("shell", box_mesh(low, high, |_| 0), GREY);
+                let Some(RenderDiff::DefineMaterial { material }) = ops.first_mut() else {
+                    unreachable!("a coloured mesh starts with its material");
+                };
+                material.double_sided = double_sided;
+                let across = if mirrored { -1.0 } else { 1.0 };
+                let placed = transform([0.0; 3], 0.0, [across, 1.0, 1.0]);
+                ops.push(instance(50, None, "mesh/shell", placed));
+                harness.apply(ops);
+                look(&mut harness)
+            };
+            let which = format!("double-sided {double_sided}, mirrored {mirrored}");
+            let shut = beside(under(0.0, 0.15));
+            for (x, z) in [(0.0, 0.0), (0.4, 0.2), (-0.9, 0.5)] {
+                assert_eq!(shut.at(x, z), open.at(x, z), "at {x}, {z}: {which}");
+            }
+            let block = beside(under(0.3, 0.05));
+            assert_eq!(block.at(0.0, 0.0), 0, "under the block: {which}");
+        }
     }
 }
 

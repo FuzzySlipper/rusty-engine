@@ -108,9 +108,10 @@ impl DrawList {
         gone: &PartSet,
         come: &[PartId],
         frustum: &Frustum,
+        near: bool,
         base: u32,
     ) -> Self {
-        let mut come = caster_entries(parts, come, frustum);
+        let mut come = caster_entries(parts, come, frustum, near);
         come.sort_unstable();
         let mut grouped = Grouped::new(parts, base, self.ids.len() + come.len());
         let mut come = come.into_iter().peekable();
@@ -129,13 +130,13 @@ impl DrawList {
             stay.clear();
             stay.extend(ids.iter().copied().filter(|&id| !gone.holds(id)));
             let Some(&last) = stay.last() else { continue };
-            let last = caster_entry(parts, last, frustum);
+            let last = caster_entry(parts, last, frustum, near);
             if !run && come.peek().is_none_or(|next| *next > last) {
                 grouped.extend(&stay, batch.pass);
                 continue;
             }
             for &id in &stay {
-                let here = caster_entry(parts, id, frustum);
+                let here = caster_entry(parts, id, frustum, near);
                 while let Some((_, _, _, id, pass)) = come.next_if(|next| *next < here) {
                     grouped.push(id, pass);
                 }
@@ -476,24 +477,37 @@ pub(crate) fn caster_list(
     parts: &Parts,
     candidates: &[PartId],
     frustum: &Frustum,
+    near: bool,
     base: u32,
 ) -> DrawList {
-    group(parts, caster_entries(parts, candidates, frustum), base)
+    group(
+        parts,
+        caster_entries(parts, candidates, frustum, near),
+        base,
+    )
 }
 
-fn caster_entries(parts: &Parts, candidates: &[PartId], frustum: &Frustum) -> Vec<Entry> {
+fn caster_entries(
+    parts: &Parts,
+    candidates: &[PartId],
+    frustum: &Frustum,
+    near: bool,
+) -> Vec<Entry> {
     (candidates.iter().copied())
         .filter(|&id| frustum.intersects(parts.cull_bounds(id)))
-        .map(|id| caster_entry(parts, id, frustum))
+        .map(|id| caster_entry(parts, id, frustum, near))
         .collect()
 }
 
 /// A caster's place among those of a layer. A blended part that casts
-/// (`translucent_shadow`) casts as opaque.
-fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum) -> Entry {
+/// (`translucent_shadow`) casts as opaque. A lamp's `near` view takes the
+/// faces toward the lamp alone (`CastFaces::Toward`), of a double-sided part
+/// too, so there it casts as a single-sided one, apart from mirrored ones.
+fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum, near: bool) -> Entry {
     let state = &parts.state[id as usize];
     let opaque = PartClass {
         blend: false,
+        double_sided: state.class.double_sided && !near,
         ..state.class
     };
     let pass = Pass::of(opaque, state.mirrored);
@@ -611,10 +625,16 @@ impl Casters {
         near: Option<&NearView>,
         base: u32,
     ) -> Self {
-        let own = caster_list(parts, candidates, &Frustum::new(view), base);
+        let own = caster_list(parts, candidates, &Frustum::new(view), false, base);
         let near = near.map_or_else(DrawList::default, |near| {
             let base = base + own.instances();
-            caster_list(parts, &near.of(parts, candidates), &near.frustum, base)
+            caster_list(
+                parts,
+                &near.of(parts, candidates),
+                &near.frustum,
+                true,
+                base,
+            )
         });
         Self::of(parts, own, near)
     }
@@ -632,11 +652,12 @@ impl Casters {
         base: u32,
     ) -> Self {
         let gone = PartSet::of(parts, gone.iter().copied());
-        let own = self.own.edited(parts, &gone, come, &views.own, base);
+        let own = self.own.edited(parts, &gone, come, &views.own, false, base);
         let near = views.near.map_or_else(DrawList::default, |near| {
             let base = base + own.instances();
             let come = near.of(parts, come);
-            self.near.edited(parts, &gone, &come, &near.frustum, base)
+            self.near
+                .edited(parts, &gone, &come, &near.frustum, true, base)
         });
         Self::of(parts, own, near)
     }
