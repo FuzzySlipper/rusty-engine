@@ -277,7 +277,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
-    [DebugCommand("forest.trees", Description = "What the woods are made of: Stylised, or Film (trees of 2 to 4 million triangles; fetch-trees.py and convert-trees.py first). Reports each tree's triangles and what loading it took.")]
+    [DebugCommand("forest.trees", Description = "What the woods are made of: Stylised, or Film (trees of 2 to 4 million triangles; fetch-trees.py and convert-trees.py first). Reports how long loading each tree took the call; they draw once they are uploaded.")]
     public string Trees(TreeSet set)
     {
         if (set != trees)
@@ -301,10 +301,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return string.Join(" | ", species.Select(kind => $"{kind.Name}: {kind.Cost}"));
     }
 
-    [DebugCommand("forest.lighten", Description = "Makes the lighter mesh of one row (0 to 3) again, of these shares (0 to 1) of the leaves and of the branches' triangles; they are 1 and 0.2 to begin with, .08 and .05 for the film ones.")]
+    [DebugCommand("forest.lighten", Description = "Makes the lighter mesh of one row (0 to 3) again, of these shares (0 to 1) of the leaves and of the branches' triangles; they are 1 and 0.2 to begin with. A film tree's is made with its files.")]
     public string Lighten(int row, float leaves, float branches)
     {
-        species[row].Lighten(leaves, branches);
+        if (!species[row].Lighten(leaves, branches)) return $"{species[row].Name} comes with its lighter meshes, which convert-trees.py makes";
         forest.Draw(forest.Detail);
         if (plot is not null)
         {

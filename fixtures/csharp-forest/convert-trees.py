@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Turns the film-quality trees `fetch-trees.py` fetched into the fixture's own files.
 
-    python3 fixtures/csharp-forest/convert-trees.py SOURCES [--texels 2048]
+    python3 fixtures/csharp-forest/convert-trees.py SOURCES [--texels 2048] [--rusty COMMAND]
 
-Writes `content/film/`, about 650 MB that git ignores. Nothing is made lighter: every triangle of
-the source is kept, but for those that are there twice. The meshes are `.film` files,
-little-endian: u32 vertices, u32 parts, u32 indices of each part; then the vertices of a `.mesh`
-file (`generate-trees.py`), then the u32 indices part by part. The parts are the trunk, the branches and the leaves; a colour's alpha is
-how far a leaf's point is from where the leaf is held, for the wind's flutter.
-Needs numpy, scipy and Pillow.
+Writes `content/film/`, about 1.3 GB that git ignores. A tree keeps every triangle of its source, but
+for those that are there twice, as one of the Engine's binary static meshes
+(docs/csharp-product-project.md). Its slots are the trunk, the branches and the leaves; a colour's
+alpha is how far a leaf's point is from where the leaf is held, for the wind's flutter. Beside it lie
+the lighter meshes the woods draw of it, which `rusty asset lighten` makes: made in the game, a
+jacaranda's took it seconds.
+Needs numpy, scipy and Pillow, and the `rusty` command.
 """
 import argparse
 import json
 import pathlib
+import shlex
+import subprocess
 
 import numpy as np
 from PIL import Image
@@ -30,6 +33,12 @@ TREES = {
     "jacaranda": ("jacaranda_tree", 0, [[1], [0], [2]]),
     "sapling": ("tree_small_02", 0, [[2], [0], [1]]),
 }
+# How much of its leaf card a tree's leaves cover, where a caster has no texture to cut them out by.
+COVERS = {"fir-tall": 0.9, "fir": 0.9, "jacaranda": 0.4, "sapling": 0.8}
+# The lighter meshes: each one's shares of the leaves and of the branches' triangles, and what it is made of, which
+# is quicker from a lighter one. The tree's own mesh aliases: a twelfth of the leaves is as close to the truth from
+# 480 pixels high down, a quarter nearly so from 900.
+LIGHTER = {"close": (0.25, 0.2, ""), "middle": (0.32, 0.25, "-close"), "shadow": (0.08, 0.1, "-close")}
 # A texture: its asset, its colour and normal map's name there, and the map that cuts it out.
 TEXTURES = {
     "fir-tall-trunk": ("fir_tree_01", "trunk_a", None),
@@ -81,7 +90,7 @@ def tree(sources, name):
         start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
         return np.frombuffer(data, TYPES[accessor["componentType"]], accessor["count"] * width, start).reshape(-1, width)
 
-    rows, indices, at = [], [], 0
+    streams, indices, at = [[], [], [], []], [], 0
     for number, materials in enumerate(parts):
         part = []
         for primitive in gltf["meshes"][mesh]["primitives"]:
@@ -90,22 +99,55 @@ def tree(sources, name):
             attributes = primitive["attributes"]
             points = read(attributes["POSITION"])
             triangles = once(points, read(primitive["indices"]).reshape(-1, 3).astype(np.int64))
-            row = np.zeros((len(points), 36), np.uint8)
-            floats = np.concatenate([points, read(attributes["NORMAL"]), read(attributes["TEXCOORD_0"])
-                                     if "TEXCOORD_0" in attributes else np.zeros((len(points), 2), "<f4")], 1)
-            row[:, :32] = floats.astype("<f4").view(np.uint8)
-            row[:, 32:35] = 255
-            if number == len(parts) - 1:
-                row[:, 35] = np.round(held(points, triangles) * 255)
-            rows.append(row)
+            colors = np.ones((len(points), 4))
+            colors[:, 3] = held(points, triangles) if number == len(parts) - 1 else 0
+            uvs = read(attributes["TEXCOORD_0"]) if "TEXCOORD_0" in attributes else np.zeros((len(points), 2))
+            for stream, values in zip(streams, [points, read(attributes["NORMAL"]), uvs, colors]):
+                stream.append(values.astype("<f4"))
             part.append((triangles + at).astype("<u4").ravel())
             at += len(points)
         indices.append(np.concatenate(part))
-    with open(OUT / f"{name}.film", "wb") as file:
-        np.array([at, len(indices), *map(len, indices)], "<u4").tofile(file)
-        for block in rows + indices:
-            block.tofile(file)
+    write(name, [np.concatenate(stream) for stream in streams], indices)
     print(name, "vertices", at, "triangles", [len(part) // 3 for part in indices], flush=True)
+
+
+def write(name, streams, parts):
+    """One binary static mesh: positions, normals, uvs and colours, and each slot's indices."""
+    ends = np.cumsum([16] + [stream.nbytes for stream in streams]).tolist()
+    starts = np.cumsum([0] + [len(part) for part in parts]).tolist()
+    size = ends[-1] + 4 * starts[-1]
+    names = ["position", "normal", "uv", "color"]
+    document = {
+        "asset": f"mesh/{name}",
+        "payload": {
+            "layout": {
+                "vertexCount": len(streams[0]), "indexCount": starts[-1], "indexWidth": "u32",
+                "attributes": [{"name": each, "components": stream.shape[1], "kind": "f32"} for each, stream in zip(names, streams)],
+            },
+            "groups": [{"materialSlot": slot, "start": start, "count": len(part)} for slot, (start, part) in enumerate(zip(starts, parts))],
+            "bounds": {"min": streams[0].min(0).tolist(), "max": streams[0].max(0).tolist()},
+            "source": {
+                "kind": "resource", "resource": f"mesh-resource/{name}", "identity": name, "byteLength": size, "encoding": "packedStreamsLeV3",
+                **dict(zip(["positionsByteOffset", "normalsByteOffset", "uvsByteOffset", "colorsByteOffset", "indicesByteOffset"], ends)),
+            },
+            "provenance": "staticAsset",
+        },
+        "materialSlots": [{"slot": slot, "material": f"material/{name}-{slot}"} for slot in range(len(parts))],
+        "collision": {"kind": "visualOnly"},
+    }
+    text = json.dumps(document).encode()
+    with open(OUT / f"{name}.rstatmsh", "wb") as file:
+        file.write(b"RSTATMSH" + len(text).to_bytes(4, "little") + text)
+        file.write(b"RMSHLE03" + size.to_bytes(4, "little") + (1).to_bytes(4, "little"))
+        for block in streams + parts:
+            block.tofile(file)
+
+
+def lighten(rusty, name):
+    for way, (leaves, branches, source) in LIGHTER.items():
+        subprocess.run([*rusty, "asset", "lighten", OUT / f"{name}{source}.rstatmsh", "--output", OUT / f"{name}-{way}.rstatmsh",
+                        "--leaf-slot", "2", "--leaves", str(leaves), "--branches", str(branches),
+                        "--cover", str(COVERS[name] if way == "shadow" else 0)], check=True)
 
 
 def bled(colour, mask):
@@ -142,10 +184,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("sources", type=pathlib.Path)
     parser.add_argument("--texels", type=int, default=2048, help="a texture's size, a power of two")
+    parser.add_argument("--rusty", default="rusty", type=shlex.split, help="the command that lightens a tree, by default the installed one")
     given = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     for name in TREES:
         tree(given.sources, name)
+        lighten(given.rusty, name)
     for name in TEXTURES:
         texture(given.sources, name, given.texels)
 

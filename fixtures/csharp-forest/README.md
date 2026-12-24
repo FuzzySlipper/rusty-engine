@@ -36,7 +36,7 @@ Live-debug commands:
   one tree of the plot.
 - `forest.trees Stylised|Film` changes what the woods are made of (below), and
   `forest.lighten <row> <leaves> <branches>` makes one species' lighter mesh
-  again, of those shares of its triangles.
+  again, of those shares of its triangles (a film tree has its own).
 - `forest.detail Meshes|NearestView|Sizes`, `forest.sizes <closer lighter>
   <lighter> <cards> <far cards> near|standard|far` (pixels high in a 1080-line
   view) and `forest.casting None|AsDrawn|BySize <texels>` (a tree of no more texels
@@ -64,12 +64,16 @@ are far heavier than a game's. No way of drawing shows one farther than 40 m
 as its own mesh (`Meshes` and `NearestView` go on with cards there), since the
 whole forest as meshes would be hundreds of billions of triangles. They need files that git does not hold: about
 1 GB of sources from [Poly Haven](https://polyhaven.com), which publishes them
-under CC0, turned into about 650 MB of the fixture's own.
+under CC0, turned into about 1.3 GB of the fixture's own: each tree as a
+[binary static mesh](../../docs/csharp-product-project.md#binary-static-meshes)
+and, beside it, the lighter ones the woods draw of it.
 
 ```bash
 python3 fixtures/csharp-forest/fetch-trees.py ~/film-trees
 python3 fixtures/csharp-forest/convert-trees.py ~/film-trees
 ```
 
-The second needs numpy, scipy and Pillow. The renderer's `forest_cards` example
+The second needs numpy, scipy and Pillow, and the `rusty` command, whose
+`asset lighten` makes the lighter meshes. The game opens them all deferred, so
+none of them holds an update. The renderer's `forest_cards` example
 reads the results too, when a species is named: `--species fir`.

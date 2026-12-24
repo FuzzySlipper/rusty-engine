@@ -136,14 +136,13 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
 }
 
-/// The mesh file: its vertices' count, a film one's parts' count, each part's
-/// count of indices, 36-byte vertices, then the parts' indices.
-fn mesh(bytes: &[u8], parts: usize, film: bool) -> MeshPayloadDescriptor {
+/// The mesh file: its vertices' count, each part's count of indices, 36-byte
+/// vertices, then the parts' indices.
+fn mesh(bytes: &[u8], parts: usize) -> MeshPayloadDescriptor {
     let vertices = word(bytes, 0);
-    let counts = if film { 8 } else { 4 };
-    let header = counts + parts * 4;
+    let header = 4 + parts * 4;
     let groups: Vec<(u16, u32)> = (0..parts)
-        .map(|part| (part as u16, word(bytes, counts + part * 4)))
+        .map(|part| (part as u16, word(bytes, 4 + part * 4)))
         .collect();
     let (mut positions, mut normals, mut uvs, mut colors) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -212,12 +211,18 @@ pub fn define(
     let look = look(name);
     let film = FILM.contains(&name);
     let path = content.join(if film {
-        format!("film/{name}.film")
+        format!("film/{name}{STATIC_MESH_EXTENSION}")
     } else {
         format!("{name}.mesh")
     });
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let payload = mesh(&bytes, look.wood.len() + 1, film);
+    let payload = if film {
+        read_inline_static_mesh(&bytes)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .payload
+    } else {
+        mesh(&bytes, look.wood.len() + 1)
+    };
     let tree = Tree {
         name,
         min: payload.bounds.min,

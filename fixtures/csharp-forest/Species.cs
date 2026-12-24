@@ -16,30 +16,33 @@ public enum TreeSet
 }
 
 /// <summary>
-/// How a set's trees are lightened, as shares of their leaves and of their branches' triangles, and where each
-/// way of drawing them starts, in pixels high in a 1080-line view. A set of very heavy trees has a mesh between
-/// its own and the lighter one, <c>Close</c>, and one kind of cards for it: a layer has three levels at most.
-/// A tree no more than <c>ShadowCardTexels</c> high in a shadow map casts as cards there. No tree farther than
-/// <c>OwnMetres</c> draws as its own mesh, whatever the way of drawing: a forest of film trees would be hundreds of
-/// billions of triangles.
+/// Where each way of drawing a set's trees starts, in pixels high in a 1080-line view. A set of very heavy trees has
+/// a mesh between its own and the lighter one, <c>Close</c>, and one kind of cards for it: a layer has three levels
+/// at most. A tree no more than <c>ShadowCardTexels</c> high in a shadow map casts as cards there. No tree farther
+/// than <c>OwnMetres</c> draws as its own mesh, whatever the way of drawing: a forest of film trees would be hundreds
+/// of billions of triangles.
 /// </summary>
-internal readonly record struct Lightness(float Leaves, float Branches, float ShadowLeaves, float ShadowBranches,
-    float MiddlePixels, float CardPixels, float FarPixels, VegetationCards Card,
-    float ShadowCardTexels = 48, float CloseLeaves = 1, float CloseBranches = 1, float ClosePixels = 0,
-    float OwnMetres = float.PositiveInfinity);
+internal readonly record struct Lightness(float MiddlePixels, float CardPixels, float FarPixels, VegetationCards Card,
+    float ShadowCardTexels = 48, float ClosePixels = 0, float OwnMetres = float.PositiveInfinity);
 
 /// <summary>
-/// One of the woods' four species: its own mesh, and what the Engine makes of it: a lighter mesh for the
-/// middle distance and an opaque one to cast its shadow.
+/// One of the woods' four species: its own mesh, and what is made of it: a lighter mesh for the middle distance and
+/// an opaque one to cast its shadow. The Engine makes the stylised trees' beside the game, on a worker; the film
+/// trees' come as files.
 /// </summary>
 internal sealed class Species : IDisposable
 {
     private const int VertexBytes = 36;
+    private const string StaticMeshExtension = ".rstatmsh";
     private const float BarkRoughness = .95f, LeafRoughness = .75f, LeafCutoff = .5f;
 
-    /// <summary>How a species looks: its mesh's file, its leaves, what it has under them, and how the wind and light take it.</summary>
+    /// <summary>
+    /// How a species looks: its mesh's file, its leaves, what it has under them, and how the wind and light take it.
+    /// A static mesh's lighter ones lie beside it, made with it (<c>convert-trees.py</c>), and nothing here reads its
+    /// vertices, so its <c>Reach</c> is written down.
+    /// </summary>
     private sealed record Look(uint Key, string File, string Leaves, string[] Wood, bool NormalMapped, TextureWrap LeafWrap, float Bend, float Bow,
-        float Flutter, Vector3 Transmission, float Cover);
+        float Flutter, Vector3 Transmission, float Cover, float Reach = 0);
 
     // The film firs' needles reach past their texture's edge, so they wrap; the shrub's place is taken by a sapling.
     private static readonly Dictionary<TreeSet, Look[]> Sets = new()
@@ -53,32 +56,29 @@ internal sealed class Species : IDisposable
         ],
         [TreeSet.Film] =
         [
-            new(Land.Oak, "film/jacaranda.film", "film/jacaranda-leaves", ["film/jacaranda-trunk", "film/jacaranda-bark"], true, TextureWrap.Repeat,
-                .024f, 19, .03f, new(.75f, .85f, .35f), .4f),
-            new(Land.Pine, "film/fir-tall.film", "film/fir-leaves", ["film/fir-tall-trunk", "film/fir-bark"], true, TextureWrap.Repeat,
-                .036f, 19, .004f, new(.3f, .4f, .2f), .9f),
-            new(Land.Birch, "film/fir.film", "film/fir-leaves", ["film/fir-trunk", "film/fir-bark"], true, TextureWrap.Repeat,
-                .04f, 14, .004f, new(.3f, .4f, .2f), .9f),
-            new(Land.Shrub, "film/sapling.film", "film/sapling-leaves", ["film/sapling-trunk", "film/sapling-bark"], true, TextureWrap.Repeat,
-                .05f, 4.5f, .008f, new(.7f, .85f, .35f), .8f),
+            new(Land.Oak, "film/jacaranda.rstatmsh", "film/jacaranda-leaves", ["film/jacaranda-trunk", "film/jacaranda-bark"], true, TextureWrap.Repeat,
+                .024f, 19, .03f, new(.75f, .85f, .35f), .4f, 20.04f),
+            new(Land.Pine, "film/fir-tall.rstatmsh", "film/fir-leaves", ["film/fir-tall-trunk", "film/fir-bark"], true, TextureWrap.Repeat,
+                .036f, 19, .004f, new(.3f, .4f, .2f), .9f, 18.87f),
+            new(Land.Birch, "film/fir.rstatmsh", "film/fir-leaves", ["film/fir-trunk", "film/fir-bark"], true, TextureWrap.Repeat,
+                .04f, 14, .004f, new(.3f, .4f, .2f), .9f, 14),
+            new(Land.Shrub, "film/sapling.rstatmsh", "film/sapling-leaves", ["film/sapling-trunk", "film/sapling-bark"], true, TextureWrap.Repeat,
+                .05f, 4.5f, .008f, new(.7f, .85f, .35f), .8f, 4.89f),
         ],
     };
 
-    private static readonly Dictionary<TreeSet, Lightness> Shares = new()
+    private static readonly Dictionary<TreeSet, Lightness> Starts = new()
     {
-        [TreeSet.Stylised] = new(1, .2f, .25f, .2f, 420, 130, 40, VegetationCards.Standard),
-        // Their own meshes alias: a twelfth of the leaves is as close to the truth from 480 pixels down, a quarter
-        // nearly so from 900, and the sharper cards are closer from 200. Their shadows' cards look the same as the
-        // meshes up to 128 texels, and let light through at 256.
-        [TreeSet.Film] = new(.08f, .05f, .02f, .02f, 480, 200, 45, VegetationCards.Near, 128, .25f, .2f, 900, OwnMetres: 40),
+        [TreeSet.Stylised] = new(420, 130, 40, VegetationCards.Standard),
+        // The sharper cards are closer to the truth from 200 pixels down (convert-trees.py has the meshes). Their
+        // shadows' cards look the same as the meshes up to 128 texels, and let light through at 256.
+        [TreeSet.Film] = new(480, 200, 45, VegetationCards.Near, 128, 900, OwnMetres: 40),
     };
 
     private readonly IEngineContext engine;
     private readonly Look look;
-    private readonly MeshResource own;
-    /// <summary>What the lighter meshes are made from, and its shares of the tree's own.</summary>
-    private readonly MeshResource closest;
-    private readonly (float Leaves, float Branches) shares;
+    /// <summary>What its lighter mesh is made from; none of a tree that comes with its own.</summary>
+    private readonly MeshResource? own;
     private readonly List<IDisposable> held = [];
 
     internal uint Key { get; }
@@ -93,10 +93,10 @@ internal sealed class Species : IDisposable
     internal Material ShadowPaint { get; }
     /// <summary>The slot of the leaves, the mesh's last.</summary>
     private uint Leaves { get; }
-    /// <summary>Its own triangles, and how long each step of loading it took.</summary>
+    /// <summary>How long each step of loading it took the call.</summary>
     internal string Cost { get; private set; } = "";
 
-    private Species(IEngineContext engine, Look look, Lightness light)
+    private Species(IEngineContext engine, Look look)
     {
         (this.engine, this.look) = (engine, look);
         (Key, Name, Leaves) = (look.Key, Path.GetFileNameWithoutExtension(look.File), (uint)look.Wood.Length);
@@ -126,41 +126,53 @@ internal sealed class Species : IDisposable
         paints[^1] = Hold(engine.Graphics.CreateMaterial(leafPaint));
         ShadowPaint = Hold(engine.Graphics.CreateMaterial(new MaterialRequest(white, default, 1, white, Vector3.Zero, 0, true)
             with { WindBend = look.Bend, WindBow = look.Bow }));
-        own = Timed("read", () => Hold(engine.Graphics.CreateMeshResource(Read(look.File, paints))));
-        Own = Hold(engine.Graphics.CreateMeshAppearance(own));
-        // The lighter ones are made from the closer one, which is several times as quick as from the tree itself.
-        (Close, closest) = (Own, own);
-        if (light.ClosePixels > 0)
+        if (look.File.EndsWith(StaticMeshExtension, StringComparison.Ordinal))
         {
-            closest = Timed("close", () => Lighter(own, light.CloseLeaves, light.CloseBranches));
-            Close = Hold(engine.Graphics.CreateMeshAppearance(closest));
+            // Read, uploaded and drawn once they are ready, off the update: hundreds of megabytes.
+            Reach = look.Reach;
+            Own = Open("own", "", paints);
+            Close = Open("close", "-close", paints);
+            Middle = Open("middle", "-middle", paints);
+            Shadow = Open("shadow", "-shadow", paints);
+            return;
         }
 
-        shares = (light.CloseLeaves, light.CloseBranches);
-        Middle = Hold(engine.Graphics.CreateMeshAppearance(Timed("middle", () => Lighter(closest, light.Leaves / shares.Leaves, light.Branches / shares.Branches))));
-        Shadow = Hold(engine.Graphics.CreateMeshAppearance(Timed("shadow", () => Hold(engine.Graphics.CreateFoliageMesh(
-            FoliageMeshRequest.Shadow(closest, Leaves, look.Cover) with
-            {
-                Leaves = light.ShadowLeaves / shares.Leaves,
-                Branches = light.ShadowBranches / shares.Branches,
-            })))));
+        own = Timed("read", () => Hold(engine.Graphics.CreateMeshResource(Read(look.File, paints))));
+        Own = Close = Hold(engine.Graphics.CreateMeshAppearance(own));
+        Middle = Lighter(FoliageMeshRequest.Middle(own, Leaves));
+        Shadow = Lighter(FoliageMeshRequest.Shadow(own, Leaves, look.Cover));
     }
 
-    internal static Lightness Levels(TreeSet set) => Shares[set];
+    /// <summary>One of a tree's static meshes, its slots painted in their order.</summary>
+    private Appearance Open(string step, string way, Material[] paints) => Timed(step, () =>
+    {
+        using ContentReference file = engine.Content.OpenReference(new(look.File.Replace(StaticMeshExtension, way + StaticMeshExtension, StringComparison.Ordinal)));
+        Appearance mesh = Hold(engine.Graphics.CreateStaticMeshFromContentReference(new(file, new(1, 1, 1, 1)) { Deferred = true }));
+        engine.Graphics.UpdateStaticMeshMaterials(new(mesh, paints.Select((paint, slot) => new MeshMaterialBinding((uint)slot, paint)).ToArray()));
+        return mesh;
+    });
 
-    internal static Species[] All(IEngineContext engine, TreeSet set = TreeSet.Stylised) => [.. Sets[set].Select(look => new Species(engine, look, Shares[set]))];
+    internal static Lightness Levels(TreeSet set) => Starts[set];
 
-    /// <summary>Its wood alone, for a tree without leaves.</summary>
+    internal static Species[] All(IEngineContext engine, TreeSet set = TreeSet.Stylised) => [.. Sets[set].Select(look => new Species(engine, look))];
+
+    /// <summary>A stylised tree's wood alone, for one without leaves (the fire demo's).</summary>
     internal Appearance Bare(IEngineContext engine, Material bark) =>
         engine.Graphics.CreateMeshAppearance(engine.Graphics.CreateMeshResource(Read(look.File, [.. look.Wood.Select(_ => bark)])));
 
-    /// <summary>Makes the middle mesh again, of these shares of the leaves and of the branches' triangles.</summary>
-    internal void Lighten(float leaves, float branches) =>
-        Middle = Hold(engine.Graphics.CreateMeshAppearance(Timed("middle",
-            () => Lighter(closest, MathF.Min(1, leaves / shares.Leaves), MathF.Min(1, branches / shares.Branches)))));
+    /// <summary>
+    /// Makes the lighter mesh again, of these shares of the leaves and of the branches' triangles; it draws once it is
+    /// made. False for a tree that comes with its own, lightened with its files.
+    /// </summary>
+    internal bool Lighten(float leaves, float branches)
+    {
+        if (own is null) return false;
+        Middle = Lighter(FoliageMeshRequest.Middle(own, Leaves) with { Leaves = leaves, Branches = branches });
+        return true;
+    }
 
-    private MeshResource Lighter(MeshResource from, float leaves, float branches) =>
-        Hold(engine.Graphics.CreateFoliageMesh(FoliageMeshRequest.Middle(from, Leaves) with { Leaves = leaves, Branches = branches }));
+    private Appearance Lighter(FoliageMeshRequest request) => Timed("lighter", () =>
+        Hold(engine.Graphics.CreateMeshAppearance(Hold(engine.Graphics.CreateFoliageMesh(request with { Deferred = true })))));
 
     private T Timed<T>(string step, Func<T> make)
     {
@@ -177,9 +189,8 @@ internal sealed class Species : IDisposable
     }
 
     /// <summary>
-    /// A mesh file (<c>generate-trees.py</c>, <c>convert-trees.py</c>): its vertices' count, for a film one its parts',
-    /// each part's count of indices, the vertices, then the parts' indices. The leaves are the last part, left out
-    /// where there is no paint for them.
+    /// A mesh file (<c>generate-trees.py</c>): its vertices' count, each part's count of indices, the vertices, then
+    /// the parts' indices. The leaves are the last part, left out where there is no paint for them.
     /// </summary>
     private MeshResourceCreateRequest Read(string file, Material[] paints)
     {
@@ -187,9 +198,8 @@ internal sealed class Species : IDisposable
         ulong length = engine.Content.ReadReferenceInfo(source).Span[0].ByteLength;
         ReadOnlySpan<byte> bytes = engine.Content.ReadBytes(new(source, 0, (uint)length)).Span;
         int count = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes);
-        int partsAt = file.EndsWith(".film", StringComparison.Ordinal) ? 2 * sizeof(uint) : sizeof(uint);
-        ReadOnlySpan<uint> parts = MemoryMarshal.Cast<byte, uint>(bytes.Slice(partsAt, (look.Wood.Length + 1) * sizeof(uint)));
-        int header = partsAt + (parts.Length * sizeof(uint));
+        ReadOnlySpan<uint> parts = MemoryMarshal.Cast<byte, uint>(bytes.Slice(sizeof(uint), (look.Wood.Length + 1) * sizeof(uint)));
+        int header = sizeof(uint) + (parts.Length * sizeof(uint));
         Vector3[] positions = new Vector3[count], normals = new Vector3[count];
         Vector2[] uvs = new Vector2[count];
         Color[] colors = new Color[count];
@@ -214,7 +224,6 @@ internal sealed class Species : IDisposable
         }
 
         uint[] indices = MemoryMarshal.Cast<byte, uint>(bytes[(header + (count * VertexBytes))..])[..(int)start].ToArray();
-        if (paints.Length == parts.Length) Cost += FormattableString.Invariant($"triangles={indices.Length / 3} vertices={count}");
         return new(positions, normals, uvs, colors, indices, groups, bindings);
     }
 
