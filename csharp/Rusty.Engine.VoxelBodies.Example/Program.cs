@@ -6,6 +6,7 @@ using EngineTestHost host = EngineTestHost.Create();
 host.Call(Carving.Run);
 host.Call(Carving.Shatter);
 host.Call(Falling.Run);
+host.Call(Floating.Run);
 host.Call(Walking.IntoOneThatFalls);
 host.Call(Walking.OnOneThatSlides);
 host.Call(Felling.TakeAndReturn);
