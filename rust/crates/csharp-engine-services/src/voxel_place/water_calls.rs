@@ -549,6 +549,7 @@ impl RuntimeVoxelPlaceBridge {
         let mut changes = WaterChanges::default();
         let kept = place.kept.get_or_insert_default();
         apply(&place.area, corner, kept, &mut changes).map_err(refused)?;
+        place.puts |= !changes.puts.is_empty();
         place.water.change(|pending| pending.of.absorb(changes));
         Ok(())
     }

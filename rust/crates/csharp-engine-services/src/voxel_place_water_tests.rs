@@ -227,6 +227,78 @@ fn a_flooded_room_shot_open_levels_out_with_the_next_and_comes_back_saved() {
     }
 }
 
+/// A house in whose wall a hole was shot between two readings, a tenth of a
+/// second apart, and where `put` was called in the same update for that hole.
+fn put_in_a_new_hole(
+    put: impl FnOnce(&NativeEngineApi, NativeVoxelPlaceHandle, [NativeVec3; 2]) -> i32,
+) -> House {
+    let mut house = House::new();
+    house.run(1);
+    // A change that is read at once: the next is not due for a while.
+    house.call(|house, api| house.edit(api, &[address(-5, 5, 5)], STONE));
+    house.admit(1);
+    house.step += 1;
+    let facts = crate::ocean::tests::update(house.step, 1);
+    house.services.begin_update_call(binding(), facts);
+    let api = house.services.api();
+    let hole: Vec<_> = (2..4)
+        .flat_map(|y| (0..2).map(move |z| address(0, y, z)))
+        .collect();
+    house.edit(&api, &hole, 0);
+    let within = [at(0.125, 0.75, 0.25), at(0.1, 0.2, 0.2)];
+    assert_eq!(put(&api, house.place, within), ABI_OK);
+    house.finish();
+    house.run(4);
+    house
+}
+
+#[test]
+fn water_poured_where_a_wall_just_went_is_not_lost() {
+    const VOLUME: f32 = 0.0625;
+    let mut house = put_in_a_new_hole(|api, place, [center, half_extents]| {
+        let pour = NativePlaceWaterPour {
+            center,
+            half_extents,
+            volume: VOLUME,
+        };
+        let request = NativePlaceWaterPourRequest {
+            place,
+            pours: &pour,
+            pours_len: 1,
+        };
+        let water = &api.place_water;
+        unsafe { (water.pour)(water.context, &request, std::ptr::null_mut()) }
+    });
+    let water = house.water();
+    assert_eq!(water.lost, 0.0, "{water:?}");
+    assert!(
+        (water.volume - f64::from(VOLUME)).abs() < 1.0e-9,
+        "{water:?}"
+    );
+}
+
+#[test]
+fn smoke_puffed_where_a_wall_just_went_is_not_lost() {
+    const GRAMS: f32 = 20.0;
+    let mut house = put_in_a_new_hole(|api, place, [center, half_extents]| {
+        let puff = NativeSmokePuff {
+            center,
+            half_extents,
+            smoke: GRAMS,
+            joules: 0.0,
+        };
+        let request = NativeSmokePuffsRequest {
+            place,
+            puffs: &puff,
+            puffs_len: 1,
+        };
+        let smoke = &api.smoke;
+        unsafe { (smoke.puff)(smoke.context, &request, std::ptr::null_mut()) }
+    });
+    let smoke = house.smoke();
+    assert!(close(smoke.smoke_added as f32, GRAMS, 0.01), "{smoke:?}");
+}
+
 /// A house by the water: a hole in the wall of its second room, and past it
 /// ground up to the place's edge, walled in on both sides.
 fn house_on_the_shore() -> House {

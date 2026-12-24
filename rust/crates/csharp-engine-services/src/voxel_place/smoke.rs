@@ -331,6 +331,7 @@ impl RuntimeVoxelPlaceBridge {
         let mut changes = SmokeChanges::default();
         apply(&place.area, corner, &mut changes).map_err(refused)?;
         place.smokes = true;
+        place.puts |= !changes.puffs.is_empty();
         place.smoke.change(|pending| pending.of.absorb(changes));
         Ok(())
     }

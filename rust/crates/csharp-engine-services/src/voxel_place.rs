@@ -89,6 +89,9 @@ struct Place {
     since: f64,
     /// Whether a blast goes on in it, for which what changes can't wait.
     hurries: bool,
+    /// Whether this call put something in it once, as a pour or a puff. That is
+    /// lost where a wall stands, so a wall that went is read before it.
+    puts: bool,
     /// Whether the session changed since it was last looked over.
     late: bool,
     load: ReadingLoad,
@@ -176,7 +179,8 @@ impl Place {
         self.since += seconds;
         self.load.pass(seconds);
         let hurries = std::mem::take(&mut self.hurries) || seconds == 0.0;
-        self.unread() < READINGS && (hurries || self.since + TIME_EPSILON >= BETWEEN_READINGS)
+        let due = hurries || self.since + TIME_EPSILON >= BETWEEN_READINGS;
+        std::mem::take(&mut self.puts) || due && self.unread() < READINGS
     }
 
     /// The place's chunks in a scene that are not those last seen, by their
@@ -505,6 +509,7 @@ impl RuntimeVoxelPlaceBridge {
                 asked: 0,
                 since: BETWEEN_READINGS,
                 hurries: false,
+                puts: false,
                 late: false,
                 load: ReadingLoad::default(),
                 publication: None,

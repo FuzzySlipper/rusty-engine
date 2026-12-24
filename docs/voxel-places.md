@@ -147,7 +147,8 @@ machine's threads, and nothing flows there until that is done. After that only t
 cells an edit or a door changed, and those about them, are read again. A change is
 read at once if none was for a tenth of a simulated second; those that follow
 sooner, as while a fire eats at a wall, wait for that and are read together. While a
-[blast](blast.md) goes on nothing is held back.
+[blast](blast.md) goes on nothing is held back, nor before water that is poured or
+smoke that is puffed: it finds the hole that was made in the same update.
 
 Three worker threads serve all places: one reads, one runs their smoke and one
 their water. The call that made an edit waits for none of them. Smoke and water each
