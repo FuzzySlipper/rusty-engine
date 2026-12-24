@@ -31,6 +31,10 @@ struct ViewPlan<'a> {
     /// for.
     size: (u32, u32, u32),
     hdr_format: ColorTarget,
+    /// What blends over the opaque draws draws into: `hdr_format`, or in a
+    /// view with distance fog that `fog_apart`.
+    over_format: ColorTarget,
+    over_pipelines: usize,
     /// Its colour attachments: the HDR colour, then the motion target and
     /// the guide targets when the view has them.
     attached: usize,
@@ -146,6 +150,7 @@ impl ViewPlan<'_> {
             || !self.blended.runs.is_empty()
             || self.reflecting.is_some()
             || self.fog
+            || self.over_format.fog_apart
     }
 
     /// A stage reads the camera's row of the shadow matrices: the depth-only
@@ -367,9 +372,12 @@ impl Renderer {
         // The tap reads a frame's output, not the readings beside it.
         let tapped = plan.world && self.linear_tap.is_some() && !self.reading && !self.still;
         let resolved = plan.post.reads_resolved() || tapped;
-        let hdr = &self
-            .finish
-            .target(&self.gpu, width, height, samples, resolved);
+        let hdr = &self.finish.target(
+            &self.gpu,
+            (width, height, samples),
+            resolved,
+            plan.over_format.fog_apart,
+        );
         // Grid rigs draw smooth into their scratch regions, lit as the
         // world pass lights them, before it cuts them into blocks.
         self.effects.encode_grid(
@@ -414,14 +422,14 @@ impl Renderer {
         }
         if tapped {
             let (width, height, samples) = plan.output.size;
-            let hdr = self.finish.target(&self.gpu, width, height, samples, true);
+            let hdr = (self.finish).target(&self.gpu, (width, height, samples), true, false);
             let picture = hdr.resolve.as_ref().unwrap_or(&hdr.color);
             if let Some(tap) = &mut self.linear_tap {
                 tap.encode(&self.gpu, &mut encoder, picture.texture(), plan.output.area);
             }
         }
         self.encode_view_post(&mut encoder, view, &plan);
-        self.encode_finish(&mut encoder, view, &plan, powder);
+        self.encode_finish(&mut encoder, view, &plan);
         self.encode_clouds_before(&mut encoder, view, &plan);
         self.encode_finished_rigs(&mut encoder, &plan);
 
@@ -695,6 +703,7 @@ impl Renderer {
                     || self.screen_reflection_march().is_some() && self.layouts.reflect.is_some(),
                 reference: false,
                 submerged: false,
+                fog_apart: false,
             }
         };
         let output = self.view_output(view);
@@ -720,12 +729,27 @@ impl Renderer {
             crest: sea.crest(time),
             layer: hdr_format.submerged(),
         });
+        // Distance fog takes what blends apart from what it blends over, once
+        // there is something to draw it with: an output's workers make that.
+        let distance_fog = world && !reference && !wet && self.tables.environment.fog.is_some();
+        let mut over_format = hdr_format;
+        if distance_fog {
+            let apart = hdr_format.fog_apart();
+            let set = self.pipeline_set(apart);
+            let waits = self.names_targets
+                && !self.reading
+                && !self.still
+                && self.layouts.lacks(&self.pipelines[set], view.layer);
+            if !waits {
+                over_format = apart;
+            }
+        }
         // The reference draws parts alone, and its rays the sea:
         // `ReferenceGaps` names the rest.
         let effects = if reference {
             EffectsPass::default()
         } else {
-            self.prepare_effects(view, hdr_format, output.rig_format, sea_over)
+            self.prepare_effects(view, [hdr_format, over_format], output.rig_format, sea_over)
         };
         // Ray Reconstruction would take lines for its picture: they draw
         // after it.
@@ -749,10 +773,6 @@ impl Renderer {
                 });
             }
         }
-        if overlay_lines > 0 {
-            self.overlays.ensure_pipelines(&self.gpu.device, hdr_format);
-        }
-
         // Format and sample count: every pipeline drawing here must match.
         let pipelines = self.pipeline_set(hdr_format);
         let background_pipelines = self.pipeline_set(view.target.key());
@@ -869,10 +889,12 @@ impl Renderer {
             let device = &self.gpu.device;
             let lit = splats.iter().any(|instance| instance.light.is_some());
             let under = submerged.as_ref().filter(|submerged| submerged.splats);
+            let shaders = &mut self.layouts.shaders;
             self.splats
-                .prepare_target(device, hdr_format, lit, under.is_some());
+                .prepare_target((device, shaders), over_format, lit, under.is_some());
             if let Some(under) = under {
-                self.splats.prepare_target(device, under.format, lit, false);
+                self.splats
+                    .prepare_target((device, shaders), under.format, lit, false);
             }
         }
         if let Some(submerged) = &submerged {
@@ -890,6 +912,28 @@ impl Renderer {
             .environment
             .precipitation
             .filter(|precipitation| precipitation.drops > 0 && world);
+        if over_format.fog_apart
+            && blended.order.is_empty()
+            && !effects.particles()
+            && !effects.soft()
+            && precipitation.is_none()
+            && !self.tables.environment.has_powder_smoke()
+        {
+            over_format = hdr_format;
+        }
+        let mut over_pipelines = pipelines;
+        if over_format.fog_apart {
+            over_pipelines = self.pipeline_set(over_format);
+            pipelines_created += self.layouts.draw_world_on(
+                &self.gpu.device,
+                &mut self.pipelines[over_pipelines],
+                view.layer,
+            );
+        }
+        if overlay_lines > 0 {
+            self.overlays
+                .ensure_pipelines(&self.gpu.device, over_format);
+        }
         // A splat run's depth and motion are read by its own composite under
         // volumetric fog, by a draw blended after it, and once all are drawn
         // by the finish's analytic fog, a temporal stage or
@@ -915,6 +959,8 @@ impl Renderer {
             lights,
             size: (size.0, size.1, samples),
             hdr_format,
+            over_format,
+            over_pipelines,
             attached: 1 + view
                 .motion
                 .as_ref()
@@ -1754,7 +1800,7 @@ impl Renderer {
                 self.encode_splat_runs(encoder, view, plan);
             }
             self.encode_volumetric_fog(encoder, view, plan, hdr);
-            let mut pass = later_pass(
+            let mut pass = over_pass(
                 encoder,
                 "render-wgpu world blended",
                 view,
@@ -1762,6 +1808,7 @@ impl Renderer {
                 hdr,
                 Some(view.target.depth),
                 self.finish.layer_writes_between(view.layer, false, true),
+                true,
             );
             self.bind_parts(
                 &mut pass,
@@ -2345,7 +2392,7 @@ impl Renderer {
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
     ) -> Encoded {
-        let pipelines = &self.pipelines[plan.pipelines];
+        let pipelines = &self.pipelines[plan.over_pipelines];
         let faces = self.blended_cells(plan);
         let panes = plan.panes.then(|| {
             self.water.reflect_bind_group(
@@ -2356,7 +2403,7 @@ impl Renderer {
         });
         let mut encoded = self.draw_blended(
             pass,
-            plan.hdr_format,
+            plan.over_format,
             &self.view_cache(view.layer).list.batches[plan.blend_start..],
             &plan.effects,
             &plan.blended.order,
@@ -2367,7 +2414,7 @@ impl Renderer {
         );
         self.effects.draw_particles(
             pass,
-            plan.hdr_format,
+            plan.over_format,
             &plan.effects,
             self.particles.card.as_ref(),
             self.builtins.get(&Builtin::Cube),
@@ -2376,7 +2423,7 @@ impl Renderer {
             encoded.draws += self.overlays.draw(
                 pass,
                 view.layer,
-                plan.hdr_format,
+                plan.over_format,
                 view.overlays.unwrap_or_default(),
             );
         }
@@ -2442,7 +2489,7 @@ impl Renderer {
             &smoke_view,
             &scene,
         )?;
-        let mut pass = later_pass(
+        let mut pass = over_pass(
             encoder,
             "render-wgpu powder smoke",
             view,
@@ -2450,10 +2497,11 @@ impl Renderer {
             hdr,
             None,
             powder.last_writes(),
+            false,
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &depth, &[]);
-        powder.draw(&self.gpu.device, &mut pass, plan.hdr_format, drawn);
+        powder.draw(&self.gpu.device, &mut pass, plan.over_format, drawn);
         drop(pass);
         powder.resolve(encoder);
         Some(drawn)
@@ -2488,12 +2536,12 @@ impl Renderer {
                     self.finish.particles_writes(plan.world, true, false),
                 ),
                 (&self.frame_bind_group, &scene),
-                (view.viewport, plan.hdr_format),
+                (view.viewport, plan.over_format),
                 &plan.effects,
                 self.particles.card.as_ref(),
             )
         });
-        let mut pass = later_pass(
+        let mut pass = over_pass(
             encoder,
             "render-wgpu particles",
             view,
@@ -2501,21 +2549,22 @@ impl Renderer {
             hdr,
             None,
             (self.finish).particles_writes(plan.world, broad.is_none(), true),
+            false,
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &scene, &[]);
         self.effects
-            .draw_soft_sprites(&mut pass, plan.hdr_format, &plan.effects);
+            .draw_soft_sprites(&mut pass, plan.over_format, &plan.effects);
         self.effects.draw_soft_particles(
             &mut pass,
-            plan.hdr_format,
+            plan.over_format,
             &plan.effects,
             self.particles.card.as_ref(),
         );
         if let Some(picture) = broad {
             self.effects.draw_broad_over(
                 &mut pass,
-                plan.hdr_format,
+                plan.over_format,
                 &plan.effects,
                 self.particles.card.as_ref(),
                 picture,
@@ -2546,11 +2595,12 @@ impl Renderer {
         };
         self.precipitation
             .write(&self.gpu, precipitation, self.presentation_time, drop_view);
-        if view.motion.is_some() {
-            self.precipitation
-                .prepare_motion(&self.gpu.device, &mut self.layouts.shaders);
-        }
-        let mut pass = later_pass(
+        self.precipitation.prepare_target(
+            &self.gpu.device,
+            &mut self.layouts.shaders,
+            plan.over_format,
+        );
+        let mut pass = over_pass(
             encoder,
             "render-wgpu precipitation",
             view,
@@ -2558,10 +2608,11 @@ impl Renderer {
             hdr,
             None,
             self.finish.precipitation_writes(),
+            false,
         );
         self.bind_scene_depth(&mut pass, view);
         self.precipitation
-            .draw(&self.gpu.device, &mut pass, plan.hdr_format, precipitation);
+            .draw(&self.gpu.device, &mut pass, plan.over_format, precipitation);
         drop(pass);
         self.finish.resolve_precipitation(encoder);
     }
@@ -2869,7 +2920,6 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
-        powder: Option<usize>,
     ) {
         let (post, output) = (&plan.post, &plan.output);
         let finish = FinishPost {
@@ -2888,7 +2938,14 @@ impl Renderer {
                 ViewLayer::Viewmodel => 0.0,
             },
         };
-        let smoke = (self.powder.as_ref().zip(powder)).map(|(powder, view)| powder.seen(view));
+        // What the view's blended draws left, at the size they drew at.
+        let apart = plan
+            .over_format
+            .fog_apart
+            .then(|| crate::finish::DrawnApart {
+                size: plan.size,
+                scale: view.viewport.width as f32 / output.area.width.max(1) as f32,
+            });
         self.finish.encode(
             &self.gpu,
             encoder,
@@ -2896,9 +2953,7 @@ impl Renderer {
             output.viewport(),
             &self.frame_buffer,
             finish,
-            smoke
-                .as_ref()
-                .map(|smoke| [&smoke.picture, &smoke.distances]),
+            apart,
             plan.world,
         );
     }
@@ -3106,6 +3161,47 @@ fn later_pass<'e>(
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &attachments[..plan.attached],
+        depth_stencil_attachment: depth.map(|depth| depth_attachment(depth, wgpu::LoadOp::Load)),
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    view.viewport.set_on(&mut pass);
+    pass
+}
+
+/// Begin a pass of what blends over the view, `first` of them or a later one:
+/// beside the colour and the motion it leaves the finish what distance fog
+/// takes apart, where the view has that (`ColorTarget::fog_apart`).
+#[allow(clippy::too_many_arguments, reason = "one pass's description")]
+fn over_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &ViewPass<'_>,
+    plan: &ViewPlan<'_>,
+    hdr: &HdrViews,
+    depth: Option<&wgpu::TextureView>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    first: bool,
+) -> wgpu::RenderPass<'e> {
+    let Some([light, share]) = &hdr.apart else {
+        return later_pass(encoder, label, view, plan, hdr, depth, timestamp_writes);
+    };
+    let left = |view| {
+        let mut attachment = kept_color(view, None);
+        if first {
+            attachment.ops.load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        }
+        Some(attachment)
+    };
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[
+            Some(kept_color(&hdr.color, hdr.resolve.as_ref())),
+            (view.motion.as_ref()).map(crate::motion::MotionPass::kept),
+            left(light),
+            left(share),
+        ],
         depth_stencil_attachment: depth.map(|depth| depth_attachment(depth, wgpu::LoadOp::Load)),
         timestamp_writes,
         occlusion_query_set: None,

@@ -3565,7 +3565,9 @@ impl Renderer {
         encoder: wgpu::CommandEncoder,
     ) -> (u32, wgpu::CommandEncoder) {
         let output = (reconstruct.target.width, reconstruct.target.height);
-        let resolved = self.finish.target(&self.gpu, output.0, output.1, 1, true);
+        let resolved = self
+            .finish
+            .target(&self.gpu, (output.0, output.1, 1), true, false);
         let ran = match self.temporal.inputs() {
             Some(inputs) => self.upscale.reconstruct(
                 &self.gpu,

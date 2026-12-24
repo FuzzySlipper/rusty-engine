@@ -141,8 +141,9 @@ struct Pipelines {
 pub(crate) struct Powder {
     pipelines: Pipelines,
     layouts: Layouts,
-    /// The view's shader, without and with a motion target.
-    shaders: [wgpu::ShaderModule; 2],
+    /// The view's shader, without and with a motion target, then the same for a
+    /// view with distance fog (FOG_APART).
+    shaders: [wgpu::ShaderModule; 4],
     over: Vec<(ColorTarget, wgpu::RenderPipeline)>,
     params: wgpu::Buffer,
     viewport: wgpu::Buffer,
@@ -374,7 +375,13 @@ impl Powder {
         );
         let cells = standard(shaders.module(device, Entry::PowderCells, Features::default()));
         let view = standard(shaders.module(device, Entry::PowderView, Features::default()));
-        let moving = standard(shaders.module(device, Entry::PowderView, Features::MOTION));
+        let shown = [
+            Features::default(),
+            Features::MOTION,
+            Features::FOG_APART,
+            Features::FOG_APART | Features::MOTION,
+        ]
+        .map(|features| standard(shaders.module(device, Entry::PowderView, features)));
         let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
@@ -465,7 +472,7 @@ impl Powder {
                 over,
                 over_pipeline,
             },
-            shaders: [view, moving],
+            shaders: shown,
             over: Vec::new(),
             params: buffer(PARAMS_WORDS, wgpu::BufferUsages::UNIFORM),
             viewport: SeenSmoke::viewport(device),
@@ -713,7 +720,7 @@ impl Powder {
     }
 
     fn over_pipeline(&self, device: &wgpu::Device, format: ColorTarget) -> wgpu::RenderPipeline {
-        let shader = &self.shaders[usize::from(format.motion)];
+        let shader = &self.shaders[usize::from(format.motion) + 2 * usize::from(format.fog_apart)];
         let kind = usize::from(format.samples > 1);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu powder smoke over the world"),
@@ -731,13 +738,16 @@ impl Powder {
                 module: shader,
                 entry_point: Some(["fs_over", "fs_over_multisampled"][kind]),
                 compilation_options: Default::default(),
-                targets: &format.targets(
-                    wgpu::ColorTargetState {
-                        format: format.format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    },
-                    MotionWrite::BlendMarked,
+                targets: &crate::target::leaving_fog(
+                    format,
+                    format.targets(
+                        wgpu::ColorTargetState {
+                            format: format.format,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        },
+                        MotionWrite::BlendMarked,
+                    ),
                 ),
             }),
             multiview_mask: None,

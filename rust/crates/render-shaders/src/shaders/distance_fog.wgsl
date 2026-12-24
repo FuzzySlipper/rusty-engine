@@ -1,0 +1,109 @@
+#define_import_path rusty::distance_fog
+
+// The distance fog (`SetFog`, thinned with height and turned toward the haze
+// colour near the sun by the atmosphere). The finish pass lays it over the
+// finished picture (`finish_pass.wgsl`), so a fog colour equal to the
+// background's fades geometry into it exactly.
+//
+// The finish finds how far off a pixel is by the depth of the solid scene,
+// which says nothing of what blends over it. In a view with this fog, what
+// blends therefore leaves beside its colour, in targets of its own
+// (FOG_APART, render-wgpu `ColorTarget::fog_apart`), what the finish needs to fog the two
+// apart: `Apart`.
+
+#import rusty::view::{frame, world_equivalent}
+
+const FOG_LINEAR: u32 = 1u;
+const FOG_EXPONENTIAL: u32 = 2u;
+const FOG_EXPONENTIAL_SQUARED: u32 = 3u;
+
+// The fog's mean density along `ray` from the camera, relative to its
+// density at the base height: density falls by `e` every falloff height up,
+// so the ray's mean is (e0 - e1) / (Δy / falloff) of its ends' densities.
+fn height_density(ray: vec3<f32>) -> f32 {
+    let falloff = frame.atmosphere.y;
+    if falloff <= 0.0 {
+        return 1.0;
+    }
+    let start = min((frame.atmosphere.x - world_equivalent(frame.camera.xyz).y) / falloff, 80.0);
+    let climb = ray.y / falloff;
+    if abs(climb) < 1e-4 {
+        return exp(start - climb * 0.5);
+    }
+    return (exp(start) - exp(min(start - climb, 80.0))) / climb;
+}
+
+// The fog's colour along `ray`: toward the haze colour by how near the ray
+// looks to the sun.
+fn fog_color(ray: vec3<f32>) -> vec3<f32> {
+    let exponent = frame.atmosphere.z;
+    if exponent <= 0.0 || frame.sun.w <= 0.0 {
+        return frame.fog_color.rgb;
+    }
+    let toward_sun = max(dot(normalize(ray), frame.sun.xyz), 0.0);
+    return mix(frame.fog_color.rgb, frame.haze.rgb, pow(toward_sun, exponent));
+}
+
+// How much of what is seen along `ray` from the camera the fog leaves.
+fn visibility(ray: vec3<f32>) -> f32 {
+    // Thinner air above the base height reads as a shorter distance.
+    let distance = length(ray) * height_density(ray);
+    let fog = frame.modes.y;
+    if fog == FOG_LINEAR {
+        return clamp((frame.finish.z - distance) / (frame.finish.z - frame.finish.y), 0.0, 1.0);
+    } else if fog == FOG_EXPONENTIAL {
+        return exp(-frame.finish.w * distance);
+    } else if fog == FOG_EXPONENTIAL_SQUARED {
+        let optical = frame.finish.w * distance;
+        return exp(-optical * optical);
+    }
+    return 1.0;
+}
+
+// How much the fog hides of what stands at `position` in the target and its
+// depth. It begins where the volumetric fog ends, as the finish's does.
+fn hidden_at(position: vec3<f32>) -> f32 {
+    let uv = (position.xy - frame.viewport.xy) / frame.viewport.zw;
+    let world = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, position.z, 1.0);
+    return hidden_along(world.xyz / world.w - frame.camera.xyz);
+}
+
+fn hidden_along(ray: vec3<f32>) -> f32 {
+    let reach = length(ray);
+    let past = reach - frame.volumetric_fog.x;
+    if past <= 0.0 || reach <= 0.0 {
+        return 0.0;
+    }
+    return 1.0 - visibility(ray * (past / reach));
+}
+
+fn luminance(light: vec3<f32>) -> f32 {
+    return dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+#ifdef FOG_APART
+// What a blended draw leaves for the finish, each blended over what the draws
+// behind it left as its colour is over theirs: premultiplied, by its cover.
+struct Apart {
+    // rgb: the light it drew; a: how much it covers.
+    light: vec4<f32>,
+    // x: the share of its cover that the fog in front of it hides; y: that of
+    // its light, by luminance; a: how much it covers.
+    share: vec4<f32>,
+};
+
+// Of a premultiplied colour, `hidden` of it behind the fog.
+fn apart(color: vec4<f32>, hidden: f32) -> Apart {
+    return Apart(color, vec4<f32>(color.a * hidden, luminance(color.rgb) * hidden, 0.0, color.a));
+}
+
+// Of one blended by its alpha.
+fn apart_straight(color: vec4<f32>, hidden: f32) -> Apart {
+    return apart(vec4<f32>(color.rgb * color.a, color.a), hidden);
+}
+
+// Of one added to what is behind it, which covers nothing.
+fn apart_added(color: vec4<f32>, hidden: f32) -> Apart {
+    return apart(vec4<f32>(color.rgb, 0.0), hidden);
+}
+#endif

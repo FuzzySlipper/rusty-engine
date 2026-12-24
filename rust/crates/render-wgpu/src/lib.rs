@@ -1321,6 +1321,9 @@ impl Renderer {
             (backdrop, frame::ViewLayer::Backdrop.bit()),
         ];
         named.extend(submerged);
+        if self.tables.environment.fog.is_some() {
+            named.push((world.fog_apart(), frame::ViewLayer::World.bit()));
+        }
         if self
             .tables
             .environment
@@ -1429,7 +1432,10 @@ impl Renderer {
         let world = frame::ViewLayer::World;
         let ready = !self.names_targets
             || self.world_targets().into_iter().all(|(key, layers)| {
+                // Until what blends has its own, it draws as in no fog
+                // (`plan_view`).
                 !key.binds_rays()
+                    || key.fog_apart
                     || layers & world.bit() == 0
                     || self
                         .pipelines

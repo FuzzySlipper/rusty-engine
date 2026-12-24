@@ -266,14 +266,18 @@ impl Features {
     /// in their place (`rusty::view` `fog_grid`), as its frame has the marks
     /// in the fog's. Only with SOFT_GROUND, in a blended pass.
     pub const BLENDED_GROUND: Self = Self::bit(1 << 47);
+    /// The view has distance fog, which its finish lays: what blends leaves it
+    /// what it is fogged by, in targets of its own (`rusty::distance_fog`
+    /// `Apart`). A target's feature, as MOTION, on what blends.
+    pub const FOG_APART: Self = Self::bit(1 << 48);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
-    /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS and
-    /// BLENDED_GROUND.
+    /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS,
+    /// BLENDED_GROUND and FOG_APART.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 48] = [
+    const DEFS: [(Self, &'static str); 49] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -322,6 +326,7 @@ impl Features {
         (Self::SOFT_GROUND, "SOFT_GROUND"),
         (Self::BLENDED_GROUND, "BLENDED_GROUND"),
         (Self::GROUND_PATCH, "GROUND_PATCH"),
+        (Self::FOG_APART, "FOG_APART"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -689,7 +694,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 44] = [
+const MODULES: [(&str, &str); 45] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -781,6 +786,10 @@ const MODULES: [(&str, &str); 44] = [
     ),
     ("shaders/decals.wgsl", include_str!("shaders/decals.wgsl")),
     ("shaders/tonemap.wgsl", include_str!("shaders/tonemap.wgsl")),
+    (
+        "shaders/distance_fog.wgsl",
+        include_str!("shaders/distance_fog.wgsl"),
+    ),
     ("shaders/finish.wgsl", include_str!("shaders/finish.wgsl")),
     ("shaders/shade.wgsl", include_str!("shaders/shade.wgsl")),
     ("shaders/image.wgsl", include_str!("shaders/image.wgsl")),
@@ -1762,6 +1771,7 @@ mod tests {
         ] {
             compose_case(&mut shaders, Entry::World, features);
             compose_case(&mut shaders, Entry::World, features | Features::MOTION);
+            compose_case(&mut shaders, Entry::World, features | Features::FOG_APART);
             compose_case(
                 &mut shaders,
                 Entry::World,
@@ -1899,6 +1909,17 @@ mod tests {
             Entry::PowderView,
         ] {
             compose_case(&mut shaders, entry, Features::MOTION);
+        }
+        // What leaves the finish what it is fogged by, beside those or not.
+        for entry in [
+            Entry::Effects,
+            Entry::Precipitation,
+            Entry::PowderView,
+            Entry::Splats,
+            Entry::SplatLight,
+        ] {
+            compose_case(&mut shaders, entry, Features::FOG_APART);
+            compose_case(&mut shaders, entry, Features::FOG_APART | Features::MOTION);
         }
         // The sea draws as water beside each of a world target's others.
         for features in [
@@ -2180,6 +2201,8 @@ fn shade(surface: Surface) -> vec4<f32> {
                     targets.push(Features::RAY_SHADOWS | Features::RAY_TRACE);
                     targets.push(Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE);
                     targets.push(Features::SUBMERGED);
+                    targets.push(Features::FOG_APART);
+                    targets.push(Features::FOG_APART | Features::ONE_SAMPLE);
                 } else {
                     targets.push(Features::MOTION | Features::GUIDES);
                     targets.push(Features::MOTION | Features::GUIDES | Features::RAY_GI);

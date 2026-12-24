@@ -403,11 +403,13 @@ impl Drawn {
 
 impl Pipelines {
     /// Whether parts draw `features` in `pass` into this target: the
-    /// submerged layer takes blended parts alone, and no water. The offline
+    /// submerged layer takes blended parts alone, and no water, and the target
+    /// of what distance fog takes apart blended parts alone. The offline
     /// reference lights the surface a product shader is handed, which a
     /// voxel volume's own draw gives of all its faces.
     pub fn takes(&self, features: Features, pass: Pass) -> bool {
         (!self.target.submerged || (pass.blends() && !features.contains(Features::WATER)))
+            && (!self.target.fog_apart || pass.blends())
             && !(self.target.reference && features.is_material_cells())
     }
 
@@ -1681,6 +1683,10 @@ pub(crate) fn compiled(
     )
     .with(Features::REFERENCE, target.reference)
     .with(Features::SUBMERGED, target.submerged)
+    .with(
+        Features::FOG_APART,
+        target.fog_apart && drawn != Drawn::Faces,
+    )
     .with(Features::ONE_SAMPLE, reads_faces && target.samples == 1)
     .with(Features::REFLECTS_APART, apart)
 }
@@ -1799,7 +1805,7 @@ impl VariantLayouts {
                 .map(|format| Some(format.into()))
                 .to_vec()
         } else {
-            guided(
+            let targets = guided(
                 target.targets(
                     wgpu::ColorTargetState {
                         format: target.format,
@@ -1815,7 +1821,8 @@ impl VariantLayouts {
                     },
                 ),
                 opaque_guides,
-            )
+            );
+            crate::target::leaving_fog(target, targets)
         };
         if drawn == Drawn::Depth {
             for target in targets.iter_mut().flatten() {

@@ -44,7 +44,17 @@ pub(crate) struct ColorTarget {
     /// `ocean/submerged.rs`): blended draws alone, each writing where it
     /// stands beside its colour.
     pub submerged: bool,
+    /// What blends into a view with distance fog (`FOG_APART`): beside its
+    /// colour it leaves the finish its light, its cover and what the fog in
+    /// front of it hides of both, in two targets of their own.
+    pub fog_apart: bool,
 }
+
+/// Those two: the light and the cover, and what the fog hides of each.
+pub(crate) const FOG_APART_FORMATS: [wgpu::TextureFormat; 2] = [
+    wgpu::TextureFormat::Rgba16Float,
+    wgpu::TextureFormat::Rg16Float,
+];
 
 impl ColorTarget {
     /// A target of `format` at `samples`, without a motion target.
@@ -61,6 +71,7 @@ impl ColorTarget {
             screen_reflections: false,
             reference: false,
             submerged: false,
+            fog_apart: false,
         }
     }
 
@@ -86,6 +97,15 @@ impl ColorTarget {
         }
     }
 
+    /// This one for what blends over a view with distance fog.
+    pub fn fog_apart(self) -> Self {
+        Self {
+            guides: false,
+            fog_apart: true,
+            ..self
+        }
+    }
+
     /// Whether the world pipelines bind the ray scene, and what rays traced
     /// against it for the view, as group 4.
     pub fn binds_rays(self) -> bool {
@@ -103,7 +123,8 @@ impl ColorTarget {
     /// the motion target written as `motion` says, when there is one (or the
     /// submerged layer's surface, by what would write a motion), then
     /// the guide targets, unwritten (only the opaque world writes them,
-    /// `pipelines.rs`).
+    /// `pipelines.rs`), or the two of `fog_apart`, at a place of their own and
+    /// unwritten until [`leaving_fog`].
     pub fn targets(
         self,
         color: wgpu::ColorTargetState,
@@ -124,6 +145,16 @@ impl ColorTarget {
                 },
             }));
         }
+        if self.fog_apart {
+            targets.resize(2, None);
+            targets.extend(FOG_APART_FORMATS.map(|format| {
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::empty(),
+                })
+            }));
+        }
         if self.guides {
             targets.extend(crate::motion::GUIDE_FORMATS.map(|format| {
                 Some(wgpu::ColorTargetState {
@@ -135,6 +166,20 @@ impl ColorTarget {
         }
         targets
     }
+}
+
+/// `targets` of a draw that blends a colour over the world, which leaves the
+/// finish what it is fogged by where `format` asks (`fog_apart`).
+pub(crate) fn leaving_fog(
+    format: ColorTarget,
+    mut targets: Vec<Option<wgpu::ColorTargetState>>,
+) -> Vec<Option<wgpu::ColorTargetState>> {
+    if format.fog_apart {
+        for target in targets[2..].iter_mut().flatten() {
+            target.write_mask = wgpu::ColorWrites::ALL;
+        }
+    }
+    targets
 }
 
 /// What one render call draws into: the single-sample image every pass

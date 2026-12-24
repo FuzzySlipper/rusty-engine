@@ -572,7 +572,7 @@ fn blended_in_fog(
     harness: &mut Harness,
     kind: Option<Blends>,
     far: f32,
-    [walled, foggy]: [bool; 2],
+    (walled, fog): (bool, Option<RenderDiff>),
     samples: u32,
 ) -> [f32; 3] {
     harness.clear();
@@ -605,9 +605,8 @@ fn blended_in_fog(
         let place = transform([0.0; 3], 0.0, [1.0; 3]);
         ops.push(instance(30, None, "mesh/wall", place));
     }
-    if foggy {
-        ops.push(medium(DENSE));
-    }
+    let foggy = fog.is_some();
+    ops.extend(fog);
     let (white, identity) =
         harness
             .resources
@@ -750,7 +749,7 @@ fn blended_in_fog(
         // A billboard a metre off is large enough on the screen to draw into
         // the picture of broad ones (`effects/broad.rs`).
         let size = if visual == ParticleVisual::Cube {
-            0.02
+            0.08
         } else {
             1.0
         };
@@ -835,8 +834,10 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
         .chain([BillboardLayer::DepthTested, BillboardLayer::Occluded].map(Blends::Label));
     for (kind, samples) in kinds.flat_map(|kind| [(kind, 1), (kind, 4)]) {
         for far in [1.0, 3.0] {
-            let mut look =
-                |kind, place: [bool; 2]| blended_in_fog(&mut harness, kind, far, place, samples);
+            let mut look = |kind, [walled, foggy]: [bool; 2]| {
+                let place = (walled, foggy.then(|| medium(DENSE)));
+                blended_in_fog(&mut harness, kind, far, place, samples)
+            };
             let bare = look(Some(kind), [false, false]);
             let over_wall = look(Some(kind), [true, true]);
             let over_nothing = look(Some(kind), [false, true]);
@@ -859,6 +860,62 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
                     (nothing - expected).abs() < 0.03,
                     "{kind:?} {far} m off, {samples} samples: {over_nothing:?} and not {expected} in channel {channel}; bare {bare:?}, the fog {fog:?}"
                 );
+            }
+        }
+    }
+}
+
+/// The same of the distance fog, which the finish lays over the picture: what
+/// blends is behind the fog before it, over a wall that the fog hides and over
+/// a background that the fog leaves alone.
+#[test]
+fn what_blends_over_the_world_stands_in_the_distance_fog_at_its_own_distance() {
+    // Not the colour of anything in it.
+    const AIR: [f32; 3] = [0.1, 0.3, 0.5];
+    const THICK: f32 = 0.25;
+    let mut harness = Harness::new(options(VolumetricFogQuality::Off));
+    let kinds = [(true, false), (true, true), (false, false), (false, true)]
+        .map(|(additive, soft)| Blends::Particle { additive, soft })
+        .into_iter()
+        .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane])
+        .chain([false, true].map(|product| Blends::Cell { product }))
+        .chain([BillboardLayer::DepthTested, BillboardLayer::Occluded].map(Blends::Label));
+    for (kind, samples) in kinds.flat_map(|kind| [(kind, 1), (kind, 4)]) {
+        for far in [1.0, 3.0] {
+            let mut look = |kind, [walled, foggy]: [bool; 2]| {
+                let fog = foggy.then_some(RenderDiff::Environment(EnvironmentOp::SetFog {
+                    fog: Some(FogDescriptor::Exponential {
+                        color: AIR,
+                        density: THICK,
+                    }),
+                }));
+                blended_in_fog(&mut harness, kind, far, (walled, fog), samples)
+            };
+            let bare = look(Some(kind), [false, false]);
+            let over_wall = look(Some(kind), [true, true]);
+            let over_nothing = look(Some(kind), [false, true]);
+            let wall = look(None, [true, true]);
+            let through = (-THICK * far).exp();
+            // An added light has no fog of its own: the wall's stays, and over
+            // the background there is none.
+            let additive = matches!(kind, Blends::Particle { additive: true, .. });
+            for channel in 0..3 {
+                let own = bare[channel] * through;
+                let before = AIR[channel] * (1.0 - through);
+                let expected = if additive {
+                    [own + wall[channel], own]
+                } else {
+                    [own + before; 2]
+                };
+                for (seen, expected, place) in [
+                    (over_wall, expected[0], "a wall"),
+                    (over_nothing, expected[1], "nothing"),
+                ] {
+                    assert!(
+                        (seen[channel] - expected.min(1.0)).abs() < 0.015,
+                        "{kind:?} {far} m off over {place}, {samples} samples: {seen:?} and not {expected} in channel {channel}; bare {bare:?}, the wall {wall:?}"
+                    );
+                }
             }
         }
     }
@@ -893,7 +950,13 @@ fn a_label_deep_in_fog_shows_the_fog_and_one_on_top_shows_itself() {
         let look = |layer: Option<BillboardLayer>, foggy: bool| {
             let mut harness = Harness::new(options(VolumetricFogQuality::High));
             let kind = layer.map(Blends::Label);
-            blended_in_fog(&mut harness, kind, DEEP, [false, foggy], 1);
+            blended_in_fog(
+                &mut harness,
+                kind,
+                DEEP,
+                (false, foggy.then(|| medium(DENSE))),
+                1,
+            );
             harness.apply(toned.clone());
             let seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
             keep(&format!("{operator:?}-{layer:?}-{foggy}"), &seen);

@@ -1099,6 +1099,9 @@ pub(crate) struct Splats {
     /// composite, the depth and motion one, a pixel grid's, and a
     /// see-through pixel grid's.
     composites: HashMap<(ColorTarget, bool), [wgpu::RenderPipeline; 4]>,
+    /// `splats.wgsl` and `splat_light.wgsl` for composites into a view with
+    /// distance fog (FOG_APART), made when one first is.
+    fog_modules: [Option<wgpu::ShaderModule>; 2],
     /// The same: a lit run's colour composite, its pixel grid's and its
     /// see-through pixel grid's (`splat_light.wgsl`).
     lit_composites: HashMap<(ColorTarget, bool), [wgpu::RenderPipeline; 3]>,
@@ -1184,6 +1187,7 @@ impl Splats {
             viewport: crate::frame::PixelRect::whole(1, 1),
             before_sea: false,
             composites: HashMap::new(),
+            fog_modules: [None, None],
             lit_composites: HashMap::new(),
             history: HashMap::new(),
             run_generation: 0,
@@ -1773,14 +1777,35 @@ impl Splats {
     /// ([`SplatTarget::before_sea`]).
     pub fn prepare_target(
         &mut self,
-        device: &wgpu::Device,
+        (device, shaders): (&wgpu::Device, &mut crate::shaders::Shaders),
         format: ColorTarget,
         lit: bool,
         tested: bool,
     ) {
+        use render_shaders::{Entry, Features};
         let Some(pipelines) = &self.pipelines else {
             return;
         };
+        let apart = format.fog_apart;
+        if apart {
+            for (module, entry) in (self.fog_modules.iter_mut())
+                .zip([Entry::Splats, Entry::SplatLight])
+                .take(1 + usize::from(lit))
+            {
+                module.get_or_insert_with(|| {
+                    crate::pipelines::standard(shaders.module(device, entry, Features::FOG_APART))
+                });
+            }
+        }
+        let [module, light_module] = [&pipelines.module, &pipelines.light_module];
+        let [fog_module, fog_light_module] = &self.fog_modules;
+        let module_of = |own: &Option<wgpu::ShaderModule>, plain: &wgpu::ShaderModule| {
+            own.clone()
+                .filter(|_| apart)
+                .unwrap_or_else(|| plain.clone())
+        };
+        let shown = module_of(fog_module, module);
+        let shown_lit = module_of(fog_light_module, light_module);
         let motion = format.motion;
         let blended = wgpu::ColorTargetState {
             format: format.format,
@@ -1798,9 +1823,11 @@ impl Splats {
         // its colour, and no depth.
         let submerged = format.submerged;
         let smooth_depth = tested.then_some((crate::depth::NO_FARTHER, false));
-        let own = |entry: &'static str, submerged_entry: &'static str| {
+        let own = |entry: &'static str, submerged_entry: &'static str, fog_entry: &'static str| {
             if submerged {
                 submerged_entry
+            } else if apart {
+                fog_entry
             } else {
                 entry
             }
@@ -1824,7 +1851,7 @@ impl Splats {
                 device,
                 pipelines,
                 format,
-                ("render-wgpu splat composite", &pipelines.module),
+                ("render-wgpu splat composite", &shown),
                 own(
                     if tested {
                         pick("fs_composite_tested_reactive", "fs_composite_tested")
@@ -1832,6 +1859,7 @@ impl Splats {
                         pick("fs_composite_reactive", "fs_composite")
                     },
                     "fs_composite_submerged",
+                    "fs_composite_apart",
                 ),
                 smooth_depth,
                 blended.clone(),
@@ -1861,10 +1889,11 @@ impl Splats {
                 device,
                 pipelines,
                 format,
-                ("render-wgpu splat grid", &pipelines.module),
+                ("render-wgpu splat grid", &shown),
                 own(
                     pick("fs_composite_grid_motion", "fs_composite_grid"),
                     "fs_composite_grid_submerged",
+                    "fs_composite_grid_apart",
                 ),
                 Some((crate::depth::NO_FARTHER, !submerged)),
                 block.clone(),
@@ -1876,10 +1905,11 @@ impl Splats {
                 device,
                 pipelines,
                 format,
-                ("render-wgpu splat grid see-through", &pipelines.module),
+                ("render-wgpu splat grid see-through", &shown),
                 own(
                     pick("fs_composite_grid_motion", "fs_composite_grid"),
                     "fs_composite_grid_submerged",
+                    "fs_composite_grid_apart",
                 ),
                 Some((crate::depth::NO_FARTHER, false)),
                 blended.clone(),
@@ -1894,7 +1924,7 @@ impl Splats {
                     device,
                     pipelines,
                     format,
-                    ("render-wgpu splat lit composite", &pipelines.light_module),
+                    ("render-wgpu splat lit composite", &shown_lit),
                     own(
                         if tested {
                             pick(
@@ -1905,6 +1935,7 @@ impl Splats {
                             pick("fs_composite_lit_reactive", "fs_composite_lit")
                         },
                         "fs_composite_lit_submerged",
+                        "fs_composite_lit_apart",
                     ),
                     smooth_depth,
                     blended.clone(),
@@ -1914,10 +1945,11 @@ impl Splats {
                     device,
                     pipelines,
                     format,
-                    ("render-wgpu splat lit grid", &pipelines.light_module),
+                    ("render-wgpu splat lit grid", &shown_lit),
                     own(
                         pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
                         "fs_composite_grid_lit_submerged",
+                        "fs_composite_grid_lit_apart",
                     ),
                     Some((crate::depth::NO_FARTHER, !submerged)),
                     block.clone(),
@@ -1927,13 +1959,11 @@ impl Splats {
                     device,
                     pipelines,
                     format,
-                    (
-                        "render-wgpu splat lit grid see-through",
-                        &pipelines.light_module,
-                    ),
+                    ("render-wgpu splat lit grid see-through", &shown_lit),
                     own(
                         pick("fs_composite_grid_lit_motion", "fs_composite_grid_lit"),
                         "fs_composite_grid_lit_submerged",
+                        "fs_composite_grid_lit_apart",
                     ),
                     Some((crate::depth::NO_FARTHER, false)),
                     blended.clone(),
@@ -3352,6 +3382,12 @@ fn composite_pipeline(
     color: wgpu::ColorTargetState,
     motion_write: MotionWrite,
 ) -> wgpu::RenderPipeline {
+    let draws = !color.write_mask.is_empty();
+    let mut targets = format.targets(color, motion_write);
+    // One that writes the depth alone leaves the finish nothing.
+    if draws {
+        targets = crate::target::leaving_fog(format, targets);
+    }
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&pipelines.composite_pipeline_layout),
@@ -3379,7 +3415,7 @@ fn composite_pipeline(
             module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &format.targets(color, motion_write),
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,

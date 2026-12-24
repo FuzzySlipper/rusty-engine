@@ -668,6 +668,7 @@ impl Effects {
         let maker = Maker {
             shader,
             motion_shader: None,
+            fog_shaders: [None, None],
             submerged_shader: None,
             hard: pipeline_layout(
                 "render-wgpu particle",
@@ -1253,17 +1254,8 @@ impl Effects {
             self.formats[index].rigs.insert(state, pipeline);
             return;
         }
-        // The depth pass keeps the colour the pieces drew.
-        let keep = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
         let blend = if state.depth_write {
-            Some(wgpu::BlendState {
-                color: keep,
-                alpha: keep,
-            })
+            Some(DEPTH_ALONE)
         } else {
             (!opaque).then(|| rig_blend_state(state.blend))
         };
@@ -1786,6 +1778,19 @@ fn submerged_blend_state(state: wgpu::BlendState) -> wgpu::BlendState {
         ..state
     }
 }
+
+/// A pass that draws depth alone, which keeps the colour drawn before it.
+const DEPTH_ALONE: wgpu::BlendState = {
+    let keep = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: keep,
+        alpha: keep,
+    }
+};
 
 /// How a run of a rig's premultiplied pieces reaches the frame, by its slot
 /// blend mode; the frame's alpha keeps its coverage either way.
@@ -3020,19 +3025,20 @@ impl Renderer {
 
     /// Build this view pass's sprite and particle rows and make their
     /// pipelines and bindings ready. Runs before the pass is encoded.
-    /// `format` is the world's HDR target the view draws effects into,
+    /// `format` is the world's HDR target the view draws solid effects into,
+    /// `over` the same for what blends (`ColorTarget::fog_apart`),
     /// `finished` the finished image rigs placed in the viewport draw into
     /// after the finish, `sea` the one the view looks down on.
     pub(crate) fn prepare_effects(
         &mut self,
         view: &ViewPass<'_>,
-        format: ColorTarget,
+        [format, over]: [ColorTarget; 2],
         finished: ColorTarget,
         sea: Option<SeaOver>,
     ) -> EffectsPass {
         let mut pass = EffectsPass::default();
         let (device, shaders) = (&self.gpu.device, &mut self.layouts.shaders);
-        for format in [Some(format), sea.map(|sea| sea.layer)]
+        for format in [Some(format), Some(over), sea.map(|sea| sea.layer)]
             .into_iter()
             .flatten()
         {
@@ -3271,6 +3277,9 @@ impl Renderer {
                     && admitted.is_none()
                     && draw.lowest < sea.crest
             });
+            // As it is listed below: soft and late ones blend.
+            let blends = draw.state.soft || draw.late();
+            let own = if blends { over } else { format };
             match draw.rig.and_then(|key| self.effects.rigs.get(&key)) {
                 Some(rig) => {
                     let detail = rig.detail;
@@ -3279,7 +3288,7 @@ impl Renderer {
                     } else if admitted.is_some() {
                         (scratch, RigPlace::Scratch)
                     } else {
-                        (format, RigPlace::World)
+                        (own, RigPlace::World)
                     };
                     for run in rig.runs.clone() {
                         let state = rig_state(draw.state, run.blend, place);
@@ -3296,7 +3305,7 @@ impl Renderer {
                     }
                 }
                 None => {
-                    for format in std::iter::once(format).chain(submerged.map(|sea| sea.layer)) {
+                    for format in std::iter::once(own).chain(submerged.map(|sea| sea.layer)) {
                         self.effects
                             .ensure_sprite_pipeline(&self.gpu.device, format, draw.state);
                     }
@@ -3362,7 +3371,7 @@ impl Renderer {
         self.effects.row_scratch = rows;
         // Particles draw in world passes only.
         if takes_particles {
-            self.prepare_particles(view, format, sea, &mut pass);
+            self.prepare_particles(view, over, sea, &mut pass);
         }
         pass
     }

@@ -90,13 +90,22 @@ fn face_color(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> vec4<f32
     return hit_color(in, grid, kept_hit(grid, face, in.point, volume_direction(in.point, in.eye)));
 }
 
+#ifdef FOG_APART
+// What the distance fog hides of the face `hit_color` last shaded.
+var<private> face_hidden: f32;
+#endif
+
 fn hit_color(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit) -> vec4<f32> {
 #ifdef BLENDED_CELLS
     let color = world_color(meshed(in, grid, hit), !hit.back, false, false);
 #ifdef SUBMERGED
     return color;
 #else
-    return fogged(color, vec3<f32>(in.clip.xy, depth_of(in, vec4<f32>(hit.point, 1.0))));
+    let place = vec3<f32>(in.clip.xy, depth_of(in, vec4<f32>(hit.point, 1.0)));
+#ifdef FOG_APART
+    face_hidden = hidden_at(place);
+#endif
+    return fogged(color, place);
 #endif
 #else
     return world_color(meshed(in, grid, hit), !hit.back, false, true);
@@ -262,6 +271,9 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     }
 
     var colors: array<vec4<f32>, MOST_FACES>;
+#ifdef FOG_APART
+    var hidden_faces: array<f32, MOST_FACES>;
+#endif
     var remain = held;
     for (var turn = 0u; turn < 4u * MOST_FACES; turn++) {
         var next = vec2<u32>(0u);
@@ -285,6 +297,9 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
         let shaded = face_color(in, grid, own);
         for (var left = these; left != 0u; left &= left - 1u) {
             colors[countTrailingZeros(left)] = shaded;
+#ifdef FOG_APART
+            hidden_faces[countTrailingZeros(left)] = face_hidden;
+#endif
         }
     }
 
@@ -297,11 +312,17 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     var light = vec3<f32>(0.0);
     var covers = 0.0;
     var covered = 0u;
+#ifdef FOG_APART
+    var hidden = vec2<f32>(0.0);
+#endif
     for (var index = 0u; index < samples; index++) {
         var through = 1.0;
         for (var at = index * of_each; at < (index + 1u) * of_each && (held & (1u << at)) != 0u; at++) {
             let alpha = saturate(colors[at].a);
             light += colors[at].rgb * (through * alpha);
+#ifdef FOG_APART
+            hidden += vec2<f32>(1.0, luminance(colors[at].rgb)) * (through * alpha * hidden_faces[at]);
+#endif
             through *= 1.0 - alpha;
         }
         covers += 1.0 - through;
@@ -323,6 +344,11 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     let place = (row.model * vec4<f32>(nearest.xyz / row.emission.w, 1.0)).xyz;
     out.color = vec4<f32>(out.color.rgb * submerged_light(place - frame.camera.xyz), out.color.a);
     out.surface = submerged_surface(min(depth_of(in, nearest), DEPTH_NEAR), out.color.a);
+#endif
+#ifdef FOG_APART
+    let drawn = f32(countOneBits(covered));
+    out.fog_light = vec4<f32>(light / drawn, out.color.a);
+    out.fog_share = vec4<f32>(hidden / drawn, 0.0, out.color.a);
 #endif
     return out;
 }

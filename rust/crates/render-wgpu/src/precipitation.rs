@@ -31,8 +31,11 @@ pub(crate) struct DropView {
 pub(crate) struct Precipitation {
     shader: wgpu::ShaderModule,
     /// The same with MOTION, beside a motion target (`motion.rs`), made
-    /// when one first draws (`prepare_motion`).
+    /// when one first draws (`prepare_target`).
     motion_shader: Option<wgpu::ShaderModule>,
+    /// The same for a view with distance fog (FOG_APART), without MOTION and
+    /// with it.
+    fog_shaders: [Option<wgpu::ShaderModule>; 2],
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     /// Single-sample and multisampled depth: the pipeline layout.
@@ -86,6 +89,7 @@ impl Precipitation {
         Self {
             shader,
             motion_shader: None,
+            fog_shaders: [None, None],
             uniform,
             bind_group,
             layouts,
@@ -147,10 +151,23 @@ impl Precipitation {
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&values));
     }
 
-    /// Compile the variant drawing beside a motion target, before the first
-    /// pass that has one.
-    pub fn prepare_motion(&mut self, device: &wgpu::Device, shaders: &mut Shaders) {
-        if self.motion_shader.is_none() {
+    /// Compile the variant drawing into `format`, before the first pass that
+    /// does.
+    pub fn prepare_target(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &mut Shaders,
+        format: ColorTarget,
+    ) {
+        if format.fog_apart {
+            self.fog_shaders[usize::from(format.motion)].get_or_insert_with(|| {
+                standard(shaders.module(
+                    device,
+                    Entry::Precipitation,
+                    Features::FOG_APART.with(Features::MOTION, format.motion),
+                ))
+            });
+        } else if format.motion && self.motion_shader.is_none() {
             self.motion_shader = Some(standard(shaders.module(
                 device,
                 Entry::Precipitation,
@@ -189,10 +206,14 @@ impl Precipitation {
         additive: bool,
     ) -> wgpu::RenderPipeline {
         let multisampled = format.samples > 1;
-        let shader = match &self.motion_shader {
-            Some(shader) if format.motion => shader,
-            _ => &self.shader,
+        let own = if format.fog_apart {
+            &self.fog_shaders[usize::from(format.motion)]
+        } else if format.motion {
+            &self.motion_shader
+        } else {
+            &None
         };
+        let shader = own.as_ref().unwrap_or(&self.shader);
         let blend = if additive {
             wgpu::BlendState {
                 color: wgpu::BlendComponent {
@@ -230,13 +251,16 @@ impl Precipitation {
                 compilation_options: Default::default(),
                 // A drop's motion covers where it is at least half opaque,
                 // and every drop marks the reactive mask.
-                targets: &format.targets(
-                    wgpu::ColorTargetState {
-                        format: format.format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    },
-                    MotionWrite::BlendMarked,
+                targets: &crate::target::leaving_fog(
+                    format,
+                    format.targets(
+                        wgpu::ColorTargetState {
+                            format: format.format,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        },
+                        MotionWrite::BlendMarked,
+                    ),
                 ),
             }),
             multiview_mask: None,

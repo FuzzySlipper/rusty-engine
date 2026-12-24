@@ -58,6 +58,9 @@ struct HdrTarget {
     color: wgpu::TextureView,
     /// A multisampled colour's single-sample resolve.
     resolve: Option<wgpu::TextureView>,
+    /// What the draws that blend leave the finish of a view with distance fog
+    /// (`target.rs` `FOG_APART_FORMATS`), and the frame that last drew some.
+    apart: Option<([wgpu::TextureView; 2], u64)>,
     /// Bloom chains and sun shaft targets by viewport size, so each view
     /// treats its own viewport.
     bloom: Vec<Chain>,
@@ -78,6 +81,16 @@ impl HdrTarget {
 pub(crate) struct HdrViews {
     pub color: wgpu::TextureView,
     pub resolve: Option<wgpu::TextureView>,
+    /// What draws into `ColorTarget::fog_apart` draws into beside them.
+    pub apart: Option<[wgpu::TextureView; 2]>,
+}
+
+/// What a view's blended draws left the finish of its distance fog: the size
+/// and samples of the target they drew into, and how many of its pixels go to
+/// one of the image's, each way.
+pub(crate) struct DrawnApart {
+    pub size: (u32, u32, u32),
+    pub scale: f32,
 }
 
 /// The most a target of `format` holds: a float one keeps what the finish
@@ -115,9 +128,14 @@ pub(crate) struct Finish {
     multisampled_layout: wgpu::BindGroupLayout,
     single_pipeline: wgpu::PipelineLayout,
     multisampled_pipeline: wgpu::PipelineLayout,
+    /// Group 2 of the finish of a view whose blended draws left something
+    /// (`DrawnApart`), and the pipeline layouts with it, single-sample and
+    /// multisampled.
+    apart_layouts: [(wgpu::BindGroupLayout, wgpu::PipelineLayout); 2],
     params: wgpu::Buffer,
     bloom_sampler: wgpu::Sampler,
-    /// Finish pipelines by the image's format and the world's samples.
+    /// Finish pipelines by the image's format and the world's samples, and
+    /// whether its blended draws left something (`fog_apart`).
     pipelines: Vec<(ColorTarget, wgpu::RenderPipeline)>,
     /// Transparent viewport clears by HDR target samples, depth and motion
     /// (`clear_viewport`).
@@ -203,18 +221,6 @@ impl Finish {
                         wgpu::TextureSampleType::Float { filterable: true },
                         false,
                     ),
-                    // The view's powder smoke (`powder.rs`) and how far off
-                    // it stands.
-                    texture(
-                        11,
-                        wgpu::TextureSampleType::Float { filterable: true },
-                        false,
-                    ),
-                    texture(
-                        12,
-                        wgpu::TextureSampleType::Float { filterable: false },
-                        false,
-                    ),
                 ],
             })
         };
@@ -228,6 +234,34 @@ impl Finish {
         };
         let single_pipeline = pipeline_layout(&single_layout);
         let multisampled_pipeline = pipeline_layout(&multisampled_layout);
+        let apart_layouts = [false, true].map(|multisampled| {
+            let texture = |binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled,
+                },
+                count: None,
+            };
+            let first = 2 * u32::from(multisampled);
+            let group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("render-wgpu finish fogged apart"),
+                entries: &[texture(first), texture(first + 1)],
+            });
+            let own = if multisampled {
+                &multisampled_layout
+            } else {
+                &single_layout
+            };
+            let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("render-wgpu finish fogged apart"),
+                bind_group_layouts: &[Some(&frame_layout), Some(own), Some(&group)],
+                immediate_size: 0,
+            });
+            (group, pipeline)
+        });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-wgpu finish params"),
             size: PARAMS_BYTES,
@@ -241,6 +275,7 @@ impl Finish {
             multisampled_layout,
             single_pipeline,
             multisampled_pipeline,
+            apart_layouts,
             params,
             bloom_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("render-wgpu bloom"),
@@ -290,6 +325,8 @@ impl Finish {
         self.targets
             .retain(|target| frame - target.used <= TARGET_FRAMES_KEPT);
         for target in &mut self.targets {
+            target.apart =
+                (target.apart.take()).filter(|(_, drawn)| frame - drawn <= TARGET_FRAMES_KEPT);
             target
                 .bloom
                 .retain(|chain| frame - chain.used <= TARGET_FRAMES_KEPT);
@@ -315,14 +352,14 @@ impl Finish {
     }
 
     /// The HDR target for a view target of this size and sample count, made
-    /// if new; with `resolved`, its single-sample resolve too.
+    /// if new; with `resolved`, its single-sample resolve too, and with
+    /// `apart` what a view with distance fog has its blended draws leave.
     pub fn target(
         &mut self,
         gpu: &Gpu,
-        width: u32,
-        height: u32,
-        samples: u32,
+        (width, height, samples): (u32, u32, u32),
         resolved: bool,
+        apart: bool,
     ) -> HdrViews {
         let read_back = if self.read_back {
             wgpu::TextureUsages::COPY_SRC
@@ -356,6 +393,7 @@ impl Finish {
                     samples,
                     color: texture(samples),
                     resolve: None,
+                    apart: None,
                     bloom: Vec::new(),
                     shafts: Vec::new(),
                     luminance: None,
@@ -369,8 +407,34 @@ impl Finish {
         if resolved && samples > 1 && target.resolve.is_none() {
             target.resolve = Some(texture(1));
         }
+        if apart {
+            let made = target.apart.take().map_or_else(
+                || {
+                    crate::target::FOG_APART_FORMATS.map(|format| {
+                        gpu.device
+                            .create_texture(&wgpu::TextureDescriptor {
+                                label: Some("render-wgpu world fogged apart"),
+                                size: crate::target::extent(width, height),
+                                mip_level_count: 1,
+                                sample_count: samples,
+                                dimension: wgpu::TextureDimension::D2,
+                                format,
+                                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[],
+                            })
+                            .create_view(&Default::default())
+                    })
+                },
+                |(made, _)| made,
+            );
+            target.apart = Some((made, self.frame));
+        }
         HdrViews {
             color: target.color.clone(),
+            apart: (target.apart.as_ref())
+                .filter(|_| apart)
+                .map(|(made, _)| made.clone()),
             resolve: if resolved && samples > 1 {
                 target.resolve.clone()
             } else {
@@ -828,19 +892,30 @@ impl Finish {
         viewport: [u32; 4],
         frame: &wgpu::Buffer,
         post: FinishPost,
-        powder: Option<[&wgpu::TextureView; 2]>,
+        apart: Option<DrawnApart>,
         timed: bool,
     ) {
         // The pipeline draws the image single-sample, averaging every sample
         // of a multisampled world.
-        let key = ColorTarget::new(target.format, target.samples);
+        let left = apart.as_ref().and_then(|drawn| {
+            let (width, height, samples) = drawn.size;
+            let index = self.index(width, height, samples)?;
+            Some(self.targets[index].apart.as_ref()?.0.clone())
+        });
+        let key = ColorTarget {
+            fog_apart: left.is_some(),
+            ..ColorTarget::new(target.format, target.samples)
+        };
         let multisampled = key.samples > 1;
+        let apart_layouts = &self.apart_layouts[usize::from(multisampled)];
         if !self.pipelines.iter().any(|(format, _)| *format == key) {
             let pipeline = gpu
                 .device
                 .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("render-wgpu finish"),
-                    layout: Some(if multisampled {
+                    layout: Some(if key.fog_apart {
+                        &apart_layouts.1
+                    } else if multisampled {
                         &self.multisampled_pipeline
                     } else {
                         &self.single_pipeline
@@ -856,10 +931,11 @@ impl Finish {
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: &self.shader,
-                        entry_point: Some(if multisampled {
-                            "fs_finish_multisampled"
-                        } else {
-                            "fs_finish"
+                        entry_point: Some(match (key.fog_apart, multisampled) {
+                            (false, false) => "fs_finish",
+                            (false, true) => "fs_finish_multisampled",
+                            (true, false) => "fs_finish_apart",
+                            (true, true) => "fs_finish_apart_multisampled",
                         }),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -901,9 +977,9 @@ impl Finish {
             if bloom.is_some() { post.bloom } else { 0.0 },
             if post.auto_exposure { 1.0 } else { 0.0 },
             if shafts.is_some() { post.shafts } else { 0.0 },
-            if powder.is_some() { 1.0 } else { 0.0 },
-            if post.fog { 1.0 } else { 0.0 },
             0.0,
+            if post.fog { 1.0 } else { 0.0 },
+            apart.as_ref().map_or(0.0, |drawn| drawn.scale),
             0.0,
             post.analytic_start,
         ];
@@ -961,19 +1037,19 @@ impl Finish {
                         shafts.map_or(&self.post.black, ShaftTargets::top),
                     ),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 11,
-                    resource: wgpu::BindingResource::TextureView(
-                        powder.map_or(&self.post.black, |[picture, _]| picture),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 12,
-                    resource: wgpu::BindingResource::TextureView(
-                        powder.map_or(&self.post.black, |[_, distance]| distance),
-                    ),
-                },
             ],
+        });
+        let left = left.map(|[light, share]| {
+            let first = 2 * u32::from(multisampled);
+            let entry = |binding, view| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            };
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("render-wgpu finish fogged apart"),
+                layout: &apart_layouts.0,
+                entries: &[entry(first, &light), entry(first + 1, &share)],
+            })
         });
         let pipeline = &self
             .pipelines
@@ -1004,6 +1080,9 @@ impl Finish {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &frame_group, &[]);
         pass.set_bind_group(1, &group, &[]);
+        if let Some(left) = &left {
+            pass.set_bind_group(2, left, &[]);
+        }
         pass.draw(0..3, 0..1);
         drop(pass);
         if let Some(timer) = self.finish_timer.as_mut().filter(|_| timed) {

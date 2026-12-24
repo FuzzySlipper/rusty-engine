@@ -64,6 +64,9 @@
 #import rusty::submerged::{submerged_surface, submerged_light}
 #else
 #import rusty::fog_reach::fogged
+#ifdef FOG_APART
+#import rusty::distance_fog::{hidden_at, luminance}
+#endif
 #endif
 
 // The opaque world's depth, as a water material binds it
@@ -358,6 +361,11 @@ struct BlendedOut {
 #ifdef SUBMERGED
     @location(1) surface: vec4<f32>,
 #endif
+#ifdef FOG_APART
+    // For the finish (`rusty::distance_fog` `Apart`).
+    @location(2) fog_light: vec4<f32>,
+    @location(3) fog_share: vec4<f32>,
+#endif
 #ifndef ONE_SAMPLE
     @builtin(sample_mask) covers: u32,
 #endif
@@ -375,6 +383,11 @@ struct Blended {
     covers: f32,
     // Where the nearest is, in cells.
     nearest: vec4<f32>,
+#ifdef FOG_APART
+    // What the distance fog hides of that cover and of that light, each face's
+    // at its own distance (`rusty::distance_fog` `Apart`).
+    hidden: vec2<f32>,
+#endif
     // Whether what is at `behind` is the cell that stops the ray (`is_scene`).
     ends_there: bool,
 };
@@ -424,6 +437,10 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
         light = fogged(vec4<f32>(light, 1.0), vec3<f32>(in.clip.xy, depth_of(in, place))).rgb;
 #endif
         out.light += light * (through * alpha);
+#ifdef FOG_APART
+        out.hidden += vec2<f32>(1.0, luminance(light))
+            * (through * alpha * hidden_at(vec3<f32>(in.clip.xy, depth_of(in, place))));
+#endif
         through *= 1.0 - alpha;
         if through < NOTHING_THROUGH {
             break;
@@ -447,6 +464,9 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     var covers = 0.0;
     var covered = 0u;
     var nearest = vec4<f32>(0.0);
+#ifdef FOG_APART
+    var hidden = vec2<f32>(0.0);
+#endif
     for (var index = 0u; index < samples; index++) {
         follow_ray(in, index, samples);
         let faces = blended_faces(in, rays_across(box, blended_place(index, samples), in.eye), behind);
@@ -454,6 +474,9 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
         nearest = select(nearest, faces.nearest, covers == 0.0);
         light += faces.light;
         covers += faces.covers;
+#ifdef FOG_APART
+        hidden += faces.hidden;
+#endif
         covered |= u32(faces.covers > 0.0) << index;
     }
     if covers <= 0.0 {
@@ -470,6 +493,11 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #endif
 #ifdef SUBMERGED
     out.surface = submerged_surface(min(depth_of(in, nearest), DEPTH_NEAR), out.color.a);
+#endif
+#ifdef FOG_APART
+    let of_each = f32(countOneBits(covered));
+    out.fog_light = vec4<f32>(light / of_each, out.color.a);
+    out.fog_share = vec4<f32>(hidden / of_each, 0.0, out.color.a);
 #endif
     return out;
 }

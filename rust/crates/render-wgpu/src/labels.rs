@@ -13,8 +13,8 @@
 //!   anchor's depth is sampled in the vertex shader).
 //! - `AlwaysOnTop` labels draw after the viewmodel, over everything.
 //!
-//! `DepthTested` and `Occluded` labels are in the world: the view's volumetric
-//! fog hides them as it hides a sprite at their anchor. One that its layout
+//! `DepthTested` and `Occluded` labels are in the world: the view's
+//! volumetric and distance fog hide them as they hide a sprite at their anchor. One that its layout
 //! holds at the view's edge, for an anchor outside it, shows through, as an
 //! `AlwaysOnTop` one does.
 //!

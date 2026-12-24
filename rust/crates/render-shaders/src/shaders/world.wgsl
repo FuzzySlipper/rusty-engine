@@ -123,6 +123,9 @@
 #endif
 #import rusty::decals::decaled
 #import rusty::fog_reach::fogged
+#ifdef FOG_APART
+#import rusty::distance_fog::{apart_straight, hidden_at, luminance}
+#endif
 #ifdef SUBMERGED
 #import rusty::submerged::{submerged_surface, submerged_light}
 #endif
@@ -1485,6 +1488,11 @@ struct BlendedOut {
 #ifdef SUBMERGED
     @location(1) surface: vec4<f32>,
 #endif
+#ifdef FOG_APART
+    // For the finish (`rusty::distance_fog` `Apart`).
+    @location(2) fog_light: vec4<f32>,
+    @location(3) fog_share: vec4<f32>,
+#endif
 #ifdef VOLUME
 #ifndef ONE_SAMPLE
     @builtin(sample_mask) covers: u32,
@@ -1513,6 +1521,11 @@ fn fs_world(in: VsOut, @builtin(front_facing) front: bool) -> BlendedOut {
     out.surface = submerged_surface(in.clip.z, out.color.a);
 #else
     out.color = fogged(out.color, in.clip.xyz);
+#endif
+#ifdef FOG_APART
+    let fogged_apart = apart_straight(out.color, hidden_at(in.clip.xyz));
+    out.fog_light = fogged_apart.light;
+    out.fog_share = fogged_apart.share;
 #endif
     return out;
 }

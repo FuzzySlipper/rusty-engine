@@ -446,9 +446,15 @@ engine.CameraView.SetSunShafts(new(Intensity: 0.8f, Length: 0));
   clearer near and denser far. The colour is linear RGB; alpha is ignored.
   Fog blends after tone mapping, so a fog colour equal to the background
   colour fades distant geometry exactly into it. Over a sky panorama, pick a
-  colour that matches its horizon. Distance comes from the depth buffer: a
-  blended surface takes the fog of what is behind it, and over the background
-  it is not fogged.
+  colour that matches its horizon. Solid surfaces are fogged by the depth
+  buffer. What blends over them (water, glass, sprites, particles, splats,
+  smoke, rain, and world labels) is fogged at its own distance, and what shows
+  through it at that of what is behind. The background is not fogged, so over
+  it only the fog in front of the blended thing is drawn. An added light
+  (`Additive`) dims with distance and brings no fog. Debug lines take the fog
+  of what is behind them, and `AlwaysOnTop` labels none. This takes two
+  targets of the picture's size, 25 MB at 1920 × 1080 and 100 MB with 4x MSAA,
+  which only a view with this fog and something that blends has.
 - **Atmosphere** makes the fog read as air, and puts the sun in the sky.
   The sky's sun is the brightest enabled directional world light, unless
   `SkySunDirection` places it. All zero (`default(AtmosphereRequest)`)

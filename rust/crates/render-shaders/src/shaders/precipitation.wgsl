@@ -13,6 +13,9 @@
 #import rusty::view::{frame, projected, world_fade}
 #import rusty::lighting::open_sky_filtered
 #import rusty::fog_reach::{fogged, fogged_added}
+#ifdef FOG_APART
+#import rusty::distance_fog::{Apart, apart_straight, apart_added, hidden_at}
+#endif
 #ifdef MOTION
 #import rusty::types::REACTIVE_DROP
 #import rusty::motion::{previous_pixel, previous_time, marked_motion_output, target_pixel_of}
@@ -281,6 +284,17 @@ fn fogged_drop(in: DropOut, color: vec4<f32>) -> vec4<f32> {
     return fogged(color, in.clip.xyz);
 }
 
+#ifdef FOG_APART
+// The same of `color` for the finish.
+fn apart_drop(in: DropOut, color: vec4<f32>) -> Apart {
+    let hidden = hidden_at(in.clip.xyz);
+    if precipitation.params.x > 0.5 {
+        return apart_added(color, hidden);
+    }
+    return apart_straight(color, hidden);
+}
+#endif
+
 // Under cover (an ambient light's sky layer closed overhead) no drop falls.
 fn sheltered(in: DropOut) -> bool {
     return open_sky_filtered(in.world_position, vec3<f32>(0.0, 1.0, 0.0), 0) < 0.5;
@@ -291,6 +305,11 @@ struct DropColor {
 #ifdef MOTION
     // Blended over what lies behind by the drop's alpha.
     @location(1) motion: vec4<f32>,
+#endif
+#ifdef FOG_APART
+    // For the finish (`rusty::distance_fog` `Apart`).
+    @location(2) fog_light: vec4<f32>,
+    @location(3) fog_share: vec4<f32>,
 #endif
 };
 
@@ -310,6 +329,11 @@ fn fs_drop(in: DropOut) -> DropColor {
     }
     var out: DropColor;
     out.color = fogged_drop(in, color);
+#ifdef FOG_APART
+    let fogged_apart = apart_drop(in, out.color);
+    out.fog_light = fogged_apart.light;
+    out.fog_share = fogged_apart.share;
+#endif
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
 #endif
@@ -320,6 +344,11 @@ struct DropMultisampledOut {
     @location(0) color: vec4<f32>,
 #ifdef MOTION
     @location(1) motion: vec4<f32>,
+#endif
+#ifdef FOG_APART
+    // For the finish (`rusty::distance_fog` `Apart`).
+    @location(2) fog_light: vec4<f32>,
+    @location(3) fog_share: vec4<f32>,
 #endif
     @builtin(sample_mask) mask: u32,
 };
@@ -354,6 +383,11 @@ fn fs_drop_multisampled(in: DropOut) -> DropMultisampledOut {
     }
     var out: DropMultisampledOut;
     out.color = fogged_drop(in, color);
+#ifdef FOG_APART
+    let fogged_apart = apart_drop(in, out.color);
+    out.fog_light = fogged_apart.light;
+    out.fog_share = fogged_apart.share;
+#endif
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
 #endif

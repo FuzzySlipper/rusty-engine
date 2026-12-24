@@ -32,6 +32,9 @@
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #import rusty::submerged::{submerged_surface, submerged_light_at}
 #import rusty::fog_reach::fogged_premultiplied
+#ifdef FOG_APART
+#import rusty::distance_fog::{apart, hidden_at}
+#endif
 #import rusty::splat_layer::{layer, surface_layer, grid, block_sums, snapped, layer_opacity, layer_ndc}
 #import rusty::splat_common::{project, project_keys, project_values, draw_args, palettes, skin_of, surface_of, CULLED, ALPHA_MIN, rotation_matrix, half_float, blended_rows, blended_turn, moved, cull, octahedral, group_tint, color_set, keep, hidden}
 
@@ -892,3 +895,33 @@ fn fs_composite_grid_motion(in: CompositeVarying) -> MotionComposite {
         vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0),
     );
 }
+
+#ifdef FOG_APART
+// A run's composites in a view with distance fog, which leave the finish what it
+// fogs them by (`rusty::distance_fog` `Apart`). The depth is for a layer or a
+// block that tests it, and the mark for a view that draws motion.
+struct ApartComposite {
+    @builtin(frag_depth) depth: f32,
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+    @location(2) fog_light: vec4<f32>,
+    @location(3) fog_share: vec4<f32>,
+};
+
+fn apart_composite(color: vec4<f32>, position: vec4<f32>, depth: f32, mark: f32) -> ApartComposite {
+    let left = apart(color, hidden_at(vec3<f32>(position.xy, depth)));
+    return ApartComposite(depth, color, vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, mark), left.light, left.share);
+}
+
+@fragment
+fn fs_composite_apart(in: CompositeVarying) -> ApartComposite {
+    let color = fogged_composite(in.position);
+    return apart_composite(color, in.position, mean_depth(in.position), color.a);
+}
+
+@fragment
+fn fs_composite_grid_apart(in: CompositeVarying) -> ApartComposite {
+    let block = grid_block(in.position);
+    return apart_composite(shown_block(block, in.position), in.position, block.depth, 1.0);
+}
+#endif

@@ -17,6 +17,9 @@ pub(super) struct Maker {
     /// The same with SUBMERGED, for the sea's submerged layer, made when
     /// something first lies there.
     pub submerged_shader: Option<wgpu::ShaderModule>,
+    /// The same with FOG_APART, without MOTION and with it, for what blends
+    /// over a view with distance fog.
+    pub fog_shaders: [Option<wgpu::ShaderModule>; 2],
     /// Particle billboards' layouts: depth-tested, and soft by the samples of
     /// the world's depth.
     pub hard: wgpu::PipelineLayout,
@@ -95,6 +98,11 @@ impl Maker {
             |features| crate::pipelines::standard(shaders.module(device, Entry::Effects, features));
         if format.submerged {
             (self.submerged_shader).get_or_insert_with(|| module(Features::SUBMERGED));
+        }
+        if format.fog_apart {
+            self.fog_shaders[usize::from(format.motion)].get_or_insert_with(|| {
+                module(Features::FOG_APART.with(Features::MOTION, format.motion))
+            });
         }
         if format.motion {
             (self.motion_shader).get_or_insert_with(|| module(Features::MOTION));
@@ -254,11 +262,17 @@ impl Maker {
         motion: MotionWrite,
     ) -> wgpu::RenderPipeline {
         // Only a pipeline writing motion needs the shader that writes it.
-        let shader = match (&self.motion_shader, &self.submerged_shader) {
-            (_, Some(shader)) if format.submerged => shader,
-            (Some(shader), _) if format.motion && motion != MotionWrite::None => shader,
-            _ => &self.shader,
+        let moves = format.motion && motion != MotionWrite::None;
+        let shader = if format.submerged {
+            &self.submerged_shader
+        } else if format.fog_apart {
+            &self.fog_shaders[usize::from(moves)]
+        } else if moves {
+            &self.motion_shader
+        } else {
+            &None
         };
+        let shader = shader.as_ref().unwrap_or(&self.shader);
         // Into the submerged layer each writes where it stands, tests the
         // depth of the opaque scene, which the sea reads after it, and
         // leaves it as it is.
@@ -273,6 +287,22 @@ impl Maker {
         } else {
             (depth_stencil, blend, motion)
         };
+        let mut targets = format.targets(
+            wgpu::ColorTargetState {
+                format: format.format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            },
+            motion,
+        );
+        // A pass for depth alone (`DEPTH_ALONE`) leaves the finish nothing.
+        if blend != Some(DEPTH_ALONE) {
+            targets = crate::target::leaving_fog(format, targets);
+        }
+        // The broad ones' own picture is their light and cover.
+        if format.fog_apart && motion == MotionWrite::Gather {
+            targets[2] = None;
+        }
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -293,14 +323,7 @@ impl Maker {
                 module: shader,
                 entry_point: Some(fragment),
                 compilation_options: Default::default(),
-                targets: &format.targets(
-                    wgpu::ColorTargetState {
-                        format: format.format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    },
-                    motion,
-                ),
+                targets: &targets,
             }),
             multiview_mask: None,
             cache: None,
@@ -313,6 +336,7 @@ pub(crate) struct MadeParticles {
     format: ColorTarget,
     motion_shader: Option<wgpu::ShaderModule>,
     submerged_shader: Option<wgpu::ShaderModule>,
+    fog_shaders: [Option<wgpu::ShaderModule>; 2],
     pipelines: ParticlePipelines,
 }
 
@@ -351,6 +375,7 @@ impl Renderer {
                     format,
                     motion_shader: maker.motion_shader,
                     submerged_shader: maker.submerged_shader,
+                    fog_shaders: maker.fog_shaders,
                     pipelines,
                 };
                 Ok(crate::prepare::Prepared::Particles(Box::new(made)))
@@ -363,6 +388,9 @@ impl Renderer {
         let maker = &mut effects.maker;
         maker.motion_shader = maker.motion_shader.take().or(made.motion_shader);
         maker.submerged_shader = maker.submerged_shader.take().or(made.submerged_shader);
+        for (held, made) in maker.fog_shaders.iter_mut().zip(made.fog_shaders) {
+            *held = held.take().or(made);
+        }
         let index = effects.format_index(made.format);
         effects.formats[index].particles.keep(made.pipelines);
     }

@@ -7,6 +7,7 @@
 #import rusty::view::frame
 #import rusty::finish::finish_linear
 #import rusty::fog_reach::fog_along
+#import rusty::distance_fog::{fog_color, hidden_along}
 
 struct LabelInstance {
     // Left, top, right, bottom in NDC.
@@ -122,13 +123,30 @@ fn coverage(in: LabelVarying, depth_tested: bool) -> f32 {
 }
 
 // A label's colour, of the finished picture, behind the fog in front of its
-// anchor. What the fog hides of it shows the fog, finished as the picture's
-// own light was.
+// anchor.
 fn fogged_label(color: vec3<f32>, in: LabelVarying) -> vec3<f32> {
-    if in.fog.x <= 0.0 || frame.volumetric_fog.x <= 0.0 {
+    if in.fog.x <= 0.0 {
         return color;
     }
-    let fog = fog_along((in.position.xy - in.area.xy) / in.area.zw, in.fog.x, 0.0);
+    let uv = (in.position.xy - in.area.xy) / in.area.zw;
+    let near = volumetric_label(color, in, uv);
+    if frame.modes.y == 0u {
+        return near;
+    }
+    // The distance fog lies over the finished picture, and over the volumetric
+    // fog, past which it begins.
+    let ahead = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, in.position.z, 1.0);
+    let ray = ahead.xyz / ahead.w - frame.camera.xyz;
+    return mix(near, fog_color(ray), hidden_along(ray));
+}
+
+// What the volumetric fog hides of it shows that fog, finished as the picture's
+// own light was.
+fn volumetric_label(color: vec3<f32>, in: LabelVarying, uv: vec2<f32>) -> vec3<f32> {
+    if frame.volumetric_fog.x <= 0.0 {
+        return color;
+    }
+    let fog = fog_along(uv, in.fog.x, 0.0);
     let hidden = 1.0 - fog.a;
     if hidden <= 1e-4 {
         return color;

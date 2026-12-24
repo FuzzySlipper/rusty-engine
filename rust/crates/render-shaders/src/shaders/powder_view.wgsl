@@ -9,6 +9,9 @@
 #import rusty::lighting::{light_reaching, sky_reaching, probe_light}
 #import rusty::depth::depth_empty
 #import rusty::fog_reach::fogged_premultiplied_at
+#ifdef FOG_APART
+#import rusty::distance_fog::{apart, hidden_along}
+#endif
 #import rusty::powder::{powder, LEVELS, CELLS, BRICK, BRICKS, BOX_BRICKS, box_of, box_place, cells, smoke_toward, smooth_sampler, texel}
 #ifdef MOTION
 #import rusty::motion::{previous_pixel, marked_motion_output}
@@ -348,6 +351,11 @@ struct Over {
 #ifdef MOTION
     @location(1) motion: vec4<f32>,
 #endif
+#ifdef FOG_APART
+    // For the finish (`rusty::distance_fog` `Apart`).
+    @location(2) fog_light: vec4<f32>,
+    @location(3) fog_share: vec4<f32>,
+#endif
 };
 
 fn over(position: vec4<f32>, depth: f32) -> Over {
@@ -378,7 +386,13 @@ fn over(position: vec4<f32>, depth: f32) -> Over {
     }
     var out: Over;
     // Its shade alone lies on the world.
-    out.color = fogged_premultiplied_at(color, position.xy, min(stands / weights, own));
+    let off = min(stands / weights, own);
+    out.color = fogged_premultiplied_at(color, position.xy, off);
+#ifdef FOG_APART
+    let fogged_apart = apart(out.color, hidden_along(normalize(world_at(share, 0.001) - frame.camera.xyz) * off));
+    out.fog_light = fogged_apart.light;
+    out.fog_share = fogged_apart.share;
+#endif
 #ifdef MOTION
     let way = normalize(world_at(share, 0.001) - frame.camera.xyz);
     let p = frame.camera.xyz + way * stands / weights;
