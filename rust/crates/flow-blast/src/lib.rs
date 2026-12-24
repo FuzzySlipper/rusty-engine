@@ -1,0 +1,894 @@
+//! Blasts: the air of a voxel place, solved as a gas for the tenths of a second
+//! that one lasts.
+//!
+//! # Model
+//!
+//! A charge is a ball of air with its energy put in. What it does then is what
+//! air does (Euler's equations): a front runs out from it, comes back from
+//! walls, turns corners and goes through doors, weaker as it spreads; a shut
+//! room stays under pressure until something lets it out.
+//!
+//! - **Cells** are the pockets of [`voxel_pockets`], a few fine voxels wide, so
+//!   a wall a voxel thick parts two rooms wherever it runs, and a hole is as
+//!   wide as its voxels. What crosses an opening is found from the airs on both
+//!   sides ([`gas`]), sloped across their cells, by the waves between them.
+//! - **Walls** throw back what runs against them, and give way by what presses
+//!   on them from the front less from behind ([`walls`]): a wall bends as its
+//!   weight on a spring that stands the material's pressure, so a long push
+//!   needs that much, and a short one as much more as it is shorter. The voxels
+//!   that go are open to the air at once.
+//! - Only the cells it has come to are kept, and only those that stir are
+//!   stepped. Air that stays under pressure cools and goes back to rest.
+//!
+//! What one cell loses the next gains: mass and energy are kept but for what
+//! leaves the place's edge and what cools.
+//!
+//! Places are in fine voxels from the place's lowest corner, y up; the rest is
+//! in metres, seconds, kilograms and pascals.
+
+#![forbid(unsafe_code)]
+
+mod gas;
+mod lanes;
+mod net;
+mod readings;
+#[cfg(test)]
+mod tests;
+mod walls;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+use gas::{cross, Gas, Rows, GAMMA, OUTSIDE};
+use lanes::LANES;
+use net::{side, Link, Net, BEYOND};
+pub use readings::{Crossed, Reading, Readings};
+use voxel_pockets::{Node, Pockets, Voxels, AIR};
+use walls::Stands;
+
+/// Joules in a kilogram of TNT.
+pub const TNT: f64 = 4.2e6;
+
+/// The share of the longest step that is still stable which one takes.
+const COURANT: f64 = 0.8;
+/// Steps from one look at what has come to rest to the next.
+const LOOKS: u32 = 16;
+/// What wakes a cell beside a waking one: pascals off its own, and metres a
+/// second through the opening.
+const WAKES: [f32; 2] = [200.0, 0.5];
+/// Cells that stir before it takes more than that to wake others, and how many
+/// more double it: on open ground a front is let go of where it is weak, and in
+/// a house or a tunnel it runs to the end.
+const MANY: usize = 6_000;
+const DULLS: f32 = 1_500.0;
+/// What a cell may do between two looks and be at rest.
+const RESTS: [f32; 2] = [50.0, 1.0];
+/// The part of a sound that a wall takes in as it throws it back.
+const TAKES: f32 = 0.1;
+/// The part of its speed that air loses in a second to eddies within a cell.
+const EDDIES: f64 = 3.0;
+/// The pressure over the outside's that counts as the front's coming, Pa, and
+/// the seconds without any after which another one does.
+const COMES: f32 = 300.0;
+const APART: f32 = 0.25;
+/// The seconds that a front takes to rise to its full pressure at most, cells
+/// being as wide as they are. It came as it was half of that.
+const RISES: f32 = 0.008;
+/// How many times hotter than outside air glows.
+const GLOWS: f32 = 1.8;
+/// The pressure left in shut rooms that is not worth keeping, Pa, and the
+/// seconds that what was felt is kept for after all is at rest.
+const LEFT: f32 = 50.0;
+const REMEMBERS: f64 = 3.0;
+/// The highest pressure a charge starts with, Pa: a large one starts wider.
+const FIERCEST: f64 = 2.0e7;
+/// Bytes of a cell that is kept, with its links.
+const NEARLY: usize = 600;
+/// Seconds between two times that walls are taken out.
+const OPENS: f64 = 0.001;
+
+/// What a material stands, for a wall of it one voxel thick. Twice as thick
+/// stands four times as much.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Holds {
+    /// Pascals more from one side than from the other. Infinite never breaks.
+    pub pressure: f32,
+    /// Kilograms a square metre.
+    pub weight: f32,
+}
+
+impl Holds {
+    pub const ALWAYS: Self = Self {
+        pressure: f32::INFINITY,
+        weight: 0.0,
+    };
+
+    fn breaks(&self) -> bool {
+        self.pressure.is_finite()
+    }
+}
+
+/// What a kind of voxel does as it is pressed on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Way {
+    Stays,
+    Breaks(Holds),
+    /// All of its voxels are one piece.
+    Goes,
+}
+
+impl Way {
+    fn holds(&self) -> Option<Holds> {
+        match self {
+            Self::Breaks(holds) => Some(*holds),
+            _ => None,
+        }
+    }
+}
+
+/// A solid that is one piece, a door or a shutter: it holds where it is until
+/// all that presses on it is more than it stands, and goes as a whole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    /// Which way its broad side looks, a metre long, and its square metres.
+    pub normal: [f64; 3],
+    pub area: f64,
+    /// As it is, however many voxels thick.
+    pub holds: Holds,
+}
+
+/// A piece that gave way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Burst {
+    pub kind: u8,
+    pub speed: [f32; 3],
+    pub at: f64,
+}
+
+/// A voxel that gave way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Broken {
+    pub voxel: [usize; 3],
+    pub kind: u8,
+    /// How it leaves, m/s.
+    pub speed: [f32; 3],
+    /// When, by [`Blast::now`].
+    pub at: f64,
+}
+
+/// What a blast has done in one spot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Felt {
+    /// When its front came, by [`Blast::now`]; infinite if it did not.
+    pub came: f32,
+    /// The way it was going then, a metre long.
+    pub way: [f32; 3],
+    /// The highest pressure over the outside's since, Pa, and the push of all
+    /// of it, Pa·s.
+    pub peak: f32,
+    pub push: f32,
+    /// The fastest its air went since, m/s.
+    pub gust: f32,
+    /// When it was first and last under pressure, and how much as it came.
+    first: f32,
+    last: f32,
+    half: f32,
+    /// The push a cubic metre there has ever had from the pressure about it,
+    /// N·s, and a square metre from the wind, before what its shape makes of
+    /// it.
+    pub heave: [f64; 3],
+    pub wind: [f64; 3],
+    /// The push a square metre of solid there has ever had, less what it was
+    /// drawn by, N·s.
+    pub pressed: f64,
+}
+
+impl Felt {
+    pub const NOTHING: Self = Self {
+        came: f32::INFINITY,
+        way: [0.0; 3],
+        peak: 0.0,
+        push: 0.0,
+        gust: 0.0,
+        first: 0.0,
+        last: f32::NEG_INFINITY,
+        half: 0.0,
+        heave: [0.0; 3],
+        wind: [0.0; 3],
+        pressed: 0.0,
+    };
+
+    fn feel(&mut self, gas: &Gas, now: f32, dt: f32) {
+        let over = gas.over();
+        let [x, y, z] = gas.speed;
+        let speed = (x * x + y * y + z * z).sqrt();
+        if over > COMES {
+            if now - self.last > APART {
+                (self.first, self.came) = (now, now);
+                (self.peak, self.push, self.gust) = (0.0, 0.0, 0.0);
+                self.half = over;
+            }
+            self.last = now;
+            if now - self.first < RISES && over > self.peak {
+                if over > 2.0 * self.half {
+                    (self.came, self.half) = (now, over);
+                }
+                self.way = gas.speed.map(|along| along / speed.max(1.0e-9));
+            }
+            self.peak = self.peak.max(over);
+        }
+        self.push += over.max(0.0) * dt;
+        self.gust = self.gust.max(speed);
+        self.pressed += f64::from(over * dt);
+        let wind = f64::from(0.5 * gas.density * speed * dt);
+        for (sum, along) in self.wind.iter_mut().zip(gas.speed) {
+            *sum += wind * f64::from(along);
+        }
+    }
+}
+
+/// Joules and kilograms, since the blast began.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Account {
+    /// What charges put in.
+    pub joules: f64,
+    pub mass: f64,
+    /// What went out past the place's edge, or came to rest in still air, more
+    /// than came in.
+    pub joules_left: f64,
+    pub mass_left: f64,
+    /// What cooled.
+    pub joules_cooled: f64,
+}
+
+/// The air of a place while blasts run through it.
+#[derive(Debug, Clone)]
+pub struct Blast {
+    voxels: Voxels,
+    pockets: Arc<Pockets>,
+    ways: Vec<Way>,
+    /// The kinds that are one piece each.
+    pieces: BTreeMap<u8, Stands>,
+    net: Net,
+    awake: Vec<u32>,
+    /// Which cells the front came to in a step.
+    roused: Vec<u32>,
+    /// Walls that gave way and are still in the air's way: their first voxel,
+    /// the side of the air it was on, how many go and how fast.
+    gave: Vec<([usize; 3], usize, usize, f64)>,
+    /// Pieces that did, and how fast they go.
+    goes: Vec<(u8, [f32; 3])>,
+    broken: Vec<Broken>,
+    burst: Vec<Burst>,
+    account: Account,
+    now: f64,
+    /// Seconds of its step that a cell would at most stand, inverted.
+    rate: f64,
+    steps: u32,
+    looked: f64,
+    glowed: f64,
+    opened: f64,
+    rested: f64,
+    /// The seconds in which pressure that is shut in goes down to a third.
+    cools: f64,
+}
+
+impl Blast {
+    /// The still air of `voxels`, which are `edge` metres wide, in cells of
+    /// `side` voxels: some 0.5 m for a charge of a kilogram.
+    pub fn new(voxels: Voxels, side: usize, edge: f64) -> Self {
+        Self {
+            pockets: Arc::new(Pockets::read(&voxels, side)),
+            voxels,
+            ways: vec![Way::Stays; 256],
+            pieces: BTreeMap::new(),
+            net: Net::new(edge),
+            awake: Vec::new(),
+            roused: Vec::new(),
+            gave: Vec::new(),
+            goes: Vec::new(),
+            broken: Vec::new(),
+            burst: Vec::new(),
+            account: Account::default(),
+            now: 0.0,
+            rate: 0.0,
+            steps: 0,
+            looked: 0.0,
+            glowed: 0.0,
+            opened: 0.0,
+            rested: 0.0,
+            cools: 2.0,
+        }
+    }
+
+    /// Says what a kind of voxel stands, for walls the blast comes to from now.
+    pub fn set_holds(&mut self, kind: u8, holds: Holds) {
+        self.ways[usize::from(kind)] = match holds.breaks() {
+            true => Way::Breaks(holds),
+            false => Way::Stays,
+        };
+    }
+
+    /// Says that all voxels of a kind are one piece, or are none.
+    pub fn set_piece(&mut self, kind: u8, piece: Option<Piece>) {
+        self.ways[usize::from(kind)] = Way::Stays;
+        match piece {
+            Some(piece) => {
+                self.ways[usize::from(kind)] = Way::Goes;
+                (self.pieces.entry(kind))
+                    .and_modify(|stands| stands.piece = piece)
+                    .or_insert(Stands::new(piece));
+            }
+            None => {
+                self.pieces.remove(&kind);
+            }
+        }
+    }
+
+    pub fn voxels(&self) -> &Voxels {
+        &self.voxels
+    }
+
+    pub fn pockets(&self) -> &Pockets {
+        &self.pockets
+    }
+
+    /// Simulated seconds since the place was read.
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    pub fn account(&self) -> Account {
+        self.account
+    }
+
+    /// Whether nothing stirs and no room is under pressure.
+    pub fn rests(&self) -> bool {
+        self.awake.is_empty() && self.net.airs.len() == 1
+    }
+
+    /// Cells that stir, and that are kept.
+    pub fn cells(&self) -> [usize; 2] {
+        [self.awake.len(), self.net.slots().count()]
+    }
+
+    /// The bytes of the place's voxels and what is known of them, and about
+    /// those of the cells kept.
+    pub fn bytes(&self) -> usize {
+        self.voxels.materials().len() + self.pockets.bytes() + self.net.airs.len() * NEARLY
+    }
+
+    /// Steps taken so far.
+    pub fn steps(&self) -> u32 {
+        self.steps
+    }
+
+    /// The voxels that broke since this was last asked.
+    pub fn take_broken(&mut self) -> Vec<Broken> {
+        std::mem::take(&mut self.broken)
+    }
+
+    /// The pieces that gave way since this was last asked.
+    pub fn take_burst(&mut self) -> Vec<Burst> {
+        std::mem::take(&mut self.burst)
+    }
+
+    /// Metres along the side of its cells.
+    pub fn cell(&self) -> f64 {
+        self.net.edge * self.pockets.side() as f64
+    }
+
+    /// Sets off a charge of so many joules in the air at a place, in fine
+    /// voxels. Says whether there was any air.
+    pub fn charge(&mut self, at: [f64; 3], joules: f64) -> bool {
+        let size = self.voxels.size();
+        let voxel = [0, 1, 2].map(|k| (at[k].max(0.0) as usize).min(size[k] - 1));
+        let Some(first) = self.pockets.pocket_at(voxel) else {
+            return false;
+        };
+        if self.rests() {
+            (self.now, self.looked, self.glowed) = (0.0, 0.0, 0.0);
+            (self.opened, self.rested) = (0.0, 0.0);
+        }
+        let room = (GAMMA - 1.0) * joules / FIERCEST;
+        let least = 1.3 * self.pockets.side() as f64;
+        let reach = (0.75 / std::f64::consts::PI * room).cbrt() / self.net.edge;
+        let reach = reach.max(least);
+        // The air about it that it is open to.
+        let (mut ball, mut next) = (vec![first], 0);
+        while next < ball.len() {
+            let node = ball[next];
+            next += 1;
+            for opening in self.pockets.openings_of(node.cell) {
+                let other = match [opening.low, opening.high] {
+                    [Some(low), Some(high)] if low == node => high,
+                    [Some(low), Some(high)] if high == node => low,
+                    _ => continue,
+                };
+                let middle = self.pockets.pockets(other.cell)[usize::from(other.index)].middle;
+                let off = [0, 1, 2].map(|k| f64::from(middle[k]) - at[k]);
+                let near = off.iter().map(|along| along * along).sum::<f64>() < reach * reach;
+                if near && !ball.contains(&other) {
+                    ball.push(other);
+                }
+            }
+        }
+        let slots: Vec<u32> = (ball.iter())
+            .map(|node| self.net.slot_for(&self.pockets, *node))
+            .collect();
+        for &slot in &slots {
+            self.rouse(slot);
+        }
+        let rooms = |net: &Net| -> f64 { slots.iter().map(|s| net.airs[*s as usize].room).sum() };
+        let all = rooms(&self.net);
+        for &slot in &slots {
+            let air = &mut self.net.airs[slot as usize];
+            air.amounts[0] += joules / TNT / all;
+            air.amounts[4] += joules / all;
+            self.net.gas[slot as usize] = Gas::of(&air.amounts);
+        }
+        if self.awake.len() == slots.len() {
+            self.glowed = self.now;
+        }
+        self.account.joules += joules;
+        self.account.mass += joules / TNT;
+        self.pace();
+        true
+    }
+
+    /// Wakes a cell, with all it opens to and its walls.
+    fn rouse(&mut self, slot: u32) {
+        let air = &mut self.net.airs[slot as usize];
+        if std::mem::replace(&mut air.awake, true) {
+            return;
+        }
+        self.net.stale = true;
+        self.awake.push(slot);
+        self.net.wire(&self.pockets, &self.voxels, &self.ways, slot);
+    }
+
+    /// Finds how long a step may be.
+    fn pace(&mut self) {
+        let rates = self.awake.iter().map(|slot| rate(&self.net, *slot));
+        self.rate = rates.fold(0.0, f64::max);
+    }
+
+    /// Runs the air on.
+    pub fn run(&mut self, seconds: f64) {
+        let until = self.now + seconds;
+        while !self.awake.is_empty() && until - self.now > 1.0e-9 {
+            let left = until - self.now;
+            let steps = (left * self.rate / COURANT).ceil().max(1.0);
+            self.step(left / steps);
+        }
+        self.now = until;
+        if self.net.airs.len() > 1 && self.awake.is_empty() {
+            self.cool();
+            let pressed =
+                (self.net.slots()).any(|slot| self.net.gas[slot as usize].over().abs() > LEFT);
+            if pressed {
+                self.rested = self.now;
+            } else if self.now - self.rested > REMEMBERS {
+                self.net = Net::new(self.net.edge);
+            }
+        }
+    }
+
+    fn step(&mut self, dt: f64) {
+        self.now += dt;
+        self.steps = self.steps.wrapping_add(1);
+        self.flow(dt);
+        for slot in std::mem::take(&mut self.roused) {
+            self.rouse(slot);
+        }
+        self.gain(dt);
+        if !(self.gave.is_empty() && self.goes.is_empty()) && self.now - self.opened >= OPENS {
+            self.opened = self.now;
+            self.give_way();
+        }
+        if self.steps.is_multiple_of(LOOKS) {
+            self.look();
+        }
+    }
+
+    /// Lets the air cross between cells.
+    fn flow(&mut self, dt: f64) {
+        if self.net.stale {
+            self.net.span();
+        }
+        let run = (dt / self.cell()) as f32;
+        let more = self.awake.len().saturating_sub(MANY) as f32;
+        let wakes = WAKES[0] * (more / DULLS).exp2();
+        let dt = dt as f32;
+        let mut rows = Rows::default();
+        let Net {
+            gas,
+            gains,
+            links,
+            spans,
+            ..
+        } = &mut self.net;
+        for (axis, spans) in spans.iter().enumerate() {
+            for spans in spans.chunks(LANES) {
+                for (lane, span) in spans.iter().enumerate() {
+                    let mut before = OUTSIDE;
+                    let row = span.row.map(|slot| &gas[slot as usize]);
+                    let [_, low, high, _] = span.row;
+                    let edge = low == BEYOND || high == BEYOND;
+                    match links[span.link as usize] {
+                        Some(Link {
+                            mouth: Some(speed), ..
+                        }) if edge => {
+                            before.speed[axis] = speed;
+                            let row = if low == BEYOND {
+                                [&before, &before, row[2], row[3]]
+                            } else {
+                                [row[0], row[1], &before, &before]
+                            };
+                            rows.put(lane, axis, row);
+                        }
+                        _ => rows.put(lane, axis, row),
+                    }
+                }
+                let out = cross(&rows, run);
+                for (lane, span) in spans.iter().enumerate() {
+                    let much = span.area * dt;
+                    let [x, y, z] = out.push(lane, axis);
+                    let over = out.over.0[lane];
+                    let mut crossed =
+                        [out.mass.0[lane], x, y, z, out.energy.0[lane], 0.0, 0.0, 0.0];
+                    crossed[5 + axis] = over;
+                    let crossed = crossed.map(|amount| amount * much);
+                    let [_, mut low, mut high, _] = span.row;
+                    let speed = out.speed.0[lane];
+                    if let Some(stirs) = span.half {
+                        // Air at rest is woken, or takes in what is too weak.
+                        let still = if stirs { &mut high } else { &mut low };
+                        let pressed = (over - gas[*still as usize].over()).abs();
+                        let blows = more == 0.0 && speed.abs() > WAKES[1];
+                        let stirred = pressed > wakes || blows;
+                        if *still != BEYOND && stirred {
+                            self.roused.push(*still);
+                        } else {
+                            *still = BEYOND;
+                        }
+                    }
+                    for (gain, amount) in gains[low as usize].iter_mut().zip(crossed) {
+                        *gain -= amount;
+                    }
+                    for (gain, amount) in gains[high as usize].iter_mut().zip(crossed) {
+                        *gain += amount;
+                    }
+                    if let Some(link) = &mut links[span.link as usize] {
+                        link.crossed += f64::from(speed * much);
+                        if let Some(mouth) = &mut link.mouth {
+                            // The air before a hole, as deep as a cell, is
+                            // pushed on; what comes in is drawn from all about.
+                            let out = if link.low == BEYOND { -1.0 } else { 1.0 };
+                            let drawn = (-out * *mouth).max(0.0);
+                            let push = over / OUTSIDE.density + 0.5 * drawn * drawn;
+                            *mouth += out * push * run;
+                        }
+                    }
+                }
+            }
+        }
+        let past = &mut gains[BEYOND as usize];
+        self.account.mass_left += f64::from(past[0]);
+        self.account.joules_left += f64::from(past[4]);
+        *past = [0.0; 8];
+    }
+
+    /// Gives the cells what crossed to them, and their walls what presses on
+    /// them.
+    fn gain(&mut self, dt: f64) {
+        self.rate = 0.0;
+        let short = dt as f32;
+        for at in 0..self.awake.len() {
+            let slot = self.awake[at];
+            let which = slot as usize;
+            let gas = self.net.gas[which];
+            let mut gains = std::mem::take(&mut self.net.gains[which]);
+            let air = &mut self.net.airs[which];
+            let mut presses = [gas.over(); 6];
+            for axis in 0..3 {
+                let [low, high] = [side(axis, false), side(axis, true)];
+                let speed = gas.speed[axis];
+                if air.wall[low] > 0.0 {
+                    presses[low] = gas.against(-speed);
+                }
+                if air.wall[high] > 0.0 {
+                    presses[high] = gas.against(speed);
+                }
+                let force = presses[low] * air.wall[low] - presses[high] * air.wall[high]
+                    + gas.over() * air.lean[axis];
+                gains[1 + axis] += force * short;
+                gains[5 + axis] += force * short;
+            }
+            let thinned = 1.0 / air.room;
+            for (amount, gain) in air.amounts.iter_mut().zip(gains) {
+                *amount += f64::from(gain) * thinned;
+            }
+            // Walls still the air beside them. What it loses is heat.
+            let walled: f32 = air.wall.iter().sum();
+            let stills = 0.5 * TAKES * OUTSIDE.sound * walled;
+            let keeps = 1.0 - ((f64::from(stills) * thinned + EDDIES) * dt).min(0.5);
+            for along in &mut air.amounts[1..4] {
+                *along *= keeps;
+            }
+            let gas = Gas::of(&air.amounts);
+            self.net.gas[which] = gas;
+            for leans in &air.leans {
+                let (axis, high) = (leans.side / 2, leans.side % 2 == 1);
+                let push = f64::from(presses[leans.side] * leans.area);
+                if let Some(stands) = self.pieces.get_mut(&leans.kind) {
+                    stands.force[axis] += if high { push } else { -push };
+                }
+            }
+            air.fastest = air.fastest.max(gas.fast());
+            if !air.walls.is_empty() {
+                let mut walls = std::mem::take(&mut air.walls);
+                for wall in &mut walls {
+                    // What presses from behind is that air's to look at.
+                    if !wall.heeds(f64::from(presses[wall.side])) {
+                        continue;
+                    }
+                    let behind = wall.behind.and_then(|node| self.net.slot(node));
+                    let behind = behind.map_or(0.0, |slot| self.net.gas[slot as usize].over());
+                    let side = wall.side;
+                    let net = f64::from(presses[side] - behind);
+                    wall.press(net, dt, |voxel, layers, speed| {
+                        self.gave.push((voxel, side, layers, speed));
+                    });
+                }
+                self.net.airs[which].walls = walls;
+            }
+            let felt = &mut self.net.felt[which];
+            felt.feel(&gas, self.now as f32, short);
+            for (heave, gain) in felt.heave.iter_mut().zip(&gains[5..]) {
+                *heave += f64::from(*gain) * thinned;
+            }
+            self.rate = self.rate.max(rate(&self.net, slot));
+        }
+        for (kind, stands) in &mut self.pieces {
+            if let Some(speed) = stands.press(dt) {
+                self.goes.push((*kind, speed));
+            }
+        }
+    }
+
+    /// Takes out the walls that gave way.
+    fn give_way(&mut self) {
+        let mut touched = Vec::new();
+        for (voxel, side, layers, speed) in std::mem::take(&mut self.gave) {
+            let (axis, high) = (side / 2, side % 2 == 1);
+            let mut way = [0.0; 3];
+            way[axis] = if high { speed as f32 } else { -speed as f32 };
+            for layer in 0..layers {
+                let mut at = voxel;
+                at[axis] = if high {
+                    voxel[axis] + layer
+                } else {
+                    voxel[axis] - layer
+                };
+                let kind = self.voxels.get(at);
+                if self.voxels.set(at, AIR) {
+                    self.broken.push(Broken {
+                        voxel: at,
+                        kind,
+                        speed: way,
+                        at: self.now,
+                    });
+                    let cell = at.map(|along| along / self.pockets.side());
+                    touched.push(self.pockets.cell_at(cell));
+                }
+            }
+        }
+        for (kind, speed) in std::mem::take(&mut self.goes) {
+            self.pieces.remove(&kind);
+            self.burst.push(Burst {
+                kind,
+                speed,
+                at: self.now,
+            });
+            let [wide, high, _] = self.voxels.size();
+            let all = self.voxels.materials().iter().enumerate();
+            let own: Vec<_> = (all.filter(|(_, is)| **is == kind))
+                .map(|(at, _)| [at % wide, at / wide % high, at / (wide * high)])
+                .collect();
+            for at in own {
+                self.voxels.set(at, AIR);
+                let cell = at.map(|along| along / self.pockets.side());
+                touched.push(self.pockets.cell_at(cell));
+            }
+        }
+        self.read(touched);
+    }
+
+    /// Changes voxels of the place while a blast may be running through it.
+    pub fn change(&mut self, voxels: impl IntoIterator<Item = ([usize; 3], u8)>) {
+        let mut touched = Vec::new();
+        for (at, kind) in voxels {
+            if self.voxels.set(at, kind) {
+                let cell = at.map(|along| along / self.pockets.side());
+                touched.push(self.pockets.cell_at(cell));
+            }
+        }
+        self.read(touched);
+    }
+
+    /// Reads cells again whose voxels changed, and gives the air that was in
+    /// them to their new pockets.
+    fn read(&mut self, mut touched: Vec<u32>) {
+        touched.sort_unstable();
+        touched.dedup();
+        if touched.is_empty() {
+            return;
+        }
+        // Copies the list of cells if a reader still has the last one.
+        let change = Arc::make_mut(&mut self.pockets).edit(&self.voxels, touched);
+        if self.net.airs.len() == 1 {
+            return;
+        }
+        let mut was = HashMap::new();
+        let mut shares: BTreeMap<Node, Vec<(Option<Node>, f64)>> = BTreeMap::new();
+        for moved in &change.pockets {
+            if let Some(from) = moved.from {
+                if let Some(air) = self.net.take(&self.voxels, from) {
+                    was.insert(from, air);
+                }
+            }
+            if let Some(to) = moved.to {
+                (shares.entry(to).or_default()).push((moved.from, f64::from(moved.voxels)));
+            }
+        }
+        self.awake
+            .retain(|slot| self.net.airs[*slot as usize].awake);
+        let mut wakes = Vec::new();
+        for (to, shares) in shares {
+            let known = |from: &Option<Node>| from.and_then(|from| was.get(&from));
+            let most = (shares.iter())
+                .filter(|(from, _)| known(from).is_some())
+                .max_by(|one, other| one.1.total_cmp(&other.1));
+            let Some((most, _)) = most else {
+                continue;
+            };
+            let felt = known(most).expect("known").1;
+            let all: f64 = shares.iter().map(|(_, voxels)| voxels).sum();
+            let mut amounts = [0.0; 5];
+            for (from, voxels) in &shares {
+                let had = known(from).map_or(OUTSIDE.amounts(), |(air, _)| air.amounts);
+                for (amount, had) in amounts.iter_mut().zip(had) {
+                    *amount += had * voxels / all;
+                }
+            }
+            let slot = self.net.slot_for(&self.pockets, to);
+            self.net.airs[slot as usize].amounts = amounts;
+            self.net.gas[slot as usize] = Gas::of(&amounts);
+            self.net.felt[slot as usize] = felt;
+            wakes.push(slot);
+        }
+        for slot in wakes {
+            self.rouse(slot);
+        }
+        // What is beside them has other walls and openings now.
+        let read: std::collections::HashSet<u32> = change.cells.iter().copied().collect();
+        let mut beside: Vec<u32> = (self.awake.iter().copied())
+            .filter(|slot| {
+                let cell = self.net.airs[*slot as usize].node.expect("awake").cell;
+                !read.contains(&cell) && self.about(cell).any(|next| read.contains(&next))
+            })
+            .collect();
+        beside.sort_unstable();
+        for slot in beside {
+            self.net
+                .rewire(&self.pockets, &self.voxels, &self.ways, slot);
+        }
+        self.pace();
+    }
+
+    /// The cells on the sides of one.
+    fn about(&self, cell: u32) -> impl Iterator<Item = u32> + '_ {
+        let at = self.pockets.cell_place(cell);
+        let dims = self.pockets.dims();
+        (0..6).filter_map(move |side| {
+            let (axis, mut next) = (side / 2, at);
+            next[axis] = if side % 2 == 1 {
+                at[axis] + 1
+            } else {
+                at[axis].checked_sub(1)?
+            };
+            (next[axis] < dims[axis]).then(|| self.pockets.cell_at(next))
+        })
+    }
+
+    /// Cools the air, and lets it rest once nothing in it stirs. All of it at a
+    /// time: a room whose air goes out by a window hardly moves itself.
+    fn look(&mut self) {
+        self.cool();
+        self.glow();
+        let mut stirs = false;
+        for &slot in &self.awake {
+            let gas = &self.net.gas[slot as usize];
+            let was = std::mem::replace(&mut self.net.airs[slot as usize].was, gas.pressure);
+            stirs |= (gas.pressure - was).abs() > RESTS[0];
+            stirs |= gas.speed.iter().any(|along| along.abs() > RESTS[1]);
+        }
+        self.rested = self.now;
+        if stirs {
+            return;
+        }
+        for slot in std::mem::take(&mut self.awake) {
+            let air = &mut self.net.airs[slot as usize];
+            air.awake = false;
+            air.amounts[1..4].fill(0.0);
+            self.net.gas[slot as usize] = Gas::of(&air.amounts);
+        }
+        self.net.stale = true;
+    }
+
+    /// Takes the heat out that the pressure over the outside's stands for.
+    fn cool(&mut self) {
+        let goes = -(-(self.now - self.looked) / self.cools).exp_m1();
+        self.looked = self.now;
+        for slot in 1..self.net.airs.len() {
+            if self.net.airs[slot].node.is_some() {
+                let over = f64::from(self.net.gas[slot].over());
+                self.lose(slot, goes * over);
+            }
+        }
+    }
+
+    /// Takes the heat out of stirring air that glows, the sooner the hotter.
+    fn glow(&mut self) {
+        let part = (self.now - self.glowed) / self.cools;
+        self.glowed = self.now;
+        for at in 0..self.awake.len() {
+            let slot = self.awake[at] as usize;
+            let gas = &self.net.gas[slot];
+            let cold = OUTSIDE.pressure * gas.density / OUTSIDE.density;
+            let glows = (gas.pressure / cold).powi(3) - GLOWS.powi(3);
+            if glows > 0.0 {
+                let goes = -(-part * f64::from(glows)).exp_m1();
+                self.lose(slot, goes * f64::from(gas.pressure - cold));
+            }
+        }
+    }
+
+    /// Cools a cell's air by so many pascals.
+    fn lose(&mut self, slot: usize, pressure: f64) {
+        let air = &mut self.net.airs[slot];
+        let joules = pressure / (GAMMA - 1.0);
+        air.amounts[4] -= joules;
+        self.account.joules_cooled += joules * air.room;
+        self.net.gas[slot] = Gas::of(&air.amounts);
+    }
+
+    /// Joules and kilograms in the air kept, more than still air has.
+    pub fn holds(&self) -> [f64; 2] {
+        let still = OUTSIDE.amounts();
+        self.net.slots().fold([0.0; 2], |[joules, mass], slot| {
+            let air = &self.net.airs[slot as usize];
+            let gains = &self.net.gains[slot as usize];
+            [
+                joules + (air.amounts[4] - still[4]) * air.room + f64::from(gains[4]),
+                mass + (air.amounts[0] - still[0]) * air.room + f64::from(gains[0]),
+            ]
+        })
+    }
+}
+
+/// How many times a second the air of a cell is crossed, on its axes together.
+fn rate(net: &Net, slot: u32) -> f64 {
+    let (air, gas) = (&net.airs[slot as usize], &net.gas[slot as usize]);
+    let sound = gas.sound;
+    let crossed: f32 = (0..3)
+        .map(|axis| {
+            let wide = |side: usize| air.open[side] + air.wall[side];
+            wide(2 * axis).max(wide(2 * axis + 1)) * (gas.speed[axis].abs() + sound)
+        })
+        .sum();
+    f64::from(crossed) / air.room
+}

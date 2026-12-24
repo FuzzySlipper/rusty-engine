@@ -1,0 +1,407 @@
+//! The air of a blast against what is known of it.
+
+use voxel_pockets::{Voxels, AIR};
+
+use crate::{
+    gas::{cross, Gas, Rows, OUTSIDE},
+    lanes::LANES,
+    Blast, Broken, Felt, Holds, Piece, TNT,
+};
+
+const STONE: u8 = 1;
+const BOARDS: u8 = 2;
+const GLASS: u8 = 3;
+const EDGE: f64 = 0.125;
+const SIDE: usize = 4;
+
+/// Stone about an open box, its inside from 8 voxels in.
+fn shut(size: [usize; 3]) -> Voxels {
+    let mut voxels = Voxels::filled(size.map(|along| along + 16), STONE);
+    voxels.fill([8; 3], size.map(|along| along + 8), AIR);
+    voxels
+}
+
+/// A charge in the open with nothing about it, in shells a centimetre thick:
+/// what is felt at some distances. What the coarse cells are held against.
+fn ball(joules: f64, metres: &[f64], seconds: f64) -> Vec<Felt> {
+    const THICK: f64 = 0.01;
+    let shells = ((metres.iter().fold(0.0, |far, at| f64::max(far, *at)) + 3.0) / THICK) as usize;
+    let volume = |shell: usize| {
+        let cube = |at: usize| (at as f64 * THICK).powi(3);
+        4.0 / 3.0 * std::f64::consts::PI * (cube(shell + 1) - cube(shell))
+    };
+    let area = |shell: usize| 4.0 * std::f64::consts::PI * (shell as f64 * THICK).powi(2);
+    let mut amounts = vec![OUTSIDE.amounts(); shells];
+    let core = 15;
+    let room: f64 = (0..core).map(volume).sum();
+    for shell in &mut amounts[..core] {
+        shell[0] += joules / TNT / room;
+        shell[4] += joules / room;
+    }
+    let mut gas: Vec<Gas> = amounts.iter().map(Gas::of).collect();
+    let mut felt = vec![Felt::NOTHING; metres.len()];
+    let mut now = 0.0;
+    while now < seconds {
+        let fastest = (gas.iter()).fold(0.0, |most, gas| {
+            f64::max(most, f64::from(gas.speed[0].abs() + gas.sound))
+        });
+        let dt = 0.6 * THICK / fastest;
+        now += dt;
+        let mut gains = vec![[0.0; 5]; shells + 1];
+        let mut rows = Rows::default();
+        for first in (1..shells).step_by(LANES) {
+            let faces = first..(first + LANES).min(shells);
+            for face in faces.clone() {
+                let row = [
+                    face.saturating_sub(2),
+                    face - 1,
+                    face,
+                    (face + 1).min(shells - 1),
+                ];
+                rows.put(face - first, 0, row.map(|shell| &gas[shell]));
+            }
+            let out = cross(&rows, (dt / THICK) as f32);
+            for face in faces {
+                let lane = face - first;
+                let [x, y, z] = out.push(lane, 0);
+                let crossed = [out.mass.0[lane], x, y, z, out.energy.0[lane]].map(f64::from);
+                for (k, amount) in crossed.into_iter().enumerate() {
+                    gains[face - 1][k] -= amount * area(face) * dt;
+                    gains[face][k] += amount * area(face) * dt;
+                }
+            }
+        }
+        for shell in 0..shells {
+            let over = f64::from(gas[shell].over());
+            gains[shell][1] += over * (area(shell + 1) - area(shell)) * dt;
+            for (amount, gain) in amounts[shell].iter_mut().zip(gains[shell]) {
+                *amount += gain / volume(shell);
+            }
+            gas[shell] = Gas::of(&amounts[shell]);
+        }
+        for (felt, at) in felt.iter_mut().zip(metres) {
+            felt.feel(&gas[(at / THICK) as usize], now as f32, dt as f32);
+        }
+    }
+    felt
+}
+
+/// Glass, boards and stone as thin walls of them.
+fn house_holds(blast: &mut Blast) {
+    let holds = |pressure, weight| Holds { pressure, weight };
+    blast.set_holds(BOARDS, holds(5_000.0, 25.0));
+    blast.set_holds(GLASS, holds(3_000.0, 12.0));
+}
+
+fn near(found: f64, known: f64, part: f64) {
+    assert!((found / known - 1.0).abs() < part, "{found} is not {known}");
+}
+
+/// A tube with a membrane that is taken out: the pressure and the speed between
+/// the front and what drives it, and where the front is, as Sod gave them.
+#[test]
+fn a_front_in_a_tube_runs_as_it_should() {
+    const CELLS: usize = 400;
+    const UNIT: f64 = 1.0e5;
+    let still = |density: f64, pressure: f64| [density, 0.0, 0.0, 0.0, pressure / 0.4];
+    let mut amounts: Vec<_> = (0..CELLS)
+        .map(|cell| match cell < CELLS / 2 {
+            true => still(1.0, UNIT),
+            false => still(0.125, 0.1 * UNIT),
+        })
+        .collect();
+    let mut gas: Vec<Gas> = amounts.iter().map(Gas::of).collect();
+    let (width, steps) = (1.0 / CELLS as f64, 280);
+    let until = 0.2 / UNIT.sqrt();
+    let run = until / f64::from(steps) / width;
+    for _ in 0..steps {
+        let mut rows = Rows::default();
+        for low in (0..CELLS - 1).step_by(LANES) {
+            let lows = low..(low + LANES).min(CELLS - 1);
+            for low in lows.clone() {
+                let row = [
+                    low.saturating_sub(1),
+                    low,
+                    low + 1,
+                    (low + 2).min(CELLS - 1),
+                ];
+                rows.put(low % LANES, 0, row.map(|cell| &gas[cell]));
+            }
+            let out = cross(&rows, run as f32);
+            for low in lows {
+                let lane = low % LANES;
+                let crossed = [
+                    out.mass,
+                    out.momentum[0],
+                    out.momentum[1],
+                    out.momentum[2],
+                    out.energy,
+                ];
+                for (k, crossed) in crossed.into_iter().enumerate() {
+                    let much = f64::from(crossed.0[lane]) * run;
+                    amounts[low][k] -= much;
+                    amounts[low + 1][k] += much;
+                }
+            }
+        }
+        // The ends stay as they are for as long as nothing comes to them.
+        for cell in 1..CELLS - 1 {
+            gas[cell] = Gas::of(&amounts[cell]);
+        }
+    }
+    let between = &gas[(0.75 * CELLS as f64) as usize];
+    near(f64::from(between.pressure), 0.30313 * UNIT, 0.01);
+    near(f64::from(between.speed[0]), 0.92745 * UNIT.sqrt(), 0.01);
+    let half = 0.5 * (0.30313 + 0.1) * UNIT;
+    let front = gas
+        .iter()
+        .rposition(|gas| f64::from(gas.pressure) > half)
+        .unwrap();
+    near(front as f64 * width - 0.5, 1.75216 * 0.2, 0.01);
+}
+
+/// Air that runs at a wall is under what a front has behind it that brings it
+/// to rest: here one of twice the pressure.
+#[test]
+fn a_wall_feels_what_stops_the_air() {
+    let sound = f64::from(OUTSIDE.sound);
+    let speed = sound / 1.4 * f64::sqrt(2.8 / 2.4 / (2.0 + 0.4 / 2.4));
+    let over = f64::from(OUTSIDE.against(speed as f32));
+    near(over, f64::from(OUTSIDE.pressure), 0.01);
+    assert!(OUTSIDE.against(-50.0) < 0.0);
+    assert!(OUTSIDE.against(-5_000.0) > -OUTSIDE.pressure);
+}
+
+/// A charge on open ground, which is half of one twice as large in the air. The
+/// cells are as wide as its front is long, so that comes lower, but it comes in
+/// time and pushes as hard.
+#[test]
+fn in_the_open_a_front_comes_in_time_and_pushes_as_hard_as_it_should() {
+    let mut voxels = Voxels::filled([128, 64, 128], AIR);
+    voxels.fill([0; 3], [128, 8, 128], STONE);
+    // Half as wide cells are too many further off.
+    for (kilos, side, far) in [(1.0, 4, 5), (1.0, 2, 3), (8.0, 4, 5)] {
+        let metres = &[2.0, 3.0, 4.0, 5.0, 6.0][..far];
+        let mut blast = Blast::new(voxels.clone(), side, EDGE);
+        assert!(blast.charge([64.0, 9.0, 64.0], kilos * TNT));
+        blast.run(0.025);
+        for (metres, known) in metres.iter().zip(ball(2.0 * kilos * TNT, metres, 0.025)) {
+            let felt = [1.0, 0.5f64.sqrt()].map(|along| {
+                let along = metres / EDGE * along;
+                let sideways = (metres / EDGE).powi(2) - along * along;
+                let at = [64.0 + along, 10.0, 64.0 + sideways.max(0.0).sqrt()];
+                blast.at(at.map(|along| along as usize)).unwrap().felt
+            });
+            for felt in felt {
+                let late = f64::from(felt.came - known.came);
+                assert!(late.abs() < 0.0012, "{metres} m: {felt:?} {known:?}");
+                near(f64::from(felt.push), f64::from(known.push), 0.4);
+                assert!(felt.peak < known.peak && felt.peak > 0.2 * known.peak);
+            }
+            assert!(felt[0].way[0] > 0.94, "{felt:?}");
+            assert!((felt[1].way[0] - felt[1].way[2]).abs() < 0.1, "{felt:?}");
+        }
+    }
+}
+
+#[test]
+fn a_shut_room_stays_under_the_pressure_its_energy_makes() {
+    const JOULES: f64 = 0.5 * TNT;
+    let mut blast = Blast::new(shut([40, 24, 40]), SIDE, EDGE);
+    assert!(blast.charge([20.0, 14.0, 22.0], JOULES));
+    blast.run(0.6);
+    let [joules, mass] = blast.holds();
+    let account = blast.account();
+    near(
+        joules + account.joules_cooled + account.joules_left,
+        JOULES,
+        1.0e-4,
+    );
+    near(mass + account.mass_left, JOULES / TNT, 1.0e-3);
+    let even = 0.4 * joules / (5.0 * 5.0 * 3.0);
+    for corner in [[9, 9, 9], [46, 30, 46]] {
+        near(f64::from(blast.at(corner).unwrap().pressure), even, 0.1);
+    }
+    // It goes as it cools, and then all is forgotten.
+    for _ in 0..40 {
+        blast.run(0.5);
+    }
+    assert!(blast.rests() && blast.at([9, 9, 9]).unwrap().pressure == 0.0);
+}
+
+/// The same room with a hole of a square metre lets it out as air runs through
+/// a sharp-edged one: 0.6 of it is as wide.
+#[test]
+fn a_hole_lets_the_pressure_out() {
+    let mut voxels = shut([40, 24, 40]);
+    voxels.fill([0, 16, 24], [8, 24, 32], AIR);
+    let mut blast = Blast::new(voxels, SIDE, EDGE);
+    assert!(blast.charge([30.0, 14.0, 22.0], 0.5 * TNT));
+    blast.run(0.05);
+    let pressure = |blast: &Blast| {
+        let corners = [[46, 9, 9], [46, 30, 46], [46, 9, 46], [46, 30, 9]];
+        let all = corners.map(|at| f64::from(blast.at(at).unwrap().pressure));
+        all.iter().sum::<f64>() / 4.0
+    };
+    let first = [0; 40].map(|_| {
+        blast.run(0.001);
+        pressure(&blast)
+    });
+    let first = first.iter().sum::<f64>() / 40.0;
+    let mut late = 0.0;
+    while pressure(&blast) > 0.05 * first && late < 1.0 {
+        blast.run(0.005);
+        late += 0.005;
+    }
+    let empties = 75.0 * (2.0 * 1.2 * first).sqrt() / (1.4 * 101_325.0 * 0.6);
+    assert!(
+        late > 0.4 * empties && late < 1.5 * empties,
+        "{first} {late} {empties}"
+    );
+}
+
+/// A room with a charge in it, a door of boards to the next, a window of glass
+/// outside, and a pillar.
+fn house() -> Voxels {
+    let mut voxels = Voxels::filled([112, 44, 64], AIR);
+    voxels.fill([0; 3], [112, 8, 64], STONE);
+    voxels.fill([16, 8, 8], [102, 34, 52], STONE);
+    voxels.fill([18, 8, 10], [58, 32, 50], AIR);
+    voxels.fill([60, 8, 10], [100, 32, 50], AIR);
+    voxels.fill([16, 15, 26], [18, 25, 34], AIR);
+    voxels.fill([17, 15, 26], [18, 25, 34], GLASS);
+    voxels.fill([58, 8, 26], [60, 25, 34], AIR);
+    voxels.fill([59, 8, 26], [60, 25, 34], BOARDS);
+    voxels.fill([44, 8, 14], [48, 32, 20], STONE);
+    voxels
+}
+
+#[test]
+fn a_charge_takes_door_and_window_and_spares_who_stands_behind_a_pillar() {
+    let mut blast = Blast::new(house(), SIDE, EDGE);
+    house_holds(&mut blast);
+    assert!(blast.charge([32.0, 12.0, 17.0], TNT));
+    blast.run(0.1);
+    let broken = blast.take_broken();
+    let count = |kind: u8| broken.iter().filter(|broken| broken.kind == kind).count();
+    assert_eq!([count(GLASS), count(BOARDS), count(STONE)], [80, 136, 0]);
+    // Outwards, both of them.
+    let out = |broken: &Broken| broken.speed[0] * if broken.kind == GLASS { -1.0 } else { 1.0 };
+    assert!(broken.iter().all(|broken| out(broken) > 1.0), "{broken:?}");
+    let felt = |at| blast.at(at).unwrap().felt;
+    let open = felt([51, 14, 30]);
+    // The same without the pillar.
+    let mut bare = house();
+    bare.fill([44, 8, 14], [48, 32, 20], AIR);
+    let mut bare = Blast::new(bare, SIDE, EDGE);
+    house_holds(&mut bare);
+    assert!(bare.charge([32.0, 12.0, 17.0], TNT));
+    bare.run(0.1);
+    let stood = [51, 14, 17];
+    let (behind, bare) = (felt(stood), bare.at(stood).unwrap().felt);
+    assert!(behind.peak < 0.6 * bare.peak, "{behind:?} {bare:?}");
+    assert!(behind.wind[0] < 0.3 * bare.wind[0], "{behind:?} {bare:?}");
+    // The next room gets a gust through its door.
+    let next = felt([64, 14, 30]);
+    assert!(next.came > open.came && next.wind[0] > 5.0, "{next:?}");
+    assert!(next.peak < open.peak);
+    // All is at rest within seconds.
+    blast.run(2.0);
+    assert_eq!(blast.cells()[0], 0);
+    assert!(blast.at([51, 14, 33]).unwrap().pressure.abs() < 200.0);
+}
+
+#[test]
+fn a_small_charge_leaves_the_house_as_it_was() {
+    let mut blast = Blast::new(house(), SIDE, EDGE);
+    house_holds(&mut blast);
+    assert!(blast.charge([32.0, 12.0, 17.0], 0.005 * TNT));
+    blast.run(0.3);
+    assert!(blast.take_broken().is_empty());
+}
+
+/// A wall taken away in the midst of it opens at once.
+#[test]
+fn a_wall_that_goes_as_a_blast_runs_lets_it_through() {
+    let mut blast = Blast::new(house(), SIDE, EDGE);
+    assert!(blast.charge([32.0, 12.0, 17.0], TNT));
+    blast.run(0.02);
+    let next = [64, 14, 30];
+    assert_eq!(blast.at(next).unwrap().felt.peak, 0.0);
+    let before = blast.holds();
+    let door = (8..25).flat_map(|y| (26..34).map(move |z| ([59, y, z], AIR)));
+    blast.change(door);
+    near(blast.holds()[0], before[0], 1.0e-3);
+    blast.run(0.02);
+    assert!(blast.at(next).unwrap().felt.peak > 1_000.0);
+}
+
+/// A door that is one piece holds against what a voxel of boards would not,
+/// and goes whole, whether it hangs square or stands ajar.
+#[test]
+fn a_door_that_is_one_piece_goes_whole_or_not_at_all() {
+    const DOOR: u8 = 9;
+    let door = |pressure: f32| Piece {
+        normal: [1.0, 0.0, 0.0],
+        area: 1.0 * 2.125,
+        holds: Holds {
+            pressure,
+            weight: 25.0,
+        },
+    };
+    let burst = |pressure: f32, kilos: f64| {
+        let mut voxels = house();
+        voxels.fill([59, 8, 26], [60, 25, 34], DOOR);
+        let mut blast = Blast::new(voxels, SIDE, EDGE);
+        blast.set_piece(DOOR, Some(door(pressure)));
+        assert!(blast.charge([32.0, 12.0, 17.0], kilos * TNT));
+        blast.run(0.1);
+        assert!(blast.take_broken().is_empty());
+        let crossed: f64 = (blast.take_crossed().iter())
+            .filter_map(|crossed| {
+                let through = |at: Option<[usize; 3]>, low: usize| {
+                    at.is_some_and(|at| (low..low + 4).contains(&at[0]))
+                };
+                let door = through(crossed.from, 56) && through(crossed.to, 60);
+                door.then_some(crossed.room)
+            })
+            .sum();
+        (blast.take_burst(), crossed)
+    };
+    let (gone, gust) = burst(5_000.0, 1.0);
+    assert!(gone.len() == 1 && gone[0].kind == DOOR, "{gone:?}");
+    assert!(
+        gone[0].speed[0] > 2.0 && gone[0].speed[1] == 0.0,
+        "{gone:?}"
+    );
+    assert!(gust > 5.0, "{gust} m3 went through");
+    let (held, none) = burst(5_000.0, 0.005);
+    assert!(held.is_empty() && none == 0.0);
+    let (held, _) = burst(2.0e6, 1.0);
+    assert!(held.is_empty());
+}
+
+/// On open ground a front is let go of where it does no more harm, without
+/// coming back from there, and a tunnel leads it on.
+#[test]
+fn a_front_is_followed_as_far_as_it_does_harm() {
+    let mut open = Voxels::filled([400, 32, 64], AIR);
+    open.fill([0; 3], [400, 8, 64], STONE);
+    let mut tunnel = open.clone();
+    tunnel.fill([0, 8, 0], [400, 32, 64], STONE);
+    tunnel.fill([0, 8, 24], [400, 28, 40], AIR);
+    let kilos = 0.5;
+    let run = |voxels| {
+        let mut blast = Blast::new(voxels, SIDE, EDGE);
+        assert!(blast.charge([40.0, 12.0, 32.0], kilos * TNT));
+        blast.run(0.15);
+        [80, 360].map(|x| blast.at([x, 12, 32]).unwrap())
+    };
+    let ([near, far], [_, led]) = (run(open), run(tunnel));
+    assert!(
+        near.felt.peak > 5_000.0 && far.felt.peak == 0.0,
+        "{near:?} {far:?}"
+    );
+    assert!(near.pressure.abs() < 300.0, "{near:?}");
+    assert!(led.felt.peak > 1_000.0, "{led:?}");
+}
