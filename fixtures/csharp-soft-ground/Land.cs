@@ -29,7 +29,7 @@ internal static class Land
     /// <summary>The shares of snow, mud and sand at a place.</summary>
     public static Vector3 Shares(float x, float z)
     {
-        float edge = z + (Noise(x * 0.5f, z * 0.5f, 9) - 0.5f) * 2.4f + (Noise(x * 1.9f, z * 1.9f, 10) - 0.5f) * 0.7f;
+        float edge = z + (Noise(x * 0.13f, z * 0.13f, 9) - 0.5f) * 2.4f + (Noise(x * 0.6f, z * 0.6f, 10) - 0.5f) * 0.6f;
         float snow = Ease(-1.6f, 0.2f, edge), sand = Ease(-12.2f, -13.8f, edge);
         return new(snow, MathF.Max(1 - snow - sand, 0), sand);
     }
