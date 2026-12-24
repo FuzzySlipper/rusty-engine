@@ -2721,6 +2721,536 @@ fn try_acquire(counter: &AtomicUsize, maximum: usize) -> bool {
     false
 }
 
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpResponse> {
+    stream.set_read_timeout(Some(SOCKET_TIMEOUT)).map_err(|_| {
+        HttpResponse::error(
+            500,
+            "PRODUCT_HOST_SOCKET",
+            "could not configure request timeout",
+        )
+    })?;
+    let mut bytes = Vec::with_capacity(1024);
+    let header_end;
+    loop {
+        let mut buffer = [0_u8; 1024];
+        match stream.read(&mut buffer) {
+            Ok(0) => {
+                return Err(HttpResponse::error(
+                    400,
+                    "PRODUCT_HOST_REQUEST_EOF",
+                    "request ended before headers",
+                ));
+            }
+            Ok(count) => {
+                bytes.extend_from_slice(&buffer[..count]);
+                if bytes.len() > MAX_REQUEST_HEADER_BYTES + MAX_REQUEST_BODY_BYTES {
+                    return Err(HttpResponse::error(
+                        413,
+                        "PRODUCT_HOST_REQUEST_BOUNDS",
+                        "request exceeds host byte limit",
+                    ));
+                }
+                if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                    header_end = index + 4;
+                    break;
+                }
+                if bytes.len() > MAX_REQUEST_HEADER_BYTES {
+                    return Err(HttpResponse::error(
+                        431,
+                        "PRODUCT_HOST_HEADER_BOUNDS",
+                        "request headers exceed host bound",
+                    ));
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(HttpResponse::error(
+                    408,
+                    "PRODUCT_HOST_REQUEST_TIMEOUT",
+                    "request header timeout",
+                ));
+            }
+            Err(_) => {
+                return Err(HttpResponse::error(
+                    400,
+                    "PRODUCT_HOST_REQUEST_READ",
+                    "could not read request",
+                ));
+            }
+        }
+    }
+    let head = std::str::from_utf8(&bytes[..header_end - 4]).map_err(|_| {
+        HttpResponse::error(
+            400,
+            "PRODUCT_HOST_HEADER_UTF8",
+            "request headers must be ASCII",
+        )
+    })?;
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().ok_or_else(|| {
+        HttpResponse::error(400, "PRODUCT_HOST_REQUEST_LINE", "request line is required")
+    })?;
+    let mut request_parts = request_line.split_ascii_whitespace();
+    let method = request_parts.next().unwrap_or_default();
+    let path = request_parts.next().unwrap_or_default();
+    let protocol = request_parts.next().unwrap_or_default();
+    if request_parts.next().is_some()
+        || !matches!(method, "GET" | "POST")
+        || protocol != "HTTP/1.1"
+        || !path.starts_with('/')
+    {
+        return Err(HttpResponse::error(
+            400,
+            "PRODUCT_HOST_REQUEST_LINE",
+            "request line is not admitted",
+        ));
+    }
+    let mut headers = BTreeMap::new();
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(HttpResponse::error(
+                400,
+                "PRODUCT_HOST_HEADER",
+                "request header is malformed",
+            ));
+        };
+        let name = name.to_ascii_lowercase();
+        let value = value.trim().to_owned();
+        if name.is_empty()
+            || headers.insert(name.clone(), value).is_some()
+            || name == "transfer-encoding"
+        {
+            return Err(HttpResponse::error(
+                400,
+                "PRODUCT_HOST_HEADER",
+                "request header is not admitted",
+            ));
+        }
+    }
+    if headers
+        .get("connection")
+        .is_some_and(|value| value.to_ascii_lowercase().contains("upgrade"))
+    {
+        return Err(HttpResponse::error(
+            400,
+            "PRODUCT_HOST_CONNECTION",
+            "connection upgrades are not admitted",
+        ));
+    }
+    let content_length = match headers.get("content-length") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|length| *length <= MAX_REQUEST_BODY_BYTES),
+        None => Some(0),
+    }
+    .ok_or_else(|| {
+        HttpResponse::error(
+            413,
+            "PRODUCT_HOST_BODY_BOUNDS",
+            "body length is not admitted",
+        )
+    })?;
+    let mut body = bytes[header_end..].to_vec();
+    if body.len() > content_length {
+        return Err(HttpResponse::error(
+            400,
+            "PRODUCT_HOST_BODY_LENGTH",
+            "request has trailing bytes",
+        ));
+    }
+    while body.len() < content_length {
+        let mut buffer = [0_u8; 1024];
+        match stream.read(&mut buffer) {
+            Ok(0) => {
+                return Err(HttpResponse::error(
+                    400,
+                    "PRODUCT_HOST_BODY_EOF",
+                    "request ended before body",
+                ));
+            }
+            Ok(count) => body.extend_from_slice(&buffer[..count]),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(HttpResponse::error(
+                    408,
+                    "PRODUCT_HOST_BODY_TIMEOUT",
+                    "request body timeout",
+                ));
+            }
+            Err(_) => {
+                return Err(HttpResponse::error(
+                    400,
+                    "PRODUCT_HOST_BODY_READ",
+                    "could not read request body",
+                ));
+            }
+        }
+    }
+    Ok(HttpRequest {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        headers,
+        body,
+    })
+}
+
+fn has_admitted_origin(request: &HttpRequest, bind_host: Ipv4Addr, expected_port: u16) -> bool {
+    let Some(host) = request.headers.get("host") else {
+        return false;
+    };
+    let host_admitted = if bind_host.is_loopback() {
+        host == &format!("{bind_host}:{expected_port}")
+    } else {
+        host.rsplit_once(':').is_some_and(|(name, port)| {
+            !name.is_empty() && port.parse::<u16>() == Ok(expected_port)
+        })
+    };
+    host_admitted
+        && request
+            .headers
+            .get("origin")
+            .is_none_or(|origin| origin == &format!("http://{host}"))
+}
+
+struct HttpResponse {
+    status: u16,
+    content_type: String,
+    body: Arc<[u8]>,
+    output_through: Option<u64>,
+    commit_disposition: Option<CommitDisposition>,
+    delivery_certainty: Option<ResponseDeliveryCertainty>,
+    /// A capture's facts, sent as headers.
+    capture: Option<Box<CaptureHeaders>>,
+}
+
+/// What a tool capture's response headers say, as JSON.
+struct CaptureHeaders {
+    /// The backend and the adapter that drew it.
+    adapter: String,
+    /// The drawn cameras.
+    cameras: String,
+    /// The drawn overlay sets and revisions.
+    overlays: Option<String>,
+    /// The inspection view drawn.
+    view: Option<String>,
+}
+
+/// Preserve the runtime's mutation certainty even on a typed rejection.
+/// `ResyncRequired` means the runtime result was committed, but the caller
+/// must use its existing binding/readout identity and `/outputs/fresh` rather
+/// than replaying the route request.
+#[derive(Clone, Copy)]
+enum CommitDisposition {
+    NotApplied,
+    Unknown,
+    Committed,
+    ResyncRequired,
+}
+
+/// What the host knows was admitted when its HTTP response cannot be written.
+/// This is intentionally independent from the public commit header, which
+/// also describes recovery instructions for non-settled route responses.
+#[derive(Clone, Copy)]
+enum ResponseDeliveryCertainty {
+    Settled,
+    QueuedInput,
+    Observation,
+}
+
+impl ResponseDeliveryCertainty {
+    const fn as_field(self) -> &'static str {
+        match self {
+            Self::Settled => "settled",
+            Self::QueuedInput => "queued-input",
+            Self::Observation => "observation",
+        }
+    }
+}
+
+impl CommitDisposition {
+    const fn as_header(self) -> &'static str {
+        match self {
+            Self::NotApplied => "not-applied",
+            Self::Unknown => "unknown",
+            Self::Committed => "committed",
+            Self::ResyncRequired => "resync-required",
+        }
+    }
+}
+
+impl HttpResponse {
+    fn bytes(status: u16, content_type: impl Into<String>, body: impl Into<Arc<[u8]>>) -> Self {
+        Self {
+            status,
+            content_type: content_type.into(),
+            body: body.into(),
+            output_through: None,
+            commit_disposition: None,
+            delivery_certainty: None,
+            capture: None,
+        }
+    }
+
+    /// Only a failure rejected before mutation is known not to have applied.
+    fn with_runtime_error(
+        mut self,
+        disposition: product_host_contracts::ProductHostFaultDisposition,
+    ) -> Self {
+        self.commit_disposition = Some(match disposition {
+            product_host_contracts::ProductHostFaultDisposition::RejectedRecoverable => {
+                CommitDisposition::NotApplied
+            }
+            _ => CommitDisposition::Unknown,
+        });
+        self
+    }
+
+    fn with_output_through(mut self, output_through: u64) -> Self {
+        self.output_through = Some(output_through);
+        self.commit_disposition = Some(CommitDisposition::Committed);
+        self.delivery_certainty = Some(ResponseDeliveryCertainty::Settled);
+        self
+    }
+
+    fn with_queued_input(mut self) -> Self {
+        self.commit_disposition = Some(CommitDisposition::Committed);
+        self.delivery_certainty = Some(ResponseDeliveryCertainty::QueuedInput);
+        self
+    }
+
+    fn with_observation(mut self) -> Self {
+        self.commit_disposition = Some(CommitDisposition::Committed);
+        self.delivery_certainty = Some(ResponseDeliveryCertainty::Observation);
+        self
+    }
+
+    fn with_resync_required(mut self) -> Self {
+        self.commit_disposition = Some(CommitDisposition::ResyncRequired);
+        self
+    }
+
+    fn with_settled_resync_required(mut self) -> Self {
+        self.commit_disposition = Some(CommitDisposition::ResyncRequired);
+        self.delivery_certainty = Some(ResponseDeliveryCertainty::Settled);
+        self
+    }
+
+    fn text(status: u16, text: String) -> Self {
+        Self::bytes(status, "text/plain; charset=utf-8", text.into_bytes())
+    }
+
+    fn error(status: u16, code: &str, detail: &str) -> Self {
+        let body = ProductHostErrorResponse {
+            accepted: false,
+            error: ProductHostErrorBody {
+                code: code.to_owned(),
+                diagnostic: detail.to_owned(),
+            },
+        };
+        let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+        Self::bytes(status, "application/json", bytes)
+    }
+}
+
+fn debug_text_error(status: u16, detail: &str) -> HttpResponse {
+    HttpResponse::text(status, detail.to_owned())
+}
+
+fn write_response(stream: &mut TcpStream, response: HttpResponse) -> io::Result<()> {
+    stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
+    let reason = match response.status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    write!(stream, "HTTP/1.1 {} {}\r\n", response.status, reason)?;
+    write!(stream, "Content-Type: {}\r\n", response.content_type)?;
+    write!(stream, "Content-Length: {}\r\n", response.body.len())?;
+    if let Some(output_through) = response.output_through {
+        write!(stream, "X-Rusty-Output-Through: {output_through}\r\n")?;
+    }
+    if let Some(capture) = &response.capture {
+        write!(stream, "X-Rusty-Frame-Adapter: {}\r\n", capture.adapter)?;
+        write!(stream, "X-Rusty-Frame-Cameras: {}\r\n", capture.cameras)?;
+        if let Some(overlays) = &capture.overlays {
+            write!(stream, "X-Rusty-Frame-Overlays: {overlays}\r\n")?;
+        }
+        if let Some(view) = &capture.view {
+            write!(stream, "X-Rusty-Frame-View: {view}\r\n")?;
+        }
+    }
+    if let Some(disposition) = response.commit_disposition {
+        write!(
+            stream,
+            "X-Rusty-Commit-Disposition: {}\r\n",
+            disposition.as_header()
+        )?;
+        if matches!(disposition, CommitDisposition::ResyncRequired) {
+            stream.write_all(b"X-Rusty-Resync-Outputs: fresh\r\n")?;
+        }
+    }
+    stream.write_all(b"Cache-Control: no-store\r\n")?;
+    stream.write_all(b"X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")?;
+    stream.write_all(&response.body)?;
+    stream.flush()
+}
+
+fn write_sse_headers(stream: &mut TcpStream) -> io::Result<()> {
+    stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n\r\n")?;
+    stream.flush()
+}
+
+/// The body of every host error response.
+#[derive(Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProductHostErrorResponse {
+    #[ts(type = "false")]
+    accepted: bool,
+    error: ProductHostErrorBody,
+}
+
+#[derive(Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProductHostErrorBody {
+    code: String,
+    diagnostic: String,
+}
+
+/// `diagnostics/read`: diagnostics after a cursor, or the retained ones.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProductHostDiagnosticsReadRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    after: Option<CanonicalU64>,
+}
+
+/// The `diagnostics/read` answer: retained diagnostics and host telemetry.
+#[derive(Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProductHostDiagnosticsReadResponse {
+    #[serde(flatten)]
+    batch: product_host_contracts::ProductHostLogBatch,
+    telemetry: ProductHostTelemetrySnapshot,
+}
+
+/// A lifecycle route's body. `runtime` names the binding the operation is
+/// meant for; without it, the current one.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProductHostLifecycleRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    runtime: Option<product_host_contracts::ProductHostRuntimeBinding>,
+}
+
+/// `control/replace`: advance the input control fence of `runtime`.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProductHostControlRequest {
+    runtime: product_host_contracts::ProductHostRuntimeBinding,
+}
+
+/// `control/claim`: a harness takes input from `runtime`'s owner under a
+/// fresh binding, labelled for any attached page, for `leaseMs` after its
+/// last input.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProductHostControlClaimRequest {
+    runtime: product_host_contracts::ProductHostRuntimeBinding,
+    label: String,
+    lease_ms: CanonicalU64,
+}
+
+/// `input`: one ordered input batch.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProductHostInputRequest {
+    batch: Vec<runtime_input::RuntimeInputWireEvent>,
+}
+
+/// An input request read only for its shape after its events failed strict
+/// decoding, so the resynchronization can report the submitted count.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProductHostInputRequestShape {
+    batch: Vec<serde::de::IgnoredAny>,
+}
+
+/// The `rusty-output-baseline` event that ends a connection's baseline.
+#[derive(Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProductHostConnectionBaseline {
+    #[serde(flatten)]
+    result: ProductHostOperationResult,
+    /// The output sequence at the baseline, so a caller can wait for a
+    /// later operation's outputs.
+    output_through: CanonicalU64,
+}
+
+fn decode_json<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, HttpResponse> {
+    serde_json::from_slice(body).map_err(|_| {
+        HttpResponse::error(
+            400,
+            "PRODUCT_HOST_JSON",
+            "request JSON is malformed or has unknown fields",
+        )
+    })
+}
+
+fn json_response<T: Serialize>(status: u16, value: &T) -> HttpResponse {
+    match serde_json::to_vec(value) {
+        Ok(bytes) => HttpResponse::bytes(status, "application/json", bytes),
+        Err(_) => HttpResponse::error(
+            500,
+            "PRODUCT_HOST_RESPONSE_ENCODE",
+            "response could not be encoded",
+        ),
+    }
+}
+
+fn reap_finished_handlers(handlers: &Mutex<Vec<JoinHandle<()>>>) {
+    let Ok(mut handlers) = handlers.lock() else {
+        return;
+    };
+    let mut live = Vec::with_capacity(handlers.len());
+    for handle in std::mem::take(&mut *handlers) {
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else {
+            live.push(handle);
+        }
+    }
+    *handlers = live;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3758,534 +4288,4 @@ mod tests {
             ),
         ]
     }
-}
-
-struct HttpRequest {
-    method: String,
-    path: String,
-    headers: BTreeMap<String, String>,
-    body: Vec<u8>,
-}
-
-fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpResponse> {
-    stream.set_read_timeout(Some(SOCKET_TIMEOUT)).map_err(|_| {
-        HttpResponse::error(
-            500,
-            "PRODUCT_HOST_SOCKET",
-            "could not configure request timeout",
-        )
-    })?;
-    let mut bytes = Vec::with_capacity(1024);
-    let header_end;
-    loop {
-        let mut buffer = [0_u8; 1024];
-        match stream.read(&mut buffer) {
-            Ok(0) => {
-                return Err(HttpResponse::error(
-                    400,
-                    "PRODUCT_HOST_REQUEST_EOF",
-                    "request ended before headers",
-                ));
-            }
-            Ok(count) => {
-                bytes.extend_from_slice(&buffer[..count]);
-                if bytes.len() > MAX_REQUEST_HEADER_BYTES + MAX_REQUEST_BODY_BYTES {
-                    return Err(HttpResponse::error(
-                        413,
-                        "PRODUCT_HOST_REQUEST_BOUNDS",
-                        "request exceeds host byte limit",
-                    ));
-                }
-                if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                    header_end = index + 4;
-                    break;
-                }
-                if bytes.len() > MAX_REQUEST_HEADER_BYTES {
-                    return Err(HttpResponse::error(
-                        431,
-                        "PRODUCT_HOST_HEADER_BOUNDS",
-                        "request headers exceed host bound",
-                    ));
-                }
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Err(HttpResponse::error(
-                    408,
-                    "PRODUCT_HOST_REQUEST_TIMEOUT",
-                    "request header timeout",
-                ));
-            }
-            Err(_) => {
-                return Err(HttpResponse::error(
-                    400,
-                    "PRODUCT_HOST_REQUEST_READ",
-                    "could not read request",
-                ));
-            }
-        }
-    }
-    let head = std::str::from_utf8(&bytes[..header_end - 4]).map_err(|_| {
-        HttpResponse::error(
-            400,
-            "PRODUCT_HOST_HEADER_UTF8",
-            "request headers must be ASCII",
-        )
-    })?;
-    let mut lines = head.split("\r\n");
-    let request_line = lines.next().ok_or_else(|| {
-        HttpResponse::error(400, "PRODUCT_HOST_REQUEST_LINE", "request line is required")
-    })?;
-    let mut request_parts = request_line.split_ascii_whitespace();
-    let method = request_parts.next().unwrap_or_default();
-    let path = request_parts.next().unwrap_or_default();
-    let protocol = request_parts.next().unwrap_or_default();
-    if request_parts.next().is_some()
-        || !matches!(method, "GET" | "POST")
-        || protocol != "HTTP/1.1"
-        || !path.starts_with('/')
-    {
-        return Err(HttpResponse::error(
-            400,
-            "PRODUCT_HOST_REQUEST_LINE",
-            "request line is not admitted",
-        ));
-    }
-    let mut headers = BTreeMap::new();
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(HttpResponse::error(
-                400,
-                "PRODUCT_HOST_HEADER",
-                "request header is malformed",
-            ));
-        };
-        let name = name.to_ascii_lowercase();
-        let value = value.trim().to_owned();
-        if name.is_empty()
-            || headers.insert(name.clone(), value).is_some()
-            || name == "transfer-encoding"
-        {
-            return Err(HttpResponse::error(
-                400,
-                "PRODUCT_HOST_HEADER",
-                "request header is not admitted",
-            ));
-        }
-    }
-    if headers
-        .get("connection")
-        .is_some_and(|value| value.to_ascii_lowercase().contains("upgrade"))
-    {
-        return Err(HttpResponse::error(
-            400,
-            "PRODUCT_HOST_CONNECTION",
-            "connection upgrades are not admitted",
-        ));
-    }
-    let content_length = match headers.get("content-length") {
-        Some(raw) => raw
-            .parse::<usize>()
-            .ok()
-            .filter(|length| *length <= MAX_REQUEST_BODY_BYTES),
-        None => Some(0),
-    }
-    .ok_or_else(|| {
-        HttpResponse::error(
-            413,
-            "PRODUCT_HOST_BODY_BOUNDS",
-            "body length is not admitted",
-        )
-    })?;
-    let mut body = bytes[header_end..].to_vec();
-    if body.len() > content_length {
-        return Err(HttpResponse::error(
-            400,
-            "PRODUCT_HOST_BODY_LENGTH",
-            "request has trailing bytes",
-        ));
-    }
-    while body.len() < content_length {
-        let mut buffer = [0_u8; 1024];
-        match stream.read(&mut buffer) {
-            Ok(0) => {
-                return Err(HttpResponse::error(
-                    400,
-                    "PRODUCT_HOST_BODY_EOF",
-                    "request ended before body",
-                ));
-            }
-            Ok(count) => body.extend_from_slice(&buffer[..count]),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Err(HttpResponse::error(
-                    408,
-                    "PRODUCT_HOST_BODY_TIMEOUT",
-                    "request body timeout",
-                ));
-            }
-            Err(_) => {
-                return Err(HttpResponse::error(
-                    400,
-                    "PRODUCT_HOST_BODY_READ",
-                    "could not read request body",
-                ));
-            }
-        }
-    }
-    Ok(HttpRequest {
-        method: method.to_owned(),
-        path: path.to_owned(),
-        headers,
-        body,
-    })
-}
-
-fn has_admitted_origin(request: &HttpRequest, bind_host: Ipv4Addr, expected_port: u16) -> bool {
-    let Some(host) = request.headers.get("host") else {
-        return false;
-    };
-    let host_admitted = if bind_host.is_loopback() {
-        host == &format!("{bind_host}:{expected_port}")
-    } else {
-        host.rsplit_once(':').is_some_and(|(name, port)| {
-            !name.is_empty() && port.parse::<u16>() == Ok(expected_port)
-        })
-    };
-    host_admitted
-        && request
-            .headers
-            .get("origin")
-            .is_none_or(|origin| origin == &format!("http://{host}"))
-}
-
-struct HttpResponse {
-    status: u16,
-    content_type: String,
-    body: Arc<[u8]>,
-    output_through: Option<u64>,
-    commit_disposition: Option<CommitDisposition>,
-    delivery_certainty: Option<ResponseDeliveryCertainty>,
-    /// A capture's facts, sent as headers.
-    capture: Option<Box<CaptureHeaders>>,
-}
-
-/// What a tool capture's response headers say, as JSON.
-struct CaptureHeaders {
-    /// The backend and the adapter that drew it.
-    adapter: String,
-    /// The drawn cameras.
-    cameras: String,
-    /// The drawn overlay sets and revisions.
-    overlays: Option<String>,
-    /// The inspection view drawn.
-    view: Option<String>,
-}
-
-/// Preserve the runtime's mutation certainty even on a typed rejection.
-/// `ResyncRequired` means the runtime result was committed, but the caller
-/// must use its existing binding/readout identity and `/outputs/fresh` rather
-/// than replaying the route request.
-#[derive(Clone, Copy)]
-enum CommitDisposition {
-    NotApplied,
-    Unknown,
-    Committed,
-    ResyncRequired,
-}
-
-/// What the host knows was admitted when its HTTP response cannot be written.
-/// This is intentionally independent from the public commit header, which
-/// also describes recovery instructions for non-settled route responses.
-#[derive(Clone, Copy)]
-enum ResponseDeliveryCertainty {
-    Settled,
-    QueuedInput,
-    Observation,
-}
-
-impl ResponseDeliveryCertainty {
-    const fn as_field(self) -> &'static str {
-        match self {
-            Self::Settled => "settled",
-            Self::QueuedInput => "queued-input",
-            Self::Observation => "observation",
-        }
-    }
-}
-
-impl CommitDisposition {
-    const fn as_header(self) -> &'static str {
-        match self {
-            Self::NotApplied => "not-applied",
-            Self::Unknown => "unknown",
-            Self::Committed => "committed",
-            Self::ResyncRequired => "resync-required",
-        }
-    }
-}
-
-impl HttpResponse {
-    fn bytes(status: u16, content_type: impl Into<String>, body: impl Into<Arc<[u8]>>) -> Self {
-        Self {
-            status,
-            content_type: content_type.into(),
-            body: body.into(),
-            output_through: None,
-            commit_disposition: None,
-            delivery_certainty: None,
-            capture: None,
-        }
-    }
-
-    /// Only a failure rejected before mutation is known not to have applied.
-    fn with_runtime_error(
-        mut self,
-        disposition: product_host_contracts::ProductHostFaultDisposition,
-    ) -> Self {
-        self.commit_disposition = Some(match disposition {
-            product_host_contracts::ProductHostFaultDisposition::RejectedRecoverable => {
-                CommitDisposition::NotApplied
-            }
-            _ => CommitDisposition::Unknown,
-        });
-        self
-    }
-
-    fn with_output_through(mut self, output_through: u64) -> Self {
-        self.output_through = Some(output_through);
-        self.commit_disposition = Some(CommitDisposition::Committed);
-        self.delivery_certainty = Some(ResponseDeliveryCertainty::Settled);
-        self
-    }
-
-    fn with_queued_input(mut self) -> Self {
-        self.commit_disposition = Some(CommitDisposition::Committed);
-        self.delivery_certainty = Some(ResponseDeliveryCertainty::QueuedInput);
-        self
-    }
-
-    fn with_observation(mut self) -> Self {
-        self.commit_disposition = Some(CommitDisposition::Committed);
-        self.delivery_certainty = Some(ResponseDeliveryCertainty::Observation);
-        self
-    }
-
-    fn with_resync_required(mut self) -> Self {
-        self.commit_disposition = Some(CommitDisposition::ResyncRequired);
-        self
-    }
-
-    fn with_settled_resync_required(mut self) -> Self {
-        self.commit_disposition = Some(CommitDisposition::ResyncRequired);
-        self.delivery_certainty = Some(ResponseDeliveryCertainty::Settled);
-        self
-    }
-
-    fn text(status: u16, text: String) -> Self {
-        Self::bytes(status, "text/plain; charset=utf-8", text.into_bytes())
-    }
-
-    fn error(status: u16, code: &str, detail: &str) -> Self {
-        let body = ProductHostErrorResponse {
-            accepted: false,
-            error: ProductHostErrorBody {
-                code: code.to_owned(),
-                diagnostic: detail.to_owned(),
-            },
-        };
-        let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
-        Self::bytes(status, "application/json", bytes)
-    }
-}
-
-fn debug_text_error(status: u16, detail: &str) -> HttpResponse {
-    HttpResponse::text(status, detail.to_owned())
-}
-
-fn write_response(stream: &mut TcpStream, response: HttpResponse) -> io::Result<()> {
-    stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
-    let reason = match response.status {
-        200 => "OK",
-        204 => "No Content",
-        400 => "Bad Request",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        408 => "Request Timeout",
-        413 => "Payload Too Large",
-        415 => "Unsupported Media Type",
-        422 => "Unprocessable Content",
-        431 => "Request Header Fields Too Large",
-        500 => "Internal Server Error",
-        503 => "Service Unavailable",
-        _ => "Error",
-    };
-    write!(stream, "HTTP/1.1 {} {}\r\n", response.status, reason)?;
-    write!(stream, "Content-Type: {}\r\n", response.content_type)?;
-    write!(stream, "Content-Length: {}\r\n", response.body.len())?;
-    if let Some(output_through) = response.output_through {
-        write!(stream, "X-Rusty-Output-Through: {output_through}\r\n")?;
-    }
-    if let Some(capture) = &response.capture {
-        write!(stream, "X-Rusty-Frame-Adapter: {}\r\n", capture.adapter)?;
-        write!(stream, "X-Rusty-Frame-Cameras: {}\r\n", capture.cameras)?;
-        if let Some(overlays) = &capture.overlays {
-            write!(stream, "X-Rusty-Frame-Overlays: {overlays}\r\n")?;
-        }
-        if let Some(view) = &capture.view {
-            write!(stream, "X-Rusty-Frame-View: {view}\r\n")?;
-        }
-    }
-    if let Some(disposition) = response.commit_disposition {
-        write!(
-            stream,
-            "X-Rusty-Commit-Disposition: {}\r\n",
-            disposition.as_header()
-        )?;
-        if matches!(disposition, CommitDisposition::ResyncRequired) {
-            stream.write_all(b"X-Rusty-Resync-Outputs: fresh\r\n")?;
-        }
-    }
-    stream.write_all(b"Cache-Control: no-store\r\n")?;
-    stream.write_all(b"X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")?;
-    stream.write_all(&response.body)?;
-    stream.flush()
-}
-
-fn write_sse_headers(stream: &mut TcpStream) -> io::Result<()> {
-    stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
-    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: keep-alive\r\n\r\n")?;
-    stream.flush()
-}
-
-/// The body of every host error response.
-#[derive(Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProductHostErrorResponse {
-    #[ts(type = "false")]
-    accepted: bool,
-    error: ProductHostErrorBody,
-}
-
-#[derive(Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProductHostErrorBody {
-    code: String,
-    diagnostic: String,
-}
-
-/// `diagnostics/read`: diagnostics after a cursor, or the retained ones.
-#[derive(Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProductHostDiagnosticsReadRequest {
-    #[serde(default)]
-    #[ts(optional)]
-    after: Option<CanonicalU64>,
-}
-
-/// The `diagnostics/read` answer: retained diagnostics and host telemetry.
-#[derive(Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProductHostDiagnosticsReadResponse {
-    #[serde(flatten)]
-    batch: product_host_contracts::ProductHostLogBatch,
-    telemetry: ProductHostTelemetrySnapshot,
-}
-
-/// A lifecycle route's body. `runtime` names the binding the operation is
-/// meant for; without it, the current one.
-#[derive(Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProductHostLifecycleRequest {
-    #[serde(default)]
-    #[ts(optional)]
-    runtime: Option<product_host_contracts::ProductHostRuntimeBinding>,
-}
-
-/// `control/replace`: advance the input control fence of `runtime`.
-#[derive(Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProductHostControlRequest {
-    runtime: product_host_contracts::ProductHostRuntimeBinding,
-}
-
-/// `control/claim`: a harness takes input from `runtime`'s owner under a
-/// fresh binding, labelled for any attached page, for `leaseMs` after its
-/// last input.
-#[derive(Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProductHostControlClaimRequest {
-    runtime: product_host_contracts::ProductHostRuntimeBinding,
-    label: String,
-    lease_ms: CanonicalU64,
-}
-
-/// `input`: one ordered input batch.
-#[derive(Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ProductHostInputRequest {
-    batch: Vec<runtime_input::RuntimeInputWireEvent>,
-}
-
-/// An input request read only for its shape after its events failed strict
-/// decoding, so the resynchronization can report the submitted count.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProductHostInputRequestShape {
-    batch: Vec<serde::de::IgnoredAny>,
-}
-
-/// The `rusty-output-baseline` event that ends a connection's baseline.
-#[derive(Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProductHostConnectionBaseline {
-    #[serde(flatten)]
-    result: ProductHostOperationResult,
-    /// The output sequence at the baseline, so a caller can wait for a
-    /// later operation's outputs.
-    output_through: CanonicalU64,
-}
-
-fn decode_json<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, HttpResponse> {
-    serde_json::from_slice(body).map_err(|_| {
-        HttpResponse::error(
-            400,
-            "PRODUCT_HOST_JSON",
-            "request JSON is malformed or has unknown fields",
-        )
-    })
-}
-
-fn json_response<T: Serialize>(status: u16, value: &T) -> HttpResponse {
-    match serde_json::to_vec(value) {
-        Ok(bytes) => HttpResponse::bytes(status, "application/json", bytes),
-        Err(_) => HttpResponse::error(
-            500,
-            "PRODUCT_HOST_RESPONSE_ENCODE",
-            "response could not be encoded",
-        ),
-    }
-}
-
-fn reap_finished_handlers(handlers: &Mutex<Vec<JoinHandle<()>>>) {
-    let Ok(mut handlers) = handlers.lock() else {
-        return;
-    };
-    let mut live = Vec::with_capacity(handlers.len());
-    for handle in std::mem::take(&mut *handlers) {
-        if handle.is_finished() {
-            let _ = handle.join();
-        } else {
-            live.push(handle);
-        }
-    }
-    *handlers = live;
 }

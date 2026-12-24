@@ -396,7 +396,7 @@ impl LinearComparison<'_> {
             return sums;
         }
         let reference = sums.reference / count;
-        let relative = |value: f64| (reference > 0.0).then(|| value / reference);
+        let relative = |value: f64| (reference > 0.0).then_some(value / reference);
         let bias = sums.luminance_bias / count;
         let rmse = (sums.rmse / count).sqrt();
         LinearError {
