@@ -314,6 +314,7 @@ struct ViewEncoded {
     shadow_layers: u32,
     clustered: bool,
     powder: bool,
+    ray_particles: bool,
     multi_draws: u32,
 }
 
@@ -344,6 +345,8 @@ impl Renderer {
         if plan.world && !plan.fog {
             self.volumetric_fog.skipped();
         }
+        let ray_particles =
+            plan.world && self.encode_ray_particles(&mut encoder, &plan.effects.lit_runs());
         // What the view's pass reads: the visible parts and copies, the
         // shadows, the occlusion, the background and the light clusters.
         self.encode_culling(&mut encoder, view, &plan);
@@ -441,6 +444,7 @@ impl Renderer {
                 shadow_layers: shadows.layers,
                 clustered,
                 powder: powder.is_some(),
+                ray_particles,
                 multi_draws: parts.multi_draws,
             },
         );
@@ -3046,6 +3050,9 @@ impl Renderer {
         }
         if let Some(shadows) = self.ray_shadows.as_mut().filter(|_| plan.rays.mask) {
             shadows.submitted();
+        }
+        if let Some(particles) = (self.ray_particles.as_mut()).filter(|_| encoded.ray_particles) {
+            particles.submitted();
         }
         if let Some(direct) = self.ray_direct.as_mut().filter(|_| plan.rays.direct) {
             direct.submitted();

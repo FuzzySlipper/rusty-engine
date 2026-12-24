@@ -128,7 +128,14 @@ impl Maker {
             offset: vector * 16,
             shader_location: location,
         };
-        let cube_instance = [row(3, 0), row(4, 1), row(6, 2), row(7, 3), row(5, 5)];
+        let cube_instance = [
+            row(3, 0),
+            row(4, 1),
+            row(6, 2),
+            row(7, 3),
+            row(8, 4),
+            row(5, 5),
+        ];
         self.pipeline(
             device,
             "render-wgpu particle cube",
@@ -147,7 +154,7 @@ impl Maker {
                 Some(wgpu::VertexBufferLayout {
                     array_stride: crate::particles::ROW_BYTES,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &cube_instance[..4 + usize::from(format.motion)],
+                    attributes: &cube_instance[..5 + usize::from(format.motion)],
                 }),
             ],
             wgpu::PrimitiveTopology::TriangleList,

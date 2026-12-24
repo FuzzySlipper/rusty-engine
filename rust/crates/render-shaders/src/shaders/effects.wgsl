@@ -4,7 +4,7 @@
 // module.
 
 #import rusty::view::{frame, world_fade, mask_coverage, wind_lean, upright_facing, shadow_views}
-#import rusty::lighting::{standard_radiance, irradiance_round}
+#import rusty::lighting::{standard_radiance, irradiance_round, traced_sun}
 #import rusty::types::PI
 #import rusty::finish::finish
 #import rusty::fog_reach::{fogged, fogged_added, fogged_premultiplied, fogged_multiplied}
@@ -986,7 +986,8 @@ struct ParticleIn {
     @location(3) up: vec4<f32>,
     // x: the metres over which the billboard fades out as it nears the
     // world behind it (0: a hard depth edge); y: 1 when its colour adds to
-    // the frame (premultiplied by its alpha here), 0 when it blends by alpha.
+    // the frame (premultiplied by its alpha here), 0 when it blends by alpha;
+    // z: the quarters rays found hidden from the sun (`ray_particles.wgsl`).
     @location(4) params: vec4<f32>,
 #ifdef MOTION
     // xyz: where the particle was drawn in the previous frame.
@@ -1118,11 +1119,19 @@ fn vs_particle(in: ParticleIn) -> ParticleOut {
     return billboard_vertex(in);
 }
 
+// Whether rays found the quarter at `corner` of a particle's row in the sun.
+fn quarter_sunlit(params: vec4<f32>, corner: vec2<f32>) -> f32 {
+    let quarter = u32(corner.x) + 2u * u32(corner.y);
+    return select(1.0, 0.0, ((u32(params.z) >> quarter) & 1u) == 1u);
+}
+
 // A billboard the scene lights: as the other, but each fragment stands at its
 // own place on it, for its light, rather than at its middle.
 @vertex
 fn vs_particle_lit(in: ParticleIn) -> ParticleOut {
     var out = billboard_vertex(in);
+    // The share of the traced sun that reaches the corner.
+    out.params.z = quarter_sunlit(in.params, in.corner);
     let side = in.corner * 2.0 - 1.0;
     if in.center.w > 0.5 {
         out.world_position += side.x * in.across.xyz + side.y * in.up.xyz;
@@ -1152,6 +1161,7 @@ fn particle_lit(in: ParticleOut, color: vec4<f32>) -> vec4<f32> {
     if color.a <= 0.001 {
         return color;
     }
+    traced_sun = in.params.z;
     return vec4<f32>(color.rgb * irradiance_round(in.world_position) / PI, color.a);
 }
 
@@ -1536,6 +1546,8 @@ struct CubeParticleIn {
     // xyz: from its middle to its side and to its top.
     @location(6) across: vec4<f32>,
     @location(7) up: vec4<f32>,
+    // `ParticleIn.params`.
+    @location(8) params: vec4<f32>,
 #ifdef MOTION
     // xyz: where the particle was drawn in the previous frame.
     @location(5) previous: vec4<f32>,
@@ -1585,7 +1597,8 @@ struct LitCubeOut {
     @location(2) previous: vec4<f32>,
     @location(4) @interpolate(flat) passing: f32,
 #endif
-    @location(3) @interpolate(flat) normal: vec3<f32>,
+    // w: the share of the traced sun that reaches it.
+    @location(3) @interpolate(flat) normal: vec4<f32>,
 };
 
 @vertex
@@ -1599,7 +1612,7 @@ fn vs_particle_cube_lit(in: CubeParticleIn) -> LitCubeOut {
     out.previous = cube.previous;
     out.passing = cube.passing;
 #endif
-    out.normal = normalize(cube_way(in, in.normal));
+    out.normal = vec4<f32>(normalize(cube_way(in, in.normal)), quarter_sunlit(in.params, vec2<f32>(0.0)));
     return out;
 }
 
@@ -1645,5 +1658,6 @@ fn fs_particle_cube_lit(in: LitCubeOut) -> ParticleColor {
     cube.previous = in.previous;
     cube.passing = in.passing;
 #endif
-    return cube_output(cube, standard_radiance(in.color.rgb, in.normal, in.world_position, 1.0, 0.0, 1.0));
+    traced_sun = in.normal.w;
+    return cube_output(cube, standard_radiance(in.color.rgb, in.normal.xyz, in.world_position, 1.0, 0.0, 1.0));
 }

@@ -958,6 +958,9 @@ pub enum Entry {
     /// The sun's traced shadow for a world view, one ray per pixel
     /// (`ray_mask.wgsl`, compute; needs ray queries).
     RayMask,
+    /// The sun's traced shadow on lit particles (`ray_particles.wgsl`,
+    /// compute; needs ray queries).
+    RayParticles,
     /// Points of what glows picked for the rays aimed at it
     /// (`ray_glow.wgsl`, compute; needs ray queries).
     RayGlow,
@@ -1208,6 +1211,10 @@ impl Entry {
             Self::RayMask => (
                 "shaders/ray_mask.wgsl",
                 include_str!("shaders/ray_mask.wgsl"),
+            ),
+            Self::RayParticles => (
+                "shaders/ray_particles.wgsl",
+                include_str!("shaders/ray_particles.wgsl"),
             ),
             Self::RayGlow => (
                 "shaders/ray_glow.wgsl",
@@ -1949,6 +1956,7 @@ mod tests {
         }
         for entry in [
             Entry::RayMask,
+            Entry::RayParticles,
             Entry::VolumetricFog,
             Entry::RayGlow,
             Entry::RayGi,

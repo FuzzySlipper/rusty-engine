@@ -76,6 +76,7 @@ mod probes;
 mod ray_direct;
 mod ray_gi;
 mod ray_glow;
+mod ray_particles;
 mod ray_reference;
 mod ray_scene;
 mod ray_shadows;
@@ -699,6 +700,8 @@ pub struct Renderer {
     ray_pool_page: u64,
     /// What a frame found that the scene's next change reports.
     late_issues: Vec<ApplyIssue>,
+    /// Their rays from lit particles; made at the first such frame.
+    ray_particles: Option<ray_particles::RayParticles>,
     /// What tracing the opaque world's direct light binds while it is drawn
     /// so (`ray_direct.rs`), and whether this frame's world views may.
     ray_direct: Option<ray_direct::RayDirect>,
@@ -1019,6 +1022,7 @@ impl Renderer {
             ray_pool_page: u64::MAX,
             late_issues: Vec::new(),
             ray_direct: None,
+            ray_particles: None,
             traces_direct: false,
             traces_reflections: false,
             ray_sun_toward: None,
@@ -1844,6 +1848,11 @@ impl Renderer {
                     self.ray_shadows
                         .as_ref()
                         .map(ray_shadows::RayShadows::timing),
+                )
+                .chain(
+                    self.ray_particles
+                        .as_ref()
+                        .map(ray_particles::RayParticles::timing),
                 )
                 .chain(self.ray_direct.as_ref().map(ray_direct::RayDirect::timing))
                 .chain(

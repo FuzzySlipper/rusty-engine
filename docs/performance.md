@@ -130,7 +130,8 @@ compute limits are beside the passes. The passes are:
   for [the backdrop](skies.md#the-backdrop)'s cascades);
 - the rays that stand in for them, each with the depth pass they start from:
   `ray-mask` ([sun shadows](lighting.md#ray-traced-sun-shadows)) or
-  `ray-direct` ([direct light](lighting.md#ray-traced-direct-light));
+  `ray-direct` ([direct light](lighting.md#ray-traced-direct-light)), and
+  `ray-particles`, the sun's shadow on lit particles;
 - a shown sea's `ocean-waves`, `ocean-rays`, `ocean-submerged`, `ocean-surface` and
   `ocean-under` ([oceans](ocean.md#what-drawing-costs));
 - the volumetric clouds' maps, light and shade, which no view owns

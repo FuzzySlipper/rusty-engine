@@ -187,9 +187,11 @@ sun's disc, by blue noise that turns each frame (the atmosphere's `SunRadiusDegr
 real sun's 0.27° at least), and the stage gathers a penumbra that widens
 with the distance from the caster; with MSAA the shadows are hard.
 [Volumetric fog](weather.md#volumetric-fog) sends a ray from each cell of its
-grid that has fog in it, timed within `volumetric-fog`. Lit particles, sprites,
-parts rigs, splat figures and [powder smoke](powder-smoke.md) send none: they
-take the sun as if nothing stood in its way. The other lights and the
+grid that has fog in it, timed within `volumetric-fog`, and a lit particle one
+from the middle of each quarter of a billboard, or from a cube's middle
+(`ray-particles`). Sprites, parts rigs, splat figures and
+[powder smoke](powder-smoke.md) send none: they take the sun as if nothing
+stood in its way. The other lights and the
 [backdrop](skies.md#the-backdrop) keep their shadow maps.
 
 The rays meet what the cascades would draw, from the renderer's

@@ -8,6 +8,7 @@ mod support;
 
 use render_host_contracts::RendererViewport;
 use render_model::*;
+use render_presentation::*;
 use render_wgpu::{Gpu, OffscreenTarget, ProbeRay, RendererOptions, SettingRefusal};
 use support::*;
 
@@ -1127,5 +1128,141 @@ fn mist_under_a_roof_takes_no_traced_sun_and_mist_in_the_open_all_of_it() {
     assert!(
         roofed * 4.0 < open && (roofed - mapped).abs() < 2.0,
         "under the roof {roofed:.2}, with maps {mapped:.2}, in the open {open:.2}"
+    );
+}
+
+/// An emitter of one still white particle the scene lights, a metre wide.
+fn lit_particle(visual: ParticleVisual, position: [f32; 3]) -> ParticleEmitterDescriptor {
+    ParticleEmitterDescriptor {
+        anchor: ParticleAnchor::World { position },
+        visual,
+        size_mode: ParticleSizeMode::World,
+        blend: ParticleBlendMode::Alpha,
+        softness_metres: 0.0,
+        lit: true,
+        rate_per_second: 0.0,
+        burst_count: 1,
+        lifetime_seconds: [1000.0; 2],
+        velocity_min: [0.0; 3],
+        velocity_max: [0.0; 3],
+        acceleration: [0.0; 3],
+        size_curve: vec![ParticleScalarKey {
+            age: 0.0,
+            value: 1.0,
+        }],
+        color_curve: vec![ParticleColorKey {
+            age: 0.0,
+            color: [1.0; 4],
+        }],
+        flipbook_frames_per_second: 0.0,
+        seed: 5,
+        max_particles: 1,
+        visible: true,
+        collision: None,
+        backdrop: false,
+        motion: Default::default(),
+    }
+}
+
+#[test]
+fn lit_particles_take_the_traced_suns_shadow() {
+    let (_turn, gpu) = ray_gpu();
+    // The luminance of the left and right half of a billboard, and of a cube
+    // beside it, under a slab that reaches from the left to `edge`: nothing
+    // under the whole of it.
+    let render = |traced: bool, edge: Option<f32>| {
+        let mut harness = Harness::on(gpu.clone(), options(traced));
+        let mut ops = vec![
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+                color: [0.0, 0.0, 0.0, 1.0],
+            }),
+            RenderDiff::DefineMaterial {
+                material: material("material/slab", [0.0, 0.0, 0.0, 1.0], None),
+            },
+            sun(),
+        ];
+        // Somewhere out of the way without it: rays need a scene.
+        let edge = edge.unwrap_or(-60.0);
+        ops.extend([
+            static_mesh(
+                "mesh/slab",
+                box_mesh([edge - 40.0, 4.0, -8.0], [edge, 4.02, 0.0], |_| 0),
+                "material/slab",
+            ),
+            instance(BOX, None, "mesh/slab", transform([0.0; 3], 0.0, [1.0; 3])),
+        ]);
+        let (texture, identity) = harness.resources.define_texture(
+            "texture/white",
+            2,
+            2,
+            &[255; 16],
+            TextureFilter::Nearest,
+        );
+        let sprite = ParticleSpriteRef {
+            asset: "texture/white".to_owned(),
+            identity,
+            frame_count: 1,
+        };
+        ops.push(texture);
+        harness.apply(ops);
+        let emitters = [
+            lit_particle(ParticleVisual::Billboard { sprite }, [-0.7, 1.0, -4.0]),
+            lit_particle(ParticleVisual::Cube, [0.9, -0.6, -4.0]),
+        ];
+        let ops = (1..)
+            .zip(emitters)
+            .map(|(at, descriptor)| PresentationOp::Particle {
+                meta: PresentationOpMeta::new(at),
+                op: ParticleProjectionOp::Create {
+                    handle: ParticleEmitterHandle::new(u64::from(at)),
+                    descriptor,
+                },
+            });
+        let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(ops.collect()));
+        assert!(issues.is_empty(), "{issues:?}");
+        harness.renderer.advance_effects(0.01, NO_ENTITIES);
+        let eye = camera([0.0, 1.0, 0.0], 0.0, 0.0);
+        harness.render(&eye);
+        let image = harness.render(&eye).1;
+        keep("lit-particles", &image);
+        let refused = harness.renderer.settings_readout().ray_traced_shadows;
+        // Metres at 4 m from the camera: the billboard's sides, and the top of
+        // the cube, which the sun lights and the camera looks down on.
+        let metre = HEIGHT as f32 / (2.0 * 4.0 * 30f32.to_radians().tan());
+        let column = |x: f32| (WIDTH as f32 / 2.0 + x * metre) as u32;
+        let row = |down: f32| (HEIGHT as f32 / 2.0 + down * metre) as u32;
+        let of = |left: f32, right: f32, top: f32, bottom: f32| {
+            luminance(&image, row(top)..row(bottom), column(left)..column(right))
+        };
+        (
+            refused,
+            [
+                of(-1.15, -0.95, -0.3, 0.3),
+                of(-0.45, -0.25, -0.3, 0.3),
+                of(0.8, 1.0, 1.03, 1.18),
+            ],
+        )
+    };
+    let (refused, open) = render(true, None);
+    if refused.is_some() {
+        return; // a software adapter
+    }
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 4.0);
+    let (_, open_mapped) = render(false, None);
+    assert!(
+        open.iter().all(|lit| *lit > 40.0) && near(open, open_mapped),
+        "in the open {open:?}, with maps {open_mapped:?}"
+    );
+    let (_, under) = render(true, Some(20.0));
+    let (_, under_mapped) = render(false, Some(20.0));
+    assert!(
+        under.iter().all(|lit| *lit < 4.0) && near(under, under_mapped),
+        "under the slab {under:?}, with maps {under_mapped:?}"
+    );
+    // Its shadow's edge falls through the billboard's middle.
+    let (_, [left, right, cube]) = render(true, Some(-3.1));
+    assert!(
+        left * 2.0 < right && right > open[1] * 0.7 && (cube - open[2]).abs() < 4.0,
+        "half under it {left:.1}, {right:.1} and a cube {cube:.1}, in the open {open:?}"
     );
 }

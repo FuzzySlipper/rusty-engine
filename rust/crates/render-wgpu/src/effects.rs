@@ -215,6 +215,7 @@ struct ParticleRun {
     look: ParticleLook,
     /// Its first row, of the most it may have.
     first: u32,
+    most: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -415,6 +416,26 @@ impl EffectsPass {
             .0
             .iter()
             .any(|run| run.look.part() == Part::Broad)
+    }
+
+    /// The particles the scene lights, and under a sea those there.
+    pub fn lit_runs(&self) -> [Vec<crate::ray_particles::LitRun>; 2] {
+        [&self.particles, &self.submerged].map(|runs| {
+            (runs.0.iter().enumerate())
+                .filter_map(|(draw, run)| {
+                    let (lit, cubes) = match run.look {
+                        ParticleLook::Cube { lit, .. } => (lit, true),
+                        ParticleLook::Billboard { path, .. } => (path.lit, false),
+                    };
+                    lit.then_some(crate::ray_particles::LitRun {
+                        first: run.first,
+                        most: run.most,
+                        draw: draw as u32,
+                        cubes,
+                    })
+                })
+                .collect()
+        })
     }
 
     /// The particles drawn into `format`.
@@ -3478,7 +3499,11 @@ impl Renderer {
                 };
                 bucket_of.extend(slots.iter().map(|slot| (*slot, runs.len() as u32)));
                 let mut run = |look, part| {
-                    runs.push(ParticleRun { look, first: rows });
+                    runs.push(ParticleRun {
+                        look,
+                        first: rows,
+                        most,
+                    });
                     buckets.push(crate::particles::Bucket {
                         first: rows,
                         vertices,
