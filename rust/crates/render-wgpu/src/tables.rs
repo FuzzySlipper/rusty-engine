@@ -58,6 +58,8 @@ use render_model::{
 
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
 use crate::arena::BufferRange;
+use crate::batch::copies_may_cast;
+use crate::frame::ViewLayer;
 use crate::shaders::Features;
 use crate::volumes::{GlowingFace, Sees};
 
@@ -1904,6 +1906,8 @@ pub(crate) struct ScatterRun {
     pub max_scale: f32,
     /// Each copy reaches no farther than this from its origin, at scale 1.
     pub radius: f32,
+    /// Nor any of them farther than this, by its own scale and thinned.
+    pub reach: f32,
     pub casts: bool,
     /// Its last level that is a mesh: copies farther cast shadows at it.
     pub last_mesh_level: u8,
@@ -1916,6 +1920,30 @@ impl Tables {
             self.parts.freed_copies.push(run.copies);
             self.scatter_runs_changed = true;
         }
+    }
+
+    /// Where the copies the world's selection casts with may shade from: a box
+    /// for each of its runs that casts, wider than its copies stand by one
+    /// copy's reach, which the wind and thinning take none past.
+    pub fn casting_runs(&self) -> Vec<Aabb> {
+        let parts = &self.parts;
+        let casts = |id: &PartId| {
+            let state = &parts.state[*id as usize];
+            state.shown
+                && ViewLayer::of(state.layer) == ViewLayer::World
+                && copies_may_cast(state.class, state.casts_shadows)
+        };
+        (self.scatter_runs.values().filter(|run| run.casts))
+            .filter_map(|run| {
+                let casters = run.casters.iter().map(|(_, ids)| ids);
+                let stand = (run.levels.iter().chain(casters).flatten())
+                    .filter(|id| casts(id))
+                    .filter_map(|&id| parts.world_bounds(id))
+                    .reduce(|all, bounds| all.union(&bounds))?;
+                let scale = parts.world(run.part).x_axis.truncate().length();
+                Some(stand.grown(run.reach * scale))
+            })
+            .collect()
     }
 
     pub fn new() -> Self {

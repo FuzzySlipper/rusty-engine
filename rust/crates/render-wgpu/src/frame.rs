@@ -771,11 +771,14 @@ impl Renderer {
                 recast |= self.scatter_select.casts();
             }
             let state = &self.tables.parts.state;
-            if recast
-                || moved
-                    .iter()
-                    .any(|id| state[*id as usize].scatter_level.is_some())
-            {
+            let moved = (moved.iter()).any(|id| state[*id as usize].scatter_level.is_some());
+            if recast || moved {
+                self.casting_runs = self.tables.casting_runs();
+            }
+            if recast || moved || layers_changed {
+                (self.shadows).meet_copies(&self.casting_runs, recast || moved);
+            }
+            if recast || moved {
                 self.shadows.recast_scatter();
             }
         }
@@ -2252,7 +2255,9 @@ impl Renderer {
             (layer.dynamic.batches().next().is_some()
                 || !layer.sprites.is_empty()
                 || layer.splat_casters
-                || (selected_shadows && layer.is_fine() && !layer.keeps_copies(selected_timed)))
+                || (selected_shadows
+                    && layer.takes_copies()
+                    && !layer.keeps_copies(selected_timed)))
                 && (!layer.is_cascade() || layer.is_square() || layer.view_proj == layer.drawn_view)
         };
         // The first of the cache's pages that is wanted and missing, one a
@@ -2333,11 +2338,12 @@ impl Renderer {
                     let batches = near.iter().chain(own.iter());
                     (encoded, batches.map(|batch| batch.instances).sum())
                 };
-            // Every world layer takes the selected scatter copies that cast,
-            // after `casters_into` (whose bindings they draw with); they
-            // follow the camera, so into a square's static cache alone.
+            // Every world layer that sees any takes the selected scatter
+            // copies that cast, after `casters_into` (whose bindings they
+            // draw with); they follow the camera, so into a square's static
+            // cache alone.
             let selected_into = |pass: &mut wgpu::RenderPass<'_>| {
-                if selected_shadows && layer.is_fine() {
+                if selected_shadows && layer.takes_copies() {
                     self.draw_selected(pass, true, ViewLayer::World, |pass, features| {
                         Some(self.layouts.shadow.get(pass, features, faces))
                     })

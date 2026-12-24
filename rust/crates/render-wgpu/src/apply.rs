@@ -1656,6 +1656,7 @@ impl Renderer {
         // copy reaches from its origin.
         let mut scattered_bounds: Vec<(MeshRef, Aabb)> = Vec::new();
         let mut copy_radius: f32 = 0.0;
+        let mut largest_copy: f32 = 0.0;
         let mut waiting = false;
         for (index, (mut part, mut row)) in parts.into_iter().enumerate() {
             if let MeshRef::Builtin(kind) = part.mesh {
@@ -1704,6 +1705,9 @@ impl Renderer {
                             let local = &mesh.bounds;
                             copy_radius =
                                 copy_radius.max(local.min.abs().max(local.max.abs()).length());
+                            largest_copy = (copies.iter())
+                                .map(|copy| copy.x_axis.truncate().length())
+                                .fold(largest_copy, f32::max);
                             scattered_bounds.push((part.mesh.clone(), bounds));
                             bounds
                         }
@@ -1973,6 +1977,7 @@ impl Renderer {
                         thinning: patch.thinning.points.clone(),
                         max_scale: patch.thinning.max_scale,
                         radius: copy_radius,
+                        reach: copy_radius * largest_copy * patch.thinning.max_scale.max(1.0),
                         casts,
                         last_mesh_level,
                     },

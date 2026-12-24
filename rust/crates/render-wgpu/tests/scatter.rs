@@ -2244,6 +2244,112 @@ fn wind_material_copies_in_still_air_leave_the_shadow_maps_alone() {
 }
 
 #[test]
+fn a_lamp_with_no_copy_in_reach_draws_its_shadows_once() {
+    // A tree in a gusting wind, and a lamp 7 m from it that reaches 2 m: as
+    // time and the eye move, the lamp's maps stand. Once the tree stands by
+    // the lamp they show its shadow as it sways, and once it has gone again
+    // they are as if it never came.
+    const AWAY: [f32; 3] = [-9.0, -1.0, -6.0];
+    const BESIDE: [f32; 3] = [-0.9, -1.0, -4.0];
+    let node = |at| RenderNode {
+        transform: transform(at, 0.0, [1.0; 3]),
+        ..RenderNode::new(Geometry::Group)
+    };
+    let mut harness = harness(true);
+    let mut scene = |places: &[[f32; 3]], frames: &mut Vec<(u32, Vec<u8>)>| {
+        harness.clear();
+        let mut ops = stage(false);
+        let mut tree_ops = coloured_mesh("windy", tree(), [0.9, 0.9, 0.9, 1.0]);
+        if let RenderDiff::DefineMaterial { material } = &mut tree_ops[0] {
+            material.wind = Some(MaterialWindDescriptor {
+                bend: 0.3,
+                flutter: 0.0,
+                bow: 0.0,
+            });
+        }
+        ops.extend(tree_ops);
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
+            wind: Some(WindDescriptor {
+                direction: [1.0, 0.0],
+                strength: 3.0,
+                gust: 1.0,
+            }),
+        }));
+        ops.push(RenderDiff::Create {
+            handle: RenderHandle::new(6),
+            parent: None,
+            node: node(places[0]),
+        });
+        let mut created = patch(
+            20,
+            6,
+            vec![copy([0.0; 3], [1.0; 3])],
+            ScatterFade::default(),
+            true,
+        );
+        if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+            patch.asset = "mesh/windy".to_owned();
+        }
+        ops.push(created);
+        ops.push(RenderDiff::CreateLight {
+            handle: RenderHandle::new(78),
+            parent: None,
+            light: LightDescriptor::Point {
+                color: [1.0; 3],
+                intensity: 6.0,
+                enabled: true,
+                position: [0.6, 0.4, -4.0],
+                range: Some(3.0),
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        });
+        harness.apply(ops);
+        for (index, at) in places.iter().enumerate() {
+            harness.apply(vec![RenderDiff::Update {
+                handle: RenderHandle::new(6),
+                transform: Some(transform(*at, 0.0, [1.0; 3])),
+                material: None,
+                visible: None,
+                metadata: None,
+            }]);
+            for step in 0..4i32 {
+                let time = f64::from(step) + 4.0 * index as f64;
+                harness.renderer.set_animation_time(time.min(6.3));
+                let x = 0.01 * f64::from(step % 2);
+                let eye = named_camera("eye", [x, 0.0, 0.0], 0.0, 0.0);
+                let stats = harness.renderer.render_offscreen(&eye, &harness.target);
+                frames.push((stats.shadow_layers, harness.target.read_rgba(&harness.gpu)));
+            }
+        }
+    };
+    let (mut walked, mut away, mut beside) = (Vec::new(), Vec::new(), Vec::new());
+    scene(&[AWAY, BESIDE, AWAY], &mut walked);
+    scene(&[AWAY], &mut away);
+    scene(&[BESIDE, BESIDE], &mut beside);
+    if !harness.renderer.gpu_readout().scatter_selection.enabled {
+        return;
+    }
+    let layers: Vec<u32> = walked.iter().map(|(layers, _)| *layers).collect();
+    assert_eq!(layers[0], 6, "the lamp's faces");
+    assert_eq!(layers[1..4], [0; 3], "away: {layers:?}");
+    assert!(layers[4..8].iter().all(|&drawn| drawn > 0), "{layers:?}");
+    assert_eq!(layers[9..12], [0; 3], "away again: {layers:?}");
+    let differing = |a: &[u8], b: &[u8]| {
+        (a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0))
+            .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
+            .count()
+    };
+    assert_eq!(differing(&walked[7].1, &beside[7].1), 0, "beside the lamp");
+    assert_eq!(differing(&walked[11].1, &away[3].1), 0, "gone again");
+    assert!(
+        differing(&walked[7].1, &away[3].1) > 100,
+        "the tree's shadow"
+    );
+}
+
+#[test]
 fn patches_of_two_meshes_with_one_material_draw_in_one_command() {
     // Posts and wide posts share a material: two draws, one multi-draw from
     // the mesh pool, and the picture of the same posts as instances.

@@ -387,7 +387,9 @@ material (the variants of a species with the same bark and leaves) are one
 multi-draw command. Every world shadow layer takes the casting copies the same
 way without the view test: the sun's cascades those within their reach (the
 light's `range`), and a point, spot or ambient light's layer those inside
-it. Without compute, copies draw at their first level (the readout's
+it. A light's layer that sees no tile whose copies cast takes none, and is not
+drawn again for the wind or a moving eye: each side of a lamp counts by itself.
+Without compute, copies draw at their first level (the readout's
 `scatterSelection.refused` says why).
 
 Copies cut out by their texture (leaves, and cards that write no depth of

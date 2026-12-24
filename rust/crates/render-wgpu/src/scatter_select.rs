@@ -11,8 +11,9 @@
 //! draw, so the draws follow the distinct meshes, not the tiles; the world's
 //! shadow layers draw a second list that skips the frustum and takes the
 //! copies within the sun cascades' reach or inside a fixed layer, each once,
-//! as the run's casters say by the shadow texels it covers. The CPU lists then see no scatter run of the
-//! world layer, so a run costs the CPU nothing a frame however many copies
+//! as the run's casters say by the shadow texels it covers. A light's layer
+//! that sees no casting run draws none of it (`ShadowMaps::meet_copies`).
+//! The CPU lists then see no scatter run of the world layer, so a run costs the CPU nothing a frame however many copies
 //! it holds, and copies past reach, outside the view or thinned away cost
 //! the GPU no vertex work. Without compute, runs draw directly at level 0
 //! (`Parts::selecting` false) and the readout says why.

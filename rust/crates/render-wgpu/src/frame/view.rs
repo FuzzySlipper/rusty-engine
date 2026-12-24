@@ -1357,7 +1357,7 @@ impl Renderer {
         // as the eye moves; the cascades refit with the camera anyway.
         if self.scatter_select.eye_moved() && self.scatter_select.casts() {
             for layer in &mut self.shadows.layers {
-                if !layer.is_cascade() {
+                if !layer.is_cascade() && layer.takes_copies() {
                     layer.stale = Stale::Whole;
                 }
             }

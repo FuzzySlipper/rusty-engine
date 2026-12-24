@@ -68,7 +68,7 @@ use render_model::{
     LightDescriptor, LightShadowIntent, LightShadowSettings, RenderHandle, RenderLayer,
 };
 
-use crate::batch::Casters;
+use crate::batch::{self, Casters, Frustum};
 use crate::camera::CameraMatrices;
 use crate::depth;
 use crate::shadow_area::Stale;
@@ -715,6 +715,9 @@ pub(crate) struct ShadowLayer {
     /// frame (`shadow_readers.rs`).
     pub readers: Readers,
     pub read: Readers,
+    /// A casting scatter run stands where the layer sees
+    /// (`ShadowMaps::meet_copies`), which a cascade always counts as.
+    pub meets_copies: bool,
 }
 
 /// A splat signature no listing has (they are 0 or odd): the layer is drawn
@@ -796,6 +799,7 @@ impl ShadowLayer {
             horizon: [0; 2],
             readers: Readers::default(),
             read: Readers::default(),
+            meets_copies: true,
         }
     }
 
@@ -883,7 +887,7 @@ impl ShadowLayer {
     /// Where the selected scatter copies that cast into this layer stand
     /// (`scatter_select.rs`): a world cascade's, within its reach of the
     /// camera; a fixed layer's, within its light's reach or else its view's
-    /// bounds. `None` for a backdrop cascade or a layer without a view.
+    /// bounds. `None` for a layer that takes none, or without a view.
     pub fn copy_reach(&self) -> Option<CopyReach> {
         match self.source {
             LayerSource::Cascade {
@@ -901,7 +905,7 @@ impl ShadowLayer {
                 about: fit != Fit::View,
                 texels: self.texels_a_metre(),
             }),
-            LayerSource::Fixed { reach, .. } if self.has_view() => Some({
+            LayerSource::Fixed { reach, .. } if self.has_view() && self.takes_copies() => Some({
                 let (centre, radius) = reach.unwrap_or_else(|| {
                     let inverse = self.view_proj.inverse();
                     let corners = [-1.0f32, 1.0].map(|x| {
@@ -979,6 +983,11 @@ impl ShadowLayer {
         self.tile.size > SMALL_LAYER_SIZE
     }
 
+    /// The selected scatter copies cast into it.
+    pub fn takes_copies(&self) -> bool {
+        self.is_fine() && self.meets_copies && !self.is_backdrop() && !self.is_horizon()
+    }
+
     /// A square whose static cache holds the selected scatter copies as well:
     /// they are as the camera saw them when it was drawn, which it stays near
     /// enough to. Where copies `sway`, only a square whose texels are too
@@ -989,7 +998,7 @@ impl ShadowLayer {
 
     /// Whether the selected scatter copies redraw it as the wind moves them.
     pub fn follows_copies(&self) -> bool {
-        self.is_fine() && !self.keeps_copies(true)
+        self.takes_copies() && !self.keeps_copies(true)
     }
 
     /// A cascade has a view once a world view fitted it.
@@ -1280,11 +1289,31 @@ impl ShadowMaps {
         }
     }
 
-    /// The world's layers draw the selected scatter copies' shadow list again.
-    /// The ground's own maps hold none of it.
+    /// Which lights' layers see one of the casting scatter `runs`
+    /// (`Tables::casting_runs`), for those with a new view, or all of them once
+    /// the runs `changed`. One that no longer does draws again without.
+    pub fn meet_copies(&mut self, runs: &[Aabb], changed: bool) {
+        for layer in &mut self.layers {
+            let LayerSource::Fixed { reach, .. } = layer.source else {
+                continue;
+            };
+            if !(changed || layer.refit) || !layer.is_fine() {
+                continue;
+            }
+            let frustum = Frustum::new(&layer.view_proj);
+            let meets = runs.iter().any(|run| {
+                reach.is_none_or(|reach| batch::meets(run, reach)) && frustum.intersects(run)
+            });
+            if std::mem::replace(&mut layer.meets_copies, meets) && !meets {
+                layer.stale = Stale::Whole;
+            }
+        }
+    }
+
+    /// The layers the selected scatter copies cast into draw them again.
     pub fn recast_scatter(&mut self) {
         for layer in &mut self.layers {
-            if layer.is_backdrop() || layer.is_horizon() || !layer.is_fine() {
+            if !layer.takes_copies() {
                 continue;
             }
             layer.stale = Stale::Whole;

@@ -612,6 +612,8 @@ pub struct Renderer {
     /// world's, and the backdrop's.
     scatter_select: scatter_select::ScatterSelect,
     backdrop_select: scatter_select::ScatterSelect,
+    /// Where the world's cast from (`Tables::casting_runs`).
+    casting_runs: Vec<tables::Aabb>,
     /// Impostor levels' baked views (`impostor.rs`).
     impostors: impostor::Impostors,
     /// Selected scatter copies tested against the view's opaque depth
@@ -1014,6 +1016,7 @@ impl Renderer {
             culling,
             scatter_select,
             backdrop_select,
+            casting_runs: Vec::new(),
             impostors: impostor::Impostors::new(gpu),
             occlusion,
             draw_args: draw_args::DrawArgs::new(gpu).map(std::sync::Mutex::new),
