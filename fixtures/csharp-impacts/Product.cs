@@ -67,9 +67,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.Impacts.Silence(walker.Body);
         camera = engine.CameraView.CreateCamera(CameraDescriptor());
         engine.CameraView.SetActiveCamera(camera);
-        sun = engine.Graphics.CreateLight(new(SunId, false, 0, new(LightKind.Directional, new(1, 0.95f, 0.85f), 1.5f, true, Vector3.Zero,
+        sun = engine.Graphics.CreateLight(new(SunId, false, 0, new(LightKind.Directional, new(1, 0.95f, 0.85f), 0.8f, true, Vector3.Zero,
             Vector3.Normalize(new(0.5f, -1, -0.6f)), false, 0, 0, 0, 0, LightShadowIntent.Requested)));
-        sky = engine.Graphics.CreateLight(new(SkyId, false, 0, LightDescriptor.Hemisphere(new(0.55f, 0.7f, 1), new(0.3f, 0.3f, 0.25f), 0.4f)));
+        sky = engine.Graphics.CreateLight(new(SkyId, false, 0, LightDescriptor.Hemisphere(new(0.55f, 0.7f, 1), new(0.3f, 0.3f, 0.25f), 0.3f)));
         hud = engine.Ui.OpenStream(new UiStreamRequest(Stream, Contract));
         hudPublisher = new(engine.Ui, hud);
         Publish();
