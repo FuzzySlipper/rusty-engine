@@ -32,6 +32,9 @@ const WARMS: f64 = 0.3;
 const LIGHTEST: f64 = 1.0;
 /// The kinds of voxel that are one solid each. The place's own begin at 1.
 const PIECES: std::ops::RangeInclusive<u8> = 129..=u8::MAX;
+/// Simulated seconds after which it tells what came of them: half a second of
+/// work at once would stand still in sight where a machine is slow.
+const TELLS: f64 = 1.0 / 120.0;
 /// Cubic metres of air and N·s on a cubic metre of water not worth telling of.
 const WAFTS: f64 = 1.0e-3;
 const LAPS: f32 = 20.0;
@@ -143,7 +146,7 @@ impl Worker {
     /// `cell` is the metres to aim for along a cell's side, or 0.
     pub(super) fn spawn(cell: f64) -> Result<Self, CsharpEngineServicesError> {
         let bell = Arc::new(Bell::default());
-        let lane = Arc::new(Lane::new(bell.clone()));
+        let lane = Arc::new(Lane::in_pieces(bell.clone(), TELLS));
         let own = (lane.clone(), bell.clone());
         std::thread::Builder::new()
             .name("rusty-blast".to_owned())

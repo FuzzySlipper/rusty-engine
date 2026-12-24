@@ -4,7 +4,8 @@
 //! by the admitted time that runs under them. A bridge appends to it as a call
 //! makes changes and as it finishes; its worker takes the whole queue and runs
 //! it in order, so a change always takes effect at the admitted boundary it
-//! was made at, however late the worker gets to it.
+//! was made at, however late the worker gets to it. One whose results are wanted
+//! on the way takes it in pieces of some seconds each ([`Lane::in_pieces`]).
 //!
 //! The queue is bounded two ways. Time whose work would pass the backlog (owed
 //! seconds at the measured cost of a simulated second) is dropped from the
@@ -124,9 +125,26 @@ impl<C: Absorb> Pending<C> {
         }
     }
 
-    /// All that waits, for the worker to run in order.
-    pub(crate) fn take(&mut self) -> VecDeque<Segment<C>> {
-        std::mem::take(&mut self.segments)
+    /// What waits, up to `most` seconds of it, for the worker to run in order.
+    fn take(&mut self, most: f64) -> VecDeque<Segment<C>> {
+        let mut piece = VecDeque::new();
+        let mut left = most;
+        while let Some(mut first) = self.segments.pop_front() {
+            let over = first.seconds - left;
+            if over > TIME_EPSILON {
+                first.seconds = left;
+                self.segments.push_front(Segment {
+                    changes: C::default(),
+                    seconds: over,
+                });
+            }
+            left -= first.seconds;
+            piece.push_back(first);
+            if left <= TIME_EPSILON {
+                break;
+            }
+        }
+        piece
     }
 
     /// Whether there is anything to run.
@@ -197,6 +215,8 @@ pub(crate) struct Lane<C, S> {
 #[derive(Debug)]
 pub(crate) struct Queue<C> {
     pending: Pending<C>,
+    /// Seconds in a batch at most.
+    most: f64,
     /// Batches the worker took that the update has yet to tell the tape of.
     taken: u64,
     /// In a replay the update cuts the batches, and the worker takes those.
@@ -225,12 +245,18 @@ impl<C> std::ops::DerefMut for Queue<C> {
 impl<C: Absorb> Queue<C> {
     fn cut(&mut self) {
         self.unread += 1;
-        self.batches.push_back(self.pending.take());
+        self.batches.push_back(self.pending.take(self.most));
     }
 }
 
 impl<C: Absorb, S> Lane<C, S> {
     pub(crate) fn new(bell: Arc<Bell>) -> Self {
+        Self::in_pieces(bell, f64::INFINITY)
+    }
+
+    /// One whose worker takes no more than `most` seconds at a time, so that
+    /// what it publishes comes evenly even while it is behind.
+    pub(crate) fn in_pieces(bell: Arc<Bell>, most: f64) -> Self {
         Self {
             bell,
             queue: Mutex::new(Queue {
@@ -239,6 +265,7 @@ impl<C: Absorb, S> Lane<C, S> {
                     dropped: 0.0,
                     coalesced: 0,
                 },
+                most,
                 taken: 0,
                 cut_by_tape: false,
                 batches: VecDeque::new(),
@@ -256,12 +283,14 @@ impl<C: Absorb, S> Lane<C, S> {
         queue.cut_by_tape = runtime_replay::answers();
         let taken = std::mem::take(&mut queue.taken);
         let taken = runtime_replay::take_in("batch taken", taken);
-        if queue.cut_by_tape && taken > 0 {
-            if queue.ahead > 0 {
-                queue.ahead -= 1;
-            } else {
-                queue.cut();
-                self.bell.ring();
+        if queue.cut_by_tape {
+            for _ in 0..taken {
+                if queue.ahead > 0 {
+                    queue.ahead -= 1;
+                } else {
+                    queue.cut();
+                    self.bell.ring();
+                }
             }
         }
         queue
@@ -325,8 +354,8 @@ impl<C: Absorb, S> Lane<C, S> {
         published.drain(..count).collect()
     }
 
-    /// All that waits, for the worker to run in order; nothing when there is
-    /// none.
+    /// What waits, or the first piece of it, for the worker to run in order;
+    /// nothing when there is none.
     pub(crate) fn take(&self) -> Option<VecDeque<Segment<C>>> {
         let mut queue = self.queue.lock().expect("a worker's queue");
         if let Some(batch) = queue.batches.pop_front() {
@@ -339,7 +368,12 @@ impl<C: Absorb, S> Lane<C, S> {
             return None;
         }
         queue.taken += 1;
-        Some(queue.pending.take())
+        let most = queue.most;
+        let batch = queue.pending.take(most);
+        if queue.pending.waits() {
+            self.bell.ring();
+        }
+        Some(batch)
     }
 
     /// The worker publishes what a batch came to.
@@ -374,23 +408,26 @@ mod tests {
     const CALLS: u64 = 120;
 
     /// Calls that note something and admit time, over a worker that takes
-    /// `slow(batch)` for each batch. What each call read: the notes of each
-    /// batch, and its time.
-    fn run(mut tape: Tape, slow: fn(usize) -> u64) -> Vec<Vec<(Vec<u32>, u64)>> {
+    /// `slow(batch)` for each batch of up to `most` seconds. What each call
+    /// read: the notes up to the end of each batch, and its time.
+    fn run(mut tape: Tape, most: f64, slow: fn(usize) -> u64) -> Vec<Vec<(usize, u64)>> {
         let bell = Arc::new(Bell::default());
-        let lane = Arc::new(Lane::<Notes, (Vec<u32>, u64)>::new(bell.clone()));
+        let lane = Arc::new(Lane::<Notes, (usize, u64)>::in_pieces(bell.clone(), most));
         let worker = std::thread::spawn({
             let (lane, bell) = (lane.clone(), bell.clone());
             move || {
-                let mut batches = 0;
+                let (mut batches, mut notes) = (0, 0);
                 while bell.wait() {
                     let Some(batch) = lane.take() else { continue };
                     batches += 1;
                     std::thread::sleep(Duration::from_micros(slow(batches)));
                     let milliseconds = batch.iter().map(|part| part.seconds * 1000.0);
                     let time = milliseconds.sum::<f64>().round() as u64;
-                    let notes = batch.into_iter().flat_map(|part| part.changes.0);
-                    lane.publish((notes.collect(), time));
+                    for note in batch.into_iter().flat_map(|part| part.changes.0) {
+                        assert_eq!(note, notes as u32, "in order, each once");
+                        notes += 1;
+                    }
+                    lane.publish((notes, time));
                 }
             }
         });
@@ -408,7 +445,7 @@ mod tests {
             // Every so often a call waits for all it knows of, as a save does.
             let read = match call % 40 {
                 39 => lane.read_until(Duration::from_secs(20), |(notes, _)| {
-                    notes.last() == Some(&(call as u32 - 1))
+                    *notes == call as usize
                 }),
                 _ => lane.read(),
             };
@@ -433,15 +470,23 @@ mod tests {
 
     #[test]
     fn a_replayed_worker_gets_the_recorded_batches_and_each_call_reads_what_it_did() {
-        let directory = tempfile::tempdir().unwrap();
-        let path: &Path = &directory.path().join("session.jsonl.zst");
-        let recorded = run(Tape::record(path).unwrap(), |batch| {
-            [100, 2500, 0, 700][batch % 4]
-        });
-        let batches: Vec<_> = recorded.iter().flatten().collect();
-        assert!(batches.iter().any(|(notes, _)| notes.len() > 1));
-        for slow in [|_| 0, |batch: usize| [900, 0][batch % 2]] {
-            assert_eq!(run(Tape::replay(path).unwrap(), slow), recorded);
+        // All that waits at a time, and pieces that are less than a call admits.
+        for most in [f64::INFINITY, 0.006] {
+            let directory = tempfile::tempdir().unwrap();
+            let path: &Path = &directory.path().join("session.jsonl.zst");
+            let recorded = run(Tape::record(path).unwrap(), most, |batch| {
+                [100, 2500, 0, 700][batch % 4]
+            });
+            let batches: Vec<_> = recorded.iter().flatten().collect();
+            let longest = batches.iter().map(|(_, time)| *time).max().unwrap();
+            assert!(if most > 1.0 {
+                longest > 16
+            } else {
+                longest == 6
+            });
+            for slow in [|_| 0, |batch: usize| [900, 0][batch % 2]] {
+                assert_eq!(run(Tape::replay(path).unwrap(), most, slow), recorded);
+            }
         }
     }
 }
