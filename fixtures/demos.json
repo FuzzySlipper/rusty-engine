@@ -1129,6 +1129,88 @@
       ]
     },
     {
+      "name": "blast",
+      "shows": "a charge in one room of a house of stone, boards and glass: the front runs through the door and round a pillar, windows and walls go, and things, smoke and flames go with it",
+      "project": "fixtures/csharp-blast/CsharpBlast.csproj",
+      "plays": [
+        {
+          "name": "show",
+          "setup": [
+            "blast.play"
+          ],
+          "frameMs": 50,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "whole",
+              "at": 3.3
+            },
+            {
+              "name": "goes-off",
+              "at": 3.55
+            },
+            {
+              "name": "flies",
+              "at": 4
+            },
+            {
+              "name": "after",
+              "at": 8.5
+            },
+            {
+              "name": "outside",
+              "at": 12.6
+            },
+            {
+              "name": "glass",
+              "at": 13.2
+            },
+            {
+              "name": "large",
+              "at": 24.6
+            },
+            {
+              "name": "roof",
+              "at": 25.4
+            },
+            {
+              "name": "ruin",
+              "at": 31
+            }
+          ]
+        },
+        {
+          "name": "front",
+          "setup": [
+            "blast.map true",
+            "blast.reset",
+            "blast.view above",
+            "blast.powder 1"
+          ],
+          "frameMs": 4,
+          "settle": 0,
+          "moments": [
+            {
+              "name": "door",
+              "at": 0.024
+            },
+            {
+              "name": "pillar",
+              "at": 0.036
+            },
+            {
+              "name": "boards",
+              "at": 0.052
+            },
+            {
+              "name": "pantry",
+              "at": 0.08
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "flood",
       "shows": "water that stacks, falls and goes through holes: a tank shot open over halls, a gate, a flooded tunnel, crates afloat, and a live cable that reaches as far as water and iron do",
       "project": "fixtures/csharp-flood/CsharpFlood.csproj",

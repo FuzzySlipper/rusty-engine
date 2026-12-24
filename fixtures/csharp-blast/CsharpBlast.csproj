@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <RustyEngineProductVolumetricFog>high</RustyEngineProductVolumetricFog>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpBlast.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-blast</RustyEngineProductId>
+    <RustyEngineProductTitle>Blast</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>blast</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>blast.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>960</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>64</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
+      <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- Pictures of the burning house, the city and the voyage: copies of them, made here. -->
+  <ItemGroup>
+    <SharedBlastContent Include="../csharp-fire/content/stone.png;../csharp-fire/content/boards.png;../csharp-fire/content/cloth.png;../csharp-fire/content/flame.png" />
+    <SharedBlastContent Include="../csharp-voyage/content/planks.png;../csharp-voyage/content/ground.png;../csharp-voyage/content/sunset.png" />
+    <SharedBlastContent Include="../csharp-city/content/brick.png" />
+  </ItemGroup>
+  <Target Name="CopySharedBlastContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedBlastContent)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

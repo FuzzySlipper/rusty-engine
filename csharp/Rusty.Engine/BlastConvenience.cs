@@ -72,7 +72,7 @@ public static class BlastConvenience
 /// <param name="Peak">The highest pressure over the outside's, Pa.</param>
 /// <param name="Impulse">All of the pressure added up, Pa·s.</param>
 /// <param name="Direction">Which way it ran.</param>
-/// <param name="Gust">The fastest wind of it, m/s.</param>
+/// <param name="Gust">The fastest wind until then, m/s. Through a doorway it grows for longer: see <see cref="BlastExposure.Here"/>.</param>
 public readonly record struct BlastHit(float Peak, float Impulse, Vector3 Direction, float Gust);
 
 /// <summary>

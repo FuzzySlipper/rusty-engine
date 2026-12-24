@@ -82,7 +82,11 @@ if (exposure.TryTake(out BlastHit hit)) Hurt(hit);       // each front, once
 up (`Impulse`), the way the front ran and the fastest wind. As a scale: 1,000 Pa
 rattles windows, 7,000 knocks people down, 35,000 bursts eardrums, and 100,000 for
 some milliseconds kills. Go by the impulse too: a small charge's pressure is over
-at once.
+at once. In a shut room the pressure comes round everything, and what a pillar
+spares one is the wind: 7 m/s behind it in the demo, 48 before the door. So go by
+`Peak` for ears and lungs, and by `Gust`, from some 20 m/s, for who is thrown. A
+hit is told 0.03 s after its front, and the wind through a doorway grows for longer:
+`exposure.Here.Gust` keeps up with it.
 
 What drifts in the air as fog and particles is stirred by
 [a stirrer](weather.md) with `Outward`, as wide as the charge's flash and left there
@@ -94,8 +98,8 @@ The air is solved as a gas in cells of half a metre, or of `CellSize`. Fronts ar
 in time to a millisecond, push as hard as they should to a third, and leave the
 pressure in a shut room that their energy makes. What a cell cannot show is a front
 thinner than itself: in the open the highest pressure, `Peak`, comes out at a third to a
-half of what a gauge would show. Finer cells show more of it and cost some eight times
-as much for half the width.
+half of what a gauge would show. Finer cells show more of it and cost some sixteen
+times as much for half the width.
 
 A blast is followed as far as it does harm. On open ground it ends some tens of
 metres off; a tunnel leads it on.
@@ -120,3 +124,6 @@ So a blast in a house runs about as fast as the game while it lasts, which is a
 second or two, and one in the open falls behind and catches up. What waits is in
 `PendingSeconds`; over a second of it is dropped and counted. Take cells of a metre
 for large charges and wide places, and finer ones only where one is looked at slowly.
+
+The [blast demo](../fixtures/csharp-blast/README.md) is a house to set charges off
+in, at any speed of time and with the pressure as colours.

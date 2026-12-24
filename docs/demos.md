@@ -31,6 +31,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `weather-house` | a cottage in the weather: a chimney's smoke that drifts off, wind in at one door and out at the other, rain through a shot roof | [csharp-weather-house](../fixtures/csharp-weather-house/README.md) |
 | `soft-ground` | ground that takes marks: a man, a horse and a cart through snow, mud and sand, and snow that fills their marks | [csharp-soft-ground](../fixtures/csharp-soft-ground/README.md) |
 | `skirmish` | black-powder smoke over two firing lines and a battery; sparks, embers, dust, chips, leaves and splashes with what causes them | [csharp-skirmish](../fixtures/csharp-skirmish/README.md) |
+| `blast` | a charge in one room of a house of stone, boards and glass: the front through the door and round a pillar, windows and walls that go, things, smoke and flames driven along; as pressure from above | [csharp-blast](../fixtures/csharp-blast/README.md) |
 | `flood` | water that stacks, falls and goes through holes; crates afloat, someone who swims, a tank kept and built again | [csharp-flood](../fixtures/csharp-flood/README.md) |
 | `city` | 47,000 parts in few materials, 1,200 lamps by day and lit, a sun that turns, things that move without a shadow | [csharp-city](../fixtures/csharp-city/README.md) |
 | `townsfolk` | splat characters: many at once, on a pixel grid, lit, close up and far, coming and going | [csharp-townsfolk](../fixtures/csharp-townsfolk/README.md) |
