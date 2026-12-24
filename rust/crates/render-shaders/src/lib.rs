@@ -1064,6 +1064,9 @@ pub enum Entry {
     /// The corners of a mesh of cubes' faces, which the ray scene is built
     /// of (`cube_corners.wgsl`, compute).
     CubeCorners,
+    /// What a bake of the indirect light answers put in its places in the
+    /// volume's texture (`probe_texels.wgsl`, compute).
+    ProbeTexels,
     /// How high the ground's shadow stands under a low sun
     /// (`terrain_horizon.wgsl`).
     TerrainHorizon,
@@ -1244,6 +1247,10 @@ impl Entry {
             Self::CubeCorners => (
                 "shaders/cube_corners.wgsl",
                 include_str!("shaders/cube_corners.wgsl"),
+            ),
+            Self::ProbeTexels => (
+                "shaders/probe_texels.wgsl",
+                include_str!("shaders/probe_texels.wgsl"),
             ),
             Self::TerrainDerive => (
                 "shaders/terrain_derive.wgsl",
@@ -2025,6 +2032,7 @@ mod tests {
             Entry::TerrainDerive,
             Entry::TerrainBoxes,
             Entry::CubeCorners,
+            Entry::ProbeTexels,
             Entry::TerrainHorizon,
             Entry::OceanUnder,
             Entry::OceanPattern,

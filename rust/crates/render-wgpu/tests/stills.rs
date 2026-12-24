@@ -419,6 +419,48 @@ fn a_watched_output_settles_to_what_a_held_change_leaves() {
     a_watched_output_settles_to_a_held_change(temporal, &[sky_light()], &[sky(RED)]);
 }
 
+/// What moved up to where time was held is out of the volume's light until it
+/// has stood for a while: the output goes on until it is in it again, and a
+/// capture has it so from the first.
+#[test]
+fn what_moved_is_in_the_light_before_a_held_output_rests() {
+    let mut stage = Stage::new(RendererSettingsDescriptor::DEFAULT, vec![volume()]);
+    stage.settled();
+    let light = |stage: &Stage| {
+        (stage.driver)
+            .draw(|renderer, _| renderer.indirect_light_readout())
+            .0
+    };
+    let walls = |stage: &mut Stage| {
+        for x in [0.2, 0.4, 0.6] {
+            stage.change(vec![RenderDiff::Update {
+                handle: RenderHandle::new(2),
+                transform: Some(transform([x, 0.0, 0.0], 0.0, [1.0; 3])),
+                material: None,
+                visible: None,
+                metadata: None,
+            }]);
+            stage.output();
+        }
+        assert_eq!(light(stage).moving, 1);
+    };
+    walls(&mut stage);
+    stage.held = true;
+    stage.change(Vec::new());
+    let (_, rested) = stage.streamed();
+    let readout = light(&stage);
+    assert_eq!((readout.moving, readout.pending), (0, false), "{readout:?}");
+
+    let mut alone = Stage::new(RendererSettingsDescriptor::DEFAULT, vec![volume()]);
+    alone.settled();
+    walls(&mut alone);
+    alone.held = true;
+    alone.change(Vec::new());
+    let captured = alone.capture();
+    assert!(mean_difference(&rested, &captured) < 0.2);
+    assert_eq!(light(&alone).moving, 0);
+}
+
 /// A light that changes too little to bake at once is baked once it has kept
 /// still for ten seconds, by the output that rested meanwhile too.
 #[test]

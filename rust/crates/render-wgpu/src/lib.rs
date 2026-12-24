@@ -1913,7 +1913,7 @@ impl Renderer {
             backdrop_scatter_selection: self.backdrop_select.readout(0),
             impostors: self.impostors.readout(),
             occlusion: self.occlusion.readout(),
-            indirect_light: self.probes.readout(),
+            indirect_light: self.indirect_light_readout(),
             volumetric_fog: self.volumetric_fog.readout(),
             backdrop: self.backdrop,
             wetness: self.tables.environment.wetness,
@@ -2028,7 +2028,12 @@ impl Renderer {
                 self.probes.shift(by.into());
             }
         }
-        if self.probes.request(&self.gpu, indirect_light) {
+        let (gpu, shaders) = (&self.gpu, &mut self.layouts.shaders);
+        let module = || {
+            let (entry, features) = (Entry::ProbeTexels, Features::default());
+            pipelines::standard(shaders.module(&gpu.device, entry, features))
+        };
+        if self.probes.request(gpu, indirect_light, module) {
             self.rebind_frame();
         }
     }
@@ -2051,16 +2056,19 @@ impl Renderer {
         // The batch reads the nodes' world state and the sky's light, which a
         // frame would have settled first.
         self.propagate_transforms();
-        self.settle_sky(Instant::now(), std::time::Duration::ZERO);
+        let now = Instant::now();
+        self.take_in_rested(now, true);
+        self.mark_part_changes();
+        self.settle_sky(now, std::time::Duration::ZERO);
         self.progress_sky_light();
         self.bake_dirty_bricks();
-        Some(self.probes.readout())
+        Some(self.indirect_light_readout())
     }
 
     /// Bake what is dirty of the volume now, with none of its bake under way.
     fn bake_dirty_bricks(&mut self) {
         self.probes.bakes_here(true);
-        self.probes.release_now();
+        self.probes.release(true);
         let mut rebind = false;
         while let Poll::Ready(Some(batch)) = self.probe_batch(Instant::now()) {
             rebind |= self.probes.bake_now(&self.gpu, batch);
@@ -2071,7 +2079,10 @@ impl Renderer {
     }
 
     pub fn indirect_light_readout(&self) -> IndirectLightReadout {
-        self.probes.readout()
+        IndirectLightReadout {
+            moving: self.tables.parts.moving() as u32,
+            ..self.probes.readout()
+        }
     }
 
     /// Retained table sizes, for diagnostics and tests.

@@ -80,8 +80,11 @@ use volume::{Volume, Work, CAPACITY, WINDOW};
 const RAYS: u32 = 64;
 /// How long the scene stays unchanged before a bake starts.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(250);
-/// A scene that never stays still (something moving inside the box every
-/// frame) bakes this often.
+/// How long the first change after a quiet waits for more: what starts to
+/// move does so again in the next frame, and is left out from then on.
+const GATHER: Duration = Duration::from_millis(50);
+/// A scene that never stays still (something large moving inside the box
+/// every frame) bakes this often.
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(2);
 /// A lamp that only changes its colour or brightness rebakes nothing until a
 /// channel is further than this from what its bricks were baked from, as a
@@ -147,6 +150,15 @@ fn glow_of(reading: &Reading) -> f32 {
     }
 }
 
+/// A lamp that came on or changed and has not kept its light since.
+struct Unsteady {
+    /// Its row when it last changed by more than a flicker, and when that was.
+    row: [f32; LIGHT_ROW],
+    since: Instant,
+    /// When it began to.
+    first: Instant,
+}
+
 /// What the volume reports through `engine.renderer`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct IndirectLightReadout {
@@ -158,6 +170,8 @@ pub struct IndirectLightReadout {
     pub invalid: u32,
     /// Triangles of the parts the last batch traced.
     pub triangles: u32,
+    /// Parts it leaves out while they move.
+    pub moving: u32,
     /// The last bake's wall time, collection included: that of all the batches
     /// from the first after a change to the last there was to do.
     pub bake_ms: f64,
@@ -274,7 +288,7 @@ struct Schedule {
     dirty: Option<(Instant, Instant)>,
     /// Nothing had changed for a while when the first was.
     at_once: bool,
-    /// When a change was last seen.
+    /// When a change that marked bricks was last seen.
     changed: Option<Instant>,
     /// When a light of the sky last drifted, since what it drifted to was
     /// last marked.
@@ -299,16 +313,23 @@ impl Schedule {
             self.at_once = self.changed.is_none_or(quiet);
         }
         self.dirty = Some((first, now));
-        self.changed = Some(now);
     }
 
-    /// The scene had been still before it changed, has been for `DEBOUNCE`
-    /// since, or has kept changing for `MAX_WAIT`.
+    /// What was seen is released, and `marked` bricks: what came and left
+    /// again in the meantime did not, and is no change to a quiet scene.
+    fn release(&mut self, marked: bool) {
+        let seen = self.dirty.take();
+        if let Some((_, last)) = seen.filter(|_| marked) {
+            self.changed = Some(last);
+        }
+    }
+
+    /// The scene had been still before it changed `GATHER` ago, has been for
+    /// `DEBOUNCE` since, or has kept changing for `MAX_WAIT`.
     fn due(&self, now: Instant) -> bool {
         self.dirty.is_some_and(|(first, last)| {
-            self.at_once
-                || now.duration_since(last) >= DEBOUNCE
-                || now.duration_since(first) >= MAX_WAIT
+            now.duration_since(last) >= DEBOUNCE
+                || now.duration_since(first) >= if self.at_once { GATHER } else { MAX_WAIT }
         })
     }
 }
@@ -713,13 +734,12 @@ pub(crate) struct ProbeVolume {
     open: bool,
     /// Bricks far off that did not just change wait until then.
     rest: Option<Instant>,
-    /// The scene generation the last batch started from.
-    baked_generation: u64,
     /// The batch being baked, the columns it surveys and the rest after it.
     job: Option<Job>,
     surveying: Vec<IVec2>,
     rests: f64,
     solids: Arc<Mutex<Solids>>,
+    /// The parts as the bake last read them.
     sources: Sources,
     /// The host's worker that bakes, from the first bake in it on.
     away: Option<Away>,
@@ -733,6 +753,12 @@ pub(crate) struct ProbeVolume {
     /// bricks the old and the new row reach.
     pub light_rows: HashMap<RenderHandle, [f32; LIGHT_ROW]>,
     pub rig_rows: Vec<f32>,
+    /// The lamps that wait to be taken in as they are now.
+    unsteady: HashMap<RenderHandle, Unsteady>,
+    /// The parts that changed since a bake last began, as it read them and as
+    /// the next one will. One that came and left again in between, as a shot
+    /// in flight does, is no change: it is not among them.
+    changed: HashSet<Reading>,
     /// The sky the volume follows, as `light_rows` keeps the lights.
     followed_sky: Option<BakedSky>,
     /// The sky light's intensity and irradiance the last batch of every brick
@@ -763,7 +789,6 @@ impl ProbeVolume {
             schedule: Schedule::default(),
             open: false,
             rest: None,
-            baked_generation: 0,
             job: None,
             surveying: Vec::new(),
             rests: 0.0,
@@ -775,6 +800,8 @@ impl ProbeVolume {
             bake_ms: 0.0,
             light_rows: HashMap::new(),
             rig_rows: Vec::new(),
+            unsteady: HashMap::new(),
+            changed: HashSet::new(),
             followed_sky: None,
             sky_light: None,
             readout: IndirectLightReadout::default(),
@@ -787,7 +814,10 @@ impl ProbeVolume {
             return self.readout;
         };
         IndirectLightReadout {
-            pending: self.schedule.dirty.is_some() || self.job.is_some() || volume.waiting(),
+            pending: self.schedule.dirty.is_some()
+                || self.job.is_some()
+                || volume.waiting()
+                || !self.unsteady.is_empty(),
             probes: volume.probes() as u32,
             invalid: volume.invalid(),
             bricks: volume.len() as u32,
@@ -854,7 +884,7 @@ impl ProbeVolume {
         };
         let rested = self.rest.is_none_or(|rest| now >= rest);
         self.job.is_none()
-            && (self.schedule.due(now)
+            && (self.releases(now)
                 || (self.open && (volume.busy() || (rested && volume.waiting()))))
     }
 
@@ -865,29 +895,25 @@ impl ProbeVolume {
         !self.open && self.schedule.dirty.is_some_and(waits)
     }
 
-    /// Whether the scene has changed since the last batch started.
-    pub fn stale(&self, generation: u64) -> bool {
-        self.baked_generation != generation
+    /// Whether what changed is to be marked and released now. A new volume
+    /// waits for nothing more.
+    fn releases(&self, now: Instant) -> bool {
+        let opens = !self.open && self.schedule.dirty.is_some();
+        opens || self.schedule.due(now)
     }
 
-    /// What was marked is to bake, if its time has come.
-    fn release(&mut self, now: Instant) {
-        if self.schedule.due(now) {
-            self.open = true;
-            self.schedule.dirty = None;
-            if let Some(volume) = &mut self.volume {
-                volume.release(std::mem::take(&mut self.schedule.at_once));
-            }
-        }
-    }
-
-    /// What was marked is to bake now.
-    pub fn release_now(&mut self) {
+    /// The bricks around the parts that changed are marked, and what is marked
+    /// is to bake, `at_once` if nothing had changed for a while before it.
+    pub fn release(&mut self, at_once: bool) {
         self.open = true;
-        self.schedule.dirty = None;
-        if let Some(volume) = &mut self.volume {
-            volume.release(true);
-        }
+        let marked = self.volume.as_mut().is_some_and(|volume| {
+            for part in self.changed.drain() {
+                let glow = glow_reach(glow_of(&part));
+                volume.mark_bounds(part.reach.min, part.reach.max, glow);
+            }
+            volume.release(at_once)
+        });
+        self.schedule.release(marked);
     }
 
     /// The frame began: the frame before is the last one, uploads or none.
@@ -898,11 +924,18 @@ impl ProbeVolume {
 
     /// Request a volume, move the one there is, or with `None` drop it.
     /// Returns whether the frame bind group must be rebuilt (the texture
-    /// changed).
-    pub fn request(&mut self, gpu: &Gpu, descriptor: Option<IndirectLightDescriptor>) -> bool {
+    /// changed). `module` is `probe_texels.wgsl`, for the first volume.
+    pub fn request(
+        &mut self,
+        gpu: &Gpu,
+        descriptor: Option<IndirectLightDescriptor>,
+        module: impl FnOnce() -> wgpu::ShaderModule,
+    ) -> bool {
         let Some(descriptor) = descriptor else {
             return self.clear(gpu);
         };
+        let kernel = &mut self.pool.kernel;
+        kernel.get_or_insert_with(|| pool::kernel(gpu, &module()));
         let mut rebind = false;
         let now = Instant::now();
         match &mut self.volume {
@@ -918,6 +951,7 @@ impl ProbeVolume {
                 self.schedule.dirty = None;
                 self.schedule.changed = None;
                 self.schedule.touch(now);
+                self.changed.clear();
                 self.number = self.number.wrapping_add(1);
                 self.volume = Some(Volume::new(descriptor));
                 rebind = self.pool.clear(gpu);
@@ -939,7 +973,7 @@ impl ProbeVolume {
     }
 
     /// A retained change within `min..=max` whose light reaches `beyond`.
-    pub fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
+    fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
         self.volume
             .as_mut()
             .is_some_and(|volume| volume.mark_bounds(min, max, beyond))
@@ -951,6 +985,20 @@ impl ProbeVolume {
             .is_some_and(|volume| volume.mark_refined(min, max, since))
     }
 
+    /// The bake read `part` and does no longer, or will from its next time on.
+    /// Returns whether that is a change to any brick.
+    fn note_change(&mut self, part: &Reading) -> bool {
+        let (reach, glow) = (part.reach, glow_reach(glow_of(part)));
+        let reached = |volume: &Volume| volume.is_reached(reach.min, reach.max, glow);
+        if reach.is_empty() || !self.volume.as_ref().is_some_and(reached) {
+            return false;
+        }
+        if !self.changed.remove(part) {
+            self.changed.insert(part.clone());
+        }
+        true
+    }
+
     /// When what a light of the sky drifted to is baked, if one did.
     pub fn drift_due(&self) -> Option<Instant> {
         self.schedule.drifted.map(|last| last + DRIFT_OVER)
@@ -958,20 +1006,48 @@ impl ProbeVolume {
 
     /// The scene is `by` from where it was, with every light in it.
     pub fn shift(&mut self, by: Vec3) {
-        for row in self.light_rows.values_mut().filter(|row| is_lamp(row)) {
+        self.changed = (self.changed.drain())
+            .map(|mut part| {
+                part.shift(by);
+                part
+            })
+            .collect();
+        let unsteady = self.unsteady.values_mut().map(|lamp| &mut lamp.row);
+        let rows = self.light_rows.values_mut().chain(unsteady);
+        for row in rows.filter(|row| is_lamp(row)) {
             for (at, by) in row[4..7].iter_mut().zip(by.to_array()) {
                 *at += by;
             }
         }
     }
 
+    /// The lamps that came on or changed and have kept their light since for
+    /// `after`, or gone on changing for [`MAX_WAIT`]: they are taken in now.
+    pub fn steadied(&mut self, now: Instant, after: Duration) -> Vec<RenderHandle> {
+        let steady = |_: &RenderHandle, lamp: &mut Unsteady| {
+            now.duration_since(lamp.since) >= after || now.duration_since(lamp.first) >= MAX_WAIT
+        };
+        (self.unsteady.extract_if(steady))
+            .map(|(handle, _)| handle)
+            .collect()
+    }
+
     /// A light changed and lights the world with `row` now (`None`: not at
     /// all): the bricks within reach of its old and new row rebake, unless it
     /// only flickers or drifts, or a lamp moved less than anything counts by.
-    pub fn mark_light(&mut self, handle: RenderHandle, mut row: Option<[f32; LIGHT_ROW]>) -> bool {
+    /// A lamp that comes on or changes once the volume bakes is taken in when
+    /// it has been `steady`: a flash and a spark's glow never are. One that
+    /// goes out is out at once.
+    pub fn mark_light(
+        &mut self,
+        handle: RenderHandle,
+        mut row: Option<[f32; LIGHT_ROW]>,
+        steady: bool,
+    ) -> bool {
         let Some(volume) = self.volume.as_mut() else {
             return false;
         };
+        let unsteady = self.unsteady.remove(&handle);
         let old = self.light_rows.get(&handle).copied();
         if let (Some(old), Some(row)) = (&old, &mut row) {
             let at = |row: &[f32; LIGHT_ROW]| Vec3::from_slice(&row[4..7]);
@@ -991,6 +1067,21 @@ impl ProbeVolume {
                 return false;
             }
         }
+        if let Some(row) = row.filter(|row| is_lamp(row) && self.open && !steady) {
+            let now = Instant::now();
+            let changed = |first| Unsteady {
+                row,
+                since: now,
+                first,
+            };
+            let lamp = match unsteady {
+                Some(lamp) if flickers(&lamp.row, &row) => lamp,
+                Some(lamp) => changed(lamp.first),
+                None => changed(now),
+            };
+            self.unsteady.insert(handle, lamp);
+            return false;
+        }
         match row {
             Some(row) => self.light_rows.insert(handle, row),
             None => self.light_rows.remove(&handle),
@@ -1005,7 +1096,8 @@ impl ProbeVolume {
     /// of their handles, before it takes its work. A light whose bricks are
     /// not all to bake lights these by the row it has, as the others are:
     /// every brick of a light holds one level, which a flicker or a slow
-    /// fade is measured from.
+    /// fade is measured from. So does a lamp that waits to be taken in, and
+    /// one that never was is left out.
     fn bakes_from(
         &mut self,
         mut rows: Vec<(RenderHandle, [f32; LIGHT_ROW])>,
@@ -1018,9 +1110,11 @@ impl ProbeVolume {
             let lit = rows.binary_search_by_key(handle, |(handle, _)| *handle);
             lit.is_ok() || !whole(row)
         });
+        let waits = |handle: &RenderHandle| self.unsteady.contains_key(handle);
+        rows.retain(|(handle, _)| !waits(handle) || self.light_rows.contains_key(handle));
         for (handle, row) in &mut rows {
             match self.light_rows.get(handle) {
-                Some(kept) if !(whole(row) && whole(kept)) => *row = *kept,
+                Some(kept) if waits(handle) || !(whole(row) && whole(kept)) => *row = *kept,
                 None if !whole(row) => {}
                 _ => {
                     self.light_rows.insert(*handle, *row);
@@ -1079,7 +1173,6 @@ impl ProbeVolume {
 
     /// Take `batch` as the one that runs.
     fn begin(&mut self, batch: &Batch) {
-        self.baked_generation = batch.generation;
         self.surveying.clone_from(&batch.work.survey);
         self.rests = batch.work.rest;
     }
@@ -1178,11 +1271,10 @@ impl ProbeVolume {
                 volume.surveyed(found);
             }
             Answer::Baked(settled) => {
-                for block in &settled.blocks {
-                    if let Some(kept) = volume.brick(block.brick) {
-                        self.frame_upload += self.pool.upload(gpu, kept.slot, block);
-                    }
-                }
+                let blocks: Vec<_> = (settled.blocks.iter())
+                    .filter_map(|block| Some((volume.brick(block.brick)?.slot, block)))
+                    .collect();
+                self.frame_upload += self.pool.upload(gpu, &blocks);
                 for (brick, report) in &settled.bricks {
                     if volume.arrived(*brick, report) {
                         self.bake_bricks += 1;
@@ -1229,6 +1321,8 @@ impl ProbeVolume {
         let rebind = self.pool.clear(gpu);
         self.light_rows.clear();
         self.rig_rows.clear();
+        self.unsteady.clear();
+        self.changed.clear();
         self.readout = IndirectLightReadout {
             bakes: self.readout.bakes,
             brick_ms_max: self.readout.brick_ms_max,
@@ -1243,7 +1337,9 @@ impl Renderer {
     /// the parts, the light rows and the sky; `None` when nothing is to do.
     /// Pending while the sky's light is read back, with nothing taken yet.
     pub(crate) fn probe_batch(&mut self, now: Instant) -> Poll<Option<Batch>> {
-        self.probes.release(now);
+        if self.probes.releases(now) {
+            self.probes.release(self.probes.schedule.at_once);
+        }
         // A batch of some bricks lights them by the sky the others have.
         if (self.probes.volume.as_ref()).is_some_and(Volume::all_due) {
             let lit = self
@@ -1364,7 +1460,6 @@ impl Renderer {
         let mut rows = self.world_rig_rows();
         self.probes.rig_rows = rows.clone();
         rows.extend(lights.iter().flat_map(|(_, row)| row));
-        self.tables.parts.read_by_bake();
         let pi = std::f32::consts::PI;
         let mut sky = Sky::NONE;
         for row in rows.as_chunks::<LIGHT_ROW>().0 {
@@ -1405,7 +1500,7 @@ impl Renderer {
         let volume = self.probes.volume.as_mut()?;
         Some(Batch {
             volume: self.probes.number,
-            generation: self.scene_generation,
+            generation: self.tables.parts.readings,
             lattice: volume.lattice,
             bounces: descriptor.bounces.max(1),
             sources,
@@ -1418,9 +1513,16 @@ impl Renderer {
         })
     }
 
-    /// What the bake reads of every part: of those written since the last
-    /// batch, anew.
+    /// What the bake reads of every part: of those written since it last did,
+    /// anew. While changes gather that have marked no bricks yet it goes on
+    /// with what it has read: the bricks baked meanwhile would hold what no
+    /// later change is measured from.
     fn probe_sources(&mut self) -> Sources {
+        let gathering = self.probes.schedule.dirty.is_some();
+        if gathering || self.tables.parts.written.is_empty() {
+            return self.probes.sources.clone();
+        }
+        self.tables.parts.readings += 1;
         let written = std::mem::take(&mut self.tables.parts.written);
         let mut sources = std::mem::take(&mut self.probes.sources);
         let list = Arc::make_mut(&mut sources);
@@ -1467,10 +1569,26 @@ impl Renderer {
         })
     }
 
-    /// Mark the bricks of every part that changed, since the last frame, in
-    /// what the bake reads of it: where it was and where it is. A part
-    /// written again as it was, or made again (a material stepping its
-    /// texture through a flipbook), marks nothing.
+    /// The bake reads the parts and the lamps again that have stood, or kept
+    /// their light, for long enough, or in a still all of them. Returns
+    /// whether a lamp is among them.
+    pub(crate) fn take_in_rested(&mut self, now: Instant, still: bool) -> bool {
+        self.tables.parts.settle(now, still);
+        let after = if still { Duration::ZERO } else { DEBOUNCE };
+        let mut marked = false;
+        for handle in self.probes.steadied(now, after) {
+            let row = self.world_light_row(handle);
+            marked |= self.probes.mark_light(handle, row, true);
+        }
+        marked
+    }
+
+    /// Take in every part that changed since the last frame in what the bake
+    /// reads of it: the bricks where it was and where it is are marked when the
+    /// next bake begins. A part written again as it was, or made again (a
+    /// material stepping its texture through a flipbook), marks nothing, and
+    /// neither does one that moves on (`Parts::stir`). Returns whether any
+    /// brick is to follow.
     #[allow(
         clippy::mutable_key_type,
         reason = "a reading hashes and compares its geometry by address"
@@ -1479,16 +1597,12 @@ impl Renderer {
         let parts = &mut self.tables.parts;
         let former = std::mem::take(&mut parts.former);
         let relit = std::mem::take(&mut parts.relit);
-        let posed = std::mem::take(&mut parts.posed);
         let carved = std::mem::take(&mut parts.carved);
         parts.redetailed.clear();
         let refined = std::mem::take(&mut parts.refined);
-        if !self.probes.stale(self.scene_generation) {
-            return false;
-        }
         if !self.probes.open {
             // Every brick is still to bake.
-            return true;
+            return false;
         }
         let parts = &self.tables.parts;
         let now: Vec<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();
@@ -1509,11 +1623,9 @@ impl Renderer {
             readings.into_iter().filter(alone).collect()
         };
         let (former, now) = (own(former), own(now));
-        let posed: Vec<Reading> = posed.iter().filter_map(|id| parts.reading(*id)).collect();
         let mut marked = false;
-        for reading in former.symmetric_difference(&now).chain(&posed) {
-            let (reach, glow) = (reading.reach, glow_reach(glow_of(reading)));
-            marked |= !reach.is_empty() && self.probes.mark_bounds(reach.min, reach.max, glow);
+        for reading in former.symmetric_difference(&now) {
+            marked |= self.probes.note_change(reading);
         }
         let spacing = (self.tables.environment.indirect_light).map_or(0.0, |light| light.spacing);
         for (at, since, wide) in refined {
@@ -1546,14 +1658,17 @@ mod tests {
     }
 
     #[test]
-    fn one_change_bakes_at_once_and_a_scene_that_keeps_changing_waits() {
+    fn one_change_bakes_soon_and_a_scene_that_keeps_changing_waits() {
         let mut schedule = Schedule::default();
         let start = Instant::now();
         assert!(!schedule.due(start));
         schedule.touch(start);
-        assert!(schedule.due(start));
+        assert!(!schedule.due(start));
+        // More of it by then waits no longer.
+        schedule.touch(start + GATHER / 2);
+        assert!(schedule.due(start + GATHER));
         // Released, and changed again right after: it waits until it is still.
-        schedule.dirty = None;
+        schedule.release(true);
         schedule.touch(start + DEBOUNCE / 2);
         assert!(!schedule.due(start + DEBOUNCE));
         assert!(schedule.due(start + DEBOUNCE * 2));
@@ -1566,9 +1681,12 @@ mod tests {
             assert!(!schedule.due(now), "{:?}", now - first);
         }
         assert!(schedule.due(first + MAX_WAIT));
-        // After a quiet while one change is one again.
-        schedule.dirty = None;
-        schedule.touch(now + DEBOUNCE);
-        assert!(schedule.due(now + DEBOUNCE));
+        // After a quiet while one change is one again, and what was gone by
+        // then is none.
+        for marked in [true, false] {
+            schedule.release(marked);
+            schedule.touch(now + DEBOUNCE);
+            assert!(schedule.due(now + DEBOUNCE + GATHER), "{marked}");
+        }
     }
 }

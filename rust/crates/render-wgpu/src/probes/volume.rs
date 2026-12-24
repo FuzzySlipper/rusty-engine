@@ -296,24 +296,34 @@ impl Volume {
         }
     }
 
-    /// A change within `min..=max` that reaches `beyond` farther: the bricks
-    /// it touches and those one around, or those within its reach, rebake,
-    /// and what it shelters or lays open is looked at again. Returns whether
-    /// there is any of that.
-    pub fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
+    /// What a change within `min..=max` that reaches `beyond` farther
+    /// touches: the bricks there and those one around, or those within its
+    /// reach, and the columns where it shelters something or lays it open.
+    fn within(&self, min: Vec3, max: Vec3, beyond: f32) -> (Vec<IVec3>, Vec<IVec2>) {
         let around = Vec3::splat(BRICK.max(beyond));
         let bricks = self.touching(min - around, max + around);
-        let any = !bricks.is_empty();
-        self.mark(bricks, Change::Here);
         let edge = self.window + WINDOW - 1;
         let low = self.lattice.brick(min).max(self.window);
         let high = self.lattice.brick(max).min(edge);
         let columns = cells([low.with_y(0), high.with_y(0)]).map(|at| at.xz());
-        let before = self.changed.len();
-        if low.y <= high.y {
-            self.changed.extend(columns);
-        }
-        any || self.changed.len() > before
+        let columns = columns.filter(|_| low.y <= high.y).collect();
+        (bricks, columns)
+    }
+
+    /// Whether such a change touches anything.
+    pub fn is_reached(&self, min: Vec3, max: Vec3, beyond: f32) -> bool {
+        let (bricks, columns) = self.within(min, max, beyond);
+        !bricks.is_empty() || !columns.is_empty()
+    }
+
+    /// Such a change was: the bricks rebake, and the columns are looked at
+    /// again. Answers whether it touched any.
+    pub fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
+        let (bricks, columns) = self.within(min, max, beyond);
+        let any = !bricks.is_empty() || !columns.is_empty();
+        self.mark(bricks, Change::Here);
+        self.changed.extend(columns);
+        any
     }
 
     /// What stood within `min..=max` since the reading `since` is drawn finer:
@@ -359,13 +369,15 @@ impl Volume {
     }
 
     /// What was marked is to be baked, `at_once` if nothing had changed for a
-    /// while before it.
-    pub fn release(&mut self, at_once: bool) {
+    /// while before it. Returns whether there was anything.
+    pub fn release(&mut self, at_once: bool) -> bool {
         self.release += 1;
+        let mut any = !self.changed.is_empty();
         for kept in self.bricks.values_mut() {
             let Some(change) = kept.marked.take() else {
                 continue;
             };
+            any = true;
             let now = kept.boxed || (at_once && change == Change::Here);
             let turn = if now { Turn::Now } else { Turn::Later };
             // One already waiting keeps its place, or takes the better one.
@@ -373,6 +385,7 @@ impl Volume {
             kept.due = waited.or(Some((turn, self.release)));
         }
         self.unsurveyed.extend(self.changed.drain());
+        any
     }
 
     /// Whether every brick is to bake.

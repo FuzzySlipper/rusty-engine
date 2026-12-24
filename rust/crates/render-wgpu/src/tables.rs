@@ -49,6 +49,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use glam::{Mat4, Vec3};
 use render_model::{
@@ -66,6 +67,7 @@ use crate::batch::copies_may_cast;
 use crate::ids::{IdMap, IdSet};
 use crate::shaders::Features;
 use crate::volumes::{FaceLamp, GlowingFace, Sees};
+use crate::Instant;
 
 pub(crate) struct GpuTexture {
     /// The texture itself: decals view it as an array and copy it into
@@ -690,6 +692,12 @@ impl Aabb {
         }
     }
 
+    /// Move this box.
+    pub fn shift(&mut self, by: Vec3) {
+        self.min += by;
+        self.max += by;
+    }
+
     /// This box grown by `margin` on every side (an empty one stays empty).
     pub fn grown(&self, margin: f32) -> Self {
         if self.is_empty() {
@@ -1113,6 +1121,8 @@ pub(crate) struct NodeRow {
     pub layer: RenderLayer,
     /// The root ancestor's layer: children draw in their root's scene.
     pub world_layer: RenderLayer,
+    /// It hangs on an animated mesh's joint, or on a node that does.
+    pub carried: bool,
     /// Whether the node's own parts cast shadows; not inherited.
     pub shadow_casting: ShadowCasting,
     /// The entity the node was published for (`source_entity`), which
@@ -1310,6 +1320,7 @@ impl Stand {
 
 /// All the indirect light's bake reads of a part: a write that leaves it as
 /// it was is no change to the volume (`probes`).
+#[derive(Clone)]
 pub(crate) struct Reading {
     /// Of a scatter run's part: it is there once for each of these.
     pub stand: Option<Arc<Stand>>,
@@ -1340,6 +1351,32 @@ impl Eq for Reading {}
 /// the same.
 pub(crate) const STILL: f32 = 0.01;
 
+/// The same for one that moves: within this of where it was, it rests. It is
+/// so little that a figure that breathes never stands, and neither does
+/// one that swings where it turns back.
+pub(crate) const RESTS: f32 = STILL / 100.0;
+
+/// How long a part that moved stands before the bake reads it again.
+const STOOD: Duration = Duration::from_millis(500);
+
+/// The same for an animated mesh and what hangs on it: a figure often stands
+/// for a second or more between two steps or blows.
+const FIGURE_STOOD: Duration = Duration::from_secs(5);
+
+/// Somebody can be inside of a part this high, wide and deep, in metres: a
+/// ship's hold and a lift's cabin keep the sky out as they move.
+const ROOM: f32 = 2.0;
+
+/// A part that changed its place, its pose or its shape a short while ago.
+struct Stirred {
+    /// Where it was when it last did.
+    at: Mat4,
+    /// The first frame after that; none until there is one.
+    since: Option<Instant>,
+    /// It keeps doing so, and the bake leaves it out.
+    moves: bool,
+}
+
 impl Reading {
     /// Whether the bake would read `now` as it does this.
     fn still(&self, now: &Self) -> bool {
@@ -1349,6 +1386,13 @@ impl Reading {
             && self.shape == now.shape
             && self.stand == now.stand
             && self.two_sided == now.two_sided
+    }
+
+    /// The scene is `by` from where it was.
+    pub fn shift(&mut self, by: Vec3) {
+        self.model.w_axis += by.extend(0.0);
+        self.bounds.shift(by);
+        self.reach.shift(by);
     }
 
     /// Each of its copies as a part of its own, or none if it is one.
@@ -1434,6 +1478,8 @@ pub(crate) struct PartState {
     pub layer: RenderLayer,
     /// The part casts into shadow layers (`ShadowCasting::Cast`).
     pub casts_shadows: bool,
+    /// `NodeRow::carried`.
+    pub carried: bool,
     /// A scatter run (`NodeKind::Scatter`): one mesh group's copies, rows of
     /// `scatter::ScatterCopies` its draw instances (SCATTER), culled and
     /// listed as this one part by their bounds together.
@@ -1581,16 +1627,17 @@ pub(crate) struct Parts {
     /// There is an indirect light volume: the seven below are kept for its
     /// dirty bricks (`probes`).
     pub lighting: bool,
+    /// The parts that moved a short while ago.
+    stirred: HashMap<PartId, Stirred>,
     /// What each part's bricks were last marked for: compared with this, not
     /// with the last write, a slow drift marks when it adds up.
     marked: Vec<Option<Reading>>,
-    /// The same of parts since removed or changed: a part that left a brick
-    /// is a change there too.
+    /// What the last frame had of parts since removed or changed: a part that
+    /// left a brick is a change there too. And what a part was that came or
+    /// changed and gave way to another level of detail within a frame.
     pub former: Vec<Reading>,
-    /// Parts whose reading changed, and skinned parts posed anew, whose
-    /// reading does not show it.
+    /// Parts whose reading changed.
     pub relit: IdSet<PartId>,
-    pub posed: IdSet<PartId>,
     /// Parts that come or go as another level of detail of what is there
     /// (`RenderDiff::ChangeDetail`), which is no change to the bricks.
     pub redetailed: IdSet<PartId>,
@@ -1674,6 +1721,7 @@ impl Parts {
             shown: false,
             layer: RenderLayer::Scene,
             casts_shadows: true,
+            carried: false,
             copies: None,
             scatter_level: None,
             cut: false,
@@ -1715,6 +1763,9 @@ impl Parts {
         self.relisted.insert(id);
         if self.lighting {
             self.written.insert(id);
+            if self.is_skinned(id) {
+                self.stir(id, true);
+            }
         }
         id
     }
@@ -1722,8 +1773,9 @@ impl Parts {
     pub fn remove(&mut self, id: PartId) {
         let marked = self.marked[id as usize].take();
         if !self.redetailed.remove(&id) {
-            self.former.extend(marked);
+            self.pass(id, marked);
         }
+        self.stirred.remove(&id);
         self.surfaces[id as usize] = None;
         if self.lighting {
             self.written.insert(id);
@@ -1756,10 +1808,18 @@ impl Parts {
             return;
         }
         self.lighting = lighting;
-        for id in 0..self.meta.len() {
-            self.marked[id] = lighting.then(|| self.reading(id as PartId)).flatten();
+        self.stirred.clear();
+        for id in 0..self.meta.len() as PartId {
+            if lighting && self.is_skinned(id) {
+                self.stir(id, true);
+            }
+            self.marked[id as usize] = lighting.then(|| self.reading(id)).flatten();
         }
-        self.read_by_bake();
+        self.former.clear();
+        self.relit.clear();
+        self.carved.clear();
+        self.redetailed.clear();
+        self.refined.clear();
         self.written.clear();
         if lighting {
             self.written.extend(0..self.meta.len() as PartId);
@@ -1768,36 +1828,44 @@ impl Parts {
 
     /// The scene is `by` from where it was, and what the bake last read with it.
     pub fn shift_read(&mut self, by: Vec3) {
-        let moved = |bounds: &mut Aabb| {
-            bounds.min += by;
-            bounds.max += by;
-        };
-        for reading in self.marked.iter_mut().flatten().chain(&mut self.former) {
-            reading.model.w_axis += by.extend(0.0);
-            moved(&mut reading.bounds);
-            moved(&mut reading.reach);
+        for reading in (self.marked.iter_mut().flatten()).chain(&mut self.former) {
+            reading.shift(by);
         }
-        self.carved.iter_mut().for_each(|(at, _)| moved(at));
+        self.carved.iter_mut().for_each(|(at, _)| at.shift(by));
+        self.refined.iter_mut().for_each(|(at, ..)| at.shift(by));
+        for stirred in self.stirred.values_mut() {
+            stirred.at.w_axis += by.extend(0.0);
+        }
     }
 
-    /// A batch reads every part as it is now.
-    pub fn read_by_bake(&mut self) {
-        self.former.clear();
-        self.relit.clear();
-        self.posed.clear();
-        self.carved.clear();
-        self.redetailed.clear();
-        self.refined.clear();
-        self.readings += 1;
+    /// The bake reads a part as `now` from here on.
+    fn mark(&mut self, id: PartId, now: Option<Reading>) {
+        let was = std::mem::replace(&mut self.marked[id as usize], now);
+        self.pass(id, was);
+        self.relit.insert(id);
+    }
+
+    /// The bake no longer reads a part as it `was`. What it was for less than
+    /// a frame counts for nothing: a new node's parts are written where its
+    /// own transform puts them, and only then under its parent.
+    fn pass(&mut self, id: PartId, was: Option<Reading>) {
+        if !self.relit.contains(&id) {
+            self.former.extend(was);
+        }
     }
 
     /// The part goes with this frame, or it `came` with it, as another level
     /// of detail of what is there: the bricks stay as they are. One that
     /// goes before they were marked for it still marks them.
     pub fn keep_light(&mut self, id: PartId, came: bool) {
-        if self.lighting && (came || !self.relit.contains(&id)) {
+        if !self.lighting {
+            return;
+        }
+        if came || !self.relit.contains(&id) {
             self.relit.remove(&id);
             self.redetailed.insert(id);
+        } else {
+            self.former.extend(self.marked[id as usize].clone());
         }
     }
 
@@ -1848,30 +1916,124 @@ impl Parts {
         if !self.lighting {
             return;
         }
-        self.written.insert(id);
-        let now = self.reading(id);
-        let marked = &mut self.marked[id as usize];
-        if self.redetailed.contains(&id) {
-            *marked = now;
+        if self.moves(id) {
+            let at = self.world(id);
+            if !at.abs_diff_eq(self.stirred[&id].at, RESTS) {
+                self.stir(id, true);
+            }
             return;
         }
-        match (&mut *marked, now) {
+        self.written.insert(id);
+        let now = self.reading(id);
+        if self.redetailed.contains(&id) {
+            self.marked[id as usize] = now;
+            return;
+        }
+        let elsewhere = |was: &Reading, now: &Reading| !was.model.abs_diff_eq(now.model, STILL);
+        match (&mut self.marked[id as usize], now) {
             (Some(marked), Some(now)) if marked.still(&now) => {
                 marked.reach = marked.reach.union(&now.bounds);
                 marked.shape = now.shape;
             }
             (None, None) => {}
-            (_, now) => {
-                self.former.extend(std::mem::replace(marked, now));
-                self.relit.insert(id);
+            (was, Some(now)) if was.as_ref().is_none_or(|was| elsewhere(was, &now)) => {
+                self.stir(id, false);
+                if !self.moves(id) {
+                    self.mark(id, Some(now));
+                }
             }
+            (_, now) => self.mark(id, now),
         }
+    }
+
+    /// A part came, or changed its place, its pose or its shape. Once, that
+    /// is a change like any other. Again in a later frame, before it has stood
+    /// for [`STOOD`], it `moves`: the bake leaves it out from then on, until
+    /// it has. One that somebody can be inside of stays in, as it is whenever
+    /// the bake reads the scene.
+    fn stir(&mut self, id: PartId, moves: bool) {
+        let lately = |since: Instant| since.elapsed() < STOOD;
+        let again = |stirred: &Stirred| stirred.moves || stirred.since.is_some_and(lately);
+        let moves = moves || (self.stirred.get(&id).is_some_and(again) && !self.is_room(id));
+        if moves && !self.moves(id) {
+            self.mark(id, None);
+            self.written.insert(id);
+        }
+        let stirred = Stirred {
+            at: self.world(id),
+            since: None,
+            moves,
+        };
+        self.stirred.insert(id, stirred);
+    }
+
+    /// A skinned part has another pose, which its row does not show.
+    pub fn pose(&mut self, id: PartId) {
+        if self.lighting {
+            self.stir(id, true);
+        }
+    }
+
+    /// Whether the indirect light's bake leaves a part out for it moves.
+    pub fn moves(&self, id: PartId) -> bool {
+        self.stirred.get(&id).is_some_and(|stirred| stirred.moves)
+    }
+
+    /// How many it leaves out.
+    pub fn moving(&self) -> usize {
+        (self.stirred.values())
+            .filter(|stirred| stirred.moves)
+            .count()
+    }
+
+    /// The bake reads the parts again that have stood for long enough, or in
+    /// a still all of them.
+    pub fn settle(&mut self, now: Instant, still: bool) {
+        let mut stirred = std::mem::take(&mut self.stirred);
+        let mut stood = Vec::new();
+        stirred.retain(|id, stirred| {
+            let since = *stirred.since.get_or_insert(now);
+            let after = match self.is_figure(*id) {
+                _ if still => Duration::ZERO,
+                true => FIGURE_STOOD,
+                false => STOOD,
+            };
+            let stands = now.duration_since(since) >= after;
+            stood.extend((stands && stirred.moves).then_some(*id));
+            !stands
+        });
+        self.stirred = stirred;
+        for id in stood {
+            self.compare(id);
+        }
+    }
+
+    fn is_skinned(&self, id: PartId) -> bool {
+        let part = self.meta[id as usize].as_ref();
+        part.is_some_and(|part| matches!(part.mesh, MeshRef::AnimatedSkinned(..)))
+    }
+
+    /// Whether a part is an animated mesh's, or hangs on one.
+    fn is_figure(&self, id: PartId) -> bool {
+        let part = self.meta[id as usize].as_ref();
+        let rigid = part.is_some_and(|part| matches!(part.mesh, MeshRef::AnimatedRigid(..)));
+        rigid || self.state[id as usize].carried || self.is_skinned(id)
+    }
+
+    /// Whether somebody can be inside of a part ([`ROOM`]).
+    fn is_room(&self, id: PartId) -> bool {
+        let world = self.world(id);
+        let scale = [world.x_axis, world.y_axis, world.z_axis].map(|axis| axis.length());
+        let bounds = &self.state[id as usize].local_bounds;
+        let size = (bounds.max - bounds.min) * Vec3::from_array(scale);
+        size.min_element() >= ROOM
     }
 
     /// What the indirect light's bake reads of a part as last written:
     /// `None` for one it leaves out, which is any but a shown, opaque part
-    /// of the world. Of scattered copies it reads the large ones that cast
-    /// (`Stand`): the others are clutter, not the scene light bounces in.
+    /// of the world, and one that moves ([`Self::stir`]). Of scattered copies
+    /// it reads the large ones that cast (`Stand`): the others are clutter,
+    /// not the scene light bounces in.
     pub fn reading(&self, id: PartId) -> Option<Reading> {
         let part = self.meta[id as usize].as_ref()?;
         let state = &self.state[id as usize];
@@ -1881,6 +2043,7 @@ impl Parts {
             || state.layer != RenderLayer::Scene
             || state.class.blend
             || state.class.lines
+            || self.moves(id)
         {
             return None;
         }
@@ -1988,6 +2151,9 @@ impl Parts {
         if let Some(Surface::Mesh { geometry, .. }) = &mut self.surfaces[id as usize] {
             *geometry = mesh.cpu.clone();
         }
+        if self.lighting {
+            self.stir(id, false);
+        }
         part.held = Some(mesh);
         let key = self.acquire_key(&part);
         // Another number only where two of its groups shared one: the lists
@@ -2010,6 +2176,7 @@ impl Parts {
         shown: bool,
         layer: RenderLayer,
         casts_shadows: bool,
+        carried: bool,
     ) {
         let shown = shown && (layer != RenderLayer::Debug || self.debug_shown);
         let world = &match self.state[id as usize].local {
@@ -2061,6 +2228,7 @@ impl Parts {
         state.shown = shown;
         state.layer = layer;
         state.casts_shadows = casts_shadows;
+        state.carried = carried;
         if state
             .class
             .features

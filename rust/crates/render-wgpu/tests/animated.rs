@@ -1473,6 +1473,68 @@ fn a_pose_rebakes_the_indirect_light_once_it_moved_enough_to_see() {
     assert!(marks(&mut harness, 0.2));
 }
 
+/// A character that keeps moving is no part of the indirect light: the volume
+/// bakes once, without it, what it holds and what hangs on that, and again
+/// when it has stood.
+#[test]
+fn a_character_that_keeps_moving_rebakes_no_indirect_light() {
+    const CHARM: u64 = 3;
+    let mut harness = Harness::new(RendererOptions::default());
+    character_scene(&mut harness);
+    let charm = box_mesh([0.0; 3], [0.1; 3], |_| 0);
+    harness.apply(vec![static_mesh("mesh/charm", charm, "material/charm")]);
+    let at = Transform::IDENTITY;
+    harness.apply(vec![instance(CHARM, Some(WEAPON), "mesh/charm", at)]);
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [0.0; 3],
+                extent: [4.0; 3],
+                spacing: 1.0,
+                bounces: 1,
+                ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
+            }),
+        },
+    )]);
+    let mut step = 0;
+    let mut walks = |harness: &mut Harness| {
+        step += 1;
+        let pose = shifted_pose(harness, 0.05 * (step % 20) as f32);
+        let issues = harness
+            .renderer
+            .apply(&RenderFrameDiff::from_ops(vec![pose]), &harness.resources);
+        assert!(issues.is_empty(), "{issues:?}");
+        harness.render(&character_view());
+        harness.renderer.indirect_light_readout()
+    };
+    let started = std::time::Instant::now();
+    let bakes = loop {
+        let light = walks(&mut harness);
+        if light.bakes > 0 && !light.pending {
+            break light.bakes;
+        }
+        assert!(started.elapsed().as_secs() < 60, "the volume bakes");
+    };
+    let baked = std::time::Instant::now();
+    while baked.elapsed().as_secs() < 1 {
+        let light = walks(&mut harness);
+        assert!(light.moving >= 3, "body, weapon and charm: {light:?}");
+        assert_eq!((light.bakes, light.pending), (bakes, false), "{light:?}");
+    }
+    // Nor does one that stands for a while between two steps, unless somebody
+    // asks for a bake.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    harness.render(&character_view());
+    let stands = harness.renderer.indirect_light_readout();
+    assert!(stands.moving >= 3, "{stands:?}");
+    let now = (stands.bakes, stands.pending);
+    assert_eq!(now, (bakes, false), "{stands:?}");
+    let asked = harness.renderer.bake_indirect_light_now();
+    let asked = asked.expect("a volume is requested");
+    assert_eq!((asked.bakes, asked.moving), (bakes + 1, 0), "{asked:?}");
+}
+
 /// The character's motion after it moves 0.1 m along x by its node: what
 /// the same move by its pose must draw.
 fn moved_by_node() -> Vec<[f32; 2]> {

@@ -904,11 +904,10 @@ impl Renderer {
             // A change marks the bricks it reaches; they bake at once if the
             // scene was still, and else once it is.
             let now = crate::Instant::now();
-            let mut marked = self.mark_part_changes();
-            if lights_changed {
-                marked |= self.mark_light_changes(&changed_lights);
-            }
-            if marked {
+            let mut changed = lights_changed && self.mark_light_changes(&changed_lights);
+            changed |= self.take_in_rested(now, self.still);
+            changed |= self.mark_part_changes();
+            if changed {
                 self.probes.touch(now);
             }
             self.settle_sky(now, crate::probes::DRIFT_OVER);
@@ -1265,20 +1264,22 @@ impl Renderer {
                     parent.world * joint,
                     parent.world_visible,
                     parent.world_layer,
+                    parent.carried || node.parent_joint_node.is_some(),
                 ))
             });
             let Some(node) = self.tables.nodes.get_mut(&handle) else {
                 continue;
             };
-            let (world, visible, layer) = match parent_state {
-                Some((world, visible, layer)) => {
-                    (world * node.local, visible && node.visible, layer)
+            let (world, visible, layer, carried) = match parent_state {
+                Some((world, visible, layer, carried)) => {
+                    (world * node.local, visible && node.visible, layer, carried)
                 }
-                None => (node.local, node.visible, node.layer),
+                None => (node.local, node.visible, node.layer, false),
             };
             node.world = world;
             node.world_visible = visible;
             node.world_layer = layer;
+            node.carried = carried;
             if matches!(node.kind, NodeKind::Light(_)) {
                 self.tables.lights_dirty = true;
                 self.tables.changed_lights.insert(handle);
@@ -1287,7 +1288,7 @@ impl Renderer {
             let parts = node.parts.clone();
             stack.extend(node.children.iter().copied());
             for part in parts {
-                self.tables.parts.write(part, &world, visible, layer, casts);
+                (self.tables.parts).write(part, &world, visible, layer, casts, carried);
             }
         }
     }
@@ -1518,7 +1519,7 @@ impl Renderer {
         let mut marked = self.probes.mark_rig(self.world_rig_rows());
         for &handle in changed {
             let row = self.world_light_row(handle);
-            marked |= self.probes.mark_light(handle, row);
+            marked |= self.probes.mark_light(handle, row, self.still);
         }
         marked
     }

@@ -1024,6 +1024,7 @@ impl Renderer {
                 world_visible: visible,
                 layer,
                 world_layer,
+                carried: false,
                 shadow_casting,
                 entity,
                 succeeds_drawn,
@@ -1727,7 +1728,7 @@ impl Renderer {
             scattered = None;
         }
         let (world, shown, layer) = (node.world, node.world_visible, node.world_layer);
-        let casts = node.shadow_casting.is_cast();
+        let (casts, carried) = (node.shadow_casting.is_cast(), node.carried);
         let mut made = Vec::with_capacity(parts.len());
         // A scattered node's copies' bounds under it, by mesh, and how far a
         // copy reaches from its origin.
@@ -2053,12 +2054,12 @@ impl Renderer {
                 };
                 self.tables.parts.state[id as usize].copies = Some(copies);
             }
-            self.tables.parts.write(id, &world, shown, layer, casts);
+            (self.tables.parts).write(id, &world, shown, layer, casts, carried);
             if let Some(keeper) = keeper.filter(|_| is_cells) {
                 // It names one of those of one material's, by one more than
                 // its place, and each of them the next.
                 self.tables.parts.rows[keeper as usize].instance[2] = (id + 1) as f32;
-                self.tables.parts.write(keeper, &world, shown, layer, casts);
+                (self.tables.parts).write(keeper, &world, shown, layer, casts, carried);
             }
             ids.push(id);
         }

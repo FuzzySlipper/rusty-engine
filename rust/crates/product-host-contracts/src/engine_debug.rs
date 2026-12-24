@@ -388,6 +388,8 @@ pub struct ProductHostIndirectLightStatistics {
     pub invalid: u32,
     /// Triangles of the parts the last batch traced.
     pub triangles: u32,
+    /// Parts it leaves out while they move.
+    pub moving: u32,
     /// The last bake's wall time in milliseconds, collection included: that
     /// of its batches, from the first after a change to the last.
     pub bake_ms: f64,

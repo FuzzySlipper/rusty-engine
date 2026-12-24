@@ -1077,6 +1077,7 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             probes: readout.indirect_light.probes,
             invalid: readout.indirect_light.invalid,
             triangles: readout.indirect_light.triangles,
+            moving: readout.indirect_light.moving,
             bake_ms: readout.indirect_light.bake_ms,
             bakes: readout.indirect_light.bakes,
             pending: readout.indirect_light.pending,

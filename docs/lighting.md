@@ -470,16 +470,33 @@ draws exactly as before.
   its copies reach, so give such a layer a reach beyond the volume's box. A mesh is
   read once for all its copies; each bake then looks through the copies there are,
   on its worker: about 4 ms for 2,500 and 90 ms for 50,000 on a Core i7-12700K.
-- A flicker rebakes nothing. A point or spot light that only
-  changes colour or brightness rebakes once a channel is more than 25 % of
-  the brighter level from the one its bricks were baked at, so a flame
-  flickering by up to about 14 % either way leaves the volume alone, while a
-  lamp switched on or off, a lasting dim, a slow fade as it adds up, a move
-  or a new range does rebake. Until then its bounced light stays at the
-  baked level and its direct light follows it. A part rebakes once it is a
-  centimetre (or a hundredth of a turn) from where its bricks last saw it,
-  or its mean colour, emission or mesh changes: a texture stepping through a
-  flipbook, a body at rest and the viewmodel rebake nothing.
+- A flicker or a flash rebakes nothing. A point or spot light that only changes
+  colour or brightness rebakes once a channel is more than 25 % of the brighter
+  level from the one its bricks were baked at, so a flame flickering by up to
+  about 14 % either way leaves the volume alone, while a lamp switched on or
+  off, a lasting dim, a slow fade as it adds up, a move or a new range does
+  rebake. Until then its bounced light stays at the baked level and its direct
+  light follows it. A lamp that comes on or changes is taken in once it has
+  kept its light for a quarter of a second, or gone on changing for two
+  seconds; one that goes out leaves the volume at once. So a muzzle flash, and
+  the glow that fades where a shot hits, light only directly. A part rebakes
+  once it is a centimetre (or a hundredth of a turn) from where its bricks last
+  saw it, or its mean colour, emission or mesh changes: a texture stepping
+  through a flipbook, a body at rest and the viewmodel rebake nothing.
+- What moves is left out. A part that comes, is placed elsewhere or is given
+  another shape once is a change like any other. Changed again within half a
+  second it moves: its bricks bake once more, as if it had gone, and then not
+  until it has stood for half a second, with it where it stands. So a door lets
+  the light through as it starts to open and shuts it out half a second after
+  it has closed, while shots, flying debris, cloth and a turning fan rebake
+  nothing. An animated mesh and all that hangs on its joints have to stand for
+  five seconds, as a figure that breathes never does, and a skinned one is out
+  from the start: creatures that walk, fight and stand about in between rebake
+  nothing either. A part at least 2 m wide, high and deep stays in, because
+  somebody can be inside of it: around a ship or a lift's cabin that moves the
+  bricks rebake every two seconds. A still
+  ([held or unwatched](presentation-capture.md)) and an offline render take
+  everything in where it is.
 - The viewmodel takes the light of the place where its camera stands, all of it:
   a weapon that reaches into a wall is lit as the hand is, and each side by what
   it faces in the world.
@@ -491,37 +508,38 @@ draws exactly as before.
   jumps rebakes at once, and one that stopped within the 5 % is baked as it
   stands ten seconds later. Until then the bounced light stays as baked while
   the direct light follows.
-- A change after a quiet quarter of a second bakes at once: a breach shows as
-  soon as its bricks are done, from any distance. A scene that keeps changing
-  bakes once it has been still for that long, or every two seconds. A new
-  volume's box bakes from the first frame on, as soon as the light of the sky is
-  built, so ask for it together with the scene: of a world that comes over many
-  frames it shows what there was, and follows as any scene that keeps
-  changing does. The box's bricks and what just changed go first, then new
-  ones, the nearest first (`boxUnlit` counts the box's that have had no light
-  yet: at 0 the first light is there, while a wood or a town around may go on
-  for a while), then those far off that the sun or sky, or
-  something that keeps moving, changed. After a batch of new ones beyond the
-  box the worker rests as long as it took, after one of the last four times as
-  long, so a town that comes into reach fills in over some seconds. Moving the request's centre
-  bakes only the bricks the box or the reach newly touches; the others keep
-  their light. `engine.renderer` reports
-  `gpu.indirectLight`: probes, probes filled from neighbours, triangles of the
-  meshes it traced, bricks, those sheltered places keep, the most there can be
-  and those refused, bricks pending, those of the box without light yet, the last look for sheltered places in
-  milliseconds, the last brick's and the slowest brick's, the last bake's
-  milliseconds and brick count, the bakes so far, the last frame's upload
-  bytes, and the volume's bytes on the GPU and beside it. A
-  brick's bake grows with its probes (halving the spacing gives a brick eight
-  times the probes), its rays' bounces and, more slowly, what its rays pass,
-  and a brick's probes bake in parallel. The first bake of a whole volume
-  costs its bricks together, next to which the trees of the world's meshes are
-  little. Starting a
-  bake while the sky's light is on reads its irradiance back from the device
-  (144 bytes, a short wait on the render thread). When the sky changes just as
-  a bake starts, that bake still sees the last sky, and the volume bakes again
-  once the new one's light is built. It also bakes again when the light first
-  takes in clouds or a backdrop, or loses them.
+- A change after a quiet quarter of a second bakes 50 ms later, with what else
+  has changed by then: a breach shows as soon as its bricks are done, from any
+  distance. What came and left again in the meantime, as a shot in flight does,
+  is no change. A scene that keeps changing bakes once it has been still for a
+  quarter of a second, or every two seconds. A new volume's box bakes from the
+  first frame on, as soon as the light of the sky is built, so ask for it
+  together with the scene: of a world that comes over many frames it shows what
+  there was, and follows as any scene that keeps changing does. The box's
+  bricks and what just changed go first, then new ones, the nearest first
+  (`boxUnlit` counts the box's that have had no light yet: at 0 the first light
+  is there, while a wood or a town around may go on for a while), then those
+  far off that the sun or sky, or something that keeps moving, changed. After a
+  batch of new ones beyond the box the worker rests as long as it took, after
+  one of the last four times as long, so a town that comes into reach fills in
+  over some seconds. Moving the request's centre bakes only the bricks the box
+  or the reach newly touches; the others keep their light. `engine.renderer`
+  reports `gpu.indirectLight`: probes, probes filled from neighbours, triangles
+  of the meshes it traced, the parts left out as they move (`moving`), bricks,
+  those sheltered places keep, the most there can be and those refused, bricks
+  pending, those of the box without light yet, the last look for sheltered
+  places in milliseconds, the last brick's and the slowest brick's, the last
+  bake's milliseconds and brick count, the bakes so far, the last frame's
+  upload bytes, and the volume's bytes on the GPU and beside it. A brick's bake
+  grows with its probes (halving the spacing gives a brick eight times the
+  probes), its rays' bounces and, more slowly, what its rays pass, and a
+  brick's probes bake in parallel. The first bake of a whole volume costs its
+  bricks together, next to which the trees of the world's meshes are little.
+  Starting a bake while the sky's light is on reads its irradiance back from
+  the device (144 bytes, a short wait on the render thread). When the sky
+  changes just as a bake starts, that bake still sees the last sky, and the
+  volume bakes again once the new one's light is built. It also bakes again
+  when the light first takes in clouds or a backdrop, or loses them.
 - How true the light is, against the [reference](#a-reference-to-judge-by) in a
   roofed hall of `valley_light` by day without its fill: at 2 m spacing two
   bounces give 0.6 to 1.0 of the true light on walls and 0.8 to 1.3 on floors,

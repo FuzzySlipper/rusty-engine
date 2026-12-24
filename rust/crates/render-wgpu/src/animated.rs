@@ -37,7 +37,7 @@ use crate::glb::{self, GlbAlpha, GlbClip, GlbModel, Trs};
 use crate::pipelines::{EXTRA_VERTEX_FLOATS, VERTEX_FLOATS};
 use crate::resources::ResourceSource;
 use crate::skin::Write;
-use crate::tables::{Aabb, GpuMesh, NodeKind, SkinnedHistory, Topology};
+use crate::tables::{Aabb, GpuMesh, NodeKind, SkinnedHistory, Topology, RESTS, STILL};
 use crate::Renderer;
 
 /// What the runtime reads back from animated meshes (animation feedback
@@ -94,7 +94,8 @@ pub(crate) struct AnimatedInstance {
     bounds_pending: bool,
     /// The pose the Engine evaluated for it last.
     pose: Option<EvaluatedPose>,
-    /// The pose the indirect light's bricks around it were last marked for.
+    /// The pose the indirect light's bricks around it were last marked for,
+    /// or while it moves, the one it last moved to.
     lit_pose: Option<EvaluatedPose>,
     /// A pose arrived that its skinned buffers and parts do not show yet.
     pose_pending: bool,
@@ -178,16 +179,16 @@ impl AnimatedInstance {
     }
 }
 
-/// Whether `now` poses every vertex about where `before` does, for the
-/// indirect light.
-fn still(before: &EvaluatedPose, now: &EvaluatedPose) -> bool {
+/// Whether `now` poses every vertex about where `before` does, `within` this,
+/// for the indirect light.
+fn still(before: &EvaluatedPose, now: &EvaluatedPose, within: f32) -> bool {
     let near = |before: &[[f32; 16]], now: &[[f32; 16]]| {
         before.len() == now.len()
             && before
                 .as_flattened()
                 .iter()
                 .zip(now.as_flattened())
-                .all(|(before, now)| (before - now).abs() <= crate::tables::STILL)
+                .all(|(before, now)| (before - now).abs() <= within)
     };
     near(&before.nodes, &now.nodes)
         && before.morph_weights == now.morph_weights
@@ -1821,8 +1822,12 @@ impl Renderer {
         // slow drift marks when it adds up.
         let posed = self.tables.parts.lighting
             && self.tables.animated.get_mut(&handle).is_some_and(|row| {
+                let parts = self.tables.nodes.get(&handle).map(|node| &node.parts);
+                let moves =
+                    (parts.into_iter().flatten()).any(|part| self.tables.parts.moves(*part));
+                let within = if moves { RESTS } else { STILL };
                 let same = match (&row.lit_pose, &row.pose) {
-                    (Some(lit), Some(pose)) => still(lit, pose),
+                    (Some(lit), Some(pose)) => still(lit, pose, within),
                     (lit, pose) => lit.is_none() && pose.is_none(),
                 };
                 if !same {
@@ -1864,7 +1869,7 @@ impl Renderer {
                 state.local_bounds = bounds;
             }
             if skinned && posed {
-                self.tables.parts.posed.insert(*part);
+                self.tables.parts.pose(*part);
             }
             self.tables.parts.write(
                 *part,
@@ -1872,6 +1877,7 @@ impl Renderer {
                 node.world_visible,
                 node.world_layer,
                 node.shadow_casting.is_cast(),
+                node.carried,
             );
         }
     }

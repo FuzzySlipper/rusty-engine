@@ -164,7 +164,8 @@ emit),
 shading is part of the `world` pass. `gpu.indirectLight`
 is [the probe volume](lighting.md#indirect-light-the-probe-volume):
 its probes, bricks, those of them sheltered places keep and those pending or
-refused, triangles, the last brick's and bake's times, the last frame's upload
+refused, triangles, the parts it leaves out as they move, the last brick's and
+bake's times, the last frame's upload
 bytes and the bytes held.
 `gpu.ocean` is the [sea](ocean.md#what-drawing-costs): its maps' size, the
 patches drawn, the bytes held, or why the device draws none.

@@ -1126,6 +1126,20 @@ fn a_part_moving_between_bricks_rebakes_where_it_left_and_where_it_went() {
     harness.render(&over_the_ground());
     let moved = bake(&mut harness);
     assert_eq!(moved.last_batch_bricks, 16, "{moved:?}");
+    // One comes on a cart in the first corner: only the bricks there do, and
+    // not those in the middle, where it would stand without the cart.
+    harness.apply(vec![
+        group(40, None, transform([20.0, 0.0, 20.0], 0.0, [1.0; 3])),
+        instance(
+            41,
+            Some(40),
+            "mesh/crate",
+            transform([0.0; 3], 0.0, [1.0; 3]),
+        ),
+    ]);
+    harness.render(&over_the_ground());
+    let came = bake(&mut harness);
+    assert_eq!(came.last_batch_bricks, 8, "{came:?}");
 }
 
 /// A coarser crate in a finer one's place leaves the light as it is, and
@@ -1219,6 +1233,208 @@ fn another_level_of_detail_rebakes_nothing_until_what_it_draws_is_gone() {
     assert!(rebakes(&mut harness, coarser()));
     let came = bake(&mut harness);
     assert_eq!(came.last_batch_bricks, 8, "{came:?}");
+}
+
+/// The node `handle` at `x` along x, scaled by `scale`.
+fn moved(handle: u64, x: f64, scale: [f32; 3]) -> RenderDiff {
+    RenderDiff::Update {
+        handle: RenderHandle::new(handle),
+        transform: Some(transform([x as f32, 0.0, 0.0], 0.0, scale)),
+        material: None,
+        visible: None,
+        metadata: None,
+    }
+}
+
+/// A roof that slides to and fro by a few centimetres is out of the bake as it
+/// does: the room bakes once as if it were open, however long it goes on, and
+/// once more when the roof has stood for half a second.
+#[test]
+fn a_part_that_keeps_moving_is_left_out_of_the_bake_until_it_has_stood() {
+    const ROOF: u64 = 11;
+    let mut harness = own_lights();
+    room(&mut harness, true);
+    harness.apply(vec![ambient(1.0), volume(IndirectAmbient::Sky, 1)]);
+    let shut = bake(&mut harness);
+    let level = |harness: &mut Harness| rgb(&harness.render(&at_the_divider()).1, DIVIDER)[0];
+    let dark = level(&mut harness);
+    let mut step = 0;
+    let mut slides = |harness: &mut Harness| {
+        step += 1;
+        harness.apply(vec![moved(ROOF, 0.05 * f64::from(step % 4), [1.0; 3])]);
+        let level = level(harness);
+        (level, harness.renderer.indirect_light_readout())
+    };
+
+    let started = std::time::Instant::now();
+    while slides(&mut harness).1.bakes == shut.bakes {
+        assert!(started.elapsed().as_secs() < 60, "the room bakes");
+    }
+    let baked = std::time::Instant::now();
+    while baked.elapsed().as_secs() < 1 {
+        let (level, light) = slides(&mut harness);
+        assert!(level > dark + 40, "{level} of {dark}");
+        let now = (light.moving, light.bakes, light.pending);
+        assert_eq!(now, (1, shut.bakes + 1, false));
+    }
+
+    harness.apply(vec![moved(ROOF, 0.3, [1.0; 3])]);
+    level(&mut harness);
+    let stood = std::time::Instant::now();
+    harness.apply(vec![moved(ROOF, 0.0, [1.0; 3])]);
+    while {
+        level(&mut harness);
+        harness.renderer.indirect_light_readout().moving > 0
+    } {
+        assert!(stood.elapsed().as_secs() < 60, "it comes back");
+    }
+    assert!(stood.elapsed().as_millis() >= 500, "{:?}", stood.elapsed());
+    while harness.renderer.indirect_light_readout().pending {
+        assert!(stood.elapsed().as_secs() < 60, "the room bakes");
+        level(&mut harness);
+    }
+    assert_eq!(level(&mut harness), dark);
+    let closed = harness.renderer.indirect_light_readout();
+    assert_eq!(closed.bakes, shut.bakes + 2, "{closed:?}");
+
+    // A bake asked for has it where it is, though it moves.
+    for _ in 0..3 {
+        slides(&mut harness);
+    }
+    assert_eq!(harness.renderer.indirect_light_readout().moving, 1);
+    harness.apply(vec![moved(ROOF, 0.0, [1.0; 3])]);
+    harness.render(&at_the_divider());
+    let asked = bake(&mut harness);
+    assert_eq!((asked.moving, asked.pending), (0, false), "{asked:?}");
+    assert_eq!(level(&mut harness), dark);
+}
+
+/// Draws until nothing is to bake.
+fn drawn_until_rested(harness: &mut Harness) -> render_wgpu::IndirectLightReadout {
+    let started = std::time::Instant::now();
+    loop {
+        harness.render(&over_the_ground());
+        let light = harness.renderer.indirect_light_readout();
+        if !light.pending {
+            return light;
+        }
+        assert!(started.elapsed().as_secs() < 60, "{light:?}");
+    }
+}
+
+/// A shot comes, is elsewhere in every frame after and goes where it hits: no
+/// brick bakes for it.
+#[test]
+fn a_part_that_comes_and_flies_on_bakes_nothing() {
+    const SHOT: u64 = 40;
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    let shot = box_mesh([0.0; 3], [0.4; 3], |_| 0);
+    harness.apply(vec![static_mesh("mesh/shot", shot, "material/ground")]);
+    let baked = bake(&mut harness);
+    // The first frame takes long.
+    harness.render(&over_the_ground());
+    let at = |x| transform([x, 1.0, 0.0], 0.0, [1.0; 3]);
+    let flies = (1..=4).map(|step| moved(SHOT, f64::from(step), [1.0; 3]));
+    let hits = RenderDiff::Destroy {
+        handle: RenderHandle::new(SHOT),
+    };
+    for change in [instance(SHOT, None, "mesh/shot", at(0.0))]
+        .into_iter()
+        .chain(flies)
+        .chain([hits])
+    {
+        harness.apply(vec![change]);
+        harness.render(&over_the_ground());
+    }
+    let after = drawn_until_rested(&mut harness);
+    assert_eq!((after.bakes, after.moving), (baked.bakes, 0), "{after:?}");
+}
+
+/// What shines for a moment and fades, as a shot does where it hits, bakes
+/// nothing. A lamp switched on is taken in once it has kept its light for a
+/// quarter of a second, and one switched off is out at once.
+#[test]
+fn a_flash_bakes_nothing_and_a_lamp_that_stays_on_does() {
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    let baked = bake(&mut harness);
+    let view = camera([-13.0, 2.0, -16.0], 0.0, -40.0);
+    let dark = harness.render(&view).1;
+    let draw = |harness: &mut Harness, change: RenderDiff| {
+        harness.apply(vec![change]);
+        harness.render(&over_the_ground());
+        harness.renderer.indirect_light_readout()
+    };
+    let out = || RenderDiff::Destroy {
+        handle: RenderHandle::new(3),
+    };
+    for flash in [
+        torch_at(3, None, CORNER),
+        torch_burning(3, CORNER, 0.5),
+        torch_burning(3, CORNER, 0.2),
+        out(),
+    ] {
+        draw(&mut harness, flash);
+    }
+    let after = drawn_until_rested(&mut harness);
+    assert_eq!(after.bakes, baked.bakes, "{after:?}");
+
+    let on = std::time::Instant::now();
+    draw(&mut harness, torch_at(3, None, CORNER));
+    let lit = drawn_until_rested(&mut harness);
+    assert!(on.elapsed().as_millis() >= 250, "{:?}", on.elapsed());
+    let now = (lit.bakes, lit.last_batch_bricks);
+    assert_eq!(now, (baked.bakes + 1, 18), "{lit:?}");
+    draw(&mut harness, out());
+    let unlit = drawn_until_rested(&mut harness);
+    assert_eq!(unlit.bakes, baked.bakes + 2, "{unlit:?}");
+    assert!(harness.render(&view).1 == dark);
+}
+
+/// A part moved, or given another shape, once stays in the bake, and so does
+/// one that somebody can be inside of however often it is: a ship's hold keeps
+/// the sky out as it sails.
+#[test]
+fn a_part_placed_once_or_with_room_inside_stays_in_the_bake() {
+    let (hull, plank, cloth) = ((31, [2.5; 3]), (32, [2.5, 2.5, 1.0]), (33, [1.0; 3]));
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    let cube = |lift: f32| box_mesh([0.0; 3], [1.0, 1.0 + lift, 1.0], |_| 0);
+    harness.apply(vec![static_mesh("mesh/cube", cube(0.0), "material/ground")]);
+    for (handle, scale) in [hull, plank, cloth] {
+        let at = transform([0.0; 3], 0.0, scale);
+        harness.apply(vec![instance(handle, None, "mesh/cube", at)]);
+    }
+    bake(&mut harness);
+    let draw = |harness: &mut Harness, ops: Vec<RenderDiff>| {
+        harness.apply(ops);
+        harness.render(&over_the_ground());
+        harness.renderer.indirect_light_readout().moving
+    };
+    let placed = |(handle, scale): (u64, [f32; 3]), x: f64| moved(handle, x, scale);
+    let waved = |step: u32| RenderDiff::ReplaceMeshPayload {
+        handle: RenderHandle::new(cloth.0),
+        payload: cube(0.1 * step as f32),
+    };
+    // The first shape of its own takes a mesh from its asset's: it comes.
+    draw(&mut harness, vec![waved(0)]);
+    let stand = || std::thread::sleep(std::time::Duration::from_millis(600));
+    stand();
+    let moving = [1, 2, 3].map(|step| {
+        let x = 0.1 * f64::from(step);
+        let ops = vec![placed(hull, x), placed(plank, x), waved(step)];
+        draw(&mut harness, ops)
+    });
+    assert_eq!(moving, [0, 2, 2], "the plank and the cloth");
+
+    // Placed, and placed again once it has stood, though nothing was drawn
+    // meanwhile: twice placed once.
+    stand();
+    assert_eq!(draw(&mut harness, Vec::new()), 0, "they stand");
+    assert_eq!(draw(&mut harness, vec![placed(plank, 0.6)]), 0);
+    stand();
+    assert_eq!(draw(&mut harness, vec![placed(plank, 0.9)]), 0);
 }
 
 /// A crate in one corner of the ground, drawn with its own material.
@@ -1612,6 +1828,7 @@ fn a_torch_that_flickers_rebakes_nothing_and_one_that_changes_rebakes_its_bricks
             assert!(!rebakes(&mut harness, share), "{baked_at} to {share}");
         }
         rebakes(&mut harness, 2.0);
+        bake(&mut harness);
     }
     // Dimmed for good, put out, lit and recoloured: each rebakes its bricks.
     rebakes(&mut harness, 1.0);

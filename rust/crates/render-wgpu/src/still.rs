@@ -47,6 +47,7 @@ impl Renderer {
             .is_some_and(|scene| scene.refused.is_none() && scene.waiting > 0);
         let building = self.sky_light_unfinished()
             || self.probes.readout().pending
+            || self.tables.parts.moving() > 0
             || self.impostors.readout().pending > 0
             // A frame without a world view draws none of these maps.
             || (self.horizon_followed && self.terrain_horizon.unfinished())

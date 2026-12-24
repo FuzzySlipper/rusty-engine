@@ -720,6 +720,10 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         triangles: number;
         /**
+         * Parts it leaves out while they move.
+         */
+        moving: number;
+        /**
          * The last bake's wall time in milliseconds, collection included: that
          * of its batches, from the first after a change to the last.
          */
