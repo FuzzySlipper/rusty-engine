@@ -139,7 +139,7 @@ internal sealed class Grove : IDisposable
     private void Offer(uint index, VoxelSceneMaterialBinding[] painted)
     {
         Kind kind = kinds[index];
-        CubeMeshRequest near = new CubeMeshRequest(kind.Size, Cube, kind.Foot, kind.Slots, painted) with { CornerOcclusion = CubeWorld.CornerShade };
+        CubeMeshRequest near = new CubeMeshRequest(kind.Size, Cube, kind.Foot, kind.Slots, painted) with { CornerOcclusion = CubeWorld.CornerShade, Deferred = true };
         Appearance Look(uint step) => Keep(engine.Graphics.CreateMeshAppearance(Keep(engine.Graphics.CreateCubeMesh(near with { Step = step }))));
         engine.Vegetation.SetLayer(new VegetationLayerRequest(field, index, looks[index] = Look(1), default(OptionalMaterial), 0, Reach) with { Fade = 1, CastsShadows = true });
         engine.Vegetation.SetLayerDetail(new(field, index, Coarser.Select(level => VegetationLod.Mesh(Look(level.Step), level.From)).ToArray(), Band));

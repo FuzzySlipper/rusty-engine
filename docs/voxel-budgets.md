@@ -153,7 +153,9 @@ them instead, from [24 meshes of cubes](vegetation-fields.md#trees-of-cubes) tha
 | 24 trees, planted | 42 MB | 8.3 ms, 14.3 ms | 7.8 ms, 17.8 ms | 1.6 GB, 0.9 GB | 1 to 4 s |
 
 More trees of the same kinds cost no more meshes. The scene opens in 2.0 s with every
-tree its own and in 2.5 s with planted ones, 0.8 s of it for making the 24 trees' meshes.
+tree its own and in 1.6 s with planted ones. Workers make the 24 trees' meshes, four of
+each (`Deferred`), so they hold the update for 0.08 s; made in the call they held it for
+0.8 s. The trees show in the third frame either way.
 The planted trees' extra time while walking is nearly all in the pass that draws the scene.
 
 Planted woods are not the demo's default, because they look flatter: they don't yet take
