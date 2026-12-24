@@ -35,7 +35,7 @@ const SPLITS: usize = 16;
 const JOINS: usize = 32;
 
 /// For how many updates what a view zoomed in on stays as fine: it may look
-/// again.
+/// again. What it sees now turns finer meanwhile as if it never had.
 const ZOOM_HOLDS: u32 = 150;
 
 /// By what share of its angle a zoomed view turns before pieces are chosen
@@ -63,8 +63,8 @@ pub(crate) struct DrawnPieces {
     unfinished: bool,
     /// Those chosen since, drawn once their seams are made.
     next: Option<Next>,
-    /// The closest of late a view zoomed in, and how many updates ago.
-    zoom: Option<(Zoom, u32)>,
+    /// The closest a view zoomed in of late, and how many updates ago.
+    saw: Option<(Zoom, u32)>,
 }
 
 /// Whether what is chosen for a view zoomed by one is right for the other.
@@ -84,14 +84,16 @@ fn zooms_alike(one: Option<Zoom>, other: Option<Zoom>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Chosen {
     level: VoxelLevelOfDetail,
+    saw: Option<Zoom>,
     levels_state: u64,
     mesh_state: u64,
 }
 
 impl Chosen {
-    fn now(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> Self {
+    fn now(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail, saw: Option<Zoom>) -> Self {
         Self {
             level: *level,
+            saw,
             levels_state: scene.cube_levels_state(),
             mesh_state: scene.mesh_state(),
         }
@@ -153,7 +155,7 @@ impl Next {
         let some = (drawn.chosen).is_some_and(|chosen| !chosen.left(scene, level, JUMPED));
         let Choice {
             pieces, unfinished, ..
-        } = Choice::of(scene, level, &drawn.pieces, some);
+        } = Choice::of(scene, level, drawn.saw(), &drawn.pieces, some);
         let mut changed = BTreeSet::new();
         for (piece, mesh) in &pieces {
             let same = match (drawn.pieces.get(piece), mesh) {
@@ -187,7 +189,7 @@ impl Next {
             }
         }
         Self {
-            chosen: Chosen::now(scene, level),
+            chosen: Chosen::now(scene, level, drawn.saw()),
             pieces,
             unfinished,
             changes: PieceChanges {
@@ -240,32 +242,27 @@ impl DrawnPieces {
         self.chosen.is_none_or(|chosen| {
             chosen.levels_state != scene.cube_levels_state()
                 || self.unfinished
-                || !zooms_alike(chosen.level.zoom, level.zoom)
+                || !zooms_alike(chosen.saw, self.saw())
+                || level.zoom.is_some() && !zooms_alike(chosen.level.zoom, level.zoom)
                 || (chosen.level.coarse_distance / level.coarse_distance - 1.0).abs() > EASES_BY
                 || chosen.left(scene, level, CHOOSE_AGAIN_AFTER)
         })
     }
 
-    /// `level` as the pieces are chosen by it: with what a view saw closer of
-    /// late.
-    fn held(&self, level: &VoxelLevelOfDetail) -> VoxelLevelOfDetail {
-        let closer = |held: &Zoom| level.zoom.is_none_or(|zoom| zoom.times < held.times);
-        VoxelLevelOfDetail {
-            zoom: (self.zoom.map(|(held, _)| held).filter(closer)).or(level.zoom),
-            ..*level
-        }
+    fn saw(&self) -> Option<Zoom> {
+        self.saw.map(|(zoom, _)| zoom)
     }
 
     /// An update went by with the view at `zoom`.
     fn hold(&mut self, zoom: Option<Zoom>) {
-        match (&mut self.zoom, zoom) {
-            (Some((held, since)), zoom)
+        match (&mut self.saw, zoom) {
+            (Some((saw, since)), zoom)
                 if *since < ZOOM_HOLDS
-                    && zoom.is_none_or(|zoom| zoom.times < held.times * (1.0 - EASES_BY)) =>
+                    && zoom.is_none_or(|zoom| zoom.times < saw.times * (1.0 - EASES_BY)) =>
             {
                 *since += 1;
             }
-            (held, zoom) => *held = zoom.map(|zoom| (zoom, 0)),
+            (saw, zoom) => *saw = zoom.map(|zoom| (zoom, 0)),
         }
     }
 
@@ -285,7 +282,6 @@ impl DrawnPieces {
         may_choose: bool,
     ) -> PieceCheck {
         self.hold(level.zoom);
-        let level = &self.held(level);
         self.forget_next(scene, level);
         if let Some(next) = &mut self.next {
             let share = next.sides.len().div_ceil(SHARES);
@@ -320,7 +316,6 @@ impl DrawnPieces {
         scene: &VoxelCollisionScene,
         level: &VoxelLevelOfDetail,
     ) -> PieceChanges {
-        let level = &self.held(level);
         self.forget_next(scene, level);
         let mut next = match self.next.take() {
             Some(next) if next.seams.len() < next.sides.len() => {
@@ -436,6 +431,7 @@ fn extent(scene: &VoxelCollisionScene, level: u32) -> f64 {
 struct Choice<'a> {
     scene: &'a VoxelCollisionScene,
     level: &'a VoxelLevelOfDetail,
+    saw: Option<Zoom>,
     held: &'a Pieces,
     /// The sections over chunks that changed since the levels were built,
     /// which may not have them yet: a chunk near the viewer is drawn at once.
@@ -454,6 +450,7 @@ impl<'a> Choice<'a> {
     fn of(
         scene: &'a VoxelCollisionScene,
         level: &'a VoxelLevelOfDetail,
+        saw: Option<Zoom>,
         held: &'a Pieces,
         some: bool,
     ) -> Self {
@@ -466,6 +463,7 @@ impl<'a> Choice<'a> {
         let mut choice = Self {
             scene,
             level,
+            saw,
             held,
             ahead,
             pieces: BTreeMap::new(),
@@ -552,9 +550,13 @@ impl<'a> Choice<'a> {
     fn nearness(&self, piece: Piece) -> f64 {
         let held = self.held.contains_key(&piece);
         let from = self.level.coarse_distance * f64::from(1 << (piece.0 - 1));
-        let times = (self.level.zoom)
+        // What was seen closer of late keeps finer pieces, and makes none.
+        let saw = self.saw.filter(|_| !held);
+        let zooms = self.level.zoom.into_iter().chain(saw);
+        let times = zooms
             .filter(|zoom| self.sees(zoom, piece, if held { SEES } else { SAW }))
-            .map_or(1.0, |zoom| zoom.times);
+            .map(|zoom| zoom.times)
+            .fold(1.0, f64::max);
         let hysteresis = if held { 1.0 } else { COARSE_HYSTERESIS };
         self.distance(piece) / (from * times * hysteresis)
     }
@@ -782,6 +784,38 @@ mod tests {
         let (most, last) = settle(&mut drawn, &scene, &ordinary);
         assert!(most > 0 && last > 0);
         assert!(drawn.pieces == before);
+    }
+
+    #[test]
+    fn a_view_that_zooms_out_partway_and_turns_sharpens_what_it_sees_now() {
+        let scene = hills();
+        let zoomed = |toward, half_angle, times| VoxelLevelOfDetail {
+            zoom: Some(Zoom {
+                toward,
+                half_angle,
+                times,
+            }),
+            ..at(-20.0, 0.0)
+        };
+        let ordinary = at(-20.0, 0.0);
+        let mut drawn = DrawnPieces::default();
+        drawn.update(&scene, &ordinary);
+        settle(&mut drawn, &scene, &ordinary);
+        settle(&mut drawn, &scene, &zoomed([1.0, 0.0, 0.0], 0.2, 8.0));
+        let (seen, now) = ((0, [11, 1, 0]), (0, [-10, 1, 10]));
+        assert!(drawn.pieces.contains_key(&seen) && !drawn.pieces.contains_key(&now));
+
+        let turned = zoomed([0.0, 0.0, 1.0], 0.4, 4.0);
+        for _ in 0..ZOOM_HOLDS / 2 {
+            if drawn.check(&scene, &turned, true) == PieceCheck::Change {
+                drawn.update(&scene, &turned);
+                assert_whole(&drawn, &scene);
+            }
+        }
+        assert!(drawn.pieces.contains_key(&now), "it sharpens at once");
+        assert!(drawn.pieces.contains_key(&seen), "what it saw stays");
+        settle(&mut drawn, &scene, &turned);
+        assert!(drawn.pieces.contains_key(&now) && !drawn.pieces.contains_key(&seen));
     }
 
     #[test]
