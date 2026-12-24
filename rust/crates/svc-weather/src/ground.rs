@@ -41,30 +41,6 @@ pub struct Land {
     pub height: Vec<f32>,
 }
 
-impl Land {
-    /// Half as many cells a side, each the mean of four.
-    fn coarser(&self) -> Self {
-        let [across, down] = self.size;
-        let size = [across.div_ceil(2), down.div_ceil(2)];
-        let mut height = Vec::with_capacity(size[0] * size[1]);
-        for z in 0..size[1] {
-            for x in 0..size[0] {
-                let own = |i: usize, j: usize| {
-                    let (x, z) = ((2 * x + i).min(across - 1), (2 * z + j).min(down - 1));
-                    self.height[x + z * across]
-                };
-                height.push((own(0, 0) + own(1, 0) + own(0, 1) + own(1, 1)) / 4.0);
-            }
-        }
-        Self {
-            corner: self.corner,
-            cell: self.cell * 2.0,
-            size,
-            height,
-        }
-    }
-}
-
 /// One cell of it.
 #[derive(Clone, Copy, Debug, Default)]
 struct Kept {
@@ -133,19 +109,6 @@ impl Ground {
             size: land.size,
             cells,
         }
-    }
-
-    /// The same over cells twice and more as wide, until they are at least
-    /// `cell` across.
-    pub fn coarse(land: &Land, cell: f64) -> Option<Self> {
-        let mut land = land.clone();
-        if land.cell >= cell {
-            return None;
-        }
-        while land.cell < cell && land.size.iter().all(|&along| along > 8) {
-            land = land.coarser();
-        }
-        Some(Self::new(&land))
     }
 
     pub fn bytes(&self) -> usize {

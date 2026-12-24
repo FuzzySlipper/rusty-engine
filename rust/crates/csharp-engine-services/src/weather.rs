@@ -31,14 +31,16 @@ const LEAST_SECONDS: f64 = 0.5;
 const PAIR_HOURS: f64 = 0.25;
 /// A clock this far, in hours, from what is drawn was set, not gone there.
 const CLOCK_JUMP: f64 = 0.15;
+/// A clock told again is the one it was within so many seconds.
+const SAME_SECONDS: f64 = 0.1;
 /// An eye this share of the finer level from its middle has jumped there.
 const EYE_JUMP: f64 = 0.35;
 
-/// A product's land, and what it does to the air at each level.
+/// A product's land, and what it does to the air. The maps and the answers
+/// read the same.
 struct Grounds {
     land: Option<Land>,
-    near: OnceLock<Option<Ground>>,
-    far: OnceLock<Option<Ground>>,
+    ground: OnceLock<Option<Ground>>,
     took_ms: OnceLock<f32>,
 }
 
@@ -46,34 +48,21 @@ impl Grounds {
     fn new(land: Option<Land>) -> Self {
         Self {
             land,
-            near: OnceLock::new(),
-            far: OnceLock::new(),
+            ground: OnceLock::new(),
             took_ms: OnceLock::new(),
         }
     }
 
     /// Works it out, or waits for whoever does.
-    fn near(&self) -> Option<&Ground> {
-        self.near
+    fn ground(&self) -> Option<&Ground> {
+        self.ground
             .get_or_init(|| self.land.as_ref().map(Ground::new))
             .as_ref()
     }
 
-    fn level(&self, level: usize) -> Option<&Ground> {
-        if level == 0 {
-            return self.near();
-        }
-        self.far
-            .get_or_init(|| (self.land.as_ref()).and_then(|land| Ground::coarse(land, CELLS[1])))
-            .as_ref()
-            .or_else(|| self.near())
-    }
-
     fn work_out(&self) {
         let started = Instant::now();
-        (0..WeatherCells::LEVELS).for_each(|level| {
-            self.level(level);
-        });
+        self.ground();
         let _ = self.took_ms.set(milliseconds(started));
     }
 }
@@ -101,11 +90,11 @@ impl Default for Told {
 }
 
 impl Told {
-    fn weather(&self, level: usize) -> Weather<'_> {
+    fn weather(&self) -> Weather<'_> {
         Weather {
             fair: &self.fair,
             fronts: &self.fronts,
-            ground: self.grounds.level(level),
+            ground: self.grounds.ground(),
         }
     }
 }
@@ -143,7 +132,7 @@ impl Pair {
         let maps = |hours: f64, before: Option<&Maps>| -> Maps {
             Arc::new([0, 1].map(|level: usize| {
                 let before = before.map(|maps| &maps[level]);
-                Map::new(&ask.told.weather(level), windows[level], hours, before)
+                Map::new(&ask.told.weather(), windows[level], hours, before)
             }))
         };
         let first = maps(ask.hours[0], ask.before.as_ref());
@@ -232,6 +221,12 @@ impl Clock {
         self.hours + (now - self.at) * self.per_second
     }
 
+    /// Whether it goes on as another does.
+    fn goes_on(&self, other: &Self) -> bool {
+        let off = (self.hours - other.hours_at(self.at)).abs();
+        self.per_second == other.per_second && off <= SAME_SECONDS * self.per_second.abs()
+    }
+
     fn pair_seconds(&self) -> f64 {
         (PAIR_HOURS / self.per_second.abs().max(1e-9)).clamp(LEAST_SECONDS, PAIR_SECONDS)
     }
@@ -245,10 +240,14 @@ pub(crate) struct RuntimeWeatherBridge {
     clock_set: Option<NativeWeatherClock>,
     show: Option<NativeWeatherDrawing>,
     worker: Option<Worker>,
-    /// Pairs of an earlier turn are of a weather that is no more.
+    /// Pairs of an earlier turn are of weather that was hidden.
     turn: u64,
-    /// Whether a pair of this turn is on its way.
-    asked: bool,
+    /// The pair on its way, and whether it is a new one or goes on from the
+    /// one drawn. There is one at a time, however often the clock is set.
+    asked: Option<bool>,
+    /// Whether the weather drawn, and what goes on from it, is of a clock or
+    /// a place that is no more.
+    anew: bool,
     next: Option<Pair>,
     /// The pair the scene has, and the world origin it was put there by.
     drawn: Option<(Pair, [i64; 3])>,
@@ -286,11 +285,16 @@ impl RuntimeWeatherBridge {
             hours_per_second,
         }) = self.clock_set.take()
         {
-            self.clock = Clock {
+            let clock = Clock {
                 hours,
                 per_second: hours_per_second,
                 at: now,
             };
+            if !clock.goes_on(&self.clock) {
+                self.anew = true;
+                self.next = None;
+            }
+            self.clock = clock;
         }
         let Some(show) = self.show else {
             self.next = None;
@@ -328,19 +332,19 @@ impl RuntimeWeatherBridge {
     }
 
     /// Takes in what the worker made, and goes on to the next pair as the one
-    /// drawn ends.
+    /// drawn ends, or at once to a new one.
     fn take_pairs(&mut self, now: f64) {
+        let mut new = self.drawn.is_none();
         if let Some(worker) = &self.worker {
             for pair in worker.pairs.try_iter() {
-                if pair.turn == self.turn {
-                    self.asked = false;
+                let fresh = self.asked.take() == Some(true);
+                if pair.turn == self.turn && (fresh || !self.anew) {
+                    new |= fresh;
                     self.next = Some(pair);
                 }
             }
         }
-        // The first of a turn is of no other's end.
-        let due = (self.drawn.as_ref())
-            .is_none_or(|(drawn, _)| drawn.turn != self.turn || now >= drawn.to);
+        let due = new || (self.drawn.as_ref()).is_some_and(|(drawn, _)| now >= drawn.to);
         if let Some(mut pair) = self.next.take_if(|_| due) {
             // One that came late takes its time all the same.
             let late = (now - pair.from).max(0.0);
@@ -353,32 +357,33 @@ impl RuntimeWeatherBridge {
     }
 
     fn ask_ahead(&mut self, now: f64, eye: [f64; 2]) -> Result<(), CsharpEngineServicesError> {
+        // A new one is on its way, and is judged when it is here.
+        if self.asked == Some(true) {
+            return Ok(());
+        }
         let seconds = self.clock.pair_seconds();
-        let current = (self.drawn.as_ref())
-            .map(|(pair, _)| pair)
-            .filter(|pair| pair.turn == self.turn);
-        let gone_on = current.filter(|pair| {
+        let drawn = self.drawn.as_ref().map(|(pair, _)| pair);
+        let goes_on = drawn.filter(|pair| {
             let off = (self.clock.hours_at(now) - pair.hours_at(now)).abs();
             let may = CLOCK_JUMP + 2.0 * seconds * self.clock.per_second.abs();
-            pair.holds(eye) && off < may
+            !self.anew && pair.holds(eye) && off < may
         });
-        let (from, before) = match gone_on {
-            Some(_) if self.asked || self.next.is_some() => return Ok(()),
-            Some(pair) => (pair.to.max(now), Some(pair.last.clone())),
-            // The first of this turn is on its way.
-            None if current.is_none() && self.asked => return Ok(()),
+        let (from, first, before) = match goes_on {
+            Some(_) if self.asked.is_some() || self.next.is_some() => return Ok(()),
+            Some(pair) => (pair.to.max(now), pair.hours[1], Some(pair.last.clone())),
             None => {
-                self.turn += 1;
+                self.anew = true;
                 self.next = None;
-                (now, None)
+                if self.asked.is_some() {
+                    return Ok(());
+                }
+                self.anew = false;
+                (now, self.clock.hours_at(now), None)
             }
         };
+        self.asked = Some(before.is_none());
         let to = from + seconds;
-        let first = match (&before, gone_on) {
-            (Some(_), Some(pair)) => pair.hours[1],
-            _ => self.clock.hours_at(from),
-        };
-        let ask = Ask {
+        self.send(Job::Pair(Box::new(Ask {
             turn: self.turn,
             told: self.told.clone(),
             eye,
@@ -386,9 +391,7 @@ impl RuntimeWeatherBridge {
             hours: [first, self.clock.hours_at(to)],
             from,
             to,
-        };
-        self.asked = true;
-        self.send(Job::Pair(Box::new(ask)))
+        })))
     }
 
     fn set_fronts(
@@ -473,7 +476,6 @@ impl RuntimeWeatherBridge {
         self.changed = true;
         if !drawing.drawn {
             self.turn += 1;
-            self.asked = false;
         }
         Ok(())
     }
@@ -485,7 +487,7 @@ impl RuntimeWeatherBridge {
         let places =
             unsafe { borrowed_slice(request.places, request.places_len, "weather places")? };
         let places: Vec<[f64; 2]> = places.iter().map(|place| [place.x, place.z]).collect();
-        let airs = self.told.weather(0).airs(&places, request.hours);
+        let airs = self.told.weather().airs(&places, request.hours);
         let air: Vec<NativeWeatherAir> = airs.iter().map(answered).collect();
         let result = NativeWeatherAskResult {
             air: air.as_ptr(),
@@ -497,9 +499,7 @@ impl RuntimeWeatherBridge {
 
     fn read(&mut self) -> Result<NativeWeatherReadout, CsharpEngineServicesError> {
         let grounds = &self.told.grounds;
-        let kept = [&grounds.near, &grounds.far].map(|ground| {
-            (ground.get().and_then(Option::as_ref)).map_or(0, |ground| ground.bytes() as u64)
-        });
+        let ground = grounds.ground.get().and_then(Option::as_ref);
         let drawn = self.drawn.as_ref().map(|(pair, _)| pair);
         Ok(NativeWeatherReadout {
             land_ready: grounds.land.is_none() || grounds.took_ms.get().is_some(),
@@ -507,7 +507,7 @@ impl RuntimeWeatherBridge {
             drawn_hours: drawn.map_or(0.0, |pair| pair.hours_at(self.now)),
             land_ms: grounds.took_ms.get().copied().unwrap_or_default(),
             maps_ms: drawn.map_or(0.0, |pair| pair.cells.worked_ms),
-            land_bytes: kept.iter().sum(),
+            land_bytes: ground.map_or(0, |ground| ground.bytes() as u64),
         })
     }
 }
@@ -791,6 +791,150 @@ mod tests {
         let map = told(&mut bridge, 1.0, [0; 3]);
         assert_eq!(map.from, 1.0);
         assert_eq!(bridge.read().expect("read").drawn_hours, 20.0);
+    }
+
+    /// Calls until the worker's next pair is here, and nothing is to be drawn
+    /// yet.
+    fn queued(bridge: &mut RuntimeWeatherBridge, now: f64) {
+        for _ in 0..30_000 {
+            let drawing = bridge.settle(now, EYE, |_| None).expect("settled");
+            assert!(drawing.is_none());
+            if bridge.next.is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the worker made no pair");
+    }
+
+    fn drawn_hours(bridge: &mut RuntimeWeatherBridge) -> f64 {
+        bridge.read().expect("read").drawn_hours
+    }
+
+    #[test]
+    fn a_clock_that_stops_or_goes_at_another_pace_is_drawn_so_at_once() {
+        for ahead in [false, true] {
+            let mut bridge = raining();
+            bridge.set_drawing(&over(0)).expect("shown");
+            told(&mut bridge, 0.0, [0; 3]);
+            if ahead {
+                queued(&mut bridge, 0.5);
+            }
+            clock(&mut bridge, 12.01, 0.0);
+            let stopped = told(&mut bridge, 1.0, [0; 3]);
+            assert_eq!(stopped.from, 1.0);
+            for now in [1.0, 4.0, 5.0, 8.0, 9.0, 12.5] {
+                bridge.settle(now, EYE, |_| None).expect("settled");
+                assert_eq!(drawn_hours(&mut bridge), 12.01, "at {now} s");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            // On again, ten times as fast.
+            clock(&mut bridge, 12.01, 0.1);
+            let on = told(&mut bridge, 13.0, [0; 3]);
+            assert_eq!((on.from, on.to), (13.0, 15.5));
+            bridge.settle(14.0, EYE, |_| None).expect("settled");
+            assert!((drawn_hours(&mut bridge) - 12.11).abs() < 1e-9);
+            // A few minutes of the game's back.
+            clock(&mut bridge, 12.05, 0.1);
+            told(&mut bridge, 14.0, [0; 3]);
+            assert!((drawn_hours(&mut bridge) - 12.05).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_clock_told_again_as_it_goes_changes_nothing() {
+        let mut bridge = raining();
+        bridge.set_drawing(&over(0)).expect("shown");
+        told(&mut bridge, 0.0, [0; 3]);
+        queued(&mut bridge, 0.5);
+        for call in 1..100 {
+            let now = 0.5 + f64::from(call) / 60.0;
+            // As it was a frame ago.
+            clock(&mut bridge, 12.0 + 0.01 * (now - 1.0 / 60.0), 0.01);
+            let quiet = bridge.settle(now, EYE, |_| None).expect("settled");
+            assert!(quiet.is_none() && bridge.next.is_some());
+        }
+    }
+
+    #[test]
+    fn a_clock_that_changes_with_each_call_is_drawn_all_the_same() {
+        let mut bridge = raining();
+        bridge.set_drawing(&over(0)).expect("shown");
+        told(&mut bridge, 0.0, [0; 3]);
+        let (mut call, mut maps) = (0, 0);
+        while maps < 3 {
+            call += 1;
+            assert!(call < 30_000, "{maps} maps");
+            let now = f64::from(call) * 1e-3;
+            clock(&mut bridge, 12.0 + now, 0.0);
+            let drawing = bridge.settle(now, EYE, |_| None).expect("settled");
+            maps += usize::from(drawing.is_some());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn far_cells_are_what_a_question_there_is_answered() {
+        let mut bridge = raining();
+        // A narrow valley between two ridges, all in one cell of the far map.
+        let heights: Vec<f32> = (0..64 * 64)
+            .map(|cell| {
+                if matches!(cell % 64, 32 | 35) {
+                    1000.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let land = NativeWeatherLandRequest {
+            corner_x: 0.0,
+            corner_z: 0.0,
+            cell: 512.0,
+            width: 64,
+            depth: 64,
+            heights: heights.as_ptr(),
+            heights_len: heights.len(),
+        };
+        bridge.set_land(&land).expect("a land");
+        let cold = NativeWeatherFair {
+            temperature: 3.0,
+            ..Default::default()
+        };
+        bridge.set_fair(&cold).expect("fair weather");
+        clock(&mut bridge, 12.0, 0.0);
+        bridge.set_drawing(&over(0)).expect("shown");
+        let map = told(&mut bridge, 0.0, [0; 3]);
+        const SIDE: usize = WeatherCells::SIDE;
+        let window = Window::about([100.0, -300.0], SIDE, CELLS[1], WINDOW_STEP);
+        let own = |at: [f64; 2]| {
+            let [x, z] = [0, 1].map(|axis| (at[axis] / CELLS[1]) as i64 - window.corner[axis]);
+            x as usize + z as usize * SIDE
+        };
+        for x in [8.5, 6.5, 9.5].map(|cell| cell * CELLS[1]) {
+            let place = NativeWeatherPlace { x, z: 17_408.0 };
+            let asked = bridge
+                .ask(&NativeWeatherAskRequest {
+                    places: &place,
+                    places_len: 1,
+                    hours: 12.0,
+                })
+                .expect("asked");
+            let air = unsafe { *asked.air };
+            let hard = 1.0 - (-air.rain / 5.0).exp();
+            for (of, answer) in [
+                (render_model::WeatherField::Wet, air.wet),
+                (render_model::WeatherField::Rain, hard),
+                (render_model::WeatherField::Cover, air.cover),
+            ] {
+                let field = (render_model::WeatherField::COUNT + of as usize) * SIDE * SIDE;
+                let word = map.cells.words[field + own([x, place.z])];
+                let drawn = (word & 0xffff) as f32 / 65_535.0;
+                assert!(
+                    (drawn - answer).abs() < 1e-4,
+                    "{of:?} at {x}: {drawn}, {answer}"
+                );
+            }
+        }
     }
 
     #[test]

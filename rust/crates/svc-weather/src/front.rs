@@ -116,6 +116,117 @@ impl Front {
             core: self.core,
         })
     }
+
+    /// Its ways from point to point within a stretch of hours.
+    pub(crate) fn legs(&self, [from, to]: [f64; 2]) -> impl Iterator<Item = Leg<'_>> {
+        let last = self.points.len().saturating_sub(1);
+        let along = |hours: f64| (hours - self.born) / self.step;
+        let first = along(from).floor().max(0.0) as usize;
+        let end = (along(to).ceil().max(0.0) as usize).min(last);
+        (first..end).filter_map(move |own| {
+            let starts = self.born + own as f64 * self.step;
+            let hours = [starts.max(from), (starts + self.step).min(to)];
+            let (a, b) = (self.points[own], self.points[own + 1]);
+            // Points closer than the hours looked at each count.
+            let close = self.step < 1.0;
+            (hours[0] < hours[1] && a.strength.max(b.strength) > 0.0).then(|| {
+                let speed = [0, 1].map(|axis| (b.at[axis] - a.at[axis]) / self.step);
+                Leg {
+                    front: self,
+                    hours,
+                    at: [0, 1].map(|axis| a.at[axis] + speed[axis] * (hours[0] - starts)),
+                    speed,
+                    strength: a.strength
+                        + (b.strength - a.strength) * (hours[0] - starts) / self.step,
+                    waxes: (b.strength - a.strength) / self.step,
+                    ends: [own == 0 || close, own + 1 == last || close],
+                }
+            })
+        })
+    }
+}
+
+/// A front on its way from one of its points to the next.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Leg<'a> {
+    front: &'a Front,
+    pub hours: [f64; 2],
+    /// Where and how strong it is at the first of them, and what it gains an
+    /// hour.
+    at: [f64; 2],
+    speed: [f64; 2],
+    strength: f64,
+    waxes: f64,
+    /// Whether the front, or how it goes on, changes at either end.
+    ends: [bool; 2],
+}
+
+impl<'a> Leg<'a> {
+    pub fn disc(&self, hours: f64) -> Disc<'a> {
+        let gone = hours - self.hours[0];
+        let fast = self.speed[0].hypot(self.speed[1]);
+        Disc {
+            brings: &self.front.brings,
+            at: [0, 1].map(|axis| self.at[axis] + self.speed[axis] * gone),
+            way: (self.speed).map(|along| if fast > 0.0 { along / fast } else { 0.0 }),
+            strength: self.strength + self.waxes * gone,
+            radius: self.front.radius,
+            core: self.front.core,
+        }
+    }
+
+    /// The hours a circle about its middle lies over a place, and else the
+    /// hour it is nearest.
+    fn over(&self, at: [f64; 2], radius: f64) -> Result<[f64; 2], f64> {
+        let off = [0, 1].map(|axis| at[axis] - self.at[axis]);
+        let far = off[0] * off[0] + off[1] * off[1] - radius * radius;
+        let speed = self.speed[0] * self.speed[0] + self.speed[1] * self.speed[1];
+        if speed < 1e-9 {
+            return if far < 0.0 {
+                Ok(self.hours)
+            } else {
+                Err(self.hours[0])
+            };
+        }
+        let nearest = (off[0] * self.speed[0] + off[1] * self.speed[1]) / speed;
+        let half = nearest * nearest - far / speed;
+        let nearest = self.hours[0] + nearest;
+        if half > 0.0 {
+            Ok([nearest - half.sqrt(), nearest + half.sqrt()])
+        } else {
+            Err(nearest)
+        }
+    }
+
+    /// The hours it lies over a place, if any. `cuts` is given those within
+    /// it at which it comes, is at its full there, or goes.
+    pub fn crosses(&self, at: [f64; 2], cuts: &mut Vec<f64>) -> Option<[f64; 2]> {
+        let [from, to] = self.hours;
+        let [comes, goes] = self.over(at, self.front.radius).ok()?;
+        if comes >= to || goes <= from {
+            return None;
+        }
+        let mut cut = |hours: f64| {
+            if from < hours && hours < to {
+                cuts.push(hours);
+            }
+        };
+        cut(comes);
+        cut(goes);
+        match self.over(at, self.front.radius * self.front.core.min(0.999)) {
+            Ok(full) => full.into_iter().for_each(cut),
+            Err(nearest) => cut(nearest),
+        }
+        cuts.extend((0..2).filter_map(|end| self.ends[end].then_some(self.hours[end])));
+        Some([comes.max(from), goes.min(to)])
+    }
+
+    /// Whether it reaches into a circle on its way.
+    pub fn reaches(&self, middle: [f64; 2], radius: f64) -> bool {
+        let reach = self.front.radius + radius;
+        (self.over(middle, reach))
+            .is_ok_and(|[comes, goes]| comes < self.hours[1] && goes > self.hours[0])
+    }
 }
 
 impl Disc<'_> {

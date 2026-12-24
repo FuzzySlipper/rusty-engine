@@ -1,7 +1,7 @@
 //! The air at a place and an hour.
 
 use crate::{
-    front::{Disc, Fair, Front, Supply},
+    front::{Disc, Fair, Front, Leg, Supply},
     ground::{rain_share, Ground, Here, COLD},
     smooth, sun,
 };
@@ -10,6 +10,8 @@ use crate::{
 /// ground.
 const NIGHT_HOURS: usize = 12;
 const WET_HOURS: usize = 16;
+/// Hours at the far end of those over which rain is let go of.
+const FORGOTTEN: f64 = 4.0;
 /// How much warmer air is for each metre lower.
 const LAPSE: f64 = 0.0065;
 /// The fog of a deep pool of cold air, extinction a metre.
@@ -56,46 +58,72 @@ pub struct Weather<'a> {
     pub ground: Option<&'a Ground>,
 }
 
-/// The fronts at an hour, and in each hour before it, the oldest first.
-#[derive(Default)]
+/// The fronts at an hour, and their ways in the hours before it.
 pub(crate) struct Past<'a> {
-    pub hours: f64,
-    pub now: Vec<Disc<'a>>,
-    before: Vec<(f64, Vec<Disc<'a>>)>,
+    hours: f64,
+    now: Vec<Disc<'a>>,
+    legs: Vec<Leg<'a>>,
+    /// The hours of cold a place has had that no front touched.
+    clear: f64,
+}
+
+/// What a place's hours are cut into; kept from one place to the next.
+#[derive(Default)]
+pub(crate) struct Cuts<'a> {
+    at: Vec<f64>,
+    legs: Vec<([f64; 2], Leg<'a>)>,
+    discs: Vec<Disc<'a>>,
 }
 
 impl<'a> Past<'a> {
-    fn of(fronts: &'a [Front], hours: f64) -> Self {
-        let at = |hours| {
-            fronts
-                .iter()
-                .filter_map(|front| front.disc(hours))
-                .collect()
-        };
+    fn of(fair: &Fair, fronts: &'a [Front], hours: f64) -> Self {
+        let supply = Supply::new(fair, &[], [0.0; 2]);
+        let cuts: Vec<f64> = whole(hours).collect();
+        let clear = cuts.windows(2).fold(0.0, |cold, ends| {
+            let sun = sun((ends[0] + ends[1]) / 2.0);
+            chilled(cold, &supply, sun, by_night(ends, hours))
+        });
         Self {
             hours,
-            now: at(hours),
-            before: ((0..WET_HOURS).rev())
-                .map(|back| hours - back as f64 - 0.5)
-                .map(|then| (then, at(then)))
+            now: (fronts.iter())
+                .filter_map(|front| front.disc(hours))
                 .collect(),
+            legs: (fronts.iter())
+                .flat_map(|front| front.legs([hours - WET_HOURS as f64, hours]))
+                .collect(),
+            clear,
         }
     }
 
     /// Those that reach into a circle.
     pub fn near(&self, middle: [f64; 2], radius: f64) -> Self {
-        let near = |discs: &[Disc<'a>]| -> Vec<Disc<'a>> {
-            let reaches = |disc: &&Disc<'_>| disc.reaches(middle, radius);
-            discs.iter().filter(reaches).copied().collect()
-        };
         Self {
-            hours: self.hours,
-            now: near(&self.now),
-            before: (self.before.iter())
-                .map(|(then, discs)| (*then, near(discs)))
+            now: (self.now.iter())
+                .filter(|disc| disc.reaches(middle, radius))
+                .copied()
                 .collect(),
+            legs: (self.legs.iter())
+                .filter(|leg| leg.reaches(middle, radius))
+                .copied()
+                .collect(),
+            ..*self
         }
     }
+}
+
+/// The whole hours looked back over from one, and the ends of that. They are
+/// the clock's own, so a shower is cut alike whenever it is asked about.
+fn whole(hours: f64) -> impl Iterator<Item = f64> {
+    let first = hours - WET_HOURS as f64;
+    let between = (1..=WET_HOURS).map(move |hour| first.floor() + hour as f64);
+    (std::iter::once(first))
+        .chain(between.filter(move |cut| (first..hours).contains(cut)))
+        .chain([hours])
+}
+
+/// How long a stretch of hours lies in those the cold is counted over.
+fn by_night(ends: &[f64], hours: f64) -> f64 {
+    (ends[1] - ends[0].max(hours - NIGHT_HOURS as f64)).max(0.0)
 }
 
 impl<'a> Weather<'a> {
@@ -107,20 +135,23 @@ impl<'a> Weather<'a> {
     /// The same for many places at one hour, which is cheaper.
     pub fn airs(&self, places: &[[f64; 2]], hours: f64) -> Vec<Air> {
         let past = self.past(hours);
-        places.iter().map(|at| self.within(&past, *at)).collect()
+        let mut cuts = Cuts::default();
+        (places.iter())
+            .map(|at| self.within(&past, *at, &mut cuts))
+            .collect()
     }
 
     pub(crate) fn past(&self, hours: f64) -> Past<'a> {
-        Past::of(self.fronts, hours)
+        Past::of(self.fair, self.fronts, hours)
     }
 
-    pub(crate) fn within(&self, past: &Past<'_>, at: [f64; 2]) -> Air {
+    pub(crate) fn within<'b>(&self, past: &Past<'b>, at: [f64; 2], cuts: &mut Cuts<'b>) -> Air {
         let here = self
             .ground
             .map_or_else(Here::flat, |ground| ground.here(at));
         let supply = Supply::new(self.fair, &past.now, at);
         let mut air = self.now(&here, &supply);
-        let (cold, wet) = self.before(&here, past, at);
+        let (cold, wet) = self.before(&here, past, at, cuts);
         air.wet = wet;
         let fog = self.fair.valley_fog * pooled_fog(here.pool(cold), cold);
         if fog > 0.0 {
@@ -170,30 +201,53 @@ impl<'a> Weather<'a> {
     }
 
     /// Hours' worth of clear, still night a place has had, and how wet its
-    /// ground is.
-    fn before(&self, here: &Here, past: &Past<'_>, at: [f64; 2]) -> (f64, f64) {
-        let (mut cold, mut wet) = (0.0f64, 0.0f64);
-        let fair = Supply::new(self.fair, &[], at);
-        let ground = self.fair.temperature - LAPSE * here.height();
-        for (index, (then, discs)) in past.before.iter().enumerate() {
-            let covered = discs.iter().any(|disc| disc.over(at) > 0.0);
-            let supply = if covered {
-                Supply::new(self.fair, discs, at)
-            } else {
-                fair
-            };
-            let blows = supply.wind[0].hypot(supply.wind[1]);
-            if index >= WET_HOURS - NIGHT_HOURS {
-                cold = (cold + cooling(&supply, blows, *then)).clamp(0.0, NIGHT_HOURS as f64);
+    /// ground is. The hours are cut where a front comes over the place and
+    /// where it goes, so each counts for as long as it was there.
+    fn before<'b>(
+        &self,
+        here: &Here,
+        past: &Past<'b>,
+        at: [f64; 2],
+        cuts: &mut Cuts<'b>,
+    ) -> (f64, f64) {
+        cuts.at.clear();
+        cuts.legs.clear();
+        for leg in &past.legs {
+            if let Some(over) = leg.crosses(at, &mut cuts.at) {
+                cuts.legs.push((over, *leg));
             }
+        }
+        if cuts.legs.is_empty() {
+            return (past.clear, 0.0);
+        }
+        cuts.at.extend(whole(past.hours));
+        cuts.at.sort_unstable_by(f64::total_cmp);
+        let (mut cold, mut wet) = (0.0f64, 0.0f64);
+        let ground = self.fair.temperature - LAPSE * here.height();
+        for ends in cuts.at.windows(2) {
+            let (then, lasts) = ((ends[0] + ends[1]) / 2.0, ends[1] - ends[0]);
+            if lasts < 1e-6 {
+                continue;
+            }
+            cuts.discs.clear();
+            (cuts.discs).extend(
+                (cuts.legs.iter())
+                    .filter(|([comes, goes], _)| (*comes..*goes).contains(&then))
+                    .map(|(_, leg)| leg.disc(then)),
+            );
+            let supply = Supply::new(self.fair, &cuts.discs, at);
+            let sun = sun(then);
+            let ago = past.hours - then;
+            cold = chilled(cold, &supply, sun, by_night(ends, past.hours));
             let rain = if supply.rain > 0.0 {
                 let share = rain_share(here.left(supply.wind), here.climb(here.wind(supply.wind)));
-                supply.rain * share * (1.0 - snow_share(ground + supply.warmth))
+                let kept = smooth(WET_HOURS as f64, WET_HOURS as f64 - FORGOTTEN, ago);
+                supply.rain * share * (1.0 - snow_share(ground + supply.warmth)) * kept
             } else {
                 0.0
             };
             if rain > 0.0 || wet > 0.0 {
-                wet = soaked(wet, rain, blows, *then);
+                wet = soaked(wet, rain, supply.wind[0].hypot(supply.wind[1]), sun, lasts);
             }
         }
         (cold, wet)
@@ -204,12 +258,14 @@ fn snow_share(temperature: f64) -> f64 {
     smooth(2.5, 0.0, temperature)
 }
 
-/// How fast still, clear ground sheds heat, 0 to 1, less than 0 by day.
-fn cooling(supply: &Supply, blows: f64, hours: f64) -> f64 {
+/// The hours of cold after some more hours: still, clear ground sheds heat by
+/// night, and takes it up by day.
+fn chilled(cold: f64, supply: &Supply, sun: f64, hours: f64) -> f64 {
+    let blows = supply.wind[0].hypot(supply.wind[1]);
     let still = 1.0 - smooth(3.5, 8.0, blows);
     let clear = 1.0 - smooth(0.3, 0.9, supply.cover);
-    let height = sun(hours);
-    smooth(0.05, -0.15, height) * still * clear - 1.6 * smooth(0.0, 0.5, height)
+    let cools = smooth(0.05, -0.15, sun) * still * clear - 1.6 * smooth(0.0, 0.5, sun);
+    (cold + cools * hours).clamp(0.0, NIGHT_HOURS as f64)
 }
 
 /// How thick the fog is in cold air so deep after so many hours of cold: open
@@ -219,10 +275,10 @@ fn pooled_fog(pool: f64, cold: f64) -> f64 {
     POOL_FOG * smooth(2.5, 6.0, cold) * smooth(10.0, 70.0, gathered)
 }
 
-/// The ground's wetness after an hour of this rain and wind.
-fn soaked(wet: f64, rain: f64, wind: f64, hours: f64) -> f64 {
+/// The ground's wetness after some hours of this rain, wind and sun.
+fn soaked(wet: f64, rain: f64, wind: f64, sun: f64, hours: f64) -> f64 {
     let fills = rain * 0.9;
-    let dries = (0.06 + 0.4 * sun(hours).max(0.0)) * (0.7 + 0.06 * wind);
+    let dries = (0.06 + 0.4 * sun.max(0.0)) * (0.7 + 0.06 * wind);
     let rests = fills / (fills + dries);
-    rests + (wet - rests) * (-(fills + dries)).exp()
+    rests + (wet - rests) * (-(fills + dries) * hours).exp()
 }

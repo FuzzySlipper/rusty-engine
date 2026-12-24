@@ -1,6 +1,6 @@
 //! What the weather's parts take, and pictures of what they give.
 //!
-//! `cargo run --release -p svc-weather --example cost [FOLDER]`
+//! `cargo run --release -p svc-weather --example weather_cost [FOLDER]`
 
 #[path = "../tests/land/mod.rs"]
 mod land;
@@ -71,21 +71,17 @@ fn main() {
             || Ground::new(&land),
         );
         println!("  {} MB", ground.bytes() / 1_000_000);
-        timed("  and for the far map", 1, || Ground::coarse(&land, 2048.0));
     }
     let land = land::land(800, 512.0);
-    let (near, far) = (Ground::new(&land), Ground::coarse(&land, 2048.0));
+    let ground = Ground::new(&land);
     let fronts = many();
-    let windows = [
-        (Window::about([0.0; 2], 160, 512.0, 16), Some(&near)),
-        (Window::about([0.0; 2], 160, 2048.0, 16), far.as_ref()),
-    ];
-    for (window, ground) in windows {
-        let weather = Weather {
-            fair: &fair,
-            fronts: &fronts,
-            ground,
-        };
+    let weather = Weather {
+        fair: &fair,
+        fronts: &fronts,
+        ground: Some(&ground),
+    };
+    let windows = [512.0, 2048.0].map(|cell| Window::about([0.0; 2], 160, cell, 16));
+    for window in windows {
         let what = format!("a map of {} cells of {} m a side", window.side, window.cell);
         let map = timed(&what, 9, || Map::new(&weather, window, 15.0, None));
         let on = Window {
@@ -96,11 +92,6 @@ fn main() {
             Map::new(&weather, on, 15.0, Some(&map))
         });
     }
-    let weather = Weather {
-        fair: &fair,
-        fronts: &fronts,
-        ground: Some(&near),
-    };
     let places: Vec<_> = (0..1000)
         .map(|at| [at as f64 * 80.0 - 40_000.0, 900.0])
         .collect();
@@ -118,7 +109,7 @@ fn main() {
         ..weather
     };
     for hours in [12.0, 15.0, 18.0, 21.0, 29.5] {
-        let map = Map::new(&weather, windows[0].0, hours, None);
+        let map = Map::new(&weather, windows[0], hours, None);
         let to = |what: &str| format!("{folder}/{what}-{hours:04.1}.pgm");
         picture(&to("cover"), &map, |cell| cell.cover);
         picture(&to("rain"), &map, |cell| cell.rain / 10.0);

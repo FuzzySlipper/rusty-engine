@@ -46,7 +46,7 @@ game's own, 24 a day with the sun highest at 12, on for any number of days.
 - **The clock.** `SetClock` says what hour it is and how many pass in a second.
   The Engine counts on from there with presentation time, so call it when the
   clock is set, stops, or goes at another pace, not each update. A clock set to
-  another hour is drawn as soon as a worker has made that hour's maps.
+  another hour or pace is drawn as soon as a worker has made its maps.
 
 ## What it answers
 
@@ -102,8 +102,8 @@ about the primary view's camera.
 
 ## What it costs
 
-On the worker, a Ryzen AI Max 395: 15 ms for the finer map and 13 ms for the coarser,
-every four seconds, and 2 or 3 ms where the camera only moved on. The land's part takes 17 MB
+On the worker, a Ryzen AI Max 395: 21 ms for the finer map and 18 ms for the coarser,
+every four seconds, and 1 to 3 ms where the camera only moved on. The land's part takes 17 MB
 for 400 × 400 cells and 69 MB for 800 × 800. The maps take 2 MB of graphics memory.
 
 On the graphics card at 1920 × 1080 the clouds cost what they do from regions. The fog on the

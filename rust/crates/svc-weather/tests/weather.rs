@@ -174,6 +174,108 @@ fn ground_is_wet_where_it_rained_and_dries() {
     assert!(wet(12.0 + 16.0) < 0.1);
 }
 
+/// A front of 4 mm an hour, 1000 metres to its edge, in still air of 12
+/// degrees over flat land, and how wet it leaves the world's zero.
+fn wetted(born: f64, step: f64, points: Vec<Point>) -> impl Fn(f64) -> f64 {
+    let brings = Brings {
+        rain: 4.0,
+        ..Brings::default()
+    };
+    let fronts = [Front {
+        brings,
+        radius: 1000.0,
+        core: 0.5,
+        born,
+        step,
+        points,
+    }];
+    move |hours| {
+        let fair = Fair {
+            wind: [0.0; 2],
+            ..Fair::default()
+        };
+        let weather = Weather {
+            fair: &fair,
+            fronts: &fronts,
+            ground: None,
+        };
+        weather.air([0.0; 2], hours).wet
+    }
+}
+
+/// What is left at `hours` of the wetness at `from`, once it is dry above.
+fn dried(from: f64, hours: f64) -> f64 {
+    let steps = ((hours - from) * 100.0).ceil();
+    let long = (hours - from) / steps;
+    let dries = (0..steps as usize).map(|step| {
+        let then = from + (step as f64 + 0.5) * long;
+        let sun = (std::f64::consts::PI * (then - 6.0) / 12.0).sin().max(0.0);
+        0.7 * (0.06 + 0.4 * sun) * long
+    });
+    (-dries.sum::<f64>()).exp()
+}
+
+#[test]
+fn a_shower_wets_the_ground_once_for_as_long_as_it_lasts() {
+    let at = |x: f64, strength: f64| Point {
+        at: [x, 0.0],
+        strength,
+    };
+    // A quarter of an hour in one place.
+    let stood = wetted(12.0, 0.25, vec![at(0.0, 1.0); 2]);
+    let (fills, dries) = (3.6f64, 0.7 * 0.46);
+    let by_hand = fills / (fills + dries) * (1.0 - (-(fills + dries) * 0.25).exp());
+    assert!((stood(12.25) - by_hand).abs() < 1e-3, "{}", stood(12.25));
+    // Its edge and its middle pass over in 3 minutes: 1.5 at full strength
+    // and 1.5 that come to half of it.
+    let passed = wetted(
+        11.0,
+        1.0,
+        vec![at(-40_000.0, 1.0), at(0.0, 1.0), at(40_000.0, 1.0)],
+    );
+    let fell: f64 = 3.6 * 1.5 / 40.0;
+    let light = 1.0 - (-fell).exp();
+    assert!(
+        (passed(12.03) / light - 1.0).abs() < 0.03,
+        "{}",
+        passed(12.03)
+    );
+    // It swells and wanes in twelve minutes.
+    let swelled = wetted(12.0, 0.1, vec![at(0.0, 0.0), at(0.0, 1.0), at(0.0, 0.0)]);
+    let fell = 1.0 - (-3.6 * 0.1f64).exp();
+    assert!(
+        (swelled(12.2) / fell - 1.0).abs() < 0.05,
+        "{}",
+        swelled(12.2)
+    );
+
+    for (wet, ended) in [
+        (&stood as &dyn Fn(f64) -> f64, 12.25),
+        (&passed, 12.03),
+        (&swelled, 12.2),
+    ] {
+        assert_eq!(wet(11.9), 0.0);
+        let most = wet(ended);
+        let mut last = most;
+        for step in 1..400 {
+            let hours = ended + f64::from(step) * 0.043;
+            let now = wet(hours);
+            assert!(now <= last + 1e-12, "{now} at {hours}, after {last}");
+            // No step in the picture, not even as the shower is forgotten.
+            assert!(last - now < 0.05 * most, "{now} at {hours}, after {last}");
+            if hours < ended + 11.0 {
+                let left = most * dried(ended, hours);
+                assert!(
+                    (now - left).abs() < 0.01 * most,
+                    "{now} at {hours}, not {left}"
+                );
+            }
+            last = now;
+        }
+        assert_eq!(last, 0.0);
+    }
+}
+
 #[test]
 fn fog_lies_in_a_valley_at_dawn_after_a_clear_still_night() {
     let ground = ground();

@@ -1,6 +1,9 @@
 //! The weather at every cell of a window, for what draws it.
 
-use crate::{air::Weather, Air};
+use crate::{
+    air::{Cuts, Weather},
+    Air,
+};
 
 /// A square of cells on a lattice fixed in the world, so that a window which
 /// moved has the same cells where it still lies.
@@ -90,6 +93,7 @@ impl Map {
     /// same hour over a window that has moved on.
     pub fn new(weather: &Weather<'_>, window: Window, hours: f64, before: Option<&Self>) -> Self {
         let past = weather.past(hours);
+        let mut cuts = Cuts::default();
         let mut cells = vec![Cell::default(); window.side * window.side];
         let ends = |from: usize| from..(from + BLOCK).min(window.side);
         for z in (0..window.side).step_by(BLOCK) {
@@ -106,7 +110,7 @@ impl Map {
                         });
                         cells[x + z * window.side] = known.unwrap_or_else(|| {
                             let near = near.get_or_insert_with(|| past.near(middle, half * 1.42));
-                            weather.within(near, window.centre([x, z])).into()
+                            (weather.within(near, window.centre([x, z]), &mut cuts)).into()
                         });
                     }
                 }

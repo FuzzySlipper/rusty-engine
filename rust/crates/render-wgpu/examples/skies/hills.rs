@@ -14,7 +14,7 @@ const CELLS: [f64; 2] = [512.0, 2048.0];
 pub struct Hills {
     fair: Fair,
     fronts: Vec<Front>,
-    grounds: [Option<Ground>; 2],
+    ground: Ground,
 }
 
 impl Hills {
@@ -74,7 +74,7 @@ impl Hills {
                 ..Fair::default()
             },
             fronts: vec![front],
-            grounds: [Some(Ground::new(&land)), Ground::coarse(&land, CELLS[1])],
+            ground: Ground::new(&land),
         }
     }
 
@@ -89,13 +89,13 @@ impl Hills {
         seconds: f64,
     ) -> WeatherMapDescriptor {
         let windows = CELLS.map(|cell| Window::about(eye, WeatherCells::SIDE, cell, 16));
-        let maps = [0, 1].map(|level: usize| {
-            let weather = Weather {
-                fair: &self.fair,
-                fronts: &self.fronts,
-                ground: self.grounds[level].as_ref(),
-            };
-            [hours, hours + length].map(|hours| Map::new(&weather, windows[level], hours, None))
+        let weather = Weather {
+            fair: &self.fair,
+            fronts: &self.fronts,
+            ground: Some(&self.ground),
+        };
+        let maps = windows.map(|window| {
+            [hours, hours + length].map(|hours| Map::new(&weather, window, hours, None))
         });
         let cells =
             WeatherCells::new([0, 1].map(|level: usize| [&maps[level][0], &maps[level][1]]));
