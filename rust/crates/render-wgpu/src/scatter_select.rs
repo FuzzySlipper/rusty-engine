@@ -16,8 +16,9 @@
 //!
 //! Each shadow map about to draw copies has lists of its own (`ScatterSelect::
 //! cast_into`): of the casting runs whose box stands in its view, the copies
-//! inside it that its light reaches, each once, as the run's casters say by the
-//! texels of that map it covers. Their entries are in a buffer of their own, so
+//! inside it that its light reaches, or that shade what a map of the sun's
+//! serves from further off, each once, as the run's casters say by the texels
+//! of that map it covers. Their entries are in a buffer of their own, so
 //! they take no room from what the camera sees; past a binding's limit the runs
 //! of the last maps are left out and counted. A light's map that sees no
 //! casting run draws no copy (`ShadowMaps::meet_copies`).
@@ -33,7 +34,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use render_model::RenderHandle;
 
 use crate::arena::{Buffers, Place};
@@ -56,8 +57,9 @@ const BACKDROP_PASS: &str = "backdrop-scatter-select";
 const PARAMS_BYTES: u64 = 6 * 16 + 16 + 16 + 64 + 16 + 16 + 16;
 /// `Run`: eleven vectors.
 const RUN_FLOATS: usize = 44;
-/// `ShadowMap`: six planes, the two reaches and the texels.
-const MAP_FLOATS: usize = 36;
+/// `ShadowMap`: six planes, the reach, how copies' shadows fall and onto
+/// what, and the texels.
+const MAP_FLOATS: usize = 44;
 /// `wgpu::util::DrawIndexedIndirectArgs`.
 pub(crate) const ARGS_BYTES: u64 = 20;
 /// The counters, before the shadow maps'.
@@ -480,6 +482,8 @@ struct CastRun {
     parts: std::ops::Range<usize>,
     /// Where its copies may shade from (`Tables::casting_box`).
     bounds: Option<Aabb>,
+    /// How far its largest copy reaches from its origin.
+    reach: f32,
 }
 
 pub(crate) struct ScatterSelect {
@@ -860,6 +864,7 @@ impl ScatterSelect {
                     copies: run.copies.count,
                     parts: first_cast..cast_parts.len(),
                     bounds: tables.casting_box(run),
+                    reach: run.reach * parts.world(run.part).x_axis.truncate().length(),
                 });
             }
             copies += run.copies.count;
@@ -946,14 +951,15 @@ impl ScatterSelect {
         }
         for (map, (_, view)) in maps.iter().enumerate() {
             let frustum = Frustum::new(&view.view_proj);
-            let reaches = [Some((view.from, view.reach)), view.also];
-            let sees = |bounds: &Aabb| {
-                let mut reaches = reaches.into_iter().flatten();
-                reaches.any(|reach| crate::batch::meets(bounds, reach))
-                    && frustum.intersects(bounds)
+            let sees = |run: &CastRun| {
+                run.bounds.as_ref().is_some_and(|bounds| {
+                    (crate::batch::meets(bounds, (view.from, view.reach))
+                        || (view.falls).is_some_and(|falls| falls.may_shade(bounds, run.reach)))
+                        && frustum.intersects(bounds)
+                })
             };
             for run in &self.cast_runs {
-                if !run.bounds.as_ref().is_some_and(sees) {
+                if !sees(run) {
                     continue;
                 }
                 let takes = run.parts.len() as u64 * u64::from(run.copies);
@@ -989,9 +995,15 @@ impl ScatterSelect {
                 // In metres, as the copies' reach is.
                 words.extend_from_slice(&(*plane / plane.truncate().length()).to_array());
             }
-            for reach in reaches {
-                let (from, reach) = reach.unwrap_or((Vec3::ZERO, f32::MIN));
-                words.extend_from_slice(&from.extend(reach).to_array());
+            words.extend_from_slice(&view.from.extend(view.reach).to_array());
+            let none = [Vec4::ZERO, Vec4::W * f32::MIN, Vec4::ZERO];
+            let falls = view.falls.map_or(none, |falls| {
+                let (onto, radius) = falls.onto;
+                let direction = falls.direction.extend(falls.length);
+                [direction, onto.extend(radius), falls.until]
+            });
+            for row in falls {
+                words.extend_from_slice(&row.to_array());
             }
             let spreads = f32::from(u8::from(view.spreads));
             words.extend_from_slice(&[view.texels, spreads, count as f32, view.end]);

@@ -1378,7 +1378,7 @@ impl Renderer {
             return;
         }
         if plan.world {
-            let maps = self.copy_maps(view.camera.eye);
+            let maps = self.copy_maps(&view.camera);
             let limit = self.instance_bytes_limit();
             if self.scatter_select.cast_into(&self.gpu, &maps, limit) {
                 self.bind_cast_copies();

@@ -774,73 +774,66 @@ fn shadows_take_copies_only_within_the_cascades_reach() {
 }
 
 #[test]
-fn a_copy_past_the_suns_reach_that_the_sky_reaches_casts_back_into_it() {
+fn a_copy_past_the_suns_reach_casts_back_within_it() {
     // The sun's shadows reach 5 m, and a post 3 m tall stands 9 m off before a
-    // low sun, under an open sky: its shadow comes to 3 m off, and shows on
-    // the ground within the 5 as the same post's does placed as an instance.
+    // low sun: its shadow comes to 3 m off, and shows on the ground within the
+    // 5 as the same post's does placed as an instance.
     const TALL: f32 = 3.0;
     const BEYOND: [f32; 3] = [0.0, 0.0, -5.0];
-    let mut harness = harness(true);
-    let mut scene = |scattered: bool, casts: bool| {
-        harness.clear();
-        let mut ops = stage(casts);
-        for op in &mut ops {
-            if let RenderDiff::CreateLight {
-                light:
-                    LightDescriptor::Directional {
-                        direction, range, ..
-                    },
-                ..
-            } = op
-            {
-                *direction = [0.0, -0.5, 1.0];
-                *range = Some(5.0);
-            }
-        }
-        ops.push(RenderDiff::CreateLight {
-            handle: RenderHandle::new(78),
-            parent: None,
-            light: LightDescriptor::Ambient {
-                color: [1.0; 3],
-                intensity: 0.2,
-                enabled: true,
-                range: Some(12.0),
-                shadow_intent: LightShadowIntent::Requested,
-                shadow: Default::default(),
+    for steady_sun_shadows in [false, true] {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                steady_sun_shadows,
+                ..RendererSettingsDescriptor::DEFAULT
             },
+            ..RendererOptions::default()
         });
-        if scattered {
-            let mut post = copy(BEYOND, [1.0; 3]);
-            post.scale = TALL;
-            ops.push(patch(20, 5, vec![post], ScatterFade::default(), true));
-        } else {
-            ops.push(instance(
-                20,
-                Some(5),
-                &format!("mesh/{POST}"),
-                transform(BEYOND, 0.0, [TALL; 3]),
-            ));
-        }
-        harness.apply(ops);
-        // Turning on the spot, the sun's maps draw again and the sky's stands.
-        for yaw in [0.0, 10.0] {
-            let eye = named_camera("eye", [0.0; 3], yaw, 0.0);
-            harness.renderer.render_offscreen(&eye, &harness.target);
-        }
-        render(&mut harness).1
-    };
-    let differing = |a: &[u8], b: &[u8]| {
-        let pixels = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
-        pixels
-            .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
-            .count()
-    };
-    let placed = scene(false, true);
-    assert!(
-        differing(&placed, &scene(false, false)) > 200,
-        "its shadow shows"
-    );
-    assert_eq!(differing(&placed, &scene(true, true)), 0);
+        let mut scene = |scattered: bool, casts: bool| {
+            harness.clear();
+            let mut ops = stage(casts);
+            for op in &mut ops {
+                if let RenderDiff::CreateLight {
+                    light:
+                        LightDescriptor::Directional {
+                            direction, range, ..
+                        },
+                    ..
+                } = op
+                {
+                    *direction = [0.0, -0.5, 1.0];
+                    *range = Some(5.0);
+                }
+            }
+            if scattered {
+                let mut post = copy(BEYOND, [1.0; 3]);
+                post.scale = TALL;
+                ops.push(patch(20, 5, vec![post], ScatterFade::default(), true));
+            } else {
+                ops.push(instance(
+                    20,
+                    Some(5),
+                    &format!("mesh/{POST}"),
+                    transform(BEYOND, 0.0, [TALL; 3]),
+                ));
+            }
+            harness.apply(ops);
+            render(&mut harness).1
+        };
+        let differing = |a: &[u8], b: &[u8]| {
+            let pixels = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+            pixels
+                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
+                .count()
+        };
+        let placed = scene(false, true);
+        assert!(
+            differing(&placed, &scene(false, false)) > 200,
+            "its shadow shows"
+        );
+        assert_eq!(differing(&placed, &scene(true, true)), 0);
+    }
 }
 
 #[test]

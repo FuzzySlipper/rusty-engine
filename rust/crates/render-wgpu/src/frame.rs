@@ -2273,7 +2273,7 @@ impl Renderer {
 
     /// The shadow layers this pass draws the selected scatter copies into, as
     /// `encode_shadows` will.
-    fn copy_maps(&self, eye: Vec3) -> Vec<(usize, shadows::CopyView)> {
+    fn copy_maps(&self, camera: &CameraMatrices) -> Vec<(usize, shadows::CopyView)> {
         let time = self.shadow_time(false);
         if !time.selected || !self.options.settings.shadows {
             return Vec::new();
@@ -2286,12 +2286,9 @@ impl Renderer {
                 && self.shadows.cache_page(layer.tile.page).is_some();
             time.stale(layer).any() && !held
         };
-        // Whether or not its own map draws.
-        let skies = self.shadows.layers.iter().filter_map(|layer| layer.sky());
-        let sky = skies.max_by(|a, b| a.1.total_cmp(&b.1));
         (self.shadows.layers.iter().enumerate())
             .filter(|(_, layer)| draws(layer))
-            .filter_map(|(index, layer)| Some((index, layer.copy_view(eye, sky)?)))
+            .filter_map(|(index, layer)| Some((index, layer.copy_view(camera)?)))
             .collect()
     }
 

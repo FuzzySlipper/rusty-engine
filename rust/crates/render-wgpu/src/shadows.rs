@@ -63,7 +63,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::camera::rh::view::look_to_mat4;
-use glam::{Mat3, Mat4, Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use render_model::{
     LightDescriptor, LightShadowIntent, LightShadowSettings, RenderHandle, RenderLayer,
 };
@@ -102,6 +102,9 @@ const NEAR_VIEW_NEAR: f32 = 0.01;
 /// (`ray_direct.rs`).
 pub(crate) const CASTS_UNMAPPED: f32 = 0.5;
 pub(crate) const SHADOW_FAR: f32 = 500.0;
+/// How many times as long as over level ground a copy's shadow is taken to
+/// fall, for ground that drops away, when the copy stands past the sun's reach.
+const SHADOW_STRETCH: f32 = 2.0;
 /// A directional light's cascades, as `lighting.wgsl` reads them.
 pub(crate) const CASCADES: u32 = 4;
 /// How far from the camera a directional light's shadow reaches without a
@@ -248,15 +251,14 @@ impl LayerSource {
 
 /// What a shadow layer takes of the selected scatter copies
 /// (`ShadowLayer::copy_view`): those in its view within `reach` of `from`, its
-/// light, or for a cascade the camera, or within the sphere `also`.
+/// light, or for a cascade the camera, or whose own shadow `falls` back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CopyView {
     pub view_proj: Mat4,
     pub from: Vec3,
     pub reach: f32,
-    /// A cascade's, about the open sky's view (`ShadowLayer::sky`): a copy
-    /// past the sun's reach casts back into it.
-    pub also: Option<(Vec3, f32)>,
+    /// A cascade's: which copies past the sun's reach cast back within it.
+    pub falls: Option<Falls>,
     /// How many texels its map has to a metre: over the distance from its
     /// light when it `spreads`.
     pub texels: f32,
@@ -264,6 +266,32 @@ pub(crate) struct CopyView {
     pub cascade: Option<u32>,
     /// How far from the camera a cascade serves; 0 for another layer.
     pub end: f32,
+}
+
+/// A copy's shadow falls along `direction` for `length` times how far the
+/// copy reaches from its foot, and counts where it meets the sphere `onto`,
+/// which a cascade's view is fitted about, before the plane `until`, where a
+/// slice of the camera's view ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Falls {
+    pub direction: Vec3,
+    pub length: f32,
+    pub onto: (Vec3, f32),
+    pub until: Vec4,
+}
+
+impl Falls {
+    /// Whether a copy in `bounds` that reaches `reach` from its foot may
+    /// shade what the cascade serves: none that stands too far toward the
+    /// light does, nor past where the slice ends unless it falls back.
+    pub fn may_shade(&self, bounds: &Aabb, reach: f32) -> bool {
+        let (onto, radius) = self.onto;
+        let far = self.length * reach;
+        let begins = self.direction.dot(onto) - radius - far;
+        let back = self.until.truncate().dot(self.direction).max(0.0) * far;
+        batch::reaches(&self.direction.extend(-begins), bounds)
+            && batch::reaches(&(self.until + Vec4::W * back), bounds)
+    }
 }
 
 /// The layers a light casts through; empty for a light that casts none.
@@ -882,9 +910,8 @@ impl ShadowLayer {
     }
 
     /// What it takes of the selected scatter copies (`scatter_select.rs`) that
-    /// a camera at `eye` sees; `None` for a layer that takes none, or without
-    /// a view.
-    pub fn copy_view(&self, eye: Vec3, sky: Option<(Vec3, f32)>) -> Option<CopyView> {
+    /// `camera` sees; `None` for a layer that takes none, or without a view.
+    pub fn copy_view(&self, camera: &CameraMatrices) -> Option<CopyView> {
         if !self.takes_copies() || !self.has_view() {
             return None;
         }
@@ -892,7 +919,7 @@ impl ShadowLayer {
         let (from, reach, cascade) = match self.source {
             LayerSource::Cascade {
                 distance, index, ..
-            } => (eye, distance, Some(index)),
+            } => (camera.eye, distance, Some(index)),
             LayerSource::Fixed {
                 reach: Some((light, reach)),
                 ..
@@ -904,7 +931,7 @@ impl ShadowLayer {
             view_proj: self.view_proj,
             from,
             reach,
-            also: cascade.and(sky),
+            falls: self.falls(camera),
             texels: self.texels_a_metre(),
             spreads,
             cascade,
@@ -912,13 +939,27 @@ impl ShadowLayer {
         })
     }
 
-    /// The sphere about an ambient light's view of the open sky.
-    pub fn sky(&self) -> Option<(Vec3, f32)> {
-        if !self.is_sky() || !self.has_view() {
+    /// How a cascade's copies shade what it serves.
+    fn falls(&self, camera: &CameraMatrices) -> Option<Falls> {
+        let LayerSource::Cascade { direction, fit, .. } = self.source else {
             return None;
-        }
-        let corner = self.view_proj.inverse().project_point3(Vec3::ONE);
-        Some((self.stands(), corner.distance(self.stands())))
+        };
+        let direction = direction.normalize_or(Vec3::NEG_Y);
+        // Its view ends where the sphere does (`cascade_view`).
+        let radius = self.view_proj.row(0).truncate().length().recip();
+        let end = (self.view_proj.inverse()).project_point3(Vec3::new(0.0, 0.0, depth::FAR));
+        Some(Falls {
+            direction,
+            length: SHADOW_STRETCH / (-direction.y).max(1e-3),
+            onto: (end - direction * radius, radius),
+            until: match fit {
+                Fit::World { .. } => Vec4::W,
+                Fit::View | Fit::Backdrop => {
+                    let back = camera.view.row(2).truncate();
+                    back.extend(self.end - back.dot(camera.eye))
+                }
+            },
+        })
     }
 
     /// Where its view is from: of one that does not spread, its middle.

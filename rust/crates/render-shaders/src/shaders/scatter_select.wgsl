@@ -13,10 +13,10 @@
 // samples between them (`rusty::view::fade_mask`). The camera's rows also
 // need the copy inside the frustum and, with occluders, not wholly behind the
 // view's opaque depth. A shadow map's need it inside the map's view and
-// within its light's reach (the sun's maps also take what the open sky's
-// reaches), and take it whole and once: as its run's casters
-// say, by how many of the map's texels it covers, or without any at its
-// nearer-weighted level (an impostor's at the last mesh level).
+// within its light's reach (the sun's maps also take one further off whose
+// own shadow falls back within it), and take it whole and once: as its run's
+// casters say, by how many of the map's texels it covers, or without any at
+// its nearer-weighted level (an impostor's at the last mesh level).
 
 #import rusty::types::{Part, unpack_copy, kept_share, level_arrival, shown_share}
 #import rusty::hiz_test::hiz_occluded
@@ -47,8 +47,12 @@ struct ShadowMap {
     planes: array<vec4<f32>, 6>,
     // Where its light reaches from, and how far.
     reach: vec4<f32>,
-    // Another such, for the sun's maps about the open sky's.
-    also: vec4<f32>,
+    // Of a map of the sun's, xyz: its light's way, w: how many times a copy's
+    // reach its shadow falls along it; and what the map serves: a sphere, below
+    // 0 across for another light's, on the inner side of a plane.
+    falls: vec4<f32>,
+    onto: vec4<f32>,
+    until: vec4<f32>,
     // x: how many of its texels a metre covers: over its distance from
     // `reach` when y is 1, everywhere when 0; z: its count in `stats`; w: how
     // far from the camera a cascade serves.
@@ -199,13 +203,23 @@ fn sum_lanes(lane: u32, value: u32) -> u32 {
     return lane_counts[read + lane];
 }
 
+// Whether a copy's shadow comes back to what a map of the sun's serves.
+fn falls_in(map: u32, center: vec3<f32>, radius: f32) -> bool {
+    let falls = maps[map].falls;
+    let onto = maps[map].onto;
+    let until = maps[map].until;
+    let far = falls.w * radius;
+    let offset = center - onto.xyz;
+    let along = clamp(-dot(offset, falls.xyz), 0.0, far);
+    let within = dot(until.xyz, center) + until.w + max(dot(until.xyz, falls.xyz), 0.0) * far;
+    return length(offset + along * falls.xyz) - radius <= onto.w && within >= -radius;
+}
+
 // Whether a shadow map takes a copy `radius` about `center`: its light
 // reaches it, and it may show in the map.
 fn shades(map: u32, center: vec3<f32>, radius: f32) -> bool {
     let reach = maps[map].reach;
-    let also = maps[map].also;
-    if distance(center, reach.xyz) - radius > reach.w
-        && distance(center, also.xyz) - radius > also.w {
+    if distance(center, reach.xyz) - radius > reach.w && !falls_in(map, center, radius) {
         return false;
     }
     for (var index = 0; index < 6; index++) {
