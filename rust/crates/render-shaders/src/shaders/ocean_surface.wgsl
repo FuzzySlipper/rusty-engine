@@ -61,6 +61,8 @@ const LAPS_OVER: f32 = 0.05;
 const BENDS_WITHIN: f32 = 12.0;
 // The places along that ray the submerged layer is looked at.
 const SUBMERGED_LOOKS: u32 = 12u;
+// How often the one it meets is looked for again from where that bends it to.
+const SUBMERGED_AGAIN: u32 = 5u;
 // Waves shorter than this share of a thing's distance behind the surface
 // break its image up finer than the eye follows: they do not bend it.
 const BLURS_WITHIN: f32 = 0.05;
@@ -534,11 +536,20 @@ fn submerged_along(
     if nearest >= 1e9 {
         return thing;
     }
-    let line = bent_by(long, flat, calm, far, pixel_size, view);
-    var at = within(target_pixel(world + line * min(far, reach), viewport).xy, clip.xy, viewport);
-    let closer = submerged_away(at, 0.5 * level, world, clip.z, viewport);
-    if closer >= 0.0 {
-        at = within(target_pixel(world + line * min(0.5 * (far + closer), reach), viewport).xy, clip.xy, viewport);
+    // The line bends by how far the thing it meets is, which is where that
+    // line leads: looked for again until the two agree, or images tear and
+    // jump with the coarse texels the first looks read.
+    var at = clip.xy;
+    var finer = 0.5 * level;
+    for (var again = 0u; again < SUBMERGED_AGAIN; again++) {
+        let line = bent_by(long, flat, calm, far, pixel_size, view);
+        at = within(target_pixel(world + line * min(far, reach), viewport).xy, clip.xy, viewport);
+        let closer = submerged_away(at, finer, world, clip.z, viewport);
+        if closer < 0.0 {
+            break;
+        }
+        far = 0.5 * (far + closer);
+        finer *= 0.5;
     }
     let uv = at / vec2<f32>(textureDimensions(submerged_color));
     let surface = textureSampleLevel(submerged_surface, scene_sampler, uv, 0.0);

@@ -168,8 +168,9 @@ upscaling stage, on every GPU and backend. The primary views draw jittered
 at the render scale with their [temporal inputs](#temporal-inputs), single
 sample, and the `upscale` pass gathers their frames into a history at the
 output's resolution: each output pixel takes the history where the motion
-says it was (the nearest surface's motion among its neighbours, so a moving
-edge carries its own; the viewmodel draws against a depth of its own while
+says it was (a nearer surface's motion where a neighbour shows one, so a moving
+edge carries its own, and that of what blends over the same surface, so a
+bubble's thin rim or a spark does too; the viewmodel draws against a depth of its own while
 the stage draws, so the world's depth still decides), clips it to the colours this frame shows around it,
 and blends in this frame by how near its jittered samples fall, and by the
 reactive mask where a surface marks it, so water's ripples cannot trail

@@ -41,8 +41,8 @@
 //!   it is native-resolution TAA, and below it upscales (the named modes,
 //!   `render_model::TEMPORAL_MODES`). The views jitter, and each output
 //!   pixel gathers their frames into a history at output resolution: the
-//!   previous history reprojected by the motion target (dilated to the
-//!   nearest depth), clipped to this frame's neighbourhood in YCoCg, dropped
+//!   previous history reprojected by the motion target (dilated to a
+//!   nearer surface, and to what blends over the same one), clipped to this frame's neighbourhood in YCoCg, dropped
 //!   where the previous frame saw nothing as deep as the surface now shown
 //!   (a hole opened, or something moved off it), and blended by how many frames it holds (fewer the more it moves and the
 //!   further between the history's texels it lands) and how near this

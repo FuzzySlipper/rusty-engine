@@ -2,7 +2,8 @@
 //! jitters the primary views and gathers their frames into a history at
 //! output resolution. Its edges come close to 4× MSAA's at native scale,
 //! and closer to the native picture than bilinear at half scale; a still
-//! view settles; a moved part and a deformed mesh leave no trail; a
+//! view settles; a moved part and a deformed mesh leave no trail; rising
+//! bubbles keep their rims; a
 //! software adapter refuses it and draws without it; a tool's capture
 //! between output frames leaves their history alone. `Antialiasing::Dlss` draws DLSS (`dlss.rs`) on
 //! an RTX GPU in a build with it, and TAAU where it is refused. Software CI
@@ -16,6 +17,11 @@ use std::path::PathBuf;
 
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
+use render_presentation::{
+    ParticleAnchor, ParticleBlendMode, ParticleColorKey, ParticleEmitterDescriptor,
+    ParticleEmitterHandle, ParticleProjectionOp, ParticleScalarKey, ParticleSizeMode,
+    ParticleSpriteRef, ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
+};
 use render_wgpu::{
     FrameResolution, FrameStats, OffscreenTarget, OverlayShown, RendererOptions, SettingRefusal,
     UpscaleMethod,
@@ -172,6 +178,89 @@ fn half_scale_taau_is_nearer_the_native_picture_than_bilinear() {
     assert!(
         temporal < spatial * 0.85,
         "TAAU's edges ({temporal:.2}) nearer native than bilinear's ({spatial:.2})"
+    );
+}
+
+/// Bubbles rising toward an eye that sees the floor alone behind them, drawn with `antialiasing` at
+/// `render_scale` for a second: the last frame.
+fn bubbles(antialiasing: Antialiasing, render_scale: f32) -> (Harness, Vec<u8>) {
+    const SIDE: u32 = 32;
+    let mut harness = scene();
+    let mut rim = Vec::new();
+    for at in 0..SIDE * SIDE {
+        let [x, y] = [at % SIDE, at / SIDE].map(|v| (v as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0);
+        let on_rim = 1.0 - ((x.hypot(y) - 0.8) / 0.15).powi(2);
+        rim.extend([255, 255, 255, (on_rim.max(0.0) * 255.0) as u8]);
+    }
+    let (texture, identity) =
+        (harness.resources).define_texture("texture/rim", SIDE, SIDE, &rim, TextureFilter::Linear);
+    harness.apply(vec![texture]);
+    let still = |value| vec![ParticleScalarKey { age: 0.0, value }];
+    let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(vec![
+        PresentationOp::Particle {
+            meta: PresentationOpMeta::new(0),
+            op: ParticleProjectionOp::Create {
+                handle: ParticleEmitterHandle::new(1),
+                descriptor: ParticleEmitterDescriptor {
+                    anchor: ParticleAnchor::World {
+                        position: [0.0, 0.1, 4.0],
+                    },
+                    visual: ParticleVisual::Billboard {
+                        sprite: ParticleSpriteRef {
+                            asset: "texture/rim".to_owned(),
+                            identity,
+                            frame_count: 1,
+                        },
+                    },
+                    size_mode: ParticleSizeMode::World,
+                    blend: ParticleBlendMode::Alpha,
+                    softness_metres: 0.0,
+                    rate_per_second: 0.0,
+                    burst_count: 24,
+                    lifetime_seconds: [9.0, 9.0],
+                    velocity_min: [-1.5, 0.3, -1.0],
+                    velocity_max: [1.5, 0.9, 1.0],
+                    acceleration: [0.0; 3],
+                    size_curve: still(0.4),
+                    color_curve: vec![ParticleColorKey {
+                        age: 0.0,
+                        color: [0.0, 0.0, 0.0, 1.0],
+                    }],
+                    flipbook_frames_per_second: 0.0,
+                    seed: 5,
+                    max_particles: 64,
+                    visible: true,
+                    collision: None,
+                    backdrop: false,
+                    lit: false,
+                },
+            },
+        },
+    ]));
+    assert!(issues.is_empty(), "{issues:?}");
+    let down = camera([0.0, 4.0, 6.0], 0.0, -55.0);
+    let mut picture = settle(&mut harness, antialiasing, render_scale, 1).1;
+    for _ in 0..60 {
+        harness.renderer.advance_effects(1.0 / 60.0, NO_ENTITIES);
+        picture = harness.render(&down).1;
+    }
+    (harness, picture)
+}
+
+#[test]
+#[ignore = "hardware-only visual sequence; run with WGPU_ADAPTER_NAME=<adapter> cargo test -p render-wgpu --test taau -- --ignored"]
+fn rising_bubbles_keep_their_rims() {
+    let (harness, native) = bubbles(Antialiasing::Msaa4, 1.0);
+    require_hardware_adapter(&harness.gpu, "TAAU blended particles");
+    let (_, bilinear) = bubbles(Antialiasing::Msaa4, 0.67);
+    let (_, taau) = bubbles(Antialiasing::Temporal, 0.67);
+    let (spatial, temporal) = (
+        edge_difference(&native, &bilinear),
+        edge_difference(&native, &taau),
+    );
+    assert!(
+        temporal < spatial * 1.05,
+        "TAAU's rims ({temporal:.2}) no fainter than bilinear's ({spatial:.2})"
     );
 }
 

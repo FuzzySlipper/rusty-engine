@@ -7,9 +7,11 @@
 //   each weighted by how near its jittered sample stands to the pixel's
 //   centre, and takes their mean and spread;
 // - follows the motion back to where the pixel stood in the previous frame:
-//   the motion of the nearest surface among those 3×3 (dilated by depth, so
-//   a moving edge carries its own motion over the background it uncovers;
-//   the viewmodel, drawn against a depth of its own, is nearest of all);
+//   its own motion, unless one of those 3×3 shows a nearer surface (so a
+//   moving edge carries its own motion over the background it uncovers; the
+//   viewmodel, drawn against a depth of its own, is nearest of all) or
+//   something that blends over the same surface, which has no depth of its
+//   own to say it is nearer: a bubble's thin rim, a spark (`leads`);
 // - samples the history there (a sharp bicubic), and clips it towards the
 //   mean to the neighbourhood's colour box in YCoCg, so what the history
 //   holds that this frame no longer shows does not linger;
@@ -35,7 +37,7 @@
 // `fs_sharpen` then lightly sharpens the history into the output, limited
 // by each pixel's neighbours so it never rings.
 
-#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_behind, depth_empty, depth_farther}
+#import rusty::depth::{DEPTH_NEAR, depth_empty, depth_farther}
 #import rusty::types::{NO_MOTION_AT_LEAST, REACTIVE_JITTERED}
 
 struct Params {
@@ -86,6 +88,9 @@ const BOX_DEVIATIONS: f32 = 1.25;
 // How much less near than all that was seen a surface must have stood to
 // count as hidden: its share of the distance, above the rounding of both.
 const HIDDEN: f32 = 0.01;
+// How much less far a neighbour must stand to be another surface before the
+// pixel's own, as a share of the distance.
+const BEFORE: f32 = 0.05;
 
 struct FullscreenOut {
     @builtin(position) clip: vec4<f32>,
@@ -161,6 +166,29 @@ fn no_motion(value: vec2<f32>) -> bool {
     return max(abs(value.x), abs(value.y)) >= NO_MOTION_AT_LEAST;
 }
 
+// How near what the view shows at `texel` stands: a viewmodel nearer than any
+// world.
+fn depth_at(texel: vec2<i32>) -> f32 {
+    let viewmodel = textureLoad(viewmodel_depth, texel, 0);
+    return select(viewmodel + DEPTH_NEAR, textureLoad(picture_depth, texel, 0), depth_empty(viewmodel));
+}
+
+// Whether something that blends wrote its motion over a surface's
+// (`rusty::motion` `motion_output`). Water does too, but marks the mask.
+fn blended(motion: vec4<f32>) -> bool {
+    return motion.w >= 1.0 && motion.z <= 0.0;
+}
+
+// Whether a neighbour's motion `a` leads over the one held, `b`, where both
+// stand at one depth: any motion over none, and what blends over a surface
+// over the surface, the one that moves most first.
+fn leads(a: vec4<f32>, b: vec4<f32>) -> bool {
+    if no_motion(a.xy) || no_motion(b.xy) {
+        return no_motion(b.xy) && !no_motion(a.xy);
+    }
+    return blended(a) && (!blended(b) || dot(a.xy, a.xy) > dot(b.xy, b.xy));
+}
+
 struct Resolved {
     // The new history: its colour and its frames.
     @location(0) history: vec4<f32>,
@@ -183,7 +211,7 @@ fn resolve(in: FullscreenOut) -> Resolved {
     let nearest = vec2<i32>(floor(centre + jitter));
 
     // This frame: the colour, its neighbourhood's moments, how near its
-    // nearest sample stands, and the nearest surface's motion.
+    // nearest sample stands, and the motion it goes by.
     var sum = vec3<f32>(0.0);
     var weights = 0.0;
     var first = vec3<f32>(0.0);
@@ -191,11 +219,10 @@ fn resolve(in: FullscreenOut) -> Resolved {
     var low = vec3<f32>(1e9);
     var high = vec3<f32>(-1e9);
     var closest = 1e9;
-    // No sample yet: behind every one.
-    var depth = DEPTH_FAR - 1.0;
-    var moved = vec2<f32>(0.0);
-    var moved_length = -1.0;
-    var stood = 1.0;
+    let centre_texel = clamp(nearest, vec2<i32>(0), last);
+    let own = textureLoad(motion, centre_texel, 0);
+    var depth = depth_at(centre_texel);
+    var moved = own;
     var deepest = 2.0 * DEPTH_NEAR;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -213,19 +240,14 @@ fn resolve(in: FullscreenOut) -> Resolved {
             let weight = exp(-4.58 * distance / widening);
             sum += color * weight;
             weights += weight;
-            // Nearest depth first, a viewmodel nearer than any world;
-            // among equal depths (the sky), the longest motion.
-            let viewmodel = textureLoad(viewmodel_depth, texel, 0);
-            let at = select(viewmodel + DEPTH_NEAR, textureLoad(picture_depth, texel, 0), depth_empty(viewmodel));
+            let at = depth_at(texel);
             deepest = depth_farther(deepest, at);
-            let texel_motion = textureLoad(motion, texel, 0);
-            let value = texel_motion.xy;
-            let length = select(dot(value, value), -1.0, no_motion(value));
-            if depth_behind(depth, at - 1e-6) || (!depth_behind(at, depth - 1e-6) && length > moved_length) {
+            let there = textureLoad(motion, texel, 0);
+            // What stands before the pixel's own surface; and on that
+            // surface, what blends over it, which has no depth to say so.
+            if at > depth * (1.0 + BEFORE) || (at >= depth * (1.0 - BEFORE) && leads(there, moved)) {
                 depth = at;
-                moved = value;
-                moved_length = length;
-                stood = texel_motion.w;
+                moved = there;
             }
         }
     }
@@ -233,8 +255,7 @@ fn resolve(in: FullscreenOut) -> Resolved {
     let deviation = sqrt(max(second / 9.0 - mean * mean, vec3<f32>(0.0)));
     // Where the weights vanish (no sample within reach), the nearest's
     // colour carries.
-    let nearest_texel = clamp(nearest, vec2<i32>(0), last);
-    var current = ycocg(textureLoad(picture, nearest_texel, 0).rgb);
+    var current = ycocg(textureLoad(picture, centre_texel, 0).rgb);
     if weights > 1e-4 {
         current = sum / weights;
     }
@@ -244,7 +265,6 @@ fn resolve(in: FullscreenOut) -> Resolved {
     // The pixel's own motion says whether it has any, and its reactive mask
     // how much of this frame it takes; the dilated motion says where it
     // came from.
-    let own = textureLoad(motion, nearest_texel, 0);
     let reactive = select(clamp(own.z, 0.0, 1.0), NO_MOTION_SHARE, no_motion(own.xy));
     // Above `REACTIVE_JITTERED` the mask says the pixel was drawn without
     // the jitter (labels, overlay lines): this frame's colour is the
@@ -255,19 +275,18 @@ fn resolve(in: FullscreenOut) -> Resolved {
         let standing = ycocg(textureSampleLevel(picture, history_sampler, in.uv, 0.0).rgb);
         current = mix(current, standing, unjittered);
     }
-    if no_motion(moved) {
-        moved = vec2<f32>(0.0);
-        stood = 1.0;
+    if no_motion(moved.xy) {
+        moved = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    let previous_uv = in.uv - moved / render_size;
-    let moved_pixels = length(moved * scale);
+    let previous_uv = in.uv - moved.xy / render_size;
+    let moved_pixels = length(moved.xy * scale);
 
     var frames = 0.0;
     var held = current;
     let inside = all(previous_uv >= vec2<f32>(0.0)) && all(previous_uv <= vec2<f32>(1.0));
     let there = clamp(vec2<i32>(previous_uv * output_size), vec2<i32>(0), vec2<i32>(output_size) - 1);
     // The viewmodel is before everything.
-    let hidden = depth <= DEPTH_NEAR && stood < textureLoad(seen, there, 0).r * (1.0 - HIDDEN);
+    let hidden = depth <= DEPTH_NEAR && moved.w < textureLoad(seen, there, 0).r * (1.0 - HIDDEN);
     if params.frame.z < 0.5 && inside && !hidden {
         let previous = history_at(previous_uv);
         let extent = deviation * BOX_DEVIATIONS;
