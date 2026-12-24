@@ -61,8 +61,12 @@ svc-http.workspace = true
 svc-session.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# A deferred mesh partition's cut thread runs below normal priority.
+# Background workers run below normal priority.
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Background workers run at a lower priority.
+libc = "0.2"
 
 [dev-dependencies]
 parahuman-core = { workspace = true, features = ["synthetic"] }

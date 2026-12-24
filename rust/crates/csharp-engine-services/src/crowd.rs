@@ -3,6 +3,7 @@
 //! to be stepped by the time the call admitted, and the next call takes it back,
 //! waiting for what is left of the step. So nothing of it is ever behind by
 //! more than an update, and what it does never depends on how fast a thread is.
+//! As a call may wait for them, its threads run at normal priority.
 
 use std::{
     collections::BTreeMap,
@@ -55,7 +56,6 @@ static POOL: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads())
         .thread_name(|index| format!("crowd-{index}"))
-        .start_handler(|_| crate::worker_priority::below_normal())
         .build()
         .ok()
 });
@@ -125,7 +125,6 @@ impl Worker {
         std::thread::Builder::new()
             .name("rusty-crowd".to_owned())
             .spawn(move || {
-                crate::worker_priority::below_normal();
                 while let Ok(job) = work.recv() {
                     let started = Instant::now();
                     let crowd = job.run();
@@ -387,10 +386,7 @@ impl Walkers {
             let coming = if had {
                 std::thread::Builder::new()
                     .name("rusty-crowd-ground".to_owned())
-                    .spawn(move || {
-                        crate::worker_priority::below_normal();
-                        making.make()
-                    })
+                    .spawn(move || making.make())
                     .ok()
                     .map(|worker| Coming {
                         worker,

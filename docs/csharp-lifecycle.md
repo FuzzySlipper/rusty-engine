@@ -873,7 +873,7 @@ and cuts its mesh off the update. `MeshResourceCreateRequest` with
 the renderer's workers, joining the call's preparation batch as a deferred
 content mesh does ([deferred textures and meshes](csharp-product-project.md#deferred-textures-and-meshes)).
 `MeshPartitionRequest` with `Deferred: true` returns the partition at once and
-cuts it on a worker (below normal priority on Windows) that keeps its own
+cuts it on a worker (below normal priority on Windows and Linux) that keeps its own
 reference to the source, so the source may be disposed in the same call; a
 source made and disposed in one call is never uploaded. The cut joins the
 call's preparation batch, and `ReadMeshPartition` says `Ready`, with its
@@ -1517,9 +1517,9 @@ if (!grid.Pending) { /* grid.Installed is the publication's receipt */ }
 - **Cost.** A deferred derivation derives every column, not only those a
   previous publication could lend, so republishing a small change is cheaper
   synchronous. Its worker uses one thread for every four cores the machine
-  has (at least one) and runs below normal priority on Windows, so the update,
-  the renderer and the window keep their cores and the derivation takes
-  longer.
+  has (at least one) and runs below normal priority on Windows and Linux, so
+  the update, the renderer and the window keep their cores and the derivation
+  takes longer.
 
 ### Collision navigation coordinates
 

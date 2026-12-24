@@ -1,9 +1,10 @@
 //! The priority of Engine background workers.
 
-/// On Windows a background worker runs below normal priority, as the
-/// heightfield samplers do (#10718), so a level build leaves the update and
-/// the window their cores. Elsewhere a lowered thread may not be raised again;
-/// the workers end with their work, but they are left as they are.
+/// Lowers the calling thread for good, so what a background worker does leaves
+/// the update and the window their processors (#10718, #12573). Only a thread
+/// that a worker started for itself calls it: on Linux it may not be raised
+/// again, and a thread it starts is as low, so it starts no pool that others
+/// use.
 #[cfg(windows)]
 pub(crate) fn below_normal() {
     use windows_sys::Win32::System::Threading::{
@@ -14,5 +15,30 @@ pub(crate) fn below_normal() {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
-#[cfg(not(windows))]
+/// See above. Beside a thread at 0, one at 10 gets about a tenth of a
+/// processor they share.
+#[cfg(target_os = "linux")]
+pub(crate) fn below_normal() {
+    const NICE: libc::c_int = 10;
+    // SAFETY: it takes no pointers. For Linux 0 is the calling thread. A
+    // refusal leaves the thread as it is.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, NICE) };
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn below_normal() {}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn a_worker_is_lowered_and_who_started_it_is_not() {
+        let nice = || unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let before = nice();
+        let lowered = std::thread::spawn(move || {
+            super::below_normal();
+            nice()
+        });
+        assert_eq!(lowered.join().unwrap(), before.max(10));
+        assert_eq!(nice(), before);
+    }
+}

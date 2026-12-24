@@ -792,7 +792,7 @@ fn lane_threads(lane: Lane, cores: usize) -> usize {
 /// small runs taken as each thread frees up (columns of rock cost less than
 /// columns of rough floor). Each item reads the published scene only, so the
 /// result does not depend on the split. On a worker lane it uses
-/// [`lane_threads`], runs below normal priority on Windows, and stops between
+/// [`lane_threads`], runs below normal priority, and stops between
 /// runs once cancelled, returning `None`.
 pub(super) fn in_parallel<T: Sync, R: Send>(
     items: &[T],
