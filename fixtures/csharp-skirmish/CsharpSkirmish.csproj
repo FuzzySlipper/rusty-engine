@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpSkirmish.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-skirmish</RustyEngineProductId>
+    <RustyEngineProductTitle>C# Skirmish</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>skirmish</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>skirmish.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)" />
+  </ItemGroup>
+
+  <!-- The trees, the ground and the sky are the forest's: its code, and copies of its pictures and meshes. -->
+  <ItemGroup>
+    <Compile Include="../csharp-forest/Species.cs" LinkBase="Shared" />
+    <SharedSkirmishContent Include="../csharp-forest/content/*.mesh;../csharp-forest/content/*.png" />
+  </ItemGroup>
+  <Target Name="CopySharedSkirmishContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedSkirmishContent)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

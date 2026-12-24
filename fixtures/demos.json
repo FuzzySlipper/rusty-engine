@@ -461,6 +461,228 @@
       ]
     },
     {
+      "name": "skirmish",
+      "shows": "black-powder smoke over two firing lines and a battery, and the common particle effects",
+      "project": "fixtures/csharp-skirmish/CsharpSkirmish.csproj",
+      "plays": [
+        {
+          "name": "effects",
+          "setup": [
+            "skirmish.view smithy"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 6,
+              "say": [
+                "skirmish.view wall"
+              ]
+            },
+            {
+              "at": 10,
+              "say": [
+                "skirmish.view trough"
+              ]
+            },
+            {
+              "at": 14,
+              "say": [
+                "skirmish.view oak"
+              ]
+            },
+            {
+              "at": 26,
+              "say": [
+                "skirmish.view rider"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "smithy",
+              "at": 5.3
+            },
+            {
+              "name": "wall",
+              "at": 9.1
+            },
+            {
+              "name": "trough",
+              "at": 13.2
+            },
+            {
+              "name": "oak",
+              "at": 25
+            },
+            {
+              "name": "rider",
+              "at": 29
+            }
+          ]
+        },
+        {
+          "name": "volley",
+          "setup": [
+            "skirmish.view behind",
+            "skirmish.volley"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 8,
+              "say": [
+                "skirmish.view flank"
+              ]
+            },
+            {
+              "at": 12,
+              "say": [
+                "skirmish.view within"
+              ]
+            },
+            {
+              "at": 16,
+              "say": [
+                "skirmish.wind 3 60",
+                "skirmish.runner true",
+                "skirmish.view run"
+              ]
+            },
+            {
+              "at": 24,
+              "say": [
+                "skirmish.view far"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "fire",
+              "at": 2.7
+            },
+            {
+              "name": "after",
+              "at": 7.5
+            },
+            {
+              "name": "flank",
+              "at": 11.5
+            },
+            {
+              "name": "within",
+              "at": 15.5
+            },
+            {
+              "name": "runner",
+              "at": 22
+            },
+            {
+              "name": "far",
+              "at": 26
+            }
+          ]
+        },
+        {
+          "name": "battery",
+          "setup": [
+            "skirmish.view gun",
+            "skirmish.guns"
+          ],
+          "settle": 2,
+          "cues": [
+            {
+              "at": 8,
+              "say": [
+                "skirmish.view battery"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "gun",
+              "at": 2.3
+            },
+            {
+              "name": "after",
+              "at": 7
+            },
+            {
+              "name": "battery",
+              "at": 14
+            }
+          ]
+        },
+        {
+          "name": "battle",
+          "setup": [
+            "skirmish.view behind",
+            "skirmish.battle true"
+          ],
+          "frameMs": 100,
+          "settle": 2,
+          "cues": [
+            {
+              "at": 62,
+              "say": [
+                "skirmish.view above"
+              ]
+            },
+            {
+              "at": 182,
+              "say": [
+                "skirmish.view flank"
+              ]
+            },
+            {
+              "at": 301,
+              "say": [
+                "skirmish.view within"
+              ]
+            },
+            {
+              "at": 304,
+              "say": [
+                "skirmish.view far"
+              ]
+            },
+            {
+              "at": 307,
+              "say": [
+                "skirmish.battle false",
+                "skirmish.view above"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "minute",
+              "at": 60
+            },
+            {
+              "name": "above",
+              "at": 180
+            },
+            {
+              "name": "five-minutes",
+              "at": 300
+            },
+            {
+              "name": "within",
+              "at": 303
+            },
+            {
+              "name": "far",
+              "at": 306
+            },
+            {
+              "name": "cleared",
+              "at": 420
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "flood",
       "shows": "water that stacks, falls and goes through holes: a tank shot open over halls, a gate, a flooded tunnel, crates afloat",
       "project": "fixtures/csharp-flood/CsharpFlood.csproj",

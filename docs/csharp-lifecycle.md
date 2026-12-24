@@ -307,7 +307,8 @@ trail = engine.Presentation.CreateEmitter(
 
 They are lit where the scene lights such things, ride the wind, and bounce, lie or
 burst on what is there. The smoke of black powder is
-[a service of its own](powder-smoke.md).
+[a service of its own](powder-smoke.md). The
+[skirmish demo](../fixtures/csharp-skirmish/README.md) shows each with what causes it.
 
 The zero-initialized descriptor anchors in the world at the origin and draws
 billboards, but it is incomplete: lifetime and capacity are zero, and curves
