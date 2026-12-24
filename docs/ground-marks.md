@@ -102,5 +102,24 @@ cells a side.
 
 ## What it costs
 
-Nothing while no marks are shown. A cell is 2.5 cm unless `CellSize` says
-otherwise; half of it takes four times the memory and the work.
+Nothing while no marks are shown. Then, at 1920×1080 with 4x multisampling, the
+ground filling most of the view and the tracks of a man, a horse and a cart in it,
+a frame takes this much longer on the GPU:
+
+- A heightfield's marks, drawn and shaded: 0.9 ms on an RTX 3080, 0.8–0.9 ms on a
+  Radeon 8060S.
+- The same in the [weather's snow](weather.md): 0.9–1.0 ms on either.
+- Voxel ground's marks, which are only shaded: 0.4 ms on the RTX 3080, 0.3 ms on
+  the Radeon.
+
+Most of a heightfield's is the finer ground about marks near the camera, so a
+trampled camp costs more than a trail.
+
+On the CPU (a Ryzen 7 8845HS), a boot print 18 cm deep takes 0.07 ms and a cart
+wheel's way in one update as much. After a `Fill`, eight tiles of 1.6 metres are
+worked out an update, in 0.3 ms. A cell is 2.5 cm unless `CellSize` says otherwise;
+half of it takes four times the memory and the work.
+
+What draws soft ground is made when marks are first shown. Show them while a level
+loads, before its ground: ground that is on screen already makes its shaders in the
+same frame.
