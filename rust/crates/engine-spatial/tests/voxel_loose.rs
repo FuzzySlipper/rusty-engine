@@ -54,6 +54,7 @@ fn beside([x, y, z]: At) -> [At; 6] {
 fn pieces(found: &LooseVoxels) -> BTreeSet<Vec<At>> {
     let cells = |piece: &LoosePiece| {
         let mut cells = found.voxels[piece.first..piece.first + piece.count].to_vec();
+        assert!(cells.is_sorted_by_key(|&[x, y, z]| [z, y, x]));
         cells.sort_unstable();
         let low = |axis: usize| cells.iter().map(|at| at[axis]).min().unwrap();
         let high = |axis: usize| cells.iter().map(|at| at[axis]).max().unwrap() + 1;

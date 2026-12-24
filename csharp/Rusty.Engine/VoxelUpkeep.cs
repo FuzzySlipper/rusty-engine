@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 namespace Rusty.Engine;
 
@@ -123,7 +124,7 @@ public sealed class VoxelUpkeep : IDisposable
     private readonly List<LooseVoxelBody> _came = [];
     private readonly List<VoxelBodyReference> _went = [];
     private readonly List<ReadOnlyMemory<VoxelAddress>> _falls = [], _crumbs = [];
-    private readonly HashSet<VoxelAddress> _cut = [], _stay = [];
+    private readonly HashSet<VoxelAddress> _cut = [];
     /// <summary>How many of the edits the session has.</summary>
     private int _applied;
 
@@ -367,26 +368,43 @@ public sealed class VoxelUpkeep : IDisposable
         _edits.Clear();
     }
 
-    /// <summary>Late edits of what falls are made with it.</summary>
+    /// <summary>
+    /// Late edits of what falls are made with it. A bang leaves thousands, and may be the first to: this is compiled for speed at
+    /// once, which the runtime otherwise does only after some use.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void TakeAlong()
     {
-        _stay.Clear();
-        foreach (VoxelEdit edit in _late) _stay.Add(edit.Address);
-        foreach (ReadOnlyMemory<VoxelAddress> piece in _falls) Leaves(piece);
-        foreach (ReadOnlyMemory<VoxelAddress> piece in _crumbs) Leaves(piece);
         int kept = 0;
         for (int at = 0; at < _late.Count; at++)
         {
             VoxelEdit edit = _late[at];
-            if (_stay.Contains(edit.Address)) _late[kept++] = edit;
-            else _edits.Add(edit);
+            if (IsAmong(_falls, edit.Address) || IsAmong(_crumbs, edit.Address)) _edits.Add(edit);
+            else _late[kept++] = edit;
         }
         _late.RemoveRange(kept, _late.Count - kept);
     }
 
-    private void Leaves(ReadOnlyMemory<VoxelAddress> piece)
+    /// <summary>Whether a voxel is one of these pieces', which are in order.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool IsAmong(List<ReadOnlyMemory<VoxelAddress>> pieces, VoxelAddress voxel)
     {
-        foreach (VoxelAddress at in piece.Span) _stay.Remove(at);
+        for (int each = 0; each < pieces.Count; each++)
+        {
+            ReadOnlySpan<VoxelAddress> piece = pieces[each].Span;
+            if (voxel.Z < piece[0].Z || voxel.Z > piece[^1].Z) continue;
+            int low = 0, high = piece.Length - 1;
+            while (low <= high)
+            {
+                int middle = (low + high) / 2;
+                VoxelAddress at = piece[middle];
+                long after = at.Z != voxel.Z ? at.Z - voxel.Z : at.Y != voxel.Y ? at.Y - voxel.Y : at.X - voxel.X;
+                if (after == 0) return true;
+                if (after < 0) low = middle + 1;
+                else high = middle - 1;
+            }
+        }
+        return false;
     }
 
     private void Clear(ReadOnlyMemory<VoxelAddress> piece)

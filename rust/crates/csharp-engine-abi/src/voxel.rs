@@ -598,7 +598,8 @@ pub struct NativeVoxelLoosePiece {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelLooseResult {
-    /// The voxels of all pieces, one piece after another.
+    /// The voxels of all pieces, one piece after another, each in the order of
+    /// z, then y, then x.
     pub voxels: *const NativeVoxelAddress,
     pub voxels_len: usize,
     pub pieces: *const NativeVoxelLoosePiece,

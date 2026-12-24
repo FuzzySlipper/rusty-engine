@@ -48,7 +48,8 @@ pub struct LoosePiece {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LooseVoxels {
-    /// The voxels of all the pieces, one piece after another.
+    /// The voxels of all the pieces, one piece after another, each in the order
+    /// of z, then y, then x.
     pub voxels: Vec<[i64; 3]>,
     pub pieces: Vec<LoosePiece>,
     /// How many parts beside the cut were given up at `most_voxels` and count
@@ -201,6 +202,8 @@ struct Search<'a> {
     /// The voxels of the part that is being followed: their row's place, where
     /// that is among `rows`, and bits of it.
     part: Vec<(Place, usize, u64)>,
+    /// The part's rows by z, y and x of their first voxel, to put in order.
+    ordered: Vec<([i64; 3], u64)>,
     found: LooseVoxels,
 }
 
@@ -223,6 +226,7 @@ impl<'a> Search<'a> {
             known: HashMap::default(),
             ahead: Vec::new(),
             part: Vec::new(),
+            ordered: Vec::new(),
             found: LooseVoxels::default(),
         }
     }
@@ -508,15 +512,22 @@ impl<'a> Search<'a> {
     /// Put the part that was followed, of `count` voxels, among the loose.
     fn keep(&mut self, count: usize) {
         let grid = self.world.grid();
+        self.ordered.clear();
+        self.ordered
+            .extend(self.part.iter().map(|&(place, _, bits)| {
+                let chunk = self.chunks[place.chunk].at;
+                let [x, y, z] = grid.chunk_origin_voxel(chunk).to_array();
+                ([z + place.z as i64, y + place.y as i64, x], bits)
+            }));
+        self.ordered.sort_unstable_by_key(|&(at, _)| at);
         let voxels = &mut self.found.voxels;
         let first = voxels.len();
         voxels.reserve(count);
         let (mut min, mut max) = ([i64::MAX; 3], [i64::MIN; 3]);
-        for &(place, _, bits) in &self.part {
-            let [x, y, z] = grid
-                .chunk_origin_voxel(self.chunks[place.chunk].at)
-                .to_array();
-            let (y, z) = (y + place.y as i64, z + place.z as i64);
+        // The search may have come to a row's voxels in several goes.
+        for row in self.ordered.chunk_by(|one, next| one.0 == next.0) {
+            let [z, y, x] = row[0].0;
+            let bits = row.iter().fold(0, |all, (_, bits)| all | bits);
             let ends = [
                 [x + i64::from(bits.trailing_zeros()), y, z],
                 [x + 64 - i64::from(bits.leading_zeros()), y + 1, z + 1],
