@@ -16,7 +16,7 @@
 //   four across and two down to a texel, with the cells about it one deep,
 //   then the same of its means over 2, 4 and on to 64 cells a side.
 
-#import rusty::view::frame
+#import rusty::view::{frame, view_back}
 #import rusty::terrain::terrain_texel
 #import rusty::types::{Part, Surface}
 #import rusty::material::material
@@ -85,6 +85,16 @@ fn soft_layers(weights: vec4<u32>, palette: vec4<u32>) -> Soft {
     return sum;
 }
 
+// What of the soft ground a surface that no page says the way up of has: none
+// on a wall or a ceiling, `up` its normal's up part.
+fn soft_facing(soft: Soft, up: f32) -> Soft {
+    let share = smoothstep(SOFT_FACES.x, SOFT_FACES.y, up);
+    return Soft(soft.look * share, soft.depth * share);
+}
+
+// render-wgpu `ground_marks/meshes.rs`.
+const SOFT_FACES: vec2<f32> = vec2<f32>(0.25, 0.5);
+
 // With the weather's snow, where that is soft ground too
 // (`GroundMarksDescriptor::snow`), over what else lies at `world`, whose
 // normal's up part is `up`. It lies as under an open sky: a view's depth is
@@ -103,8 +113,10 @@ fn soft_snow(sum: Soft, world: vec3<f32>, up: f32) -> Soft {
 // How far soft ground lifts a heightfield at `world`: it lies its whole depth
 // near the eye and eases to nothing away from it.
 fn ground_lift(depth: f32, world: vec3<f32>) -> f32 {
-    return depth * (1.0 - smoothstep(frame.ground_level.z, frame.ground_level.w, distance(world, frame.camera.xyz)));
+    return depth * (1.0 - smoothstep(LIFT_FADES.x, LIFT_FADES.y, distance(world, frame.camera.xyz)));
 }
+
+const LIFT_FADES: vec2<f32> = vec2<f32>(64.0, 128.0);
 
 fn ground_hash(tile: vec2<i32>, level: i32) -> u32 {
     let h = (bitcast<u32>(tile.x) * 0x9e3779b1u) ^ (bitcast<u32>(tile.y) * 0x85ebca77u)
@@ -279,6 +291,121 @@ fn marks_beside(world: vec3<f32>, room: f32, mean: f32) -> vec2<f32> {
 const SIGHT_STEPS: u32 = 6u;
 const SIGHT_REACH: f32 = 0.6;
 
+// Marks in steps (`GroundMarksDescriptor::texels_per_metre`): each texel of
+// the world over the ground is a column that a mark presses down by whole
+// texels, and a pixel shows what its line of sight meets of them. A surface
+// is drawn as if it had no marks, so the way goes down from it.
+struct Stepped {
+    // How much of the look the steps have: none where a pixel is about as
+    // wide as one of them, 1 near the eye.
+    share: f32,
+    // How far across and down the screen, in pixels, the surface is that lies
+    // over what the pixel meets.
+    slide: vec2<f32>,
+    // The middle of the column seen into, and how far down in it.
+    middle: vec2<f32>,
+    height: f32,
+    // Which way a wall that it meets faces, and 0 of a column's top.
+    face: vec2<f32>,
+    // Where the sight meets it.
+    met: vec3<f32>,
+};
+var<private> stepped: Stepped;
+
+const STEPS_MOST: u32 = 40u;
+// From how much of a step a pixel's width is on the steps ease away, and
+// where they are gone.
+const STEPS_EASE: vec2<f32> = vec2<f32>(0.4, 0.8);
+// How far into a wall's own column its look is read, of a texel.
+const STEPS_INTO: f32 = 0.02;
+
+// How high the column whose middle is `middle` stands, metres: a whole number
+// of `texels` to a metre.
+fn column_height(middle: vec2<f32>, y: f32, soft: Soft, mean: u32, texels: f32) -> f32 {
+    let at = ground_at(vec3<f32>(middle.x, y, middle.y));
+    if at.base == 0u {
+        return 0.0;
+    }
+    let marks = min(ground_held(ground_mean(at, mean), soft).x, 0.0);
+    return max(round(marks * texels) / texels, -max(soft.depth.x - soft.depth.y, 0.0));
+}
+
+// Find `stepped` at a surface's `world`, whose normal is `normal` and which
+// moves by `along` and `down` over the ground from one pixel to the next.
+fn step_marks(world: vec3<f32>, normal: vec3<f32>, soft: Soft, along: vec2<f32>, down: vec2<f32>) {
+    stepped.share = 0.0;
+    stepped.met = world;
+    stepped.slide = vec2<f32>(0.0);
+    let whole = frame.ground_level.z;
+    if whole <= 0.0 || soft.depth.w <= 0.002 || frame.ground_marks.y == 0u || normal.y < SOFT_FACES.x {
+        return;
+    }
+    let wide = sqrt(length(along) * length(down)) * whole;
+    stepped.share = 1.0 - smoothstep(STEPS_EASE.x, STEPS_EASE.y, wide);
+#ifdef GROUND_STEPS
+    // A patch has its depth where the look has none of the steps too: of
+    // columns as wide as a pixel is.
+    let texels = whole / exp2(ceil(log2(max(wide, 1.0))));
+#else
+    if stepped.share <= 0.0 {
+        return;
+    }
+    let texels = whole;
+#endif
+    var sight = world - frame.camera.xyz;
+    if frame.cluster_depth.w == 1.0 {
+        sight = -view_back();
+    }
+    // How far the sight goes over the ground for each metre that it sinks
+    // under the surface.
+    let sinks = -dot(sight, normal) / normal.y;
+    let way = sight.xz / max(sinks, 1e-3 * length(sight));
+    let mean = min(u32(round(log2(max(frame.ground_grid.z / texels, 1.0)))), GROUND_MEANS);
+    let ahead = select(vec2<f32>(-1.0), vec2<f32>(1.0), way >= vec2<f32>(0.0));
+    let slow = max(abs(way), vec2<f32>(1e-6));
+    var column = floor(world.xz * texels);
+    // How far down the sight is as it leaves the column on either side.
+    let edges = select(world.xz * texels - column, column + 1.0 - world.xz * texels, way >= vec2<f32>(0.0));
+    var leaves = edges / texels / slow;
+    let across = 1.0 / texels / slow;
+    var deep = 0.0;
+    var face = vec2<f32>(0.0);
+    var height = column_height((column + 0.5) / texels, world.y, soft, mean, whole);
+    for (var step = 0u; step < STEPS_MOST; step++) {
+        let next = min(leaves.x, leaves.y);
+        if -height <= next {
+            break;
+        }
+        let aside = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), leaves.x <= leaves.y);
+        let beyond = column + ahead * aside;
+        let stands = column_height((beyond + 0.5) / texels, world.y, soft, mean, whole);
+        if -stands < next {
+            face = -ahead * aside;
+            deep = next;
+            break;
+        }
+        column = beyond;
+        height = stands;
+        leaves += across * aside;
+    }
+    stepped.middle = (column + 0.5) / texels;
+    stepped.face = face;
+    var over = way * deep - face * (STEPS_INTO / texels);
+    if all(face == vec2<f32>(0.0)) {
+        deep = -height;
+        over = way * deep;
+        stepped.height = height;
+    } else {
+        // A wall is lit a texel at a time too.
+        stepped.height = max(-(floor(deep * whole) + 0.5) / whole, height);
+    }
+    stepped.met = world + sight * (deep / max(sinks, 1e-3 * length(sight)));
+    let turn = along.x * down.y - along.y * down.x;
+    if abs(turn) > 1e-12 {
+        stepped.slide = vec2<f32>(over.x * down.y - over.y * down.x, along.x * over.y - along.y * over.x) / turn;
+    }
+}
+
 // What the light over a surface with marks has to know of them: its soft
 // ground (a depth of 0 is none), how high it stands in it, how wide a pixel
 // reads, and how far aside its marks are met.
@@ -297,16 +424,27 @@ fn marked(surface: Surface, soft: Soft, wide: f32) -> Surface {
     let mean = log2(max(wide * frame.ground_grid.z, 1.0));
     var place = surface.world_position;
     marked_aside = vec2<f32>(0.0);
+    let steps = stepped.share;
+    if steps > 0.0 {
+        marked_aside = stepped.middle - place.xz;
+    }
 #ifndef TERRAIN_PAGE
-    marked_aside = marks_beside(place, soft.depth.x - soft.depth.y, mean);
-    place += vec3<f32>(marked_aside.x, 0.0, marked_aside.y);
+#ifndef GROUND_PATCH
+    if steps <= 0.0 {
+        marked_aside = marks_beside(place, soft.depth.x - soft.depth.y, mean);
+    }
 #endif
+#endif
+    place += vec3<f32>(marked_aside.x, 0.0, marked_aside.y);
     let at = ground_at(place);
     if at.base == 0u {
         return surface;
     }
     let read = ground_smooth(at, mean);
-    let marks = ground_held(read, soft);
+    var marks = ground_held(read, soft);
+    if steps > 0.0 {
+        marks.x = mix(marks.x, stepped.height, steps);
+    }
     marked_depth = soft.depth;
     marked_height = marks.x;
     marked_mean = mean;
@@ -317,6 +455,10 @@ fn marked(surface: Surface, soft: Soft, wide: f32) -> Surface {
     let n = surface.normal;
     let up = max(n.y, 0.05);
     var normal = normalize(vec3<f32>(n.x, n.y, n.z) - vec3<f32>(marks.y, 0.0, marks.z) * up);
+    if steps > 0.0 {
+        let face = select(n, vec3<f32>(stepped.face.x, 0.0, stepped.face.y), any(stepped.face != vec2<f32>(0.0)));
+        normal = normalize(mix(normal, face, steps));
+    }
     // Trodden ground: the look of it by how far it is pressed.
     let pressed = smoothstep(0.05, 0.6, -marks.x / room) * min(share * 1.5, 1.0);
     let look = soft.look / max(share, 1e-3);

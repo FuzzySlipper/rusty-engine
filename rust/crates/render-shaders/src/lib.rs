@@ -260,10 +260,10 @@ impl Features {
     /// heightfield page's vertices are lifted by its depth in the world and
     /// a view's depth. Never with UNLIT, WATER or SCATTER.
     pub const SOFT_GROUND: Self = Self::bit(1 << 45);
-    /// The part's marked cells near the eye, drawn as patches of finer
-    /// squares (`rusty::ground_patch`): each instance is an entry in the
-    /// terrain pages naming its part and its place in a cell. Only with
-    /// TERRAIN_PAGE and SOFT_GROUND.
+    /// The part's marked cells, or a mesh's marked triangles, near the eye,
+    /// drawn as patches of finer triangles (`rusty::ground_patch`): each
+    /// instance is an entry in the terrain pages naming its part and its
+    /// place in a cell, or its corners. Only with SOFT_GROUND.
     pub const GROUND_PATCH: Self = Self::bit(1 << 46);
     /// The soft ground blends: it lays no decals, and the view's fog is bound
     /// in their place (`rusty::view` `fog_grid`), as its frame has the marks
@@ -277,6 +277,11 @@ impl Features {
     /// render-wgpu `cube_pages.rs`): it binds no vertex stream, and the
     /// vertex stages read each vertex from its face.
     pub const CUBE_FACES: Self = Self::bit(1 << 49);
+    /// The marks go down in steps (`rusty::ground_marks` `step_marks`): a
+    /// patch is as flat as the ground about it, and a fragment writes the
+    /// depth of the step it meets, losing the early depth test. Only with
+    /// GROUND_PATCH.
+    pub const GROUND_STEPS: Self = Self::bit(1 << 50);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
     /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS,
@@ -284,7 +289,7 @@ impl Features {
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 50] = [
+    const DEFS: [(Self, &'static str); 51] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -333,6 +338,7 @@ impl Features {
         (Self::SOFT_GROUND, "SOFT_GROUND"),
         (Self::BLENDED_GROUND, "BLENDED_GROUND"),
         (Self::GROUND_PATCH, "GROUND_PATCH"),
+        (Self::GROUND_STEPS, "GROUND_STEPS"),
         (Self::FOG_APART, "FOG_APART"),
         (Self::CUBE_FACES, "CUBE_FACES"),
     ];
@@ -445,6 +451,18 @@ impl Features {
     pub fn map_caster(self) -> Self {
         self.caster()
             .without(Self::SOFT_GROUND | Self::GROUND_PATCH)
+    }
+
+    /// Whether what soft ground of these features is drawn from can draw
+    /// its marks as patches: a page, or a mesh with no more to a vertex than
+    /// a patch's corners say (`ground_patch.wgsl`).
+    pub fn patches_marks(self) -> bool {
+        const MORE: u64 = Features::MORPH.bits
+            | Features::VERTEX_TANGENTS.bits
+            | Features::PRODUCT_DATA.bits
+            | Features::CUBE_FACES.bits
+            | Features::VOLUME.bits;
+        self.contains(Self::TERRAIN_PAGE) || self.bits & MORE == 0
     }
 
     /// Whether the caster pass has a fragment stage: the alpha mask, a
@@ -585,13 +603,15 @@ impl Features {
                     | Self::SCATTER
                     | Self::VOLUME,
             ),
-            // Soft ground is lit, dry land, and its patches a page's.
+            // Soft ground is lit, dry land, and its patches a page's or a
+            // plain mesh's.
             excluded(
                 Self::SOFT_GROUND,
                 Self::UNLIT | Self::WATER | Self::SCATTER | Self::SKINNED,
             ),
             self.contains(Self::GROUND_PATCH)
-                && !self.contains(Self::TERRAIN_PAGE | Self::SOFT_GROUND),
+                && (!self.contains(Self::SOFT_GROUND) || !self.patches_marks()),
+            self.contains(Self::GROUND_STEPS) && !self.contains(Self::GROUND_PATCH),
             // A billboard is a scattered copy, and an impostor's card its own.
             self.contains(Self::BILLBOARD)
                 && (!self.contains(Self::SCATTER) || self.contains(Self::IMPOSTOR)),
@@ -1836,6 +1856,14 @@ mod tests {
             SOFT_PAGE | Features::GROUND_PATCH,
             SOFT_PAGE | LAYERED | Features::GROUND_PATCH,
             SOFT_PAGE | LAYERED | Features::GROUND_PATCH | Features::SCREEN_REFLECTION,
+            Features::SOFT_GROUND | Features::GROUND_PATCH,
+            SOFT_PAGE | LAYERED | Features::GROUND_PATCH | Features::GROUND_STEPS,
+            Features::SOFT_GROUND
+                | Features::GROUND_PATCH
+                | Features::VOXEL_SURFACE
+                | Features::VERTEX_OCCLUSION
+                | Features::TRIPLANAR
+                | LAYERED,
             Features::CUBE_FACES,
             Features::CUBE_FACES | Features::VOXEL_SURFACE | Features::MASK | Features::WIND,
             Features::CUBE_FACES | Features::VERTEX_OCCLUSION | Features::TRIPLANAR,

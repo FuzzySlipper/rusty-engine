@@ -257,6 +257,7 @@ fn a_scene_is_told_of_the_marks_it_shows_as_they_change() {
             surfaces: &surface,
             surfaces_len: 1,
             snow: 1,
+            texels_per_metre: 32.0,
         };
         assert_eq!(
             unsafe { (api.set_surfaces)(api.context, &request, null_mut()) },

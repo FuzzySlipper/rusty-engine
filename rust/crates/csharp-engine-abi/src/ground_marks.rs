@@ -88,6 +88,10 @@ pub struct NativeSoftSurfacesRequest {
     /// The soft ground that the snow of `CameraView.SetSnow` is, over
     /// heightfields and voxels, as deep as it covers them (0: none).
     pub snow: u32,
+    /// Draws the marks in square steps of the world, this many a metre, for
+    /// ground whose textures are crisp pixels: 32 for one of 32 pixels a
+    /// metre, or what `CameraView.SetSnow` was given. 0 draws them smooth.
+    pub texels_per_metre: f32,
 }
 
 /// A sole's or a hoof's underside, for presses to name by `id`: how far each

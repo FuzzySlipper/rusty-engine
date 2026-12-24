@@ -14,10 +14,15 @@
 #ifdef TERRAIN_PAGE
 #import rusty::terrain::{terrain_vertex, terrain_color}
 #ifdef SOFT_GROUND
+#ifndef GROUND_PATCH
 #import rusty::ground_marks::{soft_layers, soft_whole, soft_snow, ground_lift}
 #import rusty::terrain::{terrain_weights, TERRAIN_WEIGHTS}
-#import rusty::ground_patch::{ground_patched, patch_vertex, PATCH_UNDER}
+#import rusty::ground_patch::{ground_patched, PATCH_UNDER}
 #endif
+#endif
+#endif
+#ifdef GROUND_PATCH
+#import rusty::ground_patch::patch_vertex
 #endif
 #ifdef CUBE_FACES
 #import rusty::cubes::cube_vertex
@@ -80,6 +85,8 @@ struct VsOut {
 fn vs_shadow(
 #ifdef TERRAIN_PAGE
     @builtin(vertex_index) vertex_index: u32,
+#else ifdef GROUND_PATCH
+    @builtin(vertex_index) vertex_index: u32,
 #else ifdef CUBE_FACES
     @builtin(vertex_index) vertex_index: u32,
 #else
@@ -115,7 +122,7 @@ fn vs_shadow(
 #ifdef GROUND_PATCH
     let mesh_position = fine.position;
     let mesh_normal = fine.normal;
-    let uv = vec2<f32>(0.0);
+    let uv = fine.uv;
     let color = fine.color;
 #else ifdef TERRAIN_PAGE
     let tile = terrain_vertex(row, vertex_index);
@@ -184,13 +191,12 @@ fn vs_shadow(
 #endif
 #endif
 #ifdef SOFT_GROUND
-#ifdef TERRAIN_PAGE
     // A view's depth has the soft ground as the world pass draws it; a
     // light's map, whose pipelines leave this out, has the ground under it,
     // so no mark lies in the shadow of ground it was pressed out of.
 #ifdef GROUND_PATCH
     world = fine.world;
-#else
+#else ifdef TERRAIN_PAGE
     if ground_patched(row, vertex_index) {
         world.y -= PATCH_UNDER;
     } else {
@@ -202,7 +208,6 @@ fn vs_shadow(
             world.y += ground_lift(soft_snow(soft_whole(), world, up).depth.x, world);
         }
     }
-#endif
 #endif
 #endif
 #ifdef VERTEX_OCCLUSION

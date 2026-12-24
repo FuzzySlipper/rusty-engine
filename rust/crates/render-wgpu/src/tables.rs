@@ -201,6 +201,9 @@ pub(crate) struct GpuMesh {
     /// The faces it draws (CUBE_FACES, `cube_pages.rs`): then it has no
     /// vertex stream, and its indices are those every such mesh draws.
     pub cubes: Option<crate::cube_pages::CubePage>,
+    /// What the patches of its marked ground are made from
+    /// (`ground_marks/meshes.rs`): a payload's whose streams are in memory.
+    pub corners: Option<crate::ground_marks::MeshCorners>,
 }
 
 /// A skinned mesh's vertices as the last frame with motion drew them
@@ -262,6 +265,7 @@ impl GpuMesh {
             revision: 0,
             terrain: None,
             cubes: None,
+            corners: None,
         }
     }
 
@@ -1371,6 +1375,10 @@ pub(crate) struct PartState {
     /// the per-copy selection gives them (`scatter_select.rs`), and so does
     /// a caster's, `CASTER_LEVELS` and on, into the shadow maps alone.
     pub scatter_level: Option<u8>,
+    /// Some of its triangles draw as patches with the marks in them, near
+    /// enough the eye (`ground_marks/meshes.rs`): the CPU lists it, and it
+    /// draws by itself, for the runs of its other indices.
+    pub cut: bool,
 }
 
 /// GPU row per part: model matrix, normal matrix (3 columns), linear colour
@@ -1496,6 +1504,10 @@ pub(crate) struct Parts {
     /// (`terrain_horizon.rs`).
     pub terrain: BTreeSet<PartId>,
     pub terrain_revision: u64,
+    /// The parts of meshes whose ground is soft, and a count of the writes to
+    /// any (`ground_marks.rs`).
+    pub soft: BTreeSet<PartId>,
+    pub soft_revision: u64,
     /// What the indirect light's bake reads of each part besides its row.
     pub surfaces: Vec<Option<Surface>>,
     /// There is an indirect light volume: the seven below are kept for its
@@ -1584,6 +1596,7 @@ impl Parts {
             casts_shadows: true,
             copies: None,
             scatter_level: None,
+            cut: false,
         };
         let id = if let Some(id) = self.free.pop() {
             self.meta[id as usize] = Some(part);
@@ -1608,6 +1621,11 @@ impl Parts {
             .contains(crate::shaders::Features::TERRAIN_PAGE)
         {
             self.terrain.insert(id);
+        } else if class
+            .features
+            .contains(crate::shaders::Features::SOFT_GROUND)
+        {
+            self.soft.insert(id);
         }
         self.dirty.insert(id);
         self.created.push(id);
@@ -1630,6 +1648,9 @@ impl Parts {
         }
         if self.terrain.remove(&id) {
             self.terrain_revision += 1;
+        }
+        if self.soft.remove(&id) {
+            self.soft_revision += 1;
         }
         let state = &mut self.state[id as usize];
         state.shown = false;
@@ -1852,6 +1873,12 @@ impl Parts {
         self.meta[id as usize] = Some(part);
     }
 
+    /// Whether marks take some of a part's triangles out of it
+    /// (`PartState::cut`).
+    pub fn set_cut(&mut self, id: PartId, cut: bool) {
+        self.regrouped |= std::mem::replace(&mut self.state[id as usize].cut, cut) != cut;
+    }
+
     /// Write a part's world state into its GPU row and mark it for upload.
     pub fn write(
         &mut self,
@@ -1918,6 +1945,7 @@ impl Parts {
         {
             self.terrain_revision += 1;
         }
+        self.soft_revision += u64::from(self.soft.contains(&id));
         self.dirty.insert(id);
         self.moved.insert(id);
         self.compare(id);

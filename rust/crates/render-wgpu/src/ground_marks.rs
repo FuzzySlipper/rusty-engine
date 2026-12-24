@@ -10,7 +10,8 @@
 //! cells that are marked, near the eye, draw as patches of finer squares
 //! instead. Each soft tile of ground keeps which of its cells are marked, as
 //! bits its vertex shader reads to leave those out, and a view lists the
-//! patches it sees.
+//! patches it sees. The triangles of a mesh, as smooth voxel ground is, do
+//! the same (`meshes.rs`).
 //!
 //! What a light's map, a ray, the picker and the collision have is the
 //! ground under the soft layer: marks are never deeper than that lies.
@@ -18,16 +19,21 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3};
+mod meshes;
+
+use glam::{DVec3, Mat4, Vec3};
 use render_model::{GroundMarksDescriptor, SceneEnvironment};
 use svc_ground_marks::{Marks, TileKey, MOST_GROUNDS, TILE_CELLS};
 
 use crate::batch::{self, Frustum};
 use crate::frame::ViewLayer;
 use crate::shaders::Features;
-use crate::tables::{Aabb, PartId, Parts};
+use crate::tables::{Aabb, GpuMesh, PartId, Parts};
 use crate::terrain_pages::{TerrainPage, TerrainPages};
 use crate::Gpu;
+
+pub(crate) use meshes::MeshCorners;
+use meshes::MeshGround;
 
 /// `rusty::ground_marks`: the means of a tile, after its cells.
 const MEANS: usize = 6;
@@ -53,10 +59,6 @@ const SPREAD: f64 = 0.15;
 /// How much farther than the shader leaves a quad out its patches are listed,
 /// metres: the two find the distance apart.
 const MARGIN: f32 = 1.0;
-/// Soft ground lies its whole depth to the first distance from the eye, and
-/// has none past the second, metres.
-const LIFT_FADES: [f32; 2] = [64.0, 128.0];
-
 /// The marks, for diagnostics.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GroundMarksReadout {
@@ -67,8 +69,10 @@ pub struct GroundMarksReadout {
     pub overflowed: usize,
     /// Bytes written for marks since the renderer was made.
     pub written_bytes: u64,
-    /// Cells of the shown heightfields that are marked.
+    /// Cells of the shown heightfields that are marked, and triangles of the
+    /// shown meshes.
     pub marked_cells: usize,
+    pub marked_triangles: usize,
     /// The patches the last world view drew, and their triangles.
     pub patches: u32,
     pub triangles: u32,
@@ -113,8 +117,8 @@ struct Ground {
 pub(crate) struct PatchDraw {
     /// One of the parts, for what they draw alike.
     pub part: PartId,
-    /// The one of the grids (`grid_range`).
-    pub grid: usize,
+    /// Where its grid is among the indices (`GroundMarks::grids`).
+    pub indices: (u32, u32),
     /// The first entry's half texel, and how many.
     pub first: u32,
     pub count: u32,
@@ -122,10 +126,18 @@ pub(crate) struct PatchDraw {
 
 /// The entries of each grid's patches.
 type Grids = [Vec<[u32; 2]>; PATCH_GRIDS];
+/// A mesh a view sees with its patches: how far its nearest is, and each one's
+/// distance and place among them.
+type SeenMesh = (f32, PartId, Vec<(f32, usize)>);
+type Tiles = BTreeMap<TileKey, Tile>;
+
+/// What patches of meshes draw alike: their material's bindings, and their
+/// pipelines.
+type Alike = ((u32, usize), Features, batch::Pass);
 
 #[derive(Default)]
 pub(crate) struct GroundMarks {
-    tiles: BTreeMap<TileKey, Tile>,
+    tiles: Tiles,
     /// Tiles the scene changed since the last frame.
     dirty: BTreeSet<TileKey>,
     /// The looks and the table after them, and the table as written.
@@ -138,6 +150,9 @@ pub(crate) struct GroundMarks {
     released: Vec<Ground>,
     /// `Parts::terrain_revision` the grounds follow.
     revision: Option<u64>,
+    /// The meshes' parts, and the `Parts::soft_revision` they follow.
+    meshes: HashMap<PartId, MeshGround>,
+    meshes_revision: Option<u64>,
     /// The view's patches: half a texel each.
     entries: Option<Run>,
     draws: Vec<PatchDraw>,
@@ -181,7 +196,7 @@ fn hash(key: TileKey) -> u32 {
 
 /// A table of `places` that holds every tile near enough its own place, if
 /// they fit.
-fn table(tiles: &BTreeMap<TileKey, Tile>, places: u32) -> Option<Vec<[u32; 4]>> {
+fn table(tiles: &Tiles, places: u32) -> Option<Vec<[u32; 4]>> {
     let mut table = vec![[0; 4]; places as usize];
     for (key, tile) in tiles {
         let own = hash(*key);
@@ -285,6 +300,7 @@ impl GroundMarks {
                 .values()
                 .map(|ground| ground.marked.len())
                 .sum(),
+            marked_triangles: self.meshes.values().map(MeshGround::marked).sum(),
             ..self.readout
         }
     }
@@ -296,11 +312,11 @@ impl GroundMarks {
         gpu: &Gpu,
         pages: &mut TerrainPages,
         environment: &SceneEnvironment,
-        parts: &Parts,
+        parts: &mut Parts,
     ) {
         let Some(descriptor) = &environment.ground_marks else {
             if self.descriptor.take().is_some() {
-                self.forget(gpu, pages);
+                self.forget(gpu, pages, parts);
             }
             self.dirty.clear();
             return;
@@ -313,7 +329,7 @@ impl GroundMarks {
         }
         let grid = |of: &GroundMarksDescriptor| (of.origin, of.cell_size, of.level_height);
         let placed = last.as_ref().map(grid) == Some(grid(descriptor));
-        let mut marked = self.take_tiles(gpu, pages, environment, &mut writes);
+        let marked = self.take_tiles(gpu, pages, environment, &mut writes);
         self.write_head(
             gpu,
             pages,
@@ -325,13 +341,28 @@ impl GroundMarks {
             self.grounds.values_mut().for_each(|ground| {
                 ground.model = Mat4::ZERO;
             });
+            self.meshes.values_mut().for_each(|ground| {
+                ground.model = Mat4::ZERO;
+            });
             self.revision = None;
+            self.meshes_revision = None;
         }
         self.follow_grounds(descriptor, parts);
-        for key in std::mem::take(&mut marked) {
+        self.follow_meshes(descriptor, pages, parts);
+        for key in &marked {
             for ground in self.grounds.values_mut() {
-                ground.mark_near(descriptor, &self.tiles, key);
+                ground.mark_near(descriptor, &self.tiles, *key);
             }
+        }
+        if !marked.is_empty() {
+            for (id, ground) in &mut self.meshes {
+                let bounds = parts.cull_bounds(*id);
+                ground.look(descriptor, &self.tiles, marked.iter(), bounds);
+            }
+        }
+        for (id, ground) in &mut self.meshes {
+            ground.write(gpu, pages, &mut writes);
+            parts.set_cut(*id, ground.is_cut());
         }
         self.write_bits(gpu, pages, &mut writes);
         self.readout.written_bytes += writes.flush(gpu, pages);
@@ -518,6 +549,54 @@ impl GroundMarks {
             .extend(before.into_values().filter(|ground| ground.bits.is_some()));
     }
 
+    /// Follow the shown parts of meshes whose ground is soft.
+    fn follow_meshes(
+        &mut self,
+        descriptor: &GroundMarksDescriptor,
+        pages: &TerrainPages,
+        parts: &mut Parts,
+    ) {
+        if self.meshes_revision == Some(parts.soft_revision) {
+            return;
+        }
+        self.meshes_revision = Some(parts.soft_revision);
+        let mut before = std::mem::take(&mut self.meshes);
+        for &id in &parts.soft {
+            let state = &parts.state[id as usize];
+            let Some(part) = parts.meta[id as usize].as_ref() else {
+                continue;
+            };
+            let Some(mesh) = part.held.as_ref().filter(|mesh| {
+                state.shown
+                    && !state.class.lines
+                    && ViewLayer::of(state.layer) == ViewLayer::World
+                    && has_patches(state.class.features, state.class.blend, mesh)
+            }) else {
+                continue;
+            };
+            let model = parts.world(id);
+            if let Some(ground) = before.remove(&id) {
+                if ground.model == model && Arc::ptr_eq(&ground.mesh, mesh) {
+                    self.meshes.insert(id, ground);
+                    continue;
+                }
+                before.insert(id, ground);
+            }
+            let made = MeshGround::new(mesh.clone(), model, part.first_index, part.index_count);
+            if let Some(mut ground) = made {
+                let bounds = parts.cull_bounds(id);
+                ground.look(descriptor, &self.tiles, self.tiles.keys(), bounds);
+                self.meshes.insert(id, ground);
+            }
+        }
+        for (id, mut ground) in before {
+            ground.release(pages);
+            if !self.meshes.contains_key(&id) {
+                parts.set_cut(id, false);
+            }
+        }
+    }
+
     fn write_bits(&mut self, gpu: &Gpu, pages: &mut TerrainPages, writes: &mut Writes) {
         for ground in self.released.drain(..) {
             writes.push(ground.page.end(), vec![[0; 4]]);
@@ -550,19 +629,21 @@ impl GroundMarks {
             }
             writes.push(bits.first, words);
         }
-        let marked = self
-            .grounds
-            .values()
-            .any(|ground| !ground.marked.is_empty());
+        let marked = (self.grounds.values()).any(|ground| !ground.marked.is_empty())
+            || self.meshes.values().any(MeshGround::is_cut);
         if marked && self.entries.is_none() {
             self.entries = take(gpu, pages, MOST_PATCHES as u32 / 2);
         }
     }
 
-    fn forget(&mut self, gpu: &Gpu, pages: &mut TerrainPages) {
+    fn forget(&mut self, gpu: &Gpu, pages: &mut TerrainPages, parts: &mut Parts) {
         let mut writes = Writes::default();
         for ground in std::mem::take(&mut self.grounds).into_values() {
             self.released.push(ground);
+        }
+        for (id, mut ground) in std::mem::take(&mut self.meshes) {
+            ground.release(pages);
+            parts.set_cut(id, false);
         }
         self.write_bits(gpu, pages, &mut writes);
         self.readout.written_bytes += writes.flush(gpu, pages);
@@ -575,6 +656,7 @@ impl GroundMarks {
         }
         self.table.clear();
         self.revision = None;
+        self.meshes_revision = None;
         self.draws.clear();
         self.reach = 0.0;
     }
@@ -594,6 +676,9 @@ impl GroundMarks {
         self.reach = 0.0;
         self.readout.patches = 0;
         self.readout.triangles = 0;
+        self.meshes
+            .values_mut()
+            .for_each(|ground| ground.drawn = false);
         let (Some(entries), Some(descriptor), true) = (self.entries, &self.descriptor, draws)
         else {
             return;
@@ -617,23 +702,56 @@ impl GroundMarks {
                 }
             }
         }
+        // A mesh's patches all draw, or it draws whole.
+        let mut seen_meshes: Vec<SeenMesh> = Vec::new();
+        for (id, ground) in &self.meshes {
+            let bounds = parts.cull_bounds(*id);
+            if !ground.is_cut()
+                || away(bounds, eye) > PATCH_DISTANCE + MARGIN
+                || !frustum.intersects(bounds)
+            {
+                continue;
+            }
+            let pieces: Vec<(f32, usize)> = (ground.pieces().iter().enumerate())
+                .filter(|(_, piece)| frustum.intersects(&piece.bounds))
+                .map(|(at, piece)| (away(&piece.bounds, eye), at))
+                .collect();
+            let nearest = (pieces.iter()).fold(f32::MAX, |near, (away, _)| near.min(*away));
+            if nearest < PATCH_DISTANCE + MARGIN {
+                seen_meshes.push((nearest, *id, pieces));
+            }
+        }
         // The patches of a cell all draw, or its own quad does: with more
         // than fit, they reach less far.
         seen.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        seen_meshes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut wanted: Vec<(f32, usize)> = (seen.iter())
+            .map(|(away, id, _)| (*away, 1usize << (2 * self.grounds[id].splits)))
+            .chain((seen_meshes.iter()).map(|(away, _, pieces)| (*away, pieces.len())))
+            .collect();
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut reach = PATCH_DISTANCE;
         let mut count = 0;
-        for (away, id, _) in &seen {
-            count += 1usize << (2 * self.grounds[id].splits);
+        for (away, patches) in wanted {
+            count += patches;
             if count > MOST_PATCHES {
                 reach = (away - MARGIN - 0.01).max(0.0);
                 break;
             }
         }
         seen.retain(|(away, ..)| *away < reach + MARGIN);
+        seen_meshes.retain(|(away, ..)| *away < reach + MARGIN);
         if reach <= 0.0 {
             return;
         }
         self.reach = reach;
+        let steps = (self.descriptor.as_ref()).is_some_and(|marks| marks.texels_per_metre > 0.0);
+        let level_of = |away: f32| {
+            // Steps are found in a flat patch.
+            (0..PATCH_LEVELS - 1)
+                .find(|level| !steps && away < reach / (1 << (PATCH_LEVELS - 1 - level)) as f32)
+                .unwrap_or(PATCH_LEVELS - 1)
+        };
         // By what they draw alike, then by grid.
         let mut alike: BTreeMap<u32, (PartId, Grids)> = BTreeMap::new();
         for (_, id, cell) in seen {
@@ -649,10 +767,7 @@ impl GroundMarks {
                 if !frustum.intersects(&patch) {
                     continue;
                 }
-                let away = away(&patch, eye);
-                let level = (0..PATCH_LEVELS - 1)
-                    .find(|level| away < reach / (1 << (PATCH_LEVELS - 1 - level)) as f32)
-                    .unwrap_or(PATCH_LEVELS - 1);
+                let level = level_of(away(&patch, eye));
                 let grid = (level + ground.halvings as usize).min(PATCH_GRIDS - 1);
                 grids[grid].push([
                     id | (level as u32) << 20 | ground.splits << 23 | ground.halvings << 26,
@@ -660,21 +775,46 @@ impl GroundMarks {
                 ]);
             }
         }
+        let mut meshes: BTreeMap<Alike, (PartId, Grids)> = BTreeMap::new();
+        for (_, id, pieces) in seen_meshes {
+            let Some(ground) = self.meshes.get_mut(&id) else {
+                continue;
+            };
+            ground.drawn = true;
+            let state = &parts.state[id as usize];
+            let material = (parts.meta[id as usize].as_ref()).map(|part| part.material.bound());
+            let pass = batch::Pass::of(state.class, state.mirrored);
+            let features = state.class.features;
+            let alike = (material.unwrap_or_default(), features, pass);
+            let (_, grids) = meshes
+                .entry(alike)
+                .or_insert_with(|| (id, Default::default()));
+            for (away, at) in pieces {
+                let piece = &ground.pieces()[at];
+                let level = level_of(away);
+                let grid = (level + piece.halvings as usize).min(PATCH_GRIDS - 1);
+                let entry = MeshGround::entry(piece, level as u32, features);
+                grids[grid].push([id | entry, ground.corners(at)]);
+            }
+        }
         let mut words: Vec<[u32; 2]> = Vec::new();
-        for (part, grids) in alike.into_values() {
+        let grounds = (alike.into_values()).map(|(part, grids)| (part, grids, false));
+        let meshes = (meshes.into_values()).map(|(part, grids)| (part, grids, true));
+        for (part, grids, mesh) in grounds.chain(meshes) {
             for (grid, patches) in grids.into_iter().enumerate() {
                 if patches.is_empty() {
                     continue;
                 }
                 let count = patches.len() as u32;
+                let indices = grid_range(grid, mesh);
                 self.draws.push(PatchDraw {
                     part,
-                    grid,
+                    indices: (indices.start, indices.end),
                     first: entries.first * 2 + words.len() as u32,
                     count,
                 });
                 self.readout.patches += count;
-                self.readout.triangles += count * 2 * (PATCH_SQUARES >> grid).pow(2);
+                self.readout.triangles += count * indices.len() as u32 / 3;
                 words.extend(patches);
             }
         }
@@ -689,6 +829,28 @@ impl GroundMarks {
     /// The patches of the view last listed.
     pub fn draws(&self) -> &[PatchDraw] {
         &self.draws
+    }
+
+    /// The pass a patch draws in, its part's, and what it draws with.
+    pub fn patch_pass(&self, parts: &Parts, part: PartId) -> (batch::Pass, Features) {
+        let state = &parts.state[part as usize];
+        (
+            batch::Pass::of(state.class, state.mirrored),
+            patch_features(state.class.features, self.descriptor.as_ref()),
+        )
+    }
+
+    /// The runs of its indices a part draws in the view last listed, whose
+    /// patches draw the rest; none for a part that draws whole.
+    pub fn cut(&self, part: PartId) -> Option<&[std::ops::Range<u32>]> {
+        let ground = self.meshes.get(&part).filter(|ground| ground.drawn)?;
+        Some(ground.cut())
+    }
+
+    /// How many runs `cut` has of all parts.
+    pub fn cut_runs(&self) -> usize {
+        let drawn = self.meshes.values().filter(|ground| ground.drawn);
+        drawn.map(|ground| ground.cut().len()).sum()
     }
 
     /// The patches' indices, and where each level's are among them.
@@ -725,16 +887,24 @@ impl GroundMarks {
                     0.0
                 },
             ],
-            [y as f32, self.reach, LIFT_FADES[0], LIFT_FADES[1]],
+            [y as f32, self.reach, descriptor.texels_per_metre, 0.0],
         ]
     }
 }
 
-/// Where a grid's indices are in `GroundMarks::grids`.
-pub(crate) fn grid_range(grid: usize) -> std::ops::Range<u32> {
-    let indices = |grid: usize| 6 * (PATCH_SQUARES >> grid).pow(2);
-    let first = (0..grid).map(indices).sum();
-    first..first + indices(grid)
+/// Where a grid's indices are in `GroundMarks::grids`: a square one's, or a
+/// `mesh`'s triangle's after all of those.
+fn grid_range(grid: usize, mesh: bool) -> std::ops::Range<u32> {
+    let square = |grid: usize| 6 * (PATCH_SQUARES >> grid).pow(2);
+    let triangle = |grid: usize| 3 * (PATCH_SQUARES >> grid).pow(2) + 3;
+    if mesh {
+        let squares: u32 = (0..PATCH_GRIDS).map(square).sum();
+        let first = squares + (0..grid).map(triangle).sum::<u32>();
+        first..first + triangle(grid)
+    } else {
+        let first = (0..grid).map(square).sum();
+        first..first + square(grid)
+    }
 }
 
 fn grids(gpu: &Gpu) -> wgpu::Buffer {
@@ -748,6 +918,22 @@ fn grids(gpu: &Gpu) -> wgpu::Buffer {
                 indices.extend([a, c, d, a, d, b]);
             }
         }
+    }
+    // Half of each, its corners the first of all, the last along x and the
+    // last along z, then three more vertices (`rusty::ground_patch`).
+    for grid in 0..PATCH_GRIDS {
+        let squares = PATCH_SQUARES >> grid;
+        let side = squares + 1;
+        for z in 0..squares {
+            for x in 0..squares - z {
+                let a = z * side + x;
+                indices.extend([a, a + 1, a + side]);
+                if x + z + 1 < squares {
+                    indices.extend([a + 1, a + side + 1, a + side]);
+                }
+            }
+        }
+        indices.extend((0..3).map(|under| side * side + under));
     }
     crate::gpu::buffer_init(
         &gpu.device,
@@ -905,63 +1091,31 @@ impl Ground {
     fn is_marked(
         &self,
         descriptor: &GroundMarksDescriptor,
-        tiles: &BTreeMap<TileKey, Tile>,
+        tiles: &Tiles,
         place: [u32; 2],
     ) -> bool {
         // A hole has no ground to mark.
         let Some((low, high)) = self.page.cell_heights(place) else {
             return false;
         };
-        let block = descriptor.cell_size * TILE_CELLS as f64 / 8.0;
         let from = self.model.w_axis.as_dvec4();
-        // The blocks of marks over the cell.
-        let blocks = |from: f64, origin: f64, place: u32| {
-            let near = from - origin + f64::from(place) * f64::from(self.width);
-            let far = near + f64::from(self.width);
-            [
-                ((near - SPREAD) / block).floor() as i64,
-                ((far + SPREAD) / block).floor() as i64,
-            ]
-        };
-        let [x, x_last] = blocks(from.x, descriptor.origin[0], place[0]);
-        let [z, z_last] = blocks(from.z, descriptor.origin[2], place[1]);
-        let rise = self.model.y_axis.y;
-        let level = |height: f32| {
-            if descriptor.level_height > 0.0 {
-                let y = from.y + f64::from(height * rise) - descriptor.origin[1];
-                (y / descriptor.level_height).floor() as i32
-            } else {
-                0
-            }
-        };
-        (level(low)..=level(high + descriptor.deepest())).any(|level| {
-            (z.div_euclid(8)..=z_last.div_euclid(8)).any(|tile_z| {
-                (x.div_euclid(8)..=x_last.div_euclid(8)).any(|tile_x| {
-                    let key = TileKey {
-                        level,
-                        z: tile_z as i32,
-                        x: tile_x as i32,
-                    };
-                    let Some(tile) = tiles.get(&key) else {
-                        return false;
-                    };
-                    let within = |first: i64, last: i64, tile: i64| {
-                        (first - tile * 8).max(0)..=(last - tile * 8).min(7)
-                    };
-                    within(z, z_last, tile_z).any(|z| {
-                        within(x, x_last, tile_x).any(|x| tile.blocks >> (z * 8 + x) & 1 != 0)
-                    })
-                })
-            })
-        })
+        let rise = f64::from(self.model.y_axis.y);
+        let width = f64::from(self.width);
+        let near = |from: f64, place: u32| from + f64::from(place) * width;
+        let low = DVec3::new(
+            near(from.x, place[0]),
+            from.y + f64::from(low) * rise,
+            near(from.z, place[1]),
+        );
+        let high = DVec3::new(
+            low.x + width,
+            from.y + f64::from(high) * rise + f64::from(descriptor.deepest()),
+            low.z + width,
+        );
+        marked_between(descriptor, tiles, low, high)
     }
 
-    fn mark(
-        &mut self,
-        descriptor: &GroundMarksDescriptor,
-        tiles: &BTreeMap<TileKey, Tile>,
-        place: [u32; 2],
-    ) {
+    fn mark(&mut self, descriptor: &GroundMarksDescriptor, tiles: &Tiles, place: [u32; 2]) {
         let cell = place[1] * self.cells + place[0];
         self.changed |= if self.is_marked(descriptor, tiles, place) {
             self.marked.insert(cell)
@@ -971,12 +1125,7 @@ impl Ground {
     }
 
     /// Look again at the cells near one tile of marks.
-    fn mark_near(
-        &mut self,
-        descriptor: &GroundMarksDescriptor,
-        tiles: &BTreeMap<TileKey, Tile>,
-        key: TileKey,
-    ) {
+    fn mark_near(&mut self, descriptor: &GroundMarksDescriptor, tiles: &Tiles, key: TileKey) {
         let size = descriptor.cell_size * TILE_CELLS as f64;
         let from = self.model.w_axis.as_dvec4();
         let cells = |tile: i32, origin: f64, from: f64| {
@@ -1000,23 +1149,98 @@ impl Ground {
         }
     }
 
-    fn mark_all(&mut self, descriptor: &GroundMarksDescriptor, tiles: &BTreeMap<TileKey, Tile>) {
+    fn mark_all(&mut self, descriptor: &GroundMarksDescriptor, tiles: &Tiles) {
         for key in tiles.keys() {
             self.mark_near(descriptor, tiles, *key);
         }
     }
 }
 
-/// Whether a part of `features` in `pass` draws its marked cells as patches.
-pub(crate) fn has_patches(features: Features, blend: bool) -> bool {
-    features.contains(Features::SOFT_GROUND | Features::TERRAIN_PAGE) && !blend
+/// Whether a block of marks lies on the ground between two places, or near.
+fn marked_between(
+    descriptor: &GroundMarksDescriptor,
+    tiles: &Tiles,
+    low: DVec3,
+    high: DVec3,
+) -> bool {
+    let block = descriptor.cell_size * TILE_CELLS as f64 / 8.0;
+    let blocks = |near: f64, far: f64, origin: f64| {
+        [
+            ((near - origin - SPREAD) / block).floor() as i64,
+            ((far - origin + SPREAD) / block).floor() as i64,
+        ]
+    };
+    let [x, x_last] = blocks(low.x, high.x, descriptor.origin[0]);
+    let [z, z_last] = blocks(low.z, high.z, descriptor.origin[2]);
+    let level = |y: f64| {
+        if descriptor.level_height > 0.0 {
+            ((y - descriptor.origin[1]) / descriptor.level_height).floor() as i32
+        } else {
+            0
+        }
+    };
+    (level(low.y)..=level(high.y)).any(|level| {
+        (z.div_euclid(8)..=z_last.div_euclid(8)).any(|tile_z| {
+            (x.div_euclid(8)..=x_last.div_euclid(8)).any(|tile_x| {
+                let key = TileKey {
+                    level,
+                    z: tile_z as i32,
+                    x: tile_x as i32,
+                };
+                let Some(tile) = tiles.get(&key) else {
+                    return false;
+                };
+                let within = |first: i64, last: i64, tile: i64| {
+                    (first - tile * 8).max(0)..=(last - tile * 8).min(7)
+                };
+                within(z, z_last, tile_z)
+                    .any(|z| within(x, x_last, tile_x).any(|x| tile.blocks >> (z * 8 + x) & 1 != 0))
+            })
+        })
+    })
 }
 
-/// The pass a patch draws in: its part's.
-pub(crate) fn patch_pass(parts: &Parts, part: PartId) -> (batch::Pass, Features) {
-    let state = &parts.state[part as usize];
-    (
-        batch::Pass::of(state.class, state.mirrored),
-        state.class.features | Features::GROUND_PATCH,
+fn marked_within(descriptor: &GroundMarksDescriptor, tiles: &Tiles, bounds: &Aabb) -> bool {
+    marked_between(
+        descriptor,
+        tiles,
+        bounds.min.as_dvec3(),
+        bounds.max.as_dvec3(),
     )
+}
+
+/// The box in the scene that a tile's marks are near.
+fn tile_box(descriptor: &GroundMarksDescriptor, key: TileKey) -> Aabb {
+    let size = descriptor.cell_size * TILE_CELLS as f64;
+    let from = |origin: f64, at: i32| origin + f64::from(at) * size;
+    let [x, y, z] = descriptor.origin;
+    let (low, high) = if descriptor.level_height > 0.0 {
+        let low = y + f64::from(key.level) * descriptor.level_height;
+        (low, low + descriptor.level_height)
+    } else {
+        (f64::from(f32::MIN), f64::from(f32::MAX))
+    };
+    let [x, z] = [from(x, key.x), from(z, key.z)];
+    Aabb {
+        min: DVec3::new(x - SPREAD, low, z - SPREAD).as_vec3(),
+        max: DVec3::new(x + size + SPREAD, high, z + size + SPREAD).as_vec3(),
+    }
+}
+
+/// Whether a part of `features` that draws `mesh` draws what of it is marked
+/// as patches: a heightfield page, or a mesh whose corners are known.
+pub(crate) fn has_patches(features: Features, blend: bool, mesh: &GpuMesh) -> bool {
+    features.contains(Features::SOFT_GROUND)
+        && features.patches_marks()
+        && (features.contains(Features::TERRAIN_PAGE) || mesh.corners.is_some())
+        && !blend
+}
+
+/// What the patches of a part of `features` draw with, under `marks`.
+pub(crate) fn patch_features(
+    features: Features,
+    marks: Option<&GroundMarksDescriptor>,
+) -> Features {
+    let steps = marks.is_some_and(|marks| marks.texels_per_metre > 0.0);
+    (features | Features::GROUND_PATCH).with(Features::GROUND_STEPS, steps)
 }

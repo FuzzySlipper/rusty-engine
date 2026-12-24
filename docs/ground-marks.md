@@ -31,8 +31,7 @@ seven.
 `SetSurfaces` says what is drawn of them: a material, or one layer of a
 [terrain layer material](smooth-voxel-surfaces.md#blending-terrain-layers), which is as deep as it weighs. Where
 snow runs out into mud, its depth does too. Ground that blends, or fades, keeps its
-marks, but a heightfield's are then shaded into its own squares and not into the finer
-ones that solid ground has near the eye.
+marks, but they are then shaded into its own triangles and have no depth of their own.
 
 The snow that the weather lays ([snow cover](weather.md#snow-cover)) can be a soft
 ground as well: `SetSurfaces(marks, snow: Snow, ...)`. It then lies on heightfields,
@@ -79,12 +78,19 @@ and `Restore` puts them back into marks of the same cell size.
 
 ## How it looks
 
-On a [heightfield](heightfield-terrain.md) the soft ground is drawn as
-deep as it lies, and the ground about a mark is drawn finely enough to have its
-shape, out to 64 metres from the camera. Past that, and on voxels and other
-surfaces, a mark is shaded: its slope, its pressed colour, the shade it lies in and
-the water in it. The depth itself eases away between 64 and 128 metres from the
-camera.
+The ground about a mark is drawn finely enough to have its shape, out to 64 metres
+from the camera, so its edge hides what stands in it. Past that, a mark is shaded:
+its slope, its pressed colour, the shade it lies in and the water in it.
+
+- On a [heightfield](heightfield-terrain.md) the soft ground is drawn as deep as it
+  lies over the product's ground, and marks go down into it. The depth eases away
+  between 64 and 128 metres from the camera.
+- A [smooth voxel surface](smooth-voxel-surfaces.md) is drawn where it is, and
+  marks go down from it: its voxels are as high as its snow. Feet that stand on its
+  collision stand on top, so lower them by what `Sample` says to put them in their
+  prints. Its soft ground thins out on faces from 60 degrees to 75.
+- Voxels drawn as cubes, a voxel volume and a static mesh have their marks shaded at
+  every distance.
 
 Vegetation that sinks under snow (`SinksUnderSnow`) is trodden down in a mark,
 in any soft ground. Its shadow stands as before.
@@ -93,12 +99,26 @@ These still have the ground without its soft layer:
 
 - collision, navigation and picking: characters stand on the product's ground, and
   what is drawn of them goes into the snow;
-- shadow maps, so nothing standing on the ground floats above its shadow;
+- shadow maps, so nothing standing on the ground floats above its shadow. What
+  stands in a mark in voxel ground, below its surface, is in the ground's shadow;
 - rays: traced shadows, reflections, indirect light and the offline reference.
 
 On these the soft ground is shaded and not raised: a page of a heightfield with
 several materials, a heightfield tile that is turned, and one of more than 256
 cells a side.
+
+### Pixel steps
+
+Ground whose textures are crisp pixels can have its marks in steps of the same size:
+
+```csharp
+engine.GroundMarks.SetSurfaces(marks, Snow, texelsPerMetre: 32, new(land, SnowLayer, Snow));
+```
+
+Every texel of the world is then a column that a mark presses down by whole texels,
+with upright sides, lit a texel at a time. Give what the ground's textures have, and
+what `CameraView.SetSnow` was given: one grid over the ground sets them all. A rim
+is not drawn. Where a step is smaller than a pixel, marks are shaded as smooth ones.
 
 ## What it costs
 

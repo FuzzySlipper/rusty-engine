@@ -736,6 +736,7 @@ impl Renderer {
                     &format!("payload {}", handle.raw()),
                 )?;
                 mesh.vertex_occlusion = vertex_occlusion;
+                mesh.corners = crate::ground_marks::MeshCorners::of(payload);
                 let distance_field = payload
                     .distance_field
                     .as_ref()
@@ -1830,8 +1831,9 @@ impl Renderer {
                 .and_then(|descriptor| descriptor.shader.as_ref())
                 // A negative bound would shrink the culling box; it grows none.
                 .map_or(0.0, |shader| shader.displacement_bound.max(0.0));
-            // Soft ground lies over a heightfield, a rim over that.
-            let displacement = if crate::ground_marks::has_patches(features, false) {
+            // Soft ground lies over a heightfield, a rim over that, and a
+            // mark goes into a mesh.
+            let displacement = if crate::ground_marks::has_patches(features, false, mesh) {
                 let deepest = (self.tables.environment.ground_marks.as_ref())
                     .map_or(0.0, render_model::GroundMarksDescriptor::deepest);
                 displacement + deepest * 1.5
@@ -1870,10 +1872,13 @@ impl Renderer {
             // variant is never composed in a call (#10913), so its node
             // waits either way.
             let patches = PartClass {
-                features: class.features | Features::GROUND_PATCH,
+                features: crate::ground_marks::patch_features(
+                    class.features,
+                    self.tables.environment.ground_marks.as_ref(),
+                ),
                 ..class
             };
-            let patched = crate::ground_marks::has_patches(class.features, class.blend);
+            let patched = crate::ground_marks::has_patches(class.features, class.blend, mesh);
             let selected = part_levels.get(index).is_some() && self.tables.parts.selecting;
             let selected_class = PartClass {
                 features: class.features | Features::SCATTER_SELECTED,
@@ -2487,6 +2492,11 @@ impl Renderer {
         // Any material may be of ground that snow lies on.
         let snows = snow(before.as_ref()) != snow(after);
         let deeper_snow = deeper && snow(after);
+        // Marks in steps draw with shaders of their own.
+        let steps = |marks: Option<&render_model::GroundMarksDescriptor>| {
+            marks.is_some_and(|marks| marks.texels_per_metre > 0.0)
+        };
+        let steps = steps(before.as_ref()) != steps(after);
         let surface = |marks: Option<&render_model::GroundMarksDescriptor>, id: &str| {
             marks.and_then(|marks| marks.surfaces.get(id).copied())
         };
@@ -2495,7 +2505,11 @@ impl Renderer {
                 surface(before.as_ref(), &descriptor.id),
                 surface(after, &descriptor.id),
             );
-            snows || deeper_snow || was != is || deeper && is.is_some()
+            snows
+                || deeper_snow
+                || was != is
+                || (deeper || steps) && is.is_some()
+                || steps && snow(after)
         };
         let materials = &self.tables.materials;
         let mut changed = materials.current(|row| differs(&row.descriptor));

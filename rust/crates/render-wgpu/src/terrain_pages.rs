@@ -453,6 +453,7 @@ impl TerrainPages {
             revision: 0,
             terrain: Some(page),
             cubes: None,
+            corners: None,
         })
     }
 

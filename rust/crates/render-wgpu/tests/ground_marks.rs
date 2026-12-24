@@ -1,14 +1,19 @@
 //! Soft ground and the marks pressed into it (`ground_marks.rs`,
 //! `rusty::ground_marks`): a post on flat ground stands in the soft layer up
 //! to its depth, a pit pressed down to the ground shows the post's foot, and
-//! filled again it hides it; so it is in the weather's snow. Marks are shaded
-//! into voxel ground, and tread down what grows in them. Same harness as
+//! filled again it hides it; so it is in the weather's snow. A pit in a smooth
+//! voxel surface goes down from it, smooth or in steps. Marks are shaded into
+//! other voxel ground, and tread down what grows in them. Same harness as
 //! `tests/screenshots.rs`.
 
 mod support;
 mod terrain;
 
+use engine_spatial::{
+    MaterialVoxel, SurfaceMeshOptions, SurfaceMode, TerrainLayers, VoxelCollisionScene,
+};
 use render_model::*;
+use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
 use render_wgpu::RendererOptions;
 use support::*;
 use svc_ground_marks::{Grid, Ground, GroundMarks, Press, Shape};
@@ -246,6 +251,169 @@ fn soft_ground_stands_as_deep_as_it_lies_until_it_is_pressed() {
     }
 }
 
+/// The harness's ground as the top of smooth voxels, at height 0.
+fn voxel_floor(harness: &Harness) -> Vec<RenderDiff> {
+    let options = SurfaceMeshOptions {
+        terrain_layers: Some(TerrainLayers::new(vec![1], 1).unwrap()),
+        ..SurfaceMeshOptions::with_mode(SurfaceMode::DualContouring)
+    };
+    // Four chunks of them meet under the pit.
+    let voxels = (-12..12)
+        .flat_map(|x| (-12..12).flat_map(move |z| (-2..0).map(move |y| [x, y, z])))
+        .map(|address| MaterialVoxel {
+            state: 0,
+            address,
+            material_slot: 1,
+        });
+    let scene =
+        VoxelCollisionScene::from_material_voxels_with_mesh_options(1.0, 8, voxels, options)
+            .unwrap();
+    let mut material = ground_material(harness);
+    material.id = voxel_material_id(1);
+    let instance = VoxelProjectionInstance {
+        instance_id: "floor".to_owned(),
+        asset_id: "floor".to_owned(),
+        transform: Transform::IDENTITY,
+        scene: &scene,
+    };
+    let materials = [(1, material)].into();
+    (VoxelRenderProjector::new().project(&[instance], &materials))
+        .frame
+        .ops
+}
+
+fn ground_material(harness: &Harness) -> RenderMaterialDescriptor {
+    let ops = harness.world.snapshot().frame.ops;
+    let ground = ops.into_iter().find_map(|op| match op {
+        RenderDiff::DefineMaterial { material } if material.id == "material/ground" => {
+            Some(material)
+        }
+        _ => None,
+    });
+    ground.expect("the ground's material")
+}
+
+/// A post through smooth voxel ground, down to as deep as it is soft: a pit
+/// about it shows it whole, and level ground hides what of it is below.
+/// Beside the pit nothing changes, of the same triangles too.
+#[test]
+fn a_mark_goes_down_into_smooth_voxel_ground_smooth_and_in_steps() {
+    const NEAR: f32 = 0.06;
+    let mut harness = scene(Terrain::rings(|_, _| -20.0, 8, &[(8.0, 60.0)]), true);
+    let mut ops = voxel_floor(&harness);
+    ops.push(RenderDiff::Destroy {
+        handle: RenderHandle::new(20),
+    });
+    ops.push(instance(
+        20,
+        None,
+        "mesh/post",
+        transform([0.0, -DEPTH, 0.0], 0.0, [1.0, HIGH + DEPTH, 1.0]),
+    ));
+    harness.apply(ops);
+    let mut layers = [0; SOFT_LAYERS];
+    layers[0] = 1;
+    let soft = |texels_per_metre: f32| {
+        shown_marks(GroundMarksDescriptor {
+            surfaces: [(voxel_material_id(1), layers)].into(),
+            texels_per_metre,
+            ..Default::default()
+        })
+    };
+    harness.apply(vec![soft(0.0)]);
+    let level = shown(&mut harness);
+    assert!((level - HIGH).abs() < NEAR, "{level} m stand out of it");
+    let view = camera([0.0, f64::from(HIGH) + 0.2, 0.0], 0.0, 0.0);
+    let before = harness.render(&view).1;
+    let mut marks = pit();
+    harness.apply(tiles(&mut marks));
+    let mut triangles = Vec::new();
+    // The look changes while the marks stay.
+    for texels in [0.0, 32.0, 0.0] {
+        harness.apply(vec![soft(texels)]);
+        let pit = shown(&mut harness);
+        assert!(
+            (pit - HIGH - DEPTH).abs() < NEAR,
+            "{texels} steps a metre: {pit} m show in the pit"
+        );
+        let readout = harness.renderer.gpu_readout().ground_marks;
+        assert!(readout.patches > 0, "{readout:?}");
+        triangles.push(readout.triangles);
+        let after = harness.render(&view).1;
+        keep(&format!("voxel-pit-{texels}"), &after);
+        let beside = (0..HEIGHT)
+            .flat_map(|row| (0..WIDTH / 8).map(move |column| ((row * WIDTH + column) * 4) as usize))
+            .filter(|at| before[*at].abs_diff(after[*at]) > 2)
+            .count();
+        assert_eq!(beside, 0, "{texels} steps a metre");
+    }
+    assert!(triangles[1] * 10 < triangles[0], "{triangles:?}");
+    assert_eq!(triangles[0], triangles[2]);
+    marks.fill(1, 10.0);
+    while marks.settle(usize::MAX) {}
+    harness.apply(tiles(&mut marks));
+    let filled = shown(&mut harness);
+    assert!(
+        (filled - HIGH).abs() < NEAR,
+        "{filled} m show once it filled"
+    );
+    assert_eq!(harness.renderer.gpu_readout().ground_marks.patches, 0);
+}
+
+/// Holes a stride apart, so one after another falls into triangles that have
+/// one already: they look and cost as they do when all come at once.
+#[test]
+fn marks_that_come_one_by_one_go_as_deep_into_voxel_ground() {
+    let view = camera([0.0, 1.2, 0.0], 0.0, -40.0);
+    let pictures = [true, false].map(|one_by_one| {
+        let mut harness = scene(Terrain::rings(|_, _| -20.0, 8, &[(8.0, 60.0)]), true);
+        harness.apply(voxel_floor(&harness));
+        let mut layers = [0; SOFT_LAYERS];
+        layers[0] = 1;
+        harness.apply(vec![shown_marks(GroundMarksDescriptor {
+            surfaces: [(voxel_material_id(1), layers)].into(),
+            ..Default::default()
+        })]);
+        let level = harness.render(&view).1;
+        let mut marks = GroundMarks::new(Grid {
+            cell_size: CELL,
+            ..Default::default()
+        });
+        marks.set_ground(1, Ground::default());
+        for hole in 0..9 {
+            marks.press(&Press {
+                ground: 1,
+                shape: Shape::Box,
+                at: [
+                    f64::from(hole % 3 - 1) * 0.45,
+                    0.0,
+                    -1.0 - f64::from(hole / 3) * 0.45,
+                ],
+                from: None,
+                turn: [0.0, 0.0, 0.0, 1.0],
+                half: [0.05, 0.5, 0.05],
+                normal: [0.0, 1.0, 0.0],
+                sink: DEPTH,
+            });
+            if one_by_one {
+                harness.apply(tiles(&mut marks));
+                harness.render(&view);
+            }
+        }
+        harness.apply(tiles(&mut marks));
+        let after = harness.render(&view).1;
+        keep(&format!("voxel-holes-{one_by_one}"), &after);
+        assert_ne!(level, after);
+        (after, harness.renderer.gpu_readout().ground_marks.triangles)
+    });
+    let [(one_by_one, some), (at_once, all)] = &pictures;
+    let differ = (one_by_one.iter().zip(at_once))
+        .filter(|(a, b)| a.abs_diff(**b) > 8)
+        .count();
+    assert_eq!(differ, 0);
+    assert_eq!(some, all);
+}
+
 /// A floor of a voxel's surface in snow: a mark is shaded into it, and only
 /// where it is; a mesh with no voxels has none.
 #[test]
@@ -345,19 +513,7 @@ fn marks_stay_in_ground_that_fades() {
         }
         harness.apply(soft);
         let view = camera([0.0, 3.0, 0.0], 0.0, -60.0);
-        let ground = harness
-            .world
-            .snapshot()
-            .frame
-            .ops
-            .into_iter()
-            .find_map(|op| match op {
-                RenderDiff::DefineMaterial { material } if material.id == "material/ground" => {
-                    Some(material)
-                }
-                _ => None,
-            })
-            .expect("the ground's material");
+        let ground = ground_material(&harness);
         let mut marks = pit();
         let marked = tiles(&mut marks);
         let mut changed = [0.0; 2];

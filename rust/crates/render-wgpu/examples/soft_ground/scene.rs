@@ -1,8 +1,13 @@
 //! The field: snow, then a muddy lane, then a beach, one after another down
 //! −z, and the walkers drawn with a few round limbs. Metres, Y up.
 
+use engine_spatial::{
+    MaterialVoxel, SurfaceMeshOptions, SurfaceMode, TerrainLayers, VoxelCollisionScene,
+    VoxelDensityEdit, VoxelDensityEditService,
+};
 use glam::{Quat, Vec3};
 use render_model::*;
+use render_projection::{voxel_material_id, VoxelProjectionInstance, VoxelRenderProjector};
 
 use crate::support::{box_mesh, material, payload, static_mesh, Resources};
 use crate::terrain::{Layers, Terrain};
@@ -85,6 +90,14 @@ fn snowfall() -> f32 {
     SNOWFALL.get().copied().unwrap_or(0.0)
 }
 
+/// The steps a metre that marks, and what snow the weather laid, are drawn
+/// in; 0 is smooth.
+pub static TEXELS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+fn texels() -> f32 {
+    TEXELS.get().copied().unwrap_or(0.0)
+}
+
 /// The shares of snow, mud and sand that things sink into.
 pub fn softness(x: f32, z: f32) -> [f32; 3] {
     if snowfall() > 0.0 {
@@ -118,61 +131,112 @@ pub fn terrain(cell: f64) -> Terrain {
     )
 }
 
-/// The field as a mesh that a voxel surface would be, as high as its soft
-/// ground lies: 60 metres across, `cell` metres a quad.
-pub fn mesh_ground(cell: f32) -> Vec<RenderDiff> {
-    let side = (60.0 / cell) as u32;
-    let (mut positions, mut normals, mut uvs, mut indices, mut shares) =
-        (vec![], vec![], vec![], vec![], vec![]);
-    let lies = |x: f32, z: f32| {
-        let shares = softness(x, z);
-        height(x, z)
-            + (0..3)
-                .map(|layer| shares[layer] * SOFT[layer].depth)
-                .sum::<f32>()
+/// How far the voxel field goes each way over the ground, metres, and its
+/// middle down z.
+const FIELD: f32 = 48.0;
+const FIELD_Z: f32 = -8.0;
+/// Its voxels go this far down and up.
+const FIELD_DEEP: f32 = 8.0;
+/// The voxels' materials, one a layer.
+const SLOTS: [u16; 3] = [1, 2, 3];
+
+/// The field as a smooth voxel surface, as high as its soft ground lies:
+/// voxels of `cell` metres, `paint` its material.
+pub fn mesh_ground(cell: f32, paint: &RenderMaterialDescriptor) -> Vec<RenderDiff> {
+    let options = SurfaceMeshOptions {
+        terrain_layers: Some(TerrainLayers::new(SLOTS.to_vec(), 2).expect("three layers")),
+        ..SurfaceMeshOptions::with_mode(SurfaceMode::DualContouring)
     };
-    for row in 0..=side {
-        for column in 0..=side {
-            let (x, z) = (column as f32 * cell - 30.0, row as f32 * cell - 34.0);
-            positions.extend([x, lies(x, z), z]);
-            let slope = |dx: f32, dz: f32| (lies(x + dx, z + dz) - lies(x - dx, z - dz)) / 0.2;
-            let normal = Vec3::new(-slope(0.1, 0.0), 1.0, -slope(0.0, 0.1)).normalize();
-            normals.extend(normal.to_array());
-            uvs.extend([x, z]);
-            let mut weights = [0u8; LAYER_WEIGHTS_PER_VERTEX];
-            for (slot, share) in painted(x, z).into_iter().enumerate() {
-                weights[slot] = (share.clamp(0.0, 1.0) * 255.0).round() as u8;
-            }
-            shares.extend(weights);
-            if row < side && column < side {
-                let a = row * (side + 1) + column;
-                let below = a + side + 1;
-                indices.extend([a, below, a + 1, a + 1, below, below + 1]);
+    let across = (2.0 * FIELD / cell) as u32;
+    let down = (2.0 * FIELD_DEEP / cell) as u32;
+    let place = |at: u32, from: f32| from + (at as f32 + 0.5) * cell;
+    let (mut densities, mut materials) = (Vec::new(), Vec::new());
+    for z in 0..across {
+        for y in 0..down {
+            for x in 0..across {
+                let (x, z) = (place(x, -FIELD), place(z, FIELD_Z - FIELD));
+                let lies = height(x, z)
+                    + (softness(x, z).iter().zip(SOFT))
+                        .map(|(share, ground)| share * ground.depth)
+                        .sum::<f32>();
+                let density = (place(y, -FIELD_DEEP) - lies) / cell;
+                let shares = painted(x, z);
+                let most = (0..3).max_by(|a, b| shares[*a].total_cmp(&shares[*b]));
+                densities.push(density);
+                materials.push(if density < 0.0 {
+                    SLOTS[most.unwrap_or(0)]
+                } else {
+                    0
+                });
             }
         }
     }
-    let count = indices.len() as u32;
-    let mut mesh = payload(positions, normals, uvs, indices, &[(0, count)]);
-    mesh.layer_weights = Some(shares.into());
-    let place = Transform {
-        translation: [0.0; 3],
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        scale: [1.0; 3],
+    let mut field = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+        f64::from(cell),
+        32,
+        [MaterialVoxel {
+            state: 0,
+            address: [0; 3],
+            material_slot: SLOTS[0],
+        }],
+        options,
+    )
+    .expect("a voxel field");
+    let region = VoxelDensityEdit::Region {
+        min: [0; 3],
+        size: [across, down, across],
+        densities,
+        materials,
     };
-    vec![
-        static_mesh("mesh/ground", mesh, GROUND),
-        crate::support::instance(9_000, None, "mesh/ground", place),
-    ]
+    VoxelDensityEditService::apply(&mut field, &[region]).expect("the field's voxels");
+    let materials = SLOTS.map(|slot| {
+        let mut paint = RenderMaterialDescriptor {
+            id: voxel_material_id(slot),
+            ..paint.clone()
+        };
+        // A picture's width counts voxels here.
+        let layers = (paint.terrain_layers.iter_mut())
+            .flat_map(|layers| &mut layers.layers)
+            .map(|layer| &mut layer.voxel_surface);
+        for surface in paint.voxel_surface.iter_mut().chain(layers) {
+            if let VoxelSurfaceMappingDescriptor::Repeat {
+                tile_scale_cells, ..
+            } = &mut surface.mapping
+            {
+                *tile_scale_cells = tile_scale_cells.map(|wide| wide / cell);
+            }
+        }
+        (slot, paint)
+    });
+    let instance = VoxelProjectionInstance {
+        instance_id: "ground".to_owned(),
+        asset_id: "ground".to_owned(),
+        transform: Transform {
+            translation: [-FIELD, -FIELD_DEEP, FIELD_Z - FIELD],
+            ..Transform::IDENTITY
+        },
+        scene: &field,
+    };
+    let projected = VoxelRenderProjector::new().project(&[instance], &materials.into());
+    projected.frame.ops
 }
 
-const PICTURE: u32 = 512;
+/// How wide a ground's picture lies, metres, and the texels it has a side:
+/// as many as `--texels` says.
+fn picture_size() -> (f32, u32) {
+    match texels() {
+        0.0 => (2.6, 512),
+        texels => (2.0, (2.0 * texels).round() as u32),
+    }
+}
 
-/// A ground's picture, 512 texels round: `base` with grain and lumps.
+/// A ground's picture: `base` with grain and lumps.
 fn picture(base: [f32; 3], grain: f32, lumps: f32, ripples: f32, seed: u32) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity((PICTURE * PICTURE * 4) as usize);
-    for y in 0..PICTURE {
-        for x in 0..PICTURE {
-            let (u, v) = (x as f32 / PICTURE as f32, y as f32 / PICTURE as f32);
+    let side = picture_size().1;
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let (u, v) = (x as f32 / side as f32, y as f32 / side as f32);
             let at = |cells: i32, seed: u32| {
                 noise(u * cells as f32, v * cells as f32, cells, seed) - 0.5
             };
@@ -207,25 +271,30 @@ fn ground(resources: &mut Resources) -> Vec<RenderDiff> {
         ("mud", picture([0.125, 0.085, 0.052], 0.35, 0.75, 0.0, 51)),
         ("sand", picture([0.52, 0.41, 0.27], 0.22, 0.12, 0.05, 61)),
     ];
+    let (wide, side) = picture_size();
+    let filter = match texels() {
+        0.0 => TextureFilter::Linear,
+        _ => TextureFilter::NearestMipmapped,
+    };
     let mut ops = Vec::new();
     let mut surfaces = pictures.map(|(name, picture)| {
         let texture = resources.filtered_texture(
             &format!("texture/{name}"),
-            [PICTURE; 2],
+            [side; 2],
             &picture,
-            TextureFilter::Linear,
+            filter,
             TextureWrap::Repeat,
         );
         let surface = VoxelSurfaceDescriptor {
             schema_version: 1,
-            filter: TextureFilter::Linear,
+            filter,
             wrap: TextureWrap::Repeat,
             alpha_mode: VoxelSurfaceAlphaModeDescriptor::Opaque,
             mapping: VoxelSurfaceMappingDescriptor::Repeat {
                 texture: texture.id.clone(),
                 texture_version: texture.version,
                 texture_identity: texture.identity.clone().expect("an admitted texture"),
-                tile_scale_cells: [2.6, 2.6],
+                tile_scale_cells: [wide; 2],
                 tile_origin_cells: [0.0, 0.0],
             },
         };
@@ -263,7 +332,12 @@ pub fn soft_ground(cell_size: f64) -> RenderDiff {
         marks: Some(GroundMarksDescriptor {
             cell_size,
             grounds: SOFT.to_vec(),
-            surfaces: [(GROUND.to_owned(), layers)].into(),
+            // The voxels' materials are of all three layers too.
+            surfaces: (std::iter::once(GROUND.to_owned()))
+                .chain(SLOTS.map(voxel_material_id))
+                .map(|id| (id, layers))
+                .collect(),
+            texels_per_metre: texels(),
             snow: u8::from(snowed),
             ..Default::default()
         }),
@@ -623,7 +697,7 @@ pub fn dress(resources: &mut Resources, cell_size: Option<f64>) -> Vec<RenderDif
             snow: Some(SnowDescriptor {
                 amount: snowfall(),
                 color: [0.82, 0.86, 0.92],
-                texels_per_metre: 0.0,
+                texels_per_metre: texels(),
             }),
         }));
     }

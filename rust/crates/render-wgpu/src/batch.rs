@@ -270,15 +270,22 @@ pub(crate) fn view_list(
         } else {
             (state.class.features, by_material(state))
         };
-        entries.push(((false, pass.bucket()), features, order, id as PartId, pass));
+        // What is left out of the GPU's candidates comes after them, as
+        // blended parts do (`split_opaque`).
+        let rank = if pass.blends() {
+            2
+        } else {
+            u8::from(state.cut)
+        };
+        entries.push(((rank, pass.bucket()), features, order, id as PartId, pass));
     }
     group(parts, entries, base)
 }
 
-/// ((whether a caster goes after the depth writers of its list, sort bucket),
-/// features (opaque passes), order within the bucket, part, pass the part
-/// draws with)
-type Entry = ((bool, Pass), Features, u64, PartId, Pass);
+/// ((which come first: a caster list's depth writers, or a view's opaque
+/// parts that are whole, sort bucket), features (opaque passes), order within
+/// the bucket, part, pass the part draws with)
+type Entry = ((u8, Pass), Features, u64, PartId, Pass);
 
 /// Opaque order within a pipeline: by material, then by the buffer the mesh
 /// shares (`arena.rs`), so batches of one material bind nothing between them
@@ -340,14 +347,16 @@ pub(crate) fn order_volumes(
 /// The opaque parts a view layer may draw, grouped as `view_list` groups
 /// them but not culled: the GPU cull (`culling.rs`) tests each against the
 /// frustum. Rebuilt only when the parts regroup, the volumes among them in no
-/// order of the eye's (`order_volumes`). A scatter run is not a candidate: its copies draw from their own rows, so the CPU list keeps it
-/// (`cpu_list`).
+/// order of the eye's (`order_volumes`). A scatter run is not a candidate:
+/// its copies draw from their own rows, so the CPU list keeps it
+/// (`cpu_list`), and so it does a part cut by marks, which draws in runs.
 pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> DrawList {
     let mut entries: Vec<Entry> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
         if !state.shown
             || ViewLayer::of(state.layer) != layer
             || state.copies.is_some()
+            || state.cut
             || !parts.listed(id as PartId)
         {
             continue;
@@ -357,7 +366,7 @@ pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> D
             continue;
         }
         entries.push((
-            (false, pass),
+            (0, pass),
             state.class.features,
             by_material(state),
             id as PartId,
@@ -368,8 +377,8 @@ pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> D
 }
 
 /// What the CPU lists beside GPU-culled opaque candidates: the scatter runs
-/// a view pass sees, then its blended parts back to front from `eye`, whose
-/// order is the camera's.
+/// and the parts cut by marks that a view pass sees, then its blended parts
+/// back to front from `eye`, whose order is the camera's.
 pub(crate) fn cpu_list(
     parts: &Parts,
     layer: ViewLayer,
@@ -384,12 +393,13 @@ pub(crate) fn cpu_list(
         }
         let pass = Pass::of(state.class, state.mirrored);
         let bounds = parts.cull_bounds(id as PartId);
-        if !(pass.blends() || state.copies.is_some()) || !frustum.intersects(bounds) {
+        let own = pass.blends() || state.copies.is_some() || state.cut;
+        if !own || !frustum.intersects(bounds) {
             continue;
         }
         let center = (bounds.min + bounds.max) * 0.5;
         entries.push((
-            (false, pass.bucket()),
+            (0, pass.bucket()),
             Features::default(),
             farthest_first(center.distance_squared(eye)),
             id as PartId,
@@ -401,9 +411,9 @@ pub(crate) fn cpu_list(
 
 /// A view list split for occlusion culling (`occlusion.rs`): its opaque
 /// parts, which the GPU cull tests and draws (`culling.rs`), and what the
-/// CPU still draws: its scatter runs and blended parts. The opaque parts'
-/// ids lead the list's (their sort buckets come first, and scatter runs take
-/// none), so each keeps its place in the instance buffer.
+/// CPU still draws: its scatter runs, parts cut by marks and blended parts.
+/// The opaque parts' ids lead the list's (they sort first, and scatter runs
+/// take none), so each keeps its place in the instance buffer.
 pub(crate) fn split_opaque(parts: &Parts, list: DrawList) -> (DrawList, DrawList) {
     let mut opaque = DrawList::default();
     let mut rest = DrawList {
@@ -411,7 +421,8 @@ pub(crate) fn split_opaque(parts: &Parts, list: DrawList) -> (DrawList, DrawList
         ..DrawList::default()
     };
     for batch in list.batches {
-        if batch.pass.blends() || parts.state[batch.part as usize].copies.is_some() {
+        let state = &parts.state[batch.part as usize];
+        if batch.pass.blends() || state.copies.is_some() || state.cut {
             rest.batches.push(batch);
         } else {
             opaque.batches.push(batch);
@@ -546,7 +557,7 @@ fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum, near: bool) -> Ent
         by_material(state)
     };
     let last = !writes_depth(features);
-    ((last, pass), features, order, id, pass)
+    ((u8::from(last), pass), features, order, id, pass)
 }
 
 /// What a shadow layer draws of some casters: those its own view holds, and

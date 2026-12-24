@@ -10,11 +10,22 @@
 //
 // The tile's own quads of those cells fall to the ground under the soft
 // layer (`ground_patched`): what a crack a rounding wide would show.
+//
+// A mesh's marked triangles (without TERRAIN_PAGE; render-wgpu
+// `ground_marks/meshes.rs`) draw as patches too, each a triangle cut into as many a
+// side as its mesh's others. The mesh leaves them out, and its surface is the
+// soft ground's own, which marks go down from. A vertex that the next level
+// lacks eases onto the edge between its two neighbours there. It is lit where
+// the surface is: a light's map and a ray have the mesh with no marks.
 
-#import rusty::view::{frame, parts}
+#import rusty::view::{frame, parts, fade_toward_origin}
 #import rusty::types::Part
-#import rusty::terrain::{terrain_texel, terrain_color, terrain_weights, row_word, unpack_upward, morph_share, TerrainVertex, TERRAIN_FALLING, TERRAIN_WEIGHTS}
-#import rusty::ground_marks::{Soft, soft_layers, soft_whole, soft_snow, ground_lift, ground_at, ground_smooth, ground_held}
+#import rusty::terrain::terrain_texel
+#import rusty::ground_marks::{Soft, soft_layers, soft_whole, soft_snow, soft_facing, ground_at, ground_smooth, ground_held}
+#ifdef TERRAIN_PAGE
+#import rusty::terrain::{terrain_color, terrain_weights, row_word, unpack_upward, morph_share, TerrainVertex, TERRAIN_FALLING, TERRAIN_WEIGHTS}
+#import rusty::ground_marks::ground_lift
+#endif
 
 // The squares of the finest patch, a side, and the coarser ones after it
 // (`ground_marks.rs`).
@@ -27,6 +38,46 @@ const PATCH_FLATTENS: f32 = 0.75;
 // How far under the ground a patched cell's own quad lies, metres.
 const PATCH_UNDER: f32 = 0.02;
 
+struct PatchVertex {
+    part: u32,
+    // In the tile or the mesh, where it stands without its marks (a tile's
+    // without its soft ground too), and in the world with them.
+    position: vec3<f32>,
+    world: vec3<f32>,
+    // Where it is lit: in the world, a mesh's without its marks.
+    lit: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    color: vec4<f32>,
+    weights_a: vec4<f32>,
+    weights_b: vec4<f32>,
+    weights_c: vec4<f32>,
+    weights_d: vec4<f32>,
+    soft: Soft,
+};
+
+// How far a vertex `away` from the eye of a patch of `level` has slid.
+fn patch_slides(away: f32, level: u32) -> f32 {
+    let range = frame.ground_level.y / f32(1u << (PATCH_LEVELS - 1u - level));
+    return saturate((away - range * PATCH_SLIDES) / (range * (1.0 - PATCH_SLIDES)));
+}
+
+// How high the marks stand at `world`, `away` from the eye, as smooth as the
+// squares there are wide (`wide` near the eye, metres): by the distance
+// alone, so patches that meet read the same.
+// Marks in steps are met by the sight and not stood up
+// (`rusty::ground_marks::step_marks`).
+fn patch_marks(world: vec3<f32>, away: f32, wide: f32, soft: Soft) -> f32 {
+    if frame.ground_level.z > 0.0 {
+        return 0.0;
+    }
+    let share = away / frame.ground_level.y;
+    let square = wide * max(share * f32(1u << (PATCH_LEVELS - 1u)), 1.0);
+    let marks = ground_smooth(ground_at(world), log2(max(square * frame.ground_grid.z, 1.0)));
+    return ground_held(marks, soft).x * (1.0 - smoothstep(PATCH_FLATTENS, 0.97, share));
+}
+
+#ifdef TERRAIN_PAGE
 // How near the eye a cell of the page at `base` comes, by the box about its
 // corners before they morph.
 fn cell_distance(row: Part, base: u32, header: vec4<u32>, cell: vec2<u32>) -> f32 {
@@ -71,21 +122,6 @@ fn ground_patched(row: Part, index: u32) -> bool {
     return ((word >> (quad & 31u)) & 1u) != 0u
         && cell_distance(row, base, header, vec2<u32>(quad % cells, quad / cells)) < frame.ground_level.y;
 }
-
-struct PatchVertex {
-    part: u32,
-    // In the tile, where it stands without the soft ground, and in the world
-    // with it and its marks.
-    position: vec3<f32>,
-    world: vec3<f32>,
-    normal: vec3<f32>,
-    color: vec4<f32>,
-    weights_a: vec4<f32>,
-    weights_b: vec4<f32>,
-    weights_c: vec4<f32>,
-    weights_d: vec4<f32>,
-    soft: Soft,
-};
 
 // One corner of a cell as the tile's own quads draw it.
 struct PatchCorner {
@@ -167,8 +203,7 @@ fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
     // Where it stands before it slides says how far it does.
     var shares = corner_shares(falls, (own + vec2<f32>(grid) / f32(squares)) / splits);
     let worlds = mat4x3<f32>(a.world, b.world, c.world, d.world);
-    let range = frame.ground_level.y / f32(1u << (PATCH_LEVELS - 1u - level));
-    let slides = saturate((distance(worlds * shares, frame.camera.xyz) - range * PATCH_SLIDES) / (range * (1.0 - PATCH_SLIDES)));
+    let slides = patch_slides(distance(worlds * shares, frame.camera.xyz), level);
     let odd = select(vec2<u32>(0u), grid & vec2<u32>(1u), squares > 1u);
     let slid = vec2<f32>(grid) - vec2<f32>(odd) * slides;
     shares = corner_shares(falls, (own + slid / f32(squares)) / splits);
@@ -188,14 +223,9 @@ fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
     out.soft.look = mat4x4<f32>(a.soft.look, b.soft.look, c.soft.look, d.soft.look) * shares;
     out.soft.depth = mat4x4<f32>(a.soft.depth, b.soft.depth, c.soft.depth, d.soft.depth) * shares;
     out.world = worlds * shares;
-    // The marks, as smooth as the squares here are wide: by the distance
-    // alone, so patches that meet read the same.
-    let away = distance(out.world, frame.camera.xyz);
-    let farthest = frame.ground_level.y;
-    let wide = cell_wide(row, header) / splits / f32(whole)
-        * max(away / farthest * f32(1u << (PATCH_LEVELS - 1u)), 1.0);
-    let marks = ground_smooth(ground_at(out.world), log2(max(wide * frame.ground_grid.z, 1.0)));
-    out.world.y += ground_held(marks, out.soft).x * (1.0 - smoothstep(PATCH_FLATTENS, 0.97, away / farthest));
+    out.world.y += patch_marks(out.world, distance(out.world, frame.camera.xyz),
+        cell_wide(row, header) / splits / f32(whole), out.soft);
+    out.lit = out.world;
     return out;
 }
 
@@ -203,3 +233,118 @@ fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
 fn cell_wide(row: Part, header: vec4<u32>) -> f32 {
     return bitcast<f32>(header.y) * length(row.model[0].xyz);
 }
+#else
+// A corner of a mesh's patch (`ground_marks/meshes.rs`): its place and its normal,
+// its texture's place and its colour, and its sixteen layers' weights.
+const CORNER_TEXELS: u32 = 3u;
+// Its colour's numbers go up to this.
+const CORNER_BRIGHTEST: f32 = 4.0;
+
+struct MeshCorner {
+    position: vec3<f32>,
+    world: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    color: vec4<f32>,
+    weights: vec4<u32>,
+    soft: Soft,
+};
+
+fn mesh_corner(row: Part, at: u32, layered: bool) -> MeshCorner {
+    let place = terrain_texel(at);
+    let look = terrain_texel(at + 1u);
+    var out: MeshCorner;
+    out.position = bitcast<vec3<f32>>(place.xyz);
+    // An octahedron's face, unfolded.
+    let flat = unpack2x16snorm(place.w);
+    let up = 1.0 - abs(flat.x) - abs(flat.y);
+    let fold = saturate(-up);
+    out.normal = normalize(vec3<f32>(flat.x - sign(flat.x) * fold, up, flat.y - sign(flat.y) * fold));
+    out.uv = bitcast<vec2<f32>>(look.xy);
+    out.color = vec4<f32>(unpack2x16unorm(look.z), unpack2x16unorm(look.w)) * CORNER_BRIGHTEST;
+    out.world = fade_toward_origin(row, (row.model * vec4<f32>(out.position, 1.0)).xyz);
+    if layered {
+        out.weights = terrain_texel(at + 2u);
+        out.soft = soft_layers(out.weights, row.palette);
+    } else {
+        out.soft = soft_whole();
+    }
+    let rises = normalize(mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * out.normal).y;
+    out.soft = soft_snow(soft_facing(out.soft, rises), out.world, rises);
+    return out;
+}
+
+// Vertex `index` of the patch `instance` names, two to a texel: its part (20
+// bits), its level (3), as a power of two how many fewer than 64 its triangle
+// is cut into a side (3), and whether it has layers; then where its corners
+// are. The last three are the plain triangle under the deepest a mark goes:
+// what a crack a rounding wide between two patches shows.
+fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
+    let pair = terrain_texel(instance >> 1u);
+    let entry = select(pair.xy, pair.zw, (instance & 1u) != 0u);
+    let part = entry.x & 0xfffffu;
+    let row = parts[part];
+    let level = (entry.x >> 20u) & 7u;
+    let layered = (entry.x >> 26u) != 0u;
+    let a = mesh_corner(row, entry.y, layered);
+    let b = mesh_corner(row, entry.y + CORNER_TEXELS, layered);
+    let c = mesh_corner(row, entry.y + 2u * CORNER_TEXELS, layered);
+    let squares = max((PATCH_SQUARES >> ((entry.x >> 23u) & 7u)) >> level, 1u);
+    let side = squares + 1u;
+    let under = index >= side * side && frame.ground_level.z <= 0.0;
+    var grid = vec2<u32>(index % side, index / side);
+    if index >= side * side {
+        grid = vec2<u32>(0u);
+    }
+    if under {
+        grid = select(vec2<u32>(0u), vec2<u32>(squares), vec2<bool>(index == side * side + 1u, index == side * side + 2u));
+    }
+    let step = 1.0 / f32(squares);
+    let across = vec2<f32>(grid) * step;
+    let shares = vec3<f32>(1.0 - across.x - across.y, across);
+    let worlds = mat3x3<f32>(a.world, b.world, c.world);
+    var out: PatchVertex;
+    out.part = part;
+    out.position = mat3x3<f32>(a.position, b.position, c.position) * shares;
+    out.normal = mat3x3<f32>(a.normal, b.normal, c.normal) * shares;
+    out.uv = mat3x2<f32>(a.uv, b.uv, c.uv) * shares;
+    out.color = mat3x4<f32>(a.color, b.color, c.color) * shares;
+    if layered {
+        out.weights_a = mat3x4<f32>(unpack4x8unorm(a.weights.x), unpack4x8unorm(b.weights.x), unpack4x8unorm(c.weights.x)) * shares;
+        out.weights_b = mat3x4<f32>(unpack4x8unorm(a.weights.y), unpack4x8unorm(b.weights.y), unpack4x8unorm(c.weights.y)) * shares;
+        out.weights_c = mat3x4<f32>(unpack4x8unorm(a.weights.z), unpack4x8unorm(b.weights.z), unpack4x8unorm(c.weights.z)) * shares;
+        out.weights_d = mat3x4<f32>(unpack4x8unorm(a.weights.w), unpack4x8unorm(b.weights.w), unpack4x8unorm(c.weights.w)) * shares;
+    }
+    let looks = mat3x4<f32>(a.soft.look, b.soft.look, c.soft.look);
+    let depths = mat3x4<f32>(a.soft.depth, b.soft.depth, c.soft.depth);
+    out.soft = Soft(looks * shares, depths * shares);
+    out.world = worlds * shares;
+    out.lit = out.world;
+    if under {
+        out.world.y -= max(out.soft.depth.x - out.soft.depth.y, 0.0) + PATCH_UNDER;
+        return out;
+    }
+    let wide = 1.0 / f32(PATCH_SQUARES);
+    let away = distance(out.world, frame.camera.xyz);
+    var height = patch_marks(out.world, away, wide, out.soft);
+    let odd = grid & vec2<u32>(1u);
+    if any(odd != vec2<u32>(0u)) && squares > 1u {
+        let slides = patch_slides(away, level);
+        if slides > 0.0 {
+            // Its neighbours on the next level's edge, which runs across the
+            // triangle, down it, or from side to side.
+            let way = vec2<f32>(odd) * step * select(vec2<f32>(1.0), vec2<f32>(1.0, -1.0), odd.x == odd.y);
+            let turn = vec3<f32>(-way.x - way.y, way);
+            var ends = 0.0;
+            for (var end = -1.0; end < 2.0; end += 2.0) {
+                let there = shares + turn * end;
+                let world = worlds * there;
+                ends += patch_marks(world, distance(world, frame.camera.xyz), wide, Soft(looks * there, depths * there));
+            }
+            height = mix(height, ends * 0.5, slides);
+        }
+    }
+    out.world.y += height;
+    return out;
+}
+#endif

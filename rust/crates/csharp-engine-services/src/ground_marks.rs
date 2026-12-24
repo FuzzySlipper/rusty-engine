@@ -47,6 +47,7 @@ struct Marks {
     grounds: Vec<SoftGroundDescriptor>,
     surfaces: BTreeMap<String, [u8; SOFT_LAYERS]>,
     snow: u8,
+    texels_per_metre: f32,
 }
 
 impl Marks {
@@ -75,6 +76,7 @@ impl Marks {
             grounds: self.grounds.clone(),
             surfaces: self.surfaces.clone(),
             snow: self.snow,
+            texels_per_metre: self.texels_per_metre,
         }
     }
 }
@@ -213,6 +215,7 @@ impl RuntimeGroundMarksBridge {
             grounds: Vec::new(),
             surfaces: BTreeMap::new(),
             snow: 0,
+            texels_per_metre: 0.0,
         };
         if !(marks.origin.iter()).all(|value| value.is_finite())
             || !marks.store.grid().cell_size.is_finite()
@@ -318,6 +321,7 @@ impl RuntimeGroundMarksBridge {
         }
         let marks = self.live(request.marks)?;
         (marks.surfaces, marks.snow) = (surfaces, snow);
+        marks.texels_per_metre = request.texels_per_metre.max(0.0);
         Ok(())
     }
 

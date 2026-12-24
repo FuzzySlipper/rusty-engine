@@ -8,14 +8,17 @@
 //!     [--still S,S,...] [--marks yes|no] [--occlusion yes|no]
 //!     [--antialiasing msaa|temporal] [--as heightfield|mesh]
 //!     [--rays no|shadows|direct] [--time FRAMES] [--snowfall AMOUNT]
+//!     [--texels N]
 //! ```
 //!
 //! Shots: `follow` behind the man, `low` beside his way as he comes past,
 //! `cart` beside the horse's way, `above` over both. A shot is a film of
 //! `--seconds`, or a picture at each `--still`; with `--time` it is what the
 //! GPU takes for the view at the first `--still`, the walkers going on. As a
-//! `mesh`, the ground is one of a voxel surface's, whose marks are shaded.
+//! `mesh`, the ground is a smooth voxel surface, `--ground` metres a voxel.
 //! With a `--snowfall` the weather's snow is what lies on the field, 0 to 1.
+//! With `--texels` the ground's pictures are crisp pixels, that many a metre,
+//! and so are the marks.
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -96,6 +99,9 @@ fn arguments() -> Arguments {
             "--rays" => parsed.rays = value,
             "--snowfall" => {
                 let _ = scene::SNOWFALL.set(number() as f32);
+            }
+            "--texels" => {
+                let _ = scene::TEXELS.set(number() as f32);
             }
             "--time" => parsed.timed = number() as u32,
             "--occlusion" => parsed.occlusion = value == "yes",
@@ -325,7 +331,14 @@ fn main() {
     harness.target = OffscreenTarget::new(&harness.gpu, a.size[0], a.size[1], samples);
     let mut ops = scene::dress(&mut harness.resources, a.marks.then_some(a.cell));
     if a.mesh {
-        ops.extend(scene::mesh_ground(a.ground as f32));
+        let paint = ops.iter().find_map(|op| match op {
+            RenderDiff::DefineMaterial { material } if material.id == scene::GROUND => {
+                Some(material.clone())
+            }
+            _ => None,
+        });
+        let paint = paint.expect("the ground's material");
+        ops.extend(scene::mesh_ground(a.ground as f32, &paint));
     } else {
         ops.extend(scene::terrain(a.ground).settle([0.0, -4.0]));
     }

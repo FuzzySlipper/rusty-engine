@@ -313,6 +313,17 @@ impl Runs {
     }
 }
 
+/// What a pass draws a list for (`Renderer::draw_list_from`).
+#[derive(Clone, Copy, PartialEq)]
+enum Drawing {
+    /// A view, lit.
+    Lit,
+    /// A view's depth alone.
+    Depth,
+    /// A shadow map's, which has ground with no marks.
+    Casters,
+}
+
 /// What a draw list left bound in its pass: its pipeline, material and
 /// which of the mesh arena's buffers (`Renderer::draw_list_from`).
 #[derive(Clone, Copy, Default)]
@@ -840,7 +851,7 @@ impl Renderer {
             &self.gpu,
             &mut self.terrain_pages,
             &self.tables.environment,
-            &self.tables.parts,
+            &mut self.tables.parts,
         );
         if self.terrain_pages.grown() {
             self.rebind_frame();
@@ -2441,7 +2452,7 @@ impl Renderer {
                         &self.shadows.layer_bind_group,
                         &[ShadowMaps::layer_offset(slot)],
                     );
-                    self.draw_depth(pass, batches, |pass, features| {
+                    self.draw_casters(pass, batches, |pass, features| {
                         self.layouts.shadow.get(pass, features, faces)
                     })
                 };
@@ -2728,7 +2739,7 @@ impl Renderer {
                 last = None;
                 let (_, _, material, _) = self.drawn_part(draw.part);
                 let (draw_pass, features) =
-                    crate::ground_marks::patch_pass(&self.tables.parts, draw.part);
+                    (self.ground_marks).patch_pass(&self.tables.parts, draw.part);
                 let Some(pipeline) = pipeline(draw_pass, features) else {
                     continue;
                 };
@@ -2738,8 +2749,8 @@ impl Renderer {
                 encoded.pipeline_binds += 1;
                 last = Some(draw.part);
             }
-            let indices = crate::ground_marks::grid_range(draw.grid);
-            pass.draw_indexed(indices, 0, draw.first..draw.first + draw.count);
+            let (first, end) = draw.indices;
+            pass.draw_indexed(first..end, 0, draw.first..draw.first + draw.count);
             encoded.draws += 1;
             encoded.draw_calls += 1;
         }
@@ -2795,19 +2806,29 @@ impl Renderer {
         batches: &[batch::Batch],
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
     ) -> Encoded {
-        self.draw_list(pass, batches, false, pipeline, |_, _| {})
+        self.draw_list(pass, batches, Drawing::Lit, pipeline, |_, _| {})
     }
 
-    /// `draw_batches` for a depth-only pass (shadow casters, the pre-pass,
-    /// occluders), whose caster shaders read no material for parts with no
-    /// caster features: those keep whatever material is bound.
+    /// `draw_batches` for a view's depth-only pass (the pre-pass, occluders),
+    /// whose caster shaders read no material for parts with no caster
+    /// features: those keep whatever material is bound.
     fn draw_depth<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[batch::Batch],
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
     ) -> Encoded {
-        self.draw_list(pass, batches, true, pipeline, |_, _| {})
+        self.draw_list(pass, batches, Drawing::Depth, pipeline, |_, _| {})
+    }
+
+    /// `draw_depth` for a shadow map.
+    fn draw_casters<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[batch::Batch],
+        pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
+    ) -> Encoded {
+        self.draw_list(pass, batches, Drawing::Casters, pipeline, |_, _| {})
     }
 
     /// `draw_batches`, with `bind` called after each pipeline change to
@@ -2821,7 +2842,7 @@ impl Renderer {
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
         bound: &mut Bound<'a>,
     ) -> Encoded {
-        self.draw_list_from(pass, batches, false, pipeline, bind, bound)
+        self.draw_list_from(pass, batches, Drawing::Lit, pipeline, bind, bound)
     }
 
     /// Draw batches, binding only what changes between them: a batch whose
@@ -2834,14 +2855,14 @@ impl Renderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[batch::Batch],
-        depth_only: bool,
+        drawing: Drawing,
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
     ) -> Encoded {
         self.draw_list_from(
             pass,
             batches,
-            depth_only,
+            drawing,
             pipeline,
             bind,
             &mut Bound::default(),
@@ -2854,11 +2875,14 @@ impl Renderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[batch::Batch],
-        depth_only: bool,
+        drawing: Drawing,
         pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
         bound: &mut Bound<'a>,
     ) -> Encoded {
+        let depth_only = drawing != Drawing::Lit;
+        // The most arguments it draws with.
+        let most = batches.len() + self.ground_marks.cut_runs();
         let Bound {
             pipeline: mut current,
             material: mut material_bound,
@@ -2878,7 +2902,7 @@ impl Renderer {
             };
             kind = Some(((draw.pass, features), selected));
             if current.is_none_or(|current| current != selected) {
-                runs.end(self, pass, batches.len(), &mut encoded);
+                runs.end(self, pass, most, &mut encoded);
                 pass.set_pipeline(selected);
                 current = Some(selected);
                 if !depth_only {
@@ -2890,51 +2914,61 @@ impl Renderer {
             }
             let reads_material = !depth_only || features.caster() != Features::default();
             if material_bound.is_none_or(|bound| reads_material && bound != material) {
-                runs.end(self, pass, batches.len(), &mut encoded);
+                runs.end(self, pass, most, &mut encoded);
                 pass.set_bind_group(1, material, &[]);
                 material_bound = Some(material);
             }
             encoded.draws += 1;
-            if let Some(place) = self.tables.parts.state[draw.part as usize].place {
+            let state = &self.tables.parts.state[draw.part as usize];
+            // What the patches of its marked ground leave of it
+            // (`ground_marks/meshes.rs`).
+            let cut = (state.cut && drawing != Drawing::Casters)
+                .then(|| self.ground_marks.cut(draw.part))
+                .flatten();
+            let whole = part.first_index..part.first_index + part.index_count;
+            let ranges = cut.unwrap_or(std::slice::from_ref(&whole));
+            if let Some(place) = state.place {
                 if buffers_bound != Some(place.buffers()) {
-                    runs.end(self, pass, batches.len(), &mut encoded);
+                    runs.end(self, pass, most, &mut encoded);
                     mesh.bind_shared(pass);
                     buffers_bound = Some(place.buffers());
                 }
-                runs.add(wgpu::util::DrawIndexedIndirectArgs {
-                    index_count: part.index_count,
-                    instance_count: draw.instances,
-                    first_index: place.first_index + part.first_index,
-                    base_vertex: place.base_vertex as i32,
-                    first_instance: draw.first_instance,
-                });
-                if self.draw_args.is_none() {
-                    runs.end(self, pass, batches.len(), &mut encoded);
+                for range in ranges {
+                    runs.add(wgpu::util::DrawIndexedIndirectArgs {
+                        index_count: range.len() as u32,
+                        instance_count: draw.instances,
+                        first_index: place.first_index + range.start,
+                        base_vertex: place.base_vertex as i32,
+                        first_instance: draw.first_instance,
+                    });
+                    if self.draw_args.is_none() {
+                        runs.end(self, pass, most, &mut encoded);
+                    }
                 }
                 continue;
             }
-            runs.end(self, pass, batches.len(), &mut encoded);
+            runs.end(self, pass, most, &mut encoded);
             // A wireframe part draws its triangles' edges: two edge indices
             // per triangle index.
-            let (indices, range) = if part.wireframe {
+            let (indices, scale) = if part.wireframe {
                 let edges = mesh.edges.get().expect("a wireframe part's edges");
-                let (first, count) = (part.first_index * 2, part.index_count * 2);
-                (edges.slice(..), first..first + count)
+                (edges.slice(..), 2)
             } else {
-                let (first, count) = (part.first_index, part.index_count);
-                (mesh.indices.slice(), first..first + count)
+                (mesh.indices.slice(), 1)
             };
             mesh.bind_streams(pass);
             pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);
             buffers_bound = None;
-            pass.draw_indexed(
-                range,
-                0,
-                draw.first_instance..draw.first_instance + draw.instances,
-            );
-            encoded.draw_calls += 1;
+            for range in ranges {
+                pass.draw_indexed(
+                    range.start * scale..range.end * scale,
+                    0,
+                    draw.first_instance..draw.first_instance + draw.instances,
+                );
+            }
+            encoded.draw_calls += ranges.len() as u32;
         }
-        runs.end(self, pass, batches.len(), &mut encoded);
+        runs.end(self, pass, most, &mut encoded);
         runs.write(self);
         if marks != ReadsMarks::None {
             self.bind_marks(pass, &mut marks, ReadsMarks::None);

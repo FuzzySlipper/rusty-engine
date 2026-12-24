@@ -62,6 +62,10 @@ pub struct GroundMarksDescriptor {
     /// else lies there, as deep as the snow covers.
     #[serde(default)]
     pub snow: u8,
+    /// The marks are drawn in square steps of the world, this many a metre,
+    /// as crisp pixel textures are; 0 draws them smooth.
+    #[serde(default)]
+    pub texels_per_metre: f32,
 }
 
 impl Default for GroundMarksDescriptor {
@@ -74,6 +78,7 @@ impl Default for GroundMarksDescriptor {
             grounds: Vec::new(),
             surfaces: BTreeMap::new(),
             snow: 0,
+            texels_per_metre: 0.0,
         }
     }
 }

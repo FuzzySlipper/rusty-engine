@@ -37,9 +37,11 @@
 #import rusty::ground_marks::trodden
 #endif
 #ifdef SOFT_GROUND
-#import rusty::ground_marks::{Soft, marked, soft_layers, soft_whole, soft_snow, ground_lift}
-#ifdef TERRAIN_PAGE
-#import rusty::ground_patch::{ground_patched, patch_vertex, PATCH_UNDER}
+#import rusty::ground_marks::{Soft, marked, step_marks, stepped, soft_layers, soft_whole, soft_snow, soft_facing, ground_lift}
+#ifdef GROUND_PATCH
+#import rusty::ground_patch::patch_vertex
+#else ifdef TERRAIN_PAGE
+#import rusty::ground_patch::{ground_patched, PATCH_UNDER}
 #endif
 #endif
 #ifdef WIND
@@ -254,6 +256,8 @@ fn slot_uv(in: VsOut, uv_set: u32) -> vec2<f32> {
 fn vs_world(
 #ifdef TERRAIN_PAGE
     @builtin(vertex_index) vertex_index: u32,
+#else ifdef GROUND_PATCH
+    @builtin(vertex_index) vertex_index: u32,
 #else ifdef CUBE_FACES
     @builtin(vertex_index) vertex_index: u32,
 #else
@@ -317,7 +321,7 @@ fn vs_world(
 #ifdef GROUND_PATCH
     let mesh_position = fine.position;
     let mesh_normal = fine.normal;
-    let uv = vec2<f32>(0.0);
+    let uv = fine.uv;
     let color = fine.color;
 #ifdef LAYER_WEIGHTS
     let layer_weights_0 = fine.weights_a;
@@ -427,8 +431,9 @@ fn vs_world(
 #else
     let own_soft = soft_whole();
 #endif
-    let soft = soft_snow(own_soft, world, normalize(world_normal).y);
+    let rises = normalize(world_normal).y;
 #ifdef TERRAIN_PAGE
+    let soft = soft_snow(own_soft, world, rises);
     // The soft ground lies over the ground; where patches draw it, this quad
     // lies under both.
     if ground_patched(row, vertex_index) {
@@ -436,6 +441,8 @@ fn vs_world(
     } else {
         world.y += ground_lift(soft.depth.x, world);
     }
+#else
+    let soft = soft_snow(soft_facing(own_soft, rises), world, rises);
 #endif
 #endif
 #endif
@@ -530,7 +537,11 @@ fn vs_world(
 #endif
     out.previous = previous_pixel(previous);
 #endif
+#ifdef GROUND_PATCH
+    out.world_position = fine.lit;
+#else
     out.world_position = world;
+#endif
     out.normal = world_normal;
 #ifdef IMPOSTOR
     out.uv = uv;
@@ -1356,7 +1367,33 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #ifdef BILLBOARD
     let in = billboard_row(drawn);
 #else
+#ifdef SOFT_GROUND
+    // What a pixel meets of marks in steps lies under another place of the
+    // surface, which is what it has the textures and the light of.
+    let across_world = dpdx(drawn.world_position);
+    let down_world = dpdy(drawn.world_position);
+    let across_uv = dpdx(drawn.uv);
+    let down_uv = dpdy(drawn.uv);
+#ifdef TRIPLANAR
+    let across_texture = dpdx(drawn.texture_position);
+    let down_texture = dpdy(drawn.texture_position);
+#endif
+    step_marks(drawn.world_position, normalize(drawn.normal), Soft(drawn.soft_look, drawn.soft_depth),
+        across_world.xz, down_world.xz);
+    var in = drawn;
+    if any(stepped.slide != vec2<f32>(0.0)) {
+        in.world_position += mat2x3<f32>(across_world, down_world) * stepped.slide;
+        in.uv += mat2x2<f32>(across_uv, down_uv) * stepped.slide;
+#ifdef TRIPLANAR
+        in.texture_position += mat2x3<f32>(across_texture, down_texture) * stepped.slide;
+#endif
+    }
+#ifdef GROUND_STEPS
+    steps_depth = depth_written(projected(stepped.met));
+#endif
+#else
     let in = drawn;
+#endif
 #endif
 #ifdef RAY_SHADOWS
     // Where the sun's traced shadow is read from (`rusty::ray`).
@@ -1375,7 +1412,7 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #ifdef SOFT_GROUND
     // How far apart the pixels about this one are over the ground: between
     // the two ways across the screen, which a low view sets far apart.
-    let ground_wide = sqrt(length(dpdx(in.world_position.xz)) * length(dpdy(in.world_position.xz)));
+    let ground_wide = sqrt(length(across_world.xz) * length(down_world.xz));
 #endif
 #ifdef SCREEN_REFLECTION
     let turned = cross(dpdx(in.world_position), dpdy(in.world_position));
@@ -1561,10 +1598,17 @@ struct OpaqueOut {
     // ground and what stands around it as the mesh does.
     @builtin(frag_depth) depth: f32,
 #endif
+#ifdef GROUND_STEPS
+    // Of the step it meets, which hides what stands in the mark.
+    @builtin(frag_depth) depth: f32,
+#endif
 };
 
 #ifdef IMPOSTOR_DEPTH
 var<private> card_depth: f32;
+#endif
+#ifdef GROUND_STEPS
+var<private> steps_depth: f32;
 #endif
 
 #ifdef GUIDES
@@ -1609,6 +1653,9 @@ fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
 #else
     out.mask = 0xffffffffu;
 #endif
+#endif
+#ifdef GROUND_STEPS
+    out.depth = steps_depth;
 #endif
 #ifdef MOTION
     out.motion = surface_motion_output(in.clip, in.previous);

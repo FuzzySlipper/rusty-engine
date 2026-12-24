@@ -147,8 +147,8 @@ struct Frame {
     // (0: one level).
     ground_grid: vec4<f32>,
     // x: the lowest level's height; y: how near the eye marked ground is
-    // drawn as finer patches, metres; zw: from where the soft ground's depth
-    // eases out, and where it is gone.
+    // drawn as finer patches, metres; z: the texels per metre its marks are
+    // drawn in steps of (0: smooth).
     ground_level: vec4<f32>,
 };
 
