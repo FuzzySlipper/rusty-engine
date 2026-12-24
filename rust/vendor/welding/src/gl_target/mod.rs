@@ -16,12 +16,12 @@
 //! - **Windows:** D3D11 textures with NT shared handles on ANGLE's device,
 //!   the adapter of the host's Vulkan device, bound as GLES textures. Each
 //!   export is a new handle in a [`NativeFrame::Dx12SharedTexture`]; the
-//!   host imports the front buffer again after every finish, which acquires
+//!   host imports the front buffer again whenever it changes, which acquires
 //!   it from the external queue.
 //!
-//! The renderer draws into the back buffer ([`GlSharedTarget::bind_back`]);
-//! [`GlSharedTarget::finish`] waits for GL to finish it and makes it the
-//! front buffer. The host imports each buffer once per
+//! The renderer draws into the back buffer ([`GlSharedTarget::bind_back`]) and
+//! hands it to the GPU ([`GlSharedTarget::flush`]); once GL has finished it,
+//! [`GlSharedTarget::finished`] makes it the front buffer. The host imports each buffer once per
 //! [`GlSharedTarget::generation`] and samples the front one. It must not let
 //! the renderer draw into a buffer the host's GPU work may still read: GL
 //! rows run bottom-up, so the host flips rows when it samples.
@@ -35,16 +35,19 @@ mod windows;
 #[cfg(windows)]
 use self::windows as platform;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dpi::PhysicalSize;
 
 use crate::native_frame::{HostWgpuContext, NativeFrame};
 
-/// The number of colour buffers in the ring: the renderer draws into one
-/// while the host samples the other.
-pub const GL_TARGET_BUFFERS: usize = 2;
+/// The number of colour buffers in the ring: the host samples one, its frames
+/// still queued on the GPU may read another, and the renderer draws into the
+/// third.
+pub const GL_TARGET_BUFFERS: usize = 3;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -60,6 +63,8 @@ impl GlTargetError {
 /// made it, which is the thread that renders with it.
 pub struct GlSharedTarget {
     inner: platform::Target,
+    /// Signals when GL has finished the back buffer handed to it.
+    drawing: Cell<Option<gleam::gl::GLsync>>,
 }
 
 impl GlSharedTarget {
@@ -72,6 +77,7 @@ impl GlSharedTarget {
     ) -> Result<Self, GlTargetError> {
         Ok(Self {
             inner: platform::Target::new(host, adapter, clamp(size))?,
+            drawing: Cell::new(None),
         })
     }
 
@@ -102,7 +108,11 @@ impl GlSharedTarget {
     /// [`GlSharedTarget::generation`]. Buffers the host already imported
     /// stay valid for it until it drops them.
     pub fn resize(&self, size: PhysicalSize<u32>) -> Result<(), GlTargetError> {
-        self.inner.resize(clamp(size))
+        self.inner.resize(clamp(size))?;
+        if let Some(drawing) = self.drawing.take() {
+            self.gleam().delete_sync(drawing);
+        }
+        Ok(())
     }
 
     /// Changes whenever the buffers are replaced, so the host imports them
@@ -126,10 +136,37 @@ impl GlSharedTarget {
         self.inner.front()
     }
 
-    /// Wait for GL to finish drawing the back buffer, then make it the front
-    /// buffer and the next one the back.
-    pub fn finish(&self) {
-        self.inner.finish();
+    /// Hand the drawn back buffer to the GPU, without waiting for it. Nothing
+    /// more is drawn until [`GlSharedTarget::finished`].
+    pub fn flush(&self) {
+        let gl = self.gleam();
+        let drawing = gl.fence_sync(gleam::gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        self.drawing.set(Some(drawing));
+    }
+
+    /// Whether a flushed back buffer is not the front one yet.
+    pub fn drawing(&self) -> bool {
+        self.drawing.get().is_some()
+    }
+
+    /// Once GL has finished the flushed back buffer, make it the front buffer
+    /// and the next one the back. Waits for it `at_most` this long, and
+    /// answers whether the front buffer changed.
+    pub fn finished(&self, at_most: Duration) -> bool {
+        let Some(drawing) = self.drawing.get() else {
+            return false;
+        };
+        let gl = self.gleam();
+        if gl.client_wait_sync(drawing, 0, at_most.as_nanos() as u64)
+            == gleam::gl::TIMEOUT_EXPIRED
+        {
+            return false;
+        }
+        gl.delete_sync(drawing);
+        self.drawing.set(None);
+        self.inner.turn();
+        true
     }
 
     /// Buffer `index` of this generation, for the host to import. Each call

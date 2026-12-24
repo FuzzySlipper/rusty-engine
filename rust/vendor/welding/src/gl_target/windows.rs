@@ -209,8 +209,8 @@ impl Target {
         self.front.get()
     }
 
-    pub(super) fn finish(&self) {
-        self.gleam.finish();
+    /// Make the back buffer the front one, and the next one the back.
+    pub(super) fn turn(&self) {
         let back = self.back.get();
         self.front.set(Some(back));
         self.back.set((back + 1) % GL_TARGET_BUFFERS);

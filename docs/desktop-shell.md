@@ -299,10 +299,13 @@ release's manifest. `engine.renderer`'s `window.ui` and the host's closing
 renderer it draws with).
 
 - **Servo** (0.7) runs in the host process, on the window's thread, and
-  draws with GL into two shared colour buffers. Servo paints when it has a
+  draws with GL into three shared colour buffers. Servo paints when it has a
   new frame and the window composites the last finished buffer; it never
-  paints into the buffer the GPU may still be reading. Servo wakes the
-  window's event loop when it has work, so an idle page runs nothing.
+  paints into a buffer the GPU may still be reading. A frame does not wait
+  for the GPU: a repaint it has not finished within 2 ms shows in a later
+  frame, so on a GPU the scene keeps busy the page updates a little less
+  often and the scene's frames stay even. Servo wakes the window's event loop
+  when it has work, so an idle page runs nothing.
   - On Linux the buffers are linear GBM buffers on the render node of the
     GPU the window uses, imported once each as DMA-BUFs.
   - On Windows Servo draws with ANGLE (GLES over D3D11) on the window's GPU,

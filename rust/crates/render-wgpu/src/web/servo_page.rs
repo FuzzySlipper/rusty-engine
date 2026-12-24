@@ -404,7 +404,7 @@ impl RenderingContext for SharedContext {
     }
 
     fn present(&self) {
-        self.target.finish();
+        self.target.flush();
     }
 
     fn make_current(&self) -> Result<(), surfman::Error> {
@@ -584,9 +584,8 @@ impl ServoPage {
         self.delegate.frame_ready.get()
     }
 
-    /// Paint Servo's newest frame into the back buffer and finish it, making
-    /// it the front buffer. The caller has made sure the host no longer reads
-    /// the back buffer.
+    /// Paint Servo's newest frame into the back buffer and hand it to the GPU.
+    /// The caller has made sure the host no longer reads the back buffer.
     pub(super) fn paint(&self) {
         self.delegate.frame_ready.set(false);
         self.webview.paint();

@@ -75,6 +75,9 @@ native interop rather than in the Engine's unsafe-free crates.
   buffers bound as GL textures through `EGL_EXT_image_dma_buf_import`. Each
   buffer exports as `NativeFrame::DmaBufImage` for `WgpuTextureImporter`.
   libgbm is loaded at run time (`libloading` 0.8, renamed `gbm-loader`).
+  A drawn buffer is handed to the GPU with a fence (`flush`) and becomes the
+  front one when the fence has signalled (`finished`), so the window's thread
+  never sits in `glFinish` behind the scene's queued frames (#12329).
 - `Cargo.toml`: the `gl-target` feature and its optional `gleam`, `glow` and
   `khronos-egl` (dynamic) dependencies.
 

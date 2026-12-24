@@ -24,7 +24,7 @@
 mod servo_page;
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(feature = "web-overlay")]
 use std::path::Path;
@@ -299,6 +299,12 @@ enum Producer {
     Servo(servo_page::ServoPage),
 }
 
+/// How long a frame waits for the GPU to finish the repaint it just started:
+/// enough for a GPU with room to show it in the same frame, and little of a
+/// frame when the scene has the GPU busy.
+#[cfg(feature = "servo-overlay")]
+const PAGE_WAIT: Duration = Duration::from_millis(2);
+
 /// One page drawn into a texture of the window's size.
 pub struct WebOverlay {
     producer: Producer,
@@ -314,6 +320,9 @@ pub struct WebOverlay {
     /// The Servo buffers' generation `pages` holds.
     #[cfg_attr(not(feature = "servo-overlay"), allow(dead_code))]
     imported_generation: u64,
+    /// This thread's time on the repaint under way.
+    #[cfg_attr(not(feature = "servo-overlay"), allow(dead_code))]
+    repaint_cost: Duration,
     popup: Option<Popup>,
     /// The view's size in physical pixels.
     size: (u32, u32),
@@ -412,6 +421,7 @@ impl WebOverlay {
             shown: None,
             drawn_by: Vec::new(),
             imported_generation: 0,
+            repaint_cost: Duration::ZERO,
             popup: None,
             size: (width, height),
             layout,
@@ -726,28 +736,44 @@ impl WebOverlay {
         }
     }
 
-    /// Paint Servo's newest frame, if it has one, into the buffer the GPU no
-    /// longer reads, and import the buffers when Servo replaced them.
+    /// Paint Servo's newest frame, if it has one, into a buffer the GPU no
+    /// longer reads, show the last one the GPU finished, and import the
+    /// buffers when Servo replaced them.
+    ///
+    /// The window's thread runs this with an image in hand, so it does not
+    /// wait for the GPU, which may have whole frames of the scene queued
+    /// before the page: a repaint it cannot start or finish now is shown by a
+    /// later frame, and the last one stays (#12329).
     #[cfg(feature = "servo-overlay")]
     #[allow(irrefutable_let_patterns)]
     fn import_servo(&mut self) {
         let Producer::Servo(page) = &self.producer else {
             return;
         };
-        let painted = page.frame_ready();
         let started = Instant::now();
-        if painted {
-            let back = page.target().back();
-            if let Some(drawn) = self.drawn_by.get_mut(back).and_then(Option::take) {
-                let _ = self.host.device.poll(wgpu::PollType::Wait {
-                    submission_index: Some(drawn),
-                    timeout: None,
-                });
-            }
-            page.paint();
-        }
         let target = page.target();
-        if target.generation() != self.imported_generation {
+        let mut turned = target.finished(Duration::ZERO);
+        if page.frame_ready() && !target.drawing() {
+            // New buffers, after a resize, were never drawn.
+            let drawn = (target.generation() == self.imported_generation)
+                .then(|| self.drawn_by.get(target.back()).cloned().flatten())
+                .flatten();
+            let free = drawn.is_none_or(|drawn| {
+                self.host
+                    .device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: Some(drawn),
+                        timeout: Some(Duration::ZERO),
+                    })
+                    .is_ok()
+            });
+            if free {
+                page.paint();
+                turned |= target.finished(PAGE_WAIT);
+            }
+        }
+        // After a resize the old page stays until the new buffers hold one.
+        if target.generation() != self.imported_generation && target.front().is_some() {
             let mut pages = Vec::with_capacity(welding::GL_TARGET_BUFFERS);
             for index in 0..welding::GL_TARGET_BUFFERS {
                 let imported = target
@@ -772,7 +798,7 @@ impl WebOverlay {
             self.pages = pages;
             self.drawn_by = vec![None; welding::GL_TARGET_BUFFERS];
             self.last_error = None;
-        } else if cfg!(windows) && painted {
+        } else if cfg!(windows) && turned {
             // A D3D11 texture import acquires it from the external queue, so
             // each finished frame is imported again (about 0.15 ms).
             if let Some(front) = target.front() {
@@ -792,11 +818,13 @@ impl WebOverlay {
                 }
             }
         }
-        if painted {
+        self.repaint_cost += started.elapsed();
+        if turned {
             self.stats.imports += 1;
-            self.stats.last_import_ms = started.elapsed().as_secs_f64() * 1e3;
+            self.stats.last_import_ms = self.repaint_cost.as_secs_f64() * 1e3;
+            self.repaint_cost = Duration::ZERO;
         }
-        self.shown = target.front();
+        self.shown = target.front().or(self.shown);
     }
 
     #[cfg_attr(not(feature = "web-overlay"), allow(dead_code))]
