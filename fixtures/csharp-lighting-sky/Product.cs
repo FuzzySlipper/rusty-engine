@@ -24,6 +24,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private static readonly Vector3 FogAlbedo = new(.9f,.9f,.92f), FogGlow = new(1,.4f,1.2f), FogDrift = new(.6f,.1f,.3f);
     private const float FogReach = 80, FogEdge = .4f, FogNoiseCell = 1.5f, FogNoiseStrength = .6f;
     private static readonly Vector2 StormDrift = new(8,0);
+    private const float StormCover = .95f, StormDark = .5f;
+    private static readonly Vector3 StormGlow = new(.55f,.75f,1);
     private const float SkyAmbientIntensity = .3f;
     private const float TorchIntensity = 35, TorchRange = 12, Horizon = 64;
     private static readonly Vector3 TorchPosition = new(3.5f,2.5f,3.5f);
@@ -660,7 +662,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine.CameraView.UpdateCamera(new(camera,Camera(CloudsEye,CloudsTarget)));
         return Inspect();
     }
-    // A towering layer 2 km thick whose volumetric rims rise at the given edge sharpness (0: the default, 3) and erode by the given detail (0: none); lighting.clouds.volumetric low or high draws them.
+    // A towering layer 2 km thick whose volumetric rims rise at the given edge sharpness (0: the default, 3) and erode by the given detail (0: the default, 0.55); lighting.clouds.volumetric low or high draws them.
     [DebugCommand("lighting.clouds.edges")]
     public string CloudEdges(float coverage,float edgeSharpness,float detailErosion)
     {
@@ -891,6 +893,22 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         CloudKind shape = kind switch { "stratus" => CloudKind.Stratus, "cumulonimbus" => CloudKind.Cumulonimbus, _ => CloudKind.Cumulus };
         engine.CameraView.SetCloudRegion(new((uint)id,new(x,z),Math.Max(radius,1),Math.Clamp(coverage,0,1),Math.Clamp(darkness,0,1),StormDrift,shape,Math.Max(thickness,0)));
+        return Inspect();
+    }
+    // One tall storm of its own shape over (x, z), radius and thickness metres, raining 0..1 to the ground, holding a cold light of the given strength within it (0: none).
+    [DebugCommand("lighting.clouds.storm")]
+    public string Storm(long id, float x, float z, float radius, float thickness, float rain, float glow)
+    {
+        engine.CameraView.SetCloudRegion(new CloudRegionRequest((uint)id,new(x,z),Math.Max(radius,1),StormCover,StormDark,StormDrift,CloudKind.Cumulonimbus,Math.Max(thickness,0))
+            { Rain = Math.Clamp(rain,0,1), Glow = StormGlow*Math.Max(glow,0) });
+        return Inspect();
+    }
+    // Small fair-weather clouds under high streaks of ice that cover the given share of the sky.
+    [DebugCommand("lighting.clouds.wisps")]
+    public string Wisps(float coverage,float wisps)
+    {
+        engine.CameraView.SetClouds(new CloudsRequest(Math.Clamp(coverage,0,1),CloudDrift,CloudAltitude,CloudScale,CloudTint) { Wisps = Math.Clamp(wisps,0,1) });
+        engine.CameraView.UpdateCamera(new(camera,Camera(CloudsEye,CloudsTarget)));
         return Inspect();
     }
     [DebugCommand("lighting.clouds.region.remove")]

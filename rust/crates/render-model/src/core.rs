@@ -551,11 +551,45 @@ pub struct CloudRegionDescriptor {
     /// thin overcast at the same base.
     #[serde(default)]
     pub thickness: f32,
+    /// How hard it rains under its volumetric clouds (0 to 1): curtains of
+    /// rain down to the ground, seen from far off.
+    #[serde(default)]
+    pub rain: f32,
+    /// The light a storm (`CloudKind::Cumulonimbus`) holds within its
+    /// volumetric clouds, linear (black: none), such as lightning's flicker.
+    #[serde(default)]
+    pub glow: [f32; 3],
+    /// The presentation second it stood at `center`, which it drifts from.
+    #[serde(default)]
+    pub since: f64,
+}
+
+impl Default for CloudRegionDescriptor {
+    /// Cumulus as thick as the layer, with neither cover nor rain.
+    fn default() -> Self {
+        Self {
+            center: [0.0; 2],
+            radius: 1_000.0,
+            coverage: 0.0,
+            darkness: 0.0,
+            drift: [0.0; 2],
+            kind: CloudKind::Cumulus,
+            thickness: 0.0,
+            rain: 0.0,
+            glow: [0.0; 3],
+            since: 0.0,
+        }
+    }
 }
 
 impl CloudRegionDescriptor {
     /// The most cloud regions drawn, the lowest ids first.
     pub const MAX_REGIONS: usize = 32;
+
+    /// Where its centre stands at presentation second `time` (world x, z).
+    pub fn center_at(&self, time: f64) -> [f64; 2] {
+        drifted(self.center.map(f64::from), self.drift, time - self.since)
+    }
 
     /// Refuses a value that is not finite and a radius of 0 (its fade is
     /// 0/0 at the centre): the cloud and volumetric fog histories keep what
@@ -564,7 +598,15 @@ impl CloudRegionDescriptor {
     pub fn check(&self) -> EnvironmentCheck {
         if !finite(&self.center)
             || !finite(&self.drift)
-            || !finite(&[self.radius, self.coverage, self.darkness, self.thickness])
+            || !finite(&self.glow)
+            || !self.since.is_finite()
+            || !finite(&[
+                self.radius,
+                self.coverage,
+                self.darkness,
+                self.thickness,
+                self.rain,
+            ])
             || self.radius == 0.0
         {
             return Err("a cloud region's values must be finite and its radius other than 0");
@@ -1114,20 +1156,65 @@ pub struct CloudsDescriptor {
     /// and between clear and full cover; 0 leaves them smooth.
     #[serde(default)]
     pub shade_steps: u32,
-    /// How sharply the volumetric clouds' density rises from their rims:
-    /// the gain on the noise above the coverage's threshold (`clouds.wgsl`
-    /// `cloud_density`); 0 takes the default, 3. Higher draws crisper rims,
-    /// lower softer ones.
+    /// How sharply the volumetric clouds' density rises from their rims
+    /// (`cloudscape.wgsl` `filled`); 0 takes the default, 3. Higher draws
+    /// crisper rims, lower softer ones.
     #[serde(default)]
     pub edge_sharpness: f32,
-    /// How much a finer noise octave eats into the volumetric clouds' thin
-    /// rims as the view sees them (0 none; about 1 strong); their dense
-    /// cores keep their shape.
+    /// How much finer billows wear the volumetric clouds' rims as the view
+    /// sees them (about 1 is strong); their dense cores keep their shape.
+    /// 0 takes the default, 0.55.
     #[serde(default)]
     pub detail_erosion: f32,
+    /// How much of the sky high wisps of ice cover (0 none to 1), far above
+    /// the volumetric clouds, where they hold a sunset longest.
+    #[serde(default)]
+    pub wisps: f32,
+    /// How far over the ground (world x, z, metres) its clouds had drifted
+    /// at presentation second `since`: a changed `drift` turns them from
+    /// where they are.
+    #[serde(default)]
+    pub drifted: [f64; 2],
+    #[serde(default)]
+    pub since: f64,
+}
+
+/// Where what stood at `from` is after `seconds` at `drift` metres a second.
+fn drifted(from: [f64; 2], drift: [f32; 2], seconds: f64) -> [f64; 2] {
+    [0, 1].map(|axis| from[axis] + f64::from(drift[axis]) * seconds)
+}
+
+impl Default for CloudsDescriptor {
+    /// White cumulus 600 m across, 1500 m up, that cover none of the sky and
+    /// hold still: what cloud regions under no layer take their shape from.
+    fn default() -> Self {
+        Self {
+            coverage: 0.0,
+            drift: [0.0; 2],
+            altitude: 1500.0,
+            scale: 600.0,
+            color: [1.0; 3],
+            thickness: 0.0,
+            kind: CloudKind::Cumulus,
+            twilight_degrees: 0.0,
+            pixel_metres: 0.0,
+            shade_steps: 0,
+            edge_sharpness: 0.0,
+            detail_erosion: 0.0,
+            wisps: 0.0,
+            drifted: [0.0; 2],
+            since: 0.0,
+        }
+    }
 }
 
 impl CloudsDescriptor {
+    /// How far its clouds have drifted over the ground by presentation
+    /// second `time` (world x, z, metres).
+    pub fn drifted_at(&self, time: f64) -> [f64; 2] {
+        drifted(self.drifted, self.drift, time - self.since)
+    }
+
     /// Refuses a value that is not finite and a scale of 0 (the noise
     /// divides by it): the cloud and volumetric fog histories and the sky's
     /// light capture keep what the clouds give. An altitude at or below 0, a
@@ -1137,6 +1224,7 @@ impl CloudsDescriptor {
     pub fn check(&self) -> EnvironmentCheck {
         if !finite(&self.drift)
             || !finite(&self.color)
+            || !(self.since.is_finite() && self.drifted.iter().all(|metres| metres.is_finite()))
             || !finite(&[
                 self.coverage,
                 self.altitude,
@@ -1146,6 +1234,7 @@ impl CloudsDescriptor {
                 self.pixel_metres,
                 self.edge_sharpness,
                 self.detail_erosion,
+                self.wisps,
             ])
             || self.scale == 0.0
         {

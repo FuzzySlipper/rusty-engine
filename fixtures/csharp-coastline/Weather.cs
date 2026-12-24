@@ -15,7 +15,10 @@ internal sealed class Weather
     private static readonly Vector3 NoonToSun = Vector3.Normalize(new(0.38f, 0.80f, -0.46f)), SunsetToSun = Vector3.Normalize(new(-0.62f, 0.185f, -0.76f));
     private static readonly Vector3 NoonColor = new(1, 0.95f, 0.87f), SunsetColor = new(1, 0.60f, 0.32f);
     private const float NoonIntensity = 3.3f, SunsetIntensity = 2.6f, StormShare = 0.3f, ShadowRange = 260;
-    private const float FairCover = 0.30f, StormCover = 0.88f, CloudAltitude = 1100, CloudScale = 620, CloudThickness = 900, CloudPace = 0.9f;
+    private const float FairCover = 0.30f, StormCover = 0.88f, CloudAltitude = 1100, CloudScale = 620, CloudThickness = 900, CloudPace = 0.9f, FairWisps = 0.45f;
+    /// <summary>The storm itself: it stands this far off over the sea in fair weather and overhead when the weather is all storm, and it is this large.</summary>
+    private const uint SquallId = 1;
+    private const float SquallOff = 22_000, SquallRadius = 9_000, SquallThickness = 8_500, SquallCover = 0.95f, SquallDark = 0.55f, SquallRain = 0.85f, SquallBuilds = 4;
     private const float FairSight = 24_000, StormSight = 2_400;
     private static readonly Vector3 NoonAir = new(0.60f, 0.74f, 0.93f), SunsetAir = new(0.72f, 0.42f, 0.27f), StormGrey = new(0.30f, 0.32f, 0.35f);
     private const float NoonGreying = 0.8f, SunsetGreying = 0.3f, NoonExposure = 1.15f, SunsetExposure = 1.45f;
@@ -108,13 +111,27 @@ internal sealed class Weather
         engine.CameraView.SetAtmosphere(new(0, 220, new(haze.X, haze.Y, haze.Z, 1), 9, 0.65f, 0.4f) { SunRadiance = 55 });
         engine.CameraView.SetVolumetricFog(new(Mist ? float.Lerp(MistDensity, StormMist, storm) : 0, new(0.92f, 0.93f, 0.95f), MistForward, 0, MistHeight, MistReach, 1));
         engine.CameraView.SetClouds(new(Clouds ? float.Lerp(FairCover, StormCover, storm) : 0, wind * CloudPace, CloudAltitude, CloudScale,
-            Vector3.One * float.Lerp(1, 0.42f, storm), CloudThickness, CloudKind.Cumulus, 6));
+            Vector3.One * float.Lerp(1, 0.42f, storm), CloudThickness, CloudKind.Cumulus, 6) { Wisps = FairWisps });
+        Squall(storm, wind);
         engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, float.Lerp(NoonExposure, SunsetExposure, day)));
         float rain = Rains ? float.Clamp((storm - RainBegins) / (1 - RainBegins), 0, 1) : 0, drop = float.Lerp(1, 0.4f, day);
         engine.CameraView.SetPrecipitation(new((uint)(Drops * rain), PrecipitationShape.Streak, new(wind.X * RainLean, RainFall, wind.Y * RainLean),
             RainSize, RainStreak, new(0.8f * drop, 0.85f * drop, 0.95f * drop, 0.35f), false, RainRadius, RainHeight, 0));
         engine.CameraView.SetWetness(new(0.85f * float.Clamp(storm * 2, 0, 1), 0, 0));
         engine.CameraView.SetWind(new(wind, wind.LengthSquared() / (FoliageWind * FoliageWind), Gusts));
+    }
+
+    /// <summary>The storm builds off over the sea, up the wind, and comes in as the weather worsens: its towers and rain stand on the horizon first.</summary>
+    private void Squall(float storm, Vector2 wind)
+    {
+        if (!Clouds || storm <= 0)
+        {
+            engine.CameraView.RemoveCloudRegion(new(SquallId));
+            return;
+        }
+        Vector2 upwind = -wind / MathF.Max(wind.Length(), 0.1f);
+        engine.CameraView.SetCloudRegion(new CloudRegionRequest(SquallId, upwind * SquallOff * (1 - storm), SquallRadius, SquallCover * MathF.Min(storm * SquallBuilds, 1), SquallDark, Vector2.Zero,
+            CloudKind.Cumulonimbus, SquallThickness) { Rain = Rains ? SquallRain : 0 });
     }
 
     private LightRequest Sun()

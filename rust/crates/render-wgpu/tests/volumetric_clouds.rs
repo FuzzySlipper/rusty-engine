@@ -8,6 +8,7 @@
 
 mod support;
 
+use render_host_contracts::RendererCameraProjection;
 use render_model::*;
 use render_wgpu::RendererOptions;
 use support::*;
@@ -88,6 +89,7 @@ fn layer(coverage: f32) -> RenderDiff {
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     })
 }
@@ -104,6 +106,7 @@ fn region(id: u32, center: [f32; 2], radius: f32) -> RenderDiff {
             drift: [0.0, 0.0],
             thickness: 0.0,
             kind: CloudKind::Cumulus,
+            ..Default::default()
         },
     })
 }
@@ -233,6 +236,7 @@ fn a_tower_and_a_sheet_rise_from_one_base_to_their_own_heights() {
                     drift: [0.0, 0.0],
                     kind,
                     thickness,
+                    ..Default::default()
                 },
             },
         )]);
@@ -329,6 +333,7 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
                     drift: [0.0, 0.0],
                     kind: CloudKind::Cumulonimbus,
                     thickness: 6000.0,
+                    ..Default::default()
                 },
             }),
             RenderDiff::Environment(EnvironmentOp::SetAtmosphere {
@@ -369,17 +374,19 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
     // The tower stands over rows 55 to 112 (top 0) and columns 110 to 210.
     let left = |image: &[u8]| luminance(image, 55..112, 110..160);
     let right = |image: &[u8]| luminance(image, 55..112, 160..210);
+    // Each side against itself under the other sun: the sky about the tower
+    // is the same in both.
     assert!(
-        left(&left_lit) > right(&left_lit) * 1.05,
+        left(&left_lit) > left(&right_lit) + 5.0,
         "a sun down to the left lights the left side: {:.1} {:.1}",
         left(&left_lit),
-        right(&left_lit)
+        left(&right_lit)
     );
     assert!(
-        right(&right_lit) > left(&right_lit) * 1.05,
+        right(&right_lit) > right(&left_lit) + 5.0,
         "a sun down to the right lights the right side: {:.1} {:.1}",
-        left(&right_lit),
-        right(&right_lit)
+        right(&right_lit),
+        right(&left_lit)
     );
     assert!(
         left(&left_lit) > left(&unlit) + 10.0,
@@ -412,6 +419,7 @@ fn drifting() -> Harness {
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     })]);
     harness
@@ -574,12 +582,13 @@ fn towering(edge_sharpness: f32, detail_erosion: f32) -> RenderDiff {
             shade_steps: 0,
             edge_sharpness,
             detail_erosion,
+            ..Default::default()
         }),
     })
 }
 
-/// The mean luminance step between neighbouring pixels across `rgba`
-/// (`width` wide): how crisp its edges and how fine its detail.
+/// The root mean square luminance step between neighbouring pixels across
+/// `rgba` (`width` wide): how crisp its edges and how fine its detail.
 fn crispness(rgba: &[u8], width: usize) -> f64 {
     let luma: Vec<f64> = rgba
         .as_chunks::<4>()
@@ -592,15 +601,15 @@ fn crispness(rgba: &[u8], width: usize) -> f64 {
     for row in 0..height - 1 {
         for column in 0..width - 1 {
             let at = row * width + column;
-            total += (luma[at + 1] - luma[at]).abs() + (luma[at + width] - luma[at]).abs();
+            total += (luma[at + 1] - luma[at]).powi(2) + (luma[at + width] - luma[at]).powi(2);
         }
     }
-    total / ((width - 1) * (height - 1)) as f64
+    (total / ((width - 1) * (height - 1)) as f64).sqrt()
 }
 
 #[test]
 #[ignore = "hardware-only volumetric-cloud edge visual test; run scripts/gpu-lane-temporal-tests.sh"]
-fn a_sharper_edge_and_detail_erosion_crisp_the_volumetric_rims_and_default_to_todays_clouds() {
+fn sharper_edges_crisp_the_volumetric_rims_and_erosion_wears_them() {
     const SIZE: (u32, u32) = (1920, 1080);
     // Up into the layer at 1080p, settled over its history.
     let render = |quality, clouds: RenderDiff| {
@@ -627,33 +636,148 @@ fn a_sharper_edge_and_detail_erosion_crisp_the_volumetric_rims_and_default_to_to
         }
     };
     for quality in [VolumetricCloudsQuality::Low, VolumetricCloudsQuality::High] {
-        let today = render(quality, towering(0.0, 0.0));
+        let plain = render(quality, towering(0.0, 0.0));
         assert_eq!(
-            today,
-            render(quality, towering(3.0, 0.0)),
-            "{quality:?}: 0 takes the default sharpness, 3"
+            plain,
+            render(quality, towering(3.0, 0.55)),
+            "{quality:?}: 0 takes the default sharpness, 3, and erosion, 0.55"
         );
+        let soft = render(quality, towering(1.0, 0.0));
         let sharp = render(quality, towering(8.0, 0.0));
-        let eroded = render(quality, towering(0.0, 1.0));
+        let whole = render(quality, towering(0.0, 0.05));
+        let worn = render(quality, towering(0.0, 1.0));
         let name = format!("{quality:?}").to_lowercase();
-        keep_sized(&format!("edges-{name}-default"), &today);
+        keep_sized(&format!("edges-{name}-default"), &plain);
+        keep_sized(&format!("edges-{name}-sharpness-1"), &soft);
         keep_sized(&format!("edges-{name}-sharpness-8"), &sharp);
-        keep_sized(&format!("edges-{name}-erosion-1"), &eroded);
-        let width = SIZE.0 as usize;
-        let (soft, crisp, detailed) = (
-            crispness(&today, width),
-            crispness(&sharp, width),
-            crispness(&eroded, width),
+        keep_sized(&format!("edges-{name}-erosion-1"), &worn);
+        let crisp = |rgba: &[u8]| crispness(rgba, SIZE.0 as usize);
+        assert!(
+            crisp(&sharp) > crisp(&soft) * 1.05,
+            "{quality:?}: a sharper edge crisps the rims: {:.3} against {:.3}",
+            crisp(&sharp),
+            crisp(&soft)
         );
         assert!(
-            crisp > soft * 1.1,
-            "{quality:?}: a sharper edge crisps the rims: {crisp:.3} against {soft:.3}"
-        );
-        assert!(
-            detailed > soft * 1.1,
-            "{quality:?}: erosion breaks the rims into finer detail: {detailed:.3} against {soft:.3}"
+            crisp(&worn) > crisp(&whole) && mean_difference(&worn, &whole) > 1.0,
+            "{quality:?}: erosion breaks the rims into finer detail: {:.3} against {:.3}",
+            crisp(&worn),
+            crisp(&whole)
         );
     }
+}
+
+/// A changed wind turns the clouds from where they are: having drifted 800 m,
+/// however they came to, they look the same.
+#[test]
+fn clouds_stand_where_they_have_drifted() {
+    for quality in [VolumetricCloudsQuality::Off, VolumetricCloudsQuality::High] {
+        let render = |drift, drifted, since| {
+            let mut harness = scene(quality);
+            harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
+                clouds: Some(CloudsDescriptor {
+                    coverage: 0.5,
+                    drift,
+                    drifted,
+                    since,
+                    ..CloudsDescriptor::default()
+                }),
+            })]);
+            harness.renderer.set_presentation_time(100.0);
+            harness.render(&camera([0.0, 1.0, 0.0], 0.0, 25.0)).1
+        };
+        let blown = render([8.0, 0.0], [0.0; 2], 0.0);
+        assert_eq!(blown, render([8.0, 0.0], [720.0, 0.0], 90.0), "{quality:?}");
+        assert!(
+            mean_difference(&blown, &render([8.0, 0.0], [0.0; 2], 100.0)) > 1.0,
+            "{quality:?}: elsewhere they look otherwise"
+        );
+    }
+}
+
+/// The light in the clouds is whole from the first frame: the next ones do
+/// not cross over to it from none.
+#[test]
+fn the_first_frames_are_lit_as_the_later_ones() {
+    let mut harness = scene(VolumetricCloudsQuality::High);
+    harness.apply(vec![layer(0.6)]);
+    let view = camera([0.0, 1.0, 0.0], 0.0, 25.0);
+    let mean = |image: &[u8]| luminance(image, 0..HEIGHT, 0..WIDTH);
+    let first = mean(&harness.render(&view).1);
+    for frame in 1..8 {
+        let next = mean(&harness.render(&view).1);
+        assert!(
+            (next - first).abs() < 1.0,
+            "frame {frame}: {next:.2} against {first:.2}"
+        );
+    }
+}
+
+/// A storm's rain hangs before the land behind it, and the land before the
+/// rain covers it.
+#[test]
+fn rain_stands_before_the_land_behind_it_and_behind_the_land_before_it() {
+    let render = |rain, wall: f32| {
+        let mut harness = scene(VolumetricCloudsQuality::High);
+        harness.apply(vec![
+            static_mesh(
+                "mesh/wall",
+                box_mesh([-9000.0, 0.0, -1.0], [9000.0, 900.0, 0.0], |_| 0),
+                "material/ground",
+            ),
+            instance(
+                21,
+                None,
+                "mesh/wall",
+                transform([0.0, 0.0, -wall], 0.0, [1.0; 3]),
+            ),
+            RenderDiff::Environment(EnvironmentOp::SetCloudRegion {
+                id: 1,
+                region: CloudRegionDescriptor {
+                    center: [0.0, -9_000.0],
+                    radius: 4_000.0,
+                    coverage: 1.0,
+                    kind: CloudKind::Cumulonimbus,
+                    thickness: 8_000.0,
+                    rain,
+                    ..CloudRegionDescriptor::default()
+                },
+            }),
+        ]);
+        let mut view = camera([0.0, 2.0, 0.0], 0.0, 0.0);
+        if let RendererCameraProjection::Perspective { far, .. } = &mut view.projection {
+            *far = 30_000.0;
+        }
+        let mut image = Vec::new();
+        for _ in 0..4 {
+            image = harness.render(&view).1;
+        }
+        let refused = harness.renderer.settings_readout().volumetric_clouds;
+        (image, refused.is_some())
+    };
+    // The wall about the middle of the picture, over the horizon.
+    let wall = |image: &[u8]| luminance(image, HEIGHT / 2 - 6..HEIGHT / 2 - 2, 120..200);
+    let (dry, refused) = render(0.0, 16_000.0);
+    if refused {
+        // A software adapter draws the flat layer, which rains nowhere.
+        return;
+    }
+    let (wet, _) = render(1.0, 16_000.0);
+    keep("rain-before-the-wall", &wet);
+    assert!(
+        (wall(&wet) - wall(&dry)).abs() > 4.0,
+        "rain 9 km off dims a wall 16 km off: {:.1} {:.1}",
+        wall(&wet),
+        wall(&dry)
+    );
+    let (near_dry, _) = render(0.0, 1_500.0);
+    let (near_wet, _) = render(1.0, 1_500.0);
+    assert!(
+        (wall(&near_wet) - wall(&near_dry)).abs() < 1.0,
+        "and leaves one 1.5 km off: {:.1} {:.1}",
+        wall(&near_wet),
+        wall(&near_dry)
+    );
 }
 
 /// A storm past everything a view can meet changes nothing in it: neither

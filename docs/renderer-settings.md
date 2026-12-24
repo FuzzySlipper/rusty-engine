@@ -109,8 +109,8 @@ comes off a body moves from where it was drawn as part of it.
 
 Where the world leaves the sky open, the sky moves as the camera turns and
 holds as it moves: it, the sun, the moon, the stars and a backdrop stand at
-infinity. Its clouds, flat or volumetric, stand at their layer's distance
-and drift: they move by their drift and the camera's move there, over the
+infinity. The flat clouds stand at their layer's distance, the volumetric
+ones where the view meets them, and both drift: they move by their drift and the camera's move there, over the
 sky's motion by their coverage. A water surface moves as itself, not as the
 bed under it, however clear it is.
 

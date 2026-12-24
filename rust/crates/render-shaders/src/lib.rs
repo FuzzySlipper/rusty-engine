@@ -638,7 +638,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 38] = [
+const MODULES: [(&str, &str); 39] = [
     ("shaders/depth.wgsl", DEPTH),
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
@@ -663,6 +663,10 @@ const MODULES: [(&str, &str); 38] = [
     ),
     ("shaders/motion.wgsl", include_str!("shaders/motion.wgsl")),
     ("shaders/clouds.wgsl", include_str!("shaders/clouds.wgsl")),
+    (
+        "shaders/cloudscape.wgsl",
+        include_str!("shaders/cloudscape.wgsl"),
+    ),
     (
         "shaders/material.wgsl",
         include_str!("shaders/material.wgsl"),
@@ -773,6 +777,12 @@ const RESERVED_DEFS: [&str; 17] = [
 pub enum Entry {
     World,
     Sky,
+    /// The noise and the storms the volumetric clouds are cut from
+    /// (`cloud_noise.wgsl`, compute).
+    CloudNoise,
+    /// Their weather map, the light inside them and their shade on the
+    /// ground (`cloud_weather.wgsl`, compute).
+    CloudWeather,
     /// The star field in the sky (`stars.wgsl`).
     Stars,
     Shadow,
@@ -915,6 +925,14 @@ impl Entry {
             ),
             Self::World => ("shaders/world.wgsl", include_str!("shaders/world.wgsl")),
             Self::Sky => ("shaders/sky.wgsl", include_str!("shaders/sky.wgsl")),
+            Self::CloudNoise => (
+                "shaders/cloud_noise.wgsl",
+                include_str!("shaders/cloud_noise.wgsl"),
+            ),
+            Self::CloudWeather => (
+                "shaders/cloud_weather.wgsl",
+                include_str!("shaders/cloud_weather.wgsl"),
+            ),
             Self::Stars => ("shaders/stars.wgsl", include_str!("shaders/stars.wgsl")),
             Self::Shadow => ("shaders/shadow.wgsl", include_str!("shaders/shadow.wgsl")),
             Self::Effects => ("shaders/effects.wgsl", include_str!("shaders/effects.wgsl")),
@@ -1691,6 +1709,8 @@ mod tests {
         }
         for entry in [
             Entry::Sky,
+            Entry::CloudNoise,
+            Entry::CloudWeather,
             Entry::Stars,
             Entry::Effects,
             Entry::Ghost,

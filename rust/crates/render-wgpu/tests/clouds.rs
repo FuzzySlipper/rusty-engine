@@ -98,6 +98,7 @@ fn clouds_sized(coverage: f32, scale: f32) -> RenderDiff {
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     })
 }
@@ -415,6 +416,7 @@ fn twilight_clouds(twilight_degrees: f32) -> RenderDiff {
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     })
 }
@@ -504,6 +506,7 @@ fn a_cloud_region_past_the_limit_draws_once_an_earlier_one_goes() {
                 drift: [0.0, 0.0],
                 kind: CloudKind::Cumulus,
                 thickness: 0.0,
+                ..Default::default()
             },
         })
     };
@@ -547,6 +550,7 @@ fn a_cloud_region_under_a_clear_twilight_layer_catches_the_sunset_as_under_a_bro
                     drift: [0.0, 0.0],
                     kind: CloudKind::Cumulus,
                     thickness: 0.0,
+                    ..Default::default()
                 },
             }),
         ];
@@ -651,6 +655,7 @@ fn low_drifting(coverage: f32) -> RenderDiff {
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     })
 }
@@ -759,6 +764,7 @@ fn pixel_sky(pixel_metres: f32, shade_steps: u32) -> Harness {
                 shade_steps,
                 edge_sharpness: 0.0,
                 detail_erosion: 0.0,
+                ..Default::default()
             }),
         }),
     ]);

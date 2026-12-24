@@ -1423,8 +1423,8 @@ one without compute shaders draws without it and says so in the
 ### Volumetric clouds
 
 `RustyEngineProductVolumetricClouds` is `off` (the default), `low` or `high`:
-the cloud layer drawn raymarched
-with thickness instead of as a sheet
+the cloud layer drawn with depth, its regions as storms with their rain,
+instead of as a sheet
 ([volumetric clouds](skies.md#volumetric-clouds)). A software
 adapter draws the flat layer and says so in the `RendererSettings` readout.
 

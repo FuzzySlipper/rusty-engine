@@ -217,10 +217,9 @@ product that leaves them out (`new(Coverage, Drift, Altitude, Scale, Color)`)
 gets cumulus six tenths of the altitude thick; a cloud region left without
 them is cumulus as thick as the layer. Leaving out `TwilightDegrees` lights
 the clouds only while the sun is up. Leaving out `PixelMetres` and
-`ShadeSteps` draws them smooth. Leaving out `EdgeSharpness` and
-`DetailErosion` draws the volumetric clouds' rims at the default softness
-([below](#volumetric-clouds)); set them with
-`new CloudsRequest(...) with { EdgeSharpness = 6, DetailErosion = .8f }`.
+`ShadeSteps` draws them smooth. `EdgeSharpness`, `DetailErosion`, `Wisps` and
+`Session` are set with
+`new CloudsRequest(...) with { DetailErosion = .8f, Wisps = .4f }`.
 
 - `Coverage` (0 to 1, clamped) is how much of the sky is cloud. 0 clears the
   layer, draws no `clouds` pass and leaves the sky exactly as without it (the
@@ -228,7 +227,8 @@ the clouds only while the sun is up. Leaving out `PixelMetres` and
   altitude, size, drift, kind and twilight.
 - `Drift` is the layer's velocity over the ground (world x, z) in metres per
   second. Pass the [wind](weather.md#wind)'s direction to have clouds
-  follow it. Clouds move with presentation time, so they hold while the
+  follow it. Setting another drift turns the clouds from where they are.
+  Clouds move with presentation time, so they hold while the
   simulation is paused.
 - `Altitude` and `Scale` (above 0) are the layer's height
   and the size of one cloud, in metres. `Altitude` is above the world's
@@ -236,6 +236,8 @@ the clouds only while the sun is up. Leaving out `PixelMetres` and
   clouds look larger overhead and shrink toward the horizon, where they
   fade into the panorama, or into the clear colour of `SetBackgroundColor`.
   A camera at or above the altitude sees no flat layer overhead.
+- With a `Session` the clouds and `Altitude` stay where they are in the world
+  when that spatial session's origin moves. Without one they are the scene's.
 - `Color` (linear) tints the light the clouds take.
 - `PixelMetres` (above 0) draws the flat layer in square cells of that side in
   the cloud plane, each one flat colour, to sit with nearest-filtered pixel
@@ -310,14 +312,17 @@ plain, a squall the player can see coming.
 
 ```csharp
 engine.CameraView.SetCloudRegion(new(Id: 1, Center: new(4000, -2500), Radius: 3000,
-    Coverage: .95f, Darkness: .6f, Drift: new(6, 2), Kind: CloudKind.Cumulonimbus, Thickness: 9000));
+    Coverage: .95f, Darkness: .6f, Drift: new(6, 2), Kind: CloudKind.Cumulonimbus, Thickness: 9000)
+    { Rain = .8f });
 engine.CameraView.RemoveCloudRegion(new(1));
 ```
 
 - Within two thirds of its `Radius` (metres) of `Center` (world x, z) the sky
   holds at least the region's `Coverage`; past that it fades to the layer's
   own. It drifts at `Drift` metres per second from where it was placed, so
-  move it by placing it again. `Darkness` (0 to 1, clamped) darkens its clouds'
+  move it by placing it again. Placing it again with only its other values
+  changed leaves it where it has drifted to. A `Session` keeps it in place in
+  the world when that session's origin moves. `Darkness` (0 to 1, clamped) darkens its clouds'
   undersides and lets even less sun through them.
 - The flat layer, the volumetric clouds and the shade on the ground all read
   it, so a storm overhead shades the ground under it. A region needs no layer
@@ -327,60 +332,80 @@ engine.CameraView.RemoveCloudRegion(new(1));
   draw, and more are kept and warned of; they are retained camera-view state.
 - Its volumetric clouds take its own `Kind` and `Thickness` (metres from the
   layer's altitude; 0 for the layer's), blending into the layer's over its
-  outer third. A towering cumulonimbus front and a thin stratus overcast can
-  stand at one base height.
+  outer third.
+- A `Cumulonimbus` region is **one storm** to the volumetric clouds: a shelf,
+  towers heaped out of it and, from about 5 km tall, an anvil that spreads
+  down the wind, the wider the taller the storm. Its shape comes from its `Id` and it keeps it while it is placed,
+  so the storm on the horizon is the storm that arrives overhead, from any
+  side. Build a front from several, and let one grow by its `Thickness` and
+  `Coverage`. A storm whose radius over its height changes by more than
+  1.8 times becomes another one.
+- `Rain` (0 to 1) hangs rain or snow from the region's volumetric clouds down
+  to the ground, seen from far off and dimming the land behind it. What falls
+  about the camera is still the product's
+  [precipitation](weather.md#precipitation), so start it as the region
+  arrives.
+- `Glow` (linear) is light a volumetric storm holds within itself: a flash of
+  lightning for a few frames, or a storm that glows of its own accord.
 
 ### Volumetric clouds
 
 With the renderer's `VolumetricClouds` setting `Low` or `High`
 (`RustyEngineProductVolumetricClouds`, `RendererSettings`, the player's
-[video options](renderer-settings.md#video-options)), the cloud layer is raymarched through a
-slab from its altitude up by its `Thickness` (0: six tenths of the
-altitude; a region's own where it stands), instead of drawn as a sheet:
-billows of 3D noise at the cloud size, kept where they rise above the sky's
-coverage (the layer's, raised by its regions), shaped by height by their
-`Kind`: `Stratus` a thin even sheet, `Cumulus` (the default) flat bottoms
-thinning toward the top, `Cumulonimbus` full almost to its top, with tall
-billows. A stratus layer also draws smoother as the flat layer. Each sample is lit by the sun through the cloud between it and
-the sun (Beer's law with a multiple-scattering term, a forward lobe toward the
-sun and darker edges), and by the panorama behind it; a region's darkness
-darkens it. The ground's shade samples the same density a third of the way
-up the slab, so a cloud and its shadow agree.
+[video options](renderer-settings.md#video-options)), the sky has depth: the
+layer and its regions stand in the world from the layer's altitude up, sink
+behind the horizon with the curve of the ground, and hide behind hills or
+drift before them as they lie. `Off` draws the flat layer, and so does a
+software adapter, which refuses them (`SoftwareAdapter`).
 
-- `EdgeSharpness` (0 for the default, 3) is how steeply a cloud's density
-  rises from its rim: the gain on the noise above the coverage's threshold.
-  Higher draws crisper rims and fuller cores, lower softer, wispier clouds.
-  The light inside the clouds and their shade on the ground take it too, so
-  a cloud and its shadow still agree.
-- `DetailErosion` (0, the default, for none; about 1 strong) erodes the
-  rims with a finer octave of the noise, the more the thinner the cloud, so
-  the dense cores keep their shape and the edges break into smaller billows.
-  Only the view's march takes it: the light through the clouds and the
-  ground's shade keep the broader shape. It samples that octave once more
-  per step where there is cloud: at `Low` under a 60 % cumulonimbus layer
-  at 1920×1080 on an RTX 3080, the `clouds` pass took about 0.1 ms more
-  (0.49 ms to 0.59 ms) with `DetailErosion` 1.
-- The clouds are marched at half the view's resolution each way, into a
-  target each world view keeps (by camera and viewport), and drawn over the
-  sky upscaled. `Low` takes 12 steps a ray and `High` 24, with two steps
-  toward the sun.
-- Each frame the steps' per-pixel offset moves (a golden-ratio sequence),
-  and each pixel is blended with its cloud as the previous frame saw it:
-  reprojected by the camera's move, from the cloud's opacity-weighted
-  distance, and by the clouds' drift since then. That is 20 % new a frame
-  at `Low` and 10 % at `High`, more where the cloud moved across the
-  target. Banding turns into a smooth fill over a few frames, and drifting
-  clouds and a turning camera leave no trails.
-  - A view seen for the first time, a new size, or a camera that jumps
-    more than 50 m starts afresh with no history.
-- It is timed as the `clouds` pass, the march and the composite together.
-  `High` marches twice `Low`'s steps, and both follow the view's resolution.
-
-- Off draws the flat layer; a software adapter refuses
-  it (`SoftwareAdapter`) and draws the flat layer.
-- Seen low across the sky, rays cross many clouds, so a given coverage looks
-  fuller than the flat layer's. The sky's light and reflections see them
-  as drawn ([the sky's light](#the-skys-light)).
+- **What stands where.** One weather map about the camera holds how much
+  cloud stands at each place, of what kind and how high: 96 km across in
+  cells of 375 m, and 410 km across in coarser ones. It is made each frame
+  from the layer and the regions. The layer's clouds are cut from noise about
+  `Scale` across, by their `Kind`: `Stratus` an even sheet with a soft
+  underside, `Cumulus` (the default) flat-bottomed heaps, `Cumulonimbus` tall
+  towers. Each cumulonimbus region has a volume of its own.
+- **`Thickness`** is how tall the layer's clouds grow (0: six tenths of the
+  altitude). A small one with a `Scale` near it gives fair-weather heaps; two
+  or three kilometres give towering ones.
+- **`EdgeSharpness`** (0 for the default, 3) is how steeply a cloud's density
+  rises from its rim: higher draws crisper rims, 1 and below soft ones.
+- **`DetailErosion`** (0 for the default, 0.55; about 1 strong) wears the
+  rims into finer billows, the dense cores keeping their shape. Only the view
+  takes it: the light and the shade keep the broader shape. Pass a small
+  value such as 0.01 for nearly smooth clouds.
+- **`Wisps`** (0 to 1) is how much of the sky high streaks of ice cover,
+  9.5 km up. They hold a sunset long after the lower deck has lost it.
+- **The light.** Each point is lit by the sun and the moons through the cloud
+  between, by the sky above through the cloud over it, and by the ground
+  below. How much cloud lies toward each is kept in a volume about the camera
+  that every view shares. It is made a share a frame over 16 frames and
+  crossed into over the next 16, so a turning sun never steps, and a sun or a
+  weather that changes at once is followed in about half a second. The first
+  frame and a jump of the camera make it whole.
+- **The shade on the ground** is taken from the same clouds toward the same
+  lights, on a map out to 64 km, so a cloud and its shadow agree. The world,
+  the water and the volumetric fog read it.
+- **Before the world.** Clouds and rain nearer than the land behind them
+  cover it, so a camera on a mountain looks down on a deck and a shower
+  crosses a valley. A part drawn translucent stands before them.
+- **Filtering.** The clouds are marched at half the view's resolution each
+  way and gathered over frames: each pixel is joined with its cloud as the
+  previous frame saw it, carried by the camera's move and the clouds' drift
+  and held to what its neighbours show now. A view seen for the first time, a
+  new size, or a camera that jumps more than 50 m starts afresh. `Low` takes
+  up to 72 steps a ray and `High` 144, and both skip clear air. The shapes,
+  openings and shadows are the same in both; `Low` is softer in the fine
+  detail and far off.
+- **What it costs.** `clouds` is the march and what gathers it, `cloudscape`
+  the maps, light and shade, which no view owns, and `clouds-before` what
+  stands before the world. The first two follow the view's resolution and how
+  much cloud it holds, not how many regions there are; a region past the
+  map's reach costs nothing. The volumes and maps take about 95 MB of
+  graphics memory while the setting is on and any cloud is set, 57 MB of it
+  the storms' volumes, and each view about 15 MB more at 1920×1080.
+- The sky's light and reflections see them as drawn
+  ([the sky's light](#the-skys-light)).
 
 ## The backdrop
 

@@ -510,9 +510,16 @@ pub enum NativeCloudKind {
 /// the shade on the ground as they are. `edge_sharpness` (0 for the default,
 /// 3) is how sharply the volumetric clouds' density rises from their rims,
 /// in their shade on the ground too: higher draws crisper rims, lower softer
-/// ones. `detail_erosion` (0, the default, for none; about 1 strong) eats a
-/// finer noise octave into the volumetric clouds' thin rims as the view sees
-/// them, leaving their dense cores and their light and shade as they are.
+/// ones. `detail_erosion` (0 for the default, 0.55; about 1 strong) wears the
+/// volumetric clouds' rims into finer billows as the view sees them, leaving
+/// their dense cores and their light and shade as they are.
+/// `wisps` (0, the default, for none, to 1) is how much of the sky high
+/// streaks of ice cover, far above the volumetric clouds, where they hold a
+/// sunset longest; the flat layer draws none.
+/// A changed `drift` turns the clouds from where they are. With `session`,
+/// the clouds stay where they are in the world when that spatial session's
+/// world origin moves, and `altitude` is above the world's zero, not the
+/// origin's.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeCloudsRequest {
@@ -529,6 +536,8 @@ pub struct NativeCloudsRequest {
     pub shade_steps: u32,
     pub edge_sharpness: f32,
     pub detail_erosion: f32,
+    pub wisps: f32,
+    pub session: NativeOptionalSpatialSession,
 }
 
 /// How wet the scene's lit surfaces are, after rain. `wetness` (0 to 1,
@@ -588,14 +597,23 @@ pub struct NativeSnowReadout {
 /// A cloud region, placed or replaced by `id`: where the sky holds more
 /// cloud than the layer's coverage, such as a weather front's storm.
 /// `coverage` (0 to 1, clamped) fills a disc `radius` metres across around
-/// `center` (world x, z), fading over its outer third and drifting at
-/// `drift` metres per second; `darkness` (0 to 1, clamped) darkens its
+/// `center` (world x, z), fading over its outer third and drifting from
+/// there at `drift` metres per second from this call on; `darkness` (0 to 1, clamped) darkens its
 /// clouds' undersides. The cloud layer, flat or volumetric, and its shade
 /// on the ground take the most cloud of the layer and every region. At most
 /// 32 regions. Its volumetric clouds are of `kind` and stand `thickness`
 /// metres tall from the layer's altitude (0: the layer's thickness),
 /// blending into the layer's over its outer third: a towering storm front
-/// beside a thin overcast at one base.
+/// beside a thin overcast at one base. A cumulonimbus region is one storm,
+/// with its own shape, which it keeps while its id is placed: towers, an
+/// anvil when it is tall, and a dark base.
+/// `rain` (0, the default, for none, to 1) hangs rain or snow under its
+/// volumetric clouds down to the ground, seen from far off and dimming what
+/// stands behind it; what falls about the camera is `SetPrecipitation`'s.
+/// `glow` (linear; black, the default, for none) is light a volumetric storm
+/// holds within itself, such as lightning's.
+/// With `session`, it stays where it is in the world when that spatial
+/// session's world origin moves.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeCloudRegionRequest {
@@ -607,6 +625,10 @@ pub struct NativeCloudRegionRequest {
     pub drift: NativeVec2,
     pub kind: NativeCloudKind,
     pub thickness: f32,
+    pub rain: f32,
+    /// Linear RGB.
+    pub glow: NativeVec3,
+    pub session: NativeOptionalSpatialSession,
 }
 
 /// Links the backdrop layer (`RenderLayer.Backdrop`) to a camera's world

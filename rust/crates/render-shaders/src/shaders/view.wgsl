@@ -4,7 +4,7 @@
 // shadow caster pass binds `parts`, `instances`, `shadow_views` and `copies`
 // at the same numbers (`Layouts::casters`).
 
-#import rusty::types::{Frame, Part, Light, ShadowView, CloudRegion, ScatterCopy, copy_turn, copy_place, unpack_copy}
+#import rusty::types::{Frame, Part, Light, ShadowView, CloudGround, ScatterCopy, copy_turn, copy_place, unpack_copy}
 #import rusty::depth::depth_behind
 #import rusty::terrain::morph_share
 
@@ -35,8 +35,9 @@
 // `Frame.probe_grid` place it.
 @group(0) @binding(11) var probes: texture_3d<f32>;
 @group(0) @binding(12) var probes_sampler: sampler;
-// The cloud regions (`rusty::clouds`), `frame.cloud_drift.z` of them.
-@group(0) @binding(13) var<storage, read> cloud_regions: array<CloudRegion>;
+// The cloud regions (`rusty::clouds`), `frame.cloud_drift.z` of them, and
+// the volumetric clouds' shade.
+@group(0) @binding(13) var<storage, read> cloud_ground: CloudGround;
 
 // The copies of every scatter run, packed (`rusty::types::unpack_copy`). The
 // shadow caster pass binds them at the same number.

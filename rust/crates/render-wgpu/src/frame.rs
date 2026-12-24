@@ -87,7 +87,8 @@ pub(crate) mod frame_float {
     pub const CLOUDS: usize = WIND + 4;
     pub const CLOUD_DRIFT: usize = CLOUDS + 4;
     pub const CLOUD_SHAPE: usize = CLOUD_DRIFT + 4;
-    pub const WEATHER: usize = CLOUD_SHAPE + 4;
+    pub const CLOUD_DRIFTED: usize = CLOUD_SHAPE + 4;
+    pub const WEATHER: usize = CLOUD_DRIFTED + 4;
     pub const SNOW_COLOR: usize = WEATHER + 4;
     pub const WATER: usize = SNOW_COLOR + 4;
     pub const BACKDROP: usize = WATER + 4;
@@ -752,6 +753,7 @@ impl Renderer {
         self.horizon_followed = false;
         self.squares_wait = None;
         self.sky_captured = false;
+        self.clouds_prepared = false;
         self.shadows_rendered = (0, 0);
         for layer in &mut self.shadows.layers {
             layer.read = Default::default();
@@ -1831,8 +1833,8 @@ impl Renderer {
             pass.set_bind_group(1, sky, &[]);
         }
         if let SkyClouds::Marched(index) = self.sky_clouds {
-            let frame = crate::cloud_march::CloudFrame { index };
-            pass.set_bind_group(2, self.cloud_march.composite_group(&frame), &[]);
+            let frame = crate::clouds::CloudFrame { index };
+            pass.set_bind_group(3, self.cloud_views.composite_group(&frame), &[]);
         }
         pass.draw(0..3, 0..1);
     }
@@ -3687,57 +3689,49 @@ impl Renderer {
         // The cloud layer over the sky or clear colour and the sun, in a
         // pass of its own so `gpu.passes` times it. Without cover there is no
         // pass and the sky is drawn as before.
-        let covered = drawn_clouds(
+        let layer = drawn_clouds(
             self.tables.environment.clouds,
             self.tables.environment.cloud_regions.len(),
-        )
-        .is_some();
+        );
         let volumetric = self.volumetric_clouds_drawn();
-        if let (true, true, Some(sky)) = (view.sky, covered, &self.sky_bind_group) {
+        if let (true, Some(layer), Some(sky)) = (view.sky, layer, &self.sky_bind_group) {
+            let drifted = layer.drifted_at(self.presentation_time);
             // Volumetric clouds march into the view's reduced target first,
             // against its history, which keeps the result.
-            let reduced = volumetric.then(|| {
-                self.cloud_march.prepare(
+            let marched = volumetric.then(|| self.cloudscape.drawn()).flatten();
+            let reduced = marched.map(|clouds| {
+                let frame = self.cloud_views.prepare(
                     &self.gpu,
-                    &self.layouts.cloud_march,
-                    &self.layouts.cloud_composite,
+                    &self.layouts.cloud_views,
                     view.camera_id,
                     view.viewport,
                     &view.camera,
                     self.options.settings.volumetric_clouds,
                     self.presentation_time,
+                    drifted,
                     self.reading,
                     self.still,
-                )
-            });
-            if let Some(frame) = &reduced {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("render-wgpu clouds march"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: self.cloud_march.target_view(frame),
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: self.finish.clouds_writes_between(true, false),
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.layouts.cloud_march_pipeline);
-                pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                pass.set_bind_group(1, sky, &[]);
-                pass.set_bind_group(2, self.cloud_march.march_group(frame), &[]);
-                pass.draw(0..3, 0..1);
-                drop(pass);
+                );
+                self.cloud_views.encode(
+                    &self.gpu,
+                    &self.layouts.cloud_views,
+                    encoder,
+                    &clouds,
+                    &frame,
+                    [&self.frame_bind_group, sky],
+                    self.finish.clouds_writes_between(true, false),
+                );
                 if !self.reading {
-                    self.cloud_march
-                        .keep(encoder, frame, &view.camera, self.presentation_time);
+                    self.cloud_views.keep(
+                        encoder,
+                        &frame,
+                        &view.camera,
+                        self.presentation_time,
+                        drifted,
+                    );
                 }
-            }
+                frame
+            });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render-wgpu clouds"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3760,7 +3754,7 @@ impl Renderer {
             match &reduced {
                 Some(frame) => {
                     pass.set_pipeline(&self.pipelines[sky_index].clouds_composite);
-                    pass.set_bind_group(2, self.cloud_march.composite_group(frame), &[]);
+                    pass.set_bind_group(3, self.cloud_views.composite_group(frame), &[]);
                 }
                 None => pass.set_pipeline(&self.pipelines[sky_index].clouds),
             }
@@ -3774,12 +3768,81 @@ impl Renderer {
         }
     }
 
-    /// The cloud regions a view by `camera` can meet, of those drawn (the
-    /// lowest ids): in its sky, or between what it draws and a directional
-    /// light. Every sample of the clouds reads each region passed on, and
-    /// the tallest sets how far the march's steps lie apart, so a storm
-    /// beyond the horizon must not count. A backdrop pass draws ground far
-    /// past the view's reach and takes them all.
+    /// Make this frame's share of the volumetric clouds (`clouds.rs`) about
+    /// `eye`, before the frame's first world view and anything they shade.
+    pub(crate) fn prepare_clouds(&mut self, eye: Vec3) {
+        if std::mem::replace(&mut self.clouds_prepared, true) || !self.volumetric_clouds_drawn() {
+            return;
+        }
+        let environment = &self.tables.environment;
+        let regions: Vec<_> = (environment.cloud_regions.iter())
+            .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
+            .map(|(id, region)| (*id, *region))
+            .collect();
+        let Some(layer) = drawn_clouds(environment.clouds, regions.len()) else {
+            return;
+        };
+        let (_, [moon, moon_color]) = moon_uniform(&environment.moons);
+        let mut lights: Vec<(f32, Vec3)> = (self.tables.lights.iter())
+            .filter_map(|handle| self.tables.nodes.get(handle))
+            .filter(|node| node.world_visible)
+            .filter_map(|node| match &node.kind {
+                NodeKind::Light(LightDescriptor::Directional {
+                    direction,
+                    enabled: true,
+                    intensity,
+                    ..
+                }) => {
+                    let toward = -node
+                        .world
+                        .transform_vector3(crate::convert::vec3(*direction))
+                        .normalize_or_zero();
+                    (toward.y > 0.0).then_some((*intensity, toward))
+                }
+                _ => None,
+            })
+            .collect();
+        lights.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let wind = Vec2::from(layer.drift)
+            .try_normalize()
+            .or_else(|| (environment.wind).map(|wind| Vec2::from(wind.unit_direction())));
+        let sky = crate::clouds::Sky {
+            layer,
+            regions,
+            quality: self.options.settings.volumetric_clouds,
+            time: self.presentation_time,
+            sun: (self.sky_sun())
+                .filter(|sun| sun.intensity > 0.0)
+                .map(|sun| sun.toward),
+            moon: (moon_color[..3].iter().any(|part| *part > 0.0))
+                .then(|| Vec3::new(moon[0], moon[1], moon[2])),
+            lights: [0, 1].map(|index| lights.get(index).map(|light| light.1)),
+            wind: wind.unwrap_or(Vec2::X),
+        };
+        if self.cloud_regions_buffer.size() < crate::clouds::GROUND_BYTES {
+            self.cloud_regions_buffer = storage_buffer(
+                &self.gpu.device,
+                "render-wgpu cloud regions",
+                crate::clouds::GROUND_BYTES,
+            );
+            self.rebind_frame();
+        }
+        self.cloudscape.prepare(
+            &self.gpu,
+            &mut self.layouts,
+            &self.cloud_regions_buffer,
+            &sky,
+            eye,
+            self.reading,
+            self.still,
+        );
+    }
+
+    /// The cloud regions a view by `camera` can meet in the flat layer, of
+    /// those drawn (the lowest ids): in its sky, or between what it draws
+    /// and a directional light. Every sample of the clouds reads each region
+    /// passed on. A backdrop pass draws ground far past the view's reach and
+    /// takes them all.
     fn cloud_regions_met(
         &self,
         camera: &CameraMatrices,
@@ -3792,50 +3855,17 @@ impl Renderer {
         let (Some(layer), false) = (layer, backdrop) else {
             return drawn.collect();
         };
-        let volumetric = self.volumetric_clouds_drawn();
-        // How steeply the lowest light that the clouds shade comes in.
-        let rise = (self.tables.lights.iter())
-            .filter_map(|handle| self.tables.nodes.get(handle))
-            .filter(|node| node.world_visible)
-            .filter_map(|node| match &node.kind {
-                NodeKind::Light(LightDescriptor::Directional {
-                    direction,
-                    enabled: true,
-                    ..
-                }) => {
-                    let toward = -node
-                        .world
-                        .transform_vector3(crate::convert::vec3(*direction))
-                        .normalize_or_zero();
-                    (toward.y > 0.0).then_some(toward.y)
-                }
-                _ => None,
-            })
-            .fold(1.0, f32::min)
-            .max(CLOUD_LIGHT_RISE);
-        let above = |height: f32| (layer.altitude + height - camera.eye.y).max(0.0);
+        let above = (layer.altitude - camera.eye.y).max(0.0);
         let (_, far, _) = crate::depth::near_far(&camera.projection);
-        let time = self.presentation_time as f32;
+        // The least rise either follows to the layer; the ground from the
+        // world's zero or the eye's height, the lower.
+        let sky = above / FLAT_CLOUD_RISE;
+        let shade = far + above.max(layer.altitude) / CLOUD_LIGHT_RISE;
+        let eye = Vec2::new(camera.eye.x, camera.eye.z);
         drawn
             .filter(|region| {
-                let thickness = if volumetric {
-                    region_thickness(region, Some(layer))
-                } else {
-                    0.0
-                };
-                let sky = if volumetric {
-                    // And the steps toward the light from its last sample.
-                    CLOUD_REACH + thickness
-                } else {
-                    above(0.0) / FLAT_CLOUD_RISE
-                };
-                // From ground at the world's zero or the eye's height, the
-                // lower, up through the clouds.
-                let climb = above(thickness).max(layer.altitude + thickness);
-                let shade = far + climb / rise;
-                let centre = Vec2::from(region.center) + Vec2::from(region.drift) * time;
-                let away = centre.distance(Vec2::new(camera.eye.x, camera.eye.z));
-                away - region.radius.abs() <= sky.max(shade)
+                let centre = crate::clouds::centre(region, self.presentation_time);
+                centre.distance(eye) - region.radius.abs() <= sky.max(shade)
             })
             .collect()
     }
@@ -3922,39 +3952,38 @@ impl Renderer {
         put(at::WIND, &wind_uniform(self.tables.environment.wind));
         // The cloud layer shades the directional lights (`clouds.wgsl`), and
         // its regions (binding 13).
-        let steps = if self.volumetric_clouds_drawn() {
-            match self.options.settings.volumetric_clouds {
-                render_model::VolumetricCloudsQuality::High => VOLUMETRIC_CLOUD_STEPS[1],
-                _ => VOLUMETRIC_CLOUD_STEPS[0],
-            }
-        } else {
-            0.0
-        };
         let layer = drawn_clouds(
             self.tables.environment.clouds,
             self.tables.environment.cloud_regions.len(),
         );
-        let regions = self.cloud_regions_met(camera, layer, backdrop.is_some());
-        let [clouds, cloud_drift, cloud_shape] = clouds_uniform(layer, &regions, steps);
+        // The volumetric clouds hold their own (`clouds.rs`).
+        let volumetric = self.volumetric_clouds_drawn();
+        let regions = if volumetric {
+            Vec::new()
+        } else {
+            self.cloud_regions_met(camera, layer, backdrop.is_some())
+        };
+        let [clouds, cloud_drift, cloud_shape] = clouds_uniform(layer, &regions, volumetric);
         put(at::CLOUDS, &clouds);
         put(at::CLOUD_DRIFT, &cloud_drift);
         put(at::CLOUD_SHAPE, &cloud_shape);
+        if let Some(layer) = layer {
+            let drifted = layer.drifted_at(self.presentation_time);
+            put(at::CLOUD_DRIFTED, &drifted.map(|metres| metres as f32));
+        }
         if !regions.is_empty() {
-            let rows: Vec<[f32; 12]> = regions
+            let rows: Vec<[f32; 8]> = regions
                 .iter()
                 .map(|region| {
+                    let centre = crate::clouds::centre(region, self.presentation_time);
                     [
-                        region.center[0],
-                        region.center[1],
+                        centre.x,
+                        centre.y,
                         region.radius,
                         region.coverage,
-                        region.drift[0],
-                        region.drift[1],
-                        region.darkness,
-                        0.0,
                         region_thickness(region, layer),
                         region.kind.profile(),
-                        0.0,
+                        region.darkness,
                         0.0,
                     ]
                 })
@@ -4405,23 +4434,12 @@ pub(crate) fn wind_uniform(wind: Option<WindDescriptor>) -> [f32; 4] {
 }
 
 /// Bytes of one cloud region row (`rusty::types::CloudRegion`).
-pub(crate) const CLOUD_REGION_BYTES: u64 = 48;
-
-/// Raymarch steps through the volumetric cloud slab: low, high.
-const VOLUMETRIC_CLOUD_STEPS: [f32; 2] = [12.0, 24.0];
-
-/// How far the raymarched clouds reach, metres (`sky.wgsl` `CLOUD_REACH`).
-const CLOUD_REACH: f32 = 30_000.0;
+pub(crate) const CLOUD_REGION_BYTES: u64 = 32;
 
 /// The least rise of a ray the flat layer (`sky.wgsl` `flat_layer`) and its
 /// shade on the ground (`clouds.wgsl` `cloud_light`) follow to the clouds.
 const FLAT_CLOUD_RISE: f32 = 0.02;
 const CLOUD_LIGHT_RISE: f32 = 0.05;
-
-/// A cloud layer for regions placed without one: its altitude and cloud
-/// size, metres.
-const DEFAULT_CLOUD_ALTITUDE: f32 = 1500.0;
-const DEFAULT_CLOUD_SCALE: f32 = 600.0;
 
 /// The volumetric slab's thickness as a share of the layer's altitude.
 const CLOUD_THICKNESS_SHARE: f32 = 0.6;
@@ -4437,27 +4455,14 @@ pub(crate) fn drawn_clouds(
 ) -> Option<render_model::CloudsDescriptor> {
     match clouds {
         Some(clouds) if clouds.coverage > 0.0 || regions > 0 => Some(clouds),
-        None if regions > 0 => Some(render_model::CloudsDescriptor {
-            coverage: 0.0,
-            drift: [0.0, 0.0],
-            altitude: DEFAULT_CLOUD_ALTITUDE,
-            scale: DEFAULT_CLOUD_SCALE,
-            color: [1.0, 1.0, 1.0],
-            thickness: 0.0,
-            kind: render_model::CloudKind::Cumulus,
-            twilight_degrees: 0.0,
-            pixel_metres: 0.0,
-            shade_steps: 0,
-            edge_sharpness: 0.0,
-            detail_erosion: 0.0,
-        }),
+        None if regions > 0 => Some(render_model::CloudsDescriptor::default()),
         _ => None,
     }
 }
 
 /// The volumetric thickness of a layer: its own, or six tenths of its
 /// altitude.
-fn layer_thickness(clouds: &render_model::CloudsDescriptor) -> f32 {
+pub(crate) fn layer_thickness(clouds: &render_model::CloudsDescriptor) -> f32 {
     if clouds.thickness > 0.0 {
         clouds.thickness
     } else {
@@ -4466,7 +4471,7 @@ fn layer_thickness(clouds: &render_model::CloudsDescriptor) -> f32 {
 }
 
 /// A region's volumetric thickness: its own, or the layer's.
-fn region_thickness(
+pub(crate) fn region_thickness(
     region: &render_model::CloudRegionDescriptor,
     layer: Option<render_model::CloudsDescriptor>,
 ) -> f32 {
@@ -4486,7 +4491,7 @@ fn region_thickness(
 fn clouds_uniform(
     layer: Option<render_model::CloudsDescriptor>,
     regions: &[render_model::CloudRegionDescriptor],
-    steps: f32,
+    volumetric: bool,
 ) -> [[f32; 4]; 3] {
     match layer {
         Some(layer) => {
@@ -4497,7 +4502,12 @@ fn clouds_uniform(
                 .fold(own, f32::max);
             [
                 [layer.coverage, layer.altitude, layer.scale, tallest],
-                [layer.drift[0], layer.drift[1], regions.len() as f32, steps],
+                [
+                    layer.drift[0],
+                    layer.drift[1],
+                    regions.len() as f32,
+                    f32::from(u8::from(volumetric)),
+                ],
                 [
                     own,
                     layer.kind.profile(),

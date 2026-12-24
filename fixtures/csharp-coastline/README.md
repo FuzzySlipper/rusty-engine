@@ -35,7 +35,8 @@ What to look at in the code:
   waterline lies where the beach meets the sea.
 - `Weather.cs` has one wind. It raises the sea, drives rain and clouds, bends
   trees and grass, fills the flags and pushes the ship and what floats; all of
-  it turns together as the storm passes.
+  it turns together as the storm passes. The storm is a cloud region: it builds
+  on the horizon up the wind, rain hanging under it, and comes in overhead.
 - `Timber.cs` turns a tree of the woods into a body: `RemoveCopies` takes the
   standing one, a tapering bole with its boughs falls in its place, and it
   floats at the draft its own density gives. A dead tree's stubs snap off as it

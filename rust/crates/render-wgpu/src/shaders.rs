@@ -134,6 +134,7 @@ mod tests {
             ("clouds", frame_float::CLOUDS),
             ("cloud_drift", frame_float::CLOUD_DRIFT),
             ("cloud_shape", frame_float::CLOUD_SHAPE),
+            ("cloud_drifted", frame_float::CLOUD_DRIFTED),
             ("weather", frame_float::WEATHER),
             ("snow_color", frame_float::SNOW_COLOR),
             ("water", frame_float::WATER),

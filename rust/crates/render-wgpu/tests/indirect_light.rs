@@ -411,6 +411,7 @@ fn a_clouded_sky_that_drifts_as_a_bake_starts_counts_from_the_light_the_bake_rea
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     })]);
 }

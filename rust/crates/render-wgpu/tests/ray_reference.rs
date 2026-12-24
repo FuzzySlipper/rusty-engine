@@ -1308,6 +1308,7 @@ fn clouds_that_went_no_longer_light_the_reference() {
         shade_steps: 0,
         edge_sharpness: 0.0,
         detail_erosion: 0.0,
+        ..Default::default()
     }))]);
     let under = mean(&reference_of(&mut harness, &view, few));
     harness.apply(vec![clouds(None)]);

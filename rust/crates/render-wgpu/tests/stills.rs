@@ -80,6 +80,7 @@ fn scene() -> Vec<RenderDiff> {
                 shade_steps: 0,
                 edge_sharpness: 0.0,
                 detail_erosion: 0.0,
+                ..Default::default()
             }),
         }),
     ]

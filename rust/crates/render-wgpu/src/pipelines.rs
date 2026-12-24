@@ -183,14 +183,10 @@ pub(crate) struct Layouts {
     /// of the volume too. None on a device that cannot bind it all.
     pub material_cells: Option<FacesLayouts>,
     sky_pipeline: wgpu::PipelineLayout,
-    /// The volumetric clouds' reduced march (`cloud_march.rs`): its group 2
-    /// holds the view's history, and its pipeline draws into the reduced
-    /// target, whatever the view's own.
-    pub cloud_march: wgpu::BindGroupLayout,
-    pub cloud_march_pipeline: wgpu::RenderPipeline,
-    /// The composite of the reduced clouds over a view's background: its
-    /// group 2 holds the reduced target.
-    pub cloud_composite: wgpu::BindGroupLayout,
+    /// The volumetric clouds (`cloudscape.wgsl` group 2).
+    pub cloud_scape: wgpu::BindGroupLayout,
+    /// Group 3 of their march, resolve and composite.
+    pub cloud_views: crate::clouds::ViewLayouts,
     cloud_composite_pipeline: wgpu::PipelineLayout,
     /// The sun pass over the background: the frame only.
     sun_pipeline: wgpu::PipelineLayout,
@@ -877,49 +873,12 @@ impl Layouts {
             bind_group_layouts: &[Some(&frame), Some(&stars)],
             immediate_size: 0,
         });
-        let fragment_entry = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty,
-            count: None,
-        };
-        let filterable_2d = wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        };
-        let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let cloud_march = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("render-wgpu cloud march"),
-            entries: &[
-                fragment_entry(
-                    0,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                ),
-                fragment_entry(1, filterable_2d),
-                fragment_entry(2, filtering),
-            ],
-        });
-        let cloud_composite = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("render-wgpu cloud composite"),
-            entries: &[
-                fragment_entry(2, filtering),
-                fragment_entry(3, filterable_2d),
-            ],
-        });
-        let cloud_march_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("render-wgpu cloud march"),
-            bind_group_layouts: &[Some(&frame), Some(&sky), Some(&cloud_march)],
-            immediate_size: 0,
-        });
+        let cloud_scape = crate::clouds::scape_layout(device);
+        let cloud_views = crate::clouds::ViewLayouts::new(device);
         let cloud_composite_pipeline =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu cloud composite"),
-                bind_group_layouts: &[Some(&frame), Some(&sky), Some(&cloud_composite)],
+                bind_group_layouts: &[Some(&frame), Some(&sky), None, Some(&cloud_views.composite)],
                 immediate_size: 0,
             });
         let shadow_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -951,32 +910,6 @@ impl Layouts {
         let mut shaders = Shaders::new();
         let sky_shader = standard(shaders.module(device, Entry::Sky, Features::default()));
         let stars_shader = standard(shaders.module(device, Entry::Stars, Features::default()));
-        // The reduced clouds: premultiplied colour and opacity, replaced.
-        let cloud_march_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("render-wgpu cloud march"),
-            layout: Some(&cloud_march_layout),
-            vertex: wgpu::VertexState {
-                module: &sky_shader,
-                entry_point: Some("vs_sky"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &sky_shader,
-                entry_point: Some("fs_clouds_march"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::cloud_march::FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
         let restore = standard(shaders.module(device, Entry::ShadowRestore, Features::default()));
         let shadow_clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("render-wgpu shadow tile clear"),
@@ -1110,9 +1043,8 @@ impl Layouts {
             volume_keeping,
             material_cells,
             sky_pipeline,
-            cloud_march,
-            cloud_march_pipeline,
-            cloud_composite,
+            cloud_scape,
+            cloud_views,
             cloud_composite_pipeline,
             sun_pipeline,
             moon_pipeline,

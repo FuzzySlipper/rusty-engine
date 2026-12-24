@@ -39,6 +39,7 @@ const POST: &str = "bloom-exposure";
 const FINISH: &str = "finish";
 const PARTICLES: &str = "particles";
 const CLOUDS: &str = "clouds";
+const CLOUDS_BEFORE: &str = "clouds-before";
 const BACKDROP: &str = "backdrop";
 const PRECIPITATION: &str = "precipitation";
 
@@ -120,6 +121,8 @@ pub(crate) struct Finish {
     particles_timer: Option<PassTimer>,
     /// The sky's cloud layer, timed in the frames that draw it.
     clouds_timer: Option<PassTimer>,
+    /// The clouds and rain before the world, in the views that draw them.
+    clouds_before_timer: Option<PassTimer>,
     /// The backdrop's pass, timed in the frames that draw it.
     backdrop_timer: Option<PassTimer>,
     /// The precipitation pass, timed in the frames that draw it.
@@ -250,6 +253,7 @@ impl Finish {
             world_timer: PassTimer::new(gpu, WORLD),
             particles_timer: PassTimer::new(gpu, PARTICLES),
             clouds_timer: PassTimer::new(gpu, CLOUDS),
+            clouds_before_timer: PassTimer::new(gpu, CLOUDS_BEFORE),
             backdrop_timer: PassTimer::new(gpu, BACKDROP),
             precipitation_timer: PassTimer::new(gpu, PRECIPITATION),
             post_timer: PassTimer::new(gpu, POST),
@@ -267,6 +271,7 @@ impl Finish {
             &mut self.world_timer,
             &mut self.particles_timer,
             &mut self.clouds_timer,
+            &mut self.clouds_before_timer,
             &mut self.backdrop_timer,
             &mut self.precipitation_timer,
             &mut self.post_timer,
@@ -645,6 +650,22 @@ impl Finish {
         }
     }
 
+    /// The stamps of the clouds before the world: on their first pass, and
+    /// on their last.
+    pub fn clouds_before_writes(&self) -> [Option<wgpu::RenderPassTimestampWrites<'_>>; 2] {
+        [(true, false), (false, true)].map(|(begin, end)| {
+            (self.clouds_before_timer.as_ref())
+                .and_then(|timer| timer.render_writes_between(begin, end))
+        })
+    }
+
+    /// After the clouds before the world, in their encoder.
+    pub fn resolve_clouds_before(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(timer) = &mut self.clouds_before_timer {
+            timer.resolve(encoder);
+        }
+    }
+
     /// The precipitation pass's stamps.
     pub fn precipitation_writes(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         self.precipitation_timer
@@ -665,6 +686,7 @@ impl Finish {
             &mut self.world_timer,
             &mut self.particles_timer,
             &mut self.clouds_timer,
+            &mut self.clouds_before_timer,
             &mut self.backdrop_timer,
             &mut self.precipitation_timer,
             &mut self.post_timer,
@@ -688,6 +710,7 @@ impl Finish {
             (&self.precipitation_timer, PRECIPITATION),
             (&self.post_timer, POST),
             (&self.finish_timer, FINISH),
+            (&self.clouds_before_timer, CLOUDS_BEFORE),
         ]
         .into_iter()
         .map(|(timer, pass)| {

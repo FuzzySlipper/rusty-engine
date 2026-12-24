@@ -130,6 +130,9 @@ compute limits are beside the passes. The passes are:
   `ray-direct` ([direct light](lighting.md#ray-traced-direct-light));
 - a shown sea's `ocean-waves`, `ocean-rays`, `ocean-submerged`, `ocean-surface` and
   `ocean-under` ([oceans](ocean.md#what-drawing-costs));
+- the volumetric clouds' maps, light and shade, which no view owns
+  (`cloudscape`), and what a view sees of clouds and rain before its world
+  (`clouds-before`) ([volumetric clouds](skies.md#volumetric-clouds));
 - the first world view's `world` pass, and inside it (`within: "world"`)
   the [water](materials-and-shaders.md#water)'s copy of the opaque scene
   (`water-copy`), the [splats](splat-characters.md)' passes (`splats`,

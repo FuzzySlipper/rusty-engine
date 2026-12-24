@@ -5,7 +5,7 @@
 // same noise over the same drifting plane, so a cloud overhead and its
 // shadow below agree.
 
-#import rusty::view::{frame, cloud_regions}
+#import rusty::view::{frame, cloud_ground}
 
 // A uniform value in [0, 1) for a cell of the cloud plane (pcg2d).
 fn cloud_hash(cell: vec2<i32>) -> f32 {
@@ -66,30 +66,17 @@ fn cloud_coverage(xz: vec2<f32>) -> vec4<f32> {
     var kind = frame.cloud_shape.y;
     let regions = u32(frame.cloud_drift.z);
     for (var index = 0u; index < regions; index = index + 1u) {
-        let region = cloud_regions[index];
-        let center = region.center_radius.xy + region.drift_darkness.xy * frame.time.x;
+        let region = cloud_ground.regions[index];
+        let center = region.center_radius.xy;
         let radius = region.center_radius.z;
         let inside = 1.0 - smoothstep(radius * 0.66, radius, distance(xz, center));
         let amount = region.center_radius.w * inside;
         coverage = max(coverage, amount);
-        darkness = max(darkness, region.drift_darkness.z * inside);
+        darkness = max(darkness, region.shape.z * inside);
         thickness = mix(thickness, region.shape.x, inside);
         kind = mix(kind, region.shape.y, inside);
     }
     return vec4<f32>(min(coverage, 1.0), darkness, thickness, kind);
-}
-
-// How a cloud of `kind` fills its height (`height` 0 at its base, 1 at its
-// top): a stratus sheet (0) is thin and even, cumulus (1) has a flat bottom
-// thinning toward the top, cumulonimbus (2) stands full almost to its top.
-fn cloud_profile(height: f32, kind: f32) -> f32 {
-    let stratus = smoothstep(0.0, 0.25, height) * (1.0 - smoothstep(0.45, 1.0, height));
-    let cumulus = smoothstep(0.0, 0.1, height) * (1.0 - smoothstep(0.55, 1.0, height));
-    let towering = smoothstep(0.0, 0.05, height) * (1.0 - smoothstep(0.88, 1.0, height));
-    if kind < 1.0 {
-        return mix(stratus, cumulus, kind);
-    }
-    return mix(cumulus, towering, kind - 1.0);
 }
 
 // How far the flat layer's detail reaches for a cloud of `kind`: a stratus
@@ -119,26 +106,52 @@ fn cloud_light(position: vec3<f32>, toward: vec3<f32>) -> f32 {
     if frame.clouds.y <= 0.0 || toward.y <= 0.0 {
         return 1.0;
     }
+    if frame.cloud_drift.w > 0.0 {
+        return marched_shade(position, toward);
+    }
     let plane = position.xz + toward.xz * ((frame.clouds.y - position.y) / max(toward.y, 0.05));
     let coverage = cloud_coverage(plane);
     if coverage.x <= 0.0 {
         return 1.0;
     }
     let detail = cloud_kind_detail(cloud_detail(toward.y), coverage.w);
-    var cover: f32;
-    if frame.cloud_drift.w > 0.0 {
-        // Volumetric clouds: the density a third of the way up the slab,
-        // where the ray toward the light crosses it, so a cloud and its
-        // shadow agree.
-        let middle = frame.clouds.y + coverage.z * 0.33;
-        let crossing = position.xz + toward.xz * ((middle - position.y) / max(toward.y, 0.05));
-        cover = smoothstep(0.0, 0.35, cloud_density(vec3<f32>(crossing.x, middle, crossing.y), 2, 0.0));
-    } else {
-        let p = (plane - frame.cloud_drift.xy * frame.time.x) / frame.clouds.z;
-        cover = cloud_cover(p, detail, coverage.x, CLOUD_SHADE_OCTAVES);
-    }
+    let p = (plane - frame.cloud_drifted.xy) / frame.clouds.z;
+    let cover = cloud_cover(p, detail, coverage.x, CLOUD_SHADE_OCTAVES);
     // A storm's dark cloud lets less through.
     return mix(1.0, CLOUD_SHADE * (1.0 - 0.6 * coverage.y), cover);
+}
+
+// The volumetric clouds' shade: made on the plane at the world's zero, along
+// each light, from the clouds the sky draws (`cloud_weather.wgsl`
+// `cs_shade`), so a point reads where the ray through it meets that plane.
+fn marched_shade(position: vec3<f32>, toward: vec3<f32>) -> f32 {
+    var light = 0u;
+    if dot(toward, cloud_ground.toward[1].xyz) > dot(toward, cloud_ground.toward[0].xyz) {
+        light = 1u;
+    }
+    let at = position.xz - toward.xz * (position.y / max(toward.y, 0.05));
+    let there = cloud_shade_at(at);
+    // A storm's dark cloud lets less through.
+    return mix(CLOUD_SHADE * (1.0 - 0.6 * there.w), 1.0, there[light]);
+}
+
+// The shade map (`cloud_ground`) at the world's `at`: the share of each
+// light that comes through, how hard it rains, how dark the cloud is.
+fn cloud_shade_at(at: vec2<f32>) -> vec4<f32> {
+    var level = 0u;
+    var map = cloud_ground.maps[0];
+    if any(abs((at - map.xy) / map.z - 0.5) > vec2<f32>(0.49)) {
+        level = 1u;
+        map = cloud_ground.maps[1];
+    }
+    let side = cloud_ground.start.y;
+    let texel = clamp((at - map.xy) / map.z, vec2<f32>(0.0), vec2<f32>(1.0)) * f32(side) - 0.5;
+    let low = clamp(vec2<i32>(floor(texel)), vec2<i32>(0), vec2<i32>(i32(side) - 2));
+    let part = clamp(texel - vec2<f32>(low), vec2<f32>(0.0), vec2<f32>(1.0));
+    let first = cloud_ground.start.x + (level * side + u32(low.y)) * side + u32(low.x);
+    let near = mix(unpack4x8unorm(cloud_ground.shade[first]), unpack4x8unorm(cloud_ground.shade[first + 1u]), part.x);
+    let far = mix(unpack4x8unorm(cloud_ground.shade[first + side]), unpack4x8unorm(cloud_ground.shade[first + side + 1u]), part.x);
+    return mix(near, far, part.y);
 }
 
 // The sky's sun's light (`Frame.sun`) reaching cloud at `position`, both
@@ -168,85 +181,4 @@ fn cloud_sunlight(position: vec3<f32>) -> vec3<f32> {
 // horizon; none without a moon or their light.
 fn cloud_moonlight() -> vec3<f32> {
     return frame.moon_light_color.rgb;
-}
-
-// Smooth value noise in 3D, in [0, 1]: the volumetric clouds' billows.
-fn cloud_noise_3d(p: vec3<f32>) -> f32 {
-    let cell = vec3<i32>(floor(p));
-    let f = fract(p);
-    let w = f * f * (3.0 - 2.0 * f);
-    let layer = cell.z * 7919;
-    let below = mix(
-        mix(cloud_hash(cell.xy + vec2<i32>(layer, 0)), cloud_hash(cell.xy + vec2<i32>(layer + 1, 0)), w.x),
-        mix(cloud_hash(cell.xy + vec2<i32>(layer, 1)), cloud_hash(cell.xy + vec2<i32>(layer + 1, 1)), w.x),
-        w.y,
-    );
-    let above_layer = layer + 7919;
-    let above = mix(
-        mix(cloud_hash(cell.xy + vec2<i32>(above_layer, 0)), cloud_hash(cell.xy + vec2<i32>(above_layer + 1, 0)), w.x),
-        mix(cloud_hash(cell.xy + vec2<i32>(above_layer, 1)), cloud_hash(cell.xy + vec2<i32>(above_layer + 1, 1)), w.x),
-        w.y,
-    );
-    return mix(below, above, w.z);
-}
-
-// Where the next octave of the volumetric clouds' noise samples, from `at`:
-// half the size, offset so the octaves don't line up.
-fn cloud_octave_3d(at: vec3<f32>) -> vec3<f32> {
-    return at * 2.07 + vec3<f32>(13.7, 5.3, 29.1);
-}
-
-// Fractal 3D noise of the volumetric clouds, in [0, 1]: `octaves` octaves
-// (at most three), each half the size and half the weight of the last.
-fn cloud_fbm_3d(p: vec3<f32>, octaves: i32) -> f32 {
-    var sum = 0.0;
-    var total = 0.0;
-    var amplitude = 0.55;
-    var at = p;
-    for (var octave = 0; octave < octaves; octave++) {
-        sum += cloud_noise_3d(at) * amplitude;
-        total += amplitude;
-        at = cloud_octave_3d(at);
-        amplitude *= 0.5;
-    }
-    return sum / total;
-}
-
-// The volumetric clouds' density at `position` (0 to 1): 3D noise at the
-// cloud size, wider than tall, kept where it rises above the sky's coverage
-// there (the layer's, raised by regions), so more coverage fills more of the
-// slab; shaped by height by the kind there (`cloud_profile`). Zero outside
-// the clouds' height there, from the layer's altitude up by their
-// thickness. It rises from a cloud's rim by the layer's edge sharpness
-// (`Frame.cloud_shape.w`). With `erosion` above 0 the octave after the
-// march's two (the view's march passes the layer's; the light's and the
-// ground's shade pass 0) eats into the thin density near a rim, the more
-// the thinner, so a dense core keeps its shape and a rim breaks into finer
-// detail: one more noise sample where there is cloud.
-fn cloud_density(position: vec3<f32>, octaves: i32, erosion: f32) -> f32 {
-    let at = cloud_coverage(position.xz);
-    let coverage = at.x;
-    let kind = at.w;
-    let height = (position.y - frame.clouds.y) / max(at.z, 1.0);
-    if height < 0.0 || height > 1.0 || coverage <= 0.0 {
-        return 0.0;
-    }
-    let drifted = position.xz - frame.cloud_drift.xy * frame.time.x;
-    // A sheet's billows are flat, a tower's tall.
-    var stretch = mix(4.0, 2.5, min(kind, 1.0));
-    if kind > 1.0 {
-        stretch = mix(2.5, 1.2, kind - 1.0);
-    }
-    let p = vec3<f32>(drifted.x, (position.y - frame.clouds.y) * stretch, drifted.y) / frame.clouds.z;
-    let shape = cloud_fbm_3d(p, octaves);
-    let profile = cloud_profile(height, kind);
-    // The noise sits mostly between 0.3 and 0.7: no coverage keeps none of
-    // it, full coverage nearly all. A sheet fills more evenly.
-    let threshold = mix(0.72, 0.33, coverage) - 0.08 * (1.0 - min(kind, 1.0));
-    let density = clamp((shape - threshold) / (1.0 - threshold) * frame.cloud_shape.w, 0.0, 1.0) * profile;
-    if erosion <= 0.0 || density <= 0.0 {
-        return density;
-    }
-    let fine = cloud_noise_3d(cloud_octave_3d(cloud_octave_3d(p)));
-    return max(density - erosion * fine * (1.0 - density), 0.0);
 }

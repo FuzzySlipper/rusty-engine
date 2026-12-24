@@ -637,6 +637,7 @@ fn a_mirror_floor_reflects_the_backdrop_on_the_horizon_and_the_clouds_overhead()
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     })]);
     let overcast = settle(&mut clouded, &down);
@@ -666,6 +667,7 @@ fn a_storm_overhead_darkens_the_sky_light_on_the_ground() {
                         drift: [0.0, 0.0],
                         kind: CloudKind::Cumulonimbus,
                         thickness: 0.0,
+                        ..Default::default()
                     },
                 },
             )]);

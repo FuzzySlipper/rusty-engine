@@ -71,7 +71,7 @@ const PART_WORDS: usize = 32;
 const AIMED: std::ops::Range<usize> = 28..30;
 /// `ray_blue_noise` in `ray.wgsl`: a 64×64 tile, two bytes a texel, made by
 /// void and cluster.
-const BLUE_NOISE: &[u8; 8192] = include_bytes!("blue_noise.bin");
+pub(crate) const BLUE_NOISE: &[u8; 8192] = include_bytes!("blue_noise.bin");
 const PART_BYTES: u64 = (PART_WORDS * 4) as u64;
 /// A part's texture slot when it has none (`ray.wgsl` `NO_TEXTURE`).
 const NO_TEXTURE: u32 = u32::MAX;

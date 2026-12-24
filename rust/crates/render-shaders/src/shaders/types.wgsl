@@ -101,6 +101,9 @@ struct Frame {
     // `cloud_density`; 3 by default), its edge sharpness. `clouds.w` is the
     // tallest of it and the regions', which the raymarch spans.
     cloud_shape: vec4<f32>,
+    // xy: how far over the ground (world x, z) the layer's clouds have
+    // drifted, metres.
+    cloud_drifted: vec4<f32>,
     // The surfaces' wetness (`lighting.wgsl` `wetted`): x how wet (0 dry to
     // 1 soaked), y how much standing water gathers in puddles (0 to 1). The
     // snow lying on them (`snowed`): z how much (0 none to 1 covered), w the
@@ -295,11 +298,23 @@ struct Light {
 // second) and its darkness.
 struct CloudRegion {
     center_radius: vec4<f32>,
-    drift_darkness: vec4<f32>,
     // x: how tall its volumetric clouds stand, metres; y: their kind
-    // (`rusty::clouds::cloud_profile`: 0 stratus, 1 cumulus, 2
-    // cumulonimbus).
+    // (0 stratus, 1 cumulus, 2 cumulonimbus); z: how dark their undersides
+    // are.
     shape: vec4<f32>,
+};
+
+// The cloud regions, then the shade the volumetric clouds cast
+// (`rusty::clouds::cloud_shade_at`), in two levels about the camera.
+struct CloudGround {
+    regions: array<CloudRegion, 32>,
+    // Each level: xy its low corner (world x, z), z how far it reaches.
+    maps: array<vec4<f32>, 2>,
+    // Toward each light it holds the shade of.
+    toward: array<vec4<f32>, 2>,
+    // x: the first texel of the map drawn from, y: its texels a side.
+    start: vec4<u32>,
+    shade: array<u32>,
 };
 
 // A shadow layer (render-wgpu `shadows.rs`): its view, and where its map

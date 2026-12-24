@@ -382,6 +382,7 @@ impl Renderer {
         }
         self.encode_view_post(&mut encoder, view, &plan);
         self.encode_finish(&mut encoder, view, &plan, fog);
+        self.encode_clouds_before(&mut encoder, view, &plan);
         self.encode_finished_rigs(&mut encoder, &plan);
 
         self.gpu.queue.submit([encoder.finish()]);
@@ -528,6 +529,7 @@ impl Renderer {
     /// the ray scene built. Whether a backdrop drew, with the background
     /// behind it.
     fn begin_world_view(&mut self, view: &ViewPass<'_>) -> bool {
+        self.prepare_clouds(view.camera.eye);
         // A budget, or the device's atlas pages where they left a light out,
         // chooses casting lights near the first world view of each frame,
         // before its backdrop's shadows draw with them.
@@ -1881,8 +1883,8 @@ impl Renderer {
                 pass.set_bind_group(1, sky, &[]);
             }
             if let SkyClouds::Marched(index) = self.sky_clouds {
-                let frame = crate::cloud_march::CloudFrame { index };
-                pass.set_bind_group(2, self.cloud_march.composite_group(&frame), &[]);
+                let frame = crate::clouds::CloudFrame { index };
+                pass.set_bind_group(3, self.cloud_views.composite_group(&frame), &[]);
             }
             pass.draw(0..3, 0..1);
             pass.set_bind_group(2, occlusion.apply_bind_group(None), &[]);
@@ -2562,6 +2564,49 @@ impl Renderer {
             &self.volumetric_fog.sampler,
             plan.world,
         );
+    }
+
+    /// The volumetric clouds and rain between the eye and what the view drew,
+    /// over the finished image: the background's lie behind it all.
+    fn encode_clouds_before(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        let SkyClouds::Marched(index) = self.sky_clouds else {
+            return;
+        };
+        let (Some(clouds), Some(sky)) = (self.cloudscape.drawn(), &self.sky_bind_group) else {
+            return;
+        };
+        if view.layer == ViewLayer::Viewmodel || plan.wet || !view.sky {
+            return;
+        }
+        let samples = view.target.samples;
+        let depth =
+            (self.effects).scene_depth_bind_group(&self.gpu.device, samples, view.target.depth);
+        let output = &plan.output;
+        self.cloud_views.encode_front(
+            &self.gpu,
+            &mut self.layouts,
+            encoder,
+            &clouds,
+            &crate::clouds::CloudFrame { index },
+            &crate::clouds::FrontView {
+                samples,
+                depth: &depth,
+                depth_layouts: self.effects.scene_depth_layouts(),
+                depth_viewport: view.viewport,
+                image: output.target.color,
+                format: output.target.key().format,
+                area: output.area,
+                reading: self.reading,
+            },
+            [&self.frame_bind_group, sky],
+            self.finish.clouds_before_writes(),
+        );
+        self.finish.resolve_clouds_before(encoder);
     }
 
     /// The rigs placed in the viewport, over the finished image.

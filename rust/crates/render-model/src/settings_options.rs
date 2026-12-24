@@ -453,12 +453,12 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         id: "volumetricClouds",
         label: "Volumetric clouds",
         group: "Lighting",
-        description: "Clouds with depth, lit through themselves, instead of a flat sheet. Costs most on large screens.",
+        description: "Clouds, storms and their rain with depth, lit through themselves, instead of a flat sheet. Costs most on large screens.",
         kind: RendererSettingKind::Choice {
             choices: VOLUMETRIC_FOG_CHOICES,
         },
         restart: false,
-        cost: "In a sky-filled view at 1920×1080, Low about 0.7 ms and High about 1.3 ms on an RX 9070 XT (0.35 and 0.65 on an RTX 3080), the flat layer's 0.4 ms included. Nothing without clouds.",
+        cost: "At 1920×1080 on a Radeon 8060S, an integrated GPU, Low 0.7 to 1.2 ms and High 0.9 to 1.6 ms, and 1.9 and 2.9 ms with a line of storms overhead (the flat layer: 0.2 to 0.3 ms). Nothing without clouds.",
         gallery: GalleryExperiment::Try { values: &["low"], alternatives: false, everything: Some("low"), requires: None, setup: Some(GallerySetup::Product("a cloud layer or regions (CameraView.SetClouds)")) },
     },
     RendererSettingOption {

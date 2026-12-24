@@ -21,6 +21,13 @@ fn cloud_regions_publish_in_call_order_and_bad_ones_are_refused() {
         drift: NativeVec2 { x: 3.0, y: 0.0 },
         thickness: 6000.0,
         kind: NativeCloudKind::Cumulonimbus,
+        rain: 0.0,
+        glow: NativeVec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        session: Default::default(),
     };
     unsafe {
         let view = &api.camera_view;
@@ -84,6 +91,13 @@ fn one_cloud_region_past_what_draws_is_published_and_warned_of_once() {
                 drift: NativeVec2 { x: 0.0, y: 0.0 },
                 thickness: 0.0,
                 kind: NativeCloudKind::Cumulus,
+                rain: 0.0,
+                glow: NativeVec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                session: Default::default(),
             };
             let status =
                 unsafe { (view.set_cloud_region)(view.context, &region, std::ptr::null_mut()) };
@@ -135,6 +149,8 @@ fn clouds_publish_as_retained_environment_and_zero_coverage_keeps_the_layer_for_
         shade_steps: 0,
         edge_sharpness: 0.0,
         detail_erosion: 0.0,
+        wisps: 0.0,
+        session: Default::default(),
     };
     services.begin_call(binding());
     let api = services.api();
@@ -160,6 +176,7 @@ fn clouds_publish_as_retained_environment_and_zero_coverage_keeps_the_layer_for_
             shade_steps: 0,
             edge_sharpness: 0.0,
             detail_erosion: 0.0,
+            ..Default::default()
         }),
     });
     assert_eq!(
@@ -248,6 +265,7 @@ fn clouds_publish_as_retained_environment_and_zero_coverage_keeps_the_layer_for_
                     shade_steps: 0,
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
+                    ..Default::default()
                 }),
             }
         )]

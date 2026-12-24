@@ -213,6 +213,104 @@ pub(crate) struct BackdropLink {
     scale: f64,
 }
 
+/// The local frame a thing is placed in: a spatial session's (0: none), by
+/// the cell of its world origin.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SkyFrame {
+    session: u64,
+    origin: [i64; 3],
+}
+
+impl SkyFrame {
+    /// Goes to where its session's origin is now, metres from where it was;
+    /// None when it has not moved.
+    fn follow(&mut self, origin: impl Fn(u64) -> Option<[i64; 3]>) -> Option<[f64; 3]> {
+        if self.session == 0 {
+            return None;
+        }
+        let before = std::mem::replace(&mut self.origin, origin(self.session)?);
+        let moved = [0, 1, 2].map(|axis| (self.origin[axis] - before[axis]) as f64);
+        (moved != [0.0; 3]).then_some(moved)
+    }
+}
+
+/// The clouds as last emitted, each in the frame it was placed in: a layer
+/// whose drift changes goes on from where it is, a region drifts from where
+/// and when it was placed, and both follow their session's world origin.
+#[derive(Default)]
+struct PlacedClouds {
+    /// The frame of the layer the open call sets.
+    frame: SkyFrame,
+    layer: Option<(SkyFrame, CloudsDescriptor)>,
+    /// The frames of the regions the open call places.
+    region_frames: BTreeMap<u32, SkyFrame>,
+    regions: BTreeMap<u32, (SkyFrame, render_model::CloudRegionDescriptor)>,
+}
+
+impl PlacedClouds {
+    /// Places what `change` sets at presentation second `now`.
+    fn place(&mut self, change: &mut EnvironmentOp, now: f64) {
+        match change {
+            EnvironmentOp::SetClouds {
+                clouds: Some(clouds),
+            } => {
+                let frame = self.frame;
+                clouds.altitude -= frame.origin[1] as f32;
+                if let Some((last_frame, last)) = &self.layer {
+                    (clouds.drifted, clouds.since) = if last.drift == clouds.drift {
+                        (last.drifted, last.since)
+                    } else {
+                        (last.drifted_at(now), now)
+                    };
+                    if last_frame.session == frame.session {
+                        clouds.drifted = [0, 1].map(|axis| {
+                            let cell = 2 * axis;
+                            clouds.drifted[axis]
+                                - (frame.origin[cell] - last_frame.origin[cell]) as f64
+                        });
+                    }
+                }
+                self.layer = Some((frame, *clouds));
+            }
+            EnvironmentOp::SetCloudRegion { id, region } => {
+                if region.drift != [0.0; 2] {
+                    region.since = now;
+                }
+                let frame = self.region_frames.remove(id).unwrap_or_default();
+                self.regions.insert(*id, (frame, *region));
+            }
+            EnvironmentOp::RemoveCloudRegion { id } => {
+                self.regions.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// What stands in a session whose world origin moved, again.
+    fn followed(&mut self, origin: impl Fn(u64) -> Option<[i64; 3]>) -> Vec<EnvironmentOp> {
+        let mut changes = Vec::new();
+        if let Some((frame, layer)) = &mut self.layer {
+            if let Some([x, y, z]) = frame.follow(&origin) {
+                layer.drifted = [layer.drifted[0] - x, layer.drifted[1] - z];
+                layer.altitude -= y as f32;
+                changes.push(EnvironmentOp::SetClouds {
+                    clouds: Some(*layer),
+                });
+            }
+        }
+        for (id, (frame, region)) in &mut self.regions {
+            if let Some([x, _, z]) = frame.follow(&origin) {
+                region.center = [region.center[0] - x as f32, region.center[1] - z as f32];
+                changes.push(EnvironmentOp::SetCloudRegion {
+                    id: *id,
+                    region: *region,
+                });
+            }
+        }
+        changes
+    }
+}
+
 pub(crate) struct RuntimeCameraViewBridge {
     state: CameraState,
     /// Every live backdrop link by camera handle (0: every view's), and the
@@ -222,6 +320,8 @@ pub(crate) struct RuntimeCameraViewBridge {
     /// The indirect light volume as last emitted, with the session whose
     /// world origin it follows (0: none).
     indirect_light: Option<(u64, IndirectLightDescriptor)>,
+    /// The clouds as last emitted.
+    clouds: PlacedClouds,
     /// The spatial sessions' world origins, which world anchors resolve in.
     spatial: Option<crate::spatial::SpatialCollisionSource>,
     surface: NativeCameraSurfaceReadout,
@@ -259,6 +359,7 @@ impl RuntimeCameraViewBridge {
             backdrop_links: BTreeMap::new(),
             backdrop_emitted: BTreeMap::new(),
             indirect_light: None,
+            clouds: PlacedClouds::default(),
             spatial: None,
         }
     }
@@ -1198,8 +1299,12 @@ impl RuntimeCameraViewBridge {
             shade_steps: request.shade_steps,
             edge_sharpness: request.edge_sharpness,
             detail_erosion: request.detail_erosion,
+            wisps: request.wisps.clamp(0.0, 1.0),
+            ..CloudsDescriptor::default()
         };
+        let frame = self.sky_frame("CSHARP_CLOUDS", request.session)?;
         let perceived = environment_checked("CSHARP_CLOUDS", clouds.check())?;
+        self.clouds.frame = frame;
         // Coverage 0 draws no layer, but its altitude, scale, drift, kind and
         // twilight still shape the cloud regions under it.
         self.change(EnvironmentOp::SetClouds {
@@ -1207,6 +1312,29 @@ impl RuntimeCameraViewBridge {
         });
         self.warn_drawn("CSHARP_CLOUDS", perceived);
         Ok(())
+    }
+
+    /// The frame of the session a part of the sky stands in, which must live.
+    fn sky_frame(
+        &self,
+        code: &'static str,
+        session: NativeOptionalSpatialSession,
+    ) -> Result<SkyFrame, CsharpEngineServicesError> {
+        let session = session.session;
+        if session.value == 0 {
+            return Ok(SkyFrame::default());
+        }
+        let origin = (self.spatial.as_ref()).and_then(|spatial| spatial.world_origin(session));
+        let origin = origin.ok_or_else(|| {
+            CsharpEngineServicesError::new(
+                code,
+                "the clouds name a spatial session that does not live",
+            )
+        })?;
+        Ok(SkyFrame {
+            session: session.value,
+            origin: origin.cell(),
+        })
     }
 
     fn set_wetness(
@@ -1362,8 +1490,13 @@ impl RuntimeCameraViewBridge {
             drift: [request.drift.x, request.drift.y],
             kind: cloud_kind(request.kind),
             thickness: request.thickness,
+            rain: request.rain.clamp(0.0, 1.0),
+            glow: [request.glow.x, request.glow.y, request.glow.z],
+            since: 0.0,
         };
+        let frame = self.sky_frame("CSHARP_CLOUD_REGION", request.session)?;
         let perceived = environment_checked("CSHARP_CLOUD_REGION", region.check())?;
+        self.clouds.region_frames.insert(request.id, frame);
         self.change(EnvironmentOp::SetCloudRegion {
             id: request.id,
             region,
@@ -2197,10 +2330,11 @@ impl RuntimeCameraViewBridge {
         appearance: &mut RuntimeAppearanceCall,
         now: f64,
     ) -> Result<Vec<RenderDiff>, CsharpEngineServicesError> {
-        let mut operations: Vec<RenderDiff> = std::mem::take(&mut self.changes.environment)
-            .into_iter()
-            .map(RenderDiff::Environment)
-            .collect();
+        let mut operations = Vec::with_capacity(self.changes.environment.len());
+        for mut change in std::mem::take(&mut self.changes.environment) {
+            self.clouds.place(&mut change, now);
+            operations.push(RenderDiff::Environment(change));
+        }
         // Each decal's atlas resolves once a call, however many name it.
         let mut atlases = Vec::new();
         for textured in std::mem::take(&mut self.changes.textured) {
@@ -2293,6 +2427,17 @@ impl RuntimeCameraViewBridge {
         // call, so a world-origin rebase re-anchors them with no product call.
         operations.extend(self.backdrop_operations());
         operations.extend(self.indirect_light_operation());
+        if let Some(spatial) = &self.spatial {
+            let origin = |session| {
+                Some(
+                    spatial
+                        .world_origin(NativeSpatialSessionHandle { value: session })?
+                        .cell(),
+                )
+            };
+            operations
+                .extend((self.clouds.followed(origin).into_iter()).map(RenderDiff::Environment));
+        }
         // Decals whose fade has ended go.
         self.state.textured.retain(|textured, setting| {
             let gone = matches!(setting, TexturedSetting::Decal(placed)
@@ -3328,6 +3473,9 @@ mod tests {
             drift: vec2(0.0, 0.0),
             kind: NativeCloudKind::Cumulonimbus,
             thickness: 0.0,
+            rain: 0.0,
+            glow: vec3(0.0, 0.0, 0.0),
+            session: Default::default(),
         };
         let fog_region = |half_x, cell_size| NativeFogRegionRequest {
             id: 2,
@@ -4338,6 +4486,70 @@ mod viewmodel_field_of_view {
             let error = validate_descriptor(&descriptor(refused)).unwrap_err();
             assert_eq!(error.code(), "CSHARP_CAMERA_DESCRIPTOR", "{refused}");
         }
+    }
+
+    #[test]
+    fn clouds_go_on_from_where_they_are_and_follow_their_sessions_origin() {
+        let layer = |drift| EnvironmentOp::SetClouds {
+            clouds: Some(CloudsDescriptor {
+                drift,
+                ..CloudsDescriptor::default()
+            }),
+        };
+        let mut clouds = super::PlacedClouds::default();
+        let mut placed = |drift, now, origin: [i64; 3]| {
+            clouds.frame = super::SkyFrame { session: 4, origin };
+            let mut change = layer(drift);
+            clouds.place(&mut change, now);
+            let EnvironmentOp::SetClouds { clouds: Some(sky) } = change else {
+                unreachable!()
+            };
+            sky
+        };
+        placed([8.0, 0.0], 5.0, [0; 3]);
+        // The wind turns at second 100, 800 m on: they go on from there.
+        let turned = placed([0.0, 3.0], 100.0, [0; 3]);
+        assert_eq!(turned.drifted_at(100.0), [800.0, 0.0]);
+        assert_eq!(turned.drifted_at(110.0), [800.0, 30.0]);
+        // Set again unchanged in a frame 1024 m east and 64 m up, at the
+        // world's same height.
+        let moved = placed([0.0, 3.0], 110.0, [1024, 64, 0]);
+        assert_eq!(moved.drifted_at(110.0), [-224.0, 30.0]);
+        assert_eq!(moved.altitude, 1500.0 - 64.0);
+
+        // A region drifts from the second it was placed.
+        let mut change = EnvironmentOp::SetCloudRegion {
+            id: 2,
+            region: render_model::CloudRegionDescriptor {
+                center: [500.0, 0.0],
+                drift: [10.0, 0.0],
+                ..Default::default()
+            },
+        };
+        clouds.region_frames.insert(
+            2,
+            super::SkyFrame {
+                session: 4,
+                origin: [1024, 64, 0],
+            },
+        );
+        clouds.place(&mut change, 120.0);
+        let EnvironmentOp::SetCloudRegion { region, .. } = change else {
+            unreachable!()
+        };
+        assert_eq!(region.center_at(121.0), [510.0, 0.0]);
+
+        // The origin goes back with no product call; then nothing moves.
+        let changes = clouds.followed(|_| Some([0; 3]));
+        let [EnvironmentOp::SetClouds { clouds: Some(sky) }, EnvironmentOp::SetCloudRegion { id: 2, region }] =
+            changes.as_slice()
+        else {
+            panic!("{changes:?}");
+        };
+        assert_eq!(sky.drifted_at(110.0), [800.0, 30.0]);
+        assert_eq!(sky.altitude, 1500.0);
+        assert_eq!(region.center_at(121.0), [1534.0, 0.0]);
+        assert!(clouds.followed(|_| Some([0; 3])).is_empty());
     }
 
     #[test]

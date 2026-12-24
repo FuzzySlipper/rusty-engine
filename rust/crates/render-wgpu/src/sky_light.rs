@@ -50,7 +50,7 @@ pub(crate) const CAPTURE_FACES: [(Vec3, Vec3); 6] = [
     (Vec3::Z, Vec3::Y),
     (Vec3::NEG_Z, Vec3::Y),
 ];
-/// Each face's view, for the cloud march's history (`cloud_march.rs`).
+/// Each face's view, for the cloud march's history (`clouds/views.rs`).
 pub(crate) const CAPTURE_VIEWS: [&str; 6] = [
     "sky-light +x",
     "sky-light -x",

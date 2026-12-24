@@ -33,7 +33,7 @@
 //!   previous camera without its translation (`sky.wgsl` `fs_sky_motion`).
 //!   The sun, the moon, the stars and a backdrop stand at infinity with it.
 //!   The clouds the view's background drew stand at their layer's distance
-//!   (the raymarched clouds' slab's middle) and drift: where they cover the
+//!   (the volumetric clouds where the march met them) and drift: where they cover the
 //!   sky, the same triangle writes where their cloud stood a frame ago,
 //!   seen by the previous camera, over the sky's turn by their coverage. A
 //!   backdrop that stands before them takes theirs: their drift is small

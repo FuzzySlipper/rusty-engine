@@ -218,6 +218,7 @@ fn clouds_and_the_world_cover_it_and_its_bloom() {
                     shade_steps: 0,
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
+                    ..Default::default()
                 }),
             })]);
         }
@@ -294,6 +295,7 @@ fn an_overcast_covers_it_as_much_as_it_covers_the_sky() {
                     shade_steps: 0,
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
+                    ..Default::default()
                 }),
             })]);
         }
@@ -348,6 +350,7 @@ fn it_changes_nothing_else() {
                     shade_steps: 0,
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
+                    ..Default::default()
                 }),
             }),
         ]);
@@ -433,6 +436,7 @@ fn its_light_lights_the_clouds_at_night_toward_it_and_none_leaves_them_as_they_w
                     shade_steps: 0,
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
+                    ..Default::default()
                 }),
             }),
             RenderDiff::Environment(EnvironmentOp::SetMoon {
@@ -706,6 +710,7 @@ fn two_moons_light_the_clouds_as_their_sum() {
                 shade_steps: 0,
                 edge_sharpness: 0.0,
                 detail_erosion: 0.0,
+                ..Default::default()
             }),
         })]);
         harness.apply(moons);

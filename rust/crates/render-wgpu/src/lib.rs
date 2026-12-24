@@ -30,7 +30,7 @@ mod arena;
 mod batch;
 mod camera;
 mod capture;
-mod cloud_march;
+mod clouds;
 mod compose;
 mod composition;
 mod convert;
@@ -441,7 +441,8 @@ pub struct Renderer {
     unlit_material: wgpu::BindGroup,
     lit_fallback_material: wgpu::BindGroup,
     frame_buffer: wgpu::Buffer,
-    /// The cloud regions (`rusty::view` binding 13), rewritten each frame.
+    /// The cloud regions, rewritten each frame, and the volumetric clouds'
+    /// shade (`rusty::view` binding 13).
     cloud_regions_buffer: wgpu::Buffer,
     parts_buffer: wgpu::Buffer,
     lights_buffer: wgpu::Buffer,
@@ -473,7 +474,11 @@ pub struct Renderer {
     /// The backdrop camera the last world view drew its backdrop with.
     backdrop: Option<BackdropReadout>,
     /// The volumetric clouds' reduced targets and histories, per view.
-    cloud_march: cloud_march::CloudMarch,
+    cloud_views: clouds::CloudViews,
+    /// What they, the light in them and their shade are read from.
+    cloudscape: clouds::Cloudscape,
+    /// It was made for this frame.
+    clouds_prepared: bool,
     /// The star field's loaded catalogue and parameters (`SetStars`).
     star_field: stars::StarField,
     shadows: shadows::ShadowMaps,
@@ -724,7 +729,7 @@ impl Renderer {
         let cloud_regions_buffer = frame::storage_buffer(
             device,
             "render-wgpu cloud regions",
-            frame::CLOUD_REGION_BYTES * render_model::CloudRegionDescriptor::MAX_REGIONS as u64,
+            clouds::GROUND_BYTES_FLAT,
         );
         let parts_buffer = frame::storage_buffer(device, "render-wgpu parts", INITIAL_PARTS_BYTES);
         let lights_buffer =
@@ -941,7 +946,9 @@ impl Renderer {
             casters_uploaded: false,
             views: Default::default(),
             backdrop: None,
-            cloud_march: cloud_march::CloudMarch::new(gpu),
+            cloud_views: clouds::CloudViews::new(gpu),
+            cloudscape: Default::default(),
+            clouds_prepared: false,
             star_field: stars::StarField::new(gpu),
             shadows,
             skies: Vec::new(),
@@ -1722,6 +1729,7 @@ impl Renderer {
                 .ambient_occlusion
                 .timings()
                 .into_iter()
+                .chain(self.cloudscape.timing())
                 .chain(self.finish.timings())
                 .chain([
                     self.shadow_timer

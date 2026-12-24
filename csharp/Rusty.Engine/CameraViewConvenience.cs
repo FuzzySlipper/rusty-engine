@@ -54,25 +54,25 @@ public readonly partial record struct CloudsRequest
 {
     /// <summary>A cloud layer of the default kind (cumulus) and thickness (six tenths of its altitude), lit only while the sun is up.</summary>
     public CloudsRequest(float Coverage, System.Numerics.Vector2 Drift, float Altitude, float Scale, System.Numerics.Vector3 Color)
-        : this(Coverage, Drift, Altitude, Scale, Color, 0, CloudKind.Cumulus, 0, 0, 0, 0, 0)
+        : this(Coverage, Drift, Altitude, Scale, Color, 0, CloudKind.Cumulus, 0, 0, 0, 0, 0, 0, default)
     {
     }
 
     /// <summary>A cloud layer lit only while the sun is up.</summary>
     public CloudsRequest(float Coverage, System.Numerics.Vector2 Drift, float Altitude, float Scale, System.Numerics.Vector3 Color, float Thickness, CloudKind Kind)
-        : this(Coverage, Drift, Altitude, Scale, Color, Thickness, Kind, 0, 0, 0, 0, 0)
+        : this(Coverage, Drift, Altitude, Scale, Color, Thickness, Kind, 0, 0, 0, 0, 0, 0, default)
     {
     }
 
     /// <summary>A smooth cloud layer, in neither cells nor steps.</summary>
     public CloudsRequest(float Coverage, System.Numerics.Vector2 Drift, float Altitude, float Scale, System.Numerics.Vector3 Color, float Thickness, CloudKind Kind, float TwilightDegrees)
-        : this(Coverage, Drift, Altitude, Scale, Color, Thickness, Kind, TwilightDegrees, 0, 0, 0, 0)
+        : this(Coverage, Drift, Altitude, Scale, Color, Thickness, Kind, TwilightDegrees, 0, 0, 0, 0, 0, default)
     {
     }
 
-    /// <summary>A cloud layer at the volumetric clouds' default edge sharpness, with no detail erosion.</summary>
+    /// <summary>A cloud layer at the volumetric clouds' default edge sharpness and detail erosion.</summary>
     public CloudsRequest(float Coverage, System.Numerics.Vector2 Drift, float Altitude, float Scale, System.Numerics.Vector3 Color, float Thickness, CloudKind Kind, float TwilightDegrees, float PixelMetres, uint ShadeSteps)
-        : this(Coverage, Drift, Altitude, Scale, Color, Thickness, Kind, TwilightDegrees, PixelMetres, ShadeSteps, 0, 0)
+        : this(Coverage, Drift, Altitude, Scale, Color, Thickness, Kind, TwilightDegrees, PixelMetres, ShadeSteps, 0, 0, 0, default)
     {
     }
 }
@@ -99,7 +99,13 @@ public readonly partial record struct CloudRegionRequest
 {
     /// <summary>A region of cumulus as thick as the layer.</summary>
     public CloudRegionRequest(uint Id, System.Numerics.Vector2 Center, float Radius, float Coverage, float Darkness, System.Numerics.Vector2 Drift)
-        : this(Id, Center, Radius, Coverage, Darkness, Drift, CloudKind.Cumulus, 0)
+        : this(Id, Center, Radius, Coverage, Darkness, Drift, CloudKind.Cumulus, 0, 0, default, default)
+    {
+    }
+
+    /// <summary>A region of its own kind and thickness, with neither rain nor glow.</summary>
+    public CloudRegionRequest(uint Id, System.Numerics.Vector2 Center, float Radius, float Coverage, float Darkness, System.Numerics.Vector2 Drift, CloudKind Kind, float Thickness)
+        : this(Id, Center, Radius, Coverage, Darkness, Drift, Kind, Thickness, 0, default, default)
     {
     }
 }

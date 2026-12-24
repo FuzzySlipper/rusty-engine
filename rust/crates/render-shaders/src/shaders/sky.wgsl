@@ -9,9 +9,13 @@
 // (`fs_sky_motion`).
 
 #import rusty::types::{Moon, MOON_SLOTS, PI}
-#import rusty::depth::DEPTH_FAR
+#import rusty::depth::{DEPTH_FAR, depth_empty}
 #import rusty::view::{frame, world_equivalent}
-#import rusty::clouds::{cloud_cover, cloud_coverage, cloud_density, cloud_detail, cloud_hash, cloud_kind_detail, cloud_moonlight, cloud_sunlight, CLOUD_OCTAVES}
+#import rusty::clouds::{cloud_cover, cloud_coverage, cloud_detail, cloud_hash, cloud_kind_detail, cloud_moonlight, cloud_sunlight, CLOUD_OCTAVES}
+#import rusty::cloudscape::{
+    scape, CLEAR_OF, ERODED, STORM_BILLOWS, block_here, block_run, cloud_here, eroded, extinction, filled, height_along, layer_cloud, light_depths, NO_CLOUD, map_place,
+    more_here, repeating, shape_noise, storm_cloud,
+}
 #import rusty::motion::{motion_at, previous_pixel_from, previous_pixel_toward, previous_time}
 
 struct SkyUniform {
@@ -127,7 +131,7 @@ fn flat_layer(view: vec3<f32>) -> FlatLayer {
     layer.direction = direction;
     let rise = max(direction.y, 0.02);
     layer.ground = camera.xz + direction.xz * (above / rise);
-    layer.p = (layer.ground - sky.cloud_drift.xy * frame.time.x) / sky.clouds.z;
+    layer.p = (layer.ground - frame.cloud_drifted.xy) / sky.clouds.z;
     // The layer's coverage raised by the regions over this point.
     layer.coverage = cloud_coverage(layer.ground);
     layer.detail = cloud_kind_detail(cloud_detail(direction.y), layer.coverage.w);
@@ -166,7 +170,7 @@ fn cell_direction(view: vec3<f32>, camera: vec3<f32>, above: f32) -> vec3<f32> {
     if pixel <= 0.0 || view.y <= 0.0 {
         return view;
     }
-    let drift = sky.cloud_drift.xy * frame.time.x;
+    let drift = frame.cloud_drifted.xy;
     let drifted = camera.xz + view.xz * (above / max(view.y, 0.02)) - drift;
     var size = pixel;
     for (var merge = 0; merge < CLOUD_CELL_MERGES; merge++) {
@@ -234,24 +238,12 @@ fn flat_direct(layer: FlatLayer, direction: vec3<f32>, toward: vec3<f32>, light:
 // flat layer from above to lighting it from below.
 const UNDERLIT_EDGE: f32 = 0.02;
 
-// Extinction per metre of the volumetric clouds at full density.
-const CLOUD_EXTINCTION: f32 = 0.004;
-// Light scattered many times inside a cloud reaches deeper than Beer's law
-// alone lets it: a second, weaker, longer-reaching term (after Wrenninge).
-const CLOUD_MULTIPLE_SCATTER: f32 = 0.35;
-const CLOUD_MULTIPLE_REACH: f32 = 0.2;
-// Steps of the march toward the sun, for each sample's own shadow.
-const CLOUD_LIGHT_STEPS: i32 = 2;
-// How far the clouds reach before they fade into the panorama, metres.
-const CLOUD_REACH: f32 = 30000.0;
-
-// The cloud layer raymarched through a slab from its altitude up by its
-// thickness, at reduced resolution (render-wgpu `cloud_march.rs`) and
-// filtered over frames: `fs_clouds_march` marches each pixel of a target
-// half the view's size, its step offset moving each frame, and blends it
-// with that pixel's cloud as the view's previous frame saw it (reprojected
-// by the camera's move and the clouds' drift); `fs_clouds_composite` draws
-// that over the background, premultiplied as the flat layer.
+// The volumetric clouds (`rusty::cloudscape`) at reduced resolution
+// (render-wgpu `clouds/views.rs`): `fs_clouds_march` follows one ray a pixel
+// through them, its start moving each frame; `fs_clouds_resolve` gathers the
+// frames, each pixel's cloud where the view's previous frame saw it; and
+// `fs_clouds_composite` draws that over the background, premultiplied as the
+// flat layer.
 
 struct CloudSample {
     // Premultiplied colour and opacity.
@@ -261,143 +253,514 @@ struct CloudSample {
 };
 
 struct CloudMarchParams {
-    // The view's previous frame: view-projection and eye.
+    // The view-projection of the view's previous frame.
     prev_view_proj: mat4x4<f32>,
-    // xyz: the previous eye; w: seconds since the previous frame (the
-    // clouds drifted that long).
-    prev_eye: vec4<f32>,
-    // x: the history's weight (0: none); y: this frame's step phase; zw:
+    // xy: how far the clouds have drifted since (world x, z), metres.
+    gone: vec4<f32>,
+    // x: the history's weight (0: none; below: nor frames to come, for a
+    // still); y: this frame's step phase; zw:
     // the reduced target's size, pixels.
     temporal: vec4<f32>,
+    // The view's viewport in the world's depth, pixels: x, y, width, height.
+    world: vec4<f32>,
 };
 
-@group(2) @binding(0) var<uniform> cloud_march: CloudMarchParams;
-@group(2) @binding(1) var cloud_history: texture_2d<f32>;
-@group(2) @binding(2) var cloud_sampler: sampler;
-@group(2) @binding(3) var cloud_current: texture_2d<f32>;
+@group(3) @binding(8) var<uniform> cloud_march: CloudMarchParams;
+@group(3) @binding(9) var cloud_marched: texture_2d<f32>;
+@group(3) @binding(10) var cloud_marched_far: texture_2d<f32>;
+@group(3) @binding(11) var cloud_history: texture_2d<f32>;
+@group(3) @binding(12) var cloud_current: texture_2d<f32>;
+@group(3) @binding(13) var cloud_current_far: texture_2d<f32>;
+@group(3) @binding(14) var cloud_sampler: sampler;
+// Blue noise, 64 texels a side.
+@group(3) @binding(15) var cloud_grain: texture_2d<f32>;
+// How far the world stands at each reduced pixel, kilometres (0: open sky).
+@group(3) @binding(16) var cloud_until: texture_2d<f32>;
+// The world's depth, by its samples.
+@group(2) @binding(30) var world_depth: texture_depth_2d;
+@group(2) @binding(31) var world_depth_multisampled: texture_depth_multisampled_2d;
 
-// One ray through the cloud slab (`Frame.clouds`): each sample's density (`rusty::clouds::cloud_density`) is lit by
-// the sun through the cloud between it and the sun (Beer's law, with a
-// forward-scattering lobe and a dark-edge powder term) and by the sky behind
-// it, and dims what lies past it. Toward the horizon the clouds fade into
-// the panorama, as the flat layer's do. Steps per ray: `Frame.cloud_drift.w`.
-fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32) -> CloudSample {
-    var none: CloudSample;
-    if direction.y <= 0.01 {
-        return none;
+// Where a ray that rises by `rise` a metre from `above` metres over a shell
+// around the ground's curve meets it, nearest first (both negative: never).
+fn shell(above: f32, rise: f32) -> vec2<f32> {
+    let a = max((1.0 - rise * rise) / (2.0 * scape.slab.w), 1e-12);
+    let inside = rise * rise - 4.0 * a * above;
+    if inside < 0.0 {
+        return vec2<f32>(-1.0);
     }
-    let base = frame.clouds.y;
-    let top = base + frame.clouds.w;
-    let camera = frame.camera.xyz;
-    let start = max((base - camera.y) / direction.y, 0.0);
-    let end = min(max((top - camera.y) / direction.y, 0.0), CLOUD_REACH);
-    if end <= start {
-        return none;
+    let q = -0.5 * (rise + select(-1.0, 1.0, rise >= 0.0) * sqrt(inside));
+    let one = q / a;
+    let two = select(above / q, 0.0, q == 0.0);
+    return vec2<f32>(min(one, two), max(one, two));
+}
+
+// The stretch of a ray between the lowest and the highest cloud, stopping at
+// the ground.
+fn cloud_stretch(eye: f32, rise: f32, low: f32, high: f32) -> vec2<f32> {
+    let bottom = shell(eye - low, rise);
+    let top = shell(eye - high, rise);
+    var stretch = vec2<f32>(0.0, top.y);
+    if eye < low {
+        stretch.x = bottom.y;
+    } else if eye <= high {
+        if bottom.x > 0.0 {
+            stretch.y = bottom.x;
+        }
+    } else {
+        if top.y <= 0.0 {
+            return vec2<f32>(0.0);
+        }
+        stretch.x = max(top.x, 0.0);
+        if bottom.x > 0.0 {
+            stretch.y = bottom.x;
+        }
     }
-    let steps = max(i32(frame.cloud_drift.w), 1);
-    let step = (end - start) / f32(steps);
-    // A per-pixel offset breaks the steps' banding into fine noise; it
-    // moves each frame (`phase`), so the temporal history gathers them.
-    let jitter = fract(fract(sin(dot(pixel, vec2<f32>(12.9898, 78.233))) * 43758.5453) + phase);
-    // Toward the sun, below the horizon too: a sun under the layer lights
-    // the side of each cloud facing it, through the cloud between them.
-    let toward_sun = normalize(frame.sun.xyz + vec3<f32>(0.0, 1e-3, 0.0));
-    let lobe = scattering_lobe(direction, toward_sun);
-    // The moon, a second light when it has one.
+    if eye > 0.0 {
+        let ground = shell(eye, rise);
+        if ground.x > 0.0 {
+            stretch.y = min(stretch.y, ground.x);
+        }
+    }
+    return stretch;
+}
+
+fn one_lobe(cosine: f32, g: f32) -> f32 {
+    return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosine, 1e-4), 1.5);
+}
+
+// The light that comes through `depth` of cloud and turns by `cosine` into
+// the eye: once scattered, and as light scattered again and again, which
+// reaches deeper and forgets where it came from (after Wrenninge).
+fn scattered(depth: f32, cosine: f32) -> f32 {
+    var sum = 0.0;
+    var strength = 1.0;
+    var reach = 1.0;
+    var turn = 1.0;
+    for (var order = 0; order < 3; order++) {
+        let lobe = min(mix(one_lobe(cosine, 0.82 * turn), one_lobe(cosine, -0.28 * turn), 0.45), 4.5);
+        sum += strength * lobe * exp(-depth * reach);
+        strength *= 0.55;
+        reach *= 0.22;
+        turn *= 0.55;
+    }
+    return sum;
+}
+
+const RAIN_EXTINCTION: f32 = 0.0011;
+
+struct Found {
+    // How much cloud, eroded: 0 to 1.
+    dense: f32,
+    dark: f32,
+    // The storm it is of (255: the layer's).
+    storm: f32,
+    // Rain falling here, 0 to 1.
+    rain: f32,
+    // How far on the next cloud can be at the nearest, metres (0: here).
+    clear: f32,
+};
+
+// The cloud at `p`, for a reader whose steps are `stride` long.
+fn cloud_found(p: vec3<f32>, direction: vec3<f32>, stride: f32) -> Found {
+    var found: Found;
+    found.storm = 255.0;
+    let place = map_place(p.xz);
+    let block = block_here(place);
+    if p.y > block.x || (p.y < scape.slab.x && block.y <= 0.004) {
+        // Over every cloud of the block, or under it where none of it rains.
+        var run = block_run(place, direction.xz);
+        if p.y > block.x && direction.y < 0.0 {
+            run = min(run, (p.y - block.x) / -direction.y);
+        } else if p.y < scape.slab.x && direction.y > 0.0 {
+            run = min(run, (scape.slab.x - p.y) / direction.y);
+        }
+        found.clear = max(run, stride * 0.01);
+        return found;
+    }
+    let here = cloud_here(place);
+    let more = more_here(place);
+    found.dark = more.x;
+    let texel = scape.weather[place.level].z / scape.weather[place.level].w;
+    let level_run = texel * 0.9 / max(length(direction.xz), 0.05);
+    if p.y < scape.slab.x {
+        found.rain = more.z;
+        if more.z <= 0.004 {
+            // Clear air under the clouds: on to their base, or the next cell.
+            var up = level_run;
+            if direction.y > 0.0 {
+                up = min(up, (scape.slab.x - p.y) / direction.y);
+            }
+            found.clear = max(up, stride);
+        }
+        return found;
+    }
+    let above = here.x <= 0.004 || p.y > here.w;
+    if more.w <= 0.0 && above {
+        found.clear = select(level_run, min(level_run, 4.0 * stride), here.x > 0.004);
+        return found;
+    }
+    let lod = clamp(log2(stride * 128.0 / scape.drift.z) - 1.0, 0.0, 5.0);
+    var rim = NO_CLOUD;
+    var billowy = 1.0;
+    if !above {
+        rim = layer_cloud(p, here, lod);
+        billowy = clamp((p.y - here.z) / max(here.w - here.z, 1.0) * 4.0, 0.15, 1.0) * min(here.y, 1.0);
+    }
+    if more.w > 0.0 {
+        let storm = storm_cloud(p, place, lod);
+        if storm.x > rim.x {
+            rim = storm.xy;
+            billowy = storm.z;
+            found.storm = storm.w;
+        } else if above && storm.x <= CLEAR_OF {
+            found.clear = max(min(level_run, storm.y), stride);
+            return found;
+        }
+    }
+    if rim.x > 0.0 {
+        rim = eroded(rim, p, billowy, select(1.0, STORM_BILLOWS, found.storm < 255.0), stride);
+    }
+    found.dense = filled(rim);
+    return found;
+}
+
+// The march's steps, ever longer with distance: the count of them to `t`
+// metres, and back. Every sample lies a pixel's own part of a step past a
+// whole one, however it came there, so the frames gather all parts alike.
+fn steps_to(t: f32) -> f32 {
+    let even = scape.counts.w / scape.more.x;
+    return select((1.0 + log(max(t, even) / even)) / scape.more.x, t / scape.counts.w, t < even);
+}
+
+fn reached(steps: f32) -> f32 {
+    let even = 1.0 / scape.more.x;
+    return select(scape.counts.w * even * exp((steps - even) * scape.more.x), steps * scape.counts.w, steps < even);
+}
+
+fn sky_toward(direction: vec3<f32>, rise: f32) -> vec3<f32> {
+    let level = direction.xz / max(length(direction.xz), 1e-3);
+    return sky_behind(panorama_uv(normalize(vec3<f32>(level.x, rise, level.y))));
+}
+
+// Light brighter than the background can show runs out softly.
+fn shown(color: vec3<f32>) -> vec3<f32> {
+    let knee = 0.62;
+    let over = max(color - knee, vec3<f32>(0.0));
+    return min(color, vec3<f32>(knee)) + (1.0 - knee) * (1.0 - exp(-over / (1.0 - knee)));
+}
+
+// The clouds and rain along `direction`, as far as `most` metres.
+fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -> CloudSample {
+    var sample: CloudSample;
+    let eye = world_equivalent(frame.camera.xyz);
+    let raining = scape.more.z > 0.0;
+    let low = select(scape.slab.x, 0.0, raining);
+    let stretch = cloud_stretch(eye.y, direction.y, low, scape.slab.y);
+    let end = min(min(stretch.y, scape.march.x), most);
+    if end <= stretch.x && most < scape.wind.w - eye.y {
+        // The world stands before them all.
+        return sample;
+    }
+    let toward_sun = normalize(frame.sun.xyz + vec3<f32>(0.0, 1e-4, 0.0));
+    let toward_moon = normalize(frame.moon_light.xyz + vec3<f32>(0.0, 1e-4, 0.0));
+    let sun_turn = dot(direction, toward_sun);
+    let moon_turn = dot(direction, toward_moon);
     let moon = cloud_moonlight();
     let moonlit = any(moon > vec3<f32>(0.0));
-    let toward_moon = normalize(frame.moon_light.xyz + vec3<f32>(0.0, 1e-3, 0.0));
-    let moon_lobe = scattering_lobe(direction, toward_moon);
-    let light_step = frame.clouds.w * 0.18;
-    // The sky a little above the horizon, at its coarsest, lights them too.
-    let uv = panorama_uv(normalize(vec3<f32>(direction.x, max(direction.y, 0.05) + 0.2, direction.z)));
-    let behind = sky_behind(uv);
-    let grey = dot(behind, vec3<f32>(0.299, 0.587, 0.114));
-    let ambient = mix(vec3<f32>(grey), behind, 0.5) * 1.05;
-    var transmittance = 1.0;
+    let above = sky_toward(direction, 1.4);
+    let around = sky_toward(direction, 0.12);
+    let zenith = mix(vec3<f32>(dot(above, vec3<f32>(0.299, 0.587, 0.114))), above, 0.6);
+    let horizon = mix(vec3<f32>(dot(around, vec3<f32>(0.299, 0.587, 0.114))), around, 0.7);
+    // What the ground throws back up at their undersides.
+    let ground = frame.sun_color.rgb * min(frame.sun_color.w, 1.5) * frame.sun.w * max(frame.sun.y, 0.0) * vec3<f32>(0.10, 0.10, 0.085)
+        + horizon * 0.22;
+
+    var through = 1.0;
     var color = vec3<f32>(0.0);
+    var opacity = 0.0;
     var weighted = 0.0;
-    for (var index = 0; index < steps; index = index + 1) {
-        let t = start + (f32(index) + jitter) * step;
-        let position = camera + direction * t;
-        let density = cloud_density(position, 2, sky.cloud_color.w);
-        if density <= 0.002 {
-            continue;
-        }
-        let extinction = density * CLOUD_EXTINCTION;
-        let powder = 1.0 - exp(-2.0 * extinction * step);
-        let here = cloud_coverage(position.xz);
-        let height = clamp((position.y - base) / max(here.z, 1.0), 0.0, 1.0);
-        let darkness = here.y;
-        var direct = cloud_sunlight(position) * light_through(position, toward_sun, light_step) * lobe;
-        if moonlit {
-            direct += moon * light_through(position, toward_moon, light_step) * moon_lobe;
-        }
-        let lit = (direct * mix(0.7, 1.0, powder) * 0.45
-            + ambient * mix(0.6, 0.9, height)) * (1.0 - 0.6 * darkness);
-        let passes = exp(-extinction * step);
-        color += transmittance * lit * (1.0 - passes);
-        weighted += transmittance * (1.0 - passes) * t;
-        transmittance *= passes;
-        if transmittance < 0.02 {
-            break;
+    var weight = 0.0;
+    let steps = i32(scape.counts.z);
+    // Each pixel starts part of a step on, by blue noise that moves each
+    // frame: what the steps miss is fine noise, which the frames gather.
+    let grain = textureLoad(cloud_grain, vec2<i32>(pixel) & vec2<i32>(63), 0).xy;
+    let jitter = fract(grain.x + phase);
+    // Light scatters into a cloud's shaded parts from its lit ones: each
+    // sample takes its light from a little to one side.
+    let turn = 6.2831853 * fract(grain.y + phase * 5.0);
+    let aside = vec3<f32>(cos(turn), 0.0, sin(turn)) * sqrt(jitter);
+    var seeking = true;
+    // It has just gone back to look for the rim it stepped over.
+    var retreated = false;
+    var missed = 0;
+    if end > stretch.x {
+        var gone = floor(steps_to(stretch.x)) + jitter;
+        for (var step = 0; step < steps; step++) {
+            let t = reached(gone);
+            if t >= end {
+                break;
+            }
+            let stride = max(scape.counts.w, t * scape.more.x);
+            let p = vec3<f32>(eye.x + direction.x * t, height_along(eye.y, direction.y, t), eye.z + direction.z * t);
+            let rise = direction.y + t / scape.slab.w;
+            let found = cloud_found(p, vec3<f32>(direction.x, rise, direction.z), stride);
+            if found.clear > 0.0 {
+                // Clear air: go on to where cloud may be.
+                if retreated {
+                    gone += 1.0;
+                } else {
+                    // The first sample past it.
+                    gone = max(gone + 1.0, ceil(steps_to(t + found.clear) - jitter) + jitter);
+                    seeking = true;
+                }
+                continue;
+            }
+            if found.dense <= 0.0 && found.rain <= 0.0 {
+                missed++;
+                if missed > 3 {
+                    seeking = true;
+                    retreated = false;
+                }
+                gone += 1.0;
+                continue;
+            }
+            if seeking && found.dense > 0.0 {
+                // The rim lies between here and the last sample.
+                seeking = false;
+                retreated = true;
+                missed = 0;
+                gone -= 1.0;
+                continue;
+            }
+            missed = 0;
+            retreated = false;
+            var optical = extinction(found.dense) * stride;
+            var taken_steps = 1.0;
+            var lit: vec3<f32>;
+            if found.dense > 0.0 {
+                var depths = light_depths(p + aside * clamp(t * 0.03, 130.0, 900.0));
+                // The light volume's cells are wide: a sample's own taps find
+                // the billow that stands just before it.
+                let tap = max(70.0, stride * 0.8);
+                depths.x += own_depth(p, toward_sun, tap);
+                if moonlit {
+                    depths.z += own_depth(p, toward_moon, tap);
+                }
+                var direct = cloud_sunlight(p) * scattered(depths.x, sun_turn);
+                if moonlit {
+                    direct += moon * scattered(depths.z, moon_turn);
+                }
+                // The sky lights it from above through the cloud over it,
+                // the horizon and the ground from the sides and below.
+                let open = 0.7 * exp(-depths.y * 0.09) + 0.3 * exp(-depths.y * 0.025);
+                let ambient = zenith * (0.14 + 0.62 * open) + horizon * 0.24 + ground * (0.4 + 0.6 * exp(-(p.y - scape.slab.x) / 900.0));
+                lit = (direct * 0.62 + ambient * 0.72) * (1.0 - 0.6 * found.dark * (1.0 - 0.7 * open));
+                if found.storm < 255.0 {
+                    lit += inner_light(p, u32(found.storm));
+                }
+            } else {
+                // Rain, streaked as it falls, silver toward the light: smooth
+                // enough for longer steps, up to the clouds' base.
+                let base = select(3.0, (scape.slab.x - p.y) / (rise * stride), rise > 0.0);
+                taken_steps = clamp(floor(base), 1.0, 3.0);
+                let slant = p.xz - scape.wind.xy * (p.y - scape.slab.x) * 0.22;
+                let streak = textureSampleLevel(shape_noise, repeating, vec3<f32>(slant.x / 5200.0, p.y / 40000.0, slant.y / 5200.0), 0.0).y;
+                optical = RAIN_EXTINCTION * found.rain * (0.35 + 1.3 * streak) * stride * taken_steps;
+                let open = exp(-light_depths(p).y * 0.05);
+                lit = (zenith * 0.32 + horizon * 0.42 + ground * 0.5) * (1.0 - 0.35 * found.dark) * mix(0.5, 1.0, open)
+                    + cloud_sunlight(p) * (0.05 + 0.10 * pow(max(sun_turn, 0.0), 6.0));
+            }
+            let passes = exp(-optical);
+            let clear = exp(-t / scape.march.y);
+            let taken = through * (1.0 - passes);
+            color += taken * clear * lit;
+            opacity += taken * clear;
+            weighted += taken * t;
+            weight += taken;
+            through *= passes;
+            if through < 0.02 {
+                through = 0.0;
+                break;
+            }
+            gone += taken_steps;
         }
     }
-    let fade = smoothstep(0.02, 0.3, direction.y) * (1.0 - smoothstep(CLOUD_REACH * 0.5, CLOUD_REACH, start));
-    let opacity = 1.0 - transmittance;
-    var sample: CloudSample;
-    sample.color = vec4<f32>(sky.cloud_color.rgb * color * fade, opacity * fade);
-    // Where the cloud the ray sees stands, for reprojection: its
-    // opacity-weighted distance, or the slab's middle through clear air.
-    sample.distance = select((start + end) * 0.5, weighted / opacity, opacity > 1e-3);
+    let distance = select(min(stretch.x + 2000.0, scape.march.x), weighted / max(weight, 1e-5), weight > 1e-3);
+    if opacity > 0.0 {
+        color = shown(color / opacity) * opacity;
+    }
+    let wisps = high_wisps(eye, direction, sun_turn, moon_turn, zenith, most);
+    // Over the lower clouds, or behind them.
+    if eye.y > scape.wind.w {
+        color = wisps.color.rgb + color * (1.0 - wisps.color.a);
+        opacity = wisps.color.a + opacity * (1.0 - wisps.color.a);
+    } else {
+        color += wisps.color.rgb * through;
+        opacity += wisps.color.a * through;
+    }
+    sample.color = vec4<f32>(sky.cloud_color.rgb * color, opacity);
+    sample.distance = select(distance, wisps.distance, weight <= 1e-3 && wisps.color.a > 0.0);
     return sample;
 }
 
-// Forward scattering toward a light at `toward` seen along `direction`, with
-// some back scatter.
-fn scattering_lobe(direction: vec3<f32>, toward: vec3<f32>) -> f32 {
-    let g = 0.6;
-    let forward = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * dot(direction, toward), 1.5);
-    return mix(1.0, min(forward, 4.0), 0.25);
-}
-
-// The share of a light from `toward` reaching `position` through the cloud
-// between them (Beer's law, with the longer-reaching multiple scattering).
-fn light_through(position: vec3<f32>, toward: vec3<f32>, light_step: f32) -> f32 {
-    var optical = 0.0;
-    for (var k = 1; k <= CLOUD_LIGHT_STEPS; k = k + 1) {
-        optical += cloud_density(position + toward * light_step * f32(k), 1, 0.0) * light_step;
+// The cloud just before `p` toward a light, in the sample's own taps.
+fn own_depth(p: vec3<f32>, toward: vec3<f32>, tap: f32) -> f32 {
+    var depth = 0.0;
+    var along = 0.0;
+    var stride = tap;
+    for (var step = 0; step < i32(scape.more.y); step++) {
+        let at = p + toward * (along + stride * 0.6);
+        let place = map_place(at.xz);
+        let more = more_here(place);
+        let lod = clamp(log2(stride * 128.0 / scape.drift.z) - 1.0, 0.0, 4.0);
+        var rim = layer_cloud(at, cloud_here(place), lod);
+        var size = 1.0;
+        if more.w > 0.0 {
+            let storm = storm_cloud(at, place, lod);
+            if storm.x > rim.x {
+                rim = storm.xy;
+                size = STORM_BILLOWS;
+            }
+        }
+        if step == 0 && rim.x > 0.0 {
+            // The nearest stands in the billows the eye sees.
+            rim = eroded(rim, at, 1.0, size, stride);
+        } else {
+            rim.x -= ERODED * scape.look.z;
+        }
+        depth += extinction(filled(rim)) * stride;
+        along += stride;
+        stride *= 2.0;
     }
-    return exp(-CLOUD_EXTINCTION * optical)
-        + CLOUD_MULTIPLE_SCATTER * exp(-CLOUD_EXTINCTION * CLOUD_MULTIPLE_REACH * optical);
+    return depth;
 }
 
-// One pixel of the reduced clouds, blended with its history.
+// A storm lit from within: a glow about the heart of its towers.
+fn inner_light(p: vec3<f32>, index: u32) -> vec3<f32> {
+    let storm = scape.storms[index];
+    if storm.frame.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let offset = vec3<f32>(
+        (p.x - storm.place.x) / storm.place.z * 1.7,
+        ((p.y - storm.place.w) / storm.body.x - 0.38) * 2.2,
+        (p.z - storm.place.y) / storm.place.z * 1.7,
+    );
+    return storm.glow.rgb * storm.frame.w * exp(-2.2 * dot(offset, offset));
+}
+
+// The wisps far above the other clouds: ice combed out along the wind, one
+// thin sheet of it.
+fn high_wisps(eye: vec3<f32>, direction: vec3<f32>, sun_turn: f32, moon_turn: f32, zenith: vec3<f32>, most: f32) -> CloudSample {
+    var sample: CloudSample;
+    if scape.look.w <= 0.0 {
+        return sample;
+    }
+    let meets = shell(eye.y - scape.wind.w, direction.y);
+    let t = select(meets.y, meets.x, eye.y > scape.wind.w);
+    if t <= 0.0 || t > min(scape.march.x * 1.5, most) || direction.y < -0.02 && eye.y < scape.wind.w {
+        return sample;
+    }
+    let at = eye.xz + direction.xz * t - scape.drift.xy * 1.6;
+    let comb = vec2<f32>(dot(at, scape.wind.xy), dot(at, vec2<f32>(-scape.wind.y, scape.wind.x)));
+    let bend = textureSampleLevel(shape_noise, repeating, vec3<f32>(comb / 160000.0, 0.21), 2.0).zy - 0.5;
+    let curl = comb + bend * vec2<f32>(6000.0, 7000.0);
+    let lod = clamp(log2(t * 0.002 * 128.0 / 9000.0), 0.0, 4.0);
+    let field = textureSampleLevel(shape_noise, repeating, vec3<f32>(curl / vec2<f32>(70000.0, 42000.0), 0.63), 0.0).z;
+    let strands = textureSampleLevel(shape_noise, repeating, vec3<f32>(curl / vec2<f32>(60000.0, 15000.0), 0.44), lod).z;
+    let fine = textureSampleLevel(shape_noise, repeating, vec3<f32>(curl / vec2<f32>(34000.0, 4200.0), 0.91), lod + 0.5).z;
+    let want = 1.0 - scape.look.w;
+    let body = smoothstep(0.28 + 0.42 * want, 0.85, field * 0.6 + strands * 0.55);
+    let alpha = body * mix(0.45, 1.0, smoothstep(0.3, 0.75, fine)) * 0.62 * exp(-t / (scape.march.y * 1.6));
+    if alpha <= 0.002 {
+        return sample;
+    }
+    let p = vec3<f32>(at.x, scape.wind.w, at.y);
+    // The low sun reaches them through the longest way of air.
+    let dusk = mix(vec3<f32>(1.0, 0.66, 0.46), vec3<f32>(1.0), smoothstep(-0.02, 0.2, frame.sun.y));
+    let lit = cloud_sunlight(p) * dusk * scattered(0.25, sun_turn) * 0.62
+        + cloud_moonlight() * scattered(0.25, moon_turn) * 0.62 + zenith * 0.55;
+    sample.color = vec4<f32>(shown(lit) * alpha, alpha);
+    sample.distance = t;
+    return sample;
+}
+
+struct MarchOut {
+    @location(0) color: vec4<f32>,
+    // The cloud's distance, kilometres.
+    @location(1) distance: vec4<f32>,
+};
+
 @fragment
-fn fs_clouds_march(in: SkyOut) -> @location(0) vec4<f32> {
-    let direction = view_direction(in.ndc);
-    let current = march_clouds(direction, in.clip.xy, cloud_march.temporal.y);
-    let weight = cloud_march.temporal.x;
-    if weight <= 0.0 {
-        return current.color;
-    }
-    // The cloud this pixel sees, where it stood a frame ago (it drifted),
-    // as the previous view saw it.
-    let point = frame.camera.xyz + direction * current.distance;
-    let drifted = point - vec3<f32>(frame.cloud_drift.x, 0.0, frame.cloud_drift.y) * cloud_march.prev_eye.w;
-    let clip = cloud_march.prev_view_proj * vec4<f32>(drifted, 1.0);
-    if clip.w <= 0.0 {
-        return current.color;
-    }
-    let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
-        return current.color;
-    }
-    let previous = textureSampleLevel(cloud_history, cloud_sampler, uv, 0.0);
-    // A pixel whose cloud moved across the target trusts its history less.
+fn fs_clouds_march(in: SkyOut) -> MarchOut {
+    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, 1e9);
+    return MarchOut(sample.color, vec4<f32>(sample.distance * 0.001, 0.0, 0.0, 0.0));
+}
+
+// The history at `uv`, through a Catmull-Rom filter of five taps (its corners
+// left out): a turning camera does not blur the clouds a little more each
+// frame, as sampling between texels alone would.
+fn history_at(uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let at = uv * size;
+    let centre = floor(at - 0.5) + 0.5;
+    let f = at - centre;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let low = (centre - 1.0) / size;
+    let middle = (centre + w2 / w12) / size;
+    let high = (centre + 2.0) / size;
+    var sum = textureSampleLevel(cloud_history, cloud_sampler, middle, 0.0) * w12.x * w12.y;
+    sum += textureSampleLevel(cloud_history, cloud_sampler, vec2<f32>(low.x, middle.y), 0.0) * w0.x * w12.y;
+    sum += textureSampleLevel(cloud_history, cloud_sampler, vec2<f32>(high.x, middle.y), 0.0) * w3.x * w12.y;
+    sum += textureSampleLevel(cloud_history, cloud_sampler, vec2<f32>(middle.x, low.y), 0.0) * w12.x * w0.y;
+    sum += textureSampleLevel(cloud_history, cloud_sampler, vec2<f32>(middle.x, high.y), 0.0) * w12.x * w3.y;
+    return sum / (w12.x * w12.y + (w0.x + w3.x) * w12.y + w12.x * (w0.y + w3.y));
+}
+
+// One pixel of the reduced clouds with the frames before: what its cloud
+// looked like where it stood a frame ago (it drifted), held to what the
+// pixels about it show now, so cloud that has gone leaves no ghost.
+@fragment
+fn fs_clouds_resolve(in: SkyOut) -> MarchOut {
+    let pixel = vec2<i32>(in.clip.xy);
     let size = cloud_march.temporal.zw;
-    let moved = length((uv - in.clip.xy / size) * size);
-    return mix(previous, current.color, clamp(weight + moved * 0.5, weight, 1.0));
+    let last = vec2<i32>(size) - 1;
+    let now = textureLoad(cloud_marched, pixel, 0);
+    var mean = vec4<f32>(0.0);
+    var square = vec4<f32>(0.0);
+    var near = 0.0;
+    var near_weight = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let at = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), last);
+            let one = textureLoad(cloud_marched, at, 0);
+            mean += one;
+            square += one * one;
+            near += textureLoad(cloud_marched_far, at, 0).x * (one.a + 0.001);
+            near_weight += one.a + 0.001;
+        }
+    }
+    mean /= 9.0;
+    let spread = sqrt(max(square / 9.0 - mean * mean, vec4<f32>(0.0)));
+    let distance = near / near_weight;
+    let weight = cloud_march.temporal.x;
+    let far = vec4<f32>(distance, 0.0, 0.0, 0.0);
+    if weight <= 0.0 {
+        return MarchOut(mix(now, mean, select(0.6, 1.0, weight < 0.0)), far);
+    }
+    let point = frame.camera.xyz + view_direction(in.ndc) * distance * 1000.0;
+    let drifted = point - vec3<f32>(cloud_march.gone.x, 0.0, cloud_march.gone.y);
+    let clip = cloud_march.prev_view_proj * vec4<f32>(drifted, 1.0);
+    let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    if clip.w <= 0.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return MarchOut(mix(now, mean, 0.6), far);
+    }
+    let reach = spread * 1.5 + 0.004;
+    let before = clamp(history_at(uv, size), mean - reach, mean + reach);
+    return MarchOut(mix(before, now, weight), far);
 }
 
 // The reduced clouds over the view's background, upscaled.
@@ -405,6 +768,143 @@ fn fs_clouds_march(in: SkyOut) -> @location(0) vec4<f32> {
 fn fs_clouds_composite(in: SkyOut) -> @location(0) vec4<f32> {
     let uv = vec2<f32>(in.ndc.x * 0.5 + 0.5, 0.5 - in.ndc.y * 0.5);
     return textureSampleLevel(cloud_current, cloud_sampler, uv, 0.0);
+}
+
+// The clouds and rain before the world, which the background's cannot hide:
+// a storm's rain across the valley, a hilltop in its cloud, the layer seen
+// from above. `fs_clouds_until` takes the world's distance at the reduced
+// size, `fs_clouds_before` marches as far, the frames are gathered as the
+// background's are, and `fs_clouds_over` draws that over the finished world.
+
+fn cloud_uv(ndc: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
+
+fn world_pixel(uv: vec2<f32>) -> vec2<i32> {
+    let within = clamp(uv * cloud_march.world.zw, vec2<f32>(0.0), cloud_march.world.zw - 1.0);
+    return vec2<i32>(cloud_march.world.xy + within);
+}
+
+// How far the world stands at `depth`, kilometres (0: open sky).
+fn world_distance(ndc: vec2<f32>, depth: f32) -> f32 {
+    if depth_empty(depth) {
+        return 0.0;
+    }
+    let world = frame.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+    return distance(world_equivalent(world.xyz / world.w), world_equivalent(frame.camera.xyz)) * 0.001;
+}
+
+// Of the world's pixels a reduced one spans, the nearest or the farthest that
+// hold something, by turns: each side of an edge finds its own beside it.
+fn joined_until(pixel: vec2<f32>, distances: vec4<f32>) -> vec4<f32> {
+    let far = max(max(distances.x, distances.y), max(distances.z, distances.w));
+    let held = select(vec4<f32>(far), distances, distances > vec4<f32>(0.0));
+    let near = min(min(held.x, held.y), min(held.z, held.w));
+    let at = vec2<i32>(pixel);
+    return vec4<f32>(select(far, near, ((at.x + at.y) & 1) == 0));
+}
+
+fn spanned(ndc: vec2<f32>, at: i32) -> vec2<f32> {
+    let aside = vec2<f32>(f32(at & 1), f32(at >> 1u)) - 0.5;
+    return ndc + aside * vec2<f32>(1.0, -1.0) / cloud_march.temporal.zw;
+}
+
+@fragment
+fn fs_clouds_until(in: SkyOut) -> @location(0) vec4<f32> {
+    var distances: vec4<f32>;
+    for (var at = 0; at < 4; at++) {
+        let ndc = spanned(in.ndc, at);
+        distances[at] = world_distance(ndc, textureLoad(world_depth, world_pixel(cloud_uv(ndc)), 0));
+    }
+    return joined_until(in.clip.xy, distances);
+}
+
+@fragment
+fn fs_clouds_until_multisampled(in: SkyOut) -> @location(0) vec4<f32> {
+    var distances: vec4<f32>;
+    for (var at = 0; at < 4; at++) {
+        let ndc = spanned(in.ndc, at);
+        let pixel = world_pixel(cloud_uv(ndc));
+        for (var sample = 0u; sample < textureNumSamples(world_depth_multisampled) && distances[at] <= 0.0; sample++) {
+            distances[at] = world_distance(ndc, textureLoad(world_depth_multisampled, pixel, sample));
+        }
+    }
+    return joined_until(in.clip.xy, distances);
+}
+
+@fragment
+fn fs_clouds_before(in: SkyOut) -> MarchOut {
+    let until = textureLoad(cloud_until, vec2<i32>(in.clip.xy), 0).x;
+    if until <= 0.0 {
+        return MarchOut(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, until * 1000.0);
+    return MarchOut(sample.color, vec4<f32>(min(sample.distance * 0.001, until), 0.0, 0.0, 0.0));
+}
+
+// Nothing hangs before the world about `ndc`, as over most of a view.
+fn none_before(ndc: vec2<f32>) -> bool {
+    let last = vec2<i32>(cloud_march.temporal.zw) - 1;
+    let low = vec2<i32>(floor(cloud_uv(ndc) * cloud_march.temporal.zw - 0.5));
+    var most = 0.0;
+    for (var at = 0; at < 4; at++) {
+        let texel = clamp(low + vec2<i32>(at & 1, at >> 1u), vec2<i32>(0), last);
+        most = max(most, textureLoad(cloud_current, texel, 0).a);
+    }
+    return most <= 0.001;
+}
+
+// The reduced pixels about `ndc` that see as far as the world stands there.
+fn clouds_before(ndc: vec2<f32>, until: f32) -> vec4<f32> {
+    if until <= 0.0 {
+        discard;
+    }
+    let size = cloud_march.temporal.zw;
+    let at = cloud_uv(ndc) * size;
+    let centre = vec2<i32>(at);
+    var sum = vec4<f32>(0.0);
+    var weights = 1e-6;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let texel = clamp(centre + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(size) - 1);
+            let far = textureLoad(cloud_until, texel, 0).x;
+            if far <= 0.0 {
+                continue;
+            }
+            let away = abs(vec2<f32>(texel) + 0.5 - at);
+            let weight = max(1.5 - away.x, 0.0) * max(1.5 - away.y, 0.0) * exp(-8.0 * abs(far - until) / until);
+            sum += textureLoad(cloud_current, texel, 0) * weight;
+            weights += weight;
+        }
+    }
+    let color = sum / weights;
+    if color.a <= 0.001 {
+        discard;
+    }
+    return color;
+}
+
+@fragment
+fn fs_clouds_over(in: SkyOut) -> @location(0) vec4<f32> {
+    if none_before(in.ndc) {
+        discard;
+    }
+    return clouds_before(in.ndc, world_distance(in.ndc, textureLoad(world_depth, world_pixel(cloud_uv(in.ndc)), 0)));
+}
+
+@fragment
+fn fs_clouds_over_multisampled(in: SkyOut) -> @location(0) vec4<f32> {
+    if none_before(in.ndc) {
+        discard;
+    }
+    let pixel = world_pixel(cloud_uv(in.ndc));
+    // Any sample that holds something: at the land's edge the rest already
+    // shows the background's clouds.
+    var until = 0.0;
+    for (var at = 0u; at < textureNumSamples(world_depth_multisampled) && until <= 0.0; at++) {
+        until = world_distance(in.ndc, textureLoad(world_depth_multisampled, pixel, at));
+    }
+    return clouds_before(in.ndc, until);
 }
 
 // Added onto the background (one-one blending).
@@ -652,11 +1152,6 @@ fn fs_sky_motion_marched(in: SkyOut) -> SkyMotionOut {
     let direction = view_direction(in.ndc);
     let uv = vec2<f32>(in.ndc.x * 0.5 + 0.5, 0.5 - in.ndc.y * 0.5);
     let coverage = textureSampleLevel(cloud_current, cloud_sampler, uv, 0.0).a;
-    // The slab's middle along the ray, as `march_clouds` takes through
-    // clear air: the reduced target keeps no distance.
-    let base = frame.clouds.y;
-    let start = max((base - frame.camera.y) / max(direction.y, 0.01), 0.0);
-    let end = min(max((base + frame.clouds.w - frame.camera.y) / max(direction.y, 0.01), 0.0), CLOUD_REACH);
-    let distance = max((start + end) * 0.5, start);
-    return SkyMotionOut(sky_and_cloud_motion(in.clip, direction, distance, frame.cloud_drift.xy, select(0.0, coverage, direction.y > 0.01)));
+    let distance = textureSampleLevel(cloud_current_far, cloud_sampler, uv, 0.0).x * 1000.0;
+    return SkyMotionOut(sky_and_cloud_motion(in.clip, direction, distance, frame.cloud_drift.xy, coverage));
 }

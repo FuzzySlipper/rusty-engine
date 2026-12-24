@@ -39,9 +39,13 @@ the camera to show they hold;
 `lighting.clouds.volumetric off|low|high` draws the cloud layer raymarched,
 `lighting.clouds.edges <coverage> <sharpness> <erosion>` a 2 km
 cumulonimbus layer whose volumetric rims rise at that edge sharpness (0 for
-the default) and erode by that detail (0 for none),
+the default) and erode by that detail (0 for the default),
 and `lighting.clouds.region <id> <x> <z> <radius> <coverage> <darkness>` and
 `lighting.clouds.region.remove <id>` a drifting storm over the layer;
+`lighting.clouds.storm <id> <x> <z> <radius> <thickness> <rain> <glow>` one
+tall storm of its own shape with rain under it and light within it, and
+`lighting.clouds.wisps <coverage> <wisps>` a fair layer under high streaks
+of ice;
 `lighting.lantern <intensity>` lights a lit sprite and a sprite batch from one
 atlas by an emission map, the torch and the sun out and bloom on: only the
 flames stay bright, on the side the frame draws them, and calling it again

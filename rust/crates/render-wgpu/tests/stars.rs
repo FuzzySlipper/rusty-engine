@@ -300,6 +300,7 @@ fn clouds_cover_the_field_and_the_world_hides_it() {
                     shade_steps: 0,
                     edge_sharpness: 0.0,
                     detail_erosion: 0.0,
+                    ..Default::default()
                 }),
             })]);
         }
