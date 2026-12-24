@@ -112,18 +112,18 @@ a simulated second. A fire at rest (`AtRest`) takes no time. `Read` gives the
 worker's time for a step and its load, seconds of work per simulated second. A
 worker that cannot keep up drops time and counts it.
 
-The demo on a Ryzen AI Max+ 395 and its Radeon 8060S, at 1920 by 1080:
+The demo at 1920 by 1080. The steps are a Ryzen AI Max+ 395's:
 
-| | On fire | A step | Load | GPU, whole frame |
-| --- | --- | --- | --- | --- |
-| The house, 12.5 cm voxels, at rest | nothing | 0 | 0 | 1.3 ms |
-| a bookcase burns | 200 voxels | 1.6 ms | 2 % | 2.1 ms |
-| both floors burn | 2,000 voxels | 4.3 ms | 4 % | 1.7 ms |
-| the floor has come down | 1,200 voxels | 4.0 ms | 4 % | 2.3 ms |
-| The field, half-metre columns, at rest | nothing | 0 | 0 | 5.6 ms |
-| a patch | 140 columns | 2.1 ms | 2 % | 7.0 ms |
-| a wide front | 1,000 columns | 6.1 ms | 6 % | 7.9 ms |
-| a front all round and the trees | 10,100 cells | 25 ms | 25 % | 10.8 ms |
+| | On fire | A step | Load | GPU, whole frame: Radeon 8060S | RTX 3080 |
+| --- | --- | --- | --- | --- | --- |
+| The house, 12.5 cm voxels, at rest | nothing | 0 | 0 | 1.2 ms | 0.4 ms |
+| a bookcase burns | 200 voxels | 1.4 ms | 1 % | 2.1 ms | 1.6 ms |
+| both floors burn | 2,000 voxels | 4.3 ms | 4 % | 1.8 ms | 1.4 ms |
+| the floor has come down | 1,200 voxels | 3.9 ms | 4 % | 2.4 ms | 1.8 ms |
+| The field, half-metre columns, at rest | nothing | 0 | 0 | 5.6 ms | 4.0 ms |
+| a patch | 140 columns | 2.2 ms | 2 % | 7.0 ms | 5.9 ms |
+| a wide front | 1,200 columns | 6.7 ms | 7 % | 7.9 ms | 8.4 ms |
+| a front all round and the trees | 13,100 cells | 36 ms | 36 % | 9.0 ms | 9.8 ms |
 
 The frame's part is the demo's own look: its particles, lamps and fog, and the
 ground that is drawn again where it burnt. Give flames few bursts of many sprites,

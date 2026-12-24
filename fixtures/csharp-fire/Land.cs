@@ -145,7 +145,7 @@ internal sealed class DrawnLand(Land land) : IHeightfieldSampler
     }
 }
 
-/// <summary>What grows on a tile, and the trees with their feet in it.</summary>
+/// <summary>What grows on a tile.</summary>
 internal sealed class Growth(Land land) : IVegetationSampler
 {
     public void Sample(VegetationTileRequest tile, VegetationTileSamples samples)
@@ -156,6 +156,14 @@ internal sealed class Growth(Land land) : IVegetationSampler
         for (int j = 0; j <= tile.TileCells; j++)
             for (int i = 0; i <= tile.TileCells; i++)
                 samples.SetGround(i, j, (uint)land.At((float)tile.SampleX(i), (float)tile.SampleZ(j)));
+    }
+}
+
+/// <summary>The trees with their feet in a tile.</summary>
+internal sealed class Wood : IVegetationSampler
+{
+    public void Sample(VegetationTileRequest tile, VegetationTileSamples samples)
+    {
         double side = tile.TileCells * tile.CellSize;
         foreach (Tree tree in Land.Trees)
             if (tree.X >= tile.OriginX && tree.X < tile.OriginX + side && tree.Z >= tile.OriginZ && tree.Z < tile.OriginZ + side)

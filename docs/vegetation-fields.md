@@ -46,7 +46,12 @@ so a focus wavering on the edge samples nothing twice.
 
 A product may make several fields. One lattice rarely suits every distance:
 a fine one near the walking ground and a coarse one matching a distant
-heightfield ring are two fields, and their layers hand over (below). A field
+heightfield ring are two fields, and their layers hand over (below). A layer
+seen from much farther than the rest also belongs in a field of its own with
+larger tiles: the farthest reach decides how many tiles a field holds, and each
+change of the field chooses among all of them again. Trees at 1,500 m in a
+grass field of 8 m tiles make it hold some 50,000, and an update that samples
+a few of them again then takes tens of milliseconds. A field
 can also grow in the backdrop, over a backdrop heightfield (below).
 
 `SetVisible(new(field, false))` stops drawing a field, shadows included,

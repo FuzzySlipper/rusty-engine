@@ -17,6 +17,7 @@ internal sealed class Field : Play
     private const uint MostTufts = 300_000;
     private const ulong Sun = 1, Sky = 2, FirstStump = 1000, FirstOil = 2000;
     private const float GrassReach = 130, TreeReach = 1_500, RedrawEvery = 0.2f, OilHalf = 0.7f;
+    private const double WoodTile = 128;
     private static readonly Vector3 Blows = new(2.6f, 0, 0.4f);
     private static readonly HeightfieldRing[] Rings = [new(Land.Cell, 110), new(4, 400), new(32, 2_000)];
 
@@ -25,9 +26,9 @@ internal sealed class Field : Play
     private readonly Land land = new();
     private readonly SpatialSession session;
     private readonly Heightfield ground;
-    private readonly VegetationField growth;
+    private readonly VegetationField growth, wood;
     private readonly HeightfieldStreamer groundStreamer;
-    private readonly VegetationStreamer growthStreamer;
+    private readonly VegetationStreamer growthStreamer, woodStreamer;
     private readonly Appearance[] bare;
     private readonly Appearance oil;
     private readonly Dictionary<VoxelAddress, int> crowns = [];
@@ -59,9 +60,13 @@ internal sealed class Field : Play
         growth = Keep(engine.Vegetation.Create(new VegetationFieldCreateRequest(default, Land.Tile * Land.Cell, Land.Tile, VegetationFocus.Following(camera))));
         growthStreamer = Keep(new VegetationStreamer(engine.Vegetation, growth, new Growth(land), null, 32));
         Grow(white);
+        // The trees are seen from far off. In the grass's field of small tiles they would have it hold every tile as far as that,
+        // and choose among all of them again each time a tile burns.
+        wood = Keep(engine.Vegetation.Create(new VegetationFieldCreateRequest(default, WoodTile, Land.Tile, VegetationFocus.Following(camera))));
+        woodStreamer = Keep(new VegetationStreamer(engine.Vegetation, wood, new Wood(), null, 32));
         Species[] species = Species.All(engine);
         foreach (Species kind in species)
-            engine.Vegetation.SetLayer(new VegetationLayerRequest(growth, FirstTree + kind.Key, kind.Own, default(OptionalMaterial), 0, TreeReach) with { CastsShadows = true });
+            engine.Vegetation.SetLayer(new VegetationLayerRequest(wood, FirstTree + kind.Key, kind.Own, default(OptionalMaterial), 0, TreeReach) with { CastsShadows = true });
         Material charred = Keep(engine.Graphics.CreateMaterial(new MaterialRequest(new(0.05f, 0.045f, 0.04f, 1), default, 0.95f, white, Vector3.Zero, 0, false)));
         bare = [.. species.Select(kind => kind.Bare(engine, charred))];
         oil = Keep(engine.Graphics.CreatePrimitive(new(PrimitiveGeometry.Sphere, false, new Color(0.01f, 0.008f, 0.012f, 1))));
@@ -119,6 +124,7 @@ internal sealed class Field : Play
         }
         groundStreamer.Update();
         growthStreamer.Update();
+        woodStreamer.Update();
         engine.Graphics.PublishSnapshot(facts.ToArray());
     }
 
@@ -198,7 +204,7 @@ internal sealed class Field : Play
     {
         left[index] = -1;
         Tree tree = Land.Trees[index];
-        engine.Vegetation.RemoveCopies(new(growth, FirstTree + tree.Species, tree.X, tree.Z, 0.3));
+        engine.Vegetation.RemoveCopies(new(wood, FirstTree + tree.Species, tree.X, tree.Z, 0.3));
         facts.Add(Thing(FirstStump + (ulong)index, bare[tree.Species - 1],
             new(Land.On(tree.X, tree.Z, -0.1f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, tree.Yaw), new(tree.Scale))));
     }
