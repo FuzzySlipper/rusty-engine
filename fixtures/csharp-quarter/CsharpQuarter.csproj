@@ -29,7 +29,7 @@
   <!-- Pictures and people of other demos: copies of them, made here. -->
   <ItemGroup>
     <SharedQuarterContent Include="../csharp-city/content/boards.png;../csharp-city/content/brick.png;../csharp-city/content/plaster.png;../csharp-city/content/shingles.png;../csharp-city/content/stone.png;../csharp-city/content/night.png" />
-    <SharedQuarterContent Include="../csharp-fire/content/charred.png;../csharp-fire/content/iron.png;../csharp-fire/content/flame.png;../csharp-fire/content/ember.png;../csharp-fire/content/smoke.png" />
+    <SharedQuarterContent Include="../csharp-fire/content/charred.png;../csharp-fire/content/iron.png" />
     <SharedQuarterContent Include="../csharp-voyage/content/planks.png;../csharp-voyage/content/ground.png;../csharp-voyage/content/sunset.png;../csharp-voyage/content/noon.png" />
     <SharedQuarterContent Include="../csharp-water-field/content/ripples.png;../csharp-water-field/content/foam.png" />
     <SharedQuarterContent Include="../csharp-crowds/content/clips.glb;../csharp-crowds/content/farmer.glb;../csharp-crowds/content/maid.glb;../csharp-crowds/content/monk.glb;../csharp-crowds/content/merchant.glb;../csharp-crowds/content/weaver.glb;../csharp-crowds/content/guard.glb" />
