@@ -115,21 +115,29 @@ The worker's time on a Ryzen AI Max+ 395, in voxels of 12.5 cm:
 | | Cells | Most of them awake | All of it | The busiest 1/60 s |
 | --- | --- | --- | --- | --- |
 | At rest | | 0 | 0 | 0 |
-| 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.7 s | 21 ms |
-| The same | 0.25 m | 14,800 | 5.0 s | 224 ms |
-| 0.2 kg there | 0.25 m | 12,700 | 2.6 s | 166 ms |
-| 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 1.2 s | 30 ms |
-| 10 kg there, which breaks 11,000 voxels | 1 m | 1,500 | 0.3 s | 149 ms |
-| 1 kg on open ground | 0.5 m | 13,600 | 1.0 s | 101 ms |
-| 0.2 kg on open ground | 0.25 m | 27,200 | 3.6 s | 369 ms |
+| 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.6 s | 24 ms |
+| The same | 0.25 m | 14,800 | 4.2 s | 220 ms |
+| 0.2 kg there | 0.25 m | 12,700 | 1.6 s | 167 ms |
+| 1 kg there, with eight metres of ground about the house | 0.5 m | 6,600 | 0.6 s | 62 ms |
+| 6 kg there, which breaks 10,700 voxels | 0.5 m | 13,800 | 1.9 s | 304 ms |
+| 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 1.0 s | 30 ms |
+| 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.3 s | 148 ms |
+| 1 kg on open ground | 0.5 m | 13,600 | 0.5 s | 99 ms |
+| 0.2 kg on open ground | 0.25 m | 27,200 | 1.5 s | 369 ms |
 
-So a blast in a house runs about as fast as the game while it lasts, which is a
-second or two, and one in the open falls behind and catches up. What waits is in
-`PendingSeconds`; over a second of it is dropped and counted. Take cells of a metre
-for large charges and wide places, and finer ones only where one is looked at slowly.
+A cell that has gone calm rests while others go on, so a blast is heaviest in its
+first tenth of a second and light after. In that tenth it takes longer than the
+game has for it: the worker falls behind and catches up. What waits is in
+`PendingSeconds`. The worker tells of every 1/120 s that it ran, so a machine too
+slow for a blast shows it slowly, not in jumps: on a laptop of 2017 (i7-7700HQ) the
+air of the demo's house stirs for 1.9 s after 1 kg and for 4.9 s after 6 kg, while the
+game keeps its speed and its 60 frames a second. Over a second of work it lets the
+game's time go by and counts that in `DroppedSeconds`; the blast itself is never cut
+short. Take cells of a metre for large charges and wide places, and finer ones only
+where one is looked at slowly.
 
-Reading the place, once as the blast is made, takes the worker 0.07 s for the house of 12
-rooms and a second for open ground 50 m wide.
+Reading the place, once as the blast is made, takes the worker 0.01 s for the house of
+12 rooms and 0.1 s for open ground 50 m wide, or a second in cells of 0.25 m.
 
 The [blast demo](../fixtures/csharp-blast/README.md) is a house to set charges off
 in, at any speed of time and with the pressure as colours.
