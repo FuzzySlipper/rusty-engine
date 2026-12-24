@@ -59,6 +59,11 @@ pub struct NativePlaceWaterOutside {
     pub field: NativeOptionalWaterField,
     /// An ocean whose waves come in. None unless named.
     pub ocean: NativeOptionalOcean,
+    /// Whether a canal, a river or a sewer goes on there as it is in the place:
+    /// waves run out along it, and it sinks at the edge while the place draws
+    /// from it. Otherwise they come back from there as from a lake's open water.
+    /// Not read where a field or an ocean is named.
+    pub goes_on: bool,
 }
 
 /// Sets outsides by their ids and takes others away; the rest stay.

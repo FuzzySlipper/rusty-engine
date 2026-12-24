@@ -63,7 +63,10 @@ product drains what should. The rain that is seen is
 Past the place's box is lower ground: water that flows out there is gone, and
 counted. `SetOutsides` names what stands past the openings in a box instead:
 
-- still water at a `Level`;
+- still water at a `Level`. A wave that comes to it is thrown back, as where a
+  canal opens into a lake. `GoesOn` says that the canal itself goes on past the
+  edge, and the wave runs out along it. Take it for every canal, river and sewer
+  that the place cuts off: between two fixed levels its water swings for minutes;
 - a **water field**, which takes what runs out and floods the place when it
   stands higher. What the one gives the other gets, to rounding;
 - an **ocean**, whose waves come in.

@@ -119,7 +119,7 @@ internal sealed class Quarter : IDisposable
     {
         engine.PlaceWater.Fill(Place, (Plan.Canal.Low + Plan.Canal.High with { Y = Plan.Water }) / 2, (Plan.Canal.High with { Y = Plan.Water } - Plan.Canal.Low) / 2);
         foreach ((ulong id, float x) in ((ulong, float)[])[(WestWater, 0), (EastWater, Plan.Width * Plan.Voxel)])
-            engine.PlaceWater.SetOutside(Place, new(id, Plan.Canal.Middle with { X = x }, new(0.5f, 3, Plan.Canal.Half.Z + 0.5f), Plan.Water));
+            engine.PlaceWater.SetOutside(Place, new(id, Plan.Canal.Middle with { X = x }, new(0.5f, 3, Plan.Canal.Half.Z + 0.5f), Plan.Water) { GoesOn = true });
         engine.PlaceWater.Present(Place, look.Water, look.Falls, new[] { (uint)Stuff.Glass });
     }
 

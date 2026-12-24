@@ -175,6 +175,7 @@ impl Run {
                     had: beyond.took[z],
                     most: f64::from(beyond.field.depth()[cell]) * area - beyond.took[z],
                 }),
+                goes_on: false,
             };
             self.water.set_outside(z as u64, Some(outside));
         }

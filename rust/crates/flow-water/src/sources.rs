@@ -56,6 +56,10 @@ pub struct Outside {
     pub account: u64,
     /// None for water that nothing raises or lowers, as a sea.
     pub pool: Option<Pool>,
+    /// Whether a channel goes on there as it is in the place: waves run out
+    /// into it, and what the place takes or gives stands lower or higher at the
+    /// edge meanwhile. Where it does not, they come back as from a lake.
+    pub goes_on: bool,
 }
 
 /// Water past the edge that what crosses raises and lowers, so that neither
@@ -375,10 +379,11 @@ impl Water {
         let pooled = whose.is_some_and(|(_, outside)| outside.pool.is_some());
         let dry = self.space.node(id).floor - 1.0;
         let (head, gives) = whose.map_or((dry, true), |(_, outside)| self.stands(outside));
+        let goes_on = whose.is_some_and(|(_, outside)| outside.goes_on);
         let whose = whose.map(|(id, _)| *id);
         let state = &mut self.nodes[id as usize];
         let (changed, was) = (!state.held || state.head != head, state.head);
-        state.held = true;
+        (state.held, state.goes_on) = (true, goes_on);
         state.hold(head, gives);
         if !pooled {
             state.short = 0.0;

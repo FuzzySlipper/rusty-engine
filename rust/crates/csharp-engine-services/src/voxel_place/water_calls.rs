@@ -376,6 +376,7 @@ impl Meets {
             level,
             account: self.account,
             pool,
+            goes_on: false,
         }
     }
 }
@@ -630,7 +631,8 @@ impl RuntimeVoxelPlaceBridge {
                     kept.meets.insert(outside.id, meets);
                 } else {
                     let still = meets.outside(f64::from(outside.level) - corner[1], None);
-                    changes.outsides.insert(outside.id, Some(still));
+                    let goes_on = outside.goes_on;
+                    (changes.outsides).insert(outside.id, Some(Outside { goes_on, ..still }));
                 }
             }
             Ok(())

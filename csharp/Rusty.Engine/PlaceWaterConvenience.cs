@@ -74,21 +74,24 @@ public readonly partial record struct PlaceWaterSample
 
 public readonly partial record struct PlaceWaterOutside
 {
-    /// <summary>Water that stands still at <paramref name="Level"/> past the openings in the box.</summary>
+    /// <summary>
+    /// Water that stands still at <paramref name="Level"/> past the openings in the box. Of a canal, a river or a sewer
+    /// that goes on past the edge say so, <c>with { GoesOn = true }</c>, and waves run out along it.
+    /// </summary>
     public PlaceWaterOutside(ulong Id, Vector3 Center, Vector3 HalfExtents, float Level)
-        : this(Id, Center, HalfExtents, Level, default, default)
+        : this(Id, Center, HalfExtents, Level, default, default, false)
     {
     }
 
     /// <summary>A water field that takes what runs out of the openings in the box, and floods the place by them.</summary>
     public PlaceWaterOutside(ulong Id, Vector3 Center, Vector3 HalfExtents, WaterField Field)
-        : this(Id, Center, HalfExtents, 0, Field, default)
+        : this(Id, Center, HalfExtents, 0, Field, default, false)
     {
     }
 
     /// <summary>A sea whose waves come in by the openings in the box.</summary>
     public PlaceWaterOutside(ulong Id, Vector3 Center, Vector3 HalfExtents, Ocean Ocean)
-        : this(Id, Center, HalfExtents, 0, default, Ocean)
+        : this(Id, Center, HalfExtents, 0, default, Ocean, false)
     {
     }
 }

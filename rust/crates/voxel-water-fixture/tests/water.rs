@@ -199,6 +199,7 @@ fn a_sea_past_the_edge_comes_in_to_its_own_height_and_goes_out_again() {
         level,
         account: 7,
         pool: None,
+        goes_on: false,
     };
     run.water.set_outside(7, Some(sea(1.2)));
     run.advance(120.0);
@@ -211,6 +212,47 @@ fn a_sea_past_the_edge_comes_in_to_its_own_height_and_goes_out_again() {
     run.advance(160.0);
     assert!(run.water.volume() < 0.05 * came, "{}", run.water.volume());
     assert!(run.balance().abs() < 1.0e-6);
+}
+
+/// A wave in a canal of 40 m comes back from a level that stands past the edge,
+/// and where the canal goes on it runs out as if the canal were longer.
+#[test]
+fn a_wave_runs_out_of_a_canal_that_goes_on() {
+    const LEVEL: f32 = 1.5;
+    // How high it stands 10 m from the edge, twice a second.
+    let after = |cells: u32, goes_on| {
+        let canal = CellBox::new([1, 1, 1], [8 * cells, 12, 15]);
+        let open = [([1, 1, 1], [8 * cells, 24, 15])];
+        let mut run = Run::new(&rock([8 * cells, 24, 16], &open, canal));
+        let end = flow_water::Outside {
+            min: [cells as f32, 0.0, 0.0],
+            max: [cells as f32, 3.0, 2.0],
+            level: LEVEL.into(),
+            account: 0,
+            pool: None,
+            goes_on,
+        };
+        run.water.set_outside(1, Some(end));
+        let hump = flow_water::Tank {
+            min: [1, 1, 1],
+            max: [17, 16, 15],
+            level: 2.0,
+        };
+        run.water.fill(&run.pockets, &[hump]);
+        let stands = (1..=50).map(|tick| {
+            run.advance(f64::from(tick) * 0.5);
+            surface(&mut run, [240.0, 5.0, 4.0])
+        });
+        stands.collect::<Vec<_>>()
+    };
+    let longer = after(120, false);
+    let most = |stands: Vec<f32>| {
+        let off = stands.iter().zip(&longer).map(|(one, other)| one - other);
+        off.fold(0.0_f32, |most, off| most.max(off.abs()))
+    };
+    let (back, left) = (most(after(40, false)), most(after(40, true)));
+    assert!(back > 0.08, "{back}");
+    assert!(left < 0.25 * back, "{left} of {back}");
 }
 
 #[test]
@@ -235,6 +277,7 @@ fn a_puddle_past_the_edge_gives_what_it_has_and_no_more() {
         level: f64::from(bed) + has / area,
         account: 3,
         pool: Some(pool),
+        goes_on: false,
     };
     run.water.set_outside(7, Some(puddle));
     for tick in 1..=600 {

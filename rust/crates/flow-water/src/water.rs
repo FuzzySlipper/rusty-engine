@@ -99,6 +99,8 @@ pub(crate) struct NodeState {
     pub(crate) awake: bool,
     /// Kept at its head whatever flows through it: past the place's edge.
     pub(crate) held: bool,
+    /// Whether what it stands for goes on, so that waves run out into it.
+    pub(crate) goes_on: bool,
     /// The share of what was last asked of it in a step that it had not, if
     /// held.
     pub(crate) short: f32,
@@ -670,7 +672,12 @@ impl Water {
         let gain = sign * GRAVITY * drive * over;
         let entry = link.entry[side];
         let had = brings(source, room, link, entry);
-        let drag = rough * step * speed.abs() + eddies(speed, dt);
+        let mut drag = rough * step * speed.abs() + eddies(speed, dt);
+        if ends[0].goes_on || ends[1].goes_on {
+            // Water that goes on gives way to a wave as fast as one runs in it,
+            // which is what the wave needs to run on.
+            drag += over * (GRAVITY * depth).sqrt();
+        }
         let next = carry(speed, gain, source.through[axis], had, entry, drag, over);
         (next, next * wet)
     }
