@@ -212,7 +212,14 @@ fn static_meshes_keep_their_slot_materials_and_embed_texture_pngs() {
 }
 
 fn character(resources: &mut Resources) -> (Vec<RenderDiff>, AnimatedMeshAsset) {
-    let (body, body_bytes) = admit_bytes(&fixture("csharp-joint-attachments/content/body.glb"));
+    character_of(
+        resources,
+        &fixture("csharp-joint-attachments/content/body.glb"),
+    )
+}
+
+fn character_of(resources: &mut Resources, body: &[u8]) -> (Vec<RenderDiff>, AnimatedMeshAsset) {
+    let (body, body_bytes) = admit_bytes(body);
     let (weapon, weapon_bytes) =
         admit_bytes(&fixture("csharp-joint-attachments/content/weapon.glb"));
     hold(resources, &body, body_bytes);
@@ -290,19 +297,68 @@ fn animated_meshes_keep_skins_clips_and_joint_attachments_and_reopen() {
     assert!(document.skins().count() >= 1);
 }
 
+/// A vertex moved by eight joints is exported with all of them (#12382).
+#[test]
+fn a_second_set_of_influences_is_exported_beside_the_first() {
+    let body = edited(
+        &fixture("csharp-joint-attachments/content/body.glb"),
+        |document| {
+            for mesh in document["meshes"].as_array_mut().unwrap() {
+                for primitive in mesh["primitives"].as_array_mut().unwrap() {
+                    for name in ["JOINTS", "WEIGHTS"] {
+                        let first = primitive["attributes"][format!("{name}_0")].clone();
+                        if !first.is_null() {
+                            primitive["attributes"][format!("{name}_1")] = first;
+                        }
+                    }
+                }
+            }
+        },
+    );
+    let mut resources = Resources::default();
+    let (ops, _) = character_of(&mut resources, &body);
+    let bytes = export(&world(ops), BODY, false, &resources).unwrap();
+    let document = gltf::Gltf::from_slice(&bytes).expect("a valid GLB");
+    let mut skinned = 0;
+    for primitive in document.meshes().flat_map(|mesh| mesh.primitives()) {
+        let reader = primitive.reader(|_| document.blob.as_deref());
+        let Some(joints) = reader.read_joints(0) else {
+            continue;
+        };
+        skinned += 1;
+        assert!(joints
+            .into_u16()
+            .eq(reader.read_joints(1).expect("the second set").into_u16()));
+        let [first, second] =
+            [0, 1].map(|set| reader.read_weights(set).expect("weights").into_f32());
+        for (first, second) in first.zip(second) {
+            assert_eq!(first, second);
+            assert!((first.iter().sum::<f32>() - 0.5).abs() < 1.0e-4);
+        }
+    }
+    assert!(skinned > 0);
+}
+
 /// `glb` with one more scene root, an empty node named `name`.
 fn with_extra_root(glb: &[u8], name: &str) -> Vec<u8> {
+    edited(glb, |document| {
+        let nodes = document["nodes"].as_array_mut().unwrap();
+        nodes.push(serde_json::json!({ "name": name }));
+        let index = nodes.len() - 1;
+        let scene = document["scene"].as_u64().unwrap_or(0) as usize;
+        document["scenes"][scene]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(index));
+    })
+}
+
+/// `glb` with its JSON document edited.
+fn edited(glb: &[u8], edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let mut document: serde_json::Value =
         serde_json::from_slice(&glb[20..20 + json_length]).unwrap();
-    let nodes = document["nodes"].as_array_mut().unwrap();
-    nodes.push(serde_json::json!({ "name": name }));
-    let index = nodes.len() - 1;
-    let scene = document["scene"].as_u64().unwrap_or(0) as usize;
-    document["scenes"][scene]["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!(index));
+    edit(&mut document);
     let mut text = serde_json::to_vec(&document).unwrap();
     text.resize(text.len().next_multiple_of(4), b' ');
     let bin = &glb[20 + json_length..];

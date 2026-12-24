@@ -1166,10 +1166,16 @@ impl<'a> Writer<'a> {
         if let (true, Some(joints), Some(weights)) =
             (skinned, &primitive.joints, &primitive.weights)
         {
-            attributes["JOINTS_0"] = json!(self.document.joints(joints));
-            let data: Vec<f32> = weights.iter().flatten().copied().collect();
-            attributes["WEIGHTS_0"] =
-                json!(self.document.floats(&data, 4, Some(ARRAY_BUFFER), false));
+            let second =
+                (primitive.second.as_ref()).map(|second| (&second.joints, &second.weights));
+            for (set, (joints, weights)) in
+                std::iter::once((joints, weights)).chain(second).enumerate()
+            {
+                attributes[format!("JOINTS_{set}")] = json!(self.document.joints(joints));
+                let data: Vec<f32> = weights.iter().flatten().copied().collect();
+                attributes[format!("WEIGHTS_{set}")] =
+                    json!(self.document.floats(&data, 4, Some(ARRAY_BUFFER), false));
+            }
         }
         let mut value = json!({
             "attributes": attributes,
