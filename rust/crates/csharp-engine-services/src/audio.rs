@@ -345,6 +345,11 @@ impl RuntimeAudioBridge {
             .advance_elapsed(world_seconds, host_seconds);
     }
 
+    /// The clock a bus follows.
+    pub(crate) fn bus_clock(&self, bus: AudioBus) -> AudioClock {
+        self.state.projector.bus_clock(bus)
+    }
+
     pub(crate) fn render_resources(&self) -> impl Iterator<Item = &CsharpRenderResource> {
         self.state.clips.values().map(|clip| &clip.resource)
     }

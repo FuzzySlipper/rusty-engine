@@ -20,6 +20,8 @@ struct Room {
     world: NativeDynamicsWorldHandle,
     step: u64,
     told: Vec<AudioProjectionOp>,
+    most_places: u32,
+    most_hits: u32,
 }
 
 fn at(x: f32, y: f32, z: f32) -> NativeVec3 {
@@ -41,6 +43,8 @@ impl Room {
             world: NativeDynamicsWorldHandle::default(),
             step: 0,
             told: Vec::new(),
+            most_places: 0,
+            most_hits: 0,
         };
         room.world = room.call(|api| {
             let config = NativeSpatialSessionConfig {
@@ -133,8 +137,8 @@ impl Room {
             bus: NativeAudioBus::Sfx,
             volume: 0.0,
             max_distance: 0.0,
-            most_places: 0,
-            most_hits: 0,
+            most_places: self.most_places,
+            most_hits: self.most_hits,
         };
         self.call(|api| {
             let api = &api.impacts;
@@ -535,4 +539,160 @@ fn a_clip_that_is_not_open_is_left_out_and_the_rest_sounds() {
     room.told.clear();
     room.sounds_with(&[only], &[gone]);
     assert!(room.told.is_empty());
+}
+
+fn set_materials(api: &NativeEngineApi, materials: &[NativeImpactMaterial]) {
+    let request = NativeImpactSoundsRequest {
+        materials: materials.as_ptr(),
+        materials_len: materials.len(),
+        // SAFETY: no pointers but null ones with no length, and zero is a
+        // value of each of its enums.
+        ..unsafe { std::mem::zeroed() }
+    };
+    let code = unsafe { (api.impacts.set_sounds)(api.impacts.context, &request, null_mut()) };
+    assert_eq!(code, ABI_OK);
+}
+
+fn strike_all(api: &NativeEngineApi, strikes: &[NativeImpactStrike]) {
+    let request = NativeImpactStrikesRequest {
+        strikes: strikes.as_ptr(),
+        strikes_len: strikes.len(),
+    };
+    let code = unsafe { (api.impacts.strike)(api.impacts.context, &request, null_mut()) };
+    assert_eq!(code, ABI_OK);
+}
+
+fn blow(x: f32, material: u32) -> NativeImpactStrike {
+    NativeImpactStrike {
+        at: at(x, 0.0, 0.0),
+        material,
+        against: 0,
+        mass: 3.0,
+        size: 0.0,
+        speed: 2.0,
+    }
+}
+
+#[test]
+fn a_strike_keeps_its_material_when_the_list_changes_before_it_sounds() {
+    let mut room = Room::new();
+    let planks = material(PLANKS, NativeImpactSound::Wood);
+    let stone = material(FLAGSTONE, NativeImpactSound::Stone);
+    room.call(|api| {
+        strike_all(api, &[blow(0.0, PLANKS)]);
+        set_materials(api, &[stone, planks]);
+    });
+    assert_eq!(struck(&room.places()), [1], "the planks come second now");
+    room.call(|api| {
+        strike_all(api, &[blow(0.0, PLANKS), blow(0.0, FLAGSTONE)]);
+        set_materials(api, &[stone]);
+    });
+    assert_eq!(struck(&room.places()), [0], "only the stone is left");
+}
+
+#[test]
+fn a_contact_that_was_read_keeps_its_materials_when_the_list_changes() {
+    let mut room = Room::new();
+    let planks = material(PLANKS, NativeImpactSound::Wood);
+    let stone = material(FLAGSTONE, NativeImpactSound::Stone);
+    room.drop_box(1.0, 1.0, Some(PLANKS));
+    let world = room.world;
+    let mut landed = false;
+    for _ in 0..120 {
+        landed |= room.call(|api| {
+            let request = NativeDynamicsStepRequest {
+                world,
+                step_seconds: TICK as f32,
+                steps: 1,
+                actions: std::ptr::null(),
+                actions_len: 0,
+            };
+            let read = || unsafe {
+                let mut result = std::mem::zeroed();
+                let api = &api.impacts;
+                let code = (api.read)(api.context, world, &mut result, null_mut());
+                assert_eq!(code, ABI_OK);
+                if result.impacts_len == 0 {
+                    return Vec::new();
+                }
+                let impacts = std::slice::from_raw_parts(result.impacts, result.impacts_len);
+                let materials = impacts.iter().flat_map(|impact| {
+                    [impact.first_material, impact.second_material]
+                        .into_iter()
+                        .filter(|material| *material != 0)
+                });
+                let mut materials: Vec<_> = materials.collect();
+                materials.sort_unstable();
+                materials.dedup();
+                materials
+            };
+            let dynamics = &api.dynamics;
+            unsafe {
+                let mut receipt = std::mem::zeroed();
+                let code = (dynamics.step)(dynamics.context, &request, &mut receipt, null_mut());
+                assert_eq!(code, ABI_OK);
+            }
+            if read().is_empty() {
+                return false;
+            }
+            assert_eq!(read(), [PLANKS, FLAGSTONE]);
+            set_materials(api, &[stone, planks]);
+            assert_eq!(read(), [PLANKS, FLAGSTONE]);
+            set_materials(api, &[stone]);
+            assert_eq!(read(), [FLAGSTONE]);
+            true
+        });
+        if landed {
+            break;
+        }
+    }
+    assert!(landed);
+    assert_eq!(struck(&room.places()), [0]);
+}
+
+#[test]
+fn a_place_without_a_solver_is_free_again_after_a_while() {
+    let mut room = Room::new();
+    room.hear(false, 0, 0);
+    room.most_places = 1;
+    room.sounds(&[material(PLANKS, NativeImpactSound::Wood)]);
+    room.strike(blow(-20.0, PLANKS));
+    let first = room.places();
+    for _ in 0..180 {
+        room.call(|_| ());
+    }
+    room.strike(blow(20.0, PLANKS));
+    let second = room.places();
+    assert_eq!(first[0].at, [-20.0, 0.0, 0.0]);
+    assert_eq!(second[0].at, [20.0, 0.0, 0.0]);
+    assert_ne!(first[0].id, second[0].id);
+}
+
+#[test]
+fn strikes_past_the_most_hits_are_heard_together_without_a_solver() {
+    let mut room = Room::new();
+    room.hear(false, 0, 0);
+    room.most_hits = 1;
+    room.sounds(&[material(PLANKS, NativeImpactSound::Wood)]);
+    room.told.clear();
+    room.call(|api| strike_all(api, &[blow(0.0, PLANKS); 12]));
+    let told = std::mem::take(&mut room.told);
+    let [AudioProjectionOp::Impacts { seconds, places }] = &told[..] else {
+        panic!("one call of blows, not {told:?}");
+    };
+    let mut place = places[0].clone();
+    assert_eq!((place.hits.len(), place.beds.len()), (1, 1));
+    // Only what the others make together.
+    place.hits.clear();
+    place.crumbs.clear();
+    place.ground = 0.0;
+    let wood = ImpactMaterial::WOOD;
+    let banks = svc_impact::SoundBanks::new(vec![(wood, Vec::new())], &Default::default());
+    while banks.make_next() {}
+    let mut voice = svc_impact::PlaceVoice::new(banks.into(), 1);
+    voice.play(&place, 0.0, *seconds);
+    let mut out = [0.0; 2400];
+    voice.render(&mut out, 1.0 / 48_000.0);
+    let loudest = out.iter().fold(0.0f32, |most, value| most.max(value.abs()));
+    assert!(loudest > 0.02, "{loudest}");
 }

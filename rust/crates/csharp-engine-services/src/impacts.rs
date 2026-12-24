@@ -8,7 +8,7 @@ use std::{cmp::Ordering, collections::BTreeMap, ffi::c_void};
 use core_space::WorldPos;
 use csharp_engine_abi::*;
 use engine_spatial::{VoxelBody, VoxelBodyPose, VoxelCollisionScene};
-use render_presentation::{AudioImpactSounds, AudioProjectionOp};
+use render_presentation::{AudioClock, AudioImpactSounds, AudioProjectionOp};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use svc_impact::{EarSide, Gatherer, GathererLimits, ImpactMaterial, Recordings, Touch, TouchKind};
 
@@ -25,6 +25,9 @@ use crate::{
 
 const CODE: &str = "CSHARP_IMPACTS";
 const MAX_DISTANCE: f32 = 60.0;
+/// How long strikes last that come without a solver's step, in seconds: those
+/// past the most hits are one short texture.
+const STRIKES_SECONDS: f32 = 1.0 / 60.0;
 /// Where a cell is looked for from a touching point, in cells along the way
 /// the two press on each other: a drawn surface lies up to a cell from its
 /// voxels' own.
@@ -56,6 +59,9 @@ pub(crate) struct RuntimeImpactsBridge {
     worlds: BTreeMap<u64, World>,
     gatherer: Gatherer,
     strikes: Vec<Touch>,
+    /// What the call's update took in the world and on the host.
+    world_seconds: f64,
+    host_seconds: f64,
     warnings: RequestWarnings,
     borrowed: BorrowedResult,
 }
@@ -75,6 +81,8 @@ impl RuntimeImpactsBridge {
             worlds: BTreeMap::new(),
             gatherer: Gatherer::default(),
             strikes: Vec::new(),
+            world_seconds: 0.0,
+            host_seconds: 0.0,
             warnings: RequestWarnings::default(),
             borrowed: BorrowedResult::default(),
         }
@@ -82,6 +90,11 @@ impl RuntimeImpactsBridge {
 
     pub(crate) fn bind_diagnostics_sink(&mut self, sink: RuntimeDiagnosticsSink) {
         self.warnings.bind(sink);
+    }
+
+    pub(crate) fn begin_call(&mut self, world_seconds: f64, host_seconds: f64) {
+        self.world_seconds = world_seconds;
+        self.host_seconds = host_seconds;
     }
 
     fn bind(
@@ -122,10 +135,12 @@ impl RuntimeImpactsBridge {
             places.insert(material.id, sounds.len() as u32);
             sounds.push(sound(material));
         }
-        self.numbers = vec![0; sounds.len()];
+        let mut numbers = vec![0; sounds.len()];
         for (&number, &place) in &places {
-            self.numbers[place as usize] = number;
+            numbers[place as usize] = number;
         }
+        let numbers = std::mem::replace(&mut self.numbers, numbers);
+        self.tell_again(&numbers, &places)?;
         let clips = unsafe { borrowed_slice(request.hits, request.hits_len, "hits")? };
         let hits: Vec<_> = (clips.iter())
             .filter_map(|hit| Some((*places.get(&hit.material)?, hit.clip)))
@@ -154,6 +169,29 @@ impl RuntimeImpactsBridge {
         self.changed |= self.hits != hits || !same_but_hits(self.sounds.as_ref(), sounds.as_ref());
         self.sounds = sounds;
         self.hits = hits;
+        Ok(())
+    }
+
+    /// What touched earlier in the call and was told a material of the old
+    /// list finds it in the new one, or is silent where it is gone.
+    fn tell_again(
+        &mut self,
+        numbers: &[u32],
+        places: &BTreeMap<u32, u32>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let again = |touch: &mut Touch| {
+            for side in [&mut touch.first, &mut touch.second] {
+                side.material =
+                    (side.material).and_then(|at| places.get(&numbers[at as usize]).copied());
+            }
+        };
+        self.strikes.iter_mut().for_each(again);
+        let dynamics = self.dynamics()?;
+        for world in dynamics.heard_worlds() {
+            if let Some(heard) = dynamics.heard(world) {
+                heard.touches[..heard.told].iter_mut().for_each(again);
+            }
+        }
         Ok(())
     }
 
@@ -415,8 +453,19 @@ impl RuntimeImpactsBridge {
                 away < sounds.max_distance.powi(2)
             });
         }
-        let places = (self.gatherer).gather(&touches, &sounds.materials, listener, seconds);
+        // A place is free again by its bus's time, whatever a solver stepped.
+        let passed = match audio.bus_clock(sounds.bus) {
+            AudioClock::World => self.world_seconds,
+            AudioClock::Host => self.host_seconds,
+        };
+        let passed = seconds.max(passed as f32);
+        let places = (self.gatherer).gather(&touches, &sounds.materials, listener, passed);
         if !places.is_empty() {
+            let seconds = if seconds > 0.0 {
+                seconds
+            } else {
+                STRIKES_SECONDS
+            };
             audio.stage_op(AudioProjectionOp::Impacts { seconds, places })?;
         }
         Ok(())

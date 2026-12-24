@@ -472,6 +472,11 @@ impl AudioProjector {
         *self = Self::default();
     }
 
+    /// The clock a bus follows.
+    pub fn bus_clock(&self, bus: AudioBus) -> AudioClock {
+        clock_of(&self.buses, bus)
+    }
+
     /// Advances only retained desired playback: a voice on a `World` bus by
     /// the admitted world seconds, one on a `Host` bus by the host seconds
     /// the same update reported. Non-looping voices stop at their known end
@@ -491,11 +496,7 @@ impl AudioProjector {
             if voice.desired_state != AudioVoiceDesiredState::Playing {
                 continue;
             }
-            let bus = voice.descriptor.bus;
-            let clock = buses
-                .get(&bus)
-                .map_or_else(|| bus.default_clock(), |state| state.clock);
-            let seconds = match clock {
+            let seconds = match clock_of(buses, voice.descriptor.bus) {
                 AudioClock::World => world_seconds,
                 AudioClock::Host => host_seconds,
             };
@@ -783,6 +784,12 @@ fn normalized_voice_cursor(descriptor: &AudioSourceDescriptor, cursor_seconds: f
         Some(duration) => normalize_cursor(cursor_seconds, duration, descriptor.looping),
         None => cursor_seconds,
     }
+}
+
+fn clock_of(buses: &BTreeMap<AudioBus, AudioBusState>, bus: AudioBus) -> AudioClock {
+    buses
+        .get(&bus)
+        .map_or_else(|| bus.default_clock(), |state| state.clock)
 }
 
 fn normalize_cursor(cursor_seconds: f64, duration_seconds: f64, looping: bool) -> f64 {

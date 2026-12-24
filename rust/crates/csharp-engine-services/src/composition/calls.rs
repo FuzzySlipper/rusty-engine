@@ -153,6 +153,10 @@ impl EngineServiceSet {
         self.fire.begin_call(update);
         self.crowd.begin_call(update);
         self.blast.begin_call(update);
+        self.impacts.begin_call(
+            self.call_elapsed_seconds,
+            update.map_or(0.0, |facts| facts.host_elapsed_seconds),
+        );
         self.water_field.begin_call(update);
         self.voxel_bodies.begin_call();
         self.ocean.begin_call(
