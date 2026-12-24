@@ -168,7 +168,7 @@ pub use ray_reference::{
     ReferenceRequest,
 };
 pub use ray_scene::{ProbeHit, ProbeRay, RaySceneReadout};
-pub use scatter_select::ScatterSelectionReadout;
+pub use scatter_select::{ScatterSelectionReadout, ShadowMapCopies};
 pub use shadow_readback::ShadowMap;
 pub use shadow_readers::{ShadowReader, ShadowReads};
 pub use splats::SplatReadout;
@@ -513,6 +513,9 @@ pub struct Renderer {
     undrawn: bool,
     frame_bind_group: wgpu::BindGroup,
     caster_bind_group: wgpu::BindGroup,
+    /// As it, for the selected scatter copies in the shadow maps
+    /// (`bind_cast_copies`).
+    cast_copies_bind_group: wgpu::BindGroup,
     /// The panorama and the cloud layer's uniform, or with clouds over a clear
     /// colour the uniform alone (`rebuild_sky`).
     sky_bind_group: Option<wgpu::BindGroup>,
@@ -613,8 +616,6 @@ pub struct Renderer {
     /// world's, and the backdrop's.
     scatter_select: scatter_select::ScatterSelect,
     backdrop_select: scatter_select::ScatterSelect,
-    /// Where the world's cast from (`Tables::casting_runs`).
-    casting_runs: Vec<tables::Aabb>,
     /// Impostor levels' baked views (`impostor.rs`).
     impostors: impostor::Impostors,
     /// Selected scatter copies tested against the view's opaque depth
@@ -793,16 +794,19 @@ impl Renderer {
                 terrain: terrain_pages.view(),
             },
         );
-        let caster_bind_group = frame::caster_bind_group(
-            device,
-            &layouts.casters,
-            &frame_buffer,
-            &parts_buffer,
-            &instances_buffer,
-            &shadows,
-            scatter_copies.buffer(),
-            terrain_pages.view(),
-        );
+        let [caster_bind_group, cast_copies_bind_group] =
+            [&instances_buffer, &scatter_select.cast_entries].map(|instances| {
+                frame::caster_bind_group(
+                    device,
+                    &layouts.casters,
+                    &frame_buffer,
+                    &parts_buffer,
+                    instances,
+                    &shadows,
+                    scatter_copies.buffer(),
+                    terrain_pages.view(),
+                )
+            });
         let white = white_texture(gpu);
         let decals = decals::Decals::new(gpu, &layouts.decals, &white);
         let layer_builder = layers::LayerBuilder::new(device, &gpu.queue);
@@ -951,6 +955,7 @@ impl Renderer {
             undrawn: true,
             frame_bind_group,
             caster_bind_group,
+            cast_copies_bind_group,
             sky_bind_group: None,
             sky_panorama: false,
             moon_bind_groups: Default::default(),
@@ -1017,7 +1022,6 @@ impl Renderer {
             culling,
             scatter_select,
             backdrop_select,
-            casting_runs: Vec::new(),
             impostors: impostor::Impostors::new(gpu),
             occlusion,
             draw_args: draw_args::DrawArgs::new(gpu).map(std::sync::Mutex::new),

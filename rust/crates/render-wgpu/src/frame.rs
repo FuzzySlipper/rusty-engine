@@ -317,6 +317,55 @@ struct Bound<'a> {
     buffers: Option<crate::arena::Buffers>,
 }
 
+/// What of the shadow layers a frame draws again, and how
+/// (`Renderer::shadow_time`).
+#[derive(Clone, Copy)]
+struct ShadowTime {
+    backdrop: bool,
+    /// Selected scatter copies cast, and time moves some.
+    selected: bool,
+    selected_timed: bool,
+    /// Time moved on since the layers drew, and moves what some of them hold.
+    retimed: bool,
+}
+
+impl ShadowTime {
+    /// It is one of the layers these passes draw, and something reads it. The
+    /// horizon maps draw themselves (`follow_horizon`).
+    fn draws(&self, layer: &shadows::ShadowLayer) -> bool {
+        layer.is_backdrop() == self.backdrop && !layer.is_horizon() && !layer.readers.is_empty()
+    }
+
+    /// What of a layer is drawn again. As time moves, a layer with timed
+    /// casters or the timed selected copies all is: the wind bends them
+    /// past their bounds.
+    fn stale(&self, layer: &shadows::ShadowLayer) -> Stale {
+        let sways = self.selected_timed && layer.follows_copies();
+        match self.draws(layer) {
+            false => Stale::No,
+            true if self.retimed && (layer.timed || sways) => Stale::Whole,
+            true => layer.stale,
+        }
+    }
+
+    /// A layer with dynamic casters (timed or moved) keeps its static
+    /// casters' depth in the static cache; so does a layer the selected
+    /// copies cast into, which redraws as the eye moves (their levels,
+    /// thinning and fades go by its distance), and a layer sprites or rigs
+    /// cast into: they redraw as they move and pose, over the static
+    /// depth. A cascade whose view moved since it last drew renders
+    /// directly: it refits with the camera, so the cache would hold its
+    /// depth for one frame only. A sun's square keeps its view for many
+    /// frames, and so the copies too, but for a near one's in the wind.
+    fn cached(&self, layer: &shadows::ShadowLayer) -> bool {
+        (layer.dynamic.batches().next().is_some()
+            || !layer.sprites.is_empty()
+            || layer.splat_casters
+            || (self.selected && layer.takes_copies() && !layer.keeps_copies(self.selected_timed)))
+            && (!layer.is_cascade() || layer.is_square() || layer.view_proj == layer.drawn_view)
+    }
+}
+
 /// What the shadow layers rendered this frame.
 #[derive(Clone, Copy, Default)]
 struct ShadowsEncoded {
@@ -769,9 +818,9 @@ impl Renderer {
         let runs_changed = std::mem::take(&mut self.tables.scatter_runs_changed);
         if self.tables.parts.selecting {
             // The selection gathers its runs again when they or their parts
-            // change; the world's shadow layers draw its shadow list, so they
-            // redraw when it changes while it casts or did, and when a
-            // selected run moves.
+            // change; the world's shadow layers that take its copies redraw
+            // when it changes while it casts or did, and when a selected run
+            // moves.
             let rebuilt = regrouped || runs_changed;
             let mut recast = false;
             if rebuilt {
@@ -781,11 +830,11 @@ impl Renderer {
             }
             let state = &self.tables.parts.state;
             let moved = (moved.iter()).any(|id| state[*id as usize].scatter_level.is_some());
-            if recast || moved {
-                self.casting_runs = self.tables.casting_runs();
+            if moved && !rebuilt {
+                self.scatter_select.place_casts(&self.tables);
             }
             if recast || moved || layers_changed {
-                (self.shadows).meet_copies(&self.casting_runs, recast || moved);
+                (self.shadows).meet_copies(self.scatter_select.cast_boxes(), recast || moved);
             }
             if recast || moved {
                 self.shadows.recast_scatter();
@@ -1873,6 +1922,22 @@ impl Renderer {
             self.scatter_copies.buffer(),
             self.terrain_pages.view(),
         );
+        self.bind_cast_copies();
+    }
+
+    /// What the shadow maps draw the selected scatter copies with: the
+    /// casters' bindings, but for the copies' own entries.
+    pub(crate) fn bind_cast_copies(&mut self) {
+        self.cast_copies_bind_group = caster_bind_group(
+            &self.gpu.device,
+            &self.layouts.casters,
+            &self.frame_buffer,
+            &self.parts_buffer,
+            &self.scatter_select.cast_entries,
+            &self.shadows,
+            self.scatter_copies.buffer(),
+            self.terrain_pages.view(),
+        );
     }
 
     /// The world layer's opaque parts are GPU-cull candidates tested against
@@ -2173,6 +2238,65 @@ impl Renderer {
         ids.len() as u32
     }
 
+    /// Sprites and rigs that cast turn to the light as it fits: a layer whose
+    /// casters changed is stale. So is one whose splat casters moved or posed,
+    /// and a light's own that takes selected scatter copies as the `eye` moves
+    /// (their levels, thinning and fades go by its distance); the cascades
+    /// refit with the camera anyway.
+    fn ready_casters(&mut self, eye: Vec3) {
+        self.prepare_sprite_casters();
+        self.prepare_splat_casters();
+        if self.scatter_select.see_from(eye) && self.scatter_select.casts() {
+            for layer in &mut self.shadows.layers {
+                if !layer.is_cascade() && layer.takes_copies() {
+                    layer.stale = Stale::Whole;
+                }
+            }
+        }
+    }
+
+    /// The shadow layers this pass draws the selected scatter copies into, as
+    /// `encode_shadows` will.
+    fn copy_maps(&self, eye: Vec3) -> Vec<(usize, shadows::CopyView)> {
+        let time = self.shadow_time(false);
+        if !time.selected || !self.options.settings.shadows {
+            return Vec::new();
+        }
+        let draws = |layer: &shadows::ShadowLayer| {
+            // A square's static cache may hold them.
+            let held = time.cached(layer)
+                && layer.keeps_copies(time.selected_timed)
+                && !layer.recast().any()
+                && self.shadows.cache_page(layer.tile.page).is_some();
+            time.stale(layer).any() && !held
+        };
+        (self.shadows.layers.iter().enumerate())
+            .filter(|(_, layer)| draws(layer))
+            .filter_map(|(index, layer)| Some((index, layer.copy_view(eye)?)))
+            .collect()
+    }
+
+    /// How time moves the shadows of the world, or of the backdrop.
+    fn shadow_time(&self, backdrop: bool) -> ShadowTime {
+        let selected = !backdrop && self.tables.parts.selecting && self.scatter_select.casts();
+        // Selected copies that move with time are timed casters too; the
+        // wind moves nothing in still air.
+        let wind_blows = self
+            .tables
+            .environment
+            .wind
+            .is_some_and(|wind| wind.strength > 0.0);
+        let selected_timed = selected && self.scatter_select.casts_moving(wind_blows);
+        let kind = usize::from(backdrop);
+        ShadowTime {
+            backdrop,
+            selected,
+            selected_timed,
+            retimed: (self.shadows.timed[kind] || selected_timed)
+                && self.shadows.time[kind] != self.presentation_time,
+        }
+    }
+
     /// Render the casters of each stale shadow layer the view reads
     /// (`shadow_readers.rs`), or every one it reads when presentation time
     /// moved and a product's caster stage (which may read it) draws: the
@@ -2184,17 +2308,8 @@ impl Renderer {
         backdrop: bool,
     ) -> ShadowsEncoded {
         let kind = usize::from(backdrop);
-        if !backdrop {
-            // Sprites and rigs that cast turn to the light as it fits: a
-            // layer whose casters changed is stale. So is one whose splat
-            // casters moved or posed.
-            self.prepare_sprite_casters();
-            self.prepare_splat_casters();
-        }
-        // The horizon maps draw themselves (`follow_horizon`).
-        let ours = |layer: &shadows::ShadowLayer| {
-            layer.is_backdrop() == backdrop && !layer.is_horizon() && !layer.readers.is_empty()
-        };
+        let time = self.shadow_time(backdrop);
+        let ours = |layer: &shadows::ShadowLayer| time.draws(layer);
         // Without layers read the pass is skipped: its readout starts again
         // rather than keep the times of shadows no longer drawn.
         if !self.shadows.layers.iter().any(ours) {
@@ -2208,19 +2323,7 @@ impl Renderer {
             }
             return Default::default();
         }
-        let selected_shadows =
-            !backdrop && self.tables.parts.selecting && self.scatter_select.casts();
-        // Selected copies that move with time are timed casters too; the
-        // wind moves nothing in still air.
-        let wind_blows = self
-            .tables
-            .environment
-            .wind
-            .is_some_and(|wind| wind.strength > 0.0);
-        let selected_timed = selected_shadows && self.scatter_select.casts_moving(wind_blows);
-        let retimed = (self.shadows.timed[kind] || selected_timed)
-            && self.shadows.time[kind] != self.presentation_time;
-        if !retimed
+        if !time.retimed
             && self
                 .shadows
                 .layers
@@ -2230,7 +2333,7 @@ impl Renderer {
             return Default::default();
         }
         self.shadows.time[kind] = self.presentation_time;
-        self.shadows.timed[kind] = selected_timed
+        self.shadows.timed[kind] = time.selected_timed
             || self
                 .shadows
                 .layers
@@ -2240,41 +2343,12 @@ impl Renderer {
             pipelines_created: self.layouts.start_casters(&self.gpu.device),
             ..ShadowsEncoded::default()
         };
-        // What of a layer is drawn again. As time moves, a layer with timed
-        // casters or the timed selected copies all is: the wind bends them
-        // past their bounds.
-        let stale = |layer: &shadows::ShadowLayer| {
-            let sways = selected_timed && layer.follows_copies();
-            match ours(layer) {
-                false => Stale::No,
-                true if retimed && (layer.timed || sways) => Stale::Whole,
-                true => layer.stale,
-            }
-        };
-        // A layer with dynamic casters (timed or moved) keeps its static
-        // casters' depth in the static cache; so does a layer the selected
-        // copies cast into, which redraws as the eye moves (their levels,
-        // thinning and fades go by its distance), and a layer sprites or rigs
-        // cast into: they redraw as they move and pose, over the static
-        // depth. A cascade whose view moved since it last drew renders
-        // directly: it refits with the camera, so the cache would hold its
-        // depth for one frame only. A sun's square keeps its view for many
-        // frames, and so the copies too, but for a near one's in the wind.
-        let cached_path = |layer: &shadows::ShadowLayer| {
-            (layer.dynamic.batches().next().is_some()
-                || !layer.sprites.is_empty()
-                || layer.splat_casters
-                || (selected_shadows
-                    && layer.takes_copies()
-                    && !layer.keeps_copies(selected_timed)))
-                && (!layer.is_cascade() || layer.is_square() || layer.view_proj == layer.drawn_view)
-        };
         // The first of the cache's pages that is wanted and missing, one a
         // frame: a page is quickly made, but video memory comes in blocks,
         // and all of them at once took 9 ms to get on an RTX 3080. Until a
         // layer's page is there it draws all its casters.
         let missing = (self.shadows.layers.iter())
-            .filter(|layer| stale(layer).any() && cached_path(layer))
+            .filter(|layer| time.stale(layer).any() && time.cached(layer))
             .map(|layer| layer.tile.page)
             .find(|&page| self.shadows.cache_page(page).is_none());
         if let Some(page) = missing {
@@ -2284,7 +2358,7 @@ impl Renderer {
         // The frame's first pass and last pass carry the shadows timer's
         // stamps.
         let rendered: Vec<usize> = (0..self.shadows.layers.len())
-            .filter(|&index| stale(&self.shadows.layers[index]).any())
+            .filter(|&index| time.stale(&self.shadows.layers[index]).any())
             .collect();
         let last = rendered.last().copied();
         let mut begun = false;
@@ -2299,12 +2373,8 @@ impl Renderer {
                 CastFaces::Both
             };
             let layer_index = index as u32;
-            let cache = (self.shadows.cache_page(tile.page)).filter(|_| cached_path(layer));
-            let token = shadows::CachedStatic {
-                tile,
-                view_proj: layer.view_proj,
-            };
-            let stale = stale(layer);
+            let cache = (self.shadows.cache_page(tile.page)).filter(|_| time.cached(layer));
+            let stale = time.stale(layer);
             // One pass into a tile of the atlas or of the static cache.
             let timer = if backdrop {
                 self.backdrop_shadow_timer.as_ref()
@@ -2348,17 +2418,23 @@ impl Renderer {
                     (encoded, batches.map(|batch| batch.instances).sum())
                 };
             // Every world layer that sees any takes the selected scatter
-            // copies that cast, after `casters_into` (whose bindings they
-            // draw with); they follow the camera, so into a square's static
-            // cache alone.
+            // copies that cast there; they follow the camera, so into a
+            // square's static cache alone.
             let selected_into = |pass: &mut wgpu::RenderPass<'_>| {
-                if selected_shadows && layer.takes_copies() {
-                    self.draw_selected(pass, true, ViewLayer::World, |pass, features| {
-                        Some(self.layouts.shadow.get(pass, features, faces))
-                    })
-                } else {
-                    Encoded::default()
+                let map = (self.scatter_select.cast_map(index))
+                    .filter(|_| time.selected && layer.takes_copies());
+                if map.is_none() {
+                    return Encoded::default();
                 }
+                pass.set_bind_group(0, &self.cast_copies_bind_group, &[]);
+                pass.set_bind_group(
+                    2,
+                    &self.shadows.layer_bind_group,
+                    &[ShadowMaps::layer_offset(layer_index)],
+                );
+                self.draw_selected(pass, map, ViewLayer::World, |pass, features| {
+                    Some(self.layouts.shadow.get(pass, features, faces))
+                })
             };
             // Then the sprites and rigs that cast, and the splat instances,
             // with the same bindings.
@@ -2382,13 +2458,10 @@ impl Renderer {
                 draws
             };
             let ends_frame = last == Some(index);
-            let keeps_copies = layer.keeps_copies(selected_timed);
+            let keeps_copies = layer.keeps_copies(time.selected_timed);
             let tile_view = self.shadows.page_view(tile.page);
             if let Some(cache) = cache {
-                let recast = match layer.cached {
-                    Some(held) if held == token => layer.recast,
-                    _ => Stale::Whole,
-                };
+                let recast = layer.recast();
                 if recast.any() {
                     // The static casters alone, into the layer's cache tile.
                     let mut pass = tile_pass(encoder, &cache.view, tile, recast, stamps(false));
@@ -2397,7 +2470,7 @@ impl Renderer {
                     if keeps_copies {
                         drawn.encoded += selected_into(&mut pass);
                     }
-                    cached.push((index, token));
+                    cached.push(index);
                 }
                 // The tile: the static depth restored, the dynamic casters
                 // over it.
@@ -2431,16 +2504,16 @@ impl Renderer {
             }
             if layer.readers.is_empty() {
                 // Time moved on past what it holds.
-                let sways = selected_timed && layer.follows_copies();
-                if retimed && (layer.timed || sways) {
+                let sways = time.selected_timed && layer.follows_copies();
+                if time.retimed && (layer.timed || sways) {
                     layer.stale = Stale::Whole;
                 }
                 continue;
             }
             layer.stale = Stale::No;
             layer.drawn_view = layer.view_proj;
-            if let Some((_, token)) = cached.iter().find(|(at, _)| *at == index) {
-                layer.cached = Some(*token);
+            if cached.contains(&index) {
+                layer.cached = Some(layer.held());
                 layer.recast = Stale::No;
             }
         }
@@ -2487,15 +2560,15 @@ impl Renderer {
         (meta, mesh, material, features)
     }
 
-    /// Draw the scatter selection from the camera's list or the shadows'
-    /// (only draws that cast). A run of draws sharing pass, features,
-    /// material and a buffer of the mesh arena (`SelectedDraw::run`), their
-    /// arguments side by side, is one multi-draw. What `pipeline` gives no
-    /// pipeline is not drawn.
+    /// Draw the scatter selection from the camera's lists or those of a
+    /// `shadow` map (`ScatterSelect::cast_map`). A run of draws sharing pass,
+    /// features, material and a buffer of the mesh arena
+    /// (`SelectedDraw::run`), their arguments side by side, is one multi-draw.
+    /// What `pipeline` gives no pipeline is not drawn.
     fn draw_selected<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
-        shadow: bool,
+        shadow: Option<u32>,
         layer: ViewLayer,
         pipeline: impl Fn(batch::Pass, Features) -> Option<&'a wgpu::RenderPipeline>,
     ) -> Encoded {
@@ -2507,19 +2580,20 @@ impl Renderer {
         let mut index = 0;
         while index < draws.len() {
             let selected = &draws[index];
-            let taken = |draw: &crate::scatter_select::SelectedDraw| match shadow {
-                true => draw.casts,
-                false => draw.shows,
+            // Its arguments, if it draws.
+            let slot = |draw: &crate::scatter_select::SelectedDraw| match shadow {
+                Some(map) => selection.cast_slot(map, draw),
+                None => draw.shows.then_some(draw.camera),
             };
-            if !taken(selected) {
+            let Some(first) = slot(selected) else {
                 index += 1;
                 continue;
-            }
+            };
             let mut end = index + 1;
             while selected.place.is_some()
                 && end < draws.len()
                 && draws[end].run == selected.run
-                && taken(&draws[end])
+                && slot(&draws[end]) == Some(first + (end - index) as u32)
             {
                 end += 1;
             }
@@ -2546,17 +2620,13 @@ impl Renderer {
                 pass.set_index_buffer(mesh.indices.slice(), wgpu::IndexFormat::Uint32);
             }
             buffers_bound = selected.place.map(|place| place.buffers());
-            let first = if shadow {
-                selected.shadow
-            } else {
-                selected.camera
-            };
             let offset = crate::scatter_select::ScatterSelect::args_offset(first);
             let count = (end - index) as u32;
+            let args = selection.args(shadow.is_some());
             if count > 1 {
-                pass.multi_draw_indexed_indirect(&selection.args, offset, count);
+                pass.multi_draw_indexed_indirect(args, offset, count);
             } else {
-                pass.draw_indexed_indirect(&selection.args, offset);
+                pass.draw_indexed_indirect(args, offset);
             }
             encoded.draws += 1;
             encoded.draw_calls += 1;

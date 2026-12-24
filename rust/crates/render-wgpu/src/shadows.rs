@@ -63,7 +63,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::camera::rh::view::look_to_mat4;
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 use render_model::{
     LightDescriptor, LightShadowIntent, LightShadowSettings, RenderHandle, RenderLayer,
 };
@@ -246,27 +246,21 @@ impl LayerSource {
     }
 }
 
-/// Where a shadow layer takes selected scatter copies from
-/// (`ShadowLayer::copy_reach`).
+/// What a shadow layer takes of the selected scatter copies
+/// (`ShadowLayer::copy_view`): those in its view within `reach` of `from`, its
+/// light, or for a cascade the camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum CopyReach {
-    /// Within `distance` of the camera: a cascade, which ends `end` deep in
-    /// the view, or that far `about` the camera, and has `texels` a metre.
-    Camera {
-        distance: f32,
-        cascade: u32,
-        end: f32,
-        about: bool,
-        texels: f32,
-    },
-    /// Within this sphere, `texels` a metre: over the distance from its
-    /// centre when `spreads`.
-    Sphere {
-        centre: Vec3,
-        radius: f32,
-        texels: f32,
-        spreads: bool,
-    },
+pub(crate) struct CopyView {
+    pub view_proj: Mat4,
+    pub from: Vec3,
+    pub reach: f32,
+    /// How many texels its map has to a metre: over the distance from its
+    /// light when it `spreads`.
+    pub texels: f32,
+    pub spreads: bool,
+    pub cascade: Option<u32>,
+    /// How far from the camera a cascade serves; 0 for another layer.
+    pub end: f32,
 }
 
 /// The layers a light casts through; empty for a light that casts none.
@@ -884,52 +878,48 @@ impl ShadowLayer {
         matches!(self.source, LayerSource::Cascade { .. })
     }
 
-    /// Where the selected scatter copies that cast into this layer stand
-    /// (`scatter_select.rs`): a world cascade's, within its reach of the
-    /// camera; a fixed layer's, within its light's reach or else its view's
-    /// bounds. `None` for a layer that takes none, or without a view.
-    pub fn copy_reach(&self) -> Option<CopyReach> {
-        match self.source {
-            LayerSource::Cascade {
-                fit: Fit::Backdrop, ..
-            } => None,
-            LayerSource::Cascade {
-                distance,
-                index,
-                fit,
-                ..
-            } => Some(CopyReach::Camera {
-                distance,
-                cascade: index,
-                end: self.end,
-                about: fit != Fit::View,
-                texels: self.texels_a_metre(),
-            }),
-            LayerSource::Fixed { reach, .. } if self.has_view() && self.takes_copies() => Some({
-                let (centre, radius) = reach.unwrap_or_else(|| {
-                    let inverse = self.view_proj.inverse();
-                    let corners = [-1.0f32, 1.0].map(|x| {
-                        [-1.0f32, 1.0].map(|y| {
-                            [0.0f32, 1.0].map(|z| inverse.project_point3(Vec3::new(x, y, z)))
-                        })
-                    });
-                    let corners = corners.as_flattened().as_flattened();
-                    let centre = corners.iter().sum::<Vec3>() / corners.len() as f32;
-                    let radius = corners
-                        .iter()
-                        .map(|corner| corner.distance(centre))
-                        .fold(0.0, f32::max);
-                    (centre, radius)
-                });
-                CopyReach::Sphere {
-                    centre,
-                    radius,
-                    texels: self.texels_a_metre(),
-                    spreads: self.spreads(),
-                }
-            }),
-            LayerSource::Fixed { .. } | LayerSource::Horizon { .. } => None,
+    /// What it takes of the selected scatter copies (`scatter_select.rs`) that
+    /// a camera at `eye` sees; `None` for a layer that takes none, or without
+    /// a view.
+    pub fn copy_view(&self, eye: Vec3) -> Option<CopyView> {
+        if !self.takes_copies() || !self.has_view() {
+            return None;
         }
+        let spreads = self.spreads();
+        let (from, reach, cascade) = match self.source {
+            LayerSource::Cascade {
+                distance, index, ..
+            } => (eye, distance, Some(index)),
+            LayerSource::Fixed {
+                reach: Some((light, reach)),
+                ..
+            } => (light, reach, None),
+            LayerSource::Fixed { reach: None, .. } => (self.stands(), f32::MAX, None),
+            LayerSource::Horizon { .. } => return None,
+        };
+        Some(CopyView {
+            view_proj: self.view_proj,
+            from,
+            reach,
+            texels: self.texels_a_metre(),
+            spreads,
+            cascade,
+            end: cascade.map_or(0.0, |_| self.end),
+        })
+    }
+
+    /// Where its view is from: of one that does not spread, its middle.
+    fn stands(&self) -> Vec3 {
+        if !self.spreads() {
+            return self
+                .view_proj
+                .inverse()
+                .project_point3(Vec3::new(0.0, 0.0, 0.5));
+        }
+        // All that the view's x, y and w are 0 of.
+        let rows = [0, 1, 3].map(|row| self.view_proj.row(row));
+        let across = Mat3::from_cols_array_2d(&rows.map(|row| row.truncate().to_array()));
+        across.transpose().inverse() * -Vec3::from_array(rows.map(|row| row.w))
     }
 
     /// Texels its map has to a metre across, a metre from its light where
@@ -981,6 +971,22 @@ impl ShadowLayer {
     /// every lamp past the budget something in every frame.
     pub fn is_fine(&self) -> bool {
         self.tile.size > SMALL_LAYER_SIZE
+    }
+
+    /// What its static cache holds once drawn as it is.
+    pub fn held(&self) -> CachedStatic {
+        CachedStatic {
+            tile: self.tile,
+            view_proj: self.view_proj,
+        }
+    }
+
+    /// What of its static cache is drawn again.
+    pub fn recast(&self) -> Stale {
+        match self.cached {
+            Some(held) if held == self.held() => self.recast,
+            _ => Stale::Whole,
+        }
     }
 
     /// The selected scatter copies cast into it.
@@ -1290,9 +1296,10 @@ impl ShadowMaps {
     }
 
     /// Which lights' layers see one of the casting scatter `runs`
-    /// (`Tables::casting_runs`), for those with a new view, or all of them once
-    /// the runs `changed`. One that no longer does draws again without.
-    pub fn meet_copies(&mut self, runs: &[Aabb], changed: bool) {
+    /// (`ScatterSelect::cast_boxes`), for those with a new view, or all of them
+    /// once the runs `changed`. One that no longer does draws again without.
+    pub fn meet_copies<'a>(&mut self, runs: impl Iterator<Item = &'a Aabb>, changed: bool) {
+        let runs: Vec<&Aabb> = runs.collect();
         for layer in &mut self.layers {
             let LayerSource::Fixed { reach, .. } = layer.source else {
                 continue;

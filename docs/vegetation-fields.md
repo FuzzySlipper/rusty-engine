@@ -334,14 +334,16 @@ thinning; setting the layer again keeps them.
 - **Casters.** Without any, a copy casts the shadow of the level it draws at,
   and of the last mesh level where that is cards. `Casters`, up to four
   `VegetationCaster`s in decreasing `Texels`, choose by the light instead: a
-  copy casts as the last one whose `Texels` its reach does not pass in the
-  shadow map, wherever the camera stands and whether it is in view, and the
-  first takes any size. `VegetationCaster.Mesh(appearance, texels)` casts a
-  mesh (an opaque [stand-in](#lighter-meshes) reads no texture), and
-  `ImpostorOf(appearance, texels, cards)` cards facing the light at the mesh's
-  depth, two triangles a copy. A copy casts once, as one of them, so no shadow
-  doubles where a level or a caster changes. A layer in the backdrop casts
-  into no shadow map.
+  copy casts into each shadow map as the last one whose `Texels` its reach does
+  not pass in that map, whether it is in view or not, and the first takes any
+  size. A copy past what one of the sun's cascades serves, whose shadow alone
+  reaches in, counts fewer texels there the farther it stands.
+  `VegetationCaster.Mesh(appearance, texels)` casts a mesh (an opaque
+  [stand-in](#lighter-meshes) reads no texture), and `ImpostorOf(appearance,
+  texels, cards)` cards facing the light at the mesh's depth, two triangles a
+  copy. A copy casts into a map once, as one of them, so no shadow doubles
+  where a level or a caster changes. A layer in the backdrop casts into no
+  shadow map.
 - **Thinning.** Up to four `VegetationThinningPoint(distance, share)`, in
   increasing distance: the share of copies kept, linear between points and
   level beyond them. A copy is kept while its rank (drawn from its spot,
@@ -384,11 +386,14 @@ copy by copy, so where two copies meet at one depth the same one shows every
 frame and every run. The meshes they draw share buffers with every other
 ([draw lists](performance.md)), so the draws of one pass, pipeline and
 material (the variants of a species with the same bark and leaves) are one
-multi-draw command. Every world shadow layer takes the casting copies the same
-way without the view test: the sun's cascades those within their reach (the
-light's `range`), and a point, spot or ambient light's layer those inside
-it. A light's layer that sees no tile whose copies cast takes none, and is not
-drawn again for the wind or a moving eye: each side of a lamp counts by itself.
+multi-draw command.
+
+Each shadow map that is drawn takes the casting copies the same way, for its
+own view: those that stand in it, within the sun's reach (the light's `range`)
+of the camera or a lamp's reach of the lamp. Its shadows so cost what stands
+in it, whatever else the field holds. A light's map that sees no tile whose
+copies cast takes none, and is not drawn again for the wind or a moving eye:
+each side of a lamp counts by itself.
 Without compute, copies draw at their first level (the readout's
 `scatterSelection.refused` says why).
 
@@ -405,7 +410,7 @@ with { OcclusionCulling = true })`, or the player's video option *Occlusion
 culling*), the camera's list drops every copy whose bounds lie wholly behind
 the world view's farthest-depth pyramid, the one that also culls its opaque
 parts ([occlusion culling](performance.md#occlusion-culling)). Scattered
-copies never hide each other, and the shadows' list is not tested.
+copies never hide each other, and the shadow maps' lists are not tested.
 
 A copy hidden behind terrain mostly costs vertex work only, since the depth
 test already discards its pixels, so the gain follows the number of hidden
@@ -438,9 +443,10 @@ copies more than their area.
   (llvmpipe, and WebGPU's default), all 16.7 million on one binding 256 MiB
   or more. A place is held to a 65,535th of its patch's extent and a turn to
   about a fifth of a degree. A patch that would pass it is refused whole and draws nothing until it is
-  made again; the selection leaves out a run whose entries (two for each
-  level part's copies) would pass the same binding. Both count in
-  `gpu.scatterSelection.overLimit`; keep layer budgets (`MaximumInstances`)
+  made again; the selection leaves out a run whose entries (one for each
+  level part's copies) would pass the same binding. The shadow maps drawn in
+  one frame share a binding of their own, and past it the last of them go
+  without. All count in `gpu.scatterSelection.overLimit`; keep layer budgets (`MaximumInstances`)
   under the ceiling of the devices a product supports.
 
 `Read` (and every call) returns the field's readout: tiles held and waiting
@@ -459,9 +465,12 @@ the GPU row bytes they upload; read it twice and subtract for a span.
 selection: runs, parts, draws and copies selected, the commands its draws
 take (`commands`), the copies
 left undrawn past the device ceiling (`overLimit`), and (a frame later) copies
-tested, drawn (a crossfading copy twice), drawn for shadows, thinned away,
-outside the view and hidden behind its depth (`occluded`), with draws at
-levels 1 to 3; its GPU time is the `scatter-select` pass. `gpu.occlusion`
+tested, drawn (a crossfading copy twice), thinned away, outside the view and
+hidden behind its depth (`occluded`), with draws at levels 1 to 3. Of the
+frame that last drew copies into shadow maps it reports how many (`shadow`),
+and in `shadowMaps` those of each light: a sun's cascades one by one
+(`cascade`), another light's `maps` together, by where it stands (`at`). Its
+GPU time is the `scatter-select` pass. `gpu.occlusion`
 reports the occlusion test: on, its pyramid's size and levels, and its
 depth's samples per pixel; its GPU time is the `occlusion` pass.
 

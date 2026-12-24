@@ -46,11 +46,12 @@ use product_host_contracts::{
     ProductHostOcclusionStatistics, ProductHostOceanStatistics, ProductHostPartsRigGridStatistics,
     ProductHostPresentedFrame, ProductHostRendererInspection, ProductHostRendererSettings,
     ProductHostRendererStatistics, ProductHostScatterSelectionStatistics,
-    ProductHostScatterStatistics, ProductHostShadowReader, ProductHostShadowStatistics,
-    ProductHostSnowStatistics, ProductHostStreamMedians, ProductHostStreamStatistics,
-    ProductHostTerrainPageStatistics, ProductHostTerrainShadowStatistics, ProductHostTimedStep,
-    ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
-    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostScatterStatistics, ProductHostShadowMapCopies, ProductHostShadowReader,
+    ProductHostShadowStatistics, ProductHostSnowStatistics, ProductHostStreamMedians,
+    ProductHostStreamStatistics, ProductHostTerrainPageStatistics,
+    ProductHostTerrainShadowStatistics, ProductHostTimedStep, ProductHostUiRepaints,
+    ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics,
+    ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -1035,6 +1036,14 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             tested: readout.scatter_selection.tested,
             drawn: readout.scatter_selection.drawn,
             shadow: readout.scatter_selection.shadow,
+            shadow_maps: (readout.scatter_selection.shadow_maps.iter())
+                .map(|map| ProductHostShadowMapCopies {
+                    cascade: map.cascade,
+                    at: map.at,
+                    maps: map.maps,
+                    copies: map.copies,
+                })
+                .collect(),
             thinned: readout.scatter_selection.thinned,
             outside: readout.scatter_selection.outside,
             occluded: readout.scatter_selection.occluded,

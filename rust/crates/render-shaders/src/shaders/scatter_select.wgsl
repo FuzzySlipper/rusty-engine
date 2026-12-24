@@ -1,20 +1,20 @@
-// Per-copy selection of scatter runs (render-wgpu `scatter_select.rs`): one
-// thread per copy of every scatter run a view may see decides whether the
-// copy draws and at which level of detail (`cs_select`); then its place in
-// the indirect draws of that level's parts is counted out in the runs' and
-// draws' order (`cs_scan_runs`, `cs_place`) and the copy written there
-// (`cs_write`). Every draw so holds its copies in a fixed order, run by run
-// and copy by copy, and two copies meeting a sample at one depth resolve the
-// same way every frame. A copy draws while it is within its patch's
-// fade, past its near cut and kept by its patch's thinning (which scales it
-// up so its ground stays as covered), at the level its distance from the
-// camera or its size in the view reaches; within a level's band it draws at both levels, sharing
-// the samples between them (`rusty::view::fade_mask`). The camera's list
-// also needs the copy inside the frustum and, with occluders, not wholly
-// behind the view's opaque depth; the shadow list takes every copy
-// of a run that casts within the cascades' reach of the camera or inside a
-// fixed shadow layer, whole and once: as its run's casters say, by how many
-// texels of the shadow map it covers there, or without any at its
+// Per-copy selection of scatter runs (render-wgpu `scatter_select.rs`). A row
+// is a run as one view takes it: the camera's, or a shadow map's. One thread
+// per copy of every row decides whether the copy draws there and at which
+// level of detail or as which caster (`cs_select`); then its place in the
+// indirect draws of that level's parts is counted out in the rows' and draws'
+// order (`cs_scan_rows`, `cs_place`) and the copy written there (`cs_write`).
+// Every draw so holds its copies in a fixed order, run by run and copy by
+// copy, and two copies meeting a sample at one depth resolve the same way
+// every frame. A copy draws while it is within its patch's fade, past its near
+// cut and kept by its patch's thinning (which scales it up so its ground stays
+// as covered), at the level its distance from the camera or its size in the
+// view reaches; within a level's band it draws at both levels, sharing the
+// samples between them (`rusty::view::fade_mask`). The camera's rows also
+// need the copy inside the frustum and, with occluders, not wholly behind the
+// view's opaque depth. A shadow map's need it inside the map's view and
+// within its light's reach, and take it whole and once: as its run's casters
+// say, by how many of the map's texels it covers, or without any at its
 // nearer-weighted level (an impostor's at the last mesh level).
 
 #import rusty::types::{Part, unpack_copy, kept_share, level_arrival, shown_share}
@@ -23,33 +23,33 @@
 struct Params {
     // Inward-pointing frustum planes for wgpu clip space.
     planes: array<vec4<f32>, 6>,
-    // The camera, in the world; w: how far from it the cascades cast (0:
-    // none).
+    // The camera, in the world.
     eye: vec4<f32>,
-    // x: chunks, y: workgroups a dispatch row holds, z: spheres, w: runs.
+    // x: chunks, y: workgroups a dispatch row holds, z: draws' arguments,
+    // w: rows.
     counts: vec4<u32>,
-    // The fixed shadow layers' spheres (centre, radius).
-    spheres: array<vec4<f32>, 16>,
     // The camera's view and projection, for the occlusion test.
     view_proj: mat4x4<f32>,
     // x, y: the view's region in the pyramid's level-0 texels; z: its
     // levels (0: no occlusion test).
     occlusion: vec4<u32>,
-    // Where `scratch`'s regions start: x: the chunks' offsets, y: the runs'
-    // totals, z: the level parts' bases; w: the draws' arguments (the
-    // camera's, then the shadows').
+    // Where `scratch`'s regions start: x: the chunks' offsets, y: the rows'
+    // totals, z: the rows' parts' bases.
     scratch: vec4<u32>,
-    // How many shadow texels a metre covers in each fixed layer: x: over
-    // its distance from the sphere's centre when y is 1, everywhere when 0.
-    sphere_texels: array<vec4<f32>, 16>,
-    // The cascades: x: how deep in the view each ends, or how far about the
-    // camera where `forward.w` is 1, y: how many of its texels a metre covers.
-    cascades: array<vec4<f32>, 5>,
-    // x, y: `rusty::types::shown_share`'s measure; z: the least share of its
-    // distance that anything in the view is deep.
+    // x, y: `rusty::types::shown_share`'s measure.
     measure: vec4<f32>,
-    // xyz: which way the camera looks (0 for a parallel projection).
-    forward: vec4<f32>,
+};
+
+// A shadow map that takes copies.
+struct ShadowMap {
+    // Its view's inward-pointing planes.
+    planes: array<vec4<f32>, 6>,
+    // Where its light reaches from, and how far.
+    reach: vec4<f32>,
+    // x: how many of its texels a metre covers: over its distance from
+    // `reach` when y is 1, everywhere when 0; z: its count in `stats`; w: how
+    // far from the camera a cascade serves.
+    texels: vec4<f32>,
 };
 
 struct Run {
@@ -63,15 +63,14 @@ struct Run {
     shape: vec4<f32>,
     thin_distance: vec4<f32>,
     thin_share: vec4<f32>,
-    // Each level's first entry in `level_parts` and how many it has.
+    // Each level's first part among its camera row's, and how many it has.
     level_first: vec4<u32>,
     level_count: vec4<u32>,
-    // x: 0: the run casts no shadows, 1: as its levels, more: as one more
-    // than its casters; y: its last level that is a mesh; z: its first
-    // chunk; w: its first copy's decision in `scratch`.
+    // x: what it casts as, 1: its levels, more: one more than its casters;
+    // y: its last level that is a mesh.
     flags: vec4<u32>,
-    // What it casts as, its casters or its levels: `level_first` and
-    // `level_count` of the shadows' lists.
+    // `level_first` and `level_count` of what it casts as, its casters or its
+    // levels, among a shadow map's row's.
     caster_first: vec4<u32>,
     caster_count: vec4<u32>,
     // y to w: the most shadow texels a copy covers as each caster after the
@@ -79,16 +78,7 @@ struct Run {
     caster_texels: vec4<f32>,
 };
 
-// One part of a level: its id and its draws in the camera's and the
-// shadows' arguments.
-struct LevelPart {
-    part: u32,
-    camera: u32,
-    shadow: u32,
-    pad: u32,
-};
-
-// `wgpu::util::DrawIndexedIndirectArgs`; `first_instance` is the part's
+// `wgpu::util::DrawIndexedIndirectArgs`; `first_instance` is the draw's
 // entries in `entries`, two words an instance.
 struct DrawArgs {
     index_count: u32,
@@ -102,49 +92,58 @@ struct DrawArgs {
 @group(0) @binding(1) var<storage, read> parts: array<Part>;
 @group(0) @binding(2) var<storage, read> copies: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> runs: array<Run>;
-// (run, first copy within it) for each 64 copies.
-@group(0) @binding(4) var<storage, read> chunks: array<vec2<u32>>;
-@group(0) @binding(5) var<storage, read> level_parts: array<LevelPart>;
+// For each 64 copies of a row: x: its run, y: 0 for the camera, else one more
+// than its map in `maps`, z: the first of them in the run, w: the row's first
+// part in `row_parts`.
+@group(0) @binding(4) var<storage, read> chunks: array<vec4<u32>>;
+// A part of a row: its id and its draw's arguments.
+@group(0) @binding(5) var<storage, read> row_parts: array<vec2<u32>>;
 @group(0) @binding(6) var<storage, read_write> draws: array<DrawArgs>;
 // The instance buffer (`rusty::view::instances`).
 @group(0) @binding(7) var<storage, read_write> entries: array<u32>;
-// 0: copies tested, 1: camera draws, 2: shadow draws, 3: thinned out,
-// 4: outside the frustum, 5..7: camera draws at levels 1 to 3, 8: inside
-// the frustum but occluded.
-@group(0) @binding(8) var<storage, read_write> stats: array<atomic<u32>, 9>;
+// Of the camera's rows, 0: copies tested, 1: draws, 2: thinned out, 3: outside
+// the frustum, 4..6: draws at levels 1 to 3, 7: inside the frustum but
+// occluded; then each shadow map's draws.
+@group(0) @binding(8) var<storage, read_write> stats: array<atomic<u32>>;
 // Binding 9 is the view's farthest-depth pyramid (`rusty::hiz_test`).
-// The pass's working words: each copy's decision (from 0); each chunk's
-// copies in each list (`Params::scratch.x`), then where they start in their
-// run's; each run's copies in each list (y); each level part's first entry
-// in each of its draws (z). A list is a level's camera (0 to 3) or shadow
-// (4 to 7) entries.
+// The pass's working words: each copy's decision, 64 a chunk (from 0); each
+// chunk's copies in each list (`Params::scratch.x`), then where they start in
+// their row's; each row's copies in each list (y); each row's part's first
+// entry in its draw (z). A row's list is what it draws at a level, or as a
+// caster.
 @group(0) @binding(10) var<storage, read_write> scratch: array<u32>;
-// For each draw's arguments, where its level parts start in what follows
+// For each draw's arguments, where its parts start in what follows
 // (and the next where they end); then, for each, in the order they draw,
-// its run's total in its list and its first entry, as indices into the
+// its row's total in its list and its first entry, as indices into the
 // `scratch` regions.
 @group(0) @binding(11) var<storage, read> draw_parts: array<u32>;
+// Each row's first chunk and how many it has.
+@group(0) @binding(12) var<storage, read> rows: array<vec2<u32>>;
+@group(0) @binding(13) var<storage, read> maps: array<ShadowMap>;
 
 // Two halves: each step of `sum_lanes` reads one and writes the other.
-var<workgroup> lane_counts: array<vec2<u32>, 128>;
-// A run's chunks' counts, two halves as `lane_counts` (`cs_scan_runs`).
-var<workgroup> run_lanes: array<vec4<u32>, 128>;
+var<workgroup> lane_counts: array<u32, 128>;
+// A row's chunks' counts, two halves as `lane_counts` (`cs_scan_rows`).
+var<workgroup> row_lanes: array<vec2<u32>, 128>;
 // A chunk's copies in each list, a byte each (`cs_select`).
-var<workgroup> chunk_lists: array<atomic<u32>, 2>;
+var<workgroup> chunk_lists: atomic<u32>;
 var<workgroup> part_bases: array<u32, 64>;
 
+// The lists a row has.
+const LISTS: u32 = 4u;
+// `stats` before the shadow maps' counts.
+const MAP_STATS: u32 = 8u;
 // The largest scale-up an entry carries (`rusty::view::SELECTED_MAX_SCALE`).
 const MAX_SCALE: f32 = 4.0;
 // How far below its share a copy's rank fades it in.
 const THIN_SOFTNESS: f32 = 0.04;
 // A copy's decision: its scale-up (bits 0 to 11), its weight at its level
-// (12 to 18) and at the next (19 to 25) for the camera, its level (26, 27),
-// whether it casts (28) and at which level (29, 30). 0: it draws nowhere.
+// (12 to 18) and at the next (19 to 25), its level or caster (26, 27). 0: it
+// does not draw in the row.
 const OUTGOING: u32 = 12u;
 const INCOMING: u32 = 19u;
 const LEVEL: u32 = 26u;
-const CASTS: u32 = 0x10000000u;
-const CASTER_LEVEL: u32 = 29u;
+const WHOLE: u32 = 127u;
 
 fn visible(center: vec3<f32>, radius: f32) -> bool {
     for (var index = 0; index < 6; index++) {
@@ -162,30 +161,26 @@ fn occluded(center: vec3<f32>, radius: f32) -> bool {
     return hiz_occluded(params.view_proj, params.occlusion, center - radius, center + radius);
 }
 
-// The lists a decision enters, a byte each: the camera's levels 0 to 3,
-// then the shadows'.
-fn lists(decision: u32) -> vec2<u32> {
-    var entered = vec2<u32>(0u);
+// The lists a decision enters, a byte each.
+fn lists(decision: u32) -> u32 {
+    var entered = 0u;
     let level = (decision >> LEVEL) & 3u;
     if ((decision >> OUTGOING) & 127u) != 0u {
-        entered.x |= 1u << (8u * level);
+        entered |= 1u << (8u * level);
     }
     if ((decision >> INCOMING) & 127u) != 0u {
-        entered.x |= 1u << (8u * (level + 1u));
-    }
-    if (decision & CASTS) != 0u {
-        entered.y |= 1u << (8u * ((decision >> CASTER_LEVEL) & 3u));
+        entered |= 1u << (8u * (level + 1u));
     }
     return entered;
 }
 
-fn byte_of(counts: vec2<u32>, list: u32) -> u32 {
-    return (counts[list >> 2u] >> (8u * (list & 3u))) & 255u;
+fn byte_of(counts: u32, list: u32) -> u32 {
+    return (counts >> (8u * list)) & 255u;
 }
 
-// The workgroup's inclusive sum of `value` over lanes 0 to `lane`: eight
+// The workgroup's inclusive sum of `value` over lanes 0 to `lane`: four
 // counts of at most 64, a byte each.
-fn sum_lanes(lane: u32, value: vec2<u32>) -> vec2<u32> {
+fn sum_lanes(lane: u32, value: u32) -> u32 {
     lane_counts[lane] = value;
     workgroupBarrier();
     var read = 0u;
@@ -201,47 +196,39 @@ fn sum_lanes(lane: u32, value: vec2<u32>) -> vec2<u32> {
     return lane_counts[read + lane];
 }
 
-// How many texels of a shadow map a copy `away` from the camera, reaching
-// `radius` from its origin, covers: in the cascade that takes in its depth,
-// or in a fixed layer whose sphere it is in, the most of them. Below 0 when
-// no layer reaches it.
-fn cast_texels(origin: vec3<f32>, away: f32, radius: f32) -> f32 {
-    var most = -1.0;
-    if away - radius <= params.eye.w {
-        let deep = max(dot(origin - params.eye.xyz, params.forward.xyz), away * params.measure.z);
-        let depth = select(deep, away, params.forward.w > 0.0) - radius;
-        var texels = params.cascades[4].y;
-        for (var cascade = 4; cascade > 0; cascade--) {
-            if depth <= params.cascades[cascade - 1].x {
-                texels = params.cascades[cascade - 1].y;
-            }
-        }
-        most = texels * radius;
+// Whether a shadow map takes a copy `radius` about `center`: its light
+// reaches it, and it may show in the map.
+fn shades(map: u32, center: vec3<f32>, radius: f32) -> bool {
+    let reach = maps[map].reach;
+    if distance(center, reach.xyz) - radius > reach.w {
+        return false;
     }
-    for (var index = 0u; index < params.counts.z; index++) {
-        let sphere = params.spheres[index];
-        let apart = distance(origin, sphere.xyz);
-        if apart - radius <= sphere.w {
-            let texels = params.sphere_texels[index].xy;
-            most = max(most, texels.x * radius / max(mix(1.0, apart, texels.y), 1e-3));
+    for (var index = 0; index < 6; index++) {
+        let plane = maps[map].planes[index];
+        if dot(plane.xyz, center) + plane.w < -radius {
+            return false;
         }
     }
-    return most;
+    return true;
 }
 
-// Whether, where and how the copy `lane` of a chunk draws (its decision).
-fn decide(chunk: vec2<u32>, lane: u32) -> u32 {
+// Whether, where and how the copy `lane` of a chunk draws
+// in its row (its decision).
+fn decide(chunk: vec4<u32>, lane: u32) -> u32 {
     let run = runs[chunk.x];
-    let index = chunk.y + lane;
+    let index = chunk.z + lane;
     if index >= run.copies.y {
         return 0u;
     }
+    let camera = chunk.y == 0u;
     let row_index = run.copies.x + index;
     let row = parts[run.copies.z];
     let scattered = unpack_copy(copies[row_index], row.instance, run.copies.z);
     let origin = (row.model * vec4<f32>(scattered.place.xyz, 1.0)).xyz;
     let distance = distance(origin, params.eye.xyz);
-    atomicAdd(&stats[0], 1u);
+    if camera {
+        atomicAdd(&stats[0], 1u);
+    }
     // Beyond the patch's fade or within its near cut, nothing draws.
     if (row.fade.y > 0.0 && distance >= row.fade.y) || (row.fade.w > 0.0 && distance < row.fade.z) {
         return 0u;
@@ -254,7 +241,9 @@ fn decide(chunk: vec2<u32>, lane: u32) -> u32 {
         let share = kept_share(run.thin_distance, run.thin_share, points, distance);
         let rank = scattered.detail.x;
         if rank >= share {
-            atomicAdd(&stats[3], 1u);
+            if camera {
+                atomicAdd(&stats[2], 1u);
+            }
             return 0u;
         }
         kept = clamp((share - rank) / THIN_SOFTNESS, 0.0, 1.0);
@@ -277,48 +266,61 @@ fn decide(chunk: vec2<u32>, lane: u32) -> u32 {
             incoming = arrival;
         }
     }
-    var decision = scale_bits | (level << LEVEL);
     let radius = reach * scale;
-    let inside = visible(origin, radius);
-    let hidden = inside && occluded(origin, radius);
-    if inside && !hidden {
-        let outgoing = u32(round((1.0 - incoming) * kept * 127.0));
-        if outgoing > 0u {
-            decision |= outgoing << OUTGOING;
-            atomicAdd(&stats[1], 1u);
-            if level > 0u {
-                atomicAdd(&stats[4u + level], 1u);
+    if !camera {
+        let map = chunk.y - 1u;
+        if !shades(map, origin, radius) {
+            return 0u;
+        }
+        // An impostor level casts at the last mesh level.
+        var caster = min(select(level, level + 1u, incoming >= 0.5), run.flags.y);
+        if run.flags.x > 1u {
+            let texels = maps[map].texels;
+            var away = 1.0;
+            if texels.y > 0.0 {
+                away = max(length(origin - maps[map].reach.xyz), 1e-3);
+            } else if texels.w > 0.0 {
+                // Past what a cascade serves, a copy only reaches in with
+                // its shadow: as many texels as where it stands has.
+                away = max((distance - radius) / texels.w, 1.0);
             }
-        }
-        let coming = u32(round(incoming * kept * 127.0));
-        if coming > 0u {
-            decision |= coming << INCOMING;
-            atomicAdd(&stats[1], 1u);
-            atomicAdd(&stats[5u + level], 1u);
-        }
-    } else if hidden {
-        atomicAdd(&stats[8], 1u);
-    } else {
-        atomicAdd(&stats[4], 1u);
-    }
-    if run.flags.x != 0u {
-        let texels = cast_texels(origin, distance, radius);
-        if texels >= 0.0 {
-            // An impostor level casts at the last mesh level.
-            var caster = min(select(level, level + 1u, incoming >= 0.5), run.flags.y);
-            if run.flags.x > 1u {
-                caster = 0u;
-                for (var c = 1u; c < run.flags.x - 1u; c++) {
-                    if texels <= run.caster_texels[c] {
-                        caster = c;
-                    }
+            caster = 0u;
+            for (var c = 1u; c < run.flags.x - 1u; c++) {
+                if texels.x * radius / away <= run.caster_texels[c] {
+                    caster = c;
                 }
             }
-            decision |= CASTS | (caster << CASTER_LEVEL);
-            atomicAdd(&stats[2], 1u);
+        }
+        atomicAdd(&stats[MAP_STATS + u32(maps[map].texels.z)], 1u);
+        return scale_bits | (WHOLE << OUTGOING) | (caster << LEVEL);
+    }
+    if !visible(origin, radius) {
+        atomicAdd(&stats[3], 1u);
+        return 0u;
+    }
+    if occluded(origin, radius) {
+        atomicAdd(&stats[7], 1u);
+        return 0u;
+    }
+    var decision = 0u;
+    let outgoing = u32(round((1.0 - incoming) * kept * 127.0));
+    if outgoing > 0u {
+        decision |= outgoing << OUTGOING;
+        atomicAdd(&stats[1], 1u);
+        if level > 0u {
+            atomicAdd(&stats[3u + level], 1u);
         }
     }
-    return decision;
+    let coming = u32(round(incoming * kept * 127.0));
+    if coming > 0u {
+        decision |= coming << INCOMING;
+        atomicAdd(&stats[1], 1u);
+        atomicAdd(&stats[4u + level], 1u);
+    }
+    if decision == 0u {
+        return 0u;
+    }
+    return decision | scale_bits | (level << LEVEL);
 }
 
 // One workgroup per chunk: each copy's decision, and the chunk's copies in
@@ -334,108 +336,101 @@ fn cs_select(
     }
     let chunk = chunks[chunk_index];
     let decision = decide(chunk, lane);
-    let first = runs[chunk.x].flags.w;
-    if chunk.y + lane < runs[chunk.x].copies.y {
-        scratch[first + chunk.y + lane] = decision;
-    }
+    scratch[chunk_index * 64u + lane] = decision;
     // The chunk's counts need no order: each lane adds its lists.
     let entered = lists(decision);
-    if entered.x != 0u {
-        atomicAdd(&chunk_lists[0], entered.x);
-    }
-    if entered.y != 0u {
-        atomicAdd(&chunk_lists[1], entered.y);
+    if entered != 0u {
+        atomicAdd(&chunk_lists, entered);
     }
     workgroupBarrier();
-    if lane < 8u {
-        let counts = vec2<u32>(atomicLoad(&chunk_lists[0]), atomicLoad(&chunk_lists[1]));
-        scratch[params.scratch.x + chunk_index * 8u + lane] = byte_of(counts, lane);
+    if lane < LISTS {
+        scratch[params.scratch.x + chunk_index * LISTS + lane] = byte_of(atomicLoad(&chunk_lists), lane);
     }
 }
 
-// The workgroup's inclusive sum of `value` over lanes 0 to `lane`: eight
+// The workgroup's inclusive sum of `value` over lanes 0 to `lane`: four
 // counts of at most 4096 (64 chunks of 64 copies), two to a word.
-fn sum_chunks(lane: u32, value: vec4<u32>) -> vec4<u32> {
-    run_lanes[lane] = value;
+fn sum_chunks(lane: u32, value: vec2<u32>) -> vec2<u32> {
+    row_lanes[lane] = value;
     workgroupBarrier();
     var read = 0u;
     for (var step = 1u; step < 64u; step <<= 1u) {
-        var sum = run_lanes[read + lane];
+        var sum = row_lanes[read + lane];
         if lane >= step {
-            sum += run_lanes[read + lane - step];
+            sum += row_lanes[read + lane - step];
         }
         read = 64u - read;
-        run_lanes[read + lane] = sum;
+        row_lanes[read + lane] = sum;
         workgroupBarrier();
     }
-    return run_lanes[read + lane];
+    return row_lanes[read + lane];
 }
 
-fn half_of(counts: vec4<u32>, list: u32) -> u32 {
+fn half_of(counts: vec2<u32>, list: u32) -> u32 {
     return (counts[list >> 1u] >> (16u * (list & 1u))) & 0xffffu;
 }
 
-// One workgroup per run: where each of its chunks' copies start in each list
-// of the run, and the run's copies in each. Most runs hold one chunk.
+// One workgroup per row: where each of its chunks' copies start in each list
+// of the row, and the row's copies in each. Most rows hold one chunk.
 @compute @workgroup_size(64)
-fn cs_scan_runs(
+fn cs_scan_rows(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
-    let run_index = group.x + group.y * params.counts.y;
-    if run_index >= params.counts.w {
+    let row_index = group.x + group.y * params.counts.y;
+    if row_index >= params.counts.w {
         return;
     }
-    let run = runs[run_index];
-    let chunk_total = (run.copies.y + 63u) / 64u;
-    let totals = params.scratch.y + run_index * 8u;
-    if chunk_total == 1u {
-        if lane < 8u {
-            let at = params.scratch.x + run.flags.z * 8u + lane;
+    let row = rows[row_index];
+    let totals = params.scratch.y + row_index * LISTS;
+    if row.y == 1u {
+        if lane < LISTS {
+            let at = params.scratch.x + row.x * LISTS + lane;
             scratch[totals + lane] = scratch[at];
             scratch[at] = 0u;
         }
         return;
     }
-    var carry = array<u32, 8>();
-    for (var block = 0u; block < chunk_total; block += 64u) {
+    var carry = array<u32, 4>();
+    for (var block = 0u; block < row.y; block += 64u) {
         let chunk = block + lane;
-        let at = params.scratch.x + (run.flags.z + chunk) * 8u;
-        var own = vec4<u32>(0u);
-        if chunk < chunk_total {
-            for (var pair = 0u; pair < 4u; pair++) {
-                own[pair] = scratch[at + 2u * pair] | (scratch[at + 2u * pair + 1u] << 16u);
-            }
+        let at = params.scratch.x + (row.x + chunk) * LISTS;
+        var own = vec2<u32>(0u);
+        if chunk < row.y {
+            own = vec2<u32>(
+                scratch[at] | (scratch[at + 1u] << 16u),
+                scratch[at + 2u] | (scratch[at + 3u] << 16u),
+            );
         }
         let before = sum_chunks(lane, own) - own;
-        if chunk < chunk_total {
-            for (var list = 0u; list < 8u; list++) {
+        if chunk < row.y {
+            for (var list = 0u; list < LISTS; list++) {
                 scratch[at + list] = carry[list] + half_of(before, list);
             }
         }
-        let block_total = run_lanes[63];
-        for (var list = 0u; list < 8u; list++) {
+        let block_total = row_lanes[63];
+        for (var list = 0u; list < LISTS; list++) {
             carry[list] += half_of(block_total, list);
         }
         workgroupBarrier();
     }
-    if lane < 8u {
+    if lane < LISTS {
         scratch[totals + lane] = carry[lane];
     }
 }
 
-// One workgroup per draw: where each of its level parts' entries start, in
-// the order its level parts were listed, and its instances.
+// One workgroup per draw: where each of its parts' entries start, in the order
+// its parts were listed, and its instances.
 @compute @workgroup_size(64)
 fn cs_place(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
     let draw = group.x + group.y * params.counts.y;
-    if draw >= params.scratch.w {
+    if draw >= params.counts.z {
         return;
     }
-    let listed = params.scratch.w + 1u;
+    let listed = params.counts.z + 1u;
     let begin = draw_parts[draw];
     let end = draw_parts[draw + 1u];
     var carry = 0u;
@@ -467,23 +462,21 @@ fn cs_place(
     }
 }
 
-// The copy's entries in `list` (a level's, the shadows' when `shadow`):
-// one in each of the level's parts' draws, `within` its run's first.
-fn put(run: Run, level: u32, shadow: bool, within: u32, word: u32, scale_bits: u32) {
-    let first = select(run.level_first[level], run.caster_first[level], shadow);
-    let count = select(run.level_count[level], run.caster_count[level], shadow);
-    for (var index = 0u; index < count; index++) {
-        let part = first + index;
-        let entry = level_parts[part];
-        let draw = select(entry.camera, entry.shadow, shadow);
-        let base = scratch[params.scratch.z + 2u * part + u32(shadow)];
-        let at = 2u * (draws[draw].first_instance + base + within);
+// The copy's entries in `list` of its row: one in each of the list's parts'
+// draws, `within` the row's first.
+fn put(run: Run, chunk: vec4<u32>, list: u32, within: u32, word: u32, scale_bits: u32) {
+    let shadow = chunk.y != 0u;
+    let first = chunk.w + select(run.level_first[list], run.caster_first[list], shadow);
+    let count = select(run.level_count[list], run.caster_count[list], shadow);
+    for (var part = first; part < first + count; part++) {
+        let entry = row_parts[part];
+        let at = 2u * (draws[entry.y].first_instance + scratch[params.scratch.z + part] + within);
         entries[at] = word;
-        entries[at + 1u] = entry.part | (scale_bits << 20u);
+        entries[at + 1u] = entry.x | (scale_bits << 20u);
     }
 }
 
-// One workgroup per chunk again: each copy's entries, after its run's copies
+// One workgroup per chunk again: each copy's entries, after its row's copies
 // before it in each list.
 @compute @workgroup_size(64)
 fn cs_write(
@@ -496,34 +489,25 @@ fn cs_write(
     }
     let chunk = chunks[chunk_index];
     let run = runs[chunk.x];
-    let index = chunk.y + lane;
-    var decision = 0u;
-    if index < run.copies.y {
-        decision = scratch[run.flags.w + index];
-    }
+    let decision = scratch[chunk_index * 64u + lane];
     let entered = lists(decision);
     let before = sum_lanes(lane, entered) - entered;
-    if all(entered == vec2<u32>(0u)) {
+    if entered == 0u {
         return;
     }
-    let row_index = run.copies.x + index;
+    let row_index = run.copies.x + chunk.z + lane;
     let scale_bits = decision & 4095u;
     let level = (decision >> LEVEL) & 3u;
-    let chunk_starts = params.scratch.x + chunk_index * 8u;
+    let starts = params.scratch.x + chunk_index * LISTS;
     let outgoing = (decision >> OUTGOING) & 127u;
     if outgoing != 0u {
-        let within = scratch[chunk_starts + level] + byte_of(before, level);
-        put(run, level, false, within, row_index | (outgoing << 24u), scale_bits);
+        let within = scratch[starts + level] + byte_of(before, level);
+        put(run, chunk, level, within, row_index | (outgoing << 24u), scale_bits);
     }
     let coming = (decision >> INCOMING) & 127u;
     if coming != 0u {
         let list = level + 1u;
-        let within = scratch[chunk_starts + list] + byte_of(before, list);
-        put(run, list, false, within, row_index | (coming << 24u) | 0x80000000u, scale_bits);
-    }
-    if (decision & CASTS) != 0u {
-        let caster = (decision >> CASTER_LEVEL) & 3u;
-        let within = scratch[chunk_starts + 4u + caster] + byte_of(before, 4u + caster);
-        put(run, caster, true, within, row_index | (127u << 24u), scale_bits);
+        let within = scratch[starts + list] + byte_of(before, list);
+        put(run, chunk, list, within, row_index | (coming << 24u) | 0x80000000u, scale_bits);
     }
 }

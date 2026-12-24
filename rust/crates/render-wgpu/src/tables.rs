@@ -59,7 +59,6 @@ use render_model::{
 use crate::animated::{AnimatedAssetRow, AnimatedInstance};
 use crate::arena::BufferRange;
 use crate::batch::copies_may_cast;
-use crate::frame::ViewLayer;
 use crate::shaders::Features;
 use crate::volumes::{FaceLamp, GlowingFace, Sees};
 
@@ -1923,28 +1922,22 @@ impl Tables {
         }
     }
 
-    /// Where the copies the world's selection casts with may shade from: a box
-    /// for each of its runs that casts, wider than its copies stand by one
-    /// copy's reach, which the wind and thinning take none past.
-    pub fn casting_runs(&self) -> Vec<Aabb> {
+    /// Where a run's copies may shade from: a box wider than those that cast
+    /// stand by one copy's reach, which the wind and thinning take none past.
+    /// `None` when none casts.
+    pub fn casting_box(&self, run: &ScatterRun) -> Option<Aabb> {
         let parts = &self.parts;
-        let casts = |id: &PartId| {
-            let state = &parts.state[*id as usize];
-            state.shown
-                && ViewLayer::of(state.layer) == ViewLayer::World
-                && copies_may_cast(state.class, state.casts_shadows)
+        let casts = |id: &&PartId| {
+            let state = &parts.state[**id as usize];
+            state.shown && copies_may_cast(state.class, state.casts_shadows)
         };
-        (self.scatter_runs.values().filter(|run| run.casts))
-            .filter_map(|run| {
-                let casters = run.casters.iter().map(|(_, ids)| ids);
-                let stand = (run.levels.iter().chain(casters).flatten())
-                    .filter(|id| casts(id))
-                    .filter_map(|&id| parts.world_bounds(id))
-                    .reduce(|all, bounds| all.union(&bounds))?;
-                let scale = parts.world(run.part).x_axis.truncate().length();
-                Some(stand.grown(run.reach * scale))
-            })
-            .collect()
+        let casters = run.casters.iter().map(|(_, ids)| ids);
+        let stand = (run.levels.iter().chain(casters).flatten())
+            .filter(|id| run.casts && casts(id))
+            .filter_map(|&id| parts.world_bounds(id))
+            .reduce(|all, bounds| all.union(&bounds))?;
+        let scale = parts.world(run.part).x_axis.truncate().length();
+        Some(stand.grown(run.reach * scale))
     }
 
     pub fn new() -> Self {

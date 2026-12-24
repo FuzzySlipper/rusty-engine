@@ -803,6 +803,12 @@ fn run() -> Result<(), String> {
         "tested": gpu_readout.scatter_selection.tested,
         "drawn": gpu_readout.scatter_selection.drawn,
         "shadow": gpu_readout.scatter_selection.shadow,
+        "shadowMaps": gpu_readout.scatter_selection.shadow_maps.iter().map(|map| json!({
+            "cascade": map.cascade,
+            "at": map.at,
+            "maps": map.maps,
+            "copies": map.copies,
+        })).collect::<Vec<_>>(),
         "thinned": gpu_readout.scatter_selection.thinned,
         "outside": gpu_readout.scatter_selection.outside,
         "occluded": gpu_readout.scatter_selection.occluded,

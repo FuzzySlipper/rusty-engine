@@ -9,7 +9,8 @@ use std::time::Duration;
 use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::{
     LightDescriptor, LightShadowIntent, LightShadowSettings, RenderDiff, RenderFrameDiff,
-    RenderHandle, RendererSettingsDescriptor,
+    RenderHandle, RendererSettingsDescriptor, ScatterFade, ScatterInstance, ScatterPatchDescriptor,
+    ShadowCasting,
 };
 use render_wgpu::{
     NoResources, OffscreenTarget, RendererOptions, SceneCall, SceneChange, SceneDriver, SceneState,
@@ -217,18 +218,12 @@ fn a_step_of_the_sun_arrives_in_a_fast_flight() {
     }
 }
 
-/// Two views of a held scene, too far apart for the first square to serve
-/// both: each has what reaches about it, and the scene comes to rest.
-#[test]
-fn a_held_scene_with_two_views_settles() {
+/// Draws two views of a held scene until nothing waits to be drawn again.
+fn two_settled_views(ops: Vec<RenderDiff>, eyes: [[f64; 3]; 2]) -> Vec<u8> {
     let harness = harness();
     let driver = SceneDriver::new(harness.gpu.clone(), options());
-    let cameras = ["left", "right"].map(|id| {
-        let mut camera = view(
-            [if id == "left" { 0.0 } else { 10.0 }, 1.7, 0.0],
-            0.0,
-            -10.0,
-        );
+    let cameras = [("left", eyes[0]), ("right", eyes[1])].map(|(id, eye)| {
+        let mut camera = view(eye, 0.0, -10.0);
         camera.id = id.to_owned();
         camera
     });
@@ -238,7 +233,7 @@ fn a_held_scene_with_two_views_settles() {
     driver.apply(
         SceneCall {
             changes: vec![
-                SceneChange::Frame(RenderFrameDiff { ops: scene() }),
+                SceneChange::Frame(RenderFrameDiff { ops }),
                 SceneChange::ViewComposition(composition),
             ],
             entities: Default::default(),
@@ -253,11 +248,99 @@ fn a_held_scene_with_two_views_settles() {
         },
         NoResources,
     );
-    let mut frames = 0;
-    let shows = || driver.wait_for_change(Duration::ZERO, Some);
-    while shows() == Some(true) {
+    let shows = || driver.wait_for_change(Duration::from_millis(20), |change| change.then_some(()));
+    // Until its pipelines are made, a scene draws without its posts.
+    let (mut waits, mut frames) = (true, 0);
+    while shows().is_some() || waits {
         assert!(frames < 30, "still drawing after {frames} frames");
-        driver.draw(|renderer, now| renderer.render_view_composition(&harness.target, now));
-        frames += 1;
+        waits = driver
+            .draw(|renderer, now| {
+                renderer.render_view_composition(&harness.target, now);
+                renderer.preparation_readout().pending > 0
+            })
+            .0;
+        frames += u32::from(!waits);
     }
+    harness.target.read_rgba(&harness.gpu)
+}
+
+/// Two views too far apart for the first square to serve both: each has what
+/// reaches about it, and the scene comes to rest.
+#[test]
+fn a_held_scene_with_two_views_settles() {
+    two_settled_views(scene(), [0.0, 10.0].map(|x| [x, 1.7, 0.0]));
+}
+
+/// The posts scattered as one patch's copies: each view's squares hold those
+/// that stand in them, so both show the posts' shadows as placed ones cast.
+#[test]
+fn scattered_posts_cast_into_the_squares_of_two_views() {
+    // Each view has a row of posts of its own, the first of them in the
+    // smallest squares.
+    const ROWS: f32 = 60.0;
+    let eyes = [0.0, ROWS].map(|x| [f64::from(x) - 1.5, 1.7, f64::from(8.0 - APART)]);
+    let posts = || {
+        let mut ops = scene();
+        ops.extend((1..20).map(|post| {
+            let at = transform([ROWS, 0.0, -APART * post as f32], 0.0, [1.0; 3]);
+            instance(100 + post, None, "mesh/post", at)
+        }));
+        ops
+    };
+    let scattered = |casts| {
+        let mut ops = posts();
+        let post = |op: &RenderDiff| match op {
+            RenderDiff::CreateStaticMeshInstance { instance, .. }
+                if instance.asset == "mesh/post" =>
+            {
+                Some(instance.transform)
+            }
+            _ => None,
+        };
+        let instances = (ops.iter().filter_map(post))
+            .map(|at| ScatterInstance {
+                translation: at.translation,
+                rotation: at.rotation,
+                scale: 1.0,
+                tint: [1.0; 3],
+                rank: 0.5,
+            })
+            .collect();
+        ops.retain(|op| post(op).is_none());
+        ops.push(RenderDiff::CreateScatterPatch {
+            handle: RenderHandle::new(2),
+            parent: None,
+            patch: ScatterPatchDescriptor {
+                asset: "mesh/post".to_owned(),
+                material_overrides: Vec::new(),
+                instances,
+                fade: ScatterFade::default(),
+                shadow_casting: casts,
+                lods: Vec::new(),
+                lod_band: 0.0,
+                lod_size_band: 0.0,
+                casters: Vec::new(),
+                thinning: Default::default(),
+            },
+        });
+        two_settled_views(ops, eyes)
+    };
+    let placed = two_settled_views(posts(), eyes);
+    let differ = |other: &[u8]| {
+        [0, SIZE.0 as usize / 2].map(|from| {
+            let half = |picture: &[u8]| -> Vec<u8> {
+                (picture.chunks(SIZE.0 as usize * 4))
+                    .flat_map(|row| &row[from * 4..(from + SIZE.0 as usize / 2) * 4])
+                    .copied()
+                    .collect()
+            };
+            differing_pixels(&half(&placed), &half(other))
+        })
+    };
+    let [left, right] = differ(&scattered(ShadowCasting::Cast));
+    let [dark_left, dark_right] = differ(&scattered(ShadowCasting::None));
+    assert!(
+        left * 50 < dark_left && right * 50 < dark_right,
+        "scattered {left} and {right}, without shadows {dark_left} and {dark_right}"
+    );
 }

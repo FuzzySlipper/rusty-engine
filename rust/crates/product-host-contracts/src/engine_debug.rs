@@ -404,7 +404,7 @@ pub struct ProductHostGpuCullingStatistics {
 /// The per-copy selection of the last world view's scatter runs: grass,
 /// plants and vegetation copies chosen by distance, thinning and the
 /// frustum, at their levels of detail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostScatterSelectionStatistics {
     /// The last world view selected its scatter runs on the GPU.
@@ -422,20 +422,36 @@ pub struct ProductHostScatterSelectionStatistics {
     /// material and a shared mesh buffer is one multi-draw.
     pub commands: u32,
     /// From the last read-back pass: copies tested, drawn for the camera (a
-    /// crossfading copy twice), drawn for the shadows, thinned away,
-    /// outside the frustum and inside it but hidden behind the view's
-    /// opaque depth, and the camera's draws at levels 1 to 3.
+    /// crossfading copy twice), thinned away, outside the frustum and inside
+    /// it but hidden behind the view's opaque depth, and the camera's draws
+    /// at levels 1 to 3.
     pub tested: u32,
     pub drawn: u32,
-    pub shadow: u32,
     pub thinned: u32,
     pub outside: u32,
     pub occluded: u32,
     pub levels: [u32; 3],
+    /// The copies in the shadow maps that last drew any, and in each light's.
+    pub shadow: u32,
+    pub shadow_maps: Vec<ProductHostShadowMapCopies>,
     /// Copies left undrawn because they would pass the device's storage
     /// binding limit.
     #[ts(type = "number")]
     pub over_limit: u64,
+}
+
+/// The scatter copies in a light's shadow maps: a sun's cascades and squares
+/// one by one (`cascade`), with the camera's place; another light's together,
+/// with its own.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostShadowMapCopies {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cascade: Option<u32>,
+    pub at: [f32; 3],
+    pub maps: u32,
+    pub copies: u32,
 }
 
 /// The occlusion test of the last world view (`RendererSettings`

@@ -11,9 +11,8 @@ use support::*;
 
 const POST: &str = "post";
 const BINDING_LIMIT: u64 = 1 << 20;
-/// Copies whose entries at four levels, two a level, fill a binding of
-/// `BINDING_LIMIT`.
-const FILLING: usize = (BINDING_LIMIT / 64) as usize;
+/// Copies whose entries at four levels fill a binding of `BINDING_LIMIT`.
+const FILLING: usize = (BINDING_LIMIT / 32) as usize;
 
 /// `count` posts on a grid before the camera.
 fn copies(count: usize) -> Vec<ScatterInstance> {
@@ -64,6 +63,10 @@ fn harness() -> Harness {
         limited_gpu(BINDING_LIMIT),
         RendererOptions {
             default_world_lights: true,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
             ..RendererOptions::default()
         },
     );
@@ -213,9 +216,8 @@ fn a_patch_whose_groups_do_not_all_fit_is_refused_whole() {
 
 #[test]
 fn a_run_past_the_selections_entries_is_left_out_and_counted() {
-    // Copies at four levels, two entries a level, take every entry a
-    // binding holds, and the view regions before them
-    // leave less, so the selection leaves the run out.
+    // Copies at four levels take every entry a binding holds, and the view
+    // regions before them leave less, so the selection leaves the run out.
     let mut harness = harness();
     harness.apply(vec![patch(20, copies(FILLING), 3)]);
     let selection = readout(&mut harness).0;
@@ -235,4 +237,42 @@ fn a_run_past_the_selections_entries_is_left_out_and_counted() {
     assert_eq!(selection.over_limit, 0, "{selection:?}");
     assert_eq!(selection.copies, FILLING as u32, "{selection:?}");
     assert!(lit(&frame) > 0);
+}
+
+#[test]
+fn shadow_maps_past_their_entries_leave_runs_out_and_the_view_none() {
+    // A run that fits what the camera sees casts into a sun's four cascades,
+    // which have room for the first three's: the picture still shows every
+    // post, and the readout counts those a cascade went without.
+    let mut harness = harness();
+    let count = (BINDING_LIMIT / 8 / 4) as usize + 1;
+    let mut casting = patch(20, copies(count), 0);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut casting {
+        patch.shadow_casting = ShadowCasting::Cast;
+    }
+    harness.apply(vec![casting]);
+    let (_, unshaded) = readout(&mut harness);
+    harness.apply(vec![RenderDiff::CreateLight {
+        handle: RenderHandle::new(9),
+        parent: None,
+        light: LightDescriptor::Directional {
+            color: [1.0; 3],
+            intensity: 1.0,
+            enabled: true,
+            direction: [-0.3, -1.0, -0.3],
+            range: None,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        },
+    }]);
+    let (selection, frame) = readout(&mut harness);
+    if !selection.enabled {
+        return;
+    }
+    assert_eq!(selection.over_limit, count as u64, "{selection:?}");
+    let maps: Vec<u32> = selection.shadow_maps.iter().map(|map| map.copies).collect();
+    assert_eq!(maps[3], 0, "{maps:?}");
+    assert!(maps[..3].iter().all(|copies| *copies > 0), "{maps:?}");
+    assert_eq!(selection.copies, count as u32, "{selection:?}");
+    assert!(lit(&frame) >= lit(&unshaded) / 2, "the posts still show");
 }

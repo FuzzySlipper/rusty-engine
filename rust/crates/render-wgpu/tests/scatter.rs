@@ -763,11 +763,100 @@ fn shadows_take_copies_only_within_the_cascades_reach() {
         }
         ops.push(patch(20, 5, whole(), ScatterFade::default(), true));
         harness.apply(ops);
-        selection_counts(&mut harness).shadow
+        let counts = selection_counts(&mut harness);
+        let maps: Vec<u32> = counts.shadow_maps.iter().map(|map| map.copies).collect();
+        assert_eq!(counts.shadow, maps.iter().sum::<u32>());
+        maps
     };
-    // The copies stand about 4 m off.
-    assert_eq!(shadowed(None), SPOTS.len() as u32);
-    assert_eq!(shadowed(Some(2.0)), 0);
+    // The copies stand about 4 m off, in every cascade.
+    assert_eq!(shadowed(None), [SPOTS.len() as u32; 4]);
+    assert_eq!(shadowed(Some(2.0)), [0; 4]);
+}
+
+#[test]
+fn each_cascade_draws_the_copies_that_stand_in_it_alone() {
+    // Three posts 4 m off and five 40 m off, in one patch.
+    let mut harness = harness(true);
+    let mut ops = stage(true);
+    let far = [-4.0, -2.0, 0.0, 2.0, 4.0].map(|x| copy([x, 0.0, -36.0], [1.0; 3]));
+    let posts = [whole(), far.to_vec()].concat();
+    let all = posts.len() as u32;
+    ops.push(patch(20, 5, posts, ScatterFade::default(), true));
+    harness.apply(ops);
+    let counts = selection_counts(&mut harness);
+    if !counts.enabled {
+        return;
+    }
+    let cascades: Vec<_> = (counts.shadow_maps.iter())
+        .map(|map| (map.cascade, map.maps, map.copies))
+        .collect();
+    assert_eq!(cascades.len(), 4, "{counts:?}");
+    assert_eq!(cascades[0], (Some(0), 1, 3), "{counts:?}");
+    assert_eq!(cascades[3], (Some(3), 1, all), "{counts:?}");
+}
+
+#[test]
+fn each_lights_maps_draw_the_copies_it_reaches_alone() {
+    // One patch: two posts under one lamp and three under another 40 m along.
+    // Each lamp draws its own, and what it lights looks as it does without the
+    // other.
+    const APART: f32 = 40.0;
+    let lamp = |handle, x| RenderDiff::CreateLight {
+        handle: RenderHandle::new(handle),
+        parent: None,
+        light: LightDescriptor::Spot {
+            color: [1.0; 3],
+            intensity: 30.0,
+            enabled: true,
+            position: [x, 3.0, -3.0],
+            direction: [0.0, -1.0, -0.3],
+            range: Some(8.0),
+            decay: 2.0,
+            outer_angle_radians: 0.7,
+            penumbra: 0.2,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        },
+    };
+    let mut harness = harness(true);
+    let mut scene = |lamps: &[f32], casts: bool, eye_x: f32| {
+        harness.clear();
+        let mut ops = stage(false);
+        ops.extend((78..).zip(lamps).map(|(handle, x)| lamp(handle, *x)));
+        let posts = [-0.6, 0.6, APART - 0.5, APART, APART + 0.5]
+            .map(|x| copy([x, 0.0, 0.0], [1.0; 3]))
+            .to_vec();
+        let there = [APART, GROUND_AT[1], GROUND_AT[2]];
+        ops.push(instance(
+            3,
+            None,
+            "mesh/ground",
+            transform(there, 0.0, [1.0; 3]),
+        ));
+        ops.push(patch(20, 5, posts, ScatterFade::default(), casts));
+        harness.apply(ops);
+        let eye = named_camera("eye", [f64::from(eye_x), 0.0, 0.0], 0.0, 0.0);
+        let mut frame = Vec::new();
+        for _ in 0..3 {
+            harness.renderer.render_offscreen(&eye, &harness.target);
+            // Waits for the frame, and so for its counts.
+            frame = harness.target.read_rgba(&harness.gpu);
+        }
+        (harness.renderer.gpu_readout().scatter_selection, frame)
+    };
+    let (counts, here) = scene(&[0.0, APART], true, 0.0);
+    if !counts.enabled {
+        return;
+    }
+    let lamps: Vec<_> = (counts.shadow_maps.iter())
+        .map(|map| (map.at[0], map.maps, map.copies))
+        .collect();
+    assert_eq!(lamps, [(0.0, 1, 2), (APART, 1, 3)], "{counts:?}");
+    assert_eq!(here, scene(&[0.0], true, 0.0).1);
+    let there = scene(&[0.0, APART], true, APART).1;
+    assert_eq!(there, scene(&[APART], true, APART).1);
+    assert_ne!(here, scene(&[0.0], false, 0.0).1, "two posts' shadows show");
+    assert_ne!(there, scene(&[APART], false, APART).1, "three posts' do");
 }
 
 /// A tree: a 0.2 m trunk to 1 m under a crown 1.6 m across.

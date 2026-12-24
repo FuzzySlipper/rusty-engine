@@ -9,7 +9,6 @@ use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
 use crate::pipelines::{is_volume, keeps_faces, reads_faces, reflects};
-use crate::shadow_area::Stale;
 use crate::shadow_readers::ViewReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
@@ -319,6 +318,9 @@ impl Renderer {
         // shadows, the occlusion, the background and the light clusters.
         self.encode_culling(&mut encoder, view, &plan);
         self.encode_copy_occluders(&mut encoder, view, &plan);
+        if view.layer == ViewLayer::World {
+            self.ready_casters(view.camera.eye);
+        }
         self.encode_selection(&mut encoder, view, &plan);
         self.encode_ocean(&mut encoder, view, &plan);
         let shadows = match view.layer {
@@ -451,6 +453,7 @@ impl Renderer {
         mut encoder: wgpu::CommandEncoder,
     ) -> ViewStats {
         self.encode_culling(&mut encoder, view, plan);
+        self.ready_casters(view.camera.eye);
         self.encode_selection(&mut encoder, view, plan);
         // Rain wets what the sky's layers leave open.
         let shadows = self.encode_shadows(&mut encoder, false);
@@ -1331,6 +1334,13 @@ impl Renderer {
         if !plan.selected {
             return;
         }
+        if plan.world {
+            let maps = self.copy_maps(view.camera.eye);
+            let limit = self.instance_bytes_limit();
+            if self.scatter_select.cast_into(&self.gpu, &maps, limit) {
+                self.bind_cast_copies();
+            }
+        }
         // `update_view_list` reserved the selection's region.
         let base = self.selection_base();
         let buffers = [
@@ -1348,7 +1358,6 @@ impl Renderer {
                 buffers,
                 base + self.scatter_select.entries,
                 &view.camera,
-                Vec::new(),
                 None,
             );
             return;
@@ -1359,30 +1368,11 @@ impl Renderer {
             buffers,
             base,
             &view.drawn_camera(),
-            // Copies cast only where a world shadow layer reaches.
-            if self.options.settings.shadows {
-                self.shadows
-                    .layers
-                    .iter()
-                    .filter_map(shadows::ShadowLayer::copy_reach)
-                    .collect()
-            } else {
-                Vec::new()
-            },
             match plan.occluding {
                 Occluding::Nothing => None,
                 Occluding::Parts | Occluding::Copies(_) => self.occlusion.occluders(),
             },
         );
-        // A fixed layer the copies cast into follows the shadows' list
-        // as the eye moves; the cascades refit with the camera anyway.
-        if self.scatter_select.eye_moved() && self.scatter_select.casts() {
-            for layer in &mut self.shadows.layers {
-                if !layer.is_cascade() && layer.takes_copies() {
-                    layer.stale = Stale::Whole;
-                }
-            }
-        }
     }
 
     /// Bind what the pre-pass pipelines read beside a material, with the
@@ -1427,7 +1417,7 @@ impl Renderer {
         }
         self.draw_depth(pass, &plan.prepass, pipeline);
         if plan.selected {
-            self.draw_selected(pass, false, layer, |pass, features| {
+            self.draw_selected(pass, None, layer, |pass, features| {
                 Some(pipeline(pass, features))
             });
         }
@@ -1871,8 +1861,8 @@ impl Renderer {
             // (`pipelines::depth_first`).
             let depth = |pass, features| pipelines.cut_out.get(&(features, pass));
             let light = |pass, features| Some(pipeline(pass, features));
-            drawn.encoded += self.draw_selected(pass, false, view.layer, depth);
-            drawn.encoded += self.draw_selected(pass, false, view.layer, light);
+            drawn.encoded += self.draw_selected(pass, None, view.layer, depth);
+            drawn.encoded += self.draw_selected(pass, None, view.layer, light);
         }
         if plan.world && !plan.hdr_format.reference {
             drawn.encoded.draws += self.draw_ghost_plates(pass, plan.hdr_format);
