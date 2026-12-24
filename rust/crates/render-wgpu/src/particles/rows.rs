@@ -43,6 +43,8 @@ pub(super) struct Rows {
     vectors: Vec<Vector>,
     /// The vectors the card has not been given.
     unsent: Option<Range<u32>>,
+    /// Let go while steps that read them may still wait to be taken.
+    let_go: Vec<Place>,
 }
 
 impl Rows {
@@ -55,8 +57,14 @@ impl Rows {
         self.slots.end()
     }
 
-    /// The vectors written since the last call.
+    /// The vectors written since the last call, for the steps queued since:
+    /// what was let go until now has its last readers among them, and others
+    /// may take its room.
     pub fn take_unsent(&mut self) -> Option<Range<u32>> {
+        for place in self.let_go.drain(..) {
+            self.slots.give(place.slot..place.slot + 1);
+            self.ranges.give(place.vectors);
+        }
         self.unsent.take()
     }
 
@@ -82,9 +90,11 @@ impl Rows {
         place
     }
 
+    /// Let a description go. All waiting steps are taken with the vectors as
+    /// they are by then, so its room stays its own until they are: a step
+    /// that found another's there would take its floats for counts.
     pub fn remove(&mut self, place: Place) {
-        self.slots.give(place.slot..place.slot + 1);
-        self.ranges.give(place.vectors);
+        self.let_go.push(place);
     }
 }
 

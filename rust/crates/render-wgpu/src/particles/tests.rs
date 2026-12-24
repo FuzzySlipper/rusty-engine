@@ -701,3 +701,31 @@ fn a_cone_a_ball_and_a_moving_anchor_set_particles_out() {
         );
     }
 }
+
+/// All waiting steps are taken at once, with the descriptions as they are by
+/// then: one born in the room of one that waiting steps still move would have
+/// those read its floats as counts, and hang the card.
+#[test]
+fn a_description_keeps_its_room_while_steps_that_read_it_wait() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let mut short = burst(4);
+    short.lifetime_seconds = [0.1, 0.1];
+    let mut long = burst(4);
+    long.color_curve = vec![long.color_curve[0].clone(); 3];
+    let room = |particles: &Particles| {
+        let looks = particles.emitters.values().flat_map(|of| &of.looks);
+        looks.map(|look| look.place.vectors.clone()).next().unwrap()
+    };
+    emit(&mut particles, short.clone()).unwrap();
+    let first = room(&particles);
+    particles.advance(0.2, NO_ENTITIES);
+    assert_eq!(particles.alive(), 0);
+    emit(&mut particles, long).unwrap();
+    assert!(room(&particles).start >= first.end);
+    // Once they are taken it is anyone's.
+    particles.advance(2.5, NO_ENTITIES);
+    assert!(particles.living(&gpu).is_empty());
+    emit(&mut particles, short).unwrap();
+    assert_eq!(room(&particles), first);
+}
