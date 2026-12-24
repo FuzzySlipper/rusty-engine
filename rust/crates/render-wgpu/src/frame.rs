@@ -647,8 +647,8 @@ impl Renderer {
 
     /// Take in the scene's sea, coast and time.
     fn prepare_ocean(&mut self) {
-        let environment = &self.tables.environment;
-        if environment.ocean.is_some() && self.ocean.is_none() && self.ocean_refused.is_none() {
+        let wanted = self.tables.environment.ocean.is_some();
+        if wanted && self.ocean.is_none() && self.ocean_refused.is_none() {
             self.ocean_refused = crate::ocean::Ocean::refusal(&self.gpu);
             if self.ocean_refused.is_some() {
                 return;
@@ -658,7 +658,13 @@ impl Renderer {
                 &mut self.layouts,
                 self.effects.scene_depth_layouts(),
             ));
+            // The sea's layer is a target too, and traced light waits for
+            // every one (`traced_world_ready`).
+            if self.names_targets {
+                self.name_world_targets();
+            }
         }
+        let environment = &self.tables.environment;
         if let Some(ocean) = &mut self.ocean {
             ocean.prepare(
                 &self.gpu,

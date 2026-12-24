@@ -1204,6 +1204,60 @@ mod tests {
         assert_eq!(world_pipelines(&renderer), made, "no world pipeline made");
     }
 
+    /// A sea's layer is a target that traced light waits for, and there is
+    /// none before the sea first draws. The frame that makes the sea names
+    /// it, so light is traced once the workers have filled it, though no
+    /// change is applied after that frame.
+    #[test]
+    fn light_is_traced_over_a_sea_with_no_change_after_its_first_frame() {
+        use svc_ocean::{Sea, SeaConditions, SeaState};
+        let (_turn, gpu) = crate::gpu::test_device::alone();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to fill");
+            return;
+        }
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ray_traced_direct_light: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        renderer.name_world_targets();
+        let mut level = level();
+        level.ops.push(sun());
+        level
+            .ops
+            .push(RenderDiff::Environment(EnvironmentOp::SetOcean {
+                ocean: Some(render_model::OceanDescriptor {
+                    sea: SeaState::new(
+                        Sea {
+                            seed: 11,
+                            depth: 12.0,
+                        },
+                        SeaConditions::sheltered_bay(),
+                    ),
+                    coming: Vec::new(),
+                    epoch: 0.0,
+                    anchor: [0.0; 3],
+                    look: render_model::OceanLook::default(),
+                }),
+            }));
+        assert!(renderer.apply(&level, &NoResources).is_empty());
+        renderer.name_world_targets();
+        assert!(renderer.settle_prepared().is_empty());
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        renderer.render_offscreen(&camera(), &target);
+        assert!(renderer.settle_prepared().is_empty());
+        renderer.render_offscreen(&camera(), &target);
+        assert!(renderer.ocean.is_some(), "the sea draws");
+        assert!(renderer.traces_direct, "rays bring the light");
+    }
+
     /// An object that draws stays in the picture when a change brings it
     /// a variant not made yet: that one is made as the change is applied,
     /// where a new object waits for the workers (above).
