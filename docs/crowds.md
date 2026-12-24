@@ -107,13 +107,27 @@ somewhere else (milliseconds a step):
 | Walkers | all think each step | near 12 m, far 30 m |
 | ---: | ---: | ---: |
 | 100 | 0.3 | 0.1 |
-| 200 | 0.8 | 0.2 |
+| 200 | 0.8 | 0.3 |
 | 400 | 1.6 | 0.7 |
 | 800 | 4.4 | 1.8 |
 | 1,600 | 11 | 4.5 |
 
 It spreads over up to four workers from 150 walkers on, and an update waits only for
 what isn't done by then.
+
+The demo's market as a whole at 1920x1080 on that machine's Radeon 8060S, in
+milliseconds a frame. The step runs beside the update; the update is mostly the
+product giving each figure its place and its clip:
+
+| Walkers | step, on workers | update | GPU, all of it | of it skinning | shadows |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 200 | 0.5 | 2.7 | 1.8 | 0.4 | 0.6 |
+| 400 | 1.1 | 4.3 | 2.8 | 0.7 | 1.1 |
+| 800 | 1.7 | 6.8 | 4.7 | 1.2 | 2.1 |
+| 1,600 | 3.3 | 13 | 8.5 | 2.0 | 4.4 |
+
+So 1,600 fit in 60 frames a second there, and the figures are the limit, not the
+walking: undrawn, the same 1,600 take an update of 4 ms.
 
 `Read` gives the last step's time, what of it the update had to wait for, and how
 many walk, wait and thought.
