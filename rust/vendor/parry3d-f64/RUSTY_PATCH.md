@@ -117,8 +117,23 @@ again. In `contact_manifolds_voxels_composite_shape.rs`:
   of 1.5 m sank up to 9 cm into the ground
   (`a_large_body_that_slaps_down_stays_on_the_surface` in `engine-spatial`).
 
-On ground that is nowhere level it costs what it did, twice as much as cubes: every
-triangle there has a plane of its own, and half of those tested do touch.
+## Fast voxels on rough smooth ground (Engine #12386)
+
+On ground that is nowhere level every triangle has a plane of its own, and half of those
+tested do touch. Each voxel of the surface looked for the triangles near it, though the same
+few triangles are near all of them. In `contact_manifolds_voxels_composite_shape.rs`:
+
+- **The voxels near a triangle,** not the triangles near a voxel. A chunk of voxels finds the
+  triangles near it once, and each looks up the few voxels beside it in the grid. Bounds and
+  planes are worked out once for a triangle (`NearTriangle`), in the frame of the voxels. It
+  finds the same contacts in about two thirds of the time.
+- **`CompositeShape::triangle_at` and `is_level`** give a triangle without the normals round
+  it. The caller's ground has both at hand (`ground.rs` in `svc-collision`).
+- Parts that are no triangles can be large, and each voxel still looks for those.
+
+The rest of the cost stays: the solver gets three to four times the contacts with the scene that
+rough cubes give it. To leave out triangles beside a deeper contact brought nothing: the
+fewer tests were spent on finding which to leave out.
 
 ## Voxels on a leaning mesh, and empty corners (Engine #12306)
 

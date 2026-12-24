@@ -1,7 +1,7 @@
 use crate::math::Pose;
 use crate::partitioning::Bvh;
 use crate::query::details::NormalConstraints;
-use crate::shape::Shape;
+use crate::shape::{Shape, Triangle};
 
 /// Trait implemented by shapes composed of multiple simpler shapes.
 ///
@@ -43,6 +43,27 @@ pub trait CompositeShape {
     /// [`ContactManifold::mark_shapes_deformed`]: crate::query::ContactManifold::mark_shapes_deformed
     fn is_deformable(&self) -> bool {
         false
+    }
+
+    /// This sub-shape, if it is a triangle in this shape's own frame.
+    fn triangle_at(&self, shape_id: u32) -> Option<Triangle> {
+        let mut triangle = None;
+        self.map_part_at(shape_id, &mut |pose, part, _| {
+            triangle = part.as_triangle().filter(|_| pose.is_none()).copied();
+        });
+        triangle
+    }
+
+    /// Whether this sub-shape is a triangle whose plane goes on past all its edges, as its
+    /// [`NormalConstraints::is_level`] tells.
+    fn is_level(&self, shape_id: u32) -> bool {
+        let mut level = false;
+        self.map_part_at(shape_id, &mut |pose, part, normals| {
+            level = pose.is_none()
+                && part.as_triangle().is_some()
+                && normals.is_some_and(|normals| normals.is_level());
+        });
+        level
     }
 }
 

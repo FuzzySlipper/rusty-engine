@@ -185,6 +185,14 @@ impl CompositeShape for GroundPart<'_> {
     fn bvh(&self) -> &Bvh {
         self.shape.bvh()
     }
+
+    fn triangle_at(&self, triangle: u32) -> Option<Triangle> {
+        Some(self.shape.triangle(triangle))
+    }
+
+    fn is_level(&self, triangle: u32) -> bool {
+        self.level[triangle as usize]
+    }
 }
 
 #[cfg(test)]
