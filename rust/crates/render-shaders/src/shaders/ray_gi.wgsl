@@ -1194,7 +1194,14 @@ fn trace_path(
         if bounce == 0u && !result.diffuse {
             // What a surface mirrors stands in the fog as the view does. Light
             // that comes from all round is much the same with it and without.
-            let fog = fog_share_of(position, wi, ray.t, hit.emission);
+            var whole = hit.emission;
+            if any_fog() && !hit.sea {
+                let claim = path_claim(pixel - params.viewport.xy, luminance(throughput), rng);
+                let cached = query_world_cache(
+                    hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, claim, rng);
+                whole += reflected(hit, -wi, cached) / PI;
+            }
+            let fog = fog_share_of(position, wi, ray.t, whole);
             result.radiance += throughput * fog.adds;
             throughput *= fog.leaves;
         }

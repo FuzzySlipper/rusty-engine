@@ -20,7 +20,7 @@
 #import rusty::snow::{snow_cover, snow_texel, SNOW_STEEPEST, SNOW_ROUGHNESS}
 #import rusty::types::Surface
 #import rusty::distance_fog::{fog_color, mean_density, visibility_past}
-#import rusty::finish::{light_behind_fog, light_shown_as}
+#import rusty::finish::light_behind_fog
 #import rusty::fog_reach::seen_fog_glow
 #ifdef SCENE_COLOR
 #import rusty::scene_reflection::{scene_reflection, scene_reflection_of, reflection_at, reflection_way}
@@ -1399,9 +1399,10 @@ struct FogShare {
     leaves: vec3<f32>,
 };
 
-// `own` is the light that the thing gives off itself, which may be too bright
-// to show and is dimmed as such.
-fn fog_share_of(position: vec3<f32>, direction: vec3<f32>, far: f32, own: vec3<f32>) -> FogShare {
+// `whole` is about what the thing's light comes to: the finish shows no sum as
+// the sum of what it shows of the bits, so they are shared out for that one.
+// Bits that come to it come back as `through_fog` has it.
+fn fog_share_of(position: vec3<f32>, direction: vec3<f32>, far: f32, whole: vec3<f32>) -> FogShare {
     if !any_fog() {
         return FogShare(vec3<f32>(0.0), vec3<f32>(1.0));
     }
@@ -1414,18 +1415,17 @@ fn fog_share_of(position: vec3<f32>, direction: vec3<f32>, far: f32, own: vec3<f
     if left >= 1.0 {
         return FogShare(glow * (1.0 - way.through), vec3<f32>(way.through));
     }
-    // A thing as bright as the fog loses the same share either way.
     let color = fog_color(direction);
-    let fog = light_shown_as(color);
-    var like = mix(glow, own, way.through);
-    let weights = vec3<f32>(0.2126, 0.7152, 0.0722);
-    if dot(like, weights) <= dot(fog, weights) {
-        like = fog;
-    }
-    like = max(like, vec3<f32>(1e-3));
-    let adds = fog * (1.0 - left);
-    let share = clamp((light_behind_fog(like, color, left) - adds) / like, vec3<f32>(0.0), vec3<f32>(1.0));
-    return FogShare(adds + glow * (1.0 - way.through) * share, way.through * share);
+    let comes = mix(glow, whole, way.through);
+    let shown = light_behind_fog(comes, color, left);
+    let without = light_behind_fog(vec3<f32>(0.0), color, left);
+    let share = select(
+        vec3<f32>(left),
+        clamp((shown - without) / max(comes, vec3<f32>(1e-3)), vec3<f32>(0.0), vec3<f32>(1.0)),
+        comes > vec3<f32>(1e-3),
+    );
+    let leaves = way.through * share;
+    return FogShare(max(shown - leaves * whole, vec3<f32>(0.0)), leaves);
 }
 
 // `light` from what the view shows there, at pixel `at` of its target: through

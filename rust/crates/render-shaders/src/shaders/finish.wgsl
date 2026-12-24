@@ -62,52 +62,86 @@ fn toned(rgb: vec3<f32>) -> vec3<f32> {
     return color;
 }
 
-// The light that `graded` makes `rgb`.
-fn ungraded(rgb: vec3<f32>) -> vec3<f32> {
-    if frame.modes.z != GRADED {
-        return rgb;
-    }
-    let luminance = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let contrasted = max(mix(vec3<f32>(luminance), rgb, 1.0 / max(frame.grading.y, 1e-2)), vec3<f32>(0.0));
-    let balanced = MIDDLE_GREY * pow(contrasted / MIDDLE_GREY, vec3<f32>(1.0 / max(frame.grading.x, 1e-2)));
-    return max(((balanced * LINEAR_TO_LMS) / frame.balance.xyz) * LMS_TO_LINEAR, vec3<f32>(0.0));
-}
-
 // The brightest a colour is taken for: no light shows as white.
 const SHOWN_MOST: f32 = 0.98;
+// The same for a thing's own light with next to no fog before it, so that a
+// lamp far past white keeps nearly all of it.
+const SHOWN_MOST_CLEAR: f32 = 0.99999;
 
-// The world's light that the finish shows as `shown` (display-linear): what
-// something seen in another has to give to look as it would by itself.
-fn light_shown_as(shown: vec3<f32>) -> vec3<f32> {
-    var color = max(shown, vec3<f32>(0.0));
+// The light that the operator and the grading's saturation show as `shown`.
+// Below nothing in a channel: no light shows so.
+fn unshown(shown: vec3<f32>) -> vec3<f32> {
+    var color = shown;
     if frame.modes.x == TONE_NEUTRAL {
-        color = neutral_of(min(color, vec3<f32>(SHOWN_MOST)));
+        color = neutral_of(color);
     } else if frame.modes.x == TONE_ACES_FILMIC {
-        color = aces_filmic_of(min(color, vec3<f32>(SHOWN_MOST)));
+        color = aces_filmic_of(color);
     } else if frame.modes.x == TONE_ROLLOFF {
-        color = rolloff_of(min(color, vec3<f32>(SHOWN_MOST)));
+        color = rolloff_of(color);
     }
-    return ungraded(color) / max(frame.finish.x * frame.volumetric_fog.z, 1e-6);
+    if frame.modes.z == GRADED {
+        let luminance = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        color = mix(vec3<f32>(luminance), color, 1.0 / max(frame.grading.y, 1e-2));
+    }
+    return color;
+}
+
+fn least(color: vec3<f32>) -> f32 {
+    return min(color.r, min(color.g, color.b));
+}
+
+fn most(color: vec3<f32>) -> f32 {
+    return max(color.r, max(color.g, color.b));
+}
+
+// The world's light that the finish shows as `shown` (display-linear), or as
+// near to it as it shows any: an operator turns bright light whiter, so it has no light for a
+// colour both bright and strong. Its brightest channel is then taken down and
+// its darkest up, by as little as finds one.
+fn light_nearest(shown: vec3<f32>) -> vec3<f32> {
+    var color = unshown(shown);
+    if least(color) < -1e-4 {
+        let low = least(shown);
+        let high = most(shown);
+        var short = 0.0;
+        var enough = 0.5 * (high - low);
+        for (var step = 0u; step < 5u; step++) {
+            let by = 0.5 * (short + enough);
+            if least(unshown(clamp(shown, vec3<f32>(low + by), vec3<f32>(high - by)))) < 0.0 {
+                short = by;
+            } else {
+                enough = by;
+            }
+        }
+        color = unshown(clamp(shown, vec3<f32>(low + enough), vec3<f32>(high - enough)));
+    }
+    color = max(color, vec3<f32>(0.0));
+    if frame.modes.z == GRADED {
+        color = MIDDLE_GREY * pow(color / MIDDLE_GREY, vec3<f32>(1.0 / max(frame.grading.x, 1e-2)));
+        color = max(((color * LINEAR_TO_LMS) / frame.balance.xyz) * LMS_TO_LINEAR, vec3<f32>(0.0));
+    }
+    return color / max(frame.finish.x * frame.volumetric_fog.z, 1e-6);
 }
 
 // The light that shows as `light` does through distance fog of colour `fog`
 // that leaves `left` of it: the finish lays that over the finished picture, so
 // a lamp too bright to show dims by its share all the same.
+//
+// How bright a lamp is past white does not show, but a surface that mirrors
+// little of it needs it. As the fog thins to nothing it all comes back.
 fn light_behind_fog(light: vec3<f32>, fog: vec3<f32>, left: f32) -> vec3<f32> {
     if left >= 1.0 {
         return light;
     }
-    let seen = toned(light * frame.volumetric_fog.z);
-    let given = light_shown_as(mix(fog, seen, left));
-    let brightest = max(seen.r, max(seen.g, seen.b));
-    if frame.modes.x == 0u || brightest <= SHOWN_MOST {
-        return given;
+    let shown = mix(fog, toned(light * frame.volumetric_fog.z), left);
+    if frame.modes.x == 0u {
+        return light_nearest(max(shown, vec3<f32>(0.0)));
     }
-    // How bright it is past white does not show, but a surface that mirrors
-    // little of it needs it: it goes as the first fog comes.
-    let behind = min(max(fog.r, max(fog.g, fog.b)), SHOWN_MOST);
-    let white_until = (SHOWN_MOST - behind) / (brightest - behind);
-    return mix(given, light, clamp((left - white_until) / (1.0 - white_until), 0.0, 1.0));
+    let clear = saturate((left - 0.9) * 10.0);
+    let highest = mix(SHOWN_MOST, SHOWN_MOST_CLEAR, clear);
+    let given = light_nearest(clamp(shown, vec3<f32>(0.0), vec3<f32>(highest)));
+    // This one shows all light past some brightness as the same white.
+    return select(given, mix(given, light, clear), frame.modes.x == TONE_ACES_FILMIC);
 }
 
 // Finish linear `rgb` seen along `ray` from the camera (zero: not fogged),

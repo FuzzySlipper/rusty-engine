@@ -21,7 +21,8 @@ fn aces_filmic(input: vec3<f32>) -> vec3<f32> {
     return clamp(aces_out * (a / b), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// The light `aces_filmic` shows as `shown`, each channel of it below 1.
+// The light `aces_filmic` shows as `shown`, each channel of it below 1. Below
+// nothing in a channel: no light shows so.
 fn aces_filmic_of(shown: vec3<f32>) -> vec3<f32> {
     let aces_out = mat3x3<f32>(
         vec3<f32>(0.643038, 0.059269, 0.005962),
@@ -38,7 +39,7 @@ fn aces_filmic_of(shown: vec3<f32>) -> vec3<f32> {
     let b = 0.0245786 - 0.4329510 * fitted;
     let c = 0.000090537 + 0.238081 * fitted;
     let color = (sqrt(b * b + 4.0 * a * c) - b) / (2.0 * a);
-    return max(aces_in * color, vec3<f32>(0.0)) * 0.6;
+    return aces_in * color * 0.6;
 }
 
 // Khronos PBR Neutral: colours below the compression start keep their hue
@@ -60,7 +61,8 @@ fn neutral(input: vec3<f32>) -> vec3<f32> {
     return mix(compressed, vec3<f32>(new_peak), g);
 }
 
-// The light `neutral` shows as `shown`, each channel of it below 1.
+// The light `neutral` shows as `shown`, each channel of it below 1. Below
+// nothing in a channel: no light shows so.
 fn neutral_of(shown: vec3<f32>) -> vec3<f32> {
     let start_compression = 0.8 - 0.04;
     let desaturation = 0.15;

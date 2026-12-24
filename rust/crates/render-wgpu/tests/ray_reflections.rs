@@ -510,6 +510,10 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
     const TOWER_LIGHT: [f32; 3] = [0.5, 0.1, 0.1];
     /// Past white, by any operator.
     const LAMP: [f32; 3] = [6.0, 3.0, 3.0];
+    const RED_LAMP: [f32; 3] = [6.0, 0.0, 0.0];
+    const WHITE: [f32; 3] = [1.0; 3];
+    /// How far apart the two may show a channel, of 1.
+    const APART: f32 = 0.03;
     const FOG: [f32; 3] = [0.2, 0.4, 0.6];
     let environment = |op| vec![RenderDiff::Environment(op)];
     let fog = |fog| environment(EnvironmentOp::SetFog { fog: Some(fog) });
@@ -634,18 +638,71 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
             ("mist lying low", mist(0.08, 20.0, 40.0)),
             ("mist, then fog", [mist(0.08, 0.0, 6.0), fog(thin)].concat()),
         ])
-        .map(|(name, ops)| (name, TOWER_LIGHT, ops))
+        .map(|(name, ops)| (name, TOWER_LIGHT, ops, APART))
         .collect();
     // The finish lays distance fog over the finished picture, so it dims what
     // is brighter than white by its share.
+    let half = |color| {
+        let density = 0.08;
+        FogDescriptor::Exponential { color, density }
+    };
+    let (neutral, filmic, rolloff) = (
+        ToneMappingOperator::Neutral,
+        ToneMappingOperator::AcesFilmic,
+        ToneMappingOperator::Rolloff,
+    );
     cases.extend(
         [
-            ("a lamp, neutral", ToneMappingOperator::Neutral),
-            ("a lamp, filmic", ToneMappingOperator::AcesFilmic),
-            ("a lamp, rolloff", ToneMappingOperator::Rolloff),
+            ("a lamp, neutral", LAMP, FOG, neutral),
+            ("a lamp, filmic", LAMP, FOG, filmic),
+            ("a lamp, rolloff", LAMP, FOG, rolloff),
+            ("a red lamp in white, neutral", RED_LAMP, WHITE, neutral),
+            ("a red lamp in white, filmic", RED_LAMP, WHITE, filmic),
+            ("a red lamp in white, rolloff", RED_LAMP, WHITE, rolloff),
         ]
-        .map(|(name, operator)| (name, LAMP, toned_in(fog(thin), operator))),
+        .map(|(name, light, color, operator)| {
+            let ops = toned_in(fog(half(color)), operator);
+            (name, light, ops, APART)
+        }),
     );
+    // No light shows a colour so bright and so strong under this operator:
+    // the mirror shows the nearest one that does.
+    let deep = FogDescriptor::Linear {
+        color: [0.0, 0.2, 1.0],
+        start: 4.0,
+        end: 8.8,
+    };
+    cases.push((
+        "deep blue, neutral",
+        TOWER_LIGHT,
+        toned_in(fog(deep), neutral),
+        0.1,
+    ));
+    // One that gives off nothing and sends on the sun's light.
+    let mut matte = vec![
+        RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                roughness: 1.0,
+                ..material("material/tower", [0.6, 0.3, 0.1, 1.0], None)
+            },
+        },
+        RenderDiff::CreateLight {
+            handle: RenderHandle::new(LIGHTS),
+            parent: None,
+            light: LightDescriptor::Directional {
+                color: [1.0; 3],
+                intensity: 0.8,
+                enabled: true,
+                // Level, so that it meets both ways alike.
+                direction: [0.0, 0.0, -1.0],
+                range: None,
+                shadow_intent: LightShadowIntent::Disabled,
+                shadow: Default::default(),
+            },
+        },
+    ];
+    matte.extend(toned_in(fog(half(WHITE)), rolloff));
+    cases.push(("matte in white, rolloff", [0.0; 3], matte, APART));
     let paths = settings.global_illumination == GlobalIllumination::RayTraced;
     let seen = |mirror: bool, light: [f32; 3], ops: Vec<RenderDiff>| {
         let mut harness = harness(gpu, settings);
@@ -701,14 +758,21 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
     let march = settings.screen_reflections;
     if paths || march != ScreenReflectionsQuality::Off {
         // They take the fog as a ray does, once for each kind.
-        cases.retain(|(name, ..)| ["exponential", "mist", "a lamp, neutral"].contains(name));
+        let kinds = [
+            "exponential",
+            "mist",
+            "a lamp, neutral",
+            "a red lamp in white, rolloff",
+            "matte in white, rolloff",
+        ];
+        cases.retain(|(name, ..)| kinds.contains(name));
     }
-    for (name, light, ops) in cases {
+    for (name, light, ops, most) in cases {
         let (mirrored, direct) = (seen(true, light, ops.clone()), seen(false, light, ops));
         println!("{name}, {march:?} march, paths {paths}: {mirrored:?} mirrored, {direct:?} seen");
         let apart = (0..3).map(|c| (mirrored[c] - direct[c]).abs());
         assert!(
-            apart.fold(0.0, f32::max) < 0.03,
+            apart.fold(0.0, f32::max) < most,
             "{name}, {march:?} march, paths {paths}: {mirrored:?} mirrored, {direct:?} seen"
         );
         assert!(direct[2] > 0.15, "{name}: the fog shows, {direct:?}");
