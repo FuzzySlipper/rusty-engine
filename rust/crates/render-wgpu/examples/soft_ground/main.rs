@@ -280,7 +280,12 @@ fn time(stage: &mut Stage, a: &Arguments, shot: &Shot, from: f32) {
         let harness = &mut stage.harness;
         harness.renderer.render_offscreen(&camera, &harness.target);
     }
-    stage.harness.target.read_rgba(&stage.harness.gpu);
+    // Reading back waits for the GPU, and one more frame takes in the times
+    // that came back meanwhile, so that every pass has one.
+    let harness = &mut stage.harness;
+    harness.target.read_rgba(&harness.gpu);
+    let camera = (shot.camera)(from);
+    harness.renderer.render_offscreen(&camera, &harness.target);
     walked.sort_by(f64::total_cmp);
     let readout = stage.harness.renderer.gpu_readout();
     let passes: Vec<String> = (readout.passes.iter())
