@@ -71,6 +71,7 @@ pub struct EngineServiceSet {
     voxel_scene_presentation: RuntimeVoxelScenePresentationBridge,
     heightfield: crate::heightfield::RuntimeHeightfieldBridge,
     vegetation: crate::vegetation::RuntimeVegetationBridge,
+    voxel_place: crate::voxel_place::RuntimeVoxelPlaceBridge,
     water_field: crate::water_field::RuntimeWaterFieldBridge,
     ocean: crate::ocean::RuntimeOceanBridge,
     voxel_bodies: crate::voxel_bodies::RuntimeVoxelBodiesBridge,
@@ -184,6 +185,8 @@ impl EngineServiceSet {
         let mut vegetation =
             crate::vegetation::RuntimeVegetationBridge::new(spatial.collision_source());
         vegetation.bind_diagnostics_sink(diagnostics_sink.clone());
+        let voxel_place =
+            crate::voxel_place::RuntimeVoxelPlaceBridge::new(spatial.collision_source());
         let water_field =
             crate::water_field::RuntimeWaterFieldBridge::new(spatial.collision_source());
         let mut voxel_bodies = crate::voxel_bodies::RuntimeVoxelBodiesBridge::default();
@@ -235,6 +238,7 @@ impl EngineServiceSet {
             voxel_scene_presentation,
             heightfield,
             vegetation,
+            voxel_place,
             water_field,
             voxel_bodies,
             ocean,
@@ -295,6 +299,7 @@ impl EngineServiceSet {
             &mut self.voxel_scene_presentation,
             &mut self.heightfield,
             &mut self.vegetation,
+            &mut self.voxel_place,
             &mut self.water_field,
             &mut self.ocean,
             &mut self.voxel_bodies,

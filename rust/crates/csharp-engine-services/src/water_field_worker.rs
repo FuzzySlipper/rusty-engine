@@ -1,21 +1,11 @@
 //! The water field worker: one thread that owns every field's grid.
 //!
-//! Each field's pending work is an ordered queue of segments, each a set of
-//! changes (sources, edges, bed edits, policy, drawing) followed by the
-//! admitted time that runs under them. The bridge appends to the queue as a
-//! call makes changes and as it finishes; the worker takes a field's whole
-//! queue and runs it in order, so a change always takes effect at the admitted
-//! boundary it was made at, however late the worker gets to it.
-//!
-//! The queue is bounded two ways. Time whose work would pass the field's
-//! backlog (owed seconds at the measured cost of a simulated second) is
-//! dropped from the oldest segments and reported, their changes carried
-//! forward. And past [`MAX_PENDING_SEGMENTS`] the oldest two segments merge
-//! into one span of time, the later one's changes deferred to the end of it
-//! and counted as coalesced, so pending memory stays bounded even before a
-//! first advance has measured anything. The worker in turn stops spending
-//! time on a field's batch once it has spent the backlog in wall time, and
-//! drops the rest of that batch's time.
+//! Each field has its queue of changes and admitted time
+//! ([`crate::admitted_work`]). The bridge appends to it as a call makes
+//! changes (sources, edges, bed edits, policy, drawing) and as it finishes;
+//! the worker takes a field's whole queue and runs it in order. It stops
+//! spending time on a field's batch once it has spent the backlog in wall
+//! time, and drops the rest of that batch's time.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -30,11 +20,9 @@ use std::{
 use render_projection::{water_surface_mesh, WaterSurfaceCells, WaterSurfaceMesh};
 use svc_water::{Boundary, Side, WaterGrid};
 
-use super::{refused, Policy, TIME_EPSILON};
+use super::{refused, Policy};
+use crate::admitted_work::{self, Absorb, TIME_EPSILON};
 use crate::CsharpEngineServicesError;
-
-/// Segments a field may have waiting before the oldest merge.
-pub(super) const MAX_PENDING_SEGMENTS: usize = 16;
 
 /// Volumes since creation, m³.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -80,8 +68,11 @@ pub(super) struct Changes {
     pub(super) draw: Option<Option<f32>>,
 }
 
-impl Changes {
-    /// These changes followed by `later` ones.
+/// A field's work waiting for the worker.
+type Pending = admitted_work::Pending<Changes>;
+type Segment = admitted_work::Segment<Changes>;
+
+impl Absorb for Changes {
     fn absorb(&mut self, later: Changes) {
         if later.sources.is_some() {
             self.sources = later.sources;
@@ -103,100 +94,11 @@ impl Changes {
     }
 }
 
-/// Changes, then the admitted time that runs under them.
-#[derive(Debug, Default)]
-pub(super) struct Segment {
-    pub(super) changes: Changes,
-    pub(super) seconds: f64,
-}
-
-/// A field's work waiting for the worker.
-#[derive(Debug, Default)]
-pub(super) struct Pending {
-    /// A new field's grid, until the worker takes it.
-    pub(super) grid: Option<Box<WaterGrid>>,
-    pub(super) segments: VecDeque<Segment>,
-    /// Admitted seconds dropped here for the backlog, and changes deferred
-    /// by merging segments.
-    pub(super) dropped: f64,
-    pub(super) coalesced: u64,
-}
-
-impl Pending {
-    /// Changes made now, in effect from the next admitted time.
-    pub(super) fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
-        match self.segments.back_mut() {
-            Some(last) if last.seconds == 0.0 => apply(&mut last.changes),
-            _ => {
-                let mut segment = Segment::default();
-                apply(&mut segment.changes);
-                self.segments.push_back(segment);
-            }
-        }
-    }
-
-    /// Admitted time, run under every change made before it. Then the queue
-    /// is held to `max_backlog` worker seconds at `load` worker seconds per
-    /// simulated second, and to [`MAX_PENDING_SEGMENTS`].
-    pub(super) fn admit(&mut self, seconds: f64, load: f64, max_backlog: f64) {
-        match self.segments.back_mut() {
-            Some(last) => last.seconds += seconds,
-            None => self.segments.push_back(Segment {
-                changes: Changes::default(),
-                seconds,
-            }),
-        }
-        if load > 0.0 {
-            let mut over = self.seconds() - max_backlog / load;
-            while over > TIME_EPSILON {
-                let alone = self.segments.len() == 1;
-                let first = self.segments.front_mut().expect("time is pending");
-                if first.seconds > over || alone {
-                    let cut = over.min(first.seconds);
-                    first.seconds -= cut;
-                    self.dropped += cut;
-                    break;
-                }
-                let first = self.segments.pop_front().expect("time is pending");
-                over -= first.seconds;
-                self.dropped += first.seconds;
-                let next = self.segments.front_mut().expect("more than one segment");
-                let mut changes = first.changes;
-                changes.absorb(std::mem::take(&mut next.changes));
-                next.changes = changes;
-            }
-        }
-        while self.segments.len() > MAX_PENDING_SEGMENTS {
-            let first = self.segments.pop_front().expect("segments are pending");
-            let second = self.segments.pop_front().expect("segments are pending");
-            let deferred = second.changes;
-            match self.segments.front_mut() {
-                Some(next) => {
-                    let mut changes = deferred;
-                    changes.absorb(std::mem::take(&mut next.changes));
-                    next.changes = changes;
-                }
-                None => self.segments.push_front(Segment {
-                    changes: deferred,
-                    seconds: 0.0,
-                }),
-            }
-            self.segments.push_front(Segment {
-                changes: first.changes,
-                seconds: first.seconds + second.seconds,
-            });
-            self.coalesced += 1;
-        }
-    }
-
-    pub(super) fn seconds(&self) -> f64 {
-        self.segments.iter().map(|segment| segment.seconds).sum()
-    }
-}
-
 /// What the bridge and the worker share for one field.
 #[derive(Debug)]
 pub(super) struct FieldShared {
+    /// A new field's grid, until the worker takes it.
+    grid: Mutex<Option<Box<WaterGrid>>>,
     pub(super) pending: Mutex<Pending>,
     pub(super) published: Mutex<Arc<Snapshot>>,
     /// Worker seconds per simulated second, as the last advance measured
@@ -207,10 +109,8 @@ pub(super) struct FieldShared {
 impl FieldShared {
     pub(super) fn new(grid: Box<WaterGrid>, first: Arc<Snapshot>) -> Self {
         Self {
-            pending: Mutex::new(Pending {
-                grid: Some(grid),
-                ..Pending::default()
-            }),
+            grid: Mutex::new(Some(grid)),
+            pending: Mutex::default(),
             published: Mutex::new(first),
             load: AtomicU64::new(0f64.to_bits()),
         }
@@ -437,10 +337,8 @@ fn run(registry: &Registry) {
             .collect();
         fields.retain(|id, _| live.iter().any(|(live, _, _)| live == id));
         for (id, shared, policy) in live {
-            let (grid, segments) = {
-                let mut pending = shared.pending.lock().expect("water field pending");
-                (pending.grid.take(), std::mem::take(&mut pending.segments))
-            };
+            let grid = shared.grid.lock().expect("water field grid").take();
+            let segments = shared.pending.lock().expect("water field pending").take();
             if let Some(grid) = grid {
                 fields.insert(id, WorkerField::new(grid, policy));
             }
@@ -464,6 +362,7 @@ fn run(registry: &Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admitted_work::MAX_PENDING_SEGMENTS;
     use crate::water_field::Policy;
     use csharp_engine_abi::NativeWaterFieldPolicy;
 

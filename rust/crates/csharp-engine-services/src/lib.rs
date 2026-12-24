@@ -1,6 +1,7 @@
 //! Concrete Engine capability adapters behind the trusted NativeAOT ABI.
 
 pub mod acoustics;
+mod admitted_work;
 pub mod air;
 mod appearance;
 mod audio;
@@ -45,6 +46,7 @@ mod video;
 mod voxel;
 mod voxel_bodies;
 mod voxel_content;
+mod voxel_place;
 mod voxel_scene_presentation;
 mod water_field;
 mod worker_priority;

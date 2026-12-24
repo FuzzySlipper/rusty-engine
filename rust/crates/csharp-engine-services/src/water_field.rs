@@ -29,9 +29,6 @@ const DEFAULT_COURANT: f32 = svc_water::DEFAULT_COURANT;
 const DEFAULT_THREADS: usize = 1;
 const DEFAULT_MAX_BACKLOG_SECONDS: f64 = 1.0;
 const DEFAULT_DRAWN_DEPTH: f32 = 0.01;
-/// Admitted time a field may leave unadvanced at the end of a batch: the
-/// last step lands on the admitted boundary to within this.
-pub(crate) const TIME_EPSILON: f64 = 1.0e-9;
 
 pub(crate) fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_WATER_FIELD", message)

@@ -65,7 +65,8 @@ for what a rebuild keeps and what it does not replay.
 `NativeEngineApi`: `Input`, `GameplayTime`, `ImplicitSurfaces`, `Diagnostics`, `Dynamics`,
 `Motion`, `Kinematic`, `Spatial`, `Perception`, `WorldOrigin`, `Voxel`,
 `VoxelContent`, `VoxelScenePresentation`, `Heightfield`, `Vegetation`,
-`WaterField`, `VoxelBodies`, `Content`, `ContentSource`, `AuthoredContent`, `Graphics`,
+`VoxelPlace`, `WaterField`, `Ocean`, `VoxelBodies`, `Content`, `ContentSource`,
+`AuthoredContent`, `Graphics`,
 `Presentation`, `Tween`, `Animation`, `Audio`, `Video`, `RenderOutput`,
 `CameraView`, `RendererSettings`, `Random`, `Persistence`, `Http`, `Session`,
 `Ui`, and `Host`. The exact method set is the

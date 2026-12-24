@@ -1,0 +1,400 @@
+//! Voxel places (#12336): boxes of a session's voxels whose rooms and
+//! openings the Engine keeps, for what flows through them (smoke, heat,
+//! water). A place's voxels, the pockets of air read from them
+//! ([`voxel_pockets`]) and what flows there live on one worker thread the
+//! bridge owns. As a call finishes, the bridge looks which chunks of the
+//! session changed and hands over those; the worker reads the cells that are
+//! not as they were again, and the next call takes what it published.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::c_void,
+    sync::{Arc, Weak},
+};
+
+use core_math::Vec3;
+use core_space::{ChunkCoord, VoxelCoord};
+use csharp_engine_abi::*;
+use engine_spatial::{EntityTransform, VoxelCollisionScene};
+use svc_volume::VoxelChunk;
+
+use crate::{
+    composition::{borrowed_slice, native_quat_value},
+    operation_diagnostics::serve,
+    spatial::SpatialCollisionSource,
+    CsharpEngineServicesError,
+};
+
+mod space;
+mod worker;
+use space::{Area, Solid};
+use worker::{Changes, Shared, Snapshot, Worker};
+
+/// The cell size aimed for where the product names none, in metres.
+const DEFAULT_CELL_METRES: f64 = 1.0;
+/// Fine voxels along a cell's side.
+const CELL_VOXELS: std::ops::RangeInclusive<u32> = 4..=voxel_pockets::MAX_SIDE as u32;
+
+fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new("CSHARP_VOXEL_PLACE", message)
+}
+
+struct Place {
+    session: NativeSpatialSessionHandle,
+    area: Area,
+    shared: Arc<Shared>,
+    latest: Arc<Snapshot>,
+    /// The number of the latest change handed over.
+    revision: u64,
+    /// The session's publication last looked at, and its chunks there. A
+    /// chunk is another once it is written to, for as long as this looks on.
+    publication: Option<u64>,
+    seen: BTreeMap<ChunkCoord, Weak<VoxelChunk>>,
+}
+
+impl Place {
+    /// Hands the worker a change, in effect from the next admitted time.
+    fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
+        self.revision += 1;
+        let revision = self.revision;
+        let mut pending = self.shared.pending.lock().expect("voxel place pending");
+        pending.change(|changes| {
+            apply(changes);
+            changes.revision = Some(revision);
+        });
+    }
+
+    /// The place's chunks in a scene that are not those last seen, by their
+    /// lowest voxels.
+    fn look(&mut self, scene: &VoxelCollisionScene) -> BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>> {
+        let (world, area) = (scene.voxel_world(), &self.area);
+        let corner = |past: [i64; 3]| {
+            let at = [0, 1, 2].map(|axis| area.min[axis] + past[axis]);
+            world
+                .grid()
+                .voxel_to_chunk(VoxelCoord::new(at[0], at[1], at[2]))
+        };
+        let first = corner([0; 3]);
+        let last = corner(area.size.map(|along| along as i64 - 1));
+        let mut changed = BTreeMap::new();
+        for x in first.x..=last.x {
+            for y in first.y..=last.y {
+                for z in first.z..=last.z {
+                    let at = ChunkCoord::new(x, y, z);
+                    let chunk = world.get_shared(at);
+                    let same = match (chunk, self.seen.get(&at)) {
+                        (Some(chunk), Some(seen)) => seen.as_ptr() == Arc::as_ptr(chunk),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if same {
+                        continue;
+                    }
+                    match chunk {
+                        Some(chunk) => self.seen.insert(at, Arc::downgrade(chunk)),
+                        None => self.seen.remove(&at),
+                    };
+                    let lowest = world.grid().chunk_origin_voxel(at);
+                    changed.insert(lowest.to_array(), chunk.cloned());
+                }
+            }
+        }
+        changed
+    }
+
+    fn readout(&self) -> NativeVoxelPlaceReadout {
+        let Self { area, latest, .. } = self;
+        let [cells_x, cells_y, cells_z] = area.cells().map(|along| along as u32);
+        NativeVoxelPlaceReadout {
+            min: NativeVoxelAddress {
+                x: area.min[0],
+                y: area.min[1],
+                z: area.min[2],
+            },
+            size_x: area.size[0] as u32,
+            size_y: area.size[1] as u32,
+            size_z: area.size[2] as u32,
+            cell_size: (area.fine() * area.side as f64) as f32,
+            cells_x,
+            cells_y,
+            cells_z,
+            reads: latest.reads,
+            pending: latest.revision != self.revision,
+            pockets: latest.counts.pockets,
+            openings: latest.counts.openings,
+            cells_read: latest.cells_read,
+            read_microseconds: latest.read_microseconds,
+            bytes: latest.counts.bytes,
+        }
+    }
+}
+
+pub(crate) struct RuntimeVoxelPlaceBridge {
+    spatial: SpatialCollisionSource,
+    places: BTreeMap<u64, Place>,
+    next: u64,
+    worker: Option<Worker>,
+}
+
+impl RuntimeVoxelPlaceBridge {
+    pub(crate) fn new(spatial: SpatialCollisionSource) -> Self {
+        Self {
+            spatial,
+            places: BTreeMap::new(),
+            next: 1,
+            worker: None,
+        }
+    }
+
+    /// A call begins: it reads what the worker has published since the last.
+    pub(crate) fn begin_call(&mut self) {
+        for place in self.places.values_mut() {
+            place.latest = place
+                .shared
+                .published
+                .lock()
+                .expect("voxel place slot")
+                .clone();
+        }
+    }
+
+    /// As a call finishes: hand over the chunks it or a worker changed.
+    pub(crate) fn settle(&mut self) {
+        let mut wake = false;
+        for place in self.places.values_mut() {
+            // A session that went leaves its places as they were last read.
+            let Ok(publication) = self.spatial.cursor_identity(place.session) else {
+                continue;
+            };
+            if place.publication != Some(publication) {
+                let Ok(scene) = self.spatial.scene(place.session) else {
+                    continue;
+                };
+                place.publication = Some(publication);
+                let chunks = place.look(&scene);
+                if !chunks.is_empty() || place.revision == 0 {
+                    place.change(|changes| changes.chunks.extend(chunks));
+                }
+            }
+            wake |= place.revision != place.latest.revision;
+        }
+        if let (true, Some(worker)) = (wake, &self.worker) {
+            worker.wake();
+        }
+    }
+
+    fn place(&self, handle: NativeVoxelPlaceHandle) -> Result<&Place, CsharpEngineServicesError> {
+        self.places
+            .get(&handle.value)
+            .ok_or_else(|| refused("the voxel place does not live"))
+    }
+
+    fn create(
+        &mut self,
+        request: &NativeVoxelPlaceCreateRequest,
+    ) -> Result<NativeVoxelPlaceHandle, CsharpEngineServicesError> {
+        let open = unsafe {
+            borrowed_slice(
+                request.open_slots,
+                request.open_slots_len,
+                "voxel place open slots",
+            )?
+        };
+        let scene = self.spatial.scene(request.session)?;
+        let subdivide = request.subdivide.max(1);
+        let voxel = scene.voxel_size();
+        let side = match request.cell {
+            0 => ((DEFAULT_CELL_METRES * f64::from(subdivide) / voxel).round() as u32)
+                .clamp(*CELL_VOXELS.start(), *CELL_VOXELS.end()),
+            cell => cell,
+        };
+        if !CELL_VOXELS.contains(&side) {
+            return Err(refused(format!(
+                "a voxel place's cell is 4 to 16 fine voxels a side, not {side}"
+            )));
+        }
+        let size = [request.size_x, request.size_y, request.size_z];
+        if size.contains(&0) {
+            return Err(refused(
+                "a voxel place is at least one voxel along each axis",
+            ));
+        }
+        // Whole cells of whole voxels.
+        let step = side / greatest_common_divisor(side, subdivide);
+        let NativeVoxelAddress { x, y, z } = request.min;
+        let area = Area {
+            min: [x, y, z],
+            size: size.map(|along| along.next_multiple_of(step) as usize),
+            subdivide: subdivide as usize,
+            side: side as usize,
+            chunk: i64::from(scene.chunk_size()),
+            voxel,
+        };
+        let open: BTreeSet<u16> = open.iter().map(|slot| *slot as u16).collect();
+        if self.worker.is_none() {
+            self.worker = Some(Worker::spawn()?);
+        }
+        let worker = self.worker.as_ref().expect("spawned above");
+        let value = self.next;
+        self.next += 1;
+        let shared = Arc::new(Shared::new(area, open));
+        worker.register(value, shared.clone());
+        self.places.insert(
+            value,
+            Place {
+                session: request.session,
+                area,
+                shared,
+                latest: Arc::default(),
+                revision: 0,
+                publication: None,
+                seen: BTreeMap::new(),
+            },
+        );
+        Ok(NativeVoxelPlaceHandle { value })
+    }
+
+    fn destroy(&mut self, handle: NativeVoxelPlaceHandle) -> Result<(), CsharpEngineServicesError> {
+        self.places.remove(&handle.value);
+        if let Some(worker) = &self.worker {
+            worker.retire(handle.value);
+        }
+        Ok(())
+    }
+
+    fn set_solids(
+        &mut self,
+        request: &NativeVoxelPlaceSolidsRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let solids =
+            unsafe { borrowed_slice(request.solids, request.solids_len, "voxel place solids")? };
+        let removed =
+            unsafe { borrowed_slice(request.removed, request.removed_len, "removed solids")? };
+        let place = self.place(request.place)?;
+        let area = place.area;
+        // Where the place's corner is in the session's frame now.
+        let [x, y, z] = area.min;
+        let scene = self.spatial.scene(place.session)?;
+        let grid = scene.voxel_world().grid();
+        let corner = grid.voxel_min_world(VoxelCoord::new(x, y, z));
+        let corner = [corner.x, corner.y, corner.z];
+        let metres = |value: NativeVec3| [value.x, value.y, value.z].map(f64::from);
+        let mut changes: BTreeMap<u64, Option<Solid>> =
+            removed.iter().map(|id| (*id, None)).collect();
+        for solid in solids {
+            let turn = EntityTransform {
+                rotation: native_quat_value(solid.rotation),
+                ..EntityTransform::IDENTITY
+            };
+            let axis = |along: Vec3| {
+                let turned = turn.transform_point(along);
+                [turned.x, turned.y, turned.z].map(f64::from)
+            };
+            let centre = metres(solid.center);
+            let read = Solid {
+                centre: [0, 1, 2].map(|axis| (centre[axis] - corner[axis]) / area.fine()),
+                axes: [
+                    axis(Vec3::new(1.0, 0.0, 0.0)),
+                    axis(Vec3::new(0.0, 1.0, 0.0)),
+                    axis(Vec3::new(0.0, 0.0, 1.0)),
+                ],
+                half: metres(solid.half_extents).map(|half| half / area.fine()),
+                material: solid.material_slot as u16,
+            };
+            if !read
+                .centre
+                .iter()
+                .chain(&read.half)
+                .all(|value| value.is_finite())
+            {
+                return Err(refused(format!(
+                    "solid {} of a voxel place is not finite",
+                    solid.id
+                )));
+            }
+            changes.insert(solid.id, Some(read));
+        }
+        let place = self
+            .places
+            .get_mut(&request.place.value)
+            .expect("found above");
+        place.change(|pending| pending.solids.extend(changes));
+        Ok(())
+    }
+}
+
+const fn greatest_common_divisor(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        a
+    } else {
+        greatest_common_divisor(b, a % b)
+    }
+}
+
+pub(crate) fn api(bridge: &mut RuntimeVoxelPlaceBridge) -> NativeVoxelPlaceApi {
+    NativeVoxelPlaceApi {
+        context: (bridge as *mut RuntimeVoxelPlaceBridge).cast(),
+        create,
+        destroy,
+        set_solids,
+        read,
+    }
+}
+
+unsafe extern "C" fn create(
+    context: *mut c_void,
+    request: *const NativeVoxelPlaceCreateRequest,
+    result: *mut NativeVoxelPlaceHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.create(&*request),
+    )
+}
+
+unsafe extern "C" fn destroy(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.destroy(place),
+    )
+}
+
+unsafe extern "C" fn set_solids(
+    context: *mut c_void,
+    request: *const NativeVoxelPlaceSolidsRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.set_solids(&*request),
+    )
+}
+
+unsafe extern "C" fn read(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    readout: *mut NativeVoxelPlaceReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.place(place).map(Place::readout),
+    )
+}
+
+#[cfg(test)]
+#[path = "voxel_place_tests.rs"]
+mod tests;

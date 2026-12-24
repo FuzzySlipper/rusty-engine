@@ -54,6 +54,8 @@ The root [README](../README.md) is the repository landing page and
   geomorphing clipmap rings about a focus, drawn and picked by the Engine.
 - [Vegetation fields](vegetation-fields.md): grass, plants and placed things
   grown in tiles over product-sampled ground, beyond any voxel residency.
+- [Voxel places](voxel-places.md): a building, a cave or a level whose rooms
+  and openings the Engine keeps, for what flows through them.
 - [Water fields](water-fields.md): regions of moving column water over a
   product's ground, advanced on an Engine worker through admitted time,
   sampled and drawn.

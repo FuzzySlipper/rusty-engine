@@ -1,0 +1,233 @@
+//! The places' worker: one thread that owns every place's voxels, the pockets
+//! read from them, and what flows through those.
+//!
+//! Each place has its queue of changes and admitted time
+//! ([`crate::admitted_work`]). The worker takes a place's whole queue and runs
+//! it in order: voxels and solids that changed are read, what flows there is
+//! carried over to the new pockets, and then the time runs.
+//!
+//! What flows is a field of [`Held`] beside `space`, its changes one of
+//! [`Changes`], and what calls read of it one of [`Snapshot`].
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    time::Instant,
+};
+
+use svc_volume::VoxelChunk;
+use voxel_pockets::Pockets;
+
+use super::{
+    refused,
+    space::{Area, Read, Solid, Space},
+};
+use crate::{
+    admitted_work::{self, Absorb},
+    CsharpEngineServicesError,
+};
+
+/// Changes made between two admitted intervals, in effect from the next.
+#[derive(Debug, Default)]
+pub(super) struct Changes {
+    /// The session's chunks by their lowest voxel; none for one that went.
+    pub(super) chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+    /// Solids by the product's id; none for one taken away.
+    pub(super) solids: BTreeMap<u64, Option<Solid>>,
+    /// The number of the latest change among them.
+    pub(super) revision: Option<u64>,
+}
+
+pub(super) type Pending = admitted_work::Pending<Changes>;
+type Segment = admitted_work::Segment<Changes>;
+
+impl Absorb for Changes {
+    fn absorb(&mut self, later: Self) {
+        self.chunks.extend(later.chunks);
+        self.solids.extend(later.solids);
+        self.revision = later.revision.or(self.revision);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.revision.is_none()
+    }
+}
+
+/// A place as its worker last left it, never changed after.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Snapshot {
+    /// None until the place has been read.
+    pub(super) pockets: Option<Arc<Pockets>>,
+    pub(super) counts: Counts,
+    /// The latest change it has.
+    pub(super) revision: u64,
+    /// How often its voxels were read, the first time counted.
+    pub(super) reads: u64,
+    /// The cells the last reading took, and its time.
+    pub(super) cells_read: u32,
+    pub(super) read_microseconds: u64,
+}
+
+/// What a reading comes to.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Counts {
+    pub(super) pockets: u32,
+    pub(super) openings: u32,
+    pub(super) bytes: u64,
+}
+
+impl Counts {
+    fn of(pockets: &Pockets) -> Self {
+        let cells = 0..pockets.cell_count() as u32;
+        Self {
+            pockets: cells.map(|cell| pockets.pockets(cell).len() as u32).sum(),
+            openings: pockets.openings().count() as u32,
+            bytes: pockets.bytes() as u64,
+        }
+    }
+}
+
+/// What the bridge and the worker share for one place.
+#[derive(Debug)]
+pub(super) struct Shared {
+    area: Area,
+    open: BTreeSet<u16>,
+    pub(super) pending: Mutex<Pending>,
+    pub(super) published: Mutex<Arc<Snapshot>>,
+}
+
+impl Shared {
+    pub(super) fn new(area: Area, open: BTreeSet<u16>) -> Self {
+        Self {
+            area,
+            open,
+            pending: Mutex::default(),
+            published: Mutex::default(),
+        }
+    }
+}
+
+/// A place as its worker holds it.
+struct Held {
+    space: Space,
+    snapshot: Snapshot,
+}
+
+impl Held {
+    fn new(shared: &Shared) -> Self {
+        Self {
+            space: Space::new(shared.area, shared.open.clone()),
+            snapshot: Snapshot::default(),
+        }
+    }
+
+    fn run(&mut self, segments: VecDeque<Segment>) {
+        for segment in segments {
+            if !segment.changes.is_empty() {
+                self.read(segment.changes);
+            }
+        }
+    }
+
+    fn read(&mut self, changes: Changes) {
+        let started = Instant::now();
+        self.snapshot.revision = changes.revision.unwrap_or(self.snapshot.revision);
+        let (pockets, read) = self.space.change(changes.chunks, changes.solids);
+        let cells = match read {
+            Read::Same => return,
+            Read::First => pockets.cell_count(),
+            Read::Changed(change) => change.cells.len(),
+        };
+        let snapshot = &mut self.snapshot;
+        snapshot.counts = Counts::of(pockets);
+        snapshot.pockets = Some(pockets.clone());
+        snapshot.reads += 1;
+        snapshot.cells_read = cells as u32;
+        snapshot.read_microseconds = started.elapsed().as_micros() as u64;
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    places: Mutex<BTreeMap<u64, Arc<Shared>>>,
+    wake: Mutex<bool>,
+    signal: Condvar,
+    stop: AtomicBool,
+}
+
+/// The worker thread. Dropping it stops the thread without waiting: a reading
+/// it is making finishes and is thrown away.
+pub(super) struct Worker {
+    registry: Arc<Registry>,
+}
+
+impl Worker {
+    pub(super) fn spawn() -> Result<Self, CsharpEngineServicesError> {
+        let registry = Arc::new(Registry::default());
+        let shared = registry.clone();
+        std::thread::Builder::new()
+            .name("rusty-voxel-place".to_owned())
+            .spawn(move || {
+                crate::worker_priority::below_normal();
+                run(&shared);
+            })
+            .map_err(|error| refused(format!("the voxel place worker did not start: {error}")))?;
+        Ok(Self { registry })
+    }
+
+    pub(super) fn register(&self, place: u64, shared: Arc<Shared>) {
+        let mut places = self.registry.places.lock().expect("voxel places");
+        places.insert(place, shared);
+    }
+
+    pub(super) fn retire(&self, place: u64) {
+        let mut places = self.registry.places.lock().expect("voxel places");
+        places.remove(&place);
+        drop(places);
+        self.wake();
+    }
+
+    pub(super) fn wake(&self) {
+        *self.registry.wake.lock().expect("voxel place wake") = true;
+        self.registry.signal.notify_one();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.registry.stop.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+}
+
+fn run(registry: &Registry) {
+    let mut held: BTreeMap<u64, Held> = BTreeMap::new();
+    loop {
+        let mut wake = registry.wake.lock().expect("voxel place wake");
+        while !*wake {
+            wake = registry.signal.wait(wake).expect("voxel place wake");
+        }
+        *wake = false;
+        drop(wake);
+        let places = registry.places.lock().expect("voxel places").clone();
+        held.retain(|place, _| places.contains_key(place));
+        for (place, shared) in places {
+            if registry.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let segments = shared.pending.lock().expect("voxel place pending").take();
+            if segments.is_empty() {
+                continue;
+            }
+            let held = held.entry(place).or_insert_with(|| Held::new(&shared));
+            held.run(segments);
+            *shared.published.lock().expect("voxel place slot") = Arc::new(held.snapshot.clone());
+        }
+        if registry.stop.load(Ordering::Relaxed) {
+            return;
+        }
+    }
+}

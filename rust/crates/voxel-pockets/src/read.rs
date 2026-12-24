@@ -1,5 +1,7 @@
 //! Reading cells and the faces between them from the fine voxels.
 
+use std::sync::Arc;
+
 use crate::facts::{Cell, Change, Contact, Face, Label, Moved, Node, Opening, Part, Pocket};
 use crate::rooms::{rooms, Open};
 use crate::{Parting, Pockets, Voxels, AIR, MAX_SIDE};
@@ -23,6 +25,7 @@ impl Pockets {
             "{size:?} voxels are not whole cells of {side}"
         );
         let dims = size.map(|along| along / side);
+        let unread = Arc::new(Face::default());
         let mut space = Self {
             side,
             dims,
@@ -31,11 +34,11 @@ impl Pockets {
             faces: [0, 1, 2].map(|axis| {
                 let mut faces = dims;
                 faces[axis] += 1;
-                vec![Face::default(); faces.iter().product()]
+                vec![unread.clone(); faces.iter().product()]
             }),
         };
         space.cells = (0..dims.iter().product::<usize>())
-            .map(|cell| space.read_cell(voxels, cell as u32))
+            .map(|cell| Arc::new(space.read_cell(voxels, cell as u32)))
             .collect();
         for axis in 0..3 {
             let mut last = dims;
@@ -74,7 +77,7 @@ impl Pockets {
             ..Change::default()
         };
         for &cell in &change.cells {
-            let new = self.read_cell(voxels, cell);
+            let new = Arc::new(self.read_cell(voxels, cell));
             let old = std::mem::replace(&mut self.cells[cell as usize], new);
             share(
                 cell,
@@ -278,7 +281,7 @@ impl Pockets {
         let high = (at[axis] < self.dims[axis]).then(|| self.cell_at(at));
         let outside = Cell::default();
         let sides =
-            [low, high].map(|cell| cell.map_or(&outside, |cell| &self.cells[cell as usize]));
+            [low, high].map(|cell| cell.map_or(&outside, |cell| &*self.cells[cell as usize]));
         let plane = (at[axis] * side) as f32;
         let mut met = Meetings::default();
         let mut openings: Vec<Opening> = Vec::new();
@@ -318,7 +321,7 @@ impl Pockets {
             _ => Vec::new(),
         };
         let index = self.face_index(axis, at);
-        self.faces[axis][index] = Face { openings, contacts };
+        self.faces[axis][index] = Arc::new(Face { openings, contacts });
     }
 }
 

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::MAX_SIDE;
 
 /// A pocket or a part of one coarse cell: which it is follows from where the
@@ -131,15 +133,17 @@ pub(crate) struct Face {
     pub contacts: Vec<Contact>,
 }
 
-/// The facts of a whole space, cell by cell.
+/// The facts of a whole space, cell by cell. A copy shares every cell and
+/// face with the one it was made of until either is edited, so a reader on
+/// another thread can keep one.
 #[derive(Debug, Clone)]
 pub struct Pockets {
     pub(crate) side: usize,
     pub(crate) dims: [usize; 3],
     pub(crate) parting: Parting,
-    pub(crate) cells: Vec<Cell>,
+    pub(crate) cells: Vec<Arc<Cell>>,
     /// By axis, the faces low to high: one more along the axis than cells.
-    pub(crate) faces: [Vec<Face>; 3],
+    pub(crate) faces: [Vec<Arc<Face>>; 3],
 }
 
 impl Pockets {

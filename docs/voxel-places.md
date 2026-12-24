@@ -1,0 +1,64 @@
+# Voxel places
+
+`engine.VoxelPlace` names a box of a session's voxels as one place: a
+building, a cave, a level. The Engine keeps the place's rooms and the openings
+between them, which is what smoke, heat and water go by. The product names a
+place once and runs in it whatever it needs.
+
+```csharp
+VoxelPlace house = engine.VoxelPlace.Create(
+    new VoxelPlaceCreateRequest(session, lowestVoxel, 96, 40, 96));
+// When the door swings, and each time it moves:
+engine.VoxelPlace.SetSolid(house, new VoxelPlaceSolid(
+    DoorId, doorMiddle, doorRotation, doorHalfExtents, woodSlot));
+```
+
+Nothing runs where no place is named.
+
+## What is read
+
+A place counts in **cells** of about a metre (`Cell` fine voxels a side, 4 to
+16). A cell knows more of its voxels than how full it is, so a wall one voxel
+thick is a wall and not a haze:
+
+- its bodies of air, each with its volume by height. Air parts where it
+  narrows, so the two sides of a doorway are two bodies wherever the wall
+  stands in the cell;
+- the openings between those, with their area by height;
+- its solids by material, and what they touch.
+
+Voxels of half a metre and more are too coarse for a door or a thin wall set
+into the place. `Subdivide` reads each as several fine voxels along a side: a
+session of metre voxels with 8 has fine voxels of 12.5 cm.
+
+Past the box is the open air on every side. Ground and rock belong inside the
+box where they should hold smoke or water in. The box grows along each axis to
+whole cells; `Read` says what it covers.
+
+## Edits, doors and what lets things through
+
+A voxel edit in the session needs no call: the place sees which chunks changed.
+Chunks that are not resident count as air.
+
+`SetSolids` sets turned boxes that are not in the voxels: doors, shutters,
+crates, walls built of meshes. Setting an id again moves it, and a removed one
+leaves what was there. A solid shuts what it stands in however thin it is. Set
+a swinging door each time it moves; only its latest place is read.
+
+Material slots in `OpenSlots` count as air: grass, a grating. A place tells 255
+materials apart and takes those met after them for the last.
+
+## Time and cost
+
+One worker thread reads every place and runs what flows there. Creating a place
+reads all of it; after that only the cells an edit or a door changed, and those
+about them, are read again. The call that made the edit does not wait: what
+flows goes on by the last reading until the next is there. `Read` gives the
+number of readings, whether one is waiting, and the last one's cells and time.
+A call that changes the session's voxels compares the chunks in the place's
+box, one pointer each.
+
+A world-origin rebase moves nothing in a place. A place outlives its session as
+it was last read; dispose it with the session.
+
+The reading is `rust/crates/voxel-pockets`.

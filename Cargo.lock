@@ -2004,10 +2004,12 @@ dependencies = [
  "svc-rng",
  "svc-session",
  "svc-spatial",
+ "svc-volume",
  "svc-water",
  "tempfile",
  "voxel-asset",
  "voxel-bodies-fixture",
+ "voxel-pockets",
  "windows-sys 0.61.2",
 ]
 
