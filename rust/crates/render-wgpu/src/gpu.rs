@@ -562,9 +562,11 @@ impl Gpu {
 
     /// Destroy the device, as a driver reset loses one: for tests of what a
     /// lost device leaves running. wgpu reports a destroyed device lost on
-    /// the next poll, where a driver's loss is reported as it is found.
+    /// the first poll that finds no work left on the GPU, where a driver's
+    /// loss is reported as it is found.
     #[doc(hidden)]
     pub fn destroy_device(&self) {
+        self.wait();
         self.device.destroy();
         let _ = self.device.poll(wgpu::PollType::Poll);
     }

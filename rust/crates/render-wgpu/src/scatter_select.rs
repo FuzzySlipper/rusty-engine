@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 
-use crate::arena::Place;
+use crate::arena::{Buffers, Place};
 use crate::batch::Frustum;
 use crate::batch::Pass;
 use crate::camera::CameraMatrices;
@@ -92,7 +92,7 @@ pub(crate) struct SelectedDraw {
     base_vertex: u32,
     /// What draws of one command share: pass, features, material and the
     /// arena's buffers.
-    merge: (Pass, Features, (u32, usize), Option<(u32, bool)>),
+    merge: (Pass, Features, (u32, usize), Option<Buffers>),
     /// Its run: the draws after it in the same run, all in one buffer of the
     /// arena, draw in one multi-draw with it.
     pub run: u32,

@@ -142,6 +142,10 @@ pub(crate) struct Arena {
     chunks: Arc<Mutex<Vec<Chunk>>>,
 }
 
+/// What tells the buffers a mesh of the mesh arena draws from: `Place::chunk`
+/// and `Place::weighted`.
+pub(crate) type Buffers = (u32, bool);
+
 /// Where a mesh of the mesh arena lies: the buffer, by its place among the
 /// arena's, and the mesh's first vertex and index in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +160,7 @@ pub(crate) struct Place {
 impl Place {
     /// What tells the buffers it draws from: meshes alike in it bind the
     /// same.
-    pub fn buffers(self) -> (u32, bool) {
+    pub fn buffers(self) -> Buffers {
         (self.chunk, self.weighted)
     }
 }

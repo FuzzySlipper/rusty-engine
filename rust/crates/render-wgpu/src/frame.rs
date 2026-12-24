@@ -314,7 +314,7 @@ struct Bound<'a> {
     material: Option<&'a wgpu::BindGroup>,
     /// The mesh arena's buffers that are bound (`Place::buffers`), if they
     /// are.
-    buffers: Option<(u32, bool)>,
+    buffers: Option<crate::arena::Buffers>,
 }
 
 /// What the shadow layers rendered this frame.
@@ -2063,7 +2063,7 @@ impl Renderer {
         let batches = &candidates.list.batches;
         let mut current: Option<&wgpu::RenderPipeline> = None;
         let mut material_bound: Option<&wgpu::BindGroup> = None;
-        let mut buffers_bound: Option<(u32, bool)> = None;
+        let mut buffers_bound: Option<crate::arena::Buffers> = None;
         let mut encoded = Encoded::default();
         let mut multi_draws = 0;
         // The run being gathered: its batches, and how it binds.
@@ -2487,7 +2487,7 @@ impl Renderer {
         let selection = self.selection(layer);
         let draws = &selection.draws;
         let mut current: Option<(batch::Pass, Features)> = None;
-        let mut buffers_bound: Option<(u32, bool)> = None;
+        let mut buffers_bound: Option<crate::arena::Buffers> = None;
         let mut encoded = Encoded::default();
         let mut index = 0;
         while index < draws.len() {
