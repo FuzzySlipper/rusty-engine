@@ -25,6 +25,8 @@ internal static class Views
         ["over"] = new(Land.Point(-60, -330, 48), Land.Point(500, 900, 0)),
         // The edge of the woods on the meadow.
         ["edge"] = new(Land.Point(-30, 232, EyeHeight), Land.Point(60, 160, 6)),
+        // A glade ringed by birches.
+        ["glade"] = new(Land.Point(-198, 86, EyeHeight), Land.Point(-182, 132, 8)),
     };
 
     internal static readonly string[] Routes = ["pan", "walk", "fly", "turn", "approach"];

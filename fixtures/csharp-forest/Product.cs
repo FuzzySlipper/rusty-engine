@@ -203,7 +203,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Text($"view={view} route={route ?? "none"} at={routeSeconds:F2} eye={sight.Eye.X:F1},{sight.Eye.Y:F1},{sight.Eye.Z:F1} detail={forest.Detail} casting={forest.Casting} middle={forest.MiddlePixels} card={forest.CardPixels} far={forest.FarPixels} cards={forest.Card.Views}x{forest.Card.Texels} spacing={forest.Spacing} reach={forest.Reach} tiles={field.Tiles} pending={field.PendingTiles} deferred={field.Deferred} patches={field.Patches} trees={field.Instances} overBudget={field.OverBudget} placeMs={field.PlacementMicroseconds / 1e3:F2} groundSettled={land.Settled} fellMs={fellMilliseconds:F3} sun={sunElevation},{sunAzimuth} wind={wind}");
     }
 
-    [DebugCommand("forest.view", Description = "Where the camera stands: hillside, stand, below, over, edge, species (the comparison plot) or walker.")]
+    [DebugCommand("forest.view", Description = "Where the camera stands: hillside, stand, below, over, edge, glade, species (the comparison plot) or walker.")]
     public string View(string name)
     {
         if (name != PlotView && name != WalkingView && !Views.Fixed.ContainsKey(name))

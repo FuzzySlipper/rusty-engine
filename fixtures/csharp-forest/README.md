@@ -25,7 +25,7 @@ rusty demo forest
 Live-debug commands:
 
 - `forest.inspect` is read-only: the view, how trees are drawn, the field.
-- `forest.view hillside|stand|below|over|edge|species|walker`.
+- `forest.view hillside|stand|below|over|edge|glade|species|walker`.
 - `forest.round <azimuth> <elevation> <metres>` looks at the comparison plot.
   Rows are the species; columns their own mesh, the lighter mesh, `Near`,
   `Standard` and `Far` cards and the nearest view alone.
