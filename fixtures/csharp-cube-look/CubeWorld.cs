@@ -8,8 +8,8 @@ namespace CsharpCubeLook;
 internal readonly record struct Damage(int Gone, int Pieces, int Dust, double Milliseconds, double Looking);
 
 /// <summary>
-/// A scene's cubes in the Engine: drawn, solid, and breakable. The product says which cubes a hit takes and
-/// which of the rest nothing holds any more; the Engine lifts those out as bodies and lets them fall.
+/// A scene's cubes in the Engine: drawn, solid, and breakable. The product says which cubes a hit takes; the
+/// Engine finds which of the rest nothing holds any more, lifts those out as bodies and lets them fall.
 /// </summary>
 internal sealed class CubeWorld : IDisposable
 {
@@ -23,7 +23,6 @@ internal sealed class CubeWorld : IDisposable
     private const uint RubbleBelow = 10;
     private const float Push = 5;
 
-    private static readonly (int X, int Y, int Z)[] Sides = [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)];
     private static readonly VoxelBodyResistance[] Resistances =
         [.. Palette.All.Select(entry => new VoxelBodyResistance((uint)entry.Key, entry.Value.Strength))];
 
@@ -165,14 +164,14 @@ internal sealed class CubeWorld : IDisposable
         if (gone.Count == 0) return default;
         dust.Burst(at, -forward, stuff, radius * Size);
         long started = Stopwatch.GetTimestamp();
-        List<List<VoxelAddress>> lumps = Loosened(gone);
+        List<VoxelAddress[]> lumps = Loosened(gone);
         double looking = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        foreach (List<VoxelAddress> small in lumps.Where(lump => lump.Count < DustBelow)) gone.AddRange(small);
+        foreach (VoxelAddress[] small in lumps.Where(lump => lump.Length < DustBelow)) gone.AddRange(small);
         engine.Voxel.ApplyEdits(new(session, gone.Select(cube => new VoxelEdit(VoxelEditKind.Clear, cube, 0)).ToArray()));
         int fallen = 0;
-        foreach (List<VoxelAddress> lump in lumps.Where(lump => lump.Count >= DustBelow))
+        foreach (VoxelAddress[] lump in lumps.Where(lump => lump.Length >= DustBelow))
         {
-            VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(session, lump.ToArray()));
+            VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(session, lump));
             VoxelBody body = engine.VoxelBodies.Take(taken.Body);
             DynamicsBody moving = engine.VoxelBodies.Bind(new(body, world, Density));
             pieces[((VoxelBodyReference)body).Value] = (body, moving);
@@ -228,44 +227,12 @@ internal sealed class CubeWorld : IDisposable
     }
 
     /// <summary>The lumps next to what is gone that no longer reach the ground, taken out of the field.</summary>
-    private List<List<VoxelAddress>> Loosened(List<VoxelAddress> gone)
+    private List<VoxelAddress[]> Loosened(List<VoxelAddress> gone)
     {
-        CubeSet looked = new(), stands = new();
-        List<List<VoxelAddress>> lumps = [];
-        List<(int X, int Y, int Z)> lump = [];
-        Stack<(int X, int Y, int Z)> ahead = [];
-        foreach (VoxelAddress hole in gone)
-        foreach ((int dx, int dy, int dz) in Sides)
-        {
-            (int X, int Y, int Z) start = ((int)hole.X + dx, (int)hole.Y + dy, (int)hole.Z + dz);
-            if (!cubes.Solid(start.X, start.Y, start.Z) || !looked.Add(start.X, start.Y, start.Z)) continue;
-            lump.Clear();
-            ahead.Clear();
-            lump.Add(start);
-            ahead.Push(start);
-            bool held = false;
-            while (!held && ahead.TryPop(out (int X, int Y, int Z) cube))
-            {
-                held = cube.Y < foundation || lump.Count > HeldFrom;
-                // Down last, so it is looked at first: what stands is found to stand soon.
-                for (int side = Sides.Length - 1; side >= 0 && !held; side--)
-                {
-                    (int X, int Y, int Z) next = (cube.X + Sides[side].X, cube.Y + Sides[side].Y, cube.Z + Sides[side].Z);
-                    if (!cubes.Solid(next.X, next.Y, next.Z)) continue;
-                    // One looked at before belongs to this lump, or to one that stands: a lump that falls was looked at to its end.
-                    if (looked.Add(next.X, next.Y, next.Z))
-                    {
-                        lump.Add(next);
-                        ahead.Push(next);
-                    }
-                    else held = stands.Contains(next.X, next.Y, next.Z);
-                }
-            }
-            if (held) foreach ((int x, int y, int z) in lump) stands.Add(x, y, z);
-            else lumps.Add([.. lump.Select(cube => new VoxelAddress(cube.X, cube.Y, cube.Z))]);
-        }
-        foreach (VoxelAddress cube in lumps.SelectMany(lump => lump)) cubes[(int)cube.X, (int)cube.Y, (int)cube.Z] = 0;
-        return lumps;
+        VoxelLooseResult found = engine.Voxel.FindLoose(
+            new VoxelLooseRequest(session, gone.ToArray(), VoxelBodySceneRegion.Below(foundation)) with { MostVoxels = HeldFrom });
+        foreach (VoxelAddress cube in found.Voxels.Span) cubes[(int)cube.X, (int)cube.Y, (int)cube.Z] = 0;
+        return [.. found.Pieces.ToArray().Select(piece => found.VoxelsOf(piece).ToArray())];
     }
 
     private void Shove(VoxelBody body, DynamicsBody moving, Vector3 from, Vector3 forward)

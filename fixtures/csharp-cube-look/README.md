@@ -41,7 +41,7 @@ Live debug commands:
 - `Masonry.cs`, `Hall.cs`, `House.cs`, `Cave.cs`, `Growth.cs` and `Land.cs` build with them.
   `Palette.cs` names what cubes are made of and `content/shaders/cubes.wgsl` shades it: a
   picture runs on over many cubes, and each cube keeps a tint of its own.
-- `CubeWorld.cs` shows a field as chunks, takes cubes away, and finds what came loose.
+- `CubeWorld.cs` shows a field as chunks, takes cubes away, and lets what `Voxel.FindLoose` finds loose fall.
 - What is far is made of larger cubes: the woods stand in four rings of 1/8, 1/4, 1/2 and
   1 m, the valley in two. Only the middle can be shot at.
 - `Round.cs` walks the legs each scene lists in `Stage.cs`.
