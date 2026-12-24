@@ -3,12 +3,17 @@
 
 use std::sync::Arc;
 
+use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
+use core_voxel::VoxelValue;
 use rapier3d_f64::prelude::{Rotation, Vector};
 
 use svc_collision::{
-    submerged, DynamicsBodyId, DynamicsBodyInput, DynamicsCompound, DynamicsConvex, DynamicsPart,
-    DynamicsRayFilter, DynamicsShape, DynamicsSolver, DynamicsWaterPlane, DynamicsWind,
+    submerged, CollisionProjection, DynamicsBodyId, DynamicsBodyInput, DynamicsCompound,
+    DynamicsConvex, DynamicsPart, DynamicsRayFilter, DynamicsShape, DynamicsSolver,
+    DynamicsWaterPlane, DynamicsWind,
 };
+use svc_spatial::VoxelWorld;
+use svc_volume::VoxelChunk;
 
 const TICK: f64 = 1.0 / 60.0;
 const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
@@ -454,5 +459,85 @@ fn a_face_with_many_corners_holds_things_where_they_stand() {
             let crept = now.distance(Vector::new(x, half_height, z));
             assert!(crept < 0.002, "{shape:?} at {x}, {z} crept {crept} m");
         }
+    }
+}
+
+/// Ground comes and goes with the chunks a worker has ready, never at the same
+/// step twice. What is far from a pile of bodies does not move it: the pile
+/// goes the same way to the last bit, bodies added meanwhile too.
+#[test]
+fn a_pile_goes_the_same_way_whenever_far_ground_comes() {
+    let far = |solid: bool| {
+        let (dims, grid) = (ChunkDims::cubic(16).unwrap(), GridId::new(0));
+        let mut world = VoxelWorld::new(VoxelGridSpec::new(grid, 1.0, dims).unwrap());
+        for at in 0..if solid { 25 } else { 0 } {
+            let mut chunk = VoxelChunk::new(grid, dims);
+            for x in 0..16 {
+                let cell = LocalVoxelCoord::new(x, x * 7 % 16, x);
+                chunk.set(cell, VoxelValue::solid_raw(1)).unwrap();
+            }
+            world.insert(ChunkCoord::new(at % 5 - 2, -40, at / 5 - 2), chunk);
+        }
+        CollisionProjection::build(&world)
+    };
+    let (far, none) = (far(true), far(false));
+    let tray = compound(vec![
+        part(cuboid([2.0, 0.1, 2.0]), [0.0, -0.1, 0.0]),
+        part(cuboid([2.0, 2.0, 0.1]), [0.0, 1.0, 2.1]),
+        part(cuboid([2.0, 2.0, 0.1]), [0.0, 1.0, -2.1]),
+        part(cuboid([0.1, 2.0, 2.0]), [2.1, 1.0, 0.0]),
+        part(cuboid([0.1, 2.0, 2.0]), [-2.1, 1.0, 0.0]),
+    ]);
+    let thing = compound(vec![
+        part(cuboid([0.3, 0.1, 0.1]), [0.0; 3]),
+        part(cuboid([0.1, 0.3, 0.1]), [0.2, 0.1, 0.0]),
+        part(DynamicsShape::Sphere { radius: 0.2 }, [-0.3, 0.0, 0.0]),
+    ]);
+    // The step at which far ground comes; it goes again 80 steps later, on
+    // each side of the one at which more bodies are added.
+    let play = |comes: u32| {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        solver
+            .insert_body(body(1, tray.clone(), 100.0, [0.0; 3]))
+            .unwrap();
+        let add = |solver: &mut DynamicsSolver, ids: std::ops::Range<u64>| {
+            for id in ids {
+                let at = [
+                    (id % 3) as f64 - 1.0,
+                    0.5 + 0.2 * id as f64,
+                    (id % 2) as f64,
+                ];
+                solver
+                    .insert_body(body(id, thing.clone(), 5.0, at))
+                    .unwrap();
+            }
+        };
+        add(&mut solver, 2..10);
+        let mut path = Vec::new();
+        for step in 0..400 {
+            if step == comes {
+                solver.bind_environment(&far);
+            }
+            if step == comes + 80 {
+                solver.bind_environment(&none);
+            }
+            if step == 100 {
+                add(&mut solver, 10..14);
+            }
+            let tilt = 0.4 * (f64::from(step) * TICK * 3.0).sin();
+            let turn = Rotation::from_axis_angle(Vector::Z, tilt).to_array();
+            solver
+                .set_body_kinematic(DynamicsBodyId(1), Some(([0.0; 3], turn)))
+                .unwrap();
+            solver.step(TICK, 1, &[]).unwrap();
+            path.extend((2..14).filter_map(|id| solver.body(DynamicsBodyId(id))));
+        }
+        path
+    };
+    let first = play(5);
+    for comes in [15, 40, 1000] {
+        let other = play(comes);
+        let apart = first.iter().zip(&other).position(|(one, two)| one != two);
+        assert_eq!(apart, None, "ground that came at step {comes}");
     }
 }

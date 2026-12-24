@@ -9,8 +9,37 @@ use crate::geometry::Collider;
 use crate::geometry::{
     Aabb, BroadPhasePairEvent, ColliderChanges, ColliderHandle, ColliderPair, ColliderSet,
 };
-use crate::math::Real;
-use parry::partitioning::BvhLeafUpdateStatus;
+use crate::math::{Real, Vector};
+use parry::partitioning::{Bvh, BvhLeafUpdateStatus};
+
+/// A collider's rank among those pairs are made of, the same whatever else came and went: by its
+/// body and its place among that body's colliders, or without a body by where it is. Its slot
+/// only tells apart what is in one place.
+type PairRank = ([u32; 2], [i64; 3], u32);
+
+fn pair_rank(
+    tree: &Bvh,
+    colliders: &ColliderSet,
+    bodies: &RigidBodySet,
+    handle: ColliderHandle,
+) -> PairRank {
+    let slot = handle.into_raw_parts().0;
+    let parent = colliders.get(handle).and_then(|co| co.parent.as_ref());
+    if let Some(body) = parent.and_then(|parent| bodies.get(parent.handle)) {
+        let place = body.colliders().iter().position(|part| *part == handle);
+        let body = parent.map_or(0, |parent| parent.handle.into_raw_parts().0);
+        return ([body, place.unwrap_or(0) as u32], [0; 3], slot);
+    }
+    let corner = tree
+        .leaf_node(slot)
+        .map_or(Vector::ZERO, |leaf| leaf.mins());
+    // The order of the numbers, as integers.
+    let ordered = corner.to_array().map(|at| {
+        let bits = (at as f64).to_bits() as i64;
+        bits ^ ((bits >> 63) as u64 >> 1) as i64
+    });
+    ([u32::MAX; 2], ordered, slot)
+}
 
 impl BroadPhaseBvh {
     /// Updates the broad-phase.
@@ -414,7 +443,25 @@ impl BroadPhaseBvh {
             let new_pairs: Vec<(ColliderHandle, ColliderHandle)> =
                 candidates.iter().filter_map(filter_new).collect();
 
-            for (handle1, handle2) in new_pairs {
+            // Canonical order, as for the stale pairs below. The walk's order follows the shape of
+            // the tree, and the handles which slots were free: both depend on when far colliders
+            // came and went.
+            let mut new_pairs: Vec<_> = new_pairs
+                .into_iter()
+                .map(|(handle1, handle2)| {
+                    let rank = |handle| pair_rank(&self.tree, colliders, bodies, handle);
+                    let mut ranks = [rank(handle1), rank(handle2)];
+                    let mut pair = ColliderPair::new(handle1, handle2);
+                    if ranks[0] > ranks[1] {
+                        ranks.swap(0, 1);
+                        pair = pair.swap();
+                    }
+                    (ranks, pair, handle1, handle2)
+                })
+                .collect();
+            new_pairs.sort_unstable_by_key(|(ranks, ..)| *ranks);
+
+            for (_, pair, handle1, handle2) in new_pairs {
                 let prev = self.pairs.insert((handle1, handle2), self.frame_index);
                 debug_assert!(prev.is_none());
                 self.pair_adjacency
@@ -423,9 +470,7 @@ impl BroadPhaseBvh {
                 self.pair_adjacency
                     .ensure_element_exist(handle2.0, Vec::new())
                     .push(handle1);
-                events.push(BroadPhasePairEvent::AddPair(ColliderPair::new(
-                    handle1, handle2,
-                )));
+                events.push(BroadPhasePairEvent::AddPair(pair));
             }
         }
 
@@ -571,10 +616,11 @@ impl BroadPhaseBvh {
         // Canonical order: which detection variant ran (and its iteration order —
         // hash-map order for the full scan) must not leak into the `DeletePair`
         // sequence, which decides contact-graph edge-id reuse.
+        let tree = &self.tree;
         self.stale_pairs
-            .sort_unstable_by_key(|&(h0, h1, emit_event)| {
-                let a = h0.into_raw_parts().0;
-                let b = h1.into_raw_parts().0;
+            .sort_by_cached_key(|&(h0, h1, emit_event)| {
+                let a = pair_rank(tree, colliders, bodies, h0);
+                let b = pair_rank(tree, colliders, bodies, h1);
                 (a.min(b), a.max(b), emit_event)
             });
 

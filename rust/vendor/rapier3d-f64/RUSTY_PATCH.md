@@ -37,8 +37,22 @@ milliseconds: sixteen pieces of 3,000 to 8,000 voxels, in 39 pairs, took 41 to
 same, as Rapier sorts what the threads found. A browser steps on one thread, where
 this does nothing.
 
+## Pairs in an order of their own (Engine #12294)
+
+In `src/geometry/broad_phase_bvh/update.rs`. The order in which pairs began to
+touch decides the last digits of the solver's answers, and some hundred steps
+later all of them. Rapier added pairs in the order it walks its tree of boxes.
+The tree's shape, and the slots handed out to later bodies, depend on what else
+came and went: ground 600 m away that a worker finished a few steps sooner. So
+one trip went differently each time. Pairs are now added, turned and ended in
+the order of `pair_rank`: a collider's body and its place in that body, or where
+it is if it has no body (`a_pile_goes_the_same_way_whenever_far_ground_comes` in
+`svc-collision`).
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does both: picks from the contacts a step brings,
-and shares out few pairs that are slow or lets the caller say how many to take. Offering the change upstream is Patch's
-call, and has not been done. Keep the version at the one `Cargo.lock` names.
+When a `rapier3d-f64` release does all three: picks from the contacts a step
+brings, shares out few pairs that are slow or lets the caller say how many to
+take, and orders pairs by nothing that comes from elsewhere. Offering the change
+upstream is Patch's call, and has not been done. Keep the version at the one
+`Cargo.lock` names.
