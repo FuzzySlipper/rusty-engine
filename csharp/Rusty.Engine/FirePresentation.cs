@@ -97,7 +97,7 @@ public sealed class FirePresentation : IDisposable
     private const float Hearth = 1.6f;
     private const float Step = 1f / 60, FlameSeconds = 0.8f;
     private const int MostSteps = 6, MostFed = 24, FlamesEach = 3, MostTongues = 64, CoalSteps = 30, PlaceSteps = 6;
-    private const float Fades = 5, LampWatts = 60_000, LeastLamp = 200, FlamesPerSecond = 14;
+    private const float Fades = 5, FadesForAnother = 20, Keeps = 1.25f, LampWatts = 60_000, LeastLamp = 200, FlamesPerSecond = 14;
     // In the open, by two lists of places: one that gives everything as many flames, and one that goes by the watts.
     private const ulong ByCount = 0, ByWatts = 1, JustBurnt = 2, FirstOwn = 3;
     private const uint MostFlames = 60_000, MostSparks = 8_000, MostPuffs = 16_000, CoalsEach = 2;
@@ -400,23 +400,43 @@ public sealed class FirePresentation : IDisposable
 
     private readonly record struct Lamp(ulong Id, Light Light, Vector3 At, float Watts);
 
-    /// <summary>One lamp for what burns in each cell of a coarse grid, the brightest of them, which follow it smoothly.</summary>
+    /// <summary>
+    /// One lamp for what burns in each cell of a coarse grid, the brightest of them, which follow it smoothly. A lamp that
+    /// goes out counts until it is dark: it goes over to what now burns beside it, and what burns elsewhere waits for it.
+    /// </summary>
     private void Shine(float seconds)
     {
-        float follow = 1 - MathF.Exp(-Fades * seconds);
-        HashSet<(int, int, int)> lit = [.. hearths.OrderByDescending(hearth => hearth.Value.Watts).Take(Look.Lamps).Select(hearth => hearth.Key)];
-        foreach ((int, int, int) cell in lit)
-            if (!lamps.ContainsKey(cell))
+        int most = Math.Max(0, Look.Lamps);
+        // What has a lamp keeps it from what is hardly brighter.
+        HashSet<(int, int, int)> lit = [.. hearths.OrderByDescending(hearth => hearth.Value.Watts * (lamps.ContainsKey(hearth.Key) ? Keeps : 1)).Take(most).Select(hearth => hearth.Key)];
+        foreach (((int, int, int) cell, Lamp dark) in lamps.OrderBy(light => lit.Contains(light.Key)).ThenBy(light => light.Value.Watts).Take(lamps.Count - most).ToArray())
+        {
+            dark.Light.Dispose();
+            lamps.Remove(cell);
+        }
+        bool wait = false;
+        foreach ((int, int, int) cell in lit.Where(cell => !lamps.ContainsKey(cell)).ToArray())
+        {
+            Vector3 at = hearths[cell].Sum / hearths[cell].Watts;
+            KeyValuePair<(int, int, int), Lamp>[] beside = [.. lamps.Where(light => !lit.Contains(light.Key) && Vector3.Distance(light.Value.At, at) < Hearth * 2).OrderBy(light => Vector3.Distance(light.Value.At, at)).Take(1)];
+            if (beside.Length > 0)
+            {
+                lamps.Remove(beside[0].Key);
+                lamps[cell] = beside[0].Value;
+            }
+            else if (lamps.Count < most)
             {
                 ulong id = firstId + own++;
-                Vector3 at = hearths[cell].Sum / hearths[cell].Watts;
                 lamps[cell] = new(id, engine.Graphics.CreateLight(new(id, false, 0, Shining(at, 0, 0, false))), at, 0);
             }
+            else wait = true;
+        }
+        float follow = 1 - MathF.Exp(-Fades * seconds), leave = wait ? 1 - MathF.Exp(-FadesForAnother * seconds) : follow;
         (int, int, int)[] shadowed = [.. lamps.OrderByDescending(light => light.Value.Watts).Take(Look.ShadowedLamps).Select(light => light.Key)];
         foreach (((int, int, int) cell, Lamp was) in lamps.ToArray())
         {
             (Vector3 sum, float wanted) = lit.Contains(cell) ? hearths[cell] : default;
-            float now = was.Watts + (wanted - was.Watts) * follow;
+            float now = was.Watts + (wanted - was.Watts) * (wanted > 0 ? follow : leave);
             if (wanted == 0 && now < LeastLamp) { was.Light.Dispose(); lamps.Remove(cell); continue; }
             Vector3 there = wanted > 0 ? Vector3.Lerp(was.At, sum / wanted, follow) : was.At;
             lamps[cell] = was with { At = there, Watts = now };
