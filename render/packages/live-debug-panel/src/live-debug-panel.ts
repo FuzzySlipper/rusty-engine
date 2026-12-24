@@ -28,7 +28,52 @@ const LIVE_DEBUG_PANEL_MAX_DIAGNOSTICS = 128;
 const LIVE_DEBUG_PANEL_POLL_MS = 1_000;
 let nextLiveDebugPanelInstance = 1;
 
-export interface LiveDebugPanelOptions {
+/** One line a page offers for the command line; see `LiveDebugConsoleOptions.suggest`. */
+export interface LiveDebugSuggestion {
+  /** The whole line, put in when it is chosen. */
+  readonly line: string;
+  /** A sentence shown beside it. */
+  readonly description: string;
+  /** Its kind in a word, such as "developer", so that kinds can be told apart. */
+  readonly label?: string;
+  /** Why it would be refused now. It is shown as refused, and can still be put in. */
+  readonly refusal?: string;
+}
+
+/** What a page can change about the console, in a panel of its own or in a developer shell. */
+export interface LiveDebugConsoleOptions {
+  /**
+   * Suggests lines for the line as typed so far, shown in the order given in
+   * place of the catalogue's commands. The panel asks once it is connected,
+   * whenever the line changes and on `refreshSuggestions`. A newer question
+   * aborts `signal`, and an answer that comes after it is dropped.
+   */
+  readonly suggest?: (
+    line: string,
+    signal: AbortSignal,
+  ) => readonly LiveDebugSuggestion[] | Promise<readonly LiveDebugSuggestion[]>;
+  /**
+   * Keeps the line usable while commands run. A line is listed as it is sent,
+   * and its answer, or why it got none, appears under it.
+   */
+  readonly sendWhileRunning?: boolean;
+  /**
+   * Only the answers, the suggestions and, at the bottom, the line, in a fixed
+   * height (`--rusty-live-debug-height`, 22rem) that keeps the line in its
+   * place. The newest answer is kept in view. Diagnostics are not read.
+   */
+  readonly compact?: boolean;
+}
+
+/** What a page can do to a mounted console. */
+export interface LiveDebugConsole {
+  /** Puts the cursor in the line, as soon as the line can be typed in. */
+  focus(): void;
+  /** Asks `suggest` again for the line as it stands. */
+  refreshSuggestions(): void;
+}
+
+export interface LiveDebugPanelOptions extends LiveDebugConsoleOptions {
   /** The host must opt in before the panel creates or uses a transport. */
   readonly enabled: boolean;
   /** A packaged host can retain transport ownership by supplying one. */
@@ -61,12 +106,20 @@ const STYLE = `
   .rusty-live-debug-panel__error { color: #ffb4ab; }
   .rusty-live-debug-panel__completions { list-style: none; padding: 0; margin: 0.5rem 0; }
   .rusty-live-debug-panel__completions button { display: grid; grid-template-columns: minmax(12rem, auto) 1fr; gap: 0.5rem; width: 100%; text-align: left; }
+  .rusty-live-debug-panel__completions .rusty-live-debug-panel__suggestion { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; font: inherit; color: inherit; background: transparent; border: 1px solid #4b5563; cursor: pointer; }
+  .rusty-live-debug-panel__suggestion small { color: #b8c5d6; }
+  .rusty-live-debug-panel__suggestion--refused code { color: #b8c5d6; text-decoration: line-through; }
   .rusty-live-debug-panel__transcript { max-height: 18rem; overflow: auto; margin: 0.5rem 0 0; padding-left: 1.5rem; cursor: text; user-select: text; }
   .rusty-live-debug-panel__transcript pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.25rem 0 0.75rem; }
   .rusty-live-debug-panel__response--failure pre { color: #ffb4ab; }
   .rusty-live-debug-panel__diagnostics { display: grid; gap: 0.35rem; margin-top: 0.75rem; cursor: text; user-select: text; }
   .rusty-live-debug-panel__diagnostic-log { max-height: 12rem; overflow: auto; margin: 0; padding-left: 1.5rem; cursor: text; user-select: text; }
   .rusty-live-debug-panel__product-telemetry { display: grid; gap: 0.35rem; margin-top: 0.75rem; cursor: text; user-select: text; }
+  .rusty-live-debug-panel--compact { display: flex; flex-direction: column; box-sizing: border-box; height: var(--rusty-live-debug-height, 22rem); }
+  .rusty-live-debug-panel--compact > * { flex: none; }
+  .rusty-live-debug-panel--compact .rusty-live-debug-panel__transcript { flex: 1; min-height: 0; max-height: none; margin-top: 0; }
+  .rusty-live-debug-panel--compact .rusty-live-debug-panel__completions { max-height: 40%; margin-bottom: 0; overflow: auto; }
+  .rusty-live-debug-panel--compact .rusty-live-debug-panel__form { margin-top: 0.5rem; }
 `;
 
 /**
@@ -74,18 +127,31 @@ const STYLE = `
  * product state or command semantics: it only presents the generated catalog
  * and forwards one raw command line through a host-supplied transport.
  */
-export class LiveDebugPanel {
+export class LiveDebugPanel implements LiveDebugConsole {
   /** The mount-owned node; the caller-owned host stays reusable after dispose. */
   readonly element: HTMLElement;
 
   readonly #document: Document;
   readonly #enabled: boolean;
   readonly #transport: LiveDebugTransport | null;
+  readonly #suggest: LiveDebugConsoleOptions['suggest'];
+  readonly #sendWhileRunning: boolean;
+  readonly #compact: boolean;
 
   #connection: LiveDebugConnectionState = 'disconnected';
   #catalog: ProductHostDebugCatalog | null = null;
-  #executing = false;
+  #running = 0;
   #transcript: readonly LiveDebugTranscriptEntry[] = [];
+  /** Lines sent and not answered yet, and where each answer goes. */
+  readonly #unanswered = new Map<LiveDebugTranscriptEntry, HTMLElement>();
+  /** The line sent or answered last, which the compact form keeps in view. */
+  #newest: HTMLElement | null = null;
+  #suggestions: readonly LiveDebugSuggestion[] = [];
+  #shownSuggestions = '[]';
+  /** The question whose answer is still to come. */
+  #asking: AbortController | null = null;
+  /** The cursor goes in the line as soon as the line can be typed in. */
+  #wantsFocus = false;
   readonly #history: LiveDebugHistory;
   #historyCursor: number | null = null;
   #diagnosticCursor: string | undefined;
@@ -93,10 +159,12 @@ export class LiveDebugPanel {
   #diagnosticEntries: { readonly event: RuntimeDiagnosticEvent; readonly detail: HTMLElement }[] = [];
   #requestRevision = 0;
   #catalogAbort: AbortController | null = null;
-  #executeAbort: AbortController | null = null;
+  readonly #executeAbort = new AbortController();
   #diagnosticTimer: ReturnType<typeof setTimeout> | null = null;
   #disposed = false;
 
+  readonly #resized: ResizeObserver | null = null;
+  readonly #header: HTMLElement;
   readonly #status: HTMLElement;
   readonly #reconnect: HTMLButtonElement;
   readonly #error: HTMLElement;
@@ -119,6 +187,9 @@ export class LiveDebugPanel {
     this.#enabled = options.enabled;
     this.#transport = options.transport;
     this.#history = options.history ?? { entries: [] };
+    this.#suggest = options.suggest;
+    this.#sendWhileRunning = options.sendWhileRunning ?? false;
+    this.#compact = options.compact ?? false;
     const instance = nextLiveDebugPanelInstance++;
     const commandInputId = `rusty-live-debug-command-${instance}`;
     const commandHintId = `rusty-live-debug-hint-${instance}`;
@@ -136,7 +207,7 @@ export class LiveDebugPanel {
     }
     this.element.append(style, panel);
 
-    const header = this.#el('header', 'rusty-live-debug-panel__header');
+    const header = this.#header = this.#el('header', 'rusty-live-debug-panel__header');
     this.#status = this.#el('span', 'rusty-live-debug-panel__status');
     this.#status.setAttribute('aria-live', 'polite');
     this.#reconnect = this.#button('Reconnect', () => this.reconnect());
@@ -165,7 +236,7 @@ export class LiveDebugPanel {
     });
     this.#input.addEventListener('input', () => {
       this.#historyCursor = null;
-      this.#renderCommand();
+      this.#lineChanged();
     });
     this.#input.addEventListener('keydown', (event) => this.#onCommandKeydown(event));
 
@@ -206,7 +277,19 @@ export class LiveDebugPanel {
     this.#telemetry = this.#el('section', 'rusty-live-debug-panel__product-telemetry');
     this.#telemetry.setAttribute('aria-label', 'Product/runtime lane');
 
-    if (options.enabled) {
+    if (options.enabled && this.#compact) {
+      // The panel's height is a share of what holds the mount, not of the mount.
+      this.element.style.display = 'contents';
+      panel.classList.add('rusty-live-debug-panel--compact');
+      label.hidden = true;
+      this.#input.setAttribute('aria-label', 'Command');
+      this.#transcriptLog.removeAttribute('aria-labelledby');
+      this.#transcriptLog.setAttribute('aria-label', 'Responses');
+      panel.append(this.#error, this.#unavailable, this.#transcriptLog, this.#completions, this.#form);
+      // Suggestions take room from the answers, and a tab may show them again.
+      this.#resized = new ResizeObserver(() => this.#showNewest());
+      this.#resized.observe(this.#transcriptLog);
+    } else if (options.enabled) {
       panel.append(
         this.#error, this.#unavailable, this.#form, this.#hint, this.#completions,
         actions, this.#transcriptLog, diagnostics, this.#telemetry,
@@ -229,37 +312,55 @@ export class LiveDebugPanel {
     void this.#loadCatalog(this.#activeTransport(), abort.signal);
   }
 
+  focus(): void {
+    this.#wantsFocus = true;
+    this.#takeFocus();
+  }
+
+  refreshSuggestions(): void {
+    if (this.#suggest === undefined || this.#connection !== 'ready' || this.#disposed) return;
+    this.#asking?.abort();
+    const abort = new AbortController();
+    this.#asking = abort;
+    void this.#ask(this.#suggest, this.#input.value, abort.signal);
+  }
+
   execute(): void {
     const command = this.#input.value.trim();
-    if (!this.#enabled || this.#connection !== 'ready' || this.#executing || command.length === 0) return;
-    this.#executing = true;
+    if (!this.#enabled || this.#connection !== 'ready' || this.#locked || command.length === 0) return;
+    this.#running += 1;
     this.#setError('');
     this.#history.entries = [...this.#history.entries, command].slice(-LIVE_DEBUG_PANEL_MAX_HISTORY_ENTRIES);
     this.#historyCursor = null;
-    // The input is disabled while the command runs, which takes its focus;
-    // it gets it back after, so the next command can be typed at once.
-    const typing = this.#document.activeElement === this.#input;
+    // Unless lines can be sent while one runs, the input is disabled
+    // meanwhile, which takes its focus; it gets it back after, so the next
+    // command can be typed at once.
+    this.#wantsFocus = this.#document.activeElement === this.#input;
     this.#input.value = '';
-    this.#executeAbort?.abort();
-    const abort = new AbortController();
-    this.#executeAbort = abort;
+    const signal = this.#executeAbort.signal;
+    const sent = this.#sendWhileRunning ? this.#appendTranscript({ command, message: 'Running…', succeeded: true }) : null;
     this.#render();
-    void this.#activeTransport().execute(command, abort.signal).then((result) => {
-      if (abort.signal.aborted) return;
-      this.#appendTranscript({ command, message: result.message, succeeded: result.succeeded });
+    this.refreshSuggestions();
+    void this.#activeTransport().execute(command, signal).then((result) => {
+      if (signal.aborted) return;
+      const answer = { command, message: result.message, succeeded: result.succeeded };
+      if (sent === null) this.#appendTranscript(answer);
+      else this.#answer(sent, answer);
     }).catch((error: unknown) => {
-      if (!abort.signal.aborted) this.#setError(errorMessage(error));
+      if (signal.aborted) return;
+      if (sent === null) this.#setError(errorMessage(error));
+      else this.#answer(sent, { command, message: errorMessage(error), succeeded: false });
     }).finally(() => {
-      if (abort.signal.aborted) return;
-      this.#executing = false;
+      if (signal.aborted) return;
+      this.#running -= 1;
       this.#render();
-      if (typing && !this.#input.disabled) this.#input.focus();
     });
   }
 
+  /** Forgets the answers. A line still running stays, for its answer to come under. */
   clearTranscript(): void {
-    this.#transcript = [];
-    this.#transcriptLog.replaceChildren();
+    this.#transcript = this.#transcript.filter((entry) => this.#unanswered.has(entry));
+    this.#transcriptLog.replaceChildren(...this.#transcript.map((entry) => this.#unanswered.get(entry)!));
     this.#render();
   }
 
@@ -277,7 +378,9 @@ export class LiveDebugPanel {
     this.#disposed = true;
     this.#requestRevision += 1;
     this.#catalogAbort?.abort();
-    this.#executeAbort?.abort();
+    this.#executeAbort.abort();
+    this.#asking?.abort();
+    this.#resized?.disconnect();
     if (this.#diagnosticTimer !== null) clearTimeout(this.#diagnosticTimer);
     this.#diagnosticTimer = null;
     this.element.remove();
@@ -299,13 +402,15 @@ export class LiveDebugPanel {
       this.#catalog = catalog;
       this.#connection = catalog.available ? 'ready' : 'unavailable';
       this.#render();
-      if (catalog.available && transport.diagnostics !== undefined) {
+      this.refreshSuggestions();
+      if (catalog.available && transport.diagnostics !== undefined && !this.#compact) {
         this.#pollDiagnostics(transport, signal, revision);
       }
     } catch (error: unknown) {
       if (signal.aborted || revision !== this.#requestRevision) return;
       this.#connection = 'error';
       this.#setError(errorMessage(error));
+      this.#render();
     }
   }
 
@@ -384,13 +489,55 @@ export class LiveDebugPanel {
     this.#telemetry.hidden = false;
   }
 
-  #appendTranscript(entry: LiveDebugTranscriptEntry): void {
+  async #ask(
+    suggest: NonNullable<LiveDebugConsoleOptions['suggest']>,
+    line: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      const suggestions = await suggest(line, signal);
+      if (signal.aborted) return;
+      this.#suggestions = suggestions;
+    } catch (error: unknown) {
+      if (signal.aborted) return;
+      this.#suggestions = [];
+      this.#setError(errorMessage(error));
+    }
+    this.#asking = null;
+    this.#renderSuggestions();
+  }
+
+  #appendTranscript(entry: LiveDebugTranscriptEntry): LiveDebugTranscriptEntry {
     this.#transcript = appendLiveDebugTranscript(this.#transcript, entry);
     const item = this.#el('li');
-    if (!entry.succeeded) item.classList.add('rusty-live-debug-panel__response--failure');
-    item.append(this.#el('code', undefined, `> ${entry.command}`), this.#el('pre', undefined, entry.message));
+    this.#fillTranscript(item, entry);
     this.#transcriptLog.append(item);
     trimChildren(this.#transcriptLog, LIVE_DEBUG_PANEL_MAX_TRANSCRIPT_ENTRIES);
+    if (this.#sendWhileRunning) this.#unanswered.set(entry, item);
+    this.#showNewest(item);
+    return entry;
+  }
+
+  #answer(sent: LiveDebugTranscriptEntry, answer: LiveDebugTranscriptEntry): void {
+    const item = this.#unanswered.get(sent)!;
+    this.#unanswered.delete(sent);
+    this.#transcript = this.#transcript.map((entry) => entry === sent ? answer : entry);
+    this.#fillTranscript(item, answer);
+    this.#showNewest(item);
+  }
+
+  #fillTranscript(item: HTMLElement, entry: LiveDebugTranscriptEntry): void {
+    if (!entry.succeeded) item.classList.add('rusty-live-debug-panel__response--failure');
+    item.replaceChildren(this.#el('code', undefined, `> ${entry.command}`), this.#el('pre', undefined, entry.message));
+  }
+
+  /** In the compact form, scrolls to the end, or to the top of the newest answer if that would hide it. */
+  #showNewest(newest = this.#newest): void {
+    this.#newest = newest;
+    if (!this.#compact || newest === null) return;
+    const log = this.#transcriptLog;
+    const top = newest.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop;
+    log.scrollTop = Math.min(top, log.scrollHeight - log.clientHeight);
   }
 
   #onCommandKeydown(event: KeyboardEvent): void {
@@ -399,7 +546,17 @@ export class LiveDebugPanel {
       const next = historyCommand(this.#history.entries, this.#historyCursor, event.key === 'ArrowUp' ? -1 : 1);
       this.#historyCursor = next.cursor;
       this.#input.value = next.command;
-      this.#renderCommand();
+      this.#lineChanged();
+      return;
+    }
+    if (event.key === 'Tab' && this.#suggest !== undefined) {
+      const first = this.#suggestions[0];
+      // Tab leaves the line once there is nothing more to put in. While the
+      // answer for this line is still to come, what is shown is for another.
+      const waiting = this.#asking !== null;
+      if (event.shiftKey || (!waiting && (first === undefined || first.line === this.#input.value))) return;
+      event.preventDefault();
+      if (!waiting) this.#choose(first!);
       return;
     }
     if (event.key === 'Tab') {
@@ -416,6 +573,29 @@ export class LiveDebugPanel {
     this.#renderCommand();
   }
 
+  #choose(suggestion: LiveDebugSuggestion): void {
+    this.#input.value = suggestion.line;
+    this.#historyCursor = null;
+    this.#lineChanged();
+    this.focus();
+  }
+
+  #lineChanged(): void {
+    this.#renderCommand();
+    this.refreshSuggestions();
+  }
+
+  #takeFocus(): void {
+    if (!this.#wantsFocus || this.#input.disabled) return;
+    this.#wantsFocus = false;
+    this.#input.focus();
+  }
+
+  /** Whether the line waits for the command that runs. */
+  get #locked(): boolean {
+    return this.#running > 0 && !this.#sendWhileRunning;
+  }
+
   #currentCompletions(): readonly ProductHostDebugCommandDescriptor[] {
     const catalog = this.#catalog;
     if (catalog === null || !catalog.available) return [];
@@ -429,18 +609,26 @@ export class LiveDebugPanel {
 
   #render(): void {
     this.#status.textContent = statusText(this.#enabled, this.#connection);
-    this.#reconnect.disabled = !this.#enabled || this.#executing;
+    // The compact form shows it only when there is something to reconnect.
+    this.#header.hidden = this.#compact && this.#connection !== 'unavailable' && this.#connection !== 'error';
+    this.#reconnect.disabled = !this.#enabled || this.#locked;
     this.#unavailable.hidden = this.#connection !== 'unavailable';
-    this.#input.disabled = this.#connection !== 'ready' || this.#executing;
-    this.#run.textContent = this.#executing ? 'Running…' : 'Run';
+    this.#input.disabled = this.#connection !== 'ready' || this.#locked;
+    this.#run.textContent = this.#locked ? 'Running…' : 'Run';
     this.#clear.disabled = this.#transcript.length === 0;
     this.#copy.disabled = this.#transcript.length === 0;
     if (this.#error.textContent === '') this.#error.hidden = true;
     this.#renderCommand();
+    this.#takeFocus();
   }
 
   #renderCommand(): void {
-    this.#run.disabled = this.#connection !== 'ready' || this.#executing || this.#input.value.trim().length === 0;
+    this.#run.disabled = this.#connection !== 'ready' || this.#locked || this.#input.value.trim().length === 0;
+    if (this.#suggest !== undefined) {
+      this.#hint.hidden = true;
+      this.#renderSuggestions();
+      return;
+    }
     const completions = this.#currentCompletions();
     const first = completions[0];
     this.#hint.textContent = first === undefined ? '' : `${commandSummary(first)} — ${first.description}`;
@@ -453,6 +641,29 @@ export class LiveDebugPanel {
         this.#el('code', undefined, commandSummary(completion)),
         this.#el('span', undefined, completion.description),
       );
+      item.append(button);
+      return item;
+    }));
+  }
+
+  #renderSuggestions(): void {
+    const suggestions = this.#connection === 'ready' ? this.#suggestions : [];
+    this.#completions.hidden = suggestions.length === 0;
+    // The same answer again leaves the buttons, one of which may be in use.
+    const shown = JSON.stringify(suggestions);
+    if (shown === this.#shownSuggestions) return;
+    this.#shownSuggestions = shown;
+    this.#completions.replaceChildren(...suggestions.map((suggestion) => {
+      const button = this.#button('', () => this.#choose(suggestion));
+      button.className = 'rusty-live-debug-panel__suggestion';
+      button.append(this.#el('code', undefined, suggestion.line));
+      if (suggestion.label !== undefined) button.append(this.#el('small', undefined, suggestion.label));
+      button.append(this.#el('span', undefined, suggestion.description));
+      if (suggestion.refusal !== undefined) {
+        button.classList.add('rusty-live-debug-panel__suggestion--refused');
+        button.append(this.#el('span', 'rusty-live-debug-panel__error', suggestion.refusal));
+      }
+      const item = this.#el('li');
       item.append(button);
       return item;
     }));

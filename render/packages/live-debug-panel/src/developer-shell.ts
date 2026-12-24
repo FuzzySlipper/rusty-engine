@@ -1,6 +1,6 @@
 import type { LiveDebugTransport } from '@rusty-engine/live-debug-client';
 
-import type { LiveDebugHistory } from './live-debug-panel.js';
+import type { LiveDebugConsole, LiveDebugConsoleOptions, LiveDebugHistory } from './live-debug-panel.js';
 import type { InspectionViewOptions } from './inspection-view-pane.js';
 import type { TunablesPanelOptions } from './tunables-panel.js';
 
@@ -57,7 +57,7 @@ interface Disposable {
 
 /** One panel the shell docks: an Engine panel, or the product's own DOM. */
 export type DeveloperShellPanel =
-  | { readonly kind: 'console'; readonly title?: string }
+  | { readonly kind: 'console'; readonly title?: string; readonly options?: LiveDebugConsoleOptions }
   | { readonly kind: 'tunables'; readonly title?: string; readonly options?: TunablesPanelOptions }
   | { readonly kind: 'scene'; readonly title?: string }
   | { readonly kind: 'view'; readonly title?: string; readonly options: InspectionViewOptions }
@@ -88,6 +88,8 @@ export interface DeveloperShellOptions {
 /** A mounted developer shell. The product binds its key to `toggle`. */
 export interface DeveloperShellMount {
   readonly isOpen: boolean;
+  /** The console panel while the shell is open. Its `focus` also shows its tab. */
+  readonly console: LiveDebugConsole | null;
   open(): Promise<void>;
   close(): void;
   toggle(): Promise<void>;
@@ -98,7 +100,11 @@ export interface DeveloperShellMount {
 /** The Engine panels' mount functions; the browser entry passes its own. */
 export interface DeveloperShellMounts {
   /** `history` is the shell's, so the console's commands outlive closing it. */
-  console(element: HTMLElement, history: LiveDebugHistory): Promise<Disposable>;
+  console(
+    element: HTMLElement,
+    history: LiveDebugHistory,
+    options?: LiveDebugConsoleOptions,
+  ): Promise<Disposable & LiveDebugConsole>;
   tunables(element: HTMLElement, options: TunablesPanelOptions): Disposable;
   scene(element: HTMLElement, transport?: LiveDebugTransport): Disposable;
   view(element: HTMLElement, options: InspectionViewOptions): Disposable;
@@ -125,6 +131,7 @@ export class DeveloperShell implements DeveloperShellMount {
   readonly #mounts: DeveloperShellMounts;
   #element: HTMLElement | null = null;
   #mounted: Disposable[] = [];
+  #console: LiveDebugConsole | null = null;
   #selected = 0;
   #disposed = false;
   readonly #consoleHistory: LiveDebugHistory = { entries: [] };
@@ -137,6 +144,10 @@ export class DeveloperShell implements DeveloperShellMount {
 
   get isOpen(): boolean {
     return this.#element !== null;
+  }
+
+  get console(): LiveDebugConsole | null {
+    return this.#console;
   }
 
   async open(): Promise<void> {
@@ -187,13 +198,24 @@ export class DeveloperShell implements DeveloperShellMount {
     bar.append(close);
     show(Math.min(this.#selected, Math.max(0, slots.length - 1)));
     for (const [index, panel] of this.#options.panels.entries()) {
-      const mounted = await this.#mount(panel, slots[index]!);
-      // Closed while a panel loaded: release it at once.
+      if (panel.kind !== 'console') {
+        this.#mounted.push(this.#mount(panel, slots[index]!));
+        continue;
+      }
+      const console = await this.#mounts.console(slots[index]!, this.#consoleHistory, panel.options);
+      // Closed while the console loaded: release it at once.
       if (this.#element !== shell) {
-        mounted.dispose();
+        console.dispose();
         return;
       }
-      this.#mounted.push(mounted);
+      this.#mounted.push(console);
+      this.#console = {
+        focus: () => {
+          show(index);
+          console.focus();
+        },
+        refreshSuggestions: () => console.refreshSuggestions(),
+      };
     }
   }
 
@@ -201,6 +223,7 @@ export class DeveloperShell implements DeveloperShellMount {
     const element = this.#element;
     if (!element) return;
     this.#element = null;
+    this.#console = null;
     for (const mounted of this.#mounted.splice(0)) mounted.dispose();
     element.remove();
     this.#options.onClose?.();
@@ -216,11 +239,9 @@ export class DeveloperShell implements DeveloperShellMount {
     this.close();
   }
 
-  async #mount(panel: DeveloperShellPanel, element: HTMLElement): Promise<Disposable> {
+  #mount(panel: Exclude<DeveloperShellPanel, { readonly kind: 'console' }>, element: HTMLElement): Disposable {
     const transport = this.#options.transport;
     switch (panel.kind) {
-      case 'console':
-        return this.#mounts.console(element, this.#consoleHistory);
       case 'tunables':
         return this.#mounts.tunables(element, { ...(transport ? { transport } : {}), ...panel.options });
       case 'scene':

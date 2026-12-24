@@ -1,6 +1,11 @@
 import type { LiveDebugTransport } from '@rusty-engine/live-debug-client';
 
-import { LiveDebugPanel, type LiveDebugHistory } from './live-debug-panel.js';
+import {
+  LiveDebugPanel,
+  type LiveDebugConsole,
+  type LiveDebugConsoleOptions,
+  type LiveDebugHistory,
+} from './live-debug-panel.js';
 import type { LiveDebugPanelPresentation } from './live-debug-panel-model.js';
 import { DeveloperShell, type DeveloperShellMount, type DeveloperShellOptions } from './developer-shell.js';
 import { InspectionViewPane, type InspectionViewOptions } from './inspection-view-pane.js';
@@ -8,7 +13,12 @@ import { mountRendererMetricsWidget as mountMetrics } from './renderer-metrics-w
 import { SceneTreePanel, type SceneTreePanelOptions } from './scene-tree-panel.js';
 import { TunablesPanel, type TunablesPanelOptions } from './tunables-panel.js';
 
-export type { LiveDebugHistory } from './live-debug-panel.js';
+export type {
+  LiveDebugConsole,
+  LiveDebugConsoleOptions,
+  LiveDebugHistory,
+  LiveDebugSuggestion,
+} from './live-debug-panel.js';
 export type {
   DeveloperShellMount,
   DeveloperShellOptions,
@@ -45,7 +55,7 @@ export {
 } from '@rusty-engine/live-debug-client';
 
 /** Explicit, product-owned configuration for one optional live-debug panel. */
-export interface LiveDebugPanelMountOptions {
+export interface LiveDebugPanelMountOptions extends LiveDebugConsoleOptions {
   /** False keeps the mounted panel inert: it does not contact a debug host. */
   readonly enabled: boolean;
   /** Uses the panel's same-origin HTTP transport when omitted. */
@@ -56,8 +66,9 @@ export interface LiveDebugPanelMountOptions {
   readonly history?: LiveDebugHistory;
 }
 
-/** Releases the panel's DOM and every request owned by this mounted panel. */
-export interface LiveDebugPanelMount {
+/** A mounted live-debug panel. */
+export interface LiveDebugPanelMount extends LiveDebugConsole {
+  /** Releases the panel's DOM and every request owned by this mounted panel. */
   dispose(): void;
 }
 
@@ -74,13 +85,16 @@ export async function mountLiveDebugPanel(
     throw new TypeError('Live-debug panel mounting requires an HTMLElement host.');
   }
   const panel = new LiveDebugPanel(host.ownerDocument, {
-    enabled: options.enabled,
+    ...options,
     transport: options.transport ?? null,
     presentation: options.presentation ?? 'inline',
-    ...(options.history ? { history: options.history } : {}),
   });
   host.appendChild(panel.element);
-  return { dispose: () => panel.dispose() };
+  return {
+    focus: () => panel.focus(),
+    refreshSuggestions: () => panel.refreshSuggestions(),
+    dispose: () => panel.dispose(),
+  };
 }
 
 /** A mounted tunables panel. */
@@ -168,8 +182,9 @@ export function mountDeveloperShell(host: HTMLElement, options: DeveloperShellOp
     throw new TypeError('Developer shell mounting requires an HTMLElement host.');
   }
   return new DeveloperShell(host, options, {
-    console: (element, history) =>
+    console: (element, history, consoleOptions) =>
       mountLiveDebugPanel(element, {
+        ...consoleOptions,
         enabled: true,
         presentation: 'inline',
         history,

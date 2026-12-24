@@ -22,6 +22,7 @@
     "@rusty-engine/live-debug-client": "0.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.61.1",
     "@rusty-engine/live-debug-client": "workspace:*",
     "@types/node": "^24.0.0"
   }

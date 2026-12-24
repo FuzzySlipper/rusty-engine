@@ -53,7 +53,7 @@ function mounts(log: string[]): DeveloperShellMounts {
     return { dispose: () => log.push(`dispose ${name}`) };
   };
   return {
-    console: async () => panel('console')(),
+    console: async () => ({ ...panel('console')(), focus: () => log.push('focus'), refreshSuggestions: () => log.push('ask') }),
     tunables: panel('tunables'),
     scene: panel('scene'),
     view: panel('view'),
@@ -125,7 +125,7 @@ test("the console's command history outlives closing the shell", async () => {
     ...mounts([]),
     console: async (_element, history) => {
       histories.push(history);
-      return { dispose: () => {} };
+      return { dispose: () => {}, focus: () => {}, refreshSuggestions: () => {} };
     },
   });
   await shell.open();

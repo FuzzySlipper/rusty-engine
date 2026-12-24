@@ -1577,7 +1577,46 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debu
 declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel" {
     import { type LiveDebugTransport } from "@rusty-engine/live-debug/internal/live-debug-client/src/index";
     import { type LiveDebugPanelPresentation } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel-model";
-    export interface LiveDebugPanelOptions {
+    /** One line a page offers for the command line; see `LiveDebugConsoleOptions.suggest`. */
+    export interface LiveDebugSuggestion {
+        /** The whole line, put in when it is chosen. */
+        readonly line: string;
+        /** A sentence shown beside it. */
+        readonly description: string;
+        /** Its kind in a word, such as "developer", so that kinds can be told apart. */
+        readonly label?: string;
+        /** Why it would be refused now. It is shown as refused, and can still be put in. */
+        readonly refusal?: string;
+    }
+    /** What a page can change about the console, in a panel of its own or in a developer shell. */
+    export interface LiveDebugConsoleOptions {
+        /**
+         * Suggests lines for the line as typed so far, shown in the order given in
+         * place of the catalogue's commands. The panel asks once it is connected,
+         * whenever the line changes and on `refreshSuggestions`. A newer question
+         * aborts `signal`, and an answer that comes after it is dropped.
+         */
+        readonly suggest?: (line: string, signal: AbortSignal) => readonly LiveDebugSuggestion[] | Promise<readonly LiveDebugSuggestion[]>;
+        /**
+         * Keeps the line usable while commands run. A line is listed as it is sent,
+         * and its answer, or why it got none, appears under it.
+         */
+        readonly sendWhileRunning?: boolean;
+        /**
+         * Only the answers, the suggestions and, at the bottom, the line, in a fixed
+         * height (`--rusty-live-debug-height`, 22rem) that keeps the line in its
+         * place. The newest answer is kept in view. Diagnostics are not read.
+         */
+        readonly compact?: boolean;
+    }
+    /** What a page can do to a mounted console. */
+    export interface LiveDebugConsole {
+        /** Puts the cursor in the line, as soon as the line can be typed in. */
+        focus(): void;
+        /** Asks `suggest` again for the line as it stands. */
+        refreshSuggestions(): void;
+    }
+    export interface LiveDebugPanelOptions extends LiveDebugConsoleOptions {
         /** The host must opt in before the panel creates or uses a transport. */
         readonly enabled: boolean;
         /** A packaged host can retain transport ownership by supplying one. */
@@ -1600,13 +1639,16 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debu
      * product state or command semantics: it only presents the generated catalog
      * and forwards one raw command line through a host-supplied transport.
      */
-    export class LiveDebugPanel {
+    export class LiveDebugPanel implements LiveDebugConsole {
         #private;
         /** The mount-owned node; the caller-owned host stays reusable after dispose. */
         readonly element: HTMLElement;
         constructor(document: Document, options: LiveDebugPanelOptions);
         reconnect(): void;
+        focus(): void;
+        refreshSuggestions(): void;
         execute(): void;
+        /** Forgets the answers. A line still running stays, for its answer to come under. */
         clearTranscript(): void;
         copyTranscript(): Promise<void>;
         dispose(): void;
@@ -1912,7 +1954,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/tunables-
 }
 declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/developer-shell" {
     import type { LiveDebugTransport } from "@rusty-engine/live-debug/internal/live-debug-client/src/index";
-    import type { LiveDebugHistory } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel";
+    import type { LiveDebugConsole, LiveDebugConsoleOptions, LiveDebugHistory } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel";
     import type { InspectionViewOptions } from "@rusty-engine/live-debug/internal/live-debug-panel/src/inspection-view-pane";
     import type { TunablesPanelOptions } from "@rusty-engine/live-debug/internal/live-debug-panel/src/tunables-panel";
     /** Something a panel mount gives back. */
@@ -1923,6 +1965,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/developer
     export type DeveloperShellPanel = {
         readonly kind: 'console';
         readonly title?: string;
+        readonly options?: LiveDebugConsoleOptions;
     } | {
         readonly kind: 'tunables';
         readonly title?: string;
@@ -1961,6 +2004,8 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/developer
     /** A mounted developer shell. The product binds its key to `toggle`. */
     export interface DeveloperShellMount {
         readonly isOpen: boolean;
+        /** The console panel while the shell is open. Its `focus` also shows its tab. */
+        readonly console: LiveDebugConsole | null;
         open(): Promise<void>;
         close(): void;
         toggle(): Promise<void>;
@@ -1970,7 +2015,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/developer
     /** The Engine panels' mount functions; the browser entry passes its own. */
     export interface DeveloperShellMounts {
         /** `history` is the shell's, so the console's commands outlive closing it. */
-        console(element: HTMLElement, history: LiveDebugHistory): Promise<Disposable>;
+        console(element: HTMLElement, history: LiveDebugHistory, options?: LiveDebugConsoleOptions): Promise<Disposable & LiveDebugConsole>;
         tunables(element: HTMLElement, options: TunablesPanelOptions): Disposable;
         scene(element: HTMLElement, transport?: LiveDebugTransport): Disposable;
         view(element: HTMLElement, options: InspectionViewOptions): Disposable;
@@ -1985,6 +2030,7 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/developer
         #private;
         constructor(host: HTMLElement, options: DeveloperShellOptions, mounts: DeveloperShellMounts);
         get isOpen(): boolean;
+        get console(): LiveDebugConsole | null;
         open(): Promise<void>;
         close(): void;
         toggle(): Promise<void>;
@@ -2114,13 +2160,13 @@ declare module "@rusty-engine/live-debug/internal/live-debug-panel/src/scene-tre
 }
 declare module "@rusty-engine/live-debug" {
     import type { LiveDebugTransport } from "@rusty-engine/live-debug/internal/live-debug-client/src/index";
-    import { type LiveDebugHistory } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel";
+    import { type LiveDebugConsole, type LiveDebugConsoleOptions, type LiveDebugHistory } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel";
     import type { LiveDebugPanelPresentation } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel-model";
     import { type DeveloperShellMount, type DeveloperShellOptions } from "@rusty-engine/live-debug/internal/live-debug-panel/src/developer-shell";
     import { type InspectionViewOptions } from "@rusty-engine/live-debug/internal/live-debug-panel/src/inspection-view-pane";
     import { type SceneTreePanelOptions } from "@rusty-engine/live-debug/internal/live-debug-panel/src/scene-tree-panel";
     import { type TunablesPanelOptions } from "@rusty-engine/live-debug/internal/live-debug-panel/src/tunables-panel";
-    export type { LiveDebugHistory } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel";
+    export type { LiveDebugConsole, LiveDebugConsoleOptions, LiveDebugHistory, LiveDebugSuggestion, } from "@rusty-engine/live-debug/internal/live-debug-panel/src/live-debug-panel";
     export type { DeveloperShellMount, DeveloperShellOptions, DeveloperShellPanel, } from "@rusty-engine/live-debug/internal/live-debug-panel/src/developer-shell";
     export type { InspectionViewOptions, InspectionViewport } from "@rusty-engine/live-debug/internal/live-debug-panel/src/inspection-view-pane";
     export type { SceneTreePanelOptions } from "@rusty-engine/live-debug/internal/live-debug-panel/src/scene-tree-panel";
@@ -2129,7 +2175,7 @@ declare module "@rusty-engine/live-debug" {
     export { mountRendererMetricsWidget, type RendererMetricsWidgetMount, type RendererMetricsWidgetMountOptions, } from "@rusty-engine/live-debug/internal/live-debug-panel/src/renderer-metrics-widget";
     export { createLiveDebugHttpTransport, type ProductHostDebugCatalog, type LiveDebugHttpTransportOptions, type LiveDebugResult, type LiveDebugTransport, } from "@rusty-engine/live-debug/internal/live-debug-client/src/index";
     /** Explicit, product-owned configuration for one optional live-debug panel. */
-    export interface LiveDebugPanelMountOptions {
+    export interface LiveDebugPanelMountOptions extends LiveDebugConsoleOptions {
         /** False keeps the mounted panel inert: it does not contact a debug host. */
         readonly enabled: boolean;
         /** Uses the panel's same-origin HTTP transport when omitted. */
@@ -2139,8 +2185,9 @@ declare module "@rusty-engine/live-debug" {
         /** Keeps the command history across panels; see `LiveDebugPanelOptions.history`. */
         readonly history?: LiveDebugHistory;
     }
-    /** Releases the panel's DOM and every request owned by this mounted panel. */
-    export interface LiveDebugPanelMount {
+    /** A mounted live-debug panel. */
+    export interface LiveDebugPanelMount extends LiveDebugConsole {
+        /** Releases the panel's DOM and every request owned by this mounted panel. */
         dispose(): void;
     }
     /**

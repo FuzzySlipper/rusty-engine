@@ -583,6 +583,13 @@ look follows the `--rusty-shell-*` custom properties (including
 view and tunables panels), and each panel keeps its own. It holds no product
 state.
 
+A console panel also takes `options`: suggestions from the page for the whole
+line (`suggest`), lines sent while others run (`sendWhileRunning`) and a small
+form without diagnostics (`compact`). While the shell is open its `console` puts
+the cursor in the line (`focus`) and asks for suggestions again
+(`refreshSuggestions`). `mountLiveDebugPanel` takes and gives the same
+([the panel](../render/packages/live-debug-panel/README.md)).
+
 ## Time, drawing and camera
 
 The page's operations are discover, observe, action, look, time, advance,

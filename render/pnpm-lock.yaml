@@ -56,6 +56,9 @@ importers:
 
   packages/live-debug-panel:
     devDependencies:
+      '@playwright/test':
+        specifier: ^1.61.1
+        version: 1.61.1
       '@rusty-engine/live-debug-client':
         specifier: workspace:*
         version: link:../live-debug-client
