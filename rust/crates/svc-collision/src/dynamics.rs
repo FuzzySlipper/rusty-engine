@@ -3243,6 +3243,140 @@ mod tests {
         assert!(!output(&solver, 1).sleeping);
     }
 
+    /// A wall of 20 courses of 6 and 5 bricks of 23 kg by turns, on a floor at
+    /// 0. Returns how many bricks there are; the first is at the bottom.
+    fn build_wall(solver: &mut DynamicsSolver, sleeping: bool) -> u64 {
+        solver.bind_environment(&CollisionProjection::build(&floor_world(&[0])));
+        let mut id = 0;
+        for level in 0..20 {
+            for along in 0..6 - level % 2 {
+                id += 1;
+                let mut brick = body();
+                brick.id = DynamicsBodyId(id);
+                brick.mass = 23.0;
+                brick.friction = 0.6;
+                brick.shape = DynamicsShape::Cuboid {
+                    half_extents: [0.15, 0.1, 0.1],
+                };
+                let bond = 0.15 * f64::from(level % 2);
+                brick.translation = [
+                    2.0 + 0.3 * f64::from(along) + bond,
+                    0.1 + 0.2 * f64::from(level),
+                    4.0,
+                ];
+                brick.gravity_scale = 1.0;
+                brick.sleeping = sleeping;
+                solver.insert_body(brick).unwrap();
+            }
+        }
+        id
+    }
+
+    fn low_and_carried(solver: &DynamicsSolver) -> (f64, f64) {
+        let carried = solver.contacts().iter().map(|c| c.impulse_magnitude);
+        (output(solver, 1).translation[1], carried.sum())
+    }
+
+    /// It was woken by its own contacts, and carried nothing for six steps: it
+    /// fell 5 cm into the floor and was thrown out of it (#12442).
+    #[test]
+    fn a_wall_created_asleep_stands_until_it_is_touched_and_then_carries_itself() {
+        let mut awake = DynamicsSolver::new(GRAVITY);
+        build_wall(&mut awake, false);
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let bricks = build_wall(&mut solver, true);
+        settle(&mut solver, 60);
+        for id in 1..=bricks {
+            assert!(output(&solver, id).sleeping, "brick {id} woke by itself");
+        }
+        assert_eq!(output(&solver, 1).translation[1], 0.1);
+
+        let nudge = DynamicsAction::impulse(DynamicsBodyId(bricks / 2), [0.0, 0.0, 1.0]);
+        for step in 0..30 {
+            let nudge = if step == 0 { &[nudge][..] } else { &[] };
+            solver.step(TICK, 1, nudge).unwrap();
+            awake.step(TICK, 1, &[]).unwrap();
+            let ((low, carried), (its_low, its)) =
+                (low_and_carried(&solver), low_and_carried(&awake));
+            assert!((low - its_low).abs() < 1e-4, "step {step}: {low} {its_low}");
+            assert!(
+                (carried / its - 1.0).abs() < 0.1,
+                "step {step}: {carried} of {its} N s"
+            );
+        }
+        assert!((1..=bricks).all(|id| !output(&solver, id).sleeping));
+    }
+
+    /// A touch wakes bodies when the step has found its contacts: for that step
+    /// they fell freely (#12442).
+    #[test]
+    fn a_wall_carries_itself_in_the_step_a_touch_wakes_it() {
+        for settled in [true, false] {
+            let mut solver = DynamicsSolver::new(GRAVITY);
+            build_wall(&mut solver, !settled);
+            settle(&mut solver, if settled { 400 } else { 1 });
+            let mut ball = body();
+            ball.id = DynamicsBodyId(1000);
+            ball.shape = DynamicsShape::Sphere { radius: 0.1 };
+            ball.translation = [2.75, 2.0, 4.6];
+            ball.linear_velocity = [0.0, 0.0, -6.0];
+            solver.insert_body(ball).unwrap();
+            let mut before = low_and_carried(&solver).0;
+            let mut steps = 0;
+            while output(&solver, 1).sleeping {
+                before = low_and_carried(&solver).0;
+                settle(&mut solver, 1);
+                steps += 1;
+                assert!(steps < 20, "the ball wakes the wall");
+            }
+            assert!(steps > 1, "the wall slept until the ball came");
+            let (low, carried) = low_and_carried(&solver);
+            assert!(before - low < 5e-4, "sank {} m", before - low);
+            assert!(carried > 200.0, "{carried} N s");
+        }
+    }
+
+    #[test]
+    fn a_body_created_asleep_wakes_when_its_floor_goes_or_an_awake_one_lies_on_it() {
+        let mut world = floor_world(&[0]);
+        let mut projection = CollisionProjection::build(&world);
+        let mut on_floor = DynamicsSolver::new(GRAVITY);
+        on_floor.bind_environment(&projection);
+        let mut lower = body();
+        lower.shape = DynamicsShape::Cuboid {
+            half_extents: [0.4; 3],
+        };
+        lower.translation = [4.0, 0.4, 4.0];
+        lower.gravity_scale = 1.0;
+        lower.sleeping = true;
+        on_floor.insert_body(lower.clone()).unwrap();
+        settle(&mut on_floor, 10);
+        assert!(output(&on_floor, 1).sleeping);
+
+        let mut upper = lower.clone();
+        upper.id = DynamicsBodyId(2);
+        upper.translation[1] = 1.2;
+        upper.sleeping = false;
+        on_floor.insert_body(upper).unwrap();
+        settle(&mut on_floor, 1);
+        assert!(!output(&on_floor, 1).sleeping);
+        settle(&mut on_floor, 240);
+        assert!(output(&on_floor, 1).sleeping && output(&on_floor, 2).sleeping);
+        assert!((output(&on_floor, 2).translation[1] - 1.2).abs() < 0.01);
+
+        let mut dug = DynamicsSolver::new(GRAVITY);
+        dug.bind_environment(&projection);
+        dug.insert_body(lower).unwrap();
+        settle(&mut dug, 10);
+        assert!(output(&dug, 1).sleeping);
+        let coord = ChunkCoord::new(0, -1, 0);
+        world.insert(coord, VoxelChunk::from_spec(&spec()));
+        projection.reconcile(&world, &[coord]);
+        dug.bind_environment(&projection);
+        settle(&mut dug, 30);
+        assert!(output(&dug, 1).translation[1] < -0.5);
+    }
+
     /// A small, dense capsule rolling on its side (a severed arm, #10203)
     /// comes to rest: without rolling resistance it crept on at a few cm/s
     /// under angular damping 3, and even 10.

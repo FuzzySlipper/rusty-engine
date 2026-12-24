@@ -705,20 +705,27 @@ mod tests {
         assert!(widest > 0.2, "the arm swung only {widest} m");
         assert_eq!(solver.body(DynamicsBodyId(99)).unwrap().translation, last);
 
-        for _ in 0..360 {
+        // It hangs free again: a pendulum that comes back through its rest and
+        // swings less each time.
+        let mut swings = [0.0_f64; 3];
+        let mut back = f64::INFINITY;
+        for step in 0..360 {
             solver.step(TICK, 1, &[]).unwrap();
+            let off = arm(&solver)
+                .into_iter()
+                .zip(&hanging)
+                .map(|((point, _), (rest, _))| {
+                    Vector::from_array(point).distance(Vector::from_array(*rest))
+                })
+                .fold(0.0, f64::max);
+            back = back.min(off);
+            swings[step / 120] = swings[step / 120].max(off);
         }
-        let back = arm(&solver)
-            .into_iter()
-            .zip(&hanging)
-            .map(|((point, _), (rest, _))| {
-                (0..3)
-                    .map(|axis| (point[axis] - rest[axis]).powi(2))
-                    .sum::<f64>()
-                    .sqrt()
-            })
-            .fold(0.0, f64::max);
-        assert!(back < 0.1, "the arm is still {back} m from rest");
+        assert!(back < 0.1, "the arm came no nearer than {back} m to rest");
+        assert!(
+            swings[0] > swings[1] && swings[1] > swings[2],
+            "it swings {swings:?} m"
+        );
     }
 
     #[test]

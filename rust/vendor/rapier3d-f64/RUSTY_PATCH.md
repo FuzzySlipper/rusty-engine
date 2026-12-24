@@ -59,11 +59,31 @@ now does so for the first thing the shape's swept box meets. The answers are the
 same. Fifteen ships of 45 hulls under way at sea took 250 microseconds a step and
 take 132.
 
+## Bodies asleep, and the step they wake in (Engine #12442)
+
+In `src/geometry/narrow_phase/` (`mod.rs`, `contacts.rs`, `pair_update.rs`) and
+`src/dynamics/island_manager/persistent.rs`. A wall of bricks inserted asleep woke in
+the first step and then fell freely for six, 5 cm into the floor, which threw it out
+again. Three things were wrong:
+
+- A pair that began to touch woke both its bodies, also when both had just been put
+  there asleep. They now stay asleep (`placed_asleep`), as does one on fixed ground.
+  New ground still wakes a body that slept there before.
+- A pair first seen while both sides slept was marked as none of the solver's, and
+  while the two moved little against each other nothing looked at the mark again. It
+  is now made good as soon as one of them is awake.
+- A touch wakes bodies after the step has chosen the solver's contacts, so what it
+  woke had none in that step: a settled wall hit by a ball sank by 1.7 mm. Their
+  pairs are now chosen in the same step (`requalify_woken_pairs`).
+
+`a_wall_created_asleep_stands_until_it_is_touched_and_then_carries_itself` and
+`a_wall_carries_itself_in_the_step_a_touch_wakes_it` in `svc-collision` fail without.
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all four: picks from the contacts a step
+When a `rapier3d-f64` release does all five: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
-take, orders pairs by nothing that comes from elsewhere, and describes a sweep
-only when it is needed. Offering the change
+take, orders pairs by nothing that comes from elsewhere, describes a sweep only
+when it is needed, and leaves asleep what was put there asleep and holds what wakes. Offering the change
 upstream is Patch's call, and has not been done. Keep the version at the one
 `Cargo.lock` names.

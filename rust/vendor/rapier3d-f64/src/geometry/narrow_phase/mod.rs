@@ -21,7 +21,7 @@ use crate::dynamics::solver::solver_contact_graph::{
 };
 use crate::dynamics::{IslandManager, RigidBodySet};
 use crate::geometry::{
-    ColliderGraphIndex, ColliderHandle, ColliderSet, ContactData, ContactManifoldData, ContactPair,
+    ColliderChanges, ColliderGraphIndex, ColliderHandle, ColliderSet, ContactData, ContactManifoldData, ContactPair,
     InteractionGraph, IntersectionPair, SolverFlags,
 };
 use alloc::sync::Arc;
@@ -50,21 +50,50 @@ enum PairRemovalMode {
     Auto,
 }
 
-/// Strong-wakes whichever of the two bodies is a sleeping dynamic body.
+/// Strong-wakes whichever of the two bodies is a sleeping dynamic body. Whether one was.
 fn strong_wake_sleeping_side(
     islands: &mut IslandManager,
     bodies: &mut RigidBodySet,
     h1: Option<crate::dynamics::RigidBodyHandle>,
     h2: Option<crate::dynamics::RigidBodyHandle>,
-) {
+) -> bool {
+    let mut woken = false;
     for h in [h1, h2].into_iter().flatten() {
         let sleeping_dyn = bodies
             .get(h)
             .is_some_and(|rb| rb.is_dynamic() && rb.activation.sleeping);
         if sleeping_dyn {
             islands.wake_up(bodies, h, true);
+            woken = true;
         }
     }
+    woken
+}
+
+/// Rusty (#12442): whether a pair that begins to touch is of a body just inserted asleep, on
+/// fixed ground or on others asleep. It stays asleep, as it was asked to; upstream woke a stack
+/// for finding that it stands. New ground still wakes what already slept there.
+fn placed_asleep(
+    islands: &IslandManager,
+    bodies: &RigidBodySet,
+    colliders: &ColliderSet,
+    pair: &ContactPair,
+) -> bool {
+    let mut placed = false;
+    for handle in [pair.collider1, pair.collider2] {
+        let co = &colliders[handle];
+        let Some(rb) = co.parent.map(|parent| &bodies[parent.handle]) else {
+            continue;
+        };
+        if rb.is_fixed() {
+            continue;
+        }
+        if !rb.activation.sleeping || !islands.persistent.is_asleep(rb.ids.island_id) {
+            return false;
+        }
+        placed |= co.changes.contains(ColliderChanges::PARENT);
+    }
+    placed
 }
 
 /// Packs a coloring body descriptor `(arena index, is_fixed)` into a `u32` for the

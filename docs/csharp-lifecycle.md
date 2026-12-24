@@ -474,6 +474,15 @@ sooner; they do not stop anything waking it. There is no angular value:
 for a body with a collider the solver counts rotation only through the speed
 of its farthest point.
 
+A body created with `Sleeping: true` stays exactly where it was put, standing on
+the ground or on others created asleep, until something wakes it. So a wall or a
+heap that is there from the start is best created asleep: it costs nothing and
+does not settle until it is hit, and carries its weight from the step it wakes in.
+That also holds for one placed a little into the ground or into another, which is
+pushed out when it wakes. An awake body that touches it wakes it, and so does ground
+that comes or goes under it. `Reset` is another matter: a body it moves asleep wakes
+when it touches something new there.
+
 Touching bodies sleep together, once every one of them is ready, so an item
 resting on an awake body with default values sleeps when that body does.
 Ragdoll bones and soft bodies keep the defaults; chain beads take their

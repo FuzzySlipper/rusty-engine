@@ -537,6 +537,12 @@ impl PersistentIslands {
         sleepable
     }
 
+    /// Whether the island sleeps (Rusty, #12442).
+    pub fn is_asleep(&self, island_id: u32) -> bool {
+        let island = self.islands.get(island_id as usize);
+        island.is_some_and(|island| island.sleeping)
+    }
+
     /// Marks an island as asleep (the caller moves its bodies out of the
     /// active set) and cancels any pending split targeting it.
     pub fn mark_island_sleeping(&mut self, island_id: u32) {

@@ -149,7 +149,9 @@ pub(super) fn process_pair(
                     // SAFETY: each pair is processed at most once per update (disjoint slots).
                     let mut requalified = false;
                     let hint = unsafe { &mut *hints_ptr.0.add(edge_id as usize) };
-                    if *hint & PAIR_HINT_COUNT_MASK == 0 {
+                    // Rusty (#12442): also one without its dynamic bit, a pair first seen while
+                    // both sides slept, which upstream left out of the solver until it drifted.
+                    if *hint & PAIR_HINT_COUNT_MASK == 0 || *hint & PAIR_HINT_DYN_BIT == 0 {
                         let dyn_awake = |co: &crate::geometry::Collider| {
                             co.parent.is_some_and(|p| {
                                 let rb = &bodies[p.handle];
