@@ -383,10 +383,31 @@ courses: joints and sides go first, never below three sides, then the
 smallest twigs, and no surface strays more than about a five-hundredth of the
 plant's height, so a trunk keeps its girth and more triangles than asked may
 stay. `Leaves`, `Branches` and `Cover` can be set apart from these.
-The mesh is made in the call, 0.2 to 3 ms for each thousand of the plant's
-triangles, so make it while loading: a film tree of four million takes one to
-ten seconds. Making a lighter one still from the lighter mesh is several times
-as quick as from the plant.
+Making one takes 0.1 to 0.5 ms for each thousand of the plant's triangles, most
+where the branches have many: up to two seconds for a film tree of four
+million. Making a lighter one still from the lighter mesh is several times as
+quick as from the plant.
+So a game never makes one in a call while it plays:
+
+- **A plant the product ships** has its lighter meshes made with its content,
+  and opens them as files
+  ([static meshes](csharp-product-project.md#binary-static-meshes)):
+
+  ```bash
+  rusty asset lighten fir.rstatmsh --output fir-middle.rstatmsh --leaf-slot 2
+  ```
+
+  `--leaves`, `--branches` and `--cover` are the request's shares, by default
+  those of `Middle`: 1, 0.2 and 0. The shadow of the table is `--leaves 0.25
+  --cover` and the plant's own cover. The mesh is the same as the call makes.
+- **A plant made while the game runs** sets `Deferred`:
+  `FoliageMeshRequest.Middle(tree, leaves) with { Deferred = true }`. The mesh
+  is made and uploaded on workers and joins the call's
+  [preparation batch](csharp-product-project.md#deferred-textures-and-meshes);
+  what draws it draws once it is in. `tree` may be disposed in the same call,
+  and may itself still be on its way.
+
+Without `Deferred` the mesh is made in the call, for tools and small plants.
 
 The renderer selects copies one by one on the GPU each frame (with compute
 and indirect draws): within the fade, past the near cut, kept by thinning,

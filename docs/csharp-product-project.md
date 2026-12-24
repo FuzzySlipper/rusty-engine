@@ -819,6 +819,10 @@ A deferred texture or mesh is published when the call that opens it ends, so
 preparation starts then, whether or not anything samples or shows it yet. A
 product can open a location's resources ahead of building it.
 
+`Graphics.CreateFoliageMesh` with `Deferred` makes the lighter mesh itself on
+a worker, then uploads it like these
+([lighter meshes](vegetation-fields.md#lighter-meshes)).
+
 A product shader is always compiled this way, with no flag: a call that
 creates or updates a material shaded by one joins a batch, and the renderer
 compiles the shader's variants on its workers from when the call ends.
@@ -947,7 +951,9 @@ present but their values are ignored: a stale value from a tool cannot make two
 different files share a resource. A group whose material slot the document
 does not bind draws with the lit fallback.
 [`triangle.rstatmsh`](../fixtures/csharp-static-mesh/triangle.rstatmsh) is
-`triangle.static-mesh.json` in this form.
+`triangle.static-mesh.json` in this form. `rusty asset lighten` reads either
+form and writes this one
+([lighter meshes](vegetation-fields.md#lighter-meshes)).
 
 A loose `.rmesh` opened with `Graphics.OpenResourceFromContent` is admitted by
 its extension, unread. `Graphics.CreateStaticMesh` pairs it

@@ -575,6 +575,112 @@ fn a_lighter_foliage_mesh_binds_its_plants_materials_and_outlives_it() {
     );
 }
 
+/// The first half of the plant's cards, on a worker.
+fn deferred_lighter(
+    bridge: &mut RuntimeAppearanceBridge,
+    source: NativeMeshResourceHandle,
+    leaves: f32,
+) -> NativeMeshResourceHandle {
+    let slots = [0u32];
+    let request = NativeFoliageMeshRequest {
+        source,
+        leaf_slots: slots.as_ptr(),
+        leaf_slots_len: slots.len(),
+        leaves,
+        branches: 1.0,
+        cover: 0.0,
+        deferred: true,
+    };
+    let mut lighter = NativeMeshResourceHandle::default();
+    let made = unsafe {
+        crate::render_resources::create_foliage_mesh(
+            (bridge as *mut RuntimeAppearanceBridge).cast(),
+            &request,
+            &mut lighter,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(made, ABI_OK);
+    lighter
+}
+
+fn wait_for_made_meshes(bridge: &RuntimeAppearanceBridge) {
+    let started = std::time::Instant::now();
+    while !bridge.mesh_makings.are_finished() {
+        assert!(started.elapsed().as_secs() < 30, "a mesh was never made");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The triangles the renderer catalog has of a mesh.
+fn catalog_triangles(bridge: &RuntimeAppearanceBridge, mesh: NativeMeshResourceHandle) -> u32 {
+    let state = &bridge.call.state;
+    let asset = state.generated_meshes.asset(mesh.value).expect("live");
+    let meshes = &state.projector.resources().static_meshes;
+    meshes
+        .get(asset)
+        .expect("projected")
+        .payload
+        .layout
+        .index_count
+        / 3
+}
+
+#[test]
+fn a_deferred_lighter_mesh_is_made_off_the_call_and_holds_its_batch_until_drawn() {
+    let mut bridge =
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+    let drawn = |bridge: &mut RuntimeAppearanceBridge, completed_batch| {
+        bridge.ingest_renderer_preparation(Some(crate::RendererPreparation {
+            completed_batch,
+            ..Default::default()
+        }));
+    };
+    drawn(&mut bridge, 0);
+    bridge.begin_call();
+    let material = plain_material(&mut bridge);
+    let plant = two_cell_mesh(&mut bridge, material, false);
+    let whole = catalog_triangles(&bridge, plant);
+    let lighter = deferred_lighter(&mut bridge, plant, 1.0);
+    // One made of a mesh that is still being made, and one let go of.
+    let lighter_still = deferred_lighter(&mut bridge, lighter, 1.0);
+    let dropped = deferred_lighter(&mut bridge, plant, 1.0);
+    bridge
+        .create_mesh_appearance(lighter)
+        .expect("an appearance at once");
+    bridge.destroy_mesh_resource(plant).unwrap();
+    bridge.destroy_mesh_resource(dropped).unwrap();
+    assert_eq!(catalog_triangles(&bridge, lighter), 1, "its stand-in");
+    let readout = bridge.resource_preparation();
+    assert_eq!((readout.last_batch, readout.completed_batch), (1, 0));
+    assert_eq!(readout.pending_resources, 3);
+    // Whoever reads its triangles in a call waits for them.
+    let geometry = crate::render_resources::copy_inline_mesh_geometry(&bridge, lighter_still);
+    assert_eq!(geometry.unwrap().1.len() as u32, whole);
+    bridge.end_call();
+
+    wait_for_made_meshes(&bridge);
+    drawn(&mut bridge, 1);
+    bridge.begin_call();
+    assert_eq!(catalog_triangles(&bridge, lighter), whole);
+    assert_eq!(catalog_triangles(&bridge, lighter_still), whole);
+    let readout = bridge.resource_preparation();
+    assert_eq!(readout.pending_resources, 0);
+    assert_eq!(
+        (readout.last_batch, readout.completed_batch),
+        (2, 0),
+        "made, not yet uploaded"
+    );
+    bridge.end_call();
+
+    drawn(&mut bridge, 2);
+    bridge.begin_call();
+    let readout = bridge.resource_preparation();
+    assert_eq!((readout.last_batch, readout.completed_batch), (2, 2));
+    assert_eq!(readout.failed_resources, 0);
+    bridge.end_call();
+}
+
 fn partition_request(
     source: NativeMeshResourceHandle,
     cell: f32,

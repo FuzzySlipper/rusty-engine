@@ -330,9 +330,9 @@ impl RuntimeVegetationBridge {
         CsharpEngineServicesError,
     > {
         let bridge = self.appearance_mut()?;
-        let (mesh, slots) = bridge.scatter_mesh(appearance)?;
+        let (mesh, slots, bound) = bridge.scatter_mesh(appearance)?;
         if material.material.value == 0 {
-            return Ok((mesh, Vec::new(), Vec::new()));
+            return Ok((mesh, bound, Vec::new()));
         }
         let (mut material, textures, shader) =
             bridge.voxel_material_projection(material.material)?;

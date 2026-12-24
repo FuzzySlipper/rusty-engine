@@ -795,7 +795,10 @@ a lighter mesh of a plant's, for a middle level of detail, and
 `FoliageMeshRequest.Shadow(tree, leaves: 1, cover: 0.4f)` an opaque one that
 casts its shadow
 ([vegetation fields](vegetation-fields.md#lighter-meshes)). The result is an
-ordinary owned `MeshResource` on the source's materials.
+ordinary owned `MeshResource` on the source's materials. With
+`Deferred = true` it is made on workers and joins the call's preparation
+batch; a plant the product ships has its lighter meshes made with its content
+by `rusty asset lighten`.
 
 A generated level too big for one update builds its streams on the
 [worker lane](world-streaming-contract.md#engine-call-affinity), then creates

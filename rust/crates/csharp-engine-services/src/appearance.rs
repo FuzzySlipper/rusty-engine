@@ -368,6 +368,8 @@ pub(crate) struct RuntimeAppearanceBridge {
     pub(crate) partition_cuts: Vec<crate::render_resources::PartitionCut>,
     /// Deferred mesh partitions whose cut failed.
     pub(crate) failed_partition_cuts: u64,
+    /// Deferred meshes the Engine makes of others, on workers.
+    pub(crate) mesh_makings: crate::render_resources::MeshMakings,
 }
 
 impl RuntimeAppearanceBridge {
@@ -474,6 +476,7 @@ impl RuntimeAppearanceBridge {
             renderer_preparation: None,
             partition_cuts: Vec::new(),
             failed_partition_cuts: 0,
+            mesh_makings: Default::default(),
         }
     }
 
@@ -597,6 +600,7 @@ impl RuntimeAppearanceBridge {
             parts_rigs::begin_update(state);
         }
         self.take_in_partition_cuts();
+        self.take_in_made_meshes();
         self.take_in_character_bodies();
     }
 

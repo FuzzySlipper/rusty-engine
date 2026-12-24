@@ -445,7 +445,7 @@ impl RuntimeVoxelScenePresentationBridge {
         let unmatched = named.iter().find(|slot| u16::try_from(**slot).is_err());
         let nowhere = slots.is_empty() && !named.is_empty();
         let appearance = self.appearance_mut()?;
-        let (mesh, mesh_slots) = appearance.scatter_mesh(request.appearance)?;
+        let (mesh, mesh_slots, _) = appearance.scatter_mesh(request.appearance)?;
         let (mut material, textures, shader) =
             appearance.voxel_material_projection(request.material)?;
         material.id = scatter_material_id(request.presentation.value, request.scatter);

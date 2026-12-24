@@ -11,12 +11,13 @@ impl RuntimeAppearanceState {
 }
 
 impl RuntimeAppearanceBridge {
-    /// The static mesh a static-mesh appearance draws, and its material
-    /// slots, for a voxel scatter (#9546).
+    /// The static mesh a static-mesh appearance draws, its material slots,
+    /// and the materials the appearance binds itself, for what grows copies
+    /// of it.
     pub(crate) fn scatter_mesh(
         &mut self,
         appearance: NativeAppearanceHandle,
-    ) -> Result<(String, BTreeSet<u16>), CsharpEngineServicesError> {
+    ) -> Result<(String, BTreeSet<u16>, Vec<MeshMaterialSlot>), CsharpEngineServicesError> {
         let refusal = |message: &str| {
             CsharpEngineServicesError::new("CSHARP_VOXEL_SCATTER_APPEARANCE", message.to_owned())
         };
@@ -26,8 +27,11 @@ impl RuntimeAppearanceBridge {
             .appearances
             .get(&appearance.value)
             .ok_or_else(|| refusal("scatter appearance handle is not live"))?;
-        let Some(render_projection::Appearance::StaticMesh { asset, .. }) =
-            state.projector.appearance(identity)
+        let Some(render_projection::Appearance::StaticMesh {
+            asset,
+            material_overrides,
+            ..
+        }) = state.projector.appearance(identity)
         else {
             return Err(refusal("a scatter grows a static mesh appearance"));
         };
@@ -43,7 +47,7 @@ impl RuntimeAppearanceBridge {
             .map(|slot| slot.slot)
             .chain(mesh.payload.groups.iter().map(|group| group.material_slot))
             .collect();
-        Ok((asset.clone(), slots))
+        Ok((asset.clone(), slots, material_overrides.clone()))
     }
 
     pub(super) unsafe fn update_static_mesh_materials(

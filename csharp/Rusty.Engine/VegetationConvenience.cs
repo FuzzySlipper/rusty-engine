@@ -191,7 +191,9 @@ public readonly partial record struct FoliageMeshRequest
 {
     /// <summary>
     /// A middle level of <paramref name="source"/>: its leaf cards, on slot
-    /// <paramref name="leaves"/>, on branches of a fifth of the triangles.
+    /// <paramref name="leaves"/>, on branches of a fifth of the triangles. <c>with { Deferred = true }</c>
+    /// makes it on a worker, for a plant made while the game runs; <c>rusty asset lighten</c> makes it
+    /// with the content of a plant the product ships.
     /// </summary>
     public static FoliageMeshRequest Middle(MeshResource source, uint leaves) =>
         new(source, new[] { leaves }, 1f, 0.2f, 0f, false);
@@ -199,7 +201,7 @@ public readonly partial record struct FoliageMeshRequest
     /// <summary>
     /// What <paramref name="source"/> casts shadows as (<see cref="VegetationCaster"/>), drawn with
     /// one opaque material: a quarter of its leaf cards, on slot <paramref name="leaves"/>, each
-    /// shrunk to the share <paramref name="cover"/> of it that its leaves fill.
+    /// shrunk to the share <paramref name="cover"/> of it that its leaves fill. Made as <see cref="Middle"/> is.
     /// </summary>
     public static FoliageMeshRequest Shadow(MeshResource source, uint leaves, float cover) =>
         new(source, new[] { leaves }, 0.25f, 0.2f, cover, false);

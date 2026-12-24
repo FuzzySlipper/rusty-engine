@@ -13,11 +13,11 @@ use asset_import::{
     ResourceUris,
 };
 use csharp_engine_abi::{
-    NativeFoliageMeshRequest, NativeMeshMaterialBinding, NativeMeshPartitionHandle,
-    NativeMeshPartitionPartRequest, NativeMeshPartitionReadout, NativeMeshPartitionRequest,
-    NativeMeshResourceCreateRequest, NativeMeshResourceHandle, NativeOperationErrorReceipt,
-    NativeRenderResourceHandle, NativeRenderResourceInfo, NativeRenderResourceKind,
-    NativeTextureColorSpace, NativeTextureFilter, NativeTextureWrap, NativeVec3,
+    NativeMeshMaterialBinding, NativeMeshPartitionHandle, NativeMeshPartitionPartRequest,
+    NativeMeshPartitionReadout, NativeMeshPartitionRequest, NativeMeshResourceCreateRequest,
+    NativeMeshResourceHandle, NativeOperationErrorReceipt, NativeRenderResourceHandle,
+    NativeRenderResourceInfo, NativeRenderResourceKind, NativeTextureColorSpace,
+    NativeTextureFilter, NativeTextureWrap, NativeVec3,
 };
 use engine_spatial::ModelSurface;
 use product_container::WeakContentBytes;
@@ -36,6 +36,11 @@ use std::{
     ffi::c_void,
     sync::{Arc, OnceLock},
 };
+
+mod made_meshes;
+
+use made_meshes::MeshSource;
+pub(crate) use made_meshes::{create_foliage_mesh, MeshMakings};
 
 /// Immutable renderer content selected through the Engine appearance API.
 /// Host bundle realization remains the runtime's responsibility.
@@ -1355,7 +1360,10 @@ impl RenderResourceImports {
         {
             let bytes = content.bytes.as_ref();
             let file_hash = content.identity.render_identity();
-            let (asset, payload, resource) = if content.path.ends_with(STATIC_MESH_EXTENSION) {
+            let (asset, payload, resource) = if content
+                .path
+                .ends_with(render_model::STATIC_MESH_EXTENSION)
+            {
                 decode_static_mesh(&content.bytes, file_hash)?
             } else {
                 let asset = serde_json::from_slice::<StaticMeshAsset>(bytes).map_err(|error| {
@@ -1525,8 +1533,21 @@ pub(crate) struct GeneratedMeshes {
 
 #[derive(Clone)]
 struct GeneratedMesh {
+    /// What the renderer catalog has of it: a stand-in while it is made.
     definition: Arc<StaticMeshAsset>,
     material_handles: BTreeSet<u64>,
+    /// While a worker makes it.
+    made: Option<made_meshes::Made>,
+}
+
+impl GeneratedMesh {
+    /// The mesh itself, for whoever reads its triangles.
+    fn source(&self) -> MeshSource {
+        match &self.made {
+            Some(made) => MeshSource::Making(Arc::clone(made)),
+            None => MeshSource::Whole(Arc::clone(&self.definition)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1685,6 +1706,7 @@ impl GeneratedMeshes {
             GeneratedMesh {
                 definition: Arc::clone(&definition),
                 material_handles: bound.material_handles,
+                made: None,
             },
         );
         self.next_resource = bound.next;
@@ -1697,7 +1719,7 @@ impl GeneratedMeshes {
     ) -> Result<NativeMeshPartitionHandle, CsharpEngineServicesError> {
         let source = self.partition_source(request.source)?;
         let parts = cut_parts(
-            &source.definition,
+            &*source.source().whole()?,
             native_vec3_array(request.origin),
             native_vec3_array(request.cell_size),
             false,
@@ -1713,9 +1735,9 @@ impl GeneratedMeshes {
         &mut self,
         source: NativeMeshResourceHandle,
         batch: u64,
-    ) -> Result<(NativeMeshPartitionHandle, Arc<StaticMeshAsset>), CsharpEngineServicesError> {
+    ) -> Result<(NativeMeshPartitionHandle, MeshSource), CsharpEngineServicesError> {
         let source = self.partition_source(source)?;
-        let definition = Arc::clone(&source.definition);
+        let definition = source.source();
         let material_handles = source.material_handles.clone();
         let handle = self.insert_partition(Vec::new(), material_handles, Cut::Cutting(batch));
         Ok((handle, definition))
@@ -1844,6 +1866,7 @@ impl GeneratedMeshes {
             GeneratedMesh {
                 definition: Arc::clone(&definition),
                 material_handles,
+                made: None,
             },
         );
         self.next_resource = next;
@@ -1860,9 +1883,10 @@ impl GeneratedMeshes {
                 "collision mesh reference does not name a live Graphics mesh",
             )
         })?;
+        let mesh = mesh.source().whole()?;
         let MeshPayloadSource::Inline {
             positions, indices, ..
-        } = &mesh.definition.payload.source
+        } = &mesh.payload.source
         else {
             return Err(CsharpEngineServicesError::new(
                 "CSHARP_COLLISION_MESH_NONINLINE",
@@ -1940,6 +1964,7 @@ fn partition_deferred(
         .name("rusty-mesh-partition".to_owned())
         .spawn(move || {
             crate::worker_priority::below_normal();
+            let source = (source.whole()).map_err(|_| "its source mesh could not be made")?;
             cut_parts(&source, origin, cell_size, true)
         })
         .map_err(|error| {
@@ -2054,62 +2079,6 @@ pub(crate) unsafe extern "C" fn create_mesh_resource(
         result,
         operation_error,
         |bridge: &mut RuntimeAppearanceBridge| create_generated_mesh(bridge, &*request),
-    )
-}
-
-/// A lighter mesh of a live one's, bound to its materials
-/// (`render_model::lighter_foliage`).
-unsafe fn create_lighter_foliage(
-    bridge: &mut RuntimeAppearanceBridge,
-    request: &NativeFoliageMeshRequest,
-) -> Result<NativeMeshResourceHandle, CsharpEngineServicesError> {
-    let invalid = |message: &str| CsharpEngineServicesError::new("CSHARP_FOLIAGE_MESH", message);
-    let slots = borrowed_slice(request.leaf_slots, request.leaf_slots_len, "leaf slots")?;
-    let leaf_slots: Vec<u16> = (slots.iter())
-        .filter_map(|slot| u16::try_from(*slot).ok())
-        .collect();
-    let meshes = &mut bridge.call.state.generated_meshes;
-    let source = (meshes.resources.get(&request.source.value))
-        .ok_or_else(|| invalid("the plant's mesh is not live"))?;
-    let lighter = render_model::LighterFoliage {
-        leaves: request.leaves,
-        branches: request.branches,
-        cover: request.cover,
-    };
-    let payload = render_model::lighter_foliage(&source.definition.payload, &leaf_slots, lighter)
-        .map_err(invalid)?;
-    let handle = meshes.next_resource;
-    let bound = BoundGeneratedMesh {
-        handle,
-        next: handle + 1,
-        definition: StaticMeshAsset {
-            asset: format!("mesh/runtime-{handle}"),
-            payload,
-            material_slots: source.definition.material_slots.clone(),
-            collision: MeshCollisionPolicy::VisualOnly,
-            deferred: request.deferred,
-        },
-        material_handles: source.material_handles.clone(),
-    };
-    let definition = meshes.insert(bound);
-    bridge.call.state.project_static_mesh(definition);
-    if request.deferred {
-        defer_publication(bridge)?;
-    }
-    Ok(NativeMeshResourceHandle { value: handle })
-}
-
-pub(crate) unsafe extern "C" fn create_foliage_mesh(
-    context: *mut c_void,
-    request: *const NativeFoliageMeshRequest,
-    result: *mut NativeMeshResourceHandle,
-    operation_error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        operation_error,
-        |bridge: &mut RuntimeAppearanceBridge| create_lighter_foliage(bridge, &*request),
     )
 }
 
@@ -2565,9 +2534,6 @@ fn import_trusted_glb_closure(
 /// the resource, and that every index names a vertex, since CPU users of the
 /// streams (ghost bounds, probe voxelization) index positions by them. The
 /// other streams are not read.
-const STATIC_MESH_EXTENSION: &str = ".rstatmsh";
-const STATIC_MESH_MAGIC_BYTES: usize = 8;
-
 type DecodedStaticMesh = (StaticMeshAsset, MeshPayloadDescriptor, CsharpRenderResource);
 
 /// `file_hash` is the content identity of the whole file (`sha256:<hex>`).
@@ -2575,20 +2541,10 @@ fn decode_static_mesh(
     file: &ContentBytes,
     file_hash: String,
 ) -> Result<DecodedStaticMesh, CsharpEngineServicesError> {
-    let bytes: &[u8] = file;
-    let malformed =
-        |detail: String| CsharpEngineServicesError::new("CSHARP_STATIC_MESH_CONTENT_JSON", detail);
-    let header = STATIC_MESH_MAGIC_BYTES + 4;
-    let length = bytes
-        .get(STATIC_MESH_MAGIC_BYTES..header)
-        .map(|length| u32::from_le_bytes(length.try_into().expect("four bytes")) as usize)
-        .ok_or_else(|| malformed("binary static mesh is truncated".to_owned()))?;
-    let descriptor = bytes
-        .get(header..header.saturating_add(length))
-        .ok_or_else(|| malformed("binary static mesh descriptor is truncated".to_owned()))?;
-    let mut asset = serde_json::from_slice::<StaticMeshAsset>(descriptor)
-        .map_err(|error| malformed(error.to_string()))?;
-    let resource = &bytes[header + length..];
+    let (mut asset, start) = render_model::read_static_mesh(file).map_err(|detail| {
+        CsharpEngineServicesError::new("CSHARP_STATIC_MESH_CONTENT_JSON", detail)
+    })?;
+    let resource = &file[start..];
     let pack_error =
         |detail: String| CsharpEngineServicesError::new("CSHARP_STATIC_MESH_PACK", detail);
     let MeshPayloadSource::Resource {
@@ -2634,7 +2590,7 @@ fn decode_static_mesh(
         path,
         resource_id,
         identity,
-        file.slice(header + length..file.len()),
+        file.slice(start..file.len()),
     );
     Ok((asset, payload, resource))
 }

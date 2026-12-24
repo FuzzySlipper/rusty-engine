@@ -169,13 +169,16 @@ impl RuntimeAppearanceBridge {
         let (oldest_cut, cuts) = self.partitions_cutting();
         // Nor one with a character body building, or not yet drawable.
         let (oldest_body, bodies, failed_bodies) = self.character_bodies_preparing();
+        // Nor one with a mesh being made of another.
+        let (oldest_made, making, failed_made) = self.meshes_being_made();
         let cut = oldest_cut
             .into_iter()
             .chain(oldest_body)
+            .chain(oldest_made)
             .min()
             .map_or(last_batch, |batch| batch - 1);
-        let cuts = cuts + bodies;
-        let failed_cuts = self.failed_partition_cuts + failed_bodies;
+        let cuts = cuts + bodies + making;
+        let failed_cuts = self.failed_partition_cuts + failed_bodies + failed_made;
         match self.renderer_preparation {
             Some(renderer) => csharp_engine_abi::NativeResourcePreparationReadout {
                 completed_batch: renderer.completed_batch.min(last_batch).min(cut),

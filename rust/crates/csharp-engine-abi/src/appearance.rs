@@ -1119,8 +1119,11 @@ pub struct NativeMeshPartitionReadout {
 /// group on the source's first slot that is no leaf's, one draw.
 ///
 /// The new mesh binds the source's materials and is independent of it. It is
-/// made within the call, for loading and for tools; `deferred` as
-/// `NativeMeshResourceCreateRequest::deferred`.
+/// made within the call, for tools and small plants. `deferred` makes and
+/// uploads it on workers instead: the source may be destroyed in the same
+/// call, what draws the mesh draws once it is ready, and it joins this call's
+/// preparation batch (`NativeResourcePreparationReadout`). One that cannot be
+/// made is a warning, and draws nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeFoliageMeshRequest {

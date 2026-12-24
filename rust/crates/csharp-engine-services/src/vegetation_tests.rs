@@ -563,13 +563,33 @@ fn refuses_a_runaway_layer_and_a_dead_field_and_takes_a_band_past_the_reach() {
 }
 
 #[test]
-fn a_default_material_keeps_the_mesh_bindings_and_detail_adds_levels_and_thinning() {
+fn a_default_material_keeps_the_appearances_own_and_detail_adds_levels_and_thinning() {
     let mut services = services();
     services.begin_call(binding());
     let api = services.api();
     let paint = material(&api);
     let look = blade(&api, paint);
     let far_look = blade(&api, paint);
+    // The far mesh draws with a material its appearance binds, not its own.
+    let far_paint = NativeMeshMaterialBinding {
+        material_slot: 0,
+        material: material(&api),
+    };
+    let appearances = &api.graphics;
+    assert_eq!(
+        unsafe {
+            (appearances.update_static_mesh_materials)(
+                appearances.context,
+                &NativeStaticMeshMaterialUpdateRequest {
+                    appearance: far_look,
+                    bindings: &far_paint,
+                    bindings_len: 1,
+                },
+                std::ptr::null_mut(),
+            )
+        },
+        ABI_OK
+    );
     let field = create(&api, 8.0, 8.0);
     set_layer(
         &api,
@@ -685,7 +705,18 @@ fn a_default_material_keeps_the_mesh_bindings_and_detail_adds_levels_and_thinnin
     assert!(patch.material_overrides.is_empty());
     assert_eq!(patch.lods.len(), 1);
     assert_eq!((patch.lods[0].start, patch.lod_band), (12.0, 3.0));
-    assert!(patch.lods[0].material_overrides.is_empty());
+    let bound = |slots: &[render_model::MeshMaterialSlot]| {
+        assert_eq!(slots.len(), 1);
+        slots[0].material.clone()
+    };
+    let far = bound(&patch.lods[0].material_overrides);
+    assert!(first.iter().any(|operation| matches!(
+        operation,
+        RenderDiff::DefineMaterial { material } if material.id == far
+    )));
+    for caster in &patch.casters {
+        assert_eq!(bound(&caster.material_overrides), far);
+    }
     assert_eq!(patch.thinning.points, vec![[10.0, 1.0], [25.0, 0.25]]);
     assert_eq!(patch.thinning.max_scale, 2.0);
     assert!(patch
