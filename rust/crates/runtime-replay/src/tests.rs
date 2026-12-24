@@ -90,6 +90,35 @@ fn a_replay_names_the_first_call_and_the_part_that_differ() {
 }
 
 #[test]
+fn a_recording_that_takes_some_digests_compares_only_those() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("session.jsonl.zst");
+    let run = |mut tape: Option<Tape>, sums: [u64; 4]| {
+        for (step, sum) in sums.iter().enumerate() {
+            let step = step as u64;
+            let tape = &mut tape;
+            tape.as_mut().unwrap().next::<u64>(LONG);
+            tape.as_mut().unwrap().asked(Duration::ZERO, &step, false);
+            let held = hold(tape);
+            begin_call("update", step);
+            publish("sum", sum);
+            end_call();
+            drop(held);
+        }
+        tape.unwrap().progress()
+    };
+    let mut tape = Tape::record(&path).unwrap();
+    tape.compare_one_in(2);
+    run(Some(tape), [1, 2, 3, 4]);
+    let progress = run(Some(Tape::replay(&path).unwrap()), [1, 0, 0, 4]).unwrap();
+    assert_eq!((progress.calls, progress.compared_calls), (4, 2));
+    assert_eq!(
+        (progress.differing_calls, progress.differences[0].call),
+        (1, 2)
+    );
+}
+
+#[test]
 fn what_is_asked_beside_the_tape_takes_nothing_in() {
     let directory = tempfile::tempdir().unwrap();
     let path = recorded(directory.path());

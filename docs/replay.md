@@ -37,12 +37,15 @@ last minutes are there when something goes wrong:
 - **A crash:** the recording reaches into the call that crashed, with what
   that call had taken in, and its replay runs into the same call. `rusty dev`
   then waits, and replays it again once the source is changed.
+- **What a replay compares:** one update in sixteen, which costs less to leave
+  on all the time. `--record` compares every one.
 - **When it cannot be written,** the game says so in its output and plays on.
 
 A bug report takes the session's whole folder along. It holds what the player
 typed and pressed, and their saves and the UI page's stored data as the
-session found them. The Engine sends it nowhere; asking the player for it is
-the product's to do.
+session found them. On Windows, what a released game printed is in it too, as
+`persistence/last-run.log`. The Engine sends it nowhere; asking the player for
+it is the product's to do.
 
 To replay it, check out what `recording.json` names: `build` is the product's
 version with its commit, `engine` the commit whose first twelve digits end the
@@ -54,7 +57,7 @@ changes names only the commit it stands on.
 
 - `session.jsonl.zst`, the tape: what the host asked of the product and at
   what time (updates, input, pauses, debug commands), what each product call
-  took in that the Engine does not decide itself, and a digest of what each
+  took in that the Engine does not decide itself, and a digest of what the
   call published. It is written out as it comes, so a crash is on it.
 - `persistence/`: the saves and settings as the session found them. A replay
   starts from a copy, and leaves both the recording and your saves alone.
@@ -85,12 +88,14 @@ input and control are not taken. With `--live-debug`:
 - `engine.replay.to SECONDS`: runs there as fast as it can, and holds.
 
 At its end a replay holds, and prints `RUSTY_REPLAY ended=` with the same
-JSON as `engine.replay`.
+JSON as `engine.replay`: `comparedCalls` of all `calls` were compared, and
+`differingCalls` published something else.
 
 ## Where a replay first differs
 
-After each call the replay compares the digest of what was published, by
-part: each kind of frame operation, each field of a UI projection, the view.
+After each call that has one the replay compares the digest of what was
+published, by part: each kind of frame operation, each field of a UI
+projection, the view.
 Each part is reported with the step and time of the first call it differs in,
 and the diagnostics warn of it (`REPLAY_DIFFERS`):
 

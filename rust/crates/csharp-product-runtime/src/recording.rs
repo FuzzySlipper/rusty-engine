@@ -17,6 +17,9 @@ const SAVES: &str = "persistence";
 pub(crate) const UI_PROFILE: &str = "desktop-ui";
 /// Where a product that leaves recording on keeps its sessions, in the saves.
 const KEPT: &str = "play-recordings";
+/// Such a session takes the digest of one update in so many. It is for a
+/// replay to notice that it drifts, and a crowd's poses cost 0.3 ms each time.
+const COMPARED: u64 = 16;
 
 /// What was recorded, for a replay and for who reads it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,7 +62,10 @@ pub(crate) fn record_kept(
     about: About,
 ) -> Result<SessionFolder, String> {
     let kept = saves.join(KEPT);
-    let session = record(&kept.join(utc(SystemTime::now())), Some(saves), about)?;
+    let mut session = record(&kept.join(utc(SystemTime::now())), Some(saves), about)?;
+    if let Some(tape) = &mut session.tape {
+        tape.compare_one_in(COMPARED);
+    }
     // Beside the start: a session holds on to a whole set of saves.
     std::thread::spawn(move || {
         if let Err(error) = clear(&kept, keep) {

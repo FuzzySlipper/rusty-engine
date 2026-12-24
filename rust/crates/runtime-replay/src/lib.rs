@@ -56,9 +56,9 @@ enum Line {
 struct Call {
     kind: String,
     step: u64,
-    /// A digest of what it published, by part.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    out: BTreeMap<String, u32>,
+    /// A digest of what it published, by part, if the recording took one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    out: Option<BTreeMap<String, u32>>,
 }
 
 /// What a door answered to the call's `ask`-th question of it. A door that
@@ -79,6 +79,8 @@ struct Session {
     /// Set aside: the product is asked something that is not on the tape.
     aside: bool,
     calls: u64,
+    /// Of how many calls a recording takes the digest of one.
+    compared: u64,
 }
 
 enum Side {
@@ -124,10 +126,19 @@ fn with<T>(run: impl FnOnce(&mut Session) -> T) -> Option<T> {
     HELD.with_borrow_mut(|held| held.as_mut().map(|tape| run(&mut tape.0)))
 }
 
-/// Whether a session is recorded or replayed on this thread, so what only
-/// feeds a digest need not be made otherwise.
+/// Whether a session is recorded or replayed on this thread.
 pub fn is_held() -> bool {
     HELD.with_borrow(Option::is_some)
+}
+
+/// Whether the call that runs has a digest, so what only feeds one need not be
+/// made otherwise.
+pub fn digests() -> bool {
+    with(|session| {
+        let call = session.call.as_ref().filter(|_| !session.aside);
+        call.is_some_and(|call| call.out.is_some())
+    })
+    .unwrap_or(false)
 }
 
 /// Whether this is a replay, which reaches nothing outside the game: no
@@ -372,25 +383,34 @@ pub fn begin_call(kind: &str, step: u64) {
             return;
         }
         session.asks.clear();
+        let digests = match &mut session.side {
+            Side::Recording(writer) => {
+                writer.asked_now();
+                kind != "update" || session.calls % session.compared == 0
+            }
+            Side::Replay(replay) => replay.begin(),
+        };
         session.call = Some(Call {
             kind: kind.to_owned(),
             step,
-            ..Call::default()
+            out: digests.then(BTreeMap::new),
         });
-        match &mut session.side {
-            Side::Recording(writer) => writer.asked_now(),
-            Side::Replay(replay) => replay.begin(),
-        }
     });
 }
 
 /// Adds something the call published to the digest of `part`.
 pub fn publish(part: &str, value: &impl Serialize) {
+    if !digests() {
+        return;
+    }
     with(|session| session.publish(part, digest::digest(value).1));
 }
 
 /// As [`publish`], with the name of an enum's variant as the part.
 pub fn publish_variant(value: &impl Serialize) {
+    if !digests() {
+        return;
+    }
     with(|session| {
         let (variant, digest) = digest::digest(value);
         session.publish(variant.unwrap_or("other"), digest);
@@ -412,13 +432,13 @@ pub fn publish_fields(part: &str, value: &Value) {
 
 impl Session {
     fn publish(&mut self, part: &str, digest: u32) {
-        let Some(call) = self.call.as_mut().filter(|_| !self.aside) else {
+        let Some(out) = self.call.as_mut().and_then(|call| call.out.as_mut()) else {
             return;
         };
-        match call.out.get_mut(part) {
+        match out.get_mut(part) {
             Some(held) => *held = digest::follow(*held, digest),
             None => {
-                call.out.insert(part.to_owned(), digest);
+                out.insert(part.to_owned(), digest);
             }
         }
     }
@@ -454,12 +474,19 @@ impl Tape {
             values: BTreeMap::new(),
             aside: false,
             calls: 0,
+            compared: 1,
         }))
     }
 
     /// Records into a new file.
     pub fn record(path: &Path) -> std::io::Result<Self> {
         Ok(Self::new(Side::Recording(file::Writer::create(path)?)))
+    }
+
+    /// Takes the digest of one update in so many, which is cheaper: a replay
+    /// then compares only those.
+    pub fn compare_one_in(&mut self, updates: u64) {
+        self.0.compared = updates;
     }
 
     /// Replays a recorded file.

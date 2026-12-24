@@ -30,6 +30,9 @@ pub struct Progress {
     pub seconds: f64,
     pub of_seconds: f64,
     pub calls: u64,
+    /// Calls that were compared with the recorded ones: all of them, unless
+    /// the recording took only some of their digests.
+    pub compared_calls: u64,
     /// Calls that published something else than the recorded ones.
     pub differing_calls: u64,
     pub finished: bool,
@@ -55,6 +58,7 @@ pub(crate) struct Replay {
     at: u64,
     of: u64,
     pub(crate) live: bool,
+    compared: u64,
     differing: u64,
     differences: BTreeMap<String, Difference>,
 }
@@ -74,6 +78,7 @@ impl Replay {
             at: 0,
             of: of.unwrap_or_default(),
             live: false,
+            compared: 0,
             differing: 0,
             differences: BTreeMap::new(),
         }
@@ -107,8 +112,11 @@ impl Replay {
         Some((at, what))
     }
 
-    pub(crate) fn begin(&mut self) {
+    /// The next recorded call runs; says whether the recording has its digest.
+    pub(crate) fn begin(&mut self) -> bool {
         self.expected = self.calls.pop_front();
+        let call = (self.expected.as_ref()).and_then(|expected| expected.call.as_ref());
+        call.is_some_and(|call| call.out.is_some())
     }
 
     pub(crate) fn answer(&mut self, door: &str, ask: u32) -> Option<Value> {
@@ -157,14 +165,16 @@ impl Replay {
                 self.differs(&format!("door {door}"), call, number);
             }
         }
-        let parts = expected.out.keys().chain(call.out.keys());
-        let mut parts: Vec<&String> = parts.collect();
-        parts.sort_unstable();
-        parts.dedup();
-        for part in parts {
-            if expected.out.get(part) != call.out.get(part) {
-                same = false;
-                self.differs(part, call, number);
+        if let (Some(expected), Some(out)) = (&expected.out, &call.out) {
+            self.compared += 1;
+            let mut parts: Vec<&String> = expected.keys().chain(out.keys()).collect();
+            parts.sort_unstable();
+            parts.dedup();
+            for part in parts {
+                if expected.get(part) != out.get(part) {
+                    same = false;
+                    self.differs(part, call, number);
+                }
             }
         }
         self.differing += u64::from(!same);
@@ -208,6 +218,7 @@ impl Replay {
             seconds: self.at as f64 / 1e9,
             of_seconds: self.of as f64 / 1e9,
             calls,
+            compared_calls: self.compared,
             differing_calls: self.differing,
             finished: self.lines.is_empty(),
             live: self.live,

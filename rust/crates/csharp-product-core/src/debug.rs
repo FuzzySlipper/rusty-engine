@@ -131,7 +131,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         // changes stay like any other call's.
         self.services.begin_call(ui_binding(&self.lifecycle));
         let callback_result = call_debug(execute, release, self.handle, command);
-        if let (true, Ok(answer)) = (runtime_replay::is_held(), &callback_result) {
+        if let (true, Ok(answer)) = (runtime_replay::digests(), &callback_result) {
             let answer = answer.message();
             match serde_json::from_str(answer) {
                 Ok(fields) => runtime_replay::publish_fields("answer", &fields),
