@@ -243,25 +243,45 @@ internal sealed class Cottage(Cubes cubes)
     }
 }
 
-/// <summary>The woods about the clearing, in cubes that grow with the distance.</summary>
+/// <summary>The woods about the clearing: rings of cubes twice as large each, so that a cube stays about two pixels wide at a ring's far side.</summary>
 internal sealed class Woods : Land
 {
-    private Woods(float size) : base(size) { }
+    private const float Clearing = 48, Lap = 0.5f;
 
-    public static Woods Near()
+    private static readonly Ring[] Rings =
+    [
+        new(1 / 8f, -20, -20, 68, 68, 2, 8.6f),
+        new(1 / 4f, -64, -72, 112, 104, 2, 8.6f),
+        new(1 / 2f, -150, -190, 200, 170, 4, 10),
+        new(1, -330, -400, 380, 260, 4, 12),
+    ];
+
+    private readonly int ring;
+
+    private Woods(int ring) : base(Rings[ring].Cube) => this.ring = ring;
+
+    public static IReadOnlyList<Woods> All()
     {
-        Woods woods = new(1f / 8);
-        woods.Lay(-46, -46, 94, 94, 2, (x, z) => x is > 0.2f and < 47.8f && z is > 0.2f and < 47.8f);
-        woods.Plant(-44, -44, 92, 92, 8.6f, (x, z) => x is > -3.5f and < 51.5f && z is > -3.5f and < 51.5f);
+        Woods[] woods = [.. Rings.Select((_, ring) => new Woods(ring))];
+        Parallel.ForEach(woods, ring => ring.Grow());
         return woods;
     }
 
-    public static Woods Far()
+    /// <summary>Whether a place, in metres, belongs to what lies within this ring; <paramref name="margin"/> widens that.</summary>
+    private bool Within(float x, float z, float margin)
     {
-        Woods woods = new(1f / 2);
-        woods.Lay(-330, -400, 380, 260, 4, (x, z) => x is > -45.5f and < 93.5f && z is > -45.5f and < 93.5f);
-        woods.Plant(-326, -396, 376, 256, 11, (x, z) => x is > -50 and < 98 && z is > -50 and < 98);
-        return woods;
+        (float x0, float z0, float x1, float z1) = ring == 0 ? (0, 0, Clearing, Clearing) : (Rings[ring - 1].X0, Rings[ring - 1].Z0, Rings[ring - 1].X1, Rings[ring - 1].Z1);
+        return x > x0 - margin && x < x1 + margin && z > z0 - margin && z < z1 + margin;
+    }
+
+    private void Grow()
+    {
+        Ring own = Rings[ring];
+        float lap = Math.Max(Lap * Size, 0.2f);
+        Lay(own.X0, own.Z0, own.X1, own.Z1, own.Block, (x, z) => Within(x, z, -lap));
+        // No trunk stands in the clearing or leans over its edge; farther out the rings share the gap between two trees.
+        float clear = ring == 0 ? 3.5f : own.Apart / 2;
+        Plant(own.X0 + 2, own.Z0 + 2, own.X1 - 2, own.Z1 - 2, own.Apart, (x, z) => Within(x, z, clear));
     }
 
     protected override float Height(float x, float z) => Cottage.Rise(x, z) - 0.02f;
@@ -270,7 +290,7 @@ internal sealed class Woods : Land
     {
         Cubes.Column(x, z, low, high - 1, Stuff.Earth);
         Cubes.Column(x, z, high - 1, high, Stuff.Turf);
-        if (Size < 0.2f && Chance.Of(x, z, 0, 391) < 0.05f) Growth.Blade(Cubes, x, high, z, Chance.Between(1, 4, x, z, 1, 391), Stuff.TurfBlade, Stuff.TurfTip);
+        if (Size < 0.3f && Chance.Of(x, z, 0, 391) < 0.05f) Growth.Blade(Cubes, x, high, z, Chance.Between(1, Size < 0.2f ? 4 : 2, x, z, 1, 391), Stuff.TurfBlade, Stuff.TurfTip);
     }
 
     private void Plant(float x0, float z0, float x1, float z1, float apart, Func<float, float, bool> skip)
@@ -284,7 +304,7 @@ internal sealed class Woods : Land
             float high = (7.4f + 4.2f * Chance.Of(column, row, 2, 395)) / Size, spread = high * 0.47f;
             uint seed = (uint)(column * 71 + row * 1009);
             (int cx, int cy, int cz) = ((int)MathF.Floor(x / Size), (int)MathF.Floor(Height(x, z) / Size), (int)MathF.Floor(z / Size));
-            if (Size < 0.2f) Growth.Tree(Cubes, cx, cy, cz, high, spread, Growth.Wood.Oak, seed);
+            if (Size < 0.3f) Growth.Tree(Cubes, cx, cy, cz, high, spread, Growth.Wood.Oak, seed);
             else
             {
                 Cubes.Column(cx, cz, cy - 1, cy + (int)(high * 0.5f), Stuff.Bark);
@@ -293,4 +313,7 @@ internal sealed class Woods : Land
             }
         }
     }
+
+    /// <summary>A ring's cubes and outer edges in metres, how many cubes a step of the ground is long, and how far trees stand apart.</summary>
+    private readonly record struct Ring(float Cube, float X0, float Z0, float X1, float Z1, int Block, float Apart);
 }

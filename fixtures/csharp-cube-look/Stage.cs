@@ -215,10 +215,7 @@ internal sealed class CottageStage : Stage
             house = cottage.House;
         }), paints, dust, Cottage.Foundation);
         chimney = house.Smoke * CubeWorld.Size;
-        Woods near = null!, far = null!;
-        Parallel.Invoke(() => near = Woods.Near(), () => far = Woods.Far());
-        Backdrop(near, paints);
-        Backdrop(far, paints);
+        foreach (Woods ring in Woods.All()) Backdrop(ring, paints);
 
         Lamp(LightDescriptor.Hemisphere(Paints.Linear(0xACC8EC), Paints.Linear(0x8C8E54), 1.5f));
         Fill(0xA8B4A8, 0.14f);

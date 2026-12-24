@@ -46,6 +46,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             AmbientOcclusion = AmbientOcclusionMode.ScreenSpace,
             AmbientOcclusionStrength = 1,
             AmbientOcclusionRadius = 0.45f,
+            OcclusionCulling = true,
+            SteadySunShadows = true,
         });
         (stage, walker) = Raise("hall");
         camera = engine.CameraView.CreateCamera(CameraDescriptor());
