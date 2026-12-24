@@ -182,9 +182,10 @@ internal static class ItemCapacityCostExercise
             Require(!edit.TryGetItem(added, out ItemState? absent) && absent is null, "an edit reported an item it does not have");
             edit.MaterializeUnique(new ItemState(added, lantern, [new ItemCapacityCost(weight, 35)]), chest);
             edit.SetCapacityCosts(changed, [new ItemCapacityCost(weight, 25)]);
-            foreach (EntityId item in new[] { added, changed })
+            foreach ((EntityId item, ulong units) in new[] { (added, 35UL), (changed, 25UL) })
             {
-                Require(edit.TryGetItem(item, out ItemState? state), "an edit did not report its item");
+                Require(edit.TryGetItem(item, out ItemState? state) && state!.CapacityCosts.Single().Units == units,
+                    "an edit did not report its item as the edit left it");
                 if (state!.CapacityCosts.Single().Units <= 30) edit.TransferUnique(item, chest, pack);
             }
 
