@@ -554,7 +554,9 @@ fn first_surface(pixel: vec2<u32>) -> First {
     // about there, when it holds the part, says exactly where it is and the
     // plane it lies in.
     let slack = 2e-3 + 2e-3 * distance;
-    let camera = params.camera.xyz + ray_drawn_at(seen) - seen;
+    // The shift alone first: far from the origin the camera would lose digits
+    // to a sum that is taken back.
+    let camera = params.camera.xyz + (ray_drawn_at(seen) - seen);
     let start = camera + direction * max(distance - slack, 0.0);
     var vertex: Vertex;
     vertex.view = -direction;
