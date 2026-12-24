@@ -52,6 +52,9 @@ the product passes on is in these files:
   way out, what ways cost where it is bad, being thrown, swimming.
 - `Flames.cs`, `Effects.cs`, `Sky.cs`: flames, sparks and firelight, the flash and
   dust of a blast, spray, smoke that has left the place, rain, wetness and clouds.
+- `Sounds.cs`: which voxels sound as what, and then `engine.Impacts` makes the sound of
+  all that falls and breaks. The bang, the fire and the rain are clips of its own
+  (`generate-sounds.py` computes them).
 
 `Clock.cs` times those parts of the update.
 
@@ -61,5 +64,6 @@ Live-debug commands: `quarter.show <true|false>`, `quarter.reset`,
 `quarter.lamp`, `quarter.fuse`, `quarter.torch <x> <y> <z> <watts>`,
 `quarter.blast <kg> <x> <y> <z>`, `quarter.sluice <true|false>`,
 `quarter.door <name> <true|false>`, `quarter.lightning <x> <z>`,
-`quarter.alarm <true|false>`, `quarter.without <parts>` to see what one costs, and the read-only `quarter.inspect`,
-`quarter.parts`, `quarter.people <n>`, `quarter.ways` and `quarter.count`.
+`quarter.alarm <true|false>`, `quarter.without <parts>` to see what one costs, and the
+read-only `quarter.inspect`, `quarter.parts`, `quarter.people <n>`, `quarter.ways` and
+`quarter.count`.
