@@ -34,6 +34,9 @@ pub struct CharacterMotion {
     pub support_local_anchor: Vec3,
     pub support_previous_translation: Vec3,
     pub support_previous_rotation: Quat,
+    /// How fast the place it stands on moves. In the air, what it still has of
+    /// that from the support it left: a part of `external_velocity`, until it
+    /// lands.
     pub support_point_velocity: Vec3,
     pub fall_origin_y: f32,
     pub peak_y: f32,

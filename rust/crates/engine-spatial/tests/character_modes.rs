@@ -209,18 +209,16 @@ fn modes_validate_their_environment_and_steps_go_on_past_all_but_a_value_that_is
             mode: CharacterMovementMode::Climbing,
             minimum: Vec3::ZERO,
             maximum: Vec3::new(1.0, 4.0, 0.0),
-            climb_reach: 1.0,
+            climb_reach: 0.0,
             ..Default::default()
         },
         CharacterMovementRequest {
             speed: -1.0,
             ..water()
         },
-        // An inverted rail holds its top.
+        // A rail of no length holds where it is.
         CharacterMovementRequest {
             mode: CharacterMovementMode::Climbing,
-            minimum: Vec3::new(0.0, 4.0, 0.0),
-            maximum: Vec3::ZERO,
             climb_reach: 1.0,
             ..Default::default()
         },

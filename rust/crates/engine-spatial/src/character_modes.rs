@@ -1,6 +1,7 @@
 //! Environment-selected movement using the ordinary character collision sweep.
-use crate::CharacterControllerError;
+use crate::{CharacterControllerError, EntityTransform};
 use core_math::Vec3;
+use svc_collision::DynamicsBodyId;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CharacterMovementMode {
@@ -20,9 +21,13 @@ pub struct CharacterMovementRequest {
     pub speed: f32,
     pub acceleration: f32,
     pub drag: f32,
-    /// Water AABB for swimming; bottom/top endpoints of a vertical climb rail.
+    /// Water AABB for swimming; the ends of a straight climb rail, which the
+    /// character's center follows. The rail may stand, lean or lie level.
     pub minimum: Vec3,
     pub maximum: Vec3,
+    /// The Dynamics body a climb rail is part of, with its ends in that body's
+    /// frame. The body carries the climber and feels its weight.
+    pub rail_body: Option<DynamicsBodyId>,
     /// Gravity fraction in water; buoyancy acceleration is gravity * buoyancy * immersion.
     pub gravity_scale: f32,
     pub buoyancy: f32,
@@ -43,9 +48,8 @@ impl CharacterMovementRequest {
     /// Admits a trusted movement request. It refuses only a value that is
     /// not finite. Otherwise it returns `Some("movement")` when the request
     /// breaks another documented rule, which the step goes on past: a
-    /// negative speed, acceleration or drag counts as zero, a climb rail
-    /// whose bottom is above its top holds its top, and the rest is used as
-    /// given.
+    /// negative speed, acceleration or drag counts as zero, and the rest is
+    /// used as given.
     pub fn admit(self) -> Result<Option<&'static str>, CharacterControllerError> {
         if self.mode == CharacterMovementMode::Walking {
             return Ok(None);
@@ -106,13 +110,33 @@ impl CharacterMovementRequest {
                         || self.minimum.z >= self.maximum.z
                 }
                 CharacterMovementMode::Climbing => {
-                    self.minimum.y >= self.maximum.y
-                        || self.minimum.x != self.maximum.x
-                        || self.minimum.z != self.maximum.z
-                        || self.climb_reach <= 0.0
+                    self.minimum == self.maximum || self.climb_reach <= 0.0
                 }
                 _ => false,
             }
+    }
+
+    /// The same with its rail where the body it is part of now stands.
+    pub(crate) fn on(self, body: EntityTransform) -> Self {
+        Self {
+            minimum: body.transform_point(self.minimum),
+            maximum: body.transform_point(self.maximum),
+            ..self
+        }
+    }
+
+    /// The way along the rail, its length, and how far along it is nearest to a
+    /// center, which past an end is outside of the length.
+    fn rail(self, center: Vec3) -> (Vec3, f32, f32) {
+        let whole = self.maximum - self.minimum;
+        let length = whole.length();
+        // A rail of no length is a place to hold on to.
+        let way = if length > 0.0 {
+            whole * (1.0 / length)
+        } else {
+            Vec3::ZERO
+        };
+        (way, length, (center - self.minimum).dot(way))
     }
 
     pub fn observe(self, center: Vec3, height: f32) -> CharacterMovementFact {
@@ -136,14 +160,15 @@ impl CharacterMovementRequest {
                 }
             }
             CharacterMovementMode::Climbing => {
-                let offset = Vec3::new(center.x - self.minimum.x, 0.0, center.z - self.minimum.z);
-                fact.climb_attached = offset.length() <= self.climb_reach
-                    && center.y >= self.minimum.y
-                    && center.y <= self.maximum.y;
+                /// How near to its end a rail is climbed, in metres.
+                const AT_END: f32 = 1.0e-3;
+                let (way, length, along) = self.rail(center);
+                let nearest = self.minimum + way * along.clamp(0.0, length);
+                fact.climb_attached = (center - nearest).length() <= self.climb_reach;
                 if fact.climb_attached {
                     fact.mode = self.mode;
-                    fact.climb_at_bottom = center.y <= self.minimum.y + 1.0e-4;
-                    fact.climb_at_top = center.y >= self.maximum.y - 1.0e-4;
+                    fact.climb_at_bottom = along <= AT_END;
+                    fact.climb_at_top = along >= length - AT_END;
                 }
             }
             CharacterMovementMode::Flying => fact.mode = self.mode,
@@ -167,13 +192,11 @@ impl CharacterMovementRequest {
         let drag = self.drag.max(0.0);
         if fact.mode == CharacterMovementMode::Climbing {
             // Approach the rail through the collision sweep, never teleport to it.
-            let offset = Vec3::new(self.minimum.x - center.x, 0.0, self.minimum.z - center.z);
-            let planar = limit(offset * (1.0 / dt), speed);
-            // Max then min, not `clamp`: an inverted rail holds its top.
-            let target_y = (center.y + self.vertical_intent * speed * dt)
-                .max(self.minimum.y)
-                .min(self.maximum.y);
-            return Vec3::new(planar.x, (target_y - center.y) / dt, planar.z);
+            let (way, length, along) = self.rail(center);
+            let aside = self.minimum + way * along - center;
+            let next = (along + self.vertical_intent * speed * dt).clamp(0.0, length);
+            let climbs = ((next - along) / dt).clamp(-speed, speed);
+            return limit(aside * (1.0 / dt), speed) + way * climbs;
         }
         let direction = limit(
             Vec3::new(planar_direction.x, self.vertical_intent, planar_direction.z),

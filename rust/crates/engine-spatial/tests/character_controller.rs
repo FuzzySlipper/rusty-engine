@@ -5,9 +5,9 @@ use engine_spatial::{
     character_edge_is_traversable, character_jump_outcome, character_jump_plan, CharacterBlockKind,
     CharacterContactKind, CharacterControllerCommand, CharacterControllerConfig,
     CharacterControllerError, CharacterControllerService, CharacterJumpOutcome,
-    CharacterMeshInstance, CharacterStance, CharacterSupporter, Quat, StaticMeshAssetId,
-    StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform,
-    VoxelCollisionScene, VoxelEdit, VoxelEditService,
+    CharacterMeshInstance, CharacterMotion, CharacterStance, CharacterSupporter, Quat,
+    StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId,
+    StaticMeshTransform, VoxelCollisionScene, VoxelEdit, VoxelEditService,
 };
 
 #[path = "support/walker.rs"]
@@ -595,6 +595,88 @@ fn moving_platform_support_is_retained_and_carries_next_step() {
     assert!(!platform.departed);
     assert!((platform.carried_displacement.x - 0.2).abs() < 1.0e-5);
     assert!(second.displacement.x > 0.19);
+}
+
+/// Jumps straight up from a raft that goes 6 m/s along x, over still ground.
+/// Returns how far along the raft it went, and its motion, a second after it
+/// lands.
+fn jumps_from_a_raft(half_length: f64, impulse: Vec3) -> (f32, CharacterMotion) {
+    const SPEED: f32 = 6.0;
+    let floor = (-4..40).flat_map(|x| (-3..3).map(move |z| [x, 0, z]));
+    let scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, floor).unwrap();
+    let raft = EntityId::new(2);
+    let mut walker = Walker::at(Vec3::new(0.0, 2.42, 0.0)).with_entity(raft, Vec3::ZERO);
+    let config = CharacterControllerConfig::default();
+    let mut service = CharacterControllerService::default();
+    let (mut landed, mut start) = (0, 0.0);
+    for sequence in 1..600 {
+        walker.translate(raft, Vec3::new(SPEED / 60.0, 0.0, 0.0));
+        let at = walker.pose(raft).translation;
+        let obstacle = engine_spatial::CharacterObstacle {
+            id: raft.raw(),
+            center: WorldPos::new(f64::from(at.x), 1.25, 0.0),
+            half_extents: WorldVec::new(half_length, 0.25, 1.0),
+            linear_velocity: WorldVec::new(f64::from(SPEED), 0.0, 0.0),
+            angular_velocity: WorldVec::ZERO,
+        };
+        let command = CharacterControllerCommand {
+            jump_pressed: sequence == 30,
+            external_impulse: if sequence == 35 { impulse } else { Vec3::ZERO },
+            ..command(sequence, Vec2::ZERO)
+        };
+        let receipt = walker
+            .step_among(&mut service, &scene, &config, command, &[obstacle], &[])
+            .unwrap();
+        if sequence == 29 {
+            start = walker.position.x - at.x;
+        }
+        landed += u32::from(sequence > 40 && receipt.motion_after.grounded);
+        if landed == 60 {
+            return (walker.position.x - at.x - start, walker.motion);
+        }
+    }
+    panic!("it never landed: {:?}", walker.motion);
+}
+
+#[test]
+fn a_jump_on_a_moving_raft_lands_where_it_left_and_stays() {
+    let (at, motion) = jumps_from_a_raft(3.0, Vec3::ZERO);
+    assert_eq!(motion.support_entity, Some(EntityId::new(2)));
+    assert!(at.abs() < 0.05, "it went {at:.2} m along the raft");
+    assert_eq!(motion.external_velocity, Vec3::ZERO);
+}
+
+#[test]
+fn a_raft_s_speed_ends_on_still_ground_by_the_ground_s_friction() {
+    let scene = VoxelCollisionScene::from_solid_voxels(
+        1.0,
+        8,
+        (-4..40).flat_map(|x| (-3..3).map(move |z| [x, 0, z])),
+    )
+    .unwrap();
+    let mut walker = Walker::at(Vec3::new(0.0, 2.5, 0.0));
+    // As it is in the air after it left the raft.
+    walker.motion.grounded = false;
+    walker.motion.external_velocity = Vec3::new(6.0, 0.0, 0.0);
+    walker.motion.support_point_velocity = Vec3::new(6.0, 0.0, 0.0);
+    let config = CharacterControllerConfig::default();
+    let mut service = CharacterControllerService::default();
+    for sequence in 1..=120 {
+        walker
+            .step(&mut service, &scene, &config, command(sequence, Vec2::ZERO))
+            .unwrap();
+    }
+    assert!(walker.motion.grounded);
+    assert!(walker.position.x > 1.0, "{:?}", walker.position);
+    assert_eq!(walker.motion.external_velocity, Vec3::ZERO);
+    assert!(walker.motion.controlled_velocity.length() < 0.01);
+}
+
+#[test]
+fn a_knock_outlives_a_landing_and_the_raft_s_speed_does_not() {
+    let (at, motion) = jumps_from_a_raft(12.0, Vec3::new(2.0, 0.0, 0.0));
+    assert!(at > 2.0, "it went {at:.2} m along the raft");
+    assert!((motion.external_velocity.x - 2.0).abs() < 1.0e-3);
 }
 
 #[test]

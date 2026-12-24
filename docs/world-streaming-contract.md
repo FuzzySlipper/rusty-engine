@@ -19,13 +19,22 @@ products publish the returned transform and motion through their ordinary state.
   `gravity * (buoyancy * immersion - gravityScale)` and water drag is exponential.
   Outside the volume, ordinary walking/airborne behavior resumes. Water geometry
   is environmental input, not solid voxel occupancy or a fluid simulation.
-- **Climbing:** supply a vertical rail's bottom/top **character-center** positions,
-  `ClimbReach`, speed and vertical intent. Within reach and the height interval,
-  the Engine approaches the rail through collision sweeps, disables gravity and
-  clamps travel to its endpoints. A blocked rail cannot teleport the character
-  through a wall or ceiling. Selecting Walking releases it; moving out of the
-  attachment interval also returns to ordinary motion. Products choose eligible
-  ladders/surfaces and top/bottom dismount destinations.
+- **Climbing:** `CharacterMovementRequest.Climb` takes the two ends of a straight
+  rail, as positions of the **character's center**, the intent (1 towards the
+  second end, -1 back, 0 to hold on), the speed and the reach. The rail may
+  stand, lean or lie level, so a ladder and the way over the sill above it are
+  two rails, one after the other. Within reach of the rail, its ends included,
+  the Engine approaches it through collision sweeps, disables gravity and stops
+  at its ends. A blocked rail cannot teleport the character through a wall or
+  ceiling. Selecting Walking lets go, as does being moved out of reach. Products
+  choose eligible ladders/surfaces and where to step off.
+
+  Give the climb a `body` and the rail is part of that Dynamics body, its ends
+  in the body's frame: a ship's ladder, a rope down her side, the edge of a
+  raft. The body carries the climber however it moves and leans,
+  `BodyTouch.Reaction` is the climber's weight on it, and who lets go keeps its
+  speed. The character stays upright, so leave room between it and the rungs
+  for as far as the body leans.
 - **Flying:** speed, acceleration, drag and three-axis intent produce swept
   motion without gravity or floor snap. This supports collision-aware authoring
   and debug movement; eligibility and bindings remain product policy.

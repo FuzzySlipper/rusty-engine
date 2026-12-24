@@ -438,6 +438,7 @@ impl CharacterControllerCommand {
                 drag: 0.0,
                 minimum: Vec3::ZERO,
                 maximum: Vec3::ZERO,
+                rail_body: None,
                 gravity_scale: 0.0,
                 buoyancy: 0.0,
                 climb_reach: 0.0,
@@ -751,6 +752,8 @@ struct CharacterStepSolution {
     collision_query_stats: CharacterCollisionQueryStats,
     recovery_passes: u8,
     recovery_distance: f32,
+    /// Whether its support has moved it for all of the command.
+    carried: bool,
     perceived: CharacterRequestPerception,
 }
 
@@ -831,6 +834,7 @@ impl CharacterStepSolution {
             collision_query_stats: stats(self.collision_query_stats, next.collision_query_stats),
             recovery_passes: self.recovery_passes.saturating_add(next.recovery_passes),
             recovery_distance: self.recovery_distance + next.recovery_distance,
+            carried: next.carried,
             perceived: self.perceived,
         }
     }
@@ -1606,7 +1610,7 @@ impl CharacterControllerService {
             config,
             subject,
             first,
-            Some(command.step_seconds),
+            Carry::For(command.step_seconds),
             &environment,
         )?;
         // A jump press and an impulse happen once per command, so only the
@@ -1633,7 +1637,8 @@ impl CharacterControllerService {
                 position: solution.position_after,
                 motion: solution.motion_after,
             };
-            let next = self.solve_step(scene, config, subject, rest, None, &environment)?;
+            let carry = Carry::Over(solution.carried);
+            let next = self.solve_step(scene, config, subject, rest, carry, &environment)?;
             last_tether = next.tether;
             solution = solution.then(next, config);
         }
@@ -1649,16 +1654,14 @@ impl CharacterControllerService {
         Ok(solution)
     }
 
-    /// Solves one sub-step. `carry_seconds` is the whole command's length on
-    /// its first sub-step, which carries the character with a moving support
-    /// over that interval; later sub-steps see a support that has not moved.
+    /// Solves one sub-step.
     fn solve_step(
         &self,
         scene: &VoxelCollisionScene,
         config: &CharacterControllerConfig,
         subject: CharacterStepSubject,
         command: CharacterControllerCommand,
-        carry_seconds: Option<f32>,
+        carry: Carry,
         environment: &StepEnvironment<'_>,
     ) -> Result<CharacterStepSolution, CharacterControllerError> {
         let bodies = environment.bodies;
@@ -1677,8 +1680,14 @@ impl CharacterControllerService {
         let motion_before = subject.motion;
         let dt = command.step_seconds;
         let mut motion = motion_before;
-        if motion.collision_world_hash != 0 && motion.collision_world_hash != world_hash {
+        // The scene says where an entity's mesh is. It says nothing of a body.
+        let scene_changed =
+            motion.collision_world_hash != 0 && motion.collision_world_hash != world_hash;
+        if scene_changed && motion.support_entity.is_some() {
             clear_support(&mut motion);
+        }
+        if motion.grounded && supporter(&motion).is_none() {
+            motion.support_point_velocity = Vec3::ZERO;
         }
         motion.collision_world_hash = world_hash;
         motion.last_command_sequence = command.sequence;
@@ -1696,17 +1705,20 @@ impl CharacterControllerService {
         };
         let mut center = vec3_f64(position_before);
         let mut query_stats = CharacterCollisionQueryStats::default();
-        let mut platform = match carry_seconds {
-            Some(seconds) => apply_platform_carry(
-                &environment.surroundings,
-                &scene.projection,
-                &mut motion,
-                &mut center,
-                seconds,
-                config,
-                &mut query_stats,
-            )?,
-            None => None,
+        let (mut platform, carried) = match carry {
+            Carry::For(seconds) => {
+                let platform = apply_platform_carry(
+                    &environment.surroundings,
+                    &scene.projection,
+                    &mut motion,
+                    &mut center,
+                    seconds,
+                    config,
+                    &mut query_stats,
+                )?;
+                (platform, platform.is_some_and(|fact| !fact.departed))
+            }
+            Carry::Over(carried) => (None, carried),
         };
         let mut stance_blocked = false;
         let old_height = stance_height(config, motion.stance);
@@ -1736,8 +1748,11 @@ impl CharacterControllerService {
         let mut blocks = Vec::new();
         let mut start = Recovery {
             center,
-            seconds: carry_seconds.unwrap_or(dt).max(dt),
-            velocity: motion.controlled_velocity + motion.external_velocity,
+            seconds: match carry {
+                Carry::For(seconds) => seconds.max(dt),
+                Carry::Over(_) => dt,
+            },
+            velocity: motion.controlled_velocity + motion.external_velocity + rides(&motion),
         };
         let mut attempts = 0;
         loop {
@@ -1820,13 +1835,35 @@ impl CharacterControllerService {
             // or planar speed clamp on swing momentum.
             motion.external_velocity = motion.external_velocity + motion.controlled_velocity;
             motion.controlled_velocity = Vec3::ZERO;
+            // The rope has a say in all of it, so none of it is a support's.
+            if supporter(&motion).is_none() {
+                motion.support_point_velocity = Vec3::ZERO;
+            }
         }
         let input = normalized_intent(command.planar_intent);
         let wish_velocity = wish_velocity(input, command.heading_yaw_radians, &config.ground);
         let mut controlled = motion.controlled_velocity;
-        let movement = command.movement.observe(vec3_from_pos(center)?, height);
+        let rail = command.movement.rail_body.map(|body| {
+            let support = CharacterSupporter::Body(body);
+            (body, environment.surroundings.pose(support))
+        });
+        let request = match rail {
+            Some((_, Some(pose))) => command.movement.on(pose),
+            // There is nothing to hold on to where a body is gone.
+            Some((_, None)) => crate::CharacterMovementRequest::default(),
+            None => command.movement,
+        };
+        let movement = request.observe(vec3_from_pos(center)?, height);
         let free_mode = movement.mode != crate::CharacterMovementMode::Walking;
+        // The body whose rail it climbs.
+        let holds = rail
+            .filter(|_| movement.climb_attached)
+            .and_then(|(id, _)| bodies.iter().find(|body| body.id == id));
         if free_mode {
+            // Water, wings and a rail slow it down themselves.
+            let brought = brought(&motion);
+            motion.external_velocity = motion.external_velocity - brought;
+            controlled = controlled + brought;
             clear_support(&mut motion);
             motion.grounded = false;
             motion.jump_buffer_remaining = 0.0;
@@ -1841,7 +1878,7 @@ impl CharacterControllerService {
                     ..config.ground
                 },
             );
-            controlled = command.movement.velocity(
+            controlled = request.velocity(
                 movement,
                 vec3_from_pos(center)?,
                 controlled,
@@ -1860,9 +1897,8 @@ impl CharacterControllerService {
             let jump_requested = motion.jump_buffer_remaining > 0.0
                 || (config.jump.held_input_retriggers && command.jump_held);
             if jump_available && jump_requested && motion.landing_lockout_remaining <= 0.0 {
-                if config.platform.inherit_departure_velocity && supporter(&motion).is_some() {
-                    motion.external_velocity = motion.external_velocity
-                        + motion.support_point_velocity * config.platform.departure_velocity_factor;
+                if supporter(&motion).is_some() {
+                    leave_support(&mut motion, config);
                     if let Some(fact) = &mut platform {
                         fact.departed = true;
                     }
@@ -1871,7 +1907,6 @@ impl CharacterControllerService {
                 motion.jump_buffer_remaining = 0.0;
                 motion.coyote_remaining = 0.0;
                 motion.grounded = false;
-                clear_support(&mut motion);
             } else if !motion.grounded || controlled.y > 0.0 {
                 // Written as max then min, not `clamp`: a fall speed whose
                 // negation is above the rise speed limits to the rise speed
@@ -1887,6 +1922,9 @@ impl CharacterControllerService {
             + command.external_impulse * config.external_motion.impulse_scale;
         if command.external_velocity != Vec3::ZERO {
             motion.external_velocity = command.external_velocity;
+            if supporter(&motion).is_none() {
+                motion.support_point_velocity = Vec3::ZERO;
+            }
         }
         let external_speed = motion.external_velocity.length();
         if external_speed > 0.0 {
@@ -1894,13 +1932,23 @@ impl CharacterControllerService {
                 - config.external_motion.external_decay_per_second * dt)
                 .max(0.0)
                 .min(config.external_motion.maximum_external_speed);
-            motion.external_velocity = motion.external_velocity * (next_speed / external_speed);
+            let kept = next_speed / external_speed;
+            motion.external_velocity = motion.external_velocity * kept;
+            if supporter(&motion).is_none() {
+                motion.support_point_velocity = motion.support_point_velocity * kept;
+            }
         }
         let total_velocity = tether.constrain_velocity(
             vec3_from_pos(center)?,
             controlled + motion.external_velocity,
         );
-        let mut requested = total_velocity * dt;
+        // Its support moved it for all of this command already.
+        let moved = if carried {
+            brought(&motion)
+        } else {
+            Vec3::ZERO
+        };
+        let mut requested = (total_velocity - moved) * dt;
         if motion.grounded && requested.y < 0.0 {
             requested.y = 0.0;
         }
@@ -1912,6 +1960,10 @@ impl CharacterControllerService {
             });
         }
         let was_grounded = motion.grounded;
+        let (aboard, rides) = match holds {
+            Some(body) => (Some(body.id), vec3_from_world(body.velocity_at(center))?),
+            None => (motion.support_body, moved + rides(&motion)),
+        };
         let solve = move_and_slide(MoveSolveInput {
             surfaces,
             bodies,
@@ -1921,6 +1973,8 @@ impl CharacterControllerService {
             capsule: &capsule,
             requested,
             velocity: total_velocity,
+            rides,
+            aboard,
             may_step: motion.grounded,
             config,
             query_stats: &mut query_stats,
@@ -2111,14 +2165,41 @@ impl CharacterControllerService {
             }
             touches.stand(body, ground.point, ground.normal, controlled, dt);
         }
-        update_platform_support(
-            &environment.surroundings,
-            bodies,
-            &mut motion,
-            &ground,
-            &mut platform,
-            config,
-        )?;
+        let in_the_air = brought(&motion);
+        if let Some(body) = holds {
+            let hand = vec3_from_pos(center)?;
+            touches.stand(body, hand, Vec3::new(0.0, 1.0, 0.0), controlled, dt);
+            let velocity = vec3_from_world(body.velocity_at(center))?;
+            let (_, pose) = rail.expect("a rail's body holds it");
+            let pose = pose.expect("a rail's body is somewhere");
+            motion.held_by(CharacterSupporter::Body(body.id), pose, hand, velocity);
+        } else {
+            update_platform_support(
+                &environment.surroundings,
+                bodies,
+                &mut motion,
+                &ground,
+                &mut platform,
+                config,
+            )?;
+        }
+        if motion.grounded {
+            // What it brings from the support it left is over: what it has of
+            // that over the ground it came to is its own, for the ground's
+            // friction. A knock goes on by its own decay.
+            let (brought, under) = match supporter(&motion) {
+                Some(_) => (in_the_air, motion.support_point_velocity),
+                None => (brought(&motion), Vec3::ZERO),
+            };
+            if brought != Vec3::ZERO {
+                motion.external_velocity = motion.external_velocity - brought;
+                controlled.x += brought.x - under.x;
+                controlled.z += brought.z - under.z;
+            }
+            if supporter(&motion).is_none() {
+                motion.support_point_velocity = Vec3::ZERO;
+            }
+        }
         let accepted_velocity = tether.finish(
             vec3_from_pos(center)?,
             controlled + motion.external_velocity,
@@ -2145,7 +2226,7 @@ impl CharacterControllerService {
         }
         let position_after = vec3_from_pos(center)?;
         Ok(CharacterStepSolution {
-            movement: command.movement.observe(position_after, height),
+            movement: request.observe(position_after, height),
             tether: tether.fact,
             position_before,
             position_after,
@@ -2168,6 +2249,7 @@ impl CharacterControllerService {
             collision_query_stats: query_stats,
             recovery_passes,
             recovery_distance,
+            carried,
             perceived: CharacterRequestPerception::default(),
         })
     }
@@ -2216,6 +2298,17 @@ impl CharacterControllerService {
     }
 }
 
+/// What a moving support does for one sub-step.
+#[derive(Clone, Copy)]
+enum Carry {
+    /// It carries the character for the whole command, in seconds, on the
+    /// command's first sub-step.
+    For(f32),
+    /// The later sub-steps see a support that has not moved: whether it carried
+    /// the character.
+    Over(bool),
+}
+
 /// The world one command's sub-steps all read.
 struct StepEnvironment<'a> {
     /// The colliders of Dynamics bodies anywhere near.
@@ -2234,6 +2327,11 @@ struct MoveSolveInput<'a, F> {
     capsule: &'a F,
     requested: Vec3,
     velocity: Vec3,
+    /// What its support adds to that, seen from the world.
+    rides: Vec3,
+    /// The body that holds it up. What it does to that from there, its feet or
+    /// hands undo.
+    aboard: Option<DynamicsBodyId>,
     may_step: bool,
     config: &'a CharacterControllerConfig,
     query_stats: &'a mut CharacterCollisionQueryStats,
@@ -2263,6 +2361,8 @@ where
         capsule,
         requested,
         mut velocity,
+        rides,
+        aboard,
         may_step,
         config,
         query_stats,
@@ -2383,6 +2483,7 @@ where
             // Walking up a body's slope turns it aside each step anew: that is
             // no blow.
             let walks = may_step && kind == CharacterContactKind::Ground;
+            let walks = walks || aboard == Some(body.id);
             touches.note(
                 body,
                 CharacterBodyTouchKind::Met,
@@ -2391,7 +2492,7 @@ where
                 if walks {
                     vec3_from_world(body.velocity_at(hit.point))?
                 } else {
-                    moving
+                    moving + rides
                 },
                 0.0,
             );
@@ -3231,17 +3332,13 @@ fn apply_platform_carry(
         return Ok(None);
     };
     let Some(current) = surroundings.pose(support) else {
-        if config.platform.inherit_departure_velocity {
-            motion.external_velocity = motion.external_velocity
-                + motion.support_point_velocity * config.platform.departure_velocity_factor;
-        }
         let fact = CharacterPlatformFact {
             support,
             carried_displacement: Vec3::ZERO,
             point_velocity: motion.support_point_velocity,
             departed: true,
         };
-        clear_support(motion);
+        leave_support(motion, config);
         return Ok(Some(fact));
     };
     let previous = EntityTransform {
@@ -3305,21 +3402,15 @@ fn update_platform_support(
         _ => None,
     });
     if let Some((support, point)) = next {
-        let (entity, body) = match support {
-            CharacterSupporter::Entity(entity) => (Some(entity), None),
-            CharacterSupporter::Body(body) => (None, Some(body)),
+        let entity = match support {
+            CharacterSupporter::Entity(entity) => Some(entity),
+            CharacterSupporter::Body(_) => None,
         };
         let transform = match (surroundings.pose(support), entity) {
             (Some(transform), _) => transform,
             (None, Some(entity)) => return Err(CharacterControllerError::UnknownEntity { entity }),
             (None, None) => return Ok(()),
         };
-        motion.support_entity = entity;
-        motion.support_body = body;
-        motion.support_local_anchor =
-            inverse_rotate(transform.rotation, point - transform.translation);
-        motion.support_previous_translation = transform.translation;
-        motion.support_previous_rotation = transform.rotation;
         let linear = surroundings
             .obstacles
             .iter()
@@ -3342,7 +3433,7 @@ fn update_platform_support(
                 vec3_from_world(body.velocity_at(vec3_f64(point))).ok()
             })
             .unwrap_or(Vec3::ZERO);
-        motion.support_point_velocity = linear;
+        motion.held_by(support, transform, point, linear);
         motion.coyote_remaining = motion
             .coyote_remaining
             .max(config.platform.support_loss_grace_seconds);
@@ -3358,10 +3449,6 @@ fn update_platform_support(
         if config.platform.support_loss_grace_seconds > 0.0 && motion.coyote_remaining > 0.0 {
             return Ok(());
         }
-        if config.platform.inherit_departure_velocity {
-            motion.external_velocity = motion.external_velocity
-                + motion.support_point_velocity * config.platform.departure_velocity_factor;
-        }
         *platform = Some(CharacterPlatformFact {
             support,
             carried_displacement: platform
@@ -3370,7 +3457,7 @@ fn update_platform_support(
             point_velocity: motion.support_point_velocity,
             departed: true,
         });
-        clear_support(motion);
+        leave_support(motion, config);
     }
     Ok(())
 }
@@ -3379,6 +3466,57 @@ fn inverse_rotate(rotation: Quat, vector: Vec3) -> Vec3 {
     let inverse_axis = Vec3::new(-rotation.x, -rotation.y, -rotation.z);
     let twice_cross = inverse_axis.cross(vector) * 2.0;
     vector + twice_cross * rotation.w + inverse_axis.cross(twice_cross)
+}
+
+impl CharacterMotion {
+    /// It moves with what holds it there, from here on.
+    fn held_by(
+        &mut self,
+        support: CharacterSupporter,
+        pose: EntityTransform,
+        point: Vec3,
+        velocity: Vec3,
+    ) {
+        (self.support_entity, self.support_body) = match support {
+            CharacterSupporter::Entity(entity) => (Some(entity), None),
+            CharacterSupporter::Body(body) => (None, Some(body)),
+        };
+        self.support_local_anchor = inverse_rotate(pose.rotation, point - pose.translation);
+        self.support_previous_translation = pose.translation;
+        self.support_previous_rotation = pose.rotation;
+        self.support_point_velocity = velocity;
+    }
+}
+
+/// The character goes on with the speed of the support it leaves, until it lands.
+fn leave_support(motion: &mut CharacterMotion, config: &CharacterControllerConfig) {
+    let speed = if config.platform.inherit_departure_velocity {
+        motion.support_point_velocity * config.platform.departure_velocity_factor
+    } else {
+        Vec3::ZERO
+    };
+    clear_support(motion);
+    motion.external_velocity = motion.external_velocity + speed;
+    motion.support_point_velocity = speed;
+}
+
+/// What of its external velocity a character has from the support it left: no
+/// more than there is, as its caller may have stopped it.
+fn brought(motion: &CharacterMotion) -> Vec3 {
+    let speed = motion.support_point_velocity;
+    if supporter(motion).is_some() || speed == Vec3::ZERO {
+        return Vec3::ZERO;
+    }
+    let left = motion.external_velocity.dot(speed) / speed.length_squared();
+    speed * left.clamp(0.0, 1.0)
+}
+
+/// What its support adds to the character's own velocity.
+fn rides(motion: &CharacterMotion) -> Vec3 {
+    match supporter(motion) {
+        Some(_) => motion.support_point_velocity,
+        None => Vec3::ZERO,
+    }
 }
 
 fn clear_support(motion: &mut CharacterMotion) {

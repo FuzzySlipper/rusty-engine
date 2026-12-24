@@ -208,14 +208,16 @@ impl RuntimeSpatialBridge {
                 "character continuation capture had no admitted controller configuration",
             )
         })?;
+        let mut motion = native_character_motion(receipt.motion_after);
+        if motion.support_body.value != 0 {
+            motion.support_body = NativeDynamicsBodyReference::default();
+            motion.support_point_velocity = NativeVec3::default();
+        }
         Ok(NativeCharacterContinuationCheckpoint {
             source_session_identity: request.session.value,
             source_generation: receipt.generation,
             config,
-            motion: NativeCharacterMotion {
-                support_body: NativeDynamicsBodyReference::default(),
-                ..native_character_motion(receipt.motion_after)
-            },
+            motion,
         })
     }
 
@@ -704,6 +706,8 @@ fn character_command(value: NativeCharacterControllerCommand) -> CharacterContro
             gravity_scale: value.movement.gravity_scale,
             buoyancy: value.movement.buoyancy,
             climb_reach: value.movement.climb_reach,
+            rail_body: (value.movement.rail_body.value != 0)
+                .then_some(DynamicsBodyId(value.movement.rail_body.value)),
         },
         tether: None,
         planar_intent: Vec2::new(value.planar_intent.x, value.planar_intent.y),

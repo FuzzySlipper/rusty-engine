@@ -1864,11 +1864,15 @@ pub struct NativeCharacterMovementRequest {
     pub speed: f32,
     pub acceleration: f32,
     pub drag: f32,
+    /// The water's box, or the ends of a climb rail for the character's center.
     pub minimum: NativeVec3,
     pub maximum: NativeVec3,
     pub gravity_scale: f32,
     pub buoyancy: f32,
     pub climb_reach: f32,
+    /// The Dynamics body a climb rail is part of, zero for none: its ends are
+    /// then in the body's frame.
+    pub rail_body: NativeDynamicsBodyReference,
 }
 
 #[repr(C)]
