@@ -132,7 +132,9 @@ pub(crate) struct MeshField {
 pub(crate) struct GpuMesh {
     pub vertices: BufferRange,
     pub indices: BufferRange,
-    /// Where it lies in the device's mesh arena (`arena.rs`), if it does.
+    /// Where it lies in the device's mesh arena (`arena.rs`), to be drawn
+    /// from there with others: None for one that draws by itself, as a
+    /// deformed mesh does, whose parts change shape in place.
     pub place: Option<crate::arena::Place>,
     pub topology: Topology,
     /// (material slot, first index, index count)

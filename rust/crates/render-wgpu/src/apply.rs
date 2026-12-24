@@ -722,6 +722,9 @@ impl Renderer {
                     );
                 let previous = self.tables.payload_meshes.remove(handle);
                 if deformed {
+                    // The parts take its next shape in place, in lists that
+                    // hold where a shared mesh lies: it draws by itself.
+                    mesh.place = None;
                     let drawn = previous.as_ref().map(|row| &*row.mesh);
                     self.deformed_history(*handle, &mut mesh, drawn);
                 }
@@ -4253,7 +4256,9 @@ impl Renderer {
             return false;
         };
         let (mesh, parts) = (&row.mesh, &mut tables.parts);
-        let alike = mesh.cpu.positions.len() == drawn.cpu.positions.len()
+        // The lists hold where a shared mesh lies.
+        let alike = drawn.place.is_none()
+            && mesh.cpu.positions.len() == drawn.cpu.positions.len()
             && mesh.groups == drawn.groups
             && mesh.features() == drawn.features()
             && mesh.texture_space == drawn.texture_space
