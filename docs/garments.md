@@ -84,4 +84,5 @@ Cloth is kept off the triangle of the body nearest it, looked up once a frame,
 or twice in one longer than 20 ms. Where a leg has come out of a skirt, so that
 the whole leg is between the cloth and its pose, the cloth goes back through it.
 
-The demo's skirt and cloak, 3,968 vertices, take 5.1 ms on a Radeon 8060S.
+The demo's skirt and cloak, 3,968 vertices, take 8 to 9 ms on an RTX 3080 and
+5.1 ms on a Radeon 8060S.

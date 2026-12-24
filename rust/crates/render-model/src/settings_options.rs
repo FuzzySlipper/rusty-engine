@@ -274,7 +274,7 @@ const SCREEN_REFLECTIONS_COST: &str = "At 1920×1080 with 4× multisampling on a
 const SPECULAR_ANTIALIASING_COST: &str = "At 1920×1080 with 4× multisampling on an RX 9070 XT (measured beside another game's GPU load), a rippled glossy sheet filling half the view adds about 0.01 ms to the world pass (0.300 to 0.311 ms). Nothing with it off.";
 
 /// Measured on the garment fixture (`fixtures/csharp-garments`).
-const GARMENT_SOLVING_COST: &str = "5.1 ms on a Radeon 8060S for a skirt of 2,300 points and a cloak of 1,600, whatever the resolution. Nothing where no character near you has clothes made for it.";
+const GARMENT_SOLVING_COST: &str = "8 to 9 ms on an RTX 3080 and 5.1 ms on a Radeon 8060S for a skirt of 2,300 points and a cloak of 1,600, whatever the resolution. Nothing where no character near you has clothes made for it.";
 
 pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
     RendererSettingOption {
