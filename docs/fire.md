@@ -116,13 +116,15 @@ The demo on a Ryzen AI Max+ 395 and its Radeon 8060S, at 1920 by 1080:
 | | On fire | A step | Load | GPU, whole frame |
 | --- | --- | --- | --- | --- |
 | The house, 12.5 cm voxels, at rest | nothing | 0 | 0 | 1.3 ms |
-| a bookcase burns | 200 voxels | 1.8 ms | 2 % | 2.0 ms |
-| both floors burn | 2,000 voxels | 4.2 ms | 4 % | 1.9 ms |
-| the floor has come down | 1,200 voxels | 4.1 ms | 4 % | 2.4 ms |
+| a bookcase burns | 200 voxels | 1.6 ms | 2 % | 2.1 ms |
+| both floors burn | 2,000 voxels | 4.3 ms | 4 % | 1.7 ms |
+| the floor has come down | 1,200 voxels | 4.0 ms | 4 % | 2.3 ms |
 | The field, half-metre columns, at rest | nothing | 0 | 0 | 5.6 ms |
-| a patch | 140 columns | 2.4 ms | 2 % | 7.2 ms |
-| a wide front | 1,000 columns | 5.8 ms | 6 % | 8.4 ms |
-| a front all round and the trees | 10,100 cells | 26 ms | 26 % | 11.6 ms |
+| a patch | 140 columns | 2.1 ms | 2 % | 7.0 ms |
+| a wide front | 1,000 columns | 6.1 ms | 6 % | 7.9 ms |
+| a front all round and the trees | 10,100 cells | 25 ms | 25 % | 10.8 ms |
 
 The frame's part is the demo's own look: its particles, lamps and fog, and the
-ground that is drawn again where it burnt.
+ground that is drawn again where it burnt. Give flames few bursts of many sprites,
+a patch of the fire each: every living burst costs the renderer's thread time at
+each step, and thousands of single sprites took a wide front to 20 frames a second.
