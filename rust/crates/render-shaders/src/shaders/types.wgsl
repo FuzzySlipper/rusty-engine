@@ -482,6 +482,7 @@ const NO_MOTION_AT_LEAST: f32 = 4096.0;
 // `overlays.wgsl` write `REACTIVE_OVERLAY` themselves).
 const REACTIVE_WATER: f32 = 0.5;
 const REACTIVE_JITTERED: f32 = 0.5;
+const REACTIVE_DROP: f32 = 0.5;
 const REACTIVE_OVERLAY: f32 = 1.0;
 
 // What the offline reference's surface targets say of a pixel, in the base

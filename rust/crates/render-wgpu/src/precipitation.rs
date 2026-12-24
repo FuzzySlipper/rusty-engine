@@ -228,14 +228,15 @@ impl Precipitation {
                     "fs_drop"
                 }),
                 compilation_options: Default::default(),
-                // A drop's motion covers where it is at least half opaque.
+                // A drop's motion covers where it is at least half opaque,
+                // and every drop marks the reactive mask.
                 targets: &format.targets(
                     wgpu::ColorTargetState {
                         format: format.format,
                         blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     },
-                    MotionWrite::Blend,
+                    MotionWrite::BlendMarked,
                 ),
             }),
             multiview_mask: None,

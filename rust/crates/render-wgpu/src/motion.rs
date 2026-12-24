@@ -43,7 +43,10 @@
 //!   surface's detail moves as its motion says. A water surface writes its
 //!   own motion over the bed's wherever it draws, however clear, and
 //!   `REACTIVE_WATER` there, since its ripples, foam and reflections move
-//!   without it. Labels and overlay lines draw unjittered at render
+//!   without it. A falling drop marks `REACTIVE_DROP` however faint it is
+//!   (`MotionWrite::BlendMarked`): it stands in a pixel for a frame, and
+//!   the history's many frames would all but hide it. Labels and overlay
+//!   lines draw unjittered at render
 //!   resolution into the picture, over what lies under them: they keep its
 //!   motion and raise the mask by their opacity to `REACTIVE_OVERLAY`
 //!   (`MotionWrite::Reactive`), labels in their own pass while the target
@@ -143,6 +146,9 @@ pub(crate) enum MotionWrite {
     /// Its own motion over what lies under it where the fragment is at
     /// least half opaque (the shader's motion alpha is 0 or 1).
     Blend,
+    /// As `Blend`, and it marks the reactive mask wherever it draws, however
+    /// faint (`rusty::motion::marked_motion_output`): falling drops.
+    BlendMarked,
     /// The reactive mask alone, blended over what lies under it by the
     /// fragment's alpha, which keeps its motion: labels and overlay lines.
     Reactive,
@@ -150,20 +156,25 @@ pub(crate) enum MotionWrite {
 
 impl MotionWrite {
     pub fn target_state(self) -> wgpu::ColorTargetState {
-        let blend = wgpu::BlendComponent {
+        let alpha = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::SrcAlpha,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
+        let color = match self {
+            Self::BlendMarked => wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                ..alpha
+            },
+            _ => alpha,
+        };
         wgpu::ColorTargetState {
             format: MOTION_FORMAT,
-            blend: matches!(self, Self::Blend | Self::Reactive).then_some(wgpu::BlendState {
-                color: blend,
-                alpha: blend,
-            }),
+            blend: matches!(self, Self::Blend | Self::BlendMarked | Self::Reactive)
+                .then_some(wgpu::BlendState { color, alpha }),
             write_mask: match self {
                 Self::None => wgpu::ColorWrites::empty(),
-                Self::Cover | Self::Blend => wgpu::ColorWrites::ALL,
+                Self::Cover | Self::Blend | Self::BlendMarked => wgpu::ColorWrites::ALL,
                 Self::Reactive => wgpu::ColorWrites::BLUE,
             },
         }

@@ -123,7 +123,15 @@ fn motion_output(position: vec4<f32>, previous: vec4<f32>, coverage: f32) -> vec
     return reactive_motion_output(position, previous, coverage, 0.0);
 }
 
-// The same with the reactive mask `reactive`: for a surface whose detail
+// What a faint thing that is gone from the pixel in the next frame writes: its
+// motion where it covers what lies behind, as above, and the reactive mask
+// everywhere (blended by `MotionWrite::BlendMarked`).
+fn marked_motion_output(position: vec4<f32>, previous: vec4<f32>, coverage: f32, reactive: f32) -> vec4<f32> {
+    let covers = step(0.5, coverage);
+    return vec4<f32>(motion_at(position, previous) * covers, reactive, covers);
+}
+
+// `motion_output` with the reactive mask `reactive`: for a surface whose detail
 // moves without motion of its own.
 fn reactive_motion_output(position: vec4<f32>, previous: vec4<f32>, coverage: f32, reactive: f32) -> vec4<f32> {
     return vec4<f32>(motion_at(position, previous), reactive, step(0.5, coverage));

@@ -3,8 +3,8 @@
 //! output resolution. Its edges come close to 4× MSAA's at native scale,
 //! and closer to the native picture than bilinear at half scale; a still
 //! view settles; a moved part and a deformed mesh leave no trail; rising
-//! bubbles keep their rims; a
-//! software adapter refuses it and draws without it; a tool's capture
+//! bubbles keep their rims and faint rain still shows; a software adapter
+//! refuses it and draws without it; a tool's capture
 //! between output frames leaves their history alone. `Antialiasing::Dlss` draws DLSS (`dlss.rs`) on
 //! an RTX GPU in a build with it, and TAAU where it is refused. Software CI
 //! runs the refusal and draw smoke tests; visual sequences are ignored there
@@ -1221,4 +1221,61 @@ fn a_capture_between_output_frames_preserves_temporal_history() {
         (Antialiasing::Temporal, 0.67, true),
         (Antialiasing::Dlss, 0.67, false),
     ]);
+}
+
+/// How much light faint, thin rain falling at 9 m/s before the floor adds to
+/// the picture, against the same view when it is dry, 30 frames in.
+fn light_of_rain(antialiasing: Antialiasing, render_scale: f32) -> f64 {
+    let picture = |drops: u32| {
+        let mut harness = scene();
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetPrecipitation {
+                precipitation: Some(PrecipitationDescriptor {
+                    drops,
+                    shape: PrecipitationShape::Streak,
+                    velocity: [0.5, -9.0, 0.0],
+                    size: 0.012,
+                    streak_seconds: 0.03,
+                    color: [2.0, 2.0, 2.2, 0.4],
+                    additive: false,
+                    radius: 6.0,
+                    height: 6.0,
+                    pixel_size: 0.0,
+                }),
+            },
+        )]);
+        harness.renderer.set_animation_time(3.0);
+        let down = camera([0.0, 5.0, 3.0], 0.0, -60.0);
+        settle(&mut harness, antialiasing, render_scale, 1);
+        let mut last = Vec::new();
+        for frame in 1..30 {
+            harness
+                .renderer
+                .set_animation_time(3.0 + f64::from(frame) / 60.0);
+            last = harness.render(&down).1;
+        }
+        last
+    };
+    let (dry, wet) = (picture(1), picture(8_000));
+    let sum: f64 = dry
+        .iter()
+        .zip(&wet)
+        .map(|(dry, wet)| f64::from(*wet) - f64::from(*dry))
+        .sum();
+    sum / dry.len() as f64
+}
+
+#[test]
+#[ignore = "hardware-only visual sequence; run with WGPU_ADAPTER_NAME=<adapter> cargo test -p render-wgpu --test taau -- --ignored"]
+fn faint_rain_falls_as_thick_as_under_msaa() {
+    require_hardware_adapter(&scene().gpu, "rain through the temporal stage");
+    let msaa = light_of_rain(Antialiasing::Msaa4, 1.0);
+    assert!(msaa > 0.2, "the rain shows: {msaa:.3}");
+    for scale in [1.0, 0.5] {
+        let temporal = light_of_rain(Antialiasing::Temporal, scale);
+        assert!(
+            temporal > msaa * 0.7 && temporal < msaa * 2.0,
+            "at scale {scale} the rain adds {temporal:.3}, {msaa:.3} under 4x MSAA"
+        );
+    }
 }

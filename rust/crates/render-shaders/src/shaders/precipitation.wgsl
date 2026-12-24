@@ -13,7 +13,8 @@
 #import rusty::view::{frame, projected, world_fade}
 #import rusty::lighting::open_sky_filtered
 #ifdef MOTION
-#import rusty::motion::{previous_pixel, previous_time, motion_output, target_pixel_of}
+#import rusty::types::REACTIVE_DROP
+#import rusty::motion::{previous_pixel, previous_time, marked_motion_output, target_pixel_of}
 #endif
 
 struct Precipitation {
@@ -301,7 +302,7 @@ fn fs_drop(in: DropOut) -> DropColor {
     var out: DropColor;
     out.color = color;
 #ifdef MOTION
-    out.motion = motion_output(in.clip, in.previous, color.a);
+    out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
 #endif
     return out;
 }
@@ -345,7 +346,7 @@ fn fs_drop_multisampled(in: DropOut) -> DropMultisampledOut {
     var out: DropMultisampledOut;
     out.color = color;
 #ifdef MOTION
-    out.motion = motion_output(in.clip, in.previous, color.a);
+    out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
 #endif
     out.mask = mask;
     return out;
