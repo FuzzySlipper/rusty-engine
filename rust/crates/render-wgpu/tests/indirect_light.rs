@@ -773,6 +773,7 @@ fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room(
         ]);
         if !bake(&mut harness).walls {
             // A software adapter's one-read encoding samples across walls.
+            not_run::not_run("the grid of this adapter samples across walls");
             return;
         }
         // Looking into a corner: two walls, the floor and the roof.

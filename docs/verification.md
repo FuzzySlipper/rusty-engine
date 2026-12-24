@@ -95,8 +95,10 @@ written.
 
 The headless lanes can run on a den build worker at a commit instead of on
 den-agents: `den-tool build run --repo rusty-engine --lane LANE --ref SHA`
-(lanes `verify`, `verify-csharp`, `shader-matrix` and `pair`; den-services'
-resource operations guide covers `--host` and the workers). The `pair` lane runs
+(lanes `verify`, `verify-csharp`, `shader-matrix`, `pair` and
+[`rays`](#tests-that-trace-rays); den-services' resource operations guide covers
+`--host` and the workers). `verify` and `verify-csharp` draw on llvmpipe there
+too, as CI does, whatever GPU the worker has. The `pair` lane runs
 `scripts/build-and-test-csharp-release-pair.sh`, as the pair workflow's Linux
 job does, and only proves the Linux pair: Windows and publication stay with
 the workflow. The GPU lane, window
@@ -149,10 +151,13 @@ target, with several test programs at once (`scripts/run_tests.py`); a failed
 one is not tried again, and one still running after half an hour is stopped and
 fails. New test files run by default. Refusal/limit, packed-output,
 animation lifetime, retained-state and no-consumer/no-work assertions remain
-in this recurring run. Only individual hardware-only cases are explicitly
-ignored instead of returning an empty pass. The GPU lane runs the full
-renderer suite and those explicit temporal cases on a real adapter. They can
-also be run separately:
+in this recurring run. Individual hardware-only cases are explicitly
+ignored. Other tests return early, and pass, when the adapter refuses what they
+check. Such a test says so with `not_run` (`tests/support/not_run.rs`), and the
+run ends with the adapter's name and the tests it kept from checking, listed as
+`NOT CHECKED`: they are no evidence. The GPU lane runs the full renderer suite
+and the ignored temporal cases on a real adapter. They can also be run
+separately:
 
 ```sh
 WGPU_ADAPTER_NAME="AMD Radeon RX 9070 XT" cargo test --release -p render-wgpu --locked
@@ -164,6 +169,24 @@ if it receives a software adapter. On an RTX machine with the DLSS build
 prerequisites, pass `--dlss` to the temporal script to include its DLSS visual
 assertions. An offline DLSS capture demonstrates that path's output and
 readout, but does not replace the temporal history assertions.
+
+### Tests that trace rays
+
+No software adapter traces rays here, so neither CI nor the `verify` lane checks
+the ray-traced settings and the offline reference. This runs their tests, on a
+build worker whose GPU traces rays:
+
+```sh
+den-tool build run --repo rusty-engine --lane rays --ref SHA
+```
+
+Run it for a change to the code or shaders that trace rays, or to a test that
+asks for rays, before submitting it for review, and name the result in the
+summary. The lane is `scripts/run_tests.py --rays`, which also runs on the
+machine at hand: every render-wgpu test program that calls `ray_gpu` or
+`Gpu::headless_with_ray_queries`, found by reading its source, and the crate's
+unit tests. There a test that asks for rays and gets none fails. A test that
+makes a device with ray queries itself calls `not_run::asked_for_rays`.
 
 ### The GPU lane
 

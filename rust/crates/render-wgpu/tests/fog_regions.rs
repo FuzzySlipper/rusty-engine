@@ -159,6 +159,7 @@ fn draw(harness: &mut Harness, start: f64, frames: u32, body: Option<f32>) -> (V
 fn a_crossing_body_clears_a_wake_that_fills_back_in() {
     let mut harness = scene();
     if harness.renderer.settings_readout().volumetric_fog.is_some() {
+        not_run::not_run("no volumetric fog on this adapter");
         // A software adapter draws no volumetric fog, and so no regions.
         return;
     }
@@ -226,6 +227,7 @@ fn a_crossing_body_clears_a_wake_that_fills_back_in() {
 fn readings_between_output_frames_do_not_move_a_regions_cells() {
     let mut alone = scene();
     if alone.renderer.settings_readout().volumetric_fog.is_some() {
+        not_run::not_run("no volumetric fog on this adapter");
         return;
     }
     let fog = vec![region(), stirrer(-2.0)];
@@ -263,6 +265,7 @@ fn emptiest(field: &FogField) -> f32 {
 fn a_fresh_renderer_seeded_with_the_evolved_cells_shows_the_same_wake() {
     let mut harness = scene();
     if harness.renderer.settings_readout().volumetric_fog.is_some() {
+        not_run::not_run("no volumetric fog on this adapter");
         return;
     }
     harness.apply(vec![region()]);
@@ -356,6 +359,7 @@ fn near(values: &[f32], wanted: impl Fn(f32) -> f32) -> bool {
 fn a_products_field_shows_in_its_region_and_the_next_one_eases_in() {
     let mut harness = scene();
     if harness.renderer.settings_readout().volumetric_fog.is_some() {
+        not_run::not_run("no volumetric fog on this adapter");
         return;
     }
     // Mist to the west, clear air to the east, though the current carries
@@ -393,6 +397,7 @@ fn a_products_field_shows_in_its_region_and_the_next_one_eases_in() {
 fn a_stirrer_moves_a_fields_mist_and_the_wake_settles_back_to_it() {
     let mut harness = scene();
     if harness.renderer.settings_readout().volumetric_fog.is_some() {
+        not_run::not_run("no volumetric fog on this adapter");
         return;
     }
     // An even field is no field: the same wake.
@@ -444,6 +449,7 @@ fn a_rebaseline_keeps_the_regions_cells() {
     let gpu = gpu();
     let driver = SceneDriver::new(gpu.clone(), options());
     if driver.settings_readout().volumetric_fog.is_some() {
+        not_run::not_run("no volumetric fog on this adapter");
         return;
     }
     let state = |step: u64| SceneState {

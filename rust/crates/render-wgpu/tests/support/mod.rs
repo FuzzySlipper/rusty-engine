@@ -5,6 +5,7 @@
 
 #![allow(dead_code, reason = "each test binary uses a subset")]
 
+pub mod not_run;
 pub mod splat_glb;
 
 use std::{
@@ -152,8 +153,10 @@ pub struct Harness {
 fn gpus() -> &'static [Gpu; 2] {
     static GPUS: std::sync::OnceLock<[Gpu; 2]> = std::sync::OnceLock::new();
     GPUS.get_or_init(|| {
-        [Gpu::headless(), Gpu::headless_with_ray_queries()]
-            .map(|gpu| gpu.expect("screenshot tests need a wgpu adapter"))
+        let gpus = [Gpu::headless(), Gpu::headless_with_ray_queries()]
+            .map(|gpu| gpu.expect("screenshot tests need a wgpu adapter"));
+        not_run::drawn_with(&gpus[0]);
+        gpus
     })
 }
 
@@ -169,7 +172,9 @@ pub fn ray_gpu() -> (std::sync::MutexGuard<'static, ()>, Gpu) {
     let turn = TURN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    (turn, gpus()[1].clone())
+    let gpu = gpus()[1].clone();
+    not_run::asked_for_rays(&gpu);
+    (turn, gpu)
 }
 
 /// `gpu` for a binary that tests refusals: its one device, no buffer or

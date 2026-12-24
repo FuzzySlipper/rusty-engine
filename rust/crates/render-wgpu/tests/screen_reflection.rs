@@ -96,6 +96,7 @@ fn a_glossy_opaque_floor_reflects_the_wall() {
                 Some(render_wgpu::SettingRefusal::SoftwareAdapter)
             );
             assert_eq!(on, off, "a refused reflection draws as off");
+            not_run::not_run("no screen reflections on this adapter");
             return;
         }
         let (dark, mirrored) = (

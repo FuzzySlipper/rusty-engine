@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the workspace's tests, or one share of them, with the test programs side by side.
 
-usage: scripts/run_tests.py [SHARE/SHARES]
+usage: scripts/run_tests.py [SHARE/SHARES | --rays]
 
 `cargo test` runs its test programs one after another, and most keep only a
 few threads busy. Here Cargo builds them and hands each over with its folder,
@@ -11,6 +11,11 @@ every four threads, at least two. TESTS_AT_ONCE overrides that.
 CI runs shares on separate machines. Every test target is in exactly one share:
 they are read from Cargo, so a new one needs nothing here. SECONDS only balances
 the shares and starts the longest programs first.
+
+A test that the adapter keeps from checking what it is for passes, so the end
+names those tests and the adapter (`tests/support/not_run.rs` in render-wgpu).
+With --rays only the test programs of render-wgpu that ask for rays run, and
+such a test fails if the adapter traces none.
 """
 
 from __future__ import annotations
@@ -72,7 +77,7 @@ SECONDS = {
     "csharp_engine_services": 51,
     "svc_collision": 28,
 }
-CARGO_TEST = ["cargo", "test", "--workspace", "--locked"]
+CARGO_TEST = ["cargo", "test", "--locked"]
 
 
 def shares(targets: set[str], count: int) -> list[list[str]]:
@@ -97,6 +102,20 @@ def workspace_targets() -> set[str]:
         for target in package["targets"]
         if target["kind"] == ["test"] and target["test"]
     }
+
+
+def ray_selection() -> list[str]:
+    """Render-wgpu's library, and its test programs that ask for a device with ray queries."""
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--no-deps"]))
+    [package] = [package for package in metadata["packages"] if package["name"] == "render-wgpu"]
+    return ["--package", "render-wgpu", "--lib"] + [
+        word
+        for target in package["targets"]
+        if target["kind"] == ["test"]
+        and re.search(r"\bray_gpu\(|\bheadless_with_ray_queries\(", Path(target["src_path"]).read_text())
+        for word in ("--test", target["name"])
+    ]
 
 
 def note(directory: str, argv: list[str]) -> None:
@@ -139,33 +158,58 @@ def run(program: dict) -> tuple[dict, str, str, float]:
         return program, failure, output.read().decode(errors="replace"), time.monotonic() - started
 
 
+def not_checked(outputs: dict[str, str]) -> str:
+    """What the programs drew with, and which tests that kept from checking what they are for."""
+    adapters = sorted({name for output in outputs.values() for name in re.findall(r"drawn with: (.+)", output)})
+    tests: dict[str, dict[str, set[str]]] = {}
+    for program, output in outputs.items():
+        for test, why in re.findall(r"not run: (\S+): (.+)", output):
+            tests.setdefault(why, {}).setdefault(program, set()).add(test)
+    lines = [f"Drawn with: {', '.join(adapters)}"] if adapters else []
+    for why, by_program in sorted(tests.items()):
+        lines.append(f"NOT CHECKED, {why} (tests that passed all the same: {sum(map(len, by_program.values()))}):")
+        lines += [f"  {program}: {', '.join(sorted(names))}" for program, names in sorted(by_program.items())]
+    if any(why.startswith("no rays") for why in tests):
+        lines.append("To run the ray tests on a GPU that traces rays: docs/verification.md#tests-that-trace-rays")
+    return "\n".join(lines)
+
+
 def main() -> None:
     if len(sys.argv) > 3 and sys.argv[1] == "--note":
         return note(sys.argv[2], sys.argv[3:])
-    match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", sys.argv[1] if len(sys.argv) == 2 else "1/1")
+    rays = sys.argv[1:] == ["--rays"]
+    match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", sys.argv[1] if len(sys.argv) == 2 and not rays else "1/1")
     if len(sys.argv) > 2 or not match or int(match[1]) > int(match[2]):
-        sys.exit("usage: scripts/run_tests.py [SHARE/SHARES]")
-    share = shares(workspace_targets(), int(match[2]))[int(match[1]) - 1]
-    selection = [word for target in share for word in (target.split() if target == UNITS else ("--test", target))]
+        sys.exit("usage: scripts/run_tests.py [SHARE/SHARES | --rays]")
+    if rays:
+        os.environ["RUSTY_TESTS_NEED_RAYS"] = "1"
+        share, selection = [], ray_selection()
+    else:
+        share = shares(workspace_targets(), int(match[2]))[int(match[1]) - 1]
+        selection = ["--workspace"] + [
+            word for target in share for word in (target.split() if target == UNITS else ("--test", target))]
     threads = int(os.environ.get("RUST_TEST_THREADS") or os.cpu_count() or THREADS)
     at_once = int(os.environ.get("TESTS_AT_ONCE") or max(2, threads // THREADS))
 
     found = programs(selection)
     print(f"{len(found)} test programs, {at_once} at once", flush=True)
     failed = []
+    outputs = {}
     with ThreadPoolExecutor(at_once) as pool:
         for result in as_completed([pool.submit(run, program) for program in found]):
             program, failure, output, seconds = result.result()
             name = f"{Path(program['cwd']).name} {program['name']}"
             print(f"     Running {name} ({seconds:.1f} s)\n{output}", flush=True)
+            outputs[name] = output
             if failure:
                 failed.append(f"{name} ({failure})")
     if UNITS in share:
         # Neither has a test program: Cargo runs the first and only builds the second.
-        for what, command in (("documentation tests", [*CARGO_TEST, "--doc"]),
+        for what, command in (("documentation tests", [*CARGO_TEST, "--workspace", "--doc"]),
                               ("examples", ["cargo", "build", "--workspace", "--locked", "--examples"])):
             if subprocess.run(command).returncode:
                 failed.append(what)
+    print(not_checked(outputs), flush=True)
     if failed:
         sys.exit("failed: " + ", ".join(sorted(failed)))
 

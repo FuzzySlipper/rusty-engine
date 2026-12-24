@@ -466,6 +466,7 @@ fn an_image_effect_draws_over_the_temporal_stage() {
         );
         assert_eq!(stats[1].upscale, None, "the effect upscales");
         assert!(picture.chunks(4).any(|p| p[0] > 100), "the box drew");
+        not_run::not_run("no temporal antialiasing on this adapter");
         return;
     }
     for scale in [1.0, 0.67] {

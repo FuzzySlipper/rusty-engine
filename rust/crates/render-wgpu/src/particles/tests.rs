@@ -762,6 +762,7 @@ fn a_description_keeps_its_room_while_steps_that_read_it_wait() {
 fn an_output_has_what_simulates_them_made_before_the_first() {
     let (_turn, gpu) = crate::gpu::test_device::shared();
     if gpu.is_software() || Card::refusal(&gpu).is_some() {
+        crate::not_run::not_run("no particles are simulated on this device");
         return;
     }
     let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());

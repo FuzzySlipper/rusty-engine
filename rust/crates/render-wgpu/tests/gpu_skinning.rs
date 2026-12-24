@@ -369,7 +369,7 @@ fn traced_shadows_of_a_character_skinned_on_the_gpu_fall_as_the_cpus_do() {
         .ray_traced_shadows
         .is_some()
     {
-        eprintln!("this device traces no shadows: nothing to compare");
+        support::not_run::asked_for_rays(&harnesses[0].gpu);
         return;
     }
     let view = &views()[1];

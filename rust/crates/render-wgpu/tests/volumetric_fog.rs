@@ -97,6 +97,7 @@ fn refused_on_software(harness: &mut Harness, fog: Vec<RenderDiff>) -> bool {
     harness.apply(fog);
     assert_eq!(look(harness), bare, "refused, the fog draws nothing");
     assert_eq!(harness.renderer.gpu_readout().volumetric_fog.grid, None);
+    not_run::not_run("no volumetric fog on this adapter");
     true
 }
 
@@ -334,6 +335,7 @@ fn volumetric_fog_replaces_the_analytic_fog_as_far_as_it_reaches() {
         // A software adapter refuses the volumetric fog: the analytic fog
         // draws alone, all the way.
         assert_eq!(both, analytic_only, "refused, the analytic fog alone");
+        not_run::not_run("no volumetric fog on this adapter");
         return;
     }
     let (volumetric_only, _) = render(vec![medium(0.02)]);

@@ -597,6 +597,11 @@ impl Gpu {
         self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
     }
 
+    /// Why this device traces no rays, if it traces none.
+    pub fn ray_refusal(&self) -> Option<String> {
+        crate::ray_scene::refusal(self).map(|(_, detail)| detail)
+    }
+
     pub fn adapter_summary(&self) -> AdapterSummary {
         let info = self.adapter.get_info();
         AdapterSummary {
@@ -1173,13 +1178,18 @@ pub(crate) mod test_device {
     use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
     use super::Gpu;
+    use crate::not_run;
 
     static GPU: OnceLock<Gpu> = OnceLock::new();
     static TURN: RwLock<()> = RwLock::new(());
 
     fn gpu() -> Gpu {
-        GPU.get_or_init(|| Gpu::headless_with_ray_queries().expect("a wgpu adapter"))
-            .clone()
+        GPU.get_or_init(|| {
+            let gpu = Gpu::headless_with_ray_queries().expect("a wgpu adapter");
+            not_run::drawn_with(&gpu);
+            gpu
+        })
+        .clone()
     }
 
     /// The device, beside the other tests that share it.
@@ -1191,6 +1201,8 @@ pub(crate) mod test_device {
     /// The device, with no other test on it: for a test that traces rays.
     pub(crate) fn alone() -> (RwLockWriteGuard<'static, ()>, Gpu) {
         let turn = TURN.write().unwrap_or_else(PoisonError::into_inner);
-        (turn, gpu())
+        let gpu = gpu();
+        not_run::asked_for_rays(&gpu);
+        (turn, gpu)
     }
 }

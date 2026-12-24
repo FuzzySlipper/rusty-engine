@@ -33,9 +33,10 @@ cargo metadata --format-version 1 --locked --all-features > "$METADATA_PATH"
 ./scripts/audit-standalone.sh
 python3 ./scripts/dependency_boundary_check.py --metadata "$METADATA_PATH"
 PYTHONDONTWRITEBYTECODE=1 python3 ./scripts/test_architecture_checks.py --metadata "$METADATA_PATH"
+cargo clippy --workspace --all-targets --locked -- -D warnings
 # Every test target runs, including new renderer targets. Individual
 # hardware-only tests stay visibly ignored here and run through the GPU lane.
+# Last, since it ends with what the adapter kept the tests from checking.
 if [[ "$part" == all ]]; then
     ./scripts/run_tests.py
 fi
-cargo clippy --workspace --all-targets --locked -- -D warnings

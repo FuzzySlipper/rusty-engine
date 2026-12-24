@@ -32,6 +32,7 @@ fn ray_gpu() -> (std::sync::MutexGuard<'static, ()>, Gpu) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let gpu = GPU.get_or_init(|| Gpu::headless_with_ray_queries().expect("a device"));
+    support::not_run::asked_for_rays(gpu);
     (turn, gpu.clone())
 }
 

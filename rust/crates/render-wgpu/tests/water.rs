@@ -624,6 +624,7 @@ fn still_water_reflects_what_the_view_shows() {
             Some(render_wgpu::SettingRefusal::SoftwareAdapter)
         );
         assert_eq!(on, off, "a refused reflection draws as off");
+        not_run::not_run("no screen reflections on this adapter");
         return;
     }
     let (dark, mirrored) = (

@@ -116,6 +116,7 @@ fn darkening(open: &[f32], shaded: &[f32], rows: std::ops::Range<u32>) -> f32 {
 #[test]
 fn rays_darken_what_meets_on_screen_or_off_and_pass_clear_texels() {
     let gpu = Gpu::headless_with_ray_queries().expect("a device");
+    support::not_run::asked_for_rays(&gpu);
     let draw = |path, scene: &dyn Fn(&mut Harness) -> Vec<RenderDiff>, view: &_| {
         let mut harness = Harness::on(gpu.clone(), options(path));
         let ops = scene(&mut harness);

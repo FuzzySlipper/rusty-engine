@@ -1263,6 +1263,7 @@ mod tests {
     fn a_dlss_frame_refused_as_it_runs_reports_the_taau_that_drew() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         if gpu.is_software() {
+            crate::not_run::not_run("a software adapter takes no DLSS");
             return;
         }
         let mut renderer = Renderer::new(

@@ -125,6 +125,7 @@ fn the_picture_hides_what_the_smoke_does() {
                 (through - 1.0).abs() < 0.01,
                 "a software adapter draws none"
             );
+            not_run::not_run("no smoke is drawn on this adapter");
             return;
         }
         assert!(
@@ -141,6 +142,7 @@ fn it_stands_between_and_goes_with_its_clouds() {
     harness.apply(vec![smoke(&bank(12, 6.0), 0.0, 0.0)]);
     let hidden = middle(&settled(&mut harness));
     if !draws(&harness) {
+        not_run::not_run("no smoke is drawn on this adapter");
         return;
     }
     assert!(hidden < 0.5 * middle(&bare), "{hidden}");
@@ -261,6 +263,7 @@ fn it_dims_the_sparks_behind_it() {
         let (bare, _) = seen(z, false);
         let (left, draws) = seen(z, true);
         if !draws {
+            not_run::not_run("no smoke is drawn on this adapter");
             return;
         }
         assert!(bare > 0.05, "the spark shows: {bare}");

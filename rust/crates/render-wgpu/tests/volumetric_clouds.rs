@@ -197,6 +197,7 @@ fn volumetric_clouds_draw_where_the_flat_layer_does_but_differently_and_off_is_f
         == Some(render_wgpu::SettingRefusal::SoftwareAdapter)
     {
         assert_eq!(volumetric, flat, "refused, the flat layer draws");
+        not_run::not_run("no volumetric clouds on this adapter");
         return;
     }
     assert!(
@@ -255,6 +256,7 @@ fn a_tower_and_a_sheet_rise_from_one_base_to_their_own_heights() {
     let (sheet, refused) = render(CloudKind::Stratus, 200.0);
     if refused {
         // A software adapter draws the flat layer, which has no height.
+        not_run::not_run("no volumetric clouds on this adapter");
         return;
     }
     let (tower, _) = render(CloudKind::Cumulonimbus, 6000.0);
@@ -365,6 +367,7 @@ fn a_sun_below_the_horizon_lights_the_side_of_a_tower_facing_it() {
     let (left_lit, refused) = render(-70.0, 8.0);
     if refused {
         // A software adapter draws the flat layer, which has no sides.
+        not_run::not_run("no volumetric clouds on this adapter");
         return;
     }
     let (right_lit, _) = render(70.0, 8.0);
@@ -760,6 +763,7 @@ fn rain_stands_before_the_land_behind_it_and_behind_the_land_before_it() {
     let (dry, refused) = render(0.0, 16_000.0);
     if refused {
         // A software adapter draws the flat layer, which rains nowhere.
+        not_run::not_run("no volumetric clouds on this adapter");
         return;
     }
     let (wet, _) = render(1.0, 16_000.0);
@@ -837,6 +841,7 @@ fn a_storm_that_grew_tall_has_the_anvil_of_one_placed_tall() {
     let small = grown(&mut growing, 4000.0, 3000.0);
     if (growing.renderer.settings_readout().volumetric_clouds).is_some() {
         // A software adapter draws the flat layer, which has no anvils.
+        not_run::not_run("no volumetric clouds on this adapter");
         return;
     }
     let grew = grown(&mut growing, 10_000.0, 7500.0);

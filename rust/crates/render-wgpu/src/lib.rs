@@ -61,6 +61,9 @@ mod layers;
 mod light_clusters;
 mod linear_tap;
 mod motion;
+#[cfg(test)]
+#[path = "../tests/support/not_run.rs"]
+mod not_run;
 mod occlusion;
 mod ocean;
 mod overlays;

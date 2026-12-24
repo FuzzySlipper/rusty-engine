@@ -1527,6 +1527,7 @@ fn a_still_figures_shadow_follows_its_colour_set() {
     if software {
         // A software adapter casts ellipsoids, whatever the colours.
         assert_eq!((shadowed, again), (open, open));
+        not_run::not_run("splats cast ellipsoids on this adapter");
         return;
     }
     assert!(open > shadowed + 100, "open {open}, shadowed {shadowed}");
@@ -1712,6 +1713,7 @@ fn gaussian_casters_cover_their_shadow_under_a_narrow_spot() {
     let (cast, readout, software) = floor(SplatShadowCaster::Splats);
     if software {
         assert!(readout.refused_casters.is_some(), "{readout:?}");
+        not_run::not_run("splats cast ellipsoids on this adapter");
         return;
     }
     assert_eq!(readout.refused_casters, None);

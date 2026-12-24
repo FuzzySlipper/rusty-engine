@@ -191,10 +191,7 @@ impl Scene {
             .garment_solving
             .is_some()
         {
-            eprintln!(
-                "skipped: {:?}",
-                harness.renderer.settings_readout().garment_solving
-            );
+            not_run::not_run("no garments are solved on this device");
             return None;
         }
         let asset = open_glb(&bytes);

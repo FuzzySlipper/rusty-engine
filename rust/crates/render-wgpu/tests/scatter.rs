@@ -530,6 +530,7 @@ fn a_crossfade_settles_to_one_colour_under_a_temporal_stage() {
             harness.renderer.settings_readout().antialiasing,
             Some(render_wgpu::SettingRefusal::SoftwareAdapter)
         );
+        not_run::not_run("no temporal antialiasing on this adapter");
         return;
     }
     if !selection.enabled {
