@@ -79,18 +79,30 @@ jobs:
 
       # A machine of ours keeps its builds in CARGO_TARGET_DIR, on a volume of a
       # fixed size that it shares with the routed builds: those start over when
-      # less than 24 GB is free. So ours go when they pass 30 GB (about 12 on the
-      # compressed volume) or room runs low, and no build starts without room for
-      # a cold one.
+      # less than 24 GB is free. When a crate's dependencies change, Cargo builds
+      # what uses it under new hashes and leaves the old ones, so first go the
+      # units that no release read since the last but one began. All go when they
+      # still pass 30 GB (about 12 on the compressed volume) or room runs low, and
+      # no build starts without room for a cold one.
       - name: Keep room for the Linux builds
         if: steps.published.outputs.skip != 'true' && runner.environment == 'self-hosted'
         run: |
           room() { df --output=avail -BG "$HOME" | tail -n 1 | tr -dc 0-9; }
-          mkdir -p "$CARGO_TARGET_DIR"
-          warm=$(du -s --apparent-size -BG "$CARGO_TARGET_DIR" | cut -f1 | tr -dc 0-9)
-          echo "the warm builds hold $warm GB; $(room) GB free"
-          if ((warm > 30 || $(room) < 12)); then
+          warm() { du -s --apparent-size -BG "$CARGO_TARGET_DIR" | cut -f1 | tr -dc 0-9; }
+          mkdir -p "$CARGO_TARGET_DIR/release/build"
+          cd "$CARGO_TARGET_DIR"
+          echo "the warm builds hold $(warm) GB; $(room) GB free"
+          # A mount that records every read names no atime option.
+          if [[ -e .last-but-one && $(findmnt -no OPTIONS -T .) != *atime* ]]; then
+            find release/build -type f -anewer .last-but-one | cut -d/ -f1-4 | sort -u > .read
+            find release/build -mindepth 2 -maxdepth 2 | sort | comm -23 - .read | xargs -r -d '\n' rm -rf --
+            echo "$(warm) GB without what the last releases did not read"
+          fi
+          if [[ -e .last ]]; then mv .last .last-but-one; fi
+          touch .last
+          if (($(warm) > 30 || $(room) < 12)); then
             echo "removing the warm builds"
+            cd "$HOME"
             rm -rf -- "$CARGO_TARGET_DIR"
           fi
           echo "$(room) GB free"
