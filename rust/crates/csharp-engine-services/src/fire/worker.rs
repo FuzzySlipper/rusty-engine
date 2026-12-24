@@ -10,7 +10,7 @@ use std::{
 
 use csharp_engine_abi::NativeFireMatter;
 use flow_fire::{
-    chunk_of, index_of, Air, Cell, Fire, Origin, Stance, Torch, What, CELLS, SIDE, STEP,
+    chunk_of, index_of, Air, Burning, Cell, Fire, Origin, Stance, Torch, What, CELLS, SIDE, STEP,
 };
 use flow_smoke::BREATH;
 use svc_volume::VoxelChunk;
@@ -28,6 +28,9 @@ use crate::{
 /// The shares of the air's oxygen used up at which fire begins to choke and
 /// goes out.
 const CHOKES: [f32; 2] = [0.15, 0.4];
+
+/// Millimetres that stay on what stood in water: as much as anything holds.
+const SOAKS: f32 = 1_000.0;
 
 /// Something put in a box of cells at once, from its first up to but not with
 /// its last.
@@ -237,6 +240,9 @@ struct Held {
     known: BTreeSet<Cell>,
     /// The cells of the bodies in it, as last told.
     bodies: BTreeMap<u64, Arc<VoxelChunk>>,
+    torches: BTreeMap<u64, Torch>,
+    /// Those under water.
+    drowned: BTreeSet<u64>,
     weather: Weather,
     airs: Vec<(u64, PlaceAir)>,
     done: Done,
@@ -256,6 +262,8 @@ impl Held {
             kinds: Kinds::default(),
             known: BTreeSet::new(),
             bodies: BTreeMap::new(),
+            torches: BTreeMap::new(),
+            drowned: BTreeSet::new(),
             weather: Weather::default(),
             airs: Vec::new(),
             done: Done::default(),
@@ -357,6 +365,11 @@ impl Held {
 
         for (id, torch) in changes.torches {
             self.fire.set_torch(id, torch);
+            self.drowned.remove(&id);
+            match torch {
+                Some(torch) => self.torches.insert(id, torch),
+                None => self.torches.remove(&id),
+            };
         }
         for ([min, max], put) in changes.puts {
             match put {
@@ -401,8 +414,33 @@ impl Held {
         [caught, burnt]
     }
 
+    /// Puts out what the water of places has come to, torches too.
+    fn drown(&mut self) {
+        let floods: Vec<&PlaceAir> = (self.airs.iter())
+            .map(|(_, air)| air)
+            .filter(|air| air.floods())
+            .collect();
+        if floods.is_empty() && self.drowned.is_empty() {
+            return;
+        }
+        for (id, torch) in &self.torches {
+            let under = floods.iter().any(|air| air.drowns(torch.at));
+            if under && self.drowned.insert(*id) {
+                self.fire.set_torch(*id, None);
+            } else if !under && self.drowned.remove(id) {
+                self.fire.set_torch(*id, Some(*torch));
+            }
+        }
+        for Burning { cell, .. } in self.fire.all_burning() {
+            if (floods.iter()).any(|air| air.soaks(cell.map(i64::from))) {
+                self.fire.wet(cell, cell.map(|along| along + 1), SOAKS);
+            }
+        }
+    }
+
     /// Runs time, and says how many steps of it were due.
     fn burn(&mut self, seconds: f64) -> u32 {
+        self.drown();
         let outside = Air {
             wind: self.weather.wind,
             ..Air::OUTSIDE

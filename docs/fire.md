@@ -54,6 +54,8 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
   breaks.
 - **Splashes** (`Wet`) put out the flames in a box and leave millimetres of water
   on what is there, up to what it holds. That has to dry before it catches.
+- **[Water](place-water.md) in a voxel place** does the same to whatever burns that it
+  stands on or against, and a torch under it lights nothing.
 - **Weather** (`SetWeather`): wind in the open, and rain on what lies open to the
   sky, however high the session's roof over it is. Give a [voxel place](voxel-places.md#the-weather-outside) it burns in the
   same, for the draught in its rooms and what becomes of its smoke.

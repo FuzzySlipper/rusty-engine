@@ -866,3 +866,54 @@ fn bodies_at_rest_cost_nothing() {
     let rests = world.run(3.0);
     assert!(rests.at_rest && rests.chunks == 0, "{rests:?}");
 }
+
+/// A room whose timber burns is flooded to its middle: what the water reached
+/// is out, what is over it burns on, and a torch under it lights nothing.
+#[test]
+fn water_puts_out_what_it_reaches() {
+    const LEVEL: f32 = 1.6;
+    let (mut world, place) = house(false);
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    let low = |spot: &NativeFireSpot| spot.position.y < LEVEL - 0.2;
+    for _ in 0..900 {
+        world.run(0.1);
+        let burning = world.burning();
+        let under = burning.iter().filter(|spot| low(spot)).count();
+        if under > 3 && burning.len() > under + 3 {
+            break;
+        }
+    }
+    let caught = world.read().caught;
+    world.call(|_, api| {
+        let tank = NativePlaceWaterBox {
+            center: at(2.75, LEVEL / 2.0, 2.25),
+            half_extents: at(2.5, LEVEL / 2.0, 2.0),
+        };
+        let request = NativePlaceWaterFillRequest {
+            place,
+            boxes: &tank,
+            boxes_len: 1,
+        };
+        ask!(api.place_water, fill, &request);
+    });
+    // The place reads it on a worker of its own.
+    let mut under = usize::MAX;
+    for _ in 0..200 {
+        world.run(0.1);
+        std::thread::sleep(Duration::from_millis(2));
+        under = world.burning().iter().filter(|spot| low(spot)).count();
+        if under == 0 {
+            break;
+        }
+    }
+    let burning = world.burning();
+    println!(
+        "{caught} caught, then {} burn over the water",
+        burning.len()
+    );
+    assert_eq!(under, 0);
+    assert!(!burning.is_empty());
+    // The torch is still held where it was, and has nothing to light.
+    world.run(5.0);
+    assert!(!world.burning().iter().any(low));
+}

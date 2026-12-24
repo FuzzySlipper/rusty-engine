@@ -53,6 +53,30 @@ impl PlaceAir {
         })
     }
 
+    /// Whether a point is under water: in the session's voxels, from the
+    /// corner of the first.
+    pub(crate) fn drowns(&self, point: [f32; 3]) -> bool {
+        let (Some(pockets), Some(water)) = (&self.snapshot.pockets, &self.snapshot.water) else {
+            return false;
+        };
+        let edge = (self.area.subdivide as f64 * self.area.fine()) as f32;
+        let point = [0, 1, 2].map(|axis| (point[axis] - self.area.min[axis] as f32) * edge);
+        let sample = water.readings.sample(pockets, point);
+        sample.is_some_and(|sample| sample.wet)
+    }
+
+    /// Whether water stands on a voxel of the session's or against it.
+    pub(crate) fn soaks(&self, voxel: [i64; 3]) -> bool {
+        // Voxels past its faces, which a film of water does not come to.
+        const PAST: f32 = 0.08;
+        let middle = voxel.map(|along| along as f32 + 0.5);
+        (0..6).any(|face| {
+            let mut point = middle;
+            point[face / 2] += (0.5 + PAST) * if face % 2 == 0 { 1.0 } else { -1.0 };
+            self.drowns(point)
+        })
+    }
+
     /// The body of air or the part of a wall a voxel of the session's is of, as
     /// a number no other has; none outside the place.
     pub(crate) fn part(&self, address: [i64; 3]) -> Option<(bool, u32, u16)> {
