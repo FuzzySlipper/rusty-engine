@@ -20,8 +20,7 @@ const AIR_DENSITY: f64 = 1.2;
 const AIR_HEAT: f64 = 1005.0;
 /// Joules per cubic metre of air and kelvin.
 pub const AIR_CAPACITY: f64 = AIR_DENSITY * AIR_HEAT;
-/// Metres per second squared for each kelvin over the outside.
-const LIFT: f64 = 9.81 / (AMBIENT + 273.15);
+const GRAVITY: f64 = 9.81;
 /// What a sharp opening costs over what the widening behind it does: the jet
 /// is narrower than its hole.
 const CONTRACTION: f64 = 0.39;
@@ -38,6 +37,15 @@ const MIXING: f64 = 0.004;
 const FAN: f64 = 10.0;
 /// Watts per square metre and kelvin between air and a surface.
 pub const SURFACE: f64 = 8.0;
+
+/// Metres per second squared that air so many kelvin over the outside is
+/// lifted by, for being lighter: near 1 at 30 K, and never more than its
+/// whole weight.
+pub fn lift(warmth: f64) -> f64 {
+    // A cold store can ask for air colder than there is.
+    let absolute = (AMBIENT + 273.15 + warmth).max(100.0);
+    GRAVITY * warmth / absolute
+}
 
 /// What entered and left, for each amount.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -163,9 +171,9 @@ impl Transport {
                     self.heat[end] / (AIR_CAPACITY * self.air[end].max(1e-9))
                 }
             };
-            let lift = |end: u32, height: f64| match end {
+            let raised = |end: u32, height: f64| match end {
                 OUTSIDE => 0.0,
-                inside => LIFT * warmth(inside) * (height - network.air[inside as usize].middle[1]),
+                inside => lift(warmth(inside)) * (height - network.air[inside as usize].middle[1]),
             };
             // Air that already streams this way keeps going; air that comes
             // round a corner into the opening has to be brought up to speed,
@@ -195,8 +203,8 @@ impl Transport {
             let held = 1.0 + seconds * (loss + fan);
             let [low, high] = link.heights;
             // The air standing in a duct is as warm as where it comes from.
-            let standing = LIFT * warmth(from) * (high - low);
-            let push = (lift(link.low, low) + standing - lift(link.high, high)) / link.length;
+            let standing = lift(warmth(from)) * (high - low);
+            let push = (raised(link.low, low) + standing - raised(link.high, high)) / link.length;
             let driven = fan * link.fan.unwrap_or(0.0);
             *speed = (*speed + seconds * (push + loss * before + driven)) / held;
             work.gain.push(seconds / (link.length * held));

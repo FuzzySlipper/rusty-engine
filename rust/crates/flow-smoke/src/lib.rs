@@ -31,7 +31,7 @@ use network::{Air, Index, Link, Network, Solid, State, DUCT, OUTSIDE};
 pub use readings::{Reading, Readings, Room};
 use sources::Reach;
 pub use sources::{Shaft, Source};
-pub use transport::{Account, Accounts, AIR_CAPACITY, AMBIENT, SURFACE};
+pub use transport::{lift, Account, Accounts, AIR_CAPACITY, AMBIENT, SURFACE};
 use transport::{Feed, Transport};
 
 /// Seconds of one step.

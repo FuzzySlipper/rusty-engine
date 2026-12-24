@@ -10,7 +10,7 @@
 //! pressure. A voxel is too coarse for a real fire's plume; it is eight times
 //! finer than the cells it judges.
 
-use flow_smoke::{Accounts, AIR_CAPACITY, AMBIENT, SURFACE};
+use flow_smoke::{lift, Accounts, AIR_CAPACITY, SURFACE};
 use voxel_pockets::AIR;
 
 use crate::scene::{Act, Scene, BOX, VOXEL};
@@ -18,7 +18,6 @@ use crate::scene::{Act, Scene, BOX, VOXEL};
 const SIZE: [usize; 3] = [BOX[0] + 2, BOX[1] + 2, BOX[2] + 2];
 const STRIDE: [usize; 3] = [1, SIZE[0], SIZE[0] * SIZE[1]];
 const CELLS: usize = SIZE[0] * SIZE[1] * SIZE[2];
-const LIFT: f64 = 9.81 / (AMBIENT + 273.15);
 const CELL_VOLUME: f64 = VOXEL * VOXEL * VOXEL;
 const CELL_CAPACITY: f64 = CELL_VOLUME * AIR_CAPACITY;
 /// The share of a cell air may cross in a step, over all axes.
@@ -295,7 +294,7 @@ impl Reference {
         for turn in 0..self.air.len() {
             let at = self.air[turn];
             // Lift on a cell's floor and ceiling, half each.
-            let lift = 0.5 * seconds * LIFT * self.warmth[at];
+            let lift = 0.5 * seconds * lift(self.warmth[at]);
             for face in [at, at + STRIDE[1]] {
                 if self.flows(1, face) {
                     self.speed[1][face] += lift;
@@ -351,7 +350,7 @@ impl Reference {
             }
             let (up, down) = (at + STRIDE[1], at - STRIDE[1]);
             let layered = if self.kind[up] == Kind::Air && self.kind[down] == Kind::Air {
-                LIFT * (self.warmth[up] - self.warmth[down]) / (2.0 * VOXEL)
+                (lift(self.warmth[up]) - lift(self.warmth[down])) / (2.0 * VOXEL)
             } else {
                 0.0
             };

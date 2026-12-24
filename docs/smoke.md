@@ -13,7 +13,7 @@ engine.Smoke.SetMaterials(new SmokeMaterialsRequest(house, new[]
     new SmokeMaterial(WoodSlot, Conductivity: .15f, HeatCapacity: 800_000),
 }));
 engine.Smoke.SetSource(house, new SmokeSource(FireId, hearth, new(.4f, .3f, .4f),
-    Watts: 120_000, Smoke: .6f, Radiant: .3f));
+    Watts: 120_000, Smoke: .2f, Radiant: .3f));
 
 SmokeSample air = engine.Smoke.Sample(house, eyes);      // smoke, warmth, draught
 SmokeRoom room = engine.Smoke.ReadRoom(new(house, low, high));
@@ -42,8 +42,9 @@ Doors, holes and built walls are the [place's](voxel-places.md#edits-doors-and-w
 and take effect as it is read again. Air pressed out of where something was set
 down takes its smoke with it.
 
-As a scale: a wood fire gives about 5 g of smoke for each 100 kJ. In a tenth of
-a gram in a cubic metre a wall is seen 3 m off and a lamp 9 m; in a gram,
+As a scale: a wood fire gives 0.1 to 0.2 g of smoke for each 100 kJ and burning
+foam up to 1 g; a chair or a sofa burns at 1 to 4 MW at its height. In a tenth
+of a gram in a cubic metre a wall is seen 3 m off and a lamp 9 m; in a gram,
 nothing is.
 
 ## What comes out
@@ -87,8 +88,8 @@ A product with smoke of its own fills a region itself with
 Only cells where something happens are stepped, ten times a simulated second,
 and those beside them. A place at rest (`AtRest`) takes no time at all. `Read`
 gives the cells stepped, the worker's time for a step and for a picture, and
-its load, seconds of work per simulated second. A worker more than a second behind drops time and
-counts it.
+its load, seconds of work per simulated second. A worker more than a second
+behind drops time and counts it.
 
 ## How near it is
 
