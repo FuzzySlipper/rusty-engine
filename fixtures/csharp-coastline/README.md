@@ -58,10 +58,17 @@ Live-debug commands:
 - `coastline.journey`, `coastline.restart`.
 - `coastline.feature <name> true|false` switches one feature: Sea, Ground,
   Trees, Ship, Tower, Flags, Rain, Clouds, Mist, Shadows, Reflections,
-  Occlusion or Rays. Rays bring direct light in place of shadow maps. They
-  need `RustyEngineProductRayTracedDirectLight=enabled` in the environment
-  when the game is staged, and a GPU that
-  [can trace them](../../docs/lighting.md#ray-traced-direct-light).
+  Occlusion, Rays, Mirrors or Bounces.
+- The last three need a GPU that
+  [can trace rays](../../docs/lighting.md#ray-traced-direct-light), and one of
+  their settings in the environment when the game is staged:
+  - Rays bring direct light in place of shadow maps
+    (`RustyEngineProductRayTracedDirectLight=enabled`).
+  - Mirrors show in the water what the view does not
+    (`RustyEngineProductRayTracedReflections=enabled`).
+  - Bounces light the cliff and the hull from the sea and the sand
+    (`RustyEngineProductGlobalIllumination=rayTraced`). They need an RTX card
+    with DLSS, which smooths the picture while they are on.
 - `coastline.stand <x> <z> <bearing>`, `coastline.walk <x> <z>`,
   `coastline.fell <x> <z> <radius> <bearing>`, `coastline.anchor`.
 - `coastline.look <x> <y> <z> <atX> <atY> <atZ>` holds the camera, and
