@@ -15,12 +15,12 @@
 // as well, the opaque passes write the surface's guides to locations 2 to 4
 // (`OpaqueOut`).
 
-#import rusty::depth::{depth_behind, depth_empty, depth_written}
+#import rusty::depth::{depth_behind, depth_empty, depth_farther, depth_written}
 #import rusty::types::{texture_space_position, Vertex}
 #import rusty::view::{frame, parts, instances, whole_copy, copy_row, selected_copy, billboard, wind_lean, fade_mask, fade_samples, mask_coverage, foliage_coverage, foliage_share, fade_toward_origin, fade_keep, coverage_samples, morph_share_at, morph_normal, projected}
 #ifdef IMPOSTOR
 #import rusty::eye::projection_eye
-#import rusty::card::{card_vertex, card_surface}
+#import rusty::card::{card_vertex, card_front, card_met, card_surface, CardMet, CardSurface}
 #import rusty::lighting::{normal_accord, spread_roughness}
 #import rusty::wind::{CardLean, wind_card}
 #endif
@@ -382,7 +382,7 @@ fn vs_world(
 #else
     let lean = CardLean(vec3<f32>(0.0), 0.0);
 #endif
-    let card = card_vertex(row, mesh_position.xy * 2.0, eye, lean, fade_keep(row));
+    let card = card_vertex(row, mesh_position.xy, eye, lean, fade_keep(row));
     let position = mesh_position;
     let normal = mesh_normal;
     var world = card.world;
@@ -487,6 +487,9 @@ fn vs_world(
 #endif
     var out: VsOut;
     out.clip = projected(world);
+#ifdef IMPOSTOR_DEPTH
+    out.clip.z = card_front(row, card, frame.relative_view_proj, frame.camera.xyz) * out.clip.w;
+#endif
 #ifdef MOTION
     // Where the vertex stood: moved as its model moved since (a card by its
     // origin) and a skinned one as its pose did, and swayed as the wind
@@ -832,16 +835,36 @@ fn layer_framed_normal(geometric: vec3<f32>, frame: UvFrame, layer: u32, at: Lay
 // vertex make of this fragment. Every map is sampled, and every derivative
 // taken, here, before the shade stage may discard.
 #ifdef IMPOSTOR
-// A card's surface: the mesh its fragment's ray meets, as it was baked.
-fn standard_surface(in: VsOut, front: bool) -> Surface {
-    let row = parts[in.part];
+// The samples a card's fragment covers and where the mesh stands there
+// (`card_place`): all its depth needs.
+var<private> card_samples: u32;
+var<private> card_place: vec3<f32>;
+
+fn card_meets(in: VsOut) -> CardMet {
     let pixel = max(length(dpdx(in.card_point.xyz)), length(dpdy(in.card_point.xyz)));
-    let card = card_surface(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
+    let met = card_met(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
+    card_place = in.world_position + mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z) * met.offset;
+#ifdef CUT_OUT
+    card_samples = cut_out_samples(in, parts[in.part].color.a * in.color.a * met.coverage);
+#else
+    card_samples = 0xffffffffu;
+#endif
+    return met;
+}
+
+// A card's surface: the mesh its fragment's ray meets, as it was baked. Where
+// it covers no sample its colour and normals are not looked up.
+fn standard_surface(in: VsOut, front: bool) -> Surface {
+    let met = card_meets(in);
+    var card: CardSurface;
+    if card_samples != 0u {
+        card = card_surface(met);
+    }
     let turn = mat3x3<f32>(in.turn_x, in.turn_y, in.turn_z);
     var surface: Surface;
-    surface.tint = row.color * in.color;
-    surface.base = surface.tint * vec4<f32>(card.color, card.coverage);
-    surface.world_position = in.world_position + turn * card.offset;
+    surface.tint = parts[in.part].color * in.color;
+    surface.base = surface.tint * vec4<f32>(card.color, met.coverage);
+    surface.world_position = card_place;
     surface.uv = in.uv;
     normal_accord = clamp(length(card.normal), 0.0, 1.0);
     surface.normal = normalize(turn * (card.normal + vec3<f32>(0.0, 1e-4, 0.0)));
@@ -1419,7 +1442,8 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     reflection_face = normalize(turned * sign(dot(turned, frame.camera.xyz - in.world_position)));
 #endif
 #ifdef IMPOSTOR_DEPTH
-    card_depth = depth_written(projected(surface.world_position));
+    // Never before the depth the card is drawn at (`card_front`).
+    card_depth = depth_farther(depth_written(projected(surface.world_position)), in.clip.z);
 #endif
 #ifdef BILLBOARD
 #ifdef WIND
@@ -1446,7 +1470,11 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #ifndef PRODUCT_SHADER
     // A leaf card is mostly empty: what covers nothing is not lit.
     if opaque {
+#ifdef IMPOSTOR
+        cut_out = card_samples;
+#else
         cut_out = cut_out_samples(drawn, surface.base.a);
+#endif
         if cut_out == 0u {
             discard;
         }
@@ -1635,6 +1663,9 @@ fn write_guides(out: ptr<function, OpaqueOut>) {
 // material covers its samples by its alpha instead (`mask_coverage`), so its
 // cut edges resolve anti-aliased under multisampling.
 @fragment
+#ifdef EARLY_DEPTH
+@early_depth_test(less_equal)
+#endif
 fn fs_world_opaque(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
     var out: OpaqueOut;
 #ifdef CUT_OUT
@@ -1677,7 +1708,12 @@ struct CutOut {
 // (render-wgpu `pipelines::depth_first`).
 @fragment
 fn fs_world_cut_out(in: VsOut, @builtin(front_facing) front: bool) -> CutOut {
+#ifdef IMPOSTOR
+    let met = card_meets(in);
+    return CutOut(card_samples);
+#else
     return CutOut(cut_out_samples(in, standard_surface(in, front).base.a));
+#endif
 }
 #endif
 

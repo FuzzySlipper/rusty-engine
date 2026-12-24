@@ -706,6 +706,10 @@ pub enum Builtin {
     Cube,
     Sphere,
     Quad,
+    /// The corners of a card (`impostor.rs`), a left and a right one at each
+    /// level: eight of a near card's outline, four of any other's.
+    NearCard,
+    Card,
     Point,
 }
 

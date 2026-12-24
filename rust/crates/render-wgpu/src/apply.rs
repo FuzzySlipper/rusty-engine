@@ -1540,7 +1540,12 @@ impl Renderer {
                         ];
                         parts.push((
                             Part {
-                                mesh: MeshRef::Builtin(Builtin::Quad),
+                                mesh: MeshRef::Builtin(
+                                    match material.features.contains(Features::IMPOSTOR_DEPTH) {
+                                        true => Builtin::NearCard,
+                                        false => Builtin::Card,
+                                    },
+                                ),
                                 held: None,
                                 first_index: 0,
                                 index_count: 0,

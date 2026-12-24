@@ -32,6 +32,8 @@ pub fn builtin(kind: Builtin) -> Geometry {
         Builtin::Point => cube(POINT_SIZE),
         Builtin::Sphere => sphere(),
         Builtin::Quad => quad(),
+        Builtin::NearCard => card(&[0, 1, 2, 3]),
+        Builtin::Card => card(&[0, 3]),
     }
 }
 
@@ -109,6 +111,25 @@ fn quad() -> Geometry {
     let c = geometry.push([0.5, 0.5, 0.0], normal, [1.0, 1.0]);
     let d = geometry.push([-0.5, 0.5, 0.0], normal, [0.0, 1.0]);
     geometry.indices.extend_from_slice(&[a, b, c, a, c, d]);
+    geometry
+}
+
+/// A card's outline, whose corners `rusty::card` places: x is the side, -1 or
+/// 1, and y the level, of `levels` bottom to top.
+fn card(levels: &[u8]) -> Geometry {
+    let mut geometry = Geometry {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    for level in levels {
+        for side in [-1.0, 1.0] {
+            let at = geometry.push([side, f32::from(*level), 0.0], [0.0, 0.0, 1.0], [0.0; 2]);
+            if at > 2 && side > 0.0 {
+                let [a, b, c, d] = [at - 3, at - 2, at, at - 1];
+                geometry.indices.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+    }
     geometry
 }
 

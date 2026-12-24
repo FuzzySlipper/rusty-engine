@@ -31,7 +31,7 @@
 #import rusty::surface::{transform_uv, voxel_uv, triplanar_uvs, triplanar_weights, hex_tiles, hex_texture}
 #ifdef IMPOSTOR
 #import rusty::eye::projection_eye
-#import rusty::card::{card_vertex, card_surface}
+#import rusty::card::{card_vertex, card_met}
 #import rusty::wind::{CardLean, wind_card}
 #endif
 #ifdef WIND
@@ -161,7 +161,7 @@ fn vs_shadow(
 #else
     let lean = CardLean(vec3<f32>(0.0), 0.0);
 #endif
-    let card = card_vertex(row, mesh_position.xy * 2.0, eye, lean, fade_keep(row));
+    let card = card_vertex(row, mesh_position.xy, eye, lean, fade_keep(row));
     let position = mesh_position;
     let normal = mesh_normal;
     var world = card.world;
@@ -315,7 +315,7 @@ const CARD_BIAS: f32 = 1.5;
 @fragment
 fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     let pixel = max(length(dpdx(in.card_point.xyz)), length(dpdy(in.card_point.xyz)));
-    let card = card_surface(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
+    let card = card_met(in.card_point, in.card_eye, in.card_cell, in.card_shares, pixel);
     if card.coverage <= dither(in.clip.xy) {
         discard;
     }

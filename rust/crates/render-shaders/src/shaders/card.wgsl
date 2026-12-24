@@ -1,8 +1,8 @@
 #define_import_path rusty::card
 
-// A mesh drawn as a card (IMPOSTOR; render-wgpu `impostor.rs`): a quad facing
-// the eye, whose every fragment is a ray through the views baked of the mesh
-// from a hemi-octahedral grid of directions around it.
+// A mesh drawn as a card (IMPOSTOR; render-wgpu `impostor.rs`): its outline,
+// facing the eye, whose every fragment is a ray through the views baked of the
+// mesh from a hemi-octahedral grid of directions around it.
 //
 // The grid's points are its views, the outermost at the lowest elevation
 // baked, so a direction always lies in a triangle of three views and slides
@@ -31,7 +31,9 @@
 //    view left empty, the smallest level
 // 3: views mixed (1 or 3), times the depth is looked up, how much finer a
 //    level is read than the pixel's size asks for
+// 4 to 7: the outlines (`card_corner`)
 
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR}
 #import rusty::types::Part
 #import rusty::wind::CardLean
 #import rusty::material::{material, albedo, albedo_sampler, normal_map, normal_sampler, occlusion_map, occlusion_sampler}
@@ -51,6 +53,26 @@ fn card_right(toward: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(1.0, 0.0, 0.0);
     }
     return vec3<f32>(level.x / across, 0.0, level.y / across);
+}
+
+// The bands of heights the eye looks from that have outlines of their own.
+const CARD_BANDS: f32 = 6.0;
+
+// One of the outlines' numbers, 0 to 1: three to a float, in bytes.
+fn card_outline(at: u32) -> f32 {
+    let packed = u32(material.parameters[4u + at / 12u][(at / 3u) % 4u]);
+    return f32((packed >> (8u * (at % 3u))) & 255u) / 255.0;
+}
+
+// Where the outline of the mesh seen from `toward` has its corner on the right
+// at `level` (0 at the bottom to 3; a card of four corners has the first and
+// the last): how far right, in radii, and how far up, of what the cylinder
+// around the mesh reaches (render-wgpu `impostor::outlines`). The left mirrors
+// it.
+fn card_corner(toward: vec3<f32>, level: u32) -> vec2<f32> {
+    let band = u32(min(abs(toward.y) * CARD_BANDS, CARD_BANDS - 1.0));
+    let at = band * 8u + level * 2u;
+    return vec2<f32>(card_outline(at) * 2.0, card_outline(at + 1u) * 2.0 - 1.0);
 }
 
 // A direction from the mesh to its place in the grid, 0 to 1 each way: its
@@ -96,6 +118,9 @@ struct CardVertex {
     // cards have.
     cell: vec4<f32>,
     shares: vec4<f32>,
+    // The straight lean, in the world: at the ground, and how much more each
+    // metre up.
+    lean: mat2x3<f32>,
 };
 
 // How far a mesh with a bow of `bow.w` stands, at `height`, from the straight
@@ -108,10 +133,11 @@ fn card_bowed(bow: vec4<f32>, height: f32) -> vec3<f32> {
     return bow.xyz * (away * away / max(up + bow.w, 1e-6));
 }
 
-// The quad's `corner` (-1 to 1 each way) of a copy placed by `row` and drawn
-// at `keep` of its size, for the eye at `eye` from the copy's origin, in the
-// world. `lean`: how the wind has the mesh. The rays take a straight lean,
-// one shear of the whole mesh, and `card_layer` the rest of a bow.
+// The outline's `corner` (its side, -1 or 1, and its level) of a copy placed by
+// `row` and drawn at `keep` of its size, for the eye at `eye` from the copy's
+// origin, in the world. `lean`: how the wind has the mesh. The rays take a
+// straight lean, one shear of the whole mesh, and `card_layer` the rest of a
+// bow.
 fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: CardLean, keep: f32) -> CardVertex {
     let size = length(row.model[0].xyz);
     let turn = mat3x3<f32>(row.model[0].xyz / size, row.model[1].xyz / size, row.model[2].xyz / size);
@@ -134,13 +160,18 @@ fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: CardLean, kee
     let right = card_right(toward);
     let up = cross(toward, right);
     // A bow stands off its tangent to one side, most at an end of the mesh:
-    // the quad reaches that much further there.
+    // the outline reaches that much further there.
     let half_height = material.parameters[1].y;
     let low = card_bowed(vec4<f32>(bowed, bow), middle.y - half_height);
     let high = card_bowed(vec4<f32>(bowed, bow), middle.y + half_height);
     let off = select(low, high, dot(high, high) > dot(low, low));
-    let across = corner.x * card_reach(right) + select(min(dot(off, right), 0.0), max(dot(off, right), 0.0), corner.x > 0.0);
-    let along = corner.y * card_reach(up) + select(min(dot(off, up), 0.0), max(dot(off, up), 0.0), corner.y > 0.0);
+    let half = material.parameters[1];
+    let at = card_corner(toward, u32(corner.y));
+    let upper_half = corner.y > 1.5;
+    let bows = vec2<f32>(dot(off, right), dot(off, up));
+    let across = corner.x * (at.x * half.w + abs(bows.y)) + select(min(bows.x, 0.0), max(bows.x, 0.0), corner.x > 0.0);
+    let along = clamp(at.y * (half.w * length(up.xz) + half.y * abs(up.y)), -card_reach(up), card_reach(up))
+        + select(min(bows.y, 0.0), max(bows.y, 0.0), upper_half);
     // What stands nearer the eye than the middle shows wider than it is.
     var widened = 1.0;
     if eye.w > 0.0 {
@@ -150,7 +181,8 @@ fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: CardLean, kee
     out.point = vec4<f32>(middle + offset, bow);
     let placed = out.turn * out.point.xyz;
     out.world = row.model[3].xyz + placed;
-    out.leaned = lean.along * (line.x * drawn + line.y * placed.y);
+    out.lean = mat2x3<f32>(lean.along * (line.x * drawn), lean.along * line.y);
+    out.leaned = out.lean[0] + out.lean[1] * placed.y;
 
     let steps = max(material.parameters[2].x - 1.0, 1.0);
     let place = card_place(toward) * steps;
@@ -170,13 +202,48 @@ fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: CardLean, kee
     return out;
 }
 
+// The depth of the nearest that the mesh `card` shows can stand, through
+// `to_clip`, which takes places from `camera`: a near card is drawn there, so
+// that no fragment of it writes a nearer one. That promise (EARLY_DEPTH) lets
+// the GPU drop a fragment behind what is drawn already before it looks into
+// the views.
+fn card_front(row: Part, card: CardVertex, to_clip: mat4x4<f32>, camera: vec3<f32>) -> f32 {
+    let rows = transpose(to_clip);
+    let half = material.parameters[1].y;
+    let middle = material.parameters[0].xyz;
+    let place = card.turn * middle;
+    let at = vec4<f32>(row.model[3].xyz - camera + place + card.lean[0] + card.lean[1] * place.y, 1.0);
+    // The lean is a line in the height: how much more half the mesh further up.
+    let more = card.lean[1] * (card.turn * vec3<f32>(0.0, half, 0.0)).y;
+    let bow = vec4<f32>(card.cell.w, card.shares.zw, card.point.w);
+    let bowed = max(length(card_bowed(bow, middle.y - half)), length(card_bowed(bow, middle.y + half)));
+    let z = dot(rows[2], at) + card_spans(rows[2].xyz, card.turn, more, bowed);
+    let w = dot(rows[3], at) - card_spans(rows[3].xyz, card.turn, more, bowed);
+    if w <= 0.0 {
+        return DEPTH_NEAR;
+    }
+    return clamp(z / w, DEPTH_FAR, DEPTH_NEAR);
+}
+
+// How far the mesh reaches from its middle along `axis`, in the world and of
+// any length.
+fn card_spans(axis: vec3<f32>, turn: mat3x3<f32>, more: vec3<f32>, bowed: f32) -> f32 {
+    let own = axis * turn;
+    let far = length(own);
+    return card_reach(own / max(far, 1e-12)) * far + bowed * far + abs(dot(axis, more));
+}
+
+// What one view shows a ray.
 struct CardLayer {
-    color: vec4<f32>,
-    normal: vec4<f32>,
+    // Its depth, roughness, occlusion and coverage, as baked.
     surface: vec4<f32>,
     // Where along the ray it was met: 0 at the card.
     along: f32,
+    // Where in the atlases that is, and the level.
+    at: vec3<f32>,
 };
+
+const CARD_NO_LAYER: CardLayer = CardLayer(vec4<f32>(0.0), 1e6, vec3<f32>(0.0));
 
 // What the view at `grid` shows a ray through `point` along `ray`, with
 // `pixel` the mesh's metres a pixel spans there. A bowed mesh is looked up
@@ -212,10 +279,9 @@ fn card_layer(grid: vec2<f32>, point: vec3<f32>, ray: vec3<f32>, pixel: f32, bow
         at = start.xy + slope * (depth - start.z) - card_bowed(bow, point.y + climb * (depth - start.z)) * across;
     }
     let uv = card_uv(grid, at, level);
-    var layer: CardLayer;
     let inside = f32(all(abs(at) <= vec2<f32>(1.0 + 2.0 * grid_shape.z / texels)));
-    layer.color = textureSampleLevel(albedo, albedo_sampler, uv, level) * inside;
-    layer.normal = textureSampleLevel(normal_map, normal_sampler, uv, level) * inside;
+    var layer: CardLayer;
+    layer.at = vec3<f32>(uv, level);
     layer.surface = textureSampleLevel(occlusion_map, occlusion_sampler, uv, level) * inside;
     layer.along = (clamp(layer.surface.r / max(layer.surface.a, 1e-3), 0.0, 1.0) * 2.0 - 1.0 - start.z) / run.z;
     return layer;
@@ -230,18 +296,18 @@ fn card_uv(grid: vec2<f32>, at: vec2<f32>, level: f32) -> vec2<f32> {
     return (grid * grid_shape.y + clamp(within, vec2<f32>(edge), vec2<f32>(grid_shape.y - edge))) / (grid_shape.x * grid_shape.y);
 }
 
-struct CardSurface {
-    color: vec3<f32>,
+// The mesh where a ray meets it: how much of the pixel it covers and where it
+// stands, and for `card_surface` the views it was met in.
+struct CardMet {
     // The share of the pixel it covers.
     coverage: f32,
-    // The mean normal in the mesh's space, shorter the more the normals it
-    // stands for differ.
-    normal: vec3<f32>,
-    transmission: f32,
-    roughness: f32,
-    occlusion: f32,
     // From the card to the surface, in the mesh's space.
     offset: vec3<f32>,
+    // The share of each view in what shows.
+    shown: vec3<f32>,
+    a: CardLayer,
+    b: CardLayer,
+    c: CardLayer,
 };
 
 // How far behind the nearest a view's surface is, as a share of the mesh's
@@ -253,7 +319,7 @@ const CARD_APART: f32 = 0.06;
 fn card_shared_layer(cell: vec3<f32>, corner: vec2<f32>, share: f32, point: vec3<f32>, ray: vec3<f32>, pixel: f32,
     bow: vec4<f32>) -> CardLayer {
     if share <= 0.0 {
-        return CardLayer(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), 1e6);
+        return CARD_NO_LAYER;
     }
     return card_layer(cell.xy + select(corner, 1.0 - corner, cell.z > 0.5), point, ray, pixel, bow);
 }
@@ -261,33 +327,54 @@ fn card_shared_layer(cell: vec3<f32>, corner: vec2<f32>, share: f32, point: vec3
 // The mesh along the ray from the eye through a card's point (`CardVertex`).
 // `pixel`: how far the point moves in a pixel. The three views are written
 // out, never looped over in an array: drivers keep those in memory.
-fn card_surface(card_point: vec4<f32>, eye: vec4<f32>, card_cell: vec4<f32>, card_shares: vec4<f32>, pixel: f32)
-    -> CardSurface {
+fn card_met(card_point: vec4<f32>, eye: vec4<f32>, card_cell: vec4<f32>, card_shares: vec4<f32>, pixel: f32) -> CardMet {
     let point = card_point.xyz;
     let cell = card_cell.xyz;
     let shares = vec3<f32>(card_shares.xy, 1.0 - card_shares.x - card_shares.y);
     let bow = vec4<f32>(card_cell.w, card_shares.zw, card_point.w);
     let ray = point * eye.w - eye.xyz;
     let apart = CARD_APART * (material.parameters[1].y + material.parameters[1].w) / length(ray);
-    let a = card_shared_layer(cell, vec2<f32>(0.0, 0.0), shares.x, point, ray, pixel, bow);
-    let b = card_shared_layer(cell, vec2<f32>(1.0, 0.0), shares.y, point, ray, pixel, bow);
-    let c = card_shared_layer(cell, vec2<f32>(0.0, 1.0), shares.z, point, ray, pixel, bow);
-    let covers = vec3<f32>(a.color.a, b.color.a, c.color.a);
-    let along = vec3<f32>(a.along, b.along, c.along);
+    var out: CardMet;
+    out.a = card_shared_layer(cell, vec2<f32>(0.0, 0.0), shares.x, point, ray, pixel, bow);
+    out.b = card_shared_layer(cell, vec2<f32>(1.0, 0.0), shares.y, point, ray, pixel, bow);
+    out.c = card_shared_layer(cell, vec2<f32>(0.0, 1.0), shares.z, point, ray, pixel, bow);
+    let covers = vec3<f32>(out.a.surface.a, out.b.surface.a, out.c.surface.a);
+    let along = vec3<f32>(out.a.along, out.b.along, out.c.along);
     let met = select(vec3<f32>(1e6), along, covers > vec3<f32>(0.1));
     let nearest = min(met.x, min(met.y, met.z));
-    let shown = shares * exp(-max(along - nearest, vec3<f32>(0.0)) / apart);
-    let color = a.color * shown.x + b.color * shown.y + c.color * shown.z;
-    let normal = a.normal * shown.x + b.normal * shown.y + c.normal * shown.z;
-    let surface = a.surface * shown.x + b.surface * shown.y + c.surface * shown.z;
+    out.shown = shares * exp(-max(along - nearest, vec3<f32>(0.0)) / apart);
+    out.coverage = dot(covers, shares);
+    out.offset = ray * (dot(min(along, vec3<f32>(1e3)), covers * out.shown) / max(dot(covers, out.shown), 1e-4));
+    return out;
+}
+
+struct CardSurface {
+    color: vec3<f32>,
+    // The mean normal in the mesh's space, shorter the more the normals it
+    // stands for differ.
+    normal: vec3<f32>,
+    transmission: f32,
+    roughness: f32,
+    occlusion: f32,
+};
+
+// Its surface there.
+fn card_surface(met: CardMet) -> CardSurface {
+    // Nothing outside its views.
+    let shown = met.shown * vec3<f32>(vec3<f32>(met.a.surface.a, met.b.surface.a, met.c.surface.a) > vec3<f32>(0.0));
+    let color = textureSampleLevel(albedo, albedo_sampler, met.a.at.xy, met.a.at.z) * shown.x
+        + textureSampleLevel(albedo, albedo_sampler, met.b.at.xy, met.b.at.z) * shown.y
+        + textureSampleLevel(albedo, albedo_sampler, met.c.at.xy, met.c.at.z) * shown.z;
+    let normal = textureSampleLevel(normal_map, normal_sampler, met.a.at.xy, met.a.at.z) * shown.x
+        + textureSampleLevel(normal_map, normal_sampler, met.b.at.xy, met.b.at.z) * shown.y
+        + textureSampleLevel(normal_map, normal_sampler, met.c.at.xy, met.c.at.z) * shown.z;
+    let surface = met.a.surface * met.shown.x + met.b.surface * met.shown.y + met.c.surface * met.shown.z;
     let whole = 1.0 / max(color.a, 1e-4);
     var out: CardSurface;
     out.color = color.rgb * whole;
-    out.coverage = dot(covers, shares);
     out.normal = normal.xyz * whole * 2.0 - 1.0;
     out.transmission = clamp(normal.w * whole, 0.0, 1.0);
     out.roughness = clamp(surface.g * whole, 0.0, 1.0);
     out.occlusion = clamp(surface.b * whole, 0.0, 1.0);
-    out.offset = ray * (dot(min(along, vec3<f32>(1e3)), covers * shown) * whole);
     return out;
 }

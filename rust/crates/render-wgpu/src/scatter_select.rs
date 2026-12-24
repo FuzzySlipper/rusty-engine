@@ -24,12 +24,13 @@
 //! casting run draws no copy (`ShadowMaps::meet_copies`).
 //!
 //! What is selected is rows (`Rows`): a run as the camera's view or one shadow
-//! map takes it. The camera's rows stand until the runs change; the maps' are
-//! gathered for each pass that draws some. A draw holds its copies in a fixed
-//! order: its parts in the order they were gathered, each part's copies in
-//! their run's order. The pass decides every row's copies, counts each chunk's
-//! copies in each list, sums them over each row and then over each draw's
-//! parts, and writes each copy where those sums place it. Two copies that meet
+//! map takes it. The camera's rows stand until the runs change, gathered
+//! nearest first as they do; the maps' are gathered for each pass that draws
+//! some. A draw holds its copies in a fixed order: its parts in the order they
+//! were gathered, each part's copies in their run's order. The pass decides
+//! every row's copies, counts each chunk's copies in each list, sums them over
+//! each row and then over each draw's parts, and writes each copy where those
+//! sums place it. Two copies that meet
 //! a sample at one depth so resolve the same way every frame and every run.
 
 use std::collections::HashMap;
@@ -512,6 +513,8 @@ pub(crate) struct ScatterSelect {
     /// The draws, in order (by features, mesh and material), and how many of
     /// them cast.
     pub draws: Vec<SelectedDraw>,
+    /// Where the last view was seen from.
+    eye: Vec3,
     cast_draws: u32,
     cast_runs: Vec<CastRun>,
     cast_parts: Vec<RowPart>,
@@ -647,6 +650,7 @@ impl ScatterSelect {
                 },
             ),
             layer,
+            eye: Vec3::ZERO,
             draws: Vec::new(),
             cast_draws: 0,
             cast_runs: Vec::new(),
@@ -704,7 +708,7 @@ impl ScatterSelect {
 
     /// Gather its layer's runs and their parts again: after a regroup,
     /// or a run made, changed or removed. Their entries take at most
-    /// `budget`; the runs made last are left out past it. `mesh_of` is a
+    /// `budget`; the farthest are left out past it. `mesh_of` is a
     /// part's mesh.
     pub fn build<'a>(
         &mut self,
@@ -719,7 +723,16 @@ impl ScatterSelect {
             state.shown && ViewLayer::of(state.layer) == self.layer && !state.class.blend
         };
         let mut handles: Vec<_> = tables.scatter_runs.keys().copied().collect();
+        // The nearest first, seen from where the last view was: its copies
+        // hide those behind them, which the GPU then need not shade.
         handles.sort_unstable();
+        handles.sort_by_cached_key(|handle| {
+            let bounds = parts.world_bounds(tables.scatter_runs[handle].part);
+            let away = bounds.map_or(0.0, |bounds| {
+                (self.eye.clamp(bounds.min, bounds.max)).distance(self.eye)
+            });
+            away as u32
+        });
         let mut runs: Vec<f32> = Vec::new();
         // The parts the camera's rows draw, and the shadow maps'; the draws by
         // what they share.
@@ -1058,6 +1071,7 @@ impl ScatterSelect {
             return;
         };
         self.enabled = true;
+        self.eye = camera.eye;
         if self.draws.is_empty() {
             return;
         }

@@ -1123,6 +1123,8 @@ impl Renderer {
             Builtin::Cube,
             Builtin::Sphere,
             Builtin::Quad,
+            Builtin::NearCard,
+            Builtin::Card,
             Builtin::Point,
         ] {
             let geometry = primitives::builtin(kind);

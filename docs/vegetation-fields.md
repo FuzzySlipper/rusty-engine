@@ -304,15 +304,15 @@ thinning; setting the layer again keeps them.
   layer's own) draws each mesh slot with the mesh's own material, so a tree's
   bark and leaves keep theirs.
 - **Cards.** `VegetationLod.ImpostorOf(appearance, start, cards)`: from
-  `start`, a copy draws as a quad facing the camera that shows the mesh from
-  the views the renderer bakes of it. `VegetationCards` says how: `Views` a
+  `start`, a copy draws as its outline facing the camera, which shows the mesh
+  from the views the renderer bakes of it. `VegetationCards` says how: `Views` a
   side of a grid of directions around the mesh, `Texels` a side of a view,
   and how many degrees below level the lowest views look up from
   (`LowestElevation`: a camera on a slope below a crown needs them). `Blend`
   mixes the three views around the eye's direction, each looked up where the
   mesh's baked depth puts it, so a copy turns smoothly as the camera moves;
   without it the nearest view alone is read, and a copy steps from view to
-  view. `Depth` writes the mesh's depth instead of the quad's, for cards near
+  view. `Depth` writes the mesh's depth instead of the card's, for cards near
   enough that where they meet the ground shows. `Standard` (12 views of 64
   texels), `Near` (16 of 96, with depth) and `Far` (8 of 64) are the measured
   choices; for the same memory more views do better than sharper ones.
@@ -339,6 +339,17 @@ thinning; setting the layer again keeps them.
     new ones are ready, and a change during a bake starts it again. A capture or a snapshot's render waits for them.
     Releasing the mesh or a material releases them, and so does changing
     every layer that draws the mesh to other cards or to none, baked or not.
+  - *Cost.* A card's pixels, not its corners: a wood seen from outside lies
+    ten and more cards deep. A card is no rectangle but fits the mesh as it
+    looks from the eye's height, turned about its trunk: eight corners with
+    `Depth`, four without. Slender trees so leave the least empty to look up;
+    one branch that stands far out widens the card all round. Without `Depth`
+    a card draws its depth, then is lit where it is nearest. With it a card
+    draws once, and the GPU leaves out what lies behind the trees drawn
+    before it. On an RTX 3090 at 1080p, 125,000 cards of the forest demo's
+    trees seen from outside take 2.0 to 4.2 ms with `Near` alone, and the
+    same view from above 2.0 ms with `Standard` and `Far` against 4.2. Use
+    `Near` where the ground under the trees shows, and `Far` past it.
   - *Readout.* `engine.renderer`'s `gpu.impostors` reports the cards and
     their bytes, the bakes pending, the peak bytes, and how long the last one
     took to be ready; the `impostor-bake` pass is timed with the others.
@@ -512,7 +523,9 @@ Without compute, copies draw at their first level (the readout's
 
 Copies cut out by their texture (leaves, and cards that write no depth of
 their own) draw their depth before their light, so a dense stand lights each
-sample once however many leaves lie behind it; an open one gains less. A
+sample once however many leaves lie behind it; an open one gains less. Cards
+that write their depth are drawn as near as their mesh can stand, so the GPU
+drops them behind what is drawn already, and the nearest tiles draw first. A
 material of a product's own shader, a blended one and a billboard mesh
 draw once, as they did.
 
