@@ -100,7 +100,7 @@ open solved in shells of a centimetre, fronts arrive in time to a millisecond an
 as hard to a third. A shut room keeps the pressure that the charge's energy makes.
 What a cell cannot show is a front thinner than itself: in the open the highest
 pressure, `Peak`, comes out at 0.3 to 0.6 of the fine solution's. Finer cells show more
-of it and cost some sixteen times as much for half the width.
+of it and cost some seven times as much for half the width.
 
 A blast is followed as far as it does harm. On open ground it ends some tens of
 metres off; a tunnel leads it on.
@@ -116,15 +116,20 @@ The worker's time on a Ryzen AI Max+ 395, in voxels of 12.5 cm:
 | --- | --- | --- | --- | --- |
 | At rest | | 0 | 0 | 0 |
 | 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.7 s | 21 ms |
+| The same | 0.25 m | 14,800 | 5.0 s | 224 ms |
+| 0.2 kg there | 0.25 m | 12,700 | 2.6 s | 166 ms |
 | 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 1.2 s | 30 ms |
 | 10 kg there, which breaks 11,000 voxels | 1 m | 1,500 | 0.3 s | 149 ms |
-| 0.2 kg in a house of 2 rooms | 0.25 m | 8,700 | 1.9 s | 135 ms |
-| 1 kg on open ground | 0.5 m | 13,600 | 1.0 s | 99 ms |
+| 1 kg on open ground | 0.5 m | 13,600 | 1.0 s | 101 ms |
+| 0.2 kg on open ground | 0.25 m | 27,200 | 3.6 s | 369 ms |
 
 So a blast in a house runs about as fast as the game while it lasts, which is a
 second or two, and one in the open falls behind and catches up. What waits is in
 `PendingSeconds`; over a second of it is dropped and counted. Take cells of a metre
 for large charges and wide places, and finer ones only where one is looked at slowly.
+
+Reading the place, once as the blast is made, takes the worker 0.07 s for the house of 12
+rooms and a second for open ground 50 m wide.
 
 The [blast demo](../fixtures/csharp-blast/README.md) is a house to set charges off
 in, at any speed of time and with the pressure as colours.
