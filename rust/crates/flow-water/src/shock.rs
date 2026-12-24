@@ -3,13 +3,15 @@
 //!
 //! The solver's rooms are too coarse for that, as two puddles beside a kerb
 //! may be one node: the voxels say what touches what. They are taken a cell
-//! at a time, as bits, and only the cells the shock comes to. Those of one
-//! cell that are connected inside it are a **lump**. The shock goes from lump
-//! to lump, straight ahead through all that conducts and else round corners.
+//! at a time, as bits, and only the cells the shock comes to. A **lump** is
+//! what one voxel of a cell sees in a straight line through what conducts. The
+//! shock goes from lump to lump where they touch, straight ahead through all
+//! that conducts and else round corners.
 
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap},
+    ops::Range,
     sync::Arc,
 };
 
@@ -59,6 +61,7 @@ pub struct Reached {
     /// How far the shock went to it, m.
     pub distance: f32,
     pub through: Through,
+    lump: Id,
     middle: [f32; 3],
     /// Where it turned last on its way here.
     turn: Turn,
@@ -93,16 +96,19 @@ struct Stuff {
 #[derive(Debug, Clone)]
 struct Lump {
     rows: Rows,
-    /// The middle of the voxel nearest to its own.
+    /// Of the voxel that sees all of it, the one nearest to its middle when it
+    /// was chosen.
     middle: [f32; 3],
-    /// Its index in [`Shock::places`] once the shock came to it.
+    /// Its index in [`Shock::all`] once the shock came to it.
     place: Option<usize>,
 }
 
 /// The lumps of a cell.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Lumps {
     all: Vec<Lump>,
+    /// The voxels of them all.
+    live: Rows,
     /// By bit, the layers in which every voxel conducts.
     whole: u32,
 }
@@ -111,11 +117,17 @@ struct Lumps {
 type Id = (u32, usize);
 
 /// What is known of the cells that were looked at.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Cells<T> {
     /// One more than where a cell's is in `all`, or 0.
     index: Vec<u32>,
     all: Vec<T>,
+}
+
+impl<T> Default for Cells<T> {
+    fn default() -> Self {
+        Self::new(0)
+    }
 }
 
 impl<T> Cells<T> {
@@ -146,7 +158,9 @@ impl<T> Cells<T> {
 #[derive(Debug, Clone, Default)]
 pub struct Shock {
     reach: f32,
-    /// From near to far, the last ones a little too far.
+    /// As they were found, some a little too far.
+    all: Vec<Reached>,
+    /// Those that are not, from near to far.
     places: Vec<Reached>,
     lumps: Cells<Lumps>,
 }
@@ -159,8 +173,8 @@ struct Way {
     to: Id,
     /// The turn it goes straight on from.
     turn: usize,
-    /// The place before it, where it turns if something is in the way. None if
-    /// that is known not to be.
+    /// The place before it, from which it turns in here if something is in the
+    /// way. None if that is known not to be.
     before: Option<usize>,
 }
 
@@ -180,6 +194,7 @@ impl Shock {
             conductors,
             shock: Self {
                 reach,
+                all: Vec::new(),
                 places: Vec::new(),
                 lumps: Cells::new(conductors.pockets.cell_count()),
             },
@@ -196,13 +211,18 @@ impl Shock {
         while let Some(Reverse(way)) = walk.next.pop() {
             walk.go(way);
         }
-        walk.shock
+        let mut shock = walk.shock;
+        let near = shock.all.iter().filter(|place| place.distance <= reach);
+        shock.places = near.copied().collect();
+        // The near side of a lump may be nearer than the middle of the one it
+        // was found from.
+        (shock.places).sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        shock
     }
 
     /// Everything it reached, from near to far.
     pub fn places(&self) -> &[Reached] {
-        let near = |place: &Reached| place.distance <= self.reach;
-        &self.places[..self.places.partition_point(near)]
+        &self.places
     }
 
     /// How far it went to a point that touches what it reached.
@@ -210,7 +230,7 @@ impl Shock {
         let near = conductors.near(&self.lumps, point).into_iter();
         let reached = near.filter_map(|(cell, lump)| self.lumps.get(cell)?.all[lump].place);
         let ways = reached.map(|place| {
-            let place = &self.places[place];
+            let place = &self.all[place];
             if self.straight(conductors, place.turn.at, point) {
                 place.turn.to(point)
             } else {
@@ -225,52 +245,98 @@ impl Shock {
     /// ends.
     fn straight(&self, conductors: &Conductors, from: [f32; 3], to: [f32; 3]) -> bool {
         let side = conductors.side() as f32;
-        // In voxels, and a point for each at most.
-        let [from, to] = [from, to].map(|end| end.map(|along| along / conductors.edge));
-        let steps = apart(from, to).ceil();
-        let by = [0, 1, 2].map(|k| (to[k] - from[k]) / steps);
-        let at = |step: f32| [0, 1, 2].map(|k| from[k] + step * by[k]);
-        let mut step = 1.0;
-        while step < steps {
-            let voxel = at(step).map(|along| along as usize);
-            let Some((cell, _)) = conductors.cell_of(voxel) else {
+        let cell = |voxel| {
+            let (cell, voxel) = conductors.cell_of(voxel)?;
+            Some((cell, self.lumps.get(cell)?, voxel))
+        };
+        let live = |voxel| {
+            cell(voxel)
+                .is_some_and(|(_, lumps, [x, y, z])| has(&lumps.live, side as usize, [x, y, z]))
+        };
+        let line = Line::new([from, to].map(|end| end.map(|along| along / conductors.edge)));
+        let mut step = if live(line.voxel(0)) { 0 } else { 1 };
+        let end = line.steps - u32::from(!live(line.voxel(line.steps)));
+        while step <= end {
+            let Some((cell, lumps, _)) = cell(line.voxel(step)) else {
                 return false;
             };
-            let Some(lumps) = self.lumps.get(cell) else {
-                return false;
-            };
-            // The last step before it leaves the cell.
             let corner = conductors.corner(cell).map(|along| along as f32);
-            let leaves = [0, 1, 2].map(|k| {
-                let end = corner[k] + if by[k] > 0.0 { side } else { 0.0 };
-                if by[k] == 0.0 {
-                    f32::MAX
-                } else {
-                    (end - from[k]) / by[k]
-                }
-            });
-            let leaves = leaves.into_iter().fold(steps - 1.0, f32::min);
-            let last = (leaves.ceil() - 1.0).max(step);
-            let layers = [step, last].map(|step| (at(step)[1] - corner[1]) as u32);
+            let last = line.leaves(corner, side).clamp(step, end);
+            let layers = [step, last].map(|step| (line.at(step)[1] - corner[1]) as u32);
             let (low, high) = (layers[0].min(layers[1]), layers[0].max(layers[1]));
             let spans = (2_u32 << high) - (1 << low);
-            if lumps.whole & spans != spans {
-                while step <= last {
-                    let voxel = at(step).map(|along| along as usize);
-                    let live = conductors.cell_of(voxel).is_some_and(|(cell, voxel)| {
-                        let lumps = self.lumps.get(cell);
-                        lumps.is_some_and(|lumps| lumps.at(voxel, conductors.side()).is_some())
-                    });
-                    if !live {
-                        return false;
-                    }
-                    step += 1.0;
-                }
+            let whole = lumps.whole & spans == spans;
+            if !(whole || live(line.voxel(step)) && line.clear(step..last, live)) {
+                return false;
             }
-            step = last + 1.0;
+            if last < end && line.turns(last) && !line.clear(last..last + 1, live) {
+                return false;
+            }
+            step = last + 1;
         }
         true
     }
+}
+
+/// A line among voxels, their size 1, with a point on it for each at most.
+struct Line {
+    from: [f32; 3],
+    by: [f32; 3],
+    /// From one end to the other.
+    steps: u32,
+}
+
+impl Line {
+    fn new([from, to]: [[f32; 3]; 2]) -> Self {
+        let steps = apart(from, to).ceil().max(1.0);
+        Self {
+            from,
+            by: [0, 1, 2].map(|k| (to[k] - from[k]) / steps),
+            steps: steps as u32,
+        }
+    }
+
+    fn at(&self, step: u32) -> [f32; 3] {
+        [0, 1, 2].map(|k| self.from[k] + step as f32 * self.by[k])
+    }
+
+    fn voxel(&self, step: u32) -> [usize; 3] {
+        self.at(step).map(|along| along as usize)
+    }
+
+    /// The last step before it leaves a cell.
+    fn leaves(&self, corner: [f32; 3], side: f32) -> u32 {
+        let leaves = (0..3).filter(|k| self.by[*k] != 0.0).map(|k| {
+            let end = corner[k] + if self.by[k] > 0.0 { side } else { 0.0 };
+            (end - self.from[k]) / self.by[k]
+        });
+        (leaves.fold(f32::MAX, f32::min).ceil() - 1.0) as u32
+    }
+
+    /// Whether a step goes across an edge or a corner of a voxel.
+    fn turns(&self, step: u32) -> bool {
+        let (from, to) = (self.voxel(step), self.voxel(step + 1));
+        (0..3).filter(|k| from[*k] != to[*k]).count() > 1
+    }
+
+    /// Whether each of these steps goes from a voxel that conducts to one that
+    /// does, by faces of such: not across the edge that two have in common.
+    fn clear(&self, mut steps: Range<u32>, live: impl Fn([usize; 3]) -> bool + Copy) -> bool {
+        steps.all(|step| joined(self.voxel(step), self.voxel(step + 1), live))
+    }
+}
+
+fn joined(from: [usize; 3], to: [usize; 3], live: impl Fn([usize; 3]) -> bool + Copy) -> bool {
+    from == to
+        || (0..3).filter(|k| from[*k] != to[*k]).any(|k| {
+            let mut next = from;
+            next[k] = if to[k] > from[k] {
+                from[k] + 1
+            } else {
+                from[k] - 1
+            };
+            live(next) && joined(next, to, live)
+        })
 }
 
 fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -278,11 +344,25 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     squares.iter().sum::<f32>().sqrt()
 }
 
+fn has(rows: &Rows, side: usize, [x, y, z]: [usize; 3]) -> bool {
+    rows[y + side * z] >> x & 1 == 1
+}
+
+fn voxels(rows: &Rows, side: usize) -> impl Iterator<Item = [usize; 3]> + '_ {
+    rows[..side * side]
+        .iter()
+        .enumerate()
+        .flat_map(move |(row, bits)| {
+            let xs = (0..side).filter(move |x| bits >> x & 1 == 1);
+            xs.map(move |x| [x, row % side, row / side])
+        })
+}
+
 impl Lumps {
     /// Which one a voxel of the cell is in.
-    fn at(&self, [x, y, z]: [usize; 3], side: usize) -> Option<usize> {
+    fn at(&self, voxel: [usize; 3], side: usize) -> Option<usize> {
         let mut all = self.all.iter();
-        all.position(|lump| lump.rows[y + side * z] >> x & 1 == 1)
+        all.position(|lump| has(&lump.rows, side, voxel))
     }
 }
 
@@ -315,21 +395,19 @@ impl Walk<'_> {
         let (rows, middle, turn) = (lump.rows, lump.middle, self.turns[way.turn]);
         if let Some(before) = way.before {
             if !(self.shock).straight(self.conductors, turn.at, middle) {
-                let before = &self.shock.places[before];
-                self.turns.push(Turn {
-                    at: before.middle,
-                    distance: before.distance,
-                });
+                let turn = self.turn(way.to, &self.shock.all[before], turn);
+                self.turns.push(turn);
                 return self.add(way.to, self.turns.len() - 1, None);
             }
         }
-        let here = self.shock.places.len();
+        let here = self.shock.all.len();
         let distance = f32::from_bits(way.distance);
         let (at, through) = self.show(cell, &rows, middle);
-        self.shock.places.push(Reached {
+        self.shock.all.push(Reached {
             at,
             distance,
             through,
+            lump: way.to,
             middle,
             turn,
         });
@@ -340,6 +418,80 @@ impl Walk<'_> {
                 self.add(other, way.turn, Some(here));
             }
         }
+        let lumps = &self.shock.lumps.get(cell).expect("read before").all;
+        if lumps.len() > 1 {
+            let side = self.conductors.side();
+            let touching = |other: &usize| touch(&rows, &lumps[*other].rows, side);
+            let within: Vec<usize> = (0..lumps.len()).filter(touching).collect();
+            for other in within {
+                self.add((cell, other), way.turn, Some(here));
+            }
+        }
+    }
+
+    /// Where a shock turns into a lump whose middle it does not see: at a voxel
+    /// by which that touches the lump before, straight from the last turn or by
+    /// way of that lump's middle.
+    fn turn(&self, to: Id, before: &Reached, last: Turn) -> Turn {
+        let turn = |from: Turn| {
+            let (out, at) = self.crossing(before.lump, to, from.at);
+            let distance = from.to(out) + self.conductors.edge;
+            (out, Turn { at, distance })
+        };
+        let (out, straight) = turn(last);
+        if self.shock.straight(self.conductors, last.at, out) {
+            return straight;
+        }
+        let middle = Turn {
+            at: before.middle,
+            distance: before.distance,
+        };
+        turn(middle).1
+    }
+
+    /// The last voxel of a lump and the first of one that touches it, on the
+    /// shortest way from a point to the middle of the second.
+    fn crossing(&self, from: Id, to: Id, point: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+        let conductors = self.conductors;
+        let side = conductors.side();
+        let corner = conductors.corner(to.0);
+        let (across, middle) = (from.0 != to.0, self.lump(to).middle);
+        let (from_rows, rows) = (&self.lump(from).rows, &self.lump(to).rows);
+        let mut best = (f32::MAX, (point, middle));
+        for face in 0..6 {
+            let (axis, high) = (face / 2, face % 2 == 1);
+            if across && conductors.next(to.0, axis, high) != Some(from.0) {
+                continue;
+            }
+            // The layer of voxels at that face, and the one it touches there.
+            let (end, other) = if high { (side - 1, 0) } else { (0, side - 1) };
+            for voxel in voxels(rows, side) {
+                let mut out = voxel;
+                if (voxel[axis] == end) != across {
+                    continue;
+                } else if across {
+                    out[axis] = other;
+                } else if high {
+                    out[axis] += 1;
+                } else {
+                    out[axis] -= 1;
+                }
+                if has(from_rows, side, out) {
+                    let into = conductors.middle([0, 1, 2].map(|k| corner[k] + voxel[k]));
+                    let mut out = into;
+                    out[axis] += if high {
+                        conductors.edge
+                    } else {
+                        -conductors.edge
+                    };
+                    let far = apart(point, out) + apart(into, middle);
+                    if far < best.0 {
+                        best = (far, (out, into));
+                    }
+                }
+            }
+        }
+        best.1
     }
 
     /// The lumps of the cell beside one that touch a lump of it. Sides go by
@@ -474,8 +626,8 @@ impl Walk<'_> {
             }
         }
         let corner = self.conductors.corner(cell);
-        let lumps = split(live, side).into_iter().map(|rows| Lump {
-            middle: (self.conductors).middle_of(corner, &rows),
+        let lumps = split(live, side).into_iter().map(|(rows, middle)| Lump {
+            middle: (self.conductors).middle([0, 1, 2].map(|k| corner[k] + middle[k])),
             rows,
             place: None,
         });
@@ -483,14 +635,75 @@ impl Walk<'_> {
         let whole = |y: &usize| (0..side).all(|z| live[y + side * z] == every);
         let lumps = Lumps {
             all: lumps.collect(),
+            live,
             whole: (0..side).filter(whole).fold(0, |layers, y| layers | 1 << y),
         };
         self.shock.lumps.insert(cell, lumps);
     }
 }
 
+/// Whether voxels of a cell are beside others of it.
+fn touch(some: &Rows, others: &Rows, side: usize) -> bool {
+    (0..side * side).any(|row| {
+        let (y, z) = (row % side, row / side);
+        let beside = some[row] << 1
+            | some[row] >> 1
+            | if y > 0 { some[row - 1] } else { 0 }
+            | if y + 1 < side { some[row + 1] } else { 0 }
+            | if z > 0 { some[row - side] } else { 0 }
+            | if z + 1 < side { some[row + side] } else { 0 };
+        beside & others[row] != 0
+    })
+}
+
+/// The lumps of a cell and the voxels that see all of each.
+fn split(live: Rows, side: usize) -> Vec<(Rows, [usize; 3])> {
+    let mut lumps = Vec::new();
+    for mut body in bodies(live, side) {
+        while body != NONE {
+            let middle = middle_of(&body, side);
+            let mut lump = body;
+            if !is_box(&body, side) {
+                let from = middle.map(|along| along as f32 + 0.5);
+                for voxel in voxels(&body, side) {
+                    let line = Line::new([from, voxel.map(|along| along as f32 + 0.5)]);
+                    if !line.clear(0..line.steps, |voxel| has(&live, side, voxel)) {
+                        lump[voxel[1] + side * voxel[2]] &= !(1 << voxel[0]);
+                    }
+                }
+            }
+            for (body, lump) in body.iter_mut().zip(&lump) {
+                *body &= !lump;
+            }
+            lumps.push((lump, middle));
+        }
+    }
+    lumps
+}
+
+/// Whether voxels fill a box.
+fn is_box(rows: &Rows, side: usize) -> bool {
+    let all = (0..side * side).filter(|row| rows[*row] != 0);
+    let (mut low, mut high, mut count) = ([usize::MAX; 2], [0; 2], 0);
+    let mut one = None;
+    for row in all {
+        if *one.get_or_insert(rows[row]) != rows[row] {
+            return false;
+        }
+        for (k, along) in [row % side, row / side].into_iter().enumerate() {
+            low[k] = low[k].min(along);
+            high[k] = high[k].max(along);
+        }
+        count += 1;
+    }
+    one.is_some_and(|row| {
+        let row = u32::from(row >> row.trailing_zeros());
+        row & (row + 1) == 0 && count == (high[0] + 1 - low[0]) * (high[1] + 1 - low[1])
+    })
+}
+
 /// The connected bodies among the voxels of a cell.
-fn split(mut rest: Rows, side: usize) -> Vec<Rows> {
+fn bodies(mut rest: Rows, side: usize) -> Vec<Rows> {
     let rows = side * side;
     let mut lumps = Vec::new();
     while let Some(first) = rest[..rows].iter().position(|row| *row != 0) {
@@ -525,6 +738,31 @@ fn split(mut rest: Rows, side: usize) -> Vec<Rows> {
     lumps
 }
 
+/// The voxel that is nearest to the middle of all.
+fn middle_of(rows: &Rows, side: usize) -> [usize; 3] {
+    let (mut sum, mut count) = ([0; 3], 0);
+    for (row, bits) in rows[..side * side].iter().enumerate() {
+        let own = bits.count_ones() as usize;
+        // Each binary digit of x by itself.
+        let digits = [0xaaaa, 0xcccc, 0xf0f0, 0xff00_u16].into_iter().enumerate();
+        sum[0] += digits
+            .map(|(digit, ones)| ((bits & ones).count_ones() as usize) << digit)
+            .sum::<usize>();
+        sum[1] += own * (row % side);
+        sum[2] += own * (row / side);
+        count += own;
+    }
+    let middle = sum.map(|sum| sum / count);
+    if has(rows, side, middle) {
+        return middle;
+    }
+    let far = |voxel: &[usize; 3]| -> usize {
+        let apart = |k: usize| (voxel[k] * count).abs_diff(sum[k]).pow(2);
+        (0..3).map(apart).sum()
+    };
+    voxels(rows, side).min_by_key(far).expect("a voxel")
+}
+
 impl Conductors<'_> {
     fn side(&self) -> usize {
         self.pockets.side()
@@ -555,40 +793,6 @@ impl Conductors<'_> {
 
     fn middle(&self, voxel: [usize; 3]) -> [f32; 3] {
         voxel.map(|along| (along as f32 + 0.5) * self.edge)
-    }
-
-    /// The middle of the voxel that is nearest to the middle of all, in a cell
-    /// with its corner there.
-    fn middle_of(&self, corner: [usize; 3], rows: &Rows) -> [f32; 3] {
-        let side = self.side();
-        let rows = &rows[..side * side];
-        let (mut sum, mut count) = ([0; 3], 0);
-        for (row, bits) in rows.iter().enumerate() {
-            let own = bits.count_ones() as usize;
-            // Each binary digit of x by itself.
-            let digits = [0xaaaa, 0xcccc, 0xf0f0, 0xff00_u16].into_iter().enumerate();
-            sum[0] += digits
-                .map(|(digit, ones)| ((bits & ones).count_ones() as usize) << digit)
-                .sum::<usize>();
-            sum[1] += own * (row % side);
-            sum[2] += own * (row / side);
-            count += own;
-        }
-        let [x, y, z] = sum.map(|sum| sum / count);
-        let voxel = if rows[y + side * z] >> x & 1 == 1 {
-            [x, y, z]
-        } else {
-            let voxels = rows.iter().enumerate().flat_map(|(row, bits)| {
-                let xs = (0..side).filter(move |x| bits >> x & 1 == 1);
-                xs.map(move |x| [x, row % side, row / side])
-            });
-            let far = |voxel: &[usize; 3]| -> usize {
-                let apart = |k: usize| (voxel[k] * count).abs_diff(sum[k]).pow(2);
-                (0..3).map(apart).sum()
-            };
-            voxels.min_by_key(far).expect("a voxel")
-        };
-        self.middle([0, 1, 2].map(|k| corner[k] + voxel[k]))
     }
 
     fn standing(&self, node: Node) -> Option<&Wet> {

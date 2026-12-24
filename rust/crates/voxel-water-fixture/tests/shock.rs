@@ -1,6 +1,9 @@
 //! What a shock reaches in water, iron and gratings.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque},
+};
 
 use flow_water::{Conductors, Gratings, Readings, Sheet, Shock, Tank, Through, Water};
 use voxel_bodies_fixture::{CellBox, Grid};
@@ -115,6 +118,42 @@ fn flood(live: &BTreeSet<[u32; 3]>, dims: [u32; 3], from: [u32; 3]) -> BTreeSet<
         }
     }
     flooded
+}
+
+/// How far it is from a voxel to each that a flood gets to, in voxels, by their
+/// middles: to a face, an edge or a corner, where there is a way round it by
+/// faces. So a tenth too far at most.
+fn walk(live: &BTreeSet<[u32; 3]>, from: [u32; 3]) -> BTreeMap<[u32; 3], f32> {
+    fn joined(live: &BTreeSet<[u32; 3]>, from: [u32; 3], to: [u32; 3]) -> bool {
+        from == to
+            || (0..3).any(|k| {
+                let mut next = from;
+                next[k] = to[k];
+                next != from && live.contains(&next) && joined(live, next, to)
+            })
+    }
+    let mut walked = BTreeMap::new();
+    let mut next = BinaryHeap::from([(Reverse(0_u32), from)]);
+    while let Some((Reverse(far), at)) = next.pop() {
+        if walked.contains_key(&at) {
+            continue;
+        }
+        walked.insert(at, far as f32 / 1000.0);
+        for step in 0..27 {
+            let by = [step % 3, step / 3 % 3, step / 9];
+            let Some(to) = (0..3).try_fold(at, |mut to, k| {
+                to[k] = (at[k] + by[k]).checked_sub(1)?;
+                Some(to)
+            }) else {
+                continue;
+            };
+            let axes = by.iter().filter(|by| **by != 1).count();
+            if axes > 0 && !walked.contains_key(&to) && joined(live, at, to) {
+                next.push((Reverse(far + [0, 1000, 1414, 1732][axes]), to));
+            }
+        }
+    }
+    walked
 }
 
 /// The voxels beside one, by faces.
@@ -280,7 +319,7 @@ fn it_reaches_what_a_flood_of_the_voxels_does() {
         ((seed >> 33) as u32) % below
     };
     let dims = [48, 24, 32];
-    let (mut met, mut missed) = (0, 0);
+    let (mut met, mut missed, mut detours) = (0, 0, Vec::new());
     for scene in 0..24 {
         // Pools at one height among rocks, bars and gratings.
         let mut grid = Grid::filled(dims, ROCK);
@@ -309,9 +348,25 @@ fn it_reaches_what_a_flood_of_the_voxels_does() {
         let conductors = place.conductors();
         let all = (0..place.grid.cells.len()).map(|index| place.grid.cell(index));
         let live: BTreeSet<[u32; 3]> = all.filter(|at| place.carries(*at)).collect();
-        for from in live.iter().step_by(live.len() / 4 + 1) {
+        for (turn, from) in live.iter().step_by(live.len() / 4 + 1).enumerate() {
             let shock = Shock::from(&conductors, middle(*from), 1000.0);
             let flooded = flood(&live, dims, *from);
+            // The slower one from one of them.
+            let walked = (turn == scene as usize % 4).then(|| walk(&live, *from));
+            for (at, far) in walked.unwrap_or_default() {
+                let far = far * VOXEL;
+                // On its floor, as the water may be shallow.
+                let [x, _, z] = middle(at);
+                let floor = [x, at[1] as f32 * VOXEL + 0.005, z];
+                let gone = shock.at(&conductors, floor).unwrap();
+                // Never through what does not conduct, and round corners by no
+                // great detour.
+                assert!(
+                    (0.88 * far - 0.13..1.25 * far + 2.0).contains(&gone),
+                    "scene {scene}: {gone} m to {at:?} from {from:?}, not {far}"
+                );
+                detours.push(gone - far);
+            }
             for at in &live {
                 // Nearer than any voxel beside it.
                 let conductors = Conductors {
@@ -328,7 +383,72 @@ fn it_reaches_what_a_flood_of_the_voxels_does() {
             }
         }
     }
+    detours.sort_by(f32::total_cmp);
+    assert!(detours[detours.len() * 99 / 100] < 0.7);
     assert!(met > 50_000 && missed > 20_000, "{met} {missed}");
+}
+
+#[test]
+fn it_goes_round_a_gap_within_a_cell() {
+    let mut grid = Grid::filled([8; 3], ROCK);
+    // Two rails that a crossbar joins at one end.
+    for (min, max) in [
+        ([1, 3, 0], [2, 4, 8]),
+        ([3, 3, 0], [4, 4, 8]),
+        ([1, 3, 7], [4, 4, 8]),
+    ] {
+        grid.fill(CellBox::new(min, max), IRON);
+    }
+    let place = Place::new(grid, &[]);
+    let conductors = place.conductors();
+    let [strike, far, bar] = [[1, 3, 0], [3, 3, 0], [2, 3, 7]].map(middle);
+    let short = Shock::from(&conductors, strike, 1.2);
+    assert_eq!(short.at(&conductors, far), None);
+    assert!(short.at(&conductors, bar).is_some());
+    let long = Shock::from(&conductors, strike, 3.0);
+    let round = long.at(&conductors, far).unwrap();
+    // Along the inner sides of the rails, or along their middles.
+    assert!((1.75..2.01).contains(&round), "{round}");
+
+    // Rails that only an edge of a voxel is common to are two.
+    let mut grid = Grid::filled([8; 3], ROCK);
+    grid.fill(CellBox::new([0, 3, 0], [4, 4, 1]), IRON);
+    grid.fill(CellBox::new([4, 3, 1], [8, 4, 2]), IRON);
+    let place = Place::new(grid.clone(), &[]);
+    let [strike, far] = [[1, 3, 0], [6, 3, 1]].map(middle);
+    let shock = |place: &Place| {
+        let shock = Shock::from(&place.conductors(), strike, 3.0);
+        shock.at(&place.conductors(), far)
+    };
+    assert_eq!(shock(&place), None);
+    // Joined a long way round, they are one, and no nearer.
+    for (min, max) in [
+        ([0, 3, 0], [1, 4, 8]),
+        ([0, 3, 7], [8, 4, 8]),
+        ([7, 3, 1], [8, 4, 8]),
+    ] {
+        grid.fill(CellBox::new(min, max), IRON);
+    }
+    let round = shock(&Place::new(grid, &[])).unwrap();
+    assert!((2.3..2.8).contains(&round), "{round}");
+}
+
+#[test]
+fn what_it_reached_is_in_order_and_no_farther_than_its_reach() {
+    // A cell of iron, and a voxel more beside it.
+    let mut grid = Grid::filled([16, 8, 8], ROCK);
+    grid.fill(CellBox::new([0; 3], [8; 3]), IRON);
+    grid.fill(CellBox::new([8, 3, 3], [9, 4, 4]), IRON);
+    let place = Place::new(grid, &[]);
+    let conductors = place.conductors();
+    let shocked = |reach: f32| -> Vec<f32> {
+        let shock = Shock::from(&conductors, middle([7, 3, 3]), reach);
+        let near = shock.at(&conductors, middle([8, 3, 3]));
+        assert_eq!(near, Some(VOXEL));
+        shock.places().iter().map(|place| place.distance).collect()
+    };
+    assert_eq!(shocked(0.2), [VOXEL]);
+    assert_eq!(shocked(3.0), [VOXEL, 4.0 * VOXEL]);
 }
 
 #[test]
@@ -340,7 +460,8 @@ fn it_says_what_there_is_to_see() {
         let all = shock.places().iter();
         all.filter(|place| place.through == through).count()
     };
-    assert_eq!([count(Through::Depths), count(Through::Solid)], [0, 1]);
+    // The post stands in two cells, and what is in the water sees neither part.
+    assert_eq!([count(Through::Depths), count(Through::Solid)], [0, 2]);
     assert_eq!(count(Through::Surface), 4);
     let high = 6.0 * VOXEL;
     let mut open = (shock.places().iter()).filter(|place| place.through == Through::Surface);

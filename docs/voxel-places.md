@@ -83,7 +83,8 @@ foreach (VoxelPlaceShockPoint foot in shock.Points.Span)
 
 - **`Points`** gives an answer for each point asked for. A point is reached if
   it is in or within 10 cm (`Touch`) of what is, and `Distance` is how far the
-  shock went to it, round corners. A strike that touches nothing goes nowhere.
+  shock went to it, round corners and gaps: never less than the shortest way, and
+  mostly within half a metre of it. A strike that touches nothing goes nowhere.
 - **`Shocked`** is what to draw sparks on, from near to far: a piece a cell
   across at most, on the water's surface where it has one. It works in a place
   without water too, through iron alone.
