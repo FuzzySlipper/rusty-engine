@@ -6,9 +6,13 @@
 //! vertices `rusty::terrain` reads from the page a part's row names, so the
 //! tiles of a material are one instanced draw.
 //!
-//! The pages are runs of texels in one texture, which doubles as it fills.
-//! A page is written once: a tile sampled again is another page, and its
-//! texels are free when nothing draws the one before.
+//! The pages are runs of texels in one texture. A page is written once: a tile
+//! sampled again is another page, and its texels are free when nothing draws
+//! the one before. The texture grows as it fills, by a quarter once it is
+//! large, and is made smaller once it has been half as large again as it need
+//! be for a while: a few runs a frame go from past its new end into gaps
+//! before it (`TerrainPages::resize`), and what keeps a run's place by value
+//! is told (`TerrainPages::moved`).
 //!
 //! What reads triangles (the indirect light's bake, a wireframe, a ghost
 //! plate) has the tile expanded on the CPU when it first asks
@@ -16,13 +20,16 @@
 //! where no page can hold it: a device without the kernel, a texture as
 //! large as the device takes, or `RendererOptions::heightfield_triangles`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::Duration;
 
 use render_model::{MeshPayloadSource, StaticMeshAsset};
 use wgpu::util::DeviceExt;
 
 use crate::arena::BufferRange;
+use crate::ids::IdSet;
 use crate::shaders::Features;
 use crate::tables::{Aabb, CpuGeometry, GpuMesh, MorphStream, Topology};
 use crate::volumes::Ranges;
@@ -36,6 +43,17 @@ const DATA: u32 = 0x40000;
 /// The texture's lines with the first page in it, and at most: 512 MiB.
 const FIRST_LINES: u32 = 64;
 const MOST_LINES: u32 = 8192;
+/// It doubles up to so many lines, 32 MiB, and grows by no fewer from there.
+const LARGE_LINES: u32 = 512;
+/// How long it is larger than it need be before it is made smaller: a place
+/// that is left goes seconds before the one that is entered is all there.
+const ROOMY: Duration = Duration::from_secs(5);
+/// How long after the device had no memory for a larger one before a thread
+/// asks again.
+const REFUSED: Duration = Duration::from_secs(2);
+/// What of it moves in one frame, at most: so many runs, and 4 MiB.
+const STEP_RUNS: usize = 64;
+const STEP_TEXELS: u32 = 1 << 18;
 pub(crate) const TEXEL_BYTES: u64 = 16;
 /// The materials a page tells apart (`rusty::terrain`: 12 bits).
 const MOST_MATERIALS: usize = 4096;
@@ -54,15 +72,57 @@ pub struct TerrainPageReadout {
     /// of the texture's.
     pub pages: usize,
     pub page_bytes: u64,
+    /// The texture's bytes, and those taken of them, by faces of cubes and
+    /// ground marks too.
     pub texture_bytes: u64,
+    pub taken_bytes: u64,
     /// Pages derived since the renderer was made, and the bytes staged for
     /// them.
     pub derived: u64,
     pub staged_bytes: u64,
     /// Tiles no page had room for.
     pub overflowed: u64,
+    /// How often the texture was made larger and smaller, and the bytes of the
+    /// runs that moved to other places in it.
+    pub grown: u64,
+    pub shrunk: u64,
+    pub moved_bytes: u64,
     /// Pages expanded to triangles since, for what reads them.
     pub expanded: u64,
+}
+
+/// A texture that a thread makes, since a driver may take milliseconds for a
+/// large one; without a thread to spare it is made when it is needed.
+struct Coming {
+    lines: u32,
+    thread: Option<std::thread::JoinHandle<Option<wgpu::Texture>>>,
+}
+
+impl Coming {
+    fn new(gpu: &Gpu, lines: u32) -> Self {
+        let gpu = gpu.clone();
+        let thread = std::thread::Builder::new()
+            .name("rusty-render-pages".to_owned())
+            .spawn(move || {
+                let texture = allocated(&gpu, lines)?;
+                touch(&gpu, &texture);
+                Some(texture)
+            })
+            .ok();
+        Self { lines, thread }
+    }
+
+    fn is_made(&self) -> bool {
+        (self.thread.as_ref()).is_none_or(|thread| thread.is_finished())
+    }
+
+    /// None where the device has no memory for it.
+    fn texture(self, gpu: &Gpu) -> Option<wgpu::Texture> {
+        match self.thread {
+            Some(thread) => thread.join().ok()?,
+            None => allocated(gpu, self.lines),
+        }
+    }
 }
 
 struct Kernel {
@@ -77,8 +137,14 @@ pub(crate) struct TerrainPages {
     view: wgpu::TextureView,
     lines: u32,
     /// The texture was made anew: what binds it is stale.
-    grown: bool,
-    free: Arc<Mutex<Ranges>>,
+    renewed: bool,
+    room: Arc<Mutex<Room>>,
+    /// The texture that takes this one's place.
+    coming: Option<Coming>,
+    /// Since when it is larger than it need be.
+    roomy: Option<crate::Instant>,
+    /// When the device last had no memory for a larger one.
+    refused: Option<crate::Instant>,
     /// Pages taken since `prepare`, whose texels it writes.
     pending: Vec<Weak<TerrainPage>>,
     held: Vec<Weak<TerrainPage>>,
@@ -90,29 +156,111 @@ pub(crate) struct TerrainPages {
     derived: u64,
     staged_bytes: u64,
     overflowed: u64,
+    grown: u64,
+    shrunk: u64,
+    moved_texels: u64,
     expanded: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// The runs taken, by their first texels: how long each is, and where the one
+/// who has it reads that place.
+type Runs = BTreeMap<u32, (u32, Arc<AtomicU32>)>;
+
+/// What of the texture is taken, and what is not.
+#[derive(Default)]
+struct Room {
+    free: Ranges,
+    runs: Runs,
+    taken: u32,
+    /// The places runs moved from.
+    left: IdSet<u32>,
+}
+
+/// Runs side by side that go to another place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Move {
+    from: u32,
+    to: u32,
+    count: u32,
+}
+
+impl Room {
+    /// Move some of the runs that end past `end` to where there is room
+    /// before them, as many as one frame takes.
+    fn moves(&mut self, end: u32) -> Vec<Move> {
+        let before = self.runs.range(..end).next_back();
+        let from = before.map_or(end, |(&first, _)| first);
+        let past: Vec<(u32, u32)> = (self.runs.range(from..))
+            .map(|(&first, &(count, _))| (first, count))
+            .filter(|(first, count)| first + count > end)
+            .collect();
+        let mut moves: Vec<Move> = Vec::new();
+        let (mut runs, mut texels) = (0, 0);
+        for (from, count) in past {
+            if runs == STEP_RUNS || (runs > 0 && texels + count > STEP_TEXELS) {
+                break;
+            }
+            let Some(to) = self.free.take(count) else {
+                continue;
+            };
+            if to > from {
+                self.free.give(to, count);
+                continue;
+            }
+            let run = self.runs.remove(&from).expect("listed above");
+            run.1.store(to, Ordering::Relaxed);
+            self.left.insert(from);
+            self.runs.insert(to, run);
+            (runs, texels) = (runs + 1, texels + count);
+            match moves.last_mut() {
+                Some(last) if last.from + last.count == from && last.to + last.count == to => {
+                    last.count += count;
+                }
+                _ => moves.push(Move { from, to, count }),
+            }
+        }
+        for run in &moves {
+            self.free.give(run.from, run.count);
+        }
+        moves
+    }
+
+    /// Where its last run ends.
+    fn end(&self) -> u32 {
+        (self.runs.last_key_value()).map_or(0, |(first, (count, _))| first + count)
+    }
+}
+
+fn lock(room: &Mutex<Room>) -> MutexGuard<'_, Room> {
+    room.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A run of the texture's texels, free again once dropped.
 pub(crate) struct Texels {
-    pub first: u32,
+    place: Arc<AtomicU32>,
     pub count: u32,
-    free: Arc<Mutex<Ranges>>,
+    room: Arc<Mutex<Room>>,
+}
+
+impl Texels {
+    /// Where it is now: `TerrainPages::prepare` may move it.
+    pub fn first(&self) -> u32 {
+        self.place.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Texels {
     fn drop(&mut self) {
-        self.free
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .give(self.first, self.count);
+        let mut room = lock(&self.room);
+        let first = self.first();
+        room.runs.remove(&first);
+        room.taken -= self.count;
+        room.free.give(first, self.count);
     }
 }
 
 /// One tile's ground or water in the texture.
 pub(crate) struct TerrainPage {
-    /// Its header's texel.
-    pub base: u32,
     texels: Texels,
     /// Its cells, and its `TERRAIN_*` flags.
     pub shape: u32,
@@ -123,6 +271,11 @@ pub(crate) struct TerrainPage {
 }
 
 impl TerrainPage {
+    /// Its header's texel.
+    pub fn base(&self) -> u32 {
+        self.texels.first()
+    }
+
     /// The tile as the triangles the mesh path draws, expanded and uploaded
     /// for what reads it so; none where the device has no room for them.
     pub fn triangles(&self, gpu: &Gpu) -> Option<&Arc<GpuMesh>> {
@@ -147,7 +300,7 @@ impl TerrainPage {
     /// Its last texel, past its vertices': where its cells that patches draw
     /// are named (`ground_marks.rs`).
     pub fn end(&self) -> u32 {
-        self.base + self.texels.count - 1
+        self.base() + self.texels.count - 1
     }
 
     /// Its cells a side, and one's width in its own units.
@@ -258,7 +411,7 @@ impl TerrainPage {
             ]
         });
         words[..JOB_WORDS].copy_from_slice(&[
-            self.base,
+            self.base(),
             self.shape,
             source.cell_size.to_bits(),
             source.skirt.to_bits(),
@@ -340,8 +493,11 @@ impl TerrainPages {
             view: texture.create_view(&Default::default()),
             texture,
             lines: 0,
-            grown: false,
-            free: Default::default(),
+            renewed: false,
+            room: Default::default(),
+            roomy: None,
+            refused: None,
+            coming: None,
             pending: Vec::new(),
             held: Vec::new(),
             patches: HashMap::new(),
@@ -354,6 +510,9 @@ impl TerrainPages {
             derived: 0,
             staged_bytes: 0,
             overflowed: 0,
+            grown: 0,
+            shrunk: 0,
+            moved_texels: 0,
             expanded: Default::default(),
         }
     }
@@ -391,7 +550,6 @@ impl TerrainPages {
         };
         let asset = Arc::new(asset.clone());
         let page = Arc::new(TerrainPage {
-            base: texels.first,
             texels,
             shape: source.cells | flags,
             stride,
@@ -462,83 +620,198 @@ impl TerrainPages {
         BufferRange::own(self.nothing.clone())
     }
 
-    /// [`Self::take`], given back once dropped.
+    /// `count` texels one after another, in a larger texture where this one is
+    /// full; none past the most the device takes.
     pub fn texels(&mut self, gpu: &Gpu, count: u32) -> Option<Texels> {
-        let first = self.take(gpu, count)?;
-        let free = self.free.clone();
-        Some(Texels { first, count, free })
+        let taken = lock(&self.room).free.take(count);
+        let first = match taken {
+            Some(first) => first,
+            None => {
+                self.grow(gpu, count)?;
+                lock(&self.room).free.take(count)?
+            }
+        };
+        let place = Arc::new(AtomicU32::new(first));
+        let mut room = lock(&self.room);
+        room.runs.insert(first, (count, place.clone()));
+        room.taken += count;
+        drop(room);
+        let room = self.room.clone();
+        Some(Texels { place, count, room })
     }
 
-    /// `texels` one after another, in a larger texture where this one is
-    /// full; none past the most the device takes.
-    pub fn take(&mut self, gpu: &Gpu, texels: u32) -> Option<u32> {
-        let take = |free: &Mutex<Ranges>| {
-            free.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(texels)
-        };
-        if let Some(base) = take(&self.free) {
-            return Some(base);
-        }
-        let most = MOST_LINES.min(gpu.device.limits().max_texture_dimension_2d);
-        let needed = self.lines + texels.div_ceil(TEXELS_ACROSS);
-        if needed > most || TEXELS_ACROSS > gpu.device.limits().max_texture_dimension_2d {
+    /// Make the texture larger, with room for `count` texels at its end.
+    fn grow(&mut self, gpu: &Gpu, count: u32) -> Option<()> {
+        let needed = self.lines + count.div_ceil(TEXELS_ACROSS);
+        if needed > self.most(gpu) {
             return None;
         }
-        let lines = needed.max(self.lines * 2).max(FIRST_LINES).min(most);
-        let larger = crate::gpu::allocating(&gpu.device, || texture(gpu, lines)).ok()?;
-        if self.lines > 0 {
-            let mut encoder = gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("render-wgpu terrain pages grow"),
-                });
+        let coming = (self.coming.take()).filter(|coming| coming.lines >= needed);
+        let coming = coming.unwrap_or_else(|| Coming {
+            lines: self.larger(gpu).max(needed),
+            thread: None,
+        });
+        self.renew(gpu, coming)
+    }
+
+    /// The most lines the device takes, none if it takes none as long.
+    fn most(&self, gpu: &Gpu) -> u32 {
+        let widest = gpu.device.limits().max_texture_dimension_2d;
+        if widest < TEXELS_ACROSS {
+            return 0;
+        }
+        MOST_LINES.min(widest)
+    }
+
+    /// The lines it has once it grows: a second time in a frame, as when a
+    /// place opens, it doubles.
+    fn larger(&self, gpu: &Gpu) -> u32 {
+        let more = if self.lines < LARGE_LINES || self.renewed {
+            self.lines.max(FIRST_LINES)
+        } else {
+            (self.lines / 4).max(LARGE_LINES)
+        };
+        (self.lines + more).min(self.most(gpu))
+    }
+
+    /// Put `coming` in this one's place, with the same in those lines that
+    /// both have.
+    fn renew(&mut self, gpu: &Gpu, coming: Coming) -> Option<()> {
+        let (was, lines) = (self.lines, coming.lines);
+        let texture = coming.texture(gpu)?;
+        if was > 0 {
+            let mut encoder = encoder(gpu);
             encoder.copy_texture_to_texture(
                 self.texture.as_image_copy(),
-                larger.as_image_copy(),
-                crate::target::extent(TEXELS_ACROSS, self.lines),
+                texture.as_image_copy(),
+                crate::target::extent(TEXELS_ACROSS, was.min(lines)),
             );
             gpu.queue.submit([encoder.finish()]);
         }
-        self.texture = larger;
-        self.view = self.texture.create_view(&Default::default());
-        self.grown = true;
-        self.free
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .give(
-                self.lines * TEXELS_ACROSS,
-                (lines - self.lines) * TEXELS_ACROSS,
-            );
+        self.view = texture.create_view(&Default::default());
+        self.texture = texture;
         self.lines = lines;
-        take(&self.free)
+        self.renewed = true;
+        self.roomy = None;
+        let mut room = lock(&self.room);
+        if lines > was {
+            (room.free).give(was * TEXELS_ACROSS, (lines - was) * TEXELS_ACROSS);
+            self.grown += 1;
+        } else {
+            room.free.end_at(lines * TEXELS_ACROSS);
+            self.shrunk += 1;
+        }
+        Some(())
     }
 
-    /// Give back a run of texels taken.
-    pub fn give(&self, first: u32, texels: u32) {
-        self.free
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .give(first, texels);
+    /// Have a larger texture made before this one is full, and a smaller one
+    /// where it has been larger than it need be for a while: first some of
+    /// the runs past the new end move each frame, until none is there.
+    fn resize(&mut self, gpu: &Gpu) {
+        let now = crate::Instant::now();
+        let held = self.room.clone();
+        let mut room = lock(&held);
+        if let Some(coming) = self.coming.take_if(|coming| coming.is_made()) {
+            // Something may have been taken past its end meanwhile.
+            if room.end() <= coming.lines * TEXELS_ACROSS {
+                drop(room);
+                let refused = self.renew(gpu, coming).is_none();
+                self.refused = refused.then_some(now);
+            }
+            return;
+        }
+        if self.coming.is_some() {
+            return;
+        }
+        let nearly = self.lines * (TEXELS_ACROSS / 8 * 7);
+        if self.lines >= LARGE_LINES && room.taken > nearly {
+            let larger = self.larger(gpu);
+            let refused = (self.refused).is_some_and(|at| now.duration_since(at) < REFUSED);
+            if larger > self.lines && !refused {
+                self.coming = Some(Coming::new(gpu, larger));
+            }
+            return;
+        }
+        let lines = enough(room.taken);
+        if lines + lines / 2 > self.lines {
+            self.roomy = None;
+            return;
+        }
+        if now.duration_since(*self.roomy.get_or_insert(now)) < ROOMY {
+            return;
+        }
+        let moves = room.moves(lines * TEXELS_ACROSS);
+        if !moves.is_empty() {
+            self.carry(gpu, &moves);
+            return;
+        }
+        // One that no gap before it holds stays, and is where it ends.
+        let lines = room.end().div_ceil(TEXELS_ACROSS).max(lines);
+        self.roomy = Some(now);
+        if lines + lines / 4 <= self.lines {
+            self.coming = Some(Coming::new(gpu, lines));
+        }
+    }
+
+    /// Copy runs to other places: all of them out first, as one may go where
+    /// another was.
+    fn carry(&mut self, gpu: &Gpu, moves: &[Move]) {
+        let count: u32 = moves.iter().map(|run| run.count).sum();
+        self.moved_texels += u64::from(count);
+        let between = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render-wgpu terrain pages between"),
+            size: u64::from(count) * TEXEL_BYTES,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = encoder(gpu);
+        for out in [true, false] {
+            let mut offset = 0;
+            for run in moves {
+                for (first, [width, height]) in
+                    pieces(if out { run.from } else { run.to }, run.count)
+                {
+                    let there = wgpu::TexelCopyTextureInfo {
+                        origin: wgpu::Origin3d {
+                            x: first % TEXELS_ACROSS,
+                            y: first / TEXELS_ACROSS,
+                            z: 0,
+                        },
+                        ..self.texture.as_image_copy()
+                    };
+                    let here = wgpu::TexelCopyBufferInfo {
+                        buffer: &between,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset,
+                            bytes_per_row: (height > 1).then_some(width * TEXEL_BYTES as u32),
+                            rows_per_image: None,
+                        },
+                    };
+                    let extent = crate::target::extent(width, height);
+                    if out {
+                        encoder.copy_texture_to_buffer(there, here, extent);
+                    } else {
+                        encoder.copy_buffer_to_texture(here, there, extent);
+                    }
+                    offset += u64::from(width * height) * TEXEL_BYTES;
+                }
+            }
+        }
+        gpu.queue.submit([encoder.finish()]);
     }
 
     /// Write texels of a run, before the next submit.
     pub fn write(&self, gpu: &Gpu, first: u32, texels: &[[u32; 4]]) {
-        let mut at = first;
         let mut rest = texels;
-        while !rest.is_empty() {
-            let (x, y) = (at % TEXELS_ACROSS, at / TEXELS_ACROSS);
-            let left = rest.len() as u32;
-            // The rest of a line, or as many whole ones as there are.
-            let [width, height] = if x == 0 && left >= TEXELS_ACROSS {
-                [TEXELS_ACROSS, left / TEXELS_ACROSS]
-            } else {
-                [left.min(TEXELS_ACROSS - x), 1]
-            };
+        for (first, [width, height]) in pieces(first, texels.len() as u32) {
             let (now, later) = rest.split_at((width * height) as usize);
             gpu.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    origin: wgpu::Origin3d {
+                        x: first % TEXELS_ACROSS,
+                        y: first / TEXELS_ACROSS,
+                        z: 0,
+                    },
                     ..self.texture.as_image_copy()
                 },
                 bytemuck::cast_slice(now),
@@ -549,20 +822,26 @@ impl TerrainPages {
                 },
                 crate::target::extent(width, height),
             );
-            at += width * height;
             rest = later;
         }
     }
 
     /// Whether the texture was made anew since this was last asked: what
     /// binds it is stale.
-    pub fn grown(&mut self) -> bool {
-        std::mem::take(&mut self.grown)
+    pub fn renewed(&mut self) -> bool {
+        std::mem::take(&mut self.renewed)
+    }
+
+    /// The places runs moved from since this was last asked: one of them kept
+    /// by value is stale.
+    pub fn moved(&mut self) -> IdSet<u32> {
+        std::mem::take(&mut lock(&self.room).left)
     }
 
     /// Write the pages taken since the last frame, before anything draws
     /// them.
     pub fn prepare(&mut self, gpu: &Gpu) {
+        self.resize(gpu);
         if let Some(timer) = &mut self.timer {
             timer.collect(gpu);
         }
@@ -675,12 +954,71 @@ impl TerrainPages {
             pages,
             page_bytes: texels * TEXEL_BYTES,
             texture_bytes: u64::from(self.lines * TEXELS_ACROSS) * TEXEL_BYTES,
+            taken_bytes: u64::from(lock(&self.room).taken) * TEXEL_BYTES,
             derived: self.derived,
             staged_bytes: self.staged_bytes,
             overflowed: self.overflowed,
+            grown: self.grown,
+            shrunk: self.shrunk,
+            moved_bytes: self.moved_texels * TEXEL_BYTES,
             expanded: self.expanded.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
+}
+
+/// The lines that hold `texels` with a quarter as much to spare.
+fn enough(texels: u32) -> u32 {
+    let lines = (u64::from(texels) * 5 / 4).div_ceil(u64::from(TEXELS_ACROSS));
+    (lines as u32)
+        .next_multiple_of(FIRST_LINES)
+        .max(FIRST_LINES)
+}
+
+/// The parts of a run that are a box of the texture each: the rest of a line,
+/// whole lines, and the start of one.
+fn pieces(first: u32, count: u32) -> impl Iterator<Item = (u32, [u32; 2])> {
+    let head = (first.next_multiple_of(TEXELS_ACROSS) - first).min(count);
+    let lines = (count - head) / TEXELS_ACROSS;
+    let whole = lines * TEXELS_ACROSS;
+    [
+        (first, [head, 1]),
+        (first + head, [TEXELS_ACROSS, lines]),
+        (first + head + whole, [count - head - whole, 1]),
+    ]
+    .into_iter()
+    .filter(|(_, [width, height])| width * height > 0)
+}
+
+fn encoder(gpu: &Gpu) -> wgpu::CommandEncoder {
+    let label = Some("render-wgpu terrain pages");
+    (gpu.device).create_command_encoder(&wgpu::CommandEncoderDescriptor { label })
+}
+
+/// Copy one texel into a new texture. wgpu clears all of it before the first
+/// copy that leaves some of it out: here, and not in the frame that copies the
+/// pages into it.
+fn touch(gpu: &Gpu, texture: &wgpu::Texture) {
+    let zero = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("render-wgpu terrain pages clear"),
+            contents: &[0; TEXEL_BYTES as usize],
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+    let mut encoder = encoder(gpu);
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: &zero,
+            layout: Default::default(),
+        },
+        texture.as_image_copy(),
+        crate::target::extent(1, 1),
+    );
+    gpu.queue.submit([encoder.finish()]);
+}
+
+fn allocated(gpu: &Gpu, lines: u32) -> Option<wgpu::Texture> {
+    crate::gpu::allocating(&gpu.device, || texture(gpu, lines)).ok()
 }
 
 fn texture(gpu: &Gpu, lines: u32) -> wgpu::Texture {
@@ -718,4 +1056,121 @@ fn patch(gpu: &Gpu, cells: u32) -> wgpu::Buffer {
             usage: wgpu::BufferUsages::INDEX,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs of `counts` texels in `lines` lines, before each of which `gap`
+    /// says how many are free.
+    fn room(counts: &[u32], gap: impl Fn(usize) -> u32, lines: u32) -> Room {
+        let mut room = Room::default();
+        room.free.give(0, lines * TEXELS_ACROSS);
+        let mut skipped = Vec::new();
+        for (run, &count) in counts.iter().enumerate() {
+            let gap = gap(run);
+            if gap > 0 {
+                skipped.push((room.free.take(gap).unwrap(), gap));
+            }
+            let first = room.free.take(count).unwrap();
+            room.runs
+                .insert(first, (count, Arc::new(AtomicU32::new(first))));
+            room.taken += count;
+        }
+        for (first, gap) in skipped {
+            room.free.give(first, gap);
+        }
+        room
+    }
+
+    /// Move what ends past `end`, a step at a time, with a value in each texel
+    /// that says whose it is: how many steps, and where the last run ends.
+    fn moved(mut room: Room, lines: u32, end: u32) -> (usize, u32) {
+        let mut texels = vec![0; (lines * TEXELS_ACROSS) as usize];
+        let held: Vec<(u32, Arc<AtomicU32>)> = room.runs.values().cloned().collect();
+        for (&first, &(count, _)) in &room.runs {
+            texels[first as usize..][..count as usize].fill(first + 1);
+        }
+        let whose: Vec<u32> = (held.iter())
+            .map(|(_, place)| place.load(Ordering::Relaxed) + 1)
+            .collect();
+        for step in 0.. {
+            let moves = room.moves(end);
+            if moves.is_empty() {
+                return (step, room.end());
+            }
+            let count: u32 = moves.iter().map(|run| run.count).sum();
+            assert!(count <= STEP_TEXELS);
+            let range = |first: u32, count: u32| first as usize..(first + count) as usize;
+            let out: Vec<Vec<u32>> = (moves.iter())
+                .map(|run| texels[range(run.from, run.count)].to_vec())
+                .collect();
+            for (run, out) in moves.iter().zip(out) {
+                texels[range(run.to, run.count)].copy_from_slice(&out);
+            }
+            let mut taken = 0;
+            for ((count, place), whose) in held.iter().zip(&whose) {
+                let first = place.load(Ordering::Relaxed);
+                assert!(texels[range(first, *count)].iter().all(|of| of == whose));
+                assert_eq!(room.runs[&first].0, *count);
+                taken += count;
+            }
+            let mut free = 0;
+            for part in (0..24).rev().map(|bit| 1 << bit) {
+                while room.free.take(part).is_some() {
+                    free += part;
+                }
+            }
+            assert_eq!(
+                taken + free,
+                lines * TEXELS_ACROSS,
+                "all is one or the other"
+            );
+            // Put back what was counted.
+            let mut at = 0;
+            for (&first, &(count, _)) in &room.runs {
+                room.free.give(at, first - at);
+                at = first + count;
+            }
+            room.free.give(at, lines * TEXELS_ACROSS - at);
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn runs_past_the_end_go_into_the_gaps_before_it() {
+        // A place that was entered while the one before it was there.
+        let first = |run| if run == 0 { 100 * TEXELS_ACROSS } else { 0 };
+        let mut entered = room(&[3000; 100], first, 200);
+        let end = 92 * TEXELS_ACROSS;
+        assert_eq!(entered.moves(end).len(), 1, "side by side they go as one");
+        let (steps, last) = moved(entered, 200, end);
+        assert_eq!((steps, last), (1, 300_000));
+        // Many sizes, with twice as much gone between them as is left.
+        let sizes: Vec<u32> = (0..500).map(|run| 200 + run * 7919 % 9000).collect();
+        let sparse = room(&sizes, |run| 2 * sizes[(run * 7 + 3) % 500], 2000);
+        let end = enough(sparse.taken) * TEXELS_ACROSS;
+        let (steps, last) = moved(sparse, 2000, end);
+        assert!(last <= end && steps >= 3, "{steps} steps: {last} of {end}");
+        // One that no gap holds stays where it is.
+        let large = room(&[1000, 1000, 5000], |_| 4000, 6);
+        assert_eq!(moved(large, 6, 12_000), (0, 19_000));
+    }
+
+    #[test]
+    fn a_run_is_three_boxes_at_most() {
+        let of = |first, count| pieces(first, count).collect::<Vec<_>>();
+        let line = TEXELS_ACROSS;
+        assert_eq!(of(0, 10 * line), [(0, [line, 10])]);
+        assert_eq!(of(100, 50), [(100, [50, 1])]);
+        assert_eq!(
+            of(100, 2 * line),
+            [
+                (100, [line - 100, 1]),
+                (line, [line, 1]),
+                (2 * line, [100, 1])
+            ]
+        );
+    }
 }

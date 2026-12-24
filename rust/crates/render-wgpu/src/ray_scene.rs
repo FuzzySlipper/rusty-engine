@@ -1686,7 +1686,7 @@ impl Renderer {
                 mesh.terrain
                     .as_ref()
                     .map(|page| crate::terrain_boxes::Page {
-                        base: page.base,
+                        base: page.base(),
                         owner: key.owner,
                         cells: page.shape & 0xffff,
                     })

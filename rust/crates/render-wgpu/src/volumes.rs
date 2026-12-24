@@ -95,6 +95,14 @@ impl Ranges {
         }
         self.0.insert(start, count);
     }
+
+    /// Nothing from `end` on is free any more.
+    pub fn end_at(&mut self, end: u32) {
+        self.0.split_off(&end);
+        if let Some((&start, free)) = self.0.iter_mut().next_back() {
+            *free = (*free).min(end - start);
+        }
+    }
 }
 
 /// The rows, as `rusty::volume` `volume_rows` reads them, and a copy to fill

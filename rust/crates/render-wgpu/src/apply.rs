@@ -3154,7 +3154,7 @@ impl Renderer {
             Some(page) => [
                 x,
                 y,
-                crate::tables::row_word(page.base),
+                crate::tables::row_word(page.base()),
                 crate::tables::row_word(owner),
             ],
             None => [x, y, mesh.bounds.max.x - mesh.bounds.min.x, 0.0],

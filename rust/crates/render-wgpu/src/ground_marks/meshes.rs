@@ -17,7 +17,7 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 use render_model::{GroundMarksDescriptor, MeshPayloadDescriptor, MeshPayloadSource, MeshStream};
 
-use super::{halvings, marked_within, take, tile_box, Run, Tiles, Writes};
+use super::{halvings, marked_within, tile_box, Texels, Tiles, Writes};
 use super::{MOST_PATCHES, PATCH_GRIDS, PATCH_WIDTH};
 use crate::shaders::Features;
 use crate::tables::{Aabb, GpuMesh};
@@ -188,7 +188,7 @@ pub(super) struct MeshGround {
     written: usize,
     /// The pieces before those that have other corners now.
     rewritten: Vec<usize>,
-    corners: Option<Run>,
+    corners: Option<Texels>,
     /// The runs of its indices that are of no marked triangle.
     cut: Vec<Range<u32>>,
     changed: bool,
@@ -254,7 +254,7 @@ impl MeshGround {
 
     /// Where a patch's corners are.
     pub fn corners(&self, piece: usize) -> u32 {
-        self.corners.map_or(0, |run| run.first) + piece as u32 * PIECE_TEXELS
+        self.corners.as_ref().map_or(0, Texels::first) + piece as u32 * PIECE_TEXELS
     }
 
     /// Look again at its triangles about `keys`' tiles of marks: the part
@@ -412,35 +412,30 @@ impl MeshGround {
         if !std::mem::take(&mut self.changed) {
             return;
         }
-        if self
-            .corners
-            .is_none_or(|run| (run.texels as usize) < self.texels.len())
-        {
-            self.release(pages);
+        if (self.corners.as_ref()).is_none_or(|run| (run.count as usize) < self.texels.len()) {
+            self.release();
             // More of them than a view draws are no use.
             if self.pieces.len() <= MOST_PATCHES {
                 let room = (self.pieces.len() as u32).next_power_of_two().max(16);
-                self.corners = take(gpu, pages, room * PIECE_TEXELS);
+                self.corners = pages.texels(gpu, room * PIECE_TEXELS);
             }
         }
         for piece in std::mem::take(&mut self.rewritten) {
             let first = piece * PIECE_TEXELS as usize;
-            if let Some(run) = self.corners.filter(|_| first < self.written) {
+            if let Some(run) = self.corners.as_ref().filter(|_| first < self.written) {
                 let texels = self.texels[first..first + PIECE_TEXELS as usize].to_vec();
-                writes.push(run.first + first as u32, texels);
+                writes.push(run.first() + first as u32, texels);
             }
         }
-        if let Some(run) = self.corners {
+        if let Some(run) = &self.corners {
             let new = self.texels[self.written..].to_vec();
-            writes.push(run.first + self.written as u32, new);
+            writes.push(run.first() + self.written as u32, new);
             self.written = self.texels.len();
         }
     }
 
-    pub(super) fn release(&mut self, pages: &TerrainPages) {
-        if let Some(run) = self.corners.take() {
-            pages.give(run.first, run.texels);
-        }
+    pub(super) fn release(&mut self) {
+        self.corners = None;
         self.written = 0;
     }
 

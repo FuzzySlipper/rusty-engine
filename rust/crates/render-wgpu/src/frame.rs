@@ -28,11 +28,13 @@ use crate::apply::light_row;
 use crate::batch::{self, DrawList, Frustum};
 use crate::camera::CameraMatrices;
 use crate::composition::PrimaryDraw;
+use crate::cube_pages::CubePage;
 use crate::culling::CandidateList;
 use crate::depth;
 use crate::distance_fields::{world_box, FieldEntry};
 use crate::effects::EffectsPass;
 use crate::finish::{FinishPost, HDR_FORMAT};
+use crate::ids::IdSet;
 use crate::light_clusters::{ClusterUniform, CLUSTER_CAPACITY};
 use crate::pipelines::{reads_marks, CastFaces, ReadsMarks};
 use crate::shaders::Features;
@@ -858,13 +860,17 @@ impl Renderer {
         self.volumes
             .prepare(&self.gpu, &self.layer_builder, &self.tables);
         self.terrain_pages.prepare(&self.gpu);
+        let left = self.terrain_pages.moved();
+        if !left.is_empty() {
+            self.follow_pages(&left);
+        }
         self.ground_marks.prepare(
             &self.gpu,
             &mut self.terrain_pages,
             &self.tables.environment,
             &mut self.tables.parts,
         );
-        if self.terrain_pages.grown() {
+        if self.terrain_pages.renewed() {
             self.rebind_frame();
         }
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
@@ -1077,6 +1083,44 @@ impl Renderer {
         }
     }
 
+    /// Say again where the pages are that parts draw from, of which some moved
+    /// from the places in `left` (`terrain_pages.rs`).
+    fn follow_pages(&mut self, left: &IdSet<u32>) {
+        let parts = &self.tables.parts;
+        let mut cubes = Vec::new();
+        // A look at each part's mesh would take longer than all the rest: a
+        // place of cubes may be a hundred thousand parts.
+        for (id, row) in parts.rows.iter().enumerate() {
+            if !left.contains(&CubePage::first_of(row.palette)) {
+                continue;
+            }
+            if let Some(part) = &parts.meta[id] {
+                if let Some(mesh) = self.part_mesh(part).filter(|mesh| mesh.cubes.is_some()) {
+                    cubes.push((id as PartId, mesh.palette(part.first_index)));
+                }
+            }
+        }
+        let mut tiles = Vec::new();
+        for &id in &parts.terrain {
+            let [x, y, base, owner] = parts.rows[id as usize].instance;
+            let mesh = (parts.meta[id as usize].as_ref()).and_then(|part| self.part_mesh(part));
+            let page = mesh.and_then(|mesh| mesh.terrain.as_ref());
+            let now = page.map_or(base, |page| crate::tables::row_word(page.base()));
+            if now.to_bits() != base.to_bits() {
+                tiles.push((id, [x, y, now, owner]));
+            }
+        }
+        let parts = &mut self.tables.parts;
+        parts.terrain_revision += u64::from(!tiles.is_empty());
+        for (id, palette) in cubes {
+            parts.set_palette(id, palette);
+        }
+        for (id, instance) in tiles {
+            parts.set_instance(id, instance);
+        }
+        self.ground_marks.follow_pages();
+    }
+
     /// The heightfield tiles the world shows that cast, by their pages. A
     /// tile of several materials is several parts of one page.
     fn shown_ground(&self) -> crate::terrain_horizon::Ground {
@@ -1098,7 +1142,7 @@ impl Renderer {
             else {
                 continue;
             };
-            if page.is_water() || !seen.insert(page.base) {
+            if page.is_water() || !seen.insert(page.base()) {
                 continue;
             }
             let start = id as usize * crate::tables::PART_ROW_FLOATS;
@@ -1110,7 +1154,7 @@ impl Renderer {
                 place: [model[12], model[13], model[14], model[0]],
                 fade: row.fade,
                 floors: [row.instance[0], row.instance[1]],
-                base: page.base,
+                base: page.base(),
                 unused: 0,
             });
             ground.pages.push(page);

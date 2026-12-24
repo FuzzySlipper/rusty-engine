@@ -2097,6 +2097,14 @@ impl Parts {
         self.dirty.insert(id);
     }
 
+    /// Replace a part's palette and mark it for upload.
+    pub fn set_palette(&mut self, id: PartId, palette: [u32; 4]) {
+        self.rows[id as usize].palette = palette;
+        let start = id as usize * PART_ROW_FLOATS + 44;
+        self.gpu[start..start + 4].copy_from_slice(&palette.map(f32::from_bits));
+        self.dirty.insert(id);
+    }
+
     /// Replace a morphing part's fade and instance (its focus, its floors or
     /// its place moved) and mark it for upload.
     pub fn set_morph(&mut self, id: PartId, fade: [f32; 4], instance: [f32; 4]) {

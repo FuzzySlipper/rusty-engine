@@ -572,8 +572,19 @@ pub struct ProductHostTerrainPageStatistics {
     pub pages: usize,
     #[ts(type = "number")]
     pub page_bytes: u64,
+    /// The texture's bytes, those taken of them by pages, faces of cubes and
+    /// ground marks, how often it was made larger and smaller, and the bytes
+    /// that moved within it.
     #[ts(type = "number")]
     pub texture_bytes: u64,
+    #[ts(type = "number")]
+    pub taken_bytes: u64,
+    #[ts(type = "number")]
+    pub grown: u64,
+    #[ts(type = "number")]
+    pub shrunk: u64,
+    #[ts(type = "number")]
+    pub moved_bytes: u64,
     /// Pages derived since the renderer was made, and the sample bytes sent
     /// for them.
     #[ts(type = "number")]

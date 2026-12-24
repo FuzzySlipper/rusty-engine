@@ -1243,7 +1243,16 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         pages: number;
         pageBytes: number;
+        /**
+         * The texture's bytes, those taken of them by pages, faces of cubes and
+         * ground marks, how often it was made larger and smaller, and the bytes
+         * that moved within it.
+         */
         textureBytes: number;
+        takenBytes: number;
+        grown: number;
+        shrunk: number;
+        movedBytes: number;
         /**
          * Pages derived since the renderer was made, and the sample bytes sent
          * for them.

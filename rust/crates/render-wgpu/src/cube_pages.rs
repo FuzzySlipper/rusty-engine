@@ -45,7 +45,7 @@ pub(crate) struct CubePage {
 impl CubePage {
     /// The mesh's first texel.
     pub fn first(&self) -> u32 {
-        self.texels.first
+        self.texels.first()
     }
 
     pub fn bytes(&self) -> u64 {
@@ -64,7 +64,12 @@ impl CubePage {
         let [x, y, z] = run
             .map_or([0.0; 3], |run| run.tile_origin)
             .map(|at| (at as f32).to_bits());
-        [self.texels.first | self.flags, x, y, z]
+        [self.first() | self.flags, x, y, z]
+    }
+
+    /// The mesh's first texel, as `palette` says it.
+    pub fn first_of(palette: [u32; 4]) -> u32 {
+        palette[0] & ((1 << WIDER_AT) - 1)
     }
 }
 
@@ -118,7 +123,7 @@ impl CubePages {
         texels.extend_from_slice(bytemuck::cast_slice(pairs));
         texels.extend(last.iter().map(|[low, high]| [*low, *high, 0, 0]));
         let held = pages.texels(gpu, count as u32)?;
-        pages.write(gpu, held.first, &texels);
+        pages.write(gpu, held.first(), &texels);
         let flag = |has: bool, flag: u32| if has { flag } else { 0 };
         Some(CubeRanges {
             vertices: pages.no_vertices(),

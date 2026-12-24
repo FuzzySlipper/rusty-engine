@@ -761,7 +761,13 @@ refused: string | null,
  * Tiles held as pages (a ground and its water are two), and their bytes
  * of the texture's.
  */
-pages: number, pageBytes: number, textureBytes: number, 
+pages: number, pageBytes: number, 
+/**
+ * The texture's bytes, those taken of them by pages, faces of cubes and
+ * ground marks, how often it was made larger and smaller, and the bytes
+ * that moved within it.
+ */
+textureBytes: number, takenBytes: number, grown: number, shrunk: number, movedBytes: number, 
 /**
  * Pages derived since the renderer was made, and the sample bytes sent
  * for them.

@@ -175,6 +175,12 @@ and sample bytes sent since the renderer was made, the tiles no page had room
 for, and the pages turned into triangles for rays and baked probes. The faces of
 [meshes of cubes](voxel-budgets.md) lie in the same texture; `--cube-triangles`
 draws them from vertex and index streams instead, for comparing the two.
+`takenBytes` is what all of these take of the texture's `textureBytes`. It grows
+by a quarter, or by 32 MB where that is more: a thread makes the larger one once
+seven eighths are taken, and only what comes faster than that waits for it. Once
+two thirds of it would do for five seconds, as after a change of place, what lies
+past the new end moves before it, at most 64 runs and about 4 MB a frame
+(`movedBytes`), and a smaller one takes its place. `grown` and `shrunk` count both.
 `gpu.groundMarks`, once any are drawn, is the [marks in soft
 ground](ground-marks.md): their tiles and bytes in that texture, the bytes
 written since the renderer was made, the cells of heightfields they are in, and
