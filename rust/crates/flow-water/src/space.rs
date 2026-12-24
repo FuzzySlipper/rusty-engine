@@ -2,7 +2,7 @@
 //! at each height, and the openings between them with their heights and what a
 //! stream loses on its way through.
 
-use voxel_pockets::{Change, Opening, Pocket, Pockets};
+use voxel_pockets::{Change, Label, Opening, Pocket, Pockets};
 
 /// A node's place in [`Space::nodes`], its own until its cell is edited; ids
 /// of nodes that went are used again.
@@ -153,6 +153,8 @@ pub struct Edited {
     pub added: Vec<NodeId>,
     pub links_removed: Vec<(LinkId, Link)>,
     pub links_added: Vec<LinkId>,
+    /// Those that stayed and take something else from their streams.
+    pub links_renewed: Vec<LinkId>,
 }
 
 /// The ids of a cell's nodes, by its pockets' numbers.
@@ -331,7 +333,7 @@ impl Space {
     }
 
     /// Reads the cells of a change again, with the links to those about them.
-    pub fn edit(&mut self, pockets: &Pockets, change: &Change) -> Edited {
+    pub fn edit(&mut self, was: &Pockets, pockets: &Pockets, change: &Change) -> Edited {
         let mut edited = Edited::default();
         for &cell in &change.cells {
             for id in std::mem::take(&mut self.by_cell[cell as usize]).slice() {
@@ -350,13 +352,122 @@ impl Space {
         let mut seams: Vec<u32> = seams.collect();
         seams.sort_unstable();
         seams.dedup();
-        for seam in seams {
+        for &seam in &seams {
             self.add_links(pockets, seam, &mut edited);
         }
         for (_, link) in &edited.links_removed {
             self.read_bed(link.nodes[1]);
         }
+        self.renew_entries(was, pockets, change, &seams, &mut edited);
         edited
+    }
+
+    /// Reads again what the openings about an edit take from their streams:
+    /// that hangs on walls up to a cell off. `read` are the seams that were
+    /// read already, in order.
+    fn renew_entries(
+        &mut self,
+        was: &Pockets,
+        pockets: &Pockets,
+        change: &Change,
+        read: &[u32],
+        edited: &mut Edited,
+    ) {
+        let mut due = Vec::new();
+        for &cell in &change.cells {
+            let Some(turned) = self.turned(was, pockets, cell) else {
+                continue;
+            };
+            let place = self.cell_place(cell);
+            let low = place.map(|along| along.saturating_sub(1));
+            let high = [0, 1, 2].map(|k| (place[k] + 2).min(self.dims[k]));
+            let mut seams = Vec::new();
+            for z in low[2]..high[2] {
+                for y in low[1]..high[1] {
+                    let row = (low[0]..high[0]).map(|x| pockets.cell_at([x, y, z]));
+                    seams.extend(row.flat_map(|cell| pockets.seams_of(cell)));
+                }
+            }
+            seams.sort_unstable();
+            seams.dedup();
+            due.extend(seams.into_iter().filter(|seam| {
+                let mut openings = pockets.openings_in(*seam).iter();
+                read.binary_search(seam).is_err()
+                    && openings.any(|opening| {
+                        let mut links = self.links_through(opening);
+                        links.any(|link| self.reads_walls_in(self.link(link), turned))
+                    })
+            }));
+        }
+        due.sort_unstable();
+        due.dedup();
+        for opening in due.iter().flat_map(|seam| pockets.openings_in(*seam)) {
+            for hole in self.holes(pockets, opening) {
+                let axis = usize::from(opening.axis);
+                let plane = hole.plane(self.edge, opening);
+                let link =
+                    (self.links_through(opening)).find(|link| self.link(*link).min[axis] == plane);
+                let id = link.expect("an opening that was read has its link");
+                let link = self.links[id as usize].as_mut().expect("found above");
+                if link.entry != hole.entry {
+                    link.entry = hole.entry;
+                    edited.links_renewed.push(id);
+                }
+            }
+        }
+    }
+
+    /// The box about a cell's voxels that opened or closed, if any did, in
+    /// metres.
+    fn turned(&self, was: &Pockets, is: &Pockets, cell: u32) -> Option<[[f32; 3]; 2]> {
+        let side = self.side;
+        let corner = self.cell_place(cell).map(|along| along * side);
+        let mut turned: Option<[[f32; 3]; 2]> = None;
+        for (voxel, (was, is)) in was.labels(cell).zip(is.labels(cell)).enumerate() {
+            let [was, is] = [was, is].map(|label| matches!(label, Label::Pocket(_)));
+            if was != is {
+                let at = [voxel % side, voxel / side % side, voxel / (side * side)];
+                let at = [0, 1, 2].map(|k| (corner[k] + at[k]) as f32 * self.edge);
+                let [low, high] = turned.get_or_insert([at; 2]);
+                for k in 0..3 {
+                    low[k] = low[k].min(at[k]);
+                    high[k] = high[k].max(at[k] + self.edge);
+                }
+            }
+        }
+        turned
+    }
+
+    /// The links that an opening was made into.
+    fn links_through<'a>(&'a self, opening: &'a Opening) -> impl Iterator<Item = LinkId> + 'a {
+        let [low, high] = [opening.low, opening.high].map(|end| end.map(|end| self.id(end)));
+        let inner = low.or(high).expect("a pocket on one side");
+        let is_it = move |id: &LinkId| {
+            let link = self.link(*id);
+            let mut ends = [low, high].into_iter().zip(link.nodes);
+            link.axis == opening.axis
+                && ends.all(|(end, node)| match end {
+                    Some(end) => end == node,
+                    None => self.node(node).pocket.is_none(),
+                })
+        };
+        self.joins[inner as usize].iter().copied().filter(is_it)
+    }
+
+    /// Whether [`Self::entry`] may look into a box for a link: that looks a
+    /// voxel to each side of it, and a cell each way from where in its own cell
+    /// it lies.
+    fn reads_walls_in(&self, link: &Link, [low, high]: [[f32; 3]; 2]) -> bool {
+        (0..3).all(|k| {
+            let along = k == usize::from(link.axis);
+            let reach = if along {
+                2.0 * self.cell()
+            } else {
+                // The middle of the voxel beside it.
+                0.5 * self.edge
+            };
+            low[k] < link.max[k] + reach && link.min[k] - reach < high[k]
+        })
     }
 
     /// Takes a link away, and the outside it leads to.
@@ -426,35 +537,48 @@ impl Space {
     /// two, or at the place's edge.
     fn add_links(&mut self, pockets: &Pockets, seam: u32, edited: &mut Edited) {
         for opening in pockets.openings_in(seam) {
-            if self.is_wide(pockets, opening) {
-                let corner = self.corner_of(opening);
-                let faces = [corner, corner.map(|along| along + self.side as i32)];
-                let area = self.cell() * self.cell();
-                self.add_link(opening, area, faces, None, [0.5; 2], edited);
-                continue;
-            }
-            let face = opening.area / opening.faces as f32 * self.edge * self.edge;
-            for faces in self.faces(pockets, opening) {
-                let mut widths = vec![0.0; self.side];
-                let mut min = faces[0];
-                let mut max = faces[0];
-                let area = face * faces.len() as f32;
-                let floor = self.corner_of(opening)[1];
-                for at in &faces {
-                    for k in 0..3 {
-                        min[k] = min[k].min(at[k]);
-                        max[k] = max[k].max(at[k] + 1);
-                    }
-                    if opening.axis != 1 {
-                        widths[(at[1] - floor) as usize] += face / self.edge;
-                    }
-                }
-                let widths = (opening.axis != 1)
-                    .then(|| widths[(min[1] - floor) as usize..(max[1] - floor) as usize].into());
-                let entry = self.entry(pockets, usize::from(opening.axis), &faces);
-                self.add_link(opening, area, [min, max], widths, entry, edited);
+            for hole in self.holes(pockets, opening) {
+                self.add_link(opening, hole, edited);
             }
         }
+    }
+
+    /// What an opening is to a stream, in as many parts as it comes in.
+    fn holes(&self, pockets: &Pockets, opening: &Opening) -> Vec<Hole> {
+        let corner = self.corner_of(opening);
+        if self.is_wide(pockets, opening) {
+            return vec![Hole {
+                area: self.cell() * self.cell(),
+                voxels: [corner, corner.map(|along| along + self.side as i32)],
+                widths: None,
+                entry: [0.5; 2],
+            }];
+        }
+        let face = opening.area / opening.faces as f32 * self.edge * self.edge;
+        let hole = |faces: Vec<[i32; 3]>| {
+            let mut widths = vec![0.0; self.side];
+            let mut min = faces[0];
+            let mut max = faces[0];
+            for at in &faces {
+                for k in 0..3 {
+                    min[k] = min[k].min(at[k]);
+                    max[k] = max[k].max(at[k] + 1);
+                }
+                if opening.axis != 1 {
+                    widths[(at[1] - corner[1]) as usize] += face / self.edge;
+                }
+            }
+            let layers = (min[1] - corner[1]) as usize..(max[1] - corner[1]) as usize;
+            Hole {
+                area: face * faces.len() as f32,
+                voxels: [min, max],
+                widths: (opening.axis != 1).then(|| widths[layers].into()),
+                entry: self.entry(pockets, usize::from(opening.axis), &faces),
+            }
+        };
+        (self.faces(pockets, opening).into_iter())
+            .map(hole)
+            .collect()
     }
 
     /// Whether it is as wide as the cells and so is the air all about it: a
@@ -536,25 +660,18 @@ impl Space {
         parts
     }
 
-    fn add_link(
-        &mut self,
-        opening: &Opening,
-        area: f32,
-        [min, max]: [[i32; 3]; 2],
-        widths: Option<Box<[f32]>>,
-        entry: [f32; 2],
-        edited: &mut Edited,
-    ) {
+    fn add_link(&mut self, opening: &Opening, hole: Hole, edited: &mut Edited) {
         let axis = usize::from(opening.axis);
         let edge = self.edge;
-        let [mut min, max] = [min, max].map(|at| at.map(|along| along as f32 * edge));
-        if opening.low.map(|low| low.cell) == opening.high.map(|high| high.cell) && axis != 1 {
-            min[axis] = opening.plane * edge;
-        } else {
-            min[axis] = max[axis];
-        }
-        let mut max = max;
-        max[axis] = min[axis];
+        let plane = hole.plane(edge, opening);
+        let Hole {
+            area,
+            voxels,
+            widths,
+            entry,
+        } = hole;
+        let [mut min, mut max] = voxels.map(|at| at.map(|along| along as f32 * edge));
+        (min[axis], max[axis]) = (plane, plane);
         let ends = [opening.low, opening.high].map(|end| end.map(|pocket| self.id(pocket)));
         let inner = ends.iter().flatten().next().expect("a pocket on one side");
         let apart = |id: NodeId| (self.node(id).centre[axis] - min[axis]).abs();
@@ -684,6 +801,30 @@ impl Space {
             let squeezed = SQUEEZE + (1.0 - SQUEEZE) * led;
             0.5 / (squeezed * squeezed) - after * (1.0 / squeezed - 1.0)
         })
+    }
+}
+
+/// One opening, or a part of one, as a stream meets it.
+struct Hole {
+    /// m².
+    area: f32,
+    /// The box about the voxels on its low side.
+    voxels: [[i32; 3]; 2],
+    /// Its width in each layer, m; none if it is as wide as the cell.
+    widths: Option<Box<[f32]>>,
+    /// See [`Link::entry`].
+    entry: [f32; 2],
+}
+
+impl Hole {
+    /// Where it lies along its axis, m.
+    fn plane(&self, edge: f32, opening: &Opening) -> f32 {
+        let inside = opening.low.map(|low| low.cell) == opening.high.map(|high| high.cell);
+        if inside && opening.axis != 1 {
+            opening.plane * edge
+        } else {
+            self.voxels[1][usize::from(opening.axis)] as f32 * edge
+        }
     }
 }
 

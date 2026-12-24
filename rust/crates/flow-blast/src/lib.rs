@@ -359,7 +359,7 @@ impl Blast {
     /// The bytes of the place's voxels and what is known of them, and about
     /// those of the cells kept.
     pub fn bytes(&self) -> usize {
-        self.voxels.materials().len() + self.pockets.bytes() + self.net.airs.len() * NEARLY
+        self.voxels.materials().len() + self.pockets.totals().bytes + self.net.airs.len() * NEARLY
     }
 
     /// Steps taken so far.
@@ -793,18 +793,20 @@ impl Blast {
         self.pace();
     }
 
-    /// The cells on the sides of one.
+    /// The cells on the sides of one that its walls reach into.
     fn about(&self, cell: u32) -> impl Iterator<Item = u32> + '_ {
         let at = self.pockets.cell_place(cell);
         let dims = self.pockets.dims();
-        (0..6).filter_map(move |side| {
-            let (axis, mut next) = (side / 2, at);
-            next[axis] = if side % 2 == 1 {
-                at[axis] + 1
-            } else {
-                at[axis].checked_sub(1)?
-            };
-            (next[axis] < dims[axis]).then(|| self.pockets.cell_at(next))
+        let reach = (walls::THROUGH + 1).div_ceil(self.pockets.side());
+        (0..3).flat_map(move |axis| {
+            let along = at[axis].saturating_sub(reach)..(at[axis] + reach + 1).min(dims[axis]);
+            along
+                .filter(move |along| *along != at[axis])
+                .map(move |along| {
+                    let mut next = at;
+                    next[axis] = along;
+                    self.pockets.cell_at(next)
+                })
         })
     }
 

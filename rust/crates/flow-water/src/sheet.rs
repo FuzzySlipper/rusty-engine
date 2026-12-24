@@ -140,9 +140,8 @@ struct Pane {
 pub struct Sheet {
     /// The material slots that can be seen through.
     clear: [bool; 256],
-    /// The nodes from the lowest cells up, again after an edit.
-    order: Vec<NodeId>,
-    /// Those with water in them, and the ones right above.
+    /// The nodes with water in them from the lowest up, and the ones right
+    /// above.
     wet: Vec<NodeId>,
     /// By node: how high the water stands over or in it, NaN for none.
     stands: Vec<f32>,
@@ -158,7 +157,6 @@ impl Sheet {
     pub fn new(pockets: &Pockets, water: &Water, clear: [bool; 256]) -> Self {
         let mut sheet = Self {
             clear,
-            order: Vec::new(),
             wet: Vec::new(),
             stands: Vec::new(),
             sides: Vec::new(),
@@ -166,7 +164,7 @@ impl Sheet {
             open: Vec::new(),
             panes: BTreeMap::new(),
         };
-        sheet.arrange(water.space());
+        sheet.make_room(water.space());
         sheet.set_clear(pockets, water, clear);
         sheet
     }
@@ -183,7 +181,12 @@ impl Sheet {
     /// Reads what an edit changed, once the water has been taken over it.
     pub fn edit(&mut self, pockets: &Pockets, water: &Water, change: &Change) {
         let space = water.space();
-        self.arrange(space);
+        self.make_room(space);
+        for &cell in &change.cells {
+            for &id in space.cell_nodes(cell) {
+                self.open[id as usize] = None;
+            }
+        }
         let mut cells = change.cells.clone();
         for &cell in &change.cells {
             let place = pockets.cell_place(cell);
@@ -205,25 +208,12 @@ impl Sheet {
         }
     }
 
-    fn arrange(&mut self, space: &Space) {
-        let nodes = space.nodes();
-        self.order.clear();
-        self.order.extend(
-            (0..nodes.len() as u32)
-                .filter(|&id| matches!(&nodes[id as usize], Some(node) if node.pocket.is_some())),
-        );
-        self.order.sort_by(|&a, &b| {
-            let floor = |id| space.node(id).floor;
-            floor(a).total_cmp(&floor(b))
-        });
-        self.stands.clear();
-        self.stands.resize(nodes.len(), f32::NAN);
-        self.sides.clear();
-        self.sides.resize(nodes.len(), [None; SIDES]);
-        self.patches.resize(nodes.len(), Patch::default());
-        self.open.clear();
-        self.open.resize(nodes.len(), None);
-        self.wet.clear();
+    fn make_room(&mut self, space: &Space) {
+        let nodes = space.nodes().len();
+        self.stands.resize(nodes, f32::NAN);
+        self.sides.resize(nodes, [None; SIDES]);
+        self.patches.resize(nodes, Patch::default());
+        self.open.resize(nodes, None);
     }
 
     /// Finds the faces of one cell's see-through voxels with air beside them.
@@ -341,15 +331,17 @@ impl Sheet {
             self.sides[id as usize] = [None; SIDES];
         }
         self.wet.clear();
+        let nodes = space.nodes().iter().zip(&water.nodes).enumerate();
+        self.wet.extend(nodes.filter_map(|(id, (node, state))| {
+            let inside = || node.as_ref().is_some_and(|node| node.pocket.is_some());
+            (state.volume > 0.0 && inside()).then_some(id as NodeId)
+        }));
         // From the lowest up, so a surface goes up through a stack of nodes
         // in one sweep, and back down it in another.
-        for &id in &self.order {
-            let state = &water.nodes[id as usize];
-            if state.volume <= 0.0 {
-                continue;
-            }
-            self.wet.push(id);
-            let node = space.node(id);
+        let floor = |id: NodeId| space.node(id).floor;
+        (self.wet).sort_unstable_by(|a, b| floor(*a).total_cmp(&floor(*b)).then(a.cmp(b)));
+        for &id in &self.wet {
+            let (node, state) = (space.node(id), &water.nodes[id as usize]);
             if state.falling <= 0.5 && state.level - node.floor >= FILM {
                 self.stands[id as usize] = state.level;
             }

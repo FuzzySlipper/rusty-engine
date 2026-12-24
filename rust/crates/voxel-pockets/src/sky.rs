@@ -25,7 +25,7 @@ impl Sky {
             gap: gap.max(1),
             size: [x, z],
             solid: vec![0; x * z],
-            closed: Vec::new(),
+            closed: vec![0; x * z],
         };
         let [wide, _, deep] = pockets.dims();
         for z in 0..deep {
@@ -33,27 +33,89 @@ impl Sky {
                 sky.look_down(pockets, [x, z]);
             }
         }
-        sky.close();
+        sky.close([[0; 2], [x, z]]);
         sky
     }
 
-    /// Looks again at the columns an edit changed, and says whether any of
-    /// them is another now.
-    pub fn edit(&mut self, pockets: &Pockets, change: &Change) -> bool {
+    /// Looks again at the columns an edit changed, and gives the cells beside
+    /// those edited that have a pocket which came to lie out of doors by it, or
+    /// in shelter.
+    pub fn edit(&mut self, pockets: &Pockets, change: &Change) -> Vec<u32> {
         let mut columns: Vec<[usize; 2]> = (change.cells.iter())
             .map(|cell| pockets.cell_place(*cell))
             .map(|[x, _, z]| [x, z])
             .collect();
         columns.sort_unstable();
         columns.dedup();
-        let mut changed = false;
+        // What is closed anew: as far about each column that is another now as
+        // a square reaches.
+        let (side, reach) = (pockets.side(), self.gap - 1);
+        let mut boxes: Vec<[[usize; 2]; 2]> = Vec::new();
         for column in columns {
-            changed |= self.look_down(pockets, column);
+            if !self.look_down(pockets, column) {
+                continue;
+            }
+            let low = column.map(|along| (along * side).saturating_sub(reach));
+            let high = [0, 1].map(|k| ((column[k] + 1) * side + reach).min(self.size[k]));
+            let mut all = [low, high];
+            while let Some(at) = boxes.iter().position(|other| meet(*other, all)) {
+                let other = boxes.swap_remove(at);
+                all[0] = [0, 1].map(|k| all[0][k].min(other[0][k]));
+                all[1] = [0, 1].map(|k| all[1][k].max(other[1][k]));
+            }
+            boxes.push(all);
         }
-        if changed {
-            self.close();
+        let mut moved = Vec::new();
+        for all in boxes {
+            let was = self.close(all);
+            self.turned(pockets, change, all, &was, &mut moved);
         }
-        changed
+        moved.sort_unstable();
+        moved.dedup();
+        moved
+    }
+
+    /// Adds the cells that lie under or over the sky in a box of columns
+    /// otherwise than when they were closed as in `was`, but for those edited.
+    fn turned(
+        &self,
+        pockets: &Pockets,
+        change: &Change,
+        [low, high]: [[usize; 2]; 2],
+        was: &[u16],
+        moved: &mut Vec<u32>,
+    ) {
+        let side = pockets.side();
+        let across = high[0] - low[0];
+        let mut columns: Vec<[usize; 2]> = Vec::new();
+        for (at, was) in was.iter().enumerate() {
+            let [x, z] = [low[0] + at % across, low[1] + at / across];
+            let column = [x / side, z / side];
+            if self.closed[x + self.size[0] * z] != *was && columns.last() != Some(&column) {
+                columns.push(column);
+            }
+        }
+        columns.sort_unstable();
+        columns.dedup();
+        for [x, z] in columns {
+            for y in 0..pockets.dims()[1] {
+                let cell = pockets.cell_at([x, y, z]);
+                if change.cells.binary_search(&cell).is_ok() {
+                    continue;
+                }
+                let turned = (0..pockets.pockets(cell).len() as u16).any(|index| {
+                    let [x, y, z] = pockets.pockets(cell)[usize::from(index)].middle;
+                    let [x, z] = [x as usize, z as usize];
+                    let inside = (low[0]..high[0]).contains(&x) && (low[1]..high[1]).contains(&z);
+                    let is = self.over(pockets, Node { cell, index });
+                    let before = || y >= f32::from(was[x - low[0] + across * (z - low[1])]);
+                    inside && is != before()
+                });
+                if turned {
+                    moved.push(cell);
+                }
+            }
+        }
     }
 
     /// One past the highest solid voxel of a column, 0 where there is none.
@@ -103,51 +165,55 @@ impl Sky {
         changed
     }
 
-    /// Closes the gaps: each column gets the lowest of the squares that hold
-    /// it, a square being as high as the highest column in it. A square may
-    /// reach past the space's edge, where nothing stands.
-    fn close(&mut self) {
-        let [wide, deep] = self.size;
+    /// Closes the gaps in a box of columns, and gives how they were: each gets
+    /// the lowest of the squares that hold it, a square being as high as the
+    /// highest column in it. A square may reach past the space's edge, where
+    /// nothing stands.
+    fn close(&mut self, [low, high]: [[usize; 2]; 2]) -> Vec<u16> {
         let reach = self.gap - 1;
-        // Squares by their low corner, from `reach` before the edge on.
+        let [wide, deep] = [0, 1].map(|k| high[k] - low[k]);
+        // Squares by their low corner, from `reach` before the box on, and the
+        // rows that are in any of them.
         let (across, along) = (wide + reach, deep + reach);
-        let mut rows = vec![0_u16; across * deep];
-        for z in 0..deep {
-            let columns = &self.solid[z * wide..][..wide];
-            let row = &mut rows[z * across..][..across];
-            for (x, height) in columns.iter().enumerate() {
-                for most in &mut row[x..=x + reach] {
-                    *most = (*most).max(*height);
+        let mut rows = vec![0_u16; across * (along + reach)];
+        for z in low[1].saturating_sub(reach)..(high[1] + reach).min(self.size[1]) {
+            let row = &mut rows[(z + reach - low[1]) * across..][..across];
+            for x in low[0].saturating_sub(reach)..(high[0] + reach).min(self.size[0]) {
+                let height = self.solid[x + self.size[0] * z];
+                let past = x + reach - low[0];
+                for most in &mut row[past.saturating_sub(reach)..(past + 1).min(across)] {
+                    *most = (*most).max(height);
                 }
             }
         }
-        let mut squares = vec![0_u16; across * along];
-        for z in 0..deep {
-            let row = &rows[z * across..][..across];
-            for square in squares[z * across..]
-                .chunks_exact_mut(across)
-                .take(self.gap)
-            {
-                for (most, height) in square.iter_mut().zip(row) {
-                    *most = (*most).max(*height);
+        let by_rows = |rows: &[u16], count: usize, better: fn(u16, u16) -> u16| {
+            let mut found = rows[..count * across].to_vec();
+            for (at, row) in found.chunks_exact_mut(across).enumerate() {
+                for other in rows[(at + 1) * across..].chunks_exact(across).take(reach) {
+                    for (best, height) in row.iter_mut().zip(other) {
+                        *best = better(*best, *height);
+                    }
                 }
             }
-        }
-        let mut lowest = vec![u16::MAX; across * deep];
-        for z in 0..deep {
-            let row = &mut lowest[z * across..][..across];
-            for square in squares[z * across..].chunks_exact(across).take(self.gap) {
-                for (least, height) in row.iter_mut().zip(square) {
-                    *least = (*least).min(*height);
-                }
+            found
+        };
+        let squares = by_rows(&rows, along, u16::max);
+        let lowest = by_rows(&squares, deep, u16::min);
+        let mut was = Vec::with_capacity(wide * deep);
+        for (row, least) in lowest.chunks_exact(across).enumerate() {
+            let from = low[0] + self.size[0] * (low[1] + row);
+            let closed = &mut self.closed[from..from + wide];
+            was.extend_from_slice(closed);
+            for (x, closed) in closed.iter_mut().enumerate() {
+                *closed = (least[x..=x + reach].iter().copied().min()).expect("a square");
             }
         }
-        self.closed.clear();
-        for row in lowest.chunks_exact(across) {
-            let least = |x: usize| row[x..=x + reach].iter().copied().min();
-            (self.closed).extend((0..wide).map(|x| least(x).expect("a square")));
-        }
+        was
     }
+}
+
+fn meet(one: [[usize; 2]; 2], other: [[usize; 2]; 2]) -> bool {
+    (0..2).all(|k| one[0][k] < other[1][k] && other[0][k] < one[1][k])
 }
 
 #[cfg(test)]
@@ -191,7 +257,7 @@ mod tests {
         voxels.fill([32, 27, 32], [40, 29, 40], AIR);
         let cells = pockets.cells_of([32, 27, 32], [40, 29, 40]);
         let change = pockets.edit(&voxels, cells);
-        assert!(sky.edit(&pockets, &change));
+        assert!(sky.edit(&pockets, &change).is_empty());
         assert_eq!(sky.solid(36, 36), 5);
         assert_eq!(sky.solid(28, 28), 29);
         assert!(!outside(&sky, &pockets, [36, 10, 36]));
@@ -199,7 +265,9 @@ mod tests {
         voxels.fill([22, 27, 22], [52, 29, 52], AIR);
         let cells = pockets.cells_of([22, 27, 22], [52, 29, 52]);
         let change = pockets.edit(&voxels, cells);
-        assert!(sky.edit(&pockets, &change));
+        let moved = sky.edit(&pockets, &change);
+        assert!(moved.contains(&pockets.cell_at([4, 1, 4])));
+        assert!(!moved.contains(&pockets.cell_at([1, 1, 1])));
         assert!(outside(&sky, &pockets, [36, 10, 36]));
 
         // What is edited is what would be read.

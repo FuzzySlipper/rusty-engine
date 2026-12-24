@@ -1,7 +1,7 @@
 //! What the awake part of a place is made of: bodies of air and of solid, and
 //! what joins them, wired seam by seam from what [`voxel_pockets`] reads.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use voxel_pockets::{Contact, Node, Opening, Pockets};
 
@@ -227,6 +227,27 @@ impl Index {
         }
     }
 
+    /// The same with as many nodes in the cells of `edited`, in order, as
+    /// `count` says now, none of those with a slot.
+    pub(crate) fn edited(&self, edited: &[u32], count: impl Fn(u32) -> usize) -> Self {
+        let cells = self.first.len() - 1;
+        let mut first = Vec::with_capacity(cells + 1);
+        let mut slots = Vec::with_capacity(self.slots.len() + edited.len());
+        let mut from = 0;
+        for to in edited.iter().map(|cell| *cell as usize).chain([cells]) {
+            let nodes = self.first[from] as usize..self.first[to] as usize;
+            let moved = (slots.len() as u32).wrapping_sub(self.first[from]);
+            first.extend(self.first[from..to].iter().map(|at| at.wrapping_add(moved)));
+            slots.extend_from_slice(&self.slots[nodes]);
+            first.push(slots.len() as u32);
+            if to < cells {
+                slots.resize(slots.len() + count(to as u32), NONE);
+            }
+            from = to + 1;
+        }
+        Self { first, slots }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.first.is_empty()
     }
@@ -267,12 +288,40 @@ pub(crate) struct Network {
     pub air_of: Arc<Index>,
     pub solid_of: Arc<Index>,
     wired: HashMap<u32, Wired>,
-    /// Each air's links: where they begin in `around`, and one past the last.
-    pub first: Vec<u32>,
+    /// Links that were put in since it was last settled, and the ends of those
+    /// that were taken out.
+    fresh: Vec<u32>,
+    loose: Vec<u32>,
+    /// Sleeping air that no link was wired again at has another slot.
+    pub parted: bool,
+    /// Each air's links, in order: where they begin in `around`, and how many
+    /// they are.
+    of: Vec<[u32; 2]>,
     pub around: Vec<u32>,
 }
 
 impl Network {
+    /// Where an air's links are in [`Self::around`].
+    pub fn at(&self, air: usize) -> Range<usize> {
+        let [first, count] = self
+            .of
+            .get(air)
+            .map_or([0; 2], |of| of.map(|at| at as usize));
+        first..first + count
+    }
+
+    pub fn join(&mut self, link: Link) -> u32 {
+        let slot = self.links.put(link);
+        self.fresh.push(slot);
+        slot
+    }
+
+    pub fn part(&mut self, slot: u32) -> Link {
+        let link = self.links.take(slot);
+        self.loose.extend([link.low, link.high]);
+        link
+    }
+
     fn end(&self, node: Option<Node>) -> u32 {
         node.and_then(|node| self.air_of.slot(node))
             .map_or(OUTSIDE, |slot| slot as u32)
@@ -290,7 +339,7 @@ impl Network {
             self.bridges.take(bridge);
         }
         let links = wired.links.into_iter();
-        links.map(|slot| (slot, self.links.take(slot))).collect()
+        links.map(|slot| (slot, self.part(slot))).collect()
     }
 
     /// Joins what meets in a seam of a cell that is `awake`, and the ways from
@@ -362,7 +411,7 @@ impl Network {
                 }
                 None => f64::INFINITY,
             });
-            wired.push(self.links.put(Link {
+            wired.push(self.join(Link {
                 low: ends[0],
                 high: ends[1],
                 nodes,
@@ -432,14 +481,108 @@ impl Network {
         }));
     }
 
-    /// After the wiring changed: points everything that ends in sleeping air
-    /// at the slot that air has now, makes each air as wide as all the links
-    /// on one side of it, and lists each air's links. What the wind does to
-    /// each link follows from where its ends are.
+    /// After the wiring changed: makes each air as wide as all the links on one
+    /// side of it, and lists each air's links. What the wind does to a link
+    /// follows from where its ends are.
     pub fn settle(&mut self, pockets: &Pockets, outdoors: Option<&mut Outdoors>) {
+        let fresh = std::mem::take(&mut self.fresh);
         if let Some(outdoors) = outdoors {
-            self.blow(pockets, outdoors);
+            if outdoors.settle(pockets) {
+                let all: Vec<u32> = (0..self.links.items.len() as u32).collect();
+                self.blow(pockets, outdoors, &all);
+            } else {
+                self.blow(pockets, outdoors, &fresh);
+            }
         }
+        let parted = std::mem::take(&mut self.parted);
+        if parted {
+            self.point_anew();
+        }
+        self.list(fresh, parted);
+    }
+}
+
+impl Network {
+    /// Lists the links of the airs that some came to or went from, or of all
+    /// of them, and measures those links again.
+    fn list(&mut self, fresh: Vec<u32>, all: bool) {
+        let loose = std::mem::take(&mut self.loose);
+        self.of.resize(self.air.len(), [0; 2]);
+        // What lists were moved from is left empty till that is most of it.
+        if all || self.around.len() > 4 * self.links.len() {
+            let all = 0..self.links.len() as u32;
+            let mut ends = self.ends(all);
+            ends.sort_unstable();
+            ends.dedup();
+            self.around.clear();
+            self.of.fill([0; 2]);
+            for links in ends.chunk_by(|one, next| one.0 == next.0) {
+                self.write(links[0].0, links.iter().map(|end| end.1).collect());
+            }
+            return;
+        }
+        let mut ends = self.ends(fresh.into_iter());
+        let mut airs: Vec<u32> = loose.into_iter().filter(|end| *end != OUTSIDE).collect();
+        airs.extend(ends.iter().map(|end| end.0));
+        airs.sort_unstable();
+        airs.dedup();
+        for air in &airs {
+            let old = self.around[self.at(*air as usize)].iter();
+            let stays = |link: &&u32| {
+                let link = &self.links[**link as usize];
+                link.low == *air || link.high == *air
+            };
+            ends.extend(old.filter(stays).map(|link| (*air, *link)));
+        }
+        ends.sort_unstable();
+        ends.dedup();
+        for air in airs {
+            let from = ends.partition_point(|end| end.0 < air);
+            let links = ends[from..].iter().take_while(|end| end.0 == air);
+            self.write(air, links.map(|end| end.1).collect());
+        }
+    }
+
+    /// The airs that some links end in, each with its link.
+    fn ends(&self, links: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
+        let ends = links.flat_map(|index| {
+            let link = &self.links[index as usize];
+            [(link.low, index), (link.high, index)]
+        });
+        ends.filter(|(air, _)| *air != OUTSIDE).collect()
+    }
+
+    fn write(&mut self, air: u32, links: Vec<u32>) {
+        let [first, count] = &mut self.of[air as usize];
+        if links.len() > *count as usize {
+            *first = self.around.len() as u32;
+            self.around.extend(&links);
+        } else {
+            self.around[*first as usize..][..links.len()].copy_from_slice(&links);
+        }
+        *count = links.len() as u32;
+        // An air is as wide as all the links on one side of it.
+        let mut open = [[0.0; 2]; 4];
+        for link in &links {
+            let link = &self.links.items[*link as usize];
+            for (side, end) in [link.high, link.low].into_iter().enumerate() {
+                if end == air {
+                    open[usize::from(link.axis)][side] += link.area;
+                }
+            }
+        }
+        for link in &links {
+            let link = &mut self.links.items[*link as usize];
+            for (side, end) in [link.high, link.low].into_iter().enumerate() {
+                if end == air {
+                    let all = open[usize::from(link.axis)][side];
+                    link.sections[1 - side] = link.own[1 - side].max(all);
+                }
+            }
+        }
+    }
+
+    fn point_anew(&mut self) {
         for index in 0..self.links.items.len() {
             let nodes = self.links.items[index].nodes;
             for (side, node) in nodes.into_iter().enumerate() {
@@ -455,39 +598,13 @@ impl Network {
                 self.skins.items[index].air = self.end(Some(self.skins.items[index].pocket));
             }
         }
-        let mut open = vec![[[0.0; 2]; 4]; self.air.len()];
-        self.first = vec![0; self.air.len() + 1];
-        for link in self.links.iter() {
-            for (side, end) in [link.high, link.low].into_iter().enumerate() {
-                if end != OUTSIDE {
-                    open[end as usize][usize::from(link.axis)][side] += link.area;
-                    self.first[end as usize + 1] += 1;
-                }
-            }
-        }
-        for node in 0..self.air.len() {
-            self.first[node + 1] += self.first[node];
-        }
-        let mut next = self.first.clone();
-        self.around = vec![0; next[self.air.len()] as usize];
-        for (index, link) in self.links.items.iter_mut().enumerate() {
-            for (side, end) in [link.high, link.low].into_iter().enumerate() {
-                if end != OUTSIDE {
-                    let all = open[end as usize][usize::from(link.axis)][side];
-                    link.sections[1 - side] = link.own[1 - side].max(all);
-                    let at = &mut next[end as usize];
-                    self.around[*at as usize] = index as u32;
-                    *at += 1;
-                }
-            }
-        }
     }
-}
 
-impl Network {
-    fn blow(&mut self, pockets: &Pockets, outdoors: &mut Outdoors) {
+    /// What the wind does to some of the links.
+    fn blow(&mut self, pockets: &Pockets, outdoors: &mut Outdoors, links: &[u32]) {
         let mut streams = false;
-        for link in &mut self.links.items {
+        for link in links {
+            let link = &mut self.links.items[*link as usize];
             if link.area == 0.0 || link.axis == DUCT {
                 continue;
             }
@@ -505,7 +622,8 @@ impl Network {
             return;
         }
         outdoors.flow(pockets);
-        for link in &mut self.links.items {
+        for link in links {
+            let link = &mut self.links.items[*link as usize];
             if let Some(drift) = &mut link.drift {
                 *drift = outdoors.drift(link.nodes, usize::from(link.axis), link.apart);
             }

@@ -31,7 +31,7 @@ impl Water {
     /// goes into the same node's others, or into what the node opened to when
     /// none are left.
     pub fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) -> Displaced {
-        let edited = self.space.edit(is, change);
+        let edited = self.space.edit(was, is, change);
         let mut displaced = Displaced::default();
         // The speeds through each cell's openings go on through the new ones.
         // Cells past the edge are all one here.
@@ -103,7 +103,7 @@ impl Water {
             }
         }
         // A hole opened beside standing water, or a wall gone from it.
-        for id in edited.links_added {
+        for id in edited.links_added.into_iter().chain(edited.links_renewed) {
             for node in self.space.link(id).nodes {
                 let state = &self.nodes[node as usize];
                 if state.volume > 0.0 && !state.held {

@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use crate::facts::{Cell, Change, Contact, Face, Label, Moved, Node, Opening, Part, Pocket};
+use crate::facts::{
+    Cell, Change, Contact, Face, Label, Moved, Node, Opening, Part, Pocket, Totals,
+};
 use crate::rooms::{rooms, Open};
-use crate::{Parting, Pockets, Voxels, AIR, MAX_SIDE};
+use crate::{shared::Shared, Parting, Pockets, Voxels, AIR, MAX_SIDE};
 
 impl Pockets {
     /// Reads every cell of `voxels`, `side` fine voxels along each edge, and
@@ -32,25 +34,30 @@ impl Pockets {
             side,
             dims,
             parting,
-            cells: Vec::new(),
+            cells: Shared::default(),
             faces: Default::default(),
+            totals: Totals::default(),
         };
-        space.cells = spread(dims.iter().product(), |cell| {
+        let cells = spread(dims.iter().product(), |cell| {
             Arc::new(space.read_cell(voxels, cell as u32))
         });
+        space.cells = cells.into();
         for axis in 0..3 {
             let [across, up, deep] = space.face_dims(axis);
-            space.faces[axis] = spread(across * up * deep, |face| {
+            let faces = spread(across * up * deep, |face| {
                 let at = [face % across, face / across % up, face / (across * up)];
                 Arc::new(space.read_face(axis, at))
             });
+            space.faces[axis] = faces.into();
         }
+        space.totals = space.add_up();
         space
     }
 
     /// Reads the cells an edit touched again, with their faces, and says how
     /// their old pockets and parts are shared among the new. Rooms are told
-    /// apart with the cells about their own, so those are read again too.
+    /// apart with the cells about their own, so those are read again too; most
+    /// of them are what they were, and are none of the change.
     pub fn edit(&mut self, voxels: &Voxels, touched: impl IntoIterator<Item = u32>) -> Change {
         let mut cells: Vec<u32> = touched.into_iter().collect();
         if self.parting == Parting::Rooms {
@@ -66,13 +73,16 @@ impl Pockets {
         }
         cells.sort_unstable();
         cells.dedup();
-        let mut change = Change {
-            cells,
-            ..Change::default()
-        };
-        for &cell in &change.cells {
-            let new = Arc::new(self.read_cell(voxels, cell));
-            let old = std::mem::replace(&mut self.cells[cell as usize], new);
+        let mut change = Change::default();
+        for cell in cells {
+            let new = self.read_cell(voxels, cell);
+            if new == self.cells[cell as usize] {
+                continue;
+            }
+            change.cells.push(cell);
+            self.totals.add(new.totals());
+            let old = self.cells.replace(cell as usize, new);
+            self.totals.take(old.totals());
             share(
                 cell,
                 &old,
@@ -85,15 +95,25 @@ impl Pockets {
         for &cell in &change.cells {
             let at = self.cell_place(cell);
             for axis in 0..3 {
+                self.read_face_again(axis, at);
                 let mut next = at;
                 next[axis] += 1;
-                for at in [at, next] {
-                    let index = self.face_index(axis, at);
-                    self.faces[axis][index] = Arc::new(self.read_face(axis, at));
+                let beyond = (next[axis] < self.dims[axis]).then(|| self.cell_at(next));
+                // It is the low face of the cell beyond.
+                if !beyond.is_some_and(|cell| change.cells.binary_search(&cell).is_ok()) {
+                    self.read_face_again(axis, next);
                 }
             }
         }
         change
+    }
+
+    fn read_face_again(&mut self, axis: usize, at: [usize; 3]) {
+        let new = self.read_face(axis, at);
+        self.totals.add(new.totals());
+        let index = self.face_index(axis, at);
+        let old = self.faces[axis].replace(index, new);
+        self.totals.take(old.totals());
     }
 
     /// The cells whose voxels the box from `min` up to but not with `max`
@@ -140,13 +160,19 @@ impl Pockets {
                 let inside = |axis: usize, along: i64| {
                     (along + corner[axis] as i64).clamp(0, size[axis] as i64 - 1) as usize
                 };
-                let across = -(side as i64)..2 * side as i64;
+                let across = corner[0].checked_sub(side).map(|low| low..low + 3 * side);
+                let across = across.filter(|across| across.end <= size[0]);
                 Open::read(side, |y, z| {
                     let row = voxels.index([0, inside(1, y), inside(2, z)]);
                     let row = &voxels.materials()[row..row + size[0]];
-                    (across.clone().enumerate()).fold(0, |open, (bit, x)| {
-                        open | u64::from(row[inside(0, x)] == AIR) << bit
-                    })
+                    match across.clone() {
+                        Some(across) => open_in(&row[across]),
+                        None => {
+                            let x = |bit| inside(0, bit as i64 - side as i64);
+                            let run: [u8; 3 * MAX_SIDE] = std::array::from_fn(|bit| row[x(bit)]);
+                            open_in(&run[..3 * side])
+                        }
+                    }
                 })
             });
         // A cell with no solid in it can still be where a doorway is, between
@@ -277,7 +303,7 @@ impl Pockets {
         let high = (at[axis] < self.dims[axis]).then(|| self.cell_at(at));
         let outside = Cell::default();
         let sides =
-            [low, high].map(|cell| cell.map_or(&outside, |cell| &*self.cells[cell as usize]));
+            [low, high].map(|cell| cell.map_or(&outside, |cell| &self.cells[cell as usize]));
         let plane = (at[axis] * side) as f32;
         let mut met = Meetings::default();
         let mut openings: Vec<Opening> = Vec::new();
@@ -399,6 +425,25 @@ fn open(
     if let Some(layer) = layer {
         opening.by_layer[layer] += 1;
     }
+}
+
+/// Which voxels of a run are air, as bits.
+fn open_in(run: &[u8]) -> u64 {
+    const LOW: u64 = u64::from_le_bytes([0x7f; 8]);
+    const { assert!(AIR == 0) };
+    let (eights, rest) = run.as_chunks::<8>();
+    let mut open = 0;
+    for (index, eight) in eights.iter().enumerate() {
+        // The top bit of each byte that is 0, and those bits side by side.
+        let eight = u64::from_le_bytes(*eight);
+        let is_air = !(((eight & LOW) + LOW) | eight | LOW) >> 7;
+        open |= (is_air.wrapping_mul(0x0102_0408_1020_4080) >> 56) << (8 * index);
+    }
+    let first = 8 * eights.len();
+    for (index, &material) in rest.iter().enumerate() {
+        open |= u64::from(material == AIR) << (first + index);
+    }
+    open
 }
 
 /// The bodies of a cell's voxels while they are found.

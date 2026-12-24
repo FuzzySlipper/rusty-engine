@@ -6,10 +6,13 @@
 //! and out of doors it carries the air along in a stream that goes round the
 //! walls and loses nothing.
 
-use voxel_pockets::{Node, Opening, Pockets, Sky};
+use std::collections::BTreeMap;
+
+use voxel_pockets::{Change, Node, Opening, Pockets, Sky};
 
 use crate::{
-    network::{Index, NONE},
+    cells::Cells,
+    network::{Idle, Index, Slots, NONE},
     transport::lift,
 };
 
@@ -21,6 +24,14 @@ const GAP: f64 = 2.5;
 const HEAD_ON: f64 = 0.6;
 /// The same over a hole that faces up, in a roof or at a chimney's top.
 const OVER: f64 = -0.6;
+
+/// Steps after an edit out of doors before the wind goes by it, with all the
+/// other edits until then.
+const LAG: u32 = 5;
+/// How far about an edit the wind goes another way, in cells.
+const ABOUT: usize = 4;
+/// What the stream may lose in a cell of what comes there, over all of them.
+const SPILL: f64 = 1e-3;
 
 /// What is outside.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -73,8 +84,10 @@ pub(crate) struct Outdoors {
     /// shut, in metres.
     level: f64,
     sky: Sky,
-    /// None until smoke is out of doors, and after an edit there.
+    /// None until smoke is out of doors.
     stream: Option<Stream>,
+    /// The weather or the stream are not what the links go by.
+    anew: bool,
 }
 
 impl Outdoors {
@@ -86,24 +99,39 @@ impl Outdoors {
             level: (pockets.dims()[1] * pockets.side()) as f64 * edge * 0.5,
             sky: Sky::read(pockets, gap),
             stream: None,
+            anew: false,
         }
     }
 
-    /// Reads what an edit changed, and says whether any air came to lie out of
-    /// doors, or in shelter, that is not of an edited cell.
-    pub fn edit(&mut self, was: &Pockets, is: &Pockets, change: &voxel_pockets::Change) -> bool {
-        let open = |outdoors: &Self, pockets: &Pockets| {
-            (change.cells.iter()).any(|&cell| {
-                let nodes = 0..pockets.pockets(cell).len() as u16;
-                (nodes.map(|index| Node { cell, index })).any(|node| outdoors.holds(pockets, node))
-            })
-        };
-        let before = open(self, was);
+    pub fn set(&mut self, weather: Weather) {
+        self.weather = weather;
+        self.anew = true;
+    }
+
+    /// Reads what an edit changed, and gives the cells beside those edited
+    /// that have air which came to lie out of doors by it, or in shelter.
+    pub fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) -> Vec<u32> {
         let moved = self.sky.edit(is, change);
-        if moved || before || open(self, is) {
-            self.stream = None;
+        if let Some(stream) = &mut self.stream {
+            stream.edit(was, is, &self.sky, change, &moved);
         }
         moved
+    }
+
+    /// Counts a step, and says whether the stream is to be [`Self::settled`]
+    /// now.
+    pub fn tick(&mut self) -> bool {
+        self.stream.as_mut().is_some_and(Stream::tick)
+    }
+
+    /// Has the stream go by the edits there were, once it is time, and says
+    /// whether the wind does anything else to the links since the last time.
+    pub fn settle(&mut self, pockets: &Pockets) -> bool {
+        if let Some(stream) = self.stream.as_mut().filter(|stream| stream.is_due()) {
+            stream.settle(pockets);
+            self.anew = true;
+        }
+        std::mem::take(&mut self.anew)
     }
 
     pub fn holds(&self, pockets: &Pockets, node: Node) -> bool {
@@ -171,7 +199,15 @@ pub(crate) fn apart(pockets: &Pockets, opening: &Opening) -> f64 {
 #[derive(Debug, Clone)]
 struct Stream {
     of: Index,
-    turned: Vec<[f64; 2]>,
+    turned: Slots<[f64; 2]>,
+    /// Cells with air out of doors that was edited since it was settled, and
+    /// the steps since the first of them was.
+    stale: Cells,
+    age: u32,
+}
+
+impl Idle for [f64; 2] {
+    const IDLE: Self = [0.0; 2];
 }
 
 /// Where air may go from one body to another out of doors.
@@ -181,57 +217,167 @@ struct Way {
     gives: f64,
 }
 
+fn nodes(pockets: &Pockets, cell: u32) -> impl Iterator<Item = Node> {
+    (0..pockets.pockets(cell).len() as u16).map(move |index| Node { cell, index })
+}
+
 impl Stream {
-    /// As much comes to each air out of doors as goes from it, and nothing
-    /// through walls or into shelter. Past the place's edge anything may.
     fn round(pockets: &Pockets, sky: &Sky) -> Self {
-        let mut of = Index::of(pockets.cell_count(), |cell| pockets.pockets(cell).len());
-        let mut count = 0;
-        for cell in 0..pockets.cell_count() as u32 {
-            for index in 0..pockets.pockets(cell).len() as u16 {
-                if sky.over(pockets, Node { cell, index }) {
-                    of.cell_mut(cell)[usize::from(index)] = count;
-                    count += 1;
-                }
+        let cells = 0..pockets.cell_count() as u32;
+        let mut stream = Self {
+            of: Index::of(pockets.cell_count(), |cell| pockets.pockets(cell).len()),
+            turned: Slots::default(),
+            stale: Cells::none(pockets),
+            age: 0,
+        };
+        for node in cells.clone().flat_map(|cell| nodes(pockets, cell)) {
+            if sky.over(pockets, node) {
+                stream.put(node, [0.0; 2]);
             }
         }
-        let mut ways = Vec::new();
-        let mut diagonal = vec![0.0; count as usize];
-        let mut wanted = vec![[0.0; 2]; count as usize];
-        for opening in pockets.openings() {
-            let slots = [opening.low, opening.high].map(|node| match node {
-                Some(node) => Some(of.slot(node)? as u32),
-                None => Some(NONE),
-            });
-            let [Some(low), Some(high)] = slots else {
-                continue;
-            };
-            let area = f64::from(opening.area);
-            let gives = area / apart(pockets, opening);
-            for (end, sign) in [(low, -1.0), (high, 1.0)] {
-                if end != NONE {
-                    diagonal[end as usize] += gives;
-                    match opening.axis {
-                        0 => wanted[end as usize][0] += sign * area,
-                        2 => wanted[end as usize][1] += sign * area,
-                        _ => {}
-                    }
+        stream.stale.extend(cells);
+        stream.settle(pockets);
+        stream
+    }
+
+    fn put(&mut self, node: Node, turned: [f64; 2]) {
+        let slot = self.turned.put(turned);
+        self.of.cell_mut(node.cell)[usize::from(node.index)] = slot;
+    }
+
+    /// Carries it over an edit: air in a cell that had some out of doors goes
+    /// as that did until it is settled, and other air as what it opens on.
+    fn edit(&mut self, was: &Pockets, is: &Pockets, sky: &Sky, change: &Change, moved: &[u32]) {
+        let mut had: BTreeMap<u32, Option<[f64; 2]>> = BTreeMap::new();
+        for &cell in change.cells.iter().chain(moved) {
+            let (mut sum, mut voxels) = ([0.0; 2], 0.0);
+            for (pocket, slot) in was.pockets(cell).iter().zip(self.of.cell(cell)) {
+                if *slot != NONE {
+                    let turned = self.turned.take(*slot);
+                    let weight = f64::from(pocket.voxels);
+                    sum = [0, 1].map(|wind| sum[wind] + turned[wind] * weight);
+                    voxels += weight;
                 }
             }
-            if low != NONE && high != NONE {
+            had.insert(cell, (voxels > 0.0).then(|| sum.map(|sum| sum / voxels)));
+        }
+        self.of = (self.of).edited(&change.cells, |cell| is.pockets(cell).len());
+        for cell in moved {
+            self.of.cell_mut(*cell).fill(NONE);
+        }
+        for (cell, had) in had {
+            let mut stale = had.is_some();
+            for node in nodes(is, cell).filter(|node| sky.over(is, *node)) {
+                let turned = had.unwrap_or_else(|| self.beside(is, node));
+                self.put(node, turned);
+                stale = true;
+            }
+            if stale {
+                self.stale.add(cell);
+            }
+        }
+    }
+
+    /// The mean of what a pocket opens on.
+    fn beside(&self, pockets: &Pockets, node: Node) -> [f64; 2] {
+        let (mut sum, mut area) = ([0.0; 2], 0.0);
+        for opening in pockets.openings_of(node.cell) {
+            let beyond = match (opening.low, opening.high) {
+                (Some(low), Some(high)) if low == node => high,
+                (Some(low), Some(high)) if high == node => low,
+                _ => continue,
+            };
+            if let Some(slot) = self.of.slot(beyond) {
+                let weight = f64::from(opening.area);
+                sum = [0, 1].map(|wind| sum[wind] + self.turned[slot][wind] * weight);
+                area += weight;
+            }
+        }
+        sum.map(|sum| if area > 0.0 { sum / area } else { 0.0 })
+    }
+
+    fn tick(&mut self) -> bool {
+        if !self.stale.is_empty() {
+            self.age += 1;
+        }
+        self.is_due()
+    }
+
+    fn is_due(&self) -> bool {
+        self.age >= LAG
+    }
+
+    /// Has as much come to each air about what is stale as goes from it, and
+    /// nothing through walls or into shelter. Past the place's edge anything
+    /// may, and farther off the wind goes as it did.
+    fn settle(&mut self, pockets: &Pockets) {
+        self.age = 0;
+        let mut cells = std::mem::replace(&mut self.stale, Cells::none(pockets));
+        for _ in 0..ABOUT {
+            cells.spread(pockets);
+        }
+        // The air that is settled, by its slots and by its number among those.
+        let mut slots: Vec<usize> = Vec::new();
+        let mut among = vec![NONE; self.turned.len()];
+        for cell in cells.iter() {
+            for slot in self.of.cell(cell).iter().filter(|slot| **slot != NONE) {
+                among[*slot as usize] = slots.len() as u32;
+                slots.push(*slot as usize);
+            }
+        }
+        let mut seams: Vec<u32> = (cells.iter())
+            .flat_map(|cell| pockets.seams_of(cell))
+            .collect();
+        seams.sort_unstable();
+        seams.dedup();
+        let mut ways = Vec::new();
+        let mut diagonal = vec![0.0; slots.len()];
+        let mut wanted = vec![[0.0; 2]; slots.len()];
+        for opening in seams.iter().flat_map(|seam| pockets.openings_in(*seam)) {
+            let ends = [opening.low, opening.high];
+            let known = ends.map(|node| node.and_then(|node| self.of.slot(node)));
+            // One end is in shelter.
+            if (0..2).any(|end| ends[end].is_some() && known[end].is_none()) {
+                continue;
+            }
+            let area = f64::from(opening.area);
+            let gives = area / apart(pockets, opening);
+            let numbers = known.map(|slot| slot.map_or(NONE, |slot| among[slot]));
+            for (end, sign) in [(0, -1.0), (1, 1.0)] {
+                if numbers[end] == NONE {
+                    continue;
+                }
+                let at = numbers[end] as usize;
+                diagonal[at] += gives;
+                match opening.axis {
+                    0 => wanted[at][0] += sign * area,
+                    2 => wanted[at][1] += sign * area,
+                    _ => {}
+                }
+                if let (NONE, Some(beyond)) = (numbers[1 - end], known[1 - end]) {
+                    let held = self.turned[beyond];
+                    wanted[at] = [0, 1].map(|wind| wanted[at][wind] + gives * held[wind]);
+                }
+            }
+            if numbers.iter().all(|number| *number != NONE) {
                 ways.push(Way {
-                    ends: [low, high],
+                    ends: numbers,
                     gives,
                 });
             }
         }
-        let [x, z] = [0, 1].map(|wind| {
-            let wanted = wanted.iter().map(|both| both[wind]).collect();
-            solve(&ways, &diagonal, wanted)
-        });
-        Self {
-            of,
-            turned: x.into_iter().zip(z).map(|(x, z)| [x, z]).collect(),
+        let spill = SPILL * pockets.side().pow(2) as f64;
+        for wind in 0..2 {
+            let found = solve(
+                &ways,
+                &diagonal,
+                &wanted.iter().map(|both| both[wind]).collect::<Vec<_>>(),
+                slots.iter().map(|slot| self.turned[*slot][wind]).collect(),
+                spill,
+            );
+            for (slot, found) in slots.iter().zip(found) {
+                self.turned[*slot][wind] = found;
+            }
         }
     }
 
@@ -241,31 +387,44 @@ impl Stream {
     }
 }
 
-/// Conjugate gradients, to a thousandth of what was wanted.
-fn solve(ways: &[Way], diagonal: &[f64], mut residual: Vec<f64>) -> Vec<f64> {
-    let mut found = vec![0.0; residual.len()];
+/// Conjugate gradients from what was `found` before, until no more than
+/// `spill` is left of what is wanted, over all.
+fn solve(
+    ways: &[Way],
+    diagonal: &[f64],
+    wanted: &[f64],
+    mut found: Vec<f64>,
+    spill: f64,
+) -> Vec<f64> {
+    let apply = |of: &[f64], image: &mut Vec<f64>| {
+        image.clear();
+        image.extend(of.iter().zip(diagonal).map(|(of, diagonal)| of * diagonal));
+        for way in ways {
+            let [low, high] = way.ends.map(|end| end as usize);
+            image[low] -= way.gives * of[high];
+            image[high] -= way.gives * of[low];
+        }
+    };
     let eased = |residual: &[f64]| -> Vec<f64> {
         (residual.iter().zip(diagonal))
             .map(|(residual, diagonal)| residual / diagonal.max(1e-9))
             .collect()
     };
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let mut image = Vec::with_capacity(found.len());
+    apply(&found, &mut image);
+    let mut residual: Vec<f64> = (wanted.iter().zip(&image))
+        .map(|(wanted, image)| wanted - image)
+        .collect();
     let mut search = eased(&residual);
     let mut size = dot(&residual, &search);
-    let enough = size * 1e-6;
-    let mut image = vec![0.0; residual.len()];
+    let spilt = vec![spill; found.len()];
+    let enough = dot(&spilt, &eased(&spilt));
     for _ in 0..1000 {
-        if size <= enough.max(1e-12) {
+        if size <= enough {
             break;
         }
-        for ((image, search), diagonal) in image.iter_mut().zip(&search).zip(diagonal) {
-            *image = search * diagonal;
-        }
-        for way in ways {
-            let [low, high] = way.ends.map(|end| end as usize);
-            image[low] -= way.gives * search[high];
-            image[high] -= way.gives * search[low];
-        }
+        apply(&search, &mut image);
         let along = size / dot(&search, &image);
         for (index, found) in found.iter_mut().enumerate() {
             *found += along * search[index];
@@ -353,5 +512,52 @@ mod tests {
         println!("fastest {fastest:.2} m/s, lost {most:.4} m/s");
         assert!(most < 0.02);
         assert!((4.4..8.0).contains(&fastest));
+    }
+
+    /// A house that comes down bit by bit, the wind settled only about each
+    /// bit, against the wind round what is left found anew.
+    #[test]
+    fn the_wind_about_an_edit_is_the_wind_there() {
+        let mut voxels = Voxels::filled([160, 80, 128], AIR);
+        voxels.fill([0, 0, 0], [160, 3, 128], 1);
+        voxels.fill([61, 3, 45], [99, 30, 83], 1);
+        let mut pockets = Pockets::read(&voxels, 8);
+        let weather = Weather {
+            wind: [4.0, 1.0],
+            ..Weather::default()
+        };
+        let mut outdoors = Outdoors::read(&pockets, 0.125, weather);
+        outdoors.flow(&pockets);
+        let mut worst = 0.0_f64;
+        for turn in 0..60_usize {
+            let min = [61 + turn * 7 % 32, 24 - turn * 24 / 60, 45 + turn * 13 % 32];
+            let max = [min[0] + 8, 30, min[2] + 8];
+            voxels.fill(min, max, AIR);
+            let was = pockets.clone();
+            let change = pockets.edit(&voxels, was.cells_of(min, max));
+            outdoors.edit(&was, &pockets, &change);
+            for _ in 0..LAG {
+                outdoors.tick();
+            }
+            outdoors.settle(&pockets);
+            if turn % 6 == 5 {
+                let mut anew = Outdoors::read(&pockets, 0.125, weather);
+                anew.flow(&pockets);
+                let (mut sum, mut all, mut most) = (0.0, 0.0, 0.0_f64);
+                for opening in pockets.openings() {
+                    let nodes = [opening.low, opening.high];
+                    let axis = usize::from(opening.axis);
+                    let apart = apart(&pockets, opening);
+                    let off = outdoors.drift(nodes, axis, apart) - anew.drift(nodes, axis, apart);
+                    let area = f64::from(opening.area);
+                    (sum, all) = (sum + off * off * area, all + area);
+                    most = most.max(off.abs());
+                }
+                let off = (sum / all).sqrt();
+                println!("{turn}: off by {off:.3} m/s, at most {most:.3}");
+                worst = worst.max(off);
+            }
+        }
+        assert!(worst < 0.1);
     }
 }

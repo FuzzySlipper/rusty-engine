@@ -115,11 +115,11 @@ pub(super) struct Counts {
 
 impl Counts {
     fn of(pockets: &Pockets) -> Self {
-        let cells = 0..pockets.cell_count() as u32;
+        let totals = pockets.totals();
         Self {
-            pockets: cells.map(|cell| pockets.pockets(cell).len() as u32).sum(),
-            openings: pockets.openings().count() as u32,
-            bytes: pockets.bytes() as u64,
+            pockets: totals.pockets as u32,
+            openings: totals.openings as u32,
+            bytes: totals.bytes as u64,
         }
     }
 }

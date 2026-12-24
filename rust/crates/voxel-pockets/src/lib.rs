@@ -30,10 +30,13 @@
 mod facts;
 mod read;
 mod rooms;
+mod shared;
 mod sky;
 mod voxels;
 
-pub use facts::{Change, Contact, Label, Moved, Node, Opening, Part, Parting, Pocket, Pockets};
+pub use facts::{
+    Change, Contact, Label, Moved, Node, Opening, Part, Parting, Pocket, Pockets, Totals,
+};
 pub use sky::Sky;
 pub use voxels::Voxels;
 

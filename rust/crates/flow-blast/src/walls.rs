@@ -8,7 +8,7 @@ use crate::{Piece, Way};
 
 /// The most voxels through that a wall is pushed out whole. A thicker one, or
 /// one with ground behind it, only loses its face.
-const THROUGH: usize = 4;
+pub(crate) const THROUGH: usize = 4;
 /// How many times more pressure it takes to break a face off what cannot give.
 const BACKED: f64 = 20.0;
 /// How far a wall bends, metres, till it stands as much as it can, and how far

@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::mem::{size_of, size_of_val};
 
-use crate::{AIR, MAX_SIDE};
+use crate::{shared::Shared, AIR, MAX_SIDE};
 
 /// A pocket or a part of one coarse cell: which it is follows from where the
 /// node is named. Its index holds until its cell is next edited.
@@ -101,20 +101,20 @@ pub struct Moved {
     pub voxels: u32,
 }
 
-/// What an edit did to the pockets and parts of the cells it touched. Every
-/// voxel of an old pocket of a touched cell is counted once, and every voxel
-/// of a new one; the same for parts. Node indices are the old ones in `from`
+/// What an edit did to the pockets and parts of the cells that are not what
+/// they were. Every voxel of an old pocket of such a cell is counted once, and
+/// every voxel of a new one; the same for parts. Node indices are the old ones in `from`
 /// and the new ones in `to`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
-    /// The cells read again, in order.
+    /// Those cells, in order.
     pub cells: Vec<u32>,
     pub pockets: Vec<Moved>,
     pub parts: Vec<Moved>,
 }
 
 /// One coarse cell as read.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Cell {
     pub pockets: Vec<Pocket>,
     pub parts: Vec<Part>,
@@ -141,9 +141,33 @@ pub struct Pockets {
     pub(crate) side: usize,
     pub(crate) dims: [usize; 3],
     pub(crate) parting: Parting,
-    pub(crate) cells: Vec<Arc<Cell>>,
+    pub(crate) cells: Shared<Cell>,
     /// By axis, the faces low to high: one more along the axis than cells.
-    pub(crate) faces: [Vec<Arc<Face>>; 3],
+    pub(crate) faces: [Shared<Face>; 3],
+    pub(crate) totals: Totals,
+}
+
+/// What all the facts of a space come to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub pockets: usize,
+    pub openings: usize,
+    /// The bytes they hold.
+    pub bytes: usize,
+}
+
+impl Totals {
+    pub(crate) fn add(&mut self, of: Self) {
+        self.pockets += of.pockets;
+        self.openings += of.openings;
+        self.bytes += of.bytes;
+    }
+
+    pub(crate) fn take(&mut self, of: Self) {
+        self.pockets -= of.pockets;
+        self.openings -= of.openings;
+        self.bytes -= of.bytes;
+    }
 }
 
 impl Pockets {
@@ -215,12 +239,9 @@ impl Pockets {
         })
     }
 
-    /// The cells that were read again since `was`, an earlier copy of these.
+    /// The cells that are not what they were in `was`, an earlier copy of these.
     pub fn read_since<'a>(&'a self, was: &'a Self) -> impl Iterator<Item = u32> + 'a {
-        let cells = self.cells.iter().zip(&was.cells).enumerate();
-        cells
-            .filter(|(_, (is, was))| !Arc::ptr_eq(is, was))
-            .map(|(cell, _)| cell as u32)
+        self.cells.others(&was.cells).map(|cell| cell as u32)
     }
 
     fn node_at(&self, voxel: [usize; 3], pocket: bool) -> Option<Node> {
@@ -240,7 +261,7 @@ impl Pockets {
         self.cells
             .iter()
             .flat_map(|cell| &cell.openings)
-            .chain(self.faces.iter().flatten().flat_map(|face| &face.openings))
+            .chain(self.all_faces().flat_map(|face| &face.openings))
     }
 
     /// Every contact of a part.
@@ -248,7 +269,7 @@ impl Pockets {
         self.cells
             .iter()
             .flat_map(|cell| &cell.contacts)
-            .chain(self.faces.iter().flatten().flat_map(|face| &face.contacts))
+            .chain(self.all_faces().flat_map(|face| &face.contacts))
     }
 
     /// Where a cell's pockets and parts meet others: inside it, and in its six
@@ -269,7 +290,7 @@ impl Pockets {
 
     /// How many seams there are.
     pub fn seam_count(&self) -> usize {
-        self.cells.len() + self.faces.iter().map(Vec::len).sum::<usize>()
+        self.cells.len() + self.faces.iter().map(Shared::len).sum::<usize>()
     }
 
     /// The openings of one seam.
@@ -308,35 +329,21 @@ impl Pockets {
         (self.seams_of(cell).into_iter()).flat_map(|seam| self.openings_in(seam))
     }
 
-    /// The bytes the facts hold.
-    pub fn bytes(&self) -> usize {
-        use std::mem::{size_of, size_of_val};
-        let cells: usize = self
-            .cells
-            .iter()
-            .map(|cell| {
-                size_of::<Cell>()
-                    + size_of_val(cell.pockets.as_slice())
-                    + size_of_val(cell.parts.as_slice())
-                    + size_of_val(cell.openings.as_slice())
-                    + size_of_val(cell.contacts.as_slice())
-                    + cell
-                        .labels
-                        .as_ref()
-                        .map_or(0, |labels| size_of_val(&**labels))
-            })
-            .sum();
-        let faces: usize = self
-            .faces
-            .iter()
-            .flatten()
-            .map(|face| {
-                size_of::<Face>()
-                    + size_of_val(face.openings.as_slice())
-                    + size_of_val(face.contacts.as_slice())
-            })
-            .sum();
-        cells + faces
+    fn all_faces(&self) -> impl Iterator<Item = &Face> {
+        self.faces.iter().flat_map(Shared::iter)
+    }
+
+    /// What all there is comes to.
+    pub fn totals(&self) -> Totals {
+        self.totals
+    }
+
+    /// The same, added up anew.
+    pub(crate) fn add_up(&self) -> Totals {
+        let mut totals = Totals::default();
+        self.cells.iter().for_each(|cell| totals.add(cell.totals()));
+        self.all_faces().for_each(|face| totals.add(face.totals()));
+        totals
     }
 
     /// The face at the low side of the cell `at`, along `axis`.
@@ -379,11 +386,37 @@ impl Label {
 }
 
 impl Cell {
+    pub fn totals(&self) -> Totals {
+        let labels = self.labels.as_ref();
+        Totals {
+            pockets: self.pockets.len(),
+            openings: self.openings.len(),
+            bytes: size_of::<Self>()
+                + size_of_val(self.pockets.as_slice())
+                + size_of_val(self.parts.as_slice())
+                + size_of_val(self.openings.as_slice())
+                + size_of_val(self.contacts.as_slice())
+                + labels.map_or(0, |labels| size_of_val(&**labels)),
+        }
+    }
+
     pub fn label(&self, voxel: usize) -> Label {
         match &self.labels {
             Some(labels) => Label::unpack(labels[voxel]),
             None if self.pockets.is_empty() => Label::Part(0),
             None => Label::Pocket(0),
+        }
+    }
+}
+
+impl Face {
+    pub fn totals(&self) -> Totals {
+        Totals {
+            pockets: 0,
+            openings: self.openings.len(),
+            bytes: size_of::<Self>()
+                + size_of_val(self.openings.as_slice())
+                + size_of_val(self.contacts.as_slice()),
         }
     }
 }

@@ -193,6 +193,9 @@ fn an_edit_reads_what_a_fresh_reading_does_and_shares_every_voxel() {
         assert_eq!(pockets.parts(1), fresh.parts(1));
         assert!(pockets.openings().eq(fresh.openings()));
         assert!(pockets.contacts().eq(fresh.contacts()));
+        assert_eq!(pockets.totals(), fresh.totals());
+        let again: Vec<u32> = pockets.read_since(&before).collect();
+        assert_eq!(again, change.cells);
         // The hole is small: its two sides stay apart, with an opening of its
         // size between them.
         assert_eq!(pockets.pockets(1).len(), 2);

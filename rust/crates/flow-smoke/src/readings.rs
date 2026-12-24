@@ -44,7 +44,7 @@ pub struct Readings {
     pub(crate) solids: Vec<f32>,
     pub(crate) air_of: Arc<Index>,
     pub(crate) solid_of: Arc<Index>,
-    pub(crate) resting: Arc<BTreeMap<u32, Vec<f64>>>,
+    pub(crate) resting: Arc<BTreeMap<u32, Arc<[f64]>>>,
     pub(crate) materials: Arc<Vec<Thermal>>,
     /// Metres along a voxel's side.
     pub(crate) edge: f64,

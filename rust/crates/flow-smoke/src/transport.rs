@@ -105,6 +105,9 @@ pub(crate) struct Transport {
 #[derive(Debug, Clone, Default)]
 struct Work {
     gain: Vec<f64>,
+    /// The links between two airs: from which to which, and how much goes for
+    /// each pascal between them.
+    between: Vec<(u32, u32, f64)>,
     diagonal: Vec<f64>,
     wanted: Vec<f64>,
     residual: Vec<f64>,
@@ -112,6 +115,12 @@ struct Work {
     image: Vec<f64>,
     stream: Vec<[[f64; 2]; 3]>,
     level: Vec<[f64; 3]>,
+    /// For each of [`Network::around`]: the air on its other side, and how
+    /// much comes from there.
+    comes: Vec<(u32, f64)>,
+    /// Nodes whose level is to be found again: something beside them has
+    /// another.
+    due: Vec<bool>,
 }
 
 impl Transport {
@@ -253,22 +262,24 @@ impl Transport {
                 }
             }
         }
+        work.between.clear();
+        let inner = network.links.iter().zip(&work.gain);
+        let inner = inner.filter(|(link, _)| link.low != OUTSIDE && link.high != OUTSIDE);
+        (work.between).extend(inner.map(|(link, gain)| (link.low, link.high, link.area * gain)));
         // Conjugate gradients from the last step's pressures. What it leaves
         // undone stays as air too much or too little, and is asked for again
         // in the next step.
-        let apply = |pressure: &[f64], image: &mut Vec<f64>, diagonal: &[f64], gain: &[f64]| {
+        let between = &work.between;
+        let apply = |pressure: &[f64], image: &mut Vec<f64>, diagonal: &[f64]| {
             image.clear();
             image.extend(pressure.iter().zip(diagonal).map(|(p, d)| p * d));
-            for (link, gain) in network.links.iter().zip(gain) {
-                if link.low != OUTSIDE && link.high != OUTSIDE {
-                    let (low, high) = (link.low as usize, link.high as usize);
-                    let between = link.area * gain;
-                    image[low] -= between * pressure[high];
-                    image[high] -= between * pressure[low];
-                }
+            for &(low, high, between) in between {
+                let (low, high) = (low as usize, high as usize);
+                image[low] -= between * pressure[high];
+                image[high] -= between * pressure[low];
             }
         };
-        apply(&self.pressure, &mut work.image, &work.diagonal, &work.gain);
+        apply(&self.pressure, &mut work.image, &work.diagonal);
         work.residual.clear();
         work.residual
             .extend(work.wanted.iter().zip(&work.image).map(|(b, x)| b - x));
@@ -287,7 +298,7 @@ impl Transport {
         let enough = 1e-6 * scaled(&work.wanted, &work.diagonal).max(1e-12);
         let mut iterations = 0;
         while size > enough && iterations < 200 {
-            apply(&work.search, &mut work.image, &work.diagonal, &work.gain);
+            apply(&work.search, &mut work.image, &work.diagonal);
             let along = size / dot(&work.search, &work.image);
             for index in 0..count {
                 self.pressure[index] += along * work.search[index];
@@ -349,40 +360,61 @@ impl Transport {
                 .zip(&work.diagonal)
                 .map(|(((smoke, heat), burnt), held)| [smoke, heat, burnt].map(|all| all / held)),
         );
-        let mut passes = 0;
-        loop {
-            let mut change = [0.0_f64; 3];
-            let mut most = [1e-12_f64; 3];
-            let forward = passes % 2 == 0;
+        work.comes.resize(network.around.len(), (0, 0.0));
+        for node in 0..count {
+            for at in network.at(node) {
+                let index = network.around[at] as usize;
+                let link = &network.links[index];
+                let moved = flow(index, &self.speed);
+                let (other, arrives) = if link.low == node as u32 {
+                    (link.high, -moved)
+                } else {
+                    (link.low, moved)
+                };
+                work.comes[at] = if other == OUTSIDE {
+                    (node as u32, 0.0)
+                } else {
+                    (other, arrives.max(0.0) + mixed(index))
+                };
+            }
+        }
+        work.due.clear();
+        work.due.resize(count, true);
+        let mut most = [1e-12_f64; 3];
+        for pass in 0..60 {
+            let mut goes_on = false;
             for turn in 0..count {
-                let node = if forward { turn } else { count - 1 - turn };
+                let node = if pass % 2 == 0 {
+                    turn
+                } else {
+                    count - 1 - turn
+                };
+                if !std::mem::take(&mut work.due[node]) {
+                    continue;
+                }
+                let comes = &work.comes[network.at(node)];
                 let mut sum = [self.smoke[node], self.heat[node], self.burnt[node]];
-                for &link in
-                    &network.around[network.first[node] as usize..network.first[node + 1] as usize]
-                {
-                    let ends = &network.links[link as usize];
-                    let moved = flow(link as usize, &self.speed);
-                    let (other, arrives) = if ends.low == node as u32 {
-                        (ends.high, -moved)
-                    } else {
-                        (ends.low, moved)
-                    };
-                    if other != OUTSIDE {
-                        let weight = arrives.max(0.0) + mixed(link as usize);
-                        for (sum, level) in sum.iter_mut().zip(work.level[other as usize]) {
-                            *sum += weight * level;
-                        }
+                for &(other, share) in comes {
+                    for (sum, level) in sum.iter_mut().zip(work.level[other as usize]) {
+                        *sum += share * level;
                     }
                 }
+                let mut other = false;
                 for kind in 0..3 {
                     let level = sum[kind] / work.diagonal[node];
-                    change[kind] = change[kind].max((level - work.level[node][kind]).abs());
                     most[kind] = most[kind].max(level.abs());
+                    other |= (level - work.level[node][kind]).abs() > 1e-6 * most[kind];
                     work.level[node][kind] = level;
                 }
+                if other {
+                    goes_on = true;
+                    for &(other, _) in comes {
+                        work.due[other as usize] = true;
+                    }
+                    work.due[node] = false;
+                }
             }
-            passes += 1;
-            if (0..3).all(|kind| change[kind] <= 1e-6 * most[kind]) || passes == 60 {
+            if !goes_on {
                 break;
             }
         }
@@ -424,8 +456,8 @@ impl Transport {
     }
 
     /// What came to the air that stands out of doors is gone with the wind.
-    pub fn blow_away(&mut self, network: &Network, asleep: &[u32]) {
-        for slot in asleep.iter().map(|slot| *slot as usize) {
+    pub fn blow_away(&mut self, network: &Network, asleep: impl Iterator<Item = u32>) {
+        for slot in asleep.map(|slot| slot as usize) {
             if network.air[slot].state == State::Open {
                 let accounts = &mut self.accounts;
                 accounts.smoke.vented += std::mem::take(&mut self.smoke[slot]);
