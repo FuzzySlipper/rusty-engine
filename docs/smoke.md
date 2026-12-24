@@ -149,6 +149,21 @@ hundredth of its time. Its smoke adds 0.2 to 0.35 ms to a frame at 1920 by 1080
 on that machine's Radeon 8060S, nearly all of it in the volumetric fog at `high`,
 and 0.2 ms on an RTX 3080, which so light a scene leaves below its full clock.
 
+Wind wakes more cells, as it carries smoke past what stands downwind, and each
+costs up to twice as much. On the same Ryzen, for burning houses of 520 cells in
+a row, a step took by itself and in a wind of 5 m/s along the row:
+
+| | Cells of 1 m, still | In the wind | Cells of 0.5 m, still | In the wind |
+| --- | --- | --- | --- | --- |
+| 1 house | 0.16 ms | 0.15 ms | 0.9 ms | 1.3 ms |
+| 4 houses | 0.7 ms | 1.6 ms | 4.2 ms | 9 ms |
+| 16 houses | 3.5 ms | 7 ms | 36 ms | 118 ms |
+
+A step is a tenth of a second, so the last is more than the worker has: it drops
+time. The first `SetWeather` of a place reads its sky and the way round its
+walls, 1 ms for the house and 30 ms for the 16; a gust costs a fifth of a
+millisecond and 2 to 3 ms.
+
 ## How near it is
 
 Checked against a solver of the moving air on 12.5 cm cells in a building of
