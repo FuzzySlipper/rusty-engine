@@ -720,6 +720,8 @@ pub struct NativeDynamicsReplaceCapsuleBodyRequest {
     pub replacement: NativeDynamicsCapsuleBodyConfig,
 }
 
+/// How finely a world's bodies on ropes and limited joints are solved, with
+/// what they touch: in `substeps` × `iterations` small steps a step.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDynamicsRopeSolverRequest {
@@ -1185,8 +1187,7 @@ pub struct NativeDynamicsSoftBodyRequest {
 }
 
 /// Soft-body settings of a world. While it holds a soft body, each step is
-/// split into `substeps` (at least ropes' substeps when it also holds
-/// ropes). A body hit fast asks for up to `max_extra_substeps` more.
+/// split into `substeps`. A body hit fast asks for up to `max_extra_substeps` more.
 /// `contact_stiffening` stiffens soft contacts over rigid ones (Rapier's
 /// default is 4). A constraint strained past `resweep_strain` is solved
 /// again after the contacts (default 0.75).

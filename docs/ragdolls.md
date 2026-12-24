@@ -59,8 +59,8 @@ The joint's two bodies collide with each other only with `ContactsEnabled`.
 Setting an existing ID replaces that joint, and `RemoveJoint` releases it.
 `UpdateBody` keeps a body's joints. Destroying the body, or replacing it with a
 new handle, removes them. Joints are Rapier
-impulse joints in the world's live solver. A world with joints steps with
-the same substeps and iterations as ropes ([rope physics](rope-physics.md)).
+impulse joints in the world's live solver. The bodies they hold are solved as
+finely as those on ropes ([rope physics](rope-physics.md#time-lengths-and-readouts)).
 
 ## Describing a ragdoll
 

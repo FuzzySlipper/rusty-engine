@@ -45,24 +45,27 @@ ordinary bodies in the world.
 
 ## Time, lengths and readouts
 
-With any rope or limited joint present, a step runs four internal substeps
-with eight solver iterations by default. `ConfigureRopes` changes them; each must be at least one.
-These subdivide the caller's update; they are not another clock. Nothing caps
-rope, bead or body counts, or reel speed. The product chooses its own work and
-rates.
+The bodies on ropes and limited joints, and everything they touch in turn, are
+solved in 32 small steps a step: four substeps of eight iterations.
+`ConfigureRopes` changes the two; each must be at least one, and their product
+counts. The rest of the world takes its own four, so a rope costs nothing it
+does not touch. Collisions are found once a step for all; a product that wants
+them oftener takes shorter steps. The small steps subdivide the caller's
+update; they are not another clock. Nothing caps rope, bead or body counts, or
+reel speed. The product chooses its own work and rates.
 
-`maximum_length` is the current effective length. Each substep it moves toward
-`target_length` by at most `reel_speed` × substep. Re-authoring a tether with the
+`maximum_length` is the current effective length. Each step it moves toward
+`target_length` by at most `reel_speed` × step. Re-authoring a tether with the
 same endpoints changes target, speed and contacts but keeps the effective length,
 so a direct edit cannot snap a loaded rope. New endpoints make a new attachment.
 Reeling performs physical work; energy is not conserved while shortening.
 
 Readouts give endpoint positions, distance, effective/target length, slack,
-taut/caught state and a force proxy. Rapier keeps only the last internal
-substep's limit impulse. The proxy divides it by the solver substep duration and
-takes the maximum over a step's substeps. It matches a hanging mass's weight but
-can miss catch peaks, so it is not a breaking tension. A catch is a
-slack-to-taut transition that the solver tracks between steps.
+taut/caught state and a force proxy. Rapier keeps only the last small step's
+limit impulse. The proxy divides it by the small step's duration. It matches a
+hanging mass's weight but can miss catch peaks, so it is not a breaking
+tension. A catch is a slack-to-taut transition that the solver tracks between
+steps.
 
 ## Kinematic bodies
 
@@ -80,8 +83,8 @@ engine.Dynamics.Step(new(world, dt, 1, ReadOnlyMemory<DynamicsAction>.Empty));
 - Any body created with `Create*Body` takes it (the bodies a chain, ragdoll
   or severed part owns stay with their owner). From the next step it is
   kinematic and goes from where it is to the placement by the end of that
-  step, at an even pace through all of its substeps (rope, joint and
-  soft-body substeps, and every step of `Step(steps: n)`). Contacts carry its
+  step, at an even pace through all of its substeps (soft-body
+  substeps, and every step of `Step(steps: n)`). Contacts carry its
   velocity in each substep rather than one jump. The transform has unit
   scale, as in `Reset`.
 - The step uses the placement up. A step with no new one leaves the body
@@ -186,8 +189,7 @@ river current on a tether.
 
 An ocean's waves move under a body at every solver substep. A step reads them
 as it begins, and through its substeps the surface it found moves on at its own
-speed: tethers and limited joints, which take four substeps, do not read the sea
-four times. The water a small
+speed: soft bodies that take four substeps do not have the sea read four times. The water a small
 body floats in is a plane fitted to the waves over its footprint, which leaves
 out waves shorter than the body. The water pushes square to that plane, as its
 pressure does under a wave, and upward with the weight of the water displaced.

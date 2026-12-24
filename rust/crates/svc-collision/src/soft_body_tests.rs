@@ -4,7 +4,10 @@ use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
 use super::*;
-use crate::{CollisionProjection, DynamicsBodyInput, DynamicsShape, DynamicsSoftBodySkin};
+use crate::{
+    CollisionProjection, DynamicsBodyInput, DynamicsShape, DynamicsSoftBodySkin, DynamicsTether,
+    DynamicsTetherEndpoint,
+};
 
 const TICK: f64 = 1.0 / 60.0;
 const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
@@ -852,4 +855,49 @@ fn a_kinematic_capsule_walks_through_a_hanging_banner() {
         })
         .fold(0.0, f64::max);
     assert!(back < 0.05, "the banner is still {back} m from rest");
+}
+
+/// A rope elsewhere in the world leaves a flag's solve as it was: the finer
+/// steps are for the rope's bodies and what they touch (#12293).
+#[test]
+fn a_rope_that_touches_no_cloth_leaves_it_as_it_was() {
+    let flown = |roped: bool| {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        solver.insert_soft_body(banner()).unwrap();
+        let wind = DynamicsSoftBodyForces {
+            wind: [0.0, 0.0, 8.0],
+            drag: 0.6,
+            ..Default::default()
+        };
+        solver.set_soft_body_forces(SHEET, wind).unwrap();
+        solver
+            .insert_body(ball(9, [20.0, 0.0, 0.0], 0.4, false))
+            .unwrap();
+        if roped {
+            let tether = DynamicsTether {
+                id: 7,
+                first: DynamicsTetherEndpoint::Fixed([20.0, 2.0, 0.0]),
+                second: DynamicsTetherEndpoint::Body {
+                    body: DynamicsBodyId(9),
+                    local_anchor: [0.0; 3],
+                },
+                maximum_length: 2.0,
+                target_length: 2.0,
+                reel_speed: 0.0,
+                contacts_enabled: true,
+            };
+            solver.set_tether(tether).unwrap();
+        }
+        steps(&mut solver, 120);
+        if roped {
+            let rope = solver.tether_readouts()[0];
+            assert!((rope.distance - 2.0).abs() < 0.001, "{rope:?}");
+        }
+        let flag = particles(&solver, SHEET).into_iter();
+        flag.map(|particle| particle.position).collect::<Vec<_>>()
+    };
+    let apart = (flown(false).into_iter().zip(flown(true)))
+        .flat_map(|(alone, beside)| (0..3).map(move |axis| (alone[axis] - beside[axis]).abs()))
+        .fold(0.0, f64::max);
+    assert!(apart < 1.0e-9, "{apart} m apart");
 }

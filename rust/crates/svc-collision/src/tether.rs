@@ -11,6 +11,9 @@ const TAUT_TOLERANCE: f64 = 0.001;
 /// the rope joint would yank the bodies together in one step.
 const REACH_TOLERANCE: f64 = 0.001;
 
+/// How finely the bodies on ropes and limited joints are solved, with
+/// everything they touch: in `substeps` × `iterations` small steps a step.
+/// The rest of the world takes its own few.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DynamicsRopeSolverConfig {
     pub substeps: usize,
@@ -259,6 +262,11 @@ impl SolverTether {
         }
     }
 
+    /// The bodies it holds, its own fixed anchors among them.
+    pub(crate) fn bodies(&self) -> [RigidBodyHandle; 2] {
+        [self.first, self.second]
+    }
+
     pub(crate) fn begin_step(&mut self) {
         self.force_proxy = 0.0;
     }
@@ -282,8 +290,12 @@ impl SolverTether {
             return;
         };
         let impulse = joint.data.limits[0].impulse.abs();
-        let solver_dt = world.integration_parameters.dt
-            / world.integration_parameters.num_solver_iterations as f64;
+        let extra = [self.first, self.second]
+            .map(|body| world.bodies[body].additional_solver_iterations())
+            .into_iter()
+            .fold(0, usize::max);
+        let parameters = &world.integration_parameters;
+        let solver_dt = parameters.dt / (parameters.num_solver_iterations + extra) as f64;
         self.force_proxy = self.force_proxy.max(impulse / solver_dt);
     }
 
