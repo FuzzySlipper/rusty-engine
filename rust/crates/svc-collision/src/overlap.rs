@@ -10,8 +10,9 @@
 use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::{Pose, Real, Vector};
 use parry3d_f64::partitioning::{BvhLeafCost, BvhNode};
+use parry3d_f64::query::details::closest_points_segment_segment_with_locations_nD as closest_on_segments;
 use parry3d_f64::query::{contact, Contact, PointQuery, Unsupported};
-use parry3d_f64::shape::{Capsule, Compound, Shape, Triangle};
+use parry3d_f64::shape::{Capsule, Compound, Segment, Shape, Triangle};
 
 use crate::sweep::nearest;
 use crate::{world_to_point, CharacterCapsule};
@@ -92,7 +93,8 @@ pub(crate) fn capsule_in_boxes(capsule: CharacterCapsule, cubes: &Compound) -> O
             let (depth, axis, side) = exit.expect("three axes");
             let mut normal = [0.0; 3];
             normal[axis] = side;
-            let mut face = center;
+            // The part of the axis in the box may be anywhere along it.
+            let mut face = closest;
             face[axis] = if side > 0.0 { max[axis] } else { min[axis] };
             (depth, normal, face)
         };
@@ -194,11 +196,16 @@ fn capsule_in_triangle(a: Vector, b: Vector, radius: Real, triangle: &Triangle) 
             });
         }
     }
-    let mut least: Option<(Real, Vector, Vector)> = None;
-    let mut keep = |exit: Real, out: Vector, from: Vector| {
+    /// What of the two touches last as the axis comes out.
+    enum Last {
+        End(Vector),
+        Edge(Segment),
+    }
+    let mut least: Option<(Real, Vector, Last)> = None;
+    let mut keep = |exit: Real, out: Vector, last: Last| {
         let exit = exit.max(0.0);
-        if least.is_none_or(|(shortest, ..)| exit < shortest) {
-            least = Some((exit, out, from + out * exit));
+        if least.as_ref().is_none_or(|(shortest, ..)| exit < *shortest) {
+            least = Some((exit, out, last));
         }
     };
     let corners = [triangle.a, triangle.b, triangle.c];
@@ -207,7 +214,7 @@ fn capsule_in_triangle(a: Vector, b: Vector, radius: Real, triangle: &Triangle) 
         for out in [normal, -normal] {
             let (at_a, at_b) = (out.dot(triangle.a - a), out.dot(triangle.a - b));
             let (exit, end) = if at_a > at_b { (at_a, a) } else { (at_b, b) };
-            keep(exit, out, end);
+            keep(exit, out, Last::End(end));
         }
     }
     for edge in 0..3 {
@@ -220,12 +227,18 @@ fn capsule_in_triangle(a: Vector, b: Vector, radius: Real, triangle: &Triangle) 
         } else {
             -side
         };
-        keep(out.dot(from - a), out, a);
+        keep(out.dot(from - a), out, Last::Edge(Segment::new(from, to)));
     }
-    least.map(|(exit, out, point)| Overlap {
+    least.map(|(exit, out, last)| Overlap {
         depth: radius + exit,
         out,
-        point: triangle.project_local_point(point, true).point,
+        point: match last {
+            Last::End(end) => triangle.project_local_point(end + out * exit, true).point,
+            Last::Edge(edge) => {
+                let axis = (&(a + out * exit), &(b + out * exit));
+                edge.point_at(&closest_on_segments(axis, (&edge.a, &edge.b)).1)
+            }
+        },
     })
 }
 
@@ -252,6 +265,70 @@ mod tests {
         }
     }
 
+    /// How far `point` is from the axis from `a` to `b` once that is out: the
+    /// capsule's radius, if it is where the two touched last.
+    fn touched_last(a: Vector, b: Vector, out: Vector, depth: Real, point: Vector) -> Real {
+        let moved = Segment::new(a + out * depth, b + out * depth);
+        moved.distance_to_local_point(point, true)
+    }
+
+    #[test]
+    fn a_capsule_through_the_edge_of_a_slope_leaves_it_at_the_edge() {
+        let slope = Triangle::new(
+            Vector::new(0.0, 0.0, -1.0),
+            Vector::new(0.0, 0.0, 1.0),
+            Vector::new(1.0, -1.0, 0.0),
+        );
+        let (a, b) = (Vector::new(0.1, -0.55, 0.0), Vector::new(0.1, 0.55, 0.0));
+        let overlap = capsule_in_triangle(a, b, 0.35, &slope).expect("goes through");
+        assert!((overlap.depth - 0.45).abs() < 1.0e-9, "{}", overlap.depth);
+        assert!(overlap.out.distance(-Vector::X) < 1.0e-9);
+        assert!(overlap.point.length() < 1.0e-9, "{}", overlap.point);
+    }
+
+    #[test]
+    fn a_capsule_leaves_a_box_where_the_two_touched_last() {
+        const RADIUS: Real = 0.35;
+        const HALF_HEIGHT: Real = 0.55;
+        let leaves = |at: Vector, middle: Vector, half: Vector| {
+            let shape = SharedShape::new(Cuboid::new(half));
+            let boxes = Compound::new(vec![(Pose::from_translation(middle), shape)]);
+            let capsule = CharacterCapsule {
+                center: WorldPos::new(at.x, at.y, at.z),
+                half_height: HALF_HEIGHT,
+                radius: RADIUS,
+            };
+            let contact = capsule_in_boxes(capsule, &boxes)?;
+            let up = Vector::Y * HALF_HEIGHT;
+            let (out, depth, point) = (contact.normal2, -contact.dist, contact.point2);
+            let within = (point - middle).abs() - half;
+            assert!(
+                within.max_element().abs() < 1.0e-9,
+                "{point} is off the box"
+            );
+            let left = touched_last(at - up, at + up, out, depth, point);
+            assert!((left - RADIUS).abs() < 1.0e-6, "{left} from where it left");
+            Some(contact)
+        };
+        // A voxel well above the capsule's middle, left to the west.
+        let half = Vector::splat(0.03125);
+        let voxel = Vector::new(0.03125, 0.34375, 0.03125);
+        let contact = leaves(Vector::new(0.01, 0.0, 0.03), voxel, half).expect("in it");
+        assert!(contact.normal2.distance(-Vector::X) < 1.0e-9);
+        assert!((contact.point2.y - 0.34375).abs() <= 0.03125);
+        let (mut dice, mut inside) = (Dice(5), 0);
+        for _ in 0..4000 {
+            let half = Vector::new(
+                dice.roll(0.03, 0.8),
+                dice.roll(0.03, 0.8),
+                dice.roll(0.03, 0.8),
+            );
+            let contact = leaves(dice.point(0.8), dice.point(0.8), half);
+            inside += usize::from(contact.is_some_and(|contact| -contact.dist > RADIUS));
+        }
+        assert!(inside > 300, "{inside}");
+    }
+
     #[test]
     fn a_capsule_comes_out_of_a_triangle_the_shortest_way() {
         const RADIUS: Real = 0.3;
@@ -273,6 +350,10 @@ mod tests {
             }
             let out = apart(overlap.out * (overlap.depth + 1.0e-9));
             assert!(out >= RADIUS - 1.0e-6, "{out} after {}", overlap.depth);
+            let on_triangle = triangle.distance_to_local_point(overlap.point, true);
+            assert!(on_triangle < 1.0e-6, "{on_triangle} off the triangle");
+            let left = touched_last(a, b, overlap.out, overlap.depth, overlap.point);
+            assert!((left - RADIUS).abs() < 1.0e-6, "{left} from where it left");
             for _ in 0..60 {
                 let way = dice.point(1.0).normalize();
                 let short = apart(way * (overlap.depth - 1.0e-6));
