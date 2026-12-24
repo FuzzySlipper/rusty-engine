@@ -107,12 +107,16 @@ pub struct Difference {
     /// The drawing's mean lightness within its silhouette over the
     /// reference's, as a signed share.
     pub brightness: f32,
+    /// How far the drawing's mean colour is from the reference's toward red
+    /// (green below zero) and toward yellow (OKLab a and b, ×100).
+    pub tint: [f32; 2],
 }
 
 pub fn difference(reference: &Drawn, drawn: &Drawn, sky: [f32; 3]) -> Difference {
     let (mut least, mut most, mut lost, mut added, mut whole) = (0.0, 0.0, 0.0, 0.0, 0.0);
     let (mut color, mut weight) = (0.0, 0.0);
     let (mut light, mut reference_light, mut covered) = (0.0f32, 0.0f32, 0.0f32);
+    let mut sums = [[0.0f32; 3]; 2];
     for (a, b) in reference.pixels.iter().zip(&drawn.pixels) {
         least += a[3].min(b[3]);
         let union = a[3].max(b[3]);
@@ -123,6 +127,10 @@ pub fn difference(reference: &Drawn, drawn: &Drawn, sky: [f32; 3]) -> Difference
         covered += b[3];
         reference_light += (a[0] + a[1] + a[2]) / 3.0;
         light += (b[0] + b[1] + b[2]) / 3.0;
+        for channel in 0..3 {
+            sums[0][channel] += a[channel];
+            sums[1][channel] += b[channel];
+        }
         if union > 1.0 / 64.0 {
             let lab = |pixel: &[f32; 4]| {
                 oklab(std::array::from_fn(|c| {
@@ -136,12 +144,15 @@ pub fn difference(reference: &Drawn, drawn: &Drawn, sky: [f32; 3]) -> Difference
         }
     }
     let reference_mean = reference_light / whole.max(1e-6);
+    let [was, is] = [(sums[0], whole), (sums[1], covered)]
+        .map(|(sum, cover)| oklab(sum.map(|value| value / cover.max(1e-6))));
     Difference {
         overlap: least / most.max(1e-6),
         lost: lost / whole.max(1e-6),
         added: added / whole.max(1e-6),
         color: 100.0 * color / weight.max(1e-6),
         brightness: light / covered.max(1e-6) / reference_mean.max(1e-6) - 1.0,
+        tint: [100.0 * (is[1] - was[1]), 100.0 * (is[2] - was[2])],
     }
 }
 
@@ -154,6 +165,8 @@ pub fn mean(all: impl Iterator<Item = Difference>) -> Difference {
         sum.added += one.added;
         sum.color += one.color;
         sum.brightness += one.brightness;
+        sum.tint[0] += one.tint[0];
+        sum.tint[1] += one.tint[1];
         count += 1.0;
     }
     let share = 1.0 / f32::max(count, 1.0);
@@ -163,5 +176,6 @@ pub fn mean(all: impl Iterator<Item = Difference>) -> Difference {
         added: sum.added * share,
         color: sum.color * share,
         brightness: sum.brightness * share,
+        tint: sum.tint.map(|value| value * share),
     }
 }

@@ -408,11 +408,22 @@ fn main() {
     });
     println!("{:?}", harness.gpu.adapter_summary());
     let mut csv = String::from(
-        "species,pixels,azimuth,elevation,halfway,light,drawn,overlap,lost,added,color,brightness\n",
+        "species,pixels,azimuth,elevation,halfway,light,drawn,overlap,lost,added,color,brightness,red,yellow\n",
     );
     println!(
-        "{:<6} {:>4} {:<9} {:<5} {:<16} {:>7} {:>6} {:>6} {:>6} {:>7}",
-        "tree", "px", "views", "light", "as", "overlap", "lost", "added", "colour", "bright"
+        "{:<6} {:>4} {:<9} {:<5} {:<16} {:>7} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6}",
+        "tree",
+        "px",
+        "views",
+        "light",
+        "as",
+        "overlap",
+        "lost",
+        "added",
+        "colour",
+        "bright",
+        "red",
+        "yellow"
     );
     for name in &arguments.species {
         harness.clear();
@@ -502,7 +513,7 @@ fn main() {
                 };
                 for (named, one) in names.iter().zip(&row.drawn) {
                     csv.push_str(&format!(
-                        "{name},{pixels},{:.2},{:.2},{},{},{named},{:.4},{:.4},{:.4},{:.3},{:.4}\n",
+                        "{name},{pixels},{:.2},{:.2},{},{},{named},{:.4},{:.4},{:.4},{:.3},{:.4},{:.2},{:.2}\n",
                         looking.azimuth,
                         looking.elevation,
                         looking.halfway,
@@ -512,6 +523,8 @@ fn main() {
                         one.added,
                         one.color,
                         one.brightness,
+                        one.tint[0],
+                        one.tint[1],
                     ));
                 }
                 if shown(looking) {
@@ -551,13 +564,15 @@ fn main() {
                     for (at, named) in names.iter().enumerate() {
                         let one = of(&|row| row.drawn[at]);
                         println!(
-                            "{name:<6} {pixels:>4} {group:<9} {:<5} {named:<16} {:>7.3} {:>6.3} {:>6.3} {:>6.2} {:>+7.3}",
+                            "{name:<6} {pixels:>4} {group:<9} {:<5} {named:<16} {:>7.3} {:>6.3} {:>6.3} {:>6.2} {:>+7.3} {:>+6.2} {:>+6.2}",
                             if back { "back" } else { "front" },
                             one.overlap,
                             one.lost,
                             one.added,
                             one.color,
                             one.brightness,
+                            one.tint[0],
+                            one.tint[1],
                         );
                     }
                 }

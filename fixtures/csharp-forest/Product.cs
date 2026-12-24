@@ -31,6 +31,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const double DefaultAway = 95, DefaultElevation = 12;
     private static readonly KeyboardControl[] ViewKeys =
         [KeyboardControl.Digit1, KeyboardControl.Digit2, KeyboardControl.Digit3, KeyboardControl.Digit4, KeyboardControl.Digit5];
+    private static readonly Vector3 PlotMiddle = new(0, 7, 0);
     private const string PlotView = "species", WalkingView = "walker";
 
     private readonly IEngineContext engine;
@@ -38,8 +39,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly Light sun;
     private readonly Heightfield ground;
     private readonly HeightfieldStreamer groundStreamer;
-    private readonly Species[] species;
-    private readonly Forest forest;
+    private Species[] species;
+    private Forest forest;
+    private TreeSet trees;
     private readonly Falling falling;
     private readonly FpsInput input = new(FpsInputConfig.Standard);
     private Plot? plot;
@@ -49,7 +51,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private string view = "hillside";
     private string? route;
     private double routeSeconds;
-    private bool routeHeld;
+    private bool routeHeld, shown = true;
+    private Vector3 about = PlotMiddle;
     private double azimuth, elevation = DefaultElevation, away = DefaultAway;
     private float sunElevation = DefaultSunElevation, sunAzimuth = DefaultSunAzimuth, wind = DefaultWind;
     private double fellMilliseconds;
@@ -78,8 +81,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         ground = engine.Heightfield.Create(new HeightfieldCreateRequest(GroundCells, Rings, new HeightfieldMaterial[] { new(GroundIndex, earth) },
             RenderLayer.Scene, Vector3.Zero, 1, HeightfieldFocus.Following(camera)));
         groundStreamer = new(engine.Heightfield, ground, new DrawnLand());
-        species = Species.All(engine);
-        forest = new(engine, species, camera);
+        species = Species.All(engine, trees);
+        forest = new(engine, species, Species.Levels(trees), camera);
         falling = new(engine);
     }
 
@@ -94,7 +97,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (route is not null && !routeHeld) routeSeconds += seconds;
         if (view == WalkingView) Walk(frame, seconds);
         sight = route is not null ? Views.Along(route, routeSeconds)
-            : view == PlotView ? Views.Round(azimuth, elevation, away)
+            : view == PlotView ? Views.Round(about, azimuth, elevation, away)
             : view == WalkingView ? new(walker, walker + Facing().Forward)
             : Views.Fixed[view];
         engine.CameraView.UpdateCamera(new(camera, Descriptor()));
@@ -114,6 +117,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         plot?.Dispose();
         forest.Dispose();
+        foreach (Species kind in species) kind.Dispose();
         groundStreamer.Dispose();
         ground.Dispose();
     }
@@ -200,7 +204,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         VegetationReadout field = forest.Read();
         HeightfieldReadout land = engine.Heightfield.Read(ground);
-        return Text($"view={view} route={route ?? "none"} at={routeSeconds:F2} eye={sight.Eye.X:F1},{sight.Eye.Y:F1},{sight.Eye.Z:F1} detail={forest.Detail} casting={forest.Casting} middle={forest.MiddlePixels} card={forest.CardPixels} far={forest.FarPixels} cards={forest.Card.Views}x{forest.Card.Texels} spacing={forest.Spacing} reach={forest.Reach} tiles={field.Tiles} pending={field.PendingTiles} deferred={field.Deferred} patches={field.Patches} trees={field.Instances} overBudget={field.OverBudget} placeMs={field.PlacementMicroseconds / 1e3:F2} groundSettled={land.Settled} fellMs={fellMilliseconds:F3} sun={sunElevation},{sunAzimuth} wind={wind}");
+        return Text($"trees={trees} view={view} route={route ?? "none"} at={routeSeconds:F2} eye={sight.Eye.X:F1},{sight.Eye.Y:F1},{sight.Eye.Z:F1} detail={forest.Detail} casting={forest.Casting} shadowCards={forest.ShadowCardTexels} close={forest.ClosePixels} middle={forest.MiddlePixels} card={forest.CardPixels} far={forest.FarPixels} cards={forest.Card.Views}x{forest.Card.Texels} spacing={forest.Spacing} reach={forest.Reach} tiles={field.Tiles} pending={field.PendingTiles} deferred={field.Deferred} patches={field.Patches} trees={field.Instances} overBudget={field.OverBudget} placeMs={field.PlacementMicroseconds / 1e3:F2} groundSettled={land.Settled} fellMs={fellMilliseconds:F3} sun={sunElevation},{sunAzimuth} wind={wind}");
     }
 
     [DebugCommand("forest.view", Description = "Where the camera stands: hillside, stand, below, over, edge, glade, species (the comparison plot) or walker.")]
@@ -231,7 +235,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("forest.round", Description = "Looks at the comparison plot from an azimuth and elevation in degrees and a distance in metres. Rows are oak, pine, birch and shrub; columns own mesh, lighter mesh, near, standard and far cards and the nearest view alone.")]
     public string Round(float degrees, float above, float metres)
     {
-        (azimuth, elevation, away) = (degrees, above, metres);
+        (about, azimuth, elevation, away) = (PlotMiddle, degrees, above, metres);
+        return View(PlotView);
+    }
+
+    [DebugCommand("forest.tree", Description = "Looks at one tree of the comparison plot: its row (0 to 3) and column (0 to 5), a height on it in metres, and an azimuth and elevation in degrees and a distance in metres to see it from.")]
+    public string Tree(int row, int column, float height, float degrees, float above, float metres)
+    {
+        (about, azimuth, elevation, away) = (Plot.At(row, column) with { Y = height }, degrees, above, metres);
         return View(PlotView);
     }
 
@@ -259,17 +270,55 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
-    [DebugCommand("forest.sizes", Description = "Where the lighter mesh, the cards and the far cards start, in pixels high in a 1080-line view, and which cards come first: near, standard or far.")]
-    public string Sizes(float middle, float card, float far, string cards)
+    [DebugCommand("forest.sizes", Description = "Where the closer lighter mesh, the lighter mesh, the cards and the far cards start, in pixels high in a 1080-line view, and which cards come first: near, standard or far. The closer mesh (0: none) takes the far cards' level; only the film trees have one.")]
+    public string Sizes(float close, float middle, float card, float far, string cards)
     {
-        forest.Size(middle, card, far, cards switch { "near" => VegetationCards.Near, "far" => VegetationCards.Far, _ => VegetationCards.Standard });
+        forest.Size(close, middle, card, far, cards switch { "near" => VegetationCards.Near, "far" => VegetationCards.Far, _ => VegetationCards.Standard });
         return Inspect();
     }
 
-    [DebugCommand("forest.casting", Description = "What trees cast shadows as: None, AsDrawn (the level each is drawn at) or BySize (an opaque mesh, then cards facing the sun).")]
-    public string Cast(Casting casting)
+    [DebugCommand("forest.trees", Description = "What the woods are made of: Stylised, or Film (trees of 2 to 4 million triangles; fetch-trees.py and convert-trees.py first). Reports each tree's triangles and what loading it took.")]
+    public string Trees(TreeSet set)
     {
-        forest.Cast(casting);
+        if (set != trees)
+        {
+            // The new set first: when its files are not there the woods stay as they are.
+            Species[] next = Species.All(engine, set);
+            falling.Clear();
+            plot?.Dispose();
+            (double spacing, float reach, Detail detail, Casting casting) = (forest.Spacing, forest.Reach, forest.Detail, forest.Casting);
+            forest.Dispose();
+            foreach (Species kind in species) kind.Dispose();
+            (species, trees) = (next, set);
+            forest = new(engine, species, Species.Levels(trees), camera);
+            forest.Plant(spacing, reach);
+            forest.Draw(detail);
+            forest.Cast(casting, forest.ShadowCardTexels);
+            forest.Show(shown);
+            plot = view == PlotView ? new(engine, species) : null;
+        }
+
+        return string.Join(" | ", species.Select(kind => $"{kind.Name}: {kind.Cost}"));
+    }
+
+    [DebugCommand("forest.lighten", Description = "Makes the lighter mesh of one row (0 to 3) again, of these shares (0 to 1) of the leaves and of the branches' triangles; they are 1 and 0.2 to begin with, .08 and .05 for the film ones.")]
+    public string Lighten(int row, float leaves, float branches)
+    {
+        species[row].Lighten(leaves, branches);
+        forest.Draw(forest.Detail);
+        if (plot is not null)
+        {
+            plot.Dispose();
+            plot = new(engine, species);
+        }
+
+        return $"{species[row].Name}: {species[row].Cost}";
+    }
+
+    [DebugCommand("forest.casting", Description = "What trees cast shadows as: None, AsDrawn (the level each is drawn at) or BySize (an opaque mesh, then cards facing the sun for a tree of no more shadow texels than given, 48 to begin with, 128 for the film ones).")]
+    public string Cast(Casting casting, float cardTexels)
+    {
+        forest.Cast(casting, cardTexels);
         return Inspect();
     }
 
@@ -283,6 +332,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("forest.show", Description = "Draws the woods (true) or hides them (false).")]
     public string Show(bool shown)
     {
+        this.shown = shown;
         forest.Show(shown);
         return Inspect();
     }

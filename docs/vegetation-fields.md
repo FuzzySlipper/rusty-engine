@@ -311,6 +311,10 @@ thinning; setting the layer again keeps them.
   enough that where they meet the ground shows. `Standard` (12 views of 64
   texels), `Near` (16 of 96, with depth) and `Far` (8 of 64) are the measured
   choices; for the same memory more views do better than sharper ones.
+  - *The leaves' texture.* Its smaller levels count colour by alpha, so what
+    is behind the leaves does not tint a tree with distance. Close up a
+    leaf's edge still blends with it: run the leaves' colour on past their
+    edges, as `fixtures/csharp-forest/convert-trees.py` (`bled`) does.
   - *What is baked.* Colour and coverage, normals (normal maps included),
     how much light its leaves let through, roughness, occlusion and depth, so
     a card is lit as its mesh is, from behind too, and leans or bows in the
@@ -343,7 +347,9 @@ thinning; setting the layer again keeps them.
   `VegetationCaster.Mesh(appearance, texels)` casts a mesh (an opaque
   [stand-in](#lighter-meshes) reads no texture), and `ImpostorOf(appearance,
   texels, cards)` cards facing the light at the mesh's depth, two triangles a
-  copy. A copy casts into a map once, as one of them, so no shadow doubles
+  copy. Cards of up to 128 texels shade as the mesh does and at 256 let light
+  through, so the heavier a tree's stand-in, the nearer 128 its cards take
+  over. A copy casts into a map once, as one of them, so no shadow doubles
   where a level or a caster changes. A layer in the backdrop casts into no
   shadow map.
 - **Thinning.** Up to four `VegetationThinningPoint(distance, share)`, in
@@ -369,13 +375,18 @@ A card is the triangles that share vertices. Cards are thinned within cells a
 few cards wide, each keeping one at least, and grow to cover for those
 dropped around them, so a sparse crown keeps its outline. That is enough for
 a shadow; as a level of detail a thinned crown changes shape where it takes
-over, more than cards of the whole tree do. Branches keep their
+over, more than cards of the whole tree do. A plant of a hundred thousand
+small leaves or more is the exception: its own mesh is finer than the pixels,
+and in a 1080-line view a quarter of its leaves draw as true a picture from
+about 900 pixels high down, a twelfth from about 500. Branches keep their
 courses: joints and sides go first, never below three sides, then the
 smallest twigs, and no surface strays more than about a five-hundredth of the
 plant's height, so a trunk keeps its girth and more triangles than asked may
 stay. `Leaves`, `Branches` and `Cover` can be set apart from these.
-The mesh is made in the call, about 2 ms for each thousand of the plant's
-triangles, so make it while loading.
+The mesh is made in the call, 0.2 to 3 ms for each thousand of the plant's
+triangles, so make it while loading: a film tree of four million takes one to
+ten seconds. Making a lighter one still from the lighter mesh is several times
+as quick as from the plant.
 
 The renderer selects copies one by one on the GPU each frame (with compute
 and indirect draws): within the fade, past the near cut, kept by thinning,

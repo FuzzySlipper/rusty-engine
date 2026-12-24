@@ -28,12 +28,10 @@ internal sealed class Forest : IDisposable
     private const float DefaultReach = 2_500, FadeShare = .12f;
     private const double DefaultSpacing = 6.5;
     internal const float ViewHeight = 1080;
-    // Levels start where a tree is this many pixels high in a 1080-line view, but for the nearest view's metres.
-    private const float DefaultMiddle = 420, DefaultCard = 130, DefaultFar = 40;
     private const float NearestViewMetres = 120, NearestViewBand = 10;
     private static readonly VegetationCards NearestView = new(8, 64, 0, false, false);
     // Casters: the opaque mesh while the tree covers more of the shadow map than this, then cards.
-    private const float AnyTexels = 1_000_000, CardTexels = 48;
+    private const float AnyTexels = 1_000_000;
     private static readonly Vector3 TintLow = new(.82f, .86f, .8f), TintHigh = new(1.12f, 1.08f, 1);
 
     private readonly IEngineContext engine;
@@ -41,9 +39,11 @@ internal sealed class Forest : IDisposable
     private readonly VegetationField field;
     private VegetationStreamer streamer;
 
-    internal Forest(IEngineContext engine, Species[] species, Camera camera)
+    internal Forest(IEngineContext engine, Species[] species, Lightness light, Camera camera)
     {
         (this.engine, this.species) = (engine, species);
+        ShadowCardTexels = light.ShadowCardTexels;
+        (ClosePixels, MiddlePixels, CardPixels, FarPixels, Card) = (light.ClosePixels, light.MiddlePixels, light.CardPixels, light.FarPixels, light.Card);
         field = engine.Vegetation.Create(new VegetationFieldCreateRequest(default, TileMetres, TileCells, VegetationFocus.Following(camera)));
         streamer = new(engine.Vegetation, field, new Woods(Spacing));
         Grow();
@@ -53,10 +53,12 @@ internal sealed class Forest : IDisposable
     internal float Reach { get; private set; } = DefaultReach;
     internal Detail Detail { get; private set; } = Detail.Sizes;
     internal Casting Casting { get; private set; } = Casting.BySize;
-    internal VegetationCards Card { get; private set; } = VegetationCards.Standard;
-    internal float MiddlePixels { get; private set; } = DefaultMiddle;
-    internal float CardPixels { get; private set; } = DefaultCard;
-    internal float FarPixels { get; private set; } = DefaultFar;
+    internal VegetationCards Card { get; private set; }
+    internal float ClosePixels { get; private set; }
+    internal float ShadowCardTexels { get; private set; }
+    internal float MiddlePixels { get; private set; }
+    internal float CardPixels { get; private set; }
+    internal float FarPixels { get; private set; }
 
     internal void Update() => streamer.Update();
     internal VegetationReadout Read() => engine.Vegetation.Read(field);
@@ -68,15 +70,15 @@ internal sealed class Forest : IDisposable
         Grow();
     }
 
-    internal void Cast(Casting casting)
+    internal void Cast(Casting casting, float cardTexels)
     {
-        Casting = casting;
+        (Casting, ShadowCardTexels) = (casting, cardTexels);
         Grow();
     }
 
-    internal void Size(float middle, float card, float far, VegetationCards cards)
+    internal void Size(float close, float middle, float card, float far, VegetationCards cards)
     {
-        (MiddlePixels, CardPixels, FarPixels, Card) = (middle, card, far, cards);
+        (ClosePixels, MiddlePixels, CardPixels, FarPixels, Card) = (close, middle, card, far, cards);
         Grow();
     }
 
@@ -124,6 +126,12 @@ internal sealed class Forest : IDisposable
             });
             VegetationLod[] levels = Detail switch
             {
+                Detail.Sizes when ClosePixels > 0 =>
+                [
+                    VegetationLod.MeshAt(kind.Close, VegetationLod.Shown(ClosePixels, ViewHeight)),
+                    VegetationLod.MeshAt(kind.Middle, VegetationLod.Shown(MiddlePixels, ViewHeight)),
+                    VegetationLod.ImpostorAt(kind.Own, VegetationLod.Shown(CardPixels, ViewHeight), Card),
+                ],
                 Detail.Sizes =>
                 [
                     VegetationLod.MeshAt(kind.Middle, VegetationLod.Shown(MiddlePixels, ViewHeight)),
@@ -137,7 +145,7 @@ internal sealed class Forest : IDisposable
                 ?
                 [
                     VegetationCaster.Mesh(kind.Shadow, AnyTexels) with { Material = kind.ShadowPaint },
-                    VegetationCaster.ImpostorOf(kind.Own, CardTexels, VegetationCards.Far),
+                    VegetationCaster.ImpostorOf(kind.Own, ShadowCardTexels, VegetationCards.Far),
                 ]
                 : [];
             engine.Vegetation.SetLayerDetail(new VegetationLayerDetailRequest(field, kind.Key, levels, NearestViewBand) with { Casters = casters });
@@ -157,9 +165,9 @@ internal sealed class Forest : IDisposable
 /// </summary>
 internal sealed class Plot : IDisposable
 {
-    internal const double Spacing = 19;
+    private const double Spacing = 26;
     private const double TileMetres = 256;
-    private const uint TileCells = 32, KeysPerSpecies = 16;
+    private const uint TileCells = 32, KeysPerSpecies = 16, Kinds = 4;
     private const float Reach = 2_000, FromHere = .01f, NoBand = 0;
     internal static readonly string[] Ways = ["own mesh", "lighter mesh", "near cards", "standard cards", "far cards", "nearest view"];
     private static readonly VegetationCards NearestView = new(8, 64, 0, false, false);
@@ -193,6 +201,10 @@ internal sealed class Plot : IDisposable
     }
 
     internal void Update() => streamer.Update();
+    /// <summary>Where a species (0 to 3) stands drawn one way (0 to 5), in metres aside of the plot's middle.</summary>
+    internal static Vector3 At(double species, double way) =>
+        new((float)((way - ((Ways.Length - 1) / 2.0)) * Spacing), 0, (float)((species - ((Kinds - 1) / 2.0)) * Spacing));
+
     private static uint Key(Species species, uint way) => (species.Key * KeysPerSpecies) + way;
 
     public void Dispose()
@@ -212,8 +224,8 @@ internal sealed class Plot : IDisposable
             for (int row = 0; row < species.Length; row++)
             for (uint way = 0; way < Ways.Length; way++)
             {
-                double x = Land.PlotX + ((way - ((Ways.Length - 1) / 2.0)) * Spacing) - tile.OriginX;
-                double z = Land.PlotZ + ((row - ((species.Length - 1) / 2.0)) * Spacing) - tile.OriginZ;
+                Vector3 at = At(row, way);
+                double x = Land.PlotX + at.X - tile.OriginX, z = Land.PlotZ + at.Z - tile.OriginZ;
                 if (x < 0 || x >= size || z < 0 || z >= size) continue;
                 Vector3 foot = new((float)x, (float)Land.Height(x + tile.OriginX, z + tile.OriginZ) - Woods.Sink, (float)z);
                 samples.Records.Add(new(Key(species[row], way), foot, 0, 1));

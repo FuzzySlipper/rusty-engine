@@ -72,12 +72,12 @@ internal static class Views
         }
     }
 
-    /// <summary>Round the comparison plot: degrees of azimuth and elevation, and metres away.</summary>
-    internal static Sight Round(double azimuth, double elevation, double away)
+    /// <summary>Round a point of the comparison plot, metres aside of its middle and above the ground: degrees of azimuth and elevation, and metres away.</summary>
+    internal static Sight Round(Vector3 about, double azimuth, double elevation, double away)
     {
         (double sine, double cosine) = Math.SinCos(azimuth * Math.PI / 180);
         (double rise, double level) = Math.SinCos(elevation * Math.PI / 180);
-        Vector3 middle = Land.Point(Land.PlotX, Land.PlotZ, 7);
+        Vector3 middle = Land.Point(Land.PlotX + about.X, Land.PlotZ + about.Z, about.Y);
         return new(middle + (new Vector3((float)(sine * level), (float)rise, (float)(cosine * level)) * (float)away), middle);
     }
 }

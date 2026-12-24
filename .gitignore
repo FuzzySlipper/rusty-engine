@@ -14,3 +14,5 @@ __pycache__/
 .runtime
 # Local validation audit reports
 /artifacts/validation-audit-787*/
+# The film-quality trees, fetched and converted by the forest fixture scripts
+/fixtures/csharp-forest/content/film/

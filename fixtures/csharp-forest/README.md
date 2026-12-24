@@ -32,9 +32,17 @@ Live-debug commands:
 - `forest.route pan|walk|fly|turn|approach|none` moves the camera, and
   `forest.at <seconds>` holds it at one moment of the route, the same place
   every time.
-- `forest.detail Meshes|NearestView|Sizes`, `forest.sizes <lighter> <cards>
-  <far cards> near|standard|far` (pixels high in a 1080-line view) and
-  `forest.casting None|AsDrawn|BySize`.
+- `forest.tree <row> <column> <height> <azimuth> <elevation> <metres>` looks at
+  one tree of the plot.
+- `forest.trees Stylised|Film` changes what the woods are made of (below), and
+  `forest.lighten <row> <leaves> <branches>` makes one species' lighter mesh
+  again, of those shares of its triangles.
+- `forest.detail Meshes|NearestView|Sizes`, `forest.sizes <closer lighter>
+  <lighter> <cards> <far cards> near|standard|far` (pixels high in a 1080-line
+  view) and `forest.casting None|AsDrawn|BySize <texels>` (a tree of no more texels
+  high in a shadow map than that casts as cards). The film trees have a closer
+  lighter mesh, a quarter of their leaves, in the place of the far cards, since
+  a layer has three levels at most; it is 0, none, for the stylised ones.
 - `forest.plant <metres between trees> <reach>`, `forest.show true|false`.
 - `forest.sun <elevation> <azimuth>` and `forest.wind <strength>` (0 holds the
   trees still).
@@ -46,3 +54,20 @@ Live-debug commands:
 `content/` is written by `python3 generate-trees.py` (numpy and Pillow). The
 renderer's `forest_cards` example measures the same meshes and cards against
 each other without the product.
+
+## Film trees
+
+`forest.trees Film` plants the same woods with trees modelled for films: a tall
+fir (4.2 million triangles), a fir (2.3), a jacaranda (3.7) and a
+sapling (2.1). They are there to find where a forest breaks down when its trees
+are far heavier than a game's. They need files that git does not hold: about
+1 GB of sources from [Poly Haven](https://polyhaven.com), which publishes them
+under CC0, turned into about 650 MB of the fixture's own.
+
+```bash
+python3 fixtures/csharp-forest/fetch-trees.py ~/film-trees
+python3 fixtures/csharp-forest/convert-trees.py ~/film-trees
+```
+
+The second needs numpy, scipy and Pillow. The renderer's `forest_cards` example
+reads the results too, when a species is named: `--species fir`.
