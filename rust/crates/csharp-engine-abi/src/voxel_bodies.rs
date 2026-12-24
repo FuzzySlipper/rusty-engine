@@ -59,6 +59,14 @@ pub struct NativeVoxelBodyCellValue {
 /// of them is left. Those in `protected_cells` survive every brush.
 /// `texture_origin` is the cell of a wider grid that cell `(0, 0, 0)` lines its
 /// textures up with.
+///
+/// With a `surface_session` the body has a surface, drawn and collided with as
+/// that session does its own from the same material slots; a body of slots the
+/// session draws as cubes is one of cubes. `densities` has one signed density
+/// for each cell, as `Voxel.ReadDensities` gives them, or none: the surface then
+/// lies on the cells' faces. Whether a cell is solid is its slot's to say.
+/// `crossings` are what is known of the surface beyond that. The cells on the
+/// six sides of such a body's grid are empty.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyCreateRequest {
@@ -74,6 +82,24 @@ pub struct NativeVoxelBodyCreateRequest {
     pub protected_cells: *const NativeVoxelBodyRegion,
     pub protected_cells_len: usize,
     pub texture_origin: NativeVoxelAddress,
+    pub surface_session: NativeOptionalSpatialSession,
+    pub densities: *const f32,
+    pub densities_len: usize,
+    pub crossings: *const NativeVoxelBodyCrossing,
+    pub crossings_len: usize,
+}
+
+/// Where a body's surface crosses the line from the middle of `cell` to that of
+/// the next cell along `axis` (0 is x, 1 y, 2 z): `at` of the way, from 0 to 1.
+/// `normal` is the surface's there, out of the solid. A surface has one where a
+/// shape or a break made it, and is read from the densities elsewhere.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelBodyCrossing {
+    pub cell: NativeVoxelBodyCell,
+    pub axis: u32,
+    pub at: f32,
+    pub normal: NativeVec3,
 }
 
 /// The voxels of a scene from `min` up to and not including `max`, along each
@@ -458,6 +484,19 @@ pub struct NativeVoxelBodyCellsResult {
     pub cells_len: usize,
 }
 
+/// A body's reconstructed surface, as `VoxelBodyCreateRequest` takes it: a
+/// density for every cell of its grid, x fastest, then y, then z, and the
+/// crossings it has. Both are empty for a body of cubes and for one that is
+/// gone. Borrowed until the next VoxelBodies call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodySurfaceResult {
+    pub densities: *const f32,
+    pub densities_len: usize,
+    pub crossings: *const NativeVoxelBodyCrossing,
+    pub crossings_len: usize,
+}
+
 pub type NativeCreateVoxelBody = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeVoxelBodyCreateRequest,
@@ -683,6 +722,13 @@ pub type NativeReadVoxelBodyCells = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeReadVoxelBodySurface = unsafe extern "C" fn(
+    context: *mut c_void,
+    body: NativeVoxelBodyReference,
+    result: *mut NativeVoxelBodySurfaceResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 /// Voxel bodies: destructible objects made of cells. The product creates them,
 /// lands batches of hits on them and says what its materials resist; the Engine
 /// keeps their cells, finds the pieces that come loose and gives each its own
@@ -715,6 +761,9 @@ pub struct NativeVoxelBodiesApi {
     pub edit: NativeEditVoxelBody,
     pub read: NativeReadVoxelBody,
     pub read_cells: NativeReadVoxelBodyCells,
+    /// What `read` and `read_cells` leave out of a piece of a smooth scene. With
+    /// all three the product can save it and make it again as it was.
+    pub read_surface: NativeReadVoxelBodySurface,
     pub create_presentation: NativeCreateVoxelBodyPresentation,
     /// Takes the drawing of every body in the presentation away. The bodies stay.
     pub destroy_presentation: NativeDestroyVoxelBodyPresentation,

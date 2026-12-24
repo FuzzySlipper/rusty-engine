@@ -300,9 +300,10 @@ internal sealed class BindingModel
                 continue;
             }
             string element = Bare(pointer.Type);
+            if (IsNumber(element)) continue;
             if (!structs.TryGetValue(element, out Struct? elementValue) || elementValue is null)
             {
-                Fail(family, method, signature, $"borrowed result {type}.{pointer.Name} element {element} is not an emitted struct");
+                Fail(family, method, signature, $"borrowed result {type}.{pointer.Name} element {element} is neither a number nor an emitted struct");
                 continue;
             }
             ValidateResultElement(family, method, signature, elementValue, structs, enums, new HashSet<string>(StringComparer.Ordinal));
@@ -457,6 +458,8 @@ internal sealed class BindingModel
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe CXChildVisitResult CollectChild(CXCursor cursor, CXCursor parent, void* clientData) { sChildren.Add(cursor); return CXChildVisitResult.CXChildVisit_Continue; }
     public static string Bare(string type) => type.Replace("const ", "", StringComparison.Ordinal).Replace("struct ", "", StringComparison.Ordinal).Replace("enum ", "", StringComparison.Ordinal).Replace(" *", "", StringComparison.Ordinal).Trim();
+    /// <summary>A number has the same bytes in native and in managed memory.</summary>
+    public static bool IsNumber(string type) => type is "int16_t" or "int" or "int32_t" or "int64_t" or "uint16_t" or "uint32_t" or "uint64_t" or "size_t" or "float" or "double" or "uint8_t";
     public static bool IsScalar(string type) => type is "void" or "bool" or "_Bool" or "int" or "int16_t" or "int32_t" or "int64_t" or "uint16_t" or "uint32_t" or "uint64_t" or "size_t" or "float" or "double" or "uint8_t";
 }
 
@@ -742,19 +745,23 @@ internal static class Emit
             foreach (Field pointer in pointers)
             {
                 string element = BindingModel.Bare(pointer.Type);
-                Struct elementValue = model.Structs[element];
                 string safeElement = SafeType(model, element);
                 string copyMethod = pointers.Length == 1 ? "CopyResult" : $"CopyResult{Pascal(pointer.Name)}";
                 output.AppendLine($"    internal static ReadOnlyMemory<{safeElement}> {copyMethod}({copied.Name} value)").AppendLine("    {");
                 output.AppendLine($"        if (value.{RawIdentifier($"{pointer.Name}_len")} == 0) return ReadOnlyMemory<{safeElement}>.Empty;");
                 output.AppendLine($"        if (value.{RawIdentifier(pointer.Name)} is null) throw new InvalidOperationException(\"Native result collection had count without elements.\");");
                 output.AppendLine($"        int count = checked((int)value.{RawIdentifier($"{pointer.Name}_len")});");
+                if (BindingModel.IsNumber(element))
+                {
+                    output.AppendLine($"        return new ReadOnlySpan<{safeElement}>(value.{RawIdentifier(pointer.Name)}, count).ToArray();").AppendLine("    }");
+                    continue;
+                }
                 output.AppendLine($"        {safeElement}[] copy = new {safeElement}[count];");
                 output.AppendLine($"        for (int index = 0; index < count; index++) copy[index] = CopyResultElement(value.{RawIdentifier(pointer.Name)}[index]);");
                 output.AppendLine("        return copy;").AppendLine("    }");
                 if (emittedResultElements.Add(element))
                 {
-                    string arguments = string.Join(", ", elementValue.Fields.Select(field => ResultElementFromNativeExpression(model, field, $"value.{RawIdentifier(field.Name)}")));
+                    string arguments = string.Join(", ", model.Structs[element].Fields.Select(field => ResultElementFromNativeExpression(model, field, $"value.{RawIdentifier(field.Name)}")));
                     output.AppendLine($"    private static {safeElement} CopyResultElement({element} value) => new({arguments});");
                 }
             }
@@ -971,7 +978,7 @@ internal static class Emit
     /// </summary>
     private static bool HasSafeLayout(BindingModel model, string native)
     {
-        if (native is "int16_t" or "int" or "int32_t" or "int64_t" or "uint16_t" or "uint32_t" or "uint64_t" or "size_t" or "float" or "double" or "uint8_t") return true;
+        if (BindingModel.IsNumber(native)) return true;
         if (!SameLayoutStructs.TryGetValue(native, out string[]? names)) return false;
         Struct value = model.Structs[native];
         bool same = value.Size == 4L * names.Length

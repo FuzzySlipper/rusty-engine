@@ -72,6 +72,8 @@ typedef struct NativeResultFixtureItemResult {
   size_t entries_len;
   const NativeResultFixtureObservation *observations;
   size_t observations_len;
+  const float *weights;
+  size_t weights_len;
   uint32_t total;
   bool truncated;
   NativeResultFixtureCompleteness completeness;

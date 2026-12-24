@@ -481,6 +481,7 @@ impl VoxelBody {
     /// The same body on a reconstructed surface: a signed density for every
     /// cell, X-fastest, and the crossings known of the edges between them, each
     /// by its lower cell and axis. The cells on the sides of the grid are empty.
+    /// The surface a body's [`cells`](Self::cells) have makes it again.
     pub fn with_surface(
         mut self,
         densities: &[f32],
@@ -488,7 +489,17 @@ impl VoxelBody {
     ) -> Result<Self, VolumeError> {
         let cells = Arc::make_mut(&mut self.cells);
         cells.set_densities(Some(densities))?;
+        let dims = cells.dims();
         for (cell, axis, crossing) in crossings {
+            let mut upper = cell.to_array();
+            if let Some(at) = upper.get_mut(axis) {
+                *at = at.saturating_add(1);
+            }
+            let [x, y, z] = upper;
+            let local = LocalVoxelCoord::new(x, y, z);
+            if !cells.in_bounds(local) {
+                return Err(VolumeError::OutOfBounds { local, dims });
+            }
             cells.set_edge_crossing(cell, axis, Some(crossing))?;
         }
         Ok(self)

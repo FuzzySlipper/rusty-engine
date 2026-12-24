@@ -10,6 +10,8 @@ use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet, ABI
 
 #[path = "firefight_tests.rs"]
 mod firefight;
+#[path = "saved_tests.rs"]
+mod saved;
 
 const WOOD: u32 = 3;
 const CHAR: u32 = 4;
@@ -154,6 +156,11 @@ impl Game {
             cell_size: CELL,
             transform: transform(0.0),
             texture_origin: NativeVoxelAddress::default(),
+            surface_session: NativeOptionalSpatialSession::default(),
+            densities: null(),
+            densities_len: 0,
+            crossings: null(),
+            crossings_len: 0,
             material_slots: slots.as_ptr(),
             material_slots_len: slots.len(),
             states: null(),

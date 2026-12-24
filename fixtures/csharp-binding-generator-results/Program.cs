@@ -83,6 +83,7 @@ internal static unsafe class Program
         _ = service.ReadItems(new ResultFixtureRequest(0));
         Require(copied.Entries.Length == 1, "one-element result was not copied");
         Require(copied.Observations.Length == 2, "secondary result collection was not copied");
+        Require(copied.Weights.Span.SequenceEqual([0.25f, -1.5f]) && empty.Weights.IsEmpty, "a result's numbers were not copied");
         Require(copied.Total == 3 && copied.Truncated && copied.Completeness == ResultFixtureCompleteness.Truncated && copied.Revision == 11 && copied.ContentHash == 0xC0FFEE && copied.Anchor == new System.Numerics.Vector2(3, 4), "collection result metadata was not copied");
         ResultFixtureItem item = copied.Entries.Span[0];
         Require(item.Label == "café" && item.Ordinal == 7, "non-ASCII nested UTF-8 was not copied");
@@ -339,6 +340,9 @@ internal static unsafe class Program
             payload = new NativeByteSlice { bytes = Keep(payloadSource), len = (nuint)payloadSource.Length },
             ordinal = 7,
         };
+        float* weights = KeepArray<float>(2);
+        weights[0] = 0.25f;
+        weights[1] = -1.5f;
         observations[0] = new NativeResultFixtureObservation { revision = 21, kind = 3 };
         observations[1] = new NativeResultFixtureObservation { revision = 34, kind = 5 };
         *result = new NativeResultFixtureItemResult
@@ -347,6 +351,8 @@ internal static unsafe class Program
             entries_len = 1,
             observations = observations,
             observations_len = 2,
+            weights = weights,
+            weights_len = 2,
             total = 3,
             truncated = 1,
             completeness = NativeResultFixtureCompleteness.NativeResultFixtureCompleteness_Truncated,

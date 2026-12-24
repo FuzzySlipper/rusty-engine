@@ -13,7 +13,9 @@ impl RuntimeVoxelBodiesBridge {
         self.spatial = Some(spatial as *mut RuntimeSpatialBridge);
     }
 
-    fn spatial<'a>(&self) -> Result<&'a mut RuntimeSpatialBridge, CsharpEngineServicesError> {
+    pub(super) fn spatial<'a>(
+        &self,
+    ) -> Result<&'a mut RuntimeSpatialBridge, CsharpEngineServicesError> {
         sibling(self.spatial).ok_or_else(|| refused("the host has no Spatial"))
     }
 

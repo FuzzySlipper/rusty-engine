@@ -37,7 +37,21 @@ public readonly partial record struct VoxelBodyCreateRequest
     public VoxelBodyCreateRequest(VoxelBodyCell Size, double CellSize, Vector3 Position,
         ReadOnlyMemory<uint> MaterialSlots, ReadOnlyMemory<VoxelBodyRegion> SupportCells = default)
         : this(Size, CellSize, new Transform(Position, Quaternion.Identity, Vector3.One), MaterialSlots,
-            default, SupportCells, default, default)
+            default, SupportCells, default, default, default, default, default)
+    {
+    }
+
+    /// <summary>
+    /// The body that <paramref name="Body"/>, <paramref name="Cells"/> and <paramref name="Surface"/>
+    /// were read from, once more, where it was. <paramref name="Session"/> draws a surface as it did
+    /// that of the scene the body came from; a body of cubes has no use for it. Nothing holds or
+    /// protects its cells: use <c>with</c> to say what does.
+    /// </summary>
+    public VoxelBodyCreateRequest(VoxelBodyReadout Body, ReadOnlyMemory<VoxelBodyCellValue> Cells,
+        VoxelBodySurfaceResult Surface = default, OptionalSpatialSession Session = default)
+        : this(Body.Size, Body.CellSize, Body.Transform, Array.ConvertAll(Cells.ToArray(), cell => cell.MaterialSlot),
+            Array.ConvertAll(Cells.ToArray(), cell => cell.State), default, default, Body.TextureOrigin,
+            Surface.Densities.IsEmpty ? default : Session, Surface.Densities, Surface.Crossings)
     {
     }
 }

@@ -27,9 +27,9 @@ use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, World
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use csharp_engine_abi::*;
 use engine_spatial::{
-    SurfaceMeshOptions, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch, VoxelBodyEdit,
-    VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState, VoxelBrush, VoxelBrushShape,
-    VoxelPieces, VoxelScorch,
+    EdgeCrossing, SurfaceMeshOptions, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch,
+    VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState, VoxelBrush,
+    VoxelBrushShape, VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
 };
 
 use crate::{
@@ -110,7 +110,7 @@ impl RuntimeVoxelBodiesBridge {
         request: &NativeVoxelBodyCreateRequest,
     ) -> Result<NativeVoxelBodyHandle, CsharpEngineServicesError> {
         // SAFETY: the generated caller keeps the request's arrays for the call.
-        let (slots, states, support, protected) = unsafe {
+        let (slots, states, support, protected, densities, crossings) = unsafe {
             (
                 borrowed_slice(
                     request.material_slots,
@@ -127,6 +127,16 @@ impl RuntimeVoxelBodiesBridge {
                     request.protected_cells,
                     request.protected_cells_len,
                     "voxel body protected cells",
+                )?,
+                borrowed_slice(
+                    request.densities,
+                    request.densities_len,
+                    "voxel body densities",
+                )?,
+                borrowed_slice(
+                    request.crossings,
+                    request.crossings_len,
+                    "voxel body crossings",
                 )?,
             )
         };
@@ -162,18 +172,61 @@ impl RuntimeVoxelBodiesBridge {
             cells
         };
         let origin = request.texture_origin;
-        let body = VoxelBody::new(dims, request.cell_size, &values)
+        let mut body = VoxelBody::new(dims, request.cell_size, &values)
             .map_err(|error| refused(error.to_string()))?
             .with_support(within(support))
             .with_protected(within(protected))
             .with_pose(pose(request.transform)?)
             .with_texture_origin(VoxelCoord::new(origin.x, origin.y, origin.z));
-        if body.state().solid_count == 0 {
+        let Some(occupied) = body.occupied() else {
             return Err(refused("a voxel body has at least one solid cell"));
+        };
+        let session = request.surface_session.session;
+        let mut surface = None;
+        if session != NativeSpatialSessionHandle::default() {
+            let scene = &self.spatial()?.session_mut(session)?.scene;
+            let mut slots = body.palette().values().iter();
+            let smooth = slots.any(|value| {
+                let slot = value.material();
+                slot.is_some_and(|slot| !scene.draws_cubes(slot.raw()))
+            });
+            surface = smooth.then(|| Arc::new(scene.mesh_options().clone()));
+        } else if !(densities.is_empty() && crossings.is_empty()) {
+            return Err(refused(
+                "a body with densities takes the session whose surface it is to have",
+            ));
         }
-        Ok(NativeVoxelBodyHandle {
-            value: self.bodies.insert(body).0,
-        })
+        if surface.is_some() {
+            let (min, max) = (occupied.min.to_array(), occupied.max.to_array());
+            let size = dims.to_array();
+            // A break and a mesh read the cell past every solid one.
+            if (0..3).any(|axis| min[axis] == 0 || max[axis] == size[axis]) {
+                return Err(refused(
+                    "a body with a surface has an empty cell on every side of its grid",
+                ));
+            }
+            let on_the_faces;
+            let densities = match densities {
+                [] => {
+                    on_the_faces = vec![DEFAULT_DENSITY_MAGNITUDE; slots.len()];
+                    &on_the_faces
+                }
+                given => given,
+            };
+            let crossings = crossings.iter().map(|crossing| {
+                let NativeVec3 { x, y, z } = crossing.normal;
+                let normal = [x, y, z];
+                let at = crossing.at;
+                let known = EdgeCrossing { at, normal };
+                (cell(crossing.cell), crossing.axis as usize, known)
+            });
+            body = body
+                .with_surface(densities, crossings)
+                .map_err(|error| refused(error.to_string()))?;
+        }
+        let id = self.bodies.insert(body);
+        self.surfaces.extend(surface.map(|surface| (id, surface)));
+        Ok(NativeVoxelBodyHandle { value: id.0 })
     }
 
     fn take(
@@ -320,6 +373,37 @@ impl RuntimeVoxelBodiesBridge {
             cells_len: cells.len(),
         };
         self.result.hold(cells);
+        Ok(result)
+    }
+
+    fn read_surface(
+        &mut self,
+        body: NativeVoxelBodyReference,
+    ) -> Result<NativeVoxelBodySurfaceResult, CsharpEngineServicesError> {
+        let body = self.named(body.value)?.and_then(|id| self.bodies.get(id));
+        let cells = body.map(|body| body.cells());
+        let densities = cells
+            .and_then(|cells| cells.densities())
+            .unwrap_or_default();
+        let crossings = cells.into_iter().flat_map(|cells| cells.edge_crossings());
+        let crossings: Vec<_> = crossings
+            .map(|(cell, axis, EdgeCrossing { at, normal })| {
+                let [x, y, z] = normal;
+                NativeVoxelBodyCrossing {
+                    cell: native_cell(cell),
+                    axis: axis as u32,
+                    at,
+                    normal: NativeVec3 { x, y, z },
+                }
+            })
+            .collect();
+        let result = NativeVoxelBodySurfaceResult {
+            densities: densities.as_ptr(),
+            densities_len: densities.len(),
+            crossings: crossings.as_ptr(),
+            crossings_len: crossings.len(),
+        };
+        self.result.hold((densities, crossings));
         Ok(result)
     }
 
@@ -747,6 +831,7 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         edit,
         read,
         read_cells,
+        read_surface,
         create_presentation: presentation::create_presentation,
         destroy_presentation: presentation::destroy_presentation,
         update_presentation: presentation::update_presentation,
@@ -890,5 +975,19 @@ unsafe extern "C" fn read_cells(
         result,
         error,
         |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_cells(body),
+    )
+}
+
+unsafe extern "C" fn read_surface(
+    context: *mut c_void,
+    body: NativeVoxelBodyReference,
+    result: *mut NativeVoxelBodySurfaceResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_surface(body),
     )
 }

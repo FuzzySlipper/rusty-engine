@@ -11,6 +11,7 @@ host.Call(Felling.Run);
 host.Call(Felling.SettleOntoOthers);
 host.Call(Felling.BreakRock);
 host.Call(Felling.FellFarOut);
+host.Call(Saving.Run);
 Showing showing = new();
 host.Call(showing.Build);
 host.Call(showing.Breach);
@@ -25,7 +26,7 @@ int rested = Resting.Until(host, resting.Rest, "it is given meshes");
 int moved = Resting.Until(host, resting.Shove, "it is a volume again");
 host.Call(resting.TakeDown);
 Console.WriteLine($"A piece fell for {fell} calls, was meshes after {rested} at rest and a volume after {moved} on the move.");
-Console.WriteLine("Voxel bodies were carved, split, dropped, shown, taken from a scene and put back.");
+Console.WriteLine("Voxel bodies were carved, split, dropped, shown, saved, taken from a scene and put back.");
 
 /// <summary>A standing pillar shot through, and the piece that comes off it.</summary>
 internal static class Carving

@@ -438,8 +438,30 @@ the break comes out.
 - **What it costs** beyond a body of cubes is its meshes. The time goes by the area
   of its surface: see the [fixture](../fixtures/csharp-rockfall/README.md).
 
-`Create` makes bodies of cubes. A piece of a smooth scene that a product saves by
-its cells comes back as cubes.
+`Create` makes a body with such a surface too, given a `SurfaceSession` to draw it as:
+its materials' modes and characters are read once, as the body is made, so configure
+them first. `Densities` are one for each cell, as `Voxel.ReadDensities` gives them; without
+them the surface lies on the cells' faces. The cells on the six sides of its grid stay
+empty.
+
+## Saving
+
+A product saves a body by what it reads of it, and makes it again from that:
+
+```csharp
+VoxelBodyReadout stands = bodies.Read(piece);                        // size, place, texture origin
+ReadOnlyMemory<VoxelBodyCellValue> cells = bodies.ReadCells(piece);  // slots and states
+VoxelBodySurfaceResult surface = bodies.ReadSurface(piece);          // empty for a body of cubes
+// Later, with the scene loaded:
+VoxelBody again = bodies.Create(new(stands, cells, surface, session));
+```
+
+The new body is drawn, collides, breaks and settles as the one that was read, a
+[surface](#pieces-of-a-smooth-scene) and its breaks included. It has an identity of its
+own. What only the product knows is for it to keep: which cells were support or
+protected, as `SupportCells` and `ProtectedCells` name them, the presentation it was
+shown in, and for a body in a Dynamics world its properties and the velocities
+`Dynamics.Read` gives.
 
 ## Handles
 

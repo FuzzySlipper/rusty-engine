@@ -1,0 +1,168 @@
+//! A piece of a smooth scene made again from what the product read of it.
+
+use super::*;
+
+/// All a product reads of a body to save it.
+struct Saved {
+    stands: NativeVoxelBodyReadout,
+    slots: Vec<u32>,
+    states: Vec<u32>,
+    densities: Vec<f32>,
+    crossings: Vec<NativeVoxelBodyCrossing>,
+}
+
+fn copied<T: Copy>(rows: *const T, len: usize) -> Vec<T> {
+    // SAFETY: the rows a result lends until the next call.
+    unsafe { borrowed_slice(rows, len, "saved rows") }
+        .unwrap()
+        .to_vec()
+}
+
+impl Saved {
+    fn of(game: &Game, body: u64) -> Self {
+        let bodies = game.bodies();
+        let (context, body) = (bodies.context, NativeVoxelBodyReference { value: body });
+        let mut stands = NativeVoxelBodyReadout::default();
+        let mut cells = NativeVoxelBodyCellsResult {
+            cells: null(),
+            cells_len: 0,
+        };
+        let mut surface = NativeVoxelBodySurfaceResult {
+            densities: null(),
+            densities_len: 0,
+            crossings: null(),
+            crossings_len: 0,
+        };
+        let code = unsafe { (bodies.read)(context, body, &mut stands, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        let code = unsafe { (bodies.read_cells)(context, body, &mut cells, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        let cells = copied(cells.cells, cells.cells_len);
+        let code = unsafe { (bodies.read_surface)(context, body, &mut surface, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        Self {
+            stands,
+            slots: cells.iter().map(|cell| cell.material_slot).collect(),
+            states: cells.iter().map(|cell| cell.state).collect(),
+            densities: copied(surface.densities, surface.densities_len),
+            crossings: copied(surface.crossings, surface.crossings_len),
+        }
+    }
+
+    /// Every crossing to the last bit.
+    fn edges(&self) -> Vec<(NativeVoxelBodyCell, u32, [f32; 4])> {
+        let edge = |crossing: &NativeVoxelBodyCrossing| {
+            let NativeVec3 { x, y, z } = crossing.normal;
+            (crossing.cell, crossing.axis, [x, y, z, crossing.at])
+        };
+        self.crossings.iter().map(edge).collect()
+    }
+
+    /// The body it was, or `None` when the Engine refuses to make it.
+    fn made(&self, game: &Game, session: NativeSpatialSessionHandle) -> Option<u64> {
+        let request = NativeVoxelBodyCreateRequest {
+            size: self.stands.size,
+            cell_size: self.stands.cell_size,
+            transform: self.stands.transform,
+            material_slots: self.slots.as_ptr(),
+            material_slots_len: self.slots.len(),
+            states: self.states.as_ptr(),
+            states_len: self.states.len(),
+            support_cells: null(),
+            support_cells_len: 0,
+            protected_cells: null(),
+            protected_cells_len: 0,
+            texture_origin: self.stands.texture_origin,
+            surface_session: NativeOptionalSpatialSession { session },
+            densities: self.densities.as_ptr(),
+            densities_len: self.densities.len(),
+            crossings: self.crossings.as_ptr(),
+            crossings_len: self.crossings.len(),
+        };
+        let bodies = game.bodies();
+        let mut body = NativeVoxelBodyHandle::default();
+        let code = unsafe { (bodies.create)(bodies.context, &request, &mut body, null_mut()) };
+        (code == ABI_OK).then_some(body.value)
+    }
+}
+
+/// What a body is drawn with when it is shown in a call of its own.
+fn drawn(
+    game: &mut Game,
+    presentation: NativeVoxelBodyPresentationHandle,
+    body: u64,
+) -> Vec<render_model::MeshPayloadDescriptor> {
+    let (_, (early, late)) = game.call(|game| game.show(presentation, body, true));
+    let meshes = early.into_iter().chain(late).filter_map(|op| match op {
+        RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload),
+        _ => None,
+    });
+    meshes.collect()
+}
+
+/// A row of the floor and the end cut off it: each has a face of fresh break,
+/// and so crossings of its own.
+#[test]
+fn a_piece_made_again_from_what_was_read_has_the_same_mesh() {
+    let mut game = Game::new();
+    let ((session, scene, presentation), _) =
+        game.call(|game| game.post(NativeVoxelSurfaceMode::DualContouring));
+    let at = |x, y, z| NativeVoxelAddress { x, y, z };
+    let (pieces, _) = game.call(|game| {
+        let row = game.detach(session, scene, at(0, 0, 0), at(4, 1, 1)).value;
+        let end = game.cut(row, 1.5 - 0.5 * CELL, 0..1)[0];
+        [row, end]
+    });
+    for piece in pieces {
+        let (made, _) = game.call(|game| {
+            let saved = Saved::of(game, piece);
+            assert_eq!(saved.densities.len(), saved.slots.len());
+            assert!(!saved.crossings.is_empty());
+            let made = saved.made(game, session).unwrap();
+            let again = Saved::of(game, made);
+            assert_eq!(again.densities, saved.densities);
+            assert_eq!(again.edges(), saved.edges());
+            assert_eq!(again.slots, saved.slots);
+            assert_eq!(again.stands.texture_origin, saved.stands.texture_origin);
+            made
+        });
+        let mesh = drawn(&mut game, presentation, piece);
+        assert_eq!(mesh.len(), 1);
+        assert_eq!(drawn(&mut game, presentation, made), mesh);
+    }
+}
+
+#[test]
+fn a_surface_takes_the_session_that_draws_it_and_air_around_its_cells() {
+    let mut game = Game::new();
+    game.call(|game| {
+        let (smooth, scene, _) = game.post(NativeVoxelSurfaceMode::DualContouring);
+        let (cubes, ..) = game.post(NativeVoxelSurfaceMode::GreedyCubes);
+        let none = NativeSpatialSessionHandle::default();
+        let at = |x, y, z| NativeVoxelAddress { x, y, z };
+        let post = game.detach(smooth, scene, at(1, 1, 1), at(2, TOP, 2)).value;
+        let mut saved = Saved::of(game, post);
+        assert_eq!(saved.made(game, none), None);
+
+        // Where its slots are drawn as cubes it is a body of cubes.
+        let boxy = saved.made(game, cubes).unwrap();
+        assert!(Saved::of(game, boxy).densities.is_empty());
+
+        // Without densities the surface lies on the cells' faces.
+        let densities = std::mem::take(&mut saved.densities);
+        let plain = Saved::of(game, saved.made(game, smooth).unwrap());
+        assert!(plain.densities.iter().all(|density| density.abs() == 0.5));
+        assert_eq!(plain.edges(), saved.edges());
+        saved.densities = densities;
+
+        // The cell past the last along x.
+        let size = saved.stands.size;
+        saved.crossings[0].cell.x = size.x - 1;
+        saved.crossings[0].axis = 0;
+        assert_eq!(saved.made(game, smooth), None);
+        saved.crossings.clear();
+        assert!(saved.made(game, smooth).is_some());
+        saved.slots[0] = WOOD;
+        assert_eq!(saved.made(game, smooth), None);
+    });
+}
