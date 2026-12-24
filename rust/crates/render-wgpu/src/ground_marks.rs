@@ -34,10 +34,12 @@ const MEANS: usize = 6;
 const PROBES: u32 = 8;
 const LOOKS: u32 = 16;
 const LEAST_PLACES: u32 = 8;
-/// `rusty::ground_patch`: the finest patch's squares a side, and how many
-/// levels there are of half as many each.
-const PATCH_SQUARES: u32 = 32;
-pub(crate) const PATCH_LEVELS: usize = 5;
+/// `rusty::ground_patch`: the squares a side of a patch a metre wide near the
+/// eye, and how many levels there are of half as many each. A narrower patch
+/// has as wide squares, so fewer of them: down to one.
+const PATCH_SQUARES: u32 = 64;
+const PATCH_LEVELS: usize = 5;
+const PATCH_GRIDS: usize = PATCH_SQUARES.ilog2() as usize + 1;
 /// How far from the eye patches draw, metres, when a view's patches are few
 /// enough: the finest are drawn to a sixteenth of it.
 const PATCH_DISTANCE: f32 = 64.0;
@@ -95,8 +97,10 @@ struct Ground {
     /// Its cells a side, and one's width in the world, metres.
     cells: u32,
     width: f32,
-    /// A cell's patches a side, as a power of two.
+    /// A cell's patches a side, as a power of two, and how much narrower
+    /// than `PATCH_WIDTH` a cell is, as one.
     splits: u32,
+    halvings: u32,
     /// The cells that are marked, z then x.
     marked: BTreeSet<u32>,
     /// Their bits, once some were.
@@ -104,19 +108,20 @@ struct Ground {
     changed: bool,
 }
 
-/// The patches of one level and material: a draw.
+/// The patches of one grid of squares and material: a draw.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PatchDraw {
     /// One of the parts, for what they draw alike.
     pub part: PartId,
-    pub level: usize,
+    /// The one of the grids (`grid_range`).
+    pub grid: usize,
     /// The first entry's half texel, and how many.
     pub first: u32,
     pub count: u32,
 }
 
-/// The entries of each level's patches.
-type Levels = [Vec<[u32; 2]>; PATCH_LEVELS];
+/// The entries of each grid's patches.
+type Grids = [Vec<[u32; 2]>; PATCH_GRIDS];
 
 #[derive(Default)]
 pub(crate) struct GroundMarks {
@@ -629,12 +634,12 @@ impl GroundMarks {
             return;
         }
         self.reach = reach;
-        // By what they draw alike, then by level.
-        let mut alike: BTreeMap<u32, (PartId, Levels)> = BTreeMap::new();
+        // By what they draw alike, then by grid.
+        let mut alike: BTreeMap<u32, (PartId, Grids)> = BTreeMap::new();
         for (_, id, cell) in seen {
             let ground = &self.grounds[&id];
             let key = parts.state[id as usize].key;
-            let (_, levels) = alike.entry(key).or_insert_with(|| (id, Default::default()));
+            let (_, grids) = alike.entry(key).or_insert_with(|| (id, Default::default()));
             let splits = 1u32 << ground.splits;
             let place = [cell % ground.cells, cell / ground.cells];
             let cell_box = ground.cell_box(cell, lift);
@@ -648,27 +653,28 @@ impl GroundMarks {
                 let level = (0..PATCH_LEVELS - 1)
                     .find(|level| away < reach / (1 << (PATCH_LEVELS - 1 - level)) as f32)
                     .unwrap_or(PATCH_LEVELS - 1);
-                levels[level].push([
-                    id | (level as u32) << 20 | ground.splits << 23,
+                let grid = (level + ground.halvings as usize).min(PATCH_GRIDS - 1);
+                grids[grid].push([
+                    id | (level as u32) << 20 | ground.splits << 23 | ground.halvings << 26,
                     place[0] | place[1] << 8 | own[0] << 16 | own[1] << 24,
                 ]);
             }
         }
         let mut words: Vec<[u32; 2]> = Vec::new();
-        for (part, levels) in alike.into_values() {
-            for (level, patches) in levels.into_iter().enumerate() {
+        for (part, grids) in alike.into_values() {
+            for (grid, patches) in grids.into_iter().enumerate() {
                 if patches.is_empty() {
                     continue;
                 }
                 let count = patches.len() as u32;
                 self.draws.push(PatchDraw {
                     part,
-                    level,
+                    grid,
                     first: entries.first * 2 + words.len() as u32,
                     count,
                 });
                 self.readout.patches += count;
-                self.readout.triangles += count * 2 * (PATCH_SQUARES >> level).pow(2);
+                self.readout.triangles += count * 2 * (PATCH_SQUARES >> grid).pow(2);
                 words.extend(patches);
             }
         }
@@ -724,17 +730,17 @@ impl GroundMarks {
     }
 }
 
-/// Where a level's indices are in `GroundMarks::grids`.
-pub(crate) fn grid_range(level: usize) -> std::ops::Range<u32> {
-    let indices = |level: usize| 6 * (PATCH_SQUARES >> level).pow(2);
-    let first = (0..level).map(indices).sum();
-    first..first + indices(level)
+/// Where a grid's indices are in `GroundMarks::grids`.
+pub(crate) fn grid_range(grid: usize) -> std::ops::Range<u32> {
+    let indices = |grid: usize| 6 * (PATCH_SQUARES >> grid).pow(2);
+    let first = (0..grid).map(indices).sum();
+    first..first + indices(grid)
 }
 
 fn grids(gpu: &Gpu) -> wgpu::Buffer {
     let mut indices: Vec<u32> = Vec::new();
-    for level in 0..PATCH_LEVELS {
-        let squares = PATCH_SQUARES >> level;
+    for grid in 0..PATCH_GRIDS {
+        let squares = PATCH_SQUARES >> grid;
         for z in 0..squares {
             for x in 0..squares {
                 let a = z * (squares + 1) + x;
@@ -751,6 +757,11 @@ fn grids(gpu: &Gpu) -> wgpu::Buffer {
             usage: wgpu::BufferUsages::INDEX,
         },
     )
+}
+
+/// How often `whole` is halved to come to about `part`.
+fn halvings(whole: f32, part: f32) -> u32 {
+    (whole / part).log2().round().clamp(0.0, 7.0) as u32
 }
 
 /// How far `eye` is from a box.
@@ -861,7 +872,8 @@ impl Ground {
             model,
             cells,
             width,
-            splits: (width / PATCH_WIDTH).log2().round().clamp(0.0, 7.0) as u32,
+            splits: halvings(width, PATCH_WIDTH),
+            halvings: halvings(PATCH_WIDTH, width),
             marked: BTreeSet::new(),
             bits: None,
             changed: false,

@@ -2696,7 +2696,7 @@ impl Renderer {
                 encoded.pipeline_binds += 1;
                 last = Some(draw.part);
             }
-            let indices = crate::ground_marks::grid_range(draw.level);
+            let indices = crate::ground_marks::grid_range(draw.grid);
             pass.draw_indexed(indices, 0, draw.first..draw.first + draw.count);
             encoded.draws += 1;
             encoded.draw_calls += 1;

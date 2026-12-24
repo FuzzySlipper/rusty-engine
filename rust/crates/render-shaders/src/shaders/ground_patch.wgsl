@@ -3,9 +3,10 @@
 // A heightfield's marked cells near the eye, drawn as patches of finer
 // squares that the marks press down (GROUND_PATCH; render-wgpu
 // `ground_marks.rs`). A cell is split into patches of about a metre, each a
-// grid of 32 squares a side or, twice as far from the eye, half as many. A
-// grid's odd vertices slide onto its even ones as the next one's range
-// comes near, so where two patches meet they have the same vertices.
+// grid of 64 squares a side or, twice as far from the eye, half as many; a
+// narrower cell is one patch of squares as wide. A grid's odd vertices slide
+// onto its even ones as the next one's range comes near, so where two patches
+// meet they have the same vertices.
 //
 // The tile's own quads of those cells fall to the ground under the soft
 // layer (`ground_patched`): what a crack a rounding wide would show.
@@ -17,7 +18,7 @@
 
 // The squares of the finest patch, a side, and the coarser ones after it
 // (`ground_marks.rs`).
-const PATCH_SQUARES: u32 = 32u;
+const PATCH_SQUARES: u32 = 64u;
 const PATCH_LEVELS: u32 = 5u;
 // From which share of a level's range its odd vertices slide.
 const PATCH_SLIDES: f32 = 0.7;
@@ -140,9 +141,9 @@ fn corner_shares(falls: bool, at: vec2<f32>) -> vec4<f32> {
 }
 
 // Vertex `index` of the patch that entry `instance` of the terrain pages is,
-// two to a texel: its part (20 bits), its level (3) and the cell's splits as
-// a power of two (3); then the cell in its tile and the patch in its cell,
-// x and z, a byte each.
+// two to a texel: its part (20 bits), its level (3), and as powers of two the
+// cell's splits (3) and how much narrower than a metre it is (3); then the
+// cell in its tile and the patch in its cell, x and z, a byte each.
 fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
     let pair = terrain_texel(instance >> 1u);
     let entry = select(pair.xy, pair.zw, (instance & 1u) != 0u);
@@ -160,14 +161,16 @@ fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
     let d = patch_corner(row, base, header, cell + vec2<u32>(1u, 1u));
     let cells = header.x & 0xffffu;
     let falls = (terrain_texel(base + 1u + (cell.y * (cells + 1u) + cell.x) * header.w).z & TERRAIN_FALLING) != 0u;
-    let squares = PATCH_SQUARES >> level;
+    let whole = max(PATCH_SQUARES >> ((entry.x >> 26u) & 7u), 1u);
+    let squares = max(whole >> level, 1u);
     let grid = vec2<u32>(index % (squares + 1u), index / (squares + 1u));
     // Where it stands before it slides says how far it does.
     var shares = corner_shares(falls, (own + vec2<f32>(grid) / f32(squares)) / splits);
     let worlds = mat4x3<f32>(a.world, b.world, c.world, d.world);
     let range = frame.ground_level.y / f32(1u << (PATCH_LEVELS - 1u - level));
     let slides = saturate((distance(worlds * shares, frame.camera.xyz) - range * PATCH_SLIDES) / (range * (1.0 - PATCH_SLIDES)));
-    let slid = vec2<f32>(grid) - vec2<f32>(grid & vec2<u32>(1u)) * slides;
+    let odd = select(vec2<u32>(0u), grid & vec2<u32>(1u), squares > 1u);
+    let slid = vec2<f32>(grid) - vec2<f32>(odd) * slides;
     shares = corner_shares(falls, (own + slid / f32(squares)) / splits);
     var out: PatchVertex;
     out.part = part;
@@ -189,7 +192,7 @@ fn patch_vertex(instance: u32, index: u32) -> PatchVertex {
     // alone, so patches that meet read the same.
     let away = distance(out.world, frame.camera.xyz);
     let farthest = frame.ground_level.y;
-    let wide = cell_wide(row, header) / splits / f32(PATCH_SQUARES)
+    let wide = cell_wide(row, header) / splits / f32(whole)
         * max(away / farthest * f32(1u << (PATCH_LEVELS - 1u)), 1.0);
     let marks = ground_smooth(ground_at(out.world), log2(max(wide * frame.ground_grid.z, 1.0)));
     out.world.y += ground_held(marks, out.soft).x * (1.0 - smoothstep(PATCH_FLATTENS, 0.97, away / farthest));
