@@ -265,7 +265,10 @@ that is exactly `Migration:` followed by the note; everything after that line
 is the note. The next pair includes the note of every commit since the
 previous pair, oldest first, under the commit's subject. Say what product code
 changes, with before/after code where it helps. Name the affected downstream
-products when you know them. Commit with `-m` or `-F`, not an editor, if the
+products when you know them. List new public types of `Rusty.Engine`, and
+new members that a product's own static helper may hide: a product may have one
+of the same name. Say so, too, where a fix works only once a product calls
+something new. Commit with `-m` or `-F`, not an editor, if the
 note has lines starting with `#`: an editor's default cleanup strips them.
 
 To compare any two pairs locally:
