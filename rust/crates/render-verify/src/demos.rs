@@ -568,11 +568,26 @@ impl Host {
             .map(|_| ())
     }
 
-    /// Draws one output frame after frame `last` and answers its sequence. The
-    /// host waits two seconds for it, which the first can outlast.
+    /// Draws one output frame after frame `last` and answers its sequence.
     fn draw(&self, last: u64) -> Result<u64, String> {
+        self.draw_by("engine.renderer.frame", last)
+    }
+
+    /// The same with nothing missing: what a play makes draws nothing until
+    /// workers have made its shaders, which takes a slow machine longer than
+    /// the play waits for it. A pair from before #12563 can't wait, and draws
+    /// what it has.
+    fn draw_settled(&self, last: u64) -> Result<u64, String> {
+        match self.draw_by("engine.renderer.frame settled", last) {
+            Err(error) if error.contains("usage:") => self.draw(last),
+            drawn => drawn,
+        }
+    }
+
+    /// The host waits two seconds for the frame, which the first can outlast.
+    fn draw_by(&self, line: &str, last: u64) -> Result<u64, String> {
         let sequence = |answer: Value| answer["frame"]["sequence"].as_u64().unwrap_or(0);
-        let late = match self.say_json("engine.renderer.frame") {
+        let late = match self.say_json(line) {
             Ok(answer) => return Ok(sequence(answer)),
             Err(error) if error.contains("in time") => error,
             Err(error) => return Err(error),
@@ -660,7 +675,7 @@ fn play_once(
     let mut moments = Vec::new();
     let mut frames = Vec::new();
     let mut count = 0u32;
-    let mut drawn = 0;
+    let mut drawn = host.draw_settled(0)?;
     let mut readout = None;
     let mut baked = 0;
     let mut cues = play.cues.iter().peekable();
@@ -691,6 +706,7 @@ fn play_once(
                 break;
             }
         }
+        drawn = host.draw_settled(drawn)?;
         let image = host.capture(settings)?;
         let path = directory.join(format!("{label}-{}.png", moment.name));
         image.write_png(&path)?;

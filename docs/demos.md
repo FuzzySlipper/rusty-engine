@@ -69,7 +69,9 @@ Every demo has plays in `fixtures/demos.json`: the commands that start one,
 cues along the way, and the moments whose pictures are compared. A play runs
 on [held time](playtest-inspection.md) from the same step, so both versions
 show the same moments. It draws the frames a player would see, at 1920×1080, so
-auto exposure adapts and fog and clouds build up as they do in a window. The
+auto exposure adapts and fog and clouds build up as they do in a window. Before
+the first frame and at each moment it waits until every shader, texture and mesh
+is ready, so nothing is missing from a picture on a slow machine. The
 pictures compared are lossless [captures](presentation-capture.md) of the
 moments, without temporal anti-aliasing. `report.md` first says what got slower or looks different, then gives
 for every moment:

@@ -20,7 +20,7 @@
 //! commands (the window takes only the observer camera):
 //! `engine.renderer.camera` (the observer camera), `engine.renderer.drawing`
 //! (continuous or on-demand) and `engine.renderer.frame` (draw one frame now
-//! and wait for it). `engine.renderer.presentation` describes the last drawn
+//! and wait for it; `settled` waits first for all that is being prepared). `engine.renderer.presentation` describes the last drawn
 //! frame. Each answer names the frame's sequence on the frame route, so a
 //! page can wait until it shows that frame.
 
@@ -572,10 +572,14 @@ impl FrameOutput {
                 None
             }
             ["engine.renderer.frame"] => self.draw_now()?,
+            ["engine.renderer.frame", "settled"] => {
+                self.driver.settle_prepared();
+                self.draw_now()?
+            }
             _ => {
                 return Err(
                     "usage: engine.renderer.camera [none | x y z yawDegrees pitchDegrees], \
-                     engine.renderer.drawing [continuous | on-demand], engine.renderer.frame"
+                     engine.renderer.drawing [continuous | on-demand], engine.renderer.frame [settled]"
                         .to_owned(),
                 )
             }

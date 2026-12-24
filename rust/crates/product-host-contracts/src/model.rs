@@ -538,7 +538,7 @@ const RUNTIME_RENDERER_COMMANDS: &[EngineDebugCommand] = &[
     ),
     (
         "engine.renderer.frame",
-        "Draw one frame now, even on demand, and name its frame sequence and step",
+        "Draw one frame now, even on demand, and name its frame sequence and step: engine.renderer.frame [settled]; settled first waits for the shaders, textures and meshes still being prepared, so that nothing is missing",
         &[],
     ),
     (

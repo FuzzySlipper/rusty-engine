@@ -621,7 +621,9 @@ mode and held time are runtime state that every attached page shares
   `on-demand` (draw only when asked). Frame requests, look and camera changes
   still draw one frame. Resources stay resident.
 - `frame` (`engine.renderer.frame`) draws one frame now and answers with
-  `engine.renderer.presentation` for it.
+  `engine.renderer.presentation` for it. `engine.renderer.frame settled` first
+  waits for the shaders, textures and meshes still being prepared, whose objects
+  a frame leaves out until then.
 - `camera` (`engine.renderer.camera`) reads the observer status or sets an
   observer pose that replaces every primary view's camera. The page also
   accepts a relative move, yaw/pitch, lookAt, or orbit around a target, and

@@ -289,7 +289,8 @@ renderer, shell and CLI crates beyond the platform's own (`PATH`, `HOME`,
   Engine debug commands: `engine.renderer.camera` (read; set an observer pose
   that replaces every primary view's camera; `none` restores),
   `engine.renderer.drawing` (`continuous` or `on-demand`, which draws only on
-  request) and `engine.renderer.frame` (draw one frame now). A change draws a
+  request) and `engine.renderer.frame` (draw one frame now; `settled` first
+  waits for all that is still being prepared). A change draws a
   frame and the answer names its sequence and step; the page's
   `__rustyPlaytest` hook waits until the canvas shows that frame.
   `engine.renderer.presentation` describes the last drawn frame, with
