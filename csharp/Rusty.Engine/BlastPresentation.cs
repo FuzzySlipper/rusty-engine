@@ -90,6 +90,7 @@ public sealed class BlastPresentation : IDisposable
     private readonly IEngineContext engine;
     private readonly Flash[] flashes = new Flash[Flashes];
     private readonly Dictionary<(uint, int, int, int), Lump> lumps = [];
+    private readonly List<(uint Slot, Lump Lump)> kept = [];
     private readonly ulong firstId;
     private readonly uint firstStirrer;
     private ulong seed;
@@ -154,18 +155,29 @@ public sealed class BlastPresentation : IDisposable
             Gather(breaks, wide);
             if (lumps.Count <= Look.MostLumps || wide >= LargestLump) break;
         }
+        // Materials do not lump together, so there can still be too many: then the largest are shown.
+        kept.Clear();
+        foreach (((uint slot, _, _, _), Lump lump) in lumps) kept.Add((slot, lump));
+        kept.Sort((one, other) => other.Lump.Count.CompareTo(one.Lump.Count));
+        int most = Math.Clamp(Look.MostLumps, 0, kept.Count);
+        kept.RemoveRange(most, kept.Count - most);
         float all = 0;
-        foreach (((uint slot, _, _, _), Lump lump) in lumps) all += lump.Count * Look.Splinters(slot).Each;
+        foreach ((uint slot, Lump lump) in kept) all += lump.Count * Look.Splinters(slot).Each;
         float share = Math.Min(1, Look.MostSplinters / Math.Max(all, 1));
-        foreach (((uint slot, _, _, _), Lump lump) in lumps)
-            Scatter((lump.Low + lump.High) / 2, lump.Velocity / lump.Count, slot, lump.Count * share, (lump.High - lump.Low) / 2);
+        uint left = (uint)Math.Max(Look.MostSplinters, 0);
+        foreach ((uint slot, Lump lump) in kept)
+            Scatter((lump.Low + lump.High) / 2, lump.Velocity / lump.Count, slot, lump.Count * share, (lump.High - lump.Low) / 2, ref left);
     }
 
     /// <summary>
     /// So many voxels of a material break in a box and fly with a velocity: for what something else broke, as a shot or a
     /// fall.
     /// </summary>
-    public void Break(Vector3 at, Vector3 velocity, uint materialSlot, int voxels, Vector3 halfExtents) => Scatter(at, velocity, materialSlot, voxels, halfExtents);
+    public void Break(Vector3 at, Vector3 velocity, uint materialSlot, int voxels, Vector3 halfExtents)
+    {
+        uint left = (uint)Math.Max(Look.MostSplinters, 0);
+        Scatter(at, velocity, materialSlot, voxels, halfExtents, ref left);
+    }
 
     /// <summary>Goes on by <paramref name="seconds"/> of game time.</summary>
     public void Update(float seconds)
@@ -206,14 +218,17 @@ public sealed class BlastPresentation : IDisposable
         }
     }
 
-    private void Scatter(Vector3 at, Vector3 velocity, uint slot, float voxels, Vector3 half)
+    /// <summary>A lump flies in at least a few bits, as far as there are any <paramref name="left"/>.</summary>
+    private void Scatter(Vector3 at, Vector3 velocity, uint slot, float voxels, Vector3 half, ref uint left)
     {
         BlastSplinters of = Look.Splinters(slot);
         float speed = velocity.Length();
         Vector3 way = speed > 0 ? velocity / speed : Vector3.UnitY;
-        if (of.Each > 0)
+        uint count = of.Each > 0 ? Math.Min(Math.Max((uint)(voxels * of.Each), FewestSplinters), left) : 0;
+        if (count > 0)
         {
-            PresentationParticleDescriptor bits = ParticleEffects.Chips(at, way, seed++, of.Size, Math.Max((uint)(voxels * of.Each), FewestSplinters), of.Colour);
+            left -= count;
+            PresentationParticleDescriptor bits = ParticleEffects.Chips(at, way, seed++, of.Size, count, of.Colour);
             Emit(BlastPart.Splinters, bits with
             {
                 SignalId = "engine.blast.splinters",

@@ -16,6 +16,7 @@ host.Call(Felling.FellFarOut);
 host.Call(Loosening.Undermine);
 host.Call(Loosening.Carve);
 host.Call(Saving.Run);
+host.Call(Splintering.Run);
 Showing showing = new();
 host.Call(showing.Build);
 host.Call(showing.Breach);
