@@ -155,10 +155,8 @@ internal sealed class Quarter : IDisposable
         Blows = Wind * (1 + Gusts * (MathF.Sin(time * 0.9f) + MathF.Sin(time * 2.3f)) / 2);
         if (time - told >= WeatherEvery)
         {
-            // The place and the fire are each told the same.
             told = time;
             engine.VoxelPlace.SetWeather(Place, Blows, Warmth, Rain);
-            engine.Fire.SetWeather(Fire, Blows, Rain);
         }
         for (int door = 0; door < open.Length; door++)
             if (!Gone[door] && Moves(ref open[door], Wanted[door], seconds / DoorSeconds)) engine.VoxelPlace.SetSolid(Place, Leaf(door));
