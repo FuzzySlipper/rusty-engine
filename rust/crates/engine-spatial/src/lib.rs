@@ -104,9 +104,9 @@ pub use svc_collision::{
     DynamicsPerceived, DynamicsPlacement, DynamicsRayFilter, DynamicsRayHit,
     DynamicsRopeSolverConfig, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsStepReceipt,
     DynamicsTether, DynamicsTetherEndpoint, DynamicsTetherError, DynamicsTetherReadout,
-    DynamicsVoxelBodyInput, DynamicsVoxelHit, DynamicsWaterPlane, DynamicsWaterReadout,
-    DynamicsWave, DynamicsWaves, DynamicsWind, RagdollBone, RagdollDrive, RagdollLink,
-    RagdollMaterial, RagdollShape, RagdollSpawn,
+    DynamicsVoxelBodyInput, DynamicsVoxelHit, DynamicsVoxelWeight, DynamicsWaterPlane,
+    DynamicsWaterReadout, DynamicsWave, DynamicsWaves, DynamicsWind, RagdollBone, RagdollDrive,
+    RagdollLink, RagdollMaterial, RagdollShape, RagdollSpawn,
 };
 pub use svc_collision::{
     DynamicsSoftBodyBodyAttachment, DynamicsSoftBodyCellModel, DynamicsSoftBodyError,

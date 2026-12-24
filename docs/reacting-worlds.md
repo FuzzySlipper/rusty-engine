@@ -21,7 +21,8 @@ still has to do itself, and where every number is.
   the changed voxels, so what one does the next one meets.
 - **A table of materials.** A material is a voxel's slot number. A `MatterTable` says what
   each slot is to all of them: how it burns, what pressure it stands and what flies of
-  it, how it passes on heat, how it sounds, whether a shock runs through it. `Matters`
+  it, how it passes on heat, how it sounds, whether a shock runs through it, what it
+  weighs as it falls. `Matters`
   has boards, timber, char, thatch, cloth, oil, brick, stone, earth, glass and iron to
   start from, and `Tell` gives the table to the solvers. A slot that is not in it is
   plain: it does not burn, it stands any blast, it holds heat as stone does, it makes no
@@ -176,7 +177,7 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
     engine.Audio.SetAcousticSpace(session);
     engine.Impacts.Listen(world);
 
-    // What each material is to all of them: how it burns, breaks, splinters, passes warmth on and sounds.
+    // What each material is to all of them: how it burns, breaks, splinters, passes warmth on, sounds and weighs.
     MatterTable matters = Table();
     matters.Tell(engine, place, fire, blast);
     engine.Impacts.SetSounds(matters.Sounds());
@@ -186,7 +187,7 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
     kept = new VoxelUpkeep(engine, session, world)
     {
         Scene = scene, Drawn = debris, Place = place, Fire = fire, Blast = blast,
-        Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Floor) }, SmallestBody = 8, Body = new(Density: 500) },
+        Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Floor) }, SmallestBody = 8, Weights = matters.Weights },
     };
 
     // A door in the doorway and a table to float, burn and fly.
@@ -360,7 +361,7 @@ Three things to know before it surprises you:
 | Walls that go sooner, or stand | `BlastMatter.Pressure`: glass 2,500 Pa, boards 8,000, brick 25,000, stone 120,000 |
 | Less dust in the way | `BlastMatter.Dust`: as given one wall fills a room; the demos take 0 to 1 |
 | Faster floods | `PlaceWaterSource.Rate`, cubic metres a second: 0.8 fills the example's room to the knee in 15 s |
-| Things that float high or low | `VoxelUpkeepRules.Body`'s density: 500 is wood, over 1,000 sinks |
+| Things that fall harder, or float high or low | `Matter.Weighs`, kilograms a cubic metre: boards 300, timber 600, char 200, brick 1,500; over 1,000 sinks |
 | More draught, smoke that leans | `SetWeather`'s wind; 8 m/s is a fresh one, and gusts are yours to make |
 | Rain that matters indoors | `SetWeather`'s rain: 60 mm an hour is a downpour and still only puddles |
 | Shocks that reach farther | `VoxelPlaceShockRequest.Reach`, `Touch`, `WaterDepth` |

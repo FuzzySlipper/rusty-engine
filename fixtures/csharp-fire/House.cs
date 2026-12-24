@@ -12,7 +12,6 @@ internal sealed class House : Play
     /// <summary>How far sound wood reaches out from what holds it, in voxels of its length. Charred, it reaches less than half of that.</summary>
     private const int Reach = 60, SoundStep = 2, CharredStep = 5;
     private const int FewestToFall = 8;
-    private const float Density = 500;
     private const ulong FirstPane = 1;
     private const uint FogRegion = 1;
     // A game's smoke hides an eighth of what real smoke does, or there is no fire to see.
@@ -58,7 +57,7 @@ internal sealed class House : Play
         kept = new(engine, session, world)
         {
             Scene = scene, Drawn = debris, Place = place, Fire = Fire,
-            Rules = new() { SmallestBody = FewestToFall, Body = new(Density), Loosens = Loosens },
+            Rules = new() { SmallestBody = FewestToFall, Weights = Plan.Materials.Weights, Loosens = Loosens },
         };
         kept.Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(size, Plan.Voxel, Plan.TableStands.Low, slots)));
     }

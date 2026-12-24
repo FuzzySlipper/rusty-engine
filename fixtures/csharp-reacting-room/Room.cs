@@ -63,7 +63,7 @@ internal sealed class Room : IDisposable
         engine.Audio.SetAcousticSpace(session);
         engine.Impacts.Listen(world);
 
-        // What each material is to all of them: how it burns, breaks, splinters, passes warmth on and sounds.
+        // What each material is to all of them: how it burns, breaks, splinters, passes warmth on, sounds and weighs.
         MatterTable matters = Table();
         matters.Tell(engine, place, fire, blast);
         engine.Impacts.SetSounds(matters.Sounds());
@@ -73,7 +73,7 @@ internal sealed class Room : IDisposable
         kept = new VoxelUpkeep(engine, session, world)
         {
             Scene = scene, Drawn = debris, Place = place, Fire = fire, Blast = blast,
-            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Floor) }, SmallestBody = 8, Body = new(Density: 500) },
+            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Floor) }, SmallestBody = 8, Weights = matters.Weights },
         };
 
         // A door in the doorway and a table to float, burn and fly.

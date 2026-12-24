@@ -2,7 +2,7 @@ using Rusty.Engine;
 
 namespace CsharpQuarter;
 
-/// <summary>What the quarter is made of, once for the fire, the blasts, the heat, the ear, the shocks and the splinters.</summary>
+/// <summary>What the quarter is made of, once for the fire, the blasts, the heat, the ear, the shocks, the splinters and the scales.</summary>
 internal static class Materials
 {
     // Walls of plaster on laths stand no more than boards. So much falls at once here that dust as thick as of one wall would hide all of it.
@@ -24,7 +24,7 @@ internal static class Materials
         Matter straw = Dusty(Matters.Thatch, LittleDust), cloth = Dusty(Matters.Cloth, LittleDust);
         straw = straw with { Burns = straw.Burns with { Seconds = StrawSeconds } };
         cloth = cloth with { Burns = cloth.Burns with { Seconds = ClothSeconds } };
-        Matter cobble = Matters.Stone with { Breaks = default };
+        Matter cobble = Matters.Stone with { Breaks = default, Weighs = Matters.Stone.Breaks.Density };
         return new()
         {
             [(uint)Stuff.Earth] = Matters.Earth,

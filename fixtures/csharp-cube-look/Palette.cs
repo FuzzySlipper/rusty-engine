@@ -23,6 +23,8 @@ internal enum Stuff : ushort
 /// <param name="Chip">The colour of its splinters, as a screen shows it.</param>
 internal sealed record Look(string Picture, uint Chip)
 {
+    public const float Stone = 1_900;
+
     /// <summary>Times the picture, as a screen shows it.</summary>
     public uint Tint { get; init; } = 0xFFFFFF;
     /// <summary>The picture's size in cubes.</summary>
@@ -47,6 +49,8 @@ internal sealed record Look(string Picture, uint Chip)
     public float Grain { get; init; } = 0.10f;
     /// <summary>What a blast needs to break it.</summary>
     public float Strength { get; init; } = 1;
+    /// <summary>Kilograms a cubic metre: stone's, if it says nothing.</summary>
+    public float Density { get; init; } = Stone;
     /// <summary>One walks through it, and it holds nothing up.</summary>
     public bool Soft { get; init; }
     /// <summary>What an outer edge of it wears to.</summary>
@@ -56,6 +60,8 @@ internal sealed record Look(string Picture, uint Chip)
 /// <summary>Every material, by what it is.</summary>
 internal static class Palette
 {
+    private const float Wood = 650, Leaves = 60, Snow = 250;
+
     private static readonly Look
         Panel = new("panel", 0x86965F) { Roughness = 0.62f, Tones = (0.09f, 0.07f, 0.22f), Worn = Stuff.PanelWorn, Strength = 2 },
         Olive = new("olive", 0x46522E) { Roughness = 0.66f, Tones = (0.12f, 0.10f, 0.24f), Worn = Stuff.OliveWorn, Strength = 2 },
@@ -68,12 +74,12 @@ internal static class Palette
             Grime = (0x2A2624, 0.6f), Odd = (0xB8862E, 0.004f, 1), Worn = Stuff.RockWorn, Strength = 2 },
         Strata = new("strata", 0xA0694A) { Roughness = 0.95f, Tones = (0.18f, 0.16f, 0.2f), Patch = new(6, 1), Worn = Stuff.StrataWorn, Strength = 2 },
         Brick = new("ashlar", 0xA49C8C) { Roughness = 0.93f, Tones = (0.14f, 0.12f, 0.22f), Odd = (0x6E7A4A, 0.03f, 1), Worn = Stuff.BrickWorn, Strength = 2.5f },
-        Timber = new("timber", 0x5E3C24) { Roughness = 0.88f, Tones = (0.14f, 0.12f, 0.18f), Patch = new(1, 5), Worn = Stuff.TimberWorn, Strength = 1.5f },
-        Planks = new("planks", 0x8A6240) { Roughness = 0.88f, Tones = (0.12f, 0.10f, 0.2f), Patch = new(1, 6), Worn = Stuff.PlanksWorn, Strength = 1.2f },
-        Shingle = new("shingle", 0x70503E) { Tint = 0xD8D0CC, Roughness = 0.92f, Tones = (0.16f, 0.10f, 0.2f), Patch = new(3, 3), Odd = (0x5E6440, 0.03f, 1), Worn = Stuff.ShingleWorn },
-        Bark = new("bark", 0x5E4432) { Roughness = 0.95f, Tones = (0.24f, 0.18f, 0.2f), Patch = new(1, 5), Odd = (0x66743A, 0.04f, 1), Worn = Stuff.BarkWorn },
+        Timber = new("timber", 0x5E3C24) { Roughness = 0.88f, Tones = (0.14f, 0.12f, 0.18f), Patch = new(1, 5), Worn = Stuff.TimberWorn, Strength = 1.5f, Density = Wood },
+        Planks = new("planks", 0x8A6240) { Roughness = 0.88f, Tones = (0.12f, 0.10f, 0.2f), Patch = new(1, 6), Worn = Stuff.PlanksWorn, Strength = 1.2f, Density = Wood },
+        Shingle = new("shingle", 0x70503E) { Tint = 0xD8D0CC, Roughness = 0.92f, Tones = (0.16f, 0.10f, 0.2f), Patch = new(3, 3), Odd = (0x5E6440, 0.03f, 1), Worn = Stuff.ShingleWorn, Density = Wood },
+        Bark = new("bark", 0x5E4432) { Roughness = 0.95f, Tones = (0.24f, 0.18f, 0.2f), Patch = new(1, 5), Odd = (0x66743A, 0.04f, 1), Worn = Stuff.BarkWorn, Density = Wood },
         Foliage = new("leaf", 0x4E8A2C) { Tint = 0x6E9A42, Roughness = 0.8f, Tones = (0.62f, 0.18f, 0.3f), Patch = new(2, 2), Stretch = 26,
-            Lean = (0x98BC98, 0xFFEE8C), Grime = (0x14200C, 0.7f), Strength = 0.3f, Soft = true },
+            Lean = (0x98BC98, 0xFFEE8C), Grime = (0x14200C, 0.7f), Strength = 0.3f, Soft = true, Density = Leaves },
         Grass = new("turf", 0x5C8A34) { Roughness = 0.9f, Tones = (0.34f, 0.16f, 0.34f), Patch = new(2, 1), Stretch = 60,
             Lean = (0xA0C0A4, 0xFFF0A8), Grime = (0x10180A, 0.7f), Strength = 0.4f };
 
@@ -127,7 +133,7 @@ internal static class Palette
         [Stuff.CapStem] = new("snow", 0xE8DCC8) { Soft = true, Tint = 0xF4E4CC, Tones = (0.12f, 0, 0.1f), Strength = 0.3f },
         [Stuff.Coral] = new("ice", 0x204890) { Soft = true, Tint = 0x2C5A9C, Roughness = 0.6f, Tones = (0.5f, 0, 0.2f), Glow = (0x1040C0, 0.05f), Strength = 0.3f },
         [Stuff.CoralTip] = new("ice", 0x4090E0) { Soft = true, Tint = 0x58A0D8, Roughness = 0.6f, Tones = (0.45f, 0, 0.2f), Glow = (0x2A86FF, 0.18f), Strength = 0.3f },
-        [Stuff.Snow] = new("snow", 0xF0F6FF) { Roughness = 0.8f, Tones = (0.05f, 0.04f, 0.08f), Lean = (0xC4D8FA, 0xFFFFFF), Grime = (0x7890B8, 0.4f), Strength = 0.6f },
+        [Stuff.Snow] = new("snow", 0xF0F6FF) { Roughness = 0.8f, Tones = (0.05f, 0.04f, 0.08f), Lean = (0xC4D8FA, 0xFFFFFF), Grime = (0x7890B8, 0.4f), Strength = 0.6f, Density = Snow },
         [Stuff.Ice] = new("ice", 0x90D0F0) { Roughness = 0.12f, Tones = (0.10f, 0.10f, 0.2f), Patch = new(7, 5), Lean = (0x90C0F0, 0xFFFFFF), Grime = (0x2A5A90, 0.4f) },
         [Stuff.Strata] = Strata,
         [Stuff.StrataWorn] = Strata with { Tint = 0xFFF0DC, Tones = (0.28f, 0.1f, 0.1f) },
@@ -161,8 +167,11 @@ internal static class Palette
         [Stuff.Flower] = new("sand", 0xF0D040) { Soft = true, Tint = 0xFFE24A, Tones = (0.3f, 0, 0), Strength = 0.2f },
         [Stuff.FlowerBlue] = new("snow", 0x8078C8) { Soft = true, Tint = 0x9484D8, Tones = (0.3f, 0, 0), Strength = 0.2f },
         [Stuff.Pumpkin] = new("sand", 0xD87820) { Tint = 0xF08A34, Roughness = 0.6f, Tones = (0.2f, 0, 0.2f), Strength = 0.3f },
-        [Stuff.Thatch] = new("turf", 0xB09A60) { Tint = 0xFFD8A0, Tones = (0.3f, 0.2f, 0.2f), Patch = new(1, 6) },
+        [Stuff.Thatch] = new("turf", 0xB09A60) { Tint = 0xFFD8A0, Tones = (0.3f, 0.2f, 0.2f), Patch = new(1, 6), Density = Leaves },
     };
+
+    /// <summary>What each material weighs in a loose piece.</summary>
+    public static VoxelBodyWeight[] Weights { get; } = [.. All.Select(of => new VoxelBodyWeight((uint)of.Key, of.Value.Density))];
 
     /// <summary>What each material's outer edges wear to; itself where they don't.</summary>
     public static ushort[] Wear { get; } = [.. Enum.GetValues<Stuff>().Select(stuff =>

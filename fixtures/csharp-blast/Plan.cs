@@ -68,7 +68,7 @@ internal static class Plan
         [(uint)Stuff.Glass] = Matters.Glass with { Breaks = Matters.Glass.Breaks with { Dust = 0 } },
         [(uint)Stuff.Boards] = Boards(), [(uint)Stuff.Roof] = Boards(),
         [(uint)Stuff.Brick] = Matters.Brick with { Breaks = Matters.Brick.Breaks with { Dust = 0.5f }, Splinters = Matters.Brick.Splinters with { Colour = new(0.36f, 0.14f, 0.09f, 1) } },
-        [(uint)Stuff.Straw] = Matters.Thatch with { Burns = Matters.Thatch.Burns with { Seconds = 120 }, Breaks = default },
+        [(uint)Stuff.Straw] = Matters.Thatch with { Burns = Matters.Thatch.Burns with { Seconds = 120 }, Breaks = default, Weighs = Matters.Thatch.Breaks.Density },
     };
 
     private static Matter Boards() => Matters.Boards(0) with { Burns = default, Breaks = Matters.Boards(0).Breaks with { Dust = 0.2f } };

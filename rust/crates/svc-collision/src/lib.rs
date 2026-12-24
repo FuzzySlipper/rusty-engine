@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 mod blast;
+mod cell_mass;
 mod character_bodies;
 mod contacts;
 mod dynamics;
@@ -62,6 +63,7 @@ mod water;
 mod wind;
 
 pub use blast::{DynamicsBlast, DynamicsGust};
+pub use cell_mass::DynamicsVoxelWeight;
 pub use character_bodies::{
     cast_character_capsule_against_bodies, character_capsule_overlap_bodies, CharacterBody,
 };

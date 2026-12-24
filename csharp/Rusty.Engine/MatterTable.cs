@@ -5,7 +5,7 @@ using System.Linq;
 namespace Rusty.Engine;
 
 /// <summary>
-/// One material as all that acts on voxels knows it: fire, blasts, heat, shocks and the ear. <see cref="Matters"/> has some
+/// One material as all that acts on voxels knows it: fire, blasts, heat, shocks, the ear and what it weighs. <see cref="Matters"/> has some
 /// to start from. The slots in its parts are filled in by the <see cref="MatterTable"/> it is put into.
 /// </summary>
 public sealed record Matter
@@ -15,6 +15,9 @@ public sealed record Matter
 
     /// <summary>What pressure it stands. As it is by default, any.</summary>
     public BlastMatter Breaks { get; init; }
+
+    /// <summary>Kilograms a cubic metre of what falls of it, where that is not the density of <see cref="Breaks"/>.</summary>
+    public float? Weighs { get; init; }
 
     /// <summary>What flies of it when it breaks.</summary>
     public BlastSplinters Splinters { get; init; } = BlastSplinters.Masonry;
@@ -80,7 +83,7 @@ public static class Matters
     };
 
     /// <summary>Ground, which stands any blast.</summary>
-    public static Matter Earth { get; } = new() { Splinters = BlastSplinters.Masonry with { Colour = new(0.18f, 0.12f, 0.07f, 1) }, Sounds = new(0, ImpactSound.Earth) };
+    public static Matter Earth { get; } = new() { Weighs = 1_600, Splinters = BlastSplinters.Masonry with { Colour = new(0.18f, 0.12f, 0.07f, 1) }, Sounds = new(0, ImpactSound.Earth) };
 
     public static Matter Glass { get; } = new()
     {
@@ -88,7 +91,7 @@ public static class Matters
     };
 
     /// <summary>Posts, girders and gratings, which stand any blast and lead heat and shocks.</summary>
-    public static Matter Iron { get; } = new() { Warms = new(0, 45, 3_500_000), Sounds = new(0, ImpactSound.Metal), Conducts = true };
+    public static Matter Iron { get; } = new() { Weighs = 7_800, Warms = new(0, 45, 3_500_000), Sounds = new(0, ImpactSound.Metal), Conducts = true };
 }
 
 /// <summary>
@@ -97,6 +100,7 @@ public static class Matters
 /// var matters = new MatterTable { [Wood] = Matters.Boards(Char), [Char] = Matters.Char, [Pane] = Matters.Glass };
 /// matters.Tell(engine, place, fire, blast);
 /// engine.Impacts.SetSounds(matters.Sounds());
+/// kept.Rules = kept.Rules with { Weights = matters.Weights };
 /// </code>
 /// The services' own tables stay for a product that uses one of them, or wants something else of one.
 /// </summary>
@@ -112,6 +116,12 @@ public sealed class MatterTable
 
     /// <summary>The slots through which a shock runs, for <see cref="VoxelPlaceShockRequest"/>.</summary>
     public uint[] Conducting => [.. _matters.Where(matter => matter.Value.Conducts).Select(matter => matter.Key)];
+
+    /// <summary>
+    /// What voxel bodies of them weigh, for <see cref="VoxelUpkeepRules.Weights"/> and <see cref="VoxelBodyBindRequest.Weights"/>.
+    /// A matter that says nothing of it is not among them and weighs what the body's properties say.
+    /// </summary>
+    public VoxelBodyWeight[] Weights => [.. _matters.Select(matter => new VoxelBodyWeight(matter.Key, matter.Value.Weighs ?? matter.Value.Breaks.Density)).Where(weight => weight.Density > 0)];
 
     /// <summary>What flies of a slot, for <see cref="BlastLook.Splinters"/>.</summary>
     public BlastSplinters Splinters(uint slot) => _matters.TryGetValue(slot, out Matter? matter) ? matter.Splinters : BlastSplinters.Masonry;

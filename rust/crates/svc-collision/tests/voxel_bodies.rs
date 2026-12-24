@@ -8,7 +8,7 @@ use svc_collision::{
     CollisionProjection, DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsJoint,
     DynamicsJointFrame, DynamicsJointLimit, DynamicsRayFilter, DynamicsShape, DynamicsSleep,
     DynamicsSolver, DynamicsTether, DynamicsTetherEndpoint, DynamicsVoxelBodyInput,
-    DynamicsWaterPlane, DynamicsWind,
+    DynamicsVoxelWeight, DynamicsWaterPlane, DynamicsWind,
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::{
@@ -20,6 +20,18 @@ use voxel_bodies_fixture::VOXEL_SIZE;
 const TICK: f64 = 1.0 / 60.0;
 const GRAVITY: [f64; 3] = [0.0, -9.81, 0.0];
 const STONE: VoxelValue = VoxelValue::solid_raw(1);
+const BRICK: VoxelValue = VoxelValue::solid_raw(2);
+const WOOD: VoxelValue = VoxelValue::solid_raw(3);
+const CHAR: VoxelValue = VoxelValue::solid_raw(4);
+const WATER: DynamicsWaterPlane = DynamicsWaterPlane {
+    min: [-50.0; 2],
+    max: [50.0; 2],
+    surface: 0.0,
+    current: [0.0; 2],
+    density: 1000.0,
+    linear_drag: 2.0,
+    angular_drag: 2.0,
+};
 const BODY: DynamicsBodyId = DynamicsBodyId(1);
 const PIECE: DynamicsBodyId = DynamicsBodyId(2);
 const OTHER: DynamicsBodyId = DynamicsBodyId(3);
@@ -787,6 +799,108 @@ fn sleep_set_back_to_the_default_is_the_default() {
     }
 }
 
+/// A post of brick up to `bricks` cells and of wood above, which has no weight
+/// of its own and is as heavy as the body says.
+fn brick_and_wood(bricks: u32, dims: [u32; 3], pose: VoxelBodyPose) -> VoxelBody {
+    let [x, y, z] = dims;
+    // X-fastest, then Y.
+    let values: Vec<_> = (0..x * y * z)
+        .map(|cell| if cell / x % y < bricks { BRICK } else { WOOD })
+        .collect();
+    VoxelBody::new(ChunkDims::new(x, y, z).unwrap(), VOXEL_SIZE, &values)
+        .unwrap()
+        .with_pose(pose)
+}
+
+fn weighs(value: VoxelValue, density: f64) -> DynamicsVoxelWeight {
+    DynamicsVoxelWeight {
+        material: value.material().unwrap(),
+        density,
+    }
+}
+
+/// A body of two materials balances in the heavy one, its pieces weigh what
+/// their own cells do, and a cell that burns to char is as light as that.
+#[test]
+fn a_body_weighs_by_its_materials_through_cuts_and_paint() {
+    const LIGHT: f64 = 500.0;
+    const HEAVY: f64 = 1800.0;
+    const BURNT: f64 = 200.0;
+    let mut solver = world();
+    let input = DynamicsVoxelBodyInput::new(BODY, LIGHT);
+    let post = brick_and_wood(8, [4, 16, 4], at(0.0, 0.0, 0.0));
+    let weights = [weighs(BRICK, HEAVY), weighs(CHAR, BURNT)];
+    solver
+        .insert_weighed_voxel_body(input, &post, &weights)
+        .unwrap();
+    let mut bodies = VoxelBodies::default();
+    let id = bodies.insert(post);
+    let mut post = Edited { bodies, id };
+
+    let half = 128.0 * VOXEL_SIZE.powi(3);
+    let (mass, properties) = solver.voxel_body_mass(BODY).unwrap();
+    assert!((mass - half * (LIGHT + HEAVY)).abs() < 1e-9);
+    let [x, y, z] = properties.center_of_mass;
+    let middle = VOXEL_SIZE * (4.0 * HEAVY + 12.0 * LIGHT) / (HEAVY + LIGHT);
+    assert!(close(
+        [x, y, z],
+        [2.0 * VOXEL_SIZE, middle, 2.0 * VOXEL_SIZE],
+        1e-12
+    ));
+    assert!(y < 8.0 * VOXEL_SIZE, "in the brick");
+
+    // Asleep where it stands, it wakes for what makes it lighter and for no
+    // other paint.
+    step(&mut solver, 200);
+    let paint = |solver: &mut DynamicsSolver, post: &mut Edited, value| {
+        let top = post.body().solid().iter().filter(|cell| cell.y >= 12);
+        let plan = VoxelBodyPlan {
+            repainted: top.map(|cell| (cell, value)).collect(),
+            ..Default::default()
+        };
+        let edit = post.bodies.commit(post.id, &plan).unwrap();
+        solver.edit_voxel_body(BODY, &edit, &[]).unwrap();
+        solver.body(BODY).unwrap().sleeping
+    };
+    assert!(solver.body(BODY).unwrap().sleeping);
+    assert!(paint(&mut solver, &mut post, STONE), "as heavy as wood");
+    assert!(!paint(&mut solver, &mut post, CHAR));
+    let (mass, _) = solver.voxel_body_mass(BODY).unwrap();
+    assert!((mass - half * (HEAVY + 0.5 * LIGHT + 0.5 * BURNT)).abs() < 1e-9);
+
+    // Two rows of brick and two of wood go, and it is in two.
+    post.cut(&mut solver, |[_, y, _]| (6..10).contains(&y));
+    let rows = 16.0 * VOXEL_SIZE.powi(3);
+    let mut halves = [BODY, PIECE].map(|id| solver.voxel_body_mass(id).unwrap().0 / rows);
+    halves.sort_by(f64::total_cmp);
+    assert!((halves[0] - (2.0 * LIGHT + 4.0 * BURNT)).abs() < 1e-9);
+    assert!((halves[1] - 6.0 * HEAVY).abs() < 1e-9);
+}
+
+/// Water holds a body up by its cells and gravity pulls at what they weigh: a
+/// post with a foot of brick stands up in it, however it was laid there.
+#[test]
+fn a_post_with_a_heavy_foot_stands_up_in_the_water() {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let input = DynamicsVoxelBodyInput::new(BODY, 400.0);
+    let lies = VoxelBodyPose {
+        translation: WorldPos::new(0.0, 0.0, 0.0),
+        rotation: Rotation::from_rotation_z(1.4).to_array(),
+    };
+    let post = brick_and_wood(4, [4, 24, 4], lies);
+    solver
+        .insert_weighed_voxel_body(input, &post, &[weighs(BRICK, 2000.0)])
+        .unwrap();
+    solver.set_water(vec![WATER], [BODY]).unwrap();
+    step(&mut solver, 900);
+    let rotation = Rotation::from_array(solver.body(BODY).unwrap().rotation);
+    let up = rotation * Vector::Y;
+    assert!(up.y > 0.999, "{up}");
+    let under = solver.water_readout(BODY).unwrap().submerged_fraction;
+    let expected = (4.0 * 2.0 + 20.0 * 0.4) / 24.0;
+    assert!((under - expected).abs() < 0.01, "{under}");
+}
+
 /// Half as dense as water, a slab floats half under; with cells shot out of
 /// it, the wind has less to push on and the water less to hold.
 #[test]
@@ -794,16 +908,7 @@ fn water_and_wind_take_the_cells_that_are_left() {
     let mut solver = DynamicsSolver::new(GRAVITY);
     let input = DynamicsVoxelBodyInput::new(BODY, 500.0);
     let mut raft = Edited::insert(&mut solver, input, block([16, 4, 16], at(0.0, -0.2, 0.0)));
-    let water = DynamicsWaterPlane {
-        min: [-50.0; 2],
-        max: [50.0; 2],
-        surface: 0.0,
-        current: [0.0; 2],
-        density: 1000.0,
-        linear_drag: 2.0,
-        angular_drag: 2.0,
-    };
-    solver.set_water(vec![water], [BODY]).unwrap();
+    solver.set_water(vec![WATER], [BODY]).unwrap();
     step(&mut solver, 600);
     let level = |solver: &DynamicsSolver| solver.body(BODY).unwrap().translation[1];
     assert!((level(&solver) + 0.25).abs() < 0.01, "{}", level(&solver));

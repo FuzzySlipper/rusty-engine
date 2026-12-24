@@ -223,10 +223,19 @@ pub struct NativeVoxelBodyPoseRequest {
     pub transform: NativeTransform,
 }
 
+/// What the cells of a material slot weigh, in kilograms per cubic metre.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelBodyWeight {
+    pub material_slot: u32,
+    pub density: f32,
+}
+
 /// How a voxel body behaves in a Dynamics world. Its mass is that of its solid
-/// cells at `density`, in kilograms per cubic metre of cell, and its centre of
-/// mass is wherever they are; both follow every cut. Its pieces take all of
-/// this over but the velocities, which each has from how its cells were moving.
+/// cells, and its centre of mass is wherever they put it; both follow every cut.
+/// A cell weighs `density` kilograms per cubic metre unless its material has a
+/// weight of its own. Its pieces take all of this over but the velocities, which
+/// each has from how its cells were moving.
 ///
 /// `linear_velocity` is that of the centre of mass. While support holds the
 /// body it has no velocity. `continuous_collision` keeps a fast piece from
@@ -252,16 +261,22 @@ pub struct NativeVoxelBodyProperties {
 }
 
 /// Puts a body into a Dynamics world where it stands, colliding as the cells it
-/// has, or as the reconstructed surface it is drawn with. The pieces that come off it later are in that world from the start.
+/// has, or as the reconstructed surface it is drawn with. The pieces that come off
+/// it later are in that world from the start.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyBindRequest {
     pub body: NativeVoxelBodyReference,
     pub world: NativeDynamicsWorldHandle,
     pub properties: NativeVoxelBodyProperties,
+    /// What the body's materials weigh, for as long as it or a piece of it is in
+    /// the world: a cell painted with another material weighs what that does.
+    pub weights: *const NativeVoxelBodyWeight,
+    pub weights_len: usize,
 }
 
-/// Changes how a body in a Dynamics world behaves, and its velocities.
+/// Changes how a body in a Dynamics world behaves, and its velocities. Its
+/// materials keep the weights it was bound with.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyPropertiesRequest {

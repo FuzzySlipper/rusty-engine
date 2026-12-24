@@ -10,12 +10,11 @@
 //!
 //! # Mass
 //!
-//! A body has one density, in kilograms per cubic metre, and every solid cell
-//! is a solid cube of it. The solver keeps the count and the first and second
-//! moments of the cells as whole numbers, so an edit takes away exactly the
-//! cells that left, without reading the ones that stayed and without drift.
-//! The collider carries the whole mass; the rigid body adds none. A fixed body
-//! carries none until its support goes.
+//! Every solid cell is a solid cube of its material's density, or of the
+//! body's own where the material has none ([`crate::cell_mass`]). An edit takes
+//! away exactly the cells that left and weighs again those it repainted,
+//! without reading the ones that stayed. The collider carries the whole mass;
+//! the rigid body adds none. A fixed body carries none until its support goes.
 //!
 //! # Edits
 //!
@@ -27,7 +26,8 @@
 //! A body with a surface collides as that ([`crate::voxel_surface`]).
 
 use core_space::{LocalVoxelCoord, WorldPos};
-use parry3d_f64::math::{IVector, Matrix, Vector as LocalVector};
+use core_voxel::VoxelValue;
+use parry3d_f64::math::IVector;
 use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::Voxels;
 use rapier3d_f64::prelude::{
@@ -36,6 +36,7 @@ use rapier3d_f64::prelude::{
 };
 use svc_volume::{VacatedTo, VoxelBody, VoxelBodyEdit, VoxelBodyMotion, VoxelBodyPose};
 
+use crate::cell_mass::{CellMass, DynamicsVoxelWeight};
 use crate::dynamics::{
     admit_body, apply_sleep, collision_groups, contact_material, mask_locked_axes, rigid_builder,
     vector,
@@ -49,12 +50,13 @@ use crate::{
 };
 
 /// How a voxel body behaves in the solver. Its cells, pose and whether it is
-/// fixed are the [`VoxelBody`]'s own, and its mass is its cells' at `density`.
-/// Its pieces take all of this over, apart from the velocities.
+/// fixed are the [`VoxelBody`]'s own, and its mass is its cells'. Its pieces
+/// take all of this over, apart from the velocities.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DynamicsVoxelBodyInput {
     pub id: DynamicsBodyId,
-    /// Kilograms per cubic metre of solid cell.
+    /// Kilograms per cubic metre of a solid cell whose material has no
+    /// [`DynamicsVoxelWeight`].
     pub density: f64,
     /// Of the centre of mass. A fixed body has none.
     pub linear_velocity: [f64; 3],
@@ -165,7 +167,7 @@ pub(crate) struct SolverVoxelBody {
     /// What its pieces take over.
     input: DynamicsVoxelBodyInput,
     pub(crate) cell_size: f64,
-    moments: CellMoments,
+    mass: CellMass,
     motion: VoxelBodyMotion,
     /// Cells seen along each axis, counted when the wind first asks after an
     /// edit.
@@ -201,20 +203,18 @@ impl SolverVoxelBody {
     /// How many solid cells it has.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn count(&self) -> usize {
-        self.moments.count as usize
+        self.mass.count() as usize
     }
 
     pub(crate) fn volume(&self) -> f64 {
-        self.moments.count as f64 * self.cell_size.powi(3)
+        self.mass.count() as f64 * self.cell_size.powi(3)
     }
 
     /// None for a fixed body, which has no use for it.
     pub(crate) fn mass_properties(&self) -> MassProperties {
         match self.motion {
             VoxelBodyMotion::Fixed => MassProperties::default(),
-            VoxelBodyMotion::Moving => self
-                .moments
-                .mass_properties(self.input.density, self.cell_size),
+            VoxelBodyMotion::Moving => self.mass.properties(self.input.density, self.cell_size),
         }
     }
 
@@ -322,70 +322,6 @@ pub(crate) fn key(cell: LocalVoxelCoord) -> IVector {
     IVector::new(i64::from(cell.x), i64::from(cell.y), i64::from(cell.z))
 }
 
-/// The count and the first and second moments of a set of cells about the
-/// grid's origin, in half cells, so every centre is a whole number and the
-/// sums are exact.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct CellMoments {
-    count: i64,
-    first: [i64; 3],
-    /// xx, yy, zz, xy, yz, zx.
-    second: [i64; 6],
-}
-
-/// The axes of each entry of [`CellMoments::second`].
-const SECOND: [[usize; 2]; 6] = [[0, 0], [1, 1], [2, 2], [0, 1], [1, 2], [2, 0]];
-
-impl CellMoments {
-    fn add(&mut self, cell: LocalVoxelCoord) {
-        self.count(cell, 1);
-    }
-
-    fn remove(&mut self, cell: LocalVoxelCoord) {
-        self.count(cell, -1);
-    }
-
-    fn count(&mut self, cell: LocalVoxelCoord, sign: i64) {
-        let at = cell.to_array().map(|at| 2 * i64::from(at) + 1);
-        self.count += sign;
-        for (first, at) in self.first.iter_mut().zip(at) {
-            *first += sign * at;
-        }
-        for (second, [a, b]) in self.second.iter_mut().zip(SECOND) {
-            *second += sign * at[a] * at[b];
-        }
-    }
-
-    /// Mass, centre and inertia of the cells as solid cubes of `cell_size`
-    /// metres and `density`.
-    fn mass_properties(&self, density: f64, cell_size: f64) -> MassProperties {
-        if self.count == 0 {
-            return MassProperties::default();
-        }
-        let count = self.count as f64;
-        let half = 0.5 * cell_size;
-        let cell_mass = density * cell_size.powi(3);
-        let centre = self.first.map(|first| first as f64 / count * half);
-        // Moments about the centre, over the count: the whole numbers cancel
-        // before anything is rounded.
-        let spread = |entry: usize| {
-            let [a, b] = SECOND[entry];
-            let about = i128::from(self.count) * i128::from(self.second[entry])
-                - i128::from(self.first[a]) * i128::from(self.first[b]);
-            cell_mass * half * half * (about as f64 / count)
-        };
-        let [xx, yy, zz, xy, yz, zx] = std::array::from_fn(spread);
-        // A cube's own inertia about its centre.
-        let own = count * cell_mass * cell_size * cell_size / 6.0;
-        let inertia = Matrix::from_cols(
-            LocalVector::new(yy + zz + own, -xy, -zx),
-            LocalVector::new(-xy, zz + xx + own, -yz),
-            LocalVector::new(-zx, -yz, xx + yy + own),
-        );
-        MassProperties::with_inertia_matrix(vector(centre), count * cell_mass, inertia)
-    }
-}
-
 /// A body moving as one: where its velocity is measured, and its velocity.
 #[derive(Clone, Copy)]
 pub(crate) struct Moving {
@@ -457,8 +393,20 @@ impl DynamicsSolver {
     /// has no shape to insert and is refused.
     pub fn insert_voxel_body(
         &mut self,
+        input: DynamicsVoxelBodyInput,
+        body: &VoxelBody,
+    ) -> Result<DynamicsPerceived, DynamicsError> {
+        self.insert_weighed_voxel_body(input, body, &[])
+    }
+
+    /// [`insert_voxel_body`](Self::insert_voxel_body), with a density of their
+    /// own for the materials in `weights`: in this body and in all that comes
+    /// off it.
+    pub fn insert_weighed_voxel_body(
+        &mut self,
         mut input: DynamicsVoxelBodyInput,
         body: &VoxelBody,
+        weights: &[DynamicsVoxelWeight],
     ) -> Result<DynamicsPerceived, DynamicsError> {
         let (settings, perceived) = input.admit(body.pose())?;
         let cell_size = body.cell_size();
@@ -470,7 +418,8 @@ impl DynamicsSolver {
             &settings,
             cell_size,
             body.state().motion(),
-            body.solid().iter(),
+            CellMass::new(weights),
+            body.solid().iter().map(|cell| (cell, body.value(cell))),
         );
         Ok(perceived)
     }
@@ -481,19 +430,19 @@ impl DynamicsSolver {
         settings: &DynamicsBodyInput,
         cell_size: f64,
         motion: VoxelBodyMotion,
-        cells: impl Iterator<Item = LocalVoxelCoord>,
+        mut mass: CellMass,
+        cells: impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
     ) {
-        let mut moments = CellMoments::default();
         let keys: Vec<IVector> = cells
-            .map(|cell| {
-                moments.add(cell);
+            .map(|(cell, value)| {
+                mass.add(cell, value);
                 key(cell)
             })
             .collect();
         let voxels = SolverVoxelBody {
             input,
             cell_size,
-            moments,
+            mass,
             motion,
             silhouette: None,
             blocks: None,
@@ -580,8 +529,8 @@ impl DynamicsSolver {
     pub fn voxel_body_mass(&self, id: DynamicsBodyId) -> Option<(f64, DynamicsMassProperties)> {
         let voxels = self.voxels.get(&id)?;
         let mass = voxels
-            .moments
-            .mass_properties(voxels.input.density, voxels.cell_size);
+            .mass
+            .properties(voxels.input.density, voxels.cell_size);
         Some((
             mass.mass(),
             DynamicsMassProperties {
@@ -616,8 +565,9 @@ impl DynamicsSolver {
     ///
     /// The pieces are placed from where the solver has the parent, which is
     /// the record's `pose` when the body took it before the edit. Repainted
-    /// cells change nothing here. A body with no cell left is removed with
-    /// every joint and rope on it; returns those ropes' identities.
+    /// cells weigh what their new material does, which wakes the body if that
+    /// is another weight, and change nothing else. A body with no cell left is
+    /// removed with every joint and rope on it; returns those ropes' identities.
     pub fn edit_voxel_body(
         &mut self,
         id: DynamicsBodyId,
@@ -632,7 +582,11 @@ impl DynamicsSolver {
         else {
             return Err(DynamicsError::InvalidBody { body: id });
         };
-        if edit.vacated.is_empty() {
+        let mut reweighed = false;
+        for paint in &edit.repainted {
+            reweighed |= voxels.mass.repaint(paint.cell, paint.before, paint.after);
+        }
+        if edit.vacated.is_empty() && !reweighed {
             return Ok(Vec::new());
         }
 
@@ -643,22 +597,22 @@ impl DynamicsSolver {
 
         let mut pieces = vec![Vec::new(); children.len()];
         for vacated in &edit.vacated {
-            voxels.moments.remove(vacated.cell);
+            voxels.mass.remove(vacated.cell, vacated.before);
             if let VacatedTo::Child(child) = vacated.to {
                 let (at, offset) = (vacated.cell, edit.children[child as usize].offset);
-                pieces[child as usize].push(LocalVoxelCoord::new(
-                    at.x - offset.x,
-                    at.y - offset.y,
-                    at.z - offset.z,
-                ));
+                let cell = LocalVoxelCoord::new(at.x - offset.x, at.y - offset.y, at.z - offset.z);
+                pieces[child as usize].push((cell, vacated.value));
             }
         }
 
-        let ropes = if voxels.moments.count == 0 {
+        let nothing = voxels.mass.emptied();
+        let ropes = if voxels.mass.count() == 0 {
             self.remove_body(id)
         } else {
-            voxels.silhouette = None;
-            voxels.blocks = None;
+            if !edit.vacated.is_empty() {
+                voxels.silhouette = None;
+                voxels.blocks = None;
+            }
             voxels.motion = edit.after.map_or(voxels.motion, |after| after.motion());
             let body = &mut self.world.bodies[handle];
             let collider = &mut self.world.colliders[body.colliders()[0]];
@@ -685,15 +639,19 @@ impl DynamicsSolver {
                 mask_locked_axes(velocity.to_array(), input.locked_translation_axes),
                 true,
             );
+            if reweighed {
+                // It may stand no more as it stood.
+                self.world.wake_up(handle, true);
+            }
             Vec::new()
         };
 
         for ((piece, child), &id) in pieces.into_iter().zip(&edit.children).zip(children) {
-            let mut moments = CellMoments::default();
-            piece.iter().for_each(|&cell| moments.add(cell));
+            let mut mass = nothing.clone();
+            (piece.iter()).for_each(|&(cell, value)| mass.add(cell, value));
             let offset = child.offset.to_array().map(|at| f64::from(at) * cell_size);
             let at = Pose::from_parts(pose.transform_point(vector(offset)), pose.rotation);
-            let centre = moments.mass_properties(1.0, cell_size).local_com;
+            let centre = mass.properties(input.density, cell_size).local_com;
             let input = DynamicsVoxelBodyInput {
                 id,
                 linear_velocity: before.at(at.transform_point(centre)).to_array(),
@@ -710,6 +668,7 @@ impl DynamicsSolver {
                 &settings,
                 cell_size,
                 child.state.motion(),
+                nothing.clone(),
                 piece.into_iter(),
             );
         }
@@ -806,52 +765,6 @@ fn look_ahead(world: &mut PhysicsWorld, handle: RigidBodyHandle, input: &Dynamic
 mod tests {
     use super::*;
     use parry3d_f64::shape::AxisMask;
-
-    /// Moments kept through additions and removals give Parry's own answer for
-    /// the cells that are left, wherever they are in the grid.
-    #[test]
-    fn mass_follows_the_cells_that_are_left_exactly() {
-        let l = LocalVoxelCoord::new;
-        let mut moments = CellMoments::default();
-        let mut left = Vec::new();
-        for z in 40..49 {
-            for y in 0..13 {
-                for x in 90..101 {
-                    moments.add(l(x, y, z));
-                    if (x * 7 + y * 3 + z * 5) % 4 != 0 && x + y > 95 {
-                        left.push(l(x, y, z));
-                    }
-                }
-            }
-        }
-        for z in 40..49 {
-            for y in 0..13 {
-                for x in 90..101 {
-                    if !left.contains(&l(x, y, z)) {
-                        moments.remove(l(x, y, z));
-                    }
-                }
-            }
-        }
-        let mut fresh = CellMoments::default();
-        left.iter().for_each(|&cell| fresh.add(cell));
-        assert_eq!(moments, fresh);
-
-        let keys: Vec<_> = left.iter().map(|&cell| key(cell)).collect();
-        let expected =
-            MassProperties::from_voxels(700.0, &Voxels::new(Vector::splat(0.125), &keys));
-        let actual = moments.mass_properties(700.0, 0.125);
-        assert!((actual.mass() / expected.mass() - 1.0).abs() < 1e-12);
-        assert!((actual.local_com - expected.local_com).length() < 1e-9);
-        let (actual, expected) = (
-            actual.reconstruct_inertia_matrix(),
-            expected.reconstruct_inertia_matrix(),
-        );
-        for column in 0..3 {
-            let apart = (actual.col(column) - expected.col(column)).length();
-            assert!(apart < 1e-9 * expected.col(column).length(), "{apart}");
-        }
-    }
 
     /// The shape knows which faces of every cell are free, however it came to
     /// have these cells: contacts leave the covered ones out. Two shapes side

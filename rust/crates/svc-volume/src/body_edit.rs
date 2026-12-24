@@ -51,6 +51,8 @@ pub enum VacatedTo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VacatedCell {
     pub cell: LocalVoxelCoord,
+    /// The value it had before the edit.
+    pub before: VoxelValue,
     /// The value it left with, after any repaint in the same edit.
     pub value: VoxelValue,
     pub to: VacatedTo,
@@ -288,13 +290,19 @@ impl VoxelBodies {
             body.break_surface(vacated.iter().map(|vacated| vacated.cell), &breaks.rest);
         }
 
+        let order = |cell: LocalVoxelCoord| [cell.z, cell.y, cell.x];
+        vacated.sort_by_key(|vacated| order(vacated.cell));
         // Paint on a cell that then left went with it.
-        repainted.retain(|paint| body.solid().contains(paint.cell));
+        repainted.retain(|paint| {
+            let left = vacated.binary_search_by_key(&order(paint.cell), |left| order(left.cell));
+            if let Ok(left) = left {
+                vacated[left].before = paint.before;
+            }
+            left.is_err()
+        });
         if vacated.is_empty() && repainted.is_empty() {
             return None;
         }
-        let order = |cell: LocalVoxelCoord| [cell.z, cell.y, cell.x];
-        vacated.sort_by_key(|vacated| order(vacated.cell));
         repainted.sort_by_key(|paint| order(paint.cell));
         body.revisions.occupancy += u64::from(!vacated.is_empty());
         body.revisions.material += u64::from(!repainted.is_empty());
@@ -403,8 +411,12 @@ fn take(
 ) -> usize {
     let start = vacated.len();
     vacated.extend(cells.iter().filter_map(|&cell| {
-        body.vacate(cell)
-            .map(|value| VacatedCell { cell, value, to })
+        body.vacate(cell).map(|value| VacatedCell {
+            cell,
+            before: value,
+            value,
+            to,
+        })
     }));
     start
 }
@@ -606,6 +618,7 @@ mod tests {
         assert!(edit.repainted.is_empty(), "the painted cell left");
         assert_eq!(edit.vacated[2].to, VacatedTo::Rubble(1));
         assert_eq!(edit.vacated[2].value, paint);
+        assert_eq!(edit.vacated[2].before, VoxelValue::solid_raw(1));
         let fragment = &edit.rubble[1];
         assert_eq!(fragment.solid_count, 2);
         assert_eq!(fragment.center, WorldPos::new(1.5, 0.25, 0.25));

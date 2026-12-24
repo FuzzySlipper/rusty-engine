@@ -417,6 +417,8 @@ fn a_voxel_body_sounds_as_the_cells_that_are_touched() {
                     continuous_collision: false,
                     sleep: plain.sleep,
                 },
+                weights: std::ptr::null(),
+                weights_len: 0,
             };
             let mut result = NativeDynamicsBodyHandle::default();
             let code = (bodies.bind)(bodies.context, &request, &mut result, null_mut());

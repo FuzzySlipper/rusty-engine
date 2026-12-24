@@ -97,7 +97,7 @@ changed parts of the grid by 16-cell block. A batch that changes nothing returns
 
 `Bind` puts a body into a Dynamics world where it stands. It collides as the
 cells it has, so its holes let things through, and it weighs what its solid
-cells do at `VoxelBodyProperties.Density` (kilograms per cubic metre of cell).
+cells do.
 
 ```csharp
 DynamicsBody body = engine.VoxelBodies.Bind(new VoxelBodyBindRequest(pillar, world, density: 2000));
@@ -109,6 +109,24 @@ if (aimed.VoxelBody != default)
         Impulses = new[] { new VoxelBodyImpulse(aimed.Point, aim * 400) },
     });
 ```
+
+**What it weighs.** `VoxelBodyProperties.Density` is in kilograms per cubic metre
+of cell and counts for the cells of every material without a weight of its own.
+`Weights` gives those:
+
+```csharp
+DynamicsBody body = engine.VoxelBodies.Bind(new VoxelBodyBindRequest(wall, world, density: 500) with
+{
+    Weights = new VoxelBodyWeight[] { new(brick, 1_800), new(iron, 7_800), new(charred, 200) },
+});
+```
+
+A wall with a door in it then balances where its bricks are, and floats, tips and
+is pushed by that. A cell painted with another material, as when it chars, weighs
+what that does, which wakes the body. Its pieces weigh by the same table for as
+long as they are in the world, and `SetProperties` leaves it alone.
+`Dynamics.Read` has the mass and its centre. A product that names its materials in a
+[`MatterTable`](reacting-worlds.md) has the weights there, as `matters.Weights`.
 
 It is an ordinary `DynamicsBody` from there: `Dynamics.Read` and `ReadWorld` tell
 its motion and contacts, and joints, ropes, water and `MoveBodyKinematic` work on
@@ -432,7 +450,7 @@ air, a piece that is there twice for a frame. `VoxelUpkeep` has them in one call
 house = new VoxelUpkeep(engine, session, world)
 {
     Scene = scene, Drawn = debris, Place = place, Fire = fire, Blast = blast,   // each may be left out
-    Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(floor) }, SmallestBody = 12, Body = new(Density: 600) },
+    Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(floor) }, SmallestBody = 12, Weights = matters.Weights },
 };
 house.Keep(table);                                 // a body of the product's joins in
 
@@ -458,7 +476,8 @@ house.Edit(hole);
   `DynamicsBody` to push or to float, those that `Went`, and every voxel that is another now
   (`Edits`), for a product that keeps a copy. `Times` says what each part took.
 - **`Rules`** say what holds, from how many voxels a piece is a body, up to how many it
-  stays up as part of the building, and how it falls. With no ground named nothing falls.
+  stays up as part of the building, how it falls (`Body`) and what each material
+  weighs (`Weights`). With no ground named nothing falls.
   `Loosens` is the product's own rule instead, such as beams that carry only so far
   ([the burning house](../fixtures/csharp-fire/House.cs)).
 

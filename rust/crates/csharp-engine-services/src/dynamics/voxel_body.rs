@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use engine_spatial::{
     edited_voxel_body_surface, voxel_body_surface, DynamicsRayFilter, DynamicsVoxelBodyInput,
-    SurfaceMeshError, SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyEdit,
+    DynamicsVoxelWeight, SurfaceMeshError, SurfaceMeshOptions, VoxelBodies, VoxelBody,
+    VoxelBodyEdit,
 };
 
 use super::*;
@@ -45,7 +46,8 @@ fn not_meshed(error: SurfaceMeshError) -> CsharpEngineServicesError {
 
 impl RuntimeDynamicsBridge {
     /// Put a voxel body into a world where it stands, on the `surface` it is
-    /// drawn with if it has one. Returns its body handle.
+    /// drawn with if it has one, its materials as heavy as `weights` say. Returns
+    /// its body handle.
     pub(crate) fn bind_voxel_body(
         &mut self,
         world: u64,
@@ -53,6 +55,7 @@ impl RuntimeDynamicsBridge {
         body: &VoxelBody,
         surface: Option<&Arc<SurfaceMeshOptions>>,
         properties: &NativeVoxelBodyProperties,
+        weights: &[DynamicsVoxelWeight],
     ) -> Result<u64, CsharpEngineServicesError> {
         self.active_world(world)?;
         let blocks = surface.map(|surface| voxel_body_surface(body, surface));
@@ -61,7 +64,7 @@ impl RuntimeDynamicsBridge {
         let bound = self.active_world_mut(world)?;
         let perceived = bound
             .solver
-            .insert_voxel_body(voxel_body_input(handle, properties), body)
+            .insert_weighed_voxel_body(voxel_body_input(handle, properties), body, weights)
             .map_err(solver_error(CODE))?;
         if let Some(blocks) = blocks {
             let id = DynamicsBodyId(handle);

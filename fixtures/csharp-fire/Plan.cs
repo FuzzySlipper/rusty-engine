@@ -141,7 +141,7 @@ internal static class Plan
     public static readonly MatterTable Materials = new()
     {
         [(uint)Of.Timber] = Quick(Matters.Boards((uint)Of.Char)), [(uint)Of.Char] = Quick(Matters.Char),
-        [(uint)Of.Books] = Matters.Thatch with { Burns = Matters.Thatch.Burns with { Seconds = 60 }, Warms = Matters.Boards(0).Warms },
+        [(uint)Of.Books] = Matters.Thatch with { Burns = Matters.Thatch.Burns with { Seconds = 60 }, Warms = Matters.Boards(0).Warms, Weighs = 600 },
         [(uint)Of.Cloth] = Matters.Cloth, [(uint)Of.Iron] = Matters.Iron, [(uint)Of.Oil] = Matters.Oil,
     };
 

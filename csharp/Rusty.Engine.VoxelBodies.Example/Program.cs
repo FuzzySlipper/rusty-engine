@@ -18,6 +18,7 @@ host.Call(Loosening.Carve);
 host.Call(Keeping.BurnAndBlast);
 host.Call(Keeping.ByHand);
 host.Call(Keeping.ByItsOwnRule);
+host.Call(Keeping.ByWeight);
 host.Call(Saving.Run);
 host.Call(Splintering.Run);
 host.Call(Firelight.Run);

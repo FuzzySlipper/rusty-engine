@@ -27,9 +27,9 @@ use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, World
 use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use csharp_engine_abi::*;
 use engine_spatial::{
-    EdgeCrossing, SurfaceMeshOptions, VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch,
-    VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState, VoxelBrush,
-    VoxelBrushShape, VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
+    DynamicsVoxelWeight, EdgeCrossing, SurfaceMeshOptions, VacatedTo, VoxelBodies, VoxelBody,
+    VoxelBodyBatch, VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState,
+    VoxelBrush, VoxelBrushShape, VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
 };
 
 use crate::{
@@ -297,6 +297,7 @@ impl RuntimeVoxelBodiesBridge {
     fn bind(
         &mut self,
         request: &NativeVoxelBodyBindRequest,
+        weights: &[NativeVoxelBodyWeight],
     ) -> Result<NativeDynamicsBodyHandle, CsharpEngineServicesError> {
         let id = self.living(request.body)?;
         if self.follow(id).is_some() {
@@ -308,12 +309,21 @@ impl RuntimeVoxelBodiesBridge {
             return Err(refused("the host has no Dynamics"));
         };
         let surface = self.surfaces.get(&id);
+        let weights = (weights.iter())
+            .map(|row| {
+                Ok(DynamicsVoxelWeight {
+                    material: VoxelMaterialId::new(slot(row.material_slot)?),
+                    density: f64::from(row.density),
+                })
+            })
+            .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?;
         let handle = dynamics.bind_voxel_body(
             request.world.value,
             id,
             body,
             surface,
             &request.properties,
+            &weights,
         )?;
         self.bound.insert(id, handle);
         Ok(NativeDynamicsBodyHandle { value: handle })
@@ -960,7 +970,12 @@ unsafe extern "C" fn bind(
         context,
         result,
         error,
-        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.bind(&*request),
+        |bridge: &mut RuntimeVoxelBodiesBridge| {
+            let request = &*request;
+            let weights =
+                borrowed_slice(request.weights, request.weights_len, "voxel body weights")?;
+            bridge.bind(request, weights)
+        },
     )
 }
 

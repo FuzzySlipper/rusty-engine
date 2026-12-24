@@ -26,8 +26,14 @@ public sealed record VoxelUpkeepRules
     /// <summary>What comes loose in pieces of fewer voxels than this is gone, from the session and from bodies alike.</summary>
     public uint SmallestBody { get; init; } = 10;
 
-    /// <summary>How what falls weighs, slides and bounces.</summary>
+    /// <summary>How what falls slides and bounces, and what it weighs where its material has none of <see cref="Weights"/>.</summary>
     public VoxelBodyProperties Body { get; init; } = new(Density: 500);
+
+    /// <summary>
+    /// What each material weighs, so that a wall falls harder than its door and a beam with bricks on it tips to them.
+    /// <see cref="MatterTable.Weights"/> has them.
+    /// </summary>
+    public ReadOnlyMemory<VoxelBodyWeight> Weights { get; init; }
 
     /// <summary>
     /// The product's own say in what comes loose, for a beam that carries only so far or a wall that leans: given the edits
@@ -203,11 +209,11 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
 
     /// <summary>
     /// Keeps a body of the product's with the others: a table, a cart, a tree that was felled. It is drawn, falls by
-    /// <see cref="VoxelUpkeepRules.Body"/> and breaks. With <paramref name="burns"/> it is in the fire too, if there is one,
+    /// <see cref="VoxelUpkeepRules.Body"/> and <see cref="VoxelUpkeepRules.Weights"/>, and breaks. With <paramref name="burns"/> it is in the fire too, if there is one,
     /// which takes bodies whose cells are as large as the session's voxels.
     /// </summary>
     public LooseVoxelBody Keep(VoxelBody body, bool burns = true) =>
-        Keep(body, engine.VoxelBodies.Bind(new(body, world, Rules.Body)), burns);
+        Keep(body, Bind(body), burns);
 
     /// <summary>As <see cref="Keep(VoxelBody, bool)"/>, for a body that is in the Dynamics world already.</summary>
     public LooseVoxelBody Keep(VoxelBody body, DynamicsBody moving, bool burns = true)
@@ -250,13 +256,16 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
             // It burns, is drawn and moves as its parent does, except that nothing holds it up any more.
             VoxelBody body = engine.VoxelBodies.Take(piece.Body);
             DynamicsBody moving = piece.DynamicsBody.Value != 0 ? engine.VoxelBodies.TakeDynamicsBody(piece.Body)
-                : engine.VoxelBodies.Bind(new(body, world, Rules.Body));
+                : Bind(body);
             _came.Add(_loose[body] = new(body, moving));
         }
         if (edited.After.Present) return;
         _went.Add(edited.Body);
         if (_loose.Remove(edited.Body, out LooseVoxelBody? gone)) gone.Body.Dispose();
     }
+
+    private DynamicsBody Bind(VoxelBody body) =>
+        engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, world, Rules.Body) with { Weights = Rules.Weights });
 
     private LooseVoxelBody Add(VoxelBody body, DynamicsBody moving)
     {
@@ -301,7 +310,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
             Widen(done, left.Scene);
             Clear(piece);
             VoxelBody body = engine.VoxelBodies.Take(left.Body);
-            _came.Add(Add(body, engine.VoxelBodies.Bind(new(body, world, Rules.Body))));
+            _came.Add(Add(body, Bind(body)));
         }
         if (falls.Count > 0) done.Edits = _edits.ToArray();
         done.Times = new(default, loosen, edit, Lap(ref began), default);

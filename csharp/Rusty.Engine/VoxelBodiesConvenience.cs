@@ -128,8 +128,8 @@ public readonly partial record struct VoxelBodyReadout
 public readonly partial record struct VoxelBodyProperties
 {
     /// <summary>
-    /// A body at rest whose cells weigh <paramref name="Density"/> kilograms per cubic metre, that
-    /// nothing slows, that meets everything, and that no thin thing lets through when it is fast.
+    /// A body at rest whose cells weigh <paramref name="Density"/> kilograms per cubic metre if their
+    /// material has no <see cref="VoxelBodyWeight"/>, that nothing slows, that meets everything, and that no thin thing lets through when it is fast.
     /// </summary>
     public VoxelBodyProperties(float Density)
         : this(Density, Vector3.Zero, Vector3.Zero, default, 0, 0, 1, 0.5f, 0, uint.MaxValue, uint.MaxValue,
@@ -140,9 +140,17 @@ public readonly partial record struct VoxelBodyProperties
 
 public readonly partial record struct VoxelBodyBindRequest
 {
-    /// <summary>A body that weighs <paramref name="Density"/> kilograms per cubic metre of cell.</summary>
+    /// <summary>A body that weighs <paramref name="Density"/> kilograms per cubic metre of cell, whatever it is made of.</summary>
     public VoxelBodyBindRequest(VoxelBodyReference Body, DynamicsWorld World, float Density)
         : this(Body, World, new VoxelBodyProperties(Density))
+    {
+    }
+
+    /// <summary>
+    /// A body of one density throughout. Use <c>with</c> to give its materials their <see cref="Weights"/>.
+    /// </summary>
+    public VoxelBodyBindRequest(VoxelBodyReference Body, DynamicsWorld World, VoxelBodyProperties Properties)
+        : this(Body, World, Properties, default)
     {
     }
 }

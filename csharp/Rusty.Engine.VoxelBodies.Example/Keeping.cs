@@ -121,6 +121,40 @@ internal static class Keeping
         Check.That(asked!.Count == 1 && falls.Came.Count == 1 && falls.Crumbs == 1 && falls.Edits.Length == 1 + 1 + end.Length, "as it said");
     }
 
+    /// <summary>What falls weighs what it is made of, before and after it breaks and burns.</summary>
+    public static void ByWeight(IEngineContext real)
+    {
+        const float StoneDensity = 2_300, WoodDensity = 500, CharDensity = 200, Cell = VoxelSize * VoxelSize * VoxelSize;
+        using Gate gate = new(real);
+        VoxelUpkeep kept = gate.Kept;
+        // Stone and char are as heavy as blasts take them for.
+        MatterTable matters = new() { [Stone] = Matters.Stone, [Wood] = Matters.Boards(Char) with { Weighs = WoodDensity }, [Char] = Matters.Char };
+        kept.Rules = kept.Rules with { Weights = matters.Weights };
+        // A beam that is stone on its left half.
+        kept.Edit([.. Within(new(new(-10, 12, 0), new(0, 14, 2))).Select(at => new VoxelEdit(VoxelEditKind.Set, at, Stone))]);
+        LooseVoxelBody beam = kept.Edit([.. Clear(new(new(-10, 11, 0), new(-8, 12, 2))), .. Clear(new(new(8, 11, 0), new(10, 12, 2)))]).Came.Single();
+        MassProperties mass = Mass(beam);
+        Check.That(MathF.Abs(mass.Mass / (40 * Cell * (StoneDensity + WoodDensity)) - 1) < 1e-5f, $"half stone and half wood: {mass.Mass}");
+        float middle = VoxelSize * (5 * StoneDensity + 15 * WoodDensity) / (StoneDensity + WoodDensity);
+        Check.That(MathF.Abs(mass.CenterOfMass.X - middle) < 1e-4f && middle < 10 * VoxelSize, $"it balances in the stone: {mass.CenterOfMass}");
+
+        // Its last voxels of wood char, and it breaks where the wood begins.
+        VoxelBodyReadout read = real.VoxelBodies.Read(beam.Body);
+        VoxelBodyCell[] ends = [.. Row(18, read.Size), .. Row(19, read.Size)];
+        real.VoxelBodies.Edit(new VoxelBodyEditRequest(beam.Body, ends.Select(cell => new VoxelBodyCellEdit(cell, Char, 0)).ToArray()));
+        LooseVoxelBody other = kept.Take(real.VoxelBodies.Edit(new VoxelBodyEditRequest(beam.Body,
+            Row(10, read.Size).Select(cell => new VoxelBodyCellEdit(cell, 0, 0)).ToArray()))).Single();
+        float[] halves = [.. new[] { beam, other }.Select(half => Mass(half).Mass / Cell).Order()];
+        Check.That(MathF.Abs(halves[0] - (28 * WoodDensity + 8 * CharDensity)) < 0.1f && MathF.Abs(halves[1] - 40 * StoneDensity) < 0.1f, $"each half weighs its own: {halves[0]}, {halves[1]}");
+        float before = Mass(other).Mass;
+        real.VoxelBodies.SetProperties(new(other.Body, new VoxelBodyProperties(Density: 1)));
+        Check.That(Mass(other).Mass == before, "and keeps that when its properties change");
+
+        MassProperties Mass(LooseVoxelBody of) => real.Dynamics.Read(new DynamicsReadRequest(of.Moving)).MassProperties;
+        static IEnumerable<VoxelBodyCell> Row(uint x, VoxelBodyCell size) =>
+            Enumerable.Range(0, (int)(size.Y * size.Z)).Select(at => new VoxelBodyCell(x, (uint)at % size.Y, (uint)at / size.Y));
+    }
+
     private static FireChange Burn(VoxelAddress at) => new(at, default, default, FireEvent.Burnt, 0, false, false);
 
     private static BlastBreak Break(VoxelAddress at) => new(BlastBreakKind.Voxel, Wood, at, 0, Vector3.Zero, VoxelSize, Vector3.UnitX);

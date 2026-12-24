@@ -16,7 +16,7 @@ internal sealed class CubeWorld : IDisposable
     public const float Size = 1f / PerMetre;
     public const int PerMetre = 16;
     public const float CornerShade = 0.42f;
-    private const float Gravity = -9.81f, Density = 1900, Reach = 120;
+    private const float Gravity = -9.81f, Reach = 120;
     private const int ChunksAtOnce = 128;
     /// <summary>A lump of more cubes than this counts as part of the building.</summary>
     private const int HeldFrom = 300_000;
@@ -57,7 +57,7 @@ internal sealed class CubeWorld : IDisposable
         kept = new(engine, session, world)
         {
             Scene = presentation, Drawn = loose,
-            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(foundation) }, SmallestBody = DustBelow, MostVoxels = HeldFrom, Body = new(Density) },
+            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(foundation) }, SmallestBody = DustBelow, MostVoxels = HeldFrom, Weights = Palette.Weights },
         };
         LoadMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
@@ -116,7 +116,7 @@ internal sealed class CubeWorld : IDisposable
             return;
         }
         engine.VoxelBodies.Show(new(loose, body));
-        engine.VoxelBodies.Bind(new(body, world, Density));
+        Bind(body);
         still.Add(body);
     }
 
@@ -155,7 +155,7 @@ internal sealed class CubeWorld : IDisposable
         {
             VoxelBody tree = Grove.Fell(struck.Tree, out VoxelBody ground);
             grounds[((VoxelBodyReference)ground).Value] = ground;
-            engine.VoxelBodies.Bind(new(ground, world, Density));
+            Bind(ground);
             kept.Keep(tree);
             hit = engine.Dynamics.CastRay(new(world, eye, forward, Reach));
             strikesPiece = Strikes(hit);
@@ -233,11 +233,13 @@ internal sealed class CubeWorld : IDisposable
         return new((int)cut.DestroyedCount, cut.Pieces.Length, cut.Rubble.Length, 0, 0);
     }
 
+    private void Bind(VoxelBody body) =>
+        engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, world, Look.Stone) with { Weights = Palette.Weights });
+
     private void Shove(LooseVoxelBody piece, Vector3 from, Vector3 forward)
     {
-        VoxelBodyReadout read = engine.VoxelBodies.Read(piece.Body);
-        if (!read.State.Moving) return;
-        float mass = (float)(read.State.SolidCount * Math.Pow(read.CellSize, 3) * Density);
+        if (!engine.VoxelBodies.Read(piece.Body).State.Moving) return;
+        float mass = engine.Dynamics.Read(new DynamicsReadRequest(piece.Moving)).MassProperties.Mass;
         engine.Dynamics.ApplyPointImpulse(new(piece.Moving, from, forward * (mass * Push / (1 + mass / 150))));
     }
 }

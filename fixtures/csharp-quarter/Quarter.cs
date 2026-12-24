@@ -13,7 +13,7 @@ internal sealed class Quarter : IDisposable
 {
     private const uint FogRegion = 1, FewestToFall = 10, MostToFall = 60_000;
     private const int ChunksAtOnce = 128;
-    private const float FallDensity = 550, Reach = 80, Shade = 0.7f;
+    private const float Reach = 80, Shade = 0.7f;
     private const ulong FirstDoor = 1, GateSolid = 50;
     private const ulong WestWater = 1, EastWater = 2;
     /// <summary>Loose things fly this many times as far as they would: as one is used to from films.</summary>
@@ -65,7 +65,7 @@ internal sealed class Quarter : IDisposable
         kept = new(engine, Session, World)
         {
             Scene = scene, Drawn = debris, Place = Place, Fire = Fire, Blast = Blast,
-            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Plan.Foundation) }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Body = new(FallDensity) },
+            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Plan.Foundation) }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Weights = Materials.Table.Weights },
         };
     }
 
