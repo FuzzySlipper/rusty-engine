@@ -2,8 +2,9 @@ name: pair
 
 # Build, exercise and publish the matched C# SDK/runtime pair for each main
 # revision that changes what the pair contains. The SDK package comes first, the
-# same one for every target. Then side by side: linux-x64 on GitHub's runner,
-# win-x64 with DLSS on den-win11's self-hosted runner, and the web pack, one for
+# same one for every target. Then side by side: linux-x64, on the machine that
+# the repository variable LINUX_PAIR_RUNNER names or else on GitHub's, win-x64
+# with DLSS on den-win11's self-hosted runner, and the web pack, one for
 # every platform, whose page is tried once the Linux pair is there. The `pair`
 # job publishes them all at once, or nothing when any build or the checks of the
 # web workspace or the desktop window's UI fail. The consumer checks and the
@@ -11,7 +12,7 @@ name: pair
 # Documentation-only changes do not produce a pair.
 #
 # The repository is public: only a push to main and a manual dispatch (which
-# needs write access) reach the self-hosted runner, never a pull request. A
+# needs write access) reach a self-hosted runner, never a pull request. A
 # dispatch from another branch builds both targets and publishes nothing.
 on:
   push:
@@ -50,13 +51,14 @@ concurrency:
   group: csharp-pair-publish
   cancel-in-progress: false
 
+# Only the job that publishes may write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # The SDK package, which the Linux and Windows pairs both carry.
   sdk-feed:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_PAIR_RUNNER || '"ubuntu-26.04"') }}
     env:
       GH_TOKEN: ${{ github.token }}
     outputs:
@@ -74,6 +76,20 @@ jobs:
             echo "csharp-sdk-v$version is already published"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # A machine of ours keeps its builds in CARGO_TARGET_DIR, on a volume of a
+      # fixed size. They go when room runs low, and no build starts without room
+      # for a cold one.
+      - name: Keep room for the Linux builds
+        if: steps.published.outputs.skip != 'true' && runner.environment == 'self-hosted'
+        run: |
+          room() { df --output=avail -BG "$HOME" | tail -n 1 | tr -dc 0-9; }
+          if (($(room) < 12)); then
+            echo "$(room) GB free; removing the warm builds"
+            rm -rf -- "$CARGO_TARGET_DIR"
+          fi
+          echo "$(room) GB free"
+          (($(room) >= 12))
 
       - name: Read the Rust toolchain version
         id: rust
@@ -142,7 +158,7 @@ jobs:
     # Named, because its glibc is the oldest a pair and a released game run on
     # ("What a machine needs" in docs/csharp-distribution.md): `ubuntu-latest`
     # moves when GitHub does.
-    runs-on: ubuntu-26.04
+    runs-on: ${{ fromJSON(vars.LINUX_PAIR_RUNNER || '"ubuntu-26.04"') }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -178,24 +194,29 @@ jobs:
           node-version: 24
 
       - name: Restore Rust build cache
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: engine-pair
           workspaces: . -> target
 
       - name: Install the Rust compiler cache
+        if: runner.environment == 'github-hosted'
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
 
       - name: Cache unchanged Rust compilation across checkouts
+        if: runner.environment == 'github-hosted'
         run: |
           echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
           echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
           echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+          echo "CEF_PATH=$RUNNER_TEMP/cef" >> "$GITHUB_ENV"
 
       # The desktop pack builds Servo, whose release target is several GB.
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           # A measured release target, CEF and staged desktop pack occupy
           # about 22 GiB. Leave 30 GiB of headroom after cache restoration for compilation,
@@ -207,6 +228,7 @@ jobs:
           df -h /
 
       - name: Install pair build dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang libclang-dev jq unzip ripgrep libasound2-dev libudev-dev libfontconfig-dev mesa-vulkan-drivers libvulkan1 cmake ninja-build
@@ -229,17 +251,17 @@ jobs:
       # beside it.
       - name: Read the CEF version
         id: cef
+        if: runner.environment == 'github-hosted'
         run: echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Chromium distribution
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/cef
           key: cef-${{ runner.os }}-${{ steps.cef.outputs.version }}
 
       - name: Build the desktop runtime pack
-        env:
-          CEF_PATH: ${{ runner.temp }}/cef
         run: |
           ./scripts/build-desktop-runtime-pack-archive.sh --pair "$RUNNER_TEMP"/pair/*.tar.gz --symbols "$RUNNER_TEMP/debug" --output "$RUNNER_TEMP/desktop"
           pair_abi=$(jq -cS .runtime.abi "$RUNNER_TEMP/pair/pair-manifest.json")
@@ -279,7 +301,7 @@ jobs:
   verify-desktop:
     needs: sdk-feed
     if: needs.sdk-feed.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LINUX_PAIR_RUNNER || '"ubuntu-26.04"') }}
     steps:
       - name: Check out Rusty Engine
         uses: actions/checkout@v4
@@ -295,24 +317,29 @@ jobs:
           components: clippy
 
       - name: Restore Rust build cache
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: engine-desktop-checks
           workspaces: . -> target
 
       - name: Install the Rust compiler cache
+        if: runner.environment == 'github-hosted'
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
 
       - name: Cache unchanged Rust compilation across checkouts
+        if: runner.environment == 'github-hosted'
         run: |
           echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
           echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
           echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+          echo "CEF_PATH=$RUNNER_TEMP/cef" >> "$GITHUB_ENV"
 
       # Servo's release target is several GB.
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           available_kib=$(df --output=avail -k / | tail -n 1)
           if ((available_kib < 30 * 1024 * 1024)); then
@@ -321,6 +348,7 @@ jobs:
           df -h /
 
       - name: Install pair build dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang libclang-dev jq unzip ripgrep libasound2-dev libudev-dev libfontconfig-dev mesa-vulkan-drivers libvulkan1 cmake ninja-build
@@ -328,17 +356,17 @@ jobs:
       # Outside target/, as in pair-linux.
       - name: Read the CEF version
         id: cef
+        if: runner.environment == 'github-hosted'
         run: echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Chromium distribution
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/cef
           key: cef-${{ runner.os }}-${{ steps.cef.outputs.version }}
 
       - name: Verify
-        env:
-          CEF_PATH: ${{ runner.temp }}/cef
         run: ./scripts/verify-desktop.sh
 
   # The web workspace's lockfile, lints and tests (scripts/verify-web.sh).

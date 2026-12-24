@@ -2,7 +2,8 @@
 """Refuse a workflow that runs a self-hosted job for pull requests.
 
 The repository is public: a pull request, from a fork too, must never reach
-den-win11, the self-hosted runner that builds the pair's Windows archives.
+den-win11 or gpu-lab, the self-hosted runners that build the pair. A repository
+variable can name one, so such a workflow may not take its machine from one.
 """
 
 import sys
@@ -21,7 +22,8 @@ for path in sorted(WORKFLOWS.glob("*.y*ml")):
     if not any(event.startswith("pull_request") for event in events):
         continue
     for name, job in workflow["jobs"].items():
-        if "self-hosted" in str(job.get("runs-on", "")):
+        machine = str(job.get("runs-on", ""))
+        if "self-hosted" in machine or "vars." in machine:
             refused.append(f"{path.name}: {name}")
 
 if refused:

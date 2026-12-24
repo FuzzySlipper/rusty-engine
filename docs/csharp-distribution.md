@@ -301,8 +301,19 @@ pair archive that is published. The desktop archive uses xz's fast preset 1;
 its format and installation path are unchanged. Build logs time native compilation, browser
 bundling, staging, inventory generation and compression separately.
 
-Publication uses sccache for unchanged Rust library compilation across fresh
-checkouts; final binary and test-host linking still runs. The pinned cbindgen
+The repository variable `LINUX_PAIR_RUNNER` names the machine for the SDK
+package, `pair-linux` and `verify-desktop`. gpu-lab is a self-hosted runner for
+them that keeps its builds warm (`server-access`' `gpu-lab/engine-runner`). When
+it is off or busy, delete the variable, and the next release builds on GitHub's
+image; cancel a run that already waits for it:
+
+```bash
+gh variable set LINUX_PAIR_RUNNER --body '["self-hosted", "linux", "gpu-lab"]'
+gh variable delete LINUX_PAIR_RUNNER
+```
+
+On GitHub's image, sccache spares unchanged Rust library compilation across
+fresh checkouts; final binary and test-host linking still runs. The pinned cbindgen
 tool lives under `${XDG_CACHE_HOME:-$HOME/.cache}/rusty-engine/tools`, outside
 the disposable Cargo target directory, and CI caches it by version and platform.
 
