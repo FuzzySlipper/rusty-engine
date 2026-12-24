@@ -77,7 +77,11 @@ only for a change to what nothing else proves:
   `src/web/`, and `desktop.rs` in csharp-product-runtime;
 - the `web/` workspace, or code compiled only for the browser;
 - code compiled only on Windows;
-- CEF, Servo or DLSS, their versions included.
+- CEF, Servo or DLSS, their versions included;
+- `EngineTestHostChecks`, `SpatialResidencyChecks`, `CharacterMeshChecks`,
+  `RenderOutputChecks`, `PlaytestDebugChecks`, `JsonPersistenceChecks` or
+  `ToolHostRandomChecks` in `scripts/fixtures/`, which only the pair's consumer
+  runs, or code whose only C# test is in one of them.
 
 Every other change reaches `pair` on `main` after its own checks. When `pair`
 fails there, whoever broke it fixes it forward.
