@@ -411,16 +411,24 @@ impl Net {
         }
     }
 
-    /// Lets a cell be still, whose walls stay as they are bent.
-    pub fn rest(&mut self, voxels: &Voxels, slot: u32) {
+    /// Lets a cell be still, whose walls stay as they are bent. One that rests
+    /// `alone` is as pressed as the outside from now: gives the joules it had
+    /// more.
+    pub fn rest(&mut self, voxels: &Voxels, slot: u32, alone: bool) -> f64 {
         let air = &mut self.airs[slot as usize];
         air.awake = false;
         air.amounts[1..4].fill(0.0);
+        let had = air.amounts[4];
+        if alone {
+            air.amounts[4] = OUTSIDE.amounts()[4];
+        }
+        let more = (had - air.amounts[4]) * air.room;
         self.gas[slot as usize] = Gas::of(&air.amounts);
         for wall in std::mem::take(&mut air.walls) {
             self.strains.keep(voxels, wall);
         }
         self.stale = true;
+        more
     }
 
     /// Takes a cell of air out as its pocket is read again.

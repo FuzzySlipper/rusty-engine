@@ -828,14 +828,18 @@ impl Blast {
         }
         self.rested = now;
         let Self {
-            net, awake, voxels, ..
+            net,
+            awake,
+            voxels,
+            account,
+            ..
         } = self;
         awake.retain(|&slot| {
             let (air, gas) = (&net.airs[slot as usize], &net.gas[slot as usize]);
             let calm = now - air.stirred > CALMS && gas.over().abs() < RESTS[0];
             let rests = !stirs || calm && air.leans.is_empty();
             if rests {
-                net.rest(voxels, slot);
+                account.joules_left += net.rest(voxels, slot, stirs);
             }
             !rests
         });
