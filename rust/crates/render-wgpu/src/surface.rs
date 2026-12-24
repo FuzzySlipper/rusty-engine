@@ -25,6 +25,9 @@ pub struct WindowSurface {
     /// The present modes the surface supports, which say whether a request
     /// for no vsync is realized ([`WindowSurface::vsync_only`]).
     present_modes: Vec<wgpu::PresentMode>,
+    /// The last submissions of the two frames presented last, older first:
+    /// the next acquire waits for the older ([`WindowSurface::acquire`]).
+    presented: [Option<wgpu::SubmissionIndex>; 2],
 }
 
 /// A swapchain image acquired for one frame: acquire it, draw into it
@@ -127,6 +130,7 @@ impl WindowSurface {
             wanted: None,
             configured: false,
             present_modes: capabilities.present_modes,
+            presented: [None, None],
         })
     }
 
@@ -196,7 +200,21 @@ impl WindowSurface {
     /// Acquire the next swapchain image. Under vsync this waits until the
     /// display frees one, so take it before anything a frame shares with
     /// other threads.
+    ///
+    /// It first waits for the GPU to finish the frame before the last. The
+    /// frame about to be drawn takes its time and its input when this
+    /// returns, so with a GPU slower than the display each frame more that
+    /// may queue shows both a frame later, and the swapchain alone lets two
+    /// queue. One is enough to keep the GPU busy while the next is drawn
+    /// (#12329).
     pub fn acquire(&mut self, gpu: &Gpu) -> Result<SurfaceFrame, PresentSkip> {
+        if let Some(submission) = self.presented[0].take() {
+            // A lost device ends the wait; the acquire below reports it.
+            let _ = gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            });
+        }
         if let Some((samples, vsync)) = self.wanted.take() {
             self.config.present_mode = if vsync {
                 wgpu::PresentMode::AutoVsync
@@ -233,7 +251,10 @@ impl WindowSurface {
     }
 
     /// Present a frame drawn into `frame`.
-    pub fn present(&self, gpu: &Gpu, frame: SurfaceFrame) {
+    pub fn present(&mut self, gpu: &Gpu, frame: SurfaceFrame) {
+        // An empty submission's index stands for all of the frame's.
+        let submission = gpu.queue.submit([]);
+        self.presented = [self.presented[1].take(), Some(submission)];
         gpu.queue.present(frame.texture);
     }
 
