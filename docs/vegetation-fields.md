@@ -347,10 +347,10 @@ thinning; setting the layer again keeps them.
     up, and a branch that stands far out widens the card only from the sides
     that show it. Without `Depth` a card draws its depth, then is lit where it
     is nearest. With it a card draws once, and the GPU leaves out what lies
-    behind the trees drawn before it. On an RTX 3090 at 1080p, 125,000 cards of the forest demo's
-    trees seen from outside take 2.0 to 4.2 ms with `Near` alone, and the
-    same view from above 2.0 ms with `Standard` and `Far` against 4.2. Use
-    `Near` where the ground under the trees shows, and `Far` past it.
+    behind the trees drawn before it. On an RTX 3080 at 1080p, 125,000 cards of the forest demo's
+    trees seen from outside take 2.6 to 4.5 ms with `Near` alone, and the
+    same views 1.4 to 2.2 ms with `Standard` and `Far` past the first trees.
+    Use `Near` where the ground under the trees shows, and `Far` past it.
   - *Readout.* `engine.renderer`'s `gpu.impostors` reports the cards and
     their bytes, the bakes pending, the peak bytes, and how long the last one
     took to be ready; the `impostor-bake` pass is timed with the others.
