@@ -120,8 +120,6 @@ struct SeaSurface {
     roughness: f32,
     // The share of it that is foam.
     foam: f32,
-    // Still water over the bed, metres.
-    depth: f32,
 };
 
 fn ray_sea_surface(position: vec3<f32>, direction: vec3<f32>) -> SeaSurface {
@@ -135,6 +133,5 @@ fn ray_sea_surface(position: vec3<f32>, direction: vec3<f32>) -> SeaSurface {
         normal,
         sqrt(clamp(sqrt(rest.x), 0.012, 1.0)),
         rest.y,
-        rest.z,
     );
 }

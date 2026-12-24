@@ -140,7 +140,7 @@ fn mirrored_over_the_middle(pitch: f64) -> f32 {
 }
 
 /// Calm water under even light mirrors it by Fresnel and sends its own colour
-/// back with the rest; a shallow bed adds to that what the water leaves of it.
+/// back with the rest; what lies close below adds what the water leaves of it.
 #[test]
 fn calm_water_sends_back_what_fresnel_and_its_colour_say() {
     let (_turn, gpu) = ray_gpu();
@@ -165,12 +165,7 @@ fn calm_water_sends_back_what_fresnel_and_its_colour_say() {
         [bed[0], bed[1], bed[2], 1.0],
     ));
     harness.apply(vec![instance(3, None, "mesh/bed", Transform::IDENTITY)]);
-    // The sea is still 200 m deep where nobody says more of it: without a
-    // coast it holds that the bed is out of sight.
-    let coast = Coast::new([-100.0; 2], 100.0, [3; 2], vec![-2.0; 9], vec![0.0; 9]);
-    harness.apply(vec![environment(EnvironmentOp::SetOceanCoast {
-        coast: Some(Arc::new(coast)),
-    })]);
+    // No coast says the sea is shallow here, as none does over a hull.
     let shallow = middle(&mut harness, &camera([0.0, 6.0, 0.0], 0.0, -90.0));
     println!("shallow: {shallow:?}");
     for (channel, seen) in shallow.into_iter().enumerate() {

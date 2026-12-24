@@ -75,5 +75,5 @@ fn cs_rays(@builtin(global_invocation_id) id: vec3<u32>) {
         ocean_wash(flat, shore.depth, shore.open, shore.depth),
     );
     textureStore(made, id.xy, id.z, vec4<f32>(moved.y, normal.xz / normal.y, shore.sea));
-    textureStore(made, id.xy, id.z + SEA_LEVELS, vec4<f32>(variance, clamp(foam, 0.0, 1.0), min(shore.depth, 1e4), 0.0));
+    textureStore(made, id.xy, id.z + SEA_LEVELS, vec4<f32>(variance, clamp(foam, 0.0, 1.0), 0.0, 0.0));
 }

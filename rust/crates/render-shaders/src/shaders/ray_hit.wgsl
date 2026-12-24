@@ -176,8 +176,8 @@ fn resolve_part(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> Surface
     );
 }
 
-// Past this many metres of the clearest channel's extinction, there and back,
-// nothing of the bed comes out of the water.
+// Past this much of the clearest channel's extinction, there and back,
+// nothing of the bed or a hull comes out of the water.
 const BED_UNSEEN: f32 = 5.0;
 // Broken water between the threads of its lace, and the share of the light
 // they send back (`ocean_surface.wgsl` `foam_lace`, from far off).
@@ -217,14 +217,10 @@ fn resolve_hit(hit: RayHit, origin: vec3<f32>, direction: vec3<f32>) -> SurfaceH
         base = vec3<f32>((1.0 - foam) * (1.0 - mirrored));
         start = position;
         toward = refract(direction, sea.normal, 1.0 / 1.333);
-        met.hit = false;
         let absorption = ray_sea.absorption.rgb;
-        let least = min(absorption.r, min(absorption.g, absorption.b));
-        // There and back is at least twice its depth.
-        let unseen = BED_UNSEEN / max(least, 1e-3);
-        if 2.0 * sea.depth < unseen {
-            met = ray_closest_part(start, toward, unseen);
-        }
+        let least = max(min(absorption.r, min(absorption.g, absorption.b)), 1e-3);
+        // However deep the sea is: a hull may lie in it.
+        met = ray_closest_part(start, toward, BED_UNSEEN / (least * (1.0 - toward.y)));
         if !met.hit {
             surface.material.base_color += base * ray_sea.water.rgb;
             return surface;
