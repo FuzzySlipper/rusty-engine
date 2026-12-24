@@ -55,6 +55,7 @@ members = [
     "rust/crates/svc-collision",
     "rust/crates/svc-mesh",
     "rust/crates/svc-implicit",
+    "rust/crates/svc-ground-marks",
     "rust/crates/svc-heightfield",
     "rust/crates/svc-ocean",
     "rust/crates/svc-pathfinding",
@@ -115,6 +116,7 @@ svc-pathfinding = { path = "rust/crates/svc-pathfinding" }
 svc-rng = { path = "rust/crates/svc-rng" }
 svc-mesh = { path = "rust/crates/svc-mesh" }
 svc-implicit = { path = "rust/crates/svc-implicit" }
+svc-ground-marks = { path = "rust/crates/svc-ground-marks" }
 svc-heightfield = { path = "rust/crates/svc-heightfield" }
 svc-ocean = { path = "rust/crates/svc-ocean" }
 svc-spatial = { path = "rust/crates/svc-spatial" }
@@ -180,6 +182,10 @@ opt-level = 3
 
 # A sea is evaluated by inverse FFT, ten times slower without optimization.
 [profile.dev.package.svc-ocean]
+opt-level = 3
+
+# Every cell of a footprint passes through it, and tiles of them as they fill.
+[profile.dev.package.svc-ground-marks]
 opt-level = 3
 
 # Every sample of a heightfield tile passes through it.

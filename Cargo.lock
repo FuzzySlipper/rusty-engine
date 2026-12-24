@@ -1999,6 +1999,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-ground-marks",
  "svc-host",
  "svc-http",
  "svc-implicit",
@@ -8600,6 +8601,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-ground-marks",
  "svc-ocean",
 ]
 
@@ -8707,6 +8709,7 @@ dependencies = [
  "serde_json",
  "servo",
  "surfman",
+ "svc-ground-marks",
  "svc-heightfield",
  "svc-mesh",
  "svc-ocean",
@@ -11577,6 +11580,13 @@ dependencies = [
  "svc-spatial",
  "svc-volume",
  "voxel-bodies-fixture",
+]
+
+[[package]]
+name = "svc-ground-marks"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
