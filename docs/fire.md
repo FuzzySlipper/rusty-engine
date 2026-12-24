@@ -126,6 +126,11 @@ The demo at 1920 by 1080. The steps are a Ryzen AI Max+ 395's:
 | a front all round and the trees | 13,100 cells | 36 ms | 36 % | 9.0 ms | 9.8 ms |
 
 The frame's part is the demo's own look: its particles, lamps and fog, and the
-ground that is drawn again where it burnt. Give flames few bursts of many sprites,
-a patch of the fire each: every living burst costs the renderer's thread time at
-each step, and thousands of single sprites took a wide front to 20 frames a second.
+ground that is drawn again where it burnt. The table counts a frame that draws
+ground again, and most don't: that is 3.3 ms of the RTX 3080's last two rows.
+In a window of that size on a Ryzen 7 3700X and an RTX 3080 the field keeps 60 frames
+a second with 4,300 cells on fire.
+
+Give flames few bursts of many sprites, a patch of the fire each: every living
+burst costs the renderer's thread time at each step, and thousands of single
+sprites took a wide front to 20 frames a second.
