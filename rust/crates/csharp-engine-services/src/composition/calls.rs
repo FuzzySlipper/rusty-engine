@@ -266,6 +266,15 @@ impl EngineServiceSet {
                 volumes: self.renderer_settings.draws_volumes(),
                 volume_shaders: self.renderer_settings.shades_volumes(),
             })?;
+        // What touched in the call sounds where it did, as heard from the
+        // primary view.
+        let listener = primary.map(|(_, position)| position);
+        self.impacts.settle(
+            &mut self.dynamics,
+            &self.voxel_bodies,
+            &mut self.audio,
+            listener,
+        )?;
         self.ocean.settle();
         environment.extend(self.ocean.take_drawing(&self.appearance));
         environment.extend(self.voxel_place.take_drawing());

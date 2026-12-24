@@ -412,6 +412,14 @@ impl RuntimeAudioBridge {
                 },
             });
         }
+        if let Some(sounds) = state.projector.impacts() {
+            ops.push(PresentationOp::Audio {
+                meta: PresentationOpMeta::new(ops.len() as u32),
+                op: AudioProjectionOp::SetImpacts {
+                    sounds: Some(sounds.clone()),
+                },
+            });
+        }
         PresentationFrameDiff::from_ops(ops)
     }
 
@@ -654,7 +662,10 @@ impl RuntimeAudioBridge {
 
     /// Projects the operation and stages it; a refusal changes neither
     /// projector nor frame.
-    fn stage_op(&mut self, op: AudioProjectionOp) -> Result<(), CsharpEngineServicesError> {
+    pub(crate) fn stage_op(
+        &mut self,
+        op: AudioProjectionOp,
+    ) -> Result<(), CsharpEngineServicesError> {
         let sequence = self.frame.as_ref().map_or(0, |frame| frame.ops.len());
         let projected = self
             .state
@@ -1203,7 +1214,7 @@ fn wav_duration_seconds(bytes: &[u8]) -> Option<f64> {
         .filter(|duration| *duration > 0.0)
 }
 
-fn audio_bus(bus: NativeAudioBus) -> AudioBus {
+pub(crate) fn audio_bus(bus: NativeAudioBus) -> AudioBus {
     match bus {
         NativeAudioBus::Sfx => AudioBus::Sfx,
         NativeAudioBus::Ambient => AudioBus::Ambient,

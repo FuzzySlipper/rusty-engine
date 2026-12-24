@@ -89,6 +89,8 @@ pub struct SpaceReverb {
 pub enum AcousticKey {
     Voice(AudioHandle),
     OneShot(AudioSignalHandle),
+    /// A place where things touch ([`crate::ImpactPlace::id`]).
+    Impacts(u32),
 }
 
 /// A playing spatial sound with acoustics, where its emitter is now.

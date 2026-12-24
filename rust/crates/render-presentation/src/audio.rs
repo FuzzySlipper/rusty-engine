@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use render_model::RenderAssetKind;
 use serde::{Deserialize, Serialize};
+pub use svc_impact::{ImpactMaterial, Place as ImpactPlace};
 
 use crate::{
     verify_asset, PresentationAssetError, PresentationAssetLookup, PresentationOp,
@@ -189,6 +190,19 @@ pub enum AudioVoiceDesiredState {
     Paused,
 }
 
+/// How things that touch each other sound: what [`AudioProjectionOp::Impacts`]
+/// plays with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AudioImpactSounds {
+    /// What a place's sounds name by number.
+    pub materials: Vec<ImpactMaterial>,
+    pub bus: AudioBus,
+    pub volume: f32,
+    /// Silent at and beyond this distance from the listener.
+    pub max_distance: f32,
+}
+
 /// A lifecycle control for a retained audio voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +288,16 @@ pub enum AudioProjectionOp {
         bus: AudioBus,
         control: AudioBusControl,
     },
+    /// How touches sound from now on; `None` ends those that sound.
+    SetImpacts {
+        sounds: Option<AudioImpactSounds>,
+    },
+    /// What touched in the last `seconds`, already brought together into
+    /// places. Like a one-shot it is not retained.
+    Impacts {
+        seconds: f32,
+        places: Vec<ImpactPlace>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +340,7 @@ pub struct AudioProjectionReadout {
 pub struct AudioProjector {
     active: BTreeMap<AudioHandle, RetainedAudioVoice>,
     buses: BTreeMap<AudioBus, AudioBusState>,
+    impacts: Option<AudioImpactSounds>,
     referenced_clips: BTreeSet<String>,
     emitted_signals: u64,
     diagnostics: Vec<AudioProjectionDiagnostic>,
@@ -417,6 +442,11 @@ impl AudioProjector {
             muted: state.muted,
             clock: state.clock,
         }
+    }
+
+    /// How touches sound, once a product has said.
+    pub fn impacts(&self) -> Option<&AudioImpactSounds> {
+        self.impacts.as_ref()
     }
 
     pub fn readout(&self) -> AudioProjectionReadout {
@@ -602,6 +632,16 @@ impl AudioProjector {
                     AudioBusControl::SetClock { clock } => state.clock = *clock,
                 }
             }
+            AudioProjectionOp::SetImpacts { sounds } => {
+                let plays = |sounds: &AudioImpactSounds| {
+                    volume_plays(sounds.volume) && distance_plays(sounds.max_distance)
+                };
+                if !sounds.as_ref().is_none_or(plays) {
+                    return Err(AudioProjectionDiagnosticCode::InvalidDescriptor);
+                }
+                self.impacts.clone_from(sounds);
+            }
+            AudioProjectionOp::Impacts { .. } => {}
         }
         Ok(())
     }
@@ -729,7 +769,9 @@ fn operation_handle(op: &AudioProjectionOp) -> Option<AudioHandle> {
         | AudioProjectionOp::Update { handle, .. }
         | AudioProjectionOp::Destroy { handle }
         | AudioProjectionOp::VoiceControl { handle, .. } => Some(*handle),
-        AudioProjectionOp::BusControl { .. } => None,
+        AudioProjectionOp::BusControl { .. }
+        | AudioProjectionOp::SetImpacts { .. }
+        | AudioProjectionOp::Impacts { .. } => None,
     }
 }
 

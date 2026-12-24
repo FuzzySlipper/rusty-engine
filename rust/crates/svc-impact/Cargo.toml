@@ -1,0 +1,13 @@
+[package]
+name = "svc-impact"
+version.workspace = true
+edition.workspace = true
+
+# What things sound like when they hit, slide and come down: from a solver's
+# contacts to sound events, few enough to play, and the sounds themselves. It
+# knows no solver and no audio device.
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

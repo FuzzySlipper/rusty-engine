@@ -95,6 +95,10 @@ impl RuntimeVoxelBodiesBridge {
         live.map(|_| handle)
     }
 
+    pub(crate) fn body(&self, id: VoxelBodyId) -> Option<&VoxelBody> {
+        self.bodies.get(id)
+    }
+
     /// The bodies that stand still, where they stand, and whether each has a
     /// support cell to hold it there.
     pub(crate) fn still(&mut self) -> Vec<(VoxelBodyId, bool, &VoxelBody)> {

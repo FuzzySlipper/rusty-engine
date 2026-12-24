@@ -2,6 +2,7 @@ mod anchor;
 pub(crate) use anchor::native_anchor_observation;
 mod chain;
 mod compound;
+mod heard;
 mod ragdoll;
 mod severed;
 mod soft_body;
@@ -94,6 +95,11 @@ impl<T> Handles<T> {
         handle
     }
 
+    /// The last one given.
+    fn newest(&self) -> u64 {
+        self.next - 1
+    }
+
     /// Whether `handle` still names something; refuses one never given.
     fn lives(&self, handle: u64) -> Result<bool, CsharpEngineServicesError> {
         let live = self.live.contains_key(&handle);
@@ -151,6 +157,12 @@ struct DynamicsWorld {
     floating: Vec<u64>,
     /// The time of its waves, and the call that last set it by.
     water_clock: water::WaterClock,
+    /// The spatial session whose scene was last bound, or 0.
+    session: u64,
+    /// What touches, while the Impacts bridge listens.
+    heard: Option<heard::Heard>,
+    /// The bodies with a sound of their own, by the product's number for it.
+    sounds: BTreeMap<u64, u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -390,6 +402,9 @@ impl RuntimeDynamicsBridge {
                 places: Vec::new(),
                 floating: Vec::new(),
                 water_clock: Default::default(),
+                session: 0,
+                heard: None,
+                sounds: BTreeMap::new(),
             },
         );
         Ok(NativeDynamicsWorldHandle { value })
@@ -434,6 +449,7 @@ impl RuntimeDynamicsBridge {
         let scene = self.collision_source.scene(request.spatial_session)?;
         let world = self.active_world_mut(request.world.value)?;
         world.bind_scene(identity, &scene);
+        world.session = request.spatial_session.value;
         Ok(())
     }
 
@@ -461,6 +477,9 @@ impl RuntimeDynamicsBridge {
         let delta = <[f64; 3]>::try_from(delta.collect::<Vec<_>>()).expect("three axes");
         let world = self.active_world_mut(request.world.value)?;
         world.solver.translate(delta);
+        if let Some(heard) = &mut world.heard {
+            heard.moved = true;
+        }
         world.bind_scene(identity, &scene);
         Ok(())
     }
@@ -559,6 +578,7 @@ impl RuntimeDynamicsBridge {
         world.bodies.remove(&handle);
         world.voxel_bodies.remove(&handle);
         world.contacts.remove(&handle);
+        world.sounds.remove(&handle);
         released.push(handle);
         for handle in released {
             self.bodies.live.remove(&handle);
@@ -684,6 +704,7 @@ impl RuntimeDynamicsBridge {
         self.drive_soft_bodies_of(world_handle, seconds)?;
         self.throw_by_blasts(world_handle)?;
         let mut waves = self.waves(world_handle)?;
+        let newest = self.bodies.newest();
         let world = self.active_world_mut(world_handle)?;
         let receipt = world
             .solver
@@ -696,6 +717,7 @@ impl RuntimeDynamicsBridge {
             .map_err(solver_error("CSHARP_DYNAMICS_STEP"))?;
         let water_ahead = waves.map_or(0.0, |waves| world.water_clock.stepped(&waves, seconds));
         world.contacts = contacts_by_body(world.solver.contacts());
+        world.listen(seconds, newest);
         self.place_ragdolls_of(world_handle)?;
         self.place_severed_parts_of(world_handle)?;
         self.draw_soft_bodies_of(world_handle)?;
@@ -886,6 +908,8 @@ impl RuntimeDynamicsBridge {
                     },
                     impulse: native_vec3(vec3_f32(contact.impulse)),
                     impulse_magnitude: contact.impulse_magnitude as f32,
+                    point: native_vec3(vec3_f32(contact.point)),
+                    slip: native_vec3(vec3_f32(contact.slip)),
                 }),
         );
         Ok(NativeDynamicsWorldResult {
@@ -1734,7 +1758,7 @@ unsafe extern "C" fn read_tether(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::composition::ABI_OK;
 
@@ -1757,7 +1781,7 @@ mod tests {
         }
     }
 
-    pub(super) fn body_config(translation: NativeVec3) -> NativeDynamicsBodyConfig {
+    pub(crate) fn body_config(translation: NativeVec3) -> NativeDynamicsBodyConfig {
         NativeDynamicsBodyConfig {
             transform: transform(translation),
             half_extents: NativeVec3 {

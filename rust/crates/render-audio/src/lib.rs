@@ -13,6 +13,7 @@
 //! opens no output device and depends on no cpal, as a browser's build does:
 //! there [`OfflineBackend`] mixes each block as the page asks for it.
 
+mod impacts;
 mod offline;
 mod opus;
 mod player;
@@ -46,9 +47,9 @@ pub use render_presentation::{
 };
 use render_presentation::{
     AudioAcoustics, AudioBus, AudioBusControl, AudioClipRef, AudioClock, AudioEmitter, AudioHandle,
-    AudioProjectionDiagnostic, AudioProjectionDiagnosticCode, AudioProjectionOp, AudioSignalHandle,
-    AudioSourceDescriptor, AudioSourcePatch, AudioVoiceControl, AudioVoiceDesiredState,
-    PresentationOp,
+    AudioProjectionDiagnostic, AudioProjectionDiagnosticCode, AudioProjectionOp, AudioRolloff,
+    AudioSignalHandle, AudioSourceDescriptor, AudioSourcePatch, AudioVoiceControl,
+    AudioVoiceDesiredState, ImpactPlace, PresentationOp,
 };
 
 pub use kira::backend::mock::{MockBackend, MockBackendSettings};
@@ -81,6 +82,8 @@ const REVERB_DAMPING: f64 = 0.4;
 /// kira's reverb takes its input at a low fixed gain; a full send is lifted
 /// by this much so a closed space's reverb sits some 10 dB under the sound.
 const REVERB_SEND_DECIBELS: f32 = 9.0;
+/// A blow is heard far, and ever more quietly.
+const IMPACT_ROLLOFF: AudioRolloff = AudioRolloff::LinearDecibels;
 const BUSES: [AudioBus; 4] = [
     AudioBus::Sfx,
     AudioBus::Ambient,
@@ -101,6 +104,8 @@ pub struct AudioRealizationReadout {
     pub playing_voices: usize,
     pub one_shots: usize,
     pub decoded_clips: usize,
+    /// Places where things that touch sound.
+    pub impact_places: usize,
 }
 
 /// Clip data shared by every playback of one clip. WAV decodes once, as the
@@ -141,17 +146,75 @@ macro_rules! each_sound {
     };
 }
 
+/// The sub-track of its own a spatial sound plays on.
+struct Placed {
+    track: SpatialTrackHandle,
+    /// Its low-pass filter, open until solid closes it; a `Dry` sound has none.
+    filter: Option<FilterHandle>,
+    /// What the world's geometry does to it, as last set.
+    acoustics: Option<VoiceAcoustics>,
+    /// Acoustics were set at least once.
+    evaluated: bool,
+}
+
+impl Placed {
+    /// It is heard along a path until acoustics move it again.
+    fn heard_elsewhere(&self) -> bool {
+        self.acoustics
+            .is_some_and(|acoustics| acoustics.heard_at.is_some())
+    }
+
+    /// Applies what the world's geometry does to it; `None` is nothing.
+    /// `emitter` is where the emitter is, heard there when no path moves it.
+    fn set_acoustics(&mut self, acoustics: Option<VoiceAcoustics>, emitter: Option<[f32; 3]>) {
+        let tween = if self.evaluated {
+            ACOUSTIC_TWEEN
+        } else {
+            IMMEDIATE
+        };
+        self.evaluated = acoustics.is_some();
+        self.acoustics = acoustics;
+        let transmission = acoustics.map_or(1.0, |acoustics| acoustics.transmission);
+        self.track
+            .set_volume(amplitude_to_decibels(transmission), tween);
+        if let Some(position) = acoustics
+            .and_then(|acoustics| acoustics.heard_at)
+            .or(emitter)
+        {
+            self.track
+                .set_position(mint::Vector3::from(position), tween);
+        }
+        if let Some(filter) = self.filter.as_mut() {
+            match acoustics.and_then(|acoustics| acoustics.low_pass_hz) {
+                Some(cutoff) if cutoff < OPEN_CUTOFF_HZ => {
+                    filter.set_cutoff(f64::from(cutoff), tween);
+                    filter.set_mix(Mix::WET, tween);
+                }
+                _ => {
+                    filter.set_cutoff(f64::from(OPEN_CUTOFF_HZ), tween);
+                    filter.set_mix(Mix::DRY, tween);
+                }
+            }
+        }
+    }
+}
+
+/// What a spatial track is built with.
+struct TrackPlan {
+    bus: AudioBus,
+    position: [f32; 3],
+    max_distance: f32,
+    rolloff: AudioRolloff,
+    spatial_blend: f32,
+    dry: bool,
+    acoustics: Option<VoiceAcoustics>,
+}
+
 /// One realized playback. A spatial emitter plays into its own spatial
 /// sub-track, which persists until its sound finishes.
 struct Playback {
     sound: Sound,
-    spatial: Option<SpatialTrackHandle>,
-    /// The spatial track's low-pass filter, open until solid closes it.
-    filter: Option<FilterHandle>,
-    /// What the world's geometry does to it, as last set.
-    acoustics: Option<VoiceAcoustics>,
-    /// Acoustics were set at least once for this playback.
-    evaluated: bool,
+    spatial: Option<Placed>,
     duration: Option<f64>,
     /// The descriptor's own rate, before the world rate scales it.
     pitch: f64,
@@ -244,44 +307,15 @@ impl Playback {
             handle.set_panning(pan, IMMEDIATE);
             handle.set_loop_region(region);
         });
-        if let Some(track) = self.spatial.as_mut() {
-            track.set_spatialization_strength(descriptor.spatial_blend, IMMEDIATE);
+        if let Some(placed) = self.spatial.as_mut() {
+            placed
+                .track
+                .set_spatialization_strength(descriptor.spatial_blend, IMMEDIATE);
         }
     }
 
-    /// Applies what the world's geometry does to it; `None` is nothing.
-    /// `emitter` is where the emitter is, heard there when no path moves it.
-    fn set_acoustics(&mut self, acoustics: Option<VoiceAcoustics>, emitter: Option<[f32; 3]>) {
-        let tween = if self.evaluated {
-            ACOUSTIC_TWEEN
-        } else {
-            IMMEDIATE
-        };
-        self.evaluated = acoustics.is_some();
-        self.acoustics = acoustics;
-        let Some(track) = self.spatial.as_mut() else {
-            return;
-        };
-        let transmission = acoustics.map_or(1.0, |acoustics| acoustics.transmission);
-        track.set_volume(amplitude_to_decibels(transmission), tween);
-        if let Some(position) = acoustics
-            .and_then(|acoustics| acoustics.heard_at)
-            .or(emitter)
-        {
-            track.set_position(mint::Vector3::from(position), tween);
-        }
-        if let Some(filter) = self.filter.as_mut() {
-            match acoustics.and_then(|acoustics| acoustics.low_pass_hz) {
-                Some(cutoff) if cutoff < OPEN_CUTOFF_HZ => {
-                    filter.set_cutoff(f64::from(cutoff), tween);
-                    filter.set_mix(Mix::WET, tween);
-                }
-                _ => {
-                    filter.set_cutoff(f64::from(OPEN_CUTOFF_HZ), tween);
-                    filter.set_mix(Mix::DRY, tween);
-                }
-            }
-        }
+    fn acoustics(&self) -> Option<VoiceAcoustics> {
+        self.spatial.as_ref()?.acoustics
     }
 }
 
@@ -343,6 +377,8 @@ pub struct AudioRealizer<B: Backend = DefaultBackend> {
     /// One-shots of a replaced owner: still playing out after a reset, no
     /// longer reported, but stoppable at shutdown.
     released_one_shots: Vec<Playback>,
+    /// The places where things that touch sound.
+    impacts: impacts::Impacts,
     facts: Vec<RealizedAudioFact>,
     /// The playing video's own sound, outside the Engine buses.
     soundtrack: Option<StreamingSoundHandle<FromFileError>>,
@@ -439,6 +475,7 @@ impl<B: Backend> AudioRealizer<B> {
             voices: BTreeMap::new(),
             one_shots: Vec::new(),
             released_one_shots: Vec::new(),
+            impacts: impacts::Impacts::default(),
             facts: Vec::new(),
             soundtrack: None,
             soundtrack_clip: None,
@@ -474,7 +511,9 @@ impl<B: Backend> AudioRealizer<B> {
                     | AudioProjectionOp::Update { handle, .. }
                     | AudioProjectionOp::Destroy { handle }
                     | AudioProjectionOp::VoiceControl { handle, .. } => (Some(*handle), None),
-                    AudioProjectionOp::BusControl { .. } => (None, None),
+                    AudioProjectionOp::BusControl { .. }
+                    | AudioProjectionOp::SetImpacts { .. }
+                    | AudioProjectionOp::Impacts { .. } => (None, None),
                 };
                 self.facts.push(RealizedAudioFact::Diagnostic {
                     diagnostic: AudioProjectionDiagnostic {
@@ -504,6 +543,7 @@ impl<B: Backend> AudioRealizer<B> {
             .extend(self.one_shots.drain(..).map(|one_shot| one_shot.playback));
         self.released_one_shots
             .retain(|playback| !playback.finished());
+        self.impacts.set(None);
         self.facts.clear();
         let before = self.timing();
         for bus in BUSES {
@@ -623,6 +663,14 @@ impl<B: Backend> AudioRealizer<B> {
                 playback.advance_held(world_seconds, false);
             }
         }
+        // What touched before that time has sounded by now.
+        if BUSES
+            .iter()
+            .zip(moved)
+            .any(|(bus, moved)| moved && self.impacts.on(*bus))
+        {
+            self.impacts.stop();
+        }
         if !timing.soundtrack_held {
             return;
         }
@@ -738,11 +786,17 @@ impl<B: Backend> AudioRealizer<B> {
         {
             playback.follow_rate(clock_rate);
         }
+        if self.impacts.on(bus) {
+            self.impacts.retime(clock_rate);
+        }
     }
 
     fn hold_bus(&mut self, bus: AudioBus) {
         for playback in self.bus_playbacks(bus) {
             playback.pause();
+        }
+        if self.impacts.on(bus) {
+            self.impacts.pause(true);
         }
     }
 
@@ -792,6 +846,9 @@ impl<B: Backend> AudioRealizer<B> {
                 playback.resume();
             }
             self.released_one_shots.push(playback);
+        }
+        if self.impacts.on(bus) {
+            self.impacts.pause(false);
         }
     }
 
@@ -881,6 +938,7 @@ impl<B: Backend> AudioRealizer<B> {
     /// Notices sounds that ended on the device and follows entity-attached
     /// emitters. Call between Engine calls; then [`Self::take_facts`].
     pub fn refresh(&mut self, entities: &impl AudioEntityPositions) {
+        self.impacts.refresh();
         let facts = &mut self.facts;
         self.released_one_shots
             .retain(|playback| !playback.finished());
@@ -923,18 +981,15 @@ impl<B: Backend> AudioRealizer<B> {
                 }
                 continue;
             }
-            if playback
-                .acoustics
-                .is_some_and(|acoustics| acoustics.heard_at.is_some())
-            {
-                // Heard along its path until acoustics move it again.
-                continue;
-            }
-            if let (AudioEmitter::EntityAttached { entity, offset }, Some(track)) =
-                (&voice.descriptor.emitter, playback.spatial.as_mut())
-            {
+            let placed = playback.spatial.as_mut();
+            if let (AudioEmitter::EntityAttached { entity, offset }, Some(placed)) = (
+                &voice.descriptor.emitter,
+                placed.filter(|placed| !placed.heard_elsewhere()),
+            ) {
                 if let Some(base) = entities.entity_position(*entity) {
-                    track.set_position(mint::Vector3::from(add(base, *offset)), IMMEDIATE);
+                    placed
+                        .track
+                        .set_position(mint::Vector3::from(add(base, *offset)), IMMEDIATE);
                 }
             }
         }
@@ -959,22 +1014,34 @@ impl<B: Backend> AudioRealizer<B> {
                 &one_shot.playback,
             )
         });
+        let impacts = self.impacts.sounds().into_iter().flat_map(|sounds| {
+            self.impacts
+                .places
+                .iter()
+                .map(|(id, place)| AcousticSource {
+                    key: AcousticKey::Impacts(*id),
+                    position: place.at,
+                    max_distance: sounds.max_distance,
+                    rolloff: IMPACT_ROLLOFF,
+                    fresh: !place.placed.evaluated,
+                })
+        });
         voices
             .chain(one_shots)
             .filter(|(_, playback)| {
-                playback.spatial.is_some()
-                    && playback.descriptor.acoustics == AudioAcoustics::World
-                    && !playback.finished()
+                playback.descriptor.acoustics == AudioAcoustics::World && !playback.finished()
             })
             .filter_map(|(key, playback)| {
+                let placed = playback.spatial.as_ref()?;
                 Some(AcousticSource {
                     key,
                     position: emitter_position(&playback.descriptor.emitter, entities)?,
                     max_distance: playback.descriptor.max_distance,
                     rolloff: playback.descriptor.rolloff,
-                    fresh: !playback.evaluated,
+                    fresh: !placed.evaluated,
                 })
             })
+            .chain(impacts)
             .collect()
     }
 
@@ -986,23 +1053,29 @@ impl<B: Backend> AudioRealizer<B> {
         acoustics: Option<VoiceAcoustics>,
         entities: &impl AudioEntityPositions,
     ) {
-        if let Some(playback) = self.playback_mut(key) {
+        if let AcousticKey::Impacts(id) = key {
+            if let Some(place) = self.impacts.places.get_mut(&id) {
+                place.placed.set_acoustics(acoustics, Some(place.at));
+            }
+        } else if let Some(playback) = self.playback_mut(key) {
             let emitter = emitter_position(&playback.descriptor.emitter, entities);
-            playback.set_acoustics(acoustics, emitter);
+            if let Some(placed) = playback.spatial.as_mut() {
+                placed.set_acoustics(acoustics, emitter);
+            }
         }
     }
 
     /// What the world's geometry does to one playing sound, as last set.
     pub fn acoustics(&self, key: AcousticKey) -> Option<VoiceAcoustics> {
         match key {
-            AcousticKey::Voice(handle) => self.voices.get(&handle)?.playback.as_ref()?.acoustics,
-            AcousticKey::OneShot(signal) => {
-                self.one_shots
-                    .iter()
-                    .find(|one_shot| one_shot.signal_handle == signal)?
-                    .playback
-                    .acoustics
-            }
+            AcousticKey::Voice(handle) => self.voices.get(&handle)?.playback.as_ref()?.acoustics(),
+            AcousticKey::OneShot(signal) => self
+                .one_shots
+                .iter()
+                .find(|one_shot| one_shot.signal_handle == signal)?
+                .playback
+                .acoustics(),
+            AcousticKey::Impacts(id) => self.impacts.places.get(&id)?.placed.acoustics,
         }
     }
 
@@ -1019,9 +1092,14 @@ impl<B: Backend> AudioRealizer<B> {
                     .map(|one_shot| &mut one_shot.playback),
             );
         for playback in playbacks {
-            if playback.acoustics.is_some() || playback.evaluated {
-                let emitter = emitter_position(&playback.descriptor.emitter, entities);
-                playback.set_acoustics(None, emitter);
+            let emitter = emitter_position(&playback.descriptor.emitter, entities);
+            if let Some(placed) = playback.spatial.as_mut().filter(|placed| placed.evaluated) {
+                placed.set_acoustics(None, emitter);
+            }
+        }
+        for place in self.impacts.places.values_mut() {
+            if place.placed.evaluated {
+                place.placed.set_acoustics(None, Some(place.at));
             }
         }
         self.set_space_reverb(None);
@@ -1055,9 +1133,15 @@ impl<B: Backend> AudioRealizer<B> {
                 continue;
             }
             let reverb = reverbs[bus_index(playback.descriptor.bus)];
-            if let Some(track) = playback.spatial.as_mut() {
+            if let Some(placed) = playback.spatial.as_mut() {
                 // Only acoustic spatial tracks are built with this route.
-                let _ = track.set_send(reverb, send, ACOUSTIC_TWEEN);
+                let _ = placed.track.set_send(reverb, send, ACOUSTIC_TWEEN);
+            }
+        }
+        if let Some(bus) = self.impacts.sounds().map(|sounds| sounds.bus) {
+            for place in self.impacts.places.values_mut() {
+                let track = &mut place.placed.track;
+                let _ = track.set_send(reverbs[bus_index(bus)], send, ACOUSTIC_TWEEN);
             }
         }
     }
@@ -1082,6 +1166,7 @@ impl<B: Backend> AudioRealizer<B> {
                 .iter_mut()
                 .find(|one_shot| one_shot.signal_handle == signal)
                 .map(|one_shot| &mut one_shot.playback),
+            AcousticKey::Impacts(_) => None,
         }
     }
 
@@ -1108,6 +1193,7 @@ impl<B: Backend> AudioRealizer<B> {
                 .count(),
             one_shots: self.one_shots.len(),
             decoded_clips: self.clips.len(),
+            impact_places: self.impacts.places.len(),
         }
     }
 
@@ -1178,6 +1264,12 @@ impl<B: Backend> AudioRealizer<B> {
                 }
                 self.apply_bus_gain(*bus);
                 self.follow_timing(before, clips, entities);
+            }
+            AudioProjectionOp::SetImpacts { sounds } => self.impacts.set(sounds.as_ref()),
+            AudioProjectionOp::Impacts { seconds, places } => {
+                for place in places {
+                    self.play_place(place, *seconds)?;
+                }
             }
         }
         Ok(())
@@ -1261,7 +1353,7 @@ impl<B: Backend> AudioRealizer<B> {
         let acoustics = (previous.acoustics == voice.descriptor.acoustics
             && previous.max_distance == voice.descriptor.max_distance
             && patch.emitter.is_none())
-        .then_some(playback.acoustics)
+        .then_some(playback.acoustics())
         .flatten();
         playback.stop();
         voice.playback = None;
@@ -1327,10 +1419,7 @@ impl<B: Backend> AudioRealizer<B> {
                 0.0
             }
         };
-        let acoustics = voice
-            .playback
-            .as_ref()
-            .and_then(|playback| playback.acoustics);
+        let acoustics = voice.playback.as_ref().and_then(Playback::acoustics);
         let descriptor = voice.descriptor.clone();
         let playback = self.play(&descriptor, restart_at, clips, entities, acoustics)?;
         if let Some(voice) = self.voices.get_mut(&handle) {
@@ -1402,46 +1491,20 @@ impl<B: Backend> AudioRealizer<B> {
     ) -> Result<Playback, OpError> {
         let data = self.clip(&descriptor.clip, clips)?;
         let bus = bus_index(descriptor.bus);
-        let mut filter = None;
         let mut spatial = if is_spatial(descriptor) {
-            let emitter = emitter_position(&descriptor.emitter, entities).ok_or((
+            let position = emitter_position(&descriptor.emitter, entities).ok_or((
                 AudioProjectionDiagnosticCode::HostFailure,
                 "entity-attached audio source has no projected position".to_owned(),
             ))?;
-            let position = acoustics
-                .and_then(|acoustics| acoustics.heard_at)
-                .unwrap_or(emitter);
-            let mut builder = SpatialTrackBuilder::new()
-                .attenuation_function(None)
-                .with_effect(rolloff::DistanceRolloff::new(
-                    descriptor.max_distance,
-                    descriptor.rolloff,
-                ))
-                .spatialization_strength(descriptor.spatial_blend)
-                .persist_until_sounds_finish(true);
-            if descriptor.acoustics == AudioAcoustics::World {
-                let cutoff = acoustics
-                    .and_then(|acoustics| acoustics.low_pass_hz)
-                    .filter(|cutoff| *cutoff < OPEN_CUTOFF_HZ);
-                filter = Some(
-                    builder.add_effect(
-                        FilterBuilder::new()
-                            .cutoff(f64::from(cutoff.unwrap_or(OPEN_CUTOFF_HZ)))
-                            .mix(if cutoff.is_some() { Mix::WET } else { Mix::DRY }),
-                    ),
-                );
-                builder = builder
-                    .volume(amplitude_to_decibels(
-                        acoustics.map_or(1.0, |acoustics| acoustics.transmission),
-                    ))
-                    .with_send(self.reverbs[bus].0.id(), self.space_send());
-            }
-            let listener = self.listener.id();
-            Some(
-                self.buses[bus]
-                    .add_spatial_sub_track(listener, mint::Vector3::from(position), builder)
-                    .map_err(|error| host_failure(&error))?,
-            )
+            Some(self.place(TrackPlan {
+                bus: descriptor.bus,
+                position,
+                max_distance: descriptor.max_distance,
+                rolloff: descriptor.rolloff,
+                spatial_blend: descriptor.spatial_blend,
+                dry: descriptor.acoustics == AudioAcoustics::Dry,
+                acoustics,
+            })?)
         } else {
             None
         };
@@ -1462,7 +1525,7 @@ impl<B: Backend> AudioRealizer<B> {
                         .panning(pan),
                 );
                 let handle = match spatial.as_mut() {
-                    Some(track) => track.play(data),
+                    Some(placed) => placed.track.play(data),
                     None => self.buses[bus].play(data),
                 }
                 .map_err(|error| host_failure(&error))?;
@@ -1483,7 +1546,7 @@ impl<B: Backend> AudioRealizer<B> {
                     .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
                     .or(descriptor.clip.duration_seconds);
                 let handle = match spatial.as_mut() {
-                    Some(track) => track.play(data),
+                    Some(placed) => placed.track.play(data),
                     None => self.buses[bus].play(data),
                 }
                 .map_err(|error| host_failure(&error))?;
@@ -1493,9 +1556,6 @@ impl<B: Backend> AudioRealizer<B> {
         let mut playback = Playback {
             sound,
             spatial,
-            filter,
-            evaluated: acoustics.is_some(),
-            acoustics,
             duration,
             pitch,
             descriptor: descriptor.clone(),
@@ -1506,6 +1566,89 @@ impl<B: Backend> AudioRealizer<B> {
             playback.pause();
         }
         Ok(playback)
+    }
+
+    /// A track for one spatial sound.
+    fn place(&mut self, plan: TrackPlan) -> Result<Placed, OpError> {
+        let bus = bus_index(plan.bus);
+        let acoustics = plan.acoustics;
+        let position = acoustics
+            .and_then(|acoustics| acoustics.heard_at)
+            .unwrap_or(plan.position);
+        let mut builder = SpatialTrackBuilder::new()
+            .attenuation_function(None)
+            .with_effect(rolloff::DistanceRolloff::new(
+                plan.max_distance,
+                plan.rolloff,
+            ))
+            .spatialization_strength(plan.spatial_blend)
+            .persist_until_sounds_finish(true);
+        let mut filter = None;
+        if !plan.dry {
+            let cutoff = acoustics
+                .and_then(|acoustics| acoustics.low_pass_hz)
+                .filter(|cutoff| *cutoff < OPEN_CUTOFF_HZ);
+            filter = Some(
+                builder.add_effect(
+                    FilterBuilder::new()
+                        .cutoff(f64::from(cutoff.unwrap_or(OPEN_CUTOFF_HZ)))
+                        .mix(if cutoff.is_some() { Mix::WET } else { Mix::DRY }),
+                ),
+            );
+            builder = builder
+                .volume(amplitude_to_decibels(
+                    acoustics.map_or(1.0, |acoustics| acoustics.transmission),
+                ))
+                .with_send(self.reverbs[bus].0.id(), self.space_send());
+        }
+        let listener = self.listener.id();
+        let track = self.buses[bus]
+            .add_spatial_sub_track(listener, mint::Vector3::from(position), builder)
+            .map_err(|error| host_failure(&error))?;
+        Ok(Placed {
+            track,
+            filter,
+            evaluated: acoustics.is_some(),
+            acoustics,
+        })
+    }
+
+    /// Plays what a place did in a step, on a new track if it was silent.
+    fn play_place(&mut self, step: &ImpactPlace, seconds: f32) -> Result<(), OpError> {
+        let Some(sounds) = self.impacts.sounds() else {
+            return Ok(());
+        };
+        let (bus, volume, max_distance) = (sounds.bus, sounds.volume, sounds.max_distance);
+        if let Some(place) = self.impacts.places.get_mut(&step.id) {
+            if place.at != step.at {
+                place.at = step.at;
+                if !place.placed.heard_elsewhere() {
+                    let to = mint::Vector3::from(step.at);
+                    place.placed.track.set_position(to, ACOUSTIC_TWEEN);
+                }
+            }
+            place.play(step, seconds);
+            return Ok(());
+        }
+        let mut placed = self.place(TrackPlan {
+            bus,
+            position: step.at,
+            max_distance,
+            rolloff: IMPACT_ROLLOFF,
+            spatial_blend: 1.0,
+            dry: false,
+            acoustics: None,
+        })?;
+        let (rate, held) = (self.clock_rate(bus), self.holds(bus));
+        let sound = self.impacts.begin(step.id, volume, rate, held);
+        let mixing = placed
+            .track
+            .play(sound)
+            .map_err(|error| host_failure(&error))?;
+        let mut place = impacts::PlaceSound::new(placed, step.at, mixing);
+        place.play(step, seconds);
+        self.impacts.places.insert(step.id, place);
+        Ok(())
     }
 
     /// Puts a resuming sound at the moment world time carried it to. A static
@@ -1524,7 +1667,7 @@ impl<B: Backend> AudioRealizer<B> {
         if matches!(playback.sound, Sound::Streaming(_)) {
             let descriptor = playback.descriptor.clone();
             if let Ok(replacement) =
-                self.play(&descriptor, position, clips, entities, playback.acoustics)
+                self.play(&descriptor, position, clips, entities, playback.acoustics())
             {
                 playback.stop();
                 return replacement;

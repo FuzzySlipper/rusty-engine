@@ -2334,6 +2334,7 @@ pub struct NativeEngineApi {
     pub animation: NativeAnimationApi,
     pub characters: NativeCharactersApi,
     pub audio: NativeAudioApi,
+    pub impacts: NativeImpactsApi,
     pub video: NativeVideoApi,
     pub render_output: NativeRenderOutputApi,
     pub camera_view: NativeCameraViewApi,

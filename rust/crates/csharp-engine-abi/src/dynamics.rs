@@ -749,6 +749,10 @@ pub struct NativeDynamicsContact {
     pub second: NativeDynamicsBodyReference,
     pub impulse: NativeVec3,
     pub impulse_magnitude: f32,
+    /// Where they touch, in the world's frame.
+    pub point: NativeVec3,
+    /// How fast `first` slides over the other there, along the surface.
+    pub slip: NativeVec3,
 }
 
 #[repr(C)]

@@ -60,6 +60,7 @@ pub struct EngineServiceSet {
     content_source: crate::content_source::RuntimeContentSourceBridge,
     authored_content: RuntimeAuthoredContentBridge,
     audio: RuntimeAudioBridge,
+    impacts: crate::impacts::RuntimeImpactsBridge,
     video: RuntimeVideoBridge,
     render_output: crate::render_output::RuntimeRenderOutputBridge,
     camera_view: Box<RuntimeCameraViewBridge>,
@@ -219,6 +220,8 @@ impl EngineServiceSet {
         audio.bind_diagnostics_sink(diagnostics_sink.clone());
         audio.bind_content(&content);
         audio.set_collision_source(spatial.collision_source());
+        let mut impacts = crate::impacts::RuntimeImpactsBridge::new(spatial.collision_source());
+        impacts.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut video = RuntimeVideoBridge::new();
         video.bind_content(&content);
         let mut voxel_content = RuntimeVoxelContentBridge::new();
@@ -240,6 +243,7 @@ impl EngineServiceSet {
             content,
             authored_content,
             audio,
+            impacts,
             video,
             render_output: crate::render_output::RuntimeRenderOutputBridge::new(),
             camera_view,
@@ -306,6 +310,7 @@ impl EngineServiceSet {
             &mut self.content_source,
             &mut self.authored_content,
             &mut self.audio,
+            &mut self.impacts,
             &mut self.video,
             &mut self.render_output,
             &mut self.camera_view,

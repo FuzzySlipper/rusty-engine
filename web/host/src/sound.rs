@@ -13,7 +13,7 @@ use render_presentation::{
     AcousticKey, AcousticPlayer, AcousticSource, AudioAcoustics, AudioClipSource, AudioEmitter,
     AudioEntityPositions, AudioHandle, AudioPlayer, AudioProjectionOp, AudioRolloff,
     AudioSignalHandle, AudioSourceDescriptor, AudioVoiceControl, AudioVoiceDesiredState,
-    PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
+    ImpactPlace, PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
 };
 use rusty_web_wire::{self as wire, Sound};
 
@@ -122,6 +122,8 @@ pub struct SoundModule {
     /// sounding only as the module reports: a start that failed, a voice
     /// that ended.
     sounds: BTreeMap<AcousticKey, Told>,
+    /// How far things that touch are heard, while the module plays them.
+    impacts: Option<f32>,
 }
 
 /// What the module was told of one sound.
@@ -229,6 +231,46 @@ impl Told {
 }
 
 impl SoundModule {
+    /// Takes in where things touch in a step. A place the module has let go of
+    /// starts again there, as a new sound.
+    fn touch(&mut self, places: &[ImpactPlace]) {
+        let Some(max_distance) = self.impacts else {
+            return;
+        };
+        for place in places {
+            let key = AcousticKey::Impacts(place.id);
+            let emitter = AudioEmitter::World3d { position: place.at };
+            let mut link = link();
+            let sounding = |told: &&mut Told| told.sounding(&key, &link);
+            if let Some(told) = self.sounds.get_mut(&key).filter(sounding) {
+                told.emitter = emitter;
+                continue;
+            }
+            let told_in = link.next();
+            if let Some((_, keys)) = &mut link.sounding {
+                keys.remove(&key);
+            }
+            let told = Told {
+                emitter,
+                max_distance,
+                rolloff: AudioRolloff::LinearDecibels,
+                acoustics: AudioAcoustics::World,
+                fresh: true,
+                paused: false,
+                told_in,
+            };
+            self.sounds.insert(key, told);
+        }
+    }
+
+    /// Forgets the places the module has let go of, or `all` of them.
+    fn forget_places(&mut self, all: bool) {
+        let link = link();
+        self.sounds.retain(|key, told| {
+            !matches!(key, AcousticKey::Impacts(_)) || (!all && told.sounding(key, &link))
+        });
+    }
+
     /// Tells the module where `followed` entities are, if that changed. One
     /// that is gone is nowhere: what is attached to it must not start where
     /// it last was.
@@ -377,6 +419,15 @@ impl AudioPlayer for SoundModule {
                     end(Sounding::Voice(*handle));
                     continue;
                 }
+                AudioProjectionOp::SetImpacts { sounds } => {
+                    self.forget_places(true);
+                    self.impacts = sounds.as_ref().map(|sounds| sounds.max_distance);
+                    continue;
+                }
+                AudioProjectionOp::Impacts { places, .. } => {
+                    self.touch(places);
+                    continue;
+                }
                 AudioProjectionOp::Retire { signal_handle } => {
                     self.sounds.remove(&AcousticKey::OneShot(*signal_handle));
                     end(Sounding::OneShot(*signal_handle));
@@ -407,6 +458,7 @@ impl AudioPlayer for SoundModule {
     /// Follows the voices' entities, and those of the sounds the world's
     /// geometry acts on, whose acoustics hear them where they are now.
     fn refresh(&mut self, entities: &impl AudioEntityPositions) {
+        self.forget_places(false);
         let followed: BTreeSet<u64> = self
             .attached
             .values()
@@ -734,6 +786,67 @@ mod tests {
         carry();
         assert_eq!(heard(&mut module, told + 1, 2, 2), 0);
         assert_eq!(heard(&mut module, told + 2, 2, 2), 2, "the restored one");
+    }
+
+    /// Where things touch is heard through the geometry from the call that
+    /// says so until the module lets it go, and again when it is touched anew.
+    #[test]
+    fn a_place_where_things_touch_sounds_through_the_geometry() {
+        let _alone = ALONE.lock();
+        let mut module = SoundModule::default();
+        let touch = |module: &mut SoundModule, x: f32| {
+            let place = ImpactPlace {
+                id: 4,
+                at: [x, 0.0, 0.0],
+                hits: Vec::new(),
+                beds: Vec::new(),
+                slides: Vec::new(),
+                ground: 0.0,
+                crumbs: Vec::new(),
+            };
+            let op = PresentationOp::Audio {
+                meta: PresentationOpMeta::new(1),
+                op: AudioProjectionOp::Impacts {
+                    seconds: 1.0 / 60.0,
+                    places: vec![place],
+                },
+            };
+            module.apply(&[op], &|_: &str| None, &NoEntityPositions);
+        };
+        let sources = |module: &SoundModule| -> Vec<_> {
+            let sources = module.acoustic_sources(&NoEntityPositions);
+            sources
+                .iter()
+                .map(|source| (source.position[0], source.max_distance, source.fresh))
+                .collect()
+        };
+        let report = |sounding: &[AcousticKey]| {
+            let mut link = link();
+            let told = link.told;
+            link.take_played(wire::Played {
+                told,
+                sounding: Some(sounding.to_vec()),
+                facts: Vec::new(),
+            });
+        };
+        touch(&mut module, 1.0);
+        assert_eq!(sources(&module), [], "no sounds are set");
+        module.impacts = Some(50.0);
+        touch(&mut module, 1.0);
+        assert_eq!(sources(&module), [(1.0, 50.0, true)]);
+        let key = AcousticKey::Impacts(4);
+        module.set_acoustics(key, Some(MUFFLED), &NoEntityPositions);
+        carry();
+        report(&[key]);
+        touch(&mut module, 2.0);
+        assert_eq!(sources(&module), [(2.0, 50.0, false)]);
+        carry();
+        report(&[]);
+        assert_eq!(sources(&module), []);
+        touch(&mut module, 3.0);
+        assert_eq!(sources(&module), [(3.0, 50.0, true)]);
+        module.reset();
+        carry();
     }
 
     /// A video clip played again crosses without its bytes; another clip

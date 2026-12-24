@@ -4,10 +4,10 @@ use std::sync::{Arc, RwLock};
 use core_space::{ChunkCoord, WorldPos};
 use parry3d_f64::bounding_volume::BoundingVolume;
 use rapier3d_f64::prelude::{
-    ActiveHooks, ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
-    InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose, RigidBody,
-    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation, SharedShape,
-    Vector,
+    ActiveHooks, ColliderBuilder, ColliderHandle, ContactPair, Group, IntegrationParameters,
+    InteractionGroups, InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose,
+    RigidBody, RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation,
+    SharedShape, Vector,
 };
 
 use crate::ground::SmoothGround;
@@ -143,6 +143,16 @@ pub struct DynamicsContact {
     pub second: Option<DynamicsBodyId>,
     pub impulse: [f64; 3],
     pub impulse_magnitude: f64,
+    /// Where they touch: the middle of the touching points, each counted by its
+    /// share of the impulse.
+    pub point: [f64; 3],
+    /// How fast `first` slides over the other there after the step, along the
+    /// surface.
+    pub slip: [f64; 3],
+    /// How fast the middle of `first` goes along the surface beside that of the
+    /// other: about the length of `slip` for one that slides, and much more for
+    /// one that rolls.
+    pub pace: f64,
 }
 
 /// Counts from one [`DynamicsSolver::step`] call.
@@ -323,6 +333,57 @@ impl DynamicsSolver {
         self.bodies.len()
     }
 
+    /// Where a pair of colliders touches, and how fast the body a contact names
+    /// first slides there over the other (collider 2 when `turned`), and goes
+    /// along it.
+    fn touching(&self, pair: &ContactPair, turned: bool) -> ([f64; 3], [f64; 3], f64) {
+        let (mut sum, mut normal, mut whole) = (Vector::ZERO, Vector::ZERO, 0.0);
+        for manifold in pair.solver_manifolds() {
+            let points = manifold.data.solver_contacts.len();
+            if points == 0 {
+                continue;
+            }
+            // A contact that carries nothing still says where it is.
+            let impulse = (manifold.points.iter())
+                .map(|contact| contact.data.impulse)
+                .sum::<f64>()
+                + f64::MIN_POSITIVE.sqrt();
+            for contact in &manifold.data.solver_contacts {
+                let (on_first, on_second) = manifold
+                    .data
+                    .solver_contact_world_points(contact, &self.world.bodies);
+                sum += (on_first + on_second) * (0.5 * impulse / points as f64);
+            }
+            normal += manifold.data.normal * impulse;
+            whole += impulse;
+        }
+        if whole <= 0.0 {
+            return ([0.0; 3], [0.0; 3], 0.0);
+        }
+        let point = sum / whole;
+        // At the point, and at the middle.
+        let speeds = |collider: ColliderHandle| {
+            let body = self.world.colliders[collider].parent();
+            body.map_or([Vector::ZERO; 2], |body| {
+                let body = &self.world.bodies[body];
+                [body.velocity_at_point(point), body.linvel()]
+            })
+        };
+        let ([one, middle], [other, others]) = (speeds(pair.collider1), speeds(pair.collider2));
+        let mut slides = one - other;
+        let goes = middle - others;
+        if turned {
+            slides = -slides;
+        }
+        let normal = normal.normalize_or_zero();
+        let along = |speed: Vector| speed - normal * speed.dot(normal);
+        (
+            point.to_array(),
+            along(slides).to_array(),
+            along(goes).length(),
+        )
+    }
+
     /// Contacts from the latest step, ordered by body identity.
     pub fn contacts(&self) -> &[DynamicsContact] {
         &self.contacts
@@ -466,6 +527,26 @@ impl DynamicsSolver {
             principal_inertia_local_frame: local.principal_inertia_local_frame.to_array(),
         };
         Some((local.mass(), properties))
+    }
+
+    /// A body's mass, infinite while nothing can push it, and the volume it
+    /// fills.
+    pub fn body_heft(&self, id: DynamicsBodyId) -> Option<(f64, f64)> {
+        let body = &self.world.bodies[*self.bodies.get(&id)?];
+        let mass = if body.is_dynamic() {
+            body.mass_properties().local_mprops.mass()
+        } else {
+            f64::INFINITY
+        };
+        let volume = match self.voxels.get(&id) {
+            Some(voxels) => voxels.volume(),
+            None => shape_volume(self.shapes.get(&id)?),
+        };
+        Some((mass, volume))
+    }
+
+    pub fn gravity(&self) -> [f64; 3] {
+        self.world.gravity.to_array()
     }
 
     /// Remove a body and every rope and joint attached to it. Returns the
@@ -1376,11 +1457,15 @@ impl DynamicsSolver {
             };
             // An impulse is from the first collider to the second.
             let turned = other == pair.collider1;
+            let (point, slip, pace) = self.touching(pair, turned);
             let contact = DynamicsContact {
                 first,
                 second,
                 impulse: pair.total_impulse().to_array(),
                 impulse_magnitude: pair.total_impulse_magnitude(),
+                point,
+                slip,
+                pace,
             };
             let several = |id| matches!(self.shapes.get(&id), Some(DynamicsShape::Compound(_)));
             if several(first) || second.is_some_and(several) {
@@ -1395,7 +1480,22 @@ impl DynamicsSolver {
                     for (sum, part) in known.impulse.iter_mut().zip(contact.impulse) {
                         *sum += sign * part;
                     }
-                    known.impulse_magnitude += contact.impulse_magnitude;
+                    let whole = known.impulse_magnitude + contact.impulse_magnitude;
+                    let share = if whole > 0.0 {
+                        contact.impulse_magnitude / whole
+                    } else {
+                        0.5
+                    };
+                    // `slip` is of `first` over the other, as the impulse's
+                    // direction is of the pair's order.
+                    let slides = if known.first == first { 1.0 } else { -1.0 };
+                    for axis in 0..3 {
+                        known.point[axis] += share * (contact.point[axis] - known.point[axis]);
+                        known.slip[axis] +=
+                            share * (slides * contact.slip[axis] - known.slip[axis]);
+                    }
+                    known.pace += share * (contact.pace - known.pace);
+                    known.impulse_magnitude = whole;
                     continue;
                 }
             }
@@ -2116,6 +2216,62 @@ mod tests {
             continuous_collision: false,
             sleep: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_contact_says_where_and_how_fast_the_two_slide() {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let slab = DynamicsBodyInput {
+            shape: DynamicsShape::Cuboid {
+                half_extents: [20.0, 0.5, 20.0],
+            },
+            mass: 1e6,
+            translation: [0.0, -0.5, 0.0],
+            ..body()
+        };
+        let (sliding, ball) = (DynamicsBodyId(2), DynamicsBodyId(3));
+        let block = DynamicsBodyInput {
+            id: sliding,
+            shape: DynamicsShape::Cuboid {
+                half_extents: [0.25; 3],
+            },
+            translation: [2.0, 0.25, 0.0],
+            linear_velocity: [3.0, 0.0, 0.0],
+            gravity_scale: 1.0,
+            ..body()
+        };
+        // Rolls without sliding: its lowest point stands still.
+        let rolling = DynamicsBodyInput {
+            id: ball,
+            translation: [2.0, 0.5, 5.0],
+            linear_velocity: [3.0, 0.0, 0.0],
+            angular_velocity: [0.0, 0.0, -6.0],
+            gravity_scale: 1.0,
+            ..body()
+        };
+        for input in [slab, block, rolling] {
+            solver.insert_body(input).unwrap();
+        }
+        for _ in 0..3 {
+            solver.step(TICK, 1, &[]).unwrap();
+        }
+        let of = |id| {
+            let mut contacts = solver.contacts().iter();
+            let contact = contacts
+                .find(|contact| contact.first == id || contact.second == Some(id))
+                .unwrap();
+            let speed = contact.slip.iter().map(|part| part * part).sum::<f64>();
+            (contact.point, speed.sqrt(), contact.pace)
+        };
+        let ([x, y, _], slip, pace) = of(sliding);
+        assert!(y.abs() < 0.05 && (x - 2.1).abs() < 0.3, "{x} {y}");
+        assert!((slip - 2.8).abs() < 0.2, "{slip}");
+        assert!((pace - 2.8).abs() < 0.2, "{pace}");
+        let (_, slip, pace) = of(ball);
+        assert!(slip < 0.2, "{slip}");
+        assert!((pace - 3.0).abs() < 0.2, "{pace}");
+
+        assert_eq!(solver.body_heft(sliding), Some((1.0, 0.125)));
     }
 
     #[test]

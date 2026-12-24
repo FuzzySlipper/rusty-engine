@@ -1355,3 +1355,124 @@ fn a_streamed_mix_carries_a_one_shot_in_real_time_and_reports_it_complete() {
     assert!((frames as f64) <= elapsed, "{frames} frames in {elapsed}");
     assert!(peak > 0.01, "the tone reached the stream: peak {peak}");
 }
+
+const IMPACT_STEP: f32 = 1.0 / 60.0;
+
+fn impact_sounds() -> AudioProjectionOp {
+    AudioProjectionOp::SetImpacts {
+        sounds: Some(render_presentation::AudioImpactSounds {
+            materials: vec![render_presentation::ImpactMaterial::WOOD],
+            bus: AudioBus::Sfx,
+            volume: 1.0,
+            max_distance: 50.0,
+        }),
+    }
+}
+
+/// A crate dropped at `at`.
+fn dropped(id: u32, at: [f32; 3]) -> AudioProjectionOp {
+    use svc_impact::{EarSide, Gatherer, ImpactMaterial, Touch, TouchKind};
+    let side = |mass, size, material| EarSide {
+        body: 0,
+        mass,
+        size,
+        material,
+    };
+    let touch = Touch {
+        kind: TouchKind::Blow,
+        first: side(20.0, 0.4, Some(0)),
+        second: side(f32::INFINITY, 1.0, None),
+        point: at,
+        normal: [0.0, 1.0, 0.0],
+        after: 0.0,
+        speed: 4.0,
+        energy: 160.0,
+    };
+    let mut places =
+        Gatherer::default().gather(&[touch], &[ImpactMaterial::WOOD], None, IMPACT_STEP);
+    places[0].id = id;
+    AudioProjectionOp::Impacts {
+        seconds: IMPACT_STEP,
+        places,
+    }
+}
+
+/// A mixer whose banks are made.
+fn impact_realizer() -> AudioRealizer<CaptureBackend> {
+    let mut realizer = capture_realizer();
+    realizer.apply(
+        &[op(1, impact_sounds())],
+        &Clips::fixtures(),
+        &NoEntityPositions,
+    );
+    realizer.impacts.make_banks();
+    realizer
+}
+
+fn hear(realizer: &mut AudioRealizer<CaptureBackend>, place: AudioProjectionOp) {
+    realizer.apply(&[op(2, place)], &Clips::fixtures(), &NoEntityPositions);
+}
+
+#[test]
+fn a_blow_is_heard_where_it_falls_and_its_place_is_let_go() {
+    let mut realizer = impact_realizer();
+    realizer.set_listener_pose([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+    hear(&mut realizer, dropped(1, [4.0, 0.0, 0.0]));
+    assert_eq!(realizer.readout().impact_places, 1);
+    let [left, right] = realizer.backend_mut().render_peaks(0.5);
+    assert!(right > 0.02 && right > 2.0 * left, "{left} {right}");
+    // It rings out within some seconds and its track goes.
+    realizer.backend_mut().render_peaks(6.0);
+    realizer.refresh(&NoEntityPositions);
+    assert_eq!(realizer.readout().impact_places, 0);
+
+    // Twenty times as far it is quiet, and past its reach not to be heard.
+    hear(&mut realizer, dropped(2, [40.0, 0.0, 0.0]));
+    let far = realizer.backend_mut().render_peak(0.5);
+    assert!(far < 0.2 * right, "{far} beside {right}");
+    realizer.backend_mut().render_peak(6.0);
+    hear(&mut realizer, dropped(3, [60.0, 0.0, 0.0]));
+    let past = realizer.backend_mut().render_peak(0.5);
+    assert!(past < 1e-3 * right, "{past} beside {right}");
+}
+
+#[test]
+fn blows_hold_with_the_world_and_end_with_the_scene() {
+    let mut realizer = impact_realizer();
+    hear(&mut realizer, dropped(1, [0.0, 0.0, -1.0]));
+    let begun = realizer.backend_mut().render_peak(0.03);
+    assert!(begun > 0.02);
+    realizer.set_world_held(true, &Clips::fixtures(), &NoEntityPositions);
+    realizer.backend_mut().render_peak(0.05);
+    assert_eq!(realizer.backend_mut().render_peak(1.0), 0.0);
+    // It goes on where it held.
+    realizer.set_world_held(false, &Clips::fixtures(), &NoEntityPositions);
+    assert!(realizer.backend_mut().render_peak(0.1) > 0.05 * begun);
+
+    hear(&mut realizer, dropped(1, [0.0, 0.0, -1.0]));
+    realizer.backend_mut().render_peak(0.03);
+    realizer.reset();
+    realizer.backend_mut().render_peak(0.1);
+    assert_eq!(realizer.backend_mut().render_peak(0.3), 0.0);
+    assert_eq!(realizer.readout().impact_places, 0);
+}
+
+#[test]
+fn a_blow_behind_a_wall_is_muffled() {
+    let peak = |acoustics: Option<VoiceAcoustics>| {
+        let mut realizer = impact_realizer();
+        hear(&mut realizer, dropped(1, [0.0, 0.0, -3.0]));
+        let key = AcousticKey::Impacts(1);
+        let sources = realizer.acoustic_sources(&NoEntityPositions);
+        assert!(sources.iter().any(|source| source.key == key));
+        realizer.set_acoustics(key, acoustics, &NoEntityPositions);
+        realizer.backend_mut().render_peak(0.5)
+    };
+    let open = peak(None);
+    let walled = peak(Some(VoiceAcoustics {
+        transmission: 0.1,
+        low_pass_hz: Some(600.0),
+        heard_at: None,
+    }));
+    assert!(walled < 0.5 * open, "{walled} beside {open}");
+}

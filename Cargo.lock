@@ -2009,6 +2009,7 @@ dependencies = [
  "svc-ground-marks",
  "svc-host",
  "svc-http",
+ "svc-impact",
  "svc-implicit",
  "svc-mesh",
  "svc-ocean",
@@ -8583,6 +8584,7 @@ dependencies = [
  "render-model",
  "render-presentation",
  "render-video",
+ "svc-impact",
  "symphonia",
 ]
 
@@ -8634,6 +8636,7 @@ dependencies = [
  "render-model",
  "serde",
  "serde_json",
+ "svc-impact",
 ]
 
 [[package]]
@@ -11657,6 +11660,13 @@ dependencies = [
  "serde",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "svc-impact"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -22,6 +22,7 @@ mod heightfield;
 mod host;
 #[cfg(not(target_os = "emscripten"))]
 mod http;
+mod impacts;
 mod implicit_surfaces;
 mod input;
 mod kinematic;

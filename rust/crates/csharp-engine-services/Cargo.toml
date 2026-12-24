@@ -46,6 +46,7 @@ svc-host.workspace = true
 svc-mesh.workspace = true
 svc-water.workspace = true
 svc-ground-marks.workspace = true
+svc-impact.workspace = true
 svc-ocean.workspace = true
 svc-volume.workspace = true
 sha2.workspace = true

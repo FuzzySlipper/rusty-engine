@@ -23,6 +23,10 @@ pub(super) struct BoundVoxelBody {
 }
 
 impl BoundVoxelBody {
+    pub(super) fn id(&self) -> VoxelBodyId {
+        self.body
+    }
+
     fn new(id: VoxelBodyId, body: &VoxelBody) -> Self {
         let (min, max) = body.occupied().map_or_else(Default::default, |occupied| {
             (body.cell_min(occupied.min), body.cell_min(occupied.max))
