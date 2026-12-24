@@ -73,6 +73,12 @@ impl Mixer {
         self.realizer.backend_mut().render(frames)
     }
 
+    /// Makes a piece more of the impact sounds that are not made, in a few
+    /// milliseconds. False once all are.
+    pub fn make(&mut self) -> bool {
+        self.realizer.make_impact_sounds()
+    }
+
     /// What was played since the last report (`rusty_web_wire::Played`);
     /// empty when nothing ended or failed.
     pub fn played(&mut self) -> Vec<u8> {

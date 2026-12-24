@@ -107,7 +107,7 @@ impl Impacts {
         });
         self.banks = Arc::new(SoundBanks::new(made.collect(), &self.banks));
         // Some tens of milliseconds for each material. A browser's mixer has
-        // no thread to give it to and makes one as it refreshes.
+        // no thread to give it to and asks for a piece at a time.
         #[cfg(not(target_family = "wasm"))]
         {
             let banks = Arc::clone(&self.banks);
@@ -126,6 +126,11 @@ impl Impacts {
         self.sounds = None;
     }
 
+    /// Makes a piece more of what is not made. False once all is.
+    pub(crate) fn make_next(&self) -> bool {
+        self.sounds.is_some() && self.banks.make_next()
+    }
+
     /// Makes the banks that are not made yet, instead of waiting for them.
     #[cfg(test)]
     pub(crate) fn make_banks(&self) {
@@ -142,10 +147,6 @@ impl Impacts {
 
     /// Lets go of the places that are done.
     pub(crate) fn refresh(&mut self) {
-        #[cfg(target_family = "wasm")]
-        if self.sounds.is_some() {
-            self.banks.make_next();
-        }
         self.places.retain(|_, place| {
             let steps = place.mixing.steps();
             let done = steps.quiet && steps.played == steps.waiting.len();

@@ -15,6 +15,9 @@ const UNASKED_MS = 200;
 /// The most a late clock mixes at once. A hidden page's timers may come
 /// once a second.
 const MAX_BEHIND_MS = 2_000;
+/// How long impact sounds are made at a time. After it the worker mixes for
+/// as long as it took, so that a slow machine keeps its sound.
+const MAKE_MS = 3;
 
 /// What a check reads: blocks mixed, the longest a mix and a message from
 /// the game took, and how often and for how long the page had no sound left
@@ -42,6 +45,16 @@ function mix(mixer, blocks) {
     return samples;
 }
 
+/// Makes impact sounds that are not made yet, if it is time to.
+let makeAfter = 0;
+function make(mixer) {
+    const began = performance.now();
+    if (began < makeAfter) return;
+    let now = began;
+    while (now - began < MAKE_MS && mixer.make()) now = performance.now();
+    makeAfter = now + (now - began);
+}
+
 // The mix follows the clock while no page plays it: before the first gesture,
 // in a browser that refuses sound, and while the browser has the page's
 // audio suspended. It is unheard then, but a sound ends when it would have,
@@ -57,6 +70,7 @@ function follow(mixer) {
     if (!blocks) return;
     mixed += blocks * BLOCK_MS;
     mix(mixer, blocks);
+    make(mixer);
 }
 
 self.onmessage = async ({ data }) => {
@@ -76,6 +90,7 @@ self.onmessage = async ({ data }) => {
             const samples = mix(loaded, asked.blocks);
             [playing, mixed] = [true, performance.now()];
             data.speaker.postMessage(samples, [samples.buffer]);
+            make(loaded);
         };
     }
 };

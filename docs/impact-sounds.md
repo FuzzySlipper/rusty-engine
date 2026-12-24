@@ -111,8 +111,9 @@ all CC0, with where each is from and how to cut and add one.
   them.
 - Each material's sounds are made once, on a thread of their own, some tens of
   milliseconds after `SetSounds` (metal, a few tenths of a second); until then it is
-  silent. A browser's mixer has no thread for it and makes one material at a time
-  between blocks: set the sounds while the product loads.
+  silent. A browser's mixer has no thread for it and makes them a little at a time
+  between blocks, about 0.6 s for each material: set the sounds while the product
+  loads.
 
 The [demo](demos.md) `impacts`
 ([csharp-impacts](../fixtures/csharp-impacts/README.md)) is a yard to knock things

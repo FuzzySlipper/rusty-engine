@@ -1,5 +1,5 @@
 use std::f32::consts::TAU;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::recordings::{OwnHit, RecordedHit};
 use crate::{Chance, ImpactMaterial, CURVE_BANDS, DECAY_BANDS};
@@ -15,14 +15,25 @@ const TAKES: usize = 6;
 /// The blow a bank's sounds are made for, in metres per second; a softer one
 /// is filtered.
 const MADE_FOR: f32 = 5.0;
+const TEXTURE_SEED: u64 = 5;
 /// Body modes, evenly spaced by octave.
 const BODY_MODES: usize = 30;
 /// The size the measured things had, about.
 const MEASURED_SIZE: f32 = 0.15;
-const BED_SECONDS: f32 = 2.0;
-const BED_HITS: usize = 420;
-const SLIDE_SECONDS: f32 = 1.5;
-const SLIDE_GRAINS: usize = 2600;
+const BED: Texture = Texture {
+    seconds: 2.0,
+    count: 420,
+    piece: 10,
+    spread: 0.45,
+    keep: 1.0,
+};
+const SLIDE: Texture = Texture {
+    seconds: 1.5,
+    count: 2600,
+    piece: 130,
+    spread: 0.3,
+    keep: 0.012,
+};
 /// The recorded hit's level over its first 50 ms, and the computed body's.
 const RECORDED_LEVEL: f32 = 0.315;
 const BODY_LEVEL: f32 = 0.45;
@@ -64,21 +75,94 @@ struct Mode {
     level: f32,
 }
 
+/// A loop of many hits of about the measured size, at an even level.
+struct Texture {
+    seconds: f32,
+    count: usize,
+    /// Hits put in at a time.
+    piece: usize,
+    spread: f32,
+    /// Each hit is cut this short, in seconds.
+    keep: f32,
+}
+
+/// A bank on its way. A mixer without a thread to spare makes it between its
+/// blocks, so no piece takes more than a few milliseconds.
+#[derive(Debug)]
+struct Making {
+    bank: SoundBank,
+    /// The texture that is made: its sum, the hits in it, and what chooses the
+    /// next.
+    sum: Vec<f32>,
+    count: usize,
+    chance: Chance,
+}
+
+impl Making {
+    fn new(material: ImpactMaterial) -> Self {
+        Self {
+            bank: SoundBank {
+                material,
+                hits: Vec::with_capacity(SIZES * TAKES),
+                bed: Arc::new([]),
+                slide: Arc::new([]),
+            },
+            sum: Vec::new(),
+            count: 0,
+            chance: Chance::new(TEXTURE_SEED),
+        }
+    }
+
+    /// Makes a piece more: one hit, or some of a texture. True once it is all
+    /// there.
+    fn go_on(&mut self, own: &[Arc<OwnHit>]) -> bool {
+        let at = self.bank.hits.len();
+        if at < SIZES * TAKES {
+            let hit = hit(&self.bank.material, own, class_size(at / TAKES), at);
+            self.bank.hits.push(hit.into());
+        } else if self.bank.bed.is_empty() {
+            self.bank.bed = self.texture(&BED).unwrap_or_default();
+        } else {
+            self.bank.slide = self.texture(&SLIDE).unwrap_or_default();
+        }
+        !self.bank.slide.is_empty()
+    }
+
+    /// Puts a piece more into a texture, and gives it once it is whole.
+    fn texture(&mut self, texture: &Texture) -> Option<Arc<[f32]>> {
+        let (chance, sum) = (&mut self.chance, &mut self.sum);
+        sum.resize((texture.seconds * BANK_RATE) as usize, 0.0);
+        let to = texture.count.min(self.count + texture.piece);
+        for at in self.count..to {
+            let size = MEASURED_SIZE * 0.6 * (texture.spread * chance.between(-1.8, 1.8)).exp();
+            let level = (1.3 * chance.between(-1.8, 1.8)).exp().powf(0.6);
+            let (hit, rate) = self.bank.hit(size, at as u32);
+            let start = (chance.unit() * sum.len() as f32) as usize;
+            let kept = ((texture.keep * BANK_RATE) as usize).max(1);
+            for step in 0..((hit.len() as f32 / rate) as usize).min(kept) {
+                let fade = (1.0 - step as f32 / kept as f32).min(1.0);
+                let index = (start + step) % sum.len();
+                sum[index] += level * fade * sample(hit, step as f32 * rate);
+            }
+        }
+        self.count = to;
+        if to < texture.count {
+            return None;
+        }
+        let power = sum.iter().map(|value| value * value).sum::<f32>() / sum.len() as f32;
+        let gain = power.max(1e-12).sqrt().recip();
+        sum.iter_mut().for_each(|value| *value *= gain);
+        (self.count, self.chance) = (0, Chance::new(TEXTURE_SEED));
+        Some(std::mem::take(&mut self.sum).into())
+    }
+}
+
 impl SoundBank {
     /// Of a material, with `own` hits beside those it has.
     pub fn new(material: ImpactMaterial, own: &[Arc<OwnHit>]) -> Self {
-        let hits: Vec<Arc<[f32]>> = (0..SIZES * TAKES)
-            .map(|at| hit(&material, own, class_size(at / TAKES), at).into())
-            .collect();
-        let mut bank = Self {
-            material,
-            hits,
-            bed: Arc::new([]),
-            slide: Arc::new([]),
-        };
-        bank.bed = bank.texture(BED_SECONDS, BED_HITS, 0.45, 1.0).into();
-        bank.slide = bank.texture(SLIDE_SECONDS, SLIDE_GRAINS, 0.3, 0.012).into();
-        bank
+        let mut making = Making::new(material);
+        while !making.go_on(own) {}
+        making.bank
     }
 
     pub fn material(&self) -> &ImpactMaterial {
@@ -111,36 +195,15 @@ impl SoundBank {
     pub fn samples(&self) -> usize {
         self.hits.iter().map(|hit| hit.len()).sum::<usize>() + self.bed.len() + self.slide.len()
     }
-
-    /// A loop of `count` hits of about the measured size, at an even level.
-    /// `keep` cuts each short, in seconds.
-    fn texture(&self, seconds: f32, count: usize, spread: f32, keep: f32) -> Vec<f32> {
-        let mut chance = Chance::new(5);
-        let mut sum = vec![0.0f32; (seconds * BANK_RATE) as usize];
-        for at in 0..count {
-            let size = MEASURED_SIZE * 0.6 * (spread * chance.between(-1.8, 1.8)).exp();
-            let level = (1.3 * chance.between(-1.8, 1.8)).exp().powf(0.6);
-            let (hit, rate) = self.hit(size, at as u32);
-            let start = (chance.unit() * sum.len() as f32) as usize;
-            let kept = ((keep * BANK_RATE) as usize).max(1);
-            for step in 0..((hit.len() as f32 / rate) as usize).min(kept) {
-                let fade = (1.0 - step as f32 / kept as f32).min(1.0);
-                let index = (start + step) % sum.len();
-                sum[index] += level * fade * sample(hit, step as f32 * rate);
-            }
-        }
-        let power = sum.iter().map(|value| value * value).sum::<f32>() / sum.len() as f32;
-        let gain = power.max(1e-12).sqrt().recip();
-        sum.iter_mut().for_each(|value| *value *= gain);
-        sum
-    }
 }
 
-/// The banks of a set of materials, each made when somebody has the time. One
-/// not made yet is silent.
+/// The banks of a set of materials, made a piece at a time when somebody has
+/// the time. One not made yet is silent.
 #[derive(Debug, Default)]
 pub struct SoundBanks {
     banks: Vec<(Made, OnceLock<Arc<SoundBank>>)>,
+    /// The first that is not there, as far as it is.
+    making: Mutex<Option<Making>>,
 }
 
 /// What a bank is made of: a material and the product's own hits in it.
@@ -159,17 +222,27 @@ impl SoundBanks {
                 (material, bank)
             })
             .collect();
-        Self { banks }
+        Self {
+            banks,
+            making: Mutex::default(),
+        }
     }
 
-    /// Makes the next that is not there: some tens of milliseconds. False once
-    /// all are.
+    /// Makes a piece more of what is not there, of a few milliseconds. False
+    /// once all is.
     pub fn make_next(&self) -> bool {
+        // Held while it looks, so that two makers are at the same one.
+        let mut making = (self.making.lock()).unwrap_or_else(|poisoned| poisoned.into_inner());
         let next = self.banks.iter().find(|(_, bank)| bank.get().is_none());
         let Some(((material, own), bank)) = next else {
             return false;
         };
-        bank.get_or_init(|| Arc::new(SoundBank::new(*material, own)));
+        let begun = making.get_or_insert_with(|| Making::new(*material));
+        if begun.go_on(own) {
+            if let Some(made) = making.take() {
+                bank.get_or_init(|| Arc::new(made.bank));
+            }
+        }
         true
     }
 
@@ -509,6 +582,24 @@ mod tests {
         assert!(!same.make_next());
         let fewer = SoundBanks::new(vec![(only, own[..1].to_vec())], &banks);
         assert!(fewer.make_next());
+    }
+
+    #[test]
+    fn two_makers_at_once_make_each_bank_of_its_own_material() {
+        let materials = [ImpactMaterial::STONE, ImpactMaterial::BRICK];
+        let made = materials.map(|material| (material, Vec::new()));
+        let banks = SoundBanks::new(made.to_vec(), &SoundBanks::default());
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| while banks.make_next() {});
+            }
+        });
+        for (at, material) in materials.into_iter().enumerate() {
+            let bank = banks.get(at as u32).unwrap();
+            let alone = SoundBank::new(material, &[]);
+            assert!(bank.material == material && bank.hits == alone.hits);
+            assert!(bank.bed == alone.bed && bank.slide == alone.slide);
+        }
     }
 
     #[test]

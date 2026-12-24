@@ -233,6 +233,10 @@ stays so.
   one warning on the console. Sounds still end on the clock. If it is the
   sound worker that fails, no sound is reported as ended, as on a desktop with
   no audio device.
+- **Impact sounds are made between blocks**, for 3 ms at a time and then not
+  for at least as long, because the worker has no thread to give them to. The
+  seven materials are there about 4 s after they are set. The hits recorded
+  for them are 1.3 MB of the sound module's 2.6 MB download.
 - **A gap is counted.** `rustySound` in the sound worker holds the count
   (`gaps`, `gapFrames`) and the longest mix; the first one is a warning on
   the console.

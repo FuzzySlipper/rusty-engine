@@ -940,6 +940,13 @@ impl<B: Backend> AudioRealizer<B> {
         }
     }
 
+    /// Makes a piece more of the impact sounds that are not made, in a few
+    /// milliseconds. False once all are. Only a build without threads needs
+    /// to call it.
+    pub fn make_impact_sounds(&mut self) -> bool {
+        self.impacts.make_next()
+    }
+
     /// Notices sounds that ended on the device and follows entity-attached
     /// emitters. Call between Engine calls; then [`Self::take_facts`].
     pub fn refresh(&mut self, entities: &impl AudioEntityPositions) {
