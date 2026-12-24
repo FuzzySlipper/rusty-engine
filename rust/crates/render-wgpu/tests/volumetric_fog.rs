@@ -8,13 +8,19 @@
 
 mod support;
 
+use core_space::ChunkDims;
+use core_space::WorldPos;
+use core_voxel::VoxelValue;
+use engine_spatial::{SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyPose};
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_presentation::{
-    ParticleAnchor, ParticleBlendMode, ParticleColorKey, ParticleEmitterDescriptor,
-    ParticleProjectionOp, ParticleScalarKey, ParticleSpriteRef, ParticleVisual,
-    PresentationFrameDiff, PresentationOp, PresentationOpMeta,
+    BillboardAnchor, BillboardContent, BillboardDescriptor, BillboardFontRef, BillboardHandle,
+    BillboardLayer, BillboardProjectionOp, ParticleAnchor, ParticleBlendMode, ParticleColorKey,
+    ParticleEmitterDescriptor, ParticleProjectionOp, ParticleScalarKey, ParticleSpriteRef,
+    ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
 };
+use render_projection::{VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook};
 use render_wgpu::{OffscreenTarget, RendererOptions};
 use support::*;
 
@@ -544,7 +550,20 @@ enum Blends {
     ParticleCube,
     Sprite,
     Pane,
+    /// A pane of a voxel volume, in the standard's look or a product's.
+    Cell {
+        product: bool,
+    },
+    Label(BillboardLayer),
 }
+
+/// A shader of a product's that shows its material's colour.
+const FLAT: &str = "#import rusty::types::Surface
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return surface.base;
+}
+";
 
 /// `kind` stood `far` metres ahead of the eye in the dark, in fog lit from
 /// all round, before a wall 20 m off or before nothing: the linear light in
@@ -595,6 +614,7 @@ fn blended_in_fog(
             .define_texture("texture/white", 1, 1, &[255; 4], TextureFilter::Nearest);
     ops.push(white);
     let mut particle = None;
+    let mut label = None;
     match kind {
         None => {}
         Some(Blends::Particle { additive, soft }) => {
@@ -662,6 +682,68 @@ fn blended_in_fog(
             let place = transform([0.0, 0.0, -far], 0.0, [1.0; 3]);
             ops.push(instance(41, None, "mesh/pane", place));
         }
+        Some(Blends::Cell { product }) => {
+            const CELL: f32 = 0.5;
+            let mut glass = RenderMaterialDescriptor {
+                unlit: true,
+                ..material("glass", [GLOW[0], GLOW[1], GLOW[2], 0.99], None)
+            };
+            glass.shader = product.then(|| MaterialShaderDescriptor {
+                shader: "shader/flat".to_owned(),
+                parameters: Default::default(),
+                textures: [None, None],
+                displacement_bound: 0.0,
+                skinned: false,
+            });
+            ops.push(RenderDiff::DefineShader {
+                shader: ShaderDescriptor {
+                    id: "shader/flat".to_owned(),
+                    path: "flat.wgsl".to_owned(),
+                    source: FLAT.to_owned(),
+                    keywords: Vec::new(),
+                },
+            });
+            ops.push(RenderDiff::DefineMaterial { material: glass });
+            let mut bodies = VoxelBodies::default();
+            let dims = ChunkDims::cubic(1).expect("a grid");
+            let cells = [VoxelValue::solid_raw(1)];
+            // Its middle in the middle of the view, its front `far` off.
+            let half = f64::from(CELL / 2.0);
+            let pose = VoxelBodyPose::at(WorldPos::new(-half, -half, f64::from(-far - CELL)));
+            let body = VoxelBody::new(dims, CELL.into(), &cells).expect("a body");
+            let id = bodies.insert(body.with_pose(pose));
+            let body = bodies.get(id).expect("inserted");
+            let look = VoxelBodyLook {
+                materials: [(1, "glass".to_owned())].into(),
+                ..VoxelBodyLook::default()
+            };
+            let mut drawings = VoxelBodyDrawings::new("pane", 50, SurfaceMeshOptions::default());
+            let drawing = VoxelBodyDrawing::Volume;
+            ops.extend(drawings.show(id, body, look, drawing, None, |_| true));
+        }
+        Some(Blends::Label(layer)) => {
+            label = Some(BillboardDescriptor {
+                // Its box stands on its anchor, a little under the middle.
+                anchor: BillboardAnchor::World {
+                    position: [0.0, -0.05 * far, -far],
+                },
+                content: BillboardContent::Text {
+                    localization_key: "label".to_owned(),
+                    fallback_text: "    ".to_owned(),
+                    arguments: Vec::new(),
+                },
+                font: BillboardFontRef::System {
+                    family: "sans-serif".to_owned(),
+                },
+                height_pixels: 40.0,
+                color: GLOW,
+                background: GLOW,
+                max_distance: 50.0,
+                layer,
+                visible: true,
+                layout: None,
+            });
+        }
     }
     harness.apply(ops);
     if let Some((visual, additive, softness_metres)) = particle {
@@ -718,6 +800,21 @@ fn blended_in_fog(
         assert!(issues.is_empty(), "{issues:?}");
         harness.renderer.advance_effects(1.0 / 60.0, NO_ENTITIES);
     }
+    let billboard = PresentationOp::Billboard {
+        meta: PresentationOpMeta::new(1),
+        op: match label {
+            Some(descriptor) => BillboardProjectionOp::Create {
+                handle: BillboardHandle::new(1),
+                descriptor,
+            },
+            None => BillboardProjectionOp::Destroy {
+                handle: BillboardHandle::new(1),
+            },
+        },
+    };
+    let frame = PresentationFrameDiff::from_ops(vec![billboard]);
+    let issues = (harness.renderer).apply_presentation(&frame, &harness.resources, NO_ENTITIES);
+    assert!(issues.is_empty(), "{issues:?}");
     let seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
     keep(&format!("{kind:?}-{far}-{walled}-{foggy}-{samples}"), &seen);
     let middle = pixel(&seen, WIDTH, WIDTH / 2, HEIGHT / 2);
@@ -733,7 +830,9 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
     let kinds = [(true, false), (true, true), (false, false), (false, true)]
         .map(|(additive, soft)| Blends::Particle { additive, soft })
         .into_iter()
-        .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane]);
+        .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane])
+        .chain([false, true].map(|product| Blends::Cell { product }))
+        .chain([BillboardLayer::DepthTested, BillboardLayer::Occluded].map(Blends::Label));
     for (kind, samples) in kinds.flat_map(|kind| [(kind, 1), (kind, 4)]) {
         for far in [1.0, 3.0] {
             let mut look =
@@ -761,6 +860,59 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
                     "{kind:?} {far} m off, {samples} samples: {over_nothing:?} and not {expected} in channel {channel}; bare {bare:?}, the fog {fog:?}"
                 );
             }
+        }
+    }
+}
+
+/// A label in the world goes into the fog that the picture shows, whatever its
+/// tone mapping and exposure, and one over everything does not.
+#[test]
+fn a_label_deep_in_fog_shows_the_fog_and_one_on_top_shows_itself() {
+    if refused_on_software(&mut scene(VolumetricFogQuality::Low), vec![medium(DENSE)]) {
+        return;
+    }
+    const DEEP: f32 = 12.0;
+    for (operator, exposure, adapts) in [
+        (ToneMappingOperator::None, 1.0, false),
+        (ToneMappingOperator::AcesFilmic, 4.0, false),
+        (ToneMappingOperator::Neutral, 2.0, true),
+    ] {
+        let toned = vec![
+            RenderDiff::Environment(EnvironmentOp::SetToneMapping {
+                tone_mapping: ToneMappingDescriptor { operator, exposure },
+            }),
+            RenderDiff::Environment(EnvironmentOp::SetAutoExposure {
+                auto_exposure: adapts.then_some(AutoExposureDescriptor {
+                    speed: 2.0,
+                    min_exposure: 0.01,
+                    max_exposure: 100.0,
+                    target_luminance: 0.05,
+                }),
+            }),
+        ];
+        let look = |layer: Option<BillboardLayer>, foggy: bool| {
+            let mut harness = Harness::new(options(VolumetricFogQuality::High));
+            let kind = layer.map(Blends::Label);
+            blended_in_fog(&mut harness, kind, DEEP, [false, foggy], 1);
+            harness.apply(toned.clone());
+            let seen = harness.render(&camera([0.0; 3], 0.0, 0.0)).1;
+            keep(&format!("{operator:?}-{layer:?}-{foggy}"), &seen);
+            let middle = pixel(&seen, WIDTH, WIDTH / 2, HEIGHT / 2);
+            [0, 1, 2].map(|channel| srgb_linear(middle[channel]))
+        };
+        let fog = look(None, true);
+        let deep = look(Some(BillboardLayer::DepthTested), true);
+        let [on_top, own] =
+            [true, false].map(|foggy| look(Some(BillboardLayer::AlwaysOnTop), foggy));
+        for channel in 0..3 {
+            assert!(
+                (deep[channel] - fog[channel]).abs() < 0.03,
+                "{operator:?}: the label is {deep:?} in the fog's {fog:?}"
+            );
+            assert!(
+                (on_top[channel] - own[channel]).abs() < 0.01,
+                "{operator:?}: over everything it is {on_top:?}, and {own:?} without fog"
+            );
         }
     }
 }

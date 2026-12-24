@@ -534,6 +534,8 @@ pub struct Renderer {
     frame_bind_group: wgpu::BindGroup,
     /// As it, for what reads the marks in the ground (`pipelines::reads_marks`).
     marks_bind_group: wgpu::BindGroup,
+    /// The fog for those of it that blend (`Layouts::ground_fog`).
+    ground_fog_bind_group: wgpu::BindGroup,
     caster_bind_group: wgpu::BindGroup,
     /// As it, for the selected scatter copies in the shadow maps
     /// (`bind_cast_copies`).
@@ -814,7 +816,7 @@ impl Renderer {
             }),
             &layouts.frame,
         );
-        let [frame_bind_group, marks_bind_group] = frame::frame_bind_groups(
+        let [frame_bind_group, marks_bind_group, ground_fog_bind_group] = frame::frame_bind_groups(
             device,
             &layouts,
             frame::FrameBindings {
@@ -982,6 +984,7 @@ impl Renderer {
             undrawn: true,
             frame_bind_group,
             marks_bind_group,
+            ground_fog_bind_group,
             caster_bind_group,
             cast_copies_bind_group,
             sky_bind_group: None,

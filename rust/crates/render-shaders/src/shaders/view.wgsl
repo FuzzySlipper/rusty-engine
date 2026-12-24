@@ -47,7 +47,13 @@
 // are drawn (`rusty::fog_reach`, sampled by `probes_sampler`): rgb the light
 // scattered toward the camera, a the transmittance, by cell column and
 // quadratic depth.
+// What reads the marks in the ground has the terrain pages in its place in
+// the frame, and where that blends, the fog in the decals'.
+#ifdef BLENDED_GROUND
+@group(3) @binding(18) var fog_grid: texture_3d<f32>;
+#else
 @group(0) @binding(18) var fog_grid: texture_3d<f32>;
+#endif
 
 // A SCATTER instance's copy: two rows, the copy's and its part's id.
 fn whole_copy(instance: u32) -> ScatterCopy {

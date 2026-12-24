@@ -80,6 +80,17 @@ pub(crate) struct HdrViews {
     pub resolve: Option<wgpu::TextureView>,
 }
 
+/// The most a target of `format` holds: a float one keeps what the finish
+/// makes, and a normalized one clamps each sample to 1.
+pub(crate) fn ceiling(format: wgpu::TextureFormat) -> f32 {
+    match format {
+        wgpu::TextureFormat::Rgba16Float
+        | wgpu::TextureFormat::Rgba32Float
+        | wgpu::TextureFormat::Rg11b10Ufloat => f32::MAX,
+        _ => 1.0,
+    }
+}
+
 /// What a view's finish adds and scales by.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FinishPost {
@@ -866,14 +877,7 @@ impl Finish {
             return;
         };
         let hdr = &self.targets[index];
-        // A float target keeps what the finish makes; a normalized one
-        // clamps each sample to 1.
-        let ceiling = match key.format {
-            wgpu::TextureFormat::Rgba16Float
-            | wgpu::TextureFormat::Rgba32Float
-            | wgpu::TextureFormat::Rg11b10Ufloat => f32::MAX,
-            _ => 1.0,
-        };
+        let ceiling = ceiling(key.format);
         let bloom = hdr
             .bloom
             .iter()

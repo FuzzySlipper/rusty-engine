@@ -13,6 +13,11 @@
 //!   anchor's depth is sampled in the vertex shader).
 //! - `AlwaysOnTop` labels draw after the viewmodel, over everything.
 //!
+//! `DepthTested` and `Occluded` labels are in the world: the view's volumetric
+//! fog hides them as it hides a sprite at their anchor. One that its layout
+//! holds at the view's edge, for an anchor outside it, shows through, as an
+//! `AlwaysOnTop` one does.
+//!
 //! Output captures and offscreen composition targets draw no labels.
 
 use std::collections::{BTreeMap, HashMap};
@@ -31,7 +36,9 @@ use crate::camera::CameraMatrices;
 use crate::depth;
 use crate::frame::PixelRect;
 use crate::particles::EntityPositions;
+use crate::pipelines::{standard, Layouts};
 use crate::resources::{self, DecodedImage, ResourceSource};
+use crate::shaders::{Entry, Features};
 use crate::target::{ColorTarget, TargetView};
 use crate::Renderer;
 
@@ -891,6 +898,8 @@ pub(crate) struct Placed {
     pub anchor: [f32; 3],
     /// Whether the anchor is in the view, where the scene's depth can hide it.
     pub anchor_in_view: bool,
+    /// Metres from the eye to the anchor.
+    pub distance: f32,
     pub layer: BillboardLayer,
     /// Sort depth for painter's order among depth-layer labels.
     pub depth: f32,
@@ -959,6 +968,7 @@ impl Labels {
                 ],
                 anchor: [projection.x, projection.y, projection.depth],
                 anchor_in_view: projection.inside,
+                distance: projection.distance,
                 layer: descriptor.layer,
                 depth: projection.depth,
             });
@@ -1050,6 +1060,7 @@ impl Labels {
                 ],
                 anchor: [projection.x, projection.y, projection.depth],
                 anchor_in_view: projection.inside,
+                distance: projection.distance,
                 layer: label.descriptor.layer,
                 depth: projection.depth,
             });
@@ -1109,8 +1120,9 @@ pub(crate) enum LabelPass {
     OnTop,
 }
 
-/// Floats per instance: the NDC rect, then the anchor.
-const INSTANCE_FLOATS: usize = 8;
+/// Floats per instance: the NDC rect, the anchor, the view's area, and how
+/// the fog takes it.
+const INSTANCE_FLOATS: usize = 16;
 
 struct LabelGpu {
     image_layout: wgpu::BindGroupLayout,
@@ -1166,43 +1178,56 @@ impl LabelGpu {
         }
     }
 
-    fn variant(&mut self, device: &wgpu::Device, samples: u32) -> &DepthVariant {
+    fn variant(
+        &mut self,
+        device: &wgpu::Device,
+        layouts: &mut Layouts,
+        samples: u32,
+    ) -> &DepthVariant {
         let multisampled = samples > 1;
         let image_layout = &self.image_layout;
         self.depth_variants.entry(samples).or_insert_with(|| {
             let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("render-wgpu label scene depth"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled,
+                label: Some("render-wgpu label scene"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    // Auto exposure's adapted value.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                ],
             });
-            let depth_type = if multisampled {
-                "texture_depth_multisampled_2d"
-            } else {
-                "texture_depth_2d"
-            };
             DepthVariant {
                 pipeline_layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("render-wgpu label"),
-                    bind_group_layouts: &[Some(image_layout), Some(&depth_layout)],
+                    bind_group_layouts: &[
+                        Some(&layouts.frame),
+                        Some(image_layout),
+                        Some(&depth_layout),
+                    ],
                     immediate_size: 0,
                 }),
-                shader: device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("render-wgpu label"),
-                    source: wgpu::ShaderSource::Wgsl(
-                        render_shaders::with_depth(include_str!("labels.wgsl"))
-                            .replace("SCENE_DEPTH", depth_type)
-                            .replace("SCENE_SAMPLES", &format!("{samples}u"))
-                            .into(),
-                    ),
-                }),
+                shader: standard(layouts.shaders.module(
+                    device,
+                    Entry::Labels,
+                    Features::default().with(Features::ONE_SAMPLE, !multisampled),
+                )),
                 depth_layout,
             }
         })
@@ -1211,11 +1236,12 @@ impl LabelGpu {
     fn pipeline(
         &mut self,
         device: &wgpu::Device,
+        layouts: &mut Layouts,
         target: ColorTarget,
         depth_tested: bool,
     ) -> &wgpu::RenderPipeline {
         if !self.pipelines.contains_key(&(target, depth_tested)) {
-            let variant = self.variant(device, target.samples);
+            let variant = self.variant(device, layouts, target.samples);
             let blend = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
                 dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -1231,7 +1257,9 @@ impl LabelGpu {
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: (INSTANCE_FLOATS * 4) as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
+                        ],
                     })],
                 },
                 primitive: wgpu::PrimitiveState {
@@ -1358,6 +1386,8 @@ impl Renderer {
         let device = &self.gpu.device;
         let gpu_labels = gpu.get_or_insert_with(|| LabelGpu::new(device));
         let (width, height) = (target.width as f32, target.height as f32);
+        let adapts = self.tables.environment.auto_exposure.is_some();
+        let ceiling = crate::finish::ceiling(target.format);
         let mut rows: Vec<f32> = Vec::with_capacity(drawn.len() * INSTANCE_FLOATS);
         for label in &drawn {
             if let Some(active) = active.get_mut(&label.handle) {
@@ -1376,11 +1406,21 @@ impl Renderer {
                 label.anchor[0],
                 label.anchor[1],
                 label.anchor[2],
-                if label.layer == BillboardLayer::Occluded && label.anchor_in_view {
-                    1.0
+                f32::from(u8::from(
+                    label.layer == BillboardLayer::Occluded && label.anchor_in_view,
+                )),
+                area.x as f32,
+                area.y as f32,
+                area.width as f32,
+                area.height as f32,
+                if pass == LabelPass::Depth && label.anchor_in_view {
+                    label.distance
                 } else {
                     0.0
                 },
+                f32::from(u8::from(adapts)),
+                ceiling,
+                0.0,
             ]);
         }
         let bytes: &[u8] = bytemuck::cast_slice(&rows);
@@ -1394,16 +1434,22 @@ impl Renderer {
             motion: motion.is_some(),
             ..ColorTarget::new(target.format, target.samples)
         };
-        gpu_labels.pipeline(device, key, true);
-        gpu_labels.pipeline(device, key, false);
-        let variant = gpu_labels.variant(device, key.samples);
+        gpu_labels.pipeline(device, &mut self.layouts, key, true);
+        gpu_labels.pipeline(device, &mut self.layouts, key, false);
+        let variant = gpu_labels.variant(device, &mut self.layouts, key.samples);
         let depth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("render-wgpu label scene depth"),
+            label: Some("render-wgpu label scene"),
             layout: &variant.depth_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(target.depth),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(target.depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(self.finish.post.exposure()),
+                },
+            ],
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("render-wgpu labels"),
@@ -1432,7 +1478,8 @@ impl Renderer {
             });
             render.set_scissor_rect(area.x, area.y, area.width, area.height);
             render.set_vertex_buffer(0, gpu_labels.instances.slice(..));
-            render.set_bind_group(1, &depth_group, &[]);
+            render.set_bind_group(0, &self.frame_bind_group, &[]);
+            render.set_bind_group(2, &depth_group, &[]);
             let mut bound = None;
             for (index, label) in drawn.iter().enumerate() {
                 let Some(texture) = active
@@ -1446,7 +1493,7 @@ impl Renderer {
                     render.set_pipeline(&gpu_labels.pipelines[&(key, depth_tested)]);
                     bound = Some(depth_tested);
                 }
-                render.set_bind_group(0, texture, &[]);
+                render.set_bind_group(1, texture, &[]);
                 let instance = index as u32;
                 render.draw(0..4, instance..instance + 1);
                 draws += 1;

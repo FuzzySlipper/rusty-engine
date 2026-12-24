@@ -85,14 +85,19 @@ fn quad_face(pixel: vec2<f32>, next: vec2<u32>) -> vec2<u32> {
 }
 
 // What `world.wgsl` makes of a face at the pixel's middle, where its own ray
-// meets the face's plane.
+// meets the face's plane, and of a blended one behind the fog in front of it.
 fn face_color(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> vec4<f32> {
     return hit_color(in, grid, kept_hit(grid, face, in.point, volume_direction(in.point, in.eye)));
 }
 
 fn hit_color(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit) -> vec4<f32> {
 #ifdef BLENDED_CELLS
-    return world_color(meshed(in, grid, hit), !hit.back, false, false);
+    let color = world_color(meshed(in, grid, hit), !hit.back, false, false);
+#ifdef SUBMERGED
+    return color;
+#else
+    return fogged(color, vec3<f32>(in.clip.xy, depth_of(in, vec4<f32>(hit.point, 1.0))));
+#endif
 #else
     return world_color(meshed(in, grid, hit), !hit.back, false, true);
 #endif

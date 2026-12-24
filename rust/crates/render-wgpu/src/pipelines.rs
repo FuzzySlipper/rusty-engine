@@ -157,6 +157,9 @@ pub(crate) struct Layouts {
     /// opaque ground does not read, so that a world pass stays within the
     /// textures WebGPU guarantees (`decals::WORLD_SAMPLED_TEXTURES`).
     pub frame_marks: wgpu::BindGroupLayout,
+    /// Group 3 of what reads those marks and blends: the fog's grid, in place
+    /// of the decals.
+    pub ground_fog: wgpu::BindGroupLayout,
     pub material: wgpu::BindGroupLayout,
     pub sky: wgpu::BindGroupLayout,
     /// A moon's texture (`sky.wgsl` `moon_texture`).
@@ -614,10 +617,25 @@ fn texture_array_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 /// Whether a world pipeline reads the marks in the ground (`ground_marks.rs`)
-/// where it shades: it binds `Layouts::frame_marks` for the frame. What blends
-/// shows none.
-pub(crate) fn reads_marks(pass: Pass, features: Features) -> bool {
-    features.contains(Features::SOFT_GROUND) && !pass.blends()
+/// where it shades, and so what it binds for the frame and in group 3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ReadsMarks {
+    /// `Layouts::frame` and the decals.
+    #[default]
+    None,
+    /// `Layouts::frame_marks` and the decals.
+    Opaque,
+    /// `Layouts::frame_marks`, and `Layouts::ground_fog` in place of the
+    /// decals, which lie on opaque surfaces alone.
+    Blended,
+}
+
+pub(crate) fn reads_marks(pass: Pass, features: Features) -> ReadsMarks {
+    match features.contains(Features::SOFT_GROUND) {
+        false => ReadsMarks::None,
+        true if pass.blends() => ReadsMarks::Blended,
+        true => ReadsMarks::Opaque,
+    }
 }
 
 /// `rusty::view` `fog_grid`.
@@ -744,6 +762,10 @@ impl Layouts {
             label: Some("render-wgpu frame with marks"),
             entries: &marks_entries,
         });
+        let ground_fog = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("render-wgpu blended ground's fog"),
+            entries: &[probe_texture_entry(FOG_GRID_BINDING)],
+        });
         let casters = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu casters"),
             // The frame (a product caster's time), parts, instances, shadow
@@ -835,12 +857,18 @@ impl Layouts {
             ),
             traced: with_ray(traced, groups),
         };
-        let world = [&frame, &frame_marks].map(|frame| {
+        // By `ReadsMarks`.
+        let grounds = [
+            (&frame, &decals),
+            (&frame_marks, &decals),
+            (&frame_marks, &ground_fog),
+        ];
+        let world = grounds.map(|(frame, last)| {
             let groups = [
                 Some(frame),
                 Some(&material),
                 Some(&ambient_occlusion),
-                Some(&decals),
+                Some(last),
             ];
             pair("render-wgpu world", "render-wgpu world ray", groups)
         });
@@ -861,8 +889,8 @@ impl Layouts {
         let reflect = reflect
             .then(|| device.create_bind_group_layout(&crate::water::reflect_layout_descriptor()));
         let reflecting = reflect.as_ref().map(|reflect| {
-            [&frame, &frame_marks].map(|frame| {
-                let groups = [Some(frame), Some(&material), Some(reflect), Some(&decals)];
+            grounds.map(|(frame, last)| {
+                let groups = [Some(frame), Some(&material), Some(reflect), Some(last)];
                 pair(
                     "render-wgpu reflecting",
                     "render-wgpu reflecting ray",
@@ -1083,6 +1111,7 @@ impl Layouts {
         Self {
             frame,
             frame_marks,
+            ground_fog,
             material,
             sky,
             casters,
@@ -1611,8 +1640,7 @@ impl Layouts {
 
 /// What `features` compiles as in `pass` on `target`: beside a motion target
 /// the variant writes motion too, and an opaque one the guides beside guide
-/// targets; without one, skinned vertices compile as any others. What blends
-/// is no soft ground (`reads_marks`).
+/// targets; without one, skinned vertices compile as any others.
 pub(crate) fn compiled(
     target: ColorTarget,
     features: Features,
@@ -1628,11 +1656,8 @@ pub(crate) fn compiled(
     } else {
         features.without(Features::SCREEN_REFLECTION)
     };
-    let features = if pass.blends() {
-        features.without(Features::SOFT_GROUND)
-    } else {
-        features
-    };
+    let blended_ground = reads_marks(pass, features) == ReadsMarks::Blended;
+    let features = features.with(Features::BLENDED_GROUND, blended_ground);
     let opaque_guides = target.guides && !pass.blends();
     // What keeps faces draws no colour.
     if target.motion && drawn != Drawn::Faces {
@@ -1666,8 +1691,8 @@ pub(crate) fn compiled(
 #[derive(Clone)]
 pub(crate) struct VariantLayouts {
     /// The world's, and the same for what reads the marks in the ground
-    /// (`reads_marks`).
-    world: [RayPair; 2],
+    /// (`ReadsMarks`).
+    world: [RayPair; 3],
     /// The world layout for a water material: its group 2 is the opaque
     /// scene's copy (`water.rs`) rather than the view's occlusion.
     water: wgpu::PipelineLayout,
@@ -1677,7 +1702,7 @@ pub(crate) struct VariantLayouts {
     /// The world layouts for a reflecting opaque material
     /// (`SCREEN_REFLECTION`): group 2 its occlusion and the scene's copies.
     /// None on a device that cannot bind them.
-    reflecting: Option<[RayPair; 2]>,
+    reflecting: Option<[RayPair; 3]>,
     /// Shadow casters and the pre-pass: parts, instances, shadow views.
     shadow: wgpu::PipelineLayout,
     /// The world's with a voxel volume's group in place of the material
@@ -1852,7 +1877,7 @@ impl VariantLayouts {
                         } else {
                             &self.world
                         };
-                        let pair = &layouts[usize::from(reads_marks(pass, features))];
+                        let pair = &layouts[reads_marks(pass, features) as usize];
                         (if ray { &pair.traced } else { &pair.plain })
                             .as_ref()
                             .expect("the device's layout")

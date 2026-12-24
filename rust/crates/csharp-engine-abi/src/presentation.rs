@@ -151,8 +151,13 @@ pub struct NativePresentationBillboardLayout {
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativePresentationBillboardLayer {
+    /// Over everything, and through any fog.
     AlwaysOnTop = 0,
+    /// In the world: hidden pixel by pixel where the scene is nearer than its
+    /// anchor, and by volumetric fog as far off as that is.
     DepthTested = 1,
+    /// In the world, and in its fog: hidden whole when the scene covers its
+    /// anchor.
     Occluded = 2,
 }
 

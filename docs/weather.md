@@ -209,7 +209,12 @@ engine.CameraView.RemoveFogVolume(new(1));
   only dimmed. Each fragment reads the grid once at its own distance. The fog
   *behind* a flame is in the picture it draws over, but the grid holds no
   light from the flame itself: give a flame a lamp to light its smoke.
-  Labels, the overlay's lines and ghost plates take no fog.
+  A billboard label in the world (`DepthTested` or `Occluded`) stands in the
+  fog at its anchor's distance, and what the fog hides of it shows the fog's
+  light, exposed and tone mapped as the picture is. A label meant to be read
+  through smoke is `AlwaysOnTop`, which takes none; nor does one that its
+  layout holds at the view's edge for an anchor outside it. The overlay's
+  lines and ghost plates take no fog either.
 - **Temporal filtering.** Each world view (by camera and viewport) keeps the
   last frame's grid. Every frame each cell is sampled at a jittered point
   within it (a 16-point Halton cycle) and blended with its centre

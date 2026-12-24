@@ -30,8 +30,9 @@ seven.
 
 `SetSurfaces` says what is drawn of them: a material, or one layer of a
 [terrain layer material](smooth-voxel-surfaces.md#blending-terrain-layers), which is as deep as it weighs. Where
-snow runs out into mud, its depth does too. Only opaque ground is soft: a material that
-blends, or a part while it fades, draws as its material alone.
+snow runs out into mud, its depth does too. Ground that blends, or fades, keeps its
+marks, but a heightfield's are then shaded into its own squares and not into the finer
+ones that solid ground has near the eye.
 
 The snow that the weather lays ([snow cover](weather.md#snow-cover)) can be a soft
 ground as well: `SetSurfaces(marks, snow: Snow, ...)`. It then lies on heightfields,

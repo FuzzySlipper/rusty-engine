@@ -33,7 +33,7 @@ use crate::distance_fields::{world_box, FieldEntry};
 use crate::effects::EffectsPass;
 use crate::finish::{FinishPost, HDR_FORMAT};
 use crate::light_clusters::{ClusterUniform, CLUSTER_CAPACITY};
-use crate::pipelines::{reads_marks, CastFaces};
+use crate::pipelines::{reads_marks, CastFaces, ReadsMarks};
 use crate::shaders::Features;
 use crate::shadow_area::Stale;
 use crate::shadows::{self, Casts, ShadowMaps};
@@ -1922,7 +1922,11 @@ impl Renderer {
         if let Some(shadows) = &mut self.ray_shadows {
             shadows.rebind();
         }
-        [self.frame_bind_group, self.marks_bind_group] = frame_bind_groups(
+        [
+            self.frame_bind_group,
+            self.marks_bind_group,
+            self.ground_fog_bind_group,
+        ] = frame_bind_groups(
             &self.gpu.device,
             &self.layouts,
             FrameBindings {
@@ -2172,7 +2176,7 @@ impl Renderer {
         let mut buffers_bound: Option<crate::arena::Buffers> = None;
         let mut encoded = Encoded::default();
         let mut multi_draws = 0;
-        let mut marks = false;
+        let mut marks = ReadsMarks::None;
         // The run being gathered: its batches, and how it binds.
         let mut gathered: Option<Range<usize>> = None;
         let mut flush = |pass: &mut wgpu::RenderPass<'_>,
@@ -2257,7 +2261,7 @@ impl Renderer {
             gathered = Some(run.clone());
         }
         flush(pass, &mut gathered, &mut encoded);
-        self.bind_marks(pass, &mut marks, false);
+        self.bind_marks(pass, &mut marks, ReadsMarks::None);
         (encoded, multi_draws)
     }
 
@@ -2710,25 +2714,39 @@ impl Renderer {
         pass: &mut wgpu::RenderPass<'_>,
         pipeline: impl Fn(batch::Pass, Features) -> Option<&'a wgpu::RenderPipeline>,
     ) -> Encoded {
-        let mut marks = false;
-        self.bind_marks(pass, &mut marks, self.ground_marks.grids().is_some());
+        let mut marks = ReadsMarks::None;
+        if self.ground_marks.grids().is_some() {
+            self.bind_marks(pass, &mut marks, ReadsMarks::Opaque);
+        }
         let encoded = self.draw_ground_patches(pass, pipeline);
-        self.bind_marks(pass, &mut marks, false);
+        self.bind_marks(pass, &mut marks, ReadsMarks::None);
         encoded
     }
 
-    /// Bind the frame for a pipeline that reads the marks in the ground, or
-    /// for one that does not, when the pass has the other (`bound`).
-    fn bind_marks(&self, pass: &mut wgpu::RenderPass<'_>, bound: &mut bool, reads: bool) {
-        if *bound != reads {
-            let frame = if reads {
-                &self.marks_bind_group
-            } else {
-                &self.frame_bind_group
-            };
-            pass.set_bind_group(0, frame, &[]);
-            *bound = reads;
+    /// Bind the frame, and the decals or the fog, for a pipeline that reads
+    /// the marks in the ground as `reads`, when the pass has another's
+    /// (`bound`).
+    fn bind_marks(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        bound: &mut ReadsMarks,
+        reads: ReadsMarks,
+    ) {
+        if *bound == reads {
+            return;
         }
+        let frame = match reads {
+            ReadsMarks::None => &self.frame_bind_group,
+            ReadsMarks::Opaque | ReadsMarks::Blended => &self.marks_bind_group,
+        };
+        pass.set_bind_group(0, frame, &[]);
+        if reads == ReadsMarks::Blended {
+            pass.set_bind_group(3, &self.ground_fog_bind_group, &[]);
+        } else if *bound == ReadsMarks::Blended {
+            // Only what blends follows it in a pass, and lays none.
+            pass.set_bind_group(3, self.decals.bind_group(false), &[]);
+        }
+        *bound = reads;
     }
 
     /// Encode a draw list's batches with the pipeline each pass and material
@@ -2809,7 +2827,7 @@ impl Renderer {
             buffers: mut buffers_bound,
         } = *bound;
         let mut encoded = Encoded::default();
-        let mut marks = false;
+        let mut marks = ReadsMarks::None;
         let mut runs = Runs::default();
         // The last batch's kind and its pipeline: most of a level's chunks are
         // of one kind, and a pipeline is looked up by hash.
@@ -2880,8 +2898,8 @@ impl Renderer {
         }
         runs.end(self, pass, batches.len(), &mut encoded);
         runs.write(self);
-        if marks {
-            self.bind_marks(pass, &mut marks, false);
+        if marks != ReadsMarks::None {
+            self.bind_marks(pass, &mut marks, ReadsMarks::None);
             // The next list binds them again with its pipeline.
             current = None;
         }
@@ -4142,13 +4160,14 @@ pub(crate) struct FrameBindings<'a> {
     pub fog: &'a wgpu::TextureView,
 }
 
-/// The frame's bindings for `Layouts::frame` and for `Layouts::frame_marks`,
-/// which has all but the fog's grid.
+/// The frame's bindings for `Layouts::frame`, for `Layouts::frame_marks`,
+/// which has all but the fog's grid, and for `Layouts::ground_fog`, which has
+/// that alone.
 pub(crate) fn frame_bind_groups(
     device: &wgpu::Device,
     layouts: &crate::pipelines::Layouts,
     bindings: FrameBindings<'_>,
-) -> [wgpu::BindGroup; 2] {
+) -> [wgpu::BindGroup; 3] {
     let entries = [
         wgpu::BindGroupEntry {
             binding: 0,
@@ -4237,6 +4256,7 @@ pub(crate) fn frame_bind_groups(
     [
         group(&layouts.frame, &entries),
         group(&layouts.frame_marks, &entries[..entries.len() - 1]),
+        group(&layouts.ground_fog, &entries[entries.len() - 1..]),
     ]
 }
 

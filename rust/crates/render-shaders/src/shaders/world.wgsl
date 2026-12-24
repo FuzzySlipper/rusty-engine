@@ -1425,6 +1425,7 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     // What was pressed into the ground, and into the snow that lies on it.
     surface = marked(surface, Soft(in.soft_look, in.soft_depth), ground_wide);
 #endif
+#ifndef BLENDED_GROUND
     // Decals over the opaque world, after the weather, so tracks show in
     // the snow. A scatter run's copies are vegetation; an animated mesh's
     // part has no fade and its fade's x below 0 (render-wgpu
@@ -1436,6 +1437,7 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
         surface = decaled(surface, false, parts[in.part].fade.x < 0.0);
 #endif
     }
+#endif
 #endif
 #endif
 #ifdef SURFACE_KEPT

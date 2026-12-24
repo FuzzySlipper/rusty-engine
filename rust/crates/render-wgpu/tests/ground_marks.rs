@@ -33,9 +33,17 @@ fn flat(_x: f64, _z: f64) -> f32 {
 
 /// A red post on grey ground of `terrain`, whose material is soft in layer
 /// `layer`.
-fn scene(mut terrain: Terrain, layered: bool) -> Harness {
+fn scene(terrain: Terrain, layered: bool) -> Harness {
+    scene_in(terrain, layered, VolumetricFogQuality::Off)
+}
+
+fn scene_in(mut terrain: Terrain, layered: bool, fog: VolumetricFogQuality) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            volumetric_fog: fog,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
         ..RendererOptions::default()
     });
     let mut ground = material("material/ground", [0.5, 0.5, 0.5, 1.0], None);
@@ -279,6 +287,115 @@ fn a_mark_in_snow_is_shaded_into_voxel_ground_and_not_into_things() {
         let (beside, across) = (differ(0..WIDTH / 8), differ(0..WIDTH));
         assert_eq!(beside, 0, "voxels {voxels}");
         assert_eq!(across > 200, voxels, "voxels {voxels}: {across} pixels");
+    }
+}
+
+/// Marked ground that fades keeps its marks and its soft layer's height, with
+/// volumetric fog in the view and without: under the fade a mark changes the
+/// picture where it does in solid ground, by about as much.
+#[test]
+fn marks_stay_in_ground_that_fades() {
+    for (foggy, voxels) in [(false, true), (false, false), (true, true), (true, false)] {
+        let quality = match foggy {
+            true => VolumetricFogQuality::High,
+            false => VolumetricFogQuality::Off,
+        };
+        // The heightfield, or far over it a floor of a voxel's surface.
+        let ground = if voxels { |_, _| -20.0 } else { flat };
+        let mut harness = scene_in(Terrain::rings(ground, 8, &[(0.4, 10.0)]), voxels, quality);
+        if foggy {
+            if harness.renderer.settings_readout().volumetric_fog.is_some() {
+                continue;
+            }
+            harness.apply(vec![RenderDiff::Environment(
+                EnvironmentOp::SetVolumetricFog {
+                    fog: VolumetricFogDescriptor {
+                        density: 0.05,
+                        albedo: [0.9; 3],
+                        anisotropy: 0.0,
+                        base_height: 0.0,
+                        falloff_height: 0.0,
+                        distance: 60.0,
+                        ambient: 1.0,
+                    },
+                },
+            )]);
+        }
+        harness.apply(vec![RenderDiff::Destroy {
+            handle: RenderHandle::new(20),
+        }]);
+        if voxels {
+            harness.apply(vec![
+                static_mesh(
+                    "mesh/floor",
+                    box_mesh([-8.0, -0.2, -9.0], [8.0, 0.0, 1.0], |_| 0),
+                    "material/ground",
+                ),
+                instance(21, None, "mesh/floor", transform([0.0; 3], 0.0, [1.0; 3])),
+            ]);
+        }
+        // Pressed ground much darker than the rest.
+        let mut soft = if voxels { snow() } else { vec![soften(0)] };
+        for op in &mut soft {
+            if let RenderDiff::Environment(EnvironmentOp::SetGroundMarks { marks: Some(marks) }) =
+                op
+            {
+                marks.grounds[0].pressed_color = [0.3; 3];
+            }
+        }
+        harness.apply(soft);
+        let view = camera([0.0, 3.0, 0.0], 0.0, -60.0);
+        let ground = harness
+            .world
+            .snapshot()
+            .frame
+            .ops
+            .into_iter()
+            .find_map(|op| match op {
+                RenderDiff::DefineMaterial { material } if material.id == "material/ground" => {
+                    Some(material)
+                }
+                _ => None,
+            })
+            .expect("the ground's material");
+        let mut marks = pit();
+        let marked = tiles(&mut marks);
+        let mut changed = [0.0; 2];
+        for (index, alpha) in [1.0, 0.98].into_iter().enumerate() {
+            let mut material = ground.clone();
+            material.color[3] = alpha;
+            harness.apply(vec![RenderDiff::DefineMaterial { material }]);
+            let level = harness.render(&view).1;
+            harness.apply(marked.clone());
+            let pressed = harness.render(&view).1;
+            harness.apply(
+                marked
+                    .iter()
+                    .filter_map(|op| match op {
+                        RenderDiff::Environment(EnvironmentOp::SetMarkTile { id, .. }) => {
+                            Some(RenderDiff::Environment(EnvironmentOp::RemoveMarkTile {
+                                id: *id,
+                            }))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            );
+            let name = |what: &str| format!("fade-{what}-fog-{foggy}-voxels-{voxels}-{alpha}");
+            keep(&name("level"), &level);
+            keep(&name("pressed"), &pressed);
+            let differ = level
+                .chunks(4)
+                .zip(pressed.chunks(4))
+                .filter(|(level, pressed)| level[0].abs_diff(pressed[0]) > 2);
+            changed[index] = differ.count() as f64 / f64::from(WIDTH * HEIGHT);
+        }
+        let [solid, fading] = changed;
+        assert!(solid > 0.05, "fog {foggy}, voxels {voxels}: {solid}");
+        assert!(
+            fading > solid * 0.5,
+            "fog {foggy}, voxels {voxels}: a mark changes {fading} of a fading ground, and {solid} of a solid one"
+        );
     }
 }
 

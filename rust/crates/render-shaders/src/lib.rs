@@ -230,7 +230,8 @@ impl Features {
     /// as WATER does. Only with VOLUME and MASK, in a blended pass.
     pub const BLENDED_CELLS: Self = Self::bit(1 << 39);
     /// A pixel of the view has one sample, whose face it kept: nothing that
-    /// several need is in the shader. Only with VOLUME.
+    /// several need is in the shader. With VOLUME, and for `Entry::Labels`,
+    /// whose scene's depth it is.
     pub const ONE_SAMPLE: Self = Self::bit(1 << 40);
     /// The faces of a voxel volume that reflect the scene draw apart, after a
     /// copy of it (SCREEN_REFLECTION): this draw is of the others, or keeps
@@ -261,13 +262,18 @@ impl Features {
     /// terrain pages naming its part and its place in a cell. Only with
     /// TERRAIN_PAGE and SOFT_GROUND.
     pub const GROUND_PATCH: Self = Self::bit(1 << 46);
+    /// The soft ground blends: it lays no decals, and the view's fog is bound
+    /// in their place (`rusty::view` `fog_grid`), as its frame has the marks
+    /// in the fog's. Only with SOFT_GROUND, in a blended pass.
+    pub const BLENDED_GROUND: Self = Self::bit(1 << 47);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
-    /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART and PRODUCT_CELLS.
+    /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS and
+    /// BLENDED_GROUND.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 47] = [
+    const DEFS: [(Self, &'static str); 48] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -314,6 +320,7 @@ impl Features {
         (Self::PRODUCT_CELLS, "PRODUCT_CELLS"),
         (Self::RAY_REFLECTION, "RAY_REFLECTION"),
         (Self::SOFT_GROUND, "SOFT_GROUND"),
+        (Self::BLENDED_GROUND, "BLENDED_GROUND"),
         (Self::GROUND_PATCH, "GROUND_PATCH"),
     ];
 
@@ -855,6 +862,8 @@ pub enum Entry {
     AmbientOcclusion,
     /// The finish pass over a view's HDR world (`finish_pass.wgsl`).
     Finish,
+    /// Billboard labels over a view's finished picture (`labels.wgsl`).
+    Labels,
     /// Bloom and auto exposure from a view's HDR world (`post.wgsl`).
     Post,
     /// The sky's light: the background prefiltered into a cube and its
@@ -1019,6 +1028,7 @@ impl Entry {
                 "shaders/finish_pass.wgsl",
                 include_str!("shaders/finish_pass.wgsl"),
             ),
+            Self::Labels => ("shaders/labels.wgsl", include_str!("shaders/labels.wgsl")),
             Self::Post => ("shaders/post.wgsl", include_str!("shaders/post.wgsl")),
             Self::SkyLight => (
                 "shaders/sky_light.wgsl",
@@ -1824,6 +1834,7 @@ mod tests {
             Entry::Compose,
             Entry::AmbientOcclusion,
             Entry::Finish,
+            Entry::Labels,
             Entry::Post,
             Entry::SkyLight,
             Entry::LightClusters,
@@ -1879,6 +1890,7 @@ mod tests {
             let features = Features::volume_edges(seen_through);
             compose_case(&mut shaders, Entry::VolumeEdges, features);
         }
+        compose_case(&mut shaders, Entry::Labels, Features::ONE_SAMPLE);
         // The passes that draw into a world target with its motion target.
         for entry in [
             Entry::Effects,

@@ -14,13 +14,17 @@
 // (target pixels), read `nearer` cells before there. Inside the first cell it
 // grows from none.
 fn fog_to(position: vec2<f32>, distance: f32, nearer: f32) -> vec4<f32> {
+    return fog_along((position - frame.viewport.xy) / frame.viewport.zw, distance, nearer);
+}
+
+// The same, along the ray at `uv` across the view.
+fn fog_along(uv: vec2<f32>, distance: f32, nearer: f32) -> vec4<f32> {
     let reach = frame.volumetric_fog.x;
     let slices = frame.volumetric_fog.y;
     var depth = sqrt(clamp(distance / reach, 0.0, 1.0)) * slices;
     if distance < reach {
         depth = max(depth - nearer, 0.0);
     }
-    let uv = (position - frame.viewport.xy) / frame.viewport.zw;
     let cell = textureSampleLevel(fog_grid, probes_sampler, vec3<f32>(uv, (max(depth, 1.0) - 0.5) / slices), 0.0);
     return mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), cell, clamp(depth, 0.0, 1.0));
 }
