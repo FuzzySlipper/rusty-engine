@@ -116,6 +116,14 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     private readonly List<VoxelEdit> _late = [];
     private readonly List<LooseVoxelBody> _came = [];
     private readonly List<VoxelBodyReference> _went = [];
+    private readonly List<ReadOnlyMemory<VoxelAddress>> _falls = [], _crumbs = [];
+    private readonly List<VoxelAddress> _cut = [];
+    private readonly HashSet<VoxelAddress> _stay = [];
+    /// <summary>
+    /// A search for nothing, so that the runtime compiles the call while the product loads and not in the update in which the
+    /// first voxel burns through: that took longer than any search does.
+    /// </summary>
+    private readonly VoxelLooseResult _first = engine.Voxel.FindLoose(new(session, default, default, default, default, default, default, 0));
 
     /// <summary>What draws the session. A new one draws it as it is.</summary>
     public VoxelScenePresentation? Scene { get; set; }
@@ -287,16 +295,12 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
     {
         long began = Stopwatch.GetTimestamp();
         // What falls is looked for before anything is edited, so that crumbs go in the same edit and nothing is meshed twice.
-        List<ReadOnlyMemory<VoxelAddress>> falls = [], crumbs = [];
-        foreach (ReadOnlyMemory<VoxelAddress> piece in Loosened(done, changed)) (piece.Length >= Rules.SmallestBody ? falls : crumbs).Add(piece);
+        // All of this is plain loops: the generics of a query are compiled for each struct they are first used with, which takes
+        // milliseconds of that update.
+        Search(done, changed);
         _made.Clear();
-        if (_late.Count > 0 && falls.Count + crumbs.Count > 0)
-        {
-            HashSet<VoxelAddress> leaves = [.. falls.Concat(crumbs).SelectMany(piece => piece.ToArray())];
-            _edits.AddRange(_late.Where(edit => leaves.Contains(edit.Address)));
-            _late.RemoveAll(edit => leaves.Contains(edit.Address));
-        }
-        foreach (ReadOnlyMemory<VoxelAddress> piece in crumbs)
+        if (_late.Count > 0 && _falls.Count + _crumbs.Count > 0) TakeAlong();
+        foreach (ReadOnlyMemory<VoxelAddress> piece in _crumbs)
         {
             done.Crumbs += piece.Length;
             Clear(piece);
@@ -304,7 +308,7 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         TimeSpan loosen = Lap(ref began);
         Apply(done);
         TimeSpan edit = Lap(ref began);
-        foreach (ReadOnlyMemory<VoxelAddress> piece in falls)
+        foreach (ReadOnlyMemory<VoxelAddress> piece in _falls)
         {
             VoxelBodyDetachReceipt left = engine.VoxelBodies.Detach(new(session, piece));
             Widen(done, left.Scene);
@@ -312,12 +316,37 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
             VoxelBody body = engine.VoxelBodies.Take(left.Body);
             _came.Add(Add(body, Bind(body)));
         }
-        if (falls.Count > 0) done.Edits = _edits.ToArray();
+        if (_falls.Count > 0) done.Edits = _edits.ToArray();
+        _falls.Clear();
+        _crumbs.Clear();
         done.Times = new(default, loosen, edit, Lap(ref began), default);
+    }
+
+    /// <summary>Late edits of what falls are made with it.</summary>
+    private void TakeAlong()
+    {
+        _stay.Clear();
+        foreach (VoxelEdit edit in _late) _stay.Add(edit.Address);
+        foreach (ReadOnlyMemory<VoxelAddress> piece in _falls) Leaves(piece);
+        foreach (ReadOnlyMemory<VoxelAddress> piece in _crumbs) Leaves(piece);
+        int kept = 0;
+        for (int at = 0; at < _late.Count; at++)
+        {
+            VoxelEdit edit = _late[at];
+            if (_stay.Contains(edit.Address)) _late[kept++] = edit;
+            else _edits.Add(edit);
+        }
+        _late.RemoveRange(kept, _late.Count - kept);
+    }
+
+    private void Leaves(ReadOnlyMemory<VoxelAddress> piece)
+    {
+        foreach (VoxelAddress at in piece.Span) _stay.Remove(at);
     }
 
     private void Clear(ReadOnlyMemory<VoxelAddress> piece)
     {
+        _edits.EnsureCapacity(_edits.Count + piece.Length);
         foreach (VoxelAddress at in piece.Span) _edits.Add(new(VoxelEditKind.Clear, at, 0));
     }
 
@@ -342,17 +371,33 @@ public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, D
         done.Times = done.Times with { Follow = Lap(ref began) };
     }
 
-    /// <summary>The pieces that hang on nothing once the edits are made.</summary>
-    private ReadOnlyMemory<VoxelAddress>[] Loosened(VoxelUpkeepResult done, VoxelBodySceneRegion? changed)
+    /// <summary>Finds the pieces that hang on nothing once the edits are made: those that fall, and crumbs.</summary>
+    private void Search(VoxelUpkeepResult done, VoxelBodySceneRegion? changed)
     {
         VoxelUpkeepRules rules = Rules;
-        if (rules.Loosens is { } own) return _made.Count > 0 || changed is not null ? [.. own(_made)] : [];
-        VoxelAddress[] cut = [.. _made.Concat(_edits).Where(edit => edit.Kind == VoxelEditKind.Clear).Select(edit => edit.Address).Distinct()];
-        if (!rules.HasGround || (cut.Length == 0 && changed is null)) return [];
-        VoxelLooseResult loose = engine.Voxel.FindLoose(new(session, cut, changed is { } region ? new[] { region } : default,
+        if (rules.Loosens is { } own)
+        {
+            if (_made.Count == 0 && changed is null) return;
+            foreach (ReadOnlyMemory<VoxelAddress> piece in own(_made)) Sort(piece);
+            return;
+        }
+        _cut.Clear();
+        AddCut(_made);
+        AddCut(_edits);
+        if (!rules.HasGround || (_cut.Count == 0 && changed is null)) return;
+        VoxelLooseResult loose = engine.Voxel.FindLoose(new(session, _cut.ToArray(), changed is { } region ? new[] { region } : default,
             rules.Ground, rules.GroundSlots, rules.IgnoredRegions, rules.IgnoredSlots, rules.MostVoxels));
         done.TooLarge = loose.TooLargeCount;
-        return [.. loose.Pieces.ToArray().Select(loose.VoxelsOf)];
+        foreach (VoxelLoosePiece piece in loose.Pieces.Span) Sort(loose.VoxelsOf(piece));
+    }
+
+    private void Sort(ReadOnlyMemory<VoxelAddress> piece) => (piece.Length >= Rules.SmallestBody ? _falls : _crumbs).Add(piece);
+
+    /// <summary>The voxels that edits take away. One may be there twice.</summary>
+    private void AddCut(List<VoxelEdit> edits)
+    {
+        foreach (VoxelEdit edit in edits)
+            if (edit.Kind == VoxelEditKind.Clear) _cut.Add(edit.Address);
     }
 
     private static void Widen(VoxelUpkeepResult done, VoxelEditReceipt receipt)

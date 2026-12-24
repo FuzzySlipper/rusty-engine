@@ -437,8 +437,11 @@ foreach (VoxelLoosePiece piece in loose.Pieces.Span)
 [`VoxelUpkeep`](#kept-up-with-fire-blasts-and-edits) does all of this, and what has to follow it.
 
 The search looks down first and stops where a side is known to stand, so its cost
-follows how far the ground is and not how large the scene is. It works in smooth
-scenes alike. The result is the caller's until its next `Voxel` call.
+follows how far the ground is and not how large the scene is: 0.5 ms for a loose piece
+of 50,000 voxels, less for most cuts. It works in smooth scenes alike. The
+result is the caller's until its next `Voxel` call. The runtime compiles the call when it
+is first made, which takes longer than a search: a product that calls it by itself asks
+once with nothing cut as it loads, as `VoxelUpkeep` does, and that waits for nothing.
 
 ### Kept up with fire, blasts and edits
 

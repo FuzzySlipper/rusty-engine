@@ -503,7 +503,10 @@ impl RuntimeSpatialBridge {
             slots.filter_map(|slot| (*slot).try_into().ok()).collect()
         };
         let cut: Vec<_> = cut.iter().copied().map(address).collect();
-        self.settle_deferred(request.session)?;
+        // A search for nothing waits for nothing.
+        if !(cut.is_empty() && cut_regions.is_empty()) {
+            self.settle_deferred(request.session)?;
+        }
         let scene = &self.session_mut(request.session)?.scene;
         let found = scene.find_loose(&LooseSearch {
             cut: &cut,
