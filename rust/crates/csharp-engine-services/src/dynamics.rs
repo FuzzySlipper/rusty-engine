@@ -61,6 +61,8 @@ pub(crate) struct RuntimeDynamicsBridge {
     oceans: Option<*mut crate::ocean::RuntimeOceanBridge>,
     /// The sibling VoxelPlace bridge place entries ask (`bind_places`).
     places: Option<*mut crate::voxel_place::RuntimeVoxelPlaceBridge>,
+    /// The sibling Blast bridge, which throws bodies (`bind_blasts`).
+    blasts: Option<*mut crate::blast::RuntimeBlastBridge>,
     /// Where each voxel body last stood that left its world on the Dynamics
     /// side, until the VoxelBodies bridge takes it.
     parted_voxel_bodies: BTreeMap<VoxelBodyId, VoxelBodyPose>,
@@ -329,6 +331,7 @@ impl RuntimeDynamicsBridge {
             water_fields: None,
             oceans: None,
             places: None,
+            blasts: None,
             parted_voxel_bodies: BTreeMap::new(),
             warnings: Default::default(),
         }
@@ -650,6 +653,23 @@ impl RuntimeDynamicsBridge {
             .collect()
     }
 
+    pub(crate) fn bind_blasts(&mut self, blasts: &mut crate::blast::RuntimeBlastBridge) {
+        // As `bind_places`.
+        self.blasts = Some(blasts as *mut crate::blast::RuntimeBlastBridge);
+    }
+
+    /// As a step begins, throws the world's bodies by what blasts did since the
+    /// last.
+    fn throw_by_blasts(&mut self, world: u64) -> Result<(), CsharpEngineServicesError> {
+        if let Some(blasts) = self.blasts {
+            // SAFETY: as `bind_places`, for the sibling Blast bridge. Nothing of
+            // it is in use while a call into this one runs.
+            let blasts = unsafe { &mut *blasts };
+            blasts.throw(world, &mut self.active_world_mut(world)?.solver);
+        }
+        Ok(())
+    }
+
     fn execute_step(
         &mut self,
         world_handle: u64,
@@ -662,6 +682,7 @@ impl RuntimeDynamicsBridge {
         let seconds = f64::from(step_seconds) * f64::from(steps);
         self.drive_ragdolls_of(world_handle, seconds)?;
         self.drive_soft_bodies_of(world_handle, seconds)?;
+        self.throw_by_blasts(world_handle)?;
         let mut waves = self.waves(world_handle)?;
         let world = self.active_world_mut(world_handle)?;
         let receipt = world

@@ -1,0 +1,355 @@
+//! Charges in the house of the places' tests: two rooms of quarter-metre
+//! voxels with a wall between them.
+
+use super::*;
+
+const TIMBER: u32 = 4;
+const GLASS: u32 = 6;
+const DOOR: u64 = 9;
+/// The doorway's middle, on the floor of quarter-metre voxels.
+const DOORWAY: NativeVec3 = NativeVec3 {
+    x: 0.125,
+    y: 1.25,
+    z: 0.0,
+};
+
+macro_rules! ask {
+    ($api:expr, $call:ident, $($given:expr),*) => {
+        assert_eq!(
+            unsafe { ($api.$call)($api.context, $($given,)* std::ptr::null_mut()) },
+            ABI_OK
+        )
+    };
+}
+
+/// The house with a door in its wall and a window in the first room, and what
+/// its product keeps of a blast there.
+struct Struck {
+    house: House,
+    blast: NativeBlastHandle,
+    world: NativeDynamicsWorldHandle,
+    breaks: Vec<NativeBlastBreak>,
+    /// Whether the product takes away what broke.
+    yields: bool,
+    /// Where it looks, the first sample there after a front came, and the
+    /// highest peak.
+    point: NativeVec3,
+    came: Option<NativeBlastSample>,
+}
+
+impl Struck {
+    fn new(point: NativeVec3) -> Self {
+        let mut house = House::new();
+        let (mut blast, mut world) = Default::default();
+        house.call(|house, api| {
+            let doorway: Vec<_> = (1..9)
+                .flat_map(|y| (-2..2).map(move |z| address(0, y, z)))
+                .collect();
+            house.edit(api, &doorway, 0);
+            let pane: Vec<_> = (4..8)
+                .flat_map(|y| (-8..-4).map(move |x| address(x, y, 7)))
+                .collect();
+            house.edit(api, &pane, GLASS);
+            let gravity = at(0.0, 0.0, 0.0);
+            let config = NativeDynamicsWorldConfig { gravity };
+            ask!(api.dynamics, create_world, config, &mut world);
+            let request = NativeBlastCreateRequest {
+                place: house.place,
+                world,
+                throws: 0.0,
+                cell_size: 0.0,
+            };
+            ask!(api.blast, create, &request, &mut blast);
+            let matters = [(TIMBER, 5_000.0, 500.0), (GLASS, 2_000.0, 100.0)];
+            let matters = matters.map(|(material_slot, pressure, density)| NativeBlastMatter {
+                material_slot,
+                pressure,
+                density,
+                dust: 5.0,
+            });
+            let request = NativeBlastMattersRequest {
+                blast,
+                matters: matters.as_ptr(),
+                matters_len: matters.len(),
+                removed: std::ptr::null(),
+                removed_len: 0,
+            };
+            ask!(api.blast, set_matters, &request);
+        });
+        let door = NativeVoxelPlaceSolid {
+            id: DOOR,
+            center: DOORWAY,
+            rotation: UNTURNED,
+            half_extents: at(0.05, 1.0, 0.5),
+            material_slot: TIMBER,
+        };
+        house.set_solids(&[door], &[]);
+        house.read();
+        Self {
+            house,
+            blast,
+            world,
+            breaks: Vec::new(),
+            yields: true,
+            point,
+            came: None,
+        }
+    }
+
+    fn crate_at(&mut self, place: NativeVec3, half: f32, mass: f32) -> NativeDynamicsBodyHandle {
+        let mut body = NativeDynamicsBodyHandle::default();
+        let request = crate::water_field::tests::floating_box(self.world, place, half, mass);
+        self.house
+            .call(|_, api| ask!(api.dynamics, create_body, &request, &mut body));
+        body
+    }
+
+    fn velocity(&mut self, body: NativeDynamicsBodyHandle) -> NativeVec3 {
+        let mut readout = NativeDynamicsReadout::default();
+        let request = NativeDynamicsReadRequest { body };
+        self.house
+            .call(|_, api| ask!(api.dynamics, read, request, &mut readout));
+        readout.linear_velocity
+    }
+
+    fn charge(&mut self, position: NativeVec3, joules: f64) {
+        let charge = NativeBlastCharge {
+            position,
+            joules,
+            smoke: 300.0,
+        };
+        let request = NativeBlastChargesRequest {
+            blast: self.blast,
+            charges: &charge,
+            charges_len: 1,
+        };
+        self.house
+            .call(|_, api| ask!(api.blast, detonate, &request));
+    }
+
+    /// What the product does in every call.
+    fn follow(&mut self) -> NativeBlastReadout {
+        let api = self.house.services.api();
+        let mut broken = NativeBlastBreaksResult {
+            breaks: std::ptr::null(),
+            breaks_len: 0,
+        };
+        ask!(api.blast, read_breaks, self.blast, &mut broken);
+        let broken = unsafe { borrowed_slice(broken.breaks, broken.breaks_len, "breaks") }.unwrap();
+        let broken = broken.to_vec();
+        if self.yields {
+            let voxels = broken
+                .iter()
+                .filter(|b| b.kind == NativeBlastBreakKind::Voxel);
+            let voxels: Vec<_> = voxels.map(|broken| broken.address).collect();
+            if !voxels.is_empty() {
+                self.house.edit(&api, &voxels, 0);
+            }
+            let solids = broken
+                .iter()
+                .filter(|b| b.kind == NativeBlastBreakKind::Solid);
+            let solids: Vec<_> = solids.map(|broken| broken.id).collect();
+            let request = NativeVoxelPlaceSolidsRequest {
+                place: self.house.place,
+                solids: std::ptr::null(),
+                solids_len: 0,
+                removed: solids.as_ptr(),
+                removed_len: solids.len(),
+            };
+            ask!(api.voxel_place, set_solids, &request);
+        }
+        self.breaks.extend(broken);
+        let request = NativeBlastSampleRequest {
+            blast: self.blast,
+            points: &self.point,
+            points_len: 1,
+        };
+        let mut samples = NativeBlastSamplesResult {
+            samples: std::ptr::null(),
+            samples_len: 0,
+        };
+        ask!(api.blast, sample, &request, &mut samples);
+        let sample = unsafe { *samples.samples };
+        if sample.came {
+            let came = self.came.get_or_insert(sample);
+            came.peak = came.peak.max(sample.peak);
+        }
+        let step = NativeDynamicsStepRequest {
+            world: self.world,
+            step_seconds: 1.0 / 60.0,
+            steps: 1,
+            actions: std::ptr::null(),
+            actions_len: 0,
+        };
+        let mut receipt = NativeDynamicsStepReceipt::default();
+        ask!(api.dynamics, step, &step, &mut receipt);
+        let mut readout = NativeBlastReadout::default();
+        ask!(api.blast, read, self.blast, &mut readout);
+        readout
+    }
+
+    /// Runs time an update at a time, waiting for the workers after each, up
+    /// to when all is at rest.
+    fn run(&mut self, seconds: f64) -> NativeBlastReadout {
+        let mut readout = NativeBlastReadout::default();
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            self.house.step += 1;
+            let facts = crate::ocean::tests::update(self.house.step, 1);
+            self.house.services.begin_update_call(binding(), facts);
+            self.follow();
+            self.house.finish();
+            let mut waited = 0;
+            loop {
+                self.house.services.begin_call(binding());
+                readout = self.follow();
+                self.house.finish();
+                let reads = self.house.read().pending;
+                if readout.at_rest || !reads && readout.pending_seconds < 1e-6 {
+                    break;
+                }
+                assert!(waited < PATIENCE, "the blast never ran");
+                std::thread::sleep(Duration::from_millis(1));
+                waited += 1;
+            }
+            if readout.at_rest {
+                break;
+            }
+        }
+        readout
+    }
+
+    fn broke(&self, kind: NativeBlastBreakKind) -> Vec<&NativeBlastBreak> {
+        let all = self.breaks.iter();
+        all.filter(|broken| broken.kind == kind).collect()
+    }
+}
+
+#[test]
+fn a_charge_takes_the_door_and_the_window_and_reaches_the_next_room() {
+    let mut struck = Struck::new(at(1.5, 1.0, 0.0));
+    let near = struck.crate_at(at(-2.0, 1.5, -1.0), 0.15, 0.5);
+    let beyond = struck.crate_at(at(1.0, 1.0, 0.0), 0.15, 0.5);
+    let ready = struck.run(1.0 / 60.0);
+    assert!(ready.at_rest && ready.charges == 0, "{ready:?}");
+
+    // It lies on the floor, which its place is in.
+    struck.charge(at(-1.5, 0.24, 0.0), 0.2 * flow_blast::TNT);
+    // What comes back from the walls of so small a house takes most of it a
+    // moment later.
+    struck.run(1.0 / 60.0);
+    let near = struck.velocity(near);
+    assert!(near.y > 1.0, "{near:?}");
+    struck.run(1.0 / 60.0);
+    let beyond = struck.velocity(beyond);
+    assert!(beyond.x > 0.2, "{beyond:?}");
+    let after = struck.run(0.35);
+    assert_eq!((after.charges, after.duds), (1, 0), "{after:?}");
+    let door = struck.broke(NativeBlastBreakKind::Solid);
+    assert_eq!(door.len(), 1, "{door:?}");
+    assert_eq!((door[0].id, door[0].material_slot), (DOOR, TIMBER));
+    assert!(door[0].velocity.x > 1.0, "{door:?}");
+    assert!((door[0].position.y - DOORWAY.y).abs() < 1e-5);
+    let voxels = struck.broke(NativeBlastBreakKind::Voxel);
+    let unique: std::collections::BTreeSet<_> = (voxels.iter())
+        .map(|broken| (broken.address.x, broken.address.y, broken.address.z))
+        .collect();
+    assert_eq!(unique.len(), voxels.len(), "one was told of twice");
+    assert_eq!(voxels.len(), 16, "{voxels:?}");
+    assert!(voxels.iter().all(|broken| {
+        broken.material_slot == GLASS && broken.velocity.z > 1.0 && broken.size == 0.25
+    }));
+
+    // Someone in the next room feels it come through the door.
+    let came = struck.came.expect("it came to the next room");
+    assert!(came.open && came.direction.x > 0.7, "{came:?}");
+    assert!((1_000.0..40_000.0).contains(&came.peak), "{came:?}");
+
+    let smoke = struck.house.smoke();
+    assert!(smoke.smoke > 300.0, "{smoke:?}");
+    let (next, _) = struck.house.room(at(0.3, 0.3, -1.7), at(2.7, 2.7, 1.7));
+    assert!(next.smoke > 0.0, "{next:?}");
+
+    let rest = struck.run(20.0);
+    assert!(rest.at_rest && rest.pending_seconds < 1e-6, "{rest:?}");
+}
+
+/// What broke and was left standing is there again for the next charge, and
+/// what holds a blast in a shut room keeps it under pressure.
+#[test]
+fn what_a_product_leaves_standing_stands_again_and_a_weak_charge_breaks_nothing() {
+    let mut struck = Struck::new(at(1.5, 1.0, 0.0));
+    struck.yields = false;
+    struck.charge(at(-1.5, 1.0, 0.0), 200.0);
+    struck.run(20.0);
+    assert!(struck.breaks.is_empty(), "{:?}", struck.breaks);
+    for _ in 0..2 {
+        struck.breaks.clear();
+        struck.charge(at(-1.5, 1.0, 0.0), 0.2 * flow_blast::TNT);
+        assert!(struck.run(20.0).at_rest);
+        assert_eq!(struck.broke(NativeBlastBreakKind::Solid).len(), 1);
+        assert_eq!(struck.broke(NativeBlastBreakKind::Voxel).len(), 16);
+    }
+    struck.charge(at(-3.4, 1.0, 0.0), 1.0e5);
+    let readout = struck.run(0.1);
+    assert_eq!((readout.charges, readout.duds), (4, 0), "outside is air");
+    struck.charge(at(-3.0, -5.0, 0.0), 1.0e5);
+    assert_eq!(struck.run(0.1).duds, 1);
+}
+
+/// A wall that is a voxel body of its own breaks in pieces with its name on.
+#[test]
+fn a_blast_eats_into_a_voxel_body() {
+    let mut struck = Struck::new(at(1.5, 1.0, 0.0));
+    let body = struck.house.body(at(-2.0, FLOOR, -1.75), [1, 6, 14], true);
+    let stone = NativeBlastMatter {
+        material_slot: STONE,
+        pressure: 5_000.0,
+        density: 200.0,
+        dust: 0.0,
+    };
+    let request = NativeBlastMattersRequest {
+        blast: struck.blast,
+        matters: &stone,
+        matters_len: 1,
+        removed: std::ptr::null(),
+        removed_len: 0,
+    };
+    struck
+        .house
+        .call(|_, api| ask!(api.blast, set_matters, &request));
+    struck.house.read();
+    struck.charge(at(-1.4, 1.0, 0.0), 0.2 * flow_blast::TNT);
+    struck.run(0.2);
+    let pieces = struck.broke(NativeBlastBreakKind::Body);
+    assert!(!pieces.is_empty());
+    assert!(pieces
+        .iter()
+        .all(|piece| { piece.id == body.value && (-2.0..-1.75).contains(&piece.position.x) }));
+}
+
+const FLOOR: f32 = 0.25;
+
+/// A charge over one end of a flooded room sends its water to the other.
+#[test]
+fn a_blast_shoves_the_water_it_is_over() {
+    let mut struck = Struck::new(at(1.5, 1.0, 0.0));
+    struck.house.call(|house, api| {
+        let request = NativePlaceWaterFillRequest {
+            place: house.place,
+            boxes: &NativePlaceWaterBox {
+                center: at(-1.375, 0.5, 0.0),
+                half_extents: at(1.5, 0.5, 1.9),
+            },
+            boxes_len: 1,
+        };
+        ask!(api.place_water, fill, &request);
+    });
+    struck.run(1.0 / 60.0);
+    struck.charge(at(-2.6, 1.5, 0.0), 0.5 * flow_blast::TNT);
+    struck.run(0.5);
+    let mut readout = NativePlaceWaterReadout::default();
+    struck
+        .house
+        .call(|house, api| ask!(api.place_water, read, house.place, &mut readout));
+    assert!(!readout.at_rest, "{readout:?}");
+}

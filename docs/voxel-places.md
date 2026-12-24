@@ -4,7 +4,7 @@
 building, a cave, a level. The Engine keeps the place's rooms and the openings
 between them, which is what smoke, heat and water go by. The product names a
 place once and runs in it whatever it needs: [smoke and heat](smoke.md),
-[water](place-water.md), [fire](fire.md).
+[water](place-water.md), [fire](fire.md), [blasts](blast.md).
 
 ```csharp
 VoxelPlace house = engine.VoxelPlace.Create(

@@ -23,6 +23,8 @@ pub(super) enum Put {
         volume: f64,
     },
     Saved(Vec<Saved>),
+    /// N·s on a cubic metre, by the voxels of air they are at.
+    Shove(Vec<([usize; 3], [f32; 3])>),
 }
 
 /// What a product changed since the worker last looked.
@@ -143,6 +145,7 @@ impl WaterHeld {
                 Put::Fill(tanks) => self.water.fill(pockets, &tanks),
                 Put::Pour { min, max, volume } => self.water.pour(pockets, min, max, volume),
                 Put::Saved(saved) => self.water.restore(pockets, &saved),
+                Put::Shove(pushes) => self.water.shove(pockets, &pushes),
             }
         }
     }

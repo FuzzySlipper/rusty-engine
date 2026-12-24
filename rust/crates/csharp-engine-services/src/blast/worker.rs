@@ -1,0 +1,686 @@
+//! The worker of a place's blasts: one thread that owns the place's voxels as
+//! blasts left them and the air among them, and runs it in admitted time
+//! ([`crate::admitted_work`]).
+//!
+//! It takes the place's voxels over as a charge goes off, and while one runs,
+//! and only those that are not as the place last had them: a wall that a blast
+//! broke is open to it before the product has made it so.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use csharp_engine_abi::NativeBlastMatter;
+use flow_blast::{Blast, Holds, Piece, Readings};
+use flow_smoke::{Blow, Puff};
+use voxel_pockets::{Node, Pockets, Voxels, AIR};
+
+use super::refused;
+use crate::{
+    admitted_work::{self, Absorb, Bell},
+    voxel_place::{Blown, PlaceAir, Whose},
+    CsharpEngineServicesError,
+};
+
+/// Metres along a cell's side where the product names none.
+const CELL_METRES: f64 = 0.5;
+/// The share of a charge that stays in the air as heat.
+const WARMS: f64 = 0.3;
+/// The least a wall weighs, kg/m²: one of nothing would go at any speed.
+const LIGHTEST: f64 = 1.0;
+/// The kinds of voxel that are one solid each. The place's own begin at 1.
+const PIECES: std::ops::RangeInclusive<u8> = 129..=u8::MAX;
+/// Cubic metres of air and N·s on a cubic metre of water not worth telling of.
+const WAFTS: f64 = 1.0e-3;
+const LAPS: f32 = 20.0;
+
+/// Something that goes off, at a place in fine voxels.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Charge {
+    pub(super) at: [f64; 3],
+    pub(super) joules: f64,
+    pub(super) smoke: f64,
+}
+
+/// Changes made between two admitted intervals, in effect from the next.
+#[derive(Debug, Default)]
+pub(super) struct Changes {
+    pub(super) place: Option<PlaceAir>,
+    pub(super) matters: BTreeMap<u16, Option<NativeBlastMatter>>,
+    pub(super) charges: Vec<Charge>,
+    /// The number of the latest change among them.
+    pub(super) revision: Option<u64>,
+}
+
+/// Between the bridge and the worker: what it is to do, and what each batch
+/// of it left and did.
+pub(super) type Lane = admitted_work::Lane<Changes, (Arc<Snapshot>, Done)>;
+type Segment = admitted_work::Segment<Changes>;
+
+impl Absorb for Changes {
+    fn absorb(&mut self, later: Self) {
+        self.place = later.place.or(self.place.take());
+        self.matters.extend(later.matters);
+        self.charges.extend(later.charges);
+        self.revision = later.revision.or(self.revision);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.revision.is_none()
+    }
+}
+
+/// Something that gave way: its middle and its side in fine voxels.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Break {
+    pub(super) whose: Whose,
+    pub(super) slot: u16,
+    pub(super) at: [f64; 3],
+    pub(super) size: f64,
+    pub(super) speed: [f32; 3],
+}
+
+/// What a worker did in a batch.
+#[derive(Debug, Default)]
+pub(super) struct Done {
+    pub(super) breaks: Vec<Break>,
+    pub(super) blown: Blown,
+}
+
+/// A place's blasts as their worker last left them, never changed after.
+#[derive(Debug)]
+pub(super) struct Snapshot {
+    pub(super) revision: u64,
+    pub(super) ran: f64,
+    pub(super) rests: bool,
+    /// None until the place has been read.
+    pub(super) readings: Option<Readings>,
+    /// Goes up as all comes to rest and what was felt is forgotten.
+    pub(super) round: u32,
+    pub(super) charges: u64,
+    pub(super) duds: u64,
+    pub(super) broken: u64,
+    pub(super) cells: [usize; 2],
+    pub(super) cell: f64,
+    pub(super) account: flow_blast::Account,
+    pub(super) work: Duration,
+    /// The worker's seconds for each simulated one, in the last batch.
+    pub(super) load: f64,
+    pub(super) bytes: u64,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            ran: 0.0,
+            rests: true,
+            readings: None,
+            round: 0,
+            charges: 0,
+            duds: 0,
+            broken: 0,
+            cells: [0; 2],
+            cell: 0.0,
+            account: flow_blast::Account::default(),
+            work: Duration::ZERO,
+            load: 0.0,
+            bytes: 0,
+        }
+    }
+}
+
+/// The worker thread. Dropping it stops the thread without waiting: a batch it
+/// is in finishes and is thrown away.
+pub(super) struct Worker {
+    pub(super) lane: Arc<Lane>,
+    bell: Arc<Bell>,
+}
+
+impl Worker {
+    /// `cell` is the metres to aim for along a cell's side, or 0.
+    pub(super) fn spawn(cell: f64) -> Result<Self, CsharpEngineServicesError> {
+        let bell = Arc::new(Bell::default());
+        let lane = Arc::new(Lane::new(bell.clone()));
+        let own = (lane.clone(), bell.clone());
+        std::thread::Builder::new()
+            .name("rusty-blast".to_owned())
+            .spawn(move || {
+                crate::worker_priority::below_normal();
+                Held::new(cell).work(&own.0, &own.1);
+            })
+            .map_err(|error| refused(format!("the blast worker did not start: {error}")))?;
+        Ok(Self { lane, bell })
+    }
+
+    pub(super) fn wake(&self) {
+        self.bell.ring();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.bell.stop();
+    }
+}
+
+/// A solid that is a kind of its own, and the voxels it has.
+struct Own {
+    kind: u8,
+    voxels: Vec<[usize; 3]>,
+}
+
+/// A place's blasts as their worker holds them.
+struct Held {
+    cell: f64,
+    air: Option<Blast>,
+    /// The place as `air` has it, but for what blasts broke.
+    place: Option<PlaceAir>,
+    matters: BTreeMap<u16, NativeBlastMatter>,
+    /// Kinds of the place's that `air` was told of.
+    told: usize,
+    pieces: BTreeMap<u64, Own>,
+    /// Since the last charge from rest: the cells of the place where anything
+    /// broke, and the voxels of the session and the solids that did.
+    broke: BTreeSet<u32>,
+    gone: BTreeSet<[i64; 3]>,
+    burst: BTreeSet<u64>,
+    /// Charges from before the place was read.
+    waits: Vec<Charge>,
+    /// What each cell of air had been pushed by at the last snapshot.
+    heaved: Option<Readings>,
+    done: Done,
+    revision: u64,
+    ran: f64,
+    round: u32,
+    charges: u64,
+    duds: u64,
+    broken: u64,
+    work: Duration,
+    load: f64,
+}
+
+impl Held {
+    fn new(cell: f64) -> Self {
+        Self {
+            cell: if cell > 0.0 { cell } else { CELL_METRES },
+            air: None,
+            place: None,
+            matters: BTreeMap::new(),
+            told: 0,
+            pieces: BTreeMap::new(),
+            broke: BTreeSet::new(),
+            gone: BTreeSet::new(),
+            burst: BTreeSet::new(),
+            waits: Vec::new(),
+            heaved: None,
+            done: Done::default(),
+            revision: 0,
+            ran: 0.0,
+            round: 0,
+            charges: 0,
+            duds: 0,
+            broken: 0,
+            work: Duration::ZERO,
+            load: 0.0,
+        }
+    }
+
+    fn work(mut self, lane: &Lane, bell: &Bell) {
+        while bell.wait() {
+            let Some(segments) = lane.take() else {
+                continue;
+            };
+            self.run(segments);
+            let snapshot = self.snapshot();
+            let done = std::mem::take(&mut self.done);
+            lane.publish((Arc::new(snapshot), done));
+        }
+    }
+
+    /// Runs what waited.
+    fn run(&mut self, segments: VecDeque<Segment>) {
+        let (mut spent, mut ran) = (Duration::ZERO, 0.0);
+        for segment in segments {
+            let started = Instant::now();
+            if !segment.changes.is_empty() {
+                self.change(segment.changes);
+            }
+            self.ran += segment.seconds;
+            if let Some(air) = &mut self.air {
+                if !air.rests() && segment.seconds > 0.0 {
+                    air.run(segment.seconds);
+                    self.round += u32::from(air.rests());
+                    self.tell();
+                    ran += segment.seconds;
+                }
+            }
+            spent += started.elapsed();
+        }
+        self.work += spent;
+        if ran > 0.0 {
+            self.load = spent.as_secs_f64() / ran;
+        }
+    }
+
+    fn change(&mut self, changes: Changes) {
+        self.revision = changes.revision.unwrap_or(self.revision);
+        let mattered: Vec<u16> = changes.matters.keys().copied().collect();
+        for (slot, matter) in changes.matters {
+            match matter {
+                Some(matter) => self.matters.insert(slot, matter),
+                None => self.matters.remove(&slot),
+            };
+        }
+        if let Some(place) = changes.place {
+            self.read(place);
+        }
+        if !mattered.is_empty() {
+            self.told = 0;
+            self.tell_matters();
+            let Some(place) = self.place.clone() else {
+                return self.waits.extend(changes.charges);
+            };
+            let of = |id: &u64| {
+                let slot = place.panel(*id).map(|panel| panel.slot);
+                slot.is_some_and(|slot| mattered.contains(&slot))
+            };
+            self.set_pieces(&place, place.panels().filter(of).collect());
+        }
+        self.waits.extend(changes.charges);
+        if self.air.is_some() {
+            for charge in std::mem::take(&mut self.waits) {
+                self.set_off(charge);
+            }
+        }
+    }
+
+    /// Takes over what changed in the place since it was last read.
+    fn read(&mut self, place: PlaceAir) {
+        let Some(pockets) = place.pockets() else {
+            return;
+        };
+        let was = self.place.replace(place.clone());
+        let known = |id: &u64| place.panel(*id);
+        let moved: Vec<u64> = match (&mut self.air, &was) {
+            (Some(air), Some(was)) => {
+                let before = was.pockets().expect("read before");
+                let changed: Vec<([usize; 3], u8)> = (pockets.read_since(before))
+                    .flat_map(|cell| {
+                        let was = before.materials_in(cell);
+                        (voxels_of(pockets, cell).zip(was))
+                            .filter(|((_, is), was)| is != was)
+                            .map(|(voxel, _)| voxel)
+                    })
+                    .collect();
+                let ids: BTreeSet<u64> = place.panels().chain(was.panels()).collect();
+                air.change(changed);
+                (ids.into_iter())
+                    .filter(|id| known(id) != was.panel(*id))
+                    .collect()
+            }
+            _ => {
+                let size = pockets.dims().map(|cells| cells * pockets.side());
+                let mut voxels = Voxels::filled(size, AIR);
+                for cell in 0..pockets.cell_count() as u32 {
+                    for (at, kind) in voxels_of(pockets, cell) {
+                        voxels.set(at, kind);
+                    }
+                }
+                let side = cell_side(place.side(), place.fine(), self.cell);
+                self.air = Some(Blast::new(voxels, side, place.fine()));
+                place.panels().collect()
+            }
+        };
+        self.tell_matters();
+        self.set_pieces(&place, moved);
+    }
+
+    /// Says what the place's kinds of voxel stand.
+    fn tell_matters(&mut self) {
+        let (Some(air), Some(place)) = (&mut self.air, &self.place) else {
+            return;
+        };
+        let slots = place.slots();
+        let thinner = place.subdivide() as f32;
+        for (index, slot) in slots.iter().enumerate().skip(self.told) {
+            let holds = self
+                .matters
+                .get(slot)
+                .map_or(Holds::ALWAYS, |matter| Holds {
+                    pressure: matter.pressure / (thinner * thinner),
+                    weight: (f64::from(matter.density) * place.fine()).max(LIGHTEST) as f32,
+                });
+            air.set_holds(index as u8 + 1, holds);
+        }
+        self.told = slots.len();
+    }
+
+    /// Makes solids that a blast can break a kind each, or, if they are gone or
+    /// stand whatever comes, none.
+    fn set_pieces(&mut self, place: &PlaceAir, ids: Vec<u64>) {
+        let (Some(air), Some(pockets)) = (&mut self.air, place.pockets()) else {
+            return;
+        };
+        let of_place = |at: [usize; 3]| pockets.part_at(at).map(|part| kind_of(pockets, part));
+        for id in ids {
+            if let Some(own) = self.pieces.remove(&id) {
+                air.set_piece(own.kind, None);
+                let left: Vec<_> = (own.voxels.into_iter())
+                    .filter(|at| air.voxels().get(*at) == own.kind)
+                    .map(|at| (at, of_place(at).unwrap_or(AIR)))
+                    .collect();
+                air.change(left);
+            }
+            let Some(panel) = place.panel(id) else {
+                continue;
+            };
+            let Some(matter) = self.matters.get(&panel.slot) else {
+                continue;
+            };
+            let taken = |kind: &u8| self.pieces.values().any(|own| own.kind == *kind);
+            let spare = place.slots().len() < usize::from(*PIECES.start());
+            // The rest go voxel by voxel.
+            let Some(kind) = PIECES.rev().find(|kind| spare && !taken(kind)) else {
+                continue;
+            };
+            let voxels = place.held_by(id);
+            let voxels: Vec<_> = (voxels.into_iter())
+                .filter(|at| of_place(*at).is_some())
+                .collect();
+            let weight = (f64::from(matter.density) * panel.thick).max(LIGHTEST);
+            let piece = Piece {
+                normal: panel.normal,
+                area: panel.area,
+                holds: Holds {
+                    pressure: matter.pressure,
+                    weight: weight as f32,
+                },
+            };
+            air.set_piece(kind, Some(piece));
+            air.change(voxels.iter().map(|at| (*at, kind)));
+            self.pieces.insert(id, Own { kind, voxels });
+        }
+    }
+
+    /// What the last blast broke stands again unless the product let it go.
+    fn stand_again(&mut self) {
+        let Some(place) = self.place.clone() else {
+            return;
+        };
+        let (Some(air), Some(pockets)) = (&mut self.air, place.pockets()) else {
+            return;
+        };
+        let cells = std::mem::take(&mut self.broke);
+        air.change(cells.iter().flat_map(|cell| voxels_of(pockets, *cell)));
+        let cell_of = |at: &[usize; 3]| pockets.cell_at(at.map(|along| along / place.side()));
+        for own in self.pieces.values() {
+            let there = own.voxels.iter().filter(|at| cells.contains(&cell_of(at)));
+            air.change(there.map(|at| (*at, own.kind)));
+        }
+        self.gone.clear();
+        let burst = std::mem::take(&mut self.burst);
+        self.set_pieces(&place, burst.into_iter().collect());
+    }
+
+    fn set_off(&mut self, charge: Charge) {
+        if self.air.as_ref().is_some_and(Blast::rests) {
+            self.stand_again();
+        }
+        let (Some(air), Some(place)) = (&mut self.air, &self.place) else {
+            return;
+        };
+        let reach = place.subdivide() as i64 + 1;
+        let Some(voxel) = nearest_air(air.voxels(), charge.at, reach) else {
+            self.duds += 1;
+            return;
+        };
+        if air.rests() {
+            self.work = Duration::ZERO;
+        }
+        let at = voxel.map(|along| along as f64 + 0.5);
+        if !air.charge(at, charge.joules) {
+            self.duds += 1;
+            return;
+        }
+        self.charges += 1;
+        self.done.blown.puffs.push(Puff {
+            min: voxel,
+            max: voxel.map(|along| along + 1),
+            joules: WARMS * charge.joules,
+            smoke: charge.smoke,
+            burnt: 0.0,
+        });
+    }
+
+    /// Takes in what the blast did as it ran.
+    fn tell(&mut self) {
+        let (Some(air), Some(place)) = (&mut self.air, &self.place) else {
+            return;
+        };
+        let Some(pockets) = place.pockets() else {
+            return;
+        };
+        let (slots, fine, subdivide) = (place.slots(), place.fine(), place.subdivide());
+        let cell_of = |at: [usize; 3]| pockets.cell_at(at.map(|along| along / place.side()));
+        let mut dust: BTreeMap<Node, Puff> = BTreeMap::new();
+        let mut raise = |slot: u16, room: f64, from: [usize; 3], speed: [f32; 3]| {
+            let matter = self.matters.get(&slot);
+            let grams = matter.map_or(0.0, |matter| {
+                f64::from(matter.dust) * f64::from(matter.density) * room
+            });
+            let Some((node, voxel)) = air_by(pockets, from, speed, 3 * subdivide) else {
+                return;
+            };
+            let puff = dust.entry(node).or_insert(Puff {
+                min: voxel,
+                max: voxel.map(|along| along + 1),
+                joules: 0.0,
+                smoke: 0.0,
+                burnt: 0.0,
+            });
+            puff.smoke += grams;
+        };
+        for broken in air.take_broken() {
+            // What the place no longer has is another's to tell of.
+            let Some(part) = pockets.part_at(broken.voxel) else {
+                continue;
+            };
+            let Some(slot) = slots.get(usize::from(kind_of(pockets, part)) - 1).copied() else {
+                continue;
+            };
+            self.broke.insert(cell_of(broken.voxel));
+            raise(slot, fine.powi(3), broken.voxel, broken.speed);
+            let whose = place.whose(broken.voxel);
+            let middle = broken.voxel.map(|along| along as f64 + 0.5);
+            let (fresh, at, size) = match whose {
+                Whose::Ground(address) => {
+                    let size = subdivide as f64;
+                    let corner = broken
+                        .voxel
+                        .map(|along| (along / subdivide * subdivide) as f64);
+                    let middle = corner.map(|along| along + 0.5 * size);
+                    (self.gone.insert(address), middle, size)
+                }
+                Whose::Solid(id) => {
+                    let middle = place.panel(id).map_or(middle, |panel| panel.middle);
+                    (self.burst.insert(id), middle, 0.0)
+                }
+                Whose::Body(_) => (true, middle, 1.0),
+            };
+            if fresh {
+                self.broken += 1;
+                self.done.breaks.push(Break {
+                    whose,
+                    slot,
+                    at,
+                    size,
+                    speed: broken.speed,
+                });
+            }
+        }
+        for burst in air.take_burst() {
+            let is = |(_, own): &(&u64, &Own)| own.kind == burst.kind;
+            let Some(id) = self.pieces.iter().find(is).map(|(id, _)| *id) else {
+                continue;
+            };
+            let own = self.pieces.remove(&id).expect("found above");
+            self.broke.extend(own.voxels.iter().map(|at| cell_of(*at)));
+            self.burst.insert(id);
+            let Some(panel) = place.panel(id) else {
+                continue;
+            };
+            let from = panel.middle.map(|along| along.max(0.0) as usize);
+            raise(panel.slot, panel.area * panel.thick, from, burst.speed);
+            self.broken += 1;
+            self.done.breaks.push(Break {
+                whose: Whose::Solid(id),
+                slot: panel.slot,
+                at: panel.middle,
+                size: 0.0,
+                speed: burst.speed,
+            });
+        }
+        let dust = dust.into_values().filter(|puff| puff.smoke > 0.0);
+        self.done.blown.puffs.extend(dust);
+
+        let mut wafts: BTreeMap<[Option<Node>; 2], Blow> = BTreeMap::new();
+        for crossed in air.take_crossed() {
+            let mut blow = Blow {
+                from: crossed.from,
+                to: crossed.to,
+                room: crossed.room,
+            };
+            let ends = [blow.from, blow.to].map(|end| end.map(|at| pockets.pocket_at(at)));
+            // A wall that is broken here still stands there.
+            if ends.contains(&Some(None)) {
+                continue;
+            }
+            let mut ends = ends.map(Option::flatten);
+            if ends[0] == ends[1] {
+                continue;
+            }
+            if ends[0] > ends[1] {
+                ends.reverse();
+                (blow.from, blow.to, blow.room) = (blow.to, blow.from, -blow.room);
+            }
+            (wafts.entry(ends))
+                .and_modify(|waft| waft.room += blow.room)
+                .or_insert(blow);
+        }
+        let wafts = wafts.into_values().filter(|waft| waft.room.abs() > WAFTS);
+        self.done.blown.blows.extend(wafts);
+    }
+
+    fn snapshot(&mut self) -> Snapshot {
+        let readings = self.air.as_mut().map(Blast::readings);
+        if let (Some(readings), Some(place)) = (&readings, &self.place) {
+            if place.floods() {
+                let before = self.heaved.as_ref();
+                for (voxel, reading) in readings.cells() {
+                    let was = before.and_then(|before| before.at(voxel));
+                    let was = was.map_or([0.0; 3], |was| was.felt.heave);
+                    let heave = reading.felt.heave;
+                    let push = [0, 1, 2].map(|axis| (heave[axis] - was[axis]) as f32);
+                    if push[0].abs() + push[2].abs() > LAPS {
+                        self.done.blown.shoves.push((voxel, push));
+                    }
+                }
+                self.heaved = Some(readings.clone());
+            }
+        }
+        let air = self.air.as_ref();
+        let cells = air.map_or([0; 2], Blast::cells);
+        Snapshot {
+            revision: self.revision,
+            ran: self.ran,
+            rests: self.waits.is_empty() && air.is_none_or(Blast::rests),
+            readings,
+            round: self.round,
+            charges: self.charges,
+            duds: self.duds,
+            broken: self.broken,
+            cells,
+            cell: air.map_or(0.0, Blast::cell),
+            account: air.map(Blast::account).unwrap_or_default(),
+            work: self.work,
+            load: self.load,
+            bytes: air.map_or(0, |air| air.bytes() as u64),
+        }
+    }
+}
+
+fn kind_of(pockets: &Pockets, part: Node) -> u8 {
+    pockets.parts(part.cell)[usize::from(part.index)].material
+}
+
+/// The fine voxels of a cell and their kinds.
+fn voxels_of(pockets: &Pockets, cell: u32) -> impl Iterator<Item = ([usize; 3], u8)> + '_ {
+    let side = pockets.side();
+    let corner = pockets.cell_place(cell).map(|along| along * side);
+    (pockets.materials_in(cell).enumerate()).map(move |(voxel, kind)| {
+        let past = [voxel % side, voxel / side % side, voxel / (side * side)];
+        ([0, 1, 2].map(|axis| corner[axis] + past[axis]), kind)
+    })
+}
+
+/// The voxels along a cell's side that come nearest to so many metres and into
+/// which a place whose cells have `side` can be cut.
+fn cell_side(side: usize, fine: f64, metres: f64) -> usize {
+    let off = |cut: &usize| (*cut as f64 * fine / metres).ln().abs();
+    (2..=side)
+        .filter(|cut| side.is_multiple_of(*cut))
+        .min_by(|one, two| off(one).total_cmp(&off(two)))
+        .unwrap_or(side)
+}
+
+/// The nearest voxel of air to a place, some voxels away at most: a charge that
+/// lies on a floor is often said to be in it.
+fn nearest_air(voxels: &Voxels, at: [f64; 3], reach: i64) -> Option<[usize; 3]> {
+    let own = at.map(|along| along.floor() as i64);
+    let size = voxels.size();
+    let mut best: Option<(f64, [usize; 3])> = None;
+    for z in -reach..=reach {
+        for y in -reach..=reach {
+            for x in -reach..=reach {
+                let voxel = [own[0] + x, own[1] + y, own[2] + z];
+                if (0..3).any(|axis| !(0..size[axis] as i64).contains(&voxel[axis])) {
+                    continue;
+                }
+                let voxel = voxel.map(|along| along as usize);
+                let off = |axis: usize| voxel[axis] as f64 + 0.5 - at[axis];
+                let off = (0..3).map(|axis| off(axis).powi(2)).sum::<f64>();
+                if voxels.is_air(voxel) && best.is_none_or(|(least, _)| off < least) {
+                    best = Some((off, voxel));
+                }
+            }
+        }
+    }
+    best.map(|(_, voxel)| voxel)
+}
+
+/// The body of air beside a voxel of a wall that something leaves at a speed:
+/// ahead of it, or else behind it.
+fn air_by(
+    pockets: &Pockets,
+    voxel: [usize; 3],
+    speed: [f32; 3],
+    reach: usize,
+) -> Option<(Node, [usize; 3])> {
+    let axis = (0..3).max_by(|a, b| speed[*a].abs().total_cmp(&speed[*b].abs()))?;
+    let ahead = if speed[axis] < 0.0 { -1 } else { 1 };
+    let size = pockets.dims()[axis] * pockets.side();
+    [ahead, -ahead].into_iter().find_map(|way| {
+        (0..=reach as i64).find_map(|step| {
+            let along = voxel[axis] as i64 + way * step;
+            if !(0..size as i64).contains(&along) {
+                return None;
+            }
+            let mut at = voxel;
+            at[axis] = along as usize;
+            Some((pockets.pocket_at(at)?, at))
+        })
+    })
+}

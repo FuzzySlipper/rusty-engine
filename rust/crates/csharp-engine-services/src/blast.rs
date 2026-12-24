@@ -1,0 +1,611 @@
+//! Blasts (`engine.Blast`, #12403): the air of a voxel place as a gas, for the
+//! moments that something goes off in it. Each has a worker of its own, which
+//! runs [`flow_blast`] in admitted time and nothing while all is at rest. As a
+//! call finishes, the bridge hands over the charges and the place as it is
+//! now, and gives the place's smoke and water and the fires in it what the
+//! front did there; a Dynamics world is thrown about as its next step begins.
+//! Calls read what the worker last published.
+
+use std::{collections::BTreeMap, ffi::c_void, sync::Arc};
+
+use core_space::VoxelCoord;
+use csharp_engine_abi::*;
+use engine_spatial::{DynamicsBlast, DynamicsGust, DynamicsSolver};
+use flow_blast::Readings;
+
+use crate::{
+    composition::borrowed_slice,
+    fire::RuntimeFireBridge,
+    operation_diagnostics::{serve, BorrowedResult},
+    spatial::SpatialCollisionSource,
+    voxel_place::{Blown, PlaceAir, RuntimeVoxelPlaceBridge, Whose},
+    CsharpEngineServicesError,
+};
+
+mod worker;
+use worker::{Break, Changes, Charge, Snapshot, Worker};
+
+/// Worker seconds a place's blasts may owe before admitted time is dropped.
+const MAX_BACKLOG_SECONDS: f64 = 1.0;
+/// Metres a second that a fire does not mind.
+const DRAUGHT: f32 = 5.0;
+
+fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
+    CsharpEngineServicesError::new("CSHARP_BLAST", message)
+}
+
+fn vector([x, y, z]: [f32; 3]) -> NativeVec3 {
+    NativeVec3 { x, y, z }
+}
+
+/// How a session's frame lies over a place's fine voxels.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    corner: [f64; 3],
+    fine: f64,
+}
+
+impl Frame {
+    fn voxels(&self, point: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|axis| (point[axis] - self.corner[axis]) / self.fine)
+    }
+
+    fn metres(&self, at: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|axis| self.corner[axis] + at[axis] * self.fine)
+    }
+
+    /// The fine voxel a point is in; none outside the place.
+    fn voxel(&self, point: [f64; 3], size: [usize; 3]) -> Option<[usize; 3]> {
+        let at = self.voxels(point);
+        (0..3)
+            .all(|axis| (0.0..size[axis] as f64).contains(&at[axis]))
+            .then(|| at.map(|along| along as usize))
+    }
+}
+
+fn metres(point: NativeVec3) -> [f64; 3] {
+    [point.x, point.y, point.z].map(f64::from)
+}
+
+struct Blasts {
+    session: NativeSpatialSessionHandle,
+    place: u64,
+    world: u64,
+    /// How many times as hard as it is it throws that world's bodies.
+    throws: f64,
+    worker: Worker,
+    latest: Arc<Snapshot>,
+    /// What the worker published since the last call.
+    fresh: Vec<Arc<Snapshot>>,
+    /// What broke since the product last asked.
+    breaks: Vec<Break>,
+    /// The number of the latest change handed over.
+    revision: u64,
+    /// The place, and as it was last handed over.
+    stands: PlaceAir,
+    given: Option<PlaceAir>,
+    /// Up to when the bodies had what was done to them.
+    thrown: Option<Arc<Snapshot>>,
+    /// Simulated seconds it was ever given to run.
+    admitted: f64,
+}
+
+impl Blasts {
+    /// Hands the worker a change, in effect from the next admitted time.
+    fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
+        self.revision += 1;
+        let revision = self.revision;
+        let mut pending = self.worker.lane.queue();
+        pending.change(|changes| {
+            apply(changes);
+            changes.revision = Some(revision);
+        });
+    }
+
+    fn rests(&self) -> bool {
+        self.latest.rests && self.latest.revision == self.revision
+    }
+
+    /// Hands over the place where that is another now and matters, and the time
+    /// a call admitted.
+    fn admit(&mut self, seconds: f64) {
+        // Nothing goes off in what nobody set a charge in: what changes there
+        // waits until one is.
+        let given = (self.given.as_ref()).is_some_and(|given| {
+            given.pockets().is_some() && (self.rests() || given.stands_as(&self.stands))
+        });
+        if !given && self.stands.pockets().is_some() {
+            let place = self.stands.clone();
+            self.given = Some(place.clone());
+            self.change(|changes| changes.place = Some(place));
+        }
+        let waits = self.latest.revision != self.revision;
+        if seconds > 0.0 && !self.rests() {
+            let load = runtime_replay::value("blast load", self.latest.load);
+            let mut pending = self.worker.lane.queue();
+            pending.admit(seconds, load, MAX_BACKLOG_SECONDS);
+            self.admitted += seconds;
+        } else if !waits {
+            return;
+        }
+        self.worker.wake();
+    }
+
+    fn readout(&self) -> NativeBlastReadout {
+        let latest = &self.latest;
+        let dropped = {
+            let pending = self.worker.lane.queue();
+            pending.dropped
+        };
+        let [awake, cells] = latest.cells.map(|cells| cells as u32);
+        let work = latest.work.as_micros() as u64;
+        NativeBlastReadout {
+            at_rest: self.rests(),
+            ready: latest.readings.is_some(),
+            charges: latest.charges,
+            duds: latest.duds,
+            broken: latest.broken,
+            awake,
+            cells,
+            cell_size: latest.cell as f32,
+            joules: latest.account.joules,
+            joules_left: latest.account.joules_left + latest.account.joules_cooled,
+            time: latest.ran,
+            pending_seconds: (self.admitted - latest.ran - dropped).max(0.0),
+            dropped_seconds: dropped,
+            work_microseconds: runtime_replay::value("blast work", work),
+            bytes: latest.bytes,
+        }
+    }
+
+    /// The air in one of the place's voxels as it last was; none in solid.
+    fn sample(&self, voxel: [usize; 3]) -> NativeBlastSample {
+        let pockets = self.stands.pockets();
+        let mut sample = NativeBlastSample {
+            open: pockets.is_some_and(|pockets| pockets.pocket_at(voxel).is_some()),
+            round: self.latest.round,
+            ..NativeBlastSample::default()
+        };
+        let readings = self.latest.readings.as_ref();
+        let Some((readings, reading)) =
+            readings.and_then(|readings| Some((readings, readings.at(voxel)?)))
+        else {
+            return sample;
+        };
+        let felt = &reading.felt;
+        sample.open = true;
+        sample.pressure = reading.pressure;
+        sample.wind = vector(reading.speed);
+        sample.heave = vector(felt.heave.map(|along| along as f32));
+        sample.drag = vector(felt.wind.map(|along| along as f32));
+        if felt.came.is_finite() {
+            sample.came = true;
+            sample.since = (readings.now - f64::from(felt.came)) as f32;
+            sample.direction = vector(felt.way);
+            sample.peak = felt.peak;
+            sample.impulse = felt.push;
+            sample.gust = felt.gust;
+        }
+        sample
+    }
+}
+
+/// What a blast did between two snapshots, for a solver.
+struct Thrown<'a> {
+    frame: Frame,
+    size: [usize; 3],
+    now: &'a Readings,
+    was: Option<&'a Readings>,
+    throws: f64,
+}
+
+impl DynamicsBlast for Thrown<'_> {
+    fn reach(&self) -> [[f64; 3]; 2] {
+        let reach = self.now.reach();
+        reach.map(|corner| self.frame.metres(corner.map(|along| along as f64)))
+    }
+
+    fn grain(&self) -> f64 {
+        self.frame.fine
+    }
+
+    fn gust(&self, place: [f64; 3]) -> Option<DynamicsGust> {
+        let Some(voxel) = self.frame.voxel(place, self.size) else {
+            return Some(DynamicsGust::default());
+        };
+        let now = self.now.at(voxel)?.felt;
+        let was = self.was.and_then(|was| was.at(voxel)).map(|was| was.felt);
+        let was = was.unwrap_or(flow_blast::Felt::NOTHING);
+        let since = |is: [f64; 3], was: [f64; 3]| {
+            [0, 1, 2].map(|axis| (is[axis] - was[axis]) * self.throws)
+        };
+        Some(DynamicsGust {
+            heave: since(now.heave, was.heave),
+            wind: since(now.wind, was.wind),
+            speed: f64::from(now.gust),
+            pressed: (now.pressed - was.pressed) * self.throws,
+        })
+    }
+}
+
+pub(crate) struct RuntimeBlastBridge {
+    spatial: SpatialCollisionSource,
+    /// The sibling VoxelPlace bridge (`bind_places`).
+    places: Option<*mut RuntimeVoxelPlaceBridge>,
+    blasts: BTreeMap<u64, Blasts>,
+    next: u64,
+    /// Simulated seconds this call admitted.
+    admitted: f64,
+    /// What fronts did to the air and water of voxel places.
+    blown: Vec<(u64, Blown)>,
+    borrowed: BorrowedResult,
+}
+
+impl RuntimeBlastBridge {
+    pub(crate) fn new(spatial: SpatialCollisionSource) -> Self {
+        Self {
+            spatial,
+            places: None,
+            blasts: BTreeMap::new(),
+            next: 1,
+            admitted: 0.0,
+            blown: Vec::new(),
+            borrowed: BorrowedResult::default(),
+        }
+    }
+
+    pub(crate) fn bind_places(&mut self, places: &mut RuntimeVoxelPlaceBridge) {
+        // The composition owns both bridges for the generation and binds them
+        // for the length of each synchronous call.
+        self.places = Some(places as *mut RuntimeVoxelPlaceBridge);
+    }
+
+    /// A call begins: it admits `update`'s steps (none without an update), and
+    /// reads what the workers have published since the last.
+    pub(crate) fn begin_call(&mut self, update: Option<NativeProductUpdateFacts>) {
+        self.admitted = update.map_or(0.0, |facts| {
+            facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
+        });
+        for blast in self.blasts.values_mut() {
+            blast.fresh.clear();
+            for (snapshot, done) in blast.worker.lane.read() {
+                blast.latest = snapshot.clone();
+                blast.fresh.push(snapshot);
+                blast.breaks.extend(done.breaks);
+                self.blown.push((blast.place, done.blown));
+            }
+        }
+    }
+
+    /// As a call finishes: gives places and fires what the fronts did there,
+    /// and hands over the places as they are and the time the call admitted.
+    pub(crate) fn settle(
+        &mut self,
+        places: &mut RuntimeVoxelPlaceBridge,
+        fires: &mut RuntimeFireBridge,
+    ) {
+        let seconds = std::mem::take(&mut self.admitted);
+        for (place, blown) in std::mem::take(&mut self.blown) {
+            places.blow(place, blown);
+        }
+        for blast in self.blasts.values_mut() {
+            if let Some(place) = places.air(blast.place) {
+                blast.stands = place;
+            }
+            let readings: Vec<&Readings> = (blast.fresh.iter())
+                .filter(|snapshot| !snapshot.rests)
+                .filter_map(|snapshot| snapshot.readings.as_ref())
+                .collect();
+            if !readings.is_empty() {
+                fires.gust(blast.place, |address| {
+                    let voxel = blast.stands.voxel(address)?;
+                    let fastest = (readings.iter())
+                        .filter_map(|readings| Some(readings.at(voxel)?.fastest))
+                        .fold(0.0, f32::max);
+                    (fastest > DRAUGHT).then_some(fastest)
+                });
+            }
+            blast.admit(seconds);
+        }
+    }
+
+    /// As a world's step begins: throws its bodies by what the fronts did since
+    /// they last did.
+    pub(crate) fn throw(&mut self, world: u64, solver: &mut DynamicsSolver) {
+        for blast in self.blasts.values_mut() {
+            let last = blast.thrown.as_ref();
+            if blast.world != world || last.is_some_and(|last| Arc::ptr_eq(last, &blast.latest)) {
+                continue;
+            }
+            let last = blast.thrown.replace(blast.latest.clone());
+            if blast.latest.rests {
+                continue;
+            }
+            // A session that went took its bodies with it.
+            let Ok(frame) = frame(&self.spatial, blast) else {
+                continue;
+            };
+            let Some(now) = &blast.latest.readings else {
+                continue;
+            };
+            let last = last.filter(|last| last.round == blast.latest.round);
+            let pockets = now.pockets();
+            solver.blow(&Thrown {
+                frame,
+                size: pockets.dims().map(|cells| cells * pockets.side()),
+                now,
+                was: last.as_ref().and_then(|last| last.readings.as_ref()),
+                throws: blast.throws,
+            });
+        }
+    }
+
+    fn blast(&self, handle: NativeBlastHandle) -> Result<&Blasts, CsharpEngineServicesError> {
+        self.blasts
+            .get(&handle.value)
+            .ok_or_else(|| refused("the blast does not live"))
+    }
+
+    fn change(
+        &mut self,
+        handle: NativeBlastHandle,
+        apply: impl FnOnce(&mut Changes),
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.blast(handle)?;
+        let blast = self.blasts.get_mut(&handle.value).expect("found above");
+        blast.change(apply);
+        Ok(())
+    }
+
+    fn create(
+        &mut self,
+        request: &NativeBlastCreateRequest,
+    ) -> Result<NativeBlastHandle, CsharpEngineServicesError> {
+        let place = request.place.value;
+        // SAFETY: as `bind_places`; nothing else reaches the places while this
+        // call into this bridge runs.
+        let places = self.places.map(|places| unsafe { &*places });
+        let found = places.and_then(|places| Some((places.session(place)?, places.air(place)?)));
+        let Some((session, stands)) = found else {
+            return Err(refused("the voxel place of a blast does not live"));
+        };
+        let value = self.next;
+        self.next += 1;
+        let blast = Blasts {
+            session,
+            place,
+            world: request.world.value,
+            throws: match f64::from(request.throws) {
+                0.0 => 1.0,
+                throws => throws,
+            },
+            worker: Worker::spawn(f64::from(request.cell_size))?,
+            latest: Arc::default(),
+            fresh: Vec::new(),
+            breaks: Vec::new(),
+            revision: 0,
+            stands,
+            given: None,
+            thrown: None,
+            admitted: 0.0,
+        };
+        self.blasts.insert(value, blast);
+        Ok(NativeBlastHandle { value })
+    }
+
+    fn destroy(&mut self, handle: NativeBlastHandle) -> Result<(), CsharpEngineServicesError> {
+        self.blasts.remove(&handle.value);
+        Ok(())
+    }
+
+    fn set_matters(
+        &mut self,
+        request: &NativeBlastMattersRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let matters =
+            unsafe { borrowed_slice(request.matters, request.matters_len, "blast matters")? };
+        let removed =
+            unsafe { borrowed_slice(request.removed, request.removed_len, "removed matters")? };
+        self.change(request.blast, |changes| {
+            let removed = removed.iter().map(|slot| (*slot as u16, None));
+            changes.matters.extend(removed);
+            let set = matters.iter();
+            let set = set.map(|matter| (matter.material_slot as u16, Some(*matter)));
+            changes.matters.extend(set);
+        })
+    }
+
+    fn detonate(
+        &mut self,
+        request: &NativeBlastChargesRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let charges =
+            unsafe { borrowed_slice(request.charges, request.charges_len, "blast charges")? };
+        let frame = frame(&self.spatial, self.blast(request.blast)?)?;
+        let mut read = Vec::with_capacity(charges.len());
+        for charge in charges {
+            let at = frame.voxels(metres(charge.position));
+            // They would spread through the air as NaN and never come to rest.
+            if !(at.iter().all(|along| along.is_finite()) && charge.joules.is_finite()) {
+                return Err(refused("a charge is not finite"));
+            }
+            read.push(Charge {
+                at,
+                joules: charge.joules.max(0.0),
+                smoke: f64::from(charge.smoke),
+            });
+        }
+        self.change(request.blast, |changes| changes.charges.extend(read))
+    }
+
+    fn read_breaks(
+        &mut self,
+        handle: NativeBlastHandle,
+    ) -> Result<NativeBlastBreaksResult, CsharpEngineServicesError> {
+        let frame = frame(&self.spatial, self.blast(handle)?)?;
+        let blast = self.blasts.get_mut(&handle.value).expect("found above");
+        let breaks: Vec<_> = std::mem::take(&mut blast.breaks)
+            .into_iter()
+            .map(|broken| {
+                let (kind, id, [x, y, z]) = match broken.whose {
+                    Whose::Ground(address) => (NativeBlastBreakKind::Voxel, 0, address),
+                    Whose::Solid(id) => (NativeBlastBreakKind::Solid, id, [0; 3]),
+                    Whose::Body(id) => (NativeBlastBreakKind::Body, id, [0; 3]),
+                };
+                NativeBlastBreak {
+                    kind,
+                    material_slot: u32::from(broken.slot),
+                    address: NativeVoxelAddress { x, y, z },
+                    id,
+                    position: vector(frame.metres(broken.at).map(|along| along as f32)),
+                    size: (broken.size * frame.fine) as f32,
+                    velocity: vector(broken.speed),
+                }
+            })
+            .collect();
+        let result = NativeBlastBreaksResult {
+            breaks: breaks.as_ptr(),
+            breaks_len: breaks.len(),
+        };
+        self.borrowed.hold(breaks);
+        Ok(result)
+    }
+
+    fn sample(
+        &mut self,
+        request: &NativeBlastSampleRequest,
+    ) -> Result<NativeBlastSamplesResult, CsharpEngineServicesError> {
+        let points =
+            unsafe { borrowed_slice(request.points, request.points_len, "blast sample points")? };
+        let blast = self.blast(request.blast)?;
+        let frame = frame(&self.spatial, blast)?;
+        let size = blast.stands.size();
+        let samples: Vec<_> = (points.iter())
+            .map(|point| match frame.voxel(metres(*point), size) {
+                Some(voxel) => blast.sample(voxel),
+                None => NativeBlastSample {
+                    round: blast.latest.round,
+                    ..NativeBlastSample::default()
+                },
+            })
+            .collect();
+        let result = NativeBlastSamplesResult {
+            samples: samples.as_ptr(),
+            samples_len: samples.len(),
+        };
+        self.borrowed.hold(samples);
+        Ok(result)
+    }
+}
+
+fn frame(
+    spatial: &SpatialCollisionSource,
+    blast: &Blasts,
+) -> Result<Frame, CsharpEngineServicesError> {
+    let scene = spatial.scene(blast.session)?;
+    let [x, y, z] = blast.stands.min();
+    let corner = (scene.voxel_world().grid()).voxel_min_world(VoxelCoord::new(x, y, z));
+    Ok(Frame {
+        corner: [corner.x, corner.y, corner.z],
+        fine: blast.stands.fine(),
+    })
+}
+
+pub(crate) fn api(bridge: &mut RuntimeBlastBridge) -> NativeBlastApi {
+    NativeBlastApi {
+        context: (bridge as *mut RuntimeBlastBridge).cast(),
+        create,
+        destroy,
+        set_matters,
+        detonate,
+        read_breaks,
+        sample,
+        read,
+    }
+}
+
+unsafe extern "C" fn create(
+    context: *mut c_void,
+    request: *const NativeBlastCreateRequest,
+    result: *mut NativeBlastHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeBlastBridge| {
+        bridge.create(&*request)
+    })
+}
+
+unsafe extern "C" fn destroy(
+    context: *mut c_void,
+    blast: NativeBlastHandle,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeBlastBridge| bridge.destroy(blast),
+    )
+}
+
+unsafe extern "C" fn set_matters(
+    context: *mut c_void,
+    request: *const NativeBlastMattersRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeBlastBridge| bridge.set_matters(&*request),
+    )
+}
+
+unsafe extern "C" fn detonate(
+    context: *mut c_void,
+    request: *const NativeBlastChargesRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeBlastBridge| bridge.detonate(&*request),
+    )
+}
+
+unsafe extern "C" fn read_breaks(
+    context: *mut c_void,
+    blast: NativeBlastHandle,
+    result: *mut NativeBlastBreaksResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeBlastBridge| {
+        bridge.read_breaks(blast)
+    })
+}
+
+unsafe extern "C" fn sample(
+    context: *mut c_void,
+    request: *const NativeBlastSampleRequest,
+    result: *mut NativeBlastSamplesResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeBlastBridge| {
+        bridge.sample(&*request)
+    })
+}
+
+unsafe extern "C" fn read(
+    context: *mut c_void,
+    blast: NativeBlastHandle,
+    readout: *mut NativeBlastReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeBlastBridge| bridge.blast(blast).map(Blasts::readout),
+    )
+}

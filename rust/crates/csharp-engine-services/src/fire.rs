@@ -350,6 +350,40 @@ impl RuntimeFireBridge {
         }
     }
 
+    /// Lets a blast in a place blow over the fires there: `speed` says how fast
+    /// over a voxel of the session's, where that is worth telling and not solid.
+    pub(crate) fn gust(&mut self, place: u64, speed: impl Fn([i64; 3]) -> Option<f32>) {
+        for fire in self.fires.values_mut() {
+            if !fire.places.contains(&place) {
+                continue;
+            }
+            // The air by what burns: over it, or beside it on a wall.
+            let beside: [[i64; 3]; 7] = [
+                [0, 1, 0],
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+                [0, -1, 0],
+                [0, 0, 0],
+            ];
+            let gusts: Vec<(Cell, f32)> = (fire.latest.spots.iter())
+                .filter_map(|spot| {
+                    let cell = [spot.at[0], spot.at[1] - 1.0e-3, spot.at[2]];
+                    let cell = cell.map(|along| along.floor() as i32);
+                    let by = |to: &[i64; 3]| {
+                        speed([0, 1, 2].map(|axis| i64::from(cell[axis]) + to[axis]))
+                    };
+                    let fastest = beside.iter().filter_map(by).fold(0.0, f32::max);
+                    (fastest > 0.0).then_some((cell, fastest))
+                })
+                .collect();
+            if !gusts.is_empty() {
+                fire.change(|changes| changes.gusts.extend(gusts));
+            }
+        }
+    }
+
     fn fire(&self, handle: NativeFireHandle) -> Result<&Burns, CsharpEngineServicesError> {
         self.fires
             .get(&handle.value)

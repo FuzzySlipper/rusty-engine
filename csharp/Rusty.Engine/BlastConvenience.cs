@@ -1,0 +1,129 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace Rusty.Engine;
+
+public readonly partial record struct BlastCreateRequest
+{
+    /// <summary>Blasts in a place that throw the bodies of a world. Use <c>with</c> for harder throws or wider cells.</summary>
+    public BlastCreateRequest(VoxelPlace Place, DynamicsWorld World)
+        : this(Place, World, 1, 0)
+    {
+    }
+}
+
+/// <summary>
+/// Matters to start from, each a table of numbers to change with <c>with</c>. The pressures are of whole things as they
+/// are built, not of the bare matter: a door goes at its lock and a pane by its size.
+/// </summary>
+public static class BlastMatters
+{
+    /// <summary>Window panes. A voxel of them is far thicker than a pane, so it weighs less than glass.</summary>
+    public static BlastMatter Glass(uint slot) => new(slot, 2_500, 100, 2);
+
+    /// <summary>Doors, shutters, partitions and floors of boards.</summary>
+    public static BlastMatter Boards(uint slot) => new(slot, 8_000, 300, 8);
+
+    /// <summary>Walls of loose bricks or of plaster on laths.</summary>
+    public static BlastMatter Brick(uint slot) => new(slot, 25_000, 1_500, 25);
+
+    /// <summary>Walls of stone in mortar.</summary>
+    public static BlastMatter Stone(uint slot) => new(slot, 120_000, 2_300, 15);
+}
+
+public static class BlastConvenience
+{
+    /// <summary>What a kilogram of TNT holds. Black powder has some 3,000,000.</summary>
+    public const double TntJoules = 4_200_000;
+
+    /// <summary>Says what material slots stand. The rest stand whatever comes.</summary>
+    public static void SetMatters(this IBlastService blasts, Blast blast, params BlastMatter[] matters) =>
+        blasts.SetMatters(new BlastMattersRequest(blast, matters, default));
+
+    /// <summary>
+    /// Sets off kilograms of TNT at a point of the session's frame, with <paramref name="smoke"/> grams of smoke.
+    /// </summary>
+    public static void Detonate(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, float smoke = 0) =>
+        blasts.Detonate(new BlastChargesRequest(blast, new[] { new BlastCharge(position, kilograms * TntJoules, smoke) }));
+
+    /// <summary>What blasts did at one point of the session's frame.</summary>
+    public static BlastSample Sample(this IBlastService blasts, Blast blast, Vector3 point)
+    {
+        ReadOnlyMemory<Vector3> points = new[] { point };
+        return blasts.Sample(new BlastSampleRequest(blast, points)).Span[0];
+    }
+
+    /// <summary>
+    /// Adds the edits that take the session's voxels that broke away. Solids and pieces of voxel bodies are the
+    /// product's to take away; what it leaves stands again for the next charge.
+    /// </summary>
+    public static void AddEdits(this ReadOnlyMemory<BlastBreak> breaks, ICollection<VoxelEdit> edits)
+    {
+        foreach (BlastBreak broken in breaks.Span)
+        {
+            if (broken.Kind == BlastBreakKind.Voxel)
+                edits.Add(new VoxelEdit(0, VoxelEditKind.Clear, broken.Address, 0));
+        }
+    }
+}
+
+/// <summary>What one front did to someone, once it had passed.</summary>
+/// <param name="Peak">The highest pressure over the outside's, Pa.</param>
+/// <param name="Impulse">All of the pressure added up, Pa·s.</param>
+/// <param name="Direction">Which way it ran.</param>
+/// <param name="Gust">The fastest wind of it, m/s.</param>
+public readonly record struct BlastHit(float Peak, float Impulse, Vector3 Direction, float Gust);
+
+/// <summary>
+/// Keeps count of what blasts do to something that is not a body of the Dynamics world, such as a character: the push
+/// it gets in each step, and each front as it comes. What a front does to anyone is the product's.
+/// </summary>
+public sealed class BlastExposure
+{
+    /// <summary>Seconds a front is felt before it is told of: its peak is over, and most of its push.</summary>
+    public const float Settles = 0.03f;
+
+    private readonly Vector3[] _points = new Vector3[2];
+    private BlastSample _was;
+    private Vector3 _heave;
+    private Vector3 _drag;
+    private bool _known;
+    private bool _waits;
+
+    /// <summary>What there is where it is now.</summary>
+    public BlastSample Here => _was;
+
+    /// <summary>Follows it to <paramref name="point"/>, once a step.</summary>
+    public void Step(IBlastService blasts, Blast blast, Vector3 point)
+    {
+        // Pushes add up at a place, so what it got is what was added where it was.
+        _points[0] = _known ? _points[1] : point;
+        _points[1] = point;
+        ReadOnlySpan<BlastSample> samples = blasts.Sample(new BlastSampleRequest(blast, _points)).Span;
+        BlastSample there = samples[0];
+        bool forgotten = there.Round != _was.Round;
+        (_heave, _drag) = !_known ? (Vector3.Zero, Vector3.Zero)
+            : forgotten ? (there.Heave, there.Drag)
+            : (there.Heave - _was.Heave, there.Drag - _was.Drag);
+        if (_known && there.Came && (forgotten || !_was.Came || there.Since < _was.Since)) _waits = true;
+        if (!there.Came) _waits = false;
+        _was = samples[1];
+        _known = true;
+    }
+
+    /// <summary>
+    /// The push of the last step on something of so many cubic metres that shows the wind so many square metres, N·s.
+    /// By its mass, that is a change of velocity.
+    /// </summary>
+    public Vector3 Push(float volume, float area) => _heave * volume + _drag * area;
+
+    /// <summary>The front that came by, once, as soon as it has done most of what it does.</summary>
+    public bool TryTake(out BlastHit hit)
+    {
+        hit = new BlastHit(_was.Peak, _was.Impulse, _was.Direction, _was.Gust);
+        if (!_waits || !_was.Came || _was.Since < Settles) return false;
+        _waits = false;
+        return true;
+    }
+}

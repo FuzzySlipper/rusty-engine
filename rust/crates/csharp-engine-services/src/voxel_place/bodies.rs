@@ -276,6 +276,7 @@ impl Row<'_> {
 }
 
 /// The fine voxels a body holds in a place, by kind.
+#[derive(Debug, Clone)]
 pub(super) struct Cast {
     min: [usize; 3],
     size: [usize; 3],

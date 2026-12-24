@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use csharp_engine_abi::NativeSpatialSessionHandle;
 use flow_smoke::{Puff, Reading};
 
 use super::{space::Area, RuntimeVoxelPlaceBridge, Snapshot};
@@ -21,8 +22,8 @@ pub(crate) struct Gift {
 /// A place as its worker last left it.
 #[derive(Debug, Clone)]
 pub(crate) struct PlaceAir {
-    area: Area,
-    snapshot: Arc<Snapshot>,
+    pub(super) area: Area,
+    pub(super) snapshot: Arc<Snapshot>,
 }
 
 impl PlaceAir {
@@ -31,7 +32,7 @@ impl PlaceAir {
     }
 
     /// The fine voxel in the middle of one of the session's.
-    fn voxel(&self, address: [i64; 3]) -> Option<[usize; 3]> {
+    pub(crate) fn voxel(&self, address: [i64; 3]) -> Option<[usize; 3]> {
         let mut voxel = [0; 3];
         for axis in 0..3 {
             let from = address[axis] - self.area.min[axis];
@@ -75,6 +76,11 @@ impl RuntimeVoxelPlaceBridge {
             area: place.area,
             snapshot: place.latest.clone(),
         })
+    }
+
+    /// The session that a place is of, if it lives.
+    pub(crate) fn session(&self, place: u64) -> Option<NativeSpatialSessionHandle> {
+        self.places.get(&place).map(|place| place.session)
     }
 
     /// Puts heat and smoke into a place, if it still lives.

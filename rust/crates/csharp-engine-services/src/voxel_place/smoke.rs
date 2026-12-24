@@ -9,7 +9,7 @@ use std::{
 };
 
 use csharp_engine_abi::*;
-use flow_smoke::{Puff, Reading, Readings, Shaft, Smoke, Source, Thermal};
+use flow_smoke::{Blow, Puff, Reading, Readings, Shaft, Smoke, Source, Thermal};
 use voxel_pockets::{Change, Pockets};
 
 use super::{metres, refused, smoke_show, space::Area, Place, RuntimeVoxelPlaceBridge};
@@ -29,6 +29,7 @@ pub(super) struct SmokeChanges {
     sources: BTreeMap<u64, Option<Source>>,
     shafts: BTreeMap<u64, Option<Shaft>>,
     puffs: Vec<Puff>,
+    blows: Vec<Blow>,
     /// The voxels along a side of the cells it is drawn on; none hides it.
     pub(super) drawn_on: Option<Option<usize>>,
 }
@@ -40,11 +41,16 @@ impl SmokeChanges {
         self.sources.extend(later.sources);
         self.shafts.extend(later.shafts);
         self.puffs.extend(later.puffs);
+        self.blows.extend(later.blows);
         self.drawn_on = later.drawn_on.or(self.drawn_on);
     }
 
     pub(super) fn puff(&mut self, puffs: impl Iterator<Item = Puff>) {
         self.puffs.extend(puffs);
+    }
+
+    pub(super) fn blow(&mut self, blows: Vec<Blow>) {
+        self.blows.extend(blows);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -53,6 +59,7 @@ impl SmokeChanges {
             && self.sources.is_empty()
             && self.shafts.is_empty()
             && self.puffs.is_empty()
+            && self.blows.is_empty()
             && self.drawn_on.is_none()
     }
 }
@@ -136,6 +143,9 @@ impl SmokeHeld {
         }
         if !changes.puffs.is_empty() {
             self.smoke.puff(pockets, &changes.puffs);
+        }
+        if !changes.blows.is_empty() {
+            self.smoke.blow(pockets, &changes.blows);
         }
         self.rests = self.smoke.rests(pockets);
     }

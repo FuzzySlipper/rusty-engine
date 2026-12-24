@@ -1,0 +1,122 @@
+# Blasts
+
+`engine.Blast` sets off charges in a [voxel place](voxel-places.md). The front
+runs through the rooms, comes back from walls, turns corners and goes through
+doors, weaker behind each. It breaks what is weaker than it is and goes on
+through the hole. In a shut room the pressure stays until something lets it out.
+The Engine throws bodies with it, drives smoke and dust ahead of it, blows small
+fires out and shoves water. The product says what goes off, how hard, and what
+its materials stand; what a blast does to anyone is the product's.
+
+```csharp
+Blast blast = engine.Blast.Create(new BlastCreateRequest(house, dynamicsWorld));
+engine.Blast.SetMatters(blast,
+    BlastMatters.Glass(GlassSlot), BlastMatters.Boards(BoardSlot), BlastMatters.Brick(BrickSlot));
+
+engine.Blast.Detonate(blast, position, kilograms: 0.2f, smoke: 60);
+
+// Each update: make the world what the blast says it is.
+ReadOnlyMemory<BlastBreak> breaks = engine.Blast.ReadBreaks(blast);
+breaks.AddEdits(edits);
+engine.Voxel.ApplyEdits(new(session, edits.ToArray()));
+```
+
+Make it as the place is made: it reads the place then, and a charge need not
+wait. Until there is a charge, and once all has come to rest, it takes no time.
+It runs on a worker of its own in the simulation's admitted time, so it stops and
+slows with the game, and a call reads what the worker last finished. The solver is
+`rust/crates/flow-blast`.
+
+## What goes off
+
+A **charge** is a point, joules and grams of smoke. A kilogram of TNT holds
+4,200,000 joules (`BlastConvenience.TntJoules`), a hand grenade a fifth of that,
+a keg of black powder ten times. Any number go off at once, in one place or
+another, and their fronts add up. One a little inside a floor or a wall goes off in
+the air beside it. One in solid or outside the place does nothing and is counted
+(`Duds`).
+
+## What breaks
+
+A **matter** is what a material slot stands: pascals on a wall one voxel thick, its
+density, and the dust it gives. `BlastMatters` has glass, boards, brick and stone to
+start from. A slot without one stands whatever comes. Weight counts as well as
+strength: a heavy wall stands more for the moment that a front lasts.
+
+`ReadBreaks` tells once of everything that gave way, with how fast and which way it
+leaves:
+
+- **voxels** of the session, each by its address (`AddEdits` takes them away);
+- **solids** set into the place, such as doors and shutters, whole: `Id` is the
+  product's own;
+- pieces of **[voxel bodies](voxel-bodies.md)** that stand in the place, by the body.
+
+The blast goes through what broke at once, without waiting for the product.
+**The product makes its world so**: take the voxels and the door away, throw their
+pieces, and let go of what hung on them
+([`Voxel.FindLoose`](voxel-bodies.md#what-a-cut-leaves-loose)). What it leaves
+standing stands again for the next charge.
+
+## What it moves
+
+- **Bodies** of the Dynamics world: rigid ones, voxel bodies and soft ones. Each is
+  pushed where the front meets it, so it turns, and is spared behind a wall. A true
+  blast moves a full crate less than films do: `Throws` makes it as many times as
+  hard.
+- **Smoke** ([`engine.Smoke`](smoke.md)): the charge's own and the dust of what
+  broke, driven through doors and windows with the air.
+- **Fires** ([`engine.Fire`](fire.md)) that burn in the place: a wind of 5 m/s blows
+  out what has just caught, and lays the flames of what burns high.
+- **Water** ([`engine.PlaceWater`](place-water.md)): a blast over it drives it to the
+  far end. Water is not in a blast's own way.
+
+A character is not a body of that world. `BlastExposure` keeps count for one:
+
+```csharp
+exposure.Step(engine.Blast, blast, chest);               // once a step
+velocity += exposure.Push(volume: 0.07f, area: 0.6f) / mass;
+if (exposure.TryTake(out BlastHit hit)) Hurt(hit);       // each front, once
+```
+
+`BlastHit` and `Sample`, for any point, give the highest pressure, all of it added
+up (`Impulse`), the way the front ran and the fastest wind. As a scale: 1,000 Pa
+rattles windows, 7,000 knocks people down, 35,000 bursts eardrums, and 100,000 for
+some milliseconds kills. Go by the impulse too: a small charge's pressure is over
+at once.
+
+What drifts in the air as fog and particles is stirred by
+[a stirrer](weather.md) with `Outward`, as wide as the charge's flash and left there
+for a tenth of a second.
+
+## How true it is
+
+The air is solved as a gas in cells of half a metre, or of `CellSize`. Fronts arrive
+in time to a millisecond, push as hard as they should to a third, and leave the
+pressure in a shut room that their energy makes. What a cell cannot show is a front
+thinner than itself: in the open the highest pressure, `Peak`, comes out at a third to a
+half of what a gauge would show. Finer cells show more of it and cost some eight times
+as much for half the width.
+
+A blast is followed as far as it does harm. On open ground it ends some tens of
+metres off; a tunnel leads it on.
+
+Leave a metre or two of air in the place round a house, so that what comes out of
+its windows has somewhere to go.
+
+## What it costs
+
+The worker's time on a Ryzen AI Max+ 395, in voxels of 12.5 cm:
+
+| | Cells | Most of them awake | All of it | The busiest 1/60 s |
+| --- | --- | --- | --- | --- |
+| At rest | | 0 | 0 | 0 |
+| 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.7 s | 21 ms |
+| 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 1.2 s | 30 ms |
+| 10 kg there, which breaks 11,000 voxels | 1 m | 1,500 | 0.3 s | 149 ms |
+| 0.2 kg in a house of 2 rooms | 0.25 m | 8,700 | 1.9 s | 135 ms |
+| 1 kg on open ground | 0.5 m | 13,600 | 1.0 s | 99 ms |
+
+So a blast in a house runs about as fast as the game while it lasts, which is a
+second or two, and one in the open falls behind and catches up. What waits is in
+`PendingSeconds`; over a second of it is dropped and counted. Take cells of a metre
+for large charges and wide places, and finer ones only where one is looked at slowly.

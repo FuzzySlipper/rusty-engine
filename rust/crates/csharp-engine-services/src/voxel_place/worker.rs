@@ -26,6 +26,7 @@ use super::{
     refused,
     smoke::{SmokeChanges, SmokeHeld, SmokeSnapshot},
     space::{Area, Read, Solid, Space},
+    stands::Stands,
     water::{WaterChanges, WaterHeld, WaterSnapshot},
 };
 use crate::{
@@ -79,6 +80,7 @@ pub(super) struct Snapshot {
     /// that let things through.
     pub(super) materials: Arc<[u16]>,
     pub(super) gratings: Arc<Gratings>,
+    pub(super) stands: Arc<Stands>,
     pub(super) counts: Counts,
     /// None until there was any in it.
     pub(super) smoke: Option<Arc<SmokeSnapshot>>,
@@ -210,6 +212,7 @@ impl Held {
         let started = Instant::now();
         let (pockets, read) = self.space.change(chunks, solids, bodies);
         self.snapshot.gratings = self.space.gratings().clone();
+        self.snapshot.stands = self.space.stands().clone();
         if self.snapshot.materials.len() != self.space.materials().len() {
             self.snapshot.materials = self.space.materials().into();
         }

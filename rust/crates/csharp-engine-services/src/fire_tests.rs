@@ -492,3 +492,64 @@ fn it_is_hot_to_stand_by_a_fire() {
     assert!(samples[1].glare > 800.0 && samples[2].glare < samples[1].glare / 5.0);
     assert!(!samples[2].burning);
 }
+
+/// A flame that has only just caught goes out as a blast blows over it. The
+/// same without the blast burns on.
+#[test]
+fn a_blast_blows_out_what_has_just_caught() {
+    let went_out = |blasts: bool| {
+        let (mut world, place) = house(true);
+        world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+        let mut lit = world.run(0.1);
+        for _ in 0..600 {
+            if lit.burning > 0 {
+                break;
+            }
+            lit = world.run(0.1);
+        }
+        assert!(lit.burning > 0, "{lit:?}");
+        world.torch(at(0.0, 0.0, 0.0), None);
+        let mut blast = NativeBlastHandle::default();
+        world.call(|_, api| {
+            let request = NativeBlastCreateRequest {
+                place,
+                world: NativeDynamicsWorldHandle::default(),
+                throws: 0.0,
+                cell_size: 0.0,
+            };
+            ask!(api.blast, create, &request, &mut blast);
+            let charge = NativeBlastCharge {
+                position: at(1.5, 1.0, 1.5),
+                joules: 0.2 * flow_blast::TNT,
+                smoke: 0.0,
+            };
+            let request = NativeBlastChargesRequest {
+                blast,
+                charges: &charge,
+                charges_len: usize::from(blasts),
+            };
+            ask!(api.blast, detonate, &request);
+        });
+        // The place is read before its charge goes off.
+        let mut waited = 0;
+        let mut read = |world: &mut World| loop {
+            let mut readout = NativeBlastReadout::default();
+            world.call(|_, api| ask!(api.blast, read, blast, &mut readout));
+            if readout.ready && readout.pending_seconds < 1e-6 {
+                return readout;
+            }
+            assert!(waited < PATIENCE, "the blast never ran");
+            std::thread::sleep(Duration::from_millis(1));
+            waited += 1;
+        };
+        read(&mut world);
+        for _ in 0..10 {
+            world.run(0.1);
+            read(&mut world);
+        }
+        assert_eq!(read(&mut world).charges, u64::from(blasts));
+        (world.count(NativeFireEvent::Out), world.read().burning)
+    };
+    let (still, blown) = (went_out(false), went_out(true));
+    assert!(still.1 > 0 && blown.0 > still.0, "{still:?} {blown:?}");
+}

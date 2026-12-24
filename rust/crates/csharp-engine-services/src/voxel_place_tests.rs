@@ -6,6 +6,8 @@ use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstan
 use runtime_ui::RuntimeUiRuntimeBinding;
 use std::time::Duration;
 
+#[path = "voxel_place_blast_tests.rs"]
+mod blast;
 #[path = "voxel_place_shock_tests.rs"]
 mod shock;
 #[path = "voxel_place_water_tests.rs"]

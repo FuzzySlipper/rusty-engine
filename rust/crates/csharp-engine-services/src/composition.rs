@@ -75,6 +75,7 @@ pub struct EngineServiceSet {
     voxel_place: crate::voxel_place::RuntimeVoxelPlaceBridge,
     fire: crate::fire::RuntimeFireBridge,
     crowd: crate::crowd::RuntimeCrowdBridge,
+    blast: crate::blast::RuntimeBlastBridge,
     water_field: crate::water_field::RuntimeWaterFieldBridge,
     ocean: crate::ocean::RuntimeOceanBridge,
     powder_smoke: crate::powder_smoke::RuntimePowderSmokeBridge,
@@ -196,6 +197,7 @@ impl EngineServiceSet {
         ground_marks.bind_diagnostics_sink(diagnostics_sink.clone());
         let fire = crate::fire::RuntimeFireBridge::new(spatial.collision_source());
         let crowd = crate::crowd::RuntimeCrowdBridge::new(spatial.collision_source());
+        let blast = crate::blast::RuntimeBlastBridge::new(spatial.collision_source());
         let water_field =
             crate::water_field::RuntimeWaterFieldBridge::new(spatial.collision_source());
         let mut voxel_bodies = crate::voxel_bodies::RuntimeVoxelBodiesBridge::default();
@@ -253,6 +255,7 @@ impl EngineServiceSet {
             voxel_place,
             fire,
             crowd,
+            blast,
             water_field,
             powder_smoke,
             voxel_bodies,
@@ -318,6 +321,7 @@ impl EngineServiceSet {
             &mut self.voxel_place,
             &mut self.fire,
             &mut self.crowd,
+            &mut self.blast,
             &mut self.water_field,
             &mut self.ocean,
             &mut self.powder_smoke,

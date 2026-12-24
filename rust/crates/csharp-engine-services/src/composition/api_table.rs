@@ -44,6 +44,7 @@ pub(super) fn engine_api(
     voxel_place_bridge: &mut crate::voxel_place::RuntimeVoxelPlaceBridge,
     fire_bridge: &mut crate::fire::RuntimeFireBridge,
     crowd_bridge: &mut crate::crowd::RuntimeCrowdBridge,
+    blast_bridge: &mut crate::blast::RuntimeBlastBridge,
     water_field_bridge: &mut crate::water_field::RuntimeWaterFieldBridge,
     ocean_bridge: &mut crate::ocean::RuntimeOceanBridge,
     powder_smoke_bridge: &mut crate::powder_smoke::RuntimePowderSmokeBridge,
@@ -63,6 +64,8 @@ pub(super) fn engine_api(
     dynamics_bridge.bind_water_fields(water_field_bridge);
     dynamics_bridge.bind_oceans(ocean_bridge);
     dynamics_bridge.bind_places(voxel_place_bridge);
+    dynamics_bridge.bind_blasts(blast_bridge);
+    blast_bridge.bind_places(voxel_place_bridge);
     voxel_place_bridge.bind_appearance(appearance_bridge);
     voxel_place_bridge.bind_bodies(voxel_bodies_bridge);
     ocean_bridge.bind_appearance(appearance_bridge);
@@ -95,6 +98,7 @@ pub(super) fn engine_api(
         smoke: crate::voxel_place::smoke_api(voxel_place_bridge),
         fire: crate::fire::api(fire_bridge),
         crowd: crate::crowd::api(crowd_bridge),
+        blast: crate::blast::api(blast_bridge),
         powder_smoke: crate::powder_smoke::api(powder_smoke_bridge),
         place_water: crate::voxel_place::water_api(voxel_place_bridge),
         water_field: crate::water_field::api(water_field_bridge, appearance_bridge),

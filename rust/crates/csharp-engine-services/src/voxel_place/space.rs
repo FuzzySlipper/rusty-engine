@@ -14,6 +14,7 @@ use voxel_pockets::{Change, Pockets, Voxels, AIR};
 use super::{
     bodies::{Block, Cast},
     ground::{Fill, Ground, Surfaces, Wrote, EMPTY},
+    stands::Stands,
 };
 
 /// The most materials a place tells apart; those met after them count as the
@@ -97,16 +98,26 @@ impl Solid {
 }
 
 /// A solid ready to be set into fine voxels.
-struct Stamp {
+pub(super) struct Stamp {
     solid: Solid,
     half: [f64; 3],
-    bounds: [[usize; 3]; 2],
+    pub(super) bounds: [[usize; 3]; 2],
     kind: u8,
 }
 
 impl Stamp {
+    /// `size` is the place's, in fine voxels.
+    pub(super) fn of(solid: Solid, size: [usize; 3], kind: u8) -> Self {
+        Self {
+            solid,
+            half: solid.held(),
+            bounds: solid.bounds(size),
+            kind,
+        }
+    }
+
     /// Whether it holds the middle of the fine voxel `at`.
-    fn holds(&self, at: [usize; 3]) -> bool {
+    pub(super) fn holds(&self, at: [usize; 3]) -> bool {
         let [low, high] = self.bounds;
         let from = [0, 1, 2].map(|along| at[along] as f64 + 0.5 - self.solid.centre[along]);
         (0..3).all(|axis| {
@@ -143,9 +154,7 @@ pub(super) struct Space {
     /// The session's voxels, and the fine ones with every solid set in.
     ground: Ground,
     voxels: Voxels,
-    solids: BTreeMap<u64, Solid>,
-    /// Voxel bodies that stand in it, by their ids.
-    bodies: BTreeMap<u64, Cast>,
+    stands: Arc<Stands>,
     pockets: Option<Arc<Pockets>>,
     /// What of the open materials is in it, which the pockets have as air.
     gratings: Arc<Gratings>,
@@ -159,8 +168,7 @@ impl Space {
             materials: Vec::new(),
             ground: Ground::new(area.size, area.subdivide),
             voxels: Voxels::filled(area.size.map(|along| along * area.subdivide), AIR),
-            solids: BTreeMap::new(),
-            bodies: BTreeMap::new(),
+            stands: Arc::default(),
             pockets: None,
             gratings: Arc::default(),
         }
@@ -168,6 +176,10 @@ impl Space {
 
     pub(super) fn gratings(&self) -> &Arc<Gratings> {
         &self.gratings
+    }
+
+    pub(super) fn stands(&self) -> &Arc<Stands> {
+        &self.stands
     }
 
     pub(super) fn area(&self) -> &Area {
@@ -199,11 +211,13 @@ impl Space {
             boxes.extend(self.write_chunk(corner, &chunk));
         }
         for (id, solid) in solids {
-            let old = match solid {
-                Some(solid) => self.solids.insert(id, solid),
-                None => self.solids.remove(&id),
-            };
+            let old = self.stands.solids.get(&id).copied();
             if old != solid {
+                let stands = Arc::make_mut(&mut self.stands);
+                match solid {
+                    Some(solid) => stands.solids.insert(id, solid),
+                    None => stands.solids.remove(&id),
+                };
                 let size = self.voxels.size();
                 boxes.extend(
                     [old, solid]
@@ -215,10 +229,11 @@ impl Space {
         }
         for (id, block) in bodies {
             let size = self.voxels.size();
-            let old = self.bodies.remove(&id);
             let new = block.and_then(|block| Cast::of(&block, size, |raw| self.kind(raw)));
-            boxes.extend(Cast::apart(old.as_ref(), new.as_ref()));
-            self.bodies.extend(new.map(|cast| (id, cast)));
+            let stands = Arc::make_mut(&mut self.stands);
+            let old = stands.bodies.remove(&id);
+            boxes.extend(Cast::apart(old.as_deref(), new.as_ref()));
+            (stands.bodies).extend(new.map(|cast| (id, Arc::new(cast))));
         }
         let mut touched = BTreeSet::new();
         for [min, max] in &boxes {
@@ -239,14 +254,9 @@ impl Space {
     /// Reads the open materials again in the cells of some boxes.
     fn grate(&mut self, boxes: &[[[usize; 3]; 2]]) {
         let size = self.voxels.size();
-        let stamps: Vec<Stamp> = (self.solids.values())
+        let stamps: Vec<Stamp> = (self.stands.solids.values())
             .filter(|solid| self.open.contains(&solid.material))
-            .map(|solid| Stamp {
-                solid: *solid,
-                half: solid.held(),
-                bounds: solid.bounds(size),
-                kind: AIR,
-            })
+            .map(|solid| Stamp::of(*solid, size, AIR))
             .collect();
         if stamps.is_empty() && !self.ground.may_be_open() && self.gratings.is_empty() {
             return;
@@ -356,18 +366,13 @@ impl Space {
     /// `touched`.
     fn compose(&mut self, min: [usize; 3], max: [usize; 3], touched: &mut BTreeSet<u32>) {
         let size = self.voxels.size();
-        let all: Vec<Solid> = self.solids.values().copied().collect();
-        let solids: Vec<Stamp> = (all.into_iter())
-            .map(|solid| Stamp {
-                solid,
-                half: solid.held(),
-                bounds: solid.bounds(size),
-                kind: self.kind(solid.material),
-            })
+        let stands = self.stands.clone();
+        let solids: Vec<Stamp> = (stands.solids.values())
+            .map(|solid| Stamp::of(*solid, size, self.kind(solid.material)))
             .filter(|stamp| meet(stamp.bounds, [min, max]))
             .collect();
-        let bodies: Vec<(&Cast, [[usize; 3]; 2])> = (self.bodies.values())
-            .map(|cast| (cast, cast.bounds()))
+        let bodies: Vec<(&Cast, [[usize; 3]; 2])> = (stands.bodies.values())
+            .map(|cast| (&**cast, cast.bounds()))
             .filter(|(_, bounds)| meet(*bounds, [min, max]))
             .collect();
         let (subdivide, side, cells) = (self.area.subdivide, self.area.side, self.area.cells());

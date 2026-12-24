@@ -7,8 +7,10 @@ other side. The product says what burns and what its materials do with heat,
 and reads smoke, warmth and draught. What those do to anyone (choking, burns,
 who sees whom) is the product's. What catches fire next is
 [`engine.Fire`](fire.md)'s, which puts its heat and smoke in here by itself; a
-source set here burns as it is told and spreads nothing. The smoke of guns in
-the open air, where there is no place, is [`engine.PowderSmoke`](powder-smoke.md)'s.
+source set here burns as it is told and spreads nothing. A
+[blast](blast.md) drives the smoke ahead of it and adds its dust. The smoke of guns
+in the open air, where there is no place, is
+[`engine.PowderSmoke`](powder-smoke.md)'s.
 
 ```csharp
 engine.Smoke.SetMaterials(new SmokeMaterialsRequest(house, new[]

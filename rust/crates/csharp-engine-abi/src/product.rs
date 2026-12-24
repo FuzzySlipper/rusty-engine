@@ -2318,6 +2318,7 @@ pub struct NativeEngineApi {
     pub smoke: NativeSmokeApi,
     pub fire: NativeFireApi,
     pub crowd: NativeCrowdApi,
+    pub blast: NativeBlastApi,
     pub powder_smoke: NativePowderSmokeApi,
     pub place_water: NativePlaceWaterApi,
     pub water_field: NativeWaterFieldApi,

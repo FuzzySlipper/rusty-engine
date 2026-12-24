@@ -6,6 +6,7 @@ pub mod air;
 mod appearance;
 mod audio;
 mod authored_content;
+mod blast;
 mod camera_view;
 mod collision_inspection;
 mod composition;

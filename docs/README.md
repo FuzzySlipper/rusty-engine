@@ -64,6 +64,8 @@ The root [README](../README.md) is the repository landing page and
   burns down and goes out, over a session's voxels and over open ground.
 - [Crowds](crowds.md): hundreds of walkers over a session's navigation grids
   that go round one another, take turns at doors, keep ranks, flee and make way.
+- [Blasts](blast.md): charges whose fronts run through a voxel place's rooms and
+  round corners, break what is weaker, and throw bodies, smoke, flames and water.
 - [Ground that takes marks](ground-marks.md): snow, mud, sand and ash that feet,
   wheels and bodies press into, that hold the mark and fill again.
 - [Water in places](place-water.md): water that stands, falls and presses
