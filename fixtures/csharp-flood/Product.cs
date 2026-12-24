@@ -21,7 +21,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         ["wide"] = (new(11.4f, 7.2f, 19.5f), new(10.9f, 5.0f, 3)),
         ["hall"] = (new(1.1f, 5.7f, 4.3f), new(6.4f, 5.2f, 1.2f)),
         ["low"] = (new(14.4f, 5.2f, 4.2f), new(8.6f, 4.2f, 1)),
-        ["cave"] = (new(19, 4.7f, 4.2f), new(16, 3, 1.4f)),
+        ["cave"] = (new(17, 4.9f, 4.4f), new(19.8f, 3.2f, 2.8f)),
     };
     private static readonly (KeyboardControl, string)[] ViewKeys =
         [(KeyboardControl.Digit1, "wide"), (KeyboardControl.Digit2, "hall"), (KeyboardControl.Digit3, "low"), (KeyboardControl.Digit4, "cave")];
