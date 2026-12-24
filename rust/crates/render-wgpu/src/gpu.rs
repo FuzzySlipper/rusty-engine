@@ -814,7 +814,15 @@ impl ComputeLimits {
 /// The instance `descriptor` describes. Built with `dlss`, a Vulkan
 /// instance also takes NGX's instance extensions, and is Vulkan alone; if
 /// NGX cannot name them, it is made without them.
-fn instance(#[allow(unused_mut)] mut descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
+fn instance(mut descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    // wgpu can check the arguments of indirect draws on the GPU, and then
+    // encodes a multi-draw as a draw for each entry: a level's processor time
+    // would follow its chunks again. The arguments are the renderer's own.
+    // DX12 keeps the check, which gives its shaders their first instance.
+    if cfg!(target_os = "linux") || descriptor.backends == wgpu::Backends::VULKAN {
+        let check = wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
+        descriptor.flags.remove(check);
+    }
     // DX12 compiles the standard shaders with DXC, which the Windows desktop
     // pack ships beside the host. Windows' own FXC refuses some of them (a
     // loop it cannot unroll), so without DXC DX12 is not offered at all.
