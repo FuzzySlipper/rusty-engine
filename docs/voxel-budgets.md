@@ -113,6 +113,10 @@ frame:
 | Relief, 6.25 cm | 143,000 | 31 MB | 2.5 ms, 0.9 ms | 3.9 ms, 2.3 ms |
 | Relief, 3.1 cm | 1,145,000 | 247 MB | 3.7 ms, 2.7 ms | 6.6 ms, 7.9 ms |
 
+Tracing the level instead, as `Volume` does a [voxel body](voxel-bodies.md#on-the-screen),
+costs the GPU about twice as much at each of these sizes and at 1.6 cm, and in halls
+with relief 1.4 to 3 times as much.
+
 Whole scenes with relief everywhere, from the
 [small cubes demo](../fixtures/csharp-cube-look/README.md): walking, at 1920×1080 with
 temporal anti-aliasing,
@@ -136,9 +140,8 @@ hold itself. The hall opens in 0.3 s, the cave in 3 to 4 s and the cottage in 3 
 Bounced light is baked on workers and follows after 0.3 to 0.7 s, 2 to 4 s and 18 to
 37 s.
 
-Tracing the level instead, as `Volume` does a [voxel body](voxel-bodies.md#on-the-screen),
-costs the GPU about twice as much at each of these sizes and at 1.6 cm, and in halls
-with relief 1.4 to 3 times as much.
+The process holds 0.5 GB for the hall, about 2 GB for the cave and 2.7 GB for the
+cottage, and the graphics card 0.6, 1.5 and 3.2 GB.
 
 ## Measuring
 
