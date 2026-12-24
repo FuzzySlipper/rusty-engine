@@ -479,9 +479,11 @@ draws exactly as before.
   bounces give 0.6 to 1.0 of the true light on walls and 0.8 to 1.3 on floors,
   four about a quarter more on the walls. Where the lattice falls against the
   walls is part of that: two like rooms can differ by 1.4 to 1.7 times on a
-  wall at 2 m, by 1.1 at 1 m. A room first baked from afar reads the ground
-  before its door as open to the sky until something there changes: up to 5 %
-  brighter than one baked from nearby.
+  wall at 2 m and by 1.2 to 1.6 on a floor, most at an edge in the light from
+  outside; at 1 m and eight bounces by 1.1 on a wall and 1.1 to 1.2 on a
+  floor. A room first baked from afar reads the ground before its door as open
+  to the sky until something there changes: up to 5 % brighter than one baked
+  from nearby.
 - The light inside geometry is filled from the probes outside within three
   steps, the same in whatever order the bricks bake. A passage narrower than
   the spacing may hold no probe: the volume then lights its first three
