@@ -3,8 +3,8 @@ using Rusty.Engine;
 
 namespace CsharpFire;
 
-/// <summary>Something on fire, and how far up it is free.</summary>
-internal readonly record struct Burning(Vector3 At, float Watts, float Free);
+/// <summary>Something on fire.</summary>
+internal readonly record struct Burning(Vector3 At, float Watts);
 
 /// <summary>Flames, sparks and firelight for whatever burns.</summary>
 internal sealed class Flames : IDisposable
@@ -74,7 +74,7 @@ internal sealed class Flames : IDisposable
                 Patch patch = patches[turn];
                 uint tongues = (uint)Math.Clamp(MathF.Round(births * patch.Count / fires.Count * patches.Count / Fed), 1, MostTongues);
                 float share = LightEvery * LightEvery / (wide * wide);
-                Rise(new((patch.Low + patch.High) / 2, patch.Watts, 6), Height(patch.Watts * share), tongues, (patch.High - patch.Low) / 2 + new Vector3(0.2f, 0.04f, 0.2f), blocks);
+                Rise(new((patch.Low + patch.High) / 2, patch.Watts), Height(patch.Watts * share), tongues, (patch.High - patch.Low) / 2 + new Vector3(0.2f, 0.04f, 0.2f), blocks);
             }
         }
         else
@@ -161,7 +161,11 @@ internal sealed class Flames : IDisposable
 
     private void Rise(Burning fire, float height, uint tongues, Vector3 half, Func<Vector3, bool> blocks)
     {
-        float free = Math.Max(0.15f, Math.Min(height, fire.Free)), life = 0.35f + 0.22f * height, speed = free / life, size = 0.16f + 0.2f * height;
+        const float look = Plan.Voxel;
+        float free = look;
+        while (free < height && !blocks(fire.At + new Vector3(0, free, 0))) free += look;
+        free = Math.Max(0.15f, Math.Min(height, free));
+        float life = 0.35f + 0.22f * height, speed = free / life, size = 0.16f + 0.2f * height;
         // What a ceiling keeps from rising runs along under it, as far as the walls.
         float along = chance.NextSingle() * MathF.Tau, reach = Math.Max(0, (height - free) * 0.7f * chance.NextSingle()), clear = 0;
         Vector3 way = new(MathF.Cos(along), 0, MathF.Sin(along)), eaves = fire.At + new Vector3(0, free * 0.8f, 0);

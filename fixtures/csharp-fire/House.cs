@@ -17,7 +17,7 @@ internal sealed class House : Play
 {
     /// <summary>How far sound wood reaches out from what holds it, in voxels of its length. Charred, it reaches less than half of that.</summary>
     private const int Reach = 60, SoundStep = 2, CharredStep = 5;
-    private const int FewestToFall = 8, HighestLook = 24;
+    private const int FewestToFall = 8;
     private const float Density = 500, PieceBurns = 9, TimberSeconds = 45;
     private const ulong FirstPane = 1, FirstPieceTorch = 1000;
     private const uint FogRegion = 1;
@@ -94,14 +94,9 @@ internal sealed class House : Play
 
     public override void Gather(List<Burning> burning)
     {
-        foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span)
-        {
-            int free = 1;
-            while (free < HighestLook && !Blocks(spot.Position + new Vector3(0, free * Plan.Voxel, 0))) free++;
-            burning.Add(new(spot.Position, spot.Watts, free * Plan.Voxel));
-        }
+        foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add(new(spot.Position, spot.Watts));
         foreach (Piece piece in pieces.Where(piece => piece.Age < PieceBurns))
-            foreach ((Vector3 at, float watts) in piece.Fires) burning.Add(new(On(piece, at), watts * (1 - piece.Age / PieceBurns), 1));
+            foreach ((Vector3 at, float watts) in piece.Fires) burning.Add(new(On(piece, at), watts * (1 - piece.Age / PieceBurns)));
     }
 
     /// <summary>Where a point of a piece is now.</summary>

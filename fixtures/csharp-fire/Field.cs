@@ -124,7 +124,7 @@ internal sealed class Field : Play
 
     public override void Gather(List<Burning> burning)
     {
-        foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add(new(spot.Position, spot.Watts, 6));
+        foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add(new(spot.Position, spot.Watts));
     }
 
     public override IEnumerable<Vector3> Smoulder() => smoulders;
