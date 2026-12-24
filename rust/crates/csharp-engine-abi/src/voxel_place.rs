@@ -62,6 +62,28 @@ pub struct NativeVoxelPlaceSolidsRequest {
     pub removed_len: usize,
 }
 
+/// What it is like outside a place. Air under the open sky is outside too, in
+/// the place's box and past it: a yard or a street, but not a porch, a passage
+/// or a hole in a roof under 2.5 m wide.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelPlaceWeatherRequest {
+    pub place: NativeVoxelPlaceHandle,
+    /// Metres a second, level; what of it points up or down is not looked at.
+    /// It presses on every door, window and shaft from the outside by the way
+    /// that faces, and carries off smoke that is outside.
+    pub wind: NativeVec3,
+    /// Kelvin the place's air is warmer than outside while nothing happens in
+    /// it, as a heated house's on a cold night: 0 where it is as warm. It draws
+    /// in below and out above. What `Smoke` calls warmth is over the place's
+    /// own.
+    pub warmth: f32,
+    /// Millimetres an hour. It falls into the place's water where something
+    /// open to the sky at least half a metre deep holds it: a room under a hole
+    /// in its roof, a yard, a crater.
+    pub rain: f32,
+}
+
 /// A place as the Engine last read it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -176,6 +198,12 @@ pub type NativeSetVoxelPlaceSolids = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeSetVoxelPlaceWeather = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelPlaceWeatherRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelPlace = unsafe extern "C" fn(
     context: *mut c_void,
     place: NativeVoxelPlaceHandle,
@@ -200,6 +228,8 @@ pub struct NativeVoxelPlaceApi {
     pub create: NativeCreateVoxelPlace,
     pub destroy: NativeDestroyVoxelPlace,
     pub set_solids: NativeSetVoxelPlaceSolids,
+    /// The wind, the cold and the rain outside, for its smoke and its water.
+    pub set_weather: NativeSetVoxelPlaceWeather,
     pub read: NativeReadVoxelPlace,
     pub trace_shock: NativeTraceVoxelPlaceShock,
 }

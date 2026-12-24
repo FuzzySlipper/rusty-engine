@@ -67,6 +67,37 @@ smaller one may be read as shut.
 Material slots in `OpenSlots` count as air: grass, a grating. A place tells 255
 materials apart and takes those met after them for the last.
 
+## The weather outside
+
+A place feels the weather a product gives it:
+
+```csharp
+// A fresh wind, a house 20 K warmer than the night, a downpour.
+engine.VoxelPlace.SetWeather(house, wind: new(5, 0, 2), warmth: 20, rain: 30);
+```
+
+- **Wind** in metres a second blows in at a door that faces it and draws smoke
+  out of the one behind, pulls on chimneys and carries off smoke that is out of
+  doors ([smoke in the wind](smoke.md#wind-and-cold)).
+- **Warmth** is how many kelvin the place's air is warmer than outside while
+  nothing happens in it. It draws in below and out above.
+- **Rain** in millimetres an hour falls through holes in a roof and gathers as
+  [water](place-water.md#rain).
+
+Any product can say so, from a sky of its own or from the scene's `SetWind` and
+`SetPrecipitation`, which this does not read. Set it when it changes; for gusts,
+a few times a second. [Fire](fire.md) has a `SetWeather` of its own, for flames
+in the open: give both the same wind.
+
+**What is out of doors** the Engine finds in the voxels: past the box, and in it
+air with nothing but sky above. A gap in what is overhead of less than 2.5 m
+does not count, so a hole shot in a roof is an opening of the room under it and
+not the end of the room; neither does a porch, an arch or a narrow yard. A place
+that has never been told its weather has no outdoors but past its box.
+
+Give the box a few metres around a house, so that smoke is carried off along its
+walls and seen on its way.
+
 ## What a shock reaches
 
 Lightning strikes a puddle, a torn cable hangs in a flooded cellar: `TraceShock`

@@ -215,6 +215,29 @@ pub struct NativeSmokeCellsResult {
     pub cells_len: usize,
 }
 
+/// Smoke on its way out of the place at one spot: past the edge of its box, up
+/// a shaft, or into air outside that is otherwise clear.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSmokeLeaving {
+    /// In the session's frame.
+    pub at: NativeVec3,
+    /// Metres a second it goes through there at. The wind takes it from there.
+    pub velocity: NativeVec3,
+    /// Grams a second.
+    pub smoke: f32,
+    /// Kelvin over the place's own air.
+    pub warmth: f32,
+}
+
+/// Where smoke leaves now; borrowed until the next Smoke call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeSmokeLeavingResult {
+    pub leaving: *const NativeSmokeLeaving,
+    pub leaving_len: usize,
+}
+
 /// How a place's smoke looks. Zeros give plain grey smoke, lit by the scene.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -339,6 +362,13 @@ pub type NativeReadSmokeCells = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeReadSmokeLeaving = unsafe extern "C" fn(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    result: *mut NativeSmokeLeavingResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeShowSmoke = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeSmokeShowRequest,
@@ -379,6 +409,8 @@ pub struct NativeSmokeApi {
     /// The smoke between two points, and how much light gets through it.
     pub read_along: NativeReadSmokeAlong,
     pub read_cells: NativeReadSmokeCells,
+    /// Where smoke goes out of the place, for the product to show it drift.
+    pub read_leaving: NativeReadSmokeLeaving,
     /// Shows the smoke in a fog region the Engine fills, or takes it out of
     /// the picture again.
     pub show: NativeShowSmoke,

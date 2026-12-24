@@ -35,6 +35,13 @@ public static class VoxelPlaceConvenience
     public static void SetSolid(this IVoxelPlaceService places, VoxelPlace place, VoxelPlaceSolid solid) =>
         places.SetSolids(new VoxelPlaceSolidsRequest(place, new[] { solid }, default));
 
+    /// <summary>
+    /// Says what it is like outside: the wind in metres a second, how many kelvin the place's air is warmer than outside
+    /// while nothing happens in it, and rain in millimetres an hour.
+    /// </summary>
+    public static void SetWeather(this IVoxelPlaceService places, VoxelPlace place, Vector3 wind, float warmth = 0, float rain = 0) =>
+        places.SetWeather(new VoxelPlaceWeatherRequest(place, wind, warmth, rain));
+
     /// <summary>Takes the solid with <paramref name="id"/> out of the place.</summary>
     public static void RemoveSolid(this IVoxelPlaceService places, VoxelPlace place, ulong id) =>
         places.SetSolids(new VoxelPlaceSolidsRequest(place, default, new[] { id }));

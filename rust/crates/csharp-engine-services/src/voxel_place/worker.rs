@@ -34,6 +34,14 @@ use crate::{
     CsharpEngineServicesError,
 };
 
+/// What it is like outside a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Weather {
+    pub(super) outside: flow_smoke::Weather,
+    /// Metres a second.
+    pub(super) rain: f64,
+}
+
 /// Changes made between two admitted intervals, in effect from the next.
 #[derive(Debug, Default)]
 pub(super) struct Changes {
@@ -45,6 +53,7 @@ pub(super) struct Changes {
     pub(super) solids: BTreeMap<u64, Option<Solid>>,
     /// Voxel bodies that stand still, by id; none for one that no longer does.
     pub(super) bodies: BTreeMap<u64, Option<Block>>,
+    pub(super) weather: Option<Weather>,
     pub(super) smoke: SmokeChanges,
     pub(super) water: WaterChanges,
     /// The number of the latest change among them.
@@ -61,6 +70,7 @@ impl Absorb for Changes {
         self.surfaces = later.surfaces.or(self.surfaces.take());
         self.solids.extend(later.solids);
         self.bodies.extend(later.bodies);
+        self.weather = later.weather.or(self.weather);
         self.smoke.absorb(later.smoke);
         self.water.absorb(later.water);
         self.revision = later.revision.or(self.revision);
@@ -135,6 +145,7 @@ impl Shared {
 /// A place as its worker holds it.
 struct Held {
     space: Space,
+    weather: Option<Weather>,
     smoke: Option<SmokeHeld>,
     water: Option<WaterHeld>,
     snapshot: Snapshot,
@@ -144,6 +155,7 @@ impl Held {
     fn new(shared: &Shared) -> Self {
         Self {
             space: Space::new(shared.area, shared.open.clone()),
+            weather: None,
             smoke: None,
             water: None,
             snapshot: Snapshot::default(),
@@ -187,16 +199,29 @@ impl Held {
         let Some(pockets) = &self.snapshot.pockets else {
             return;
         };
+        self.weather = changes.weather.or(self.weather);
+        // What is new there is told of it too.
+        let mut told = changes.weather;
         if !changes.smoke.is_empty() && self.smoke.is_none() {
             self.smoke = Some(SmokeHeld::new(self.space.area().fine()));
+            told = self.weather;
         }
         if let Some(smoke) = &mut self.smoke {
+            if let Some(weather) = told {
+                smoke.set_weather(pockets, weather.outside);
+            }
             smoke.change(pockets, self.space.materials(), changes.smoke);
         }
-        if !changes.water.is_empty() && self.water.is_none() {
+        let mut told = changes.weather;
+        let rains = told.is_some_and(|weather| weather.rain > 0.0);
+        if (rains || !changes.water.is_empty()) && self.water.is_none() {
             self.water = Some(WaterHeld::new(pockets, self.space.area().fine()));
+            told = self.weather;
         }
         if let Some(water) = &mut self.water {
+            if let Some(weather) = told {
+                water.set_rain(pockets, weather.rain);
+            }
             water.change(pockets, self.space.materials(), changes.water);
         }
     }

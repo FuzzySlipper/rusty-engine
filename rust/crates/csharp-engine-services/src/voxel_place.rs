@@ -50,12 +50,14 @@ use space::{Area, Solid};
 pub(crate) use stands::{Blown, Whose};
 use water::WaterSnapshot;
 pub(crate) use water_calls::{water_api, PlaceMoment};
-use worker::{Changes, Shared, Snapshot, Worker};
+use worker::{Changes, Shared, Snapshot, Weather, Worker};
 
 /// The cell size aimed for where the product names none, in metres.
 const DEFAULT_CELL_METRES: f64 = 1.0;
 /// Worker seconds a place may owe before admitted time is dropped.
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
+/// In a metre a second.
+const MILLIMETRES_AN_HOUR: f64 = 3.6e6;
 /// Fine voxels along a cell's side.
 const CELL_VOXELS: std::ops::RangeInclusive<u32> = 4..=voxel_pockets::MAX_SIDE as u32;
 
@@ -81,6 +83,8 @@ struct Place {
     bathed: Option<Weak<WaterSnapshot>>,
     /// Simulated seconds it was ever given to run.
     admitted: f64,
+    /// What it was last told is outside.
+    weather: Option<Weather>,
     /// Whether the product has put any smoke or heat in it.
     smokes: bool,
     /// The fog region its smoke shows in.
@@ -432,6 +436,7 @@ impl RuntimeVoxelPlaceBridge {
                 bodies: BTreeMap::new(),
                 bathed: None,
                 admitted: 0.0,
+                weather: None,
                 smokes: false,
                 shown: None,
                 water: None,
@@ -514,6 +519,44 @@ impl RuntimeVoxelPlaceBridge {
     }
 }
 
+impl RuntimeVoxelPlaceBridge {
+    fn set_weather(
+        &mut self,
+        request: &NativeVoxelPlaceWeatherRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.place(request.place)?;
+        let NativeVoxelPlaceWeatherRequest {
+            place,
+            wind,
+            warmth,
+            rain,
+        } = *request;
+        // It would spread to all the air.
+        if ![wind.x, wind.z, warmth, rain]
+            .iter()
+            .all(|of| of.is_finite())
+        {
+            return Err(refused("the weather of a voxel place is not finite"));
+        }
+        let weather = Weather {
+            outside: flow_smoke::Weather {
+                wind: [wind.x.into(), wind.z.into()],
+                warmth: warmth.into(),
+            },
+            rain: f64::from(rain.max(0.0)) / MILLIMETRES_AN_HOUR,
+        };
+        let place = self.places.get_mut(&place.value).expect("found above");
+        if place.weather.replace(weather) == Some(weather) {
+            return Ok(());
+        }
+        if weather.rain > 0.0 {
+            place.water.get_or_insert_default();
+        }
+        place.change(|changes| changes.weather = Some(weather));
+        Ok(())
+    }
+}
+
 fn metres(value: NativeVec3) -> [f64; 3] {
     [value.x, value.y, value.z].map(f64::from)
 }
@@ -532,6 +575,7 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelPlaceBridge) -> NativeVoxelPlaceApi {
         create,
         destroy,
         set_solids,
+        set_weather,
         read,
         trace_shock,
     }
@@ -574,6 +618,19 @@ unsafe extern "C" fn set_solids(
         &mut (),
         error,
         |bridge: &mut RuntimeVoxelPlaceBridge| bridge.set_solids(&*request),
+    )
+}
+
+unsafe extern "C" fn set_weather(
+    context: *mut c_void,
+    request: *const NativeVoxelPlaceWeatherRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.set_weather(&*request),
     )
 }
 

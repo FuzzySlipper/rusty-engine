@@ -35,8 +35,24 @@ the worker last finished.
   One goes on until it is changed or taken away.
 - **`Pour`**: cubic metres put into a box at once, or taken out of it.
 
+- **Rain**: see [below](#rain).
+
 Holes, doors and built walls are the [place's](voxel-places.md#edits-doors-and-what-lets-things-through),
 and take effect as it is read again. What is set down in water pushes it aside.
+
+### Rain
+
+Rain is part of the place's [weather](voxel-places.md#the-weather-outside). It
+falls straight down on whatever is topmost: through a hole in a roof onto the
+floor under it, down a shaft, into an open tank. It becomes water where it is
+held, in a hollow half a metre deep or more; what falls on roofs, lawns and open
+ground runs off and is no water of the place, so a house in the rain costs
+nothing until its roof is open.
+
+A cloudburst of 100 mm an hour through a hole of a square metre is 1.7 litres a
+minute, a puddle within the hour and not a flood. Nothing seeps away or dries: a
+product drains what should. The rain that is seen is
+[the camera's](weather.md#precipitation).
 
 ## The edge
 

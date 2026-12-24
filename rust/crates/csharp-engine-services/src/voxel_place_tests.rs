@@ -752,3 +752,78 @@ fn a_place_goes_by_how_its_session_draws_the_ground() {
         (3, cubes.pockets, cubes.openings)
     );
 }
+
+/// A wind through two holes of the house airs it past its other wall, and rain
+/// comes in where its roof is shot.
+#[test]
+fn the_weather_outside_airs_a_house_and_rains_through_its_roof() {
+    let mut house = House::new();
+    let weather = |house: &mut House, wind: f32, rain: f32| {
+        house.call(|house, api| {
+            let request = NativeVoxelPlaceWeatherRequest {
+                place: house.place,
+                wind: at(wind, 0.0, 0.0),
+                warmth: 0.0,
+                rain,
+            };
+            let place = &api.voxel_place;
+            let error = std::ptr::null_mut();
+            let status = unsafe { (place.set_weather)(place.context, &request, error) };
+            assert_eq!(status, ABI_OK);
+        });
+    };
+    let leaving = |house: &mut House| {
+        house.call(|house, api| {
+            let mut result = NativeSmokeLeavingResult {
+                leaving: std::ptr::null(),
+                leaving_len: 0,
+            };
+            let smoke = &api.smoke;
+            let error = std::ptr::null_mut();
+            let status =
+                unsafe { (smoke.read_leaving)(smoke.context, house.place, &mut result, error) };
+            assert_eq!(status, ABI_OK);
+            unsafe { std::slice::from_raw_parts(result.leaving, result.leaving_len) }.to_vec()
+        })
+    };
+    // A hole of half a metre through all three walls across x.
+    let holes: Vec<_> = [-12, 0, 11]
+        .into_iter()
+        .flat_map(|x| (4..6).flat_map(move |y| (-1..1).map(move |z| address(x, y, z))))
+        .collect();
+    house.call(|house, api| house.edit(api, &holes, 0));
+    weather(&mut house, 6.0, 0.0);
+    assert!(house.smoke().at_rest);
+    house.set_fire(0.0, 0.2);
+    let burnt = house.burn(300);
+    // Half a cubic metre a second through 140, well mixed, takes a third of it.
+    let gone = burnt.smoke_vented / burnt.smoke_added;
+    assert!((0.28..0.42).contains(&gone), "{burnt:?}");
+    let out = leaving(&mut house);
+    assert!(!out.is_empty() && out.iter().all(|out| out.at.x > 2.9 && out.velocity.x > 0.0));
+    let grams: f32 = out.iter().map(|out| out.smoke).sum();
+    assert!((0.1..0.25).contains(&grams), "{grams} g a second");
+
+    // Nothing holds rain until the roof is open.
+    weather(&mut house, 6.0, 36.0);
+    house.burn(5);
+    let water = |house: &mut House| {
+        house.call(|house, api| {
+            let mut readout = NativePlaceWaterReadout::default();
+            let water = &api.place_water;
+            let error = std::ptr::null_mut();
+            let status = unsafe { (water.read)(water.context, house.place, &mut readout, error) };
+            assert_eq!(status, ABI_OK);
+            readout
+        })
+    };
+    assert_eq!(water(&mut house).given, 0.0);
+    let roof: Vec<_> = (4..8)
+        .flat_map(|x| (-2..2).map(move |z| address(x, 11, z)))
+        .collect();
+    house.call(|house, api| house.edit(api, &roof, 0));
+    house.burn(60);
+    let given = water(&mut house).given;
+    // 10 g a square metre each second.
+    assert!((0.5e-3..0.65e-3).contains(&given), "{given} m³");
+}

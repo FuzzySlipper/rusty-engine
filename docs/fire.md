@@ -53,7 +53,8 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 - **Splashes** (`Wet`) put out the flames in a box and leave millimetres of water
   on what is there, up to what it holds. That has to dry before it catches.
 - **Weather** (`SetWeather`): wind in the open, and rain on what lies open to the
-  sky.
+  sky. Give a [voxel place](voxel-places.md#the-weather-outside) it burns in the
+  same, for the draught in its rooms and what becomes of its smoke.
 
 ## What the product does
 

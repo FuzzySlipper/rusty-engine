@@ -150,7 +150,12 @@ impl WaterHeld {
         }
     }
 
-    /// Runs admitted time, and says whether any whole step of it was due.
+    /// Metres a second.
+    pub(super) fn set_rain(&mut self, pockets: &Pockets, rate: f64) {
+        self.water.set_rain(pockets, rate);
+    }
+
+    /// Runs admitted time, and says whether it did anything in it.
     pub(super) fn run(&mut self, seconds: f64) -> bool {
         self.time += seconds;
         if self.water.rests() {
@@ -158,6 +163,7 @@ impl WaterHeld {
         }
         self.ran += seconds;
         let started = Instant::now();
+        let (moved, given) = (self.water.awake().0 > 0, self.water.account().given);
         let steps = self.water.run(seconds);
         if steps == 0 {
             return false;
@@ -165,7 +171,8 @@ impl WaterHeld {
         let spent = started.elapsed();
         self.spent += spent;
         self.step = spent / steps;
-        true
+        // It rains now and then in portions, and what fell rests between.
+        moved || given != self.water.account().given
     }
 
     pub(super) fn snapshot(&mut self, pockets: &Pockets) -> WaterSnapshot {

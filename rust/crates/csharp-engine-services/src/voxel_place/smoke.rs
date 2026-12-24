@@ -9,7 +9,7 @@ use std::{
 };
 
 use csharp_engine_abi::*;
-use flow_smoke::{Blow, Puff, Reading, Readings, Shaft, Smoke, Source, Thermal};
+use flow_smoke::{Blow, Leaving, Puff, Reading, Readings, Shaft, Smoke, Source, Thermal, Weather};
 use voxel_pockets::{Change, Pockets};
 
 use super::{metres, refused, smoke_show, space::Area, Place, RuntimeVoxelPlaceBridge};
@@ -68,6 +68,7 @@ impl SmokeChanges {
 #[derive(Debug, Clone, Default)]
 pub(super) struct SmokeSnapshot {
     readings: Readings,
+    leaving: Vec<Leaving>,
     rests: bool,
     time: f64,
     step: Duration,
@@ -114,6 +115,10 @@ impl SmokeHeld {
 
     pub(super) fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) {
         self.smoke.edit(was, is, change);
+    }
+
+    pub(super) fn set_weather(&mut self, pockets: &Pockets, weather: Weather) {
+        self.smoke.set_weather(pockets, weather);
     }
 
     /// `materials` are the slots of the place's kinds of voxel, from kind 1.
@@ -171,6 +176,7 @@ impl SmokeHeld {
             picture: self
                 .drawing
                 .picture(&readings, pockets, self.time, self.rests),
+            leaving: self.smoke.leaving(pockets),
             readings,
             rests: self.rests,
             time: self.time,
@@ -562,6 +568,37 @@ impl RuntimeVoxelPlaceBridge {
     }
 }
 
+impl RuntimeVoxelPlaceBridge {
+    fn read_smoke_leaving(
+        &mut self,
+        place: NativeVoxelPlaceHandle,
+    ) -> Result<NativeSmokeLeavingResult, CsharpEngineServicesError> {
+        let place = self.place(place)?;
+        let corner = self.corner(place)?;
+        let fine = place.area.fine();
+        let vector = |all: [f64; 3]| {
+            let [x, y, z] = all.map(|along| along as f32);
+            NativeVec3 { x, y, z }
+        };
+        let smoke = place.latest.smoke.as_ref();
+        let leaving: Vec<_> = (smoke.iter())
+            .flat_map(|smoke| &smoke.leaving)
+            .map(|out| NativeSmokeLeaving {
+                at: vector([0, 1, 2].map(|axis| corner[axis] + out.at[axis] * fine)),
+                velocity: vector(out.velocity),
+                smoke: out.smoke as f32,
+                warmth: out.warmth as f32,
+            })
+            .collect();
+        let result = NativeSmokeLeavingResult {
+            leaving: leaving.as_ptr(),
+            leaving_len: leaving.len(),
+        };
+        self.borrowed.hold(leaving);
+        Ok(result)
+    }
+}
+
 /// Numbers that are none would spread to all the air they meet.
 fn finite(
     what: &str,
@@ -590,6 +627,7 @@ pub(crate) fn smoke_api(bridge: &mut RuntimeVoxelPlaceBridge) -> NativeSmokeApi 
         read_room,
         read_along,
         read_cells,
+        read_leaving,
         show: smoke_show::show,
         hide: smoke_show::hide,
         read,
@@ -714,6 +752,20 @@ unsafe extern "C" fn read_cells(
         result,
         error,
         |bridge: &mut RuntimeVoxelPlaceBridge| bridge.read_smoke_cells(place),
+    )
+}
+
+unsafe extern "C" fn read_leaving(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    result: *mut NativeSmokeLeavingResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.read_smoke_leaving(place),
     )
 }
 

@@ -69,6 +69,44 @@ was given less what went, to rounding.
 A save keeps nothing of the smoke. A product that wants it back reads the cells
 and puts them in again as puffs.
 
+`ReadLeaving` says where smoke goes out of the place now: at each spot the grams
+a second, their warmth, where it is and how fast it goes
+([past the edge](#past-the-edge)).
+
+## Wind and cold
+
+Tell the place [its weather](voxel-places.md#the-weather-outside) and it blows
+through:
+
+- Wind presses on every opening to the outside by the way it faces: 0.6 of the
+  wind's own pressure in at a wall that faces it, 0.44 out at the sides, 0.36 out
+  behind, 0.6 out upwards. One open door lets little through; with another open behind it
+  the wind airs the house. A shaft is pulled on at an end that is outside, so a
+  chimney draws better in the wind.
+- Cold outside draws in low and out high, in a house as in a chimney.
+- Out of doors within the place's box the air goes with the wind, round the
+  walls, and takes smoke with it.
+
+Rooms with no smoke, no fire and nothing odd in them stay at rest in any wind,
+and what blows through them is still known: `Sample` gives the draught in a
+doorway only where the air is stepped, and out of doors the wind.
+
+## Past the edge
+
+Smoke that leaves the box is out of the Engine's hands. `ReadLeaving` gives what
+a product needs to show it go on, as the
+[weather house](../fixtures/csharp-weather-house/README.md) does, with puffs that
+go with the wind from each spot, by its grams:
+
+```csharp
+foreach (SmokeLeaving spot in engine.Smoke.ReadLeaving(house).Span)
+    Drift(spot.At, wind, grams: spot.Smoke * seconds);    // particles, or PowderSmoke
+```
+
+[`PowderSmoke`](powder-smoke.md) drifts and thins by itself, for a few large
+plumes. No weather system carries smoke on for the product, and smoke does not
+come back in.
+
 ## Seeing it
 
 ```csharp
@@ -125,7 +163,23 @@ chimneys, walls and radiators:
 - Smoke has no swirl or jet of its own: a cell's air moves as a whole. What is
   drawn takes its curl from the [fog region](weather.md#fog-regions-and-stirrers)
   that shows it.
-- Wind does not blow in, and solids under 5 K warm may be left so, once nothing
-  else happens there.
+- Solids under 5 K warm may be left so, once nothing else happens there.
+
+And the wind, against the textbook's two openings in a row and a pressure by the
+way a wall faces (Swami and Chandra 1987):
+
+- Two holes in the wind pass within a seventh of the book's, at 2, 5 and 12 m/s,
+  wherever the walls lie in the cells. Two windows 3 m apart in height in a house
+  20 K warmer than outside pass 3% too little.
+- The pressure is a steady one and that of a house standing alone. There are no
+  gusts but those a product gives, no lee behind a neighbour, and a wall's edge
+  is pressed on as its middle.
+- **A draught airs the corners beside its way too slowly.** It has no jet that stirs
+  them: the first minute is right, and what is left then goes three to four times
+  slower than it would.
+- In a gale of 10 m/s a room takes in up to 6% more air than leaves it.
+- Air that comes in from the cold counts at once as warm as the house, and smoke
+  that comes out into it rises no faster for the cold.
+- How doors inside hold the wind up is not counted in rooms at rest.
 
 The transport is `rust/crates/flow-smoke`.
