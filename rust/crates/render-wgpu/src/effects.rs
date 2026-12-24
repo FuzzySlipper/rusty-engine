@@ -28,17 +28,17 @@
 //! Beside a motion target (`motion.rs`), particles write their motion from
 //! where they were drawn in the previous frame; sprites write none.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use render_model::{
     BillboardMode, PartsRigBlend, PartsRigInstanceDescriptor, RenderHandle, SpriteAlphaMode,
     SpriteBlendMode, SpriteDepthPolicy, SpriteInstanceDescriptor, SpriteLightingMode,
     SpriteMaterialDescriptor, SpriteSizeMode, SpriteViewportFit, SpriteViewportPlacement,
 };
 use render_presentation::{
-    ParticleBlendMode, ParticleSizeMode, ParticleSpriteRef, ParticleVisual, PresentationFrameDiff,
-    PresentationOp,
+    ParticleBlendMode, ParticleEmitterDescriptor, ParticleSpriteRef, ParticleVisual,
+    PresentationFrameDiff, PresentationOp,
 };
 
 use crate::camera::CameraMatrices;
@@ -60,11 +60,6 @@ pub use grid::PartsRigGridReadout;
 /// Particle billboards are drawn `size × 24` pixels across.
 const PARTICLE_PIXELS_PER_UNIT: f32 = 24.0;
 const SPRITE_ROW_FLOATS: usize = 40;
-const PARTICLE_ROW_FLOATS: usize = 16;
-const CUBE_ROW_FLOATS: usize = 8;
-/// Beside a motion target, each particle row and cube row also holds where
-/// the particle was drawn in the previous frame (`motion.rs`).
-const PREVIOUS_FLOATS: usize = 4;
 /// A sprite batch instance's row: world centre, atlas frame, quad.
 const BATCH_ROW_FLOATS: usize = 12;
 /// A sprite batch's corner vertex: corner, then what every instance shares
@@ -192,57 +187,56 @@ pub(crate) struct EffectsPass {
     pub batch_instances: u32,
 }
 
-/// Particles by their runs in the particle and cube rows of what they draw
-/// into (`Effects::particle_rows`).
+/// The particles a view draws, by the draws its list makes (`particles`
+/// `Card::encode_list`): cubes, then hard billboards, then soft ones.
 #[derive(Default)]
-struct ParticleRuns {
-    cubes: Vec<CubeRun>,
-    /// Hard billboards, then soft ones.
-    billboards: Vec<BillboardRun>,
+struct ParticleRuns(Vec<ParticleRun>);
+
+/// Particles drawn by one call: they share what they are drawn as.
+#[derive(Clone, Copy)]
+struct ParticleRun {
+    look: ParticleLook,
+    /// Its first row, of the most it may have.
+    first: u32,
 }
 
-/// Cube particles drawn by one call.
-#[derive(Clone, Copy)]
-struct CubeRun {
-    lit: bool,
-    first: u32,
-    count: u32,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ParticleLook {
+    Cube {
+        lit: bool,
+    },
+    Billboard {
+        path: BillboardPath,
+        additive: bool,
+        texture: u32,
+    },
+}
+
+impl ParticleLook {
+    /// How `descriptor`'s particles draw, with their sprite's `texture`.
+    fn of(descriptor: &ParticleEmitterDescriptor, texture: Option<u32>) -> Option<Self> {
+        let lit = descriptor.lit;
+        match descriptor.visual {
+            ParticleVisual::Cube => Some(Self::Cube { lit }),
+            ParticleVisual::Billboard { .. } => Some(Self::Billboard {
+                path: BillboardPath {
+                    soft: descriptor.softness_metres > 0.0,
+                    lit,
+                },
+                additive: descriptor.blend == ParticleBlendMode::Additive,
+                texture: texture?,
+            }),
+        }
+    }
+
+    fn soft(self) -> bool {
+        matches!(self, Self::Billboard { path, .. } if path.soft)
+    }
 }
 
 impl ParticleRuns {
     fn is_empty(&self) -> bool {
-        self.cubes.is_empty() && self.billboards.is_empty()
-    }
-
-    /// Add the next cube row.
-    fn push_cube(&mut self, lit: bool) {
-        match self.cubes.last_mut() {
-            Some(run) if run.lit == lit => run.count += 1,
-            last => {
-                let first = last.map_or(0, |run| run.first + run.count);
-                self.cubes.push(CubeRun {
-                    lit,
-                    first,
-                    count: 1,
-                });
-            }
-        }
-    }
-
-    /// Add the billboard at row `row` of `order`'s (group, texture).
-    fn push(&mut self, row: u32, texture: u32, blend: ParticleBlendMode, path: BillboardPath) {
-        match self.billboards.last_mut() {
-            Some(run) if run.texture == texture && run.blend == blend && run.path == path => {
-                run.count += 1;
-            }
-            _ => self.billboards.push(BillboardRun {
-                texture,
-                blend,
-                path,
-                first: row,
-                count: 1,
-            }),
-        }
+        self.0.is_empty()
     }
 }
 
@@ -257,7 +251,7 @@ pub(crate) struct SeaOver {
 }
 
 /// Which pipelines a billboard takes.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct BillboardPath {
     /// Drawn in the particle pass after the world's, not in the world pass.
     soft: bool,
@@ -269,17 +263,6 @@ impl BillboardPath {
     fn index(self) -> usize {
         usize::from(self.soft) << 1 | usize::from(self.lit)
     }
-}
-
-/// Billboard particles drawn by one call: they share a texture, a blend and
-/// a path.
-#[derive(Clone, Copy)]
-struct BillboardRun {
-    texture: u32,
-    blend: ParticleBlendMode,
-    path: BillboardPath,
-    first: u32,
-    count: u32,
 }
 
 /// A blended sprite with the keys the world pass merges it by: transparent
@@ -351,8 +334,7 @@ impl EffectsPass {
             + self.blended.len()
             + self.soft_sprites.len()
             + self.finished.len()
-            + self.particles.billboards.len()
-            + self.particles.cubes.len()) as u32
+            + self.particles.0.len()) as u32
     }
 
     /// Whether rigs placed in the viewport draw after the finish.
@@ -380,7 +362,7 @@ impl EffectsPass {
 
     /// Whether any sprite or billboard needs the particle pass after the world's.
     pub fn soft(&self) -> bool {
-        !self.soft_sprites.is_empty() || self.particles.billboards.iter().any(|run| run.path.soft)
+        !self.soft_sprites.is_empty() || self.particles.0.iter().any(|run| run.look.soft())
     }
 
     /// The particles drawn into `format`.
@@ -428,15 +410,8 @@ fn rows_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     })
 }
 
-/// Billboard pipelines by blend mode (`blend_index`).
+/// Billboard pipelines by blend: alpha, additive.
 type BlendPipelines = [wgpu::RenderPipeline; 2];
-
-fn blend_index(blend: ParticleBlendMode) -> usize {
-    match blend {
-        ParticleBlendMode::Alpha => 0,
-        ParticleBlendMode::Additive => 1,
-    }
-}
 
 struct FormatPipelines {
     format: ColorTarget,
@@ -483,9 +458,6 @@ pub(crate) struct Effects {
     cube_pipeline_layout: wgpu::PipelineLayout,
     corners: wgpu::Buffer,
     sprite_rows: Rows,
-    /// The view's, and those its submerged layer draws.
-    particle_rows: [Rows; 2],
-    cube_rows: [Rows; 2],
     formats: Vec<FormatPipelines>,
     sprite_bind_groups: HashMap<SpriteTextures, wgpu::BindGroup>,
     /// The rows of the sprites and rigs that cast, as each shadow layer's
@@ -510,10 +482,6 @@ pub(crate) struct Effects {
     // Scratch reused across view passes: no per-particle allocation per frame.
     sprite_scratch: Vec<SpriteDraw>,
     row_scratch: Vec<f32>,
-    cube_scratch: Vec<f32>,
-    /// (group: 0 cube, 1 + the billboard's blend and depth path; texture
-    /// slot; particle index).
-    order_scratch: Vec<(u32, u32, u32)>,
 }
 
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -631,14 +599,6 @@ impl Effects {
                 },
             ),
             sprite_rows: Rows::new(device, "render-wgpu sprite rows"),
-            particle_rows: [
-                Rows::new(device, "render-wgpu particle rows"),
-                Rows::new(device, "render-wgpu submerged particle rows"),
-            ],
-            cube_rows: [
-                Rows::new(device, "render-wgpu particle cube rows"),
-                Rows::new(device, "render-wgpu submerged particle cube rows"),
-            ],
             formats: Vec::new(),
             sprite_bind_groups: HashMap::new(),
             caster_rows: Rows::new(device, "render-wgpu sprite caster rows"),
@@ -656,8 +616,6 @@ impl Effects {
             }),
             sprite_scratch: Vec::new(),
             row_scratch: Vec::new(),
-            cube_scratch: Vec::new(),
-            order_scratch: Vec::new(),
         }
     }
 
@@ -970,8 +928,12 @@ impl Effects {
             return;
         }
         let cube_vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
-        let cube_instance =
-            wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        let row = |location, vector: u64| wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: vector * 16,
+            shader_location: location,
+        };
+        let cube_instance = [row(3, 0), row(4, 1), row(5, 4)];
         let cube = self.pipeline(
             device,
             "render-wgpu particle cube",
@@ -988,7 +950,7 @@ impl Effects {
                     attributes: &cube_vertex,
                 }),
                 Some(wgpu::VertexBufferLayout {
-                    array_stride: (cube_row_floats(format) * 4) as u64,
+                    array_stride: crate::particles::ROW_BYTES,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &cube_instance[..2 + usize::from(format.motion)],
                 }),
@@ -1053,7 +1015,7 @@ impl Effects {
             &[
                 Some(corner),
                 Some(wgpu::VertexBufferLayout {
-                    array_stride: (particle_row_floats(format) * 4) as u64,
+                    array_stride: crate::particles::ROW_BYTES,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &particle_attributes[..4 + usize::from(format.motion)],
                 }),
@@ -1731,35 +1693,17 @@ impl Effects {
         }
     }
 
+    /// Draw the cubes and the hard billboards, from the lists `card` made for
+    /// the view.
     pub fn draw_particles(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         format: ColorTarget,
         effects: &EffectsPass,
+        card: Option<&crate::particles::Card>,
         cube: Option<&GpuMesh>,
     ) {
-        let Some(set) = self.formats.iter().find(|set| set.format == format) else {
-            return;
-        };
-        let particles = effects.particles_into(format);
-        if let (false, Some(cube)) = (particles.cubes.is_empty(), cube) {
-            pass.set_vertex_buffer(0, cube.vertex_slice());
-            pass.set_vertex_buffer(
-                1,
-                self.cube_rows[usize::from(format.submerged)]
-                    .buffer
-                    .slice(..),
-            );
-            pass.set_index_buffer(cube.indices.slice(), wgpu::IndexFormat::Uint32);
-            let count = cube.groups.first().map_or(0, |group| group.2);
-            for run in &particles.cubes {
-                if let Some(pipeline) = &set.cubes[usize::from(run.lit)] {
-                    pass.set_pipeline(pipeline);
-                    pass.draw_indexed(0..count, 0, run.first..run.first + run.count);
-                }
-            }
-        }
-        self.draw_billboards(pass, format, effects, &set.billboards, false);
+        self.draw_particle_runs(pass, format, effects, card, cube, false);
     }
 
     /// Draw the soft billboards in the particle pass, the world's depth
@@ -1769,51 +1713,66 @@ impl Effects {
         pass: &mut wgpu::RenderPass<'_>,
         format: ColorTarget,
         effects: &EffectsPass,
+        card: Option<&crate::particles::Card>,
     ) {
-        if let Some(set) = self.formats.iter().find(|set| set.format == format) {
-            self.draw_billboards(pass, format, effects, &set.billboards, true);
-        }
+        self.draw_particle_runs(pass, format, effects, card, None, true);
     }
 
-    fn draw_billboards(
+    fn draw_particle_runs(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         format: ColorTarget,
         effects: &EffectsPass,
-        pipelines: &[Option<BlendPipelines>; 4],
+        card: Option<&crate::particles::Card>,
+        cube: Option<&GpuMesh>,
         soft: bool,
     ) {
-        let rows = &self.particle_rows[usize::from(format.submerged)];
-        let runs = &effects.particles_into(format).billboards;
-        let mut bound = None;
-        for run in runs.iter().filter(|run| run.path.soft == soft) {
-            let Some(Some(texture)) = self.particle_textures.get(run.texture as usize) else {
+        use crate::particles::{DRAW_BYTES, ROW_BYTES};
+        let runs = &effects.particles_into(format).0;
+        let set = self.formats.iter().find(|set| set.format == format);
+        let (Some(set), Some(card), false) = (set, card, runs.is_empty()) else {
+            return;
+        };
+        let (rows, draws) = card.drawn(format.submerged);
+        for (index, run) in runs.iter().enumerate() {
+            if run.look.soft() != soft {
                 continue;
-            };
-            let Some(pipelines) = &pipelines[run.path.index()] else {
-                continue;
-            };
-            if bound.is_none() {
-                pass.set_vertex_buffer(0, self.corners.slice(..));
-                pass.set_vertex_buffer(1, rows.buffer.slice(..));
             }
-            if bound != Some((run.blend, run.path)) {
-                pass.set_pipeline(&pipelines[blend_index(run.blend)]);
-                bound = Some((run.blend, run.path));
+            // Its rows begin the buffer it binds: an indirect draw's first
+            // instance is 0 on every adapter.
+            let rows = rows.slice(u64::from(run.first) * ROW_BYTES..);
+            let draw = index as u64 * DRAW_BYTES;
+            match run.look {
+                ParticleLook::Cube { lit } => {
+                    let (Some(cube), Some(pipeline)) = (cube, &set.cubes[usize::from(lit)]) else {
+                        continue;
+                    };
+                    pass.set_pipeline(pipeline);
+                    pass.set_vertex_buffer(0, cube.vertex_slice());
+                    pass.set_vertex_buffer(1, rows);
+                    pass.set_index_buffer(cube.indices.slice(), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed_indirect(draws, draw);
+                }
+                ParticleLook::Billboard {
+                    path,
+                    additive,
+                    texture,
+                } => {
+                    let texture = self.particle_textures.get(texture as usize);
+                    let (Some(Some(texture)), Some(pipelines)) =
+                        (texture, &set.billboards[path.index()])
+                    else {
+                        continue;
+                    };
+                    pass.set_pipeline(&pipelines[usize::from(additive)]);
+                    pass.set_vertex_buffer(0, self.corners.slice(..));
+                    pass.set_vertex_buffer(1, rows);
+                    pass.set_bind_group(1, &texture.bind_group, &[]);
+                    pass.draw_indirect(draws, draw);
+                }
             }
-            pass.set_bind_group(1, &texture.bind_group, &[]);
-            pass.draw(0..4, run.first..run.first + run.count);
         }
     }
-}
-
-/// Floats in one particle row, and one cube row, drawn into `format`.
-fn particle_row_floats(format: ColorTarget) -> usize {
-    PARTICLE_ROW_FLOATS + if format.motion { PREVIOUS_FLOATS } else { 0 }
-}
-
-fn cube_row_floats(format: ColorTarget) -> usize {
-    CUBE_ROW_FLOATS + if format.motion { PREVIOUS_FLOATS } else { 0 }
 }
 
 fn depth_state(test: bool, write: bool) -> wgpu::DepthStencilState {
@@ -2510,6 +2469,13 @@ impl Renderer {
         for op in &frame.ops {
             let issue = match op {
                 PresentationOp::Particle { op, .. } => {
+                    if let Err(detail) = self.ready_particles() {
+                        issues.push(ApplyIssue {
+                            op: "particle",
+                            detail,
+                        });
+                        continue;
+                    }
                     let visual = match op {
                         render_presentation::ParticleProjectionOp::Emit { descriptor, .. }
                         | render_presentation::ParticleProjectionOp::Create {
@@ -2586,6 +2552,9 @@ impl Renderer {
         }
         self.scene_generation += 1;
         let issues = self.particles.advance(seconds as f32, entities);
+        if self.particles.steps_wait() {
+            self.particles.flush(&self.gpu);
+        }
         self.drop_released_particle_textures();
         issues
             .into_iter()
@@ -2595,18 +2564,44 @@ impl Renderer {
                     ParticleIssue::Dropped(count) => {
                         format!("the emitter's max_particles dropped {count} particles")
                     }
+                    ParticleIssue::Full(count) => {
+                        format!("the renderer holds no more: {count} particles dropped")
+                    }
                     other => format!("{other:?}"),
                 },
             })
             .collect()
     }
 
-    /// Live particles and retained emitters, for diagnostics and tests.
+    /// Make what particles are simulated with, at the first that come, or
+    /// why this device cannot simulate any.
+    fn ready_particles(&mut self) -> Result<(), String> {
+        if self.particles.card.is_some() {
+            return Ok(());
+        }
+        if let Some(refusal) = crate::particles::Card::refusal(&self.gpu) {
+            return Err(refusal);
+        }
+        let device = &self.gpu.device;
+        let [shader, sorting] = [
+            crate::shaders::Entry::Particles,
+            crate::shaders::Entry::Splats,
+        ]
+        .map(|entry| {
+            let module = self
+                .layouts
+                .shaders
+                .module(device, entry, Default::default());
+            crate::pipelines::standard(module)
+        });
+        self.particles.card = Some(crate::particles::Card::new(&self.gpu, &shader, &sorting));
+        Ok(())
+    }
+
+    /// Living particles, as the processor knows them (`particles`), and
+    /// retained emitters, for diagnostics and tests.
     pub fn particle_counts(&self) -> (usize, usize) {
-        (
-            self.particles.particles.len(),
-            self.particles.emitter_count(),
-        )
+        (self.particles.alive(), self.particles.emitter_count())
     }
 
     /// Drop the bindings of texture slots no emitter or particle holds.
@@ -3058,7 +3053,6 @@ impl Renderer {
         }
         // Sprites draw in their own layer; particles in the world, or in the
         // backdrop when their emitter says so (none in the viewmodel).
-        let backdrop = view.layer == ViewLayer::Backdrop;
         let takes_particles = view.layer != ViewLayer::Viewmodel;
         let pixel_ratio = self.pixel_ratio();
         let drawn = view.drawn_camera();
@@ -3377,147 +3371,124 @@ impl Renderer {
         self.effects.sprite_rows.write(&self.gpu, &rows);
         self.effects.sprite_scratch = draws;
 
-        // Particles draw in world passes only.
-        if takes_particles && !self.particles.particles.is_empty() {
-            self.effects.format_index(&self.gpu.device, format);
-            let points = PARTICLE_PIXELS_PER_UNIT * pixel_ratio;
-            let half = Vec4::new(
-                points / view.viewport.width as f32,
-                points / view.viewport.height as f32,
-                0.0,
-                0.0,
-            );
-            let mut order = std::mem::take(&mut self.effects.order_scratch);
-            order.clear();
-            for (index, particle) in self.particles.particles.iter().enumerate() {
-                let descriptor = &particle.descriptor;
-                if descriptor.backdrop != backdrop {
-                    continue;
-                }
-                let group = match &descriptor.visual {
-                    ParticleVisual::Cube => Some((0, u32::from(descriptor.lit))),
-                    // Hard billboards by blend, light and texture, then soft
-                    // ones the same way: each run is one draw.
-                    ParticleVisual::Billboard { .. } => particle.texture.map(|slot| {
-                        let path = u32::from(descriptor.softness_metres > 0.0) << 2
-                            | u32::from(descriptor.blend == ParticleBlendMode::Additive) << 1
-                            | u32::from(descriptor.lit);
-                        (1 + path, slot)
-                    }),
-                };
-                if let Some((group, texture)) = group {
-                    order.push((group, texture, index as u32));
-                }
-            }
-            order.sort_unstable();
-            rows.clear();
-            let mut cubes = std::mem::take(&mut self.effects.cube_scratch);
-            cubes.clear();
-            let row_floats = particle_row_floats(format);
-            // What may lie under the sea, again for its layer, whose cubes
-            // hide each other by their order alone.
-            let mut submerged_rows: Vec<f32> = Vec::new();
-            let mut submerged_cubes: Vec<(f32, bool, [f32; CUBE_ROW_FLOATS])> = Vec::new();
-            for (group, texture, index) in &order {
-                let live = &self.particles.particles[*index as usize];
-                let particle = live.view();
-                // Linear, as every other world colour is.
-                let color = particle.color;
-                let p = particle.position;
-                let previous = live.previous;
-                let sinks = |reach: f32| sea.filter(|sea| p.y - reach < sea.crest);
-                let lit = live.descriptor.lit;
-                if *group == 0 {
-                    let first = cubes.len();
-                    if lit {
-                        self.effects.ensure_cubes(&self.gpu.device, format, lit);
-                    }
-                    pass.particles.push_cube(lit);
-                    cubes.extend_from_slice(&[p.x, p.y, p.z, particle.size.max(0.0)]);
-                    cubes.extend_from_slice(&color);
-                    if sinks(particle.size).is_some() {
-                        let row = std::array::from_fn(|at| cubes[first + at]);
-                        submerged_cubes.push((p.distance_squared(view.camera.eye), lit, row));
-                    }
-                    if format.motion {
-                        cubes.extend_from_slice(&[previous.x, previous.y, previous.z, 0.0]);
-                    }
-                } else {
-                    let descriptor = &live.descriptor;
-                    let first = (rows.len() / row_floats) as u32;
-                    let path = BillboardPath {
-                        soft: descriptor.softness_metres > 0.0,
-                        lit,
-                    };
-                    if path.index() != 0 {
-                        self.effects
-                            .ensure_billboards(&self.gpu.device, format, path);
-                    }
-                    pass.particles.push(first, *texture, descriptor.blend, path);
-                    let frames = match &descriptor.visual {
-                        ParticleVisual::Billboard { sprite } => {
-                            f32::from(sprite.frame_count.max(1))
-                        }
-                        ParticleVisual::Cube => 1.0,
-                    };
-                    let size = particle.size.max(0.0);
-                    // Screen size is a fixed clip offset scaled by depth in
-                    // the shader; world size is a projected half edge.
-                    let (half_x, half_y, world) = match descriptor.size_mode {
-                        ParticleSizeMode::Screen => {
-                            let size = size.max(1.0 / PARTICLE_PIXELS_PER_UNIT);
-                            (half.x * size, half.y * size, 0.0)
-                        }
-                        ParticleSizeMode::World => (
-                            0.5 * size * view.camera.projection.x_axis.x,
-                            0.5 * size * view.camera.projection.y_axis.y,
-                            1.0,
-                        ),
-                    };
-                    let additive = f32::from(descriptor.blend == ParticleBlendMode::Additive);
-                    rows.extend_from_slice(&[p.x, p.y, p.z, half_x]);
-                    rows.extend_from_slice(&color);
-                    rows.extend_from_slice(&[half_y, particle.frame as f32, frames, world]);
-                    rows.extend_from_slice(&[
-                        descriptor.softness_metres.max(0.0),
-                        additive,
-                        0.0,
-                        0.0,
-                    ]);
-                    // One sized on the screen counts by its middle.
-                    if let Some(sea) = sinks(0.5 * size * world) {
-                        if path.index() != 0 {
-                            self.effects
-                                .ensure_billboards(&self.gpu.device, sea.layer, path);
-                        }
-                        let at = (submerged_rows.len() / PARTICLE_ROW_FLOATS) as u32;
-                        pass.submerged.push(at, *texture, descriptor.blend, path);
-                        submerged_rows.extend_from_slice(&rows[rows.len() - PARTICLE_ROW_FLOATS..]);
-                    }
-                    if format.motion {
-                        rows.extend_from_slice(&[previous.x, previous.y, previous.z, 0.0]);
-                    }
-                }
-            }
-            self.effects.particle_rows[0].write(&self.gpu, &rows);
-            self.effects.cube_rows[0].write(&self.gpu, &cubes);
-            self.effects.particle_rows[1].write(&self.gpu, &submerged_rows);
-            submerged_cubes.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let mut far_first: Vec<f32> =
-                Vec::with_capacity(submerged_cubes.len() * CUBE_ROW_FLOATS);
-            for (_, lit, row) in submerged_cubes {
-                if let (true, Some(sea)) = (lit, &sea) {
-                    self.effects.ensure_cubes(&self.gpu.device, sea.layer, lit);
-                }
-                pass.submerged.push_cube(lit);
-                far_first.extend_from_slice(&row);
-            }
-            self.effects.cube_rows[1].write(&self.gpu, &far_first);
-            self.effects.cube_scratch = cubes;
-            self.effects.order_scratch = order;
-        }
         self.effects.row_scratch = rows;
+        // Particles draw in world passes only.
+        if takes_particles {
+            self.prepare_particles(view, format, sea, &mut pass);
+        }
         pass
+    }
+
+    /// Ready the lists of the particles the view draws, and of those its sea
+    /// may cover, whose cubes hide each other by their order alone.
+    fn prepare_particles(
+        &mut self,
+        view: &ViewPass<'_>,
+        format: ColorTarget,
+        sea: Option<SeaOver>,
+        pass: &mut EffectsPass,
+    ) {
+        let backdrop = view.layer == ViewLayer::Backdrop;
+        // How many of each look there may be, and the descriptions with it.
+        let mut looks = [BTreeMap::new(), BTreeMap::new()];
+        for drawable in self.particles.drawables() {
+            if drawable.descriptor.backdrop != backdrop {
+                continue;
+            }
+            let Some(look) = ParticleLook::of(drawable.descriptor, drawable.texture) else {
+                continue;
+            };
+            let sinks = sea.is_some_and(|sea| drawable.low.y < sea.crest);
+            for looks in &mut looks[..1 + usize::from(sinks)] {
+                let (most, slots) = looks.entry(look).or_insert((0u32, Vec::new()));
+                *most += drawable.most;
+                slots.push(drawable.slot);
+            }
+        }
+        let points = PARTICLE_PIXELS_PER_UNIT * self.pixel_ratio();
+        let projection = &view.camera.projection;
+        let cube = (self.builtins.get(&crate::Builtin::Cube))
+            .and_then(|cube| cube.groups.first())
+            .map_or(0, |group| group.2);
+        let [above, below] = looks;
+        for (looks, target, under) in [
+            (above, format, None),
+            (
+                below,
+                sea.map_or(format, |sea| sea.layer),
+                sea.map(|sea| sea.crest),
+            ),
+        ] {
+            if looks.is_empty() {
+                continue;
+            }
+            self.effects.format_index(&self.gpu.device, target);
+            let mut runs = Vec::with_capacity(looks.len());
+            let mut buckets = Vec::with_capacity(looks.len());
+            let mut bucket_of = Vec::new();
+            let mut rows = 0;
+            let mut sorted = false;
+            for (look, (most, slots)) in looks {
+                let vertices = match look {
+                    ParticleLook::Cube { lit } => {
+                        self.effects.ensure_cubes(&self.gpu.device, target, lit);
+                        sorted |= under.is_some();
+                        cube
+                    }
+                    ParticleLook::Billboard { path, additive, .. } => {
+                        self.effects
+                            .ensure_billboards(&self.gpu.device, target, path);
+                        sorted |= !additive;
+                        4
+                    }
+                };
+                bucket_of.extend(slots.iter().map(|slot| (*slot, runs.len() as u32)));
+                runs.push(ParticleRun { look, first: rows });
+                buckets.push(crate::particles::Bucket {
+                    first: rows,
+                    vertices,
+                });
+                rows += most;
+            }
+            let list = crate::particles::ListView {
+                view_proj: view.drawn_camera().view_proj,
+                eye: view.camera.eye,
+                forward: -view.camera.view.row(2).truncate(),
+                unit: [
+                    points / view.viewport.width as f32,
+                    points / view.viewport.height as f32,
+                    projection.x_axis.x,
+                    projection.y_axis.y,
+                ],
+                least: 1.0 / PARTICLE_PIXELS_PER_UNIT,
+                under,
+                sorted,
+            };
+            if !(self.particles).prepare_list(&self.gpu, &list, &bucket_of, &buckets, rows) {
+                continue;
+            }
+            match under {
+                None => pass.particles = ParticleRuns(runs),
+                Some(_) => pass.submerged = ParticleRuns(runs),
+            }
+        }
+    }
+
+    /// Encode the lists of the view's particles, before anything draws them.
+    pub(crate) fn encode_particle_lists(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        effects: &EffectsPass,
+        timed: bool,
+    ) {
+        let Some(card) = &mut self.particles.card else {
+            return;
+        };
+        for (submerged, runs) in [(false, &effects.particles), (true, &effects.submerged)] {
+            if !runs.is_empty() {
+                card.encode_list(encoder, submerged, timed && !submerged);
+            }
+        }
     }
 }
 

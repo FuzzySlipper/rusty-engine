@@ -314,6 +314,7 @@ impl Renderer {
             return self.encode_reference(view, &plan, encoder);
         }
 
+        self.encode_particle_lists(&mut encoder, &plan.effects, plan.world);
         // What the view's pass reads: the visible parts and copies, the
         // shadows, the occlusion, the background and the light clusters.
         self.encode_culling(&mut encoder, view, &plan);
@@ -2176,6 +2177,7 @@ impl Renderer {
             pass,
             plan.hdr_format,
             &plan.effects,
+            self.particles.card.as_ref(),
             self.builtins.get(&Builtin::Cube),
         );
         if plan.overlay_lines > 0 {
@@ -2214,8 +2216,12 @@ impl Renderer {
         self.bind_scene_depth(&mut pass, view);
         self.effects
             .draw_soft_sprites(&mut pass, plan.hdr_format, &plan.effects);
-        self.effects
-            .draw_soft_particles(&mut pass, plan.hdr_format, &plan.effects);
+        self.effects.draw_soft_particles(
+            &mut pass,
+            plan.hdr_format,
+            &plan.effects,
+            self.particles.card.as_ref(),
+        );
         drop(pass);
         if plan.world {
             self.finish.resolve_particles(encoder);
@@ -2335,6 +2341,7 @@ impl Renderer {
             &mut pass,
             submerged.format,
             &plan.effects,
+            self.particles.card.as_ref(),
             self.builtins.get(&Builtin::Cube),
         );
         let scene_depth = self
@@ -2343,8 +2350,12 @@ impl Renderer {
         pass.set_bind_group(2, &scene_depth, &[]);
         self.effects
             .draw_soft_sprites(&mut pass, submerged.format, &plan.effects);
-        self.effects
-            .draw_soft_particles(&mut pass, submerged.format, &plan.effects);
+        self.effects.draw_soft_particles(
+            &mut pass,
+            submerged.format,
+            &plan.effects,
+            self.particles.card.as_ref(),
+        );
         drop(pass);
         ocean.submerged.end(encoder);
         self.ocean = Some(ocean);
@@ -2641,6 +2652,9 @@ impl Renderer {
     fn view_submitted(&mut self, view: &ViewPass<'_>, plan: &ViewPlan<'_>, encoded: ViewEncoded) {
         self.effects.grid_submitted();
         self.splats.submitted();
+        if let Some(card) = &mut self.particles.card {
+            card.submitted();
+        }
         if encoded.fog {
             self.volumetric_fog.submitted();
         }

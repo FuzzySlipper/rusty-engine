@@ -762,6 +762,10 @@ impl Renderer {
         self.water.begin_frame(&self.gpu);
         self.prepare_ocean();
         self.effects.begin_frame(&self.gpu);
+        if let Some(card) = &mut self.particles.card {
+            card.begin_frame(&self.gpu);
+        }
+        self.particles.flush(&self.gpu);
         self.splats.begin_frame(&self.gpu);
         for timer in [&mut self.shadow_timer, &mut self.backdrop_shadow_timer]
             .into_iter()
@@ -3214,17 +3218,11 @@ impl Renderer {
                 reach(center - radius, center + radius);
             }
         }
-        // Backdrop particles, each a point grown by its size (sizes are at
-        // most a few times their curve's largest key; double it to be safe).
-        for particle in &self.particles.particles {
-            if particle.descriptor.backdrop {
-                let size = particle
-                    .descriptor
-                    .size_curve
-                    .iter()
-                    .fold(0.0f32, |largest, key| largest.max(key.value));
-                let radius = Vec3::splat(size.max(0.0) * 2.0);
-                reach(particle.position - radius, particle.position + radius);
+        // Backdrop particles, anywhere they may have come from where they
+        // were born.
+        for particles in self.particles.drawables() {
+            if particles.descriptor.backdrop {
+                reach(particles.low, particles.high);
             }
         }
         let (nearest, farthest) = extent?;
@@ -3274,13 +3272,7 @@ impl Renderer {
                 })
             })
         };
-        let particle = || {
-            self.particles
-                .particles
-                .iter()
-                .any(|particle| particle.descriptor.backdrop)
-        };
-        part || sprite() || particle()
+        part || sprite() || self.particles.backdrop()
     }
 
     /// A world view's backdrop (`RenderLayer::Backdrop`), when it has a
@@ -3398,12 +3390,7 @@ impl Renderer {
         if wanted && !self.sky_capture_ready() {
             return false;
         }
-        let moving = clouds
-            || self
-                .particles
-                .particles
-                .iter()
-                .any(|particle| particle.descriptor.backdrop);
+        let moving = clouds || self.particles.backdrop();
         let eye = camera.eye;
         let state = CaptureState {
             eye: eye.to_array(),

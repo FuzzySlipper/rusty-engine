@@ -853,7 +853,7 @@ fn particle_billboards_accept_admitted_textures() {
 #[test]
 fn particle_emitter_count_is_bounded_only_by_the_particle_budget() {
     // 100 emitters of 16 particles: past the former 64-emitter cap, inside
-    // the 4,096-particle simulation budget.
+    // the particle budget.
     let assets = assets();
     let mut projector = ParticleProjector::new(ParticleProjectionLimits::default());
     for raw in 1..=100 {

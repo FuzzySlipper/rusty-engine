@@ -118,11 +118,11 @@ const PROJECTED_CARD_BYTES: u64 = 96;
 const PARAMS_SLOT: u64 = 512;
 const WORKGROUP: u32 = 256;
 /// Keys a sort block takes (`splats.wgsl` `TILE`).
-const TILE: u32 = 1024;
-const DIGITS: u32 = 256;
+pub(crate) const TILE: u32 = 1024;
+pub(crate) const DIGITS: u32 = 256;
 /// Workgroup storage the sort's scatter uses: two tiles of keys and values
 /// and three digit tables.
-const SORT_SHARED_BYTES: u32 = 2 * TILE * 4 + 3 * DIGITS * 4;
+pub(crate) const SORT_SHARED_BYTES: u32 = 2 * TILE * 4 + 3 * DIGITS * 4;
 /// The most Gaussians one run sorts: the digit counts are scanned by groups
 /// of `TILE` whose totals one workgroup scans, so at most `TILE` groups.
 pub(crate) const MAX_RUN_GAUSSIANS: u32 = TILE * TILE * TILE / DIGITS;

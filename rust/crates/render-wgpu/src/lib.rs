@@ -1049,7 +1049,7 @@ impl Renderer {
             decals,
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
-            particles: Default::default(),
+            particles: particles::Particles::new(gpu.is_software()),
             labels: labels::Labels::new(gpu.max_texture_dimension()),
             video: video::Video::new(device),
         };
@@ -1755,6 +1755,14 @@ impl Renderer {
                     self.effects.grid_timing(),
                     self.splats.timing(),
                     self.splats.occlusion_timing(),
+                ])
+                .chain(
+                    self.particles
+                        .card
+                        .iter()
+                        .flat_map(particles::Card::timings),
+                )
+                .chain([
                     self.skinning.timing(),
                     self.garment_timing(),
                     self.impostors.timing(),

@@ -819,6 +819,9 @@ pub enum Entry {
     ShadowRestore,
     /// Rain or snow around the camera (`precipitation.wgsl`).
     Precipitation,
+    /// Particles stepped, and a view's listed and their rows written
+    /// (`particles.wgsl`, compute).
+    Particles,
     /// A product image effect over a view's finished picture
     /// (`image_effect.wgsl`, with the product's `fn image_effect`).
     ImageEffect,
@@ -972,6 +975,10 @@ impl Entry {
             Self::Precipitation => (
                 "shaders/precipitation.wgsl",
                 include_str!("shaders/precipitation.wgsl"),
+            ),
+            Self::Particles => (
+                "shaders/particles.wgsl",
+                include_str!("shaders/particles.wgsl"),
             ),
             Self::ImageEffect => (
                 "shaders/image_effect.wgsl",
@@ -1730,6 +1737,7 @@ mod tests {
             Entry::WaterDepth,
             Entry::ShadowRestore,
             Entry::Precipitation,
+            Entry::Particles,
             Entry::VolumetricFog,
             Entry::FogRegion,
             Entry::ScatterSelect,

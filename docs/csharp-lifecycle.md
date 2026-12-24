@@ -346,8 +346,20 @@ raises a named
 the callback continue and publish its other output. Letting an exception
 escape faults the lifecycle (see
 [Diagnosing native service refusals](csharp-product-project.md#diagnosing-native-service-refusals)).
-All emitters and bursts share a retained budget of 4,096 particles; a valid
+All emitters and bursts share a retained budget of 262,144 particles; a valid
 burst returns `Admitted`, `Clamped` or `Dropped` against it.
+
+Particles are simulated on the graphics card, in steps of the Engine's update
+time of at most a thirtieth of a second: each costs the processor nothing, and
+nothing about them can be read back. What a burst does depends on its
+descriptor and `Seed` alone. A stream is born evenly through each step and
+along the way its anchor moved in it, so a fast emitter leaves a trail and not
+clumps; hide an emitter (`Visible = false`) or stop it (rate 0) for one update
+to move it without one. Alpha-blended billboards of one sprite draw far before
+near; emitters of different sprites draw one after the other. A software
+adapter holds 65,536 at most. `gpu.passes` times the simulation as
+`particle-steps`, and what a view culls, sorts and lays out as
+`particle-lists`.
 
 A retained emitter (`CreateEmitter`, `UpdateEmitter`) spawns `RatePerSecond`
 particles each second; a negative rate spawns nothing and warns. Rate 0

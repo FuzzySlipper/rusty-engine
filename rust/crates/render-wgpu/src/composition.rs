@@ -514,8 +514,10 @@ impl Renderer {
             ) {
                 self.rebind_frame();
             }
-            if motion {
+            if motion || kept {
                 self.particles.drawn();
+            }
+            if motion {
                 self.settle_skinned_history();
                 self.settle_deformed_history();
             } else if kept {

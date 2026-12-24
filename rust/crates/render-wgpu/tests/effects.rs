@@ -837,6 +837,63 @@ fn soft_particles_fade_into_the_scene_they_meet() {
     }
 }
 
+/// Alpha-blended billboards draw far before near, whichever was born first,
+/// among more than one block the sort takes at once.
+#[test]
+fn near_particles_cover_far_ones_whichever_came_first() {
+    let mut harness = Harness::new(RendererOptions::default());
+    let white = vec![255; 4 * 4 * 4];
+    let (texture, hash) =
+        harness
+            .resources
+            .define_texture("texture/white", 4, 4, &white, TextureFilter::Nearest);
+    harness.apply(vec![texture]);
+    let screen = |depth: f32, color: [f32; 4]| {
+        let visual = ParticleVisual::Billboard {
+            sprite: ParticleSpriteRef {
+                asset: "texture/white".to_owned(),
+                identity: hash.clone(),
+                frame_count: 1,
+            },
+        };
+        let mut still = emitter(visual, [0.0, 0.0, -depth], 1500, 5);
+        still.max_particles = 1500;
+        still.size_mode = ParticleSizeMode::World;
+        (still.velocity_min, still.velocity_max) = ([0.0; 3], [0.0; 3]);
+        still.acceleration = [0.0; 3];
+        still.lifetime_seconds = [10.0, 10.0];
+        for key in &mut still.size_curve {
+            key.value = 1.0;
+        }
+        for key in &mut still.color_curve {
+            key.color = color;
+        }
+        ParticleProjectionOp::Emit {
+            signal_id: "still".to_owned(),
+            descriptor: still,
+        }
+    };
+    let (red, green) = ([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+    for ops in [
+        vec![screen(3.0, red), screen(5.0, green)],
+        vec![screen(5.0, green), screen(3.0, red)],
+    ] {
+        let issues = (harness.renderer).apply_presentation(
+            &particle_frame(ops),
+            &harness.resources,
+            NO_ENTITIES,
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        let drawn = harness
+            .render(&named_camera("eye", [0.0, 0.0, 0.0], 0.0, 0.0))
+            .1;
+        let middle = pixel(&drawn, WIDTH, WIDTH / 2, HEIGHT / 2);
+        assert!(middle[0] > 250 && middle[1] < 5, "{middle:?}");
+        harness.renderer.advance_effects(20.0, NO_ENTITIES);
+        assert_eq!(harness.renderer.particle_counts().0, 0);
+    }
+}
+
 /// An additive billboard adds its colour to the lit wall behind it, where an
 /// alpha one of the same opaque colour replaces it, and over nothing lit the
 /// two are the same; a faded additive particle adds nothing.

@@ -1,0 +1,485 @@
+//! The steps on a device, read back.
+
+use render_presentation::{
+    ParticleCollisionDescriptor, ParticleCollisionLimitBehavior, ParticleCollisionVolume,
+    ParticleColorKey, ParticleEmitterHandle, ParticleEmitterPatch, ParticleScalarKey,
+    ParticleVisual,
+};
+
+use super::*;
+use crate::shaders::{Entry, Shaders};
+use crate::Gpu;
+
+/// A living particle as the card has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Living {
+    position: Vec3,
+    age: f32,
+    velocity: Vec3,
+    lifetime: f32,
+    previous: Vec3,
+    sleeping: bool,
+}
+
+/// Particles with a card of their own.
+fn simulated(gpu: &Gpu) -> Particles {
+    let mut shaders = Shaders::new();
+    let mut module = |entry| {
+        (shaders.module(&gpu.device, entry, Default::default())).expect("the family compiles")
+    };
+    Particles {
+        card: Some(Card::new(
+            gpu,
+            &module(Entry::Particles),
+            &module(Entry::Splats),
+        )),
+        ..Default::default()
+    }
+}
+
+impl Particles {
+    /// Takes the queued steps and reads the living particles, in the order
+    /// of their places.
+    fn living(&mut self, gpu: &Gpu) -> Vec<Living> {
+        self.flush(gpu);
+        let listed: Vec<(u32, u32)> = self.listed().collect();
+        let words = self.card.as_ref().expect("simulated").read_pool(gpu);
+        let float = |word: u32| f32::from_bits(word);
+        let vector = |at: &[u32]| Vec3::new(float(at[0]), float(at[1]), float(at[2]));
+        (listed.iter())
+            .flat_map(|(block, serial)| {
+                (block * BLOCK..(block + 1) * BLOCK).map(move |place| (place, *serial))
+            })
+            .filter_map(|(place, serial)| {
+                let words = &words[place as usize * 20..][..20];
+                let (age, lifetime) = (float(words[3]), float(words[7]));
+                (words[11] == serial && age < lifetime).then(|| Living {
+                    position: vector(words),
+                    age,
+                    velocity: vector(&words[4..]),
+                    lifetime,
+                    previous: vector(&words[8..]),
+                    sleeping: words[18] == 1,
+                })
+            })
+            .collect()
+    }
+}
+
+fn burst(count: u32) -> ParticleEmitterDescriptor {
+    ParticleEmitterDescriptor {
+        anchor: ParticleAnchor::World {
+            position: [0.0, 1.0, 0.0],
+        },
+        visual: ParticleVisual::Cube,
+        size_mode: Default::default(),
+        blend: Default::default(),
+        softness_metres: 0.0,
+        lit: false,
+        rate_per_second: 0.0,
+        burst_count: count,
+        lifetime_seconds: [1.0, 2.0],
+        velocity_min: [-1.0, 2.0, -1.0],
+        velocity_max: [1.0, 3.0, 1.0],
+        acceleration: [0.0, -9.8, 0.0],
+        size_curve: vec![
+            ParticleScalarKey {
+                age: 0.0,
+                value: 0.2,
+            },
+            ParticleScalarKey {
+                age: 1.0,
+                value: 0.0,
+            },
+        ],
+        color_curve: vec![ParticleColorKey {
+            age: 0.0,
+            color: [1.0, 0.5, 0.0, 1.0],
+        }],
+        flipbook_frames_per_second: 0.0,
+        seed: 7,
+        max_particles: 64,
+        visible: true,
+        collision: None,
+        backdrop: false,
+    }
+}
+
+const NO_ENTITIES: &dyn Fn(u64) -> Option<[f32; 3]> = &|_| None;
+
+fn emit(
+    particles: &mut Particles,
+    descriptor: ParticleEmitterDescriptor,
+) -> Result<(), ParticleIssue> {
+    particles.apply(
+        &ParticleProjectionOp::Emit {
+            signal_id: "hit".to_owned(),
+            descriptor,
+        },
+        None,
+        NO_ENTITIES,
+    )
+}
+
+fn create(
+    particles: &mut Particles,
+    handle: u64,
+    descriptor: ParticleEmitterDescriptor,
+    texture: Option<u32>,
+) -> Result<(), ParticleIssue> {
+    let handle = ParticleEmitterHandle::new(handle);
+    particles.apply(
+        &ParticleProjectionOp::Create { handle, descriptor },
+        texture,
+        NO_ENTITIES,
+    )
+}
+
+fn destroy(particles: &mut Particles, handle: u64) -> Result<(), ParticleIssue> {
+    let handle = ParticleEmitterHandle::new(handle);
+    particles.apply(&ParticleProjectionOp::Destroy { handle }, None, NO_ENTITIES)
+}
+
+#[test]
+fn a_burst_ages_only_on_engine_time_and_is_seeded() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    emit(&mut particles, burst(16)).unwrap();
+    let first = particles.living(&gpu);
+    assert_eq!((first.len(), particles.alive()), (16, 16));
+    // Held: no Engine time passes, nothing moves.
+    particles.advance(0.0, NO_ENTITIES);
+    assert_eq!(particles.living(&gpu), first);
+    for particle in &first {
+        assert_eq!((particle.age, particle.position), (0.0, Vec3::Y));
+        assert!((1.0..=2.0).contains(&particle.lifetime), "{particle:?}");
+        let velocity = particle.velocity;
+        assert!(velocity.x.abs() <= 1.0 && velocity.z.abs() <= 1.0);
+        assert!((2.0..=3.0).contains(&velocity.y), "{particle:?}");
+    }
+    assert!(
+        first[1..]
+            .iter()
+            .all(|other| other.velocity != first[0].velocity),
+        "each its own"
+    );
+    particles.advance(0.1, NO_ENTITIES);
+    let later = particles.living(&gpu);
+    assert!(later
+        .iter()
+        .all(|p| p.position.y > 1.0 && (p.age - 0.1).abs() < 1e-5));
+    // The same seed spawns the same burst.
+    let mut again = simulated(&gpu);
+    emit(&mut again, burst(16)).unwrap();
+    assert_eq!(again.living(&gpu), first);
+    // Past the longest lifetime the burst and its emitter are gone.
+    particles.advance(2.5, NO_ENTITIES);
+    assert!(particles.living(&gpu).is_empty());
+    assert!(particles.emitters.is_empty() && particles.alive() == 0);
+}
+
+#[test]
+fn a_two_second_advance_ages_effects_fully() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    // A two-second advance arrives as 120 admitted 60 Hz steps (an
+    // inspection advance, or a bounded gameplay advance) or as one long
+    // update; either way every particle ages the full duration and a
+    // continuous emitter spawns all through it.
+    let run = |deltas: &[f32]| {
+        let mut particles = simulated(&gpu);
+        emit(&mut particles, burst(16)).unwrap();
+        let mut descriptor = burst(0);
+        descriptor.rate_per_second = 4.0;
+        descriptor.lifetime_seconds = [10.0, 10.0];
+        create(&mut particles, 5, descriptor, None).unwrap();
+        for delta in deltas {
+            particles.advance(*delta, NO_ENTITIES);
+            if particles.steps_wait() {
+                particles.flush(&gpu);
+            }
+        }
+        assert_eq!(particles.alive(), 8);
+        let mut ages: Vec<f32> = particles.living(&gpu).iter().map(|p| p.age).collect();
+        ages.sort_by(f32::total_cmp);
+        ages
+    };
+    // Every burst particle (lifetime at most 2 s) is gone in both, and the
+    // emitter spawned its eight, a quarter of a second apart.
+    for ages in [run(&[1.0 / 60.0; 120]), run(&[2.0])] {
+        assert_eq!(ages.len(), 8, "{ages:?}");
+        for (index, age) in ages.iter().enumerate() {
+            let expected = index as f32 * 0.25;
+            assert!((age - expected).abs() < 1e-3, "{ages:?}");
+        }
+    }
+}
+
+#[test]
+fn creating_a_live_emitter_replaces_it_and_lets_go_of_its_state_once() {
+    let mut particles = Particles::default();
+    create(&mut particles, 4, burst(6), Some(1)).unwrap();
+    // Another emitter shares slot 1 and keeps it alive.
+    create(&mut particles, 9, burst(2), Some(1)).unwrap();
+    assert_eq!(particles.alive(), 8);
+
+    // Replacing with the same slot releases nothing.
+    create(&mut particles, 4, burst(3), Some(1)).unwrap();
+    assert!(particles.take_released_textures().is_empty());
+    assert_eq!(particles.alive(), 5, "the old burst went with it");
+
+    // Replacing with another slot: the old emitter's particles leave, slot 1
+    // stays held by emitter 9, slot 2 is held by the new one.
+    create(&mut particles, 4, burst(4), Some(2)).unwrap();
+    assert!(particles.take_released_textures().is_empty());
+    assert_eq!(particles.emitter_count(), 2);
+    assert_eq!(particles.alive(), 6);
+    assert!(particles.holds_texture(1) && particles.holds_texture(2));
+
+    // Slot 1's last holder leaves: released once.
+    destroy(&mut particles, 9).unwrap();
+    assert_eq!(particles.take_released_textures(), vec![1]);
+    destroy(&mut particles, 4).unwrap();
+    assert_eq!(particles.take_released_textures(), vec![2]);
+    assert_eq!(particles.alive(), 0);
+    assert_eq!(
+        destroy(&mut particles, 4),
+        Err(ParticleIssue::UnknownHandle)
+    );
+    // Its blocks and descriptions are there to take again.
+    assert_eq!(particles.blocks.take(2, 2), Some(0..2));
+}
+
+#[test]
+fn continuous_emitters_spawn_on_their_rate_and_respect_their_bound() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(0);
+    descriptor.rate_per_second = 10.0;
+    descriptor.max_particles = 5;
+    create(&mut particles, 3, descriptor, None).unwrap();
+    particles.advance(0.25, NO_ENTITIES);
+    assert_eq!(particles.living(&gpu).len(), 2);
+    let issues = particles.advance(0.5, NO_ENTITIES);
+    assert_eq!((particles.living(&gpu).len(), particles.alive()), (5, 5));
+    assert_eq!(issues, vec![ParticleIssue::Dropped(2)]);
+    destroy(&mut particles, 3).unwrap();
+    assert!(particles.living(&gpu).is_empty());
+}
+
+/// An emitter spawning for longer than its places last goes round them, and
+/// one whose rate rises goes on in more places while those in the old ones
+/// live.
+#[test]
+fn a_stream_keeps_as_many_alive_as_its_rate_and_lifetime_make() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(0);
+    descriptor.rate_per_second = 200.0;
+    descriptor.lifetime_seconds = [0.5, 0.5];
+    descriptor.max_particles = 10_000;
+    create(&mut particles, 3, descriptor, None).unwrap();
+    for _ in 0..180 {
+        assert!(particles.advance(1.0 / 60.0, NO_ENTITIES).is_empty());
+        if particles.steps_wait() {
+            particles.flush(&gpu);
+        }
+    }
+    let steady = particles.living(&gpu).len();
+    assert!((99..=101).contains(&steady), "{steady} alive");
+    assert_eq!(particles.blocks.end(), 3, "round and round in 192 places");
+    let update = |particles: &mut Particles, patch| {
+        let handle = ParticleEmitterHandle::new(3);
+        particles
+            .apply(
+                &ParticleProjectionOp::Update { handle, patch },
+                None,
+                NO_ENTITIES,
+            )
+            .unwrap();
+    };
+    update(
+        &mut particles,
+        ParticleEmitterPatch {
+            rate_per_second: Some(2000.0),
+            ..Default::default()
+        },
+    );
+    particles.advance(0.25, NO_ENTITIES);
+    // Half of the hundred, and a quarter second of the new.
+    let raised = particles.living(&gpu).len();
+    assert!((548..=552).contains(&raised), "{raised} alive");
+    particles.advance(1.0, NO_ENTITIES);
+    let emitter = particles.emitters.values().next().unwrap();
+    assert_eq!(emitter.segments.len(), 1, "the old places are given back");
+    // A particle keeps what it was born with: the slow go on slowly beside
+    // the fast, and the old description goes with the last of them.
+    update(
+        &mut particles,
+        ParticleEmitterPatch {
+            velocity_min: Some([100.0, 0.0, 0.0]),
+            velocity_max: Some([100.0, 0.0, 0.0]),
+            ..Default::default()
+        },
+    );
+    particles.advance(0.1, NO_ENTITIES);
+    let living = particles.living(&gpu);
+    let fast = living.iter().filter(|p| p.velocity.x > 50.0).count();
+    assert!((198..=202).contains(&fast), "{fast} fast");
+    assert!(living.len() - fast > 700, "{} in all", living.len());
+    particles.advance(1.0, NO_ENTITIES);
+    let emitter = particles.emitters.values().next().unwrap();
+    assert_eq!(emitter.looks.len(), 1);
+}
+
+/// A moving emitter leaves its particles along its way, not in a clump a
+/// step, and each particle's previous place is where the last frame drew it.
+#[test]
+fn a_moving_emitter_spawns_along_its_way_and_frames_are_measured_between() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(0);
+    descriptor.anchor = ParticleAnchor::EntityAttached {
+        entity: 9,
+        offset: [0.0; 3],
+    };
+    descriptor.rate_per_second = 1000.0;
+    descriptor.lifetime_seconds = [10.0, 10.0];
+    descriptor.max_particles = 1000;
+    (descriptor.velocity_min, descriptor.velocity_max) = ([0.0; 3], [0.0; 3]);
+    descriptor.acceleration = [0.0; 3];
+    create(&mut particles, 3, descriptor, None).unwrap();
+    particles.advance(0.001, &|_| Some([0.0; 3]));
+    particles.advance(0.1, &|_| Some([10.0, 0.0, 0.0]));
+    let mut along: Vec<f32> = (particles.living(&gpu).iter())
+        .map(|p| p.position.x)
+        .collect();
+    along.sort_by(f32::total_cmp);
+    assert_eq!(along.len(), 101);
+    for pair in along.windows(2) {
+        assert!((pair[1] - pair[0] - 0.1).abs() < 0.01, "{along:?}");
+    }
+
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(4);
+    descriptor.acceleration = [0.0; 3];
+    emit(&mut particles, descriptor).unwrap();
+    particles.flush(&gpu);
+    particles.drawn();
+    // Two steps between frames: from the first's place, not the second's.
+    particles.advance(0.01, NO_ENTITIES);
+    particles.advance(0.01, NO_ENTITIES);
+    for particle in particles.living(&gpu) {
+        let way = particle.position - particle.previous;
+        assert!((way - particle.velocity * 0.02).length() < 1e-4);
+    }
+    particles.drawn();
+    assert!(particles.moved);
+    particles.flush(&gpu);
+    particles.drawn();
+    assert!(!particles.moved, "held, they draw as standing still");
+}
+
+#[test]
+fn entity_anchors_resolve_through_the_caller_and_planes_stop_particles() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(4);
+    descriptor.anchor = ParticleAnchor::EntityAttached {
+        entity: 9,
+        offset: [0.0, 0.5, 0.0],
+    };
+    descriptor.collision = Some(ParticleCollisionDescriptor {
+        radius: 0.0,
+        restitution: 0.0,
+        friction: 1.0,
+        maximum_impacts: 1,
+        sleep_speed: 0.1,
+        limit_behavior: ParticleCollisionLimitBehavior::Sleep,
+        volumes: vec![ParticleCollisionVolume::Plane {
+            normal: [0.0, 1.0, 0.0],
+            offset: -0.5,
+        }],
+    });
+    assert_eq!(
+        emit(&mut particles, descriptor.clone()),
+        Err(ParticleIssue::AnchorMissing)
+    );
+    let emit_at = |particles: &mut Particles, descriptor| {
+        particles
+            .apply(
+                &ParticleProjectionOp::Emit {
+                    signal_id: "hit".to_owned(),
+                    descriptor,
+                },
+                None,
+                &|entity| (entity == 9).then_some([2.0, 0.0, 0.0]),
+            )
+            .unwrap();
+    };
+    emit_at(&mut particles, descriptor.clone());
+    for _ in 0..18 {
+        particles.advance(0.05, NO_ENTITIES);
+    }
+    // Relative to the spawn anchor (y 0.5), the plane sits at y -0.5.
+    let living = particles.living(&gpu);
+    assert_eq!(living.len(), 4);
+    assert!(
+        (living.iter()).all(|p| p.sleeping && p.position.y.abs() < 0.001),
+        "{living:?}"
+    );
+
+    // One that dies at its first impact is gone when it lands.
+    let mut particles = simulated(&gpu);
+    descriptor.collision.as_mut().unwrap().limit_behavior = ParticleCollisionLimitBehavior::Kill;
+    emit_at(&mut particles, descriptor.clone());
+    particles.advance(0.9, NO_ENTITIES);
+    assert!(particles.living(&gpu).is_empty());
+
+    // Among boxes: thrown at a wall they come back at half the speed.
+    let mut particles = simulated(&gpu);
+    descriptor.acceleration = [0.0; 3];
+    (descriptor.velocity_min, descriptor.velocity_max) = ([4.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+    descriptor.collision = Some(ParticleCollisionDescriptor {
+        radius: 0.1,
+        restitution: 0.5,
+        friction: 0.0,
+        maximum_impacts: 10,
+        sleep_speed: 0.1,
+        limit_behavior: ParticleCollisionLimitBehavior::Sleep,
+        volumes: vec![ParticleCollisionVolume::Aabb {
+            minimum: [1.1, -1.0, -1.0],
+            maximum: [2.0, 1.0, 1.0],
+        }],
+    });
+    emit_at(&mut particles, descriptor);
+    particles.advance(0.5, NO_ENTITIES);
+    for particle in particles.living(&gpu) {
+        // A metre there in a quarter of a second, half a metre back.
+        assert!((particle.position.x - 2.5).abs() < 0.01, "{particle:?}");
+        assert!((particle.velocity.x + 2.0).abs() < 1e-3, "{particle:?}");
+    }
+}
+
+/// The pool grows with what it holds, and what is in it stays.
+#[test]
+fn a_hundred_thousand_live_together() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    emit(&mut particles, burst(16)).unwrap();
+    let first = particles.living(&gpu);
+    let mut many = burst(100_000);
+    many.max_particles = 100_000;
+    emit(&mut particles, many).unwrap();
+    let living = particles.living(&gpu);
+    assert_eq!(living.len(), 100_016);
+    assert_eq!(living[..16], first[..]);
+    // A software adapter's pool takes what it can move, and says so.
+    let mut few = Particles::new(true);
+    let mut many = burst(100_000);
+    many.max_particles = 100_000;
+    assert_eq!(
+        emit(&mut few, many),
+        Err(ParticleIssue::Full(100_000 - 65_536))
+    );
+    assert_eq!(few.alive(), 65_536);
+}

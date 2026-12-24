@@ -397,7 +397,7 @@ pub struct ParticleProjectionLimits {
 impl Default for ParticleProjectionLimits {
     fn default() -> Self {
         Self {
-            max_reserved_particles: 4_096,
+            max_reserved_particles: 262_144,
         }
     }
 }
