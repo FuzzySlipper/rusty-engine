@@ -999,7 +999,7 @@ impl Effects {
             // Cube particles are transparent but write depth.
             Some(depth_state(true, true)),
             Some(wgpu::BlendState::ALPHA_BLENDING),
-            MotionWrite::Blend,
+            MotionWrite::BlendMarked,
         );
         self.formats[index].cubes[usize::from(lit)] = Some(cube);
     }
@@ -1063,7 +1063,7 @@ impl Effects {
             format,
             depth,
             Some(blend_state(blend)),
-            MotionWrite::Blend,
+            MotionWrite::BlendMarked,
         )
     }
 

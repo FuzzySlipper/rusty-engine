@@ -45,7 +45,11 @@
 //!   `REACTIVE_WATER` there, since its ripples, foam and reflections move
 //!   without it. A falling drop marks `REACTIVE_DROP` however faint it is
 //!   (`MotionWrite::BlendMarked`): it stands in a pixel for a frame, and
-//!   the history's many frames would all but hide it. Labels and overlay
+//!   the history's many frames would all but hide it. A faint particle
+//!   marks the share of its own size it went since the last frame, up to
+//!   `REACTIVE_JITTERED`, for the same reason; one at least half opaque,
+//!   whose motion the history follows, marks only when that is the most.
+//!   Labels and overlay
 //!   lines draw unjittered at render
 //!   resolution into the picture, over what lies under them: they keep its
 //!   motion and raise the mask by their opacity to `REACTIVE_OVERLAY`
@@ -147,7 +151,7 @@ pub(crate) enum MotionWrite {
     /// least half opaque (the shader's motion alpha is 0 or 1).
     Blend,
     /// As `Blend`, and it marks the reactive mask wherever it draws, however
-    /// faint (`rusty::motion::marked_motion_output`): falling drops.
+    /// faint (`rusty::motion::marked_motion_output`): falling drops, particles.
     BlendMarked,
     /// The reactive mask alone, blended over what lies under it by the
     /// fragment's alpha, which keeps its motion: labels and overlay lines.

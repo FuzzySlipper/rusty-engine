@@ -7,13 +7,13 @@
 #import rusty::lighting::{standard_radiance, irradiance_round}
 #import rusty::types::PI
 #import rusty::finish::finish
-#import rusty::types::REACTIVE_OVERLAY
+#import rusty::types::{REACTIVE_OVERLAY, REACTIVE_JITTERED}
 #import rusty::srgb::{srgb_to_linear, linear_to_srgb}
 #ifdef SUBMERGED
 #import rusty::submerged::{submerged_surface, submerged_light}
 #endif
 #ifdef MOTION
-#import rusty::motion::{previous_clip, target_pixel_of, previous_pixel, motion_output}
+#import rusty::motion::{previous_clip, target_pixel_of, previous_pixel, marked_motion_output}
 #endif
 
 // Sprite: one instanced quad. Rows are built per view pass (billboard
@@ -880,6 +880,7 @@ struct ParticleOut {
     @location(3) params: vec4<f32>,
 #ifdef MOTION
     @location(4) previous: vec4<f32>,
+    @location(5) @interpolate(flat) passing: f32,
 #endif
 };
 
@@ -889,6 +890,16 @@ struct ParticleOut {
 // bound, by the view's sample count.
 @group(2) @binding(30) var scene_depth: texture_depth_2d;
 @group(2) @binding(31) var scene_depth_multisampled: texture_depth_multisampled_2d;
+
+#ifdef MOTION
+// The reactive mask of a particle `size` across that went from `previous` to
+// `center` since the last frame: one over the frames it stands in a pixel. A
+// spark that is gone from it in the next marks the most, drifting smoke next
+// to nothing.
+fn passing_mark(center: vec3<f32>, previous: vec3<f32>, size: f32) -> f32 {
+    return min(distance(center, previous) / max(size, 1e-6), REACTIVE_JITTERED);
+}
+#endif
 
 fn billboard_vertex(in: ParticleIn) -> ParticleOut {
     var clip = frame.view_proj * vec4<f32>(in.center.xyz, 1.0);
@@ -903,6 +914,13 @@ fn billboard_vertex(in: ParticleIn) -> ParticleOut {
     var earlier = previous_clip(in.previous.xyz);
     earlier = vec4<f32>(earlier.xy + offset * select(earlier.w, 1.0, in.flipbook.w > 0.5), earlier.zw);
     out.previous = target_pixel_of(earlier);
+    // Its width and height in metres, by how much of the target one takes.
+    let metre = vec2<f32>(
+        length(vec3<f32>(frame.view_proj[0].x, frame.view_proj[1].x, frame.view_proj[2].x)),
+        length(vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y)),
+    );
+    let size = 2.0 * depth_scale * vec2<f32>(in.center.w, in.flipbook.x) / metre;
+    out.passing = passing_mark(in.center.xyz, in.previous.xyz, min(size.x, size.y));
 #endif
     let count = max(in.flipbook.z, 1.0);
     let frame_index = clamp(floor(in.flipbook.y + 0.5), 0.0, count - 1.0);
@@ -970,7 +988,7 @@ fn particle_output(in: ParticleOut, color: vec4<f32>) -> ParticleColor {
     var out: ParticleColor;
     out.color = finish(color, in.world_position);
 #ifdef MOTION
-    out.motion = motion_output(in.clip, in.previous, color.a);
+    out.motion = marked_motion_output(in.clip, in.previous, color.a, in.passing);
 #endif
 #ifdef SUBMERGED
     out.color = vec4<f32>(out.color.rgb * submerged_light(in.world_position - frame.camera.xyz), out.color.a);
@@ -1055,7 +1073,7 @@ fn soft_multisampled_output(in: ParticleOut, mask: u32, color: vec4<f32>) -> Sof
     var out: SoftParticleMultisampledOut;
     out.color = finish(color, in.world_position);
 #ifdef MOTION
-    out.motion = motion_output(in.clip, in.previous, color.a);
+    out.motion = marked_motion_output(in.clip, in.previous, color.a, in.passing);
 #endif
     out.mask = mask;
     return out;
@@ -1131,6 +1149,7 @@ struct CubeParticleOut {
     @location(1) world_position: vec3<f32>,
 #ifdef MOTION
     @location(2) previous: vec4<f32>,
+    @location(3) @interpolate(flat) passing: f32,
 #endif
 };
 
@@ -1141,6 +1160,7 @@ fn cube_vertex(in: CubeParticleIn) -> CubeParticleOut {
     out.color = in.color;
 #ifdef MOTION
     out.previous = previous_pixel(in.previous.xyz + in.position * in.center.w);
+    out.passing = passing_mark(in.center.xyz, in.previous.xyz, in.center.w);
 #endif
     return out;
 }
@@ -1157,6 +1177,7 @@ struct LitCubeOut {
     @location(1) world_position: vec3<f32>,
 #ifdef MOTION
     @location(2) previous: vec4<f32>,
+    @location(4) @interpolate(flat) passing: f32,
 #endif
     @location(3) @interpolate(flat) normal: vec3<f32>,
 };
@@ -1170,6 +1191,7 @@ fn vs_particle_cube_lit(in: CubeParticleIn) -> LitCubeOut {
     out.world_position = cube.world_position;
 #ifdef MOTION
     out.previous = cube.previous;
+    out.passing = cube.passing;
 #endif
     out.normal = in.normal;
     return out;
@@ -1179,7 +1201,7 @@ fn cube_output(cube: CubeParticleOut, color: vec3<f32>) -> ParticleColor {
     var out: ParticleColor;
     out.color = finish(vec4<f32>(color, cube.color.a), cube.world_position);
 #ifdef MOTION
-    out.motion = motion_output(cube.clip, cube.previous, cube.color.a);
+    out.motion = marked_motion_output(cube.clip, cube.previous, cube.color.a, cube.passing);
 #endif
 #ifdef SUBMERGED
     out.color = vec4<f32>(out.color.rgb * submerged_light(cube.world_position - frame.camera.xyz), out.color.a);
@@ -1208,6 +1230,7 @@ fn fs_particle_cube_lit(in: LitCubeOut) -> ParticleColor {
     cube.world_position = in.world_position;
 #ifdef MOTION
     cube.previous = in.previous;
+    cube.passing = in.passing;
 #endif
     return cube_output(cube, standard_radiance(in.color.rgb, in.normal, in.world_position, 1.0, 0.0, 1.0));
 }

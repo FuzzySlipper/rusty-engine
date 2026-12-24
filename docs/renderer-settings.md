@@ -118,7 +118,9 @@ Beside the motion, each pixel carries a reactive mask: how much of the
 current frame a temporal stage must take there, for detail whose motion is
 no use to it. Water's ripples, foam and reflections move on their own, so
 water marks half. A falling drop marks half however faint: it stands in a
-pixel for one frame, which the history's many would all but hide. Labels and overlay lines, drawn unjittered into the
+pixel for one frame, which the history's many would all but hide. A particle less than half
+opaque marks the share of its size it moved since the last frame, up to half;
+a more opaque one only when it moved half its size. Labels and overlay lines, drawn unjittered into the
 picture, mark it whole and keep the motion of what lies under them. TAAU
 takes at least the mask's share of the current frame, and where a label or
 line marks it takes the picture as it stands, so they neither smear nor

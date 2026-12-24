@@ -3,7 +3,8 @@
 //! output resolution. Its edges come close to 4× MSAA's at native scale,
 //! and closer to the native picture than bilinear at half scale; a still
 //! view settles; a moved part and a deformed mesh leave no trail; rising
-//! bubbles keep their rims and faint rain still shows; a software adapter
+//! bubbles keep their rims and faint rain and sparks still show; a software
+//! adapter
 //! refuses it and draws without it; a tool's capture
 //! between output frames leaves their history alone. `Antialiasing::Dlss` draws DLSS (`dlss.rs`) on
 //! an RTX GPU in a build with it, and TAAU where it is refused. Software CI
@@ -1257,12 +1258,17 @@ fn light_of_rain(antialiasing: Antialiasing, render_scale: f32) -> f64 {
         last
     };
     let (dry, wet) = (picture(1), picture(8_000));
-    let sum: f64 = dry
+    light_added(&dry, &wet)
+}
+
+/// What `with` has over `without`, a channel's mean.
+fn light_added(without: &[u8], with: &[u8]) -> f64 {
+    let sum: f64 = without
         .iter()
-        .zip(&wet)
-        .map(|(dry, wet)| f64::from(*wet) - f64::from(*dry))
+        .zip(with)
+        .map(|(without, with)| f64::from(*with) - f64::from(*without))
         .sum();
-    sum / dry.len() as f64
+    sum / without.len() as f64
 }
 
 #[test]
@@ -1277,5 +1283,78 @@ fn faint_rain_falls_as_thick_as_under_msaa() {
             temporal > msaa * 0.7 && temporal < msaa * 2.0,
             "at scale {scale} the rain adds {temporal:.3}, {msaa:.3} under 4x MSAA"
         );
+    }
+}
+
+/// How much light faint sparks a centimetre across, bursting at up to
+/// `speed` metres a second, add to the picture, 24 frames in.
+fn light_of_sparks(antialiasing: Antialiasing, render_scale: f32, speed: f32) -> f64 {
+    let picture = |sparks: u32| {
+        let mut harness = scene();
+        settle(&mut harness, antialiasing, render_scale, 8);
+        let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(vec![
+            PresentationOp::Particle {
+                meta: PresentationOpMeta::new(0),
+                op: ParticleProjectionOp::Create {
+                    handle: ParticleEmitterHandle::new(1),
+                    descriptor: ParticleEmitterDescriptor {
+                        anchor: ParticleAnchor::World {
+                            position: [0.0, 1.0, 0.0],
+                        },
+                        visual: ParticleVisual::Cube,
+                        size_mode: ParticleSizeMode::World,
+                        blend: ParticleBlendMode::Alpha,
+                        softness_metres: 0.0,
+                        rate_per_second: 0.0,
+                        burst_count: sparks,
+                        lifetime_seconds: [9.0, 9.0],
+                        velocity_min: [-speed, -0.2, -speed * 0.5],
+                        velocity_max: [speed, speed, speed * 0.2],
+                        acceleration: [0.0; 3],
+                        size_curve: vec![ParticleScalarKey {
+                            age: 0.0,
+                            value: 0.01,
+                        }],
+                        color_curve: vec![ParticleColorKey {
+                            age: 0.0,
+                            color: [2.0, 1.8, 1.0, 0.4],
+                        }],
+                        flipbook_frames_per_second: 0.0,
+                        seed: 4,
+                        max_particles: 4096,
+                        visible: true,
+                        collision: None,
+                        backdrop: false,
+                        lit: false,
+                    },
+                },
+            },
+        ]));
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut last = Vec::new();
+        for _ in 0..24 {
+            harness.renderer.advance_effects(1.0 / 60.0, NO_ENTITIES);
+            last = harness.render(&view()).1;
+        }
+        last
+    };
+    light_added(&picture(1), &picture(3_000))
+}
+
+#[test]
+#[ignore = "hardware-only visual sequence; run with WGPU_ADAPTER_NAME=<adapter> cargo test -p render-wgpu --test taau -- --ignored"]
+fn faint_sparks_shine_near_as_much_as_under_msaa() {
+    require_hardware_adapter(&scene().gpu, "sparks through the temporal stage");
+    // A spark that crosses several pixels a frame is caught by fewer jittered
+    // samples than MSAA's four.
+    for (speed, least) in [(2.0, 0.7), (6.0, 0.3)] {
+        let msaa = light_of_sparks(Antialiasing::Msaa4, 1.0, speed);
+        for scale in [1.0, 0.5] {
+            let temporal = light_of_sparks(Antialiasing::Temporal, scale, speed);
+            assert!(
+                temporal > msaa * least && temporal < msaa * 2.0,
+                "at {speed} m/s and scale {scale} the sparks add {temporal:.3}, {msaa:.3} under 4x MSAA"
+            );
+        }
     }
 }

@@ -17,6 +17,7 @@
 
 #import rusty::depth::{DEPTH_NEAR, depth_written}
 #import rusty::types::ScatterCopy
+#import rusty::types::REACTIVE_JITTERED
 #import rusty::types::copy_place
 
 struct Motion {
@@ -123,12 +124,16 @@ fn motion_output(position: vec4<f32>, previous: vec4<f32>, coverage: f32) -> vec
     return reactive_motion_output(position, previous, coverage, 0.0);
 }
 
-// What a faint thing that is gone from the pixel in the next frame writes: its
-// motion where it covers what lies behind, as above, and the reactive mask
-// everywhere (blended by `MotionWrite::BlendMarked`).
+// What a faint thing that is soon gone from the pixel (a drop, a spark)
+// writes: its motion where it covers what lies behind, as above, and the
+// reactive mask everywhere (blended by `MotionWrite::BlendMarked`). Where it
+// covers, a temporal stage follows it by its motion (`upscale.wgsl`
+// `blended`, which a mark ends), so there only the most marks: what is gone
+// within two frames.
 fn marked_motion_output(position: vec4<f32>, previous: vec4<f32>, coverage: f32, reactive: f32) -> vec4<f32> {
     let covers = step(0.5, coverage);
-    return vec4<f32>(motion_at(position, previous) * covers, reactive, covers);
+    let marks = select(reactive, 0.0, covers > 0.0 && reactive < REACTIVE_JITTERED);
+    return vec4<f32>(motion_at(position, previous) * covers, marks, covers);
 }
 
 // `motion_output` with the reactive mask `reactive`: for a surface whose detail
