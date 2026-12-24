@@ -1197,7 +1197,11 @@ headroom. Path, weighted-path and navigation-step queries apply these edge
 checks alongside product traversal overlays. This is a bounded route
 suggestion only: normal character collision and controls remain the authority
 for physical movement. Product door and hazard state belongs in the planar
-traversal overlay; read-only evaluation honors that overlay.
+traversal overlay; read-only evaluation honors that overlay, its costs too:
+while an allowed cell has a `TraversalCost` above one, a step follows the
+cheapest route `RequestWeightedNavigationPath` finds, `JumpCost` included, and
+otherwise the shortest. The cheapest route can take a search over many more
+cells, so allow for that in `MaxVisited` on a grid with costly cells.
 
 An agent may be wider than a cell: every check is its capsule's own, so a cell
 is walkable only where the whole body fits, and a 2 m body routes on 1 m cells

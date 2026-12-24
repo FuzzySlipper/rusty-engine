@@ -651,6 +651,8 @@ pub struct NavTraversalCell {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavTraversalOverlay {
     cells: BTreeMap<VoxelCoord, NavTraversalCell>,
+    /// Whether any allowed cell costs more than one.
+    costly: bool,
 }
 
 impl NavTraversalOverlay {
@@ -669,7 +671,11 @@ impl NavTraversalOverlay {
             }
             canonical.insert(cell.coord, cell);
         }
-        Ok(Self { cells: canonical })
+        let costly = canonical.values().any(|cell| cell.allowed && cell.cost > 1);
+        Ok(Self {
+            cells: canonical,
+            costly,
+        })
     }
 
     /// The empty overlay preserves ordinary allowed, unit-cost traversal.
@@ -1151,9 +1157,11 @@ fn separated(
     components?.separation(projection, edges, query.start, query.goal)
 }
 
-/// Query a deterministic shortest path while respecting a retained traversal
-/// overlay. This gives read-only assisted steps the ordinary planar query
-/// budget semantics while product-owned blocked cells remain authoritative.
+/// Query a deterministic path while respecting a retained traversal overlay,
+/// for read-only assisted steps. While an allowed cell costs more than one it
+/// is the cheapest path [`find_weighted_path_with_policy`] finds, which can
+/// expand many more cells of `max_visited`; otherwise it is a shortest path,
+/// at the ordinary planar query's cost.
 pub fn find_path_with_traversal_policy(
     projection: &NavProjection,
     overlay: &NavTraversalOverlay,
@@ -1163,9 +1171,8 @@ pub fn find_path_with_traversal_policy(
     find_path_with_traversal_and_optional_edge_admission(projection, overlay, query, policy, None)
 }
 
-/// Query a deterministic shortest path while respecting both caller-owned
-/// traversal cells and collision-derived directed edge admission, with
-/// `components` as in [`find_path_with_edge_admission`]. A query that fails
+/// Query a path as [`find_path_with_traversal_policy`] does while respecting
+/// collision-derived directed edge admission too, with `components` as in [`find_path_with_edge_admission`]. A query that fails
 /// only because of the overlay still searches.
 pub fn find_path_with_traversal_and_edge_admission(
     projection: &NavProjection,
@@ -1200,7 +1207,8 @@ fn find_path_with_traversal_and_optional_edge_admission(
         }));
     }
     let edges = edges.map(|(edges, _)| edges);
-    search_planar(projection, Some(overlay), edges, query, policy, false).map(nav_readout)
+    let weighted = overlay.costly;
+    search_planar(projection, Some(overlay), edges, query, policy, weighted).map(nav_readout)
 }
 
 /// Query a deterministic, bounded minimum-cost path through a planar

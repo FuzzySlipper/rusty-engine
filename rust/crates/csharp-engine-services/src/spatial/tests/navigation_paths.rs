@@ -320,3 +320,113 @@ fn a_non_finite_intermediate_cell_centre_refuses_the_step() {
     );
     assert_eq!(raised.reached, 0);
 }
+
+/// A floor of `FLOOR` cells with a pool four cells long and eight wide across
+/// the straight way, on a grid the host names and on one derived from
+/// collision. The step goes round it when that is cheaper, and through it
+/// when it is not, along the weighted query's route.
+#[test]
+fn a_step_weighs_what_cells_cost() {
+    const FLOOR: [i64; 2] = [30, 24];
+    const GOAL_X: i64 = 25;
+    const LANE_Z: i64 = 12;
+    let in_pool = |cell: &NativePlanarNavCell| {
+        (10..14).contains(&cell.x) && (LANE_Z - 4..LANE_Z + 4).contains(&cell.z)
+    };
+    let columns = || (0..FLOOR[0]).flat_map(|x| (0..FLOOR[1]).map(move |z| (x, z)));
+    for from_collision in [false, true] {
+        let mut bridge = RuntimeSpatialBridge::new();
+        let api = api(&mut bridge);
+        let session = create_session(&api);
+        let y = i64::from(from_collision);
+        let cells: Vec<_> = columns()
+            .map(|(x, z)| NativePlanarNavCell { x, y, z })
+            .collect();
+        if from_collision {
+            let floor = columns().map(|(x, z)| [x, 0, z]);
+            bridge.sessions.get_mut(&session.value).unwrap().scene =
+                Arc::new(VoxelCollisionScene::from_solid_voxels(1.0, 8, floor).unwrap());
+            let mut request = collision_navigation_request(session);
+            (request.world_max.x, request.world_max.z) = (FLOOR[0] as f32, FLOOR[1] as f32);
+            request.config.maximum_cells = 4096;
+            let receipt = bridge.replace_collision_navigation(&request).unwrap();
+            assert_eq!(receipt.walkable_cell_count as usize, cells.len());
+        } else {
+            replace_navigation(&api, session, &cells);
+        }
+        let mut route = |pool_cost: u64, pool_allowed: bool| {
+            let pool: Vec<_> = cells
+                .iter()
+                .filter(|cell| in_pool(cell))
+                .map(|&cell| NativeNavigationTraversalCell {
+                    cell,
+                    allowed: pool_allowed,
+                    traversal_cost: pool_cost,
+                })
+                .collect();
+            assert_eq!(pool.len(), 32);
+            let mut receipt = NativeNavigationTraversalReplaceReceipt::default();
+            assert_eq!(
+                unsafe {
+                    (api.replace_navigation_traversal)(
+                        api.context,
+                        &NativeNavigationTraversalReplaceRequest {
+                            session,
+                            cells: pool.as_ptr(),
+                            cells_len: pool.len(),
+                            grid_id: 0,
+                        },
+                        &mut receipt,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            let at = |x: i64| NativeVec3 {
+                x: x as f32 + 0.5,
+                y: y as f32 + 0.02,
+                z: LANE_Z as f32 + 0.5,
+            };
+            let request = NativeNavigationStepRequest {
+                from: at(0),
+                target: at(GOAL_X),
+                ..navigation_step_request(session, 4096)
+            };
+            assert_waypoint_matches_step(&mut bridge, request);
+            let step = bridge.evaluate_navigation(request).unwrap();
+            assert_eq!(step.outcome, NativeNavigationPathOutcome::Reached);
+            let path = unsafe { std::slice::from_raw_parts(step.path, step.path_len) }.to_vec();
+            let visited = step.visited;
+            let ends = [0, GOAL_X].map(|x| NativePlanarNavCell { x, y, z: LANE_Z });
+            let weighted = bridge
+                .request_weighted_navigation_path(NativeNavigationWeightedPathRequest {
+                    session,
+                    start: ends[0],
+                    goal: ends[1],
+                    max_visited: 4096,
+                    grid_id: 0,
+                })
+                .unwrap();
+            let cheapest =
+                unsafe { std::slice::from_raw_parts(weighted.path, weighted.path_len) }.to_vec();
+            let wet = path.iter().filter(|cell| in_pool(cell)).count();
+            (path, wet, cheapest, visited)
+        };
+
+        let (dear, wet, cheapest, _) = route(20, true);
+        assert_eq!((dear.len(), wet), (34, 0));
+        assert_eq!(format!("{dear:?}"), format!("{cheapest:?}"));
+        let (cheap, wet, cheapest, _) = route(2, true);
+        assert_eq!((cheap.len(), wet), (26, 4));
+        assert_eq!(format!("{cheap:?}"), format!("{cheapest:?}"));
+
+        // With nothing costly the search is the ordinary one, which stops
+        // at the goal as it finds it.
+        let (plain, wet, _, visited) = route(1, true);
+        assert_eq!((plain.len(), wet, visited), (26, 4, 26));
+        // A closed cell's cost is never paid, so it doesn't count as costly.
+        let (closed, wet, _, visited) = route(20, false);
+        assert_eq!((closed.len(), wet), (34, 0));
+        assert_eq!(visited, route(1, false).3);
+    }
+}
