@@ -989,6 +989,9 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #endif
 
 #ifdef WATER
+// A side whose normal leans up or down less than this is steep: its ripples
+// run along its face.
+const WATER_STEEP: f32 = 0.5;
 #ifdef SCENE_COLOR
 // How far above the surface plane (the cosine to its normal) a reflected
 // ray turns fully into the reflection.
@@ -1032,9 +1035,19 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     var surface = standard;
     let flags = u32(material.factors.w + 0.5);
     let time = frame.time.x;
-    let wave_uv = in.world_position.xz / max(material.water_params.w, 1e-3);
-    // The normal: the maps' slopes added in the water's own frame (its
-    // surface lies along the ground), scaled by the ripple scale.
+    // The surface lies along the ground, but for a steep side, as of a fall:
+    // there the maps run along the face and up it.
+    let turned = abs(standard.normal);
+    let steep = turned.y < WATER_STEEP;
+    var along = vec3<f32>(1.0, 0.0, 0.0);
+    var up = vec3<f32>(0.0, 0.0, 1.0);
+    if steep {
+        along = select(along, up, turned.x > turned.z);
+        up = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    let wave_uv = vec2<f32>(dot(in.world_position, along), dot(in.world_position, up)) / max(material.water_params.w, 1e-3);
+    // The normal: the maps' slopes added in the water's own frame, scaled by
+    // the ripple scale.
     var slope = vec2<f32>(0.0);
     if (flags & 4u) != 0u {
         slope += (textureSample(normal_map, normal_sampler, wave_uv + material.water_scroll.zw * time).xy * 2.0 - 1.0);
@@ -1049,7 +1062,7 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
             cos(phase.y * 1.1 + time * 1.7) * 0.5 + cos(phase.x * 0.3 - phase.y * 0.8 + time * 0.7) * 0.3,
         ) * 0.25;
     }
-    let tilt = vec3<f32>(slope.x, 0.0, slope.y) * material.normal_scale;
+    let tilt = (along * slope.x + up * slope.y) * material.normal_scale;
     let flat = surface.normal;
     surface.normal = normalize(surface.normal + tilt);
     // What lies behind the surface along this pixel's ray.
@@ -1069,9 +1082,10 @@ fn water_surface(in: VsOut, standard: Surface) -> Surface {
     // Over the material's colour and texture (the standard base).
     var base = vec4<f32>(standard.base.rgb * colour, mix(standard.base.a, 1.0, absorbed));
     // Foam along the shore: the foam texture scrolled over the water, or
-    // bands rolling in, above the threshold.
+    // bands rolling in, above the threshold. Only a surface seen from above
+    // has a shore: what lies behind a side or an underside is not its bed.
     let shoreline = max(material.water_deep.w, 1e-3);
-    let shore = 1.0 - smoothstep(0.0, shoreline, vertical);
+    let shore = select(0.0, 1.0 - smoothstep(0.0, shoreline, vertical), flat.y >= WATER_STEEP);
     var foam_mask = 0.5 + 0.5 * sin((vertical / shoreline - time * 0.8) * 9.4248);
     if (flags & 1u) != 0u {
         foam_mask = textureSample(product_map_a, product_sampler_a, wave_uv * 2.0 + material.water_scroll.xy * time).r;

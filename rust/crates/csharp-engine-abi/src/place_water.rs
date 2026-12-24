@@ -117,13 +117,16 @@ pub struct NativePlaceWaterPresentRequest {
     pub place: NativeVoxelPlaceHandle,
     /// The surface's look: a water material.
     pub material: NativeOptionalMaterial,
-    /// The look of what falls and of water seen from the side: rougher, with
-    /// no foam at a shore. The surface's unless named.
+    /// The look of what falls: rougher, with faster ripples. The surface's
+    /// unless named.
     pub falls_material: NativeOptionalMaterial,
     /// Material slots of voxels and solids that can be seen through: water
     /// behind them shows its side.
     pub clear_slots: *const u32,
     pub clear_slots_len: usize,
+    /// The look of that side: drawn from its front alone, or it is seen from
+    /// within the water too. The surface's unless named.
+    pub side_material: NativeOptionalMaterial,
 }
 
 #[repr(C)]

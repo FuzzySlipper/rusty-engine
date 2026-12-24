@@ -33,16 +33,17 @@ public static class PlaceWaterConvenience
         water.SetOutsides(new PlaceWaterOutsidesRequest(place, default, new[] { id }));
 
     /// <summary>
-    /// Draws the place's water with <paramref name="surface"/>, and what falls, or stands behind voxels of the
-    /// <paramref name="clearSlots"/>, with <paramref name="falls"/>.
+    /// Draws the place's water with <paramref name="surface"/>, what falls with <paramref name="falls"/>, and its side
+    /// behind voxels of the <paramref name="clearSlots"/> with <paramref name="side"/>, which is best one-sided: the
+    /// surface's for each that is not named.
     /// </summary>
     public static void Present(this IPlaceWaterService water, VoxelPlace place, Material surface, Material? falls = null,
-        ReadOnlyMemory<uint> clearSlots = default) =>
-        water.Present(new PlaceWaterPresentRequest(place, surface, new OptionalMaterial(falls), clearSlots));
+        ReadOnlyMemory<uint> clearSlots = default, Material? side = null) =>
+        water.Present(new PlaceWaterPresentRequest(place, surface, new OptionalMaterial(falls), clearSlots, new OptionalMaterial(side)));
 
     /// <summary>Stops drawing the place's water.</summary>
     public static void Hide(this IPlaceWaterService water, VoxelPlace place) =>
-        water.Present(new PlaceWaterPresentRequest(place, default, default, default));
+        water.Present(new PlaceWaterPresentRequest(place, default, default, default, default));
 
     /// <summary>The water at one point of the session's frame.</summary>
     public static PlaceWaterSample Sample(this IPlaceWaterService water, VoxelPlace place, Vector3 point)

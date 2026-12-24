@@ -59,10 +59,11 @@ struct Meets {
     had: f64,
 }
 
-/// What a place's water is drawn with.
+/// What a place's water is drawn with: its surface, its side behind what can
+/// be seen through, and what falls.
 pub(super) struct Look {
-    materials: [u64; 2],
-    ids: [String; 2],
+    materials: [u64; 3],
+    ids: [String; 3],
     /// The snapshot drawn last.
     drawn: Option<u64>,
 }
@@ -477,20 +478,28 @@ impl RuntimeVoxelPlaceBridge {
         self.place(request.place)?;
         let mut look = None;
         if request.material.material.value != 0 {
-            let falls = match request.falls_material.material.value {
+            let materials = [
+                request.material,
+                request.side_material,
+                request.falls_material,
+            ]
+            .map(|named| match named.material.value {
                 0 => request.material.material.value,
-                falls => falls,
-            };
-            let materials = [request.material.material.value, falls];
+                own => own,
+            });
             let appearance = self.appearance_mut()?;
-            let surface = appearance.hold_for_engine_surface(materials[0])?;
-            let ids = match appearance.hold_for_engine_surface(materials[1]) {
-                Ok(falls) => [surface, falls],
-                Err(error) => {
-                    appearance.release_for_engine_surface(materials[0])?;
-                    return Err(error);
+            let mut ids: [String; 3] = Default::default();
+            for (at, material) in materials.into_iter().enumerate() {
+                match appearance.hold_for_engine_surface(material) {
+                    Ok(id) => ids[at] = id,
+                    Err(error) => {
+                        for held in &materials[..at] {
+                            appearance.release_for_engine_surface(*held)?;
+                        }
+                        return Err(error);
+                    }
                 }
-            };
+            }
             look = Some(Look {
                 materials,
                 ids,

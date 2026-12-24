@@ -331,11 +331,13 @@ pixel knows what lies behind it along its view ray:
   surface (a bank, a post, a swimmer) the surface foams white where
   `FoamTexture` (any texture, read as a mask and scrolled by `FoamScroll`
   repeats per second) exceeds `FoamThreshold` (0 to 1); without a texture,
-  bands roll in toward the shore.
+  bands roll in toward the shore. A steep side, as of a fall, and a surface
+  seen from below do not foam.
 - **Ripples.** The material's normal map, scrolled by `NormalScrollA`, and
   `RippleTexture` as a second normal map (opened with
   `TextureColorSpace.Linear`) scrolled by `NormalScrollB`, both read over the
-  ground every `WaveScale` metres, ripple the surface; without either it
+  ground every `WaveScale` metres, or along the face of a steep side with the
+  second axis up, as a fall's, ripple the surface; without either it
   ripples procedurally. The material's `NormalScale` scales the ripples
   either way, with or without a normal map: 0 draws a flat surface, 0.5
   half the tilt.

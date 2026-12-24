@@ -91,9 +91,14 @@ at the eyes is the view under water.
 `Present` draws the surface with a [water material](materials-and-shaders.md#water).
 The surface is the worker's: a patch in each cell that lies as the water does,
 cut by the walls to the voxel, and skirts where it goes over an edge. It is
-drawn again when it has moved. What falls, and water seen through the voxels of
-`ClearSlots` (glass), is drawn with `FallsMaterial`, best rougher and with no
-foam. Water thinner than 4 mm is not drawn.
+drawn again when it has moved. What falls is drawn with `FallsMaterial`: rougher,
+with faster ripples, and one-sided, as it is closed all round. The surface's own
+material is two-sided where one can dive. Water thinner than 4 mm is not drawn.
+
+Behind the voxels of `ClearSlots` (glass) the water's side is drawn too, with
+`SideMaterial`, one-sided so that nothing of it shows from within the water. Tell
+Voxel that glass [hides nothing](csharp-lifecycle.md#voxel-material-occlusion),
+or the walls it touches are missing behind it.
 
 The surface has no splash, foam trail or spray of its own; `ReadStreams` says
 where a product's particles belong.

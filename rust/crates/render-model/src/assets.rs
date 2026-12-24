@@ -504,10 +504,12 @@ pub struct MaterialFoliageDescriptor {
 /// where the scene lies within `shoreline_width` metres below it and the
 /// foam texture (the material shader's `TextureA`, scrolled by
 /// `foam_scroll` repeats per second; rolling bands without one) exceeds
-/// `foam_threshold` (0 to 1). The material's normal map, scrolled by
+/// `foam_threshold` (0 to 1); steep sides and undersides do not foam. The
+/// material's normal map, scrolled by
 /// `normal_scroll_a`, and `ripple_texture` as a second normal map scrolled
 /// by `normal_scroll_b`, ripple the surface (procedural ripples without
-/// either), read over the ground every `wave_scale` metres and scaled by
+/// either), read over the ground every `wave_scale` metres (along the face of
+/// a steep side, the second axis up) and scaled by
 /// `ripple_scale`. The foam and ripple textures take a product shader's two
 /// texture slots (`product_map_a`, `product_map_b`).
 ///

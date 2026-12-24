@@ -33,7 +33,7 @@ fn water(shoreline_width: f32, foam_threshold: f32) -> MaterialWaterDescriptor {
     }
 }
 
-/// A blended, glossy quad 8 m across at the origin: water when `water` is
+/// A blended, glossy, two-sided quad 8 m across at the origin: water when `water` is
 /// set, a plain tinted sheet otherwise; `texture` names a base texture.
 fn sheet(
     water: Option<MaterialWaterDescriptor>,
@@ -44,6 +44,7 @@ fn sheet(
     if let RenderDiff::DefineMaterial { material } = &mut ops[0] {
         material.alpha_mode = MaterialAlphaModeDescriptor::Blend;
         material.roughness = 0.1;
+        material.double_sided = true;
         material.water = water;
         material.texture = texture.map(str::to_owned);
     }
@@ -162,6 +163,31 @@ fn foam_covers_the_water_within_the_shoreline_width() {
         (foamed_deep[0] - clear_deep[0]).abs() < 12.0,
         "the deep side, below the shoreline width, stays: {foamed_deep:?} against {clear_deep:?}"
     );
+}
+
+/// What lies behind an underside is no shore: seen from below the surface
+/// does not foam, whatever the threshold.
+#[test]
+fn an_underside_does_not_foam() {
+    let below = named_camera("eye", [2.0, -2.0, 0.5], 0.0, 40.0);
+    let above = (WIDTH / 4..WIDTH * 3 / 4, HEIGHT / 4..HEIGHT * 3 / 4);
+    let seen = [0.0, 1.0].map(|threshold| {
+        let mut harness = shore(Some(water(1.0, threshold)));
+        harness.apply(vec![RenderDiff::CreateLight {
+            handle: RenderHandle::new(78),
+            parent: None,
+            light: LightDescriptor::Hemisphere {
+                color: [1.0; 3],
+                ground_color: [1.0; 3],
+                intensity: 1.5,
+                enabled: true,
+            },
+        }]);
+        let frame = harness.render(&below).1;
+        mean(&frame, above.0.clone(), above.1.clone())
+    });
+    assert!(seen[1][2] > 5.0, "the sheet is seen from below: {seen:?}");
+    assert!((seen[0][0] - seen[1][0]).abs() < 1.0, "{seen:?}");
 }
 
 /// Without normal maps the surface ripples procedurally with presentation

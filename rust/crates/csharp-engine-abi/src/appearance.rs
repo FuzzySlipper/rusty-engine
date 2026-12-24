@@ -740,11 +740,13 @@ pub struct NativeSpritePlaybackAdvanceResult {
 /// (white) covers the surface where the scene lies within `shoreline_width`
 /// metres below it and the foam texture (the material shader's `TextureA`,
 /// scrolled by `foam_scroll` repeats per second; rolling bands without one)
-/// exceeds `foam_threshold` (0 to 1). The material's normal map, scrolled
+/// exceeds `foam_threshold` (0 to 1); steep sides and undersides do not
+/// foam. The material's normal map, scrolled
 /// by `normal_scroll_a`, and `ripple_texture` as a second normal map
 /// (opened with a linear colour space) scrolled by `normal_scroll_b`,
 /// ripple the surface (procedural ripples without either), read over the
-/// ground every `wave_scale` metres and scaled by the material's
+/// ground every `wave_scale` metres (along the face of a steep side, the
+/// second axis up) and scaled by the material's
 /// `normal_scale`, with or without a normal map (0: a flat surface).
 /// With `absorption_distance` or `refraction` above 0 the water reads a copy
 /// of the opaque scene behind it: what shows through keeps

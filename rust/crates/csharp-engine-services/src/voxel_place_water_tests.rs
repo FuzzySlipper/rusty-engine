@@ -327,7 +327,7 @@ fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
 }
 
 /// Its water is one mesh at the place's corner, the level part with the
-/// surface's material and what falls with the other, and goes with it.
+/// surface's material and what falls with its own, and goes with it.
 #[test]
 fn a_presented_place_draws_its_water_and_takes_it_out_again() {
     let mut house = House::new();
@@ -346,6 +346,7 @@ fn a_presented_place_draws_its_water_and_takes_it_out_again() {
         },
         clear_slots,
         clear_slots_len,
+        side_material: NativeOptionalMaterial::default(),
     };
     let water = &api.place_water;
     let error = std::ptr::null_mut();

@@ -195,15 +195,14 @@ impl WaterHeld {
     }
 }
 
-/// The level water in one part, and what falls and what is seen from the side
-/// in another.
+/// The water in three parts: its surface, its sides, and what falls.
 fn asset(mesh: Mesh) -> StaticMeshAsset {
     let Mesh {
         positions,
         normals,
         indices,
         surface,
-        ..
+        sides,
     } = mesh;
     let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for at in &positions {
@@ -211,7 +210,7 @@ fn asset(mesh: Mesh) -> StaticMeshAsset {
         max = [0, 1, 2].map(|axis| max[axis].max(at[axis]));
     }
     let uvs: Vec<f32> = positions.iter().flat_map(|&[x, _, z]| [x, z]).collect();
-    let falls = indices.len() - surface;
+    let falls = indices.len() - sides;
     water_asset(
         [
             positions.into_flattened().into(),
@@ -220,6 +219,6 @@ fn asset(mesh: Mesh) -> StaticMeshAsset {
         ],
         indices.into(),
         MeshBoundsDescriptor { min, max },
-        &[(surface, ""), (falls, "")],
+        &[(surface, ""), (sides - surface, ""), (falls, "")],
     )
 }
