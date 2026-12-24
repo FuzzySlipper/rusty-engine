@@ -208,12 +208,14 @@ impl CubeShape {
         })
     }
 
-    /// The corners of a face's two triangles, wound as it is.
+    /// The corners of a face's two triangles, wound as it is. A face split
+    /// the other way counts them from its second, as the vertex shader does
+    /// (`rusty::cubes`): the order decides how a rasterizer rounds.
     #[inline]
     pub fn triangles(&self, face: PackedFace) -> [u32; FACE_INDICES] {
         let level = |corner: u32| face[1] >> (8 + 2 * corner) & 3;
         if self.brighter_diagonal && level(1) + level(3) > level(0) + level(2) {
-            [0, 1, 3, 1, 2, 3]
+            [1, 2, 3, 1, 3, 0]
         } else {
             [0, 1, 2, 0, 2, 3]
         }
@@ -325,7 +327,7 @@ mod tests {
             assert_eq!(area, normal(packed).map(|along| f64::from(along) * whole));
             // Its split joins the brighter pair of corners.
             let [a, b, c, d] = shape.vertices(packed, [0.0; 3]).map(|vertex| vertex.light);
-            assert_eq!(triangles == [0, 1, 3, 1, 2, 3], b + d > a + c, "{face:?}");
+            assert_eq!(triangles == [1, 2, 3, 1, 3, 0], b + d > a + c, "{face:?}");
         }
     }
 }
