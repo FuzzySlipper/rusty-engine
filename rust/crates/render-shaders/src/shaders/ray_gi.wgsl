@@ -150,6 +150,9 @@ const SECONDARY_DI_SAMPLES: u32 = 4u;
 // eighth, a bright place met there stands out as a white pixel.
 const LEAST_SPECULAR_SHARE: f32 = 0.25;
 const CACHE_TERMINATION_MIN_SOLID_ANGLE: f32 = PI;
+// A metal smoother than this throws a patch of light that one mean direction
+// in the cache would blur: a path walks on from the first it meets.
+const SHINY_ROUGHNESS: f32 = 0.3;
 
 // What a pixel's guide record holds.
 const GUIDE_NONE: f32 = 0.0;
@@ -1145,6 +1148,7 @@ fn trace_path(
     var nee_samples = 0u;
     var nee_lobes = VERTEX_WHOLE;
     var p_nee = 0.0;
+    var past_shiny = false;
     // The forward pass drew the light rows: only emissive parts are left. The
     // specular lobe samples them too: found by its ray alone, a small light is
     // rare and as bright as it is rare, single white pixels that Ray
@@ -1227,9 +1231,12 @@ fn trace_path(
         // worth less than its error. A short ray ends there too: among leaves
         // most are short, and walking on doubled what a path cost. Never at the
         // sea: nearly all it sends on is mirrored, one way, which the cache
-        // says little of.
-        let wide = !hit.sea && 1.0 / pdf >= CACHE_TERMINATION_MIN_SOLID_ANGLE;
-        if wide || bounce == MAX_BOUNCES - 1u {
+        // says little of. A shiny metal gets one more ray, whose end the cache
+        // answers for however narrow the lobe it was sent along.
+        let wide = !hit.sea && (past_shiny || 1.0 / pdf >= CACHE_TERMINATION_MIN_SOLID_ANGLE);
+        let shiny = wide && !past_shiny && hit.material.metallic > 0.5 && hit.material.roughness < SHINY_ROUGHNESS;
+        past_shiny = past_shiny || shiny;
+        if (wide && !shiny) || bounce == MAX_BOUNCES - 1u {
             let claim = path_claim(pixel - params.viewport.xy, luminance(throughput), rng);
             let cached = query_world_cache(
                 hit.position, hit.geometric_normal, WORLD_CACHE_CELL_LIFETIME, claim, rng);

@@ -1062,6 +1062,57 @@ fn a_lamp_close_to_a_board_lights_the_floor_by_the_boards_bright_spot() {
     );
 }
 
+/// A panel over a tray that keeps its light off the floor, before a steel
+/// plate: the floor gets the patch of light the plate throws, which one mean
+/// direction in a cell of the world cache would blur.
+#[test]
+fn a_steel_plate_throws_a_lamps_light_onto_the_floor() {
+    let (_turn, gpu) = ray_gpu();
+    if render_wgpu_cannot_trace(&gpu) {
+        return;
+    }
+    let mut scene = floor();
+    let steel = RenderMaterialDescriptor {
+        roughness: 0.15,
+        metalness: 1.0,
+        ..material("material/steel", [0.9, 0.9, 0.9, 1.0], None)
+    };
+    let panel = RenderMaterialDescriptor {
+        emission_color: [1.0; 3],
+        emission_intensity: 40.0,
+        ..material("material/panel", [0.0, 0.0, 0.0, 1.0], None)
+    };
+    let black = material("material/black", [0.0, 0.0, 0.0, 1.0], None);
+    scene.extend([steel, panel, black].map(|material| RenderDiff::DefineMaterial { material }));
+    for (handle, asset, surface, min, max) in [
+        (
+            WALL,
+            "mesh/plate",
+            "material/steel",
+            [-1.5, 0.0, -5.1],
+            [1.5, 3.0, -5.0],
+        ),
+        (
+            LAMP,
+            "mesh/panel",
+            "material/panel",
+            [-0.2, 2.0, -4.2],
+            [0.2, 2.05, -3.8],
+        ),
+        (
+            LAMP + 1,
+            "mesh/tray",
+            "material/black",
+            [-0.7, 1.8, -4.5],
+            [0.7, 1.85, -3.0],
+        ),
+    ] {
+        scene.extend(solid(handle, asset, surface, min, max));
+    }
+    let strays = strays(&gpu, |_| scene, &camera([0.0, 1.5, 0.0], 0.0, -40.0));
+    assert!(strays.abs() < 0.1, "{strays}");
+}
+
 /// A wall on open ground under a sky that is dark below its horizon: the rays
 /// that miss read the sky where they go, not the dark beside it. The world
 /// cache's cells reach past the foot of the wall, which takes some 3%.

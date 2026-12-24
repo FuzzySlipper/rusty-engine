@@ -583,8 +583,9 @@ colour. It is a port of Bevy's Solari without its ReSTIR.
   a path ends at its first wide bounce. A cell takes its light where paths end
   in it, each as often as the light it carries, and keeps the mean direction the
   light comes from for a hit's gloss. One direction blurs what a shiny thing
-  throws: the patch of light a steel box casts on the ceiling is a sixth too
-  dark at its middle. `rayGi` in the statistics reports its live cells and the
+  throws, so a path walks on from the first metal smoother than roughness 0.3:
+  the patch of light a steel box casts on a wall is within 3%. What a rougher
+  metal or a polished floor throws stays wide and dim. `rayGi` in the statistics reports its live cells and the
   light sources; `gi-light-tiles`, `gi-world-cache` and `gi-paths` are its
   passes.
 - **What rays meet:** the opaque parts that cast shadows, the
