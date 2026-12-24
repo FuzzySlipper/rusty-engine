@@ -4415,10 +4415,14 @@ fn moon_uniform(
 /// (`occlusion.rs`): its material keeps every sample it covers (none
 /// masked, no product shade stage that may discard), and it is not a
 /// scatter copy. A voxel volume, holes and all, draws the depth its world
-/// pass does: each pixel's ray decides for all the samples it covers.
+/// pass does: each pixel's ray decides for all the samples it covers. That is
+/// the depth of all its cells, those a product's shader draws too.
 pub(crate) fn occludes(features: Features) -> bool {
     let keeps = features.contains(Features::VOLUME) || !features.caster_fragment();
-    keeps && !features.product_discards() && !features.contains(Features::SCATTER)
+    keeps
+        && !features.product_discards()
+        && !features.contains(Features::SCATTER)
+        && !features.is_material_cells()
 }
 
 /// The frame uniform's wind row (`rusty::wind`): the unit direction over

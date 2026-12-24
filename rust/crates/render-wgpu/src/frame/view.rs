@@ -1411,7 +1411,8 @@ impl Renderer {
                 self.view_candidates(layer),
                 true,
                 false,
-                |_| true,
+                // Whose depth the volume they are of has (`opaque_batches`).
+                |features| !features.is_material_cells(),
                 pipeline,
                 |_, _| {},
             );

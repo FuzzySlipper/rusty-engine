@@ -1991,7 +1991,7 @@ fn a_volume_hides_what_is_behind_it_until_it_is_cut() {
 /// Volumes behind a wall hide nothing and keep no faces while it hides them,
 /// and are whole in the very frame the camera comes round it: each picture is
 /// the one drawn without the test, with ambient occlusion's depth before it
-/// or not.
+/// or not, and with a wall whose cells a product's shader shades.
 #[test]
 fn volumes_that_come_into_view_are_whole_in_that_frame() {
     let stands = |dims: [u32; 3], slot, [x, y, z]: [f64; 3]| {
@@ -2006,13 +2006,15 @@ fn volumes_that_come_into_view_are_whole_in_that_frame() {
     let before = camera([2.0, 0.2, 5.0], 0.0, 0.0);
     // Past the wall's end, so that the row behind it and its edge show.
     let beside = camera([6.5, 0.6, 0.6], -62.0, -8.0);
-    for (samples, ambient_occlusion) in [
-        (1, AmbientOcclusionMode::Disabled),
-        (1, AmbientOcclusionMode::ScreenSpace),
-        (4, AmbientOcclusionMode::Disabled),
-        (4, AmbientOcclusionMode::ScreenSpace),
+    for (samples, ambient_occlusion, shaded) in [
+        (1, AmbientOcclusionMode::Disabled, false),
+        (1, AmbientOcclusionMode::ScreenSpace, false),
+        (1, AmbientOcclusionMode::ScreenSpace, true),
+        (4, AmbientOcclusionMode::Disabled, false),
+        (4, AmbientOcclusionMode::Disabled, true),
+        (4, AmbientOcclusionMode::ScreenSpace, false),
     ] {
-        let what = format!("{samples} samples, {ambient_occlusion:?}");
+        let what = format!("{samples} samples, {ambient_occlusion:?}, shaded: {shaded}");
         let mut drawn = [false, true].map(|occlusion_culling| {
             let mut harness = Harness::new(options(RendererSettingsDescriptor {
                 occlusion_culling,
@@ -2021,11 +2023,14 @@ fn volumes_that_come_into_view_are_whole_in_that_frame() {
             }));
             harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
             stage(&mut harness);
+            if shaded {
+                drawn_by_a_product(&mut harness, &[PLAIN], false);
+            }
             volumes_on(harness, &bodies)
         });
         let mut frame = |view: &RendererCompositionCamera, at: &str| {
             let [plain, culled] = drawn.each_mut().map(|harness| harness.render(view).1);
-            keep(&format!("come-round-{samples}-{at}"), &culled);
+            keep(&format!("come-round-{samples}-{shaded}-{at}"), &culled);
             assert_eq!(differing_fraction(&plain, &culled), 0.0, "{what}: {at}");
             (culled, drawn[1].renderer.gpu_readout().gpu_culling)
         };
