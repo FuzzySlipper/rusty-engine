@@ -500,6 +500,8 @@ fn a_mirror_shows_what_is_lit_as_it_is_lit(gpu: &Gpu, settings: RendererSettings
 fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSettingsDescriptor) {
     const AHEAD: f64 = 3.0;
     const TOWER_LIGHT: [f32; 3] = [0.5, 0.1, 0.1];
+    /// Past white, by any operator.
+    const LAMP: [f32; 3] = [6.0, 3.0, 3.0];
     const FOG: [f32; 3] = [0.2, 0.4, 0.6];
     let environment = |op| vec![RenderDiff::Environment(op)];
     let fog = |fog| environment(EnvironmentOp::SetFog { fog: Some(fog) });
@@ -563,8 +565,8 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
         start: 4.0,
         end: 8.8,
     };
-    let toned = |operator| {
-        let mut ops = fog(wall);
+    let toned_in = |fog: Vec<RenderDiff>, operator| {
+        let mut ops = fog;
         ops.extend(environment(EnvironmentOp::SetToneMapping {
             tone_mapping: ToneMappingDescriptor {
                 operator,
@@ -581,7 +583,8 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
         }));
         ops
     };
-    let mut cases = vec![
+    let toned = |operator| toned_in(fog(wall), operator);
+    let cases = vec![
         ("exponential", fog(thin)),
         (
             "squared",
@@ -616,13 +619,27 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
             ops
         }),
     ];
-    cases.extend([
-        ("mist", mist(0.08, 0.0, 40.0)),
-        ("mist lying low", mist(0.08, 20.0, 40.0)),
-        ("mist, then fog", [mist(0.08, 0.0, 6.0), fog(thin)].concat()),
-    ]);
+    let mut cases: Vec<_> = cases
+        .into_iter()
+        .chain([
+            ("mist", mist(0.08, 0.0, 40.0)),
+            ("mist lying low", mist(0.08, 20.0, 40.0)),
+            ("mist, then fog", [mist(0.08, 0.0, 6.0), fog(thin)].concat()),
+        ])
+        .map(|(name, ops)| (name, TOWER_LIGHT, ops))
+        .collect();
+    // The finish lays distance fog over the finished picture, so it dims what
+    // is brighter than white by its share.
+    cases.extend(
+        [
+            ("a lamp, neutral", ToneMappingOperator::Neutral),
+            ("a lamp, filmic", ToneMappingOperator::AcesFilmic),
+            ("a lamp, rolloff", ToneMappingOperator::Rolloff),
+        ]
+        .map(|(name, operator)| (name, LAMP, toned_in(fog(thin), operator))),
+    );
     let paths = settings.global_illumination == GlobalIllumination::RayTraced;
-    let seen = |mirror: bool, ops: Vec<RenderDiff>| {
+    let seen = |mirror: bool, light: [f32; 3], ops: Vec<RenderDiff>| {
         let mut harness = harness(gpu, settings);
         if paths {
             harness.renderer.set_ray_gi_without_denoiser(true);
@@ -635,7 +652,7 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
         if !mirror {
             scene.retain(|op| !matches!(op, RenderDiff::CreateStaticMeshInstance { handle, .. } if handle.raw() == SURFACE));
         }
-        scene.push(glow(TOWER_LIGHT));
+        scene.push(glow(light));
         // It hangs down past the mirror's face, where the other eye is.
         scene.push(RenderDiff::Update {
             handle: RenderHandle::new(TOWER),
@@ -676,10 +693,10 @@ fn a_mirror_shows_the_fog_before_what_it_shows(gpu: &Gpu, settings: RendererSett
     let march = settings.screen_reflections;
     if paths || march != ScreenReflectionsQuality::Off {
         // They take the fog as a ray does, once for each kind.
-        cases.retain(|(name, _)| ["exponential", "mist"].contains(name));
+        cases.retain(|(name, ..)| ["exponential", "mist", "a lamp, neutral"].contains(name));
     }
-    for (name, ops) in cases {
-        let (mirrored, direct) = (seen(true, ops.clone()), seen(false, ops));
+    for (name, light, ops) in cases {
+        let (mirrored, direct) = (seen(true, light, ops.clone()), seen(false, light, ops));
         println!("{name}, {march:?} march, paths {paths}: {mirrored:?} mirrored, {direct:?} seen");
         let apart = (0..3).map(|c| (mirrored[c] - direct[c]).abs());
         assert!(

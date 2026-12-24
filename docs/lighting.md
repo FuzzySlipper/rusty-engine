@@ -309,8 +309,9 @@ the screen. What a pixel reflects comes from the first of these that has it:
   illumination's paths mirror. Of volumetric fog it is the medium that fills the
   air, not fog volumes and regions. What the march finds takes it as bright as
   the view shows it there, shafts and all; what a ray meets takes it as it is
-  lit half way into what it hides, without shafts. The sky a surface mirrors
-  is not fogged. Without fog it costs nothing.
+  lit half way into what it hides, without shafts. Distance fog dims a lamp
+  brighter than white by its share, as it does in the view. The sky a surface
+  mirrors is not fogged. Without fog it costs nothing.
 - **What it costs:** a ray for each pixel that reflects something the view
   does not show, up to five shadow rays where it hits, and a look at every
   light row there. For water, glass and glossy materials `gpu.passes` has it in

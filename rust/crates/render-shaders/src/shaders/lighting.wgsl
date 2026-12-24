@@ -20,7 +20,7 @@
 #import rusty::snow::{snow_cover, snow_texel, SNOW_STEEPEST, SNOW_ROUGHNESS}
 #import rusty::types::Surface
 #import rusty::distance_fog::{fog_color, mean_density, visibility_past}
-#import rusty::finish::light_shown_as
+#import rusty::finish::{light_behind_fog, light_shown_as}
 #import rusty::fog_reach::seen_fog_glow
 #ifdef SCENE_COLOR
 #import rusty::scene_reflection::{scene_reflection, scene_reflection_of, reflection_at, reflection_way}
@@ -1339,23 +1339,25 @@ fn fog_way(position: vec3<f32>, direction: vec3<f32>, far: f32) -> FogWay {
     return way;
 }
 
-// What it does to the thing's light: rgb the light it adds, a how much it
-// leaves, the volumetric fog as bright as `glow` where nothing is seen through
-// it.
-fn fog_on(way: FogWay, direction: vec3<f32>, glow: vec3<f32>) -> vec4<f32> {
-    let fog = vec4<f32>(glow * (1.0 - way.through), way.through);
+// How much of the thing the distance fog in that way leaves.
+fn way_visibility(way: FogWay, direction: vec3<f32>) -> f32 {
     if frame.modes.y == 0u || way.whole <= way.misty {
-        return fog;
+        return 1.0;
     }
-    // Over the other, as the finish lays it over the whole picture.
     let eye = world_equivalent(frame.camera.xyz);
     let to_start = max(way.before - frame.volumetric_fog.x, 0.0)
         * mean_density(eye.y, way.start.y - eye.y, frame.atmosphere.x, frame.atmosphere.y);
     let rest = way.whole - way.misty;
     let past = rest * mean_density(way.start.y + direction.y * way.misty, direction.y * rest,
         frame.atmosphere.x, frame.atmosphere.y);
-    let left = clamp(visibility_past(to_start + past) / max(visibility_past(to_start), 1e-3), 0.0, 1.0);
-    return fog * left + vec4<f32>(light_shown_as(fog_color(direction)) * (1.0 - left), 0.0);
+    return clamp(visibility_past(to_start + past) / max(visibility_past(to_start), 1e-3), 0.0, 1.0);
+}
+
+// The thing's `light` past all of it, the volumetric fog as bright as `glow`
+// where nothing is seen through it. The distance fog lies over the other, as
+// the finish lays it over the whole picture.
+fn fogged(way: FogWay, direction: vec3<f32>, light: vec3<f32>, glow: vec3<f32>) -> vec3<f32> {
+    return light_behind_fog(mix(glow, light, way.through), fog_color(direction), way_visibility(way, direction));
 }
 
 fn any_fog() -> bool {
@@ -1379,21 +1381,51 @@ fn fog_glow(way: FogWay, position: vec3<f32>, direction: vec3<f32>) -> vec3<f32>
 
 // `light` from what a ray met there, as it comes back to `position`.
 fn through_fog(light: vec3<f32>, position: vec3<f32>, direction: vec3<f32>, far: f32) -> vec3<f32> {
-    let fog = fog_between(position, direction, far);
-    return light * fog.a + fog.rgb;
-}
-
-// That fog as a ray finds it, which knows nothing of the view.
-fn fog_between(position: vec3<f32>, direction: vec3<f32>, far: f32) -> vec4<f32> {
     if !any_fog() {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return light;
     }
     let way = fog_way(position, direction, far);
     var glow = vec3<f32>(0.0);
     if way.through < 0.999 {
         glow = fog_glow(way, position, direction);
     }
-    return fog_on(way, direction, glow);
+    return fogged(way, direction, light, glow);
+}
+
+// The same for light that a path finds bit by bit: what the fog adds, and the
+// share it leaves of each bit.
+struct FogShare {
+    adds: vec3<f32>,
+    leaves: vec3<f32>,
+};
+
+// `own` is the light that the thing gives off itself, which may be too bright
+// to show and is dimmed as such.
+fn fog_share_of(position: vec3<f32>, direction: vec3<f32>, far: f32, own: vec3<f32>) -> FogShare {
+    if !any_fog() {
+        return FogShare(vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let way = fog_way(position, direction, far);
+    var glow = vec3<f32>(0.0);
+    if way.through < 0.999 {
+        glow = fog_glow(way, position, direction);
+    }
+    let left = way_visibility(way, direction);
+    if left >= 1.0 {
+        return FogShare(glow * (1.0 - way.through), vec3<f32>(way.through));
+    }
+    // A thing as bright as the fog loses the same share either way.
+    let color = fog_color(direction);
+    let fog = light_shown_as(color);
+    var like = mix(glow, own, way.through);
+    let weights = vec3<f32>(0.2126, 0.7152, 0.0722);
+    if dot(like, weights) <= dot(fog, weights) {
+        like = fog;
+    }
+    like = max(like, vec3<f32>(1e-3));
+    let adds = fog * (1.0 - left);
+    let share = clamp((light_behind_fog(like, color, left) - adds) / like, vec3<f32>(0.0), vec3<f32>(1.0));
+    return FogShare(adds + glow * (1.0 - way.through) * share, way.through * share);
 }
 
 // `light` from what the view shows there, at pixel `at` of its target: through
@@ -1419,8 +1451,7 @@ fn through_seen_fog(light: vec3<f32>, position: vec3<f32>, direction: vec3<f32>,
             glow = seen_fog_glow(at, distance(position + direction * far, frame.camera.xyz));
         }
     }
-    let fog = fog_on(way, direction, glow);
-    return light * fog.a + fog.rgb;
+    return fogged(way, direction, light, glow);
 }
 
 // The light on what has no side to face it with, a particle at `position`:

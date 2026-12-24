@@ -26,7 +26,7 @@
 // for light a canopy scatters down, which its few layers of dark leaves
 // would not carry as a path; a cave keeps them out, plants and all.
 
-#import rusty::lighting::{brdf_ggx, environment_brdf, fog_between}
+#import rusty::lighting::{any_fog, brdf_ggx, environment_brdf, fog_share_of}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
 #import rusty::depth::depth_empty
 #import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_drawn_at, ray_lift, ray_past_leaves, ray_parts, unfolded_direction, RayHit}
@@ -953,7 +953,13 @@ fn nee_radiance(
         }
         mis = power_heuristic(p_strategy, p_brdf);
     }
-    return di.brdf_radiance * weight * mis / p_keep;
+    var radiance = di.brdf_radiance;
+    if any_fog() && lobes == VERTEX_SPECULAR && u32(di.place.w) != LIGHT_DIRECTION {
+        // It is mirrored, so it stands in the fog as what a ray finds does.
+        let own = radiance / max(evaluate_brdf(wo, di.wi, normal, material), vec3<f32>(1e-6));
+        radiance *= fog_share_of(position, di.wi, distance(position, di.place.xyz), own).leaves;
+    }
+    return radiance * weight * mis / p_keep;
 }
 
 // A primary surface's walk along its mirror chain, by bounce.
@@ -1188,9 +1194,9 @@ fn trace_path(
         if bounce == 0u && !result.diffuse {
             // What a surface mirrors stands in the fog as the view does. Light
             // that comes from all round is much the same with it and without.
-            let fog = fog_between(position, wi, ray.t);
-            result.radiance += throughput * fog.rgb;
-            throughput *= fog.a;
+            let fog = fog_share_of(position, wi, ray.t, hit.emission);
+            result.radiance += throughput * fog.adds;
+            throughput *= fog.leaves;
         }
         if hit.masked {
             result.radiance += throughput * rows_past_leaves(origin, wi);
