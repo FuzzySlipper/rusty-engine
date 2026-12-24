@@ -9,7 +9,9 @@ use std::{
     thread,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FolderChoiceState {
     /// The dialog is open.
     Pending,

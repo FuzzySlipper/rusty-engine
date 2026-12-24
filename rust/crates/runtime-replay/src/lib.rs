@@ -128,6 +128,12 @@ pub fn is_held() -> bool {
     HELD.with_borrow(Option::is_some)
 }
 
+/// Whether this is a replay, which reaches nothing outside the game: no
+/// network, no dialog, no tool. What those answered is on the tape.
+pub fn replays() -> bool {
+    with(|session| matches!(session.side, Side::Replay(_))).unwrap_or(false)
+}
+
 /// Whether doors answer from the tape: a replay that still follows it.
 pub fn answers() -> bool {
     with(|session| matches!(&session.side, Side::Replay(replay) if !replay.live)).unwrap_or(false)
@@ -284,6 +290,9 @@ pub fn arrivals<T>(
 /// replay gets the recorded one.
 pub fn value<T: Serialize + DeserializeOwned>(door: &'static str, live: T) -> T {
     let recorded = with(|session| {
+        if session.aside {
+            return None;
+        }
         match session.ask(door) {
             Say::Live(true) => {
                 let written = serde_json::to_value(&live).unwrap_or_default();

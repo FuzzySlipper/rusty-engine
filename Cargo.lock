@@ -11632,6 +11632,7 @@ dependencies = [
  "ashpd",
  "pollster",
  "rfd",
+ "serde",
  "tempfile",
 ]
 
@@ -11639,6 +11640,7 @@ dependencies = [
 name = "svc-http"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "tempfile",
  "ureq",
 ]
@@ -11694,6 +11696,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "iroh",
+ "serde",
  "serde_json",
  "tokio",
 ]

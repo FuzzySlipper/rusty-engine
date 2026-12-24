@@ -24,14 +24,41 @@ use crate::composition::borrowed_utf8;
 use crate::operation_diagnostics::{serve, BorrowedResult};
 use crate::CsharpEngineServicesError;
 
+/// A replay opens no dialog and runs no tool: the tape has what they answered.
 struct Folder {
-    choice: FolderChoice,
+    choice: Option<FolderChoice>,
     snapshot: FolderChoiceState,
 }
 
 struct Run {
-    run: ToolRun,
+    run: Option<ToolRun>,
     snapshot: ToolRunSnapshot,
+}
+
+impl Folder {
+    fn look(&mut self) {
+        let live = self.choice.as_ref().map(FolderChoice::snapshot);
+        let live = live.unwrap_or_else(|| self.snapshot.clone());
+        self.snapshot = runtime_replay::value("folder", live);
+    }
+}
+
+impl Run {
+    fn look(&mut self) {
+        if let Some(run) = &self.run {
+            self.snapshot = run.snapshot();
+        }
+        if runtime_replay::is_held() {
+            let now = &self.snapshot;
+            let live = (now.state, now.output.to_string(), now.lines);
+            let (state, output, lines) = runtime_replay::value("tool", live);
+            self.snapshot = ToolRunSnapshot {
+                state,
+                output: output.into(),
+                lines,
+            };
+        }
+    }
 }
 
 #[derive(Default)]
@@ -70,12 +97,12 @@ impl RuntimeHostBridge {
     pub(crate) fn begin_call(&mut self) {
         for folder in self.folders.values_mut() {
             if folder.snapshot == FolderChoiceState::Pending {
-                folder.snapshot = folder.choice.snapshot();
+                folder.look();
             }
         }
         for run in self.runs.values_mut() {
             if run.snapshot.state == ToolRunState::Running {
-                run.snapshot = run.run.snapshot();
+                run.look();
             }
         }
     }
@@ -89,10 +116,14 @@ impl RuntimeHostBridge {
         &mut self,
         request: &NativeFolderChoiceRequest,
     ) -> Result<NativeFolderChoiceHandle, CsharpEngineServicesError> {
-        let choice = FolderChoice::start(utf8(request.title, "folder choice title")?);
-        let snapshot = choice.snapshot();
+        let title = utf8(request.title, "folder choice title")?;
+        let mut folder = Folder {
+            choice: (!runtime_replay::replays()).then(|| FolderChoice::start(title)),
+            snapshot: FolderChoiceState::Pending,
+        };
+        folder.look();
         let value = self.handle();
-        self.folders.insert(value, Folder { choice, snapshot });
+        self.folders.insert(value, folder);
         Ok(NativeFolderChoiceHandle { value })
     }
 
@@ -181,11 +212,20 @@ impl RuntimeHostBridge {
         // Under `rusty dev` the directory a tool installs into may not exist
         // until the first install; a failure here shows as the run failing
         // to start.
-        let _ = std::fs::create_dir_all(&working_directory);
-        let run = ToolRun::start(executable, &arguments, &working_directory);
-        let snapshot = run.snapshot();
+        let mut run = Run {
+            run: (!runtime_replay::replays()).then(|| {
+                let _ = std::fs::create_dir_all(&working_directory);
+                ToolRun::start(executable, &arguments, &working_directory)
+            }),
+            snapshot: ToolRunSnapshot {
+                state: ToolRunState::Running,
+                output: Arc::default(),
+                lines: 0,
+            },
+        };
+        run.look();
         let value = self.handle();
-        self.runs.insert(value, Run { run, snapshot });
+        self.runs.insert(value, run);
         Ok(NativeToolRunHandle { value })
     }
 
@@ -451,7 +491,9 @@ unsafe extern "C" fn cancel_tool_run(
             .runs
             .get(&handle.value)
             .ok_or_else(unknown_tool_run)?;
-        run.run.cancel();
+        if let Some(run) = &run.run {
+            run.cancel();
+        }
         Ok::<_, CsharpEngineServicesError>(())
     })
 }

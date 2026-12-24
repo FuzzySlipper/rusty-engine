@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, ffi::c_void, path::PathBuf, sync::Arc, time::Du
 
 use csharp_engine_abi::*;
 use svc_http::{
-    Destination, Failure, Headers, HttpClient, Method, Payload, Transfer, TransferSnapshot,
-    TransferState,
+    Destination, Failure, Headers, HttpClient, Method, Payload, RequestError, Transfer,
+    TransferSnapshot, TransferState,
 };
 
 use crate::{
@@ -16,8 +16,41 @@ use crate::{
 };
 
 struct Entry {
-    transfer: Transfer,
+    /// None in a replay, which asks nobody: the tape has the answers.
+    transfer: Option<Transfer>,
     snapshot: TransferSnapshot,
+}
+
+impl Entry {
+    fn look(&mut self) {
+        if let Some(transfer) = &self.transfer {
+            self.snapshot = transfer.snapshot();
+        }
+        if !runtime_replay::is_held() {
+            return;
+        }
+        let now = &self.snapshot;
+        let (state, status, bytes, headers, body, diagnostic) = runtime_replay::value(
+            "http",
+            (
+                now.state,
+                now.status,
+                [now.received_bytes, now.expected_bytes],
+                now.headers.to_vec(),
+                now.body.to_vec(),
+                now.diagnostic.to_string(),
+            ),
+        );
+        self.snapshot = TransferSnapshot {
+            state,
+            status,
+            received_bytes: bytes[0],
+            expected_bytes: bytes[1],
+            headers: headers.into(),
+            body: body.into(),
+            diagnostic: diagnostic.into(),
+        };
+    }
 }
 
 pub(crate) struct RuntimeHttpBridge {
@@ -47,7 +80,7 @@ impl RuntimeHttpBridge {
     pub(crate) fn begin_call(&mut self) {
         for entry in self.transfers.values_mut() {
             if entry.snapshot.state == TransferState::Running {
-                entry.snapshot = entry.transfer.snapshot();
+                entry.look();
             }
         }
     }
@@ -69,18 +102,32 @@ impl RuntimeHttpBridge {
         destination: Destination,
     ) -> Result<NativeHttpTransferHandle, CsharpEngineServicesError> {
         let url = utf8(url, "url")?;
-        let transfer = self
-            .client()
-            .start(url, headers, destination)
-            .map_err(|cause| error(cause.0))?;
-        Ok(self.track(transfer))
+        self.track(|client| client.start(url, headers, destination))
     }
 
-    fn track(&mut self, transfer: Transfer) -> NativeHttpTransferHandle {
-        let snapshot = transfer.snapshot();
+    fn track(
+        &mut self,
+        start: impl FnOnce(&HttpClient) -> Result<Transfer, RequestError>,
+    ) -> Result<NativeHttpTransferHandle, CsharpEngineServicesError> {
+        let transfer = if runtime_replay::replays() {
+            None
+        } else {
+            Some(start(self.client()).map_err(|cause| error(cause.0))?)
+        };
+        let snapshot = TransferSnapshot {
+            state: TransferState::Running,
+            status: 0,
+            received_bytes: 0,
+            expected_bytes: 0,
+            headers: Arc::default(),
+            body: Arc::default(),
+            diagnostic: Arc::default(),
+        };
+        let mut entry = Entry { transfer, snapshot };
+        entry.look();
         let value = self.handle();
-        self.transfers.insert(value, Entry { transfer, snapshot });
-        NativeHttpTransferHandle { value }
+        self.transfers.insert(value, entry);
+        Ok(NativeHttpTransferHandle { value })
     }
 
     fn get(
@@ -118,11 +165,7 @@ impl RuntimeHttpBridge {
         };
         let deadline = (request.timeout_milliseconds != 0)
             .then(|| Duration::from_millis(request.timeout_milliseconds.into()));
-        let transfer = self
-            .client()
-            .send(url, headers, payload, deadline)
-            .map_err(|cause| error(cause.0))?;
-        Ok(self.track(transfer))
+        self.track(|client| client.send(url, headers, payload, deadline))
     }
 
     fn download(
@@ -236,8 +279,10 @@ impl RuntimeHttpBridge {
             .transfers
             .get_mut(&handle.value)
             .ok_or_else(|| error("unknown transfer"))?;
-        entry.transfer.cancel();
-        entry.snapshot = entry.transfer.snapshot();
+        if let Some(transfer) = &entry.transfer {
+            transfer.cancel();
+        }
+        entry.look();
         Ok(())
     }
 

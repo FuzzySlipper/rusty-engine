@@ -3,6 +3,9 @@ name    = "svc-host"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+serde.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # The folder picker through xdg-desktop-portal, whichever desktop draws it.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser"] }

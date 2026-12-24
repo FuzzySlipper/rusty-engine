@@ -81,7 +81,14 @@ input and the times are still the recorded ones.
   not on the tape.
 - Content edited after the recording is not on it either.
 
-Not on the tape: answers from the network, and from folders and tools the
-product asks the desktop for. A session that is recorded or replayed also
-lets a water field finish a batch it would otherwise cut short by the wall
-clock.
+A replay reaches nothing outside the game. It joins no
+[multiplayer session](multiplayer-sessions.md), sends no
+[request](http-downloads.md), opens no folder dialog and runs no tool: what
+those answered is on the tape. What they left on the disk is not, so a replay
+of a session that downloaded or installed something finds what is there now.
+
+A recording holds what was said, typed and saved, invitations included. Share
+it as you would share the saves.
+
+A session that is recorded or replayed lets a water field finish a batch it
+would otherwise cut short by the wall clock.

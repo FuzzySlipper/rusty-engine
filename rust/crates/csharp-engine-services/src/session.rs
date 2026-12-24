@@ -5,6 +5,7 @@
 use std::{collections::BTreeMap, ffi::c_void, path::PathBuf, sync::Arc};
 
 use csharp_engine_abi::*;
+use serde::{de::DeserializeOwned, Serialize};
 use svc_session::{
     ChatState, Drained, EndReason, Event, HostConfig, Identity, Invitation, JoinConfig,
     LeaveReason, PathKind, Relay, Role, Session, SessionRuntime, State,
@@ -17,9 +18,28 @@ use crate::{
 };
 
 struct Entry {
-    session: Session,
+    /// None in a replay, which joins nobody: the tape has what came.
+    session: Option<Session>,
     snapshot: Drained,
     events: Vec<Event>,
+}
+
+impl Entry {
+    fn drain(&mut self) {
+        let live = self.session.as_ref().map(Session::drain);
+        let live = live.unwrap_or_else(|| self.snapshot.clone());
+        self.snapshot = runtime_replay::value("session", live);
+        self.events.append(&mut self.snapshot.events);
+    }
+
+    /// What sending came to, which depends on who was there.
+    fn sent<T: Default + Serialize + DeserializeOwned>(
+        &self,
+        send: impl FnOnce(&Session) -> Result<T, String>,
+    ) -> Result<T, CsharpEngineServicesError> {
+        let live = self.session.as_ref().map_or(Ok(T::default()), send);
+        runtime_replay::value("session sent", live).map_err(error)
+    }
 }
 
 pub(crate) struct RuntimeSessionBridge {
@@ -50,9 +70,7 @@ impl RuntimeSessionBridge {
 
     pub(crate) fn begin_call(&mut self) {
         for entry in self.sessions.values_mut() {
-            let mut snapshot = entry.session.drain();
-            entry.events.append(&mut snapshot.events);
-            entry.snapshot = snapshot;
+            entry.drain();
         }
     }
 
@@ -78,18 +96,16 @@ impl RuntimeSessionBridge {
         }
     }
 
-    fn insert(&mut self, session: Session) -> NativeSessionHandle {
-        let snapshot = session.drain();
+    fn insert(&mut self, session: Option<Session>, role: Role) -> NativeSessionHandle {
+        let mut entry = Entry {
+            session,
+            events: Vec::new(),
+            snapshot: Drained::starting(role),
+        };
+        entry.drain();
         let value = self.next;
         self.next += 1;
-        self.sessions.insert(
-            value,
-            Entry {
-                session,
-                events: Vec::new(),
-                snapshot,
-            },
-        );
+        self.sessions.insert(value, entry);
         NativeSessionHandle { value }
     }
 
@@ -115,8 +131,11 @@ impl RuntimeSessionBridge {
         if config.relay_only && config.relay == Relay::None {
             return Err(error("a relay-only session needs a relay"));
         }
-        let session = Session::host(self.runtime()?, config);
-        Ok(self.insert(session))
+        let session = match runtime_replay::replays() {
+            true => None,
+            false => Some(Session::host(self.runtime()?, config)),
+        };
+        Ok(self.insert(session, Role::Host))
     }
 
     fn join(
@@ -132,8 +151,11 @@ impl RuntimeSessionBridge {
             invitation,
             relay_only: request.relay_only,
         };
-        let session = Session::join(self.runtime()?, config);
-        Ok(self.insert(session))
+        let session = match runtime_replay::replays() {
+            true => None,
+            false => Some(Session::join(self.runtime()?, config)),
+        };
+        Ok(self.insert(session, Role::Guest))
     }
 
     fn entry(
@@ -224,7 +246,9 @@ impl RuntimeSessionBridge {
         let events = std::mem::take(&mut entry.events);
         // Only now has the product the payloads; until then they stay charged
         // against the session's untaken limit.
-        entry.session.release(events.iter().map(payload_len).sum());
+        if let Some(session) = &entry.session {
+            session.release(events.iter().map(payload_len).sum());
+        }
         let values: Vec<NativeSessionEvent> = events.iter().map(native_event).collect();
         let result = NativeSessionEventResult {
             events: values.as_ptr(),
@@ -240,13 +264,13 @@ impl RuntimeSessionBridge {
         view: bool,
     ) -> Result<NativeSessionSendReceipt, CsharpEngineServicesError> {
         let payload = bytes(request.payload)?;
-        let session = &self.entry(request.session)?.session;
-        let receipt = if view {
-            session.send_view(request.member, payload)
-        } else {
-            session.send(request.member, payload)
-        }
-        .map_err(error)?;
+        let receipt = self.entry(request.session)?.sent(|session| {
+            if view {
+                session.send_view(request.member, payload)
+            } else {
+                session.send(request.member, payload)
+            }
+        })?;
         Ok(NativeSessionSendReceipt {
             sequence: receipt.sequence,
             recipients: receipt.recipients,
@@ -258,11 +282,8 @@ impl RuntimeSessionBridge {
         request: &NativeSessionBroadcastRequest,
     ) -> Result<NativeSessionSendReceipt, CsharpEngineServicesError> {
         let payload = bytes(request.payload)?;
-        let receipt = self
-            .entry(request.session)?
-            .session
-            .broadcast(payload)
-            .map_err(error)?;
+        let entry = self.entry(request.session)?;
+        let receipt = entry.sent(|session| session.broadcast(payload))?;
         Ok(NativeSessionSendReceipt {
             sequence: receipt.sequence,
             recipients: receipt.recipients,
@@ -275,11 +296,9 @@ impl RuntimeSessionBridge {
     ) -> Result<NativeSessionChatReceipt, CsharpEngineServicesError> {
         let text = utf8(request.text, "chat text")?;
         let entry = self.entry(request.session)?;
-        let local_id = entry.session.send_chat(text).map_err(error)?;
+        let local_id = entry.sent(|session| session.send_chat(text))?;
         // The line belongs in this call's transcript, sent or failed.
-        let mut snapshot = entry.session.drain();
-        entry.events.append(&mut snapshot.events);
-        entry.snapshot = snapshot;
+        entry.drain();
         Ok(NativeSessionChatReceipt { local_id })
     }
 
@@ -722,7 +741,9 @@ mod tests {
         // Several calls begin, none takes its events.
         let deadline = Instant::now() + Duration::from_secs(10);
         let untaken = |bridge: &mut RuntimeSessionBridge| {
-            bridge.sessions[&host.value].session.untaken_bytes()
+            (bridge.sessions[&host.value].session.as_ref())
+                .expect("a live session")
+                .untaken_bytes()
         };
         while untaken(&mut host_bridge) < 3000 && Instant::now() < deadline {
             host_bridge.begin_call();

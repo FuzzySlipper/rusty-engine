@@ -23,6 +23,7 @@ use iroh::{
     endpoint::{presets, Connection, QuicTransportConfig, SendStream},
     Endpoint, RelayMode, SecretKey,
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 pub use invitation::Invitation;
@@ -175,20 +176,20 @@ pub struct JoinConfig {
     pub relay_only: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Starting,
     Open,
     Ended,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     Host,
     Guest,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EndReason {
     /// This side left.
     Left,
@@ -204,7 +205,7 @@ pub enum EndReason {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeaveReason {
     Left,
     Lost,
@@ -212,14 +213,14 @@ pub enum LeaveReason {
     Flooded,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PathKind {
     None,
     Direct,
     Relay,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     Opened,
     Joined {
@@ -250,7 +251,7 @@ pub enum Event {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberView {
     pub member: u32,
     pub key: String,
@@ -262,14 +263,14 @@ pub struct MemberView {
     pub rtt: Duration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatState {
     Pending,
     Delivered,
     Failed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatLine {
     /// The host's transcript sequence; zero while pending or failed.
     pub sequence: u64,
@@ -280,6 +281,7 @@ pub struct ChatLine {
 }
 
 /// Everything observed since the previous drain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Drained {
     pub state: State,
     pub role: Role,
@@ -294,9 +296,28 @@ pub struct Drained {
     pub events: Vec<Event>,
 }
 
+impl Drained {
+    /// A session nothing is known of yet.
+    pub fn starting(role: Role) -> Self {
+        Self {
+            state: State::Starting,
+            role,
+            end_reason: None,
+            diagnostic: String::new(),
+            local_member: 0,
+            invitation: String::new(),
+            host_sequence: 0,
+            chat_revision: 0,
+            members: Vec::new(),
+            chat: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+}
+
 /// A send's outcome. `queued` is false when the recipient is not connected:
 /// nothing was sent and nothing will be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendReceipt {
     pub sequence: u64,
     pub recipients: u32,

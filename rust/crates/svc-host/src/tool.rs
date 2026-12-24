@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
+
 /// The recent output lines a run keeps: enough for a progress line and a
 /// failure's message, without growing for a tool that prints a lot.
 pub const OUTPUT_LINES: usize = 64;
@@ -24,7 +26,7 @@ const POLL: Duration = Duration::from_millis(50);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolRunState {
     Running,
     /// The tool ended by itself with this exit code (-1 when a signal ended

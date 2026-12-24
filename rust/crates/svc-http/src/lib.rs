@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
+
 use ureq::{
     config::{Config, RedirectAuthHeaders},
     http::Uri,
@@ -47,7 +49,7 @@ const CHUNK: usize = 256 * 1024;
 const POLL: Duration = Duration::from_millis(250);
 const PARTIAL_SUFFIX: &str = ".partial";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransferState {
     Running,
     Completed,
@@ -55,7 +57,7 @@ pub enum TransferState {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
     Connect,
     Interrupted,

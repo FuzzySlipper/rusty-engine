@@ -104,7 +104,7 @@ pub struct Smoke {
     /// The slots of the sleeping air.
     asleep: Vec<u32>,
     /// Joules in the solid of sleeping cells that hold any, by part.
-    resting: Arc<HashMap<u32, Vec<f64>>>,
+    resting: Arc<BTreeMap<u32, Vec<f64>>>,
     fires: BTreeMap<u64, Fire>,
     ducts: BTreeMap<u64, Duct>,
     feeds: Vec<Feed>,
@@ -525,7 +525,8 @@ impl Smoke {
             f64::from(pockets.pockets(node.cell)[usize::from(node.index)].voxels)
                 * self.edge.powi(3)
         };
-        let mut gives: HashMap<(u32, Option<u32>), f64> = HashMap::new();
+        // In order: what is added up must come to the same in every run.
+        let mut gives: BTreeMap<(u32, Option<u32>), f64> = BTreeMap::new();
         let mut renamed: HashMap<Node, (Node, u32)> = HashMap::new();
         if !first {
             let mut give = |from: Node, to: Option<Node>, share: f64| {

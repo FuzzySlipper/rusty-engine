@@ -25,7 +25,7 @@ Time is the simulation's admitted time, run on a worker of the fire's own, so it
 stops with the game. A call reads what the worker last finished. In the open, the
 same seed, world and calls burn the same way. In a voxel place they burn nearly so:
 the fire and the place's air run on two workers, and each reads what the other last
-finished.
+finished. A [replayed session](replay.md) burns exactly as the recorded one.
 
 ## What burns
 

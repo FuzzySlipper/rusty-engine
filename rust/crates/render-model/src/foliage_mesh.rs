@@ -442,21 +442,21 @@ fn simplified(
     // An open end holds its place by a wall along its edge, and its corners
     // move along that edge alone, so a tube is never pinched shut.
     let mut open = vec![false; points.len()];
-    for ((a, b), (uses, normal)) in &edges {
-        if *uses == 1 {
-            let along = sub(points[*b], points[*a]);
-            let wall = cross(along, *normal);
-            let length = dot(wall, wall).sqrt().max(1e-12);
-            let quadric = Quadric::plane(
-                wall.map(|value| value / length),
-                points[*a],
-                length * length,
-            );
-            quadrics[*a].add(&quadric);
-            quadrics[*b].add(&quadric);
-            open[*a] = true;
-            open[*b] = true;
-        }
+    // In order: what is added up must come to the same in every run.
+    let mut ends: Vec<_> = (edges.iter())
+        .filter(|(_, (uses, _))| *uses == 1)
+        .map(|(edge, (_, normal))| (*edge, *normal))
+        .collect();
+    ends.sort_unstable_by_key(|(edge, _)| *edge);
+    for ((a, b), normal) in ends {
+        let along = sub(points[b], points[a]);
+        let wall = cross(along, normal);
+        let length = dot(wall, wall).sqrt().max(1e-12);
+        let quadric = Quadric::plane(wall.map(|value| value / length), points[a], length * length);
+        quadrics[a].add(&quadric);
+        quadrics[b].add(&quadric);
+        open[a] = true;
+        open[b] = true;
     }
     let (low, high) = points
         .iter()
