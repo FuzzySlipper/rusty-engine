@@ -451,6 +451,10 @@ pub struct NativeDynamicsStepAndReadRequest {
     pub actions_len: usize,
     pub bodies: *const NativeDynamicsBodyHandle,
     pub bodies_len: usize,
+    /// What characters gave the bodies they touched, as for
+    /// `StepWithReactions`.
+    pub reactions: *const NativeDynamicsAnchorReaction,
+    pub reactions_len: usize,
 }
 
 /// One retained body and its current readout.

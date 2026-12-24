@@ -83,19 +83,33 @@ impl RuntimeDynamicsBridge {
         let reactions = unsafe {
             borrowed_slice(request.reactions, request.reactions_len, "anchor reactions")
         }?;
-        let solver = &self.active_world(request.world.value)?.solver;
         let mut actions = Self::step_actions(actions);
+        self.add_reactions(request.world.value, reactions, &mut actions)?;
+        self.execute_step(
+            request.world.value,
+            request.step_seconds,
+            request.steps,
+            &actions,
+        )
+    }
+
+    pub(super) fn add_reactions(
+        &self,
+        world: u64,
+        reactions: &[NativeDynamicsAnchorReaction],
+        actions: &mut Vec<DynamicsAction>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let solver = &self.active_world(world)?.solver;
         for reaction in reactions.iter().filter(|reaction| reaction.present) {
-            let body = reaction.anchor.body.value;
             // One that is awake falls asleep by how it moves, or a character
             // that stands on it would keep it up.
-            let id = DynamicsBodyId(body);
+            let id = DynamicsBodyId(reaction.anchor.body.value);
             let asleep = solver.body(id).is_some_and(|body| body.sleeping);
             let impulse = native_vec3_value(reaction.impulse);
             let lever = native_vec3_value(reaction.anchor.point)
                 - native_vec3_value(reaction.anchor.center_of_mass);
             actions.push(DynamicsAction {
-                body: DynamicsBodyId(body),
+                body: id,
                 force: [0.0; 3],
                 torque: [0.0; 3],
                 impulse: vec3_f64(impulse),
@@ -103,12 +117,7 @@ impl RuntimeDynamicsBridge {
                 wake: asleep,
             });
         }
-        self.execute_step(
-            request.world.value,
-            request.step_seconds,
-            request.steps,
-            &actions,
-        )
+        Ok(())
     }
 }
 

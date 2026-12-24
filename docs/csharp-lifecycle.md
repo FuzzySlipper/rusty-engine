@@ -1796,7 +1796,8 @@ has them all. Each touch says which body, where, how fast the body moved there
 The step moves no body. `BodyTouch.Reaction` is what the character would give
 it (enough to stop them coming together, by its `AuthoredMass` and at most
 `MaximumDynamicImpulse`, and its weight where it stands); pass it to
-`Dynamics.StepWithReactions` for the body to feel that, or another impulse in
+`Dynamics.StepWithReactions`, or as the `Reactions` of the next
+`Dynamics.StepAndRead`, for the body to feel that, or another impulse in
 its place, or leave it out. Step the world first and the character after it, so
 it meets the bodies where they are drawn. A body reference is not part of a saved
 state: `CaptureCharacterContinuation` leaves the support body out, and the first

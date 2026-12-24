@@ -599,7 +599,15 @@ impl RuntimeDynamicsBridge {
                 "dynamics step/read bodies",
             )
         }?;
-        let actions = Self::step_actions(actions);
+        let reactions = unsafe {
+            borrowed_slice(
+                request.reactions,
+                request.reactions_len,
+                "dynamics step/read reactions",
+            )
+        }?;
+        let mut actions = Self::step_actions(actions);
+        self.add_reactions(request.world.value, reactions, &mut actions)?;
         for body in bodies {
             self.world_body(request.world.value, body.value, "CSHARP_DYNAMICS_BODY")?;
         }
@@ -2873,6 +2881,21 @@ mod tests {
         bridge.step_with_reactions(&request).unwrap();
         let again = bridge.read(NativeDynamicsReadRequest { body }).unwrap();
         assert!((again.linear_velocity.x - 3.0).abs() < 1e-5);
+        let read = bridge
+            .step_and_read(&NativeDynamicsStepAndReadRequest {
+                world,
+                step_seconds: ONE_SIXTIETH_SECOND,
+                steps: 1,
+                actions: std::ptr::null(),
+                actions_len: 0,
+                bodies: &body,
+                bodies_len: 1,
+                reactions: &reaction,
+                reactions_len: 1,
+            })
+            .unwrap();
+        let read = borrowed_copy(read.bodies, read.bodies_len);
+        assert!((read[0].readout.linear_velocity.x - 4.0).abs() < 1e-5);
         bridge.destroy_body(body).unwrap();
         assert!(bridge.step_with_reactions(&request).is_err());
     }
@@ -3562,6 +3585,8 @@ mod tests {
                     actions_len: actions.len(),
                     bodies: bodies.as_ptr(),
                     bodies_len: bodies.len(),
+                    reactions: std::ptr::null(),
+                    reactions_len: 0,
                 })
                 .unwrap();
             (
