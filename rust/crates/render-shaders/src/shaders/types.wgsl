@@ -114,7 +114,8 @@ struct Frame {
     // x: how frozen the puddles are (`lighting.wgsl` `wet_under`; 0 water to
     // 1 ice). The view's screen-space reflection (`rusty::scene_reflection`,
     // water and SCREEN_REFLECTION materials): y its march's steps (0: off),
-    // z how far it reaches, metres.
+    // z how far it reaches, metres; w: 1 where the view's surfaces take the
+    // sun by its cascades, which are then drawn (`lighting.wgsl` `sun_at_hit`).
     water: vec4<f32>,
     // A backdrop pass (render-wgpu `frame.rs` `encode_backdrop`) draws in
     // backdrop units: a backdrop point p stands at xyz + p * w in the world

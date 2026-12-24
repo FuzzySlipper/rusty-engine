@@ -234,12 +234,23 @@ fn shadow_filter_3(lookup: ShadowLookup) -> f32 {
 // Fraction of a light reaching `position` through shadow layer `layer`: a
 // 3×3 PCF, or 5×5 for a soft light. Outside the layer's view is lit.
 fn shadow_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let offset = select(SHADOW_NORMAL_OFFSET, SOFT_NORMAL_OFFSET, shadow_views[layer].params.x > 0.5);
-    var lookup = shadow_lookup(layer, position, normal, offset);
+    let lookup = layer_lookup(layer, position, normal);
     if !lookup.valid {
         return 1.0;
     }
+    return layer_lit(lookup);
+}
+
+// Where `position` looks `layer` up for its light.
+fn layer_lookup(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> ShadowLookup {
+    let offset = select(SHADOW_NORMAL_OFFSET, SOFT_NORMAL_OFFSET, shadow_views[layer].params.x > 0.5);
+    var lookup = shadow_lookup(layer, position, normal, offset);
     lookup.depth = lookup.nearer;
+    return lookup;
+}
+
+// The share of the light a valid `layer_lookup` finds.
+fn layer_lit(lookup: ShadowLookup) -> f32 {
     if lookup.soft {
         return shadow_filter(lookup, 2, 1.0);
     }
@@ -325,18 +336,23 @@ fn cascade_visibility(
                 }
                 visibility = mix(visibility, next, (depth - blend) / (end - blend));
             }
-            // Ground farther toward the light than the cascades' casters.
-            if horizon.y > 0u && visibility > 0.0 {
-                let lookup = horizon_lookup(horizon.x + HORIZON_MAPS, position);
-                if lookup.valid {
-                    visibility = min(visibility, shadow_filter_3(lookup));
-                }
-            }
-            return visibility;
+            return under_ground_shadow(visibility, horizon, position);
         }
         start = end;
     }
     return horizon_visibility(horizon.x, horizon.y, position);
+}
+
+// `visibility` through a cascade, less what ground farther toward the light
+// than the cascades' casters hides. `horizon` is as in `cascade_visibility`.
+fn under_ground_shadow(visibility: f32, horizon: vec2<u32>, position: vec3<f32>) -> f32 {
+    if horizon.y > 0u && visibility > 0.0 {
+        let lookup = horizon_lookup(horizon.x + HORIZON_MAPS, position);
+        if lookup.valid {
+            return min(visibility, shadow_filter_3(lookup));
+        }
+    }
+    return visibility;
 }
 
 // Fraction of an ambient light's sky reaching `position` through its sky
@@ -869,10 +885,30 @@ fn lamp_irradiance(light: Light, position: vec3<f32>, normal: vec3<f32>) -> vec3
     return light.color_kind.rgb * attenuation * max(dot(normal, direction), 0.0);
 }
 
+// How much of the casting directional `light` reaches what a ray met. By the
+// first of its cascades that holds the place, as the view has it: a ray toward
+// a low sun goes through all that stands between, leaf by leaf. A mirror shows
+// places beside the view and behind it too, so no depth tells which one.
+fn sun_at_hit(light: Light, position: vec3<f32>, normal: vec3<f32>, start: vec3<f32>, direction: vec3<f32>) -> f32 {
+    let shadow = u32(light.extra.w);
+    if frame.water.w > 0.0 && shadow > 0u && shadow != RAY_SUN {
+        let first = shadow - 1u;
+        let count = select(CASCADES, u32(light.extra.x) - 1u, light.extra.x > 1.5);
+        for (var index = 0u; index < count; index++) {
+            let lookup = layer_lookup(first + index, position, normal);
+            if lookup.valid {
+                let ground = vec2<u32>(shadow_views[first + count - 1u].params.zw);
+                return under_ground_shadow(layer_lit(lookup), ground, position);
+            }
+        }
+    }
+    return select(0.0, 1.0, ray_clear(start, direction, RAY_FAR));
+}
+
 // The light the surface a ray met sends back along it, toward `view`: its
 // own, and what the pass's lights, the probes and the sky give it. It may
-// stand anywhere, outside the view too, where the cascades and the clusters
-// say nothing: every light is looked at, and rays tell which reach it. Its
+// stand anywhere, outside the view too, where the clusters say nothing: every
+// light is looked at, and cascades or rays tell which reach it. Its
 // shine is of the sky and the probes alone, and on the sea of the sun.
 fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
     let position = hit.position;
@@ -907,8 +943,15 @@ fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
         } else if kind == 2u {
             let direction = -normalize(light.direction_decay.xyz);
             let facing = max(dot(normal, direction), 0.0);
-            if facing > 0.0 && (light.extra.w <= 0.0 || ray_clear(start, direction, RAY_FAR)) {
-                let given = color * facing * cloud_light(world_equivalent(position), direction);
+            var reaching = 0.0;
+            if facing > 0.0 {
+                reaching = 1.0;
+                if light.extra.w > 0.0 {
+                    reaching = sun_at_hit(light, position, normal, start, direction);
+                }
+            }
+            if reaching > 0.0 {
+                let given = color * facing * reaching * cloud_light(world_equivalent(position), direction);
                 irradiance += given;
                 if hit.sea {
                     glitter += given * brdf_ggx(direction, view, normal, hit.material.roughness, straight_reflectance(hit.material));

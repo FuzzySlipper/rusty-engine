@@ -178,7 +178,9 @@ fn rays_reflect_what_the_view_does_not_show() {
     }
     the_sea_keeps_a_tower_that_leaves_the_frame(&gpu, traced);
     a_part_that_fades_takes_its_reflection_with_it(&gpu, traced);
-    a_mirror_shows_what_is_lit_as_it_is_lit(&gpu, traced);
+    for direct_light in [true, false] {
+        a_mirror_shows_what_is_lit_as_it_is_lit(&gpu, traced, direct_light);
+    }
     for screen_reflections in [
         ScreenReflectionsQuality::High,
         ScreenReflectionsQuality::Off,
@@ -429,11 +431,15 @@ fn lit_scene() -> Vec<RenderDiff> {
 }
 
 /// The lit scene in a mirror at the eye's feet, and seen from under it, the
-/// mirror gone.
-fn a_mirror_shows_what_is_lit_as_it_is_lit(gpu: &Gpu, settings: RendererSettingsDescriptor) {
+/// mirror gone. By rays, and by the sun's cascades where the view has them.
+fn a_mirror_shows_what_is_lit_as_it_is_lit(
+    gpu: &Gpu,
+    settings: RendererSettingsDescriptor,
+    direct_light: bool,
+) {
     let settings = RendererSettingsDescriptor {
         shadows: true,
-        ray_traced_direct_light: true,
+        ray_traced_direct_light: direct_light,
         // Rays alone, for every pixel of the mirror.
         screen_reflections: ScreenReflectionsQuality::Off,
         ..settings
@@ -498,7 +504,7 @@ fn a_mirror_shows_what_is_lit_as_it_is_lit(gpu: &Gpu, settings: RendererSettings
     assert!(whole / off.len() as f32 > 0.1, "something is lit: {whole}");
     assert!(
         apart < 0.03,
-        "the mirror's picture is {apart} from the scene's"
+        "the mirror's picture is {apart} from the scene's (direct light by rays: {direct_light})"
     );
 }
 

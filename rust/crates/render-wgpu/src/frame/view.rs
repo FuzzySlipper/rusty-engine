@@ -1343,6 +1343,10 @@ impl Renderer {
             let none = NO_GROUND_FOG.to_ne_bytes();
             bytes[4 * (frame_float::WEATHER_MAP + 1)..][..4].copy_from_slice(&none);
         }
+        // Direct light by rays leaves cascades undrawn (`shadow_readers.rs`).
+        if plan.world && !plan.rays.direct && !plan.hdr_format.reference {
+            bytes[4 * (frame_float::WATER + 3)..][..4].copy_from_slice(&1.0f32.to_ne_bytes());
+        }
         let phase = (self.temporal.frame())
             .filter(|_| view.jitter.is_some())
             .and_then(|frame| frame.phase);

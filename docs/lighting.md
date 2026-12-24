@@ -287,12 +287,13 @@ the screen. What a pixel reflects comes from the first of these that has it:
 2. a ray, where the march finds nothing or is unsure;
 3. the probes and the sky, where the ray meets nothing.
 
-- **What a ray meets** shows its own colour, texture and glow, lit where it
-  is by every light of the view: the sun and the four strongest lamps that
-  cast shadows take a shadow ray each, and the other lamps are dimmed by the
-  share of those four that got through. Ambient light, probes and the sky
-  light it as they light the world, but nothing it reflects is itself lit by
-  reflections.
+- **What a ray meets** shows its own colour, texture and glow, lit where it is
+  by every light of the view. The sun's shadow on it is the one the view shows,
+  from its cascades; a ray tells where none of them reaches, and everywhere with
+  ray-traced sun shadows or direct light. The four strongest lamps that cast
+  shadows take a shadow ray each, and the other lamps are dimmed by the share of
+  those four that got through. Ambient light, probes and the sky light it as
+  they light the world, but nothing it reflects is itself lit by reflections.
 - **It is sharp** and without noise, as the march is: the roughness weights
   it and does not blur it.
 - **The sea** is met as
@@ -314,17 +315,17 @@ the screen. What a pixel reflects comes from the first of these that has it:
   too bright and too strong for the tone mapping to show of any light, such as
   pure blue under ACES, is mirrored as the nearest it does show. The sky a
   surface mirrors is not fogged. Without fog it costs nothing.
-- **What it costs:** a ray for each pixel that reflects something the view
-  does not show, up to five shadow rays where it hits, and a look at every
-  light row there. For water, glass and glossy materials `gpu.passes` has it in
-  `world`. The sea sends its rays after it is drawn, in `ocean-mirror`: its
-  waves hide one another and its far triangles are slivers, so its surface
-  shades each pixel several times over, and a ray costs more than the rest of
-  that. This way every second pixel sends one, also under multisampling, and
-  the others take what the pixels beside them met, most from the one that
-  mirrors the most nearly the same way. It holds 8 bytes a sample and 4 a pixel
-  for that. Where nothing reflects, rays cost only the ray scene, and with the
-  setting off nothing at all.
+- **What it costs:** a ray for each pixel that reflects something the view does
+  not show, up to four shadow rays where it hits, or five without the sun's
+  cascades, and a look at every light row there. For water, glass and glossy
+  materials `gpu.passes` has it in `world`. The sea sends its rays after it is
+  drawn, in `ocean-mirror`: its waves hide one another and its far triangles are
+  slivers, so its surface shades each pixel several times over, and a ray costs
+  more than the rest of that. This way every second pixel sends one, also under
+  multisampling, and the others take what the pixels beside them met, most from
+  the one that mirrors the most nearly the same way. It holds 8 bytes a sample
+  and 4 a pixel for that. Where nothing reflects, rays cost only the ray scene,
+  and with the setting off nothing at all.
 
 The rays meet the same scene as the sun's, and it is refused as they are.
 Refused, or until the ray scene is ready, the march and the probes reflect
@@ -653,7 +654,7 @@ pond, cave and lamp views, but for direct light:
 | The ray scene | 34–39 ms for its first build, then 0.5–0.8 ms a frame |
 | [Ray-traced shadows](#ray-traced-sun-shadows) | Moving frames 0.5–3.3 ms shorter than the cascades', still frames 3.5–7 ms longer, 1–4 ms more CPU to draw |
 | [Ray-traced direct light](#ray-traced-direct-light) | At 1920×1080 on a Radeon 8060S, 2.5 ms for glowing panels alone, 5.9 ms in a cave with torches and 7.4 ms in a market of 77 lamps, whose world pass falls from 4.0 to 1.2 ms and whose 512 MiB of shadow maps go. Moving frames there take 9.5 ms against 6.1, still ones 8.8 against 4.0, as maps that have not moved cost nothing. With global illumination and Ray Reconstruction on an RTX 4090, a moving view of the market takes 6.0 ms against 6.3 with maps, a still one 5.7 against 5.5. In the [coastline](../fixtures/csharp-coastline/README.md) at 2560×1440 on an RTX 3080 its pass takes 7–22 ms, most in the woods |
-| [Ray-traced reflections](#ray-traced-reflections) | At 1920×1080 on a Radeon 8060S, 0.8 ms in the world pass for a pond that fills the view, with 4× multisampling too, and 3.3 ms for wet paving under a market's 77 lamps, besides 0.1 ms for the ray scene. The [coastline](../fixtures/csharp-coastline/README.md)'s sea is dearer: where it fills much of the view at 2560×1440, 2.4–5.4 ms on an RTX 3080, of which 0.3–0.6 ms are the mist before what it mirrors, and 6.4–13.5 ms on a Radeon 8060S |
+| [Ray-traced reflections](#ray-traced-reflections) | At 1920×1080 on a Radeon 8060S, 0.8 ms in the world pass for a pond that fills the view, with 4× multisampling too, and 3.3 ms for wet paving under a market's 77 lamps, besides 0.1 ms for the ray scene. The [coastline](../fixtures/csharp-coastline/README.md)'s sea is dearer: where it fills much of the view at 2560×1440, 2.1–3.8 ms on an RTX 3080, of which 0.3–0.6 ms are the mist before what it mirrors, and 5.1–10.2 ms on a Radeon 8060S. With the sun by rays, not cascades, up to 1.6 and 3.4 ms more |
 | [Ray-traced occlusion](#contact-darkening-ray-traced-ambient-occlusion) | 0.7–2.2 ms, against 0.1 ms screen-space and 0.2–0.3 ms distance field |
 | Ray Reconstruction | 4 ms at 1080p quality, 6.8 ms at 1440p quality, 7.7 ms at 1080p DLAA, 13.5 ms at 1440p DLAA |
 | [Global illumination](#indirect-light-ray-traced-global-illumination) | 9–15 ms over a TAAU frame at DLSS quality, most among foliage: Ray Reconstruction 6.8 ms, paths 2.4–7.5 ms, world cache 0.6–0.9 ms |
