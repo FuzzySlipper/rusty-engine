@@ -240,6 +240,72 @@ fn a_part_floats_wherever_it_is_placed() {
     }
 }
 
+/// A hull with sloping sides, and a deck on two lying cylinders, hold as much
+/// water at any tilt as a fine sampling finds, with its middle where that does.
+#[test]
+fn a_tilted_hull_and_a_body_of_several_shapes_match_a_fine_sampling() {
+    let half = |y: f64| [0.9 + y, 0.35 + 0.625 * y];
+    let corners: Vec<[f64; 3]> = (0..8)
+        .map(|corner| {
+            let y = if corner < 4 { 0.0 } else { 0.4 };
+            let [x, z] = half(y);
+            let side = |bit: i32| if corner >> bit & 1 == 0 { -1.0 } else { 1.0 };
+            [side(0) * x, y, side(1) * z]
+        })
+        .collect();
+    let punt = DynamicsShape::Convex(Arc::new(DynamicsConvex::of(&corners).unwrap()));
+    let float = |z: f64| DynamicsPart {
+        rotation: Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2).to_array(),
+        ..part(
+            DynamicsShape::CylinderY {
+                half_height: 1.0,
+                radius: 0.25,
+            },
+            [0.0, 0.0, z],
+        )
+    };
+    let deck = part(cuboid([0.9, 0.05, 0.8]), [0.0, 0.3, 0.0]);
+    let catamaran = compound(vec![deck, float(-0.6), float(0.6)]);
+    let in_punt = |p: Vector| {
+        let [x, z] = half(p.y);
+        (0.0..=0.4).contains(&p.y) && p.x.abs() <= x && p.z.abs() <= z
+    };
+    let in_catamaran = |p: Vector| {
+        let float = |z: f64| p.x.abs() <= 1.0 && p.y.hypot(p.z - z) <= 0.25;
+        let deck = p.x.abs() <= 0.9 && (p.y - 0.3).abs() <= 0.05 && p.z.abs() <= 0.8;
+        deck || float(-0.6) || float(0.6)
+    };
+    let inside: [&dyn Fn(Vector) -> bool; 2] = [&in_punt, &in_catamaran];
+    const ACROSS: i32 = 130;
+    const REACH: f64 = 1.5;
+    let cell = 2.0 * REACH / f64::from(ACROSS);
+    for (shape, inside) in [punt, catamaran].iter().zip(inside) {
+        for (tilt, level) in [(0.1, 0.12), (0.3, 0.0), (0.7, 0.25), (1.4, -0.2)] {
+            let turn = Rotation::from_rotation_x(0.6 * tilt) * Rotation::from_rotation_z(tilt);
+            let (mut count, mut sum) = (0.0, Vector::ZERO);
+            let at = |i: i32| (f64::from(i) + 0.5) * cell - REACH;
+            // Layers from the surface down.
+            let below = |j: i32| level - (f64::from(j) + 0.5) * cell;
+            for n in 0..ACROSS.pow(3) {
+                let (i, j, k) = (n % ACROSS, n / ACROSS % ACROSS, n / ACROSS / ACROSS);
+                let p = Vector::new(at(i), below(j), at(k));
+                if inside(turn.inverse() * p) {
+                    count += 1.0;
+                    sum += p;
+                }
+            }
+            let water = submerged(shape, Vector::ZERO, turn, level);
+            let volume = count * cell.powi(3);
+            let apart = (water.centroid - sum / count).length();
+            assert!(
+                (water.volume - volume).abs() < 0.02 * volume && apart < 0.01,
+                "tilt {tilt}, surface {level}: {water:?} against {volume} at {}",
+                sum / count
+            );
+        }
+    }
+}
+
 fn rotation([x, y, z, w]: [f64; 4]) -> Rotation {
     Rotation::from_xyzw(x, y, z, w)
 }

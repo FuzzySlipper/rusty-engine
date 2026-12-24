@@ -223,9 +223,10 @@ density give, whatever the drag, and with no drag it bobs on as it began.
   not displace it.
 - A floating body stays awake while in the water.
 
-`fixtures/csharp-floating-bodies` floats a raft, a ball and a lying capsule at
-their Archimedes drafts, tips the raft under a load, and holds a raft in a
-river current on a tether.
+`fixtures/csharp-floating-bodies` floats a raft, a ball, a lying capsule, a punt
+(one convex hull) and a catamaran (a body of several shapes) at their Archimedes
+drafts, tips the raft under a load, and holds a raft in a river current on a
+tether.
 
 ### On waves
 

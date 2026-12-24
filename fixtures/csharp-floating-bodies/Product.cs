@@ -8,13 +8,14 @@ using Rusty.Engine.Debugging;
 namespace CsharpFloatingBodies;
 
 /// <summary>
-/// Bodies floating in Dynamics water: a raft, a ball and a capsule in a still lake, settling at the
-/// drafts Archimedes gives; the raft tips under an offset load and rights itself; a second raft in a
-/// river is carried downstream until its tether holds it.
+/// Bodies floating in Dynamics water: a raft, a ball, a capsule, a punt (one convex hull) and a
+/// catamaran (a deck on two lying cylinders) in a still lake, settling at the drafts Archimedes
+/// gives; the raft tips under an offset load and rights itself; a second raft in a river is carried
+/// downstream until its tether holds it.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
-    private const ulong RaftId = 1, BallId = 2, CapsuleId = 3, RiverRaftId = 4, TetherLineId = 5, LoadId = 6, LakeId = 7, RiverId = 8, SunId = 9, SkyId = 10;
+    private const ulong RaftId = 1, BallId = 2, CapsuleId = 3, RiverRaftId = 4, TetherLineId = 5, LoadId = 6, LakeId = 7, RiverId = 8, SunId = 9, SkyId = 10, PuntId = 11, DeckId = 12, PortId = 13, StarboardId = 14;
     private const ulong TetherId = 1;
     private const float Surface = 0, Gravity = 9.81f;
     private static readonly Vector2 LakeMin = new(-20, -15), LakeMax = new(20, 15), RiverMin = new(20, -6), RiverMax = new(70, 6);
@@ -22,6 +23,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private static readonly Vector3 RaftHalf = new(1, .15f, .75f);
     private const float RaftMass = 180, BallRadius = .3f, BallMass = 40, CapsuleHalfHeight = .5f, CapsuleRadius = .2f, CapsuleMass = 60;
     private const float Load = 60, LoadArm = .8f;
+    /// <summary>The punt's sides slope out from its floor to its rim, <see cref="PuntHeight"/> above.</summary>
+    private static readonly Vector2 PuntFloor = new(.9f, .35f), PuntRim = new(1.3f, .6f);
+    private const float PuntHeight = .4f, PuntMass = 250;
+    private const int FloatSides = 20;
+    private const float FloatRadius = .25f, FloatHalfLength = 1, FloatsApart = 1.2f, CatamaranMass = 200;
+    private static readonly Vector3 DeckAt = new(0, .3f, 0), DeckHalf = new(.9f, .05f, .8f);
+    private static readonly Vector3 PuntStart = new(-4, .3f, -4), CatamaranStart = new(4, .5f, -5);
     private static readonly Vector3 RaftStart = new(0, .5f, 0), BallStart = new(-5, .5f, 3), CapsuleStart = new(5, .5f, 3), RiverRaftStart = new(24, .5f, 0);
     private static readonly Vector3 TetherAnchor = new(22, .5f, 0);
     private const float TetherLength = 6;
@@ -36,11 +44,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private readonly IEngineContext engine;
     private readonly DynamicsWorld world;
-    private readonly DynamicsBody raft, ball, capsule, riverRaft;
+    private readonly DynamicsBody raft, ball, capsule, riverRaft, punt, catamaran;
     private readonly DynamicsWaterPlane[] water;
-    private readonly Appearance raftLook, ballLook, capsuleLook, lineLook, loadLook, lakeLook, riverLook;
-    private readonly MeshResource lakeMesh, riverMesh;
-    private readonly Material waterMaterial;
+    private readonly Appearance raftLook, ballLook, capsuleLook, lineLook, loadLook, lakeLook, riverLook, puntLook, floatLook;
+    private readonly MeshResource lakeMesh, riverMesh, puntMesh, floatMesh;
+    private readonly Material waterMaterial, wood;
     private readonly RenderResource foam, ripples;
     private readonly Light sun, sky;
     private readonly Camera camera;
@@ -56,9 +64,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         riverRaft = engine.Dynamics.CreateBody(new(world, new DynamicsBodyConfig(new(RiverRaftStart, Quaternion.Identity, Vector3.One), RaftHalf, RaftMass, default, default, 1)));
         ball = engine.Dynamics.CreateSphereBodyWithProperties(new(world, new(new(BallStart, Quaternion.Identity, Vector3.One), BallRadius, Properties(BallMass))));
         capsule = engine.Dynamics.CreateCapsuleBody(new(world, new(new(CapsuleStart, Quaternion.Identity, Vector3.One), CapsuleHalfHeight, CapsuleRadius, Properties(CapsuleMass) with { AngularVelocity = CapsuleTip })));
+        punt = engine.Dynamics.CreateBody(world, new(PuntStart, Quaternion.Identity, Vector3.One), new BodyShape().Convex(PuntCorners()), Properties(PuntMass));
+        catamaran = engine.Dynamics.CreateBody(world, new(CatamaranStart, Quaternion.Identity, Vector3.One), new BodyShape()
+            .Box(DeckAt, DeckHalf)
+            .Cylinder(FloatEnd(-1, -1), FloatEnd(1, -1), FloatRadius)
+            .Cylinder(FloatEnd(-1, 1), FloatEnd(1, 1), FloatRadius), Properties(CatamaranMass));
         // The river first: a body takes the first plane that holds it.
         water = [DynamicsWaterPlane.Still(RiverMin, RiverMax, Surface).Flowing(RiverCurrent), DynamicsWaterPlane.Still(LakeMin, LakeMax, Surface)];
-        engine.Dynamics.SetWater(new DynamicsWaterRequest(world, water, new[] { raft, ball, capsule, riverRaft }));
+        engine.Dynamics.SetWater(new DynamicsWaterRequest(world, water, new[] { raft, ball, capsule, riverRaft, punt, catamaran }));
         engine.Dynamics.SetFixedTether(new(world, riverRaft, new Vector3(-RaftHalf.X, 0, 0), TetherAnchor, new DynamicsTetherConfig(TetherId, TetherLength, TetherLength, 0, false)));
 
         Color white = new(1, 1, 1, 1);
@@ -70,6 +83,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             NormalScale = .6f,
             Water = new(new(.2f, .45f, .4f, 1), new(.03f, .1f, .12f, 1), 2, .3f, .55f, new(.03f, .02f), new(.05f, .03f), new(-.02f, .04f), 3, foam, ripples),
         });
+        wood = engine.Graphics.CreateMaterial(new MaterialRequest(RaftColor, default(RenderResourceReference), .8f, white, Vector3.Zero, 0, false, MaterialAlphaMode.Opaque, 0));
+        puntMesh = engine.Graphics.CreateMeshResource(Block(PuntCorners()));
+        puntLook = engine.Graphics.CreateMeshAppearance(puntMesh);
+        floatMesh = engine.Graphics.CreateMeshResource(Block(FloatCorners()));
+        floatLook = engine.Graphics.CreateMeshAppearance(floatMesh);
         lakeMesh = engine.Graphics.CreateMeshResource(Slab(LakeMin, LakeMax));
         riverMesh = engine.Graphics.CreateMeshResource(Slab(RiverMin, RiverMax));
         lakeLook = engine.Graphics.CreateMeshAppearance(lakeMesh);
@@ -96,6 +114,43 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Vector2[] uvs = [new(min.X, min.Y), new(max.X, min.Y), new(max.X, max.Y), new(min.X, max.Y)];
         return new(positions, normals, uvs, new uint[] { 0, 2, 1, 0, 3, 2 }, new MeshGroup[] { new(0, 0, 6) }, new MeshMaterialBinding[] { new(0, waterMaterial) });
     }
+
+    /// <summary>The floor's four corners, then the rim's, each round the same way.</summary>
+    private static Vector3[] PuntCorners() => [.. Corners(PuntFloor, 0), .. Corners(PuntRim, PuntHeight)];
+
+    private static Vector3[] Corners(Vector2 half, float y) => [new(-half.X, y, -half.Y), new(half.X, y, -half.Y), new(half.X, y, half.Y), new(-half.X, y, half.Y)];
+
+    /// <summary>An end of one of the catamaran's floats: <paramref name="end"/> along it, <paramref name="side"/> of the deck.</summary>
+    private static Vector3 FloatEnd(int end, int side) => new(end * FloatHalfLength, 0, side * FloatsApart / 2);
+
+    /// <summary>A block without dents, drawn with flat faces: its floor's corners and as many of its top's, both in order round it.</summary>
+    private MeshResourceCreateRequest Block(Vector3[] corners)
+    {
+        int round = corners.Length / 2;
+        Vector3 middle = corners.Aggregate((sum, corner) => sum + corner) / corners.Length;
+        List<Vector3> positions = [], normals = [];
+        List<uint> indices = [];
+        Face([.. corners[..round]]);
+        Face([.. corners[round..]]);
+        for (int i = 0; i < round; i++) Face([corners[i], corners[(i + 1) % round], corners[round + (i + 1) % round], corners[round + i]]);
+        return new(positions.ToArray(), normals.ToArray(), new Vector2[positions.Count], indices.ToArray(), new MeshGroup[] { new(0, 0, (uint)indices.Count) }, new MeshMaterialBinding[] { new(0, wood) });
+
+        void Face(Vector3[] face)
+        {
+            Vector3 normal = Vector3.Normalize(Vector3.Cross(face[1] - face[0], face[2] - face[0]));
+            if (Vector3.Dot(normal, face[0] - middle) < 0) { Array.Reverse(face); normal = -normal; }
+            var first = (uint)positions.Count;
+            positions.AddRange(face);
+            normals.AddRange(Enumerable.Repeat(normal, face.Length));
+            for (uint i = 2; i < face.Length; i++) indices.AddRange([first, first + i - 1, first + i]);
+        }
+    }
+
+    /// <summary>One of the catamaran's floats, lying along x about its own middle.</summary>
+    private static Vector3[] FloatCorners() => [.. Ring(-FloatHalfLength), .. Ring(FloatHalfLength)];
+
+    private static IEnumerable<Vector3> Ring(float x) =>
+        Enumerable.Range(0, FloatSides).Select(i => MathF.SinCos(i * MathF.Tau / FloatSides)).Select(turn => new Vector3(x, FloatRadius * turn.Sin, FloatRadius * turn.Cos));
 
     public void Start() { }
 
@@ -135,10 +190,21 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Fact(RiverRaftId, raftLook, riverPose with { Scale = RaftHalf * 2 }),
             Fact(BallId, ballLook, Pose(ball) with { Scale = new(BallRadius * 2) }),
             Fact(CapsuleId, capsuleLook, capsulePose with { Scale = new(CapsuleRadius * 2, (CapsuleHalfHeight + CapsuleRadius) * 2, CapsuleRadius * 2) }),
+            Fact(PuntId, puntLook, Pose(punt)),
+            Aboard(DeckId, raftLook, DeckAt, DeckHalf * 2),
+            Aboard(PortId, floatLook, FloatEnd(0, -1), Vector3.One),
+            Aboard(StarboardId, floatLook, FloatEnd(0, 1), Vector3.One),
             Fact(TetherLineId, lineLook, new(TetherAnchor, lineTurn, new(1, line.Length(), 1))),
         };
         if (loaded) facts.Add(Fact(LoadId, loadLook, new(loadAt, raftPose.Rotation, new(.4f))));
         engine.Graphics.PublishSnapshot(facts.ToArray());
+    }
+
+    /// <summary>A part of the catamaran, <paramref name="at"/> in its space.</summary>
+    private AppearanceFact Aboard(ulong id, Appearance look, Vector3 at, Vector3 size)
+    {
+        Transform deck = Pose(catamaran);
+        return Fact(id, look, new(deck.Translation + Vector3.Transform(at, deck.Rotation), deck.Rotation, size));
     }
 
     private static AppearanceFact Fact(ulong id, Appearance look, Transform transform) => new(id, false, 0, transform, look, true, RenderLayer.Scene);
@@ -166,6 +232,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             case "drafts":
                 Require(Math.Abs(facts.RaftDraft - facts.RaftArchimedes) < DraftTolerance, "the raft floats at its Archimedes draft");
                 Require(Math.Abs(facts.BallDraft - facts.BallArchimedes) < DraftTolerance, "the ball floats at its Archimedes draft");
+                Require(Math.Abs(facts.PuntDraft - facts.PuntArchimedes) < DraftTolerance, "the punt floats at its Archimedes draft");
+                Require(Math.Abs(facts.CatamaranDraft - facts.CatamaranArchimedes) < DraftTolerance, "the catamaran floats at its Archimedes draft");
                 Require(facts.CapsuleLying && Math.Abs(facts.CapsuleDraft - facts.CapsuleArchimedes) < DraftTolerance, "the capsule lies at its Archimedes draft");
                 break;
             case "tethered":
@@ -230,6 +298,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Surface - (raftNow.Transform.Translation.Y - RaftHalf.Y), RaftArchimedes(),
             Surface - (ballNow.Transform.Translation.Y - BallRadius), BallArchimedes(),
             Surface - (capsuleNow.Transform.Translation.Y - CapsuleRadius), CapsuleArchimedes(), MathF.Abs(capsuleAxisY) < .1f,
+            Surface - Pose(punt).Translation.Y, PuntArchimedes(),
+            Surface - (Pose(catamaran).Translation.Y - FloatRadius), CatamaranArchimedes(),
             roll, LoadedRoll(), loaded,
             new[] { riverNow.Transform.Translation.X, riverNow.Transform.Translation.Y, riverNow.Transform.Translation.Z }, riverNow.LinearVelocity.X,
             Water.Of(raftNow.Water), Water.Of(ballNow.Water), Water.Of(capsuleNow.Water), Water.Of(riverNow.Water),
@@ -244,6 +314,19 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private static float CapsuleArchimedes() =>
         Depth(CapsuleMass / DynamicsWaterPlane.FreshWaterDensity, 2 * CapsuleRadius,
             d => 2 * CapsuleHalfHeight * Segment(CapsuleRadius, d) + Cap(CapsuleRadius, d));
+
+    private static float PuntArchimedes() =>
+        Depth(PuntMass / DynamicsWaterPlane.FreshWaterDensity, PuntHeight, Frustum);
+
+    /// <summary>The punt's volume up to <paramref name="h"/> above its floor: both of its widths grow evenly with height.</summary>
+    private static float Frustum(float h)
+    {
+        Vector2 slope = (PuntRim - PuntFloor) / PuntHeight;
+        return 4 * h * (PuntFloor.X * PuntFloor.Y + h * (PuntFloor.X * slope.Y + PuntFloor.Y * slope.X) / 2 + h * h * slope.X * slope.Y / 3);
+    }
+
+    private static float CatamaranArchimedes() =>
+        Depth(CatamaranMass / DynamicsWaterPlane.FreshWaterDensity, 2 * FloatRadius, h => 2 * 2 * FloatHalfLength * Segment(FloatRadius, h));
 
     /// <summary>The roll an offset load gives: its moment against the loaded raft's metacentric height.</summary>
     private static float LoadedRoll()
@@ -284,7 +367,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Dispose()
     {
         engine.Graphics.PublishSnapshot([]);
-        foreach (IDisposable owner in new IDisposable[] { raftLook, ballLook, capsuleLook, lineLook, loadLook, lakeLook, riverLook, lakeMesh, riverMesh, waterMaterial, foam, ripples, sun, sky, camera, raft, ball, capsule, riverRaft, world })
+        foreach (IDisposable owner in new IDisposable[] { raftLook, ballLook, capsuleLook, lineLook, loadLook, lakeLook, riverLook, puntLook, floatLook, lakeMesh, riverMesh, puntMesh, floatMesh, waterMaterial, wood, foam, ripples, sun, sky, camera, raft, ball, capsule, riverRaft, punt, catamaran, world })
             owner.Dispose();
     }
 }
@@ -293,6 +376,7 @@ internal sealed record WaterFacts(bool Floating, float SubmergedFraction, float[
 
 internal sealed record FloatFacts(
     float RaftDraft, float RaftArchimedes, float BallDraft, float BallArchimedes, float CapsuleDraft, float CapsuleArchimedes, bool CapsuleLying,
+    float PuntDraft, float PuntArchimedes, float CatamaranDraft, float CatamaranArchimedes,
     float RaftRoll, float LoadedRoll, bool Loaded, float[] RiverRaft, float RiverRaftSpeed,
     WaterFacts RaftWater, WaterFacts BallWater, WaterFacts CapsuleWater, WaterFacts RiverRaftWater, double StepMicroseconds);
 
