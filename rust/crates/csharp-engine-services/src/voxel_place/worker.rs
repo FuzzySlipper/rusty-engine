@@ -19,6 +19,7 @@ use std::{
     time::Instant,
 };
 
+use flow_water::Gratings;
 use svc_volume::VoxelChunk;
 use voxel_pockets::Pockets;
 
@@ -76,6 +77,10 @@ impl Absorb for Changes {
 pub(super) struct Snapshot {
     /// None until the place has been read.
     pub(super) pockets: Option<Arc<Pockets>>,
+    /// The material slots of its solid voxels, that of kind 1 first, and those
+    /// that let things through.
+    pub(super) materials: Arc<[u16]>,
+    pub(super) gratings: Arc<Gratings>,
     pub(super) counts: Counts,
     /// None until there was any in it.
     pub(super) smoke: Option<Arc<SmokeSnapshot>>,
@@ -211,6 +216,10 @@ impl Held {
     ) {
         let started = Instant::now();
         let (pockets, read) = self.space.change(chunks, solids, bodies);
+        self.snapshot.gratings = self.space.gratings().clone();
+        if self.snapshot.materials.len() != self.space.materials().len() {
+            self.snapshot.materials = self.space.materials().into();
+        }
         let cells = match &read {
             Read::Same => return,
             Read::First => pockets.cell_count(),

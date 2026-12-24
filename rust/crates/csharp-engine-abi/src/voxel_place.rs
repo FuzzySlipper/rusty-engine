@@ -90,6 +90,73 @@ pub struct NativeVoxelPlaceReadout {
     pub bytes: u64,
 }
 
+/// Asks what a shock reaches from a point through all that is connected: water
+/// that stands in the place, and what is made of the slots that conduct,
+/// solid voxels and open ones alike, solids and voxel bodies too. Lengths are
+/// metres, points in the session's frame.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelPlaceShockRequest {
+    pub place: NativeVoxelPlaceHandle,
+    /// Where it strikes. If nothing that conducts touches this it goes nowhere.
+    pub from: NativeVec3,
+    /// How far it goes, along its way.
+    pub reach: f32,
+    /// Material slots that conduct: iron, a grating.
+    pub conducting_slots: *const u32,
+    pub conducting_slots_len: usize,
+    /// How deep water must stand to carry it (0: a centimetre).
+    pub water_depth: f32,
+    /// How near a point must be to what conducts to touch it (0: 10 cm).
+    pub touch: f32,
+    /// Points to answer for, such as someone's feet.
+    pub points: *const NativeVec3,
+    pub points_len: usize,
+}
+
+/// Whether a shock reaches a point, and how far it goes to there.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelPlaceShockPoint {
+    pub reached: bool,
+    pub distance: f32,
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeVoxelPlaceShockedKind {
+    /// Something of a slot that conducts, dry.
+    #[default]
+    Dry = 0,
+    /// The surface of water.
+    Surface = 1,
+    /// Water with more of it above.
+    UnderWater = 2,
+}
+
+/// Something a shock reaches, a cell across at most: what is larger comes in
+/// several.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelPlaceShocked {
+    /// About its middle, and on the water if that is what there is to see.
+    pub at: NativeVec3,
+    pub distance: f32,
+    pub kind: NativeVoxelPlaceShockedKind,
+}
+
+/// What a shock reaches, borrowed until the next call on this service.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelPlaceShockResult {
+    /// From near to far.
+    pub shocked: *const NativeVoxelPlaceShocked,
+    pub shocked_len: usize,
+    /// One for each point of the request, in order.
+    pub points: *const NativeVoxelPlaceShockPoint,
+    pub points_len: usize,
+}
+
 pub type NativeCreateVoxelPlace = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeVoxelPlaceCreateRequest,
@@ -116,6 +183,13 @@ pub type NativeReadVoxelPlace = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeTraceVoxelPlaceShock = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelPlaceShockRequest,
+    result: *mut NativeVoxelPlaceShockResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 /// Places in a session's voxels whose rooms and openings the Engine keeps, on
 /// a worker, reading again only what an edit or a door changed. Smoke, heat
 /// and water run in a place; the product names it once for all of them.
@@ -127,4 +201,5 @@ pub struct NativeVoxelPlaceApi {
     pub destroy: NativeDestroyVoxelPlace,
     pub set_solids: NativeSetVoxelPlaceSolids,
     pub read: NativeReadVoxelPlace,
+    pub trace_shock: NativeTraceVoxelPlaceShock,
 }

@@ -95,7 +95,7 @@ impl Patch {
         (height, slope)
     }
 
-    fn flat(&self) -> bool {
+    pub(crate) fn flat(&self) -> bool {
         let first = self.height[0];
         let leans = self.lean.iter().flatten();
         self.height.iter().all(|h| (h - first).abs() < FLAT)

@@ -92,6 +92,9 @@ the step's [movement request](world-streaming-contract.md) and
 `sample.Velocity` its external velocity, for the current to carry them. `Wet`
 at the eyes is the view under water.
 
+Whether a shock reaches someone through the water is
+[the place's to say](voxel-places.md#what-a-shock-reaches).
+
 ## Seeing it
 
 `Present` draws the surface with a [water material](materials-and-shaders.md#water).

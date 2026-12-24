@@ -7,6 +7,7 @@ use std::{
 };
 
 use core_space::LocalVoxelCoord;
+use flow_water::Gratings;
 use svc_volume::VoxelChunk;
 use voxel_pockets::{Change, Pockets, Voxels, AIR};
 
@@ -146,6 +147,8 @@ pub(super) struct Space {
     /// Voxel bodies that stand in it, by their ids.
     bodies: BTreeMap<u64, Cast>,
     pockets: Option<Arc<Pockets>>,
+    /// What of the open materials is in it, which the pockets have as air.
+    gratings: Arc<Gratings>,
 }
 
 impl Space {
@@ -159,7 +162,12 @@ impl Space {
             solids: BTreeMap::new(),
             bodies: BTreeMap::new(),
             pockets: None,
+            gratings: Arc::default(),
         }
+    }
+
+    pub(super) fn gratings(&self) -> &Arc<Gratings> {
+        &self.gratings
     }
 
     pub(super) fn area(&self) -> &Area {
@@ -213,9 +221,10 @@ impl Space {
             self.bodies.extend(new.map(|cast| (id, cast)));
         }
         let mut touched = BTreeSet::new();
-        for [min, max] in boxes {
-            self.compose(min, max, &mut touched);
+        for [min, max] in &boxes {
+            self.compose(*min, *max, &mut touched);
         }
+        self.grate(&boxes);
         let read = match &mut self.pockets {
             None => Read::First,
             Some(_) if touched.is_empty() => Read::Same,
@@ -225,6 +234,57 @@ impl Space {
         let (voxels, side) = (&self.voxels, self.area.side);
         let read_all = || Arc::new(Pockets::read(voxels, side));
         (self.pockets.get_or_insert_with(read_all).clone(), read)
+    }
+
+    /// Reads the open materials again in the cells of some boxes.
+    fn grate(&mut self, boxes: &[[[usize; 3]; 2]]) {
+        let size = self.voxels.size();
+        let stamps: Vec<Stamp> = (self.solids.values())
+            .filter(|solid| self.open.contains(&solid.material))
+            .map(|solid| Stamp {
+                solid: *solid,
+                half: solid.held(),
+                bounds: solid.bounds(size),
+                kind: AIR,
+            })
+            .collect();
+        if stamps.is_empty() && !self.ground.may_be_open() && self.gratings.is_empty() {
+            return;
+        }
+        let (subdivide, side, cells) = (self.area.subdivide, self.area.side, self.area.cells());
+        let mut read = BTreeSet::new();
+        for [min, max] in boxes {
+            let [xs, ys, zs] = [0, 1, 2].map(|k| min[k] / side..max[k].div_ceil(side));
+            for z in zs {
+                for y in ys.clone() {
+                    read.extend(xs.clone().map(|x| [x, y, z]));
+                }
+            }
+        }
+        for cell in read {
+            let corner = cell.map(|along| along * side);
+            let voxels = (0..side.pow(3)).filter_map(|voxel| {
+                let past = [voxel % side, voxel / side % side, voxel / (side * side)];
+                let at = [0, 1, 2].map(|k| corner[k] + past[k]);
+                if !self.voxels.is_air(at) {
+                    return None;
+                }
+                let solid = stamps.iter().rev().find(|stamp| stamp.holds(at));
+                let slot = solid.map(|stamp| stamp.solid.material);
+                let slot = slot.or_else(|| self.ground.open(at.map(|along| along / subdivide)));
+                Some((voxel as u16, slot?))
+            });
+            let voxels: Vec<(u16, u16)> = voxels.collect();
+            let [x, y, z] = cell;
+            let index = (x + cells[0] * (y + cells[1] * z)) as u32;
+            if voxels.is_empty() {
+                if self.gratings.contains_key(&index) {
+                    Arc::make_mut(&mut self.gratings).remove(&index);
+                }
+            } else {
+                Arc::make_mut(&mut self.gratings).insert(index, voxels.into());
+            }
+        }
     }
 
     /// Writes a chunk whose lowest voxel is `corner` into the session's

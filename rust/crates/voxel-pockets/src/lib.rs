@@ -30,7 +30,7 @@ mod read;
 mod rooms;
 mod voxels;
 
-pub use facts::{Change, Contact, Moved, Node, Opening, Part, Parting, Pocket, Pockets};
+pub use facts::{Change, Contact, Label, Moved, Node, Opening, Part, Parting, Pocket, Pockets};
 pub use voxels::Voxels;
 
 /// The most fine voxels along a coarse cell's side.

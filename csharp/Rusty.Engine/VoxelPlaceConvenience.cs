@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 
 namespace Rusty.Engine;
 
@@ -11,6 +12,19 @@ public readonly partial record struct VoxelPlaceCreateRequest
     /// </summary>
     public VoxelPlaceCreateRequest(SpatialSession Session, VoxelAddress Min, uint SizeX, uint SizeY, uint SizeZ)
         : this(Session, Min, SizeX, SizeY, SizeZ, 0, 0, default)
+    {
+    }
+}
+
+public readonly partial record struct VoxelPlaceShockRequest
+{
+    /// <summary>
+    /// A shock that strikes at <paramref name="From"/> and goes as far as <paramref name="Reach"/> metres through standing
+    /// water and what is made of <paramref name="ConductingSlots"/>. Use <c>with</c> to ask whether it reaches given
+    /// <see cref="Points"/>, or to say how deep water must be to carry it.
+    /// </summary>
+    public VoxelPlaceShockRequest(VoxelPlace Place, Vector3 From, float Reach, ReadOnlyMemory<uint> ConductingSlots)
+        : this(Place, From, Reach, ConductingSlots, 0, 0, default)
     {
     }
 }

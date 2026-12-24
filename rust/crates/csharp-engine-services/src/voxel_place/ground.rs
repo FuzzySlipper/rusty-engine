@@ -56,6 +56,9 @@ pub(super) struct Ground {
     /// How far each voxel's middle is from the surface, in voxels and less than
     /// nothing inside. Empty where every voxel is a cube.
     levels: Vec<f32>,
+    /// The slots of voxels that let things through as air does. Empty where
+    /// there never were any.
+    open: Vec<Option<u16>>,
 }
 
 /// What writing a voxel changed.
@@ -81,7 +84,18 @@ impl Ground {
             kinds: Voxels::filled(size, AIR),
             surfaces: Surfaces::default(),
             levels: Vec::new(),
+            open: Vec::new(),
         }
+    }
+
+    /// Whether it may have a voxel that lets things through and is something.
+    pub(super) fn may_be_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
+    /// The slot of such a voxel.
+    pub(super) fn open(&self, at: [usize; 3]) -> Option<u16> {
+        *self.open.get(self.kinds.index(at))?
     }
 
     /// Takes how the session draws its materials now. What is written after
@@ -113,6 +127,15 @@ impl Ground {
             true => Wrote::Other,
             false => Wrote::Same,
         };
+        let open = material.filter(|_| kind == AIR);
+        if open.is_some() && self.open.is_empty() {
+            self.open = vec![None; self.kinds.materials().len()];
+        }
+        if let Some(was) = self.open.get_mut(self.kinds.index(at)) {
+            if std::mem::replace(was, open) != open {
+                wrote = Wrote::Other;
+            }
+        }
         if self.smooth() {
             // The mesher reads what is not a finite number as one, too, and a
             // solid voxel is solid however near its surface.

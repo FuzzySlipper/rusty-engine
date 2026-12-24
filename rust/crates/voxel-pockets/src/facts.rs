@@ -195,11 +195,16 @@ impl Pockets {
     /// Which of a cell's pockets each of its fine voxels is in, x fastest,
     /// then y, then z; none in solid.
     pub fn pockets_in(&self, cell: u32) -> impl Iterator<Item = Option<usize>> + '_ {
-        let cell = &self.cells[cell as usize];
-        (0..self.side.pow(3)).map(|voxel| match cell.label(voxel) {
+        self.labels(cell).map(|label| match label {
             Label::Pocket(index) => Some(usize::from(index)),
             Label::Part(_) => None,
         })
+    }
+
+    /// The same with the parts.
+    pub fn labels(&self, cell: u32) -> impl Iterator<Item = Label> + '_ {
+        let cell = &self.cells[cell as usize];
+        (0..self.side.pow(3)).map(|voxel| cell.label(voxel))
     }
 
     fn node_at(&self, voxel: [usize; 3], pocket: bool) -> Option<Node> {
@@ -321,21 +326,22 @@ impl Pockets {
     }
 }
 
+/// What a fine voxel is in, by its index in the cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Label {
+pub enum Label {
     Pocket(u16),
     Part(u16),
 }
 
 impl Label {
-    pub fn pack(self) -> u16 {
+    pub(crate) fn pack(self) -> u16 {
         match self {
             Self::Pocket(index) => index,
             Self::Part(index) => u16::MAX - index,
         }
     }
 
-    pub fn unpack(label: u16) -> Self {
+    pub(crate) fn unpack(label: u16) -> Self {
         // A cell of 16³ voxels has far fewer nodes than half the numbers.
         if label < u16::MAX / 2 {
             Self::Pocket(label)

@@ -34,6 +34,7 @@
 mod edit;
 mod readings;
 mod sheet;
+mod shock;
 mod sources;
 pub mod space;
 mod water;
@@ -41,6 +42,7 @@ mod water;
 pub use edit::Displaced;
 pub use readings::{Readings, Room, Sample, Wet};
 pub use sheet::{Mesh, Sheet, Stream};
+pub use shock::{Conductors, Gratings, Reached, Shock, Through};
 pub use sources::{Outside, Pool, Source, Tank};
 pub use water::{Account, Saved, Water};
 

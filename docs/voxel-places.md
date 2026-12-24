@@ -67,6 +67,43 @@ smaller one may be read as shut.
 Material slots in `OpenSlots` count as air: grass, a grating. A place tells 255
 materials apart and takes those met after them for the last.
 
+## What a shock reaches
+
+Lightning strikes a puddle, a torn cable hangs in a flooded cellar: `TraceShock`
+says what is reached from a point through all that is connected and conducts.
+That is water standing at least a centimetre deep (`WaterDepth`), and what is
+made of the slots the product names, be it voxels, solids or bodies.
+
+```csharp
+VoxelPlaceShockResult shock = engine.VoxelPlace.TraceShock(
+    new VoxelPlaceShockRequest(house, strike, Reach: 12, conductingSlots) with { Points = feet });
+foreach (VoxelPlaceShockPoint foot in shock.Points.Span)
+    if (foot.Reached) Hurt(Charge * (1 - foot.Distance / 12));
+```
+
+- **`Points`** gives an answer for each point asked for. A point is reached if
+  it is in or within 10 cm (`Touch`) of what is, and `Distance` is how far the
+  shock went to it, round corners. A strike that touches nothing goes nowhere.
+- **`Shocked`** is what to draw sparks on, from near to far: a piece a cell
+  across at most, on the water's surface where it has one. It works in a place
+  without water too, through iron alone.
+
+What a shock is, whom it hurts and what it looks like stay the product's.
+
+What is connected is judged by the fine voxel. A kerb a voxel high parts two
+puddles, and iron across it joins them. Water running down an edge a voxel high
+carries a shock; what falls farther breaks into drops and does not. Slots in
+`OpenSlots` count if they are named: water runs through a grating, and a shock
+along it. Those of a voxel body are not seen, and neither is a body on the move.
+
+The answer is found in the call, from the last reading: ask when something
+strikes, and a few times a second for a cable that stays live. It costs some 3
+to 5 µs for each cell the shock comes to, so `Reach` bounds it. On a Ryzen AI
+Max+ 395 a puddle of 2 by 2 m took 0.04 ms, a wet floor of 20 by 20 m 1.4 ms, a
+pool of that size 4 m deep 6 ms, and one of 32 by 32 by 8 m, all of it, 35 ms.
+`Wire.cs` in the [flood demo](../fixtures/csharp-flood/README.md) is a cable to
+try it with.
+
 ## Time and cost
 
 One worker thread reads every place and runs what flows there. Creating a place

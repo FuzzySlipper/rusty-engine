@@ -6,10 +6,14 @@ use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstan
 use runtime_ui::RuntimeUiRuntimeBinding;
 use std::time::Duration;
 
+#[path = "voxel_place_shock_tests.rs"]
+mod shock;
 #[path = "voxel_place_water_tests.rs"]
 mod water;
 
 const STONE: u32 = 3;
+/// What things go through as they do through air.
+const GRATING: u32 = 5;
 /// Calls a worker may take to publish, 2 ms apart.
 const PATIENCE: u32 = 30_000;
 
@@ -89,8 +93,8 @@ impl House {
                 size_z: 20,
                 cell: 0,
                 subdivide: 0,
-                open_slots: std::ptr::null(),
-                open_slots_len: 0,
+                open_slots: &GRATING,
+                open_slots_len: 1,
             };
             let place = &api.voxel_place;
             let status =

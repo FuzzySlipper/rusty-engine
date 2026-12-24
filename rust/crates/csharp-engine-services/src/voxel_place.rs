@@ -35,6 +35,7 @@ use crate::{
 mod air;
 mod bodies;
 mod ground;
+mod shock;
 mod smoke;
 mod smoke_show;
 mod space;
@@ -533,6 +534,7 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelPlaceBridge) -> NativeVoxelPlaceApi {
         destroy,
         set_solids,
         read,
+        trace_shock,
     }
 }
 
@@ -587,6 +589,20 @@ unsafe extern "C" fn read(
         readout,
         error,
         |bridge: &mut RuntimeVoxelPlaceBridge| bridge.place(place).map(Place::readout),
+    )
+}
+
+unsafe extern "C" fn trace_shock(
+    context: *mut c_void,
+    request: *const NativeVoxelPlaceShockRequest,
+    result: *mut NativeVoxelPlaceShockResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.trace_shock(&*request),
     )
 }
 
