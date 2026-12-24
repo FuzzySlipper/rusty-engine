@@ -963,12 +963,13 @@ fn what_blends_over_the_world_stands_in_the_distance_fog_at_its_own_distance() {
 }
 
 /// Unlit panes of half cover, each a colour, how far off it is and how it is
-/// turned, before a black wall 20 m off, in linear distance fog between 2 m
-/// and 6 m.
+/// turned, before an unlit wall of its own colour and distance, in linear
+/// distance fog between 2 m and 6 m.
 fn panes_in_fog(
     antialiasing: Antialiasing,
-    operator: ToneMappingOperator,
+    (operator, exposure): (ToneMappingOperator, f32),
     air: [f32; 3],
+    ([red, green, blue], wall): ([f32; 3], f32),
     panes: &[([f32; 3], f32, f32)],
 ) -> Vec<u8> {
     let mut options = options(VolumetricFogQuality::Off);
@@ -985,16 +986,19 @@ fn panes_in_fog(
             }),
         }),
         RenderDiff::Environment(EnvironmentOp::SetToneMapping {
-            tone_mapping: ToneMappingDescriptor {
-                operator,
-                exposure: 1.0,
-            },
+            tone_mapping: ToneMappingDescriptor { operator, exposure },
         }),
     ];
-    ops.extend(coloured_mesh(
-        "wall",
-        box_mesh([-60.0, -60.0, -21.0], [60.0, 60.0, -20.0], |_| 0),
-        [0.0, 0.0, 0.0, 1.0],
+    ops.push(RenderDiff::DefineMaterial {
+        material: RenderMaterialDescriptor {
+            unlit: true,
+            ..material("material/wall", [red, green, blue, 1.0], None)
+        },
+    });
+    ops.push(static_mesh(
+        "mesh/wall",
+        box_mesh([-60.0, -60.0, -wall - 1.0], [60.0, 60.0, -wall], |_| 0),
+        "material/wall",
     ));
     let place = transform([0.0; 3], 0.0, [1.0; 3]);
     ops.push(instance(30, None, "mesh/wall", place));
@@ -1024,6 +1028,43 @@ fn panes_in_fog(
     seen
 }
 
+/// A black one that the fog hides.
+const FAR_WALL: ([f32; 3], f32) = ([0.0; 3], 20.0);
+
+/// A clear pane looks the same before a white wall that the fog hides as before
+/// a black one, and with a wall just behind it the fog lies over both as over
+/// one thing, whatever the tone mapping.
+#[test]
+fn what_the_fog_hides_takes_nothing_from_the_pane_before_it() {
+    let white = [1.0; 3];
+    for (antialiasing, toned) in ANTIALIASING.into_iter().flat_map(|by| {
+        [
+            (ToneMappingOperator::None, 1.0),
+            (ToneMappingOperator::None, 2.0),
+            (ToneMappingOperator::AcesFilmic, 1.0),
+            (ToneMappingOperator::Neutral, 2.0),
+        ]
+        .map(move |toned| (by, toned))
+    }) {
+        let look = |wall, pane: f32| {
+            let seen = panes_in_fog(antialiasing, toned, [0.0; 3], wall, &[(white, pane, 0.0)]);
+            srgb_linear(pixel(&seen, WIDTH, WIDTH / 2, HEIGHT / 2)[1])
+        };
+        let [black, bright] = [[0.0; 3], white].map(|colour| look((colour, 20.0), 1.0));
+        assert!(black > 0.3);
+        assert!(
+            (black - bright).abs() < 0.01,
+            "{toned:?}, {antialiasing:?}: {black} before black and {bright} before white"
+        );
+        // Out of the fog, and where it leaves a half.
+        let [bare, half] = [1.5, 4.0].map(|far| look(([0.3; 3], far + 0.01), far));
+        assert!(
+            (half - bare * 0.5).abs() < 0.02,
+            "{toned:?}, {antialiasing:?}: {half} is not half of {bare}"
+        );
+    }
+}
+
 /// Of a clear red pane before a blue one that the fog hides, the red is left.
 #[test]
 fn fog_hides_the_colour_of_the_layer_behind_it_and_not_of_the_one_before() {
@@ -1038,7 +1079,7 @@ fn fog_hides_the_colour_of_the_layer_behind_it_and_not_of_the_one_before() {
         .flat_map(|by| toned.map(move |operator| (by, operator)))
     {
         let look = |panes: &[_]| {
-            let seen = panes_in_fog(antialiasing, operator, [0.0; 3], panes);
+            let seen = panes_in_fog(antialiasing, (operator, 1.0), [0.0; 3], FAR_WALL, panes);
             let [r, g, b, _] = pixel(&seen, WIDTH, WIDTH / 2, HEIGHT / 2);
             [r, g, b].map(srgb_linear)
         };
@@ -1064,8 +1105,8 @@ fn fog_hides_the_colour_of_the_layer_behind_it_and_not_of_the_one_before() {
 #[test]
 fn an_edge_that_only_the_fog_shows_is_antialiased() {
     let glass = ([0.0; 3], 1.0, 50.0);
-    let none = ToneMappingOperator::None;
-    let seen = panes_in_fog(Antialiasing::Msaa4, none, [1.0; 3], &[glass]);
+    let none = (ToneMappingOperator::None, 1.0);
+    let seen = panes_in_fog(Antialiasing::Msaa4, none, [1.0; 3], FAR_WALL, &[glass]);
     let light = |x, y| srgb_linear(pixel(&seen, WIDTH, x, y)[1]);
     assert!((light(WIDTH / 2, HEIGHT / 2) - 0.5).abs() < 0.02);
     assert!((light(2, 2) - 1.0).abs() < 0.02);

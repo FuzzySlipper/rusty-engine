@@ -196,15 +196,20 @@ fn finished_apart(
     // As `seen_from` finishes the light of what volumetric fog covers.
     let cover = select(color.a, 1.0, params.fog.x > 0.5 && depth_empty(depth));
     let rest = max(color.rgb - light.rgb, vec3<f32>(0.0));
-    let others = shown(rest / cover + glow, exposure);
     let clear = clamp(1.0 - dot(hidden.rgb, vec3<f32>(1.0)) / max(drawn, 1e-6), 0.0, 1.0);
-    var own = (shown(color.rgb / cover + glow, exposure) - others) * clear;
+    // What is behind takes room in the tone curve from the light over it as far
+    // as the fog shows it: none where the fog hides it, and all of it where the
+    // two stand in the same fog, which so lies over them finished as one.
+    let beyond = rest * min((1.0 - behind) / max(clear, 1e-6), 1.0);
+    let under = shown(beyond / cover + glow, exposure);
+    var own = (shown((beyond + light.rgb) / cover + glow, exposure) - under) * clear;
     // Colours that the fog hides unlike shares of: what is left of them is of
     // another colour than all of it was.
     let left = max(light.rgb - hidden.rgb, vec3<f32>(0.0));
     if any(abs(left - light.rgb * clear) > vec3<f32>(LIKE_SHARES * drawn)) {
-        own += shown((rest + left) / cover + glow, exposure) - shown((rest + light.rgb * clear) / cover + glow, exposure);
+        own += shown((beyond + left) / cover + glow, exposure) - shown((beyond + light.rgb * clear) / cover + glow, exposure);
     }
+    let others = shown(rest / cover + glow, exposure);
     var seen = max(others * (1.0 - behind) + own, vec3<f32>(0.0)) * cover;
     // The fog that lies before what covers, and before the rest.
     let hides = min(hidden.a, light.a) + max(color.a - light.a, 0.0) * behind;
