@@ -192,6 +192,15 @@ public sealed partial class InventoryStore
     public ItemMaterializationReceipt MaterializeUnique(ItemState item, EntityId owner) =>
         MaterializeUniqueCore(item, owner);
 
+    /// <summary>
+    /// Puts a unique item from a save back into its owner's inventory, as
+    /// <see cref="InventoryState.Restore"/> does for stacks: above a capacity limit it
+    /// restores as captured, later additions that would grow the total are refused, and
+    /// removals are not. <see cref="MaterializeUnique"/> is for an item new to the game.
+    /// </summary>
+    public ItemMaterializationReceipt RestoreUnique(ItemState item, EntityId owner) =>
+        MaterializeUniqueCore(item, owner, restored: true);
+
     public ItemTransferReceipt TransferUnique(EntityId item, EntityId fromOwner, EntityId toOwner) =>
         TransferUniqueCore(item, fromOwner, toOwner);
 
@@ -212,7 +221,7 @@ public sealed partial class InventoryStore
     public ItemCapacityCostReceipt SetCapacityCosts(EntityId item, IEnumerable<ItemCapacityCost>? capacityCosts) =>
         SetCapacityCostsCore(item, capacityCosts);
 
-    internal ItemMaterializationReceipt MaterializeUniqueCore(ItemState item, EntityId owner)
+    internal ItemMaterializationReceipt MaterializeUniqueCore(ItemState item, EntityId owner, bool restored = false)
     {
         ArgumentNullException.ThrowIfNull(item);
         InventoryState inventory = RequireInventory(owner);
@@ -226,7 +235,7 @@ public sealed partial class InventoryStore
         }
         ulong inventoryRevisionBefore = _revision;
         IReadOnlyList<CapacityUsage> before = inventory.Capacity();
-        var usage = inventory.PlanUsage([], 0, item.CapacityCosts, 1);
+        var usage = inventory.PlanUsage([], 0, item.CapacityCosts, 1, limited: !restored);
         ulong revisionAfter = checked(inventory.Revision + 1);
 
         _items.Add(item.Entity, item);

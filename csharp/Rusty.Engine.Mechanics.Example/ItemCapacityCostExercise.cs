@@ -103,10 +103,12 @@ internal static class ItemCapacityCostExercise
         restored.RegisterInventory(new InventoryState(pack, [new InventoryCapacityLimit(weight, PackLimit)]));
         restored.RegisterInventory(new InventoryState(wagon, [new InventoryCapacityLimit(weight, WagonLimit)]));
         foreach ((ItemState state, EntityId owner) in saved)
-            restored.MaterializeUnique(new ItemState(state.Entity, state.Definition, state.CapacityCostOverride), owner);
+            restored.RestoreUnique(new ItemState(state.Entity, state.Definition, state.CapacityCostOverride), owner);
         Require(restored.View(pack).Capacity.SequenceEqual(store.View(pack).Capacity)
             && restored.View(wagon).Capacity.SequenceEqual(store.View(wagon).Capacity),
             "restored items did not keep their own costs");
+
+        RestoreAboveALoweredLimit(weight, lantern);
 
         // Removing an item removes its own weight.
         store.DestroyUnique(heavy);
@@ -114,6 +116,51 @@ internal static class ItemCapacityCostExercise
         ExpectUnchangedRefusal(store, MechanicsRefusal.NotFound, () => store.SetCapacityCosts(heavy, null),
             "a destroyed item's costs were changed");
         Console.WriteLine("passed: unique items carry their own capacity costs through change, equipment, transfer, refusal and restore");
+    }
+
+    /// <summary>A save with stacks and unique items comes back whole after the product lowered the limit.</summary>
+    private static void RestoreAboveALoweredLimit(CapacityMetricId weight, ItemDefinition lantern)
+    {
+        EntityId owner = new(83);
+        EntityId kept = new(92);
+        EntityId heavy = new(93);
+        EntityId found = new(94);
+        ItemDefinition apple = new(
+            ItemDefinitionId.Parse("cost-apple"),
+            ItemKind.Fungible,
+            maximumQuantity: 99,
+            capacityCosts: [new ItemCapacityCost(weight, 1)]);
+        InventoryStackId apples = InventoryStackId.Parse("apples");
+        var store = new InventoryStore();
+        store.RegisterInventory(InventoryState.Restore(
+            owner, [new InventoryStackCapture(apples, apple, 9)], [new InventoryCapacityLimit(weight, 12)]));
+
+        // An item new to the game is still refused, on the store and on an edit.
+        ExpectUnchangedRefusal(store, MechanicsRefusal.Capacity,
+            () => store.MaterializeUnique(new ItemState(kept, lantern), owner),
+            "a new item was admitted above the limit");
+        store.RestoreUnique(new ItemState(kept, lantern), owner);
+        using (InventoryEdit edit = store.Prepare())
+        {
+            edit.RestoreUnique(new ItemState(heavy, lantern, [new ItemCapacityCost(weight, HeavyLanternWeight)]), owner);
+            edit.Publish();
+        }
+        Require(Weight(store, owner, weight) == 9 + LanternWeight + HeavyLanternWeight
+            && store.View(owner).UniqueItems.Count == 2,
+            "a save above a lowered limit did not come back whole");
+
+        ExpectUnchangedRefusal(store, MechanicsRefusal.AlreadyPresent,
+            () => store.RestoreUnique(new ItemState(kept, lantern), owner),
+            "one item was restored twice");
+        ExpectUnchangedRefusal(store, MechanicsRefusal.Capacity,
+            () => store.Grant(owner, apple, apples, 1),
+            "a restored inventory grew further above its limit");
+        ExpectUnchangedRefusal(store, MechanicsRefusal.Capacity,
+            () => store.MaterializeUnique(new ItemState(found, lantern), owner),
+            "a restored inventory took a new item above its limit");
+        store.Consume(owner, apples, 9);
+        store.DestroyUnique(heavy);
+        Require(Weight(store, owner, weight) == LanternWeight, "a restored inventory could not shed its load");
     }
 
     private static ulong Weight(InventoryStore store, EntityId owner, CapacityMetricId metric) =>

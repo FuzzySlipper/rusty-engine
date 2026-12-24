@@ -438,7 +438,8 @@ public sealed class InventoryState
     /// are owner-scoped and must be unique within this restored inventory. A
     /// stack above its definition's maximum quantity, or an inventory above a
     /// capacity limit, restores as captured: later additions that would grow it
-    /// are refused, and removals are not.
+    /// are refused, and removals are not. Its unique items follow with
+    /// <see cref="InventoryStore.RestoreUnique"/>.
     /// </summary>
     public static InventoryState Restore(
         EntityId owner,
@@ -501,13 +502,14 @@ public sealed class InventoryState
     /// <summary>
     /// The totals that removing one set of costs and adding another would leave. Nothing changes
     /// here, so a refusal (overflow, or a total that grows above its limit) leaves the inventory
-    /// as it was.
+    /// as it was. An item restored from a save is not <paramref name="limited"/>.
     /// </summary>
     internal (CapacityMetricId Metric, ulong Used)[] PlanUsage(
         IReadOnlyList<ItemCapacityCost> removed,
         ulong removedQuantity,
         IReadOnlyList<ItemCapacityCost> added,
-        ulong addedQuantity)
+        ulong addedQuantity,
+        bool limited = true)
     {
         var totals = new List<(CapacityMetricId Metric, ulong Used)>(removed.Count + added.Count);
         foreach (ItemCapacityCost cost in removed)
@@ -535,7 +537,8 @@ public sealed class InventoryState
         foreach ((CapacityMetricId metric, ulong amount) in totals)
         {
             // Only growth is refused, so an inventory restored above a limit can still shed load.
-            if (_capacityLimits.TryGetValue(metric, out InventoryCapacityLimit limit)
+            if (limited
+                && _capacityLimits.TryGetValue(metric, out InventoryCapacityLimit limit)
                 && amount > limit.Maximum
                 && amount > _used.GetValueOrDefault(metric))
             {
@@ -1313,6 +1316,10 @@ public sealed partial class InventoryEdit : IDisposable
 
     public ItemMaterializationReceipt MaterializeUnique(ItemState item, EntityId owner) =>
         Execute(working => working.MaterializeUniqueCore(item, owner));
+
+    /// <inheritdoc cref="InventoryStore.RestoreUnique"/>
+    public ItemMaterializationReceipt RestoreUnique(ItemState item, EntityId owner) =>
+        Execute(working => working.MaterializeUniqueCore(item, owner, restored: true));
 
     public ItemTransferReceipt TransferUnique(EntityId item, EntityId fromOwner, EntityId toOwner) =>
         Execute(working => working.TransferUniqueCore(item, fromOwner, toOwner));

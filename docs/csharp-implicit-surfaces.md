@@ -440,9 +440,13 @@ Every inventory mutation selects an explicit stack ID; the store never derives
 one from definition text. Definition-level quantity reads aggregate all stacks
 of that definition.
 `InventoryState.CaptureStacks()` and `InventoryState.Restore(...)` retain stack
-IDs, definitions and quantities. A save made before a product lowered a
-`MaximumQuantity` or capacity limit still loads as captured: additions that would
-grow the stack or capacity total are refused, and removals are not.
+IDs, definitions and quantities. After `RegisterInventory`,
+`RestoreUnique(new ItemState(entity, definition, capacityCosts), owner)` puts
+back each unique item the owner's `UniqueItems` listed. A save made before a
+product lowered a `MaximumQuantity` or capacity limit still loads as captured:
+additions that would grow the stack or capacity total are refused, and removals
+are not. `MaterializeUnique` is for an item new to the game, and refuses above a
+limit.
 Persist product metadata keyed by those owner/stack IDs, or map them to save-local
 identities and re-grant on rebuild. No second quantity ledger or metadata-encoded
 definition ID is needed.
