@@ -33,7 +33,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     /// <summary>How long a cut tree stands before it goes, in seconds.</summary>
     private const float CutStands = 0.6f;
     private const float LanternIntensity = 14, LanternRange = 11, CableRadius = 0.05f, FlagOverLamp = 3.2f;
-    private const float FellReach = 4.5f;
+    private const float FellReach = 4.5f, WheelReach = 0.8f;
+    /// <summary>The ship and the raft come first of what floats.</summary>
+    private const int Afloat = 2;
     /// <summary>How far the stick must be over before the hands have things again.</summary>
     private const float HandsOn = 0.2f;
 
@@ -66,13 +68,16 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     /// <summary>A tree cut through, the way it was pushed, and the seconds it still stands.</summary>
     private (Appearance Look, Bole Bole, VegetationCopy Tree, Vector2 Toward, float Stands)? cut;
     private Vector2? walksTo;
+    private Place? goesTo;
     private LookState look;
     private bool wheel = true;
     private float throttle;
     private double time;
     private Sight? fixedSight;
     private OceanSample underEye;
-    private readonly double[] stepMilliseconds = new double[512];
+    private readonly Raft.RaftLook raftLook;
+    private Ladder[] ladders = [];
+    private readonly double[] stepMilliseconds = new double[512], footMilliseconds = new double[512];
     private long steps;
     private uint shipContacts;
 
@@ -90,6 +95,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         });
         Weather = new(engine, Journey.StartDay, Journey.StartStorm, Journey.StormWind);
         shipLook = new(engine.Graphics, engine.Graphics.OpenResource(new("planks.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle);
+        raftLook = new(engine.Graphics, engine.Graphics.OpenResource(new("planks.png", TextureFilter.Linear, TextureWrap.Repeat)).Handle);
         dye = Banner.Dye(engine.Graphics);
         lantern = engine.Graphics.CreateLight(Lantern(Vector3.Zero, false));
 
@@ -100,7 +106,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
         shoal = engine.Spatial.CreateHeightfieldCollider(new(session, TileCells, 1, WalkedReach, default));
         shoalStreamer = new(engine.Spatial, shoal, new Ground(painted: false));
-        Watcher = new(engine, session, at => engine.Spatial.ReadHeightfieldCollider(new(shoal, at.X, at.Z, TileCells / 2)).Ready);
+        Watcher = new(engine, session, at => engine.Spatial.ReadHeightfieldCollider(new(shoal, at.X, at.Z, TileCells / 2)).Ready, PoseOf);
         camera = engine.CameraView.CreateCamera(new(default, CameraBasisMode.Derived, default, new(CameraProjectionKind.Perspective, 60, 0, 0.1, 20_000), CameraViewports.Full));
         engine.CameraView.SetActiveCamera(camera);
         land = engine.Heightfield.Create(new HeightfieldCreateRequest(TileCells, Rings, new HeightfieldMaterial[] { new(0, Ground.Paint(engine)) }, RenderLayer.Scene,
@@ -128,6 +134,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     internal Coaster Ship { get; private set; } = null!;
     internal Helm Helm { get; private set; } = null!;
     internal Timber Timber { get; private set; } = null!;
+    internal Raft Raft { get; private set; } = null!;
+    internal Gangway Gangway { get; private set; } = null!;
+
+    /// <summary>Where the bodies are that someone can ride.</summary>
+    private Transform? PoseOf(DynamicsBodyReference body) => body == default ? null : body == Ship.Body ? Ship.Pose : body == Raft.Body ? Raft.Pose : null;
 
     /// <summary>Whether what was felled last touches something that floats, and lies against the ship.</summary>
     internal bool LogMeetsHull => Timber.Last is { FirstContact: { Present: true, Environment: false } } && Timber.LastLies(9).Any(place =>
@@ -136,9 +147,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Vector3 at = Vector3.Abs(Ship.Within(place));
         return at.X < CoasterLook.Beam / 2 + by && at.Z < CoasterLook.Length / 2 + by;
     });
-
-    /// <summary>How deep the water is at a place.</summary>
-    internal float Depth(Vector3 at) => engine.Ocean.Sample(Ocean, at).Depth;
 
     public ProductUpdateResult Update(ProductUpdate update)
     {
@@ -185,15 +193,23 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (keys.Pressed(KeyboardControl.KeyR)) Restart(true);
         if (journey.Runs && frame.Movement.Length() > HandsOn) journey.End();
         if (journey.Runs) return;
-        if (keys.Pressed(KeyboardControl.KeyE) && Watcher.Aboard && Watcher.Stands == Gangway.Helm) wheel = !wheel;
+        if (keys.Pressed(KeyboardControl.KeyE)) Grip();
         if (keys.Pressed(KeyboardControl.KeyG))
         {
             if (Helm.Anchored) Helm.Weigh();
             else Helm.LetGo();
         }
-        if (keys.Pressed(KeyboardControl.Space) && Watcher.Aboard && !wheel && Watcher.Eye.Y > Ship.Aboard(new(0, CoasterLook.DeckHeight, 0)).Y) Watcher.GoOver(Ship);
-        if (keys.Pressed(KeyboardControl.KeyF) && !Watcher.Aboard) Fell();
+        if (keys.Pressed(KeyboardControl.KeyF) && !wheel && !Watcher.On(Ship.Body)) Fell();
         if (keys.Pressed(KeyboardControl.KeyT)) Weather.Head(Weather.Day < 0.5f ? 1 : 0, Weather.Storm > 0.5f ? 0.12f : 1, Weather.Storm > 0.5f ? Journey.LandWind : Journey.StormWind);
+    }
+
+    /// <summary>What hands do by themselves: hold a ladder or let it go, take the wheel or leave it.</summary>
+    private void Grip()
+    {
+        if (Watcher.Climbs) Watcher.LetGo();
+        else if (wheel) wheel = false;
+        else if (Watcher.On(Ship.Body) && Vector3.Distance(Watcher.Feet, Gangway.Of(Place.Helm)) < WheelReach) wheel = true;
+        else Watcher.TakeHold(ladders);
     }
 
     private void Step(float seconds, FpsInputFrame frame)
@@ -203,41 +219,50 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Weather.Step(seconds, Ocean);
         if (journey.Runs) journey.Step(seconds);
         else Hands(seconds, frame);
-        if (journey.Runs || !wheel || !Watcher.Aboard) Helm.Steer(seconds);
+        if (journey.Runs || !wheel) Helm.Steer(seconds);
         long started = Stopwatch.GetTimestamp();
         // The ground and the trunks near them come and go as they move.
         engine.Dynamics.BindWorldCollision(new(world, session));
         Vector2 wind = Weather.Wind;
         foreach (Banner flag in flags) flag.Blow(wind);
         DynamicsAction[] drives = [Ship.Drive(), Helm.Blow(wind), Helm.Hold(), .. Timber.Blow(wind)];
-        ReadOnlySpan<DynamicsBodyFact> bodies = engine.Dynamics.StepAndRead(new(world, seconds, 1, drives, read)).Bodies.Span;
+        DynamicsStepAndReadResult stepped = engine.Dynamics.StepAndRead(new(world, seconds, 1, drives, read, Watcher.Gives));
+        ReadOnlySpan<DynamicsBodyFact> bodies = stepped.Bodies.Span;
         Ship.Follow(bodies[0].Readout, bodies[floating.Length..], seconds);
+        Raft.Follow(bodies[1].Readout);
         shipContacts = bodies[0].Readout.ContactCount;
-        if (Timber.Follow(bodies[1..floating.Length])) Float();
-        stepMilliseconds[steps++ % stepMilliseconds.Length] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        bool parted = Timber.Follow(bodies[Afloat..floating.Length]);
+        long walked = Stopwatch.GetTimestamp();
+        Watcher.Step(world, Ocean, stepped.WaterAhead, seconds);
+        footMilliseconds[steps % footMilliseconds.Length] = Stopwatch.GetElapsedTime(walked).TotalMilliseconds;
+        stepMilliseconds[steps++ % stepMilliseconds.Length] = Stopwatch.GetElapsedTime(started, walked).TotalMilliseconds;
+        if (parted) Float();
     }
 
     private void Hands(float seconds, FpsInputFrame frame)
     {
-        if (!Watcher.Aboard)
-        {
-            PhysicalInputState keys = input.Physical;
-            if (frame.Movement.Length() > HandsOn) walksTo = null;
-            if (walksTo is { } place)
-            {
-                if (Watcher.WalkTo(place, 1, 0, Ocean, seconds)) walksTo = null;
-                return;
-            }
-            float rise = (keys.Held(KeyboardControl.Space) ? 1 : 0) - (keys.Held(KeyboardControl.KeyC) ? 1 : 0);
-            Watcher.Step(frame.Movement, rise, keys.Pressed(KeyboardControl.Space), Ocean, seconds);
-        }
-        else if (wheel)
+        PhysicalInputState keys = input.Physical;
+        if (wheel)
         {
             // The telegraph stays where it is put; the rudder comes back.
             throttle = float.Clamp(throttle + frame.Movement.Y * seconds, -1, 1);
             Ship.Handle(throttle, -frame.Movement.X, seconds);
+            return;
         }
-        else Watcher.Pace(frame.Movement.Y, seconds);
+        if (frame.Movement.Length() > HandsOn) (walksTo, goesTo) = (null, null);
+        if (walksTo is { } place)
+        {
+            if (Watcher.WalkTo(place, 1)) walksTo = null;
+        }
+        else if (goesTo is { } aboard)
+        {
+            if (Gangway.GoTo(aboard)) goesTo = null;
+        }
+        else
+        {
+            float rise = (keys.Held(KeyboardControl.Space) ? 1 : 0) - (keys.Held(KeyboardControl.KeyC) ? 1 : 0);
+            Watcher.Go(frame.Movement, Watcher.Climbs ? frame.Movement.Y : rise, keys.Pressed(KeyboardControl.Space));
+        }
     }
 
     private void Publish(float passed)
@@ -254,6 +279,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (!off.Contains(Feature.Tower)) facts.Add(Tower.Fact());
         facts.AddRange(flags.Select(flag => flag.Fact()));
         facts.AddRange(Timber.Facts());
+        facts.AddRange(Raft.Facts());
         if (cut is { } standing) facts.Add(Timber.Stands(standing.Look, standing.Tree));
         if (Helm.Anchored && !off.Contains(Feature.Ship)) facts.AddRange(Cable());
         ulong[] gone = shown.Except(facts.Select(fact => fact.ObjectId)).ToArray();
@@ -280,7 +306,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private void PublishHud()
     {
-        string does = !Watcher.Aboard ? Watcher.Moves == CharacterMovementMode.Swimming ? "swims" : "walks" : wheel ? "steers" : "aboard";
+        string does = wheel ? "steers" : Watcher.Climbs ? "climbs" : Watcher.Moves == CharacterMovementMode.Swimming ? "swims" : Watcher.On(Ship.Body) ? "aboard" : "walks";
         hudValue.Clear();
         uint root = hudValue.Object(
             ("leg", hudValue.String(journey.Leg)),
@@ -301,6 +327,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Ship.PutAt(Journey.Start, Journey.StartSpeed);
         Helm = new(Ship);
         Timber = new(engine, world, woods.Snag);
+        Raft = new(engine, world, raftLook);
+        ladders = [new(Ship.Body, CoasterLook.HoldWay), new(Ship.Body, CoasterLook.SideWay), .. Raft.Sides];
+        Gangway = new(Watcher, Ship);
+        Watcher.PutAt(Gangway.Of(Place.Helm), Ship.Course, Ship.Velocity, Ship.Body);
         Fly(!off.Contains(Feature.Flags));
         (throttle, wheel) = (1, true);
         Float();
@@ -315,7 +345,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private void Float()
     {
-        floating = [Ship.Body, .. Timber.Bodies];
+        floating = [Ship.Body, Raft.Body, .. Timber.Bodies];
         read = [.. floating, .. Ship.Cargo];
         engine.Dynamics.SetWater(new DynamicsWaterRequest(world, Ocean, floating) with
         {
@@ -326,6 +356,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void ComeIn()
     {
         Fly(false);
+        Raft.Dispose();
         Timber.Dispose();
         Ship.Dispose();
         world.Dispose();
@@ -370,14 +401,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void Restart(bool atWheel)
     {
         journey.End();
-        (cut, walksTo) = (null, null);
+        (cut, walksTo, goesTo) = (null, null, null);
         ComeIn();
         woods.Restore();
         PutToSea();
         fixedSight = null;
         wheel = atWheel;
         Watcher.Peer = 1;
-        Watcher.Board(Gangway.Helm);
         Weather.Set(Journey.StartDay, Journey.StartStorm, Journey.StormWind);
         Weather.Tell(Ocean, 0);
     }
@@ -399,18 +429,23 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
-    [DebugCommand("coastline.inspect", Description = "Read-only: the trip, the ship, what was felled, the weather, the sea at the eye, and the last 512 Dynamics steps' milliseconds.")]
+    [DebugCommand("coastline.inspect", Description = "Read-only: the trip, the ship, what was felled, the weather, the sea at the eye, and the milliseconds of the last 512 Dynamics steps and character steps.")]
     public string Inspect()
     {
         OceanReadout sea = engine.Ocean.Read(Ocean);
         VegetationReadout trees = woods.Read();
         HeightfieldReadout ground = engine.Heightfield.Read(land);
-        double[] taken = stepMilliseconds.Take((int)Math.Min(steps, stepMilliseconds.Length)).Order().ToArray();
-        double At(double share) => taken.Length == 0 ? 0 : taken[(int)(share * (taken.Length - 1))];
+        object Took(double[] milliseconds)
+        {
+            double[] taken = milliseconds.Take((int)Math.Min(steps, milliseconds.Length)).Order().ToArray();
+            double At(double share) => taken.Length == 0 ? 0 : taken[(int)(share * (taken.Length - 1))];
+            return new { median = At(0.5), p99 = At(0.99), most = At(1) };
+        }
         object Spot(Vector3 at) => new { x = MathF.Round(at.X, 2), y = MathF.Round(at.Y, 2), z = MathF.Round(at.Z, 2) };
         return JsonSerializer.Serialize(new
         {
-            leg = journey.Leg, seconds = MathF.Round(journey.Seconds, 2), eye = Spot(Watcher.Eye), looks = Spot(Watcher.Forward), aboard = Watcher.Aboard, stands = Watcher.Stands, moves = Watcher.Moves.ToString(), Watcher.Grounded,
+            leg = journey.Leg, seconds = MathF.Round(journey.Seconds, 2), eye = Spot(Watcher.Eye), looks = Spot(Watcher.Forward), aboard = Watcher.On(Ship.Body), inShip = Spot(Ship.Within(Watcher.Feet)), moves = Watcher.Moves.ToString(), Watcher.Grounded, Watcher.Climbs,
+            raft = new { at = Spot(Raft.Pose.Translation), leans = float.RadiansToDegrees(Raft.Leans), aboard = Watcher.On(Raft.Body) },
             ship = new { at = Spot(Ship.Pose.Translation), Ship.Speed, course = float.RadiansToDegrees(Ship.Course), roll = float.RadiansToDegrees(Ship.Roll), pitch = float.RadiansToDegrees(Ship.Pitch), Helm.Anchored, contacts = shipContacts, barrels = Ship.CargoAboard.Select(Spot) },
             log = Timber.Last is { } log ? new
             {
@@ -421,7 +456,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             water = new { underEye.Wet, underEye.Submerged, underEye.Surface, underEye.Bed },
             sea = new { sea.SignificantHeight, sea.Keyframes, sea.KeyframeMicroseconds, sea.WaitedKeyframes, sea.WaitedMicroseconds, sea.ResidentBytes },
             trees = new { trees.Tiles, trees.PendingTiles, trees.Instances }, flags = flags.Select(flag => flag.Stretch), ground = new { ground.Settled },
-            step = new { median = At(0.5), p99 = At(0.99), most = At(1) }, off = off.Select(feature => feature.ToString()),
+            step = Took(stepMilliseconds), feet = Took(footMilliseconds), off = off.Select(feature => feature.ToString()),
         }, Plain);
     }
 
@@ -492,14 +527,29 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         journey.End();
         wheel = false;
-        Watcher.PutAt(new(x, z), float.DegreesToRadians(faces));
+        Watcher.PutAt(new(x, MathF.Max(Land.Height(x, z), 0) + 0.05f, z), float.DegreesToRadians(faces));
         return Inspect();
     }
 
-    [DebugCommand("coastline.walk", Description = "Walks or swims by themself to x and z, from where they are ashore.")]
+    [DebugCommand("coastline.walk", Description = "Walks or swims by themself to x and z.")]
     public string Walk(float x, float z)
     {
         walksTo = new(x, z);
+        return Inspect();
+    }
+
+    [DebugCommand("coastline.go", Description = "Goes by themself to a place aboard from another: Helm, DoorInside, DoorOutside, SideAft, SideMiddle, Rail, HatchCorner, HatchHead, Mast, Bow, HoldFoot, HoldMiddle or HoldAft.")]
+    public string Go(Place place)
+    {
+        (wheel, goesTo) = (false, place);
+        Gangway.Begin();
+        return Inspect();
+    }
+
+    [DebugCommand("coastline.jump", Description = "Jumps, where they stand.")]
+    public string Jump()
+    {
+        Watcher.Jump();
         return Inspect();
     }
 

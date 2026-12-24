@@ -3,8 +3,9 @@ const PANEL = 'white-space:pre;line-height:18px;padding:9px 12px;border-radius:6
 const ALWAYS = [['mouse', 'look about'], ['J', 'make the whole trip by itself'], ['T', 'storm or clear evening'], ['R', 'start again']];
 const KEYS = {
   steers: [['W S', 'engine ahead, astern'], ['A D', 'rudder'], ['G', 'anchor'], ['E', 'leave the wheel']],
-  aboard: [['W S', 'go the way you look'], ['Space', 'over the side'], ['G', 'anchor'], ['E', 'take the wheel, beside it']],
-  swims: [['W A S D', 'swim'], ['Space C', 'up, down']],
+  aboard: [['W A S D', 'walk'], ['Space', 'jump, over the rail too'], ['E', 'take the ladder, or the wheel'], ['G', 'anchor']],
+  climbs: [['W S', 'up, down'], ['Space', 'jump off'], ['E', 'let go']],
+  swims: [['W A S D', 'swim'], ['Space C', 'up, down'], ['E', 'climb out, onto the raft or the ship']],
   walks: [['W A S D', 'walk'], ['Space', 'jump'], ['F', 'fell the tree ahead']],
 };
 

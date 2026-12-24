@@ -25,8 +25,17 @@ internal sealed class CoasterLook
     private const float HatchHalfWidth = 1.7f, HatchAft = -5, HatchFore = 5.5f, Coaming = 0.45f;
     private const float HoldAft = -8, HoldFore = 9.5f, FrameSpacing = 1.5f, FrameDepth = 0.14f, FrameWidth = 0.09f, DeckThickness = 0.12f, Bulkhead = 0.1f;
     // The wheelhouse, open where its windows and its door are.
-    private const float HouseHalfWidth = 2.2f, HouseAft = -12.6f, HouseFore = -8.6f, SillHeight = DeckHeight + 0.98f, WindowHeight = 1.2f, Wall = 0.07f, Lining = 0.02f;
+    private const float HouseHalfWidth = 1.9f, HouseAft = -12.6f, HouseFore = -8.6f, SillHeight = DeckHeight + 0.98f, WindowHeight = 1.2f, Wall = 0.07f, Lining = 0.02f;
     private const float DoorAft = -11.7f, DoorFore = -10.8f;
+    // The ladder in the hold, and the rope ladder down her side.
+    private const float LadderAt = HatchFore - 0.35f, LadderHead = DeckHeight + 0.6f, Arm = 0.45f;
+    private const float SideLadderAt = 1.2f, SideLadderFoot = -1.5f, SideLadderOut = Beam / 2 + 0.05f;
+
+    /// <summary>The ways to climb about her, as the feet go: from the hold up the ladder and over the coaming, and out of the water up her port side and over the rail.</summary>
+    public static readonly Vector3[]
+        HoldWay = [new(0, Level(0, true) + 0.03f, LadderAt - Arm), new(0, LadderHead + 0.05f, LadderAt - Arm), new(0, LadderHead + 0.05f, HatchFore + 0.75f)],
+        SideWay = [new(SideLadderOut + 0.35f, SideLadderFoot, SideLadderAt), new(SideLadderOut + 0.35f, Depth / 2 + 0.15f, SideLadderAt), new(Beam / 2 - 0.75f, Depth / 2 + 0.15f, SideLadderAt)];
+
     private const float WheelHeight = DeckHeight + 1.0f, WheelRadius = 0.4f, WheelAt = HouseFore - 0.95f;
     private const int WheelParts = 20, WheelSpokes = 4;
     private const uint Paint = 0, Antifouling = 1, Planks = 2, Deck = 3, White = 4, Iron = 5, Lamp = 6, Crates = 7, Red = 8, Green = 9;
@@ -233,8 +242,8 @@ internal sealed class CoasterLook
         ship.Solid(Crates, new(-1.25f, floor + 1.1f + 0.4f, -6.6f), new(0.4f, 0.4f, 0.4f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.4f));
         // The ladder up to the hatch.
         foreach (int side in (int[])[-1, 1])
-            ship.Solid(Planks, new(side * 0.25f, (floor + DeckHeight + 0.6f) / 2, HatchFore - 0.35f), new(0.035f, (DeckHeight + 0.6f - floor) / 2, 0.035f));
-        for (float y = floor + 0.3f; y < DeckHeight + 0.4f; y += 0.3f) ship.Box(Planks, new(0, y, HatchFore - 0.35f), new(0.25f, 0.02f, 0.03f));
+            ship.Solid(Planks, new(side * 0.25f, (floor + LadderHead) / 2, LadderAt), new(0.035f, (LadderHead - floor) / 2, 0.035f));
+        for (float y = floor + 0.3f; y < LadderHead - 0.2f; y += 0.3f) ship.Box(Planks, new(0, y, LadderAt), new(0.25f, 0.02f, 0.03f));
     }
 
     private static void House(Shapes ship)
@@ -290,7 +299,8 @@ internal sealed class CoasterLook
     private static void Gear(Shapes ship)
     {
         ship.SolidPost(Planks, new(0, DeckHeight, 7.9f), 8.9f, 0.16f, 0.09f);
-        ship.Solid(Planks, new(0, DeckHeight + 2.1f, 4.6f), new(0.07f, 0.07f, 3.3f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.16f));
+        // The boom, clear of who comes up the ladder under it.
+        ship.Solid(Planks, new(0, DeckHeight + 3.1f, 4.6f), new(0.07f, 0.07f, 3.3f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.16f));
         ship.Box(Lamp, MastLight, new(0.06f, 0.09f, 0.06f));
         // Stays, thin enough to show how steady an edge the sea leaves behind them.
         foreach (Vector3 foot in (Vector3[])[new(3.4f, Depth / 2, 5.5f), new(-3.4f, Depth / 2, 5.5f), new(0, Depth / 2, 14.6f), new(0, RoofHeight, -8.7f)])
@@ -301,6 +311,15 @@ internal sealed class CoasterLook
         }
         ship.Solid(Iron, new(0, DeckHeight + 0.25f, 11.6f), new(0.5f, 0.25f, 0.3f));
         foreach (int side in (int[])[-1, 1]) ship.SolidPost(Iron, new(side * 0.6f, DeckHeight, 12.7f), 0.4f, 0.1f, 0.12f);
+        // The rope ladder over the rail, to come aboard by.
+        const float rail = Depth / 2, hangs = (rail - SideLadderFoot) / 2;
+        for (float y = SideLadderFoot; y < rail - 0.1f; y += 0.32f) ship.Box(Planks, new(SideLadderOut, y, SideLadderAt), new(0.05f, 0.015f, 0.22f));
+        foreach (int side in (int[])[-1, 1])
+        {
+            float z = SideLadderAt + side * 0.2f;
+            ship.Box(Iron, new(SideLadderOut, rail - hangs, z), new(0.012f, hangs, 0.012f));
+            ship.Box(Iron, new(SideLadderOut - 0.12f, rail + 0.012f, z), new(0.13f, 0.012f, 0.012f));
+        }
     }
 
     private static Quaternion Turned(Vector3 from, Vector3 to)
