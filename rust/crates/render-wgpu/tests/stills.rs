@@ -266,6 +266,20 @@ fn a_capture_nobody_watched_is_lit_by_the_sky_it_shows() {
     }
 }
 
+/// The first light is built of the background, before the clouds are captured,
+/// and the volume's first bake may take it.
+#[test]
+fn a_volume_baked_before_the_clouds_were_captured_follows_them() {
+    let plain = RendererSettingsDescriptor::DEFAULT;
+    let added = vec![sky_light(), volume()];
+    let begun = Stage::new(plain, added.clone()).settled();
+    let mut changed = Stage::new(plain, [added, vec![sky(RED)]].concat());
+    changed.settled();
+    changed.change(vec![sky(BLUE)]);
+    let off = mean_difference(&changed.settled(), &begun);
+    assert!(off < 0.2, "{off:.2} levels off");
+}
+
 /// On a software adapter, which refuses both filters, the same holds of the
 /// plain clouds and fog.
 #[test]

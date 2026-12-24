@@ -237,6 +237,11 @@ impl Copy {
             scene: 0,
         }
     }
+
+    /// Whether it is built from a capture.
+    fn captured(&self) -> bool {
+        matches!(self.source, Some(SkySource::Captured { .. }))
+    }
 }
 
 struct Pipelines {
@@ -275,15 +280,18 @@ pub(crate) struct SkyLight {
     changed: u64,
     /// The last irradiance read was of a sky before that change.
     read_behind: bool,
+    /// The last irradiance read was of a capture, not of the background alone.
+    read_captured: bool,
 }
 
 /// Staging memory being mapped, word of when it is, and the background it
-/// shows with its scene.
+/// shows with its scene and whether it was captured.
 type Reading = (
     wgpu::Buffer,
     Receiver<Result<(), wgpu::BufferAsyncError>>,
     Option<SkySource>,
     u64,
+    bool,
 );
 
 /// Nine irradiance coefficients, and the background they were made from.
@@ -310,6 +318,7 @@ impl SkyLight {
             reading: None,
             changed: 0,
             read_behind: false,
+            read_captured: false,
         }
     }
 
@@ -471,7 +480,7 @@ impl SkyLight {
             self.read_behind = true;
             return Poll::Ready(None);
         }
-        let ((staging, mapped, background, scene), waited) = match self.reading.take() {
+        let ((staging, mapped, background, scene, captured), waited) = match self.reading.take() {
             Some(reading) => (reading, false),
             None => (self.begin_reading(gpu), gpu.wait()),
         };
@@ -485,13 +494,14 @@ impl SkyLight {
         match read {
             Ok(Ok(())) => {}
             Err(TryRecvError::Empty) => {
-                self.reading = Some((staging, mapped, background, scene));
+                self.reading = Some((staging, mapped, background, scene, captured));
                 return Poll::Pending;
             }
             // The device was lost.
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => return Poll::Ready(None),
         }
         self.read_behind = scene < self.changed;
+        self.read_captured = captured;
         let bytes = staging.slice(..).get_mapped_range().ok();
         Poll::Ready(background.zip(bytes).map(|(background, bytes)| {
             let mut coefficients = [[0.0; 4]; 9];
@@ -523,7 +533,14 @@ impl SkyLight {
                 let _ = sender.send(result);
             });
         let shown = &self.copies[self.front];
-        (staging, mapped, shown.background.clone(), shown.scene)
+        let captured = shown.captured();
+        (
+            staging,
+            mapped,
+            shown.background.clone(),
+            shown.scene,
+            captured,
+        )
     }
 
     /// No bake is due: a reading begun for one is of a sky that may have
@@ -537,12 +554,15 @@ impl SkyLight {
         self.changed = scene;
     }
 
-    /// Whether the light now shows the sky's last change, when the last
-    /// irradiance read did not; once.
+    /// Whether the light now shows the sky's last change, or what is drawn
+    /// over the background (the first light is built before its capture), when
+    /// the last irradiance read did not; once.
     pub fn caught_up(&mut self) -> bool {
-        let caught_up = self.read_behind && self.copies[self.front].scene >= self.changed;
+        let front = &self.copies[self.front];
+        let caught_up = self.read_behind && front.scene >= self.changed;
+        let captured = front.captured();
         self.read_behind &= !caught_up;
-        caught_up
+        caught_up | (std::mem::replace(&mut self.read_captured, captured) != captured)
     }
 
     pub fn timing(&self) -> GpuPassTiming {
