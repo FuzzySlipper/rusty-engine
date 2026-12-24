@@ -267,6 +267,7 @@ impl EngineServiceSet {
             self.presentation_world.environment().wind,
         );
         environment.extend(self.powder_smoke.take_drawing());
+        environment.extend(self.ground_marks.take_drawing());
         let mut output = self.take_raw_outputs(environment);
         // Water surfaces and voxel bodies drawn before this call are removed
         // ahead of its Graphics work, which may release a material they drew

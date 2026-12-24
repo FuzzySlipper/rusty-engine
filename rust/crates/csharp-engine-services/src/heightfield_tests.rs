@@ -57,7 +57,7 @@ fn water_material(api: &NativeEngineApi) -> NativeMaterialHandle {
     })
 }
 
-fn material_from(
+pub(crate) fn material_from(
     api: &NativeEngineApi,
     edit: impl FnOnce(&mut NativeMaterialRequest),
 ) -> NativeMaterialHandle {

@@ -860,6 +860,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-ground-marks",
  "svc-host",
  "svc-http",
  "svc-implicit",
@@ -4032,6 +4033,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "svc-ground-marks",
  "svc-ocean",
 ]
 
@@ -4096,6 +4098,7 @@ dependencies = [
  "render-shaders",
  "render-video",
  "serde",
+ "svc-ground-marks",
  "svc-heightfield",
  "svc-ocean",
  "wasm-bindgen-futures",
@@ -4865,6 +4868,13 @@ dependencies = [
  "rayon",
  "svc-spatial",
  "svc-volume",
+]
+
+[[package]]
+name = "svc-ground-marks"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

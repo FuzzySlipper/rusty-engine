@@ -825,4 +825,4 @@ unsafe extern "C" fn read(
 
 #[cfg(test)]
 #[path = "heightfield_tests.rs"]
-mod tests;
+pub(crate) mod tests;

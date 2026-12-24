@@ -15,6 +15,7 @@ mod diagnostics;
 mod dynamics;
 mod fire;
 mod gameplay_time;
+mod ground_marks;
 mod heightfield;
 mod host;
 #[cfg(not(target_os = "emscripten"))]
