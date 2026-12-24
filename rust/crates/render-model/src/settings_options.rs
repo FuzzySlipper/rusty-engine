@@ -458,7 +458,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             choices: VOLUMETRIC_FOG_CHOICES,
         },
         restart: false,
-        cost: "At 1920×1080 on a Radeon 8060S, an integrated GPU, Low 0.7 to 1.2 ms and High 0.9 to 1.6 ms, and 1.9 and 2.9 ms with a line of storms overhead (the flat layer: 0.2 to 0.3 ms). Nothing without clouds.",
+        cost: "At 1920×1080 on a Radeon 8060S, an integrated GPU, Low 0.7 to 1.2 ms and High 0.9 to 1.6 ms, and 1.9 and 2.9 ms with a line of storms overhead (the flat layer: 0.2 to 0.3 ms). On an RTX 3080 Low 0.6 to 1.0 ms and High 0.7 to 1.5 ms, and 1.7 and 2.8 ms with the storms overhead (the flat layer: 0.1 to 0.2 ms). Nothing without clouds.",
         gallery: GalleryExperiment::Try { values: &["low"], alternatives: false, everything: Some("low"), requires: None, setup: Some(GallerySetup::Product("a cloud layer or regions (CameraView.SetClouds)")) },
     },
     RendererSettingOption {
