@@ -795,12 +795,19 @@ impl Crowd {
     pub fn set(&mut self, id: u64, body: Body, at: [f32; 3], yaw: f32) {
         match self.find(id) {
             Ok(index) => {
-                let was = self.walkers[index].body;
-                self.walkers[index].body = body;
+                let walker = &mut self.walkers[index];
+                let was = walker.body;
+                walker.body = body;
                 if (was.ground, was.leaps) != (body.ground, body.leaps) {
+                    walker.field = NONE;
+                    walker.fresh = true;
+                    if was.ground != body.ground {
+                        // Its narrow places are those of the other ground.
+                        walker.pass = None;
+                        walker.leaves = None;
+                        walker.inside = false;
+                    }
                     self.locate(index);
-                    self.walkers[index].field = NONE;
-                    self.walkers[index].fresh = true;
                 }
             }
             Err(index) => {
@@ -1336,11 +1343,12 @@ impl Crowd {
             }
         } else {
             let fits = |shared: &&Shared| {
-                let middle = flat(ground.middle(shared.goal));
+                // The cells of another ground are not this one's.
                 shared.ground == floor.id
                     && shared.leaps == leaps
                     && ground.joined(shared.goal, goal, false)
-                    && apart(middle, end) <= (far * 0.2).max(ground.size() * 0.75)
+                    && apart(flat(ground.middle(shared.goal)), end)
+                        <= (far * 0.2).max(ground.size() * 0.75)
             };
             let own = self.field(thought.field);
             let shared = match own.filter(fits).or_else(|| self.fields.iter().find(fits)) {

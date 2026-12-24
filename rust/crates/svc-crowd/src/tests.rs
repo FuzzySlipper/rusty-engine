@@ -572,6 +572,57 @@ fn a_backed_up_ledge_lets_one_land_at_a_time() {
 }
 
 #[test]
+fn a_walker_goes_on_when_its_grid_changes_behind_a_door() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, rooms(2));
+    crowd.set_ground(1, Plan::new(plan(0.25, 122, 60, |_, _| false)));
+    crowd.set(1, Body::default(), [13.5, 0.0, 7.4], 0.0);
+    crowd.set_goal(1, go(25.0, 7.4));
+    let mut through = false;
+    for _ in 0..60 * 20 {
+        crowd.step(DT, &Alone);
+        let at = crowd.read().next().unwrap().at;
+        if !through && at[0] > 15.6 {
+            through = true;
+            let open = Body {
+                ground: 1,
+                ..Body::default()
+            };
+            crowd.set(1, open, at, 0.0);
+        }
+    }
+    assert!(through);
+    let walker = crowd.read().next().unwrap();
+    assert_eq!(walker.state, State::Stands, "{walker:?}");
+    assert!(walker.at[0] > 24.0, "{walker:?}");
+}
+
+#[test]
+fn walkers_find_their_ways_on_grids_of_different_sizes() {
+    let wall = |x: i32, z: i32| x == 10 && z != 1;
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(plan(0.5, 100, 100, wall)));
+    crowd.set_ground(1, Plan::new(plan(0.5, 20, 20, wall)));
+    crowd.set(1, Body::default(), [2.0, 0.0, 9.0], 0.0);
+    crowd.set_goal(1, go(48.0, 48.0));
+    let small = Body {
+        ground: 1,
+        ..Body::default()
+    };
+    // The way over the large one is there before the small one asks.
+    for step in 0..60 * 40 {
+        if step == 30 {
+            crowd.set(2, small, [2.0, 0.0, 8.0], 0.0);
+            crowd.set_goal(2, go(8.0, 8.0));
+        }
+        crowd.step(DT, &Alone);
+    }
+    let small = crowd.read().nth(1).unwrap();
+    assert_eq!(small.state, State::Stands, "{small:?}");
+    assert!(small.at[0] > 7.0, "{small:?}");
+}
+
+#[test]
 fn a_jump_goes_up_a_ledge_and_over_a_gap() {
     // Up half a metre on the right, and a ditch two cells wide on the left.
     let row = "00000000##000000002222222222";
