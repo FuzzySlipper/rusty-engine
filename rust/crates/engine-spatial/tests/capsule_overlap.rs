@@ -1,11 +1,14 @@
 //! A capsule overlaps solid cube voxels however deep it lies in them: a
 //! solid chunk's collider is a few merged boxes, and a capsule well inside
-//! one is still in collision (#9672).
+//! one is still in collision (#9672). It overlaps a mesh also where its axis
+//! goes through the seam of two triangles (#12566).
 
 use core_space::WorldPos;
 use engine_spatial::{
-    CharacterCapsule, VoxelChunkIdentity, VoxelChunkPayload, VoxelChunkResidencyOperation,
-    VoxelChunkResidencyService, VoxelCollisionScene,
+    CharacterCapsule, ContactPose, ContactShape, StaticMeshAssetId, StaticMeshColliderAsset,
+    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform, VoxelChunkIdentity,
+    VoxelChunkPayload, VoxelChunkResidencyOperation, VoxelChunkResidencyService,
+    VoxelCollisionScene,
 };
 
 const EDGE: usize = 16;
@@ -93,4 +96,130 @@ fn a_capsule_beside_a_corner_or_edge_overlaps_only_within_its_radius() {
         "touching the vertical edge"
     );
     assert!(overlaps(&scene, -0.15, 8.6, 8.5), "touching the top edge");
+}
+
+const SLAB_THICKNESS: f64 = 0.1;
+
+/// A closed box of six by six metres, thin along `thin`, its corner there at
+/// 1 and the others at -10. Each face is two triangles, cut along the one
+/// diagonal or the other.
+fn slab(thin: usize, other_diagonal: bool) -> VoxelCollisionScene {
+    let (mut min, mut max) = ([-10.0; 3], [-4.0; 3]);
+    (min[thin], max[thin]) = (1.0, 1.0 + SLAB_THICKNESS);
+    let corners = (0..8)
+        .map(|corner| {
+            std::array::from_fn(|axis| {
+                let side = if corner >> axis & 1 == 0 { min } else { max };
+                side[axis]
+            })
+        })
+        .collect();
+    let faces: [[u32; 4]; 6] = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let triangles = faces
+        .iter()
+        .flat_map(|&[a, b, c, d]| {
+            if other_diagonal {
+                [[a, b, d], [b, c, d]]
+            } else {
+                [[a, b, c], [a, c, d]]
+            }
+        })
+        .collect();
+    let mut scene =
+        VoxelCollisionScene::from_material_voxels(1.0, EDGE as u32, std::iter::empty()).unwrap();
+    let asset = StaticMeshAssetId(1);
+    scene
+        .apply_static_mesh_residency(
+            vec![StaticMeshColliderAsset::new(asset, corners, triangles).unwrap()],
+            vec![StaticMeshColliderInstance {
+                id: StaticMeshInstanceId(1),
+                asset,
+                transform: StaticMeshTransform::default(),
+            }],
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    scene
+}
+
+/// Whether the scene's contacts name what a line from `half` below to `half`
+/// above `at` along `axis`, with a radius, is in, and by how much.
+fn line_contact(
+    scene: &VoxelCollisionScene,
+    at: [f64; 3],
+    axis: usize,
+    half: f64,
+    radius: Option<f64>,
+) -> Option<f64> {
+    let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+    (a[axis], b[axis]) = (-half, half);
+    let shape = match radius {
+        Some(radius) => ContactShape::Capsule { a, b, radius },
+        None => ContactShape::Segment { a, b },
+    };
+    let found = scene
+        .overlap_contacts(shape, ContactPose::at(at), &[], true)
+        .unwrap();
+    found.first().map(|contact| contact.penetration_depth)
+}
+
+#[test]
+fn a_line_through_the_seam_of_two_triangles_is_found_as_one_beside_it_is() {
+    /// On both diagonals, on one of them, and on neither.
+    const PLACES: [[f64; 2]; 4] = [[-7.0, -7.0], [-5.3, -5.3], [-5.3, -8.7], [-5.0, -8.0]];
+    const HALF: f64 = 0.45;
+    const RADIUS: f64 = 0.3;
+    /// How far it moves along the slab's thin side at a time. Nothing here
+    /// just touches a face.
+    const STEP: f64 = 0.047;
+    for thin in 0..3 {
+        for other_diagonal in [false, true] {
+            let scene = slab(thin, other_diagonal);
+            for [u, v] in PLACES {
+                for step in 0..50 {
+                    // Rounded as a game's numbers are.
+                    let along = f64::from((STEP * f64::from(step)) as f32);
+                    let mut at = [0.0; 3];
+                    (at[thin], at[(thin + 1) % 3], at[(thin + 2) % 3]) = (along, u, v);
+                    let reaches =
+                        |reach: f64| along + reach > 1.0 && along - reach < 1.0 + SLAB_THICKNESS;
+                    let name = format!("{at:?}, thin along {thin}, diagonal {other_diagonal}");
+
+                    let upright = reaches(RADIUS + if thin == 1 { HALF } else { 0.0 });
+                    let capsule = CharacterCapsule {
+                        center: WorldPos::new(at[0], at[1], at[2]),
+                        half_height: HALF,
+                        radius: RADIUS,
+                    };
+                    let overlap = scene.character_capsule_overlap(capsule).unwrap();
+                    let contact = line_contact(&scene, at, 1, HALF, Some(RADIUS));
+                    assert_eq!(overlap.is_some(), upright, "overlap at {name}");
+                    assert_eq!(
+                        scene.character_capsule_intersects(capsule).unwrap(),
+                        upright,
+                        "intersection at {name}"
+                    );
+                    assert_eq!(
+                        contact,
+                        overlap.map(|overlap| overlap.penetration_depth),
+                        "contact at {name}"
+                    );
+
+                    // A capsule and a bare segment across the slab.
+                    let across = line_contact(&scene, at, thin, HALF, Some(RADIUS));
+                    assert_eq!(across.is_some(), reaches(HALF + RADIUS), "across at {name}");
+                    let segment = line_contact(&scene, at, thin, HALF, None);
+                    assert_eq!(segment.is_some(), reaches(HALF), "segment at {name}");
+                }
+            }
+        }
+    }
 }

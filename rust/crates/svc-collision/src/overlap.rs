@@ -185,11 +185,8 @@ fn capsule_in_triangle(a: Vector, b: Vector, radius: Real, triangle: &Triangle) 
     if let Some((on_axis, point)) = nearest(a, b, triangle) {
         let away = on_axis - point;
         let distance = away.length();
-        if distance >= radius {
-            return None;
-        }
         if distance > TOUCHES {
-            return Some(Overlap {
+            return (distance < radius).then(|| Overlap {
                 depth: radius - distance,
                 out: away / distance,
                 point,
@@ -227,7 +224,12 @@ fn capsule_in_triangle(a: Vector, b: Vector, radius: Real, triangle: &Triangle) 
         } else {
             -side
         };
-        keep(out.dot(from - a), out, Last::Edge(Segment::new(from, to)));
+        let exit = out.dot(from - a);
+        // On the edge a bare line is out of this triangle at once, but the
+        // next one goes on from there: only its ends say how deep it is.
+        if radius > 0.0 || exit > TOUCHES {
+            keep(exit, out, Last::Edge(Segment::new(from, to)));
+        }
     }
     least.map(|(exit, out, last)| Overlap {
         depth: radius + exit,

@@ -19,6 +19,7 @@ use parry3d_f64::query::{
 };
 use parry3d_f64::shape::{Ball, Capsule, Cuboid, Segment, Shape};
 
+use crate::overlap::capsule_in_shape;
 use crate::{character_query_may_intersect, CollisionProjection, StaticMeshAssetId};
 use crate::{StaticMeshInstanceId, WorldAabb};
 use core_space::WorldPos;
@@ -304,7 +305,19 @@ fn overlap(
     target: &Pose,
     target_shape: &dyn Shape,
 ) -> Result<Option<ShapeContact>, ContactQueryError> {
-    let measured = contact(query, shape, target, target_shape, 0.0).map_err(unsupported)?;
+    // Parry can take a line right through the seam of two triangles for one
+    // that only touches them (#12566), so a line in a mesh is measured
+    // directly: a capsule, and a segment as one without a radius.
+    let line = shape.as_capsule().copied().or_else(|| {
+        let segment = shape.as_segment()?;
+        Some(Capsule::new(segment.a, segment.b, 0.0))
+    });
+    let direct = line.filter(|_| target_shape.as_trimesh().is_some());
+    let measured = match &direct {
+        Some(line) => capsule_in_shape(query, line, target, target_shape),
+        None => contact(query, shape, target, target_shape, 0.0),
+    }
+    .map_err(unsupported)?;
     let contact = match measured {
         Some(found) if found.dist < 0.0 => ShapeContact {
             source,
@@ -317,9 +330,10 @@ fn overlap(
         // Deep inside a composite (a closed mesh) parry measures no contact
         // at all; the shapes still overlap. A contact at a distance of zero
         // or more is touching, not overlapping.
-        None if intersection_test(query, shape, target, target_shape)
-            .map_err(unsupported)?
-            .intersecting =>
+        None if direct.is_none()
+            && intersection_test(query, shape, target, target_shape)
+                .map_err(unsupported)?
+                .intersecting =>
         {
             ShapeContact {
                 source,
