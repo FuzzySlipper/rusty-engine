@@ -106,8 +106,9 @@ struct ViewPlan<'a> {
 
 /// A draw of the edges of a view's voxel volumes: of all that `part` is one of.
 struct EdgeDraw {
-    /// What the `y` of their rows' `instance` has: their kind, or the place of
-    /// the material whose faces they are.
+    /// What the `y` of their rows' `instance` has: their kind, or for one
+    /// material's faces (`Features::is_material_cells`) the place of that,
+    /// which may be the number of a kind too.
     number: u32,
     part: PartId,
     pass: batch::Pass,
@@ -801,9 +802,11 @@ impl Renderer {
             volume_faces = true;
             material_cells |= features.is_material_cells();
             let number = self.tables.parts.rows[draw.part as usize].instance[1] as u32;
-            if edges_apart(hdr_format, features, draw.pass)
-                && !volume_edges.iter().any(|known| known.number == number)
-            {
+            let is_known = |known: &EdgeDraw| {
+                known.number == number
+                    && known.features.is_material_cells() == features.is_material_cells()
+            };
+            if edges_apart(hdr_format, features, draw.pass) && !volume_edges.iter().any(is_known) {
                 volume_edges.push(EdgeDraw {
                     number,
                     part: draw.part,

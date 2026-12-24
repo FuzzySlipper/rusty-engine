@@ -128,6 +128,11 @@ fn sees_leaf(pixel: vec2<i32>, face: vec2<u32>) -> bool {
 @compute @workgroup_size(8, 8)
 fn cs_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let block = vec2<u32>(frame.viewport.xy) / 2u + id.xy;
+    // The last workgroups go past the view's border.
+    let last = (vec2<u32>(frame.viewport.xy + frame.viewport.zw) - 1u) / 2u;
+    if any(block > last) {
+        return;
+    }
     let at = vec2<i32>(block * 2u);
     // Its pixels', then those above, left, right and below them.
     let a = kept_within(at);

@@ -1011,6 +1011,65 @@ fn edges_are_smooth_in_views_beside_one_another() {
     }
 }
 
+/// They are where one of its materials has a product's shader, whose edges draw
+/// apart from the volume's own, whichever it is.
+#[test]
+fn edges_are_smooth_beside_those_a_product_shades() {
+    const SMOOTH: f64 = 0.0015;
+    let body = corridor().body().with_pose(tilted());
+    let views = &views()[1..3];
+    let mut worst = 0.0f64;
+    for slot in [MARKED, PLAIN, GLOWING] {
+        let [volumes, meshes] =
+            drawn_both_ways(std::slice::from_ref(&body), 4).map(|mut harness| {
+                drawn_by_a_product(&mut harness, &[slot], false);
+                let pictures = views.iter().map(|view| harness.render(view).1);
+                pictures.collect::<Vec<_>>()
+            });
+        for (index, (volume, mesh)) in volumes.iter().zip(&meshes).enumerate() {
+            keep(&format!("edges-product-{slot}-{index}"), volume);
+            keep(&format!("edges-product-cubes-{slot}-{index}"), mesh);
+            let stepped = stepped_fraction(volume, mesh);
+            println!("edges of {slot} {index}: {stepped}");
+            worst = stepped.max(worst);
+        }
+    }
+    assert!(worst < SMOOTH, "{worst} differs");
+}
+
+/// A view that leaves fill, each pixel of which may be an edge, is whole to its
+/// last row.
+#[test]
+fn a_view_full_of_leaves_is_whole() {
+    let wall = Cells::new([48, 32, 1], |_| Some((MESHWORK, 0))).body();
+    let [volume, mesh] = drawn_both_ways(&[wall], 4).map(|mut harness| {
+        // Of leaves without holes, which the same samples see either way.
+        let texture = harness.resources.filtered_texture(
+            "texture/whole",
+            [1, 1],
+            &[60, 120, 40, 255],
+            TextureFilter::Linear,
+            TextureWrap::Repeat,
+        );
+        let name = format!("voxel-material/{MESHWORK}");
+        let mut leaf = material(&name, [1.0; 4], Some(texture.id.as_str()));
+        leaf.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 };
+        leaf.foliage = Some(MaterialFoliageDescriptor {
+            transmission: [0.0; 3],
+        });
+        harness.apply(vec![
+            RenderDiff::DefineTexture { texture },
+            RenderDiff::DefineMaterial { material: leaf },
+        ]);
+        harness.render(&camera([3.0, 2.0, 1.6], 0.0, 0.0)).1
+    });
+    keep("full-of-leaves", &volume);
+    keep("full-of-leaves-cubes", &mesh);
+    let stepped = stepped_fraction(&volume, &mesh);
+    println!("full of leaves: {stepped}");
+    assert_eq!(stepped, 0.0);
+}
+
 /// Polish the marked cells, or the plain ones.
 fn polish(harness: &mut Harness, slot: u16) {
     let mut polished = match slot {
