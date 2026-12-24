@@ -10,7 +10,10 @@
 //! (its `FrameClock`). So a pass that stops running stops reporting once
 //! the renderer's other passes have returned `WINDOW` frames past it, while
 //! a renderer whose submissions run far ahead of the GPU, as an unpaced
-//! offscreen loop's do, keeps its timings. Without
+//! offscreen loop's do, keeps its timings. In such a loop a pass is timed
+//! only every few hundred frames, and the passes read back at different
+//! points of a frame: one whose next time is not back yet, while another's
+//! of the same frame is, counts back from its own newest. Without
 //! `TIMESTAMP_QUERY` there is no timer and the pass runs untimed.
 //!
 //! A timer stamping a stage of several passes opens a span on the frame
@@ -37,7 +40,8 @@ pub struct GpuPassTiming {
     pub pass: &'static str,
     /// Frames among the renderer's 120 up to the newest whose GPU time came
     /// back in which the pass ran and its time was read back; 0 for a pass
-    /// that did not run in them.
+    /// that did not run in them. A pass that ran in them, its time not read
+    /// back yet, counts the 120 up to its own newest.
     pub timed_frames: usize,
     /// Median GPU milliseconds of the pass over those frames; 0 with none.
     pub median_gpu_ms: f64,
@@ -227,10 +231,15 @@ impl PassTimer {
     /// in frames this one is ([`Self::armed`] together).
     pub fn readout_with<'a>(&'a self, others: impl Iterator<Item = &'a Self>) -> GpuPassTiming {
         // Frames before the window's first are forgotten.
-        let first = self
-            .frames
-            .newest_returned()
-            .saturating_sub(WINDOW as u64 - 1);
+        let window = |newest: u64| newest.saturating_sub(WINDOW as u64 - 1);
+        let mut first = window(self.frames.newest_returned());
+        // The pass ran in the window and that time is still on its way: it
+        // reports the frames it last read, however far behind they are.
+        if self.resolved.is_some_and(|frame| frame >= first) {
+            if let Some((newest, _)) = self.recent.back() {
+                first = window(*newest);
+            }
+        }
         let mut frames = BTreeMap::<u64, f64>::new();
         for (frame, ms) in std::iter::once(self)
             .chain(others)
@@ -313,6 +322,37 @@ mod tests {
         read_back(&mut late);
         assert_eq!(late.readout().timed_frames, 1);
         assert_eq!(early.readout().timed_frames, 0);
+    }
+}
+
+#[cfg(test)]
+mod lagging {
+    use super::PassTimer;
+
+    /// Two passes of every frame of an unpaced loop: one's time from 300
+    /// frames on has come back, the other's is still on its way, as when the
+    /// loop ends between the two reads. Both ran, so both report; the other
+    /// reports what it last read.
+    #[test]
+    fn a_pass_whose_newest_time_is_on_its_way_still_reports() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let gpu = gpu.for_renderer();
+        let Some(mut world) = PassTimer::new(&gpu, "world") else {
+            return;
+        };
+        for _ in 0..400 {
+            gpu.begin_frame();
+        }
+        world.recent = [(90, 1.0), (91, 2.0), (92, 3.0)].into();
+        world.resolved = Some(400);
+        world.frames.returned(400);
+        let readout = world.readout();
+        assert_eq!((readout.timed_frames, readout.median_gpu_ms), (3, 2.0));
+        // Not run since the window began: it reads as not run.
+        world.resolved = Some(200);
+        assert_eq!(world.readout().timed_frames, 0);
+        world.resolved = None;
+        assert_eq!(world.readout().timed_frames, 0);
     }
 }
 
