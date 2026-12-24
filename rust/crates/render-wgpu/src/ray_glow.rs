@@ -63,47 +63,64 @@ pub(crate) enum Lamp {
 }
 
 /// How a part stretches its own space, however it is turned and as large as it
-/// is: its axes' lengths over the longest one's, and the cosines between them.
-/// Both are rounded to about a hundredth, so that a part that turns or slowly
-/// changes keeps the shares it has.
+/// is: its axes over the longest one's length, turned so that the first is along
+/// x and the second in the plane of x and y. Rounded, so that a part that turns
+/// or slowly changes keeps the shares it has, but no area by more than some
+/// hundredths, not even that of a sheet drawn out askew to a thin strip. Held as
+/// the numbers' bits, to be looked up by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Stretch {
-    /// In doublings.
-    lengths: [i16; 3],
-    /// Between the first and second axis, the first and third, the second and
-    /// third.
-    cosines: [i16; 3],
-}
+struct Stretch([u64; 9]);
 
 impl Stretch {
-    const STEPS: f32 = 64.0;
+    /// To a doubling, and to an axis' height over those before it.
+    const STEPS: f64 = 64.0;
 
-    /// Of a part's `rows`, with its longest axis' length.
-    fn of(rows: &[[f32; 4]; 3]) -> (Self, f32) {
+    /// Of a part's `rows`.
+    fn of(rows: &[[f32; 4]; 3]) -> Self {
         let axes = axes(rows);
-        let longest = axes.map(Vec3::length).into_iter().fold(0.0, f32::max);
-        let [a, b, c] = axes.map(Vec3::normalize_or_zero);
-        let stretch = Self {
-            lengths: axes
-                .map(|axis| ((axis.length() / longest).log2() * Self::STEPS).round() as i16),
-            cosines: [a.dot(b), a.dot(c), b.dot(c)]
-                .map(|cosine| (cosine * Self::STEPS).round() as i16),
+        let long = f64::from(longest(axes).max(f32::MIN_POSITIVE));
+        let [a, b, c] = axes.map(|axis| axis.as_dvec3() / long);
+        let ratio = |of: f64, to: f64| if to > 0.0 { of / to } else { 0.0 };
+        let rounded = |length: f64| {
+            if length > 0.0 {
+                ((length.log2() * Self::STEPS).round() / Self::STEPS).exp2()
+            } else {
+                0.0
+            }
         };
-        (stretch, longest)
+        let x = a.normalize_or_zero();
+        let b_past = b - x * b.dot(x);
+        let y = b_past.normalize_or_zero();
+        let c_past = c - x * c.dot(x) - y * c.dot(y);
+        let [along, wide, deep] = [a, b_past, c_past].map(|axis| rounded(axis.length()));
+
+        // How far an axis reaches along one before it, in steps of its height:
+        // coarser ones would change the areas of what stands nearly in both.
+        let reach = |far: f64, axis: DVec3, height: f64| {
+            let whole = if height > 0.0 {
+                height
+            } else {
+                rounded(axis.length()) / Self::STEPS
+            };
+            let step = whole / Self::STEPS;
+            // Never -0, whose bits are others.
+            ratio(far, step).round() * step + 0.0
+        };
+        // Each row grows as the axis it is of was rounded, and the first leans
+        // as far into the second as the second axis' reach was.
+        let [grown, widened] = [ratio(along, a.length()), ratio(wide, b_past.length())];
+        let b_along = reach(b.dot(x) * grown, b, wide);
+        let lean = ratio(b_along - b.dot(x) * grown, b_past.length());
+        let c_along = reach(c.dot(x) * grown + c.dot(y) * lean, c, deep);
+        let c_wide = reach(c.dot(y) * widened, c, deep);
+        let own = [along, 0.0, 0.0, b_along, wide, 0.0, c_along, c_wide, deep];
+        Self(own.map(f64::to_bits))
     }
 
     /// What an area, as a vector, becomes.
     fn areas(self) -> DMat3 {
-        let steps = f64::from(Self::STEPS);
-        let [along, wide, deep] = self
-            .lengths
-            .map(|length| (f64::from(length) / steps).exp2());
-        let [ab, ac, bc] = self.cosines.map(|cosine| f64::from(cosine) / steps);
-        let sine = (1.0 - ab * ab).max(0.0).sqrt();
-        let up = (bc - ab * ac) / sine.max(f64::MIN_POSITIVE);
-        let a = DVec3::X * along;
-        let b = DVec3::new(ab, sine, 0.0) * wide;
-        let c = DVec3::new(ac, up, (1.0 - ac * ac - up * up).max(0.0).sqrt()) * deep;
+        let own = DMat3::from_cols_array(&self.0.map(f64::from_bits));
+        let [a, b, c] = [own.x_axis, own.y_axis, own.z_axis];
         DMat3::from_cols(b.cross(c), c.cross(a), a.cross(b))
     }
 }
@@ -111,6 +128,10 @@ impl Stretch {
 /// What `rows` makes of a space's own three axes.
 fn axes(rows: &[[f32; 4]; 3]) -> [Vec3; 3] {
     std::array::from_fn(|axis| Vec3::from(rows.map(|row| row[axis])))
+}
+
+fn longest(axes: [Vec3; 3]) -> f32 {
+    axes.map(Vec3::length).into_iter().fold(0.0, f32::max)
 }
 
 /// How a mesh's triangles share its area, in parts of one [`Stretch`].
@@ -284,7 +305,7 @@ impl RayGlow {
         rows: &[[f32; 4]; 3],
         geometry: &Arc<CpuGeometry>,
     ) -> Arc<Shares> {
-        let (stretch, _) = Stretch::of(rows);
+        let stretch = Stretch::of(rows);
         let end = geometry.indices.len();
         let first = (range.1 as usize).min(end);
         let last = (first + range.2 as usize).min(end);
@@ -486,14 +507,14 @@ fn listed(parts: &[EmissivePart]) -> (Vec<u32>, Vec<Pieces>, Vec<(PartId, Aimed)
     for (at, part) in parts.iter().enumerate() {
         let pieces = match &part.lamp {
             Lamp::Triangles(shares, luminance) => {
-                let (_, longest) = Stretch::of(&part.rows);
-                let [x, y, z] = axes(&part.rows);
+                let axes = axes(&part.rows);
+                let [x, y, z] = axes;
                 sources.push(Source {
                     part: at,
                     count: shares.triangles(),
                     first,
                     luminance: f64::from(*luminance),
-                    area: shares.area * f64::from(longest).powi(2),
+                    area: shares.area * f64::from(longest(axes)).powi(2),
                     // A mirrored part's triangles are wound the other way.
                     facing: shares.facing * Mat3::from_cols(x, y, z).determinant().signum(),
                     sealed: shares.sealed && !part.cut_out,
@@ -615,7 +636,7 @@ mod tests {
 
     /// The shares of a mesh in a part of this scale.
     fn shares_of(corners: &[Vec3], indices: &[u32], scale: [f32; 3]) -> Shares {
-        Shares::of(corners, indices, Stretch::of(&scaled(scale)).0)
+        Shares::of(corners, indices, Stretch::of(&scaled(scale)))
     }
 
     fn part(at: PartId, scale: [f32; 3], lamp: Lamp) -> EmissivePart {
@@ -682,20 +703,59 @@ mod tests {
         let turn = Mat3::from_axis_angle(Vec3::new(0.6, 0.0, 0.8), 1.1);
         let long = turn * Mat3::from_diagonal(Vec3::new(4.0, 0.04, 4.0));
         let rows = std::array::from_fn(|row| long.row(row).extend(0.0).to_array());
-        assert_eq!(
-            Stretch::of(&rows).0,
-            Stretch::of(&scaled([4.0, 0.04, 4.0])).0
-        );
-        // One whose parent stretched it askew: a sheet's area is by its sides.
-        let askew = [
-            [1.0, 1.0, 0.0, 0.0],
-            [0.0, 2.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ];
-        let (stretch, longest) = Stretch::of(&askew);
-        let sheet = Shares::of(&unit, &[0, 1, 3, 0, 3, 2], stretch);
-        let area = sheet.area * f64::from(longest).powi(2);
-        assert!((area - 2.0).abs() < 0.03, "{area}");
+        assert_eq!(Stretch::of(&rows), Stretch::of(&scaled([4.0, 0.04, 4.0])));
+    }
+
+    /// Whatever a part's parents make of it, each of its triangles takes its
+    /// share by its area in the world: a sheet that a parent draws out askew to
+    /// a thin strip too, whose sides are nearly one line.
+    #[test]
+    fn a_mesh_stretched_askew_keeps_every_area() {
+        let rows = |own: Mat3| std::array::from_fn(|row| own.row(row).extend(0.0).to_array());
+        let turn = |x: f32, y: f32, z: f32| Mat3::from_euler(glam::EulerRot::XYZ, x, y, z);
+        let scale = |x, y, z| Mat3::from_diagonal(Vec3::new(x, y, z));
+        let (unit, _) = boxed([1.0; 3]);
+        let sheet = [0, 1, 3, 0, 3, 2];
+        let strip = scale(4.0, 0.16, 4.0) * turn(0.0, 0.0, std::f32::consts::FRAC_PI_4);
+        let shares = Arc::new(Shares::of(&unit, &sheet, Stretch::of(&rows(strip))));
+        let mut shown = part(0, [1.0; 3], Lamp::Triangles(shares, 1.0));
+        shown.rows = rows(strip);
+        let (words, _, aimed) = listed(&[shown]);
+        assert_eq!(words.len(), SOURCE_WORDS);
+        let area = 1.0 / (aimed[0].1.even + aimed[0].1.by_light);
+        assert!((area / 0.64 - 1.0).abs() < 0.03, "{area}");
+        let turned = Stretch::of(&rows(turn(0.4, 1.3, 2.1) * strip));
+        assert_eq!(turned, Stretch::of(&rows(strip)));
+
+        // Triangles that face every way, in parts of every shape.
+        let mut worst = 0.0f64;
+        for step in 0..4000 {
+            let part = |of: f32| (step as f32 * of).fract();
+            let thin = |of: f32| 0.5f32.powf(part(of) * 9.0);
+            let around = |of: f32| turn(part(of) * 6.0, part(of * 1.7) * 6.0, part(of * 2.3) * 6.0);
+            let askew = around(0.317)
+                * scale(thin(0.618), -3.0 * thin(0.755), thin(0.57))
+                * around(0.413)
+                * scale(thin(0.271), thin(0.839), thin(0.467));
+            let corners = [0.0, 0.29, 0.73].map(|own| {
+                let at = |of: f32| part(of + own) - 0.5;
+                Vec3::new(at(0.181), at(0.523), at(0.347))
+            });
+            let [a, b, c] = corners.map(|corner| askew.as_dmat3() * corner.as_dvec3());
+            let real = (b - a).cross(c - a).length() / 2.0;
+            let shares = Shares::of(&corners, &[0, 1, 2], Stretch::of(&rows(askew)));
+            let own = shares.area * f64::from(longest(axes(&rows(askew)))).powi(2);
+            worst = worst.max((own / real - 1.0).abs());
+        }
+        assert!(worst < 0.03, "{worst}");
+
+        // Laid flat by a parent of no height, the sides that stand still have
+        // their area, and what is seen on edge none.
+        let flat = scale(1.0, 0.0, 1.0) * turn(0.0, 0.0, std::f32::consts::FRAC_PI_4);
+        let area = |of: &[u32]| Shares::of(&unit, of, Stretch::of(&rows(flat))).area;
+        assert_eq!(area(&sheet), 0.0);
+        let side = area(&[0, 4, 6, 0, 6, 2]);
+        assert!((side - 0.5f64.sqrt()).abs() < 0.02, "{side}");
     }
 
     #[test]
