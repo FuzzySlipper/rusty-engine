@@ -928,6 +928,37 @@ fn ways_are_found_though_costs_change_faster_than_they_grow() {
     assert!((end.at[0] - 15.0).abs() < 0.6, "{end:?}");
 }
 
+/// New costs do not make one step find every way anew, and all find theirs.
+#[test]
+fn ways_are_renewed_in_turns_as_costs_change() {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, two_gates());
+    for id in 0..12 {
+        let z = 1.0 + id as f32;
+        crowd.set(id, Body::default(), [5.0, 0.0, z], 0.0);
+        crowd.set_goal(id, go(15.0, z));
+    }
+    for _ in 0..30 {
+        crowd.step(DT, &Alone);
+    }
+    let ground = (**crowd.ground(0).unwrap()).clone();
+    let cost = dear(&ground, |[_, _, z]| if z < 3.0 { 40.0 } else { 1.0 });
+    crowd.set_ground(0, Plan::with_costs(ground, cost));
+    let mut most = 0;
+    let mut all = 0;
+    for _ in 0..60 {
+        crowd.step(DT, &Alone);
+        most = most.max(crowd.tally().cells);
+        all += crowd.tally().cells;
+    }
+    // A step goes over all that is as far off as the last it comes to.
+    assert!(most < 9_000 && all > 4 * most, "{most} of {all}");
+    for _ in 0..60 * 40 {
+        crowd.step(DT, &Alone);
+    }
+    assert!(crowd.read().all(|one| one.state == State::Stands));
+}
+
 #[test]
 fn who_wants_any_of_several_points_goes_where_the_way_costs_least() {
     let mut crowd = Crowd::new();

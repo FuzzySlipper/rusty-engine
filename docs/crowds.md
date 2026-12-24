@@ -102,8 +102,9 @@ the update nothing. `CrowdDangersRequest` says what each is worth in metres of d
 | `WadesMetres` | the depth from which nobody walks | 1.2 |
 
 Ways are priced anew up to five times a second while something changes, and take over
-twelve updates after they were looked at. The costs come in steps, so that a flicker
-finds no new ways. A look at the 40,000 cells of the [town quarter](../fixtures/csharp-quarter/README.md)
+twelve updates after they were looked at. Those that are followed are then found anew in
+turns, one for each 400 bodies in a step, and everybody follows the old one until then. The
+costs come in steps, so that a flicker finds no new ways. A look at the 40,000 cells of the [town quarter](../fixtures/csharp-quarter/README.md)
 while it burns takes the workers 3 to 6 ms. Who wades goes slower, at most by half.
 
 Each `CrowdWalker` tells what it is like where it stands, so a product need not sample

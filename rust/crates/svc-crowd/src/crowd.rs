@@ -440,6 +440,10 @@ struct Shared {
     stale: bool,
     /// Costs changed once more while its successor grew.
     again: bool,
+    /// Only costs are others, so that its ways still lead there.
+    leads: bool,
+    /// The step in which it was made or its latest successor took over.
+    renewed: u64,
     used: u64,
     wanted: Vec<u32>,
 }
@@ -723,6 +727,9 @@ const BRUSH: f32 = 0.2;
 /// Cells a field may grow over in a step, and how many fields grow.
 const GROWTH: usize = 6_000;
 const GROWING: usize = 8;
+/// Bodies for each field that is found anew in a step because of costs: those
+/// who follow it can do so meanwhile, and the step stays short.
+const RENEWS: usize = 400;
 /// Steps after which an unused field goes.
 const KEPT: u64 = 300;
 /// The longest step; a longer one is taken in parts.
@@ -793,6 +800,7 @@ impl Crowd {
             for field in self.fields.iter_mut().filter(|field| field.ground == id) {
                 field.stale = true;
                 field.again = false;
+                field.leads = false;
                 field.next = None;
             }
         } else {
@@ -817,6 +825,7 @@ impl Crowd {
         floor.ground = ground;
         self.escapes.retain(|escape| escape.ground != id);
         for field in self.fields.iter_mut().filter(|field| field.ground == id) {
+            field.leads |= !field.stale;
             field.stale = true;
             field.next.take_if(|next| !next.bears(&floor.ground));
             field.again = field.next.is_some();
@@ -2162,6 +2171,8 @@ impl Crowd {
                         next: None,
                         stale: false,
                         again: false,
+                        leads: false,
+                        renewed: clock,
                         used: clock,
                         wanted: vec![walker.cell],
                     });
@@ -2235,12 +2246,28 @@ impl Crowd {
             }
         }
         self.escapes.retain(|escape| escape.used + KEPT > clock);
+        // Where only costs changed, those that are followed take turns.
+        let followed = |shared: &&Shared| {
+            let used = !shared.wanted.is_empty() || shared.used + LOOKS > clock;
+            shared.stale && shared.leads && used
+        };
+        let mut turns: Vec<(bool, u64, u32)> = (self.fields.iter().filter(followed))
+            .map(|shared| (shared.wanted.is_empty(), shared.renewed, shared.id))
+            .collect();
+        turns.sort_unstable();
+        turns.truncate(self.walkers.len() / RENEWS + 1);
         // The longest waiting first, a few each step.
         let (floors, points) = (&self.floors, &self.points);
         let mut growing: Vec<(&mut Shared, usize)> = self
             .fields
             .iter_mut()
-            .filter(|shared| !shared.wanted.is_empty() || shared.stale)
+            .filter(|shared| {
+                if shared.stale && shared.leads {
+                    turns.iter().any(|turn| turn.2 == shared.id)
+                } else {
+                    !shared.wanted.is_empty() || shared.stale
+                }
+            })
             .map(|shared| (shared, 0))
             .collect();
         let count = growing.len();
@@ -2262,6 +2289,8 @@ impl Crowd {
                 if next.reach(ground) >= reach || next.done() {
                     shared.field = shared.next.take().expect("just grown");
                     shared.stale = std::mem::take(&mut shared.again);
+                    shared.leads = shared.stale;
+                    shared.renewed = clock;
                 }
             } else {
                 *over += shared
@@ -2503,6 +2532,7 @@ impl Crowd {
                     .iter_mut()
                     .filter(|shared| shared.ground == floor.id)
                 {
+                    shared.leads |= !shared.stale;
                     shared.stale = true;
                     shared.again = false;
                     shared.next = None;
