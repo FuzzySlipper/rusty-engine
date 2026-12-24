@@ -2,8 +2,9 @@ use super::*;
 use render_presentation::{
     ParticleAnchor, ParticleBlendMode, ParticleCollisionDescriptor, ParticleCollisionLimitBehavior,
     ParticleCollisionVolume, ParticleEmissionAdmissionOutcome, ParticleEmitterDescriptor,
-    ParticleEmitterPatch, ParticleFacing, ParticleMotion, ParticleProjectionDiagnosticCode,
-    ParticleShape, ParticleSizeMode, ParticleSpriteRef, ParticleVisual,
+    ParticleEmitterPatch, ParticleFacing, ParticleMotion, ParticlePlace,
+    ParticleProjectionDiagnosticCode, ParticleShape, ParticleSizeMode, ParticleSpriteRef,
+    ParticleVisual,
 };
 
 impl RuntimeAppearanceBridge {
@@ -216,6 +217,26 @@ impl RuntimeAppearanceBridge {
         })
     }
 
+    pub(crate) fn presentation_set_particle_places(
+        &mut self,
+        request: &NativePresentationParticlePlacesRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let places =
+            unsafe { borrowed_slice(request.places, request.places_len, "particle places")? };
+        self.stage_particle(ParticleProjectionOp::SetPlaces {
+            list: request.list,
+            places: (places.iter())
+                .map(|place| ParticlePlace {
+                    position: native_vec3_array(place.position),
+                    half_width: place.half_width,
+                    weight: place.weight,
+                    scale: place.scale,
+                    wind: [place.wind.x, place.wind.y],
+                })
+                .collect(),
+        })
+    }
+
     fn presentation_particle_descriptor(
         &self,
         request: &NativePresentationParticleDescriptor,
@@ -310,7 +331,14 @@ impl RuntimeAppearanceBridge {
             })
             .transpose()?;
         Ok(ParticleEmitterDescriptor {
-            anchor: native_presentation_particle_anchor(request.anchor),
+            anchor: match request.places {
+                0 => native_presentation_particle_anchor(request.anchor),
+                list => ParticleAnchor::Places {
+                    list,
+                    offset: native_vec3_array(request.anchor.offset),
+                    scaled: request.scaled_by_places,
+                },
+            },
             visual,
             size_mode: match request.size_mode {
                 NativePresentationParticleSizeMode::Screen => ParticleSizeMode::Screen,
@@ -424,7 +452,9 @@ fn native_presentation_particle_anchor(value: NativePresentationAnchor) -> Parti
 
 fn particle_operation_handle(operation: &ParticleProjectionOp) -> Option<ParticleEmitterHandle> {
     match operation {
-        ParticleProjectionOp::Emit { .. } | ParticleProjectionOp::Shift { .. } => None,
+        ParticleProjectionOp::Emit { .. }
+        | ParticleProjectionOp::SetPlaces { .. }
+        | ParticleProjectionOp::Shift { .. } => None,
         ParticleProjectionOp::Create { handle, .. }
         | ParticleProjectionOp::Update { handle, .. }
         | ParticleProjectionOp::Destroy { handle } => Some(*handle),

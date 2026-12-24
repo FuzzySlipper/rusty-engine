@@ -10,6 +10,7 @@ use render_presentation::{
     ParticleVisual,
 };
 
+use super::places::Most;
 use super::ranges::Ranges;
 
 /// Vectors of a description before its keys and volumes.
@@ -27,7 +28,7 @@ const BACKDROP: u32 = 512;
 const MEETS_WORLD: u32 = 1024;
 const ANY_FRAME: u32 = 2048;
 
-type Vector = [f32; 4];
+pub(super) type Vector = [f32; 4];
 
 /// Where a description stands: its vectors, and its number among the
 /// descriptions held, by which a view's list finds its bucket.
@@ -44,8 +45,9 @@ pub(super) struct Rows {
     vectors: Vec<Vector>,
     /// The vectors the card has not been given.
     unsent: Option<Range<u32>>,
-    /// Let go while steps that read them may still wait to be taken.
-    let_go: Vec<Place>,
+    /// Let go while steps that read them may still wait to be taken: their
+    /// vectors, and a description's number.
+    let_go: Vec<(Range<u32>, Option<u32>)>,
 }
 
 impl Rows {
@@ -62,40 +64,55 @@ impl Rows {
     /// what was let go until now has its last readers among them, and others
     /// may take its room.
     pub fn take_unsent(&mut self) -> Option<Range<u32>> {
-        for place in self.let_go.drain(..) {
-            self.slots.give(place.slot..place.slot + 1);
-            self.ranges.give(place.vectors);
+        for (vectors, slot) in self.let_go.drain(..) {
+            if let Some(slot) = slot {
+                self.slots.give(slot..slot + 1);
+            }
+            self.ranges.give(vectors);
         }
         self.unsent.take()
     }
 
     pub fn add(&mut self, descriptor: &ParticleEmitterDescriptor) -> Place {
-        let length = length(descriptor);
-        let vectors = self.ranges.take(length, u32::MAX).expect("no limit");
+        let vectors = self.ranges.take(length(descriptor), u32::MAX);
         let one = self.slots.take(1, u32::MAX).expect("no limit");
         let place = Place {
-            vectors,
+            vectors: vectors.expect("no limit"),
             slot: one.start,
         };
+        self.write(place.vectors.clone(), &encoded(descriptor, &place));
+        place
+    }
+
+    /// Vectors of a list's places (`places.rs`), to be let go with
+    /// [`Self::remove_list`].
+    pub fn add_list(&mut self, list: &[Vector]) -> Range<u32> {
+        let vectors = self.ranges.take(list.len() as u32, u32::MAX);
+        let vectors = vectors.expect("no limit");
+        self.write(vectors.clone(), list);
+        vectors
+    }
+
+    fn write(&mut self, Range { start, end }: Range<u32>, vectors: &[Vector]) {
         if self.vectors.len() < self.ranges.end() as usize {
             self.vectors.resize(self.ranges.end() as usize, [0.0; 4]);
         }
-        let row = encoded(descriptor, &place);
-        debug_assert_eq!(row.len(), length as usize);
-        let Range { start, end } = place.vectors;
-        self.vectors[start as usize..end as usize].copy_from_slice(&row);
+        self.vectors[start as usize..end as usize].copy_from_slice(vectors);
         self.unsent = Some(match self.unsent.take() {
             Some(unsent) => unsent.start.min(start)..unsent.end.max(end),
             None => start..end,
         });
-        place
     }
 
     /// Let a description go. All waiting steps are taken with the vectors as
     /// they are by then, so its room stays its own until they are: a step
     /// that found another's there would take its floats for counts.
     pub fn remove(&mut self, place: Place) {
-        self.let_go.push(place);
+        self.let_go.push((place.vectors, Some(place.slot)));
+    }
+
+    pub fn remove_list(&mut self, vectors: Range<u32>) {
+        self.let_go.push((vectors, None));
     }
 }
 
@@ -237,13 +254,18 @@ const FASTEST_AIR: f32 = 20.0;
 
 /// How far from where it was born a particle of `descriptor` may be within
 /// `seconds`, at most its lifetime: the box's low and high corners, with its
-/// size.
-pub(super) fn reach(descriptor: &ParticleEmitterDescriptor, seconds: f32) -> (Vec3, Vec3) {
+/// size. `most` is of the places it may have been born at.
+pub(super) fn reach(
+    descriptor: &ParticleEmitterDescriptor,
+    seconds: f32,
+    most: Most,
+) -> (Vec3, Vec3) {
     let vector = crate::convert::vec3;
-    let time = seconds.min(longest(descriptor)).max(0.0);
+    let root = most.scale.sqrt();
+    let time = seconds.min(longest(descriptor) * root).max(0.0);
     let (slow, fast) = (
-        vector(descriptor.velocity_min),
-        vector(descriptor.velocity_max),
+        vector(descriptor.velocity_min) * root,
+        vector(descriptor.velocity_max) * root,
     );
     let fallen = vector(descriptor.acceleration) * (0.5 * time * (time + super::MAX_STEP));
     let low = (slow.min(fast) * time + fallen).min(slow.min(fast) * time);
@@ -256,16 +278,16 @@ pub(super) fn reach(descriptor: &ParticleEmitterDescriptor, seconds: f32) -> (Ve
         (low, high) = (-far, far);
     }
     let motion = &descriptor.motion;
-    let cone = motion.cone_speed[0].abs().max(motion.cone_speed[1].abs());
+    let cone = motion.cone_speed[0].abs().max(motion.cone_speed[1].abs()) * root;
     let air = if motion.drag > 0.0 {
-        FASTEST_AIR * motion.wind.abs() + 2.0 * motion.turbulence
+        (FASTEST_AIR + most.wind) * motion.wind.abs() + 2.0 * motion.turbulence * root
     } else {
         0.0
     };
-    let born = vector(motion.spawn_half_extents).abs();
+    let born = vector(motion.spawn_half_extents).abs() * most.scale;
     let away = born + Vec3::splat((cone + air) * time);
     (low, high) = (low - away, high + away);
-    let size = largest(descriptor) + motion.stretch_seconds * cone;
+    let size = largest(descriptor) * most.scale + motion.stretch_seconds * cone * root;
     (low - size, high + size)
 }
 

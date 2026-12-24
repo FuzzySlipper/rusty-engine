@@ -2,7 +2,7 @@
 
 use render_presentation::{
     ParticleCollisionDescriptor, ParticleCollisionLimitBehavior, ParticleCollisionVolume,
-    ParticleColorKey, ParticleEmitterHandle, ParticleEmitterPatch, ParticleMotion,
+    ParticleColorKey, ParticleEmitterHandle, ParticleEmitterPatch, ParticleMotion, ParticlePlace,
     ParticleScalarKey, ParticleVisual,
 };
 
@@ -54,7 +54,7 @@ impl Particles {
                     velocity: vector(&words[4..]),
                     lifetime,
                     previous: vector(&words[8..]),
-                    sleeping: words[18] == 1,
+                    sleeping: words[17] & 0x8000 != 0,
                 })
             })
             .collect()
@@ -774,4 +774,214 @@ fn an_output_has_what_simulates_them_made_before_the_first() {
     assert!(renderer.particles.coming.is_some());
     renderer.ready_particles().expect("simulated");
     assert!(renderer.particles.coming.is_none() && renderer.particles.card.is_some());
+}
+
+fn place(x: f32, weight: f32) -> ParticlePlace {
+    ParticlePlace {
+        position: [x, 0.0, 0.0],
+        half_width: 0.5,
+        weight,
+        scale: 1.0,
+        wind: [0.0; 2],
+    }
+}
+
+fn set_places(particles: &mut Particles, places: &[ParticlePlace]) {
+    let op = ParticleProjectionOp::SetPlaces {
+        list: 9,
+        places: places.into(),
+    };
+    particles.apply(&op, None, NO_ENTITIES).unwrap();
+}
+
+/// Things that stay where they are born, at the places of list 9.
+fn at_places(count: u32, scaled: bool) -> ParticleEmitterDescriptor {
+    ParticleEmitterDescriptor {
+        anchor: ParticleAnchor::Places {
+            list: 9,
+            offset: [0.0, 0.25, 0.0],
+            scaled,
+        },
+        velocity_min: [0.0; 3],
+        velocity_max: [0.0; 3],
+        acceleration: [0.0; 3],
+        lifetime_seconds: [4.0, 4.0],
+        max_particles: 100_000,
+        ..burst(count)
+    }
+}
+
+#[test]
+fn births_follow_the_places_weights_and_the_living_stay_when_they_change() {
+    let gpu = Gpu::headless().expect("a headless adapter");
+    let mut particles = simulated(&gpu);
+    // None are born while there is no list.
+    create(&mut particles, 1, at_places(50, false), None).unwrap();
+    assert!(particles.living(&gpu).is_empty());
+
+    // Each lies by its place, with the emitter's offset, and none by the
+    // place without a weight.
+    let shares = |living: &[Living]| {
+        [0.0, 10.0, 20.0, 30.0].map(|x| {
+            let by = |of: &&Living| (of.position.x - x).abs() <= 0.5;
+            living.iter().filter(by).count()
+        })
+    };
+    set_places(
+        &mut particles,
+        &[
+            place(0.0, 1.0),
+            place(10.0, 3.0),
+            place(20.0, 0.0),
+            place(30.0, 6.0),
+        ],
+    );
+    emit(&mut particles, at_places(1000, false)).unwrap();
+    let born = particles.living(&gpu);
+    let by_place = shares(&born);
+    assert_eq!(born.len(), 1000);
+    for (count, share) in by_place.into_iter().zip([100, 300, 0, 600_usize]) {
+        assert!(count.abs_diff(share) <= 6, "{by_place:?}");
+    }
+    assert!(born
+        .iter()
+        .all(|of| of.position.y == 0.25 && of.position.z.abs() <= 0.5));
+
+    // A few in each step follow them as well.
+    let mut stream = at_places(0, false);
+    stream.rate_per_second = 600.0;
+    let mut slow = simulated(&gpu);
+    set_places(
+        &mut slow,
+        &[place(0.0, 1.0), place(10.0, 3.0), place(30.0, 6.0)],
+    );
+    create(&mut slow, 1, stream, None).unwrap();
+    for _ in 0..60 {
+        slow.advance(1.0 / 60.0, NO_ENTITIES);
+    }
+    let by_place = shares(&slow.living(&gpu));
+    for (count, share) in by_place.into_iter().zip([60, 180, 0, 360_usize]) {
+        assert!(count.abs_diff(share) <= 6, "{by_place:?}");
+    }
+
+    // The list is replaced, and what lives does not move; what is born next
+    // is at the new places. Then it is taken away, and none are born.
+    set_places(&mut particles, &[place(20.0, 1.0)]);
+    let still = particles.living(&gpu);
+    assert_eq!(still, born);
+    emit(&mut particles, at_places(40, false)).unwrap();
+    assert_eq!(shares(&particles.living(&gpu))[2], 40);
+    set_places(&mut particles, &[]);
+    emit(&mut particles, at_places(40, false)).unwrap();
+    assert_eq!(particles.living(&gpu).len(), 1040);
+}
+
+#[test]
+fn a_list_replaced_while_steps_wait_gives_them_the_places_they_were_queued_with() {
+    let gpu = Gpu::headless().expect("a headless adapter");
+    let mut particles = simulated(&gpu);
+    set_places(&mut particles, &[place(0.0, 1.0)]);
+    emit(&mut particles, at_places(30, false)).unwrap();
+    particles.advance(1.0 / 60.0, NO_ENTITIES);
+    set_places(&mut particles, &[place(50.0, 1.0), place(60.0, 1.0)]);
+    // Its room may be another's only after the steps are taken.
+    emit(&mut particles, burst(5)).unwrap();
+    let near = (particles.living(&gpu).iter())
+        .filter(|of| of.position.x.abs() <= 0.5 && of.position.y == 0.25)
+        .count();
+    assert_eq!(near, 30);
+}
+
+#[test]
+fn what_is_born_at_a_larger_place_is_the_same_thing_larger() {
+    let gpu = Gpu::headless().expect("a headless adapter");
+    let mut particles = simulated(&gpu);
+    let sized = |x, scale| ParticlePlace {
+        half_width: 0.0,
+        scale,
+        ..place(x, 1.0)
+    };
+    set_places(&mut particles, &[sized(0.0, 1.0), sized(100.0, 4.0)]);
+    let rising = |scaled| ParticleEmitterDescriptor {
+        velocity_min: [0.0, 1.0, 0.0],
+        velocity_max: [0.0, 1.0, 0.0],
+        acceleration: [0.0, 2.0, 0.0],
+        lifetime_seconds: [1.0, 1.0],
+        motion: ParticleMotion {
+            drag: 1.0,
+            ..Default::default()
+        },
+        ..at_places(2, scaled)
+    };
+    emit(&mut particles, rising(true)).unwrap();
+    let at = |particles: &mut Particles, x: f32| {
+        let living = particles.living(&gpu);
+        *(living.iter().find(|of| (of.position.x - x).abs() < 1.0)).expect("one there")
+    };
+    let (small, large) = (at(&mut particles, 0.0), at(&mut particles, 100.0));
+    assert_eq!((small.position.y, large.position.y), (0.25, 1.0));
+    assert_eq!((small.velocity.y, large.velocity.y), (1.0, 2.0));
+    assert_eq!((small.lifetime, large.lifetime), (1.0, 2.0));
+    // Half a second of the small one is a whole one of the large: it is then
+    // four times as far on, and twice as fast.
+    for _ in 0..30 {
+        particles.advance(1.0 / 60.0, NO_ENTITIES);
+    }
+    let small = at(&mut particles, 0.0);
+    for _ in 0..30 {
+        particles.advance(1.0 / 60.0, NO_ENTITIES);
+    }
+    let large = at(&mut particles, 100.0);
+    let far = |of: Living, from: f32| of.position.y - from;
+    assert!((far(large, 1.0) / far(small, 0.25) - 4.0).abs() < 0.05);
+    assert!((large.velocity.y / small.velocity.y - 2.0).abs() < 0.02);
+    // The small one has died, and an emitter that does not ask for it has
+    // all alike.
+    particles.advance(1.0 / 60.0, NO_ENTITIES);
+    assert_eq!(particles.living(&gpu).len(), 1);
+    emit(&mut particles, rising(false)).unwrap();
+    let living = particles.living(&gpu);
+    let fresh: Vec<_> = living.iter().filter(|of| of.age == 0.0).collect();
+    assert_eq!(fresh.len(), 2);
+    assert!(fresh.iter().all(|of| of.lifetime == 1.0));
+}
+
+#[test]
+fn each_place_has_a_wind_of_its_own() {
+    let gpu = Gpu::headless().expect("a headless adapter");
+    let mut particles = simulated(&gpu);
+    let windy = |x, wind| ParticlePlace {
+        wind,
+        ..place(x, 1.0)
+    };
+    set_places(
+        &mut particles,
+        &[windy(0.0, [0.0; 2]), windy(100.0, [2.0, -4.0])],
+    );
+    let motion = ParticleMotion {
+        drag: 50.0,
+        wind: 0.5,
+        ..Default::default()
+    };
+    emit(
+        &mut particles,
+        ParticleEmitterDescriptor {
+            motion,
+            ..at_places(20, false)
+        },
+    )
+    .unwrap();
+    // A list that has gone takes nothing from what was born by it.
+    set_places(&mut particles, &[]);
+    for _ in 0..30 {
+        particles.advance(1.0 / 60.0, NO_ENTITIES);
+    }
+    for of in particles.living(&gpu) {
+        let blown = if of.position.x > 50.0 {
+            Vec3::new(1.0, 0.0, -2.0)
+        } else {
+            Vec3::ZERO
+        };
+        assert!(of.velocity.distance(blown) < 0.01, "{of:?}");
+    }
 }

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::card::PARTICLE_BYTES;
 use super::{
-    hold, let_go, same_row, Cohort, Cohorts, Emitter, EmitterKey, Look, Particles, Segment, BLOCK,
-    MAX_BLOCKS, SOFTWARE_BLOCKS,
+    hold, let_go, same_row, Cohort, Cohorts, Emitter, EmitterKey, Look, Most, Particles, Segment,
+    BLOCK, MAX_BLOCKS, SOFTWARE_BLOCKS,
 };
 use crate::Gpu;
 
@@ -62,6 +62,7 @@ struct LivingLook {
     count: u32,
     low: [f32; 3],
     high: [f32; 3],
+    most: Most,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +154,7 @@ impl Particles {
                             count: look.count,
                             low: look.low.to_array(),
                             high: look.high.to_array(),
+                            most: look.most,
                         })
                         .collect(),
                     segments,
@@ -228,6 +230,7 @@ impl Particles {
                     count: look.count,
                     low: moved(look.low),
                     high: moved(look.high),
+                    most: look.most,
                 });
             }
             let mut segments = Vec::new();

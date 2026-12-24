@@ -26,7 +26,9 @@ the voxels, find what hangs on nothing and let it fall
 ([`VoxelBodies.Detach`](../../docs/voxel-bodies.md#out-of-a-scene-and-back)), give
 ground when it is asked for, take away burnt grass and strip burnt trees. The
 trees' leaves and trunks are voxels the fire can burn and nothing draws. `Flames.cs`
-makes flames, sparks and firelight of everything that burns.
+makes flames, sparks and firelight of everything that burns: indoors by bursts that go
+round ceilings, and in the open by one emitter each over a list of all the places on
+fire.
 
 The house's walls towards the viewer are glass that is in the place and not drawn.
 Its smoke hides an eighth of what real smoke does.

@@ -1,4 +1,5 @@
 use super::*;
+use render_presentation::ParticleAnchor;
 
 #[test]
 fn presentation_facts_stage_projected_billboard_and_particle_frames() {
@@ -76,6 +77,8 @@ fn presentation_facts_stage_projected_billboard_and_particle_frames() {
             backdrop: false,
             motion: Default::default(),
             meets_world: false,
+            places: 3,
+            scaled_by_places: false,
             lit: false,
             sprite: NativeRenderResourceReference::default(),
             sprite_frame_count: 0,
@@ -100,6 +103,17 @@ fn presentation_facts_stage_projected_billboard_and_particle_frames() {
             collision_volumes_len: 0,
         })
         .expect("cube emitter");
+    let burning = [NativePresentationParticlePlace {
+        weight: 1.0,
+        ..Default::default()
+    }];
+    bridge
+        .presentation_set_particle_places(&NativePresentationParticlePlacesRequest {
+            list: 3,
+            places: burning.as_ptr(),
+            places_len: burning.len(),
+        })
+        .expect("a list of places");
     bridge
         .presentation_update_billboard(
             billboard,
@@ -158,6 +172,8 @@ fn presentation_facts_stage_projected_billboard_and_particle_frames() {
                 backdrop: false,
                 motion: Default::default(),
                 meets_world: false,
+                places: 0,
+                scaled_by_places: false,
                 lit: false,
                 collision_volumes: std::ptr::null(),
                 collision_volumes_len: 0,
@@ -168,7 +184,7 @@ fn presentation_facts_stage_projected_billboard_and_particle_frames() {
     assert_eq!(bridge.presentation_readout().active_emitters, 1);
     assert_eq!(bridge.presentation_readout().emitted_bursts, 1);
     bridge.settle_call();
-    assert_eq!(bridge.call.presentation().len(), 4);
+    assert_eq!(bridge.call.presentation().len(), 5);
     bridge.warn_missing_references();
 
     let before = bridge.presentation_readout();
@@ -183,8 +199,8 @@ fn presentation_facts_stage_projected_billboard_and_particle_frames() {
     )));
     assert_eq!(
         baseline[0].ops.len(),
-        2,
-        "retained billboard and emitter only"
+        3,
+        "retained billboard, places and emitter only"
     );
     assert!(matches!(
         baseline[0].ops[0],
@@ -196,7 +212,22 @@ fn presentation_facts_stage_projected_billboard_and_particle_frames() {
     assert!(matches!(
         baseline[0].ops[1],
         PresentationOp::Particle {
-            op: ParticleProjectionOp::Create { .. },
+            op: ParticleProjectionOp::SetPlaces { list: 3, .. },
+            ..
+        }
+    ));
+    let PresentationOp::Particle {
+        op: ParticleProjectionOp::Create { descriptor, .. },
+        ..
+    } = &baseline[0].ops[2]
+    else {
+        panic!("the emitter comes after the places it is born at");
+    };
+    assert!(matches!(
+        descriptor.anchor,
+        ParticleAnchor::Places {
+            list: 3,
+            scaled: false,
             ..
         }
     ));

@@ -2541,6 +2541,7 @@ impl Renderer {
                             patch.visual.as_ref()
                         }
                         render_presentation::ParticleProjectionOp::Destroy { .. }
+                        | render_presentation::ParticleProjectionOp::SetPlaces { .. }
                         | render_presentation::ParticleProjectionOp::Shift { .. } => None,
                     };
                     let loaded = match visual {

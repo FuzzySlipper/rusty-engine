@@ -4,7 +4,7 @@
 //! through its retained presentation projectors; neither renderer handles nor
 //! presentation frames cross the ABI.
 
-use crate::{NativeColor, NativeRenderResourceReference, NativeUtf8Slice, NativeVec3};
+use crate::{NativeColor, NativeRenderResourceReference, NativeUtf8Slice, NativeVec2, NativeVec3};
 
 use serde::{Deserialize, Serialize};
 
@@ -444,6 +444,42 @@ pub struct NativePresentationParticleDescriptor {
     /// They meet what the scene draws, by the values of `collision`, with or
     /// without volumes of their own (`has_collision`).
     pub meets_world: bool,
+    /// A list of places (`SetParticlePlaces`) they are born at in place of
+    /// the anchor, whose `offset` is from each place; 0 (the default) for the
+    /// anchor. `rate_per_second` and `burst_count` are of the whole list, and
+    /// none are born while there is no such list.
+    pub places: u64,
+    /// Each is as large as its place's `scale` says; false (the default)
+    /// leaves them all as they are here.
+    pub scaled_by_places: bool,
+}
+
+/// One of a list's places, that particles are born at.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativePresentationParticlePlace {
+    pub position: NativeVec3,
+    /// They are born up to this far to either side along x and z, beside the
+    /// emitter's `spawn_half_extents`.
+    pub half_width: f32,
+    /// Its share of all that are born, beside the other places' weights.
+    pub weight: f32,
+    /// How large what is born there is, for emitters with
+    /// `scaled_by_places`: every length times this (0: 1). Speeds and
+    /// lifetimes go with its root, as they do in a flame twice as tall.
+    pub scale: f32,
+    /// How the air there moves along x and z beside the scene's wind, in
+    /// metres per second; they have the emitter's share of it (`wind`).
+    pub wind: NativeVec2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativePresentationParticlePlacesRequest {
+    /// The product's own number for the list, not 0.
+    pub list: u64,
+    pub places: *const NativePresentationParticlePlace,
+    pub places_len: usize,
 }
 
 /// Direct particle emissions are cosmetic. Valid one-shots return an

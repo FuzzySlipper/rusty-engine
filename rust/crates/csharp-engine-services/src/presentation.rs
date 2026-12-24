@@ -153,6 +153,19 @@ pub(crate) unsafe extern "C" fn shift_particles(
     )
 }
 
+pub(crate) unsafe extern "C" fn set_particle_places(
+    context: *mut c_void,
+    request: *const NativePresentationParticlePlacesRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| bridge.presentation_set_particle_places(&*request),
+    )
+}
+
 pub(crate) unsafe extern "C" fn read(
     context: *mut c_void,
     result: *mut NativePresentationFactsResult,

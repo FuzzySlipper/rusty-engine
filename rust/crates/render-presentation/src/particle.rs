@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use render_model::RenderAssetKind;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -26,15 +27,46 @@ impl ParticleEmitterHandle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ParticleAnchor {
-    World { position: [f32; 3] },
-    EntityAttached { entity: u64, offset: [f32; 3] },
+    World {
+        position: [f32; 3],
+    },
+    EntityAttached {
+        entity: u64,
+        offset: [f32; 3],
+    },
+    /// Each is born `offset` from one of a list's places
+    /// ([`ParticleProjectionOp::SetPlaces`]), and with `scaled` as large as
+    /// the place says.
+    Places {
+        list: u64,
+        offset: [f32; 3],
+        scaled: bool,
+    },
+}
+
+/// One of a list's places, that particles are born at.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticlePlace {
+    pub position: [f32; 3],
+    /// They are born up to this far to either side along x and z.
+    pub half_width: f32,
+    /// Its share of all that are born, beside the other places' weights.
+    pub weight: f32,
+    /// How large what is born there is: every length times this, 0 for 1.
+    /// Speeds and lifetimes go with its root, so that it looks as the same
+    /// thing of that size does.
+    pub scale: f32,
+    /// How the air there moves along x and z beside the scene's wind, in
+    /// metres per second at an emitter's wind of 1.
+    pub wind: [f32; 2],
 }
 
 impl ParticleAnchor {
     /// The entity the anchor follows, if it follows one.
     pub fn entity(&self) -> Option<u64> {
         match self {
-            Self::World { .. } => None,
+            Self::World { .. } | Self::Places { .. } => None,
             Self::EntityAttached { entity, .. } => Some(*entity),
         }
     }
@@ -441,8 +473,15 @@ pub enum ParticleProjectionOp {
     Destroy {
         handle: ParticleEmitterHandle,
     },
+    /// The places emitters anchored to `list` give birth at from now on; none
+    /// takes the list away. What lives goes on as it was born.
+    SetPlaces {
+        list: u64,
+        places: Arc<[ParticlePlace]>,
+    },
     /// Every place in the world is `offset` further on: living particles move
-    /// with it. Emitters' own anchors stay as they were given.
+    /// with it. Emitters' own anchors and lists of places stay as they were
+    /// given.
     Shift {
         offset: [f32; 3],
     },
@@ -525,6 +564,7 @@ impl Default for ParticleProjectionLimits {
 pub struct ParticleProjector {
     limits: ParticleProjectionLimits,
     active: BTreeMap<ParticleEmitterHandle, ParticleEmitterDescriptor>,
+    places: BTreeMap<u64, Arc<[ParticlePlace]>>,
     /// Sum of `max_particles` over `active`. Every insert keeps it within
     /// `max_reserved_particles`, so it never overflows.
     reserved_particles: u32,
@@ -544,6 +584,7 @@ impl ParticleProjector {
         Self {
             limits,
             active: BTreeMap::new(),
+            places: BTreeMap::new(),
             reserved_particles: 0,
             referenced_sprites: BTreeSet::new(),
             emitted_bursts: 0,
@@ -664,6 +705,11 @@ impl ParticleProjector {
             .map(|(&handle, descriptor)| (handle, descriptor))
     }
 
+    /// The lists of places emitters are born at, for a baseline.
+    pub fn places(&self) -> impl Iterator<Item = (u64, &Arc<[ParticlePlace]>)> + '_ {
+        self.places.iter().map(|(&list, places)| (list, places))
+    }
+
     pub fn readout(&self) -> ParticleProjectionReadout {
         ParticleProjectionReadout {
             active_emitters: self.active.len() as u32,
@@ -766,6 +812,17 @@ impl ParticleProjector {
                     .remove(handle)
                     .ok_or(ParticleProjectionDiagnosticCode::UnknownHandle)?;
                 self.reserved_particles -= removed.max_particles;
+                None
+            }
+            ParticleProjectionOp::SetPlaces { list, places } => {
+                if !places.iter().all(place_is_finite) {
+                    return Err(ParticleProjectionDiagnosticCode::InvalidDescriptor);
+                }
+                if places.is_empty() {
+                    self.places.remove(list);
+                } else {
+                    self.places.insert(*list, places.clone());
+                }
                 None
             }
             ParticleProjectionOp::Shift { .. } => None,
@@ -1048,8 +1105,19 @@ fn anchor_is_finite(anchor: &ParticleAnchor) -> bool {
         ParticleAnchor::World { position }
         | ParticleAnchor::EntityAttached {
             offset: position, ..
+        }
+        | ParticleAnchor::Places {
+            offset: position, ..
         } => finite_vec3(*position),
     }
+}
+
+fn place_is_finite(place: &ParticlePlace) -> bool {
+    let [x, z] = place.wind;
+    finite_vec3(place.position)
+        && [place.half_width, place.weight, place.scale, x, z]
+            .into_iter()
+            .all(f32::is_finite)
 }
 
 fn finite_vec3(value: [f32; 3]) -> bool {
@@ -1087,7 +1155,9 @@ fn asset_diagnostic(error: PresentationAssetError) -> ParticleProjectionDiagnost
 
 fn operation_handle(op: &ParticleProjectionOp) -> Option<ParticleEmitterHandle> {
     match op {
-        ParticleProjectionOp::Emit { .. } | ParticleProjectionOp::Shift { .. } => None,
+        ParticleProjectionOp::Emit { .. }
+        | ParticleProjectionOp::SetPlaces { .. }
+        | ParticleProjectionOp::Shift { .. } => None,
         ParticleProjectionOp::Create { handle, .. }
         | ParticleProjectionOp::Update { handle, .. }
         | ParticleProjectionOp::Destroy { handle } => Some(*handle),

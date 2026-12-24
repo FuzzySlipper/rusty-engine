@@ -179,6 +179,7 @@ pub(super) fn engine_api(
             update_emitter: crate::presentation::update_emitter,
             destroy_emitter: crate::presentation::destroy_emitter,
             shift_particles: crate::presentation::shift_particles,
+            set_particle_places: crate::presentation::set_particle_places,
             read: crate::presentation::read,
             create_ghost_plate: crate::presentation::create_ghost_plate,
             update_ghost_plate: crate::presentation::update_ghost_plate,

@@ -850,6 +850,8 @@ fn presentation_material_and_animation_calls_read_only_the_resources_they_name()
         backdrop: false,
         motion: Default::default(),
         meets_world: false,
+        places: 0,
+        scaled_by_places: false,
         lit: false,
         sprite: NativeRenderResourceReference { value: sky.value },
         sprite_frame_count: 1,

@@ -142,7 +142,9 @@ impl PresentationFrameDiff {
                 ParticleProjectionOp::Emit { descriptor, .. }
                 | ParticleProjectionOp::Create { descriptor, .. } => descriptor.anchor.entity(),
                 ParticleProjectionOp::Update { patch, .. } => patch.anchor.as_ref()?.entity(),
-                ParticleProjectionOp::Destroy { .. } | ParticleProjectionOp::Shift { .. } => None,
+                ParticleProjectionOp::Destroy { .. }
+                | ParticleProjectionOp::SetPlaces { .. }
+                | ParticleProjectionOp::Shift { .. } => None,
             },
             _ => None,
         })

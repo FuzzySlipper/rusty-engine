@@ -32,6 +32,7 @@
 
 mod card;
 mod carry;
+mod places;
 mod ranges;
 mod rows;
 mod shapes;
@@ -50,6 +51,7 @@ pub(crate) use card::{
 pub use carry::LivingParticles;
 pub(crate) use shapes::{picture as shape_picture, sprite as shape_sprite, ALL as SHAPES};
 
+use places::{Most, Places};
 use ranges::Ranges;
 use rows::{longest, same_row, Place, Rows};
 
@@ -108,9 +110,14 @@ struct Spawn {
     /// When in the step the first is born, and the seconds between them.
     start: f32,
     interval: f32,
-    /// Where the anchor stood at the step's start and stands at its end.
+    /// Where the anchor stood at the step's start and stands at its end; with
+    /// a list of places, how far from one of them.
     from: Vec3,
     to: Vec3,
+    /// The list's first vector and how many places it has, 0 for none, and
+    /// whether they are as large as their place says.
+    places: [u32; 2],
+    scaled: bool,
 }
 
 /// A description and the particles that have it.
@@ -125,6 +132,7 @@ struct Look {
     /// Where they were born.
     low: Vec3,
     high: Vec3,
+    most: Most,
 }
 
 struct Segment {
@@ -228,6 +236,8 @@ pub(crate) struct Particles {
     clock: f64,
     blocks: Ranges,
     rows: Rows,
+    /// Lists of places, by the product's number for each.
+    places: BTreeMap<u64, Places>,
     steps: Vec<Step>,
     /// What the queued steps are told by (`particles.wgsl` `tables`).
     words: Vec<u32>,
@@ -350,7 +360,11 @@ impl Particles {
             .flat_map(|emitter| emitter.looks.iter().map(move |look| (emitter, look)))
             .filter(|(_, look)| look.count > 0 && look.ends > self.clock)
             .map(|(emitter, look)| {
-                let (low, high) = rows::reach(&look.descriptor, (self.clock - look.first) as f32);
+                let (low, high) = rows::reach(
+                    &look.descriptor,
+                    (self.clock - look.first) as f32,
+                    look.most,
+                );
                 let places: u32 = emitter.segments.iter().map(Segment::places).sum();
                 Drawable {
                     descriptor: &look.descriptor,
@@ -427,6 +441,17 @@ impl Particles {
                     hold(&mut self.texture_users, texture);
                     let prior = std::mem::replace(&mut emitter.texture, texture);
                     let_go(&mut self.texture_users, &mut self.released, prior);
+                }
+                Ok(())
+            }
+            ParticleProjectionOp::SetPlaces { list, places } => {
+                // Steps that wait may yet read what it had.
+                if let Some(old) = self.places.remove(list) {
+                    self.rows.remove_list(old.vectors);
+                }
+                if let Some((vectors, mut laid)) = places::laid_out(places) {
+                    laid.vectors = self.rows.add_list(&vectors);
+                    self.places.insert(*list, laid);
                 }
                 Ok(())
             }
@@ -613,6 +638,23 @@ impl Particles {
             return Ok(());
         };
         let descriptor = emitter.descriptor.clone();
+        let (list, scaled) = match descriptor.anchor {
+            ParticleAnchor::Places { list, scaled, .. } => match self.places.get(&list) {
+                Some(list) => (Some(list), scaled),
+                // Nowhere to be born.
+                None => return Ok(()),
+            },
+            _ => (None, false),
+        };
+        let reach = match list {
+            Some(list) if scaled => list.most,
+            Some(list) => Most {
+                scale: 1.0,
+                ..list.most
+            },
+            None => Most::NONE,
+        };
+        let longest = longest(&descriptor) * reach.scale.sqrt();
         let most = descriptor.max_particles;
         // Counted one by one only when they may not all fit.
         let room = if emitter.cohorts.count.saturating_add(requested) <= most {
@@ -624,7 +666,7 @@ impl Particles {
         if count == 0 {
             return Err(ParticleIssue::Dropped(requested));
         }
-        let ends = self.clock + f64::from(longest(&descriptor)) + f64::from(MAX_STEP);
+        let ends = self.clock + f64::from(longest) + f64::from(MAX_STEP);
 
         // As many places as are born in the longest lifetime, so the next is
         // always free; as many again as may live, when that bounds them.
@@ -634,7 +676,7 @@ impl Particles {
         } else {
             0.0
         };
-        let turnover = f64::from(rate) * (f64::from(longest(&descriptor)) + 0.25) + 1.0;
+        let turnover = f64::from(rate) * (f64::from(longest) + 0.25) + 1.0;
         let places = (turnover + f64::from(descriptor.burst_count))
             .min(f64::from(most) * 2.0)
             .max(f64::from(count));
@@ -671,6 +713,7 @@ impl Particles {
                 count: 0,
                 low: Vec3::INFINITY,
                 high: Vec3::NEG_INFINITY,
+                most: reach,
             });
             emitter.described = true;
         }
@@ -678,11 +721,19 @@ impl Particles {
         if look.count == 0 || look.ends <= self.clock {
             (look.first, look.count) = (self.clock, 0);
             (look.low, look.high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+            look.most = reach;
         }
         look.count = look.count.saturating_add(count);
         look.ends = look.ends.max(ends);
-        look.low = look.low.min(timing.from).min(timing.to);
-        look.high = look.high.max(timing.from).max(timing.to);
+        look.most = look.most.with(reach);
+        if let Some(list) = list {
+            let off = timing.from.abs() * reach.scale;
+            look.low = look.low.min(list.low - off);
+            look.high = look.high.max(list.high + off);
+        } else {
+            look.low = look.low.min(timing.from).min(timing.to);
+            look.high = look.high.max(timing.from).max(timing.to);
+        }
 
         emitter.spawns.push(Spawn {
             segment: segment.serial,
@@ -694,14 +745,17 @@ impl Particles {
             interval: timing.interval,
             from: timing.from,
             to: timing.to,
+            places: list.map_or([0, 0], |list| [list.vectors.start, list.count()]),
+            scaled,
         });
         segment.next = (segment.next + count) % segment.places();
         emitter.born = emitter.born.wrapping_add(count);
         let middle = timing.start + 0.5 * timing.interval * (count - 1) as f32;
+        let longer = list.filter(|_| scaled).map_or(1.0, |of| of.mean_root);
         emitter.cohorts.add(
             self.clock + f64::from(middle),
             count,
-            descriptor.lifetime_seconds,
+            descriptor.lifetime_seconds.map(|seconds| seconds * longer),
         );
         match requested - count {
             0 => Ok(()),
@@ -755,6 +809,8 @@ impl Particles {
                     ]);
                     let ends = [spawn.from, spawn.to];
                     words.extend(ends.iter().flat_map(|end| end.to_array().map(f32::to_bits)));
+                    words.extend(spawn.places);
+                    words.push(u32::from(spawn.scaled));
                 }
             }
             emitter.spawns.clear();
@@ -846,6 +902,8 @@ fn anchor(
             let base = entities(*entity).ok_or(ParticleIssue::AnchorMissing)?;
             Ok(crate::convert::vec3(base) + crate::convert::vec3(*offset))
         }
+        // From whichever it is born at.
+        ParticleAnchor::Places { offset, .. } => Ok(crate::convert::vec3(*offset)),
     }
 }
 

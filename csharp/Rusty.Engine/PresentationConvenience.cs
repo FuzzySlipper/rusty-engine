@@ -225,6 +225,8 @@ public readonly partial record struct PresentationParticleDescriptor
             backdrop,
             false,
             default,
+            false,
+            0,
             false)
     {
     }

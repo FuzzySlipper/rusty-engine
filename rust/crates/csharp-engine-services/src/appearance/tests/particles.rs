@@ -149,6 +149,8 @@ fn particle_collision_create_update_and_emit_preserve_projected_facts() {
             backdrop: false,
             motion: Default::default(),
             meets_world: false,
+            places: 0,
+            scaled_by_places: false,
             lit: false,
             sprite: NativeRenderResourceReference::default(),
             sprite_frame_count: 0,

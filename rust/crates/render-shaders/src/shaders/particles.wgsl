@@ -27,13 +27,37 @@ struct Particle {
     row: u32,
     // Its own random number.
     seed: u32,
-    impacts: u32,
-    // 1 once it has come to rest; its velocity is then the way up from what
-    // it lies on.
-    sleeping: u32,
+    // How often it bounced (`IMPACTS`); `ASLEEP` once it has come to rest,
+    // its velocity then the way up from what it lies on; and in the upper
+    // half how large it is beside its description (`root_of`).
+    state: u32,
+    // The wind of the place it was born at, along x and z, in `MOST_WIND`.
+    wind: u32,
     // How far it has turned, in radians.
     turned: f32,
 };
+
+const IMPACTS: u32 = 0x7fffu;
+const ASLEEP: u32 = 0x8000u;
+const ROOTS: f32 = 4096.0;
+// Metres per second.
+const MOST_WIND: f32 = 64.0;
+
+fn asleep(particle: Particle) -> bool {
+    return (particle.state & ASLEEP) != 0u;
+}
+
+// The root of how large it is beside its description. Everything about it
+// goes as in the same thing larger: its lengths by the scale, its speeds and
+// its times by the root.
+fn root_of(particle: Particle) -> f32 {
+    return f32(particle.state >> 16u) / ROOTS;
+}
+
+fn scale_of(particle: Particle) -> f32 {
+    let root = root_of(particle);
+    return root * root;
+}
 
 const BLOCK: u32 = 64u;
 
@@ -146,13 +170,17 @@ fn eddies(position: vec3<f32>, metres: f32, time: f32) -> vec3<f32> {
     return 0.8 * (flows[0] + 0.6 * (flows[1] * one) + 0.35 * (flows[2] * two));
 }
 
-// How the air moves at `position`, `left` seconds before the last step's end,
-// for particles of description `row`.
-fn air_at(position: vec3<f32>, row: u32, left: f32) -> vec3<f32> {
+// How the air moves about `particle`, `left` seconds before the last step's
+// end.
+fn air_at(particle: Particle, left: f32) -> vec3<f32> {
+    let position = particle.position;
+    let row = particle.row;
     let share = rows[row + 9u].w;
-    let eddy = rows[row + 10u].xy;
+    let root = root_of(particle);
+    let eddy = rows[row + 10u].xy * vec2<f32>(root, root * root);
     let time = air.time.x - left;
-    var flow = vec3<f32>(0.0);
+    let own_wind = share * MOST_WIND * unpack2x16snorm(particle.wind);
+    var flow = vec3<f32>(own_wind.x, 0.0, own_wind.y);
     if share != 0.0 && air.wind.z != 0.0 {
         // In the gusts of `wind_lean` (view.wgsl).
         let place = dot(position.xz, vec2<f32>(0.37, 0.61));
@@ -448,7 +476,7 @@ fn collided(start: Particle, seconds: f32) -> Particle {
     let limits = bitcast<vec4<u32>>(rows[particle.row + 6u]);
     let flags = bitcast<u32>(rows[particle.row + 2u].w);
     let kills = (flags & KILLED) != 0u;
-    let radius = bounce.x;
+    let radius = bounce.x * scale_of(particle);
     var left = seconds;
     for (var turn = 0u; turn < 4u && left > 1e-6; turn += 1u) {
         let begin = particle.position - particle.origin;
@@ -511,14 +539,15 @@ fn collided(start: Particle, seconds: f32) -> Particle {
             let part = nearest.normal * into;
             particle.velocity = (particle.velocity - part) * (1.0 - bounce.z) - part * bounce.y;
         }
-        particle.impacts += 1u;
-        if particle.impacts >= limits.x && kills {
+        particle.state += u32((particle.state & IMPACTS) < IMPACTS);
+        let enough = (particle.state & IMPACTS) >= limits.x;
+        if enough && kills {
             particle.age = particle.lifetime;
             return particle;
         }
-        if !steep && (particle.impacts >= limits.x || length(particle.velocity) <= bounce.w) {
+        if !steep && (enough || length(particle.velocity) <= bounce.w) {
             particle.velocity = nearest.normal;
-            particle.sleeping = 1u;
+            particle.state |= ASLEEP;
             return particle;
         }
     }
@@ -536,8 +565,9 @@ fn moved(start: Particle, seconds: f32) -> Particle {
     if particle.age >= particle.lifetime || seconds <= 0.0 {
         return particle;
     }
-    let drag = rows[particle.row + 9u].z;
-    if particle.sleeping == 1u {
+    let root = root_of(particle);
+    let drag = rows[particle.row + 9u].z / root;
+    if asleep(particle) {
         if drag <= 0.0 {
             return particle;
         }
@@ -545,22 +575,21 @@ fn moved(start: Particle, seconds: f32) -> Particle {
         if dot(flow, flow) < SWEPT_UP * SWEPT_UP {
             return particle;
         }
-        particle.sleeping = 0u;
-        particle.impacts = 0u;
+        particle.state &= ~(ASLEEP | IMPACTS);
         particle.position += particle.velocity * 0.01;
         particle.velocity = vec3<f32>(0.0, 0.5 * length(flow), 0.0);
     }
     let pull = rows[particle.row].xyz;
     if drag > 0.0 {
         // Toward where the air holds it against what pulls it.
-        let steady = air_at(particle.position, particle.row, step.time.z) + pull / drag;
+        let steady = air_at(particle, step.time.z) + pull / drag;
         particle.velocity = steady + (particle.velocity - steady) * exp(-drag * seconds);
     } else {
         particle.velocity += pull * seconds;
     }
     let spins = rows[particle.row + 11u].xy;
     if any(spins != vec2<f32>(0.0)) {
-        particle.turned += mix(spins.x, spins.y, own(particle.seed, 1u)) * seconds;
+        particle.turned += mix(spins.x, spins.y, own(particle.seed, 1u)) * seconds / root;
     }
     if (bitcast<u32>(rows[particle.row + 2u].w) & COLLIDES) != 0u {
         return collided(particle, seconds);
@@ -572,8 +601,30 @@ fn moved(start: Particle, seconds: f32) -> Particle {
 // A spawn is `SPAWN` words: its description, the first of its places in the
 // segment, how many, its first particle's number, the emitter's seed; when
 // in the step the first is born and the seconds between them; where the
-// anchor stood at the step's start and stands at its end.
-const SPAWN: u32 = 13u;
+// anchor stood at the step's start and stands at its end. Then, for an
+// emitter with a list of places, the list's first vector in `rows` and how
+// many places it has, 0 for none, and whether they are as large as their
+// place says; the anchor is then how far from a place.
+const SPAWN: u32 = 16u;
+
+// Which of a list's `count` places the `nth` born is at: each has two vectors
+// (`particles/places.rs`), and the w of the first is the share of all births
+// at it or before. By steps of the golden ratio, any run of births is spread
+// over the places as their weights say.
+fn place_of(first: u32, count: u32, nth: u32) -> u32 {
+    let pick = f32((nth * 2654435769u) >> 8u) / 16777216.0;
+    var low = 0u;
+    var high = count - 1u;
+    while low < high {
+        let middle = (low + high) / 2u;
+        if pick < rows[first + middle * 2u].w {
+            high = middle;
+        } else {
+            low = middle + 1u;
+        }
+    }
+    return first + low * 2u;
+}
 
 fn born(spawn: u32, index: u32, serial: u32) -> Particle {
     var particle: Particle;
@@ -592,6 +643,21 @@ fn born(spawn: u32, index: u32, serial: u32) -> Particle {
     let begin = vector(spawn + 7u);
     let to = vector(spawn + 10u);
     particle.origin = mix(begin, to, share);
+    var scale = 1.0;
+    let places = tables[spawn + 14u];
+    if places > 0u {
+        let place = place_of(tables[spawn + 13u], places, number_of + scrambled(tables[spawn + 4u]));
+        let about = rows[place + 1u];
+        if tables[spawn + 15u] != 0u {
+            scale = about.y;
+        }
+        let side = about.x * (vec2<f32>(random(), random()) * 2.0 - 1.0);
+        particle.origin = particle.origin * scale + rows[place].xyz + vec3<f32>(side.x, 0.0, side.y);
+        particle.wind = pack2x16snorm(about.zw / MOST_WIND);
+    }
+    let root = sqrt(scale);
+    particle.state = u32(clamp(round(root * ROOTS), 1.0, 65535.0)) << 16u;
+    particle.lifetime *= root;
     let flags = bitcast<u32>(rows[row + 2u].w);
     let extents = rows[row + 7u];
     if any(extents.xyz > vec3<f32>(0.0)) {
@@ -602,7 +668,7 @@ fn born(spawn: u32, index: u32, serial: u32) -> Particle {
             let out = pow(random(), 1.0 / 3.0);
             within = out * vec3<f32>(vec2<f32>(cos(turn), sin(turn)) * sqrt(1.0 - up * up), up).xzy;
         }
-        particle.origin += within * extents.xyz;
+        particle.origin += within * extents.xyz * scale;
     }
     let cone = rows[row + 8u];
     let speeds = rows[row + 9u].xy;
@@ -614,6 +680,7 @@ fn born(spawn: u32, index: u32, serial: u32) -> Particle {
         particle.velocity += mix(speeds.x, speeds.y, random())
             * (cone.xyz * along + out * sqrt(max(1.0 - along * along, 0.0)));
     }
+    particle.velocity *= root;
     if step.time.x > 0.0 {
         particle.velocity += extents.w * (to - begin) / step.time.x;
     }
@@ -719,11 +786,11 @@ const DEPTH_BITS: u32 = 16u;
 // How much longer than it is wide one is that streaks the way it flies.
 fn streak_of(particle: Particle) -> f32 {
     let stretch = rows[particle.row + 10u].z;
-    if stretch == 0.0 || particle.sleeping == 1u
+    if stretch == 0.0 || asleep(particle)
         || (bitcast<u32>(rows[particle.row + 2u].w) & FACES_VELOCITY) == 0u {
         return 0.0;
     }
-    return stretch * length(particle.velocity);
+    return stretch * root_of(particle) * length(particle.velocity);
 }
 
 struct Shown {
@@ -778,7 +845,7 @@ fn color_at(row: u32, age: f32) -> vec4<f32> {
 fn shown(particle: Particle, age: f32) -> Shown {
     let row = particle.row;
     let flags = bitcast<u32>(rows[row + 2u].w);
-    let size = max(size_at(row, age), 0.0) * (1.0 - rows[row + 10u].w * own(particle.seed, 2u));
+    let size = max(size_at(row, age), 0.0) * (1.0 - rows[row + 10u].w * own(particle.seed, 2u)) * scale_of(particle);
     if (flags & (CUBE | WORLD_SIZE)) != 0u {
         return Shown(size, 0.5 * size * list.unit.z, 0.5 * size * list.unit.w, 1.0);
     }
@@ -954,7 +1021,8 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = (tables[list.counts.z + bucket * BUCKET] + id.x - bucket_firsts[bucket]) * INSTANCE;
     let previous = select(particle.previous, particle.position, list.sizes.y > 0.5);
     let frames = max(looks.z, 1.0);
-    let played = floor(particle.age * looks.y) % frames;
+    let root = root_of(particle);
+    let played = floor(particle.age * looks.y / root) % frames;
     let frame = select(played, floor(own(particle.seed, 8u) * frames), (flags & ANY_FRAME) != 0u);
     let additive = select(0.0, 1.0, (flags & ADDITIVE) != 0u);
     // The way across and up a flat one, half its size long.
@@ -962,7 +1030,7 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     var up = normalize(vec3<f32>(list.view_proj[0].y, list.view_proj[1].y, list.view_proj[2].y));
     let cube = (flags & CUBE) != 0u;
     var longer = 0.0;
-    if (flags & FACES_VELOCITY) != 0u && particle.sleeping == 0u {
+    if (flags & FACES_VELOCITY) != 0u && !asleep(particle) {
         let sight = normalize(particle.position - list.eye.xyz);
         let seen = particle.velocity - sight * dot(particle.velocity, sight);
         if dot(seen, seen) > 1e-6 {
@@ -975,7 +1043,7 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
         let yaw = select(0.0, own(particle.seed, 3u) * 6.2831853, (flags & TURNED) != 0u);
         across = vec3<f32>(cos(yaw), 0.0, sin(yaw));
         up = select(vec3<f32>(sin(yaw), 0.0, -cos(yaw)), vec3<f32>(0.0, 1.0, 0.0), cube);
-        if particle.sleeping == 0u && particle.turned != 0.0 {
+        if !asleep(particle) && particle.turned != 0.0 {
             let axis = normalize(vec3<f32>(
                 own(particle.seed, 4u) - 0.5,
                 0.3 * (own(particle.seed, 5u) - 0.5),
@@ -983,7 +1051,7 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
             ) + vec3<f32>(1e-3));
             across = turned_about(across, axis, particle.turned);
             up = turned_about(up, axis, particle.turned);
-        } else if particle.sleeping == 1u && !cube {
+        } else if asleep(particle) && !cube {
             // Flat on what it lies on.
             let normal = normalize(particle.velocity);
             across = normalize(across - normal * dot(across, normal) + vec3<f32>(1e-5));
@@ -1015,11 +1083,11 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
         up = vec3<f32>(0.0);
     }
     // A thing in the world lies just off what it lies on.
-    let lifted = select(vec3<f32>(0.0), particle.velocity * 0.01, particle.sleeping == 1u && !cube);
+    let lifted = select(vec3<f32>(0.0), particle.velocity * 0.01, asleep(particle) && !cube);
     instances[at] = vec4<f32>(particle.position + lifted, shape.world);
     instances[at + 1u] = vec4<f32>(color.rgb * shade, color.a);
     instances[at + 2u] = vec4<f32>(across, frame);
     instances[at + 3u] = vec4<f32>(up, frames);
-    instances[at + 4u] = vec4<f32>(looks.x, additive, 0.0, 0.0);
+    instances[at + 4u] = vec4<f32>(looks.x * root * root, additive, 0.0, 0.0);
     instances[at + 5u] = vec4<f32>(previous + lifted, 0.0);
 }

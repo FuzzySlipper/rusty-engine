@@ -1157,6 +1157,11 @@ pub type NativeShiftPresentationParticles = unsafe extern "C" fn(
     crate::NativeVec3,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetPresentationParticlePlaces = unsafe extern "C" fn(
+    *mut c_void,
+    *const crate::NativePresentationParticlePlacesRequest,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadPresentationFacts = unsafe extern "C" fn(
     *mut c_void,
     *mut NativePresentationFactsResult,
@@ -2017,6 +2022,10 @@ pub struct NativePresentationApi {
     /// when it moves the world's origin. Emitters anchored in the world stay
     /// where they were put: the product anchors them anew.
     pub shift_particles: NativeShiftPresentationParticles,
+    /// The places emitters with that list are born at from now on, for a
+    /// fire, a wet roof, a crowd's breath: one emitter in place of one for
+    /// each. An empty list takes it away. What lives goes on as it was born.
+    pub set_particle_places: NativeSetPresentationParticlePlaces,
     pub read: NativeReadPresentationFacts,
     pub create_ghost_plate: NativeCreateGhostPlatePresentation,
     pub update_ghost_plate: NativeUpdateGhostPlatePresentation,

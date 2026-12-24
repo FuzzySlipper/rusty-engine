@@ -422,6 +422,36 @@ it rides the waves and drifts a little with the wind. What falls faster goes
 under and is gone. A river that slopes more than 0.6 m from end to end is met
 only in shorter pieces.
 
+A thing that gives off particles in many places, a grass fire, a wet roof, a
+marching column, wants one emitter over a list of places, not a burst for each:
+every living burst costs the renderer's thread time at each step, and a list
+costs it nothing between changes.
+
+```csharp
+PresentationParticlePlace[] places = [.. burning.Select(of => new PresentationParticlePlace
+{
+    Position = of.At, HalfWidth = 0.3f, Weight = 1, Scale = of.Height,
+})];
+engine.Presentation.SetParticlePlaces(new(FireList, places)); // when it changes, and not each update
+flames = engine.Presentation.CreateEmitter(flame with
+{
+    Places = FireList, ScaledByPlaces = true, RatePerSecond = 2.5f * places.Length,
+});
+```
+
+- The list has a number of the product's own, not 0, and serves any emitters and
+  bursts with that `Places`. Their rates and counts are of the whole list, and
+  each particle is born at one place, as often as its `Weight` is of all the
+  weights: `Anchor.Offset` and the `Motion`'s box from it, and up to `HalfWidth`
+  to either side.
+- With `ScaledByPlaces` a place's `Scale` makes the same thing larger: lengths by
+  the scale, speeds and lifetimes by its root, as flames twice as high burn.
+- `Wind` is the air's own at that place, in metres per second, beside the
+  scene's; both by the emitter's share.
+- A new list under the number replaces the old one. What lives goes on as it was
+  born, so nothing jumps. An empty list takes it away, and nothing is born by it.
+- `ShiftParticles` does not move a list: give it anew with the world's new origin.
+
 A refused descriptor (a value that is not finite, a sprite that is not open)
 raises a named
 `EngineCallException`. Catching it lets

@@ -695,6 +695,15 @@ impl RuntimeAppearanceBridge {
                 },
             });
         }
+        for (list, places) in state.particle_projector.places() {
+            ops.push(PresentationOp::Particle {
+                meta: PresentationOpMeta::new(ops.len() as u32),
+                op: ParticleProjectionOp::SetPlaces {
+                    list,
+                    places: places.clone(),
+                },
+            });
+        }
         for (handle, descriptor) in state.particle_projector.active_emitters() {
             ops.push(PresentationOp::Particle {
                 meta: PresentationOpMeta::new(ops.len() as u32),

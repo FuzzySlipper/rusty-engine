@@ -131,6 +131,8 @@ ground again, and most don't: that is 3.3 ms of the RTX 3080's last two rows.
 In a window of that size on a Ryzen 7 3700X and an RTX 3080 the field keeps 60 frames
 a second with 4,300 cells on fire.
 
-Give flames few bursts of many sprites, a patch of the fire each: every living
-burst costs the renderer's thread time at each step, and thousands of single
+Give the flames of a wide fire one emitter over a
+[list of places](csharp-lifecycle.md#particle-bursts), as the demo's field does:
+`ReadBurning` is the list, and each place says how high its flames are. Every
+living burst costs the renderer's thread time at each step, and thousands of single
 sprites took a wide front to 20 frames a second.
