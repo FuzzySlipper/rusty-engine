@@ -24,6 +24,7 @@ mod network;
 mod readings;
 mod sources;
 mod transport;
+mod wind;
 
 use cells::Cells;
 pub use drawn::Drawn;
@@ -33,6 +34,8 @@ use sources::Reach;
 pub use sources::{Shaft, Source};
 pub use transport::{lift, Account, Accounts, AIR_CAPACITY, AMBIENT, BREATH, SURFACE};
 use transport::{Feed, Transport};
+use wind::Outdoors;
+pub use wind::Weather;
 
 /// Seconds of one step.
 pub const STEP: f64 = 0.1;
@@ -118,6 +121,8 @@ pub struct Smoke {
     awake: Cells,
     /// The slots of the sleeping air.
     asleep: Vec<u32>,
+    /// The weather, once there was any.
+    outdoors: Option<Outdoors>,
     /// Joules in the solid of sleeping cells that hold any, by part.
     resting: Arc<BTreeMap<u32, Vec<f64>>>,
     fires: BTreeMap<u64, Fire>,
@@ -127,6 +132,16 @@ pub struct Smoke {
     moved: bool,
     owed: f64,
     steps: u32,
+}
+
+/// Which seams are wired again beside those of cells that woke, went to sleep
+/// or were edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    Touched,
+    /// Those of every awake cell.
+    Awake,
+    All,
 }
 
 /// What a body of air held when its slot was taken.
@@ -151,6 +166,7 @@ impl Smoke {
             transport: Transport::default(),
             awake: Cells::default(),
             asleep: Vec::new(),
+            outdoors: None,
             resting: Arc::default(),
             fires: BTreeMap::new(),
             ducts: BTreeMap::new(),
@@ -175,7 +191,27 @@ impl Smoke {
         }
         Arc::make_mut(&mut self.materials)[usize::from(material)] = thermal;
         let awake = self.awake.clone();
-        self.arrange(pockets, pockets, &Change::default(), awake, true);
+        self.arrange(pockets, pockets, &Change::default(), awake, Again::Awake);
+    }
+
+    /// Sets what is outside. Air that nothing happens in is not moved by it:
+    /// a place that rests goes on resting.
+    pub fn set_weather(&mut self, pockets: &Pockets, weather: Weather) {
+        match &mut self.outdoors {
+            Some(outdoors) if outdoors.weather == weather => {}
+            Some(outdoors) => {
+                outdoors.weather = weather;
+                self.moved = true;
+            }
+            None if weather == Weather::default() => {}
+            None => {
+                self.outdoors = Some(Outdoors::read(pockets, self.edge, weather));
+                if !self.network.air_of.is_empty() {
+                    let awake = self.awake.clone();
+                    self.arrange(pockets, pockets, &Change::default(), awake, Again::All);
+                }
+            }
+        }
     }
 
     /// Sets a source by the product's own number, or takes it away.
@@ -286,7 +322,7 @@ impl Smoke {
             }
         }
         if !awake.within(&self.awake) {
-            self.arrange(pockets, pockets, &Change::default(), awake, false);
+            self.arrange(pockets, pockets, &Change::default(), awake, Again::Touched);
         }
         let Transport {
             smoke,
@@ -341,10 +377,14 @@ impl Smoke {
                 fire.reach = fire.source.reach(is);
             }
         }
+        // Shelter that came or went elsewhere than in the cells edited, as
+        // where a roof goes and the room under it is one no more.
+        let moved = (self.outdoors.as_mut()).is_some_and(|outdoors| outdoors.edit(was, is, change));
         if self.network.air_of.is_empty() {
             return;
         }
-        self.arrange(was, is, change, self.awake.clone(), false);
+        let again = if moved { Again::All } else { Again::Touched };
+        self.arrange(was, is, change, self.awake.clone(), again);
     }
 
     /// Runs time, in whole steps, and says how many; what is less than one
@@ -372,6 +412,9 @@ impl Smoke {
             self.connect(pockets);
         }
         self.transport.step(&self.network, &self.feeds, STEP);
+        if self.outdoors.is_some() {
+            self.transport.blow_away(&self.network, &self.asleep);
+        }
         if let Some(half_life) = self.half_life {
             self.transport.thin(STEP, half_life);
         }
@@ -408,14 +451,30 @@ impl Smoke {
                 stays.add(cell);
             }
         }
+        if let Some(outdoors) = &self.outdoors {
+            let ahead = STEP * f64::from(LOOK) / (pockets.side() as f64 * self.edge);
+            let run = outdoors.weather.wind.map(|speed| speed * ahead);
+            let carried = |cells: &mut Cells| {
+                let from: Vec<u32> = (cells.iter())
+                    .filter(|cell| {
+                        let nodes = 0..pockets.pockets(*cell).len() as u16;
+                        (nodes.map(|index| Node { cell: *cell, index }))
+                            .any(|node| outdoors.holds(pockets, node))
+                    })
+                    .collect();
+                cells.extend(downwind(pockets, from, run));
+            };
+            carried(&mut busy);
+            carried(&mut stays);
+        }
         busy.spread(pockets);
         stays.spread(pockets);
         if self.steps.is_multiple_of(DOZE) && !self.awake.within(&stays) {
             stays.extend(busy.iter());
-            self.arrange(pockets, pockets, &Change::default(), stays, false);
+            self.arrange(pockets, pockets, &Change::default(), stays, Again::Touched);
         } else if !busy.within(&self.awake) {
             busy.extend(self.awake.iter());
-            self.arrange(pockets, pockets, &Change::default(), busy, false);
+            self.arrange(pockets, pockets, &Change::default(), busy, Again::Touched);
         }
     }
 
@@ -444,7 +503,7 @@ impl Smoke {
         awake.extend(into.cells());
         if !awake.within(&self.awake) {
             awake.extend(self.awake.iter());
-            self.arrange(pockets, pockets, &Change::default(), awake, false);
+            self.arrange(pockets, pockets, &Change::default(), awake, Again::Touched);
         }
         let feed = self.feed(into);
         let accounts = &mut self.transport.accounts;
@@ -494,7 +553,12 @@ impl Smoke {
             // An end in solid is shut.
             let shut = (0..2).any(|end| nodes[end].is_none() && !outside[end]);
             let wakes = |node: &Option<Node>| node.is_some_and(|node| self.awake.has(node.cell));
-            let link = (!shut && nodes.iter().any(wakes)).then(|| {
+            // One from shelter into the weather draws while the house sleeps.
+            let leads_out = (self.outdoors.as_ref()).is_some_and(|outdoors| {
+                let [from, to] = outdoors.sides(pockets, nodes);
+                from != to
+            });
+            let link = (!shut && (leads_out || nodes.iter().any(wakes))).then(|| {
                 let ends = nodes.map(|node| {
                     node.and_then(|node| self.network.air_of.slot(node))
                         .map_or(OUTSIDE, |slot| slot as u32)
@@ -512,6 +576,8 @@ impl Smoke {
                     own: [f64::INFINITY; 2],
                     sections: [f64::INFINITY; 2],
                     fan: shaft.fan,
+                    push: self.blows(pockets, way, nodes),
+                    ..network::Idle::IDLE
                 });
                 self.transport.fit(&self.network);
                 self.transport.speed[link as usize] = speed;
@@ -519,17 +585,41 @@ impl Smoke {
             });
             self.ducts.get_mut(&id).expect("a shaft").link = link;
         }
-        self.network.settle();
+        self.network.settle(pockets, self.outdoors.as_mut());
         self.feeds = (self.fires.values())
             .filter(|fire| fire.source.gives())
             .map(|fire| self.feed(&fire.reach))
             .collect();
     }
 
+    /// What the wind presses a shaft's air with from its first end to its
+    /// second, by the way each end that is out of doors points.
+    fn blows(&self, pockets: &Pockets, way: [f64; 3], nodes: [Option<Node>; 2]) -> f64 {
+        let Some(outdoors) = &self.outdoors else {
+            return 0.0;
+        };
+        let [from, to] = outdoors.sides(pockets, nodes);
+        let press = |out: bool, way: [f64; 3]| {
+            if out {
+                outdoors.weather.pressure(way)
+            } else {
+                0.0
+            }
+        };
+        press(from, way.map(|along| -along)) - press(to, way)
+    }
+
     /// Wires the place for the cells `awake`, after an edit from `was` to `is`
     /// if there was one, and moves what the air and the solid held to where
-    /// it is now. `all` wires every awake cell again.
-    fn arrange(&mut self, was: &Pockets, is: &Pockets, change: &Change, awake: Cells, all: bool) {
+    /// it is now.
+    fn arrange(
+        &mut self,
+        was: &Pockets,
+        is: &Pockets,
+        change: &Change,
+        awake: Cells,
+        again: Again,
+    ) {
         let cells = is.cell_count();
         let first = self.network.air_of.is_empty();
         if first && awake.is_empty() {
@@ -540,15 +630,26 @@ impl Smoke {
         touched.extend(awake.iter().filter(|cell| !self.awake.has(*cell)));
         touched.extend(self.awake.iter().filter(|cell| !awake.has(*cell)));
         // Sleeping air is joined anew when there is more or less of it.
-        let regroup =
-            first || !touched.is_empty() || change.cells.iter().any(|cell| !awake.has(*cell));
+        let all_ways = again == Again::All || (first && self.outdoors.is_some());
+        let regroup = first
+            || all_ways
+            || !touched.is_empty()
+            || change.cells.iter().any(|cell| !awake.has(*cell));
         touched.extend(change.cells.iter().copied());
         let mut seams: Vec<u32> = (touched.iter())
-            .chain(all.then_some(&awake).into_iter().flat_map(Cells::iter))
+            .chain(
+                (again == Again::Awake)
+                    .then_some(&awake)
+                    .into_iter()
+                    .flat_map(Cells::iter),
+            )
             .flat_map(|cell| is.seams_of(cell))
             .collect();
         seams.sort_unstable();
         seams.dedup();
+        if all_ways {
+            seams = (0..is.seam_count() as u32).collect();
+        }
 
         // What is taken out: links with their speeds, the air of what was
         // touched, and the sleeping air if it is joined anew.
@@ -764,7 +865,7 @@ impl Smoke {
             }
         }
         self.resting = resting;
-        if all {
+        if again == Again::Awake {
             for cell in awake.iter().filter(|cell| !touched.has(*cell)) {
                 for (index, part) in is.parts(cell).iter().enumerate() {
                     let slot = solid_of.cell(cell)[index] as usize;
@@ -777,8 +878,14 @@ impl Smoke {
         self.network.solid_of = Arc::new(solid_of);
         self.awake = awake;
         for seam in &seams {
-            self.network
-                .wire(is, *seam, &self.materials, self.edge, &self.awake);
+            self.network.wire(
+                is,
+                *seam,
+                &self.materials,
+                self.edge,
+                &self.awake,
+                self.outdoors.as_ref(),
+            );
         }
         self.transport.fit(&self.network);
         // The air's motion holds wherever the same two airs still meet.
@@ -788,6 +895,7 @@ impl Smoke {
             let was = speeds.entry((nodes, link.axis)).or_default();
             was.push((link.heights[0], speed));
         }
+        let mut new = Vec::new();
         for seam in &seams {
             for &slot in self.network.links_in(*seam) {
                 let link = &self.network.links[slot as usize];
@@ -795,10 +903,17 @@ impl Smoke {
                 let height = link.heights[0];
                 let nearest =
                     was.min_by(|a, b| (a.0 - height).abs().total_cmp(&(b.0 - height).abs()));
-                self.transport.speed[slot as usize] = nearest.map_or(0.0, |(_, speed)| *speed);
+                match nearest {
+                    Some((_, speed)) => self.transport.speed[slot as usize] = *speed,
+                    None => new.push(slot as usize),
+                }
             }
         }
         self.connect(is);
+        // Air that wakes out of doors was going with the wind already.
+        for slot in new {
+            self.transport.speed[slot] = self.network.links[slot].drift.unwrap_or(0.0);
+        }
     }
 
     fn solid(&self, voxels: u32, material: u8) -> Solid {
@@ -831,7 +946,8 @@ impl Smoke {
         slot
     }
 
-    /// Gives each part of the sleeping air that is connected one slot.
+    /// Gives each part of the sleeping air that is connected one slot, out of
+    /// doors apart from what is in shelter if there is weather.
     fn group(&mut self, pockets: &Pockets, awake: &Cells, air_of: &mut Index, full: bool) {
         let full_cell = pockets.side().pow(3) as u32;
         let whole = |cell: u32| {
@@ -849,7 +965,10 @@ impl Smoke {
                 }
                 let slot = self.network.air.put(<Air as network::Idle>::IDLE);
                 air_of.cell_mut(cell)[usize::from(index)] = slot;
-                let (mut volume, mut open) = (0.0, false);
+                let outdoors = self.outdoors.as_ref();
+                let is_out = |node: Node| outdoors.is_some_and(|all| all.holds(pockets, node));
+                let out = is_out(node);
+                let (mut volume, mut open) = (0.0, out);
                 let mut next = vec![node];
                 while let Some(node) = next.pop() {
                     let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
@@ -858,12 +977,16 @@ impl Smoke {
                         // Two cells of nothing but air are open to each other.
                         if let Some(beyond) = beyond.filter(|cell| whole(node.cell) && whole(*cell))
                         {
-                            if !awake.has(beyond) && air_of.cell(beyond)[0] == network::NONE {
+                            let next_to = Node {
+                                cell: beyond,
+                                index: 0,
+                            };
+                            if !awake.has(beyond)
+                                && air_of.cell(beyond)[0] == network::NONE
+                                && is_out(next_to) == out
+                            {
                                 air_of.cell_mut(beyond)[0] = slot;
-                                next.push(Node {
-                                    cell: beyond,
-                                    index: 0,
-                                });
+                                next.push(next_to);
                             }
                             continue;
                         }
@@ -874,10 +997,15 @@ impl Smoke {
                                 _ => continue,
                             };
                             let Some(beyond) = beyond else {
-                                open = true;
+                                // Shelter that the weather comes into has a
+                                // way there of its own.
+                                open |= outdoors.is_none();
                                 continue;
                             };
-                            if !awake.has(beyond.cell) && air_of.slot(beyond).is_none() {
+                            if !awake.has(beyond.cell)
+                                && air_of.slot(beyond).is_none()
+                                && is_out(beyond) == out
+                            {
                                 air_of.cell_mut(beyond.cell)[usize::from(beyond.index)] = slot;
                                 next.push(beyond);
                             }
@@ -983,6 +1111,26 @@ fn ways(pockets: &Pockets, cell: u32) -> [(u32, Option<u32>); 7] {
         step *= dims[axis] as u32;
     }
     ways
+}
+
+/// The cells that air comes through as it goes `run` cells along x and z.
+fn downwind(pockets: &Pockets, from: Vec<u32>, run: [f64; 2]) -> Vec<u32> {
+    let dims = pockets.dims();
+    let turns = run[0].abs().max(run[1].abs()).ceil() as usize;
+    let mut cells = Vec::with_capacity(from.len() * turns);
+    for cell in from {
+        let [x, y, z] = pockets.cell_place(cell);
+        for turn in 1..=turns {
+            let share = turn as f64 / turns as f64;
+            let x = x as f64 + (run[0] * share).round();
+            let z = z as f64 + (run[1] * share).round();
+            if x < 0.0 || z < 0.0 || x >= dims[0] as f64 || z >= dims[2] as f64 {
+                break;
+            }
+            cells.push(pockets.cell_at([x as usize, y, z as usize]));
+        }
+    }
+    cells
 }
 
 fn within(pockets: &Pockets, corner: [usize; 3]) -> [usize; 3] {

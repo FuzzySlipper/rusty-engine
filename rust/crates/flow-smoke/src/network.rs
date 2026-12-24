@@ -5,7 +5,11 @@ use std::{collections::HashMap, sync::Arc};
 
 use voxel_pockets::{Contact, Node, Opening, Pockets};
 
-use crate::{cells::Cells, Thermal};
+use crate::{
+    cells::Cells,
+    wind::{apart, Outdoors},
+    Thermal,
+};
 
 /// A link's end when it leads past the place's edge.
 pub(crate) const OUTSIDE: u32 = u32::MAX;
@@ -60,6 +64,16 @@ pub(crate) struct Link {
     pub sections: [f64; 2],
     /// Metres a second a fan in it drives the air at.
     pub fan: Option<f64>,
+    /// Which ends are out of doors, where there is weather.
+    pub out: [bool; 2],
+    /// Voxels between the middles of what it joins, along its axis.
+    pub apart: f64,
+    /// What the wind presses with from the first end to the second, as metres
+    /// squared per second squared.
+    pub push: f64,
+    /// Metres a second the wind carries air through it at, where both ends are
+    /// out of doors.
+    pub drift: Option<f64>,
 }
 
 /// A way for heat between an air and a solid.
@@ -127,6 +141,10 @@ impl Idle for Link {
         own: [f64::INFINITY; 2],
         sections: [f64::INFINITY; 2],
         fan: None,
+        out: [false; 2],
+        apart: 1.0,
+        push: 0.0,
+        drift: None,
     };
 }
 
@@ -275,8 +293,9 @@ impl Network {
         links.map(|slot| (slot, self.links.take(slot))).collect()
     }
 
-    /// Joins what meets in a seam of a cell that is `awake`. `edge` is a
-    /// voxel's, in metres.
+    /// Joins what meets in a seam of a cell that is `awake`, and the ways from
+    /// shelter into the weather if there is any. `edge` is a voxel's, in
+    /// metres.
     pub fn wire(
         &mut self,
         pockets: &Pockets,
@@ -284,11 +303,18 @@ impl Network {
         materials: &[Thermal],
         edge: f64,
         awake: &Cells,
+        outdoors: Option<&Outdoors>,
     ) {
         let mut wired = Wired::default();
         let wakes = |node: Option<Node>| node.is_some_and(|node| awake.has(node.cell));
         for opening in pockets.openings_in(seam) {
-            if wakes(opening.low) || wakes(opening.high) {
+            let leads_out = || {
+                outdoors.is_some_and(|outdoors| {
+                    let [low, high] = outdoors.sides(pockets, [opening.low, opening.high]);
+                    low != high
+                })
+            };
+            if wakes(opening.low) || wakes(opening.high) || leads_out() {
                 self.open(pockets, opening, edge, awake, &mut wired.links);
             }
         }
@@ -327,6 +353,7 @@ impl Network {
             }
             None => cell_edge * 0.5,
         });
+        let between = apart(pockets, opening);
         let mut join = |area: f64, height: f64| {
             let sections = [0, 1].map(|side| match near[side] {
                 Some(_) => {
@@ -346,6 +373,10 @@ impl Network {
                 own: sections,
                 sections,
                 fan: None,
+                out: [false; 2],
+                apart: between,
+                push: 0.0,
+                drift: None,
             }));
         };
         let face = edge * edge;
@@ -403,8 +434,12 @@ impl Network {
 
     /// After the wiring changed: points everything that ends in sleeping air
     /// at the slot that air has now, makes each air as wide as all the links
-    /// on one side of it, and lists each air's links.
-    pub fn settle(&mut self) {
+    /// on one side of it, and lists each air's links. What the wind does to
+    /// each link follows from where its ends are.
+    pub fn settle(&mut self, pockets: &Pockets, outdoors: Option<&mut Outdoors>) {
+        if let Some(outdoors) = outdoors {
+            self.blow(pockets, outdoors);
+        }
         for index in 0..self.links.items.len() {
             let nodes = self.links.items[index].nodes;
             for (side, node) in nodes.into_iter().enumerate() {
@@ -444,6 +479,39 @@ impl Network {
                     self.around[*at as usize] = index as u32;
                     *at += 1;
                 }
+            }
+        }
+    }
+}
+
+impl Network {
+    fn blow(&mut self, pockets: &Pockets, outdoors: &mut Outdoors) {
+        let mut streams = false;
+        for link in &mut self.links.items {
+            if link.area == 0.0 || link.axis == DUCT {
+                continue;
+            }
+            link.out = outdoors.sides(pockets, link.nodes);
+            let mut way = [0.0; 3];
+            way[usize::from(link.axis)] = 1.0;
+            link.drift = None;
+            link.push = match link.out {
+                [true, false] => outdoors.weather.pressure(way.map(|along: f64| -along)),
+                [false, true] => -outdoors.weather.pressure(way),
+                _ => 0.0,
+            };
+            if link.out == [true; 2] {
+                link.drift = Some(0.0);
+                streams = true;
+            }
+        }
+        if !streams {
+            return;
+        }
+        outdoors.flow(pockets);
+        for link in &mut self.links.items {
+            if let Some(drift) = &mut link.drift {
+                *drift = outdoors.drift(link.nodes, usize::from(link.axis), link.apart);
             }
         }
     }

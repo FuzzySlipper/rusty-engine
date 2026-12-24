@@ -39,6 +39,8 @@ const MIXING: f64 = 0.004;
 /// How soon a fan has the air at its speed, per second. Where no air can come
 /// from it gets it no further than a push of this times its speed and length.
 const FAN: f64 = 10.0;
+/// How soon air out of doors goes with the wind, per second.
+const DRAG: f64 = 1.0;
 /// Watts per square metre and kelvin between air and a surface.
 pub const SURFACE: f64 = 8.0;
 
@@ -194,7 +196,8 @@ impl Transport {
             } else {
                 (link.high, 1)
             };
-            let before = if from == OUTSIDE || link.axis == DUCT {
+            // What the wind has for speed is in what it presses with.
+            let before = if from == OUTSIDE || link.axis == DUCT || link.out[side] {
                 0.0
             } else {
                 work.stream[from as usize][axis][side]
@@ -209,14 +212,20 @@ impl Transport {
             } else {
                 (1.0 - before / *speed).max(0.0)
             };
-            let loss = (1.0 + CONTRACTION * turned) * speed.abs() / link.length;
+            let loss = if link.drift.is_some() {
+                0.0
+            } else {
+                (1.0 + CONTRACTION * turned) * speed.abs() / link.length
+            };
             let fan = if link.fan.is_some() { FAN } else { 0.0 };
-            let held = 1.0 + seconds * (loss + fan);
+            let drag = if link.drift.is_some() { DRAG } else { 0.0 };
+            let held = 1.0 + seconds * (loss + fan + drag);
             let [low, high] = link.heights;
             // The air standing in a duct is as warm as where it comes from.
             let standing = lift(warmth(from)) * (high - low);
-            let push = (raised(link.low, low) + standing - raised(link.high, high)) / link.length;
-            let driven = fan * link.fan.unwrap_or(0.0);
+            let push = (raised(link.low, low) + standing - raised(link.high, high) + link.push)
+                / link.length;
+            let driven = fan * link.fan.unwrap_or(0.0) + drag * link.drift.unwrap_or(0.0);
             *speed = (*speed + seconds * (push + loss * before + driven)) / held;
             work.gain.push(seconds / (link.length * held));
         }
@@ -407,6 +416,18 @@ impl Transport {
                     self.heat[end as usize] += sign * carried[1];
                     self.burnt[end as usize] += sign * carried[2];
                 }
+            }
+        }
+    }
+
+    /// What came to the air that stands out of doors is gone with the wind.
+    pub fn blow_away(&mut self, network: &Network, asleep: &[u32]) {
+        for slot in asleep.iter().map(|slot| *slot as usize) {
+            if network.air[slot].state == State::Open {
+                let accounts = &mut self.accounts;
+                accounts.smoke.vented += std::mem::take(&mut self.smoke[slot]);
+                accounts.heat.vented += std::mem::take(&mut self.heat[slot]);
+                accounts.burnt.vented += std::mem::take(&mut self.burnt[slot]);
             }
         }
     }

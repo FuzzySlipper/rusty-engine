@@ -267,6 +267,11 @@ impl Pockets {
         seams
     }
 
+    /// How many seams there are.
+    pub fn seam_count(&self) -> usize {
+        self.cells.len() + self.faces.iter().map(Vec::len).sum::<usize>()
+    }
+
     /// The openings of one seam.
     pub fn openings_in(&self, seam: u32) -> &[Opening] {
         match self.seam(seam) {

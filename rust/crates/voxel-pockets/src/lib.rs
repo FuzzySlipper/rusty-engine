@@ -16,6 +16,8 @@
 //!   **contacts** of parts with pockets and with each other, which is what
 //!   heat crosses.
 //!
+//! [`Sky`] reads from those what lies open to the sky, for wind and rain.
+//!
 //! [`Pockets::edit`] reads again only the cells an edit touched and those
 //! about them, and says how
 //! the voxels of the old pockets and parts are shared among the new
@@ -28,9 +30,11 @@
 mod facts;
 mod read;
 mod rooms;
+mod sky;
 mod voxels;
 
 pub use facts::{Change, Contact, Label, Moved, Node, Opening, Part, Parting, Pocket, Pockets};
+pub use sky::Sky;
 pub use voxels::Voxels;
 
 /// The most fine voxels along a coarse cell's side.
