@@ -111,6 +111,8 @@ pub(super) struct Changes {
     pub(super) puts: Vec<([Cell; 2], Put)>,
     /// Metres a second that something blows over cells on fire.
     pub(super) gusts: Vec<(Cell, f32)>,
+    /// Joules that charges left there, once the gusts are over.
+    pub(super) flames: Vec<(Cell, f32)>,
     /// The session's chunks by their lowest voxels; none for one that is not
     /// there.
     pub(super) chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
@@ -143,6 +145,7 @@ impl Absorb for Changes {
         self.torches.extend(later.torches);
         self.puts.extend(later.puts);
         self.gusts.extend(later.gusts);
+        self.flames.extend(later.flames);
         self.chunks.extend(later.chunks);
         self.tiles.extend(later.tiles);
         self.answers.extend(later.answers);
@@ -440,6 +443,7 @@ impl Held {
             }
         }
         self.fire.gust(changes.gusts);
+        self.fire.fireball(changes.flames);
     }
 
     fn set_body(&mut self, id: u64, cells: &Cells, origin: Origin) {

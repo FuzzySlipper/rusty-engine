@@ -78,6 +78,8 @@ const APART: f32 = 0.25;
 /// The seconds that a front takes to rise to its full pressure at most, cells
 /// being as wide as they are. It came as it was half of that.
 const RISES: f32 = 0.008;
+/// Kelvin outside.
+const WARM: f64 = 293.0;
 /// How many times hotter than outside air glows.
 const GLOWS: f32 = 1.8;
 /// The pressure left in shut rooms that is not worth keeping, Pa, and the
@@ -927,6 +929,22 @@ impl Blast {
         air.amounts[4] -= joules;
         self.account.joules_cooled += joules * air.room;
         self.net.gas[slot] = Gas::of(&air.amounts);
+    }
+
+    /// What is left of the fireballs: the first voxel of each cell of air that
+    /// is so many kelvin warmer than outside, and the joules that took. Once a
+    /// front has left, that is what the charges were.
+    pub fn hot(&self, kelvin: f64) -> Vec<([usize; 3], f64)> {
+        let least = 1.0 + kelvin / WARM;
+        (self.net.slots())
+            .filter_map(|slot| {
+                let (air, gas) = (&self.net.airs[slot as usize], &self.net.gas[slot as usize]);
+                let cold = f64::from(OUTSIDE.pressure * gas.density / OUTSIDE.density);
+                let pressure = f64::from(gas.pressure);
+                (pressure > least * cold)
+                    .then_some((air.first, (pressure - cold) / (GAMMA - 1.0) * air.room))
+            })
+            .collect()
     }
 
     /// Joules and kilograms in the air kept, more than still air has.

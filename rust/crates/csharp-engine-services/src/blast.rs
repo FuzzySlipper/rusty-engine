@@ -90,6 +90,9 @@ struct Blasts {
     heard: Option<(AudioBus, f32)>,
     /// What went off since the last call, in fine voxels, and its joules.
     bangs: Vec<([f64; 3], f64)>,
+    /// Joules of flames that charges left since the last call, by voxels of the
+    /// session's.
+    flames: Vec<([i64; 3], f32)>,
     /// Charges of this call. The worker may take what waits at any time, and what
     /// one call sets off goes off at once.
     charges: Vec<Charge>,
@@ -296,6 +299,7 @@ impl RuntimeBlastBridge {
                 blast.fresh.push(snapshot);
                 blast.breaks.extend(done.breaks);
                 blast.bangs.extend(done.bangs);
+                blast.flames.extend(done.flames);
                 self.blown.push((blast.place, done.blown));
             }
         }
@@ -333,6 +337,7 @@ impl RuntimeBlastBridge {
                     (fastest > DRAUGHT).then_some(fastest)
                 });
             }
+            fires.burn(blast.place, &std::mem::take(&mut blast.flames));
             let bangs = std::mem::take(&mut blast.bangs);
             // A session that went is heard no more.
             let heard = blast.heard.filter(|_| !bangs.is_empty());
@@ -441,6 +446,7 @@ impl RuntimeBlastBridge {
                 (audio_bus(request.bus), volume)
             }),
             bangs: Vec::new(),
+            flames: Vec::new(),
             charges: Vec::new(),
             revision: 0,
             stands,
@@ -485,13 +491,15 @@ impl RuntimeBlastBridge {
         for charge in charges {
             let at = frame.voxels(metres(charge.position));
             // They would spread through the air as NaN and never come to rest.
-            if !(at.iter().all(|along| along.is_finite()) && charge.joules.is_finite()) {
+            let joules = [charge.joules, f64::from(charge.flame)];
+            if !at.iter().chain(&joules).all(|amount| amount.is_finite()) {
                 return Err(refused("a charge is not finite"));
             }
             read.push(Charge {
                 at,
                 joules: charge.joules.max(0.0),
                 smoke: f64::from(charge.smoke),
+                flame: f64::from(charge.flame),
             });
         }
         let blast = self.blasts.get_mut(&request.blast.value);

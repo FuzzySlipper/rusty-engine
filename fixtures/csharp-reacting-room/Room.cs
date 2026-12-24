@@ -139,11 +139,10 @@ internal sealed class Room : IDisposable
     /// <summary>Oil on whatever is solid about a point. Bare wood is slow to catch, oil is not.</summary>
     public void Spill(Vector3 at) => engine.Fire.Cover(fire, at, new(0.4f), (uint)Stuff.Oil);
 
-    /// <summary>A blast throws and breaks and lights nothing, so its fireball is a flare of the fire's.</summary>
+    /// <summary>It throws and breaks, and its fireball lights what is about it.</summary>
     public void Explode(Vector3 at, float kilograms)
     {
-        engine.Blast.Detonate(blast, at, kilograms, smoke: 60 * kilograms);
-        engine.Fire.Flare(fire, at, new(0.8f * MathF.Cbrt(kilograms)), joules: 400_000 * kilograms);
+        engine.Blast.Detonate(blast, at, kilograms, smoke: 60 * kilograms, flame: BlastConvenience.TntFlame * kilograms);
         bangs.GoesOff(at, kilograms);
     }
 

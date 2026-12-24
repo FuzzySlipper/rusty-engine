@@ -69,6 +69,12 @@ pub struct NativeBlastCharge {
     pub joules: f64,
     /// Grams of smoke it leaves.
     pub smoke: f32,
+    /// Joules of flames for the fires of the place (0: none). A tenth of a
+    /// second on, once its front has let go of them, they burn for a second in
+    /// the gas it left hot, some 12 cubic metres for a kilogram of TNT, and not
+    /// behind a wall. 5,000,000 for that kilogram, half of what its gas gives
+    /// as it burns, light straw, cloth and oil there, and no beams.
+    pub flame: f32,
 }
 
 #[repr(C)]

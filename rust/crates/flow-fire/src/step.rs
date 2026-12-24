@@ -189,9 +189,13 @@ impl Fire {
             let index = usize::from(spot.index);
             let solid = self.solid(spot);
             match put {
-                Put::Flame(joules) => {
-                    self.account.released += f64::from(joules);
-                    self.kindle(spot, joules);
+                Put::Flame(joules, steps) => {
+                    let now = joules / steps as f32;
+                    self.account.released += f64::from(now);
+                    self.kindle(spot, now);
+                    if steps > 1 {
+                        self.waits.push((cell, Put::Flame(joules - now, steps - 1)));
+                    }
                 }
                 Put::Water(_) if !solid => {
                     let hot = self.chunks.get_mut(spot.slot).hot.as_mut();
@@ -291,20 +295,20 @@ impl Fire {
         self.feed(at, joules - below.map_or(0.0, |(_, takes)| takes));
         if let Some((below, takes)) = below {
             self.strike(below, takes);
-            self.light_patch(below, touches / (LICKS * area * SECONDS));
+            self.light_patch(below);
         }
     }
 
-    /// Holds a flame to a patch of a cell, `share` of it, that a front can go
-    /// on from by itself. The cell as a whole hardly warms by that.
-    fn light_patch(&mut self, spot: Spot, share: f32) {
+    /// Holds a flame to a patch of a cell that a front can go on from by
+    /// itself. The cell as a whole hardly warms by that.
+    fn light_patch(&mut self, spot: Spot) {
         let index = usize::from(spot.index);
         let plot = self.chunks.get(spot.slot);
         let Some(matter) = self.matter[usize::from(plot.burns(index))] else {
             return;
         };
         let creeps = matter.creeps * SECONDS / self.edge;
-        if creeps <= 0.0 || share >= 1.0 || plot.wet[index] > WET {
+        if creeps <= 0.0 || plot.wet[index] > WET {
             return;
         }
         // A step in as many as a patch takes to warm, on the whole.

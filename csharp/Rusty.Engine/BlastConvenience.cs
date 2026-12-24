@@ -40,15 +40,19 @@ public static class BlastConvenience
     /// <summary>What a kilogram of TNT holds. Black powder has some 3,000,000.</summary>
     public const double TntJoules = 4_200_000;
 
+    /// <summary>Joules of flames for a kilogram of TNT: about half of what its gas gives as it burns in the air.</summary>
+    public const float TntFlame = 5_000_000;
+
     /// <summary>Says what material slots stand. The rest stand whatever comes.</summary>
     public static void SetMatters(this IBlastService blasts, Blast blast, params BlastMatter[] matters) =>
         blasts.SetMatters(new BlastMattersRequest(blast, matters, default));
 
     /// <summary>
-    /// Sets off kilograms of TNT at a point of the session's frame, with <paramref name="smoke"/> grams of smoke.
+    /// Sets off kilograms of TNT at a point of the session's frame, with <paramref name="smoke"/> grams of smoke and
+    /// <paramref name="flame"/> joules of flames for the fires of the place.
     /// </summary>
-    public static void Detonate(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, float smoke = 0) =>
-        blasts.Detonate(new BlastChargesRequest(blast, new[] { new BlastCharge(position, kilograms * TntJoules, smoke) }));
+    public static void Detonate(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, float smoke = 0, float flame = 0) =>
+        blasts.Detonate(new BlastChargesRequest(blast, new[] { new BlastCharge(position, kilograms * TntJoules, smoke, flame) }));
 
     /// <summary>What blasts did at one point of the session's frame.</summary>
     public static BlastSample Sample(this IBlastService blasts, Blast blast, Vector3 point)
@@ -59,7 +63,7 @@ public static class BlastConvenience
 
     /// <summary>How so many kilograms of TNT at a point are heard by each of <paramref name="ears"/>, in their order.</summary>
     public static ReadOnlyMemory<BlastHeard> Hear(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, ReadOnlyMemory<Vector3> ears) =>
-        blasts.Hear(new BlastHearRequest(blast, new BlastCharge(position, kilograms * TntJoules, 0), ears));
+        blasts.Hear(new BlastHearRequest(blast, new BlastCharge(position, kilograms * TntJoules, 0, 0), ears));
 
     /// <summary>
     /// Adds the edits that take the session's voxels that broke away. Solids and pieces of voxel bodies

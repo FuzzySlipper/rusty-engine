@@ -402,7 +402,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void SetOff(List<(Vector3 At, float Kilograms)> charges)
     {
         if (charges.Count == 0) return;
-        engine.Blast.Detonate(new(quarter.Blast, charges.Select(charge => new BlastCharge(charge.At, charge.Kilograms * BlastConvenience.TntJoules, SmokePerKilogram * charge.Kilograms)).ToArray()));
+        engine.Blast.Detonate(new(quarter.Blast, charges.Select(charge => new BlastCharge(charge.At, charge.Kilograms * BlastConvenience.TntJoules, SmokePerKilogram * charge.Kilograms, Flame: 0)).ToArray()));
         float all = charges.Sum(charge => charge.Kilograms);
         Vector3 middle = charges.Aggregate(Vector3.Zero, (sum, charge) => sum + charge.At * charge.Kilograms) / all;
         blasts.GoesOff(middle, all);

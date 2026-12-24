@@ -71,7 +71,7 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges` 
 | Fire | light and flames | `FirePresentation`, once an update. |
 | Blast | air, smoke, dust, water | Itself: it drives them. |
 | Blast | fire | Itself: the wind of it blows out what has just caught. |
-| Blast | what could burn | Nothing: a charge has no flame. Add a `Fire.Flare` where it goes off. |
+| Blast | what could burn | Itself, if the charge is given a `flame`: it lights what its hot gas reaches. |
 | Blast | bodies of the Dynamics world | Itself: it throws them. |
 | Blast | voxels, voxel bodies, doors, what they held up | `Follow` too. A door comes back when it is set again. |
 | Blast | other charges, powder | Game: ask `Blast.Sample` for the pressure where the powder stands. |
@@ -262,11 +262,10 @@ public void Light(Vector3? at)
 /// <summary>Oil on whatever is solid about a point. Bare wood is slow to catch, oil is not.</summary>
 public void Spill(Vector3 at) => engine.Fire.Cover(fire, at, new(0.4f), (uint)Stuff.Oil);
 
-/// <summary>A blast throws and breaks and lights nothing, so its fireball is a flare of the fire's.</summary>
+/// <summary>It throws and breaks, and its fireball lights what is about it.</summary>
 public void Explode(Vector3 at, float kilograms)
 {
-    engine.Blast.Detonate(blast, at, kilograms, smoke: 60 * kilograms);
-    engine.Fire.Flare(fire, at, new(0.8f * MathF.Cbrt(kilograms)), joules: 400_000 * kilograms);
+    engine.Blast.Detonate(blast, at, kilograms, smoke: 60 * kilograms, flame: BlastConvenience.TntFlame * kilograms);
     bangs.GoesOff(at, kilograms);
 }
 

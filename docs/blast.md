@@ -32,12 +32,22 @@ what the worker last finished. The solver is `rust/crates/flow-blast`.
 
 ## What goes off
 
-A **charge** is a point, joules and grams of smoke. A kilogram of TNT holds
+A **charge** is a point, joules, grams of smoke and joules of flame. A kilogram of TNT holds
 4,200,000 joules (`BlastConvenience.TntJoules`), a hand grenade a fifth of that,
 a keg of black powder ten times. Any number go off at once, in one place or
 another, and their fronts add up. One a little inside a floor or a wall goes off in
 the air beside it. One in solid or outside the place does nothing and is counted
 (`Duds`).
+
+Its **flame** is for the [fires](fire.md) of the place, and there is none unless it is
+given one. A tenth of a second on, once the front has let go of it, it burns for a second
+in the gas the charge left hot, some 12 m³ for a kilogram of TNT: it goes through a door
+with that gas and not behind a wall. `BlastConvenience.TntFlame` for each kilogram lights
+straw, cloth and oil there. A beam takes longer to catch, as it does in earnest.
+
+```csharp
+engine.Blast.Detonate(blast, position, kilograms: 0.3f, smoke: 20, flame: 0.3f * BlastConvenience.TntFlame);
+```
 
 ## What breaks
 
@@ -108,7 +118,8 @@ if (heard[guard].Loudness > .25f) Alarm(guard, heard[guard].Seconds, heard[guard
 - **Smoke** ([`engine.Smoke`](smoke.md)): the charge's own and the dust of what
   broke, driven through doors and windows with the air.
 - **Fires** ([`engine.Fire`](fire.md)) that burn in the place: a wind of 5 m/s blows
-  out what has just caught, and lays the flames of what burns high.
+  out what has just caught, and lays the flames of what burns high. A charge's own
+  flame comes after that.
 - **Water** ([`engine.PlaceWater`](place-water.md)): a blast over it drives it to the
   far end. Water is not in a blast's own way.
 

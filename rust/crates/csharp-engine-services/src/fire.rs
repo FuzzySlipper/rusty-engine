@@ -673,6 +673,21 @@ impl RuntimeFireBridge {
         }
     }
 
+    /// Leaves the flames of a charge in the air of a place, for the fires there:
+    /// joules for voxels of the session's, after what [`Self::gust`] did.
+    pub(crate) fn burn(&mut self, place: u64, flames: &[([i64; 3], f32)]) {
+        if flames.is_empty() {
+            return;
+        }
+        for fire in self.fires.values_mut() {
+            if fire.places.contains(&place) {
+                let flames =
+                    (flames.iter()).map(|(at, joules)| (at.map(|along| along as i32), *joules));
+                fire.change(|changes| changes.flames.extend(flames));
+            }
+        }
+    }
+
     fn fire(&self, handle: NativeFireHandle) -> Result<&Burns, CsharpEngineServicesError> {
         self.fires
             .get(&handle.value)

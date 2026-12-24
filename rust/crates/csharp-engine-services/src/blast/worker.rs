@@ -38,6 +38,11 @@ const TELLS: f64 = 1.0 / 120.0;
 /// Cubic metres of air and N·s on a cubic metre of water not worth telling of.
 const WAFTS: f64 = 1.0e-3;
 const LAPS: f32 = 20.0;
+/// Simulated seconds after which a front has let go of its fireball, and the
+/// kelvin over the outside's that the fireball then still has. Much colder is
+/// what the front itself warmed; much hotter is not there where cells are wide.
+const BURNS_AFTER: f64 = 0.1;
+const FIREBALL: f64 = 100.0;
 
 /// Something that goes off, at a place in fine voxels.
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +50,7 @@ pub(super) struct Charge {
     pub(super) at: [f64; 3],
     pub(super) joules: f64,
     pub(super) smoke: f64,
+    pub(super) flame: f64,
 }
 
 /// Changes made between two admitted intervals, in effect from the next.
@@ -92,6 +98,17 @@ pub(super) struct Done {
     pub(super) blown: Blown,
     /// What went off: where, in fine voxels, and its joules.
     pub(super) bangs: Vec<([f64; 3], f64)>,
+    /// Joules of flames for voxels of the session's.
+    pub(super) flames: Vec<([i64; 3], f32)>,
+}
+
+/// A flame that a charge leaves: when, by `ran`, where it went off, in fine
+/// voxels, and its joules.
+#[derive(Debug, Clone, Copy)]
+struct Flame {
+    at: f64,
+    voxel: [usize; 3],
+    joules: f64,
 }
 
 /// A place's blasts as their worker last left them, never changed after.
@@ -194,6 +211,8 @@ struct Held {
     burst: BTreeSet<u64>,
     /// Charges from before the place was read.
     waits: Vec<Charge>,
+    /// Of charges that went off, still to come.
+    flames: Vec<Flame>,
     /// What each cell of air had been pushed by at the last snapshot.
     heaved: Option<Readings>,
     done: Done,
@@ -220,6 +239,7 @@ impl Held {
             gone: BTreeSet::new(),
             burst: BTreeSet::new(),
             waits: Vec::new(),
+            flames: Vec::new(),
             heaved: None,
             done: Done::default(),
             revision: 0,
@@ -266,6 +286,7 @@ impl Held {
                     ran += segment.seconds;
                 }
             }
+            self.burn();
             spent += started.elapsed();
         }
         self.work += spent;
@@ -455,6 +476,13 @@ impl Held {
             return;
         }
         self.charges += 1;
+        if charge.flame > 0.0 {
+            self.flames.push(Flame {
+                at: self.ran + BURNS_AFTER,
+                voxel,
+                joules: charge.flame,
+            });
+        }
         self.done.bangs.push((at, charge.joules));
         self.done.blown.puffs.push(Puff {
             min: voxel,
@@ -463,6 +491,45 @@ impl Held {
             smoke: charge.smoke,
             burnt: 0.0,
         });
+    }
+
+    /// Shares the flames that are due among the air that charges left hot: by
+    /// its heat, and by its voxels.
+    fn burn(&mut self) {
+        let flames = std::mem::take(&mut self.flames);
+        let (due, later): (Vec<Flame>, _) =
+            (flames.into_iter()).partition(|flame| flame.at < self.ran + 1.0e-9);
+        self.flames = later;
+        let (Some(air), Some(place), false) = (&self.air, &self.place, due.is_empty()) else {
+            return;
+        };
+        let mut hot = air.hot(FIREBALL);
+        if hot.is_empty() {
+            hot = due
+                .iter()
+                .map(|flame| (flame.voxel, flame.joules))
+                .collect();
+        }
+        let joules: f64 = due.iter().map(|flame| flame.joules).sum();
+        let heat: f64 = hot.iter().map(|(_, heat)| heat).sum();
+        let pockets = air.pockets();
+        let mut shares: BTreeMap<[i64; 3], f64> = BTreeMap::new();
+        for (first, warm) in hot {
+            let side = pockets.side();
+            let node = pockets.pocket_at(first);
+            let corner = first.map(|along| along / side * side);
+            let voxels: Vec<_> = (0..side.pow(3))
+                .map(|voxel| [voxel % side, voxel / side % side, voxel / (side * side)])
+                .map(|past| [0, 1, 2].map(|axis| corner[axis] + past[axis]))
+                .filter(|voxel| pockets.pocket_at(*voxel) == node)
+                .collect();
+            let share = joules * warm / heat / voxels.len() as f64;
+            for voxel in voxels {
+                *shares.entry(place.address(voxel)).or_default() += share;
+            }
+        }
+        let shares = (shares.into_iter()).map(|(address, joules)| (address, joules as f32));
+        self.done.flames.extend(shares);
     }
 
     /// Takes in what the blast did as it ran.
@@ -606,7 +673,7 @@ impl Held {
         Snapshot {
             revision: self.revision,
             ran: self.ran,
-            rests: self.waits.is_empty() && air.is_none_or(Blast::rests),
+            rests: self.waits.is_empty() && self.flames.is_empty() && air.is_none_or(Blast::rests),
             readings,
             round: self.round,
             charges: self.charges,

@@ -71,6 +71,12 @@ impl PlaceAir {
         Some(voxel)
     }
 
+    /// The voxel of the session's that a fine one is of.
+    pub(crate) fn address(&self, voxel: [usize; 3]) -> [i64; 3] {
+        let area = &self.area;
+        [0, 1, 2].map(|axis| area.min[axis] + (voxel[axis] / area.subdivide) as i64)
+    }
+
     /// The air at a voxel of the session's; none outside the place.
     pub(crate) fn at(&self, address: [i64; 3]) -> Option<Reading> {
         let voxel = self.voxel(address)?;

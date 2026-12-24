@@ -476,3 +476,41 @@ fn a_hole_made_later_lets_the_pressure_out() {
     blast.run(0.3);
     assert!(pressure(&blast) < 0.1 * shut_in, "{}", pressure(&blast));
 }
+
+/// A tenth of a second after it went off, what is hot in the open is a ball
+/// about the charge, ten to thirteen cubic metres to the kilogram as gas at
+/// that pressure should be, and behind a wall nothing is.
+#[test]
+fn the_fireball_stays_where_its_front_left_it() {
+    let radius = |kilograms: f64, wall: bool| {
+        let mut voxels = Voxels::filled([96; 3], AIR);
+        if wall {
+            voxels.fill([52, 0, 0], [54, 96, 96], STONE);
+        }
+        let mut blast = Blast::new(voxels, SIDE, EDGE);
+        assert!(blast.charge([48.0; 3], kilograms * TNT));
+        blast.run(0.1);
+        let hot = blast.hot(100.0);
+        let room = hot.len() as f64 * blast.cell().powi(3);
+        let far = |at: &[usize; 3]| {
+            let off = at.map(|along| (along as f64 + 0.5 * SIDE as f64 - 48.0) * EDGE);
+            off.iter().map(|along| along * along).sum::<f64>().sqrt()
+        };
+        let farthest = hot.iter().map(|(at, _)| far(at)).fold(0.0, f64::max);
+        let joules: f64 = hot.iter().map(|(_, joules)| joules).sum();
+        println!(
+            "{kilograms} kg, wall {wall}: {room:.1} m3, {farthest:.2} m, {:.2} of it",
+            joules / (kilograms * TNT)
+        );
+        if wall {
+            assert!(hot.iter().all(|(at, _)| at[0] < 52));
+        }
+        (room, farthest)
+    };
+    for kilograms in [0.1, 0.3, 1.0, 5.0] {
+        let (room, farthest) = radius(kilograms, false);
+        assert!((8.0..16.0).contains(&(room / kilograms)), "{room} m3");
+        assert!(farthest < 2.0 * kilograms.cbrt() + 0.5, "{farthest} m");
+    }
+    radius(1.0, true);
+}

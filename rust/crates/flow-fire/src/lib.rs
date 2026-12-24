@@ -28,6 +28,8 @@ pub use matter::{Air, Matter, Remains, AMBIENT};
 
 /// Seconds of one step.
 pub const STEP: f64 = 0.1;
+/// How long a ball of burning gas lasts.
+const FIREBALL_STEPS: u32 = 10;
 
 /// Columns of a chunk, a row for each z with a bit for each x, the lowest first.
 pub type Columns = [u16; SIDE];
@@ -264,7 +266,8 @@ pub struct Fire {
 /// Something put into a cell from outside.
 #[derive(Debug, Clone, Copy)]
 enum Put {
-    Flame(f32),
+    /// Joules, in so many steps from now on.
+    Flame(f32, u32),
     Water(f32),
     Cover(u8, f32),
     /// Metres a second.
@@ -315,7 +318,15 @@ impl Fire {
     pub fn flare(&mut self, min: Cell, max: Cell, joules: f32) {
         let cells = boxed(min, max);
         let share = joules / cells.len().max(1) as f32;
-        self.put(cells, Put::Flame(share));
+        self.put(cells, Put::Flame(share, 1));
+    }
+
+    /// A ball of burning gas, with so many joules in each cell. It lasts a
+    /// second, and so sets alight what a flash does not.
+    pub fn fireball(&mut self, cells: impl IntoIterator<Item = (Cell, f32)>) {
+        for (cell, joules) in cells {
+            self.put(vec![cell], Put::Flame(joules, FIREBALL_STEPS));
+        }
     }
 
     /// Wets the solid cells of a box and puts out the flames in it.

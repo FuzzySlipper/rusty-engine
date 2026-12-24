@@ -59,8 +59,8 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 
 - **Torches** (`SetTorches`, by id) burn whatever they are held to until they are
   moved or taken away. A torch gives 3,000 watts.
-- **Flares** (`Flare`) fill a box with flames at once: a fireball, a bottle that
-  breaks.
+- **Flares** (`Flare`) fill a box with flames at once: a bottle that breaks, a bolt of
+  lightning. A [charge](blast.md#what-goes-off) with a `Flame` brings its own fireball.
 - **Splashes** (`Wet`) put out the flames in a box and leave millimetres of water
   on what is there, up to what it holds. That has to dry before it catches.
 - **[Water](place-water.md) in a voxel place** does the same to whatever burns that it

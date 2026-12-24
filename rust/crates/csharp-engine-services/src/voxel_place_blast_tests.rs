@@ -134,6 +134,7 @@ impl Struck {
                     position,
                     joules,
                     smoke: 300.0,
+                    flame: 0.0,
                 };
                 let request = NativeBlastChargesRequest {
                     blast,
@@ -396,6 +397,7 @@ fn a_charge_is_heard_by_whoever_is_near() {
             position,
             joules: 4.2e6,
             smoke: 0.0,
+            flame: 0.0,
         },
         points: ears.as_ptr(),
         points_len: ears.len(),

@@ -486,6 +486,52 @@ fn house(open: bool) -> (World, NativeVoxelPlaceHandle) {
 }
 
 impl World {
+    /// Sets charges off in a place, once that has read what was set in it, and
+    /// runs a second.
+    fn blast(&mut self, place: NativeVoxelPlaceHandle, charges: &[NativeBlastCharge]) {
+        for waited in 0.. {
+            let mut readout = NativeVoxelPlaceReadout::default();
+            self.call(|_, api| ask!(api.voxel_place, read, place, &mut readout));
+            if readout.reads > 0 && !readout.pending {
+                break;
+            }
+            assert!(waited < PATIENCE, "the place was never read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut blast = NativeBlastHandle::default();
+        self.call(|_, api| {
+            let request = NativeBlastCreateRequest {
+                place,
+                ..Default::default()
+            };
+            ask!(api.blast, create, &request, &mut blast);
+            let request = NativeBlastChargesRequest {
+                blast,
+                charges: charges.as_ptr(),
+                charges_len: charges.len(),
+            };
+            ask!(api.blast, detonate, &request);
+        });
+        // The place is read before its charge goes off.
+        let mut waited = 0;
+        let mut read = |world: &mut World| loop {
+            let mut readout = NativeBlastReadout::default();
+            world.call(|_, api| ask!(api.blast, read, blast, &mut readout));
+            if readout.ready && readout.pending_seconds < 1e-6 {
+                return readout;
+            }
+            assert!(waited < PATIENCE, "the blast never ran");
+            std::thread::sleep(Duration::from_millis(1));
+            waited += 1;
+        };
+        read(self);
+        for _ in 0..10 {
+            self.run(0.1);
+            read(self);
+        }
+        assert_eq!(read(self).charges, charges.len() as u64);
+    }
+
     /// Oil on the house's floor, 192 cells of it.
     fn spill(&mut self) {
         self.call(|world, api| {
@@ -659,50 +705,53 @@ fn a_blast_blows_out_what_has_just_caught() {
         }
         assert!(lit.burning > 0, "{lit:?}");
         world.torch(at(0.0, 0.0, 0.0), None);
-        let mut blast = NativeBlastHandle::default();
-        world.call(|_, api| {
-            let request = NativeBlastCreateRequest {
-                place,
-                world: NativeDynamicsWorldHandle::default(),
-                throws: 0.0,
-                cell_size: 0.0,
-                ..Default::default()
-            };
-            ask!(api.blast, create, &request, &mut blast);
-            let charge = NativeBlastCharge {
-                position: at(1.5, 1.0, 1.5),
-                joules: 0.2 * flow_blast::TNT,
-                smoke: 0.0,
-            };
-            let request = NativeBlastChargesRequest {
-                blast,
-                charges: &charge,
-                charges_len: usize::from(blasts),
-            };
-            ask!(api.blast, detonate, &request);
-        });
-        // The place is read before its charge goes off.
-        let mut waited = 0;
-        let mut read = |world: &mut World| loop {
-            let mut readout = NativeBlastReadout::default();
-            world.call(|_, api| ask!(api.blast, read, blast, &mut readout));
-            if readout.ready && readout.pending_seconds < 1e-6 {
-                return readout;
-            }
-            assert!(waited < PATIENCE, "the blast never ran");
-            std::thread::sleep(Duration::from_millis(1));
-            waited += 1;
+        let charge = NativeBlastCharge {
+            position: at(1.5, 1.0, 1.5),
+            joules: 0.2 * flow_blast::TNT,
+            ..Default::default()
         };
-        read(&mut world);
-        for _ in 0..10 {
-            world.run(0.1);
-            read(&mut world);
-        }
-        assert_eq!(read(&mut world).charges, u64::from(blasts));
+        world.blast(place, &[charge][..usize::from(blasts)]);
         (world.count(NativeFireEvent::Out), world.read().burning)
     };
     let (still, blown) = (went_out(false), went_out(true));
     assert!(still.1 > 0 && blown.0 > still.0, "{still:?} {blown:?}");
+}
+
+/// The flames of a charge light the straw about it and not that behind a wall,
+/// and a charge without any lights none.
+#[test]
+fn a_charge_with_a_flame_lights_the_straw_on_its_side_of_a_wall() {
+    let lit = |flame: f32| {
+        let (mut world, place) = house(false);
+        world.set_matters(&[grass()]);
+        world.call(|world, api| {
+            let wall = (1..13)
+                .flat_map(|y| (1..17).map(move |z| (NativeVoxelAddress { x: 9, y, z }, STONE)));
+            let straw = (5..14)
+                .filter(|x| *x != 9)
+                .flat_map(|x| (6..10).map(move |z| (NativeVoxelAddress { x, y: 1, z }, GRASS)));
+            let voxels: Vec<_> = wall
+                .chain(straw)
+                .map(|(at, slot)| (at, Some(slot)))
+                .collect();
+            world.edit(api, &voxels);
+        });
+        let charge = NativeBlastCharge {
+            position: at(1.6, 1.0, 2.0),
+            joules: 0.3 * flow_blast::TNT,
+            smoke: 20.0,
+            flame,
+        };
+        world.blast(place, &[charge]);
+        world.run(2.0);
+        let caught = (world.changes.iter()).filter(|told| told.event == NativeFireEvent::Caught);
+        let behind = caught.clone().filter(|told| told.address.x > 9).count();
+        (caught.count() - behind, behind, world.read().released)
+    };
+    let (with, without) = (lit(1.5e6), lit(0.0));
+    println!("{with:?} with a flame, {without:?} without");
+    assert!(with.0 > 8 && with.1 == 0, "{with:?}");
+    assert_eq!((without.0, without.1), (0, 0));
 }
 
 /// Calls that only look come between the worker's news and the product's
