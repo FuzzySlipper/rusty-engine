@@ -116,7 +116,8 @@ should have, add it to the demo.
 
 `scripts/verify.sh` runs every test of the workspace, including every renderer
 target, with several test programs at once (`scripts/run_tests.py`); a failed
-one is not tried again. New test files run by default. Refusal/limit, packed-output,
+one is not tried again, and one still running after half an hour is stopped and
+fails. New test files run by default. Refusal/limit, packed-output,
 animation lifetime, retained-state and no-consumer/no-work assertions remain
 in this recurring run. Only individual hardware-only cases are explicitly
 ignored instead of returning an empty pass. The GPU lane runs the full

@@ -26,6 +26,8 @@ import tempfile
 import time
 
 THREADS = 4
+# A program that hangs is stopped after this many seconds: the longest take six minutes.
+LIMIT = 1800
 # The library and binary tests of every crate stay together, with the
 # documentation tests and the examples' build: Cargo selects those by kind.
 UNITS = "--lib --bins"
@@ -123,12 +125,20 @@ def programs(selection: list[str]) -> list[dict]:
     return sorted(found, key=lambda p: (-SECONDS.get(p["name"], DEFAULT_SECONDS), p["name"]))
 
 
-def run(program: dict) -> tuple[dict, int, str, float]:
+def run(program: dict) -> tuple[dict, str, str, float]:
+    """The program, how it failed (empty if it did not), its output and its seconds."""
     started = time.monotonic()
-    done = subprocess.run(
-        program["argv"], cwd=program["cwd"], env={**program["env"], "RUST_TEST_THREADS": str(THREADS)},
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    return program, done.returncode, done.stdout.decode(errors="replace"), time.monotonic() - started
+    # A file, since a program's own children can outlive it and keep a pipe open.
+    with tempfile.TemporaryFile() as output:
+        try:
+            code = subprocess.run(
+                program["argv"], cwd=program["cwd"], env={**program["env"], "RUST_TEST_THREADS": str(THREADS)},
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, timeout=LIMIT).returncode
+            failure = f"exit {code}" if code else ""
+        except subprocess.TimeoutExpired:
+            failure = f"stopped after {LIMIT} s"
+        output.seek(0)
+        return program, failure, output.read().decode(errors="replace"), time.monotonic() - started
 
 
 def main() -> None:
@@ -147,11 +157,11 @@ def main() -> None:
     failed = []
     with ThreadPoolExecutor(at_once) as pool:
         for result in as_completed([pool.submit(run, program) for program in found]):
-            program, code, output, seconds = result.result()
+            program, failure, output, seconds = result.result()
             name = f"{Path(program['cwd']).name} {program['name']}"
             print(f"     Running {name} ({seconds:.1f} s)\n{output}", flush=True)
-            if code:
-                failed.append(f"{name} (exit {code})")
+            if failure:
+                failed.append(f"{name} ({failure})")
     if UNITS in share:
         # Neither has a test program: Cargo runs the first and only builds the second.
         for what, command in (("documentation tests", [*CARGO_TEST, "--doc"]),
