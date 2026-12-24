@@ -156,19 +156,19 @@ draw together. What they cost without a crowd is timed part by part by
 there, a frame of 1,600 takes the processor 3.5 ms to prepare and record.
 
 In a window of 2560x1369 on an RTX 3080 with a Ryzen 7 3700X, without waiting for the
-screen, the market keeps 60 frames a second with 1,200 walkers. The update comes from
+screen, the market keeps 60 frames a second with 2,400 walkers. The update comes from
 a run without a window; it runs beside the drawing, and so does the step:
 
 | Walkers | frames a second | step, on workers | update | drawing, on the processor | GPU |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 400 | 65 | 0.8 | 5 | 4 | 5 |
-| 800 | 65 | 1.4 | 10 | 8 | 5 |
-| 1,200 | 65 | 1.9 | 16 | 13 | 5 |
-| 1,600 | 55 | 2.7 | 22 | 17 | 6 |
-| 2,400 | 32 | 5.0 | – | 28 | 11 |
+| 400 | 65 | 0.9 | 3 | 2 | 5 |
+| 800 | 65 | 1.5 | 5 | 4 | 5 |
+| 1,600 | 65 | 2.7 | 10 | 7 | 6 |
+| 2,400 | 65 | 4.2 | 15 | 12 | 5 |
+| 3,200 | 56 | 6.0 | – | 17 | 6 |
 
 The product's updates pace the window, so it draws no more than 65. The card had time
-to spare and ran below its full clock, so its times are upper bounds. Past 1,200 the
+to spare and ran below its full clock, so its times are upper bounds. Past 2,400 the
 processor is the limit, with the update and the drawing of each figure.
 
 `Read` gives the last step's time, what of it the update had to wait for, and how
