@@ -245,6 +245,10 @@ impl EngineServiceSet {
         self.vegetation.settle_colliders(&mut self.spatial);
         // Crowds take the grids that changed and walk until the next call.
         self.crowd.settle(&self.spatial);
+        // The places ask the voxel bodies, and those the solver, what stands
+        // still. A call that made no table has not told them where those are.
+        self.voxel_place.bind_bodies(&mut self.voxel_bodies);
+        self.voxel_bodies.bind_dynamics(&mut self.dynamics);
         // Blasts drive the smoke and water of their places and the fires there,
         // are heard, and take the time this call admitted.
         self.blast
