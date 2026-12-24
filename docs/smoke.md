@@ -30,8 +30,8 @@ SmokeLine line = engine.Smoke.ReadAlong(new(house, eyes, target)); // line.Seen
 ```
 
 The first call for a place starts its smoke. Time is the simulation's admitted
-time, run on the places' worker, so it stops with the game; a call reads what
-the worker last finished.
+time, run on a worker that does the smoke of every place, so it stops with the game;
+a call reads what the worker last finished.
 
 ## What goes in
 

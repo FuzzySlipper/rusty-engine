@@ -190,7 +190,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             $"wall: metal {Wall(6):F1} K, board {Wall(32):F1} K",
             $"smoke: {all.Smoke:F3} g = {all.SmokeAdded:F3} given - {all.SmokeVented:F3} gone out - {all.SmokeRemoved:F3} settled",
             $"cost: {all.Cells} cells, a step {all.StepMicroseconds} us, a picture of {all.DrawnCells} cells {all.DrawMicroseconds} us, load {all.Load:P2}, at rest {all.AtRest}",
-            $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us");
+            $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us, load {place.Load:P2}");
     }
 
     private static readonly (KeyboardControl, string)[] ViewKeys =

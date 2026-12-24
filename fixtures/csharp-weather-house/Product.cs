@@ -218,7 +218,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             $"smoke: {all.Smoke:F2} g = {all.SmokeAdded:F2} given - {all.SmokeVented:F2} gone out - {all.SmokeRemoved:F2} settled",
             $"cost: {all.Cells} cells, a step {all.StepMicroseconds} us, a picture of {all.DrawnCells} cells {all.DrawMicroseconds} us, load {all.Load:P2}, at rest {all.AtRest}",
             $"water: {water.Volume * 1000:F1} l, {water.Given * 1000:F1} l given, {water.Moving} moving, a step {water.StepMicroseconds} us, load {water.Load:P2}",
-            $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us");
+            $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us, load {place.Load:P2}");
     }
 
     private static readonly (KeyboardControl, string)[] ViewKeys =

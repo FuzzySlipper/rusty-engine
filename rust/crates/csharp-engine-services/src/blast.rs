@@ -317,6 +317,9 @@ impl RuntimeBlastBridge {
             if let Some(place) = places.air(blast.place) {
                 blast.stands = place;
             }
+            if !blast.rests() {
+                places.hurry(blast.place);
+            }
             let readings: Vec<&Readings> = (blast.fresh.iter())
                 .filter(|snapshot| !snapshot.rests)
                 .filter_map(|snapshot| snapshot.readings.as_ref())

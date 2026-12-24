@@ -6,7 +6,13 @@ use std::sync::Arc;
 use csharp_engine_abi::NativeSpatialSessionHandle;
 use flow_smoke::{Puff, Reading};
 
-use super::{space::Area, RuntimeVoxelPlaceBridge, Snapshot};
+use super::{
+    smoke::SmokeSnapshot,
+    space::Area,
+    water::WaterSnapshot,
+    worker::{Moment, Reading as VoxelReading},
+    RuntimeVoxelPlaceBridge,
+};
 
 /// Heat and smoke for what is at a voxel of the session's: the body of air, or
 /// the wall.
@@ -19,16 +25,25 @@ pub(crate) struct Gift {
     pub(crate) burnt: f64,
 }
 
-/// A place as its worker last left it.
+/// A place as its workers last left it. What flows there may go by an earlier
+/// reading of the voxels than `reading`.
 #[derive(Debug, Clone)]
 pub(crate) struct PlaceAir {
     pub(super) area: Area,
-    pub(super) snapshot: Arc<Snapshot>,
+    pub(super) reading: Option<Arc<VoxelReading>>,
+    smoke: Option<Arc<Moment<SmokeSnapshot>>>,
+    pub(super) water: Option<Arc<Moment<WaterSnapshot>>>,
+}
+
+fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
+    one.as_ref().map(Arc::as_ptr) == other.as_ref().map(Arc::as_ptr)
 }
 
 impl PlaceAir {
     pub(crate) fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.snapshot, &other.snapshot)
+        same(&self.reading, &other.reading)
+            && same(&self.smoke, &other.smoke)
+            && same(&self.water, &other.water)
     }
 
     /// The fine voxel in the middle of one of the session's.
@@ -47,16 +62,19 @@ impl PlaceAir {
     /// The air at a voxel of the session's; none outside the place.
     pub(crate) fn at(&self, address: [i64; 3]) -> Option<Reading> {
         let voxel = self.voxel(address)?;
-        Some(match (&self.snapshot.pockets, &self.snapshot.smoke) {
-            (Some(pockets), Some(smoke)) => smoke.air(pockets, voxel),
-            _ => Reading::default(),
-        })
+        let air = |moment: &Arc<Moment<SmokeSnapshot>>| {
+            let smoke = moment.of.as_ref()?;
+            Some(smoke.air(&moment.reading.pockets, voxel))
+        };
+        Some(self.smoke.as_ref().and_then(air).unwrap_or_default())
     }
 
     /// Whether a point is under water: in the session's voxels, from the
     /// corner of the first.
     pub(crate) fn drowns(&self, point: [f32; 3]) -> bool {
-        let (Some(pockets), Some(water)) = (&self.snapshot.pockets, &self.snapshot.water) else {
+        let water = self.water.as_ref();
+        let both = water.and_then(|moment| Some((&moment.reading.pockets, moment.of.as_ref()?)));
+        let Some((pockets, water)) = both else {
             return false;
         };
         let edge = (self.area.subdivide as f64 * self.area.fine()) as f32;
@@ -81,7 +99,7 @@ impl PlaceAir {
     /// a number no other has; none outside the place.
     pub(crate) fn part(&self, address: [i64; 3]) -> Option<(bool, u32, u16)> {
         let voxel = self.voxel(address)?;
-        let pockets = self.snapshot.pockets.as_ref()?;
+        let pockets = self.pockets()?;
         let node = |node: voxel_pockets::Node| (node.cell, node.index);
         let (cell, index, air) = match pockets.pocket_at(voxel).map(node) {
             Some((cell, index)) => (cell, index, true),
@@ -98,7 +116,9 @@ impl RuntimeVoxelPlaceBridge {
     pub(crate) fn air(&self, place: u64) -> Option<PlaceAir> {
         self.places.get(&place).map(|place| PlaceAir {
             area: place.area,
-            snapshot: place.latest.clone(),
+            reading: place.reading.clone(),
+            smoke: place.smoke.latest.clone(),
+            water: place.water.latest.clone(),
         })
     }
 
@@ -133,6 +153,6 @@ impl RuntimeVoxelPlaceBridge {
             }
         });
         place.smokes = true;
-        place.change(|changes| changes.smoke.puff(puffs));
+        place.smoke.change(|changes| changes.of.puff(puffs));
     }
 }

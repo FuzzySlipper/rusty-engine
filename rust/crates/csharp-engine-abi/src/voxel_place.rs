@@ -100,14 +100,19 @@ pub struct NativeVoxelPlaceReadout {
     pub cells_z: u32,
     /// Times its voxels were read; 0 until the first reading is there.
     pub reads: u64,
-    /// Whether a change is waiting to be read.
+    /// Whether a change is waiting to be read, or for smoke or water to go by
+    /// it.
     pub pending: bool,
     /// Separate bodies of air in its cells, and the openings between them.
     pub pockets: u32,
     pub openings: u32,
-    /// The last reading: the cells it read, and its time on the worker.
+    /// The last reading: the cells that are not as they were by it, and its time
+    /// on the worker.
     pub cells_read: u32,
     pub read_microseconds: u64,
+    /// Seconds of the worker that readings took for a simulated one, over the
+    /// last one. What smoke and water take to go by them is in their loads.
+    pub load: f64,
     /// What the reading holds in memory.
     pub bytes: u64,
 }

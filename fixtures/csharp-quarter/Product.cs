@@ -343,10 +343,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         PlaceWaterRoom Room(Box box) => engine.PlaceWater.ReadRoom(new(quarter.Place, box.Low, box.High));
         return string.Create(CultureInfo.InvariantCulture, $"""
             time {time:0.0} s, update {updateMs:0.00} ms, worst of the last second {worstMs:0.00}, built in {quarter.BuiltMilliseconds:0} ms
-            place: {place.CellsX}x{place.CellsY}x{place.CellsZ} cells, {place.Pockets} pockets, {place.Openings} openings, {place.Reads} readings, last {place.CellsRead} cells in {place.ReadMicroseconds / 1000.0:0.0} ms, pending {place.Pending}
+            place: {place.CellsX}x{place.CellsY}x{place.CellsZ} cells, {place.Pockets} pockets, {place.Openings} openings, {place.Reads} readings, last {place.CellsRead} cells in {place.ReadMicroseconds / 1000.0:0.0} ms, load {place.Load:P1}, pending {place.Pending}
             fire: {fire.Burning} burn, {fire.Watts / 1e6:0.0} MW, step {fire.StepMicroseconds / 1000.0:0.0} ms, load {fire.Load:P1}, behind {fire.PendingSeconds:0.00} s, dropped {fire.DroppedSeconds:0.00}, burnt {quarter.Burnt}
             smoke: {smoke.Smoke:0} g, {smoke.SmokeVented:0} vented, {smoke.Cells} cells, step {smoke.StepMicroseconds / 1000.0:0.0} ms, picture {smoke.DrawMicroseconds / 1000.0:0.0} ms, load {smoke.Load:P1}, behind {smoke.PendingSeconds:0.00} s, dropped {smoke.DroppedSeconds:0.00}
-            water: {water.Volume:0.0} m3, given {water.Given:0.0}, {water.Moving} cells move, {water.Streams} streams, step {water.StepMicroseconds / 1000.0:0.0} ms, surface {water.SurfaceMicroseconds / 1000.0:0.0} ms, load {water.Load:P1}, dropped {water.DroppedSeconds:0.00}
+            water: {water.Volume:0.0} m3, given {water.Given:0.0}, {water.Moving} cells move, {water.Streams} streams, step {water.StepMicroseconds / 1000.0:0.0} ms, surface {water.SurfaceMicroseconds / 1000.0:0.0} ms, load {water.Load:P1}, behind {water.PendingSeconds:0.00} s, dropped {water.DroppedSeconds:0.00}
             tavern cellar {Room(Plan.TavernCellar).Volume:0.0} m3, powder cellar {Room(Plan.PowderCellar).Volume:0.0} m3, dock {Room(Plan.Dock).Volume:0.0} m3
             blast: {blast.Charges} charges, {quarter.Broken} broke, {blast.Awake} cells awake, behind {blast.PendingSeconds:0.00} s, dropped {blast.DroppedSeconds:0.00}, work {blast.WorkMicroseconds / 1000.0:0} ms
             things: {things.Count}, {things.KegsLeft} kegs, {quarter.FallenCount} pieces fell, barge {things.BargeAt?.ToString() ?? "gone"}

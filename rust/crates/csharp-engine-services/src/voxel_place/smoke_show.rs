@@ -208,7 +208,7 @@ impl RuntimeVoxelPlaceBridge {
                 continue;
             };
             let id = shown.fog_region;
-            let picture = place.latest.smoke.as_ref().map(|smoke| &smoke.picture);
+            let picture = place.smoke.of().map(|smoke| &smoke.picture);
             let drawn = picture.and_then(|picture| picture.drawn.as_ref());
             let Some((per, cells, rest)) = drawn else {
                 gone.extend(shown.taken());

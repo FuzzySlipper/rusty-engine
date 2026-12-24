@@ -30,17 +30,24 @@ impl RuntimeVoxelPlaceBridge {
         let place = self.place(request.place)?;
         let corner = self.corner(place)?;
         let (mut shocked, mut answers) = (Vec::new(), Vec::new());
-        if let Some(pockets) = &place.latest.pockets {
+        // Water goes by a reading of its own.
+        let water = place
+            .water
+            .latest
+            .as_ref()
+            .filter(|water| water.of.is_some());
+        let reading = water.map(|water| &water.reading).or(place.reading.as_ref());
+        if let Some(reading) = reading {
             let grates: BTreeSet<u16> = slots.iter().map(|slot| *slot as u16).collect();
             let mut solids = [false; 256];
-            for (slot, conducts) in place.latest.materials.iter().zip(&mut solids[1..]) {
+            for (slot, conducts) in reading.materials.iter().zip(&mut solids[1..]) {
                 *conducts = grates.contains(slot);
             }
             let or = |given: f32, default| if given > 0.0 { given } else { default };
             let conductors = Conductors {
-                pockets,
-                gratings: &place.latest.gratings,
-                water: place.latest.water.as_ref().map(|water| &water.readings),
+                pockets: &reading.pockets,
+                gratings: &reading.gratings,
+                water: place.water.of().map(|water| &water.readings),
                 solids: &solids,
                 grates: &grates,
                 edge: place.area.fine() as f32,

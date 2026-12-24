@@ -22,10 +22,11 @@ use super::{
     smoke::voxels,
     space::Area,
     water::{Put, WaterChanges, WaterSnapshot},
-    worker::Snapshot,
+    worker::Moment,
     Place, RuntimeVoxelPlaceBridge,
 };
 use crate::{
+    admitted_work::Absorb,
     composition::borrowed_slice,
     ocean::RuntimeOceanBridge,
     operation_diagnostics::serve,
@@ -131,26 +132,22 @@ impl Look {
 }
 
 impl Place {
-    /// Whether its water needs time; `waits` if a change is on its way.
-    pub(super) fn floods(&self, waits: bool) -> bool {
-        self.water.is_some()
-            && (waits || self.latest.water.as_ref().is_some_and(|water| !water.rests))
-    }
-
-    /// Whether the worker has yet to do something it was given.
-    fn waits(&self) -> bool {
-        self.revision != self.latest.revision
+    /// Whether its water needs time.
+    pub(super) fn floods(&self) -> bool {
+        let runs = || self.water.of().is_some_and(|water| !water.rests);
+        self.kept.is_some() && (self.water.waits() || runs())
     }
 
     /// Gives the fields past its edge what ran out to them, and takes from them
     /// what came in.
     fn pay(&mut self, corner: [f64; 3], fields: &mut RuntimeWaterFieldBridge) {
-        let Some(kept) = &mut self.water else { return };
-        let water = self.latest.water.as_deref();
+        let Some(kept) = &mut self.kept else { return };
+        let water = self.water.of().map(|water| &**water);
         for owing in (kept.parted.iter_mut()).filter_map(|(_, was)| was.owing(water)) {
             owing.pay(fields);
         }
-        (kept.parted).retain(|(last, _)| *last > self.latest.revision);
+        let done = self.water.done();
+        (kept.parted).retain(|(last, _)| *last > done);
         for meets in kept.meets.values_mut().filter(|meets| meets.field != 0) {
             let [min, max] = meets.reaches(corner);
             meets.shore = fields.shore(meets.field, min, max).or(meets.shore);
@@ -162,7 +159,7 @@ impl Place {
 
     /// Adds what its openings may still draw from fields, and what they would.
     fn ask(&mut self, fields: &RuntimeWaterFieldBridge, supplies: &mut BTreeMap<u64, Supply>) {
-        let Some(kept) = &mut self.water else { return };
+        let Some(kept) = &mut self.kept else { return };
         let parted = kept.parted.iter_mut().map(|(_, was)| (false, was));
         let all = kept.meets.values_mut().map(|meets| (true, meets));
         for (stays, meets) in all.chain(parted).filter(|(_, meets)| meets.field != 0) {
@@ -174,7 +171,7 @@ impl Place {
                     wants: 0.0,
                 }
             });
-            supply.free -= meets.promised(self.latest.revision);
+            supply.free -= meets.promised(self.water.done());
             let shore = meets.shore.filter(|_| stays);
             let stands = shore.and_then(|shore| fields.stands_at(meets.field, shore));
             supply.wants += stands.map_or(0.0, |water| meets.wants(&water));
@@ -190,7 +187,7 @@ impl Place {
         oceans: &RuntimeOceanBridge,
         supplies: &mut BTreeMap<u64, Supply>,
     ) {
-        let Some(kept) = &mut self.water else { return };
+        let Some(kept) = &mut self.kept else { return };
         let mut changed = BTreeMap::new();
         for (id, meets) in &mut kept.meets {
             let [min, max] = meets.reaches(corner);
@@ -201,7 +198,7 @@ impl Place {
                 stands.map(|water| {
                     let wants = meets.wants(&water);
                     let supply = supplies.entry(meets.field).or_default();
-                    let gets = supply.share(wants, meets.promised(self.latest.revision));
+                    let gets = supply.share(wants, meets.promised(self.water.done()));
                     let pool = Pool {
                         bed: (water.bed - corner[1]) as f32,
                         area: water.area,
@@ -230,26 +227,26 @@ impl Place {
                 if meets.field != 0 {
                     let most = stands.and_then(|stands| Some(stands.pool?.most));
                     // By the change that this makes.
-                    let most = (self.revision + 1, most.unwrap_or(-meets.passed));
+                    let most = (self.water.revision + 1, most.unwrap_or(-meets.passed));
                     meets.most.push_back(most);
                 }
                 changed.insert(*id, stands);
             }
         }
         if !changed.is_empty() {
-            self.change(|changes| changes.water.outsides.extend(changed));
+            (self.water).change(|changes| changes.of.outsides.extend(changed));
         }
     }
 
     fn water_readout(&self) -> NativePlaceWaterReadout {
-        let (pending_seconds, dropped_seconds) = self.owes();
+        let (pending_seconds, dropped_seconds) = self.water.owes();
         let waits = NativePlaceWaterReadout {
-            at_rest: !self.floods(self.waits()),
+            at_rest: !self.floods(),
             pending_seconds,
             dropped_seconds,
             ..NativePlaceWaterReadout::default()
         };
-        let Some(water) = &self.latest.water else {
+        let Some(water) = self.water.of() else {
             return waits;
         };
         let account = &water.account;
@@ -400,7 +397,7 @@ fn same(one: &Outside, other: &Outside, passed: f64) -> bool {
 pub(crate) struct PlaceMoment {
     area: Area,
     corner: [f64; 3],
-    latest: Arc<Snapshot>,
+    water: Option<Arc<Moment<WaterSnapshot>>>,
 }
 
 impl PlaceMoment {
@@ -415,7 +412,8 @@ impl PlaceMoment {
 
     /// The water at a point or under it, none over dry ground.
     pub(crate) fn wave(&self, at: [f64; 3]) -> Option<DynamicsWave> {
-        let (pockets, water) = (self.latest.pockets.as_ref()?, self.latest.water.as_ref()?);
+        let moment = self.water.as_ref()?;
+        let (pockets, water) = (&moment.reading.pockets, moment.of.as_ref()?);
         if !self.holds(at) {
             return None;
         }
@@ -446,7 +444,7 @@ impl RuntimeVoxelPlaceBridge {
         Some(PlaceMoment {
             area: place.area,
             corner: self.corner(place).ok()?,
-            latest: place.latest.clone(),
+            water: place.water.latest.clone(),
         })
     }
 
@@ -463,7 +461,7 @@ impl RuntimeVoxelPlaceBridge {
         oceans: &RuntimeOceanBridge,
     ) {
         let flooded: Vec<(u64, [f64; 3])> = (self.places.iter())
-            .filter(|(_, place)| place.water.is_some())
+            .filter(|(_, place)| place.kept.is_some())
             .filter_map(|(handle, place)| Some((*handle, self.corner(place).ok()?)))
             .collect();
         for (handle, corner) in &flooded {
@@ -477,13 +475,13 @@ impl RuntimeVoxelPlaceBridge {
         for (handle, corner) in flooded {
             let place = self.places.get_mut(&handle).expect("listed above");
             place.meet(corner, fields, oceans, &mut supplies);
-            let look = place.water.as_mut().and_then(|water| water.look.as_mut());
+            let look = place.kept.as_mut().and_then(|kept| kept.look.as_mut());
             let Some(look) = look else { continue };
             let placement = WaterSurfacePlacement {
                 origin: corner.map(|along| along as f32),
                 layer: RenderLayer::Scene,
             };
-            let water = place.latest.water.as_ref();
+            let water = place.water.of();
             let sequence = water.map(|water| water.sequence);
             if look.drawn == sequence {
                 if look.told.is_some_and(|told| told != placement.origin) {
@@ -548,9 +546,9 @@ impl RuntimeVoxelPlaceBridge {
         let corner = self.corner(self.place(place)?)?;
         let place = self.places.get_mut(&place.value).expect("found above");
         let mut changes = WaterChanges::default();
-        let kept = place.water.get_or_insert_default();
+        let kept = place.kept.get_or_insert_default();
         apply(&place.area, corner, kept, &mut changes).map_err(refused)?;
-        place.change(|pending| pending.water.absorb(changes));
+        place.water.change(|pending| pending.of.absorb(changes));
         Ok(())
     }
 
@@ -591,7 +589,7 @@ impl RuntimeVoxelPlaceBridge {
         let removed =
             unsafe { borrowed_slice(request.removed, request.removed_len, "removed outsides")? };
         // The change this makes, with which the worker is done with the old.
-        let last = self.place(request.place)?.revision + 1;
+        let last = self.place(request.place)?.water.revision + 1;
         self.water(request.place, |_, corner, kept, changes| {
             for outside in outsides {
                 finite(
@@ -769,7 +767,7 @@ impl RuntimeVoxelPlaceBridge {
     ) -> Result<NativePlaceWaterRoom, CsharpEngineServicesError> {
         let place = self.place(request.place)?;
         let corner = self.corner(place)?;
-        let (Some(pockets), Some(water)) = (&place.latest.pockets, &place.latest.water) else {
+        let Some((pockets, water)) = place.water.both() else {
             return Ok(NativePlaceWaterRoom::default());
         };
         let from = |at: NativeVec3| {
@@ -796,8 +794,7 @@ impl RuntimeVoxelPlaceBridge {
             let [x, y, z] = [0, 1, 2].map(|axis| (corner[axis] + f64::from(at[axis])) as f32);
             NativeVec3 { x, y, z }
         };
-        let water = place.latest.water.iter();
-        let streams: Vec<_> = water
+        let streams: Vec<_> = (place.water.of().iter())
             .flat_map(|water| &water.readings.streams)
             .map(|stream| NativePlaceWaterStream {
                 from: to(stream.from),
@@ -820,27 +817,19 @@ impl RuntimeVoxelPlaceBridge {
         handle: NativeVoxelPlaceHandle,
     ) -> Result<NativePlaceWaterSavedResult, CsharpEngineServicesError> {
         self.place(handle)?;
-        self.hand_over_voxels(handle.value, &self.still());
+        self.look_over(handle.value, &self.still());
         let place = self.places.get_mut(&handle.value).expect("found above");
         let mut saved = Vec::new();
-        if place.water.is_some() {
+        if place.kept.is_some() {
             // What was poured in by this call is only the worker's to count.
-            let lane = &place.shared.lane;
-            let revision = place.revision;
-            let settled = |latest: &Snapshot| latest.revision == revision;
-            if !settled(&place.latest) {
-                let read = lane.read_until(SAVE_WAIT, |latest| settled(latest)).pop();
-                // The place is as it was saved from here on, and what crossed
-                // by then is what its fields are owed, should it go now.
-                place.latest = read.unwrap_or_else(|| place.latest.clone());
-            }
-            let latest = &place.latest;
-            if !settled(latest) {
+            // The place is as it was saved from here on, and what crossed by
+            // then is what its fields are owed, should it go now.
+            if !place.water.catch_up(SAVE_WAIT) {
                 return Err(refused(
                     "the voxel place's worker did not finish its changes",
                 ));
             }
-            if let (Some(pockets), Some(water)) = (&latest.pockets, &latest.water) {
+            if let Some((pockets, water)) = place.water.both() {
                 saved.extend((water.readings.save(pockets).iter()).map(|saved| {
                     let Saved {
                         cell,
@@ -886,15 +875,17 @@ impl PlaceMoment {
             inside: self.holds(at),
             ..NativePlaceWaterSample::default()
         };
-        let Some(pockets) = self.latest.pockets.as_ref().filter(|_| sample.inside) else {
+        let Some(moment) = self.water.as_ref().filter(|_| sample.inside) else {
             return sample;
         };
+        let pockets = &moment.reading.pockets;
         let point = [0, 1, 2].map(|axis| at[axis] - self.corner[axis]);
         let voxel = point.map(|along| (along / self.area.fine()) as usize);
         sample.solid = pockets.part_at(voxel).is_some();
         let point = point.map(|along| along as f32);
-        let water = self.latest.water.as_ref();
-        let Some(water) = water.and_then(|water| water.readings.sample(pockets, point)) else {
+        let Some(water) =
+            (moment.of.as_ref()).and_then(|water| water.readings.sample(pockets, point))
+        else {
             return sample;
         };
         let vec3 = |[x, y, z]: [f32; 3]| NativeVec3 { x, y, z };

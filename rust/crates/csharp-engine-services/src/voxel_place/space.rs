@@ -182,10 +182,6 @@ impl Space {
         &self.stands
     }
 
-    pub(super) fn area(&self) -> &Area {
-        &self.area
-    }
-
     /// The material slots of its solid voxels, that of kind 1 first.
     pub(super) fn materials(&self) -> &[u16] {
         &self.materials

@@ -9,11 +9,19 @@ use std::{
 };
 
 use csharp_engine_abi::*;
-use flow_smoke::{Blow, Leaving, Puff, Reading, Readings, Shaft, Smoke, Source, Thermal, Weather};
+use flow_smoke::{Blow, Leaving, Puff, Reading, Readings, Shaft, Smoke, Source, Thermal};
 use voxel_pockets::{Change, Pockets};
 
-use super::{metres, refused, smoke_show, space::Area, Place, RuntimeVoxelPlaceBridge};
-use crate::{composition::borrowed_slice, operation_diagnostics::serve, CsharpEngineServicesError};
+use super::{
+    metres, refused, smoke_show,
+    space::Area,
+    worker::{self, Flows},
+    Place, RuntimeVoxelPlaceBridge,
+};
+use crate::{
+    admitted_work::Absorb, composition::borrowed_slice, operation_diagnostics::serve,
+    CsharpEngineServicesError,
+};
 
 /// Seconds in which half the smoke settles where the product names none: soot
 /// falls on a furnished room's surfaces at about this rate.
@@ -34,8 +42,8 @@ pub(super) struct SmokeChanges {
     pub(super) drawn_on: Option<Option<usize>>,
 }
 
-impl SmokeChanges {
-    pub(super) fn absorb(&mut self, later: Self) {
+impl Absorb for SmokeChanges {
+    fn absorb(&mut self, later: Self) {
         self.thermals.extend(later.thermals);
         self.half_life = later.half_life.or(self.half_life);
         self.sources.extend(later.sources);
@@ -45,15 +53,7 @@ impl SmokeChanges {
         self.drawn_on = later.drawn_on.or(self.drawn_on);
     }
 
-    pub(super) fn puff(&mut self, puffs: impl Iterator<Item = Puff>) {
-        self.puffs.extend(puffs);
-    }
-
-    pub(super) fn blow(&mut self, blows: Vec<Blow>) {
-        self.blows.extend(blows);
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.thermals.is_empty()
             && self.half_life.is_none()
             && self.sources.is_empty()
@@ -61,6 +61,16 @@ impl SmokeChanges {
             && self.puffs.is_empty()
             && self.blows.is_empty()
             && self.drawn_on.is_none()
+    }
+}
+
+impl SmokeChanges {
+    pub(super) fn puff(&mut self, puffs: impl Iterator<Item = Puff>) {
+        self.puffs.extend(puffs);
+    }
+
+    pub(super) fn blow(&mut self, blows: Vec<Blow>) {
+        self.blows.extend(blows);
     }
 }
 
@@ -92,13 +102,18 @@ pub(super) struct SmokeHeld {
     rests: bool,
     time: f64,
     step: Duration,
+    /// What going over to other pockets took since the last step.
+    edits: Duration,
     load: f64,
     drawing: smoke_show::Drawing,
 }
 
-impl SmokeHeld {
-    /// `edge` is a fine voxel's, in metres.
-    pub(super) fn new(edge: f64) -> Self {
+impl Flows for SmokeHeld {
+    type Changes = SmokeChanges;
+    type Snapshot = SmokeSnapshot;
+    const LEAST: f64 = flow_smoke::STEP;
+
+    fn new(_: &Pockets, edge: f64) -> Self {
         let mut smoke = Smoke::new(edge);
         smoke.set_half_life(half_life(DEFAULT_HALF_LIFE));
         Self {
@@ -108,21 +123,27 @@ impl SmokeHeld {
             rests: true,
             time: 0.0,
             step: Duration::ZERO,
+            edits: Duration::ZERO,
             load: 0.0,
             drawing: smoke_show::Drawing::default(),
         }
     }
 
-    pub(super) fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) {
+    fn comes_with(_: worker::Weather) -> bool {
+        false
+    }
+
+    fn set_weather(&mut self, pockets: &Pockets, weather: worker::Weather) {
+        self.smoke.set_weather(pockets, weather.outside);
+    }
+
+    fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) {
+        let started = Instant::now();
         self.smoke.edit(was, is, change);
+        self.edits += started.elapsed();
     }
 
-    pub(super) fn set_weather(&mut self, pockets: &Pockets, weather: Weather) {
-        self.smoke.set_weather(pockets, weather);
-    }
-
-    /// `materials` are the slots of the place's kinds of voxel, from kind 1.
-    pub(super) fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: SmokeChanges) {
+    fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: SmokeChanges) {
         for (index, slot) in materials.iter().enumerate() {
             let changed = changes.thermals.get(slot);
             let known = (index >= self.told)
@@ -155,8 +176,7 @@ impl SmokeHeld {
         self.rests = self.smoke.rests(pockets);
     }
 
-    /// Runs admitted time, and says whether any whole step of it was due.
-    pub(super) fn run(&mut self, pockets: &Pockets, seconds: f64) -> bool {
+    fn run(&mut self, pockets: &Pockets, seconds: f64) -> bool {
         self.time += seconds;
         let started = Instant::now();
         let steps = self.smoke.run(pockets, seconds);
@@ -165,12 +185,14 @@ impl SmokeHeld {
         }
         let spent = started.elapsed();
         self.step = spent / steps;
-        self.load = self.step.as_secs_f64() / flow_smoke::STEP + self.drawing.load();
+        let spent = spent + std::mem::take(&mut self.edits);
+        let ran = f64::from(steps) * flow_smoke::STEP;
+        self.load = spent.as_secs_f64() / ran + self.drawing.load();
         self.rests = self.smoke.rests(pockets);
         true
     }
 
-    pub(super) fn snapshot(&mut self, pockets: &Pockets) -> SmokeSnapshot {
+    fn snapshot(&mut self, pockets: &Pockets) -> SmokeSnapshot {
         let readings = self.smoke.readings();
         SmokeSnapshot {
             picture: self
@@ -216,9 +238,10 @@ pub(super) fn voxels(
 }
 
 impl Place {
-    /// Whether smoke in it needs time; `waits` if a change is on its way.
-    pub(super) fn smokes(&self, waits: bool) -> bool {
-        self.smokes && (waits || self.latest.smoke.as_ref().is_some_and(|smoke| !smoke.rests))
+    /// Whether smoke in it needs time.
+    pub(super) fn smokes(&self) -> bool {
+        let waits = self.smoke.waits();
+        self.smokes && (waits || self.smoke.of().is_some_and(|smoke| !smoke.rests))
     }
 
     fn sample(&self, corner: [f64; 3], point: NativeVec3) -> NativeSmokeSample {
@@ -237,11 +260,12 @@ impl Place {
             inside: true,
             ..NativeSmokeSample::default()
         };
-        let Some(pockets) = &self.latest.pockets else {
+        let Some(moment) = &self.smoke.latest else {
             return sample;
         };
+        let pockets = &moment.reading.pockets;
         sample.solid = pockets.part_at(voxel).is_some();
-        let Some(smoke) = &self.latest.smoke else {
+        let Some(smoke) = &moment.of else {
             return sample;
         };
         if sample.solid {
@@ -259,14 +283,14 @@ impl Place {
     }
 
     fn smoke_readout(&self) -> NativeSmokeReadout {
-        let (pending_seconds, dropped_seconds) = self.owes();
+        let (pending_seconds, dropped_seconds) = self.smoke.owes();
         let waits = NativeSmokeReadout {
-            at_rest: !self.smokes(self.revision != self.latest.revision),
+            at_rest: !self.smokes(),
             pending_seconds,
             dropped_seconds,
             ..NativeSmokeReadout::default()
         };
-        let Some(smoke) = &self.latest.smoke else {
+        let Some(smoke) = self.smoke.of() else {
             return waits;
         };
         let readings = &smoke.readings;
@@ -307,7 +331,7 @@ impl RuntimeVoxelPlaceBridge {
         let mut changes = SmokeChanges::default();
         apply(&place.area, corner, &mut changes).map_err(refused)?;
         place.smokes = true;
-        place.change(|pending| pending.smoke.absorb(changes));
+        place.smoke.change(|pending| pending.of.absorb(changes));
         Ok(())
     }
 
@@ -471,7 +495,7 @@ impl RuntimeVoxelPlaceBridge {
     ) -> Result<NativeSmokeRoom, CsharpEngineServicesError> {
         let place = self.place(request.place)?;
         let corner = self.corner(place)?;
-        let Some(pockets) = &place.latest.pockets else {
+        let Some(moment) = &place.smoke.latest else {
             return Ok(NativeSmokeRoom::default());
         };
         let (min, max) = (request.min, request.max);
@@ -491,9 +515,8 @@ impl RuntimeVoxelPlaceBridge {
             },
         );
         let still = Readings::default();
-        let smoke = place.latest.smoke.as_ref();
-        let readings = smoke.map_or(&still, |smoke| &smoke.readings);
-        let room = readings.room(pockets, low, high);
+        let readings = (moment.of.as_ref()).map_or(&still, |smoke| &smoke.readings);
+        let room = readings.room(&moment.reading.pockets, low, high);
         Ok(NativeSmokeRoom {
             volume: (room.voxels * place.area.fine().powi(3)) as f32,
             smoke: room.smoke as f32,
@@ -520,14 +543,10 @@ impl RuntimeVoxelPlaceBridge {
             let at = metres(at);
             [0, 1, 2].map(|axis| (at[axis] - corner[axis]) / fine)
         };
-        let latest = &place.latest;
-        let smoke = match (&latest.pockets, &latest.smoke) {
-            (Some(pockets), Some(smoke)) => {
-                let readings = &smoke.readings;
-                readings.along(pockets, end(request.from), end(request.to))
-            }
-            _ => 0.0,
-        };
+        let smoke = place.smoke.both().map_or(0.0, |(pockets, smoke)| {
+            let readings = &smoke.readings;
+            readings.along(pockets, end(request.from), end(request.to))
+        });
         Ok(NativeSmokeLine {
             smoke: smoke as f32,
             seen: (-HIDES * smoke).exp() as f32,
@@ -540,11 +559,11 @@ impl RuntimeVoxelPlaceBridge {
     ) -> Result<NativeSmokeCellsResult, CsharpEngineServicesError> {
         let place = self.place(place)?;
         let still = Readings::default();
-        let smoke = place.latest.smoke.as_ref();
-        let readings = smoke.map_or(&still, |smoke| &smoke.readings);
+        let readings = (place.smoke.of()).map_or(&still, |smoke| &smoke.readings);
         let volume = place.area.fine().powi(3);
         let mut cells = Vec::new();
-        if let Some(pockets) = &place.latest.pockets {
+        if let Some(moment) = &place.smoke.latest {
+            let pockets = &moment.reading.pockets;
             cells.extend((0..pockets.cell_count() as u32).map(|cell| {
                 let air = readings.cell(pockets, cell);
                 let cubic = air.voxels * volume;
@@ -580,8 +599,7 @@ impl RuntimeVoxelPlaceBridge {
             let [x, y, z] = all.map(|along| along as f32);
             NativeVec3 { x, y, z }
         };
-        let smoke = place.latest.smoke.as_ref();
-        let leaving: Vec<_> = (smoke.iter())
+        let leaving: Vec<_> = (place.smoke.of().iter())
             .flat_map(|smoke| &smoke.leaving)
             .map(|out| NativeSmokeLeaving {
                 at: vector([0, 1, 2].map(|axis| corner[axis] + out.at[axis] * fine)),

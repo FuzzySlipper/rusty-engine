@@ -142,14 +142,28 @@ try it with.
 
 ## Time and cost
 
-One worker thread reads every place and runs what flows there. Creating a place
-reads all of it, a large one with the help of up to half of the machine's
-threads, and nothing flows there until that is done; after that only the cells an edit or a door changed, and those
-about them, are read again. The call that made the edit does not wait: what
-flows goes on by the last reading until the next is there. `Read` gives the
-number of readings, whether one is waiting, and the last one's cells and time.
-A call that changes the session's voxels compares the chunks in the place's
-box, one pointer each.
+Creating a place reads all of it, a large one with the help of up to half of the
+machine's threads, and nothing flows there until that is done. After that only the
+cells an edit or a door changed, and those about them, are read again. A change is
+read at once if none was for a tenth of a simulated second; those that follow
+sooner, as while a fire eats at a wall, wait for that and are read together. While a
+[blast](blast.md) goes on nothing is held back.
+
+Three worker threads serve all places: one reads, one runs their smoke and one
+their water. The call that made an edit waits for none of them. Smoke and water each
+have a queue of their own, in which an edit takes effect at the time it was made.
+So when a large fire's smoke takes more than a thread has, the smoke falls behind
+and drops time, and the water keeps its pace. **What a call reads of the two may
+then be of two moments**, up to a second of the game apart; `PendingSeconds` of each
+says how far it is behind.
+
+`Read` gives the number of readings, whether a change is waiting, the last one's
+cells and time, and `Load`, the reader's seconds of work for a simulated one. What it
+takes smoke and water to go over to a reading is in their own loads. In a place of 48
+by 16 by 40 cells a reading of some changed voxels takes 1 to 6 ms on a Ryzen AI Max+
+395, and while fire eats at many walls its load is 3 to 5 %. As a
+reading falls due after the session's voxels changed, the call compares the chunks
+in the place's box, one pointer each.
 
 On an i7-12700K, a place of 32 by 16 by 32 voxels at `Subdivide` 8 is first read
 in 0.4 s, or 0.5 s on smooth ground. A storey of 62 by 62 m, 7 m high in voxels of

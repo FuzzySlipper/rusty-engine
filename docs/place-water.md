@@ -25,8 +25,9 @@ flood over open ground is a [water field](water-fields.md) and the sea an
 them](#the-edge).
 
 The first call for a place starts its water. Time is the simulation's admitted
-time, run on the places' worker, so it stops with the game; a call reads what
-the worker last finished.
+time, run on a worker that does the water of every place, so it stops with the game;
+a call reads what the worker last finished. Smoke [has its own](voxel-places.md#time-and-cost)
+and does not hold it up.
 
 ## What goes in and out
 

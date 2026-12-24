@@ -1,14 +1,16 @@
-//! The places' worker: one thread that owns every place's voxels, the pockets
-//! read from them, and what flows through those.
+//! The places' workers: a thread that reads every place's voxels, one that
+//! runs the smoke of every place, and one that runs the water.
 //!
-//! Each place has its queue of changes and admitted time
-//! ([`crate::admitted_work`]). The worker takes a place's whole queue and runs
-//! it in order: voxels and solids that changed are read, what flows there is
-//! carried over to the new pockets, and then the time runs.
+//! Smoke and water each have their own queue of changes and admitted time for
+//! a place ([`crate::admitted_work`]), so one that can't keep up drops only its
+//! own. A change of the voxels goes to the reader at once, and to both queues
+//! as the number of the reading that has it. Whichever comes to that number in
+//! its queue goes over to that reading, or leaves the place until it is there:
+//! so a change takes effect at the admitted boundary it was made at, however
+//! long its reading took.
 //!
-//! What flows is a field of [`Held`] beside `space`, its changes one of
-//! [`Changes`], and what calls read of it one of [`Snapshot`]: `smoke` of
-//! each ([`super::smoke`]), and `water` ([`super::water`]).
+//! What flows is a [`Flows`]: smoke is [`super::smoke`], water
+//! [`super::water`].
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -18,19 +20,19 @@ use std::{
 
 use flow_water::Gratings;
 use svc_volume::VoxelChunk;
-use voxel_pockets::Pockets;
+use voxel_pockets::{Change, Pockets};
 
 use super::{
     bodies::Block,
     ground::Surfaces,
     refused,
-    smoke::{SmokeChanges, SmokeHeld, SmokeSnapshot},
+    smoke::SmokeHeld,
     space::{Area, Read, Solid, Space},
     stands::Stands,
-    water::{WaterChanges, WaterHeld, WaterSnapshot},
+    water::WaterHeld,
 };
 use crate::{
-    admitted_work::{self, Absorb, Bell, FRAME},
+    admitted_work::{Absorb, Bell, Lane, Segment},
     CsharpEngineServicesError,
 };
 
@@ -42,9 +44,9 @@ pub(super) struct Weather {
     pub(super) rain: f64,
 }
 
-/// Changes made between two admitted intervals, in effect from the next.
+/// What of a place's voxels is not as it was.
 #[derive(Debug, Default)]
-pub(super) struct Changes {
+pub(super) struct VoxelChanges {
     /// The session's chunks by their lowest voxel, and how it draws them where
     /// that is another now.
     pub(super) chunks: BTreeMap<[i64; 3], Arc<VoxelChunk>>,
@@ -53,26 +55,86 @@ pub(super) struct Changes {
     pub(super) solids: BTreeMap<u64, Option<Solid>>,
     /// Voxel bodies that stand still, by id; none for one that no longer does.
     pub(super) bodies: BTreeMap<u64, Option<Block>>,
-    pub(super) weather: Option<Weather>,
-    pub(super) smoke: SmokeChanges,
-    pub(super) water: WaterChanges,
-    /// The number of the latest change among them.
-    pub(super) revision: Option<u64>,
+    /// The number of the reading they make.
+    pub(super) reading: u64,
 }
 
-/// What a place's worker is to do, and what each batch of it left.
-type Lane = admitted_work::Lane<Changes, Arc<Snapshot>>;
-type Segment = admitted_work::Segment<Changes>;
-
-impl Absorb for Changes {
+impl Absorb for VoxelChanges {
     fn absorb(&mut self, later: Self) {
         self.chunks.extend(later.chunks);
         self.surfaces = later.surfaces.or(self.surfaces.take());
         self.solids.extend(later.solids);
         self.bodies.extend(later.bodies);
+        self.reading = self.reading.max(later.reading);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+            && self.surfaces.is_none()
+            && self.solids.is_empty()
+            && self.bodies.is_empty()
+    }
+}
+
+/// A place's voxels as they were last read, never changed after.
+#[derive(Debug)]
+pub(super) struct Reading {
+    /// Its number: that of the changes it was made for.
+    pub(super) number: u64,
+    pub(super) pockets: Arc<Pockets>,
+    /// What is other in the pockets than in the reading before; none where
+    /// they are the same.
+    change: Option<Change>,
+    /// The material slots of its solid voxels, that of kind 1 first, and those
+    /// that let things through.
+    pub(super) materials: Arc<[u16]>,
+    pub(super) gratings: Arc<Gratings>,
+    pub(super) stands: Arc<Stands>,
+    /// How often its voxels were read, the first time counted.
+    pub(super) reads: u64,
+    /// The cells the last time took, and how long that was.
+    pub(super) cells: u32,
+    pub(super) microseconds: u64,
+}
+
+/// What flows in a place, as its worker holds it.
+pub(super) trait Flows: Sized + 'static {
+    /// What a product changed since the worker last looked.
+    type Changes: Absorb + std::fmt::Debug + Send;
+    /// The same as calls read it.
+    type Snapshot: std::fmt::Debug + Send + Sync;
+    /// Seconds of the least time that brings anything new.
+    const LEAST: f64;
+
+    /// None of it yet, in cells of voxels with an `edge` in metres.
+    fn new(pockets: &Pockets, edge: f64) -> Self;
+    /// Whether such weather brings some.
+    fn comes_with(weather: Weather) -> bool;
+    fn set_weather(&mut self, pockets: &Pockets, weather: Weather);
+    fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change);
+    /// `materials` are the slots of the place's kinds of voxel, from kind 1.
+    fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: Self::Changes);
+    /// Runs admitted time, and says whether it did anything in it.
+    fn run(&mut self, pockets: &Pockets, seconds: f64) -> bool;
+    fn snapshot(&mut self, pockets: &Pockets) -> Self::Snapshot;
+}
+
+/// Changes made between two admitted intervals, in effect from the next.
+#[derive(Debug, Default)]
+pub(super) struct Changes<C> {
+    /// The reading they were made on.
+    pub(super) reading: u64,
+    pub(super) weather: Option<Weather>,
+    pub(super) of: C,
+    /// The number of the latest among them.
+    pub(super) revision: Option<u64>,
+}
+
+impl<C: Absorb> Absorb for Changes<C> {
+    fn absorb(&mut self, later: Self) {
+        self.reading = self.reading.max(later.reading);
         self.weather = later.weather.or(self.weather);
-        self.smoke.absorb(later.smoke);
-        self.water.absorb(later.water);
+        self.of.absorb(later.of);
         self.revision = later.revision.or(self.revision);
     }
 
@@ -81,216 +143,260 @@ impl Absorb for Changes {
     }
 }
 
-/// A place as its worker last left it, never changed after.
-#[derive(Debug, Clone, Default)]
-pub(super) struct Snapshot {
-    /// None until the place has been read.
-    pub(super) pockets: Option<Arc<Pockets>>,
-    /// The material slots of its solid voxels, that of kind 1 first, and those
-    /// that let things through.
-    pub(super) materials: Arc<[u16]>,
-    pub(super) gratings: Arc<Gratings>,
-    pub(super) stands: Arc<Stands>,
-    pub(super) counts: Counts,
-    /// None until there was any in it.
-    pub(super) smoke: Option<Arc<SmokeSnapshot>>,
-    pub(super) water: Option<Arc<WaterSnapshot>>,
+/// What flows in a place, as its worker last left it, never changed after.
+#[derive(Debug)]
+pub(super) struct Moment<S> {
+    /// The reading it goes by.
+    pub(super) reading: Arc<Reading>,
+    /// None until there was any.
+    pub(super) of: Option<Arc<S>>,
     /// The latest change it has, and the simulated seconds run.
     pub(super) revision: u64,
     pub(super) ran: f64,
-    /// How often its voxels were read, the first time counted.
-    pub(super) reads: u64,
-    /// The cells the last reading took, and its time.
-    pub(super) cells_read: u32,
-    pub(super) read_microseconds: u64,
 }
 
-/// What a reading comes to.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Counts {
-    pub(super) pockets: u32,
-    pub(super) openings: u32,
-    pub(super) bytes: u64,
+/// What the bridge and a worker share of what flows in a place.
+pub(super) struct Stream<F: Flows> {
+    pub(super) lane: Lane<Changes<F::Changes>, Arc<Moment<F::Snapshot>>>,
+    /// The readings that the worker has yet to go over to, in order.
+    readings: Mutex<VecDeque<Arc<Reading>>>,
 }
 
-impl Counts {
-    fn of(pockets: &Pockets) -> Self {
-        let totals = pockets.totals();
+impl<F: Flows> Stream<F> {
+    fn new(bell: &Arc<Bell>) -> Self {
         Self {
-            pockets: totals.pockets as u32,
-            openings: totals.openings as u32,
-            bytes: totals.bytes as u64,
+            lane: Lane::new(bell.clone(), F::LEAST),
+            readings: Mutex::default(),
         }
+    }
+
+    fn readings(&self) -> std::sync::MutexGuard<'_, VecDeque<Arc<Reading>>> {
+        self.readings.lock().expect("a place's readings")
+    }
+
+    fn go_over_to(&self, reading: &Arc<Reading>) {
+        self.readings().push_back(reading.clone());
+        self.lane.wake();
     }
 }
 
-/// What the bridge and the worker share for one place.
-#[derive(Debug)]
+/// What the bridge and the workers share for one place.
 pub(super) struct Shared {
     area: Area,
     open: BTreeSet<u16>,
-    pub(super) lane: Lane,
+    pub(super) voxels: Lane<VoxelChanges, Arc<Reading>>,
+    pub(super) smoke: Arc<Stream<SmokeHeld>>,
+    pub(super) water: Arc<Stream<WaterHeld>>,
 }
 
-impl Shared {
-    fn new(area: Area, open: BTreeSet<u16>, bell: Arc<Bell>) -> Self {
-        Self {
-            area,
-            open,
-            lane: Lane::new(bell, FRAME),
-        }
-    }
-}
-
-/// A place as its worker holds it.
-struct Held {
+/// A place's voxels as the reader holds them.
+struct Voxels {
     space: Space,
-    weather: Option<Weather>,
-    smoke: Option<SmokeHeld>,
-    water: Option<WaterHeld>,
-    snapshot: Snapshot,
+    last: Option<Arc<Reading>>,
 }
 
-impl Held {
+impl Voxels {
     fn new(shared: &Shared) -> Self {
         Self {
             space: Space::new(shared.area, shared.open.clone()),
-            weather: None,
-            smoke: None,
-            water: None,
-            snapshot: Snapshot::default(),
+            last: None,
         }
     }
 
-    /// Runs what waited.
-    fn run(&mut self, segments: VecDeque<Segment>) {
-        let mut changed = false;
-        let (mut smoked, mut flowed) = (false, false);
-        for segment in segments {
-            if !segment.changes.is_empty() {
-                self.change(segment.changes);
-                changed = true;
-            }
-            self.snapshot.ran += segment.seconds;
-            if let (Some(smoke), Some(pockets)) = (&mut self.smoke, &self.snapshot.pockets) {
-                smoked |= smoke.run(pockets, segment.seconds);
-            }
-            if let Some(water) = &mut self.water {
-                flowed |= water.run(segment.seconds);
-            }
-        }
-        let Some(pockets) = &self.snapshot.pockets else {
-            return;
-        };
-        if let (Some(smoke), true) = (&mut self.smoke, changed || smoked) {
-            self.snapshot.smoke = Some(Arc::new(smoke.snapshot(pockets)));
-        }
-        if let (Some(water), true) = (&mut self.water, changed || flowed) {
-            self.snapshot.water = Some(Arc::new(water.snapshot(pockets)));
-        }
-    }
-
-    fn change(&mut self, changes: Changes) {
-        self.snapshot.revision = changes.revision.unwrap_or(self.snapshot.revision);
+    fn read(&mut self, changes: VoxelChanges) -> Arc<Reading> {
+        let started = Instant::now();
         if let Some(surfaces) = changes.surfaces {
             self.space.draw_by(surfaces);
         }
-        self.read(changes.chunks, changes.solids, changes.bodies);
-        let Some(pockets) = &self.snapshot.pockets else {
-            return;
+        let (pockets, read) = (self.space).change(changes.chunks, changes.solids, changes.bodies);
+        let last = self.last.as_ref();
+        let known = last.map(|last| &last.materials);
+        let known = known.filter(|known| known.len() == self.space.materials().len());
+        let materials = known.cloned();
+        let materials = materials.unwrap_or_else(|| self.space.materials().into());
+        let (cells, change) = match read {
+            Read::Same => (None, None),
+            Read::First => (Some(pockets.cell_count()), None),
+            Read::Changed(change) => (Some(change.cells.len()), Some(change)),
         };
-        self.weather = changes.weather.or(self.weather);
-        // What is new there is told of it too.
-        let mut told = changes.weather;
-        if !changes.smoke.is_empty() && self.smoke.is_none() {
-            self.smoke = Some(SmokeHeld::new(self.space.area().fine()));
-            told = self.weather;
-        }
-        if let Some(smoke) = &mut self.smoke {
-            if let Some(weather) = told {
-                smoke.set_weather(pockets, weather.outside);
+        let reads = last.map_or(0, |last| last.reads);
+        let (reads, cells, microseconds) = match (cells, last) {
+            (None, Some(last)) => (reads, last.cells, last.microseconds),
+            (cells, _) => {
+                let spent = started.elapsed().as_micros() as u64;
+                (reads + 1, cells.unwrap_or(0) as u32, spent)
             }
-            smoke.change(pockets, self.space.materials(), changes.smoke);
-        }
-        let mut told = changes.weather;
-        let rains = told.is_some_and(|weather| weather.rain > 0.0);
-        if (rains || !changes.water.is_empty()) && self.water.is_none() {
-            self.water = Some(WaterHeld::new(pockets, self.space.area().fine()));
-            told = self.weather;
-        }
-        if let Some(water) = &mut self.water {
-            if let Some(weather) = told {
-                water.set_rain(pockets, weather.rain);
-            }
-            water.change(pockets, self.space.materials(), changes.water);
+        };
+        let reading = Arc::new(Reading {
+            number: changes.reading,
+            pockets,
+            change,
+            materials,
+            gratings: self.space.gratings().clone(),
+            stands: self.space.stands().clone(),
+            reads,
+            cells,
+            microseconds,
+        });
+        self.last = Some(reading.clone());
+        reading
+    }
+}
+
+type Batch<F> = VecDeque<Segment<Changes<<F as Flows>::Changes>>>;
+
+/// What flows in a place, with what its worker knows of the place.
+struct Held<F: Flows> {
+    reading: Option<Arc<Reading>>,
+    weather: Option<Weather>,
+    flows: Option<F>,
+    /// Of what ran since the last moment: whether any of it was a change, and
+    /// whether anything came of the rest.
+    changed: bool,
+    flowed: bool,
+    of: Option<Arc<F::Snapshot>>,
+    revision: u64,
+    ran: f64,
+    /// What it was at when a reading wasn't there yet.
+    left: Option<Batch<F>>,
+}
+
+impl<F: Flows> Held<F> {
+    fn new() -> Self {
+        Self {
+            reading: None,
+            weather: None,
+            flows: None,
+            changed: false,
+            flowed: false,
+            of: None,
+            revision: 0,
+            ran: 0.0,
+            left: None,
         }
     }
 
-    /// Reads the cells that are not as they were, and carries what flows over
-    /// to them.
-    fn read(
+    /// Runs what waited, and says what came of it; none, with the rest of it
+    /// left, where a reading is not there yet.
+    fn run(
         &mut self,
-        chunks: BTreeMap<[i64; 3], Arc<VoxelChunk>>,
-        solids: BTreeMap<u64, Option<Solid>>,
-        bodies: BTreeMap<u64, Option<Block>>,
-    ) {
-        let started = Instant::now();
-        let (pockets, read) = self.space.change(chunks, solids, bodies);
-        self.snapshot.gratings = self.space.gratings().clone();
-        self.snapshot.stands = self.space.stands().clone();
-        if self.snapshot.materials.len() != self.space.materials().len() {
-            self.snapshot.materials = self.space.materials().into();
-        }
-        let cells = match &read {
-            Read::Same => return,
-            Read::First => pockets.cell_count(),
-            Read::Changed(change) => change.cells.len(),
-        };
-        let was = self.snapshot.pockets.replace(pockets.clone());
-        if let (Some(was), Read::Changed(change)) = (was, &read) {
-            if let Some(smoke) = &mut self.smoke {
-                smoke.edit(&was, &pockets, change);
+        mut batch: Batch<F>,
+        edge: f64,
+        readings: &Stream<F>,
+    ) -> Option<Moment<F::Snapshot>> {
+        while let Some(segment) = batch.front_mut() {
+            if !segment.changes.is_empty() {
+                if !self.go_over_to(segment.changes.reading, readings) {
+                    self.left = Some(batch);
+                    return None;
+                }
+                self.change(std::mem::take(&mut segment.changes), edge);
+                self.changed = true;
             }
-            if let Some(water) = &mut self.water {
-                water.edit(&was, &pockets, change);
+            self.ran += segment.seconds;
+            if let (Some(flows), Some(reading)) = (&mut self.flows, &self.reading) {
+                self.flowed |= flows.run(&reading.pockets, segment.seconds);
+            }
+            batch.pop_front();
+        }
+        let reading = self.reading.clone()?;
+        let other = std::mem::take(&mut self.changed) | std::mem::take(&mut self.flowed);
+        if let (Some(flows), true) = (&mut self.flows, other) {
+            self.of = Some(Arc::new(flows.snapshot(&reading.pockets)));
+        }
+        Some(Moment {
+            reading,
+            of: self.of.clone(),
+            revision: self.revision,
+            ran: self.ran,
+        })
+    }
+
+    /// Goes over to the reading of a number, by all before it; false if that
+    /// is not there yet.
+    fn go_over_to(&mut self, number: u64, stream: &Stream<F>) -> bool {
+        let at = |reading: &Option<Arc<Reading>>| reading.as_ref().map_or(0, |last| last.number);
+        while at(&self.reading) < number {
+            let next = stream.readings().pop_front();
+            let Some(next) = next else { return false };
+            let was = self.reading.replace(next.clone());
+            if let (Some(flows), Some(was), Some(change)) = (&mut self.flows, was, &next.change) {
+                flows.edit(&was.pockets, &next.pockets, change);
             }
         }
-        let snapshot = &mut self.snapshot;
-        snapshot.counts = Counts::of(&pockets);
-        snapshot.reads += 1;
-        snapshot.cells_read = cells as u32;
-        snapshot.read_microseconds = started.elapsed().as_micros() as u64;
+        true
+    }
+
+    fn change(&mut self, changes: Changes<F::Changes>, edge: f64) {
+        self.revision = changes.revision.unwrap_or(self.revision);
+        self.weather = changes.weather.or(self.weather);
+        let Some(reading) = &self.reading else { return };
+        let pockets = &reading.pockets;
+        let mut told = changes.weather;
+        if self.flows.is_none() && (told.is_some_and(F::comes_with) || !changes.of.is_empty()) {
+            self.flows = Some(F::new(pockets, edge));
+            // What is new there is told of it too.
+            told = self.weather;
+        }
+        if let Some(flows) = &mut self.flows {
+            if let Some(weather) = told {
+                flows.set_weather(pockets, weather);
+            }
+            flows.change(pockets, &reading.materials, changes.of);
+        }
     }
 }
 
 #[derive(Default)]
 struct Registry {
     places: Mutex<BTreeMap<u64, Arc<Shared>>>,
-    bell: Arc<Bell>,
+    /// The reader's, the smoke's and the water's.
+    bells: [Arc<Bell>; 3],
 }
 
-/// The worker thread. Dropping it stops the thread without waiting: a reading
-/// it is making finishes and is thrown away.
-pub(super) struct Worker {
+/// The worker threads. Dropping it stops them without waiting: what they are at
+/// finishes and is thrown away.
+pub(super) struct Workers {
     registry: Arc<Registry>,
 }
 
-impl Worker {
+impl Workers {
     pub(super) fn spawn() -> Result<Self, CsharpEngineServicesError> {
-        let registry = Arc::new(Registry::default());
-        let shared = registry.clone();
+        // Dropped, and so stopped, if one of them does not start.
+        let workers = Self {
+            registry: Arc::new(Registry::default()),
+        };
+        workers.start("rusty-voxel-place", read)?;
+        workers.start("rusty-place-smoke", |registry| {
+            flow(registry, &registry.bells[1], |place| &place.smoke);
+        })?;
+        workers.start("rusty-place-water", |registry| {
+            flow(registry, &registry.bells[2], |place| &place.water);
+        })?;
+        Ok(workers)
+    }
+
+    fn start(&self, name: &str, work: fn(&Registry)) -> Result<(), CsharpEngineServicesError> {
+        let registry = self.registry.clone();
         std::thread::Builder::new()
-            .name("rusty-voxel-place".to_owned())
+            .name(name.to_owned())
             .spawn(move || {
                 crate::worker_priority::below_normal();
-                run(&shared);
+                work(&registry);
             })
-            .map_err(|error| refused(format!("the voxel place worker did not start: {error}")))?;
-        Ok(Self { registry })
+            .map_err(|error| refused(format!("the thread {name} did not start: {error}")))?;
+        Ok(())
     }
 
     pub(super) fn register(&self, place: u64, area: Area, open: BTreeSet<u16>) -> Arc<Shared> {
-        let shared = Arc::new(Shared::new(area, open, self.registry.bell.clone()));
+        let [reader, smoke, water] = &self.registry.bells;
+        let shared = Arc::new(Shared {
+            area,
+            open,
+            voxels: Lane::new(reader.clone(), 0.0),
+            smoke: Arc::new(Stream::new(smoke)),
+            water: Arc::new(Stream::new(water)),
+        });
         let mut places = self.registry.places.lock().expect("voxel places");
         places.insert(place, shared.clone());
         shared
@@ -300,35 +406,176 @@ impl Worker {
         let mut places = self.registry.places.lock().expect("voxel places");
         places.remove(&place);
         drop(places);
-        self.wake();
-    }
-
-    pub(super) fn wake(&self) {
-        self.registry.bell.ring();
+        self.registry.bells.iter().for_each(|bell| bell.ring());
     }
 }
 
-impl Drop for Worker {
+impl Drop for Workers {
     fn drop(&mut self) {
-        self.registry.bell.stop();
+        self.registry.bells.iter().for_each(|bell| bell.stop());
     }
 }
 
-fn run(registry: &Registry) {
-    let mut held: BTreeMap<u64, Held> = BTreeMap::new();
-    while registry.bell.wait() {
+/// Does `work` for each place whenever the bell rings, with what it holds of
+/// that place.
+fn serve<H>(registry: &Registry, bell: &Bell, mut work: impl FnMut(&Shared, &mut Option<H>)) {
+    let mut held: BTreeMap<u64, Option<H>> = BTreeMap::new();
+    while bell.wait() {
         let places = registry.places.lock().expect("voxel places").clone();
         held.retain(|place, _| places.contains_key(place));
         for (place, shared) in places {
-            if registry.bell.stopped() {
+            if bell.stopped() {
                 return;
             }
-            let Some(segments) = shared.lane.take() else {
-                continue;
-            };
-            let held = held.entry(place).or_insert_with(|| Held::new(&shared));
-            held.run(segments);
-            shared.lane.publish(Arc::new(held.snapshot.clone()));
+            work(&shared, held.entry(place).or_default());
         }
+    }
+}
+
+fn read(registry: &Registry) {
+    serve(registry, &registry.bells[0], |place, held| {
+        for segment in place.voxels.take().into_iter().flatten() {
+            let voxels = held.get_or_insert_with(|| Voxels::new(place));
+            let reading = voxels.read(segment.changes);
+            place.smoke.go_over_to(&reading);
+            place.water.go_over_to(&reading);
+            place.voxels.publish(reading);
+        }
+    });
+}
+
+fn flow<F: Flows>(registry: &Registry, bell: &Bell, of: fn(&Shared) -> &Stream<F>) {
+    serve(registry, bell, |place, held: &mut Option<Held<F>>| {
+        let stream = of(place);
+        let held = held.get_or_insert_with(Held::new);
+        let left = held.left.take();
+        let late = left.is_some();
+        let Some(batch) = left.or_else(|| stream.lane.take()) else {
+            return;
+        };
+        if let Some(moment) = held.run(batch, place.area.fine(), stream) {
+            stream.lane.publish(Arc::new(moment));
+            if late {
+                // What came after it was not looked at.
+                bell.ring();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxel_pockets::{Voxels as Fine, AIR};
+
+    /// The bodies of air in the place at each second it ran.
+    struct Seen(Vec<usize>);
+
+    #[derive(Debug, Default)]
+    struct Begin(bool);
+
+    impl Absorb for Begin {
+        fn absorb(&mut self, later: Self) {
+            self.0 |= later.0;
+        }
+
+        fn is_empty(&self) -> bool {
+            !self.0
+        }
+    }
+
+    impl Flows for Seen {
+        type Changes = Begin;
+        type Snapshot = Vec<usize>;
+        const LEAST: f64 = 0.0;
+
+        fn new(_: &Pockets, _: f64) -> Self {
+            Self(Vec::new())
+        }
+
+        fn comes_with(_: Weather) -> bool {
+            false
+        }
+
+        fn set_weather(&mut self, _: &Pockets, _: Weather) {}
+
+        fn edit(&mut self, was: &Pockets, is: &Pockets, _: &Change) {
+            assert_eq!(is.totals().pockets, was.totals().pockets + 1);
+        }
+
+        fn change(&mut self, _: &Pockets, _: &[u16], _: Begin) {}
+
+        fn run(&mut self, pockets: &Pockets, seconds: f64) -> bool {
+            let ticks = seconds.round() as usize;
+            self.0.extend(vec![pockets.totals().pockets; ticks]);
+            ticks > 0
+        }
+
+        fn snapshot(&mut self, _: &Pockets) -> Vec<usize> {
+            self.0.clone()
+        }
+    }
+
+    /// Readings of a block of stone, each with one more hole in it than the
+    /// last.
+    fn readings(count: usize) -> Vec<Arc<Reading>> {
+        let mut voxels = Fine::filled([64, 8, 8], 1);
+        let mut pockets = Arc::new(Pockets::read(&voxels, 8));
+        (0..count)
+            .map(|at| {
+                let change = (at > 0).then(|| {
+                    voxels.set([at * 8 - 4, 4, 4], AIR);
+                    Arc::make_mut(&mut pockets).edit(&voxels, [at as u32 - 1])
+                });
+                Arc::new(Reading {
+                    number: at as u64 + 1,
+                    pockets: pockets.clone(),
+                    change,
+                    materials: Arc::default(),
+                    gratings: Arc::default(),
+                    stands: Arc::default(),
+                    reads: 0,
+                    cells: 0,
+                    microseconds: 0,
+                })
+            })
+            .collect()
+    }
+
+    /// However late the readings come, each is gone by from the time it was
+    /// made at, and what waits for one is not lost.
+    #[test]
+    fn what_flows_waits_for_the_reading_its_changes_were_made_on() {
+        let stream: Stream<Seen> = Stream::new(&Arc::default());
+        let mut held: Held<Seen> = Held::new();
+        let asks = |reading: u64| {
+            let mut queue = stream.lane.queue();
+            queue.change(|changes| {
+                changes.reading = reading;
+                changes.of.0 = true;
+                changes.revision = Some(reading);
+            });
+            queue.admit(1.0, 0.0, 1.0);
+        };
+        let mut run = || {
+            let batch = held.left.take().or_else(|| stream.lane.take());
+            held.run(batch.expect("something waits"), 1.0, &stream)
+        };
+        let made = readings(4);
+        asks(1);
+        assert!(run().is_none());
+        stream.go_over_to(&made[0]);
+        let moment = run().expect("the first reading is there");
+        assert_eq!((moment.revision, moment.ran), (1, 1.0));
+        // Of the next three only two are read by then.
+        (2..=4).for_each(asks);
+        stream.go_over_to(&made[1]);
+        stream.go_over_to(&made[2]);
+        assert!(run().is_none());
+        stream.go_over_to(&made[3]);
+        let moment = run().expect("all of them are there");
+        assert_eq!((moment.revision, moment.ran), (4, 4.0));
+        assert_eq!(moment.reading.number, 4);
+        assert_eq!(*moment.of.expect("it began"), [0, 1, 2, 3]);
     }
 }

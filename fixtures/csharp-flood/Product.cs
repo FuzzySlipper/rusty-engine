@@ -244,7 +244,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Reaches(),
             $"water: {all.Volume:F3} m3 = {all.Given:F3} given - {all.Taken:F3} taken - {all.Left:F3} gone out - {all.Lost:F3} shut in",
             $"cost: {all.Moving} cells move, a step {all.StepMicroseconds} us, a surface of {all.Triangles} triangles {all.SurfaceMicroseconds} us, load {all.Load:P2}, at rest {all.AtRest}, behind {all.PendingSeconds:F2} s",
-            $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us");
+            $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us, load {place.Load:P2}");
     }
 
     private string Play((double At, Action<Product> Do)[] acts, Vector3 stands, string view)

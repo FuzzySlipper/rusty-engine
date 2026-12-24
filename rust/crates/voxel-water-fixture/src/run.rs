@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use flow_water::{space::NodeId, Displaced, Mesh, Outside, Pool, Readings, Sheet, Tank, Water};
+use flow_water::{
+    space::NodeId, Body, Displaced, Mesh, Outside, Pool, Readings, Sheet, Tank, Water,
+};
 use svc_water::WaterGrid;
 use voxel_bodies_fixture::Grid;
 use voxel_pockets::{Pockets, Voxels};
@@ -257,6 +259,16 @@ impl Run {
     /// The water as it is drawn, and as calls read it.
     pub fn read(&mut self) -> (Mesh, Readings) {
         self.sheet.read(&self.pockets, &self.water)
+    }
+
+    /// Where the water stands, by the sheet that went over every edit and by
+    /// one made of the place as it is.
+    pub fn bodies(&mut self) -> [Body; 2] {
+        let mut anew = Sheet::new(&self.pockets, &self.water, clear());
+        [&mut self.sheet, &mut anew].map(|sheet| {
+            sheet.read(&self.pockets, &self.water);
+            sheet.body(&self.pockets, &self.water)
+        })
     }
 
     /// The water in each room, m³, from the voxels it stands in.

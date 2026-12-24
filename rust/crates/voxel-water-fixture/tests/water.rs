@@ -447,6 +447,9 @@ fn a_place_edited_at_random_is_the_place_read_again() {
             told(run.water.space()) == told(&read_again(&run)),
             "after edit {turn}, {min:?} to {max:?} of {material}"
         );
+        run.advance(run.time() + 0.05);
+        let [edited, anew] = run.bodies();
+        assert!(edited == anew, "where water stands after edit {turn}");
     }
 }
 

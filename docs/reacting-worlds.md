@@ -372,10 +372,11 @@ Three things to know before it surprises you:
 ## What it costs
 
 What flows runs on workers, not in the update: one for each fire, one for each blast, and
-one for the smoke and water of all places. Each only steps where something happens and
-takes no time at rest. A worker that can't keep up lets the game run on, falls behind and
-says so (`PendingSeconds`, `DroppedSeconds`). What the update pays for is the change of
-the voxels: finding what hangs loose, collision and the mesh.
+for all places one that reads their voxels, one for smoke and one for water. Each only steps
+where something happens and takes no time at rest. A worker that can't keep up lets the
+game run on, falls behind and says so (`PendingSeconds`, `DroppedSeconds`), and holds up no
+other. What the update pays for is the change of the voxels: finding what hangs loose,
+collision and the mesh.
 
 The example's room, 9 by 4 by 7.5 m, on a Ryzen AI Max+ 395 and its Radeon 8060S at 1920
 by 1080:
@@ -393,21 +394,20 @@ Most of what the GPU does more is particles, up to 4.3 ms: the smoke that drifts
 the roof is large puffs, one over another. `DriftLook` has their number.
 
 The [quarter](../fixtures/csharp-quarter/README.md), 48 by 40 m with a hundred people, as
-one thing after another begins and nothing stops. The workers' load is of one thread each,
-smoke's and water's together the places' worker's:
+one thing after another begins and nothing stops. The loads are of one thread each:
 
-| | Update, mean and worst: Ryzen 7 3700X | Ryzen AI Max+ 395 | GPU: RTX 3080 | Radeon 8060S | Load of fire, smoke, water: 3700X |
+| | Update, mean and worst: Ryzen 7 3700X | Ryzen AI Max+ 395 | GPU: RTX 3080 | Radeon 8060S | Load of fire, smoke, water, reading: AI Max+ 395 |
 | --- | --- | --- | --- | --- | --- |
-| the place, loose things, a canal | 0.4, 1 ms | 0.4, 1 ms | 5.5 ms | 2.5 ms | 0, 0, 13 % |
-| and 100 people | 0.8, 2 ms | 0.8, 2 ms | 5.5 ms | 2.9 ms | 0, 0, 12 % |
-| and a warehouse burns | 2.5, 15 ms | 2.3, 11 ms | 5.8 ms | 4.7 ms | 30, 29, 8 % |
-| and 24 kg of powder goes off | 6.3, 38 ms | 6.1, 28 ms | 5.9 ms | 5.5 ms | 36, 54, 5 % |
-| and the canal breaks in | 8.0, 29 ms | 6.0, 18 ms | 6.5 ms | 7.0 ms | 35, 147, 7 % |
-| and a storm | 10.4, 17 ms | 5.8, 11 ms | 6.6 ms | 6.6 ms | 40, 92, 10 % |
+| the place, loose things, a canal | 0.4, 1 ms | 0.4, 1 ms | 5.5 ms | 2.5 ms | 0, 0, 5, 0 % |
+| and 100 people | 0.8, 2 ms | 0.8, 2 ms | 5.5 ms | 2.9 ms | 0, 0, 6, 0 % |
+| and a warehouse burns | 2.5, 15 ms | 2.3, 11 ms | 5.8 ms | 4.7 ms | 22, 10, 7, 3 % |
+| and 24 kg of powder goes off | 6.3, 38 ms | 6.1, 28 ms | 5.9 ms | 5.5 ms | 22, 28, 12, 4 % |
+| and the canal breaks in | 8.0, 29 ms | 6.0, 18 ms | 6.5 ms | 7.0 ms | 25, 18, 10, 5 % |
+| and a storm | 10.4, 17 ms | 5.8, 11 ms | 6.6 ms | 6.6 ms | 31, 22, 10, 3 % |
 
 It keeps 60 frames a second on the RTX 3080 in every row, though that card ran below its
-full clock. Over 100 % smoke and water run late: that is a whole quarter in one place.
-Several smaller places, coarser cells or fewer people cost less.
+full clock. At 100 % a worker runs late. Several smaller places, coarser cells or fewer
+people cost less.
 
 ## Which demo shows what
 

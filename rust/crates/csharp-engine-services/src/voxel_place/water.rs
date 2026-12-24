@@ -14,6 +14,9 @@ use render_model::{MeshBoundsDescriptor, StaticMeshAsset};
 use render_projection::water_asset;
 use voxel_pockets::{Change, Pockets};
 
+use super::worker::{Flows, Weather};
+use crate::admitted_work::{Absorb, FRAME};
+
 /// Water put in at once, or taken out, in the order of the calls.
 #[derive(Debug, Clone)]
 pub(super) enum Put {
@@ -38,15 +41,15 @@ pub(super) struct WaterChanges {
     pub(super) drawn: Option<Option<BTreeSet<u16>>>,
 }
 
-impl WaterChanges {
-    pub(super) fn absorb(&mut self, later: Self) {
+impl Absorb for WaterChanges {
+    fn absorb(&mut self, later: Self) {
         self.sources.extend(later.sources);
         self.outsides.extend(later.outsides);
         self.puts.extend(later.puts);
         self.drawn = later.drawn.or(self.drawn.take());
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.sources.is_empty()
             && self.outsides.is_empty()
             && self.puts.is_empty()
@@ -94,15 +97,18 @@ pub(super) struct WaterHeld {
     sequence: u64,
     time: f64,
     step: Duration,
-    /// The worker's time and the simulated since the last snapshot.
+    /// The worker's time and the simulated since the last load.
     spent: Duration,
     ran: f64,
     load: f64,
 }
 
-impl WaterHeld {
-    /// `edge` is a fine voxel's, in metres.
-    pub(super) fn new(pockets: &Pockets, edge: f64) -> Self {
+impl Flows for WaterHeld {
+    type Changes = WaterChanges;
+    type Snapshot = WaterSnapshot;
+    const LEAST: f64 = FRAME;
+
+    fn new(pockets: &Pockets, edge: f64) -> Self {
         let water = Water::new(pockets, edge);
         let kinds = [false; 256];
         Self {
@@ -120,13 +126,22 @@ impl WaterHeld {
         }
     }
 
-    pub(super) fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) {
-        self.water.edit(was, is, change);
-        self.sheet.edit(is, &self.water, change);
+    fn comes_with(weather: Weather) -> bool {
+        weather.rain > 0.0
     }
 
-    /// `materials` are the slots of the place's kinds of voxel, from kind 1.
-    pub(super) fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: WaterChanges) {
+    fn set_weather(&mut self, pockets: &Pockets, weather: Weather) {
+        self.water.set_rain(pockets, weather.rain);
+    }
+
+    fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change) {
+        let started = Instant::now();
+        self.water.edit(was, is, change);
+        self.sheet.edit(is, &self.water, change);
+        self.spent += started.elapsed();
+    }
+
+    fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: WaterChanges) {
         if let Some(clear) = changes.drawn {
             self.drawn = clear.is_some();
             self.clear = clear.unwrap_or_default();
@@ -155,13 +170,7 @@ impl WaterHeld {
         }
     }
 
-    /// Metres a second.
-    pub(super) fn set_rain(&mut self, pockets: &Pockets, rate: f64) {
-        self.water.set_rain(pockets, rate);
-    }
-
-    /// Runs admitted time, and says whether it did anything in it.
-    pub(super) fn run(&mut self, seconds: f64) -> bool {
+    fn run(&mut self, _: &Pockets, seconds: f64) -> bool {
         self.time += seconds;
         if self.water.rests() {
             return false;
@@ -180,7 +189,7 @@ impl WaterHeld {
         moved || given != self.water.account().given
     }
 
-    pub(super) fn snapshot(&mut self, pockets: &Pockets) -> WaterSnapshot {
+    fn snapshot(&mut self, pockets: &Pockets) -> WaterSnapshot {
         let started = Instant::now();
         let (mesh, readings) = self.sheet.read(pockets, &self.water);
         let triangles = (mesh.indices.len() / 3) as u32;
@@ -191,8 +200,8 @@ impl WaterHeld {
         self.spent += surface;
         if self.ran > 0.0 {
             self.load = self.spent.as_secs_f64() / self.ran;
+            (self.spent, self.ran) = (Duration::ZERO, 0.0);
         }
-        (self.spent, self.ran) = (Duration::ZERO, 0.0);
         self.sequence += 1;
         WaterSnapshot {
             sequence: self.sequence,

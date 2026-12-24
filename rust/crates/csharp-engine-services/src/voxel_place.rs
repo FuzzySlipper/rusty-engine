@@ -1,11 +1,11 @@
 //! Voxel places (#12336): boxes of a session's voxels whose rooms and
 //! openings the Engine keeps, for what flows through them (smoke, heat,
-//! water). A place's voxels, the pockets of air read from them
-//! ([`voxel_pockets`]) and what flows there live on one worker thread the
-//! bridge owns. As a call finishes, the bridge looks which chunks of the
-//! session changed and which voxel bodies stand still in it, and hands over
-//! those; the worker reads the cells that are
-//! not as they were again, and the next call takes what it published.
+//! water). A place's voxels and the pockets of air read from them
+//! ([`voxel_pockets`]), its smoke and its water each live on a worker thread
+//! the bridge owns ([`worker`]). As a call finishes, the bridge looks which
+//! chunks of the session changed and which voxel bodies stand still in it, and
+//! hands over those; the cells that are not as they were are read again, what
+//! flows goes over to that reading, and a call takes what was published.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,6 +22,7 @@ use render_projection::WaterSurfaceProjector;
 use svc_volume::VoxelChunk;
 
 use crate::{
+    admitted_work::{Absorb, TIME_EPSILON},
     appearance::RuntimeAppearanceBridge,
     composition::{borrowed_slice, native_quat_value},
     ocean::RuntimeOceanBridge,
@@ -35,6 +36,7 @@ use crate::{
 mod air;
 mod bodies;
 mod ground;
+mod line;
 mod shock;
 mod smoke;
 mod smoke_show;
@@ -45,17 +47,25 @@ mod water_calls;
 mod worker;
 pub(crate) use air::{Gift, PlaceAir};
 use ground::Surfaces;
+use line::Line;
 pub(crate) use smoke::smoke_api;
+use smoke::SmokeHeld;
 use space::{Area, Solid};
 pub(crate) use stands::{Blown, Whose};
-use water::WaterSnapshot;
+use water::{WaterHeld, WaterSnapshot};
 pub(crate) use water_calls::{water_api, PlaceMoment};
-use worker::{Changes, Shared, Snapshot, Weather, Worker};
+use worker::{Reading, Shared, VoxelChanges, Weather, Workers};
 
 /// The cell size aimed for where the product names none, in metres.
 const DEFAULT_CELL_METRES: f64 = 1.0;
-/// Worker seconds a place may owe before admitted time is dropped.
-const MAX_BACKLOG_SECONDS: f64 = 1.0;
+/// Simulated seconds from one reading of a place to the next at the least,
+/// while its voxels go on changing: a fire takes some away many times a second.
+const BETWEEN_READINGS: f64 = 0.1;
+/// Readings that may wait for the reader; what changes then waits for one of
+/// them to be there, and is read all at once.
+const READINGS: u64 = 4;
+/// Simulated seconds over which the load of the readings is found.
+const LOAD_OVER: f64 = 1.0;
 /// In a metre a second.
 const MILLIMETRES_AN_HOUR: f64 = 3.6e6;
 /// Fine voxels along a cell's side.
@@ -69,9 +79,19 @@ struct Place {
     session: NativeSpatialSessionHandle,
     area: Area,
     shared: Arc<Shared>,
-    latest: Arc<Snapshot>,
-    /// The number of the latest change handed over.
-    revision: u64,
+    /// The latest reading of its voxels; none until the first.
+    reading: Option<Arc<Reading>>,
+    /// What changed of them that was not handed over yet, and the number of the
+    /// reading that was last asked for.
+    changes: VoxelChanges,
+    asked: u64,
+    /// Simulated seconds since then.
+    since: f64,
+    /// Whether a blast goes on in it, for which what changes can't wait.
+    hurries: bool,
+    /// Whether the session changed since it was last looked over.
+    late: bool,
+    load: ReadingLoad,
     /// The session's publication last looked at, and its chunks there. A
     /// chunk is another once it is written to, for as long as this looks on.
     publication: Option<u64>,
@@ -81,8 +101,6 @@ struct Place {
     bodies: BTreeMap<VoxelBodyId, bodies::Seen>,
     /// The water the bodies were last looked at with.
     bathed: Option<Weak<WaterSnapshot>>,
-    /// Simulated seconds it was ever given to run.
-    admitted: f64,
     /// What it was last told is outside.
     weather: Option<Weather>,
     /// Whether the product has put any smoke or heat in it.
@@ -90,19 +108,71 @@ struct Place {
     /// The fog region its smoke shows in.
     shown: Option<smoke_show::Shown>,
     /// None until the product has named any water in it.
-    water: Option<water_calls::Kept>,
+    kept: Option<water_calls::Kept>,
+    smoke: Line<SmokeHeld>,
+    water: Line<WaterHeld>,
+}
+
+/// Worker seconds that the readings of a place take for a simulated one.
+#[derive(Default)]
+struct ReadingLoad {
+    /// Of the time since the load was last found.
+    microseconds: u64,
+    seconds: f64,
+    load: f64,
+}
+
+impl ReadingLoad {
+    fn pass(&mut self, seconds: f64) {
+        self.seconds += seconds;
+        if self.seconds >= LOAD_OVER {
+            self.load = self.microseconds as f64 * 1e-6 / self.seconds;
+            (self.microseconds, self.seconds) = (0, 0.0);
+        }
+    }
 }
 
 impl Place {
-    /// Hands the worker a change, in effect from the next admitted time.
-    fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
-        self.revision += 1;
-        let revision = self.revision;
-        let mut pending = self.shared.lane.queue();
-        pending.change(|changes| {
-            apply(changes);
-            changes.revision = Some(revision);
-        });
+    /// Takes in what its workers published.
+    fn read(&mut self) {
+        for reading in self.shared.voxels.read() {
+            let reads = self.reading.as_ref().map_or(0, |last| last.reads);
+            if reading.reads != reads {
+                self.load.microseconds += reading.microseconds;
+            }
+            self.reading = Some(reading);
+        }
+        self.smoke.read();
+        self.water.read();
+    }
+
+    /// The readings that were asked for and are not there yet.
+    fn unread(&self) -> u64 {
+        self.asked - self.reading.as_ref().map_or(0, |reading| reading.number)
+    }
+
+    /// Has what changed of its voxels read, and what flows go by that from the
+    /// next admitted time.
+    fn hand_over(&mut self) {
+        if self.changes.is_empty() && self.asked > 0 {
+            return;
+        }
+        self.asked += 1;
+        self.since = 0.0;
+        self.changes.reading = self.asked;
+        let changes = std::mem::take(&mut self.changes);
+        self.shared.voxels.hand(changes);
+        self.smoke.go_by(self.asked);
+        self.water.go_by(self.asked);
+    }
+
+    /// Whether it is time to look what changed, as a call finishes that
+    /// admitted so much of it.
+    fn is_due(&mut self, seconds: f64) -> bool {
+        self.since += seconds;
+        self.load.pass(seconds);
+        let hurries = std::mem::take(&mut self.hurries) || seconds == 0.0;
+        self.unread() < READINGS && (hurries || self.since + TIME_EPSILON >= BETWEEN_READINGS)
     }
 
     /// The place's chunks in a scene that are not those last seen, by their
@@ -136,16 +206,11 @@ impl Place {
         changed
     }
 
-    /// Simulated seconds that wait for the worker or are being run, and those
-    /// it never will.
-    fn owes(&self) -> (f64, f64) {
-        let pending = self.shared.lane.queue();
-        let waits = self.admitted - self.latest.ran - pending.dropped;
-        (waits.max(0.0), pending.dropped)
-    }
-
     fn readout(&self) -> NativeVoxelPlaceReadout {
-        let Self { area, latest, .. } = self;
+        let area = &self.area;
+        let waits = self.unread() > 0 || self.late || !self.changes.is_empty();
+        let reading = self.reading.as_ref();
+        let totals = reading.map_or_else(Default::default, |reading| reading.pockets.totals());
         let [cells_x, cells_y, cells_z] = area.cells().map(|along| along as u32);
         NativeVoxelPlaceReadout {
             min: NativeVoxelAddress {
@@ -160,13 +225,17 @@ impl Place {
             cells_x,
             cells_y,
             cells_z,
-            reads: latest.reads,
-            pending: latest.revision != self.revision,
-            pockets: latest.counts.pockets,
-            openings: latest.counts.openings,
-            cells_read: latest.cells_read,
-            read_microseconds: runtime_replay::value("place reading", latest.read_microseconds),
-            bytes: latest.counts.bytes,
+            reads: reading.map_or(0, |reading| reading.reads),
+            pending: waits || self.smoke.waits() || self.water.waits(),
+            pockets: totals.pockets as u32,
+            openings: totals.openings as u32,
+            cells_read: reading.map_or(0, |reading| reading.cells),
+            read_microseconds: runtime_replay::value(
+                "place reading",
+                reading.map_or(0, |reading| reading.microseconds),
+            ),
+            load: runtime_replay::value("place load", self.load.load),
+            bytes: totals.bytes as u64,
         }
     }
 }
@@ -175,7 +244,7 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     spatial: SpatialCollisionSource,
     places: BTreeMap<u64, Place>,
     next: u64,
-    worker: Option<Worker>,
+    workers: Option<Workers>,
     /// Simulated seconds this call admitted.
     admitted: f64,
     borrowed: BorrowedResult,
@@ -200,7 +269,7 @@ impl RuntimeVoxelPlaceBridge {
             spatial,
             places: BTreeMap::new(),
             next: 1,
-            worker: None,
+            workers: None,
             admitted: 0.0,
             borrowed: BorrowedResult::default(),
             gone: Vec::new(),
@@ -244,7 +313,7 @@ impl RuntimeVoxelPlaceBridge {
     }
 
     /// A call begins: it admits `update`'s steps (none without an update), and
-    /// reads what the worker has published since the last.
+    /// reads what the workers have published since the last.
     pub(crate) fn begin_call(&mut self, update: Option<NativeProductUpdateFacts>) {
         self.frames.clear();
         self.early.clear();
@@ -252,16 +321,12 @@ impl RuntimeVoxelPlaceBridge {
         self.admitted = update.map_or(0.0, |facts| {
             facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
         });
-        for place in self.places.values_mut() {
-            if let Some(latest) = place.shared.lane.read().pop() {
-                place.latest = latest;
-            }
-        }
+        self.places.values_mut().for_each(Place::read);
     }
 
-    /// Hands a place's worker the chunks of its session that changed, and the
-    /// bodies that came to stand still in it or no longer do.
-    fn hand_over_voxels(&mut self, place: u64, still: &[(VoxelBodyId, bool, &VoxelBody)]) {
+    /// Finds the chunks of a place's session that changed, and the bodies that
+    /// came to stand still in it or no longer do, and hands them over.
+    fn look_over(&mut self, place: u64, still: &[(VoxelBodyId, bool, &VoxelBody)]) {
         let Some(corner) = (self.places.get(&place)).and_then(|place| self.corner(place).ok())
         else {
             return;
@@ -287,9 +352,9 @@ impl RuntimeVoxelPlaceBridge {
                 chunks = place.look(&scene);
             }
         }
-        let (latest, fine) = (&place.latest, place.area.fine());
+        let fine = place.area.fine();
         let floats = |bounds: [[f64; 3]; 2]| {
-            let (Some(pockets), Some(water)) = (&latest.pockets, &latest.water) else {
+            let Some((pockets, water)) = place.water.both() else {
                 return false;
             };
             bodies::beside(bounds).any(|at| {
@@ -297,7 +362,7 @@ impl RuntimeVoxelPlaceBridge {
                 (water.readings.sample(pockets, at)).is_some_and(|sample| sample.wet)
             })
         };
-        let water = latest.water.as_ref().map(Arc::downgrade);
+        let water = place.water.of().map(Arc::downgrade);
         let flowed = water.as_ref().map(Weak::as_ptr) != place.bathed.as_ref().map(Weak::as_ptr);
         let bodies = bodies::look(
             &mut place.bodies,
@@ -308,14 +373,13 @@ impl RuntimeVoxelPlaceBridge {
             floats,
         );
         place.bathed = water;
-        let changed = !chunks.is_empty() || surfaces.is_some() || !bodies.is_empty();
-        if changed || place.revision == 0 {
-            place.change(|changes| {
-                changes.chunks.extend(chunks);
-                changes.surfaces = surfaces.or(changes.surfaces.take());
-                changes.bodies.extend(bodies);
-            });
-        }
+        place.changes.absorb(VoxelChanges {
+            chunks,
+            surfaces,
+            bodies: bodies.into_iter().collect(),
+            ..VoxelChanges::default()
+        });
+        place.hand_over();
     }
 
     /// As a call finishes: hand over the chunks and bodies it or a worker
@@ -332,29 +396,28 @@ impl RuntimeVoxelPlaceBridge {
         if self.places.is_empty() {
             return;
         }
-        let mut wake = false;
         let still = self.still();
         let handles: Vec<u64> = self.places.keys().copied().collect();
         for handle in handles {
-            self.hand_over_voxels(handle, &still);
+            let due = |place: &mut Place| place.is_due(seconds);
+            if self.places.get_mut(&handle).is_some_and(due) {
+                self.look_over(handle, &still);
+            }
+            let place = self.places.get_mut(&handle).expect("listed above");
+            let publication = self.spatial.cursor_identity(place.session).ok();
+            place.late = publication.is_some() && place.publication != publication;
         }
         self.settle_water(fields, oceans);
         for place in self.places.values_mut() {
-            let waits = place.revision != place.latest.revision;
-            let flows = seconds > 0.0 && (place.smokes(waits) || place.floods(waits));
-            if flows {
-                let latest = &place.latest;
-                let load = latest.smoke.as_ref().map_or(0.0, |smoke| smoke.load)
-                    + latest.water.as_ref().map_or(0.0, |water| water.load);
-                let load = runtime_replay::value("place load", load);
-                let mut pending = place.shared.lane.queue();
-                pending.admit(seconds, load, MAX_BACKLOG_SECONDS);
-                place.admitted += seconds;
-            }
-            wake |= waits || flows;
-        }
-        if let (true, Some(worker)) = (wake, &self.worker) {
-            worker.wake();
+            let ran = (seconds > 0.0).then_some(seconds);
+            let load = place.smoke.of().map_or(0.0, |smoke| smoke.load);
+            let load = runtime_replay::value("smoke admits", load);
+            let smoked = ran.filter(|_| place.smokes());
+            place.smoke.settle(smoked, load);
+            let load = place.water.of().map_or(0.0, |water| water.load);
+            let load = runtime_replay::value("water admits", load);
+            let flooded = ran.filter(|_| place.floods());
+            place.water.settle(flooded, load);
         }
     }
 
@@ -415,31 +478,39 @@ impl RuntimeVoxelPlaceBridge {
             voxel,
         };
         let open: BTreeSet<u16> = open.iter().map(|slot| *slot as u16).collect();
-        if self.worker.is_none() {
-            self.worker = Some(Worker::spawn()?);
+        if self.workers.is_none() {
+            self.workers = Some(Workers::spawn()?);
         }
-        let worker = self.worker.as_ref().expect("spawned above");
+        let workers = self.workers.as_ref().expect("spawned above");
         let value = self.next;
         self.next += 1;
-        let shared = worker.register(value, area, open);
+        let shared = workers.register(value, area, open);
+        let smoke = Line::new(shared.smoke.clone());
+        let water = Line::new(shared.water.clone());
         self.places.insert(
             value,
             Place {
                 session: request.session,
                 area,
                 shared,
-                latest: Arc::default(),
-                revision: 0,
+                reading: None,
+                changes: VoxelChanges::default(),
+                asked: 0,
+                since: BETWEEN_READINGS,
+                hurries: false,
+                late: false,
+                load: ReadingLoad::default(),
                 publication: None,
                 seen: BTreeMap::new(),
                 surfaces: Surfaces::default(),
                 bodies: BTreeMap::new(),
                 bathed: None,
-                admitted: 0.0,
                 weather: None,
                 smokes: false,
                 shown: None,
-                water: None,
+                kept: None,
+                smoke,
+                water,
             },
         );
         Ok(NativeVoxelPlaceHandle { value })
@@ -449,17 +520,17 @@ impl RuntimeVoxelPlaceBridge {
         if let Some(place) = self.places.remove(&handle.value) {
             self.gone
                 .extend(place.shown.and_then(|shown| shown.taken()));
-            if let Some(mut water) = place.water {
-                let look = water.look.take();
-                self.owing
-                    .extend(water.close(place.latest.water.as_deref()));
+            if let Some(mut kept) = place.kept {
+                let look = kept.look.take();
+                let water = place.water.of().map(|water| &**water);
+                self.owing.extend(kept.close(water));
                 if let Some(look) = look {
                     self.stop_drawing_water(handle.value, look)?;
                 }
             }
         }
-        if let Some(worker) = &self.worker {
-            worker.retire(handle.value);
+        if let Some(workers) = &self.workers {
+            workers.retire(handle.value);
         }
         Ok(())
     }
@@ -514,7 +585,7 @@ impl RuntimeVoxelPlaceBridge {
             .places
             .get_mut(&request.place.value)
             .expect("found above");
-        place.change(|pending| pending.solids.extend(changes));
+        place.changes.solids.extend(changes);
         Ok(())
     }
 }
@@ -550,9 +621,10 @@ impl RuntimeVoxelPlaceBridge {
             return Ok(());
         }
         if weather.rain > 0.0 {
-            place.water.get_or_insert_default();
+            place.kept.get_or_insert_default();
         }
-        place.change(|changes| changes.weather = Some(weather));
+        (place.smoke).change(|changes| changes.weather = Some(weather));
+        (place.water).change(|changes| changes.weather = Some(weather));
         Ok(())
     }
 }
