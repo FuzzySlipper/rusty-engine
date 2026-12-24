@@ -268,16 +268,16 @@ impl Trail {
     }
 }
 
-/// Where a walker found its way to lead, while it stays in one cell.
+/// Where a walker whose goal is out of sight found its way to lead, while it
+/// stays in one cell.
 #[derive(Debug, Clone, Copy)]
 struct Aim {
     /// What it was found from: the goal's point or the danger's, and the cell.
     to: [f32; 3],
     cell: u32,
     until: u64,
-    /// The point it goes toward, the end of its way if that is in sight.
+    /// The point it goes toward.
     point: [f32; 2],
-    straight: bool,
     field: u32,
     left: f32,
     door: Door,
@@ -1259,11 +1259,7 @@ impl Crowd {
         thought.state = State::Walks;
         if let Some(aim) = self.aims(walker, to) {
             thought.field = aim.field;
-            thought.left = if aim.straight {
-                apart(at, aim.point)
-            } else {
-                aim.left
-            };
+            thought.left = aim.left;
             if let Some((way, _)) = unit([aim.point[0] - at[0], aim.point[1] - at[1]]) {
                 thought.ahead = way;
             }
@@ -1285,16 +1281,18 @@ impl Crowd {
         let far = apart(at, end);
         // Straight there, if nothing is in the way.
         let mut door = Door::none(walker.cell);
-        let mut toward = Some(end);
-        let straight = far < 40.0
-            && ground.line(walker.cell, at, end, |cell| {
+        let mut toward = None;
+        let mut look = || {
+            ground.line(walker.cell, at, end, |cell| {
                 door.meet(ground, passages, cell, at);
                 !(ground.cost(cell) > 1.0
                     || passages
                         .of(cell)
                         .is_some_and(|passage| passages.dear(passage)))
-            }) == Some(goal);
-        if straight {
+            })
+        };
+        let seen = if far < 40.0 { look() } else { None };
+        if seen == Some(goal) {
             thought.left = far;
             thought.field = NONE;
             if let Some((way, _)) = unit([end[0] - at[0], end[1] - at[1]]) {
@@ -1341,12 +1339,12 @@ impl Crowd {
                 return;
             }
         }
-        thought.aim = toward.map(|point| Aim {
+        // A goal on the edge of its cell may be seen in the next step.
+        thought.aim = toward.filter(|_| seen.is_none()).map(|point| Aim {
             to,
             cell: walker.cell,
             until: self.clock + LOOKS,
             point,
-            straight,
             field: thought.field,
             left: thought.left,
             door,
@@ -1362,7 +1360,7 @@ impl Crowd {
                 && aim.cell == walker.cell
                 && aim.to == to
                 && aim.until > self.clock
-                && (aim.straight || apart(aim.point, flat(walker.at)) > REACHED)
+                && apart(aim.point, flat(walker.at)) > REACHED
         })
     }
 
@@ -1623,7 +1621,6 @@ impl Crowd {
                         cell: walker.cell,
                         until: self.clock + LOOKS,
                         point,
-                        straight: false,
                         field: NONE,
                         left: thought.left,
                         door,

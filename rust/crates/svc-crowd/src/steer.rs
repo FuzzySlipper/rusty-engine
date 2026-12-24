@@ -61,7 +61,7 @@ impl Walls {
 
     /// Seconds to the wall the way a velocity goes.
     fn seconds(&self, v: [f32; 2], speed: f32) -> f32 {
-        if speed <= 0.05 || dot(v, self.clear) > 0.95 * speed {
+        if speed <= 0.05 || dot(v.map(|along| along / speed), self.clear) > 0.95 {
             return f32::INFINITY;
         }
         // Nearer to an axis than the tangent of a sixteenth of a turn.
@@ -100,8 +100,8 @@ impl Ways<'_> {
         let mut least = f32::INFINITY;
         for i in 0..N {
             let off = |to: [f32; 2]| {
-                let (x, z) = (x[i] - to[0], z[i] - to[1]);
-                (x * x + z * z).sqrt() * self.faster
+                let (x, z) = (f64::from(x[i] - to[0]), f64::from(z[i] - to[1]));
+                (x * x + z * z).sqrt() as f32 * self.faster
             };
             let square = x[i] * x[i] + z[i] * z[i];
             speed[i] = square.sqrt();
@@ -119,11 +119,11 @@ impl Ways<'_> {
         let (mut soonest, mut side) = ([HORIZON; N], [0.0f32; N]);
         for (near, to) in self.near.iter().zip(&self.sides) {
             let one = 1.0 / near.share.max(0.15);
-            let add = [0, 1]
-                .map(|axis| self.current[axis] - self.current[axis] * one - near.velocity[axis]);
+            let (current, velocity) = (self.current, near.velocity);
             let gap = dot(near.away, near.away) - near.reach * near.reach;
             for i in 0..N {
-                let (mx, mz) = (x[i] * one + add[0], z[i] * one + add[1]);
+                let mx = (x[i] - current[0]) * one + current[0] - velocity[0];
+                let mz = (z[i] - current[1]) * one + current[1] - velocity[1];
                 let toward = mx * to[0] + mz * to[1];
                 let across = mx * to[1] - mz * to[0];
                 side[i] += (toward * 0.5 + 0.5).min(across * 2.0).clamp(0.0, 1.0);
@@ -132,8 +132,8 @@ impl Ways<'_> {
                 let along = mx * near.away[0] + mz * near.away[1];
                 let under = along * along - fast * gap;
                 let root = under.max(0.0).sqrt();
-                let part = 1.0 / fast.max(1e-6);
-                let (enter, leave) = ((along - root) * part, (along + root) * part);
+                let part = fast.max(1e-6);
+                let (enter, leave) = ((along - root) / part, (along + root) / part);
                 // Within one another: what comes out the soonest.
                 let within = if leave > 0.0 { enter * -0.5 } else { HORIZON };
                 let touch = if enter >= 0.0 { enter } else { within };
@@ -146,14 +146,15 @@ impl Ways<'_> {
                 };
             }
         }
-        let all = 1.0 / self.near.len().max(1) as f32;
+        let all = self.near.len().max(1) as f32;
         for i in 0..N {
             if fault[i] >= best.0 {
                 continue;
             }
             let v = [x[i], z[i]];
             let soonest = soonest[i].min(self.walls.seconds(v, speed[i]));
-            let fault = fault[i] + WRONG_SIDE * side[i] * all + MEETS / (0.1 + soonest / HORIZON);
+            let fault = fault[i] + WRONG_SIDE * side[i] / all;
+            let fault = fault + MEETS / (0.1 + soonest / HORIZON);
             if fault < best.0 {
                 *best = (fault, v);
             }
@@ -173,8 +174,8 @@ pub fn choose(
     // Which side to pass: everybody keeps to the same.
     let mut sides = [[0.0f32; 2]; HEEDS];
     for (side, near) in sides.iter_mut().zip(near) {
-        let part = 1.0 / dot(near.away, near.away).sqrt().max(1e-4);
-        *side = near.away.map(|along| along * part);
+        let long = dot(near.away, near.away).sqrt().max(1e-4);
+        *side = near.away.map(|along| along / long);
     }
     let ways = Ways {
         wanted,
