@@ -78,14 +78,19 @@ jobs:
           fi
 
       # A machine of ours keeps its builds in CARGO_TARGET_DIR, on a volume of a
-      # fixed size. They go when room runs low, and no build starts without room
-      # for a cold one.
+      # fixed size that it shares with the routed builds: those start over when
+      # less than 24 GB is free. So ours go when they pass 30 GB (about 12 on the
+      # compressed volume) or room runs low, and no build starts without room for
+      # a cold one.
       - name: Keep room for the Linux builds
         if: steps.published.outputs.skip != 'true' && runner.environment == 'self-hosted'
         run: |
           room() { df --output=avail -BG "$HOME" | tail -n 1 | tr -dc 0-9; }
-          if (($(room) < 12)); then
-            echo "$(room) GB free; removing the warm builds"
+          mkdir -p "$CARGO_TARGET_DIR"
+          warm=$(du -s --apparent-size -BG "$CARGO_TARGET_DIR" | cut -f1 | tr -dc 0-9)
+          echo "the warm builds hold $warm GB; $(room) GB free"
+          if ((warm > 30 || $(room) < 12)); then
+            echo "removing the warm builds"
             rm -rf -- "$CARGO_TARGET_DIR"
           fi
           echo "$(room) GB free"
