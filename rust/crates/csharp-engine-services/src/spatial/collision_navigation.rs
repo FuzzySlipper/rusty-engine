@@ -37,6 +37,9 @@ pub(super) struct CollisionNavigationPolicy {
     pub(super) jump: JumpPolicy,
 }
 
+/// The most cells a drop or a ledge jump is looked for across.
+const MOST_LEDGE_CELLS: i64 = 8;
+
 /// Which jump edges a publication derives, from the character's own jump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct JumpPolicy {
@@ -115,6 +118,24 @@ impl CollisionNavigationPolicy {
     /// How many cell levels up or down a neighbour is searched.
     pub(super) fn reach_cells(&self) -> u32 {
         u32::from(self.vertical_search_cells)
+    }
+
+    /// How many cells away a body lands that goes over a ledge down or jumps
+    /// up one: it stands no nearer to the ledge's side than its radius, which
+    /// may be several cells. 1 without drops and ledge jumps.
+    fn ledge_cells(&self) -> i64 {
+        let step = f64::from(self.character.surface.maximum_step_height);
+        if self.maximum_drop <= step && !self.jump.ledges {
+            return 1;
+        }
+        let shape = &self.character.shape;
+        let beside = f64::from(shape.radius + shape.contact_skin) / self.cell_size;
+        (beside.ceil() as i64 + 1).min(MOST_LEDGE_CELLS)
+    }
+
+    /// The most cells any edge reaches.
+    fn edge_cells(&self) -> i64 {
+        self.ledge_cells().max(i64::from(self.jump.gap_cells) + 1)
     }
 
     pub(super) fn neighbor_policy(&self) -> PlanarNavNeighborPolicy {
@@ -709,21 +730,18 @@ pub(super) fn derive_collision_navigation(
             .find(|support| support.cell == cell)
             .copied()
     };
-    // An edge depends on the columns it joins, and a gap jump also on the
-    // columns it crosses, so a changed column changes the edges of every
-    // support that far from it.
-    let gap_reach = i64::from(policy.jump.gap_cells) + 1;
+    // An edge depends on the columns it joins, and one that reaches further
+    // also on the columns it crosses, so a changed column changes the edges of
+    // every support that far from it.
     let mut edge_columns = BTreeSet::new();
     for &(x, z) in derived.keys().chain(&removed) {
         edge_columns.insert((x, z));
         for (dx, dz) in planar_nav_offsets(policy.diagonal) {
             edge_columns.insert((x + dx, z + dz));
         }
-        if policy.jump.gap_cells > 0 {
-            for reach in 2..=gap_reach {
-                for (dx, dz) in planar_nav_offsets(policy.diagonal) {
-                    edge_columns.insert((x + dx * reach, z + dz * reach));
-                }
+        for reach in 2..=policy.edge_cells() {
+            for (dx, dz) in planar_nav_offsets(policy.diagonal) {
+                edge_columns.insert((x + dx * reach, z + dz * reach));
             }
         }
     }
@@ -1173,8 +1191,9 @@ fn placement(
 /// The admitted edges from one support: walking edges to its neighbours,
 /// and with jumps on, jumps up a ledge too high to step onto and straight
 /// across a gap, along X or Z or with diagonal neighbours also diagonally,
-/// whose columns have no support within the vertical reach of the start. Also
-/// how many edges were tested.
+/// whose columns have no support within the vertical reach of the start. Drops
+/// and ledge jumps reach across such columns too, as far as the body has to
+/// stand from the ledge's side. Also how many edges were tested.
 fn derive_edges(
     scene: &VoxelCollisionScene,
     grid: VoxelGridSpec,
@@ -1216,8 +1235,9 @@ fn derive_edges(
         }
     }
     let reach = i64::from(policy.reach_cells());
+    let step = f64::from(policy.character.surface.maximum_step_height);
     for (dx, dz) in planar_nav_offsets(policy.diagonal) {
-        for distance in 2..=i64::from(policy.jump.gap_cells) + 1 {
+        for distance in 2..=policy.edge_cells() {
             let crossed = (from.x + dx * (distance - 1), from.z + dz * (distance - 1));
             if near_level(crossed, from.y) {
                 break;
@@ -1228,7 +1248,19 @@ fn derive_edges(
                 let Some(to_support) = support(to) else {
                     continue;
                 };
-                if jump(to_support, &mut tested)? {
+                let rise = to_support.height - from_support.height;
+                let by_ledge = distance <= policy.ledge_cells();
+                if by_ledge && rise < -step {
+                    tested += 1;
+                    let outcome = edge_outcome(scene, grid, policy, from_support, to_support)?;
+                    if outcome == CharacterEdgeOutcome::Traversable {
+                        targets.push(EdgeTarget { to, jump: false });
+                        continue;
+                    }
+                }
+                let across_gap = distance <= i64::from(policy.jump.gap_cells) + 1;
+                let up_ledge = by_ledge && policy.jump.ledges && rise > step;
+                if (across_gap || up_ledge) && jump(to_support, &mut tested)? {
                     targets.push(EdgeTarget { to, jump: true });
                 }
             }
@@ -1589,7 +1621,8 @@ impl RuntimeSpatialBridge {
                 }
             }
             (Some(from_y), Some(to_y)) => {
-                // A gap jump goes straight along X or Z, or diagonally with
+                // A gap jump, and a drop or ledge jump of a body wider than a
+                // cell, goes straight along X or Z, or diagonally with
                 // diagonal neighbours, over columns with no support within
                 // reach of the start's level.
                 let (dx, dz) = (to.x - from.x, to.z - from.z);
@@ -1597,7 +1630,7 @@ impl RuntimeSpatialBridge {
                 let reach = i64::from(key.policy.reach_cells());
                 let straight = ((dx == 0) != (dz == 0)
                     || (key.policy.diagonal && dx.abs() == dz.abs()))
-                    && (2..=i64::from(key.policy.jump.gap_cells) + 1).contains(&distance)
+                    && (2..=key.policy.edge_cells()).contains(&distance)
                     && (to.y - from.y).abs() <= reach;
                 let mut open = straight;
                 for step in 1..distance {
@@ -1623,8 +1656,25 @@ impl RuntimeSpatialBridge {
                         .iter()
                         .any(|support| (support.cell.y - from.y).abs() <= reach);
                 }
-                if open {
+                let step = f64::from(key.policy.character.surface.maximum_step_height);
+                let rise = to_y.height - from_y.height;
+                let by_ledge = distance <= key.policy.ledge_cells();
+                let drop = if open && by_ledge && rise < -step {
+                    Some(
+                        edge_outcome(&session.scene, grid, &key.policy, from_y, to_y)
+                            .map_err(projection_error)?,
+                    )
+                } else {
+                    None
+                };
+                let across_gap = distance <= i64::from(key.policy.jump.gap_cells) + 1;
+                let up_ledge = by_ledge && key.policy.jump.ledges && rise > step;
+                if drop == Some(CharacterEdgeOutcome::Traversable) {
+                    NativeCollisionNavigationEdgeOutcome::Traversable
+                } else if open && (across_gap || up_ledge) {
                     jump(from_y, to_y)?
+                } else if let Some(drop) = drop {
+                    native_edge_outcome(drop)
                 } else {
                     NativeCollisionNavigationEdgeOutcome::NotNeighbor
                 }
@@ -2687,6 +2737,36 @@ mod tests {
             edge(&mut bridge, session, [3, 4, 2], [4, 1, 2]),
             (NativeCollisionNavigationEdgeOutcome::DropOverMaximum, false)
         );
+    }
+
+    #[test]
+    fn a_body_wider_than_a_cell_drops_past_the_cells_beside_the_ledge() {
+        // Floor 1 m high, 2 m up to x = 2; a body of 0.3 m on cells of 0.25 m
+        // cannot stand in the first cell below.
+        let mut voxels = Vec::new();
+        for x in 0..16 {
+            for z in 0..8 {
+                voxels.extend((0..if x < 8 { 8 } else { 4 }).map(|y| [x, y, z]));
+            }
+        }
+        let scene = VoxelCollisionScene::from_solid_voxels(0.25, 16, voxels).unwrap();
+        let mut config = flat_config(0.25, 6, 0.3, 1.6, 45.0);
+        let mut character = character_config(config.character).unwrap();
+        character.surface.maximum_step_height = 0.25;
+        config.character = native_character_config(character);
+        config.maximum_drop = 1.2;
+        let (mut bridge, session) = publish_over(scene, config, [0.0, 0.0, 0.0], [4.0, 4.0, 2.0]);
+        let admitted: Vec<i64> = (8..13)
+            .filter(|x| edge(&mut bridge, session, [7, 8, 4], [*x, 4, 4]).1)
+            .collect();
+        assert_eq!(admitted.len(), 1, "{admitted:?}");
+        let to = [admitted[0], 4, 4];
+        assert!(to[0] > 8, "{to:?}");
+        assert_eq!(
+            edge(&mut bridge, session, [7, 8, 4], to),
+            (NativeCollisionNavigationEdgeOutcome::Traversable, true)
+        );
+        assert!(!edge(&mut bridge, session, to, [7, 8, 4]).1);
     }
 
     /// A static-mesh plane through the origin rising along +X at `degrees`.
