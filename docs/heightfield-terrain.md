@@ -395,8 +395,9 @@ hold beside them (`MeshBytes`), the last call's page making (`MeshMicroseconds`,
 - **Memory.** A page costs 16 bytes a vertex on the GPU, 16 more on a
   heightfield with colours or several materials and 16 more with layer
   weights; a water page 16 for its surface, 16 for its bed and 16 with water
-  data. The pages lie in one texture that grows as they come and shrinks a few
-  seconds after they went ([`gpu.terrainPages`](performance.md)). The Engine also keeps each tile's
+  data. The pages lie in textures of 64 MB, of which there are more as they come
+  and fewer a few seconds after they went
+  ([`gpu.terrainPages`](performance.md)). The Engine also keeps each tile's
   samples on the CPU (4 bytes a height or water height, 16 a colour, a set of
   layer weights or a water data value), for the finer tiles' morph and for
   picking. A tile draws a skirt of `4 × TileCells` quads: small tiles pay

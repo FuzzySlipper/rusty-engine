@@ -172,19 +172,21 @@ bytes and the bytes held.
 `gpu.ocean` is the [sea](ocean.md#what-drawing-costs): its maps' size, the
 patches drawn, the bytes held, or why the device draws none.
 `gpu.terrainPages` is the [heightfield tiles](heightfield-terrain.md#drawing)
-held on the GPU: the pages and their bytes of the texture's, the pages derived
+held on the GPU: the pages and their bytes of the textures', the pages derived
 and sample bytes sent since the renderer was made, the tiles no page had room
 for, and the pages turned into triangles for rays and baked probes. The faces of
-[meshes of cubes](voxel-budgets.md) lie in the same texture; `--cube-triangles`
+[meshes of cubes](voxel-budgets.md) lie in the same textures; `--cube-triangles`
 draws them from vertex and index streams instead, for comparing the two.
-`takenBytes` is what all of these take of the texture's `textureBytes`. It grows
-by a quarter, or by 32 MB where that is more: a thread makes the larger one once
-seven eighths are taken, and only what comes faster than that waits for it. Once
-two thirds of it would do for five seconds, as after a change of place, what lies
-past the new end moves before it, at most 64 runs and about 4 MB a frame
-(`movedBytes`), and a smaller one takes its place. `grown` and `shrunk` count both.
+`takenBytes` is what these and ground marks take of the textures' `textureBytes`.
+There are up to eight of 64 MB, the first of them smaller until it is needed: to
+grow is to have one more, since the frame in which a texture comes waits the
+longer the larger it is. A thread makes it once seven eighths are taken, and only
+what comes faster than that waits for the thread. Once one is spare for five
+seconds, as after a change of place, or a third of the first, what lies past the
+new end moves before it, at most 64 runs and about 4 MB a frame (`movedBytes`),
+and then it goes. `grown` and `shrunk` count both.
 `gpu.groundMarks`, once any are drawn, is the [marks in soft
-ground](ground-marks.md): their tiles and bytes in that texture, the bytes
+ground](ground-marks.md): their tiles and bytes in a texture of their own, the bytes
 written since the renderer was made, the cells of heightfields they are in, and
 the patches and triangles the last view drew of those.
 `gpu.terrainShadows` is the ground's
