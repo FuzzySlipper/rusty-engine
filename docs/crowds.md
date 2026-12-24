@@ -102,13 +102,18 @@ A grid [derived](csharp-lifecycle.md) with a `MaximumDrop` over the step height,
 `JumpLedges` or with `JumpGapCells` holds edges that are no steps. Bodies with `Leaps`
 take them where that is shorter: a drop counts for a metre of way and two more for
 each metre down, a jump for the grid's `JumpCost`. They leap one after the other, when
-the place where they land is free, or after two seconds of waiting.
+the place where they land is free. Who only stands there is waited for two seconds.
 
 In the air a body flies the arc of the grid's character: its jump speed, its gravity.
 `State` is `Leaps` until it lands, `Position` is on the arc, and `Velocity.Y` tells
-rising from falling. Nobody pushes it there. A `Steered` body is told once: the first
-`Velocity` with `Leaps` is the one to leave the ground with, and the crowd waits for
-the time the arc takes before it says where to go next.
+rising from falling. Nobody pushes it there.
+
+The controller of a `Steered` body leaves the ground when it first reads `Leaps`, with
+`Velocity.Y`, which stays that speed until the body lands. After that the controller's
+own gravity, the same as the grid's character's, brings it down. `Velocity.X` and `.Z`
+say in each update how to go across from where `Place` says it is: nothing while it
+rises beside a ledge, then so that it comes down on the landing. `Leaps` ends when
+the time of the arc is over and `Place` says the body is down, or a second later.
 
 ## Far away
 

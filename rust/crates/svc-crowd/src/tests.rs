@@ -534,6 +534,44 @@ fn who_flees_drops_to_where_a_bull_has_to_go_round() {
 }
 
 #[test]
+fn a_backed_up_ledge_lets_one_land_at_a_time() {
+    // A gangway one cell wide that ends over a floor, where a post stands
+    // that nobody moves.
+    let ground = leaping(drawn(0.5, &["888888880000000000"]), 1, false);
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(ground));
+    let post = Body {
+        mover: Mover::Product,
+        ..Body::default()
+    };
+    crowd.set(0, post, [4.25, 0.0, 0.25], 0.0);
+    let body = Body {
+        leaps: true,
+        ..Body::default()
+    };
+    for id in 1..6 {
+        crowd.set(id, body, [3.7 - id as f32 * 0.65, 2.0, 0.25], 0.0);
+        crowd.set_goal(id, go(8.5, 0.25));
+    }
+    let (mut most, mut leaps, mut first) = (0, 0, None);
+    let mut was = 0;
+    for step in 0..60 * 20 {
+        crowd.step(DT, &Alone);
+        let now = crowd.tally().leaping;
+        leaps += now.saturating_sub(was);
+        if now > 0 {
+            first.get_or_insert(step as f32 * DT);
+        }
+        most = most.max(now);
+        was = now;
+    }
+    // They wait for the post, and then not for it, but for one another.
+    assert!(first.is_some_and(|seconds| seconds > 2.0), "{first:?}");
+    assert!(leaps >= 3, "{leaps}");
+    assert_eq!(most, 1);
+}
+
+#[test]
 fn a_jump_goes_up_a_ledge_and_over_a_gap() {
     // Up half a metre on the right, and a ditch two cells wide on the left.
     let row = "00000000##000000002222222222";

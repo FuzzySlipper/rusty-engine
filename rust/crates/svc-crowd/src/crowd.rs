@@ -161,6 +161,13 @@ impl Flies {
                 .max(across / (speed.max(1.0) * 1.6))
         }
         .max(0.1);
+        // Across once its feet are as high as the ledge.
+        let clears = (air.jump * air.jump - 2.0 * gravity * rise.max(0.0)).max(0.0);
+        let late = if leap.jump && rise > 0.0 {
+            ((air.jump - clears.sqrt()) / gravity / takes).min(LATEST)
+        } else {
+            0.0
+        };
         Self {
             from,
             to,
@@ -168,7 +175,7 @@ impl Flies {
             takes,
             up: rise / takes + gravity * takes * 0.5,
             gravity,
-            late: if rise > 0.0 { 0.3 } else { 0.0 },
+            late,
         }
     }
 
@@ -188,7 +195,28 @@ impl Flies {
     fn rise(&self) -> f32 {
         self.up - self.gravity * self.time
     }
+
+    /// How one the product moves is to go across now, from where it is, so
+    /// that it is over the landing when it comes down.
+    fn guides(&self, at: [f32; 2]) -> [f32; 2] {
+        if self.time < self.takes * self.late {
+            return [0.0; 2];
+        }
+        let left = (self.takes - self.time).max(LONGEST_STEP * 0.5);
+        let most = 2.0 * self.velocity()[0].hypot(self.velocity()[1]);
+        at_most(
+            [0, 1].map(|axis| (self.to[axis * 2] - at[axis]) / left),
+            most,
+        )
+    }
 }
+
+/// Metres over its landing at which one the product moves is down, and the
+/// seconds more it has for it.
+const DOWN: f32 = 0.2;
+const LATE: f32 = 1.0;
+/// The part of a jump up that at the latest one begins to go across.
+const LATEST: f32 = 0.6;
 
 /// Points a leader came by, a step apart, the newest last.
 #[derive(Debug, Clone, Default)]
@@ -900,12 +928,17 @@ impl Crowd {
         self.walkers.iter().map(|walker| Reading {
             id: walker.id,
             at: walker.at,
-            velocity: if walker.body.mover == Mover::Steered {
-                walker.wanted
-            } else {
-                walker.velocity
+            velocity: match walker.flies {
+                _ if walker.body.mover != Mover::Steered => walker.velocity,
+                Some(flies) => flies.guides(flat(walker.at)),
+                None => walker.wanted,
             },
-            rise: walker.flies.map_or(0.0, |flies| flies.rise()),
+            rise: match walker.flies {
+                None => 0.0,
+                // Its own controller does the rest, whenever it hears of it.
+                Some(flies) if walker.body.mover == Mover::Steered => flies.up,
+                Some(flies) => flies.rise(),
+            },
             yaw: walker.yaw,
             state: if walker.flies.is_some() {
                 State::Leaps
@@ -1020,17 +1053,20 @@ impl Crowd {
             let point = ground.within(leap.to, point);
             let to = [point[0], ground.floor(leap.to, point), point[1]];
             let radius = walker.body.radius;
-            if self.every(walker) < 8 && walker.held < LETS_LAND {
+            if self.every(walker) < 8 {
                 let on = |at: [f32; 3], other: f32| {
                     apart(flat(at), point) < (radius + other) * 0.8 && (at[1] - to[1]).abs() < 1.0
                 };
                 let mut taken = landing.iter().any(|(at, other)| on(*at, *other));
-                self.squares.around(point, radius + 1.0, |stood| {
-                    let other = &self.walkers[stood.who as usize];
-                    taken |= stood.who as usize != index
-                        && other.flies.is_none()
-                        && on(other.at, other.body.radius);
-                });
+                // Who only stands there is pushed aside in the end.
+                if walker.held < LETS_LAND {
+                    self.squares.around(point, radius + 1.0, |stood| {
+                        let other = &self.walkers[stood.who as usize];
+                        taken |= stood.who as usize != index
+                            && other.flies.is_none()
+                            && on(other.at, other.body.radius);
+                    });
+                }
                 if taken {
                     continue;
                 }
@@ -2283,7 +2319,11 @@ impl Walker {
     /// Goes on in the air, and lands.
     fn fly(&mut self, mut flies: Flies, floors: &[Floor], dt: f32) {
         flies.time += dt;
-        let lands = flies.time >= flies.takes;
+        // Its own controller may take a little longer over the edge.
+        let down = self.body.mover != Mover::Steered
+            || (self.at[1] - flies.to[1]).abs() < DOWN
+            || flies.time >= flies.takes + LATE;
+        let lands = flies.time >= flies.takes && down;
         self.flies = (!lands).then_some(flies);
         self.fresh = lands;
         if self.body.mover == Mover::Crowd {

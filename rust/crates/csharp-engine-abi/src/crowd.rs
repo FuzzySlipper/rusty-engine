@@ -159,7 +159,7 @@ pub enum NativeCrowdState {
     /// No way leads there. It stays where it is.
     NoWay = 3,
     /// Drops or jumps, and is in the air. A steered one is to leave the ground
-    /// now with its velocity.
+    /// when it first reads this, with `velocity.y`.
     Leaps = 4,
 }
 
@@ -170,7 +170,8 @@ pub struct NativeCrowdWalker {
     pub id: u64,
     pub position: NativeVec3,
     /// How it goes, or for a steered one how it wants to go. Upwards only
-    /// while it leaps.
+    /// while it leaps: for a steered one that is, until it lands, the speed
+    /// to leave the ground with, and across how to go now.
     pub velocity: NativeVec3,
     pub yaw_radians: f32,
     pub state: NativeCrowdState,

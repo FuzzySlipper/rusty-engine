@@ -295,10 +295,11 @@ fn everybody_walks_on_when_the_world_origin_moves() {
     assert!((there.position.x + 80.0).abs() < 0.8, "{there:?}");
 }
 
-#[test]
-fn who_leaps_drops_off_a_ledge_and_a_steered_one_is_told_to() {
+/// A place with grid 2: floor `before` metres high to x = 6, then `after`,
+/// and no stairs.
+/// Gives the gravity of the grid's character too.
+fn ledge(before: f32, after: f32) -> (Place, f32) {
     let mut place = Place::new();
-    // Floor half a metre high, two metres to x = 6, and no stairs.
     let mut config = std::mem::MaybeUninit::<NativeCollisionNavigationConfig>::uninit();
     place.call(|place, api| {
         let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
@@ -314,13 +315,13 @@ fn who_leaps_drops_off_a_ledge_and_a_steered_one_is_told_to() {
         let floor = |y: f32, from: f32, to: f32| {
             [[from, y, 0.0], [from, y, 6.0], [to, y, 6.0], [to, y, 0.0]]
         };
-        face(floor(2.0, 0.0, 6.0));
-        face(floor(0.5, 6.0, 12.0));
+        face(floor(before, 0.0, 6.0));
+        face(floor(after, 6.0, 12.0));
         face([
-            [6.0, 0.5, 0.0],
-            [6.0, 2.0, 0.0],
-            [6.0, 2.0, 6.0],
-            [6.0, 0.5, 6.0],
+            [6.0, after, 0.0],
+            [6.0, before, 0.0],
+            [6.0, before, 6.0],
+            [6.0, after, 6.0],
         ]);
         let asset = NativeStaticMeshAsset {
             id: 1,
@@ -372,6 +373,7 @@ fn who_leaps_drops_off_a_ledge_and_a_steered_one_is_told_to() {
         maximum_drop: 1.6,
         vertical_search_cells: 7,
         diagonal_neighbors: true,
+        jump_ledges: true,
         ..unsafe { config.assume_init() }
     };
     place.call(|place, api| {
@@ -394,59 +396,131 @@ fn who_leaps_drops_off_a_ledge_and_a_steered_one_is_told_to() {
             &mut receipt
         );
     });
-    let up = |id: u64, z: f32, leaps: bool| {
-        let mut body = NativeCrowdBody {
-            grid_id: 2,
-            leaps,
-            ..body(id, 3.0, z)
+    (place, config.character.vertical.gravity)
+}
+
+/// A character controller that goes as the crowd says and knows only its own
+/// floor, wall and gravity. Gives where it first stood after its leap.
+fn steer(
+    place: &mut Place,
+    before: f32,
+    after: f32,
+    gravity: f32,
+) -> (NativeCrowdWalker, [f32; 3]) {
+    const DT: f32 = 1.0 / 60.0;
+    const RADIUS: f32 = 0.3;
+    let mut at = [3.0, before, 3.0];
+    let (mut rise, mut told, mut landed) = (None::<f32>, None, None);
+    for _ in 0..60 * 12 {
+        let walker = place.run(DT)[0];
+        if walker.state == NativeCrowdState::Leaps && told.is_none() {
+            told = Some(walker);
+            rise = Some(walker.velocity.y);
+        }
+        let mut x = at[0] + walker.velocity.x * DT;
+        if at[1] < after - 0.01 {
+            x = x.min(6.0 - RADIUS);
+        }
+        at = [x, at[1], at[2] + walker.velocity.z * DT];
+        let floor = if x > 6.0 { after } else { before };
+        if rise.is_none() && at[1] > floor + 0.01 {
+            rise = Some(0.0);
+        }
+        if let Some(speed) = &mut rise {
+            at[1] += *speed * DT - gravity * DT * DT * 0.5;
+            *speed -= gravity * DT;
+            if *speed < 0.0 && at[1] <= floor {
+                at[1] = floor;
+                rise = None;
+                landed = Some(at);
+            }
+        }
+        let to = NativeCrowdPlace {
+            id: 1,
+            position: NativeVec3 {
+                x: at[0],
+                y: at[1],
+                z: at[2],
+            },
+            velocity: walker.velocity,
+            yaw_radians: 0.0,
         };
-        body.position.y = 2.0;
-        body
+        place.call(|place, api| {
+            let request = NativeCrowdPlacesRequest {
+                crowd: place.crowd,
+                places: &to,
+                places_len: 1,
+            };
+            ask!(api.crowd, place, &request);
+        });
+    }
+    let end = place.read()[0];
+    assert_eq!(end.state, NativeCrowdState::Stands, "{end:?} {told:?}");
+    assert!((end.position.y - after).abs() < 0.01, "{end:?}");
+    (told.expect("told to leap"), landed.expect("landed"))
+}
+
+fn on_ledge(id: u64, y: f32, z: f32, leaps: bool) -> NativeCrowdBody {
+    let mut body = NativeCrowdBody {
+        grid_id: 2,
+        leaps,
+        ..body(id, 3.0, z)
     };
-    let steered = NativeCrowdBody {
+    body.position.y = y;
+    body
+}
+
+fn steered(before: f32, after: f32) -> (NativeCrowdWalker, [f32; 3]) {
+    let (mut place, gravity) = ledge(before, after);
+    let body = NativeCrowdBody {
         mover: NativeCrowdMover::Steered,
-        ..up(3, 5.0, true)
+        ..on_ledge(1, before, 3.0, true)
     };
-    let mut goals = [go(1, 10.0, 1.0), go(2, 10.0, 3.0), go(3, 10.0, 5.0)];
+    let mut goal = go(1, 10.0, 3.0);
+    goal.point.y = after;
+    place.set(&[body], &[goal]);
+    steer(&mut place, before, after, gravity)
+}
+
+#[test]
+fn a_steered_one_jumps_up_a_ledge_as_it_is_told() {
+    let (told, landed) = steered(0.5, 1.5);
+    // It rises first, beside the ledge.
+    assert!(told.velocity.y > 4.0 && told.velocity.x == 0.0, "{told:?}");
+    // On the edge of the ledge and not further in than the grid's cells there.
+    assert!(
+        landed[1] == 1.5 && (6.0..6.9).contains(&landed[0]),
+        "{landed:?}"
+    );
+}
+
+#[test]
+fn a_steered_one_drops_as_it_is_told() {
+    let (told, landed) = steered(2.0, 0.5);
+    assert!(told.velocity.x > 0.5, "{told:?}");
+    assert!(
+        landed[1] == 0.5 && (6.0..7.2).contains(&landed[0]),
+        "{landed:?}"
+    );
+}
+
+#[test]
+fn who_leaps_drops_off_a_ledge_and_who_does_not_has_no_way() {
+    let (mut place, _) = ledge(2.0, 0.5);
+    let mut goals = [go(1, 10.0, 1.0), go(2, 10.0, 3.0)];
     goals.iter_mut().for_each(|goal| goal.point.y = 0.5);
-    place.set(&[up(1, 1.0, true), up(2, 3.0, false), steered], &goals);
-    let (mut falls, mut told) = (0.0f32, None);
+    place.set(
+        &[on_ledge(1, 2.0, 1.0, true), on_ledge(2, 2.0, 3.0, false)],
+        &goals,
+    );
+    let mut falls = 0.0f32;
     for _ in 0..60 * 12 {
         let all = place.run(1.0 / 60.0);
         falls = falls.min(all[0].velocity.y);
         assert_eq!(all[1].state, NativeCrowdState::NoWay);
-        let steered = all[2];
-        if steered.state == NativeCrowdState::Leaps {
-            told.get_or_insert(steered);
-            continue;
-        }
-        // Its own controller takes it along the floor.
-        if told.is_none() {
-            let step = |at: f32, velocity: f32| at + velocity / 60.0;
-            let to = NativeCrowdPlace {
-                id: 3,
-                position: NativeVec3 {
-                    x: step(steered.position.x, steered.velocity.x),
-                    y: 2.0,
-                    z: step(steered.position.z, steered.velocity.z),
-                },
-                velocity: steered.velocity,
-                yaw_radians: 0.0,
-            };
-            place.call(|place, api| {
-                let request = NativeCrowdPlacesRequest {
-                    crowd: place.crowd,
-                    places: &to,
-                    places_len: 1,
-                };
-                ask!(api.crowd, place, &request);
-            });
-        }
     }
     let all = place.read();
     assert_eq!(all[0].state, NativeCrowdState::Stands, "{:?}", all[0]);
     assert!((all[0].position.y - 0.5).abs() < 0.01, "{:?}", all[0]);
     assert!(falls < -4.0, "{falls}");
-    let told = told.expect("told to drop");
-    assert!(told.position.x > 5.5 && told.velocity.x > 0.5, "{told:?}");
 }
