@@ -295,12 +295,9 @@ shape puts them rather than rounded at the cell scale. A cell where the edit's s
 ground it did not make mixes stored and estimated crossings, and is placed from
 the densities alone, as a cell no brush cut is. Smooth placement keeps its
 mass point but shades from the stored normals. Anything else that changes a voxel (a voxel edit, a region write, a
-smoothing brush, another brush over it) clears the crossings of its six edges,
-and residency payloads do not carry them: an evicted, replaced or re-admitted
-chunk draws its cuts from estimated normals until an edit cuts them again. The
-density receipt's `HermiteNormals` counts the crossings a batch stored and the
-residency receipt's `DroppedHermiteNormals` those an eviction or replacement
-dropped. They cost about 20 bytes per crossing and nothing to mesh. `fixtures/csharp-voxel-sharp` cuts a box and adds
+smoothing brush, another brush over it) clears the crossings of its six edges.
+The density receipt's `HermiteNormals` counts the crossings a batch stored.
+They cost about 20 bytes per crossing and nothing to mesh. `fixtures/csharp-voxel-sharp` cuts a box and adds
 a sphere at Sharp placement with the brushes alone.
 
 An edit costs what it reaches, not the chunk it lands in. The Engine works out
@@ -332,6 +329,27 @@ may carry a chunk's densities through `DensityOffset`/`DensityCount` into the
 transaction's `Densities`, one density per slot; as everywhere, the slots
 decide the sign. A classic voxel edit keeps the edited voxel's density
 magnitude.
+
+To save a scene that was cut, or a chunk before it streams out, read its
+crossings too, and give them back with it:
+
+```csharp
+VoxelDensityReadRequest box = new(session, new(chunk.X * size, chunk.Y * size, chunk.Z * size), size, size, size);
+VoxelDensitySample[] samples = voxel.ReadDensities(box).ToArray();
+VoxelBodyCrossing[] crossings = voxel.ReadCrossings(box).ToArray();
+// Later:
+voxel.ApplyResidency(new(default, session,
+    new[] { new VoxelResidencyOperation(VoxelResidencyOperationKind.Admit, chunk, 0, volume, 0, volume, 0, (uint)crossings.Length) },
+    samples.Select(sample => sample.MaterialSlot).ToArray(),
+    samples.Select(sample => sample.Density).ToArray(), false, crossings));
+```
+
+The chunk then has the mesh it had. Without its crossings it is drawn from its
+densities: a cut's straight edges come out bevelled and its curves faceted. A
+crossing is between a voxel and the next one along an axis, and belongs to the
+first, so a cut at a chunk's low side is in the chunk before it: save every
+chunk whose crossings changed, not only those with changed voxels. Cell states
+are not in either read; `Voxel.Read` gives them.
 
 ## Collision follows the drawn surface
 

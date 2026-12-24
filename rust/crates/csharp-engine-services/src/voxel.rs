@@ -10,11 +10,12 @@ use crate::composition::borrowed_slice;
 use crate::operation_diagnostics::serve;
 use csharp_engine_abi::*;
 use engine_spatial::{
-    MaterialSurface, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions, TerrainLayers,
-    VertexPlacement, VoxelChunkIdentity, VoxelChunkPayload, VoxelChunkResidencyApplyError,
-    VoxelChunkResidencyOperation, VoxelChunkResidencyRejection, VoxelChunkResidencyService,
-    VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService, VoxelDensityOperation,
-    VoxelDensityRejection, VoxelDensityShape, VoxelEdit, VoxelEditApplyError, VoxelEditRejection,
+    EdgeCrossing, MaterialSurface, StampCrossing, SurfaceCharacter, SurfaceMaterials,
+    SurfaceMeshOptions, TerrainLayers, VertexPlacement, VoxelChunkIdentity, VoxelChunkPayload,
+    VoxelChunkResidencyApplyError, VoxelChunkResidencyOperation, VoxelChunkResidencyRejection,
+    VoxelChunkResidencyService, VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService,
+    VoxelDensityOperation, VoxelDensityRejection, VoxelDensityShape, VoxelEdit,
+    VoxelEditApplyError, VoxelEditRejection,
 };
 
 use crate::{composition::CsharpEngineServicesError, spatial::RuntimeSpatialBridge};
@@ -405,6 +406,56 @@ impl RuntimeSpatialBridge {
             samples_len: samples.len(),
         };
         self.borrowed.hold(samples);
+        Ok(result)
+    }
+
+    fn read_voxel_crossings(
+        &mut self,
+        request: NativeVoxelDensityReadRequest,
+    ) -> Result<NativeVoxelCrossingResult, CsharpEngineServicesError> {
+        let min = address(request.min);
+        let size = [request.size_x, request.size_y, request.size_z];
+        let world = self.session_mut(request.session)?.scene.voxel_world();
+        let grid = world.grid();
+        let mut crossings = Vec::new();
+        for (coordinate, chunk) in world.resident_chunks() {
+            let first = grid.chunk_origin_voxel(coordinate).to_array();
+            let dims = chunk.dims().to_array();
+            // The box within the chunk, empty when they are apart.
+            let within = |axis: usize, end: i64| {
+                (min[axis] + end - first[axis]).clamp(0, i64::from(dims[axis])) as u32
+            };
+            let from = std::array::from_fn(|axis| within(axis, 0));
+            let to = std::array::from_fn(|axis| within(axis, i64::from(size[axis])));
+            if (0..3).any(|axis| from[axis] == to[axis]) {
+                continue;
+            }
+            chunk.edge_crossings_within(from, to, |local, axis, EdgeCrossing { at, normal }| {
+                let cell = [local.x, local.y, local.z];
+                let cell: [u32; 3] = std::array::from_fn(|axis| {
+                    (first[axis] + i64::from(cell[axis]) - min[axis]) as u32
+                });
+                crossings.push(NativeVoxelBodyCrossing {
+                    cell: NativeVoxelBodyCell {
+                        x: cell[0],
+                        y: cell[1],
+                        z: cell[2],
+                    },
+                    axis: axis as u32,
+                    at,
+                    normal: NativeVec3 {
+                        x: normal[0],
+                        y: normal[1],
+                        z: normal[2],
+                    },
+                });
+            });
+        }
+        let result = NativeVoxelCrossingResult {
+            crossings: crossings.as_ptr(),
+            crossings_len: crossings.len(),
+        };
+        self.borrowed.hold(crossings);
         Ok(result)
     }
 
@@ -839,6 +890,7 @@ fn native_payload(
     material_slots: &[u32],
     states: &[u32],
     densities: &[f32],
+    crossings: &[NativeVoxelBodyCrossing],
 ) -> Result<VoxelChunkPayload, CsharpEngineServicesError> {
     let start = usize::try_from(operation.material_offset)
         .map_err(|_| voxel_error("CSHARP_VOXEL_RESIDENCY", "material offset exceeded usize"))?;
@@ -887,6 +939,36 @@ fn native_payload(
             })?
             .to_vec();
     }
+    let start = operation.crossing_offset as usize;
+    payload.crossings = start
+        .checked_add(operation.crossing_count as usize)
+        .and_then(|end| crossings.get(start..end))
+        .ok_or_else(|| {
+            voxel_error(
+                "CSHARP_VOXEL_RESIDENCY",
+                "crossing range exceeded the transaction span",
+            )
+        })?
+        .iter()
+        .map(|crossing| {
+            let NativeVoxelBodyCell { x, y, z } = crossing.cell;
+            // A cell or axis past the chunk's would be another edge's.
+            if x.max(y).max(z) >= chunk_size || crossing.axis > 2 {
+                return Err(voxel_error(
+                    "CSHARP_VOXEL_RESIDENCY",
+                    "a crossing's cell is in its chunk and its axis 0, 1 or 2",
+                ));
+            }
+            Ok(StampCrossing {
+                index: x + chunk_size * (y + chunk_size * z),
+                axis: crossing.axis as u8,
+                crossing: EdgeCrossing {
+                    at: crossing.at,
+                    normal: [crossing.normal.x, crossing.normal.y, crossing.normal.z],
+                },
+            })
+        })
+        .collect::<Result<_, _>>()?;
     Ok(payload)
 }
 
@@ -935,7 +1017,6 @@ fn native_residency_receipt(
         reused_mesh_chunks: narrow(receipt.reused_mesh_chunks),
         removed_mesh_chunks: narrow(receipt.removed_mesh_chunks),
         mesh_microseconds: 0,
-        dropped_hermite_normals: narrow(receipt.dropped_hermite_normals),
     }
 }
 
@@ -1154,6 +1235,7 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeVoxelApi {
         configure_material_surfaces,
         apply_density_edits,
         read_densities,
+        read_crossings,
         configure_terrain_layers,
         configure_vertex_occlusion,
         stamp_implicit,
@@ -1244,6 +1326,20 @@ unsafe extern "C" fn read_densities(
     )
 }
 
+unsafe extern "C" fn read_crossings(
+    context: *mut c_void,
+    request: NativeVoxelDensityReadRequest,
+    output: *mut NativeVoxelCrossingResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        output,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_voxel_crossings(request),
+    )
+}
+
 fn translate_residency(
     request: &NativeVoxelResidencyTransaction,
     chunk_size: u32,
@@ -1272,6 +1368,13 @@ fn translate_residency(
             "voxel residency densities",
         )
     }?;
+    let crossings = unsafe {
+        crate::composition::borrowed_slice(
+            request.crossings,
+            request.crossings_len,
+            "voxel residency crossings",
+        )
+    }?;
     // Crash guard: each operation slices its states at its material range.
     if !states.is_empty() && states.len() != material_slots.len() {
         return Err(voxel_error(
@@ -1279,18 +1382,26 @@ fn translate_residency(
             "states must be empty or match material slots",
         ));
     }
+    let payload = |operation| {
+        native_payload(
+            operation,
+            chunk_size,
+            material_slots,
+            states,
+            densities,
+            crossings,
+        )
+    };
     let mut translated = Vec::with_capacity(operations.len());
     for operation in operations {
         let chunk = chunk_identity(operation.chunk);
         let translated_operation = match operation.kind {
             NativeVoxelResidencyOperationKind::Admit => {
-                let payload =
-                    native_payload(*operation, chunk_size, material_slots, states, densities)?;
+                let payload = payload(*operation)?;
                 VoxelChunkResidencyOperation::Admit { chunk, payload }
             }
             NativeVoxelResidencyOperationKind::Replace => {
-                let payload =
-                    native_payload(*operation, chunk_size, material_slots, states, densities)?;
+                let payload = payload(*operation)?;
                 VoxelChunkResidencyOperation::Replace { chunk, payload }
             }
             NativeVoxelResidencyOperationKind::Evict => {
@@ -1846,6 +1957,167 @@ mod tests {
         }
     }
 
+    /// A chunk's voxels as a product reads them to save them.
+    struct SavedChunk {
+        chunk: NativeVoxelChunkIdentity,
+        samples: Vec<NativeVoxelDensitySample>,
+        crossings: Vec<NativeVoxelBodyCrossing>,
+    }
+
+    fn saved_chunk(
+        bridge: &mut RuntimeSpatialBridge,
+        session: NativeSpatialSessionHandle,
+        [x, y, z]: [i64; 3],
+    ) -> SavedChunk {
+        let chunk_box = NativeVoxelDensityReadRequest {
+            session,
+            min: native_address([x * 8, y * 8, z * 8]),
+            size_x: 8,
+            size_y: 8,
+            size_z: 8,
+        };
+        let read = bridge.read_voxel_densities(chunk_box).unwrap();
+        let samples = unsafe { std::slice::from_raw_parts(read.samples, read.samples_len) };
+        let samples = samples.to_vec();
+        let read = bridge.read_voxel_crossings(chunk_box).unwrap();
+        let crossings = unsafe { std::slice::from_raw_parts(read.crossings, read.crossings_len) };
+        SavedChunk {
+            chunk: native_chunk([x, y, z]),
+            samples,
+            crossings: crossings.to_vec(),
+        }
+    }
+
+    fn stream(
+        bridge: &mut RuntimeSpatialBridge,
+        session: NativeSpatialSessionHandle,
+        kind: NativeVoxelResidencyOperationKind,
+        saved: &SavedChunk,
+        deferred: bool,
+    ) -> Result<NativeVoxelResidencyReceipt, CsharpEngineServicesError> {
+        let slots: Vec<_> = saved.samples.iter().map(|at| at.material_slot).collect();
+        let densities: Vec<_> = saved.samples.iter().map(|at| at.density).collect();
+        let operation = NativeVoxelResidencyOperation {
+            kind,
+            chunk: saved.chunk,
+            material_count: slots.len() as u32,
+            density_count: densities.len() as u32,
+            crossing_count: saved.crossings.len() as u32,
+            ..Default::default()
+        };
+        let receipt = bridge.apply_voxel_residency(&NativeVoxelResidencyTransaction {
+            states: std::ptr::null(),
+            states_len: 0,
+            session,
+            operations: &operation,
+            operations_len: 1,
+            material_slots: slots.as_ptr(),
+            material_slots_len: slots.len(),
+            densities: densities.as_ptr(),
+            densities_len: densities.len(),
+            deferred,
+            crossings: saved.crossings.as_ptr(),
+            crossings_len: saved.crossings.len(),
+        });
+        settle_built(bridge, session);
+        receipt
+    }
+
+    /// The floor with a box cut into it over a seam of its chunks and a piece
+    /// broken out beside it, saved chunk by chunk, streamed out and in again.
+    #[test]
+    fn a_cut_and_a_break_come_back_as_they_were_from_what_was_read() {
+        let mut bridge = RuntimeSpatialBridge::new();
+        let session = dual_contoured_floor(&mut bridge);
+        let cut = VoxelDensityEdit::Brush {
+            shape: VoxelDensityShape::Box {
+                min: [5.3, 1.4, 5.6],
+                max: [10.7, 9.0, 9.2],
+            },
+            operation: VoxelDensityOperation::Subtract,
+            material_slot: 1,
+        };
+        bridge.apply_scene_surface(session, cut).unwrap();
+        let scene = &bridge.session_mut(session).unwrap().scene;
+        let piece: Vec<_> = scene
+            .solid_voxels()
+            .into_iter()
+            .filter(|[x, y, z]| (11..14).contains(x) && *y > 0 && (6..10).contains(z))
+            .collect();
+        let broken = scene.detach_voxels(piece).unwrap().broken.unwrap();
+        bridge.apply_scene_surface(session, broken).unwrap();
+
+        let meshes = |bridge: &mut RuntimeSpatialBridge| -> Vec<engine_spatial::VoxelMeshChunk> {
+            let scene = &bridge.session_mut(session).unwrap().scene;
+            scene.mesh_chunks().cloned().collect()
+        };
+        let made = meshes(&mut bridge);
+        let chunks = [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]];
+        for deferred in [false, true] {
+            let mut saved = chunks.map(|chunk| saved_chunk(&mut bridge, session, chunk));
+            assert!(saved.iter().all(|chunk| !chunk.crossings.is_empty()));
+            let mut all = |kind, saved: &[SavedChunk]| {
+                for chunk in saved {
+                    stream(&mut bridge, session, kind, chunk, deferred).unwrap();
+                }
+            };
+            all(NativeVoxelResidencyOperationKind::Evict, &saved);
+            all(NativeVoxelResidencyOperationKind::Admit, &saved);
+            assert!(meshes(&mut bridge) == made, "deferred: {deferred}");
+            // Without its crossings a chunk is another surface.
+            let kept = std::mem::take(&mut saved[0].crossings);
+            let replace = NativeVoxelResidencyOperationKind::Replace;
+            stream(&mut bridge, session, replace, &saved[0], deferred).unwrap();
+            assert!(meshes(&mut bridge) != made);
+            saved[0].crossings = kept;
+            stream(&mut bridge, session, replace, &saved[0], deferred).unwrap();
+            assert!(meshes(&mut bridge) == made);
+        }
+
+        // A box across the seams reads the same crossings, counted from its
+        // own first voxel.
+        let read = bridge
+            .read_voxel_crossings(NativeVoxelDensityReadRequest {
+                session,
+                min: native_address([4, -3, 5]),
+                size_x: 9,
+                size_y: 20,
+                size_z: 6,
+            })
+            .unwrap();
+        let read = unsafe { std::slice::from_raw_parts(read.crossings, read.crossings_len) };
+        let scene = &bridge.session_mut(session).unwrap().scene;
+        let mut within = 0;
+        for (coordinate, chunk) in scene.voxel_world().resident_chunks() {
+            let first = scene.voxel_world().grid().chunk_origin_voxel(coordinate);
+            for (local, axis, crossing) in chunk.edge_crossings() {
+                let at = [
+                    first.x + i64::from(local.x) - 4,
+                    first.y + i64::from(local.y) + 3,
+                    first.z + i64::from(local.z) - 5,
+                ];
+                if !(0..3).all(|k| (0..[9, 20, 6][k]).contains(&at[k])) {
+                    continue;
+                }
+                within += 1;
+                assert!(read.iter().any(|read| {
+                    [read.cell.x, read.cell.y, read.cell.z].map(i64::from) == at
+                        && read.axis as usize == axis
+                        && read.at == crossing.at
+                        && [read.normal.x, read.normal.y, read.normal.z] == crossing.normal
+                }));
+            }
+        }
+        assert!(within > 0 && read.len() == within);
+
+        // A crossing past the chunk is refused, and the scene stays.
+        let mut wrong = saved_chunk(&mut bridge, session, [0, 0, 0]);
+        wrong.crossings[0].cell.x = 8;
+        let kind = NativeVoxelResidencyOperationKind::Replace;
+        assert!(stream(&mut bridge, session, kind, &wrong, false).is_err());
+        assert!(meshes(&mut bridge) == made);
+    }
+
     /// A stamp of an implicit sphere carves what the sphere brush carves; a
     /// sphere scaled up by a transform (whose values are not distances)
     /// carves the same once its values are divided by its gradient; a stamp
@@ -2293,6 +2565,8 @@ mod tests {
                 densities: std::ptr::null(),
                 densities_len: 0,
                 deferred,
+                crossings: std::ptr::null(),
+                crossings_len: 0,
             })
             .unwrap()
     }

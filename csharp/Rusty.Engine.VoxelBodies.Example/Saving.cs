@@ -9,6 +9,7 @@ internal static class Saving
 {
     private const uint Stone = 1;
     private const float Voxel = 0.25f;
+    private const uint Chunk = 32;
     private const float Weight = 2000;
     private const float StepSeconds = 1f / 60;
     private static readonly VoxelBodySceneRegion Head = new(new(-8, 8, -8), new(8, 24, 8));
@@ -27,16 +28,42 @@ internal static class Saving
             && Surface.Crossings.Span.SequenceEqual(other.Surface.Crossings.Span);
     }
 
+    /// <summary>What the product keeps of a chunk of the rock.</summary>
+    private sealed record SavedChunk(VoxelChunkIdentity Chunk, ReadOnlyMemory<uint> Slots, ReadOnlyMemory<float> Densities,
+        ReadOnlyMemory<VoxelBodyCrossing> Crossings)
+    {
+        public static SavedChunk Of(IVoxelService voxel, SpatialSession rock, VoxelChunkIdentity chunk)
+        {
+            VoxelDensityReadRequest box = new(rock, new(chunk.X * Saving.Chunk, chunk.Y * Saving.Chunk, chunk.Z * Saving.Chunk),
+                Saving.Chunk, Saving.Chunk, Saving.Chunk);
+            VoxelDensitySample[] samples = voxel.ReadDensities(box).ToArray();
+            return new(chunk, samples.Select(sample => sample.MaterialSlot).ToArray(), samples.Select(sample => sample.Density).ToArray(),
+                voxel.ReadCrossings(box));
+        }
+
+        public void Load(IVoxelService voxel, SpatialSession rock) => voxel.ApplyResidency(new(default, rock,
+            new[]
+            {
+                new VoxelResidencyOperation(VoxelResidencyOperationKind.Admit, Chunk, 0, (uint)Slots.Length, 0, (uint)Densities.Length,
+                    0, (uint)Crossings.Length),
+            }, Slots, Densities, false, Crossings));
+    }
+
     public static void Run(IEngineContext engine)
     {
         IVoxelBodiesService bodies = engine.VoxelBodies;
         IDynamicsService dynamics = engine.Dynamics;
-        // Loaded where it broke off, it becomes the rock that the piece itself does.
+        // Loaded into the rock it broke from, saved and loaded too, it becomes the rock that the piece itself does.
         using SpatialSession rock = Rock(engine);
-        using SpatialSession other = Rock(engine);
+        using SpatialSession other = engine.Spatial.CreateSession(new(Voxel, Chunk, VoxelSurfaceMode.DualContouring));
         VoxelDensitySample[] whole = Samples(engine, rock);
         VoxelBodyReference broken = bodies.Detach(new(rock, Head)).Body;
-        bodies.Take(bodies.Detach(new(other, Head)).Body).Dispose();
+        SavedChunk[] chunks = Chunks(engine, rock);
+        foreach (SavedChunk chunk in chunks) chunk.Load(engine.Voxel, other);
+        Check.That(chunks.Zip(Chunks(engine, other)).All(two => two.First.Slots.Span.SequenceEqual(two.Second.Slots.Span)
+            && two.First.Densities.Span.SequenceEqual(two.Second.Densities.Span)
+            && two.First.Crossings.Span.SequenceEqual(two.Second.Crossings.Span)), "the rock is the one that was saved");
+        Check.That(chunks.Any(chunk => !chunk.Crossings.IsEmpty), "with its cuts and the break");
         SavedBody fresh = SavedBody.Of(bodies, broken);
         Check.That(fresh.Surface.Densities.Length == fresh.Cells.Length && !fresh.Surface.Crossings.IsEmpty, "it has a surface, and a break");
         VoxelBody loaded = fresh.Load(bodies, other);
@@ -82,7 +109,7 @@ internal static class Saving
     /// <summary>A boulder on a pillar, all of one surface.</summary>
     private static SpatialSession Rock(IEngineContext engine)
     {
-        SpatialSession rock = engine.Spatial.CreateSession(new(Voxel, 32, VoxelSurfaceMode.DualContouring));
+        SpatialSession rock = engine.Spatial.CreateSession(new(Voxel, Chunk, VoxelSurfaceMode.DualContouring));
         const VoxelDensityOperation Add = VoxelDensityOperation.Add;
         engine.Voxel.ApplyDensityEdits(new(rock, new[]
         {
@@ -92,6 +119,11 @@ internal static class Saving
         }, default, default));
         return rock;
     }
+
+    /// <summary>Every chunk of the rock.</summary>
+    private static SavedChunk[] Chunks(IEngineContext engine, SpatialSession rock) =>
+        (from x in Enumerable.Range(-2, 4) from y in Enumerable.Range(-1, 2) from z in Enumerable.Range(-2, 4)
+         select SavedChunk.Of(engine.Voxel, rock, new(x, y, z))).ToArray();
 
     /// <summary>The voxels around the boulder and its pillar.</summary>
     private static VoxelDensitySample[] Samples(IEngineContext engine, SpatialSession rock) =>

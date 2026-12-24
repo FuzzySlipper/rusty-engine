@@ -4042,6 +4042,7 @@ mod tests {
                 material_count: volume,
                 density_offset: offset,
                 density_count: volume,
+                ..Default::default()
             });
         }
         for chunk in evicted {
@@ -4074,6 +4075,8 @@ mod tests {
                         densities: densities.as_ptr(),
                         densities_len: densities.len(),
                         deferred,
+                        crossings: std::ptr::null(),
+                        crossings_len: 0,
                     },
                     &mut receipt,
                     &mut error,

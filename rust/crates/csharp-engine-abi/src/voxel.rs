@@ -158,7 +158,8 @@ pub enum NativeVoxelResidencyOperationKind {
 
 /// One flat chunk operation. For Admit/Replace, material_offset/count select
 /// the dense u32 material-slot range carried by the enclosing transaction,
-/// and density_offset/count the chunk's densities (count zero: none).
+/// density_offset/count the chunk's densities (count zero: none), and
+/// crossing_offset/count its crossings.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NativeVoxelResidencyOperation {
@@ -168,10 +169,15 @@ pub struct NativeVoxelResidencyOperation {
     pub material_count: u32,
     pub density_offset: u32,
     pub density_count: u32,
+    pub crossing_offset: u32,
+    pub crossing_count: u32,
 }
 
 /// Densities are in voxel units, one per slot. Their magnitude places the
-/// surface; the sign follows whether the slot is solid.
+/// surface; the sign follows whether the slot is solid. A crossing's cell is
+/// counted from its chunk's first voxel, as `read_crossings` of the chunk's box
+/// gives it; a cut without its crossings is read from the densities, and its
+/// edges come out rounder.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelResidencyTransaction {
@@ -191,6 +197,8 @@ pub struct NativeVoxelResidencyTransaction {
     /// deferred, which waits for them. Until then the receipt's and the
     /// scene's collision and mesh revisions name the revision before.
     pub deferred: bool,
+    pub crossings: *const crate::NativeVoxelBodyCrossing,
+    pub crossings_len: usize,
 }
 
 #[repr(C)]
@@ -211,9 +219,6 @@ pub struct NativeVoxelResidencyReceipt {
     pub reused_mesh_chunks: u32,
     pub removed_mesh_chunks: u32,
     pub mesh_microseconds: u64,
-    /// Crossing normals the replaced and evicted chunks carried; residency
-    /// payloads do not carry them (#9504).
-    pub dropped_hermite_normals: u32,
     /// Time spent installing the session's earlier deferred changes first:
     /// for a synchronous transaction, every one, waiting for those still
     /// building; for a deferred one, those already built.
@@ -526,6 +531,24 @@ pub type NativeReadVoxelDensities = unsafe extern "C" fn(
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+/// The crossings of a box of voxels: where shapes and breaks said the surface
+/// crosses from a voxel of the box to the next one along an axis, which may be
+/// outside it. Cells are counted from the box's `min`. Borrowed until the next
+/// Voxel call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelCrossingResult {
+    pub crossings: *const crate::NativeVoxelBodyCrossing,
+    pub crossings_len: usize,
+}
+
+pub type NativeReadVoxelCrossings = unsafe extern "C" fn(
+    *mut c_void,
+    NativeVoxelDensityReadRequest,
+    *mut NativeVoxelCrossingResult,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelScene = unsafe extern "C" fn(
     *mut c_void,
     NativeVoxelSceneReadRequest,
@@ -572,6 +595,7 @@ pub struct NativeVoxelApi {
     pub configure_material_surfaces: NativeConfigureVoxelMaterialSurfaces,
     pub apply_density_edits: NativeApplyVoxelDensityEdits,
     pub read_densities: NativeReadVoxelDensities,
+    pub read_crossings: NativeReadVoxelCrossings,
     pub configure_terrain_layers: NativeConfigureVoxelTerrainLayers,
     pub configure_vertex_occlusion: NativeConfigureVoxelVertexOcclusion,
     pub stamp_implicit: NativeStampVoxelImplicit,

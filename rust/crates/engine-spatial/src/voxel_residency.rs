@@ -7,14 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use core_space::{ChunkCoord, ChunkDims};
+use core_space::{ChunkCoord, ChunkDims, LocalVoxelCoord};
 use core_voxel::VoxelValue;
 use serde::{Deserialize, Serialize};
 use svc_volume::VoxelChunk;
 
 use crate::{
-    ChunkRebuild, CollisionSceneError, VoxelCollisionScene, VoxelProjectionRevisions,
-    VoxelSourceRevision, MAX_VOXEL_COORDINATE_ABS,
+    ChunkRebuild, CollisionSceneError, StampCrossing, VoxelCollisionScene,
+    VoxelProjectionRevisions, VoxelSourceRevision, MAX_VOXEL_COORDINATE_ABS,
 };
 
 /// Stable signed identity of one canonical world chunk.
@@ -61,8 +61,7 @@ impl From<VoxelChunkIdentity> for ChunkCoord {
 /// Complete dense local authority in X-fastest, then Y, then Z order.
 ///
 /// Slot zero is empty. Every other slot names a semantic-neutral material entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VoxelChunkPayload {
     pub dimensions: [u32; 3],
     pub material_slots: Vec<u16>,
@@ -72,8 +71,11 @@ pub struct VoxelChunkPayload {
     /// per slot, in voxel units. Its magnitude places the surface; its sign
     /// follows whether the slot is solid. Reconstructed surfaces cross between
     /// samples where the densities say.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub densities: Vec<f32>,
+    /// Where shapes and breaks said the surface crosses between two voxels,
+    /// by the slot of the edge's lower voxel; an edge without one is read from
+    /// the densities.
+    pub crossings: Vec<StampCrossing>,
 }
 
 impl VoxelChunkPayload {
@@ -83,6 +85,7 @@ impl VoxelChunkPayload {
             material_slots,
             states: Vec::new(),
             densities: Vec::new(),
+            crossings: Vec::new(),
         }
     }
 
@@ -134,6 +137,10 @@ pub enum VoxelChunkResidencyRejection {
     },
     /// Densities must be one per slot.
     InvalidDensities {
+        operation_index: usize,
+    },
+    /// A crossing names a slot of the chunk and an axis from 0 to 2.
+    InvalidCrossings {
         operation_index: usize,
     },
     ChunkCoordinateOutOfBounds {
@@ -203,11 +210,6 @@ pub struct VoxelChunkResidencyReceipt {
     pub rebuilt_mesh_chunks: usize,
     pub reused_mesh_chunks: usize,
     pub removed_mesh_chunks: usize,
-    /// Crossing normals (#9504) the replaced and evicted chunks carried. A
-    /// residency payload carries voxels and densities, not normals: a chunk
-    /// admitted again draws its sharp cuts from estimated normals until a
-    /// brush or stamp cuts them again.
-    pub dropped_hermite_normals: usize,
     /// Wall time spent validating and writing the voxels and accounting
     /// the changed chunks.
     pub write_microseconds: u64,
@@ -265,7 +267,7 @@ impl VoxelChunkResidencyService {
             };
         let mut rebuild_microseconds = microseconds_since(started);
         let started = Instant::now();
-        let dropped_hermite_normals = account(scene, &written.previous);
+        account(scene, &written.previous);
         write_microseconds += microseconds_since(started);
         let started = Instant::now();
         scene.publish_local_change(&written.dirty, rebuild);
@@ -273,7 +275,7 @@ impl VoxelChunkResidencyService {
         Ok(VoxelChunkResidencyReceipt {
             write_microseconds,
             rebuild_microseconds,
-            ..receipt(scene, written, dropped_hermite_normals)
+            ..receipt(scene, written)
         })
     }
 
@@ -291,7 +293,7 @@ impl VoxelChunkResidencyService {
     {
         let started = Instant::now();
         let written = write(scene, operations)?;
-        let dropped_hermite_normals = account(scene, &written.previous);
+        account(scene, &written.previous);
         let write_microseconds = microseconds_since(started);
         let started = Instant::now();
         scene
@@ -348,7 +350,7 @@ impl VoxelChunkResidencyService {
         let receipt = VoxelChunkResidencyReceipt {
             write_microseconds,
             rebuild_microseconds: microseconds_since(started),
-            ..receipt(scene, written, dropped_hermite_normals)
+            ..receipt(scene, written)
         };
         Ok((receipt, rebuild))
     }
@@ -643,35 +645,21 @@ fn first_previous(
 }
 
 /// Account each changed chunk once: out with what was there first, in with
-/// what is there now. Returns the crossing normals the old chunks carried.
-fn account(
-    scene: &mut VoxelCollisionScene,
-    previous: &[(ChunkCoord, Option<Arc<VoxelChunk>>)],
-) -> usize {
+/// what is there now.
+fn account(scene: &mut VoxelCollisionScene, previous: &[(ChunkCoord, Option<Arc<VoxelChunk>>)]) {
     let mut first = BTreeMap::new();
     for (coordinate, chunk) in previous {
         first.entry(*coordinate).or_insert(chunk);
     }
-    let dropped_hermite_normals = first
-        .values()
-        .copied()
-        .flatten()
-        .map(|chunk| chunk.edge_crossing_count())
-        .sum();
     for (coordinate, before) in first {
         if let Some(before) = before {
             scene.account_chunk(coordinate, Some(before), false);
         }
         scene.account_chunk(coordinate, None, true);
     }
-    dropped_hermite_normals
 }
 
-fn receipt(
-    scene: &VoxelCollisionScene,
-    written: Written,
-    dropped_hermite_normals: usize,
-) -> VoxelChunkResidencyReceipt {
+fn receipt(scene: &VoxelCollisionScene, written: Written) -> VoxelChunkResidencyReceipt {
     let update = &scene.mesh_update;
     // A deferred change has rebuilt nothing yet.
     let rebuilt = update.source_revision == scene.source_revision;
@@ -697,7 +685,6 @@ fn receipt(
             scene.mesh_chunks.len()
         },
         removed_mesh_chunks: if rebuilt { update.removed_chunks } else { 0 },
-        dropped_hermite_normals,
         write_microseconds: 0,
         rebuild_microseconds: 0,
     }
@@ -773,6 +760,30 @@ fn validate_payload(
         chunk
             .set_densities(Some(&payload.densities))
             .expect("validated densities match the chunk");
+    }
+    let size = chunk_size as usize;
+    for StampCrossing {
+        index,
+        axis,
+        crossing,
+    } in &payload.crossings
+    {
+        // Crash guard: a crossing is kept by its slot and axis.
+        let index = *index as usize;
+        if index >= expected_slot_count || *axis > 2 {
+            return Err(VoxelChunkResidencyApplyError::Rejected(
+                VoxelChunkResidencyRejection::InvalidCrossings { operation_index },
+            ));
+        }
+        let local = [index % size, index / size % size, index / (size * size)];
+        let [x, y, z] = local.map(|at| at as u32);
+        chunk
+            .set_edge_crossing(
+                LocalVoxelCoord::new(x, y, z),
+                usize::from(*axis),
+                Some(*crossing),
+            )
+            .expect("the crossing is within the chunk");
     }
     Ok(chunk)
 }

@@ -463,6 +463,10 @@ protected, as `SupportCells` and `ProtectedCells` name them, the presentation it
 shown in, and for a body in a Dynamics world its properties and the velocities
 `Dynamics.Read` gives.
 
+The hole it left is saved with the scene. A
+[scene's crossings](smooth-voxel-surfaces.md#densities) go with its densities, so
+the break fits the piece as it did.
+
 ## Handles
 
 `VoxelBody` is owned: disposing it removes the body. `VoxelBodyReference` only
