@@ -398,6 +398,9 @@ engine.CameraView.SetSunShafts(new(Intensity: 0.8f, Length: 0));
   except the sun's disc and halo when the atmosphere gives them a
   `SunRadiance` (below), and each view of a split screen blooms only its own
   viewport.
+  A pixel whose light is infinite or no number (a shader of the product's
+  dividing by 0, say) is left out of bloom rather than spread; the pixel
+  itself still draws as it is.
 - **Auto exposure** scales the exposure toward the one that brings the
   world's log-average luminance (weighted by coverage, background excluded)
   to `TargetLuminance`, clamped to `MinExposure..MaxExposure`, closing

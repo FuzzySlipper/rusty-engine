@@ -68,13 +68,29 @@ fn box4(uv: vec2<f32>) -> vec4<f32> {
         + tap(at + vec2<f32>(d.x, d.y))) * 0.25;
 }
 
+// `tap`, or nothing where a texel it reads is infinite or no number. Told by
+// the bits: a compiler may take every value for a finite number.
+fn finite_tap(at: vec2<f32>) -> vec4<f32> {
+    const EXPONENT: vec4<u32> = vec4<u32>(0x7f800000u);
+    let value = tap(at);
+    let finite = all((bitcast<vec4<u32>>(value) & EXPONENT) != EXPONENT);
+    return select(vec4<f32>(0.0), value, finite);
+}
+
 // The first bloom mip: the world's light above the threshold (a soft knee
-// below it), downsampled. The sun's glow (`sky.wgsl` `fs_sun_glow`) adds
-// where the world leaves the sky open, less as much as a translucent
-// surface covers it; no other pass sees it.
+// below it), downsampled as `box4` does. One pixel that is no number would
+// reach every mip below as a square and cover a third of the picture, so
+// what is not finite is left out here. The sun's glow (`sky.wgsl`
+// `fs_sun_glow`) adds where the world leaves the sky open, less as much as a
+// translucent surface covers it; no other pass sees it.
 @fragment
 fn fs_bloom_prefilter(in: FullscreenOut) -> @location(0) vec4<f32> {
-    let world = box4(in.uv);
+    let d = params.texel.xy;
+    let at = source_uv(in.uv);
+    let world = (finite_tap(at + vec2<f32>(-d.x, -d.y))
+        + finite_tap(at + vec2<f32>(d.x, -d.y))
+        + finite_tap(at + vec2<f32>(-d.x, d.y))
+        + finite_tap(at + vec2<f32>(d.x, d.y))) * 0.25;
     var color = world.rgb;
     if params.adapt.x > 0.5 {
         let glow = textureLoad(previous, vec2<i32>(in.clip.xy), 0).rgb;

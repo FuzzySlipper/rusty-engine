@@ -448,6 +448,56 @@ fn bloom_spreads_bright_light_past_its_surface_and_off_changes_nothing() {
     assert_eq!(zero, plain);
 }
 
+/// A few pixels of the world are infinitely bright. Bloom leaves them out,
+/// where it once spread them over a hard-edged square of the picture
+/// (#12335): the picture is the one without bloom.
+#[test]
+fn a_pixel_that_is_not_finite_does_not_spread_through_bloom() {
+    let view = camera([0.0, 0.0, 0.0], 0.0, 0.0);
+    let mut harness = Harness::new(RendererOptions::default());
+    let mut render = |bloom: Option<BloomDescriptor>| {
+        harness.clear();
+        let mut glow = material("material/glow", [1.0; 4], None);
+        glow.emission_color = [1e30; 3];
+        glow.emission_intensity = 1e30;
+        harness.apply(vec![
+            RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+                color: [0.0, 0.0, 0.0, 1.0],
+            }),
+            RenderDiff::DefineMaterial { material: glow },
+            static_mesh(
+                "mesh/glow",
+                box_mesh([-0.05; 3], [0.05; 3], |_| 0),
+                "material/glow",
+            ),
+            instance(
+                1,
+                None,
+                "mesh/glow",
+                transform([0.0, 0.0, -5.0], 0.0, [1.0; 3]),
+            ),
+            RenderDiff::Environment(EnvironmentOp::SetBloom { bloom }),
+        ]);
+        harness.render(&view).1
+    };
+    let plain = render(None);
+    assert!(
+        distance(rgb(&plain, CENTER), rgb(&plain, CORNER)) > 100,
+        "the box shows: {:?}",
+        rgb(&plain, CENTER)
+    );
+    let bloomed = render(Some(BloomDescriptor {
+        threshold: 1.0,
+        intensity: 1.0,
+    }));
+    let changed = plain
+        .chunks_exact(4)
+        .zip(bloomed.chunks_exact(4))
+        .filter(|(plain, bloomed)| plain != bloomed)
+        .count();
+    assert!(changed <= 16, "bloom changed {changed} pixels");
+}
+
 #[test]
 fn auto_exposure_brings_the_world_to_its_target_luminance() {
     let view = camera([0.0, 0.0, 0.0], 0.0, 0.0);
