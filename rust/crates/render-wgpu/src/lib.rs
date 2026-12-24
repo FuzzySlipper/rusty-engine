@@ -30,6 +30,7 @@ mod arena;
 mod batch;
 mod camera;
 mod capture;
+mod card_outlines;
 mod clouds;
 mod compose;
 mod composition;

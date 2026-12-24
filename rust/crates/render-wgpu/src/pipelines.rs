@@ -809,7 +809,11 @@ impl Layouts {
                 uniform_entry(0),
                 texture_entry(1),
                 sampler_entry(2),
-                texture_entry(3),
+                // A card's outlines, which its corners read (`rusty::card`).
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ..texture_entry(3)
+                },
                 sampler_entry(4),
                 texture_entry(5),
                 sampler_entry(6),

@@ -29,10 +29,12 @@ use render_model::{
 };
 
 use crate::apply::MaterialParams;
+use crate::card_outlines::{self, Measure};
 use crate::shaders::{Entry, Features};
 use crate::tables::{GpuMesh, GpuTexture, NodeKind};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Renderer;
+use wgpu::util::DeviceExt;
 
 /// What a frame's part of a bake may take of the GPU, in milliseconds.
 const BUDGET_MS: f64 = 1.0;
@@ -77,6 +79,8 @@ const DATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// and occlusion.
 const FORMATS: [wgpu::TextureFormat; 3] = [COLOR_FORMAT, DATA_FORMAT, DATA_FORMAT];
 const ATLASES: [&str; 3] = ["colour", "normals", "surface"];
+/// The texture of a card's outlines (`card_outlines.rs`), beside its atlases.
+const OUTLINES: &str = "outlines";
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const PASS: &str = "impostor-bake";
 
@@ -179,8 +183,6 @@ struct Extent {
     middle: Vec3,
     half: Vec3,
     radius: f32,
-    /// Its outlines as the shader reads them (`packed`), a near card's first.
-    outlines: [[[f32; 4]; 4]; 2],
 }
 
 impl Extent {
@@ -190,15 +192,11 @@ impl Extent {
         let radius = (positions.iter())
             .map(|point| (point.x - middle.x).hypot(point.z - middle.z))
             .fold(0.0, f32::max);
-        let mut extent = Self {
+        Self {
             middle,
             half: ((mesh.bounds.max - mesh.bounds.min) * 0.5 * MARGIN).max(Vec3::splat(1e-3)),
             radius: (radius * MARGIN).max(1e-3),
-            outlines: Default::default(),
-        };
-        let points = (positions.iter()).map(|point| Vec3::new(point.x, point.y, point.z));
-        extent.outlines = outlines(points, &extent).map(|outlines| packed(&outlines));
-        extent
+        }
     }
 
     fn reach(&self, axis: Vec3) -> f32 {
@@ -227,122 +225,6 @@ impl Extent {
         )
         .transpose()
     }
-}
-
-/// The bands of heights an eye looks from that have outlines of their own
-/// (`rusty::card` `CARD_BANDS`).
-const BANDS: usize = 6;
-/// The heights a mesh's radii are taken over.
-const RINGS: usize = 64;
-/// The widest a corner stands, in radii of its mesh.
-const WIDEST: f32 = 2.0;
-/// The numbers of the outlines: a band's four corners.
-type Outlines = [[[f32; 2]; 4]; BANDS];
-
-/// What `points` show an eye at any height and from any side, in outline: of
-/// each band the corners on the right, bottom to top, `rusty::card`
-/// `card_corner`: four of them for a near card, and the first and the last for
-/// any other, whose copies are mostly too small for more to pay. What a mesh
-/// reaches at each height it reaches all round.
-fn outlines(points: impl Iterator<Item = Vec3>, extent: &Extent) -> [Outlines; 2] {
-    // How far the mesh reaches at each height, below 0 where it has no point:
-    // a crown's tip alone in its ring reaches 0.
-    let mut rings = [-1f32; RINGS];
-    let bottom = extent.middle.y - extent.half.y;
-    let tall = extent.half.y * 2.0 / RINGS as f32;
-    for point in points {
-        let across = (point.x - extent.middle.x).hypot(point.z - extent.middle.z);
-        let ring = &mut rings[(((point.y - bottom) / tall) as usize).min(RINGS - 1)];
-        *ring = ring.max(across * MARGIN);
-    }
-    let bands: [[_; 2]; BANDS] = std::array::from_fn(|band| {
-        let heights = [0.0, 0.25, 0.5, 0.75, 1.0].map(|at| (band as f32 + at) / BANDS as f32);
-        // How far the outline reaches along a direction, with its place's
-        // two numbers for axes.
-        let reach = |angle: f32| {
-            let (up, right) = angle.sin_cos();
-            let mut most = f32::MIN;
-            for height in heights {
-                let level = (1.0 - height * height).max(0.0).sqrt();
-                let along = up / (extent.radius * height + extent.half.y * level);
-                let round = (right / extent.radius).hypot(along * height);
-                for (at, radius) in rings
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, radius)| **radius >= 0.0)
-                {
-                    let low = at as f32 * tall - extent.half.y;
-                    let up = (low * level * along).max((low + tall) * level * along);
-                    most = most.max(up + radius * round);
-                }
-            }
-            most
-        };
-        const LINES: usize = 32;
-        let lines: [[f32; 3]; LINES - 1] = std::array::from_fn(|at| {
-            let angle = ((at + 1) as f32 / LINES as f32 - 0.5) * std::f32::consts::PI;
-            [angle.cos(), angle.sin(), reach(angle)]
-        });
-        let quarter = std::f32::consts::FRAC_PI_2;
-        let [low, high] = [-reach(-quarter), reach(quarter)];
-        let level = |line: [f32; 3], up: f32| [(line[2] - line[1] * up) / line[0], up];
-        let meet = |a: [f32; 3], b: [f32; 3]| {
-            let up = (a[2] * b[0] - b[2] * a[0]) / (a[1] * b[0] - b[1] * a[0]);
-            level(a, up)
-        };
-        // The one or three of those lines that with the lowest and the
-        // highest level hold the least.
-        let mut least = [(f32::MAX, [[0.0; 2]; 4]); 2];
-        let mut hold = |kind: usize, corners: [[f32; 2]; 4]| {
-            let area = (corners.windows(2))
-                .map(|pair| (pair[1][1] - pair[0][1]) * (pair[0][0] + pair[1][0]))
-                .sum::<f32>();
-            let turns = corners.windows(2).all(|pair| pair[1][1] >= pair[0][1]);
-            let fits = corners.iter().all(|at| (0.0..=WIDEST).contains(&at[0]));
-            if turns && fits && area < least[kind].0 {
-                least[kind] = (area, corners);
-            }
-        };
-        for (at, &lower) in lines.iter().enumerate() {
-            let ends = [level(lower, low), level(lower, high)];
-            for kind in 0..2 {
-                hold(kind, [ends[0], ends[0], ends[1], ends[1]]);
-            }
-            for (at, &middle) in lines.iter().enumerate().skip(at + 1) {
-                for &upper in &lines[at + 1..] {
-                    let turns = [meet(lower, middle), meet(middle, upper)];
-                    hold(0, [ends[0], turns[0], turns[1], level(upper, high)]);
-                }
-            }
-        }
-        least.map(|(_, corners)| corners)
-    });
-    [0, 1].map(|kind| bands.map(|band| band[kind]))
-}
-
-/// `outlines` as `rusty::card` reads them: bytes, rounded outward, three to a
-/// float.
-fn packed(outlines: &Outlines) -> [[f32; 4]; 4] {
-    let mut bytes = [0u32; BANDS * 8];
-    for (corner, into) in (outlines.iter().flatten()).zip(bytes.as_chunks_mut::<2>().0) {
-        let up = (corner[1] * 0.5 + 0.5) * 255.0;
-        let up = if corner[1] > 0.0 {
-            up.ceil()
-        } else {
-            up.floor()
-        };
-        into[0] = (corner[0] / WIDEST * 255.0).ceil().clamp(0.0, 255.0) as u32;
-        into[1] = up.clamp(0.0, 255.0) as u32;
-    }
-    let mut out = [[0f32; 4]; 4];
-    for (into, bytes) in out
-        .as_flattened_mut()
-        .iter_mut()
-        .zip(bytes.as_chunks::<3>().0)
-    {
-        *into = (bytes[0] | bytes[1] << 8 | bytes[2] << 16) as f32;
-    }
-    out
 }
 
 /// How a card draws what was baked: the same atlases under each.
@@ -402,9 +284,49 @@ struct Bake {
     reduces: wgpu::Buffer,
     reduce_stride: u32,
     grid: Grid,
+    outlines: Outlines,
     /// The views drawn so far, and the frames they took.
     done: u32,
     frames: u32,
+}
+
+/// A card's outlines, which a thread works out while its views are drawn; with
+/// none to spare they are worked out as the bake ends.
+struct Outlines {
+    mesh: std::sync::Arc<GpuMesh>,
+    measure: Measure,
+    thread: Option<std::thread::JoinHandle<Vec<u8>>>,
+}
+
+impl Outlines {
+    fn new(mesh: std::sync::Arc<GpuMesh>, extent: &Extent) -> Self {
+        let measure = Measure {
+            middle: extent.middle,
+            half_height: extent.half.y,
+            radius: extent.radius,
+            margin: MARGIN,
+        };
+        let own = mesh.clone();
+        let thread = std::thread::Builder::new()
+            .name("rusty-render-outlines".to_owned())
+            .spawn(move || card_outlines::table(&own.cpu.positions(), measure))
+            .ok();
+        Self {
+            mesh,
+            measure,
+            thread,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        (self.thread.as_ref()).is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    fn table(self) -> Vec<u8> {
+        self.thread
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_else(|| card_outlines::table(&self.mesh.cpu.positions(), self.measure))
+    }
 }
 
 impl Bake {
@@ -792,7 +714,7 @@ impl Renderer {
         let Some(card) = impostors.cards.remove(key) else {
             return Vec::new();
         };
-        for atlas in ATLASES {
+        for atlas in ATLASES.into_iter().chain([OUTLINES]) {
             self.tables.textures.remove(&format!("{key}/{atlas}"));
         }
         (card.drawn.iter())
@@ -842,8 +764,18 @@ impl Renderer {
             if self.impostors.baking.is_none() && !self.start_bake() {
                 return;
             }
-            let (left, work) = (self.impostors.baking.as_ref())
-                .map_or((0, 1.0), |bake| (bake.left(), bake.work()));
+            let (left, work, ready) = (self.impostors.baking.as_ref())
+                .map_or((0, 1.0, true), |bake| {
+                    (bake.left(), bake.work(), bake.outlines.ready())
+                });
+            if left == 0 {
+                // Its views are drawn: only its outlines may be missing.
+                if !all && !ready {
+                    return;
+                }
+                self.finish_bake();
+                continue;
+            }
             // A frame bakes one view at least, and starts none it has no room for.
             let most = if all { f64::from(MOST_VIEWS) } else { share };
             let room = (most / work) as u32;
@@ -851,9 +783,7 @@ impl Renderer {
                 return;
             }
             let views = left.min(room.max(1));
-            if self.bake_views(views, timed) {
-                self.finish_bake();
-            }
+            self.bake_views(views, timed);
             timed = false;
             share -= f64::from(views) * work;
         }
@@ -905,6 +835,7 @@ impl Renderer {
         let mesh_id = self.tables.names.get(&card.asset)?;
         let mut mesh = self.tables.static_meshes.get(mesh_id)?.clone();
         let extent = Extent::of(&mesh);
+        let whole = mesh.clone();
         if mesh.cubes.is_some() {
             // The bake's pass draws vertex streams, which are there for the
             // bake alone.
@@ -1081,6 +1012,7 @@ impl Renderer {
                     count: *count,
                 })
                 .collect(),
+            outlines: Outlines::new(whole, &extent),
             mesh,
             extent,
             descriptor,
@@ -1111,12 +1043,12 @@ impl Renderer {
     }
 
     /// Draw the next `count` views of the bake under way; after the last,
-    /// the atlases' smaller levels. True when it is done.
-    fn bake_views(&mut self, count: u32, timed: bool) -> bool {
+    /// the atlases' smaller levels.
+    fn bake_views(&mut self, count: u32, timed: bool) {
         let device = &self.gpu.device;
         let impostors = &mut self.impostors;
         let (Some(bake), Some(pipelines)) = (&mut impostors.baking, &impostors.pipelines) else {
-            return false;
+            return;
         };
         let grid = bake.grid;
         let total = grid.views * grid.views;
@@ -1222,7 +1154,6 @@ impl Renderer {
         if let Some(timer) = impostors.timer.as_mut().filter(|_| timed) {
             timer.submitted();
         }
-        finishes
     }
 
     /// Draw the bake under way in place of what its cards drew before.
@@ -1259,6 +1190,38 @@ impl Renderer {
                 },
             );
         }
+        let size = card_outlines::SIZE;
+        let table = self.gpu.device.create_texture_with_data(
+            &self.gpu.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("impostor outlines"),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DATA_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &bake.outlines.table(),
+        );
+        self.tables.textures.insert(
+            format!("{}/{OUTLINES}", bake.key),
+            GpuTexture {
+                view: table.create_view(&Default::default()),
+                texture: table,
+                nearest: false,
+                sampler,
+                size,
+                repeat: false,
+                mipped: None,
+            },
+        );
         let ready = card.asked.take().map(|asked| asked.elapsed());
         card.sources = bake.sources;
         card.extent = Some(bake.extent);
@@ -1299,8 +1262,13 @@ impl Renderer {
             GUARD as f32,
             (grid.levels - 1) as f32,
         ];
-        params.parameters[3] = [if blended { 3.0 } else { 1.0 }, 1.0, 0.0, 0.0];
-        params.parameters[4..].copy_from_slice(&extent.outlines[usize::from(!depth)]);
+        let levels = if depth { 4.0 } else { 2.0 };
+        params.parameters[3] = [if blended { 3.0 } else { 1.0 }, 1.0, 0.0, levels];
+        params.maps.emissive = Some(crate::apply::MapSlot {
+            texture: format!("{key}/{OUTLINES}"),
+            transform: crate::glb::UvTransform::IDENTITY,
+            tex_coord: 0,
+        });
         params.card = Some(crate::apply::CardParams { depth });
         // Its textures are the ones just made and it has no shader, so
         // nothing about it can fail.
@@ -1335,98 +1303,7 @@ fn reduce_pass<'a>(
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
-
-    use super::{outlines, packed, share_of, Extent, Outlines};
-    use super::{BANDS, BUDGET_SHARE, LONGEST_FRAME_MS, MARGIN, MOST_VIEWS, VIEW_WORK, WIDEST};
-
-    /// Fail where an outline, as the shader reads it, leaves out a point.
-    fn hold_all(points: &[Vec3], extent: &Extent) -> [Outlines; 2] {
-        let all = outlines(points.iter().copied(), extent);
-        for (step, own) in (0..=90u32).flat_map(|step| all.map(|own| (step, own))) {
-            let own = unpacked(&packed(&own));
-            let toward = (step as f32).to_radians();
-            let toward = Vec3::new(0.0, toward.sin(), toward.cos());
-            let up = toward.cross(Vec3::X);
-            let tall = extent.radius * toward.y + extent.half.y * up.y;
-            let corners = own[((toward.y * BANDS as f32) as usize).min(BANDS - 1)];
-            for point in points {
-                let from = *point - extent.middle;
-                let [x, y] = [from.x.abs() / extent.radius, from.dot(up) / tall];
-                assert!(
-                    y >= corners[0][1] && y <= corners[3][1],
-                    "{step} {point} {corners:?}"
-                );
-                let pair = corners.windows(2).find(|pair| y <= pair[1][1]).unwrap();
-                let share = (y - pair[0][1]) / (pair[1][1] - pair[0][1]).max(1e-6);
-                let wide = pair[0][0] + (pair[1][0] - pair[0][0]) * share;
-                assert!(x <= wide + 1e-4, "{step} {point} {corners:?}");
-            }
-        }
-        all
-    }
-
-    /// As `rusty::card` `card_corner` reads them.
-    fn unpacked(packed: &[[f32; 4]; 4]) -> Outlines {
-        let byte = |at: usize| {
-            let whole = packed.as_flattened()[at / 3] as u32;
-            (whole >> (at % 3 * 8) & 255) as f32 / 255.0
-        };
-        std::array::from_fn(|band| {
-            std::array::from_fn(|corner| {
-                let at = (band * 4 + corner) * 2;
-                [byte(at) * WIDEST, byte(at + 1) * 2.0 - 1.0]
-            })
-        })
-    }
-
-    fn extent(half: Vec3, radius: f32) -> Extent {
-        Extent {
-            middle: Vec3::new(0.0, half.y, 0.0),
-            half: half * MARGIN,
-            radius: radius * MARGIN,
-            outlines: Default::default(),
-        }
-    }
-
-    #[test]
-    fn an_outline_holds_all_of_a_mesh_from_every_side_and_little_else() {
-        // A fir: a cone of a crown on a bare trunk.
-        let points: Vec<Vec3> = (0..4000)
-            .map(|at| {
-                let height = at as f32 / 200.0;
-                let radius = if height < 3.0 {
-                    0.2
-                } else {
-                    (20.0 - height) * 0.25
-                };
-                let (z, x) = (at as f32 * 2.4).sin_cos();
-                Vec3::new(x * radius, height, z * radius)
-            })
-            .collect();
-        let outlines = hold_all(&points, &extent(Vec3::new(4.25, 10.0, 4.25), 4.25));
-        // From level, half of the rectangle around it is empty.
-        for (outlines, most) in outlines.into_iter().zip([0.6, 0.7]) {
-            let area: f32 = (outlines[0].windows(2))
-                .map(|pair| (pair[1][1] - pair[0][1]) * (pair[0][0] + pair[1][0]) / 4.0)
-                .sum();
-            assert!(area < most, "{area}");
-        }
-    }
-
-    #[test]
-    fn an_outline_holds_a_tip_in_the_middle() {
-        // A cone of five points, and a pole with no width at all.
-        let tip = Vec3::new(0.0, 10.0, 0.0);
-        let foot = [(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0)];
-        let mut cone = foot.map(|(x, z)| Vec3::new(x, 0.0, z)).to_vec();
-        cone.push(tip);
-        hold_all(&cone, &extent(Vec3::new(2.0, 5.0, 2.0), 2.0));
-        hold_all(
-            &[Vec3::ZERO, tip],
-            &extent(Vec3::new(1e-3, 5.0, 1e-3), 1e-3),
-        );
-    }
+    use super::{share_of, BUDGET_SHARE, LONGEST_FRAME_MS, MOST_VIEWS, VIEW_WORK};
 
     #[test]
     fn a_frame_of_a_heavy_mesh_is_bounded_whatever_light_ones_took() {

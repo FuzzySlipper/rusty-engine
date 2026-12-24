@@ -1978,7 +1978,11 @@ fn a_released_meshs_impostor_releases_its_atlases_and_material() {
     ]);
     render(&mut harness);
     let released = harness.renderer.table_counts();
-    assert_eq!(released.textures, baked.textures - 3, "its three atlases");
+    assert_eq!(
+        released.textures,
+        baked.textures - 4,
+        "its atlases and outlines"
+    );
     assert_eq!(released.materials, baked.materials - 1, "its material");
     assert_eq!(harness.renderer.gpu_readout().impostors.impostors, 0);
 }
@@ -2032,7 +2036,11 @@ fn cards_no_patch_asks_for_any_more_are_let_go_of() {
     let one = change(&mut harness, 21, Some(4));
     assert_eq!((one.impostors, one.bakes), (1, 2), "{one:?}");
     let after = harness.renderer.table_counts();
-    assert_eq!(after.textures, counts.textures - 3, "its three atlases");
+    assert_eq!(
+        after.textures,
+        counts.textures - 4,
+        "its atlases and outlines"
+    );
     assert_eq!(after.materials, counts.materials - 1, "its material");
 
     // To another grid and back while that is baked: the bake stops, and the

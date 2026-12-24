@@ -346,12 +346,12 @@ thinning; setting the layer again keeps them.
     every layer that draws the mesh to other cards or to none, baked or not.
   - *Cost.* A card's pixels, not its corners: a wood seen from outside lies
     ten and more cards deep. A card is no rectangle but fits the mesh as it
-    looks from the eye's height, turned about its trunk: eight corners with
-    `Depth`, four without. Slender trees so leave the least empty to look up;
-    one branch that stands far out widens the card all round. Without `Depth`
-    a card draws its depth, then is lit where it is nearest. With it a card
-    draws once, and the GPU leaves out what lies behind the trees drawn
-    before it. On an RTX 3090 at 1080p, 125,000 cards of the forest demo's
+    looks from where the eye is, for 24 sides and 8 heights: eight corners
+    with `Depth`, four without. Slender trees so leave the least empty to look
+    up, and a branch that stands far out widens the card only from the sides
+    that show it. Without `Depth` a card draws its depth, then is lit where it
+    is nearest. With it a card draws once, and the GPU leaves out what lies
+    behind the trees drawn before it. On an RTX 3090 at 1080p, 125,000 cards of the forest demo's
     trees seen from outside take 2.0 to 4.2 ms with `Near` alone, and the
     same view from above 2.0 ms with `Standard` and `Far` against 4.2. Use
     `Near` where the ground under the trees shows, and `Far` past it.

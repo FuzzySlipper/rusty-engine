@@ -30,13 +30,13 @@
 // 2: views a side of the grid, texels a side of a view, the texels around a
 //    view left empty, the smallest level
 // 3: views mixed (1 or 3), times the depth is looked up, how much finer a
-//    level is read than the pixel's size asks for
-// 4 to 7: the outlines (`card_corner`)
+//    level is read than the pixel's size asks for; the levels of the card's
+//    corners (4 or 2)
 
 #import rusty::depth::{DEPTH_FAR, DEPTH_NEAR}
 #import rusty::types::Part
 #import rusty::wind::CardLean
-#import rusty::material::{material, albedo, albedo_sampler, normal_map, normal_sampler, occlusion_map, occlusion_sampler}
+#import rusty::material::{material, albedo, albedo_sampler, emissive_map, normal_map, normal_sampler, occlusion_map, occlusion_sampler}
 
 // How far the mesh reaches from its middle along `axis` (of unit length):
 // within its bounds, and within the cylinder around it.
@@ -55,24 +55,29 @@ fn card_right(toward: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(level.x / across, 0.0, level.y / across);
 }
 
-// The bands of heights the eye looks from that have outlines of their own.
-const CARD_BANDS: f32 = 6.0;
+// The table of outlines, in the place of a glow map: for each of the sides and
+// of the bands of heights the eye looks from, the right and the left corner at
+// four levels (render-wgpu `card_outlines.rs`). A row a band: first those of
+// cards of four levels, then of two, which have the lowest and the highest.
+const CARD_SIDES: f32 = 24.0;
+const CARD_BANDS: f32 = 8.0;
+const CARD_WIDEST: f32 = 2.0;
 
-// One of the outlines' numbers, 0 to 1: three to a float, in bytes.
-fn card_outline(at: u32) -> f32 {
-    let packed = u32(material.parameters[4u + at / 12u][(at / 3u) % 4u]);
-    return f32((packed >> (8u * (at % 3u))) & 255u) / 255.0;
-}
-
-// Where the outline of the mesh seen from `toward` has its corner on the right
-// at `level` (0 at the bottom to 3; a card of four corners has the first and
-// the last): how far right, in radii, and how far up, of what the cylinder
-// around the mesh reaches (render-wgpu `impostor::outlines`). The left mirrors
-// it.
-fn card_corner(toward: vec3<f32>, level: u32) -> vec2<f32> {
+// Where the outline of the mesh seen from `toward` has its corner on the
+// `right` or the left at `level` (0 at the bottom to 3): how far out, in
+// radii, and how far up, of what the cylinder around the mesh reaches.
+fn card_corner(toward: vec3<f32>, right: bool, level: u32) -> vec2<f32> {
+    // From below, the mirror of what it shows from the opposite side above.
+    let below = toward.y < 0.0;
+    let flat = select(toward.xz, -toward.xz, below);
+    // The view from straight above has its right along x (`card_right`).
+    let turn = select(0.0, fract(atan2(flat.x, flat.y) / 6.2831853), dot(flat, flat) > 1e-8);
+    let side = u32(min(turn * CARD_SIDES, CARD_SIDES - 1.0));
     let band = u32(min(abs(toward.y) * CARD_BANDS, CARD_BANDS - 1.0));
-    let at = band * 8u + level * 2u;
-    return vec2<f32>(card_outline(at) * 2.0, card_outline(at + 1u) * 2.0 - 1.0);
+    let row = band + select(u32(CARD_BANDS), 0u, material.parameters[3].w > 2.0);
+    let corners = textureLoad(emissive_map, vec2<u32>(side * 4u + level, row), 0);
+    let at = select(corners.zw, corners.xy, right != below);
+    return vec2<f32>(at.x * CARD_WIDEST, at.y * 2.0 - 1.0);
 }
 
 // A direction from the mesh to its place in the grid, 0 to 1 each way: its
@@ -166,7 +171,7 @@ fn card_vertex(row: Part, corner: vec2<f32>, eye: vec4<f32>, lean: CardLean, kee
     let high = card_bowed(vec4<f32>(bowed, bow), middle.y + half_height);
     let off = select(low, high, dot(high, high) > dot(low, low));
     let half = material.parameters[1];
-    let at = card_corner(toward, u32(corner.y));
+    let at = card_corner(toward, corner.x > 0.0, u32(corner.y));
     let upper_half = corner.y > 1.5;
     let bows = vec2<f32>(dot(off, right), dot(off, up));
     let across = corner.x * (at.x * half.w + abs(bows.y)) + select(min(bows.x, 0.0), max(bows.x, 0.0), corner.x > 0.0);
