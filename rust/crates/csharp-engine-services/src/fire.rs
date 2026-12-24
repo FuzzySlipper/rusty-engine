@@ -348,16 +348,16 @@ impl Burns {
         }
     }
 
-    /// Hands over the weather of the first of its places that has any, unless
-    /// it was told its own. Wind alone does not wake it: it is told that once
-    /// something else does.
+    /// Hands over the weather of the first of its places that has any, calm and
+    /// dry where none has, unless it was told its own. Wind alone does not wake
+    /// it: it is told that once something else does.
     fn hand_over_weather(&mut self, places: &RuntimeVoxelPlaceBridge) {
-        let outside = || self.places.iter().find_map(|place| places.outside(*place));
-        let Some((wind, rain)) = (!self.own_weather).then(outside).flatten() else {
+        if self.own_weather {
             return;
-        };
-        let weather = Weather { wind, rain };
-        if weather == self.weather || self.rests() && rain == self.weather.rain {
+        }
+        let outside = self.places.iter().find_map(|place| places.outside(*place));
+        let weather = outside.map_or_else(Weather::default, |(wind, rain)| Weather { wind, rain });
+        if weather == self.weather || self.rests() && weather.rain == self.weather.rain {
             return;
         }
         self.weather = weather;

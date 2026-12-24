@@ -60,8 +60,9 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 - **Weather**: wind in the open, and rain on what lies open to the sky, however high
   the session's roof over it is. A fire has the [weather of the voxel
   place](voxel-places.md#the-weather-outside) it burns in, of the first of its places
-  that was told any. `SetWeather` gives a fire its own instead, which it then keeps:
-  one in the open that has no place, or one that is to have another weather.
+  that was told any; without one it is calm and dry. `SetWeather` gives a fire its own
+  instead, which it then keeps: one in the open that has no place, or one that is to
+  have another weather.
 
 ## What the product does
 

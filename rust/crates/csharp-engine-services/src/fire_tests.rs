@@ -174,6 +174,22 @@ impl World {
         readout
     }
 
+    /// Lets weather go on over a fire that may be at rest, ten seconds a call.
+    fn wait(&mut self, seconds: u64) {
+        for _ in 0..seconds / 10 {
+            self.step += 600;
+            let facts = crate::ocean::tests::update(self.step, 600);
+            self.services.begin_update_call(binding(), facts);
+            self.services.finish_call().expect("a call");
+            let mut waited = 0;
+            while self.read().pending_seconds > 1e-6 {
+                assert!(waited < PATIENCE, "the weather never went on");
+                std::thread::sleep(Duration::from_millis(1));
+                waited += 1;
+            }
+        }
+    }
+
     /// Does what the fire asks for, and to its voxels what it says.
     fn follow(&mut self, api: &NativeEngineApi) {
         let mut wanted = NativeFireTilesResult {
@@ -716,13 +732,7 @@ fn rain_wets_what_is_in_the_open_and_not_what_is_under_a_high_roof() {
             world.run(1.0);
         }
         world.weather(at(0.0, 0.0, 0.0), 60.0);
-        for _ in 0..12 {
-            world.step += 600;
-            let facts = crate::ocean::tests::update(world.step, 600);
-            world.services.begin_update_call(binding(), facts);
-            world.services.finish_call().expect("a call");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        world.wait(120);
         let (point, watts) = fire(12_000.0);
         world.torch(point, Some(watts));
         let after = world.run(8.0);
@@ -735,38 +745,44 @@ fn rain_wets_what_is_in_the_open_and_not_what_is_under_a_high_roof() {
     }
 }
 
-/// Rain that only the place is told of puts out a strip of grass that burns. It
-/// hangs in the air, so that no water of the place's stands on it.
+/// A strip of grass in a place, which hangs in the air, so that no water of the
+/// place's stands on it.
+fn strip() -> (World, NativeVoxelPlaceHandle) {
+    let mut world = World::new(0.125, false, &[grass()]);
+    let mut place = NativeVoxelPlaceHandle::default();
+    world.call(|world, api| {
+        let strip = (0..64).flat_map(|x| (0..8).map(move |z| (x, z)));
+        let strip: Vec<_> = strip
+            .map(|(x, z)| (NativeVoxelAddress { x, y: 14, z }, Some(GRASS)))
+            .collect();
+        world.edit(api, &strip);
+        let request = NativeVoxelPlaceCreateRequest {
+            session: world.session,
+            min: NativeVoxelAddress { x: -8, y: 0, z: -8 },
+            size_x: 80,
+            size_y: 32,
+            size_z: 24,
+            cell: 0,
+            subdivide: 0,
+            open_slots: std::ptr::null(),
+            open_slots_len: 0,
+        };
+        ask!(api.voxel_place, create, &request, &mut place);
+        let request = NativeFirePlacesRequest {
+            fire: world.fire,
+            places: &place,
+            places_len: 1,
+        };
+        ask!(api.fire, set_places, &request);
+    });
+    (world, place)
+}
+
+/// Rain that only the place is told of puts out grass that burns.
 #[test]
 fn a_fire_has_the_weather_of_its_place_until_it_is_given_its_own() {
     let burns = |rain: f32, own: Option<f32>| {
-        let mut world = World::new(0.125, false, &[grass()]);
-        let mut place = NativeVoxelPlaceHandle::default();
-        world.call(|world, api| {
-            let strip = (0..64).flat_map(|x| (0..8).map(move |z| (x, z)));
-            let strip: Vec<_> = strip
-                .map(|(x, z)| (NativeVoxelAddress { x, y: 14, z }, Some(GRASS)))
-                .collect();
-            world.edit(api, &strip);
-            let request = NativeVoxelPlaceCreateRequest {
-                session: world.session,
-                min: NativeVoxelAddress { x: -8, y: 0, z: -8 },
-                size_x: 80,
-                size_y: 32,
-                size_z: 24,
-                cell: 0,
-                subdivide: 0,
-                open_slots: std::ptr::null(),
-                open_slots_len: 0,
-            };
-            ask!(api.voxel_place, create, &request, &mut place);
-            let request = NativeFirePlacesRequest {
-                fire: world.fire,
-                places: &place,
-                places_len: 1,
-            };
-            ask!(api.fire, set_places, &request);
-        });
+        let (mut world, place) = strip();
         if let Some(rain) = own {
             world.weather(at(0.0, 0.0, 0.0), rain);
         }
@@ -819,14 +835,54 @@ fn wind_does_not_wake_a_fire_at_rest_and_rain_does() {
             ask!(api.voxel_place, set_weather, &request);
         });
     };
-    world.run(1.0);
-    assert!(world.read().at_rest);
+    world.wait(20);
+    let rest = world.read();
+    assert!(rest.at_rest);
+    // Its time stands still at rest, and goes on in rain, whenever its worker
+    // comes to it.
     for gust in 1..5 {
         blow(&mut world, gust as f32, 0.0);
-        assert!(world.read().at_rest, "gust {gust}");
+        world.wait(10);
+        assert_eq!(world.read().time, rest.time, "gust {gust}");
     }
     blow(&mut world, 5.0, 10.0);
-    assert!(!world.read().at_rest, "rain wets what it falls on");
+    world.wait(10);
+    assert!(world.read().time > rest.time, "rain wets what it falls on");
+}
+
+/// Grass that rain of its place's has wet dries once the place is taken from
+/// the fire, though it rains on there.
+#[test]
+fn a_fire_taken_out_of_its_place_is_out_of_its_rain() {
+    let caught = |leaves: bool| {
+        let (mut world, place) = strip();
+        world.call(|_, api| {
+            let request = NativeVoxelPlaceWeatherRequest {
+                place,
+                rain: 60.0,
+                ..Default::default()
+            };
+            ask!(api.voxel_place, set_weather, &request);
+        });
+        world.wait(20);
+        if leaves {
+            world.call(|world, api| {
+                let request = NativeFirePlacesRequest {
+                    fire: world.fire,
+                    places: std::ptr::null(),
+                    places_len: 0,
+                };
+                ask!(api.fire, set_places, &request);
+            });
+        }
+        world.wait(3_600);
+        world.torch(at(0.5, 1.94, 0.5), Some(12_000.0));
+        let after = world.run(6.0);
+        println!("leaves {leaves}: {after:?}");
+        after.caught
+    };
+    assert_eq!(caught(false), 0, "in the rain");
+    assert!(caught(true) > 0, "out of it");
 }
 
 fn turned(position: NativeVec3, degrees: f32) -> NativeTransform {
