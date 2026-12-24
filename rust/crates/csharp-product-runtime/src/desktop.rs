@@ -126,7 +126,7 @@ impl Desktop {
         } = runtime;
         let cache_dir = match persistence_root {
             Some(root) => {
-                let dir = std::path::absolute(root.join("desktop-ui"))
+                let dir = std::path::absolute(root.join(crate::recording::UI_PROFILE))
                     .map_err(|error| error.to_string())?;
                 std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
                 Some(dir)

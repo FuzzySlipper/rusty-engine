@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 const TAPE: &str = "session.jsonl.zst";
 const ABOUT: &str = "recording.json";
 const SAVES: &str = "persistence";
+/// Where the window's web engine keeps the UI page's storage, in the saves.
+pub(crate) const UI_PROFILE: &str = "desktop-ui";
 
 /// What was recorded, for a replay and for who reads it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,7 +66,7 @@ pub(crate) fn record(
     let failed = |error: std::io::Error| format!("RECORDING: {}: {error}", folder.display());
     fs::create_dir_all(&folder).map_err(failed)?;
     if let Some(saves) = saves.as_deref().filter(|saves| saves.exists()) {
-        link_tree(saves, &folder.join(SAVES)).map_err(failed)?;
+        snapshot(saves, &folder.join(SAVES), true).map_err(failed)?;
     }
     let tape = Tape::record(&folder.join(TAPE)).map_err(failed)?;
     let written = serde_json::to_vec_pretty(&about).map_err(|error| error.to_string())?;
@@ -99,7 +101,7 @@ pub(crate) fn replay(folder: &Path, now: &About) -> Result<SessionFolder, String
     let scratch = folder.join(format!("replay-{}", std::process::id()));
     let saves = folder.join(SAVES);
     if saves.exists() {
-        link_tree(&saves, &scratch).map_err(failed)?;
+        snapshot(&saves, &scratch, true).map_err(failed)?;
     } else {
         fs::create_dir_all(&scratch).map_err(failed)?;
     }
@@ -112,16 +114,23 @@ pub(crate) fn replay(folder: &Path, now: &About) -> Result<SessionFolder, String
     })
 }
 
-/// The files of `from` in `to`, as links: the Engine replaces a save file
-/// whole, never in place, so a link keeps the bytes it was made of.
-fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+/// The files of `from` in `to`. Saves are links: the Engine replaces a save
+/// file whole, never in place, so a link keeps the bytes it was made of. The
+/// UI page's storage is databases the web engine changes in place, so it is
+/// copied, without the locks and sockets a killed Chromium leaves there.
+fn snapshot(from: &Path, to: &Path, link: bool) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            link_tree(&entry.path(), &target)?;
-        } else if fs::hard_link(entry.path(), &target).is_err() {
+        let (kind, target) = (entry.file_type()?, to.join(entry.file_name()));
+        if kind.is_dir() {
+            let link = link && entry.file_name() != UI_PROFILE;
+            snapshot(&entry.path(), &target, link)?;
+        } else if link {
+            if fs::hard_link(entry.path(), &target).is_err() {
+                fs::copy(entry.path(), &target)?;
+            }
+        } else if kind.is_file() {
             fs::copy(entry.path(), &target)?;
         }
     }
@@ -164,5 +173,25 @@ mod tests {
         // The next start of the product is another session.
         drop(record(&folder, Some(saves), about(8)).unwrap());
         assert!(root.path().join("take-2").join(ABOUT).exists());
+    }
+
+    #[test]
+    fn the_ui_pages_storage_is_written_in_place_and_shared_with_nobody() {
+        let root = tempfile::tempdir().unwrap();
+        let database = Path::new(UI_PROFILE).join("servo/reg.sqlite");
+        let saves = root.path().join("saves");
+        fs::create_dir_all(saves.join(&database).parent().unwrap()).unwrap();
+        fs::write(saves.join(&database), b"before").unwrap();
+        let folder = root.path().join("take");
+        drop(record(&folder, Some(saves.clone()), about(7)).unwrap());
+        fs::write(saves.join(&database), b"played").unwrap();
+
+        let replayed = replay(&folder, &about(9)).unwrap();
+        let own = replayed.persistence_root.clone().unwrap().join(&database);
+        assert_eq!(fs::read(&own).unwrap(), b"before");
+        fs::write(&own, b"replayed").unwrap();
+        assert_eq!(fs::read(saves.join(&database)).unwrap(), b"played");
+        let kept = folder.join(SAVES).join(&database);
+        assert_eq!(fs::read(kept).unwrap(), b"before");
     }
 }
