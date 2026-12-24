@@ -1,16 +1,23 @@
 //! Every `rusty` invocation clears dead dev session records, even one that
 //! has nothing to do with dev sessions.
 
-use std::{fs, process::Command};
+use std::{
+    fs,
+    process::Command,
+    time::{Duration, SystemTime},
+};
 
 #[test]
 fn an_unrelated_command_prunes_a_dead_session_record() {
     let cache = std::env::temp_dir().join(format!("rusty-lazy-prune-{}", std::process::id()));
     let sessions = cache.join("rusty-engine/sessions");
-    // A session whose `rusty dev` was killed: its lock is no longer held.
+    // A session whose `rusty dev` was killed: its lock, taken a while ago, is
+    // no longer held.
     let dead = sessions.join("game-4242");
     fs::create_dir_all(&dead).unwrap();
-    fs::write(dead.join("lock"), "").unwrap();
+    fs::File::create(dead.join("lock"))
+        .and_then(|lock| lock.set_modified(SystemTime::now() - Duration::from_secs(60)))
+        .unwrap();
     fs::write(
         dead.join("session.json"),
         r#"{"id":"game-4242","state":"serving","startedAt":1}"#,

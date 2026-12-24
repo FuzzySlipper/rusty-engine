@@ -118,8 +118,12 @@ impl SessionPaths {
 const GRACEFUL_STOP: Duration = Duration::from_secs(60);
 /// How long a signalled `rusty dev` gets before it is killed.
 const TERMINATE_GRACE: Duration = Duration::from_secs(15);
-/// A registry directory without its lock yet is a session being claimed.
+/// A registry entry whose lock file was made this recently, or is not there
+/// yet, may be a session about to take it, so it stays.
 const CLAIM_WINDOW: Duration = Duration::from_secs(10);
+/// How long a starting session tries for its project's lock: a look at
+/// whether one runs holds it for a moment, a running session for good.
+const CLAIM_PATIENCE: Duration = Duration::from_millis(500);
 
 /// One session's files in the machine registry.
 struct EntryPaths {
@@ -202,16 +206,14 @@ impl Registry {
             if !paths.directory.is_dir() {
                 continue;
             }
+            let starting = fs::metadata(&paths.lock)
+                .or_else(|_| fs::metadata(&paths.directory))
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified.elapsed().unwrap_or_default() < CLAIM_WINDOW);
             let lock = match File::open(&paths.lock) {
                 Ok(lock) => lock,
                 Err(_) => {
-                    let claiming = entry
-                        .metadata()
-                        .and_then(|metadata| metadata.modified())
-                        .is_ok_and(|modified| {
-                            modified.elapsed().unwrap_or_default() < CLAIM_WINDOW
-                        });
-                    if !claiming && fs::remove_dir_all(&paths.directory).is_ok() {
+                    if !starting && fs::remove_dir_all(&paths.directory).is_ok() {
                         removed += 1;
                     }
                     continue;
@@ -228,7 +230,7 @@ impl Registry {
                     });
                     if recent {
                         ended.push(record);
-                    } else if fs::remove_dir_all(&paths.directory).is_ok() {
+                    } else if !starting && fs::remove_dir_all(&paths.directory).is_ok() {
                         removed += 1;
                     }
                 }
@@ -368,11 +370,8 @@ impl Session {
             )
         })?;
         let lock = File::create(&entry.lock)
-            .and_then(|lock| {
-                lock.try_lock()
-                    .map(|()| lock)
-                    .map_err(std::io::Error::other)
-            })
+            // Only a scan's moment can hold it: the id is this process's own.
+            .and_then(|lock| lock.lock().map(|()| lock))
             .map_err(|error| {
                 format!(
                     "RUSTY_DEV_SESSION: could not lock `{}`: {error}",
@@ -609,7 +608,16 @@ fn claim_project(project: &Path, instance: Option<&str>) -> Result<(SessionPaths
             paths.lock.display()
         )
     })?;
-    match lock.try_lock() {
+    let deadline = Instant::now() + CLAIM_PATIENCE;
+    let locked = loop {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            locked => break locked,
+        }
+    };
+    match locked {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
             return Err(format!(
@@ -1141,14 +1149,70 @@ mod tests {
         // lock is free, so it is removed.
         let ended = registry.root.join("ended-1");
         fs::create_dir_all(&ended).unwrap();
-        fs::write(ended.join("lock"), "").unwrap();
+        let lock = File::create(ended.join("lock")).unwrap();
         fs::write(ended.join("session.json"), r#"{"id":"ended-1"}"#).unwrap();
         drop(foreground);
+        // Its lock just made, it could be one that is starting.
         let (live, removed) = registry.live();
-        assert_eq!((live.len(), removed), (1, 1));
+        assert_eq!((live.len(), removed), (1, 0));
+        lock.set_modified(std::time::SystemTime::now() - 2 * CLAIM_WINDOW)
+            .unwrap();
+        assert_eq!(registry.live().1, 1);
         assert!(!ended.exists());
         drop(background);
         assert!(registry.live().0.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Sessions start while others look the registry through, as every `rusty`
+    /// command does: each start holds, and none loses its entry.
+    #[test]
+    fn a_session_starts_while_others_look_the_registry_through() {
+        let root = std::env::temp_dir().join(format!("rusty-together-{}", std::process::id()));
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let registry = registry(&root);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let failed = thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        registry.scan();
+                    }
+                });
+            }
+            let failed = (0..300).find_map(|round| {
+                let project = root.join(format!("Game{round}.csproj"));
+                match claim(&registry, &project, false) {
+                    Err(error) => Some(format!("start {round}: {error}")),
+                    Ok(session) => (!session.entry.lock.exists() || !session.entry.record.exists())
+                        .then(|| format!("start {round}: its entry was removed")),
+                }
+            });
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            failed
+        });
+        assert_eq!(failed, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `rusty dev start` asks whether its session runs yet by trying the
+    /// project's lock, just as that session may be taking it.
+    #[test]
+    fn a_look_at_the_project_lock_does_not_refuse_its_session() {
+        let root = std::env::temp_dir().join(format!("rusty-look-{}", std::process::id()));
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let project = root.join("Game.csproj");
+        let paths = SessionPaths::for_project(&project, None).unwrap();
+        fs::create_dir_all(&paths.directory).unwrap();
+        let look = File::create(&paths.lock).unwrap();
+        look.try_lock().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(20));
+                drop(look);
+            });
+            claim(&registry(&root), &project, false).unwrap();
+        });
         fs::remove_dir_all(root).unwrap();
     }
 
