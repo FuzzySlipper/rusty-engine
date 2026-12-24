@@ -843,6 +843,7 @@ dependencies = [
  "csharp-engine-abi",
  "engine-spatial",
  "flow-fire",
+ "flow-powder",
  "flow-smoke",
  "flow-water",
  "parahuman-core",
@@ -1450,6 +1451,10 @@ dependencies = [
 
 [[package]]
 name = "flow-fire"
+version = "0.1.0"
+
+[[package]]
+name = "flow-powder"
 version = "0.1.0"
 
 [[package]]
