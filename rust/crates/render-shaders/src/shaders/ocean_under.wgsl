@@ -9,6 +9,9 @@
 // back what the water behind it did not take, and before it only the water
 // that is before it.
 //
+// The shafts of sunlight in it are worked out before both, at fewer pixels
+// (`fs_shafts`).
+//
 // A pixel is under water where the near plane there is, so a wave across the
 // lens splits the view at its surface.
 
@@ -16,7 +19,7 @@
 #import rusty::depth::{DEPTH_NEAR, depth_empty, depth_farther}
 #import rusty::view::{frame, lights, sky_specular, sky_sampler, shadow_views}
 #import rusty::lighting::{sky_irradiance_along, cascade_visibility}
-#import rusty::ocean::{ocean, ocean_over, ocean_shore, ocean_dry, ocean_dry_exit, ocean_caustics, ocean_caustics_over, ocean_depths}
+#import rusty::ocean::{ocean, ocean_sampler, OCEAN_HIGHEST, ocean_over, ocean_shore, ocean_dry, ocean_dry_exit, ocean_caustics, ocean_caustics_over, ocean_depths}
 #import rusty::submerged::{submerged_depth, submerged_undimmed}
 
 @group(2) @binding(30) var scene_depth: texture_depth_2d;
@@ -25,6 +28,9 @@
 // texel where nothing does.
 @group(3) @binding(0) var submerged_color: texture_2d<f32>;
 @group(3) @binding(1) var submerged_surface: texture_2d<f32>;
+// What `fs_shafts` wrote for the view, `SHAFT_CELL` pixels a texel.
+@group(3) @binding(2) var shafts_near: texture_2d<f32>;
+@group(3) @binding(3) var shafts_far: texture_2d<f32>;
 
 struct UnderOut {
     @builtin(position) clip: vec4<f32>,
@@ -97,7 +103,11 @@ fn way(ndc: vec2<f32>, depth: f32) -> Way {
     out.enters = ocean_dry_exit(out.ray);
     out.length = max(reach - out.enters, 0.0);
     let start = select(near, out.ray * out.enters, out.enters > 0.0);
-    let above = start.y - ocean_over(start.xz).z;
+    var above = start.y - ocean.level.x;
+    // Beyond every wave the height at rest says the same.
+    if abs(above) < OCEAN_HIGHEST * ocean.eye.w + LENS_WATER {
+        above = start.y - ocean_over(start.xz).z;
+    }
     // The waterline's film of water, a few pixels wide on the lens.
     let film = max(length(near) * 0.004, 1e-5);
     out.wet = 1.0 - smoothstep(-film, film, above);
@@ -123,6 +133,74 @@ const SHAFT_STEPS: u32 = 48u;
 const SHAFT_BLUR: f32 = 0.25;
 // How far off, in metres, the shafts show.
 const SHAFTS_WITHIN: f32 = 28.0;
+// Places along the ray their brightness up to is kept at.
+const SHAFT_STOPS: u32 = 8u;
+// Pixels to a texel of what is kept, each way (render-wgpu
+// `ocean/shafts.rs`).
+const SHAFT_CELL: f32 = 2.0;
+
+// What the water leaves of the green, a metre on: what the steps and the
+// stops divide the shafts' reach by, short near the eye and long where little
+// is left to see.
+fn shafts_fade() -> f32 {
+    return max(ocean.absorption.g, 0.01);
+}
+
+struct ShaftsOut {
+    @location(0) near: vec4<f32>,
+    @location(1) far: vec4<f32>,
+};
+
+// How bright the shafts of sunlight are along a ray from where it enters the
+// water: the average up to each stop. They are soft, so a few pixels share
+// one ray, whatever each of them sees and however far off.
+@fragment
+fn fs_shafts(in: UnderOut) -> ShaftsOut {
+    let ray = normalize(from_camera(in.ndc, DEPTH_NEAR));
+    let enters = ocean_dry_exit(ray);
+    // Through the waves, toward the sun.
+    let slant = frame.sun.xz * 0.75 / max(frame.sun.y, 0.3);
+    // How far over the surface the light moves a metre along the ray.
+    let sweep = length(ray.xz - slant * ray.y);
+    let fades = shafts_fade();
+    // Steps of equal shares of the light that comes through the water ahead
+    // of them.
+    let whole = 1.0 - exp(-fades * SHAFTS_WITHIN);
+    var shafts = 0.0;
+    var total = 0.0;
+    var stops = array<f32, SHAFT_STOPS>();
+    for (var step = 0u; step < SHAFT_STEPS; step++) {
+        let left = 1.0 - whole * (f32(step) + 0.5) / f32(SHAFT_STEPS);
+        let at = ray * (enters - log(left) / fades);
+        let depth = ocean.level.x - at.y;
+        if depth > 0.0 {
+            let stretch = whole / (f32(SHAFT_STEPS) * fades * left);
+            let share = exp(-ocean.absorption.g * depth);
+            shafts += (ocean_caustics_over(at.xz + slant * depth, vec4<f32>(1.0), min(depth, 14.0) + 1.5, SHAFT_BLUR * sweep * stretch) - 0.85) * share;
+            total += share;
+        }
+        stops[step * SHAFT_STOPS / SHAFT_STEPS] = shafts / max(total, 1e-3);
+    }
+    return ShaftsOut(
+        vec4<f32>(stops[0], stops[1], stops[2], stops[3]),
+        vec4<f32>(stops[4], stops[5], stops[6], stops[7]),
+    );
+}
+
+// The same for a pixel's ray, over its first `length` metres in the water.
+fn shafts_over(pixel: vec2<f32>, length: f32) -> f32 {
+    let size = vec2<f32>(textureDimensions(shafts_near));
+    let uv = clamp(pixel / SHAFT_CELL, vec2<f32>(0.5), size - 0.5) / size;
+    let near = textureSampleLevel(shafts_near, ocean_sampler, uv, 0.0);
+    let far = textureSampleLevel(shafts_far, ocean_sampler, uv, 0.0);
+    let stops = array<f32, SHAFT_STOPS>(near.x, near.y, near.z, near.w, far.x, far.y, far.z, far.w);
+    let fades = shafts_fade();
+    let share = (1.0 - exp(-fades * min(length, SHAFTS_WITHIN))) / (1.0 - exp(-fades * SHAFTS_WITHIN));
+    let last = f32(SHAFT_STOPS) - 1.0;
+    let stop = clamp(share * f32(SHAFT_STOPS) - 1.0, 0.0, last);
+    let before = u32(min(floor(stop), last - 1.0));
+    return max(mix(stops[before], stops[before + 1u], stop - f32(before)), 0.0);
+}
 
 // The daylight on the sea overhead: the sun's and the sky's, level.
 fn daylight() -> vec3<f32> {
@@ -207,52 +285,19 @@ fn water_over(way: Way, length: f32, light: vec3<f32>, shafts: f32) -> vec4<f32>
     return vec4<f32>(water, 1.0 - exp(-absorption.g * length));
 }
 
-fn added(way: Way, thing: Thing) -> vec4<f32> {
+fn added(pixel: vec2<f32>, way: Way, thing: Thing) -> vec4<f32> {
     if way.wet <= 0.0 {
         return vec4<f32>(0.0);
     }
     let light = daylight();
-    let absorption = ocean.absorption.rgb;
-    // Shafts of sunlight through the waves, toward the sun.
-    let far = min(way.length, SHAFTS_WITHIN);
-    let slant = frame.sun.xz * 0.75 / max(frame.sun.y, 0.3);
-    // How far over the surface the light moves a metre along the ray.
-    let sweep = length(way.ray.xz - slant * way.ray.y);
-    // Steps of equal shares of the light that comes through the water ahead
-    // of them: short near the eye, long where little is left to see.
-    let fades = max(absorption.g, 0.01);
-    let whole = 1.0 - exp(-fades * far);
-    var shafts = 0.0;
-    var total = 0.0;
-    // The same before the thing alone.
-    var shafts_before = 0.0;
-    var total_before = 0.0;
-    for (var step = 0u; step < SHAFT_STEPS; step++) {
-        let share_here = (f32(step) + 0.5) / f32(SHAFT_STEPS);
-        let left = 1.0 - whole * share_here;
-        let along_ray = -log(left) / fades;
-        let at = way.ray * (way.enters + along_ray);
-        let depth = ocean.level.x - at.y;
-        if depth <= 0.0 {
-            continue;
-        }
-        let stretch = whole / (f32(SHAFT_STEPS) * fades * left);
-        let share = exp(-absorption.g * depth);
-        let bright = (ocean_caustics_over(at.xz + slant * depth, vec4<f32>(1.0), min(depth, 14.0) + 1.5, SHAFT_BLUR * sweep * stretch) - 0.85) * share;
-        shafts += bright;
-        total += share;
-        let before = clamp((thing.way.length - along_ray) / stretch + 0.5, 0.0, 1.0);
-        shafts_before += bright * before;
-        total_before += share * before;
-    }
-    var out = water_over(way, way.length, light, max(shafts / max(total, 1e-3), 0.0));
+    let out = water_over(way, way.length, light, shafts_over(pixel, way.length));
     if thing.found {
-        let before = water_over(way, thing.way.length, light, max(shafts_before / max(total_before, 1e-3), 0.0));
+        let before = water_over(way, thing.way.length, light, shafts_over(pixel, thing.way.length));
         // The water behind it lets no more of the background through: a view
         // holds less than all of a pixel there only over open water.
-        out = vec4<f32>(mix(out.rgb, before.rgb, thing.color.a), 1.0) * way.wet;
+        let mixed = vec4<f32>(mix(out.rgb, before.rgb, thing.color.a), 1.0) * way.wet;
         // The first pass took the whole way's share of its light as well.
-        return out + vec4<f32>(thing.color.rgb * (kept(thing.way) - kept(way)), 0.0);
+        return mixed + vec4<f32>(thing.color.rgb * (kept(thing.way) - kept(way)), 0.0);
     }
     return out * way.wet;
 }
@@ -267,9 +312,9 @@ fn farthest(pixel: vec2<i32>) -> f32 {
     return depth;
 }
 
-fn added_at(pixel: vec2<i32>, ndc: vec2<f32>, depth: f32) -> vec4<f32> {
-    let way = way(ndc, depth);
-    return added(way, thing_before(pixel, ndc, way));
+fn added_at(in: UnderOut, depth: f32) -> vec4<f32> {
+    let way = way(in.ndc, depth);
+    return added(in.clip.xy, way, thing_before(vec2<i32>(in.clip.xy), in.ndc, way));
 }
 
 @fragment
@@ -284,12 +329,10 @@ fn fs_kept_multisampled(in: UnderOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_added(in: UnderOut) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(in.clip.xy);
-    return added_at(pixel, in.ndc, textureLoad(scene_depth, pixel, 0));
+    return added_at(in, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0));
 }
 
 @fragment
 fn fs_added_multisampled(in: UnderOut) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(in.clip.xy);
-    return added_at(pixel, in.ndc, farthest(pixel));
+    return added_at(in, farthest(vec2<i32>(in.clip.xy)));
 }

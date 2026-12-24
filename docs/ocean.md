@@ -225,14 +225,16 @@ do not show through it.
 
 ## What drawing costs
 
-`gpu.passes` times `ocean-waves` (the wave maps, once a frame however many
-views there are), `ocean-surface`, `ocean-submerged` while something blended
-may lie in the water, and `ocean-under` while the camera is in or near the
-water. `ocean-submerged` draws those things a second time, so it costs what
-they cost, and holds 13 bytes a pixel once there is something to draw. Splats are drawn once and only laid over the view twice.
+`gpu.passes` times `ocean-waves` (the wave maps, once a frame however many views
+there are), `ocean-surface`, `ocean-submerged` while something blended may lie
+in the water, and `ocean-under` while the camera is in or near the water.
+`ocean-submerged` draws those things a second time, so it costs what they cost,
+and holds 13 bytes a pixel once there is something to draw. `ocean-under` works
+out the shafts of sunlight at half the view's size each way, and holds 4 bytes a
+pixel for them. Splats are drawn once and only laid over the view twice.
 `gpu.ocean` reports the maps' size, the patches drawn and the bytes held. The
-first frame after a start or a jump costs several milliseconds more, for its
-foam.
+first frame after a start or a jump costs several milliseconds more (30 on a GTX
+1050), for its foam; `ocean-waves` leaves that frame out.
 
 The renderer needs compute shaders for its waves. Without them it draws no sea
 and says so under `ocean` in the

@@ -18,6 +18,7 @@ use render_model::{OceanDescriptor, OceanDryVolumeDescriptor, OceanLook};
 use render_shaders::{Entry, Features};
 use svc_ocean::{Coast, SeaConditions, SeaState, BANDS, PATCH};
 
+use crate::frame::PixelRect;
 use crate::gpu::Gpu;
 use crate::motion::MotionWrite;
 use crate::pipelines::{guided, standard, Layouts};
@@ -26,9 +27,11 @@ use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::timing::{GpuPassTiming, PassTimer};
 
 mod grid;
+mod shafts;
 mod submerged;
 pub(crate) mod waves;
 
+use shafts::Shafts;
 pub(crate) use submerged::{Submerged, SURFACE_FORMAT};
 use waves::{Amplitudes, Memory, Spread, Waves};
 
@@ -59,7 +62,8 @@ const RIPPLES: [(f64, [f64; 2]); 2] = [(10.0, [0.8, 0.6]), (26.0, [12.0 / 13.0, 
 const RIPPLE_RUN: [[f64; 2]; 2] = [[0.24, 0.1], [-0.05, 0.16]];
 /// The wash along a shore runs in this often, seconds.
 const WASH_SECONDS: f64 = 7.0;
-/// Waves stay within this many standard deviations of the mean surface.
+/// Waves stay within this many standard deviations of the mean surface
+/// (`ocean.wgsl` `OCEAN_HIGHEST`).
 const HIGHEST: f64 = 5.0;
 
 /// The lattice radius of the waves that decide whether an eye is wet.
@@ -128,6 +132,7 @@ pub(crate) struct Ocean {
     /// layer (`water::sea_layout`).
     pub scene_layout: wgpu::BindGroupLayout,
     pub submerged: Submerged,
+    shafts: Shafts,
     /// The surface's pipeline layout, and the one with traced shadows.
     surface_layouts: [Option<wgpu::PipelineLayout>; 2],
     /// The under pass's, by single-sample or multisampled depth.
@@ -256,6 +261,7 @@ impl Ocean {
             Entry::OceanUnder,
             Features::default(),
         ));
+        let shafts = Shafts::new(gpu, &under_shader, &[Some(&layouts.frame), Some(&layout)]);
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -291,6 +297,7 @@ impl Ocean {
             layout,
             scene_layout,
             submerged,
+            shafts,
             surface_layouts,
             under_layouts,
             under_shader,
@@ -845,13 +852,38 @@ impl Ocean {
         }
     }
 
+    /// Before the under pass: the shafts of sunlight in the water of a view
+    /// in `viewport` of a target of `size`, and group 3 of that pass, with
+    /// what the view `blended` in the water.
+    pub fn encode_shafts(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::BindGroup,
+        size: (u32, u32),
+        viewport: &PixelRect,
+        blended: bool,
+    ) -> Option<wgpu::BindGroup> {
+        let (_, sea) = self.bind_group.as_ref()?;
+        let writes = self
+            .under_timer
+            .as_ref()
+            .and_then(|timer| timer.render_writes_between(true, false));
+        self.shafts
+            .encode(gpu, encoder, size, viewport, [frame, sea], writes);
+        let shafts = self.shafts.views()?;
+        Some(self.submerged.bind_group(gpu, blended, shafts))
+    }
+
     pub fn under_writes(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        self.under_timer.as_ref().and_then(PassTimer::render_writes)
+        self.under_timer
+            .as_ref()
+            .and_then(|timer| timer.render_writes_between(false, true))
     }
 
     /// Draw the water between the eye and the scene, with the frame in group
-    /// 0, the view's depth in group 2 and what blended in the water
-    /// (`Submerged::bind_group`) in group 3.
+    /// 0, the view's depth in group 2 and what `encode_shafts` answered in
+    /// group 3.
     pub fn draw_under(&self, pass: &mut wgpu::RenderPass<'_>, target: ColorTarget) {
         let pipelines = self
             .under_pipelines
@@ -913,6 +945,7 @@ impl Ocean {
             foam_steps: self.waves.last_steps,
             bytes: self.waves.bytes()
                 + self.submerged.bytes()
+                + self.shafts.bytes()
                 + pattern
                 + self.patches.size()
                 + self.indices.size()

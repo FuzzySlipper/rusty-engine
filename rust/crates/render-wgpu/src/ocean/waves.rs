@@ -644,10 +644,14 @@ impl Waves {
         gpu.queue
             .write_buffer(&self.foam_steps, 0, bytemuck::cast_slice(&foams));
         let bands = BANDS as u32;
+        // A run-through costs many frames' waves and comes first of all, when
+        // it may be the only frame timed for a long while (`timing.rs`).
+        self.timed = steps == 1;
+        let timer = self.timer.as_ref().filter(|_| self.timed);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu ocean waves"),
-                timestamp_writes: self.timer.as_ref().and_then(PassTimer::compute_writes),
+                timestamp_writes: timer.and_then(PassTimer::compute_writes),
             });
             for step in 0..steps {
                 let offset = [(STEP_STRIDE * step as u64) as u32];
@@ -676,9 +680,8 @@ impl Waves {
                 pass.dispatch_workgroups(groups, groups, bands);
             }
         }
-        if let Some(timer) = &mut self.timer {
+        if let Some(timer) = self.timer.as_mut().filter(|_| self.timed) {
             timer.resolve(encoder);
-            self.timed = true;
         }
         self.last_steps = steps as u32;
         maps.slots[into].time = Some(time);

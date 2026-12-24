@@ -46,7 +46,8 @@ pub(crate) struct Submerged {
     layer: Option<Layer>,
     /// One empty texel, where nothing lies in the water.
     nothing: wgpu::TextureView,
-    /// Group 3 of the water's own passes: the colour and the depths.
+    /// Group 3 of the water's own passes: the colour and the depths, and the
+    /// shafts of sunlight (`Shafts::views`).
     pub layout: wgpu::BindGroupLayout,
     coarsen: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
@@ -83,7 +84,7 @@ impl Submerged {
                 .device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("render-wgpu ocean submerged"),
-                    entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                    entries: &[0, 1, 2, 3].map(|binding| wgpu::BindGroupLayoutEntry {
                         binding,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
@@ -289,8 +290,13 @@ impl Submerged {
         }
     }
 
-    /// The same for the water's own passes, in `layout`.
-    pub fn bind_group(&self, gpu: &Gpu, drew: bool) -> wgpu::BindGroup {
+    /// The same for the water's own passes, with the `shafts`, in `layout`.
+    pub fn bind_group(
+        &self,
+        gpu: &Gpu,
+        drew: bool,
+        shafts: &[wgpu::TextureView; 2],
+    ) -> wgpu::BindGroup {
         let [color, surface] = self.views(drew);
         let texture = |binding, view| wgpu::BindGroupEntry {
             binding,
@@ -299,7 +305,12 @@ impl Submerged {
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu ocean submerged"),
             layout: &self.layout,
-            entries: &[texture(0, color), texture(1, surface)],
+            entries: &[
+                texture(0, color),
+                texture(1, surface),
+                texture(2, &shafts[0]),
+                texture(3, &shafts[1]),
+            ],
         })
     }
 

@@ -2353,9 +2353,22 @@ impl Renderer {
     ) {
         let Some(ocean) = self
             .ocean
-            .as_ref()
+            .as_mut()
             .filter(|ocean| plan.ocean && ocean.below())
         else {
+            return;
+        };
+        let Some(water) = ocean.encode_shafts(
+            &self.gpu,
+            encoder,
+            &self.frame_bind_group,
+            plan.target_size(),
+            &view.viewport,
+            plan.submerged.is_some(),
+        ) else {
+            return;
+        };
+        let Some(ocean) = &self.ocean else {
             return;
         };
         let mut pass = later_pass(
@@ -2368,10 +2381,7 @@ impl Renderer {
             ocean.under_writes(),
         );
         self.bind_scene_depth(&mut pass, view);
-        let submerged = ocean
-            .submerged
-            .bind_group(&self.gpu, plan.submerged.is_some());
-        pass.set_bind_group(3, &submerged, &[]);
+        pass.set_bind_group(3, &water, &[]);
         ocean.draw_under(&mut pass, plan.hdr_format);
         drop(pass);
         if let Some(ocean) = &mut self.ocean {

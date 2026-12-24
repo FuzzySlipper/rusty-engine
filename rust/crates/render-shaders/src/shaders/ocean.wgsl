@@ -12,6 +12,9 @@
 
 const OCEAN_BANDS: u32 = 4u;
 const OCEAN_DRY_VOLUMES: u32 = 8u;
+// Waves stay within this many standard deviations of the mean surface
+// (render-wgpu `ocean.rs` `HIGHEST`).
+const OCEAN_HIGHEST: f32 = 5.0;
 
 struct OceanBand {
     // xy: the uv of the water under the camera in the band's maps; z: patches
