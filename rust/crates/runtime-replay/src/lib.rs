@@ -31,8 +31,9 @@ use serde_json::Value;
 pub use replay::{Difference, Progress};
 
 /// How long a replay waits for a worker whose answer the recording had: past
-/// it, the run is another one, and its doors answer live.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+/// it, the run is another one, and its doors answer live. Long enough for a
+/// machine far busier than the recording's.
+pub const PATIENCE: Duration = Duration::from_secs(120);
 
 /// A line of the tape.
 #[derive(Debug, Serialize, Deserialize)]

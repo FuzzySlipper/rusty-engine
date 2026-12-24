@@ -90,7 +90,7 @@ public sealed class PreparationJob<T> : IDisposable, IDescribedWork
         if (taken || disposed || generation.IsCancellationRequested) return false;
         if (settled) return true;
         if (RecordedWork.TakeIn(WorkKind.Job, finished ? 1UL : 0UL) == 0) return false;
-        if (!finished) Monitor.Wait(gate, RecordedWork.Patience);
+        if (!finished && !Monitor.Wait(gate, RecordedWork.Patience)) RecordedWork.GaveUp(WorkKind.Job);
         return settled = finished;
     }
 

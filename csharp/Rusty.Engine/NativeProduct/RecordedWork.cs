@@ -12,6 +12,8 @@ internal enum WorkKind : uint
     VegetationTile = 3,
     /// <summary>How many tiles are sampled at once follows the machine's processors.</summary>
     Processors = 4,
+    /// <summary>Not a question: a replay's worker did not give what the recorded one had.</summary>
+    GaveUp = 5,
 }
 
 /// <summary>
@@ -20,8 +22,8 @@ internal enum WorkKind : uint
 /// </summary>
 internal static unsafe class RecordedWork
 {
-    /// <summary>How long a replay waits for work the recorded update had.</summary>
-    internal static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+    /// <summary>How long a replay waits for work the recorded update had, as <c>runtime_replay::PATIENCE</c>.</summary>
+    internal static readonly TimeSpan Patience = TimeSpan.FromMinutes(2);
 
     private static delegate* unmanaged[Cdecl]<uint, ulong, ulong> s_takeIn;
 
@@ -31,6 +33,9 @@ internal static unsafe class RecordedWork
     /// <summary>The work to take in, given the oldest finished; 0 is none.</summary>
     internal static ulong TakeIn(WorkKind kind, ulong finished) =>
         s_takeIn is null ? finished : s_takeIn((uint)kind, finished);
+
+    /// <summary>The replay is another run from here on, and says so; what finishes is taken in as it comes.</summary>
+    internal static void GaveUp(WorkKind kind) => _ = TakeIn(WorkKind.GaveUp, (ulong)kind);
 
     internal static int ProcessorCount => (int)TakeIn(WorkKind.Processors, (ulong)Environment.ProcessorCount);
 }
@@ -76,7 +81,13 @@ internal sealed class FinishedWork<T>(WorkKind kind)
                 continue;
             }
 
-            if (Environment.TickCount64 - started > RecordedWork.Patience.TotalMilliseconds) break;
+            // Work this run never asked for does not come.
+            if (taken > asked || Environment.TickCount64 - started > RecordedWork.Patience.TotalMilliseconds)
+            {
+                RecordedWork.GaveUp(kind);
+                break;
+            }
+
             Thread.Sleep(0);
         }
 

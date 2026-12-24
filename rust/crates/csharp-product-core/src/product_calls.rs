@@ -2,15 +2,22 @@ use super::*;
 
 pub(crate) const ABI_OK: i32 = 1;
 
+/// `WorkKind.GaveUp` of the SDK, with the kind of work it did not get.
+const GAVE_UP: u32 = 5;
+
 /// `NativeProductCreateArgs::take_in_work` of a recorded or replayed session.
 pub(crate) unsafe extern "C" fn take_in_work(kind: u32, finished: u64) -> u64 {
-    let door = match kind {
+    let door = |kind| match kind {
         1 => "job",
         2 => "sampled tile",
         3 => "sampled vegetation",
         _ => "processors",
     };
-    runtime_replay::take_in(door, finished)
+    if kind == GAVE_UP {
+        runtime_replay::gave_up(door(finished));
+        return 0;
+    }
+    runtime_replay::take_in(door(u64::from(kind)), finished)
 }
 
 pub(crate) fn call_create(
