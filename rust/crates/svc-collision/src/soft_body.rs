@@ -435,7 +435,7 @@ type Particle = (usize, u32);
 
 pub(crate) struct SolverSoftBody {
     /// The body, then every piece split off it, in the order they split.
-    handles: Vec<SoftBodyHandle>,
+    pub(crate) handles: Vec<SoftBodyHandle>,
     uvs: SurfaceUvs,
     /// A surface's skin, drawn in place of its triangles.
     skin: Option<SkinBinding>,
@@ -449,7 +449,7 @@ pub(crate) struct SolverSoftBody {
     /// Where each driven particle started the step.
     starts: Vec<(Particle, Vector, Vector)>,
     /// Whether the body moved or changed since its surface was last taken.
-    moved: bool,
+    pub(crate) moved: bool,
     contact_count: u32,
 }
 

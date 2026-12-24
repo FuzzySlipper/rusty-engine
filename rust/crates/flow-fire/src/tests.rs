@@ -495,3 +495,33 @@ fn a_corner_burns_to_the_top_in_coarse_cells_and_fine() {
     println!("up to {tops:?} m");
     assert!(tops.iter().all(|top| *top > 2.6), "{tops:?}");
 }
+
+/// A gust lays a fire that burns high, which comes back, and puts out one that
+/// has only begun.
+#[test]
+fn a_gust_puts_out_what_has_just_caught_and_only_lays_what_burns_high() {
+    let field = || meadow(|x, z| (!(0..6).contains(&x) || z != 0).then_some(STONE));
+    let row: Vec<Cell> = (0..6).map(|x| [x, 0, 0]).collect();
+    let after = |burns: f64| {
+        let mut world = World::new(1.0, 7, field());
+        let over: Vec<Cell> = row.iter().map(|cell| beside(*cell, UP)).collect();
+        world.light(&over, 400_000.0, burns);
+        let lit = row.iter().filter(|cell| world.fire.burning(**cell)).count();
+        assert!(lit > 0, "nothing caught");
+        world.fire.gust(row.iter().map(|cell| (*cell, 25.0)));
+        world.run(3.0);
+        let still = row.iter().filter(|cell| world.fire.burning(**cell)).count();
+        (lit, still)
+    };
+    let mut young = 0.0;
+    while {
+        young += STEP;
+        let mut world = World::new(1.0, 7, field());
+        let over: Vec<Cell> = row.iter().map(|cell| beside(*cell, UP)).collect();
+        world.light(&over, 400_000.0, young);
+        !row.iter().any(|cell| world.fire.burning(*cell))
+    } {}
+    assert_eq!(after(young).1, 0);
+    let (lit, still) = after(young + 3.0);
+    assert!(still >= lit, "{still} of {lit}");
+}

@@ -46,6 +46,11 @@ const SPARK: f32 = 0.1;
 const DEAD: f32 = 0.02;
 /// It goes out below this share of the warmth it catches at.
 const HOLDS_ON: f32 = 0.9;
+/// Metres a second under which a gust does nothing to a fire, and at which it
+/// blows a full one out; and the share of the warmth it catches at that leaves.
+const STILL: f32 = 8.0;
+const LAYS: f32 = 60.0;
+const COOLED: f32 = 0.6;
 /// Seconds in which a flame dies down for want of air.
 const CHOKES: f32 = 2.0;
 /// How far the warmths that cells of one kind catch at lie apart.
@@ -165,8 +170,11 @@ impl Fire {
     fn settle_puts(&mut self) {
         for (cell, put) in std::mem::take(&mut self.waits) {
             let Some(spot) = self.chunks.spot(cell) else {
-                self.wants.insert(chunk_of(cell));
-                self.waits.push((cell, put));
+                // Nothing burns yet where it does not know what is there.
+                if !matches!(put, Put::Gust(_)) {
+                    self.wants.insert(chunk_of(cell));
+                    self.waits.push((cell, put));
+                }
                 continue;
             };
             let index = usize::from(spot.index);
@@ -181,6 +189,13 @@ impl Fire {
                     let joules = hot.map_or(0.0, |hot| std::mem::take(&mut hot.flame[index]));
                     self.warm_air(cell, joules);
                 }
+                Put::Gust(speed) if speed < STILL => {}
+                Put::Gust(_) if !solid => {
+                    let hot = self.chunks.get_mut(spot.slot).hot.as_mut();
+                    let joules = hot.map_or(0.0, |hot| std::mem::take(&mut hot.flame[index]));
+                    self.warm_air(cell, joules);
+                }
+                Put::Gust(speed) => self.lay(spot, cell, speed / LAYS),
                 Put::Water(water) => {
                     let burns = self.chunks.get(spot.slot).burns(index);
                     if let Some(matter) = self.matter[usize::from(burns)] {
@@ -201,6 +216,29 @@ impl Fire {
                 }
             }
         }
+    }
+
+    /// Takes a share of a full fire out of a cell. What has none left is too
+    /// cool to catch by itself again.
+    fn lay(&mut self, spot: Spot, cell: Cell, share: f32) {
+        let index = usize::from(spot.index);
+        let plot = self.chunks.get_mut(spot.slot);
+        let burns = plot.burns(index);
+        let (kind, Some(hot)) = (plot.kinds[index], &mut plot.hot) else {
+            return;
+        };
+        if hot.fire[index] <= 0.0 {
+            return;
+        }
+        hot.fire[index] -= share;
+        if hot.fire[index] >= DEAD {
+            return;
+        }
+        (hot.fire[index], hot.creep[index]) = (0.0, 0.0);
+        if let Some(matter) = self.matter[usize::from(burns)] {
+            hot.warm[index] = hot.warm[index].min(COOLED * matter.ignites);
+        }
+        self.happens(cell, What::Out, kind);
     }
 
     /// Adds new flame to a cell of air: what passes there already is so much

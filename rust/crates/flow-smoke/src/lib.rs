@@ -65,6 +65,11 @@ impl Thermal {
     };
 }
 
+/// The part of a cell's air that a blow moves on at a time, and the most times
+/// it does.
+const GOES: f64 = 0.5;
+const BLOWS: f64 = 24.0;
+
 /// Smoke or heat put into a place at once: a grenade, a burst pipe, or water
 /// thrown on a fire where it is less than nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +80,16 @@ pub struct Puff {
     pub smoke: f64,
     /// Joules burnt in that air, which uses it up.
     pub burnt: f64,
+}
+
+/// Air that something else drives from one voxel to another, as a blast does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blow {
+    /// None for the open air.
+    pub from: Option<[usize; 3]>,
+    pub to: Option<[usize; 3]>,
+    /// Cubic metres; less than nothing goes the other way.
+    pub room: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -226,6 +241,89 @@ impl Smoke {
         solids: Vec<(Node, f64)>,
     ) {
         self.put(pockets, &Reach { airs, solids });
+    }
+
+    /// Carries what is in the air along where something else drives it.
+    pub fn blow(&mut self, pockets: &Pockets, blows: &[Blow]) {
+        if self.awake.is_empty() {
+            return;
+        }
+        // From one body of air to the next, whichever voxels of them it was.
+        let mut ways: BTreeMap<[Option<Node>; 2], f64> = BTreeMap::new();
+        for Blow { from, to, room } in blows {
+            let ends = [from, to].map(|at| at.map(|at| pockets.pocket_at(at)));
+            let (from, to) = match ends {
+                [Some(None), _] | [_, Some(None)] => continue,
+                [from, to] => (from.flatten(), to.flatten()),
+            };
+            if from < to {
+                *ways.entry([from, to]).or_default() += room;
+            } else if from > to {
+                *ways.entry([to, from]).or_default() -= room;
+            }
+        }
+        let ways: Vec<([Option<Node>; 2], f64)> = (ways.into_iter())
+            .map(|([one, other], room)| match room < 0.0 {
+                true => ([other, one], -room),
+                false => ([one, other], room),
+            })
+            .collect();
+        // It may come to all that is down the wind of where there is any.
+        let mut down: BTreeMap<Node, Vec<Node>> = BTreeMap::new();
+        for ([from, to], _) in &ways {
+            if let (Some(from), Some(to)) = (from, to) {
+                down.entry(*from).or_default().push(*to);
+            }
+        }
+        let mut awake = self.awake.clone();
+        let mut next: Vec<Node> = (down.keys().copied())
+            .filter(|node| awake.has(node.cell))
+            .collect();
+        while let Some(node) = next.pop() {
+            for to in down.remove(&node).unwrap_or_default() {
+                awake.add(to.cell);
+                next.push(to);
+            }
+        }
+        if !awake.within(&self.awake) {
+            self.arrange(pockets, pockets, &Change::default(), awake, false);
+        }
+        let Transport {
+            smoke,
+            heat,
+            burnt,
+            accounts,
+            ..
+        } = &mut self.transport;
+        let slot = |node: Option<Node>| node.and_then(|node| self.network.air_of.slot(node));
+        let ways: Vec<(usize, Option<usize>, f64)> = (ways.into_iter())
+            .filter_map(|([from, to], room)| Some((slot(from)?, slot(to), room)))
+            .collect();
+        let mut goes = vec![0.0; smoke.len()];
+        for (from, _, room) in &ways {
+            goes[*from] += room / self.network.air[*from].volume;
+        }
+        let most = goes.iter().fold(0.0_f64, |most, share| most.max(*share));
+        let steps = (most / GOES).ceil().clamp(1.0, BLOWS);
+        for _ in 0..steps as usize {
+            let had = [smoke.clone(), heat.clone(), burnt.clone()];
+            for (from, to, room) in &ways {
+                let share = room / self.network.air[*from].volume / goes[*from].max(steps);
+                let takes = had.each_ref().map(|had| had[*from] * share);
+                for (amounts, takes) in [&mut *smoke, heat, burnt].into_iter().zip(takes) {
+                    amounts[*from] -= takes;
+                    if let Some(to) = to {
+                        amounts[*to] += takes;
+                    }
+                }
+                if to.is_none() {
+                    accounts.smoke.vented += takes[0];
+                    accounts.heat.vented += takes[1];
+                    accounts.burnt.vented += takes[2];
+                }
+            }
+        }
+        self.moved = true;
     }
 
     /// Whether nothing happens: a run would find nothing to do.

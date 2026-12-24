@@ -1,7 +1,7 @@
 //! What becomes of smoke and heat when the voxels around them change, where
 //! they may not go, and what the cells that sleep keep of them.
 
-use flow_smoke::{Shaft, AIR_CAPACITY, STEP};
+use flow_smoke::{Blow, Shaft, AIR_CAPACITY, STEP};
 use voxel_pockets::{Node, Voxels, AIR};
 use voxel_smoke_fixture::run::Coarse;
 use voxel_smoke_fixture::scene::{
@@ -466,4 +466,49 @@ fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
         held > 1.0 && (0.99..1.0).contains(&(grams / held)),
         "{grams} of {held}"
     );
+}
+
+/// Air that a blast drives from one room to the next takes the smoke along,
+/// and what it drives outside is counted as gone there.
+#[test]
+fn smoke_goes_where_something_drives_the_air() {
+    let inner = Span([1, 1, 1], [31, 31, 31]);
+    let mut coarse = sealed(inner);
+    coarse.fill(Span([15, 1, 1], [17, 31, 31]), 1);
+    coarse.fill(Span([15, 1, 9], [17, 15, 23]), AIR);
+    let held = |coarse: &Coarse| {
+        let readings = &coarse.readings;
+        [Span([1; 3], [15, 31, 31]), Span([17, 1, 1], [31; 3])]
+            .map(|room| grams(coarse, room))
+            .into_iter()
+            .chain([readings.smoke, readings.heat])
+            .collect::<Vec<f64>>()
+    };
+    let blow = |coarse: &mut Coarse, room: f64, ends: [Option<[usize; 3]>; 2]| {
+        let blows = [Blow {
+            from: ends[0],
+            to: ends[1],
+            room,
+        }];
+        coarse.smoke.blow(&coarse.pockets, &blows);
+        coarse.readings = coarse.smoke.readings();
+    };
+    // Into the way through, on into the next room, and nothing of it from
+    // where there was none.
+    let way = [[2, 2, 2], [10, 2, 10], [16, 2, 10], [26, 2, 10]];
+    for ends in way.windows(2) {
+        blow(&mut coarse, 1.0, [Some(ends[0]), Some(ends[1])]);
+        blow(&mut coarse, 1.0, [Some([26, 26, 26]), Some([26, 26, 10])]);
+    }
+    let [here, there, smoke, heat] = held(&coarse)[..] else {
+        unreachable!()
+    };
+    assert!(there > 0.05 && here < 0.15, "{here} {there}");
+    assert!((smoke - 0.2).abs() < 1e-12 && (heat - 6000.0).abs() < 1e-8);
+    // Backwards is the same way round.
+    blow(&mut coarse, -1.0e6, [None, Some([26, 2, 10])]);
+    let left = grams(&coarse, Span([24, 1, 8], [31, 8, 16]));
+    assert!(left < 1e-3 * there, "{left} of {there}");
+    let vented = coarse.readings.accounts.smoke.vented;
+    assert!((coarse.readings.smoke + vented - 0.2).abs() < 1e-12);
 }

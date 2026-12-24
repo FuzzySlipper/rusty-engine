@@ -34,6 +34,7 @@
 
 #![forbid(unsafe_code)]
 
+mod blast;
 mod character_bodies;
 mod contacts;
 mod dynamics;
@@ -59,6 +60,7 @@ mod voxel_sweep;
 mod water;
 mod wind;
 
+pub use blast::{DynamicsBlast, DynamicsGust};
 pub use character_bodies::{
     cast_character_capsule_against_bodies, character_capsule_overlap_bodies, CharacterBody,
 };

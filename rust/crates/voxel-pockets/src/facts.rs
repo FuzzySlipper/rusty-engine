@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::MAX_SIDE;
+use crate::{AIR, MAX_SIDE};
 
 /// A pocket or a part of one coarse cell: which it is follows from where the
 /// node is named. Its index holds until its cell is next edited.
@@ -205,6 +205,22 @@ impl Pockets {
     pub fn labels(&self, cell: u32) -> impl Iterator<Item = Label> + '_ {
         let cell = &self.cells[cell as usize];
         (0..self.side.pow(3)).map(|voxel| cell.label(voxel))
+    }
+
+    /// The material of each of a cell's fine voxels, in the same order.
+    pub fn materials_in(&self, cell: u32) -> impl Iterator<Item = u8> + '_ {
+        self.labels(cell).map(move |label| match label {
+            Label::Pocket(_) => AIR,
+            Label::Part(index) => self.parts(cell)[usize::from(index)].material,
+        })
+    }
+
+    /// The cells that were read again since `was`, an earlier copy of these.
+    pub fn read_since<'a>(&'a self, was: &'a Self) -> impl Iterator<Item = u32> + 'a {
+        let cells = self.cells.iter().zip(&was.cells).enumerate();
+        cells
+            .filter(|(_, (is, was))| !Arc::ptr_eq(is, was))
+            .map(|(cell, _)| cell as u32)
     }
 
     fn node_at(&self, voxel: [usize; 3], pocket: bool) -> Option<Node> {

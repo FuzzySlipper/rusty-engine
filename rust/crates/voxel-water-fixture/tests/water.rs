@@ -476,3 +476,25 @@ fn the_reservoir_drains_alike_wherever_the_building_stands() {
     let most = drained.iter().copied().fold(0.0, f64::max);
     assert!(least > 27.0 && most < least * 1.15, "{drained:.2?}");
 }
+
+/// What presses on a pool from one end more than from the other shoves it that
+/// way, and none of it is lost.
+#[test]
+fn a_shove_sends_a_pool_to_its_far_end() {
+    let scene = rock(
+        [48, 24, 16],
+        &[([1, 1, 1], [47, 24, 15])],
+        CellBox::new([1, 1, 1], [47, 9, 15]),
+    );
+    let mut run = Run::new(&scene);
+    run.advance(1.0);
+    let ends = |run: &mut Run| [3.0, 43.0].map(|x| surface(run, [x, 2.0, 7.0]));
+    let [near, far] = ends(&mut run);
+    assert!((near - far).abs() < 0.01, "{near} {far}");
+    let pushes: Vec<_> = (1..47).map(|x| ([x, 2, 7], [1500.0, 0.0, 0.0])).collect();
+    run.water.shove(&run.pockets, &pushes);
+    run.advance(1.7);
+    let [near, far] = ends(&mut run);
+    assert!(far - near > 0.2, "{near} {far}");
+    assert!(run.balance().abs() < 1.0e-6);
+}

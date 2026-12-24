@@ -87,6 +87,29 @@ impl Face {
         }
     }
 
+    /// [`Self::of`], with every side of a box and not its broadest alone.
+    pub(crate) fn whole(shape: &DynamicsShape) -> Self {
+        match *shape {
+            DynamicsShape::Cuboid {
+                half_extents: [x, y, z],
+            } => Face::Block {
+                areas: [4.0 * y * z, 4.0 * x * z, 4.0 * x * y],
+            },
+            _ => Self::of(shape),
+        }
+    }
+
+    /// The area it shows along a way in the world, a metre long.
+    pub(crate) fn shown(self, rotation: Rotation, way: Vector) -> f64 {
+        let way = rotation.inverse() * way;
+        match self {
+            Face::Plate { normal, area } => area * way.dot(normal).abs(),
+            Face::Cylinder { axis, area } => area * (way - axis * way.dot(axis)).length(),
+            Face::Ball { area } => area,
+            Face::Block { areas } => way.abs().dot(Vector::from_array(areas)),
+        }
+    }
+
     /// The force of air moving at `air` relative to the body, turned by
     /// `rotation` into the world.
     pub(crate) fn force(self, rotation: Rotation, air: Vector, drag: f64) -> Vector {

@@ -20,7 +20,7 @@ mod step;
 #[cfg(test)]
 mod tests;
 
-use cells::{beside, Chunks, Spot};
+use cells::{beside, Chunks, Spot, UP};
 pub use cells::{cell_of, chunk_of, index_of, Cell, CELLS, SIDE};
 pub use matter::{Air, Matter, Remains, AMBIENT};
 
@@ -246,6 +246,8 @@ enum Put {
     Flame(f32),
     Water(f32),
     Cover(u8, f32),
+    /// Metres a second.
+    Gust(f32),
 }
 
 impl Fire {
@@ -297,6 +299,16 @@ impl Fire {
     /// Wets the solid cells of a box and puts out the flames in it.
     pub fn wet(&mut self, min: Cell, max: Cell, water: f32) {
         self.put(boxed(min, max), Put::Water(water));
+    }
+
+    /// Lets a gust over solid cells, each as fast as that is there: it takes
+    /// their flames away, puts out what burns low and lays what burns high.
+    pub fn gust(&mut self, gusts: impl IntoIterator<Item = (Cell, f32)>) {
+        for (cell, speed) in gusts {
+            for cell in [cell, beside(cell, UP)] {
+                self.waits.push((cell, Put::Gust(speed)));
+            }
+        }
     }
 
     /// Lays a cover on solid cells of a box with air over them; more of the

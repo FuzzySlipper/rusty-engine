@@ -95,16 +95,17 @@ pub use physics::{
 };
 pub use rigid_body::{RigidBody, RigidBodyInertiaPolicy};
 pub use svc_collision::{
-    DynamicsAction, DynamicsAnchorObservation, DynamicsBodyId, DynamicsBodyInput,
+    DynamicsAction, DynamicsAnchorObservation, DynamicsBlast, DynamicsBodyId, DynamicsBodyInput,
     DynamicsBodyOutput, DynamicsCompound, DynamicsContact, DynamicsConvex,
-    DynamicsEnvironmentReceipt, DynamicsError, DynamicsFluid, DynamicsHull, DynamicsHullCell,
-    DynamicsHullDrag, DynamicsJoint, DynamicsJointError, DynamicsJointFrame, DynamicsJointLimit,
-    DynamicsJointMotor, DynamicsMassProperties, DynamicsPart, DynamicsPerceived, DynamicsPlacement,
-    DynamicsRayFilter, DynamicsRayHit, DynamicsRopeSolverConfig, DynamicsShape, DynamicsSleep,
-    DynamicsSolver, DynamicsStepReceipt, DynamicsTether, DynamicsTetherEndpoint,
-    DynamicsTetherError, DynamicsTetherReadout, DynamicsVoxelBodyInput, DynamicsVoxelHit,
-    DynamicsWaterPlane, DynamicsWaterReadout, DynamicsWave, DynamicsWaves, DynamicsWind,
-    RagdollBone, RagdollDrive, RagdollLink, RagdollMaterial, RagdollShape, RagdollSpawn,
+    DynamicsEnvironmentReceipt, DynamicsError, DynamicsFluid, DynamicsGust, DynamicsHull,
+    DynamicsHullCell, DynamicsHullDrag, DynamicsJoint, DynamicsJointError, DynamicsJointFrame,
+    DynamicsJointLimit, DynamicsJointMotor, DynamicsMassProperties, DynamicsPart,
+    DynamicsPerceived, DynamicsPlacement, DynamicsRayFilter, DynamicsRayHit,
+    DynamicsRopeSolverConfig, DynamicsShape, DynamicsSleep, DynamicsSolver, DynamicsStepReceipt,
+    DynamicsTether, DynamicsTetherEndpoint, DynamicsTetherError, DynamicsTetherReadout,
+    DynamicsVoxelBodyInput, DynamicsVoxelHit, DynamicsWaterPlane, DynamicsWaterReadout,
+    DynamicsWave, DynamicsWaves, DynamicsWind, RagdollBone, RagdollDrive, RagdollLink,
+    RagdollMaterial, RagdollShape, RagdollSpawn,
 };
 pub use svc_collision::{
     DynamicsSoftBodyBodyAttachment, DynamicsSoftBodyCellModel, DynamicsSoftBodyError,

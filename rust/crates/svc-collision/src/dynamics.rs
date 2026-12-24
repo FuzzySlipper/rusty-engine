@@ -244,7 +244,7 @@ pub struct DynamicsSolver {
     tether_readouts: Vec<DynamicsTetherReadout>,
     /// Every body's shape, for the water to measure. A voxel body is in
     /// `voxels` instead.
-    shapes: BTreeMap<DynamicsBodyId, DynamicsShape>,
+    pub(crate) shapes: BTreeMap<DynamicsBodyId, DynamicsShape>,
     pub(crate) voxels: BTreeMap<DynamicsBodyId, SolverVoxelBody>,
     /// How those move, for the solver's contacts between them.
     motions: Arc<RwLock<VoxelMotions>>,

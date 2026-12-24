@@ -13,6 +13,8 @@ use crate::{
 
 /// The head over a room's ceiling that a feed still gives against, m.
 const FEED_HEAD: f32 = 10.0;
+/// Kilograms in a cubic metre of water.
+const WEIGHS: f32 = 1000.0;
 
 /// Water that keeps coming into a box of voxels, or going out of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,6 +183,37 @@ impl Water {
         }
         for (node, share) in nodes {
             self.add(node, volume * share);
+        }
+    }
+
+    /// Pushes the water by some voxels of air, each N·s on a cubic metre: what
+    /// presses on it from one side more than from the other, as a blast does.
+    pub fn shove(&mut self, pockets: &Pockets, pushes: &[([usize; 3], [f32; 3])]) {
+        let mut nodes: BTreeMap<NodeId, ([f32; 3], f32)> = BTreeMap::new();
+        for (voxel, push) in pushes {
+            let Some(pocket) = pockets.pocket_at(*voxel) else {
+                continue;
+            };
+            let node = self.space.id(pocket);
+            let state = &self.nodes[node as usize];
+            if state.volume > 0.0 && !state.held {
+                let (sum, count) = nodes.entry(node).or_default();
+                *count += 1.0;
+                for (sum, push) in sum.iter_mut().zip(push) {
+                    *sum += push;
+                }
+            }
+        }
+        for (node, (push, count)) in nodes {
+            self.wake(node);
+            for &id in self.space.links_of(node) {
+                let link = self.space.link(id);
+                // Each of its two ends has half of what is between them.
+                if link.axis != 1 {
+                    let speed = push[usize::from(link.axis)] / count / WEIGHS * 0.5;
+                    self.links[id as usize].speed += speed;
+                }
+            }
         }
     }
 
