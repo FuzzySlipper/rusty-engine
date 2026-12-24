@@ -971,17 +971,21 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         commands: number;
         /**
          * From the last read-back pass: copies tested, drawn for the camera (a
-         * crossfading copy twice), drawn for the shadows, thinned away,
-         * outside the frustum and inside it but hidden behind the view's
-         * opaque depth, and the camera's draws at levels 1 to 3.
+         * crossfading copy twice), thinned away, outside the frustum and inside
+         * it but hidden behind the view's opaque depth, and the camera's draws
+         * at levels 1 to 3.
          */
         tested: number;
         drawn: number;
-        shadow: number;
         thinned: number;
         outside: number;
         occluded: number;
         levels: [number, number, number];
+        /**
+         * The copies in the shadow maps that last drew any, and in each light's.
+         */
+        shadow: number;
+        shadowMaps: Array<ProductHostShadowMapCopies>;
         /**
          * Copies left undrawn because they would pass the device's storage
          * binding limit.
@@ -1003,6 +1007,17 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          * GPU row bytes those parts upload.
          */
         rowBytes: number;
+    };
+    /**
+     * The scatter copies in a light's shadow maps: a sun's cascades and squares
+     * one by one (`cascade`), with the camera's place; another light's together,
+     * with its own.
+     */
+    export type ProductHostShadowMapCopies = {
+        cascade?: number;
+        at: [number, number, number];
+        maps: number;
+        copies: number;
     };
     /**
      * One kind of drawing that read shadow layers in the last frame, and so
