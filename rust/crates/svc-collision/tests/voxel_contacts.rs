@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use parry3d_f64::math::{IVector, Pose, Vector};
 use parry3d_f64::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
-use parry3d_f64::shape::{Compound, SharedShape, TriMesh, TriMeshFlags, Voxels};
+use parry3d_f64::shape::{Compound, Shape, SharedShape, TriMesh, TriMeshFlags, Voxels};
 
 const CELL: f64 = 0.0625;
 /// How many columns of cells a pillar is each way, and how high its cut goes
@@ -229,4 +229,39 @@ fn a_plate_on_a_leaning_mesh_of_boxes_touches_it_in_few_manifolds() {
     let deepest = levels.iter().copied().fold(0.0, f64::min);
     assert!(deepest > -1.1 * DEPTH, "{deepest} is deeper than the plate");
     assert!(manifolds.len() < 20, "{} manifolds", manifolds.len());
+}
+
+/// A block in the empty corner of three cells rests on the middle one, as far
+/// over it as it reaches. A tenth of a cell is a hold though its other sides
+/// are over nothing; a hundredth is the edge it stands beside (#12306).
+#[test]
+fn a_block_over_an_inside_corner_is_held_by_what_it_is_over() {
+    const DEPTH: f64 = 0.2;
+    let cells = [[0, 0, 0], [1, 0, 0], [0, 0, 1]].map(IVector::from_array);
+    let corner = Voxels::new(Vector::splat(1.0), &cells);
+    let middle = Pose::from_translation(Vector::splat(0.5));
+    let block = Compound::new(vec![(middle, SharedShape::cuboid(0.5, 0.5, 0.5))]);
+    let cell = Voxels::new(Vector::splat(1.0), &[IVector::ZERO]);
+
+    let holds = |over: f64, block: &dyn Shape| {
+        let place = Vector::new(1.0 - over, 1.0 - DEPTH, 1.0 - over);
+        let mut manifolds: Vec<ContactManifold<(), ()>> = Vec::new();
+        DefaultQueryDispatcher
+            .contact_manifolds(
+                &Pose::from_translation(place),
+                &corner,
+                block,
+                2.0e-3,
+                &mut manifolds,
+                &mut None,
+            )
+            .expect("voxels and a block");
+        let up = manifolds.iter().filter(|held| held.local_n1.y > 0.999);
+        up.flat_map(|held| &held.points)
+            .any(|point| (point.dist + DEPTH).abs() < 1.0e-9)
+    };
+    for block in [&block as &dyn Shape, &cell] {
+        assert!(holds(0.1, block), "over a tenth of the cell");
+        assert!(!holds(0.01, block), "beside its edge");
+    }
 }

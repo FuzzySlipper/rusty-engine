@@ -541,8 +541,10 @@ fn voxels_at<'a>(
 ///
 /// The box a voxel is tested as reaches on past its neighbors, and so over what is empty beyond
 /// their corners. What sits in there touches the voxel along an edge at most, yet it is as deep in
-/// the box as it is long. The two faces meet around `middle`: going there from the point by as much
-/// as they overlap, there is a voxel under a contact, and none under such a corner.
+/// the box as it is long. The two faces meet around `middle`, so going there from the point leads
+/// off the voxels at once under such a corner. Under a contact there is a voxel a little way on,
+/// though it may end further along; or, for a point just past the voxel's edge, as far on as the
+/// two overlap.
 pub(super) fn meets_voxels(
     voxels: &Voxels,
     point: Vector,
@@ -554,21 +556,27 @@ pub(super) fn meets_voxels(
     if step < NO_OVERLAP {
         return true;
     }
-    let inside = Vector::splat(step);
-    let probe = point + (middle - point).clamp(-inside, inside) - normal * (step * 0.5);
-    let around = inside * 0.25;
-    let mins = voxels.voxel_at_point(probe - around);
-    let maxs = voxels.voxel_at_point(probe + around);
-    (mins.z..=maxs.z).any(|z| {
-        (mins.y..=maxs.y).any(|y| {
-            (mins.x..=maxs.x).any(|x| {
-                voxels
-                    .voxel_state(IVector::new(x, y, z))
-                    .is_some_and(|state| !state.is_empty())
+    [1.0, WIDTH].into_iter().any(|share| {
+        let inside = Vector::splat(step * share);
+        let probe = point + (middle - point).clamp(-inside, inside) - normal * (step * 0.5);
+        let around = inside * 0.25;
+        let mins = voxels.voxel_at_point(probe - around);
+        let maxs = voxels.voxel_at_point(probe + around);
+        (mins.z..=maxs.z).any(|z| {
+            (mins.y..=maxs.y).any(|y| {
+                (mins.x..=maxs.x).any(|x| {
+                    voxels
+                        .voxel_state(IVector::new(x, y, z))
+                        .is_some_and(|state| !state.is_empty())
+                })
             })
         })
     })
 }
+
+/// How wide an overlap with a voxel is at least, as a share of its depth, to be a contact and not
+/// the edge of an empty corner.
+const WIDTH: Real = 0.25;
 
 /// An overlap this small is no overlap.
 const NO_OVERLAP: Real = 1.0e-6;
