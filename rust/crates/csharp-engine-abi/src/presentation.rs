@@ -228,8 +228,18 @@ pub struct NativePresentationStructuredBillboardDescriptor {
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativePresentationParticleVisual {
+    /// A flat picture, the sprite.
     Billboard = 0,
     Cube = 1,
+    /// Billboards of the Engine's own pictures, white, which need no sprite.
+    /// Each particle shows one of four. A puff of smoke or dust.
+    Puff = 2,
+    /// A round soft light: an ember, a spark, a drop.
+    Glow = 3,
+    /// Burning gas thrown out, as at a muzzle.
+    Flash = 4,
+    /// A leaf.
+    Leaf = 5,
 }
 
 /// What a billboard particle's size curve measures: a fixed screen size
@@ -366,6 +376,9 @@ pub struct NativePresentationParticleMotion {
     pub size_spread: f32,
     /// How much darker than its colour curve a particle may be, 0 to 1.
     pub shade_spread: f32,
+    /// Each particle shows one frame of its sprite, drawn by itself, instead
+    /// of playing them.
+    pub any_frame: bool,
 }
 
 /// A full replacement descriptor for a retained particle emitter. Curves use

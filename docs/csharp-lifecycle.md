@@ -289,6 +289,25 @@ engine.Presentation.EmitParticles(new PresentationParticleDescriptor
 });
 ```
 
+`ParticleEffects` has the common ones ready, as descriptors to emit as they are
+or to vary with `with`:
+
+```csharp
+engine.Presentation.EmitParticles(ParticleEffects.Impact(hit, normal, ++seed));
+engine.Presentation.EmitParticles(ParticleEffects.Chips(hit, normal, ++seed));
+trail = engine.Presentation.CreateEmitter(
+    ParticleEffects.Trail(onTheWheel, seed: 7) with { LogicalId = TrailId });
+```
+
+| Once | Goes on |
+| --- | --- |
+| `Footfall`, `Impact` (dust), `Chips` | `Trail`, dust behind a wheel or a gallop |
+| `Sparks`, `MuzzleFlash`, `MuzzleSparks` | `Embers` |
+| `Splash` | `Leaves`, `Motes` |
+
+They are lit where the scene lights such things, ride the wind, and bounce, lie or
+burst on what is there.
+
 The zero-initialized descriptor anchors in the world at the origin and draws
 billboards, but it is incomplete: lifetime and capacity are zero, and curves
 are empty. Every value must be finite: a NaN or infinity anywhere in the
@@ -333,7 +352,11 @@ large ones overlapping under many lamps cost several milliseconds. `false`
 (the default) draws the colours as they are, for flames and sparks, and costs
 nothing more.
 
-For billboard smoke, use an admitted `Graphics.OpenResource` image handle as
+`Visual` may be one of the Engine's own pictures, with no `Sprite` to open:
+`Puff` (dust, smoke), `Glow` (a soft round light, a drop, a mote), `Flash`
+(burning gas) and `Leaf`. Each particle takes one of four of its kind.
+
+For a picture of the product's, use an admitted `Graphics.OpenResource` image handle as
 `Sprite`; a `SpriteFrameCount` of 0 or 1 draws one frame. More frames play at
 a positive `FlipbookFramesPerSecond`; cubes ignore it. `HasCollision` enables the
 explicit collision material and spawn-relative plane/AABB volumes; set

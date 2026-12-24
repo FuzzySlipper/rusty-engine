@@ -51,8 +51,24 @@ pub struct ParticleSpriteRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ParticleVisual {
-    Billboard { sprite: ParticleSpriteRef },
+    Billboard {
+        sprite: ParticleSpriteRef,
+    },
     Cube,
+    /// A billboard of one of the Engine's own pictures.
+    Shape {
+        shape: ParticleShape,
+    },
+}
+
+/// A picture the Engine has for particles, in four variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ParticleShape {
+    Puff,
+    Glow,
+    Flash,
+    Leaf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +141,9 @@ pub struct ParticleMotion {
     /// How much smaller, or darker, than told one may be, from 0 to 1.
     pub size_spread: f32,
     pub shade_spread: f32,
+    /// Each shows one frame of its sprite, drawn by itself, instead of
+    /// playing them.
+    pub any_frame: bool,
 }
 
 impl ParticleMotion {
@@ -790,7 +809,9 @@ impl ParticleProjector {
                 RenderAssetKind::SpriteAtlas
             };
             verify_asset(assets, &sprite.asset, kind).map_err(asset_diagnostic)?;
-            flipbook = sprite.frame_count <= 1 || descriptor.flipbook_frames_per_second > 0.0;
+            flipbook = sprite.frame_count <= 1
+                || descriptor.motion.any_frame
+                || descriptor.flipbook_frames_per_second > 0.0;
         }
         let perceived = [
             (

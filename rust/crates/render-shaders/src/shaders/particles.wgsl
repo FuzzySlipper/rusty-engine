@@ -60,6 +60,7 @@ const TURNED: u32 = 128u;
 const BALL: u32 = 256u;
 const BACKDROP: u32 = 512u;
 const MEETS_WORLD: u32 = 1024u;
+const ANY_FRAME: u32 = 2048u;
 
 // --- Steps -------------------------------------------------------------------
 
@@ -813,7 +814,8 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = (tables[list.counts.z + bucket * BUCKET] + id.x - bucket_firsts[bucket]) * INSTANCE;
     let previous = select(particle.previous, particle.position, list.sizes.y > 0.5);
     let frames = max(looks.z, 1.0);
-    let frame = floor(particle.age * looks.y) % frames;
+    let played = floor(particle.age * looks.y) % frames;
+    let frame = select(played, floor(own(particle.seed, 8u) * frames), (flags & ANY_FRAME) != 0u);
     let additive = select(0.0, 1.0, (flags & ADDITIVE) != 0u);
     // The way across and up a flat one, half its size long.
     var across = normalize(vec3<f32>(list.view_proj[0].x, list.view_proj[1].x, list.view_proj[2].x));

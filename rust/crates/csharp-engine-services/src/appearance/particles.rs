@@ -3,7 +3,7 @@ use render_presentation::{
     ParticleAnchor, ParticleBlendMode, ParticleCollisionDescriptor, ParticleCollisionLimitBehavior,
     ParticleCollisionVolume, ParticleEmissionAdmissionOutcome, ParticleEmitterDescriptor,
     ParticleEmitterPatch, ParticleFacing, ParticleMotion, ParticleProjectionDiagnosticCode,
-    ParticleSizeMode, ParticleSpriteRef, ParticleVisual,
+    ParticleShape, ParticleSizeMode, ParticleSpriteRef, ParticleVisual,
 };
 
 impl RuntimeAppearanceBridge {
@@ -211,6 +211,7 @@ impl RuntimeAppearanceBridge {
         &self,
         request: &NativePresentationParticleDescriptor,
     ) -> Result<ParticleEmitterDescriptor, CsharpEngineServicesError> {
+        let shape = |shape| ParticleVisual::Shape { shape };
         let visual = match request.visual {
             NativePresentationParticleVisual::Billboard => ParticleVisual::Billboard {
                 sprite: ParticleSpriteRef {
@@ -220,6 +221,10 @@ impl RuntimeAppearanceBridge {
                 },
             },
             NativePresentationParticleVisual::Cube => ParticleVisual::Cube,
+            NativePresentationParticleVisual::Puff => shape(ParticleShape::Puff),
+            NativePresentationParticleVisual::Glow => shape(ParticleShape::Glow),
+            NativePresentationParticleVisual::Flash => shape(ParticleShape::Flash),
+            NativePresentationParticleVisual::Leaf => shape(ParticleShape::Leaf),
         };
         let size_curve = unsafe {
             borrowed_slice(
@@ -392,6 +397,7 @@ fn particle_motion(motion: &NativePresentationParticleMotion) -> ParticleMotion 
         turned: motion.turned,
         size_spread: motion.size_spread,
         shade_spread: motion.shade_spread,
+        any_frame: motion.any_frame,
     }
 }
 

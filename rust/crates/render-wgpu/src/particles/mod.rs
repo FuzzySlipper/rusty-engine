@@ -34,6 +34,7 @@ mod card;
 mod carry;
 mod ranges;
 mod rows;
+mod shapes;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -44,6 +45,8 @@ use render_presentation::{ParticleAnchor, ParticleEmitterDescriptor, ParticlePro
 
 pub(crate) use card::{Air, Bucket, Card, ListView, SeenView, Surface, DRAW_BYTES, ROW_BYTES};
 pub use carry::LivingParticles;
+pub(crate) use shapes::{picture as shape_picture, sprite as shape_sprite};
+
 use ranges::Ranges;
 use rows::{longest, same_row, Place, Rows};
 

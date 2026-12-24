@@ -75,6 +75,19 @@ internal static class ParticleEmissionChecks
                 new(PresentationParticleCollisionVolumeKind.Aabb, default, 0, new Vector3(-3), new Vector3(3)),
             },
         }).Outcome == PresentationParticleEmissionOutcome.Admitted, "colliding cube debris was not admitted");
+        foreach (PresentationParticleDescriptor effect in (PresentationParticleDescriptor[])
+        [
+            ParticleEffects.Footfall(default, 1), ParticleEffects.Impact(default, Vector3.UnitY, 2), ParticleEffects.Chips(default, Vector3.UnitY, 3),
+            ParticleEffects.Sparks(default, Vector3.UnitY, 4), ParticleEffects.Splash(default, 5),
+            ParticleEffects.MuzzleFlash(default, Vector3.UnitX, 6), ParticleEffects.MuzzleSparks(default, Vector3.UnitX, 7),
+        ])
+            Require(engine.Presentation.EmitParticles(effect).Outcome == PresentationParticleEmissionOutcome.Admitted, $"{effect.SignalId} was not admitted");
+        ulong logicalId = 7_000;
+        foreach (PresentationParticleDescriptor effect in (PresentationParticleDescriptor[])
+        [
+            ParticleEffects.Trail(default, 8), ParticleEffects.Leaves(default, Vector3.One, 9), ParticleEffects.Embers(default, 10), ParticleEffects.Motes(default, Vector3.One, 11),
+        ])
+            engine.Presentation.CreateEmitter(effect with { LogicalId = ++logicalId }).Dispose();
         Console.WriteLine("PARTICLE_EMISSION_CHECKS_PASSED");
     }
 

@@ -25,6 +25,7 @@ const TURNED: u32 = 128;
 const BALL: u32 = 256;
 const BACKDROP: u32 = 512;
 const MEETS_WORLD: u32 = 1024;
+const ANY_FRAME: u32 = 2048;
 
 type Vector = [f32; 4];
 
@@ -127,6 +128,10 @@ fn encoded(descriptor: &ParticleEmitterDescriptor, place: &Place) -> Vec<Vector>
         | flag(motion.facing == ParticleFacing::Velocity, FACES_VELOCITY)
         | flag(motion.facing == ParticleFacing::World, FACES_WORLD)
         | flag(motion.turned, TURNED)
+        | flag(
+            motion.any_frame || matches!(descriptor.visual, ParticleVisual::Shape { .. }),
+            ANY_FRAME,
+        )
         | flag(motion.spawn_ball, BALL)
         | flag(descriptor.backdrop, BACKDROP)
         | flag(
@@ -136,6 +141,7 @@ fn encoded(descriptor: &ParticleEmitterDescriptor, place: &Place) -> Vec<Vector>
     let frames = match &descriptor.visual {
         ParticleVisual::Billboard { sprite } => f32::from(sprite.frame_count.max(1)),
         ParticleVisual::Cube => 1.0,
+        ParticleVisual::Shape { .. } => f32::from(super::shapes::FRAMES),
     };
     let sizes = descriptor.size_curve.len() as u32;
     let colors = descriptor.color_curve.len() as u32;

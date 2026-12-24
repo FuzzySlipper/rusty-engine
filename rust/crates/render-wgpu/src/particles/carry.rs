@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use glam::Vec3;
-use render_presentation::{ParticleEmitterDescriptor, ParticleSpriteRef, ParticleVisual};
+use render_presentation::{ParticleEmitterDescriptor, ParticleVisual};
 use serde::{Deserialize, Serialize};
 
 use super::card::PARTICLE_BYTES;
@@ -176,7 +176,7 @@ impl Particles {
     pub fn adopt(
         &mut self,
         living: LivingParticles,
-        texture: &mut dyn FnMut(&ParticleSpriteRef) -> Option<u32>,
+        texture: &mut dyn FnMut(&ParticleVisual) -> Option<u32>,
     ) {
         let limit = if self.software {
             SOFTWARE_BLOCKS
@@ -206,7 +206,7 @@ impl Particles {
             for look in old.looks {
                 let slot = match &look.descriptor.visual {
                     ParticleVisual::Cube => Some(None),
-                    ParticleVisual::Billboard { sprite } => texture(sprite).map(Some),
+                    visual => texture(visual).map(Some),
                 };
                 let Some(texture) = slot else {
                     rows.push(None);

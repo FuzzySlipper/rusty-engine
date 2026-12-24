@@ -37,7 +37,7 @@ use render_model::{
     SpriteMaterialDescriptor, SpriteSizeMode, SpriteViewportFit, SpriteViewportPlacement,
 };
 use render_presentation::{
-    ParticleBlendMode, ParticleEmitterDescriptor, ParticleSpriteRef, ParticleVisual,
+    ParticleBlendMode, ParticleEmitterDescriptor, ParticleVisual,
     PresentationFrameDiff, PresentationOp,
 };
 
@@ -222,14 +222,16 @@ impl ParticleLook {
                 meets_world: (descriptor.collision.as_ref())
                     .is_some_and(|collision| collision.world),
             }),
-            ParticleVisual::Billboard { .. } => Some(Self::Billboard {
-                path: BillboardPath {
-                    soft: descriptor.softness_metres > 0.0,
-                    lit,
-                },
-                additive: descriptor.blend == ParticleBlendMode::Additive,
-                texture: texture?,
-            }),
+            ParticleVisual::Billboard { .. } | ParticleVisual::Shape { .. } => {
+                Some(Self::Billboard {
+                    path: BillboardPath {
+                        soft: descriptor.softness_metres > 0.0,
+                        lit,
+                    },
+                    additive: descriptor.blend == ParticleBlendMode::Additive,
+                    texture: texture?,
+                })
+            }
         }
     }
 
@@ -2500,10 +2502,8 @@ impl Renderer {
                         render_presentation::ParticleProjectionOp::Destroy { .. } => None,
                     };
                     let loaded = match visual {
-                        Some(ParticleVisual::Billboard { sprite }) => {
-                            self.particle_texture(sprite, resources).map(Some)
-                        }
-                        _ => Ok(None),
+                        None | Some(ParticleVisual::Cube) => Ok(None),
+                        Some(visual) => self.particle_texture(visual, resources).map(Some),
                     };
                     let result = loaded.and_then(|texture| {
                         let applied = self
@@ -2624,8 +2624,8 @@ impl Renderer {
             return;
         }
         let mut particles = std::mem::take(&mut self.particles);
-        particles.adopt(living, &mut |sprite| {
-            self.particle_texture(sprite, resources).ok()
+        particles.adopt(living, &mut |visual| {
+            self.particle_texture(visual, resources).ok()
         });
         self.particles = particles;
         self.drop_released_particle_textures();
@@ -2667,33 +2667,43 @@ impl Renderer {
         self.effects.batches.len()
     }
 
-    /// Load a particle sprite once per identity, from the admitted
-    /// texture resource or the retained texture of the same id, and return
-    /// its slot.
+    /// Load a billboard particle's picture once per identity, a sprite's from
+    /// the admitted texture resource or the retained texture of the same id,
+    /// and return its slot.
     fn particle_texture(
         &mut self,
-        sprite: &ParticleSpriteRef,
+        visual: &ParticleVisual,
         resources: &dyn ResourceSource,
     ) -> Result<u32, String> {
+        let (sprite, shape) = match visual {
+            ParticleVisual::Billboard { sprite } => (sprite.clone(), None),
+            ParticleVisual::Shape { shape } => {
+                (crate::particles::shape_sprite(*shape), Some(*shape))
+            }
+            ParticleVisual::Cube => return Err("a cube has no picture".to_owned()),
+        };
         if let Some(slot) = self.effects.particle_texture_ids.get(&sprite.identity) {
             return Ok(*slot);
         }
-        let identity = format!(
-            "texture-resource/{}",
-            sprite
-                .identity
-                .strip_prefix("sha256:")
-                .unwrap_or(&sprite.identity)
-        );
-        let view = match resources.bytes(&identity) {
-            Some(bytes) => {
-                let image = resources::decode_png(&bytes)?;
-                self.upload_rgba("render-wgpu particle sprite", &image)?
+        let admitted = || {
+            resources.bytes(&format!(
+                "texture-resource/{}",
+                sprite
+                    .identity
+                    .strip_prefix("sha256:")
+                    .unwrap_or(&sprite.identity)
+            ))
+        };
+        let image = match shape {
+            Some(shape) => Some(crate::particles::shape_picture(shape)),
+            None => (admitted().map(|bytes| resources::decode_png(&bytes))).transpose()?,
+        };
+        let view = match (image, self.tables.textures.get(&sprite.asset)) {
+            (Some(image), _) => self.upload_rgba("render-wgpu particle sprite", &image)?,
+            (None, Some(texture)) => texture.view.clone(),
+            (None, None) => {
+                return Err(format!("particle sprite {} is unavailable", sprite.asset));
             }
-            None => match self.tables.textures.get(&sprite.asset) {
-                Some(texture) => texture.view.clone(),
-                None => return Err(format!("particle sprite {} is unavailable", sprite.asset)),
-            },
         };
         let bind_group = self
             .gpu
