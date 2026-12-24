@@ -759,6 +759,41 @@ pub struct NativeFogRegionRequest {
     pub settle_seconds: f32,
 }
 
+/// What one cell of a fog region rests at: its flow along the world's axes,
+/// metres per second, and its density in the region's `density`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFogCell {
+    pub flow: NativeVec3,
+    pub density: f32,
+}
+
+/// Gives every cell of fog region `id` a rest state of its own, in place of
+/// the region's `current` and a density of 1: a product's own smoke or mist.
+/// The cells are the region's (`FogRegionRequest.Cells` counts them), x
+/// fastest, then y, then z, along its sides. Setting it again, a few times a
+/// second, goes over from the last over `ease_seconds`. The region's current
+/// still drifts its noise. Stirrers and settling act on top.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFogFieldRequest {
+    pub id: u32,
+    pub cells_x: u32,
+    pub cells_y: u32,
+    pub cells_z: u32,
+    pub ease_seconds: f32,
+    pub cells: *const NativeFogCell,
+    pub cells_len: usize,
+}
+
+/// Removes the field of fog region `id`, whose mist settles back to an even
+/// one; removing one not set does nothing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFogFieldRemoval {
+    pub id: u32,
+}
+
 /// Removes fog region `id`; removing one not placed does nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

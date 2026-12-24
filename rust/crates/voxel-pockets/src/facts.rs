@@ -192,6 +192,16 @@ impl Pockets {
         self.node_at(voxel, false)
     }
 
+    /// Which of a cell's pockets each of its fine voxels is in, x fastest,
+    /// then y, then z; none in solid.
+    pub fn pockets_in(&self, cell: u32) -> impl Iterator<Item = Option<usize>> + '_ {
+        let cell = &self.cells[cell as usize];
+        (0..self.side.pow(3)).map(|voxel| match cell.label(voxel) {
+            Label::Pocket(index) => Some(usize::from(index)),
+            Label::Part(_) => None,
+        })
+    }
+
     fn node_at(&self, voxel: [usize; 3], pocket: bool) -> Option<Node> {
         let cell = self.cell_at(voxel.map(|along| along / self.side));
         let [x, y, z] = voxel.map(|along| along % self.side);

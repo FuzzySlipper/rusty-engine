@@ -313,3 +313,49 @@ fn a_shaft_draws_warm_air_up_and_one_that_is_shut_draws_none() {
         balanced(&coarse, "by the shafts");
     }
 }
+
+/// Grams on a drawing's grid whose cells are `per` voxels a side, and the
+/// lowest and highest of them that hold any.
+fn drawn(coarse: &Coarse, per: usize) -> (f64, [usize; 3], [usize; 3]) {
+    let drawn = coarse.readings.drawn(&coarse.pockets, per).expect("smoke");
+    let volume = (per as f64 * VOXEL).powi(3);
+    let (mut grams, mut low, mut high) = (0.0, drawn.cells, [0; 3]);
+    for (index, value) in drawn.values.iter().enumerate() {
+        if value[3] > 0.0 {
+            grams += f64::from(value[3]) * volume;
+            let [nx, ny, _] = drawn.cells;
+            let at = [index % nx, index / nx % ny, index / (nx * ny)];
+            low = [0, 1, 2].map(|axis| low[axis].min(at[axis]));
+            high = [0, 1, 2].map(|axis| high[axis].max(at[axis]));
+        }
+    }
+    (grams, low, high)
+}
+
+#[test]
+fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
+    // Shut in, over the sides of two cells, on a grid that does not fit it.
+    let coarse = sealed(Span([5, 9, 9], [13, 15, 15]));
+    let (grams, low, high) = drawn(&coarse, 3);
+    assert!((grams - 0.2).abs() < 1e-6, "{grams}");
+    assert_eq!((low, high), ([1, 3, 3], [4, 4, 4]));
+    // Along the way from one cell to the next it thins evenly.
+    let fine = coarse.readings.drawn(&coarse.pockets, 1).expect("smoke");
+    let row: Vec<_> = (5..13)
+        .map(|x| fine.values[x + 32 * (12 + 32 * 12)][3])
+        .collect();
+    assert!(row.windows(2).all(|pair| pair[0] >= pair[1]), "{row:?}");
+    // A burning building: nearly all of it, what hardly shows left out.
+    let mut coarse = Coarse::new(Scene::still(Variant::default()), 8);
+    assert!(coarse.readings.drawn(&coarse.pockets, 2).is_none());
+    coarse.act(FIRE);
+    for _ in 0..60 {
+        coarse.step(1.0);
+    }
+    let (grams, ..) = drawn(&coarse, 2);
+    let held = coarse.readings.smoke;
+    assert!(
+        held > 1.0 && (grams / held - 1.0).abs() < 2e-3,
+        "{grams} of {held}"
+    );
+}

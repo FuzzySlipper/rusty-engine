@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod smoke;
+mod smoke_show;
 mod space;
 mod worker;
 pub(crate) use smoke::smoke_api;
@@ -56,6 +57,8 @@ struct Place {
     seen: BTreeMap<ChunkCoord, Weak<VoxelChunk>>,
     /// Whether the product has put any smoke or heat in it.
     smokes: bool,
+    /// The fog region its smoke shows in.
+    shown: Option<smoke_show::Shown>,
 }
 
 impl Place {
@@ -143,6 +146,8 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     /// Simulated seconds this call admitted.
     admitted: f64,
     borrowed: BorrowedResult,
+    /// Fog regions in the picture whose places went or are hidden.
+    gone: Vec<u32>,
 }
 
 impl RuntimeVoxelPlaceBridge {
@@ -154,6 +159,7 @@ impl RuntimeVoxelPlaceBridge {
             worker: None,
             admitted: 0.0,
             borrowed: BorrowedResult::default(),
+            gone: Vec::new(),
         }
     }
 
@@ -281,13 +287,17 @@ impl RuntimeVoxelPlaceBridge {
                 publication: None,
                 seen: BTreeMap::new(),
                 smokes: false,
+                shown: None,
             },
         );
         Ok(NativeVoxelPlaceHandle { value })
     }
 
     fn destroy(&mut self, handle: NativeVoxelPlaceHandle) -> Result<(), CsharpEngineServicesError> {
-        self.places.remove(&handle.value);
+        if let Some(place) = self.places.remove(&handle.value) {
+            self.gone
+                .extend(place.shown.and_then(|shown| shown.taken()));
+        }
         if let Some(worker) = &self.worker {
             worker.retire(handle.value);
         }

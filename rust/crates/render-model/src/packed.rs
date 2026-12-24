@@ -37,6 +37,16 @@ macro_rules! packed_number {
 }
 packed_number!(f32, u32, u16, u8);
 
+impl Packed for [f32; 4] {
+    const SIZE: usize = 4 * f32::SIZE;
+    fn put(&self, bytes: &mut Vec<u8>) {
+        self.iter().for_each(|value| value.put(bytes));
+    }
+    fn get(bytes: &[u8]) -> Self {
+        std::array::from_fn(|at| f32::get(&bytes[at * f32::SIZE..][..f32::SIZE]))
+    }
+}
+
 pub(crate) fn serialize<T: Packed + Serialize, S: Serializer>(
     values: &[T],
     serializer: S,

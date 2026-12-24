@@ -1534,6 +1534,16 @@ pub type NativeRemoveFogRegion = unsafe extern "C" fn(
     *const NativeFogRegionRemoval,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetFogField = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeFogFieldRequest,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeRemoveFogField = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeFogFieldRemoval,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeSetFogStirrer = unsafe extern "C" fn(
     *mut c_void,
     *const NativeFogStirrerRequest,
@@ -2173,6 +2183,8 @@ pub struct NativeCameraViewApi {
     pub remove_fog_volume: NativeRemoveFogVolume,
     pub set_fog_region: NativeSetFogRegion,
     pub remove_fog_region: NativeRemoveFogRegion,
+    pub set_fog_field: NativeSetFogField,
+    pub remove_fog_field: NativeRemoveFogField,
     pub set_fog_stirrer: NativeSetFogStirrer,
     pub remove_fog_stirrer: NativeRemoveFogStirrer,
     pub set_decal: NativeSetDecal,

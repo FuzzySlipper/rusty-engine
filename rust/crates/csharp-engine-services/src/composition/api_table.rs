@@ -211,6 +211,8 @@ pub(super) fn engine_api(
             remove_fog_volume: crate::camera_view::remove_fog_volume,
             set_fog_region: crate::camera_view::set_fog_region,
             remove_fog_region: crate::camera_view::remove_fog_region,
+            set_fog_field: crate::camera_view::set_fog_field,
+            remove_fog_field: crate::camera_view::remove_fog_field,
             set_fog_stirrer: crate::camera_view::set_fog_stirrer,
             remove_fog_stirrer: crate::camera_view::remove_fog_stirrer,
             set_decal: crate::camera_view::set_decal,

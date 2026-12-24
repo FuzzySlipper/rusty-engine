@@ -146,7 +146,9 @@ impl Held {
             }
         }
         if changed || ran {
-            self.snapshot.smoke = self.smoke.as_ref().map(|smoke| Arc::new(smoke.snapshot()));
+            if let (Some(smoke), Some(pockets)) = (&mut self.smoke, &self.snapshot.pockets) {
+                self.snapshot.smoke = Some(Arc::new(smoke.snapshot(pockets)));
+            }
         }
         changed || ran
     }

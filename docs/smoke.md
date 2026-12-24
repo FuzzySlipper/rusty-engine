@@ -60,12 +60,34 @@ was given less what went, to rounding.
 A save keeps nothing of the smoke. A product that wants it back reads the cells
 and puts them in again as puffs.
 
+## Seeing it
+
+```csharp
+engine.Smoke.Show(house, fogRegion: 1);
+```
+
+shows the smoke in a [fog region](weather.md#fog-regions-and-stirrers) the
+Engine places over the place and fills four times a second, easing from one
+filling to the next. It is there while there is smoke to see and drawn by the
+volumetric fog, which a product turns on. `SmokeLook` gives its colour, glow
+and billows; `Hides` is how much a gram hides, and `ReadAlong` counts with 8.7
+square metres. Stirrers part it as they part any mist, which changes the
+picture and not the smoke. The billows go with the draught.
+
+The picture holds the smoke measured, spread evenly from cell to cell and not
+through solid. Its cells are the finest that fit one region, so in a large
+place a wall thinner than a cell shows a little smoke on its far side. Smoke
+that leaves the place is gone from the picture.
+
+A product with smoke of its own fills a region itself with
+`CameraView.SetFogField`.
+
 ## What it costs
 
 Only cells where something happens are stepped, ten times a simulated second,
 and those beside them. A place at rest (`AtRest`) takes no time at all. `Read`
-gives the cells stepped, the worker's time for a step and its load, seconds of
-work per simulated second. A worker more than a second behind drops time and
+gives the cells stepped, the worker's time for a step and for a picture, and
+its load, seconds of work per simulated second. A worker more than a second behind drops time and
 counts it.
 
 ## How near it is

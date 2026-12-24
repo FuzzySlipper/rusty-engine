@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -898,6 +900,34 @@ impl FogRegionDescriptor {
                 "a fog region's albedo or emission is negative",
             ),
         ]))
+    }
+}
+
+/// What the cells of the fog region of the same id rest at
+/// (`CameraView.SetFogField`), in place of the region's current and a density
+/// factor of 1: a product's own smoke or mist, cell by cell. From one field
+/// to the next the rest state goes over `ease_seconds`. The flow, the
+/// stirrers and the settling act on top of it: they move the mist it holds,
+/// and what they did settles back to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FogFieldDescriptor {
+    /// Cells along each axis: its region's (`FogRegionDescriptor::cells`),
+    /// or it is not drawn.
+    pub cells: [u32; 3],
+    pub ease_seconds: f32,
+    pub rest: Arc<FogCells>,
+}
+
+/// Each cell's flow at rest (world metres per second) and density factor, x
+/// fastest, then y, then z.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FogCells(#[serde(with = "crate::packed")] pub Vec<[f32; 4]>);
+
+impl PartialEq for FogCells {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || self.0 == other.0
     }
 }
 

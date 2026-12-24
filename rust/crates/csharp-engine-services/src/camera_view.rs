@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::c_void,
+    sync::Arc,
 };
 
 use crate::composition::borrowed_utf8;
@@ -327,6 +328,20 @@ impl RuntimeCameraViewBridge {
             if held > limit {
                 self.warnings.warn(code, || {
                     format!("{held} {what} are set and {limit} draw: the ones with the lowest ids")
+                });
+            }
+        }
+        for (id, field) in &scene.fog_fields {
+            let Some(region) = scene.fog_regions.get(id) else {
+                continue;
+            };
+            if field.cells != region.cells() {
+                self.warnings.warn("CSHARP_FOG_FIELD", || {
+                    format!(
+                        "fog region {id} has {:?} cells and its field {:?}: it draws without it",
+                        region.cells(),
+                        field.cells
+                    )
                 });
             }
         }
@@ -1599,6 +1614,40 @@ impl RuntimeCameraViewBridge {
         request: NativeFogRegionRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
         self.change(EnvironmentOp::RemoveFogRegion { id: request.id });
+        Ok(())
+    }
+
+    fn set_fog_field(
+        &mut self,
+        request: &NativeFogFieldRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let cells = unsafe { borrowed_slice(request.cells, request.cells_len, "fog field cells")? };
+        let along = [request.cells_x, request.cells_y, request.cells_z];
+        if along.iter().map(|&count| count as usize).product::<usize>() != cells.len() {
+            return Err(CsharpEngineServicesError::new(
+                "CSHARP_FOG_FIELD",
+                format!("a fog field of {along:?} cells was given {}", cells.len()),
+            ));
+        }
+        let rest = (cells.iter())
+            .map(|cell| [cell.flow.x, cell.flow.y, cell.flow.z, cell.density])
+            .collect();
+        self.change(EnvironmentOp::SetFogField {
+            id: request.id,
+            field: render_model::FogFieldDescriptor {
+                cells: along,
+                ease_seconds: request.ease_seconds,
+                rest: Arc::new(render_model::FogCells(rest)),
+            },
+        });
+        Ok(())
+    }
+
+    fn remove_fog_field(
+        &mut self,
+        request: NativeFogFieldRemoval,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.change(EnvironmentOp::RemoveFogField { id: request.id });
         Ok(())
     }
 
@@ -2930,6 +2979,32 @@ pub(crate) unsafe extern "C" fn remove_fog_region(
         &mut (),
         operation_error,
         |bridge: &mut RuntimeCameraViewBridge| bridge.remove_fog_region(*request),
+    )
+}
+
+pub(crate) unsafe extern "C" fn set_fog_field(
+    context: *mut c_void,
+    request: *const NativeFogFieldRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_fog_field(&*request),
+    )
+}
+
+pub(crate) unsafe extern "C" fn remove_fog_field(
+    context: *mut c_void,
+    request: *const NativeFogFieldRemoval,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.remove_fog_field(*request),
     )
 }
 

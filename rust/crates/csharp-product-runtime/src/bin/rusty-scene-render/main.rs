@@ -991,6 +991,7 @@ fn run() -> Result<(), String> {
                 "regions": gpu_readout.volumetric_fog.regions,
                 "regionCells": gpu_readout.volumetric_fog.region_cells,
                 "stirrers": gpu_readout.volumetric_fog.stirrers,
+                "fields": gpu_readout.volumetric_fog.fields,
             },
             "lightClusters": {
                 "enabled": gpu_readout.light_clusters.enabled,

@@ -26,8 +26,8 @@
 use std::collections::BTreeMap;
 
 use render_model::{
-    FogRegionDescriptor, FogStirrerDescriptor, FogVolumeDescriptor, FogVolumeShape,
-    VolumetricFogDescriptor, VolumetricFogQuality,
+    FogFieldDescriptor, FogRegionDescriptor, FogStirrerDescriptor, FogVolumeDescriptor,
+    FogVolumeShape, VolumetricFogDescriptor, VolumetricFogQuality,
 };
 
 use glam::{Mat4, Vec3};
@@ -91,6 +91,7 @@ pub(crate) struct FogScene<'a> {
     pub medium: &'a VolumetricFogDescriptor,
     pub volumes: &'a BTreeMap<u32, FogVolumeDescriptor>,
     pub regions: &'a BTreeMap<u32, FogRegionDescriptor>,
+    pub fields: &'a BTreeMap<u32, FogFieldDescriptor>,
     pub stirrers: &'a BTreeMap<u32, FogStirrerDescriptor>,
 }
 
@@ -117,6 +118,10 @@ pub struct VolumetricFogReadout {
     pub regions: u32,
     pub region_cells: u32,
     pub stirrers: u32,
+    /// The regions among them resting at a field, and the fields uploaded
+    /// since the renderer was made.
+    pub fields: u32,
+    pub field_uploads: u64,
 }
 
 /// A grid's views keep its textures.
@@ -537,6 +542,7 @@ impl VolumetricFog {
         &mut self,
         gpu: &Gpu,
         regions: &BTreeMap<u32, FogRegionDescriptor>,
+        fields: &BTreeMap<u32, FogFieldDescriptor>,
     ) -> Vec<[f32; 24]> {
         if !self.regions.available() {
             return Vec::new();
@@ -569,6 +575,7 @@ impl VolumetricFog {
             FIRST_CELL_BYTE,
             self.cell_capacity,
             placed,
+            fields,
         );
         self.regions
             .placed()
@@ -675,7 +682,7 @@ impl VolumetricFog {
                 ]
             })
             .collect();
-        let region_rows = self.lay_out_regions(gpu, scene.regions);
+        let region_rows = self.lay_out_regions(gpu, scene.regions, scene.fields);
         if medium.density <= 0.0 && rows.is_empty() && region_rows.is_empty() {
             return None;
         }
@@ -897,6 +904,8 @@ impl VolumetricFog {
             regions: self.last_regions.0,
             region_cells: self.last_regions.1,
             stirrers: self.last_regions.2,
+            fields: self.regions.fields().0,
+            field_uploads: self.regions.fields().1,
         }
     }
 }

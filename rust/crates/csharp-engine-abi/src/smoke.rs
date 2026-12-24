@@ -210,6 +210,38 @@ pub struct NativeSmokeCellsResult {
     pub cells_len: usize,
 }
 
+/// How a place's smoke looks. Zeros give plain grey smoke, lit by the scene.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSmokeLook {
+    /// Square metres a gram hides (0: 8.7, smoke from flames).
+    pub hides: f32,
+    /// The colour it scatters, linear RGB (0: 0.6 grey).
+    pub albedo: NativeVec3,
+    /// Light it gives off per unit of density, linear RGB.
+    pub emission: NativeVec3,
+    /// The size of its billows in metres (0: 1.5) and how much of it they
+    /// take away, 0 to 1 (0: 0.4; below 0: none).
+    pub noise_scale: f32,
+    pub noise_strength: f32,
+    /// Seconds a stirrer's wake takes to settle (0: 3).
+    pub settle_seconds: f32,
+}
+
+/// Shows a place's smoke in fog region `fog_region`, which the Engine places
+/// over the place and fills four times a second while there is smoke to see:
+/// an id no `CameraView.SetFogRegion` uses, and drawn like those, by the
+/// volumetric fog. Its cells are `cell_size` metres (0: the finest that fits
+/// one region, from 10 cm), of whole voxels.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSmokeShowRequest {
+    pub place: NativeVoxelPlaceHandle,
+    pub fog_region: u32,
+    pub cell_size: f32,
+    pub look: NativeSmokeLook,
+}
+
 /// The smoke and heat of a place as its worker last left them.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -238,6 +270,10 @@ pub struct NativeSmokeReadout {
     /// seconds per simulated second.
     pub step_microseconds: u64,
     pub load: f64,
+    /// The cells of the fog region that shows it (0: not shown), and the
+    /// worker's time for its last picture there.
+    pub drawn_cells: u32,
+    pub draw_microseconds: u64,
 }
 
 pub type NativeSetSmokeMaterials = unsafe extern "C" fn(
@@ -298,6 +334,18 @@ pub type NativeReadSmokeCells = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeShowSmoke = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeSmokeShowRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeHideSmoke = unsafe extern "C" fn(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadSmoke = unsafe extern "C" fn(
     context: *mut c_void,
     place: NativeVoxelPlaceHandle,
@@ -326,5 +374,9 @@ pub struct NativeSmokeApi {
     /// The smoke between two points, and how much light gets through it.
     pub read_along: NativeReadSmokeAlong,
     pub read_cells: NativeReadSmokeCells,
+    /// Shows the smoke in a fog region the Engine fills, or takes it out of
+    /// the picture again.
+    pub show: NativeShowSmoke,
+    pub hide: NativeHideSmoke,
     pub read: NativeReadSmoke,
 }

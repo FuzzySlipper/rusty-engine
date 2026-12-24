@@ -12,7 +12,7 @@ use csharp_engine_abi::*;
 use flow_smoke::{Puff, Readings, Shaft, Smoke, Source, Thermal};
 use voxel_pockets::{Change, Pockets};
 
-use super::{metres, refused, space::Area, Place, RuntimeVoxelPlaceBridge};
+use super::{metres, refused, smoke_show, space::Area, Place, RuntimeVoxelPlaceBridge};
 use crate::{composition::borrowed_slice, operation_diagnostics::serve, CsharpEngineServicesError};
 
 /// Seconds in which half the smoke settles where the product names none: soot
@@ -29,6 +29,8 @@ pub(super) struct SmokeChanges {
     sources: BTreeMap<u64, Option<Source>>,
     shafts: BTreeMap<u64, Option<Shaft>>,
     puffs: Vec<Puff>,
+    /// The voxels along a side of the cells it is drawn on; none hides it.
+    pub(super) drawn_on: Option<Option<usize>>,
 }
 
 impl SmokeChanges {
@@ -38,6 +40,7 @@ impl SmokeChanges {
         self.sources.extend(later.sources);
         self.shafts.extend(later.shafts);
         self.puffs.extend(later.puffs);
+        self.drawn_on = later.drawn_on.or(self.drawn_on);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -46,6 +49,7 @@ impl SmokeChanges {
             && self.sources.is_empty()
             && self.shafts.is_empty()
             && self.puffs.is_empty()
+            && self.drawn_on.is_none()
     }
 }
 
@@ -58,6 +62,7 @@ pub(super) struct SmokeSnapshot {
     step: Duration,
     /// Worker seconds for a simulated one.
     pub(super) load: f64,
+    pub(super) picture: smoke_show::Picture,
 }
 
 /// The same as its worker holds them.
@@ -70,6 +75,7 @@ pub(super) struct SmokeHeld {
     time: f64,
     step: Duration,
     load: f64,
+    drawing: smoke_show::Drawing,
 }
 
 impl SmokeHeld {
@@ -85,6 +91,7 @@ impl SmokeHeld {
             time: 0.0,
             step: Duration::ZERO,
             load: 0.0,
+            drawing: smoke_show::Drawing::default(),
         }
     }
 
@@ -114,6 +121,9 @@ impl SmokeHeld {
         for (id, shaft) in changes.shafts {
             self.smoke.set_shaft(id, shaft);
         }
+        if let Some(per) = changes.drawn_on {
+            self.drawing.draw_on(per);
+        }
         if !changes.puffs.is_empty() {
             self.smoke.puff(pockets, &changes.puffs);
         }
@@ -130,14 +140,18 @@ impl SmokeHeld {
         }
         let spent = started.elapsed();
         self.step = spent / steps;
-        self.load = self.step.as_secs_f64() / flow_smoke::STEP;
+        self.load = self.step.as_secs_f64() / flow_smoke::STEP + self.drawing.load();
         self.rests = self.smoke.rests(pockets);
         true
     }
 
-    pub(super) fn snapshot(&self) -> SmokeSnapshot {
+    pub(super) fn snapshot(&mut self, pockets: &Pockets) -> SmokeSnapshot {
+        let readings = self.smoke.readings();
         SmokeSnapshot {
-            readings: self.smoke.readings(),
+            picture: self
+                .drawing
+                .picture(&readings, pockets, self.time, self.rests),
+            readings,
             rests: self.rests,
             time: self.time,
             step: self.step,
@@ -239,6 +253,8 @@ impl Place {
             time: smoke.time,
             step_microseconds: smoke.step.as_micros() as u64,
             load: smoke.load,
+            drawn_cells: smoke.picture.cells(),
+            draw_microseconds: smoke.picture.spent.as_micros() as u64,
             ..waits
         }
     }
@@ -247,7 +263,7 @@ impl Place {
 impl RuntimeVoxelPlaceBridge {
     /// Hands a place's worker a change of its smoke, in effect from the next
     /// admitted time.
-    fn smoke(
+    pub(super) fn smoke(
         &mut self,
         place: NativeVoxelPlaceHandle,
         apply: impl FnOnce(&Area, [f64; 3], &mut SmokeChanges) -> Result<(), String>,
@@ -538,6 +554,8 @@ pub(crate) fn smoke_api(bridge: &mut RuntimeVoxelPlaceBridge) -> NativeSmokeApi 
         read_room,
         read_along,
         read_cells,
+        show: smoke_show::show,
+        hide: smoke_show::hide,
         read,
     }
 }

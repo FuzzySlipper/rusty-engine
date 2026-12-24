@@ -1,7 +1,9 @@
 //! Fog regions (`fog_region.wgsl`): the cells the volumetric fog reads for
 //! each fog region, a flow and a density factor apiece, and the compute step
 //! that moves them by their flow, settles them toward rest and lets the
-//! stirrers drag and clear them. The cells live in the fog's row buffer
+//! stirrers drag and clear them. They rest at the region's current and
+//! density 1, or at what the region's field gives each of them; a new field
+//! is uploaded once, as it comes, and the GPU eases to it. The cells live in the fog's row buffer
 //! after the volume and region rows (`volumetric_fog.rs`), so the light pass
 //! reads them with no binding of their own.
 //!
@@ -9,8 +11,7 @@
 //! stirrers, as the fog's history is of its medium: they move once per
 //! presentation time an output frame draws, by the time since the last
 //! (at most `MAX_STEP`). A reading draws them as they are. A region placed
-//! anew, or moved, turned, resized or recelled, starts at rest (the current
-//! and density 1), written when it is laid out whatever frame sees it first,
+//! anew, or moved, turned, resized or recelled, starts at rest, written when it is laid out whatever frame sees it first,
 //! so what output frames draw does not depend on readings between them.
 //!
 //! The cells are not in the committed scene, so a renderer built afresh from
@@ -20,8 +21,9 @@
 //! regions that match one in the field start from its cells.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use render_model::{FogRegionDescriptor, FogStirrerDescriptor};
+use render_model::{FogCells, FogFieldDescriptor, FogRegionDescriptor, FogStirrerDescriptor};
 
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
@@ -63,6 +65,24 @@ impl Placed {
             && self.region.center == other.region.center
             && self.region.half_extents == other.region.half_extents
             && self.region.yaw_degrees == other.region.yaw_degrees
+    }
+}
+
+/// A region's field as the GPU holds it.
+struct Field {
+    cells: Arc<FogCells>,
+    /// Seconds until the region rests at it; none once it does.
+    easing: Option<f64>,
+}
+
+impl Field {
+    /// The share of what is left of the way to it that `seconds` go.
+    fn advance(&mut self, seconds: f64) -> f32 {
+        let Some(left) = self.easing else {
+            return 0.0;
+        };
+        self.easing = (left > seconds).then_some(left - seconds);
+        self.easing.map_or(1.0, |_| (seconds / left) as f32)
     }
 }
 
@@ -182,7 +202,8 @@ pub(crate) fn lay_out(regions: &BTreeMap<u32, FogRegionDescriptor>) -> Vec<Place
 }
 
 pub(crate) struct FogRegions {
-    pipeline: Option<wgpu::ComputePipeline>,
+    /// The step, and what eases the rest states after it.
+    pipelines: Option<[wgpu::ComputePipeline; 2]>,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     regions: wgpu::Buffer,
@@ -190,10 +211,17 @@ pub(crate) struct FogRegions {
     /// The cells as the last step left them, which the next reads; as many
     /// as the row buffer holds.
     previous: Option<wgpu::Buffer>,
+    /// What the cells of regions with a field rest at, and those fields: as
+    /// many cells as well once there is a field, one before.
+    rest: wgpu::Buffer,
+    field_cells: wgpu::Buffer,
+    fields: BTreeMap<u32, Field>,
     /// Where the cells start in the row buffer.
     first_cell_byte: u64,
     group: Option<wgpu::BindGroup>,
     placed: Vec<Placed>,
+    /// Fields uploaded since it was made.
+    uploads: u64,
     /// The presentation time the cells were last moved to.
     moved_to: Option<f64>,
     /// Cells a fresh renderer starts the matching regions from, when they
@@ -226,21 +254,25 @@ impl FogRegions {
                 entry(2, read),
                 entry(3, read),
                 entry(4, wgpu::BufferBindingType::Storage { read_only: false }),
+                entry(5, wgpu::BufferBindingType::Storage { read_only: false }),
+                entry(6, read),
             ],
         });
-        let pipeline = (!refused && gpu.compute_refusal(WORKGROUP, 0).is_none()).then(|| {
+        let pipelines = (!refused && gpu.compute_refusal(WORKGROUP, 0).is_none()).then(|| {
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render-wgpu fog regions"),
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("render-wgpu fog regions"),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some("cs_stir"),
-                compilation_options: Default::default(),
-                cache: None,
+            ["cs_stir", "cs_ease"].map(|entry_point| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("render-wgpu fog regions"),
+                    layout: Some(&pipeline_layout),
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
             })
         });
         let buffer = |label, size, usage| {
@@ -253,7 +285,7 @@ impl FogRegions {
         };
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         Self {
-            pipeline,
+            pipelines,
             layout,
             params: buffer(
                 "render-wgpu fog regions params",
@@ -271,9 +303,13 @@ impl FogRegions {
                 storage,
             ),
             previous: None,
+            rest: cells_buffer(gpu, 1),
+            field_cells: cells_buffer(gpu, 1),
+            fields: BTreeMap::new(),
             first_cell_byte: 0,
             group: None,
             placed: Vec::new(),
+            uploads: 0,
             moved_to: None,
             seed: FogField::default(),
             timer: PassTimer::new(gpu, PASS),
@@ -281,7 +317,7 @@ impl FogRegions {
     }
 
     pub fn available(&self) -> bool {
-        self.pipeline.is_some()
+        self.pipelines.is_some()
     }
 
     /// The regions as laid out.
@@ -292,12 +328,15 @@ impl FogRegions {
     /// No regions: the next laid out start at rest.
     pub fn clear(&mut self) {
         self.placed.clear();
+        self.fields.clear();
     }
 
     /// Takes `placed` (some regions) as the regions' layout in `rows`, whose
     /// cells start at `first_cell_byte` and hold `capacity` cells (some): a
     /// region new to its cells, or every region when `rows` is new, starts
-    /// from the seed's cells that fit it, or else at rest.
+    /// from the seed's cells that fit it, or else at rest. A field of
+    /// `fields` new to its region is uploaded, for the steps to ease to.
+    #[allow(clippy::too_many_arguments)]
     pub fn lay_out(
         &mut self,
         gpu: &Gpu,
@@ -306,15 +345,29 @@ impl FogRegions {
         first_cell_byte: u64,
         capacity: u64,
         placed: Vec<Placed>,
+        fields: &BTreeMap<u32, FogFieldDescriptor>,
     ) {
-        if rows_new || self.group.is_none() {
+        let field_of = |region: &Placed| {
+            fields.get(&region.id).filter(|field| {
+                field.cells == region.cells && field.rest.0.len() == region.count() as usize
+            })
+        };
+        let cells_held = |buffer: &wgpu::Buffer| buffer.size() / CELL_BYTES;
+        let fielded = placed.iter().any(|region| field_of(region).is_some());
+        if fielded && cells_held(&self.rest) < capacity {
+            self.rest = cells_buffer(gpu, capacity);
+            self.field_cells = cells_buffer(gpu, capacity);
+            self.fields.clear();
+            self.group = None;
+        }
+        if rows_new || self.previous.is_none() {
             self.placed.clear();
-            let previous = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("render-wgpu fog region cells"),
-                size: capacity * CELL_BYTES,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            self.fields.clear();
+            self.previous = Some(cells_buffer(gpu, capacity));
+            self.first_cell_byte = first_cell_byte;
+            self.group = None;
+        }
+        if let (None, Some(previous)) = (&self.group, &self.previous) {
             self.group = Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu fog regions"),
                 layout: &self.layout,
@@ -343,25 +396,65 @@ impl FogRegions {
                             size: wgpu::BufferSize::new(capacity * CELL_BYTES),
                         }),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.rest.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: self.field_cells.as_entire_binding(),
+                    },
                 ],
             }));
-            self.previous = Some(previous);
-            self.first_cell_byte = first_cell_byte;
         }
+        self.fields.retain(|id, _| {
+            (placed.iter()).any(|region| region.id == *id && field_of(region).is_some())
+        });
         for region in &placed {
-            if self.placed.iter().any(|known| known.same_cells(region)) {
-                continue;
-            }
-            let offset = first_cell_byte + u64::from(region.first) * CELL_BYTES;
-            if let Some(seeded) = self.seed.regions.iter().find(|seeded| seeded.fits(region)) {
-                gpu.queue
-                    .write_buffer(rows, offset, bytemuck::cast_slice(&seeded.data));
-                continue;
-            }
+            let field = field_of(region);
             let [x, y, z] = region.region.current;
-            let rest: Vec<[f32; 4]> = vec![[x, y, z, 1.0]; region.count() as usize];
-            gpu.queue
-                .write_buffer(rows, offset, bytemuck::cast_slice(&rest));
+            let uniform = || vec![[x, y, z, 1.0]; region.count() as usize];
+            let first = u64::from(region.first) * CELL_BYTES;
+            let write = |buffer: &wgpu::Buffer, offset, cells: &[[f32; 4]]| {
+                gpu.queue
+                    .write_buffer(buffer, offset, bytemuck::cast_slice(cells));
+            };
+            let known = self.placed.iter().any(|known| known.same_cells(region));
+            if let Some(field) = field {
+                let held = self.fields.get(&region.id).filter(|_| known);
+                let easing = match held {
+                    Some(held) if Arc::ptr_eq(&held.cells, &field.rest) => None,
+                    Some(_) => Some(true),
+                    None if known => {
+                        write(&self.rest, first, &uniform());
+                        Some(true)
+                    }
+                    None => {
+                        write(&self.rest, first, &field.rest.0);
+                        Some(false)
+                    }
+                };
+                if let Some(easing) = easing {
+                    write(&self.field_cells, first, &field.rest.0);
+                    let field = Field {
+                        cells: field.rest.clone(),
+                        easing: easing.then(|| f64::from(field.ease_seconds.max(0.0))),
+                    };
+                    self.fields.insert(region.id, field);
+                    self.uploads += 1;
+                }
+            }
+            if known {
+                continue;
+            }
+            let offset = first_cell_byte + first;
+            match self.seed.regions.iter().find(|seeded| seeded.fits(region)) {
+                Some(seeded) => write(rows, offset, &seeded.data),
+                None => match field {
+                    Some(field) => write(rows, offset, &field.rest.0),
+                    None => write(rows, offset, &uniform()),
+                },
+            }
         }
         self.seed.regions.clear();
         self.placed = placed;
@@ -444,7 +537,7 @@ impl FogRegions {
         time: f64,
         timed: bool,
     ) {
-        let Some(pipeline) = &self.pipeline else {
+        let Some([stir, ease]) = &self.pipelines else {
             return;
         };
         let Some(previous) = &self.previous else {
@@ -453,16 +546,18 @@ impl FogRegions {
         let Some(group) = &self.group else {
             return;
         };
-        let seconds = match self.moved_to {
-            Some(last) if time > last => (time - last).min(MAX_STEP) as f32,
+        let passed = match self.moved_to {
+            Some(last) if time > last => time - last,
             Some(last) if time == last => return,
             _ => 0.0,
         };
+        let seconds = passed.min(MAX_STEP) as f32;
         self.moved_to = Some(time);
         let cells: u32 = self.placed.iter().map(Placed::count).sum();
         if cells == 0 || seconds <= 0.0 {
             return;
         }
+        let mut eases = false;
         let regions: Vec<[f32; 16]> = self
             .placed
             .iter()
@@ -472,6 +567,9 @@ impl FogRegions {
                 let [hx, hy, hz] = region.half_extents;
                 let [vx, vy, vz] = region.current;
                 let [nx, ny, nz] = placed.cells;
+                let share =
+                    (self.fields.get_mut(&placed.id)).map_or(-1.0, |field| field.advance(passed));
+                eases |= share > 0.0;
                 [
                     cx,
                     cy,
@@ -484,7 +582,7 @@ impl FogRegions {
                     vx,
                     vy,
                     vz,
-                    0.0,
+                    share,
                     f32::from_bits(nx),
                     f32::from_bits(ny),
                     f32::from_bits(nz),
@@ -541,12 +639,10 @@ impl FogRegions {
             0,
             u64::from(cells) * CELL_BYTES,
         );
-        {
-            let writes = self
-                .timer
-                .as_ref()
-                .filter(|_| timed)
-                .and_then(PassTimer::compute_writes);
+        let last = usize::from(eases);
+        for (index, pipeline) in [stir, ease].into_iter().take(1 + last).enumerate() {
+            let writes = (self.timer.as_ref().filter(|_| timed))
+                .and_then(|timer| timer.compute_writes_between(index == 0, index == last));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu fog regions"),
                 timestamp_writes: writes,
@@ -562,6 +658,11 @@ impl FogRegions {
         }
     }
 
+    /// The regions resting at a field, and the fields uploaded so far.
+    pub fn fields(&self) -> (u32, u64) {
+        (self.fields.len() as u32, self.uploads)
+    }
+
     /// After the frame that moved the cells is submitted.
     pub fn submitted(&mut self) {
         if let Some(timer) = &mut self.timer {
@@ -574,4 +675,14 @@ impl FogRegions {
             .as_ref()
             .map_or_else(|| crate::timing::untimed(PASS), PassTimer::readout)
     }
+}
+
+/// Room for `cells` cells, for a shader to read and be given.
+fn cells_buffer(gpu: &Gpu, cells: u64) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("render-wgpu fog region cells"),
+        size: cells * CELL_BYTES,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }

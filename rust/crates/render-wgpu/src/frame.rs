@@ -3114,6 +3114,7 @@ impl Renderer {
             medium: &self.tables.environment.volumetric_fog,
             volumes: &self.tables.environment.fog_volumes,
             regions: &self.tables.environment.fog_regions,
+            fields: &self.tables.environment.fog_fields,
             stirrers: &self.tables.environment.fog_stirrers,
         }
     }

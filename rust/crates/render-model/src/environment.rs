@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AtmosphereDescriptor, AutoExposureDescriptor, BackdropDescriptor, BloomDescriptor,
     CloudRegionDescriptor, CloudsDescriptor, ColorGradingDescriptor, DecalAtlasDescriptor,
-    DecalDescriptor, FogDescriptor, FogRegionDescriptor, FogStirrerDescriptor, FogVolumeDescriptor,
-    ImageEffectDescriptor, IndirectLightDescriptor, MoonDescriptor, OceanDescriptor,
-    OceanDryVolumeDescriptor, PrecipitationDescriptor, RendererSettingsDescriptor,
+    DecalDescriptor, FogDescriptor, FogFieldDescriptor, FogRegionDescriptor, FogStirrerDescriptor,
+    FogVolumeDescriptor, ImageEffectDescriptor, IndirectLightDescriptor, MoonDescriptor,
+    OceanDescriptor, OceanDryVolumeDescriptor, PrecipitationDescriptor, RendererSettingsDescriptor,
     SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor, StarsDescriptor,
     SunShaftsDescriptor, ToneMappingDescriptor, VolumetricFogDescriptor, WetnessDescriptor,
     WindDescriptor, MOON_SLOTS,
@@ -225,6 +225,8 @@ scene_environment! {
         fog_volumes: u32 => FogVolumeDescriptor = SetFogVolume { volume } / RemoveFogVolume,
         /// The fog regions the volumetric fog moves.
         fog_regions: u32 => FogRegionDescriptor = SetFogRegion { region } / RemoveFogRegion,
+        /// What the cells of the fog regions of the same ids rest at.
+        fog_fields: u32 => FogFieldDescriptor = SetFogField { field } / RemoveFogField,
         /// The stirrers moving the fog regions.
         fog_stirrers: u32 => FogStirrerDescriptor =
             SetFogStirrer { stirrer } / RemoveFogStirrer,

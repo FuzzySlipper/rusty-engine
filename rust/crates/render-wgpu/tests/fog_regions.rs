@@ -138,7 +138,11 @@ const JITTER_CYCLE: u32 = 16;
 /// along with them when `body` gives where it starts; the last frame, and
 /// the time after it.
 fn run(harness: &mut Harness, start: f64, cycles: u32, body: Option<f32>) -> (Vec<u8>, f64) {
-    let frames = cycles * JITTER_CYCLE;
+    draw(harness, start, cycles * JITTER_CYCLE, body)
+}
+
+/// The same for a number of frames.
+fn draw(harness: &mut Harness, start: f64, frames: u32, body: Option<f32>) -> (Vec<u8>, f64) {
     let mut last = Vec::new();
     for frame in 0..frames {
         let time = start + f64::from(frame) / RATE;
@@ -307,6 +311,129 @@ fn a_fresh_renderer_seeded_with_the_evolved_cells_shows_the_same_wake() {
     let mut moved = field;
     moved.regions[0].center[0] += 1.0;
     assert_eq!(emptiest(&fresh(Some(moved)).0), 1.0);
+}
+
+/// A field of the region's cells: each rests at the density `at` gives for
+/// how far along the region it is, 0 to 1.
+fn field(ease_seconds: f32, at: impl Fn(f32) -> f32) -> RenderDiff {
+    let RenderDiff::Environment(EnvironmentOp::SetFogRegion { id, region }) = region() else {
+        unreachable!()
+    };
+    let cells = region.cells();
+    let rest = (0..cells.iter().product::<u32>())
+        .map(|cell| ((cell % cells[0]) as f32 + 0.5) / cells[0] as f32)
+        .map(|along| [0.2, 0.0, 0.0, at(along)])
+        .collect();
+    RenderDiff::Environment(EnvironmentOp::SetFogField {
+        id,
+        field: FogFieldDescriptor {
+            cells,
+            ease_seconds,
+            rest: std::sync::Arc::new(FogCells(rest)),
+        },
+    })
+}
+
+/// The density factors along the middle of the region.
+fn along(harness: &Harness) -> Vec<f32> {
+    let field = harness.renderer.read_fog_field();
+    let [nx, ny, nz] = field.regions[0].cells.map(|n| n as usize);
+    let first = nx * (ny / 2 + ny * (nz / 2));
+    let row = &field.regions[0].data[first..first + nx];
+    row.iter().map(|cell| cell[3]).collect()
+}
+
+fn near(values: &[f32], wanted: impl Fn(f32) -> f32) -> bool {
+    let count = values.len() as f32;
+    (values.iter().enumerate()).all(|(at, value)| {
+        let wanted = wanted((at as f32 + 0.5) / count);
+        (value - wanted).abs() < 2e-3
+    })
+}
+
+#[test]
+fn a_products_field_shows_in_its_region_and_the_next_one_eases_in() {
+    let mut harness = scene();
+    if harness.renderer.settings_readout().volumetric_fog.is_some() {
+        return;
+    }
+    // Mist to the west, clear air to the east, though the current carries
+    // whatever strays from that eastward.
+    let west = |along: f32| f32::from(u8::from(along < 0.5));
+    let east = |along: f32| 1.0 - west(along);
+    harness.apply(vec![region(), field(0.0, west)]);
+    let (picture, time) = run(&mut harness, 1.0 / RATE, 2, None);
+    keep("region-field", &picture);
+    assert!(near(&along(&harness), west), "{:?}", along(&harness));
+    assert!(at(&picture, -3.0) > 2.0 * at(&picture, 3.0));
+    // The next field takes its half second, in even steps.
+    harness.apply(vec![field(0.5, east)]);
+    let mut time = time;
+    for frame in 1..=15 {
+        (_, time) = draw(&mut harness, time, 1, None);
+        let share = frame as f32 / 15.0;
+        let between = |along| west(along) * (1.0 - share) + east(along) * share;
+        let cells = along(&harness);
+        assert!(near(&cells, between), "frame {frame}: {cells:?}");
+    }
+    let fog = harness.renderer.gpu_readout().volumetric_fog;
+    assert_eq!((fog.fields, fog.field_uploads), (1, 2));
+    // Without its field the region settles back to an even mist.
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveFogField { id: 1 },
+    )]);
+    let settle = (RATE * 5.0 * f64::from(SETTLE_SECONDS)) as u32;
+    draw(&mut harness, time, settle, None);
+    let even = along(&harness);
+    assert!(even.iter().all(|value| (value - 1.0).abs() < 0.02));
+}
+
+#[test]
+fn a_stirrer_moves_a_fields_mist_and_the_wake_settles_back_to_it() {
+    let mut harness = scene();
+    if harness.renderer.settings_readout().volumetric_fog.is_some() {
+        return;
+    }
+    // An even field is no field: the same wake.
+    harness.apply(vec![region()]);
+    let (_, time) = draw(&mut harness, 1.0 / RATE, 2, None);
+    let (_, time) = draw(&mut harness, time, 30, Some(-4.0));
+    let plain = along(&harness);
+    let mut fielded = scene();
+    fielded.apply(vec![region(), field(0.0, |_| 1.0)]);
+    let (_, start) = draw(&mut fielded, 1.0 / RATE, 2, None);
+    draw(&mut fielded, start, 30, Some(-4.0));
+    let even = along(&fielded);
+    let apart = |a: &[f32], b: &[f32]| {
+        (a.iter().zip(b)).fold(0.0f32, |most, (a, b)| most.max((a - b).abs()))
+    };
+    assert!(plain.iter().copied().fold(1.0, f32::min) < 0.2);
+    assert!(apart(&plain, &even) < 1e-3, "{}", apart(&plain, &even));
+    // A ramp of mist: the body empties it and drags it along, and once it
+    // has gone the ramp is back.
+    let ramp = |along: f32| 0.25 + 1.5 * along;
+    fielded.apply(vec![field(0.0, ramp)]);
+    let (_, time) = draw(&mut fielded, time, 30, Some(-2.0));
+    let wake = along(&fielded);
+    let shape: Vec<_> = (0..wake.len())
+        .map(|at| ramp((at as f32 + 0.5) / wake.len() as f32))
+        .collect();
+    assert!(apart(&wake, &shape) > 0.5);
+    // A renderer made afresh from the scene shows the same cells.
+    let field = fielded.renderer.read_fog_field();
+    let mut renderer = Renderer::new(&fielded.gpu, fielded.renderer.options());
+    renderer.apply(&fielded.world.snapshot().frame, &fielded.resources);
+    renderer.seed_fog_field(field.clone());
+    renderer.set_presentation_time(time);
+    renderer.render_offscreen(&camera([0.0, 1.5, 0.0], 0.0, 0.0), &fielded.target);
+    assert_eq!(renderer.read_fog_field(), field);
+    let settle = (RATE * 5.0 * f64::from(SETTLE_SECONDS)) as u32;
+    fielded.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::RemoveFogStirrer { id: 3 },
+    )]);
+    draw(&mut fielded, time, settle, None);
+    let left = apart(&along(&fielded), &shape);
+    assert!(left < 0.02, "{left}");
 }
 
 #[test]

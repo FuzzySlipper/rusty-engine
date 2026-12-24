@@ -25,6 +25,10 @@ public static class SmokeConvenience
     public static void Puff(this ISmokeService smoke, VoxelPlace place, SmokePuff puff) =>
         smoke.Puff(new SmokePuffsRequest(place, new[] { puff }));
 
+    /// <summary>Shows the smoke in fog region <paramref name="fogRegion"/> on the finest cells that fit, plain grey unless <paramref name="look"/> says otherwise.</summary>
+    public static void Show(this ISmokeService smoke, VoxelPlace place, uint fogRegion, SmokeLook look = default) =>
+        smoke.Show(new SmokeShowRequest(place, fogRegion, 0, look));
+
     /// <summary>The air or the solid at one point of the session's frame.</summary>
     public static SmokeSample Sample(this ISmokeService smoke, VoxelPlace place, Vector3 point)
     {

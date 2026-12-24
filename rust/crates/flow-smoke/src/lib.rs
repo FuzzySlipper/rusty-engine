@@ -19,12 +19,14 @@ use std::{
 use voxel_pockets::{Change, Node, Pockets};
 
 mod cells;
+mod drawn;
 mod network;
 mod readings;
 mod sources;
 mod transport;
 
 use cells::Cells;
+pub use drawn::Drawn;
 use network::{Air, Index, Link, Network, Solid, State, DUCT, OUTSIDE};
 pub use readings::{Reading, Readings, Room};
 use sources::Reach;

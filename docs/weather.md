@@ -266,6 +266,16 @@ engine.CameraView.RemoveFogRegion(new(1));
   current (in a wake, around a body), its noise is carried along with it, so
   a passing body bends and swirls the detail already there, not only the
   density.
+- **A field** (`SetFogField`, by its region's `Id`) gives every cell a flow and
+  a density of its own to rest at, in place of the current and 1: a product's
+  own smoke, gas or mist, as many cells as `FogRegionRequest.Cells` counts, x
+  fastest, then y, then z. Set it again as it changes, a few times a second:
+  the region goes over to each new one within `EaseSeconds` and is not placed
+  anew. The region's flow carries only what strays from the field, whose own
+  movement the product has in it already; stirrers part, drag and clear its
+  mist, and that settles back to it. The noise goes with the field's flow. A
+  field with another number of cells than its region is warned of and not
+  drawn. `RemoveFogField` lets the mist settle back to an even one.
 - **The light.** The froxel pass adds a region to the medium like a fog
   volume and lights it the same way: the lantern and point lights scatter in
   it through their shadows, and its own `Emission` glows. Positions are in
@@ -280,19 +290,20 @@ engine.CameraView.RemoveFogRegion(new(1));
   density, colours, noise, current or settle time keeps its cells. A
   reading (a tool's capture) draws the cells as they are and moves nothing,
   so the output's frames are the same with or without one. The cells cost
-  16 bytes each, twice (the step reads a copy); the scene's limit is 8 MiB.
+  16 bytes each, twice (the step reads a copy); the scene's limit is 8 MiB,
+  and as much again once a region has a field.
 - **Snapshots and new renderers.** The cells are the renderer's, not part of
   the committed scene, so they cross with it: `engine.renderer.snapshot`
   writes them as the live renderer evolved them (`fog-field.bin`), and
   `rusty-scene-render` starts the snapshot's regions from them, so it draws
   the same wakes; a renderer that replaces another (a rebaseline) starts
   from the old one's. A region at another place or with other cells than
-  the carried ones starts at rest.
+  the carried ones starts at rest. Fields are part of the scene.
 - **Cost.** The step costs per cell and stirrer and does not follow the
   froxel grid or the output size; the light pass reads a region's cells
   only in the froxels inside its box, which then cost about as a box fog
   volume's do, plus a second noise sample where the flow strays from the
-  current. A sump-sized region with a few stirrers adds a few thousandths of
+  current. A field is uploaded once, 16 bytes a cell, when it is set. A sump-sized region with a few stirrers adds a few thousandths of
   a millisecond on a desktop GPU at either quality.
 - It draws with the volumetric fog, at its quality, and is refused with it
   (a software adapter, a device without compute shaders). `fixtures/csharp-fog-stir`

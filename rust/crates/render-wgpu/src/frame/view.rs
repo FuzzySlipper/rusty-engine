@@ -2465,6 +2465,7 @@ impl Renderer {
                 medium: &environment.volumetric_fog,
                 volumes: &environment.fog_volumes,
                 regions: &environment.fog_regions,
+                fields: &environment.fog_fields,
                 stirrers: &environment.fog_stirrers,
             },
             self.presentation_time,

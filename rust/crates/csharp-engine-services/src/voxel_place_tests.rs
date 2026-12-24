@@ -1,5 +1,6 @@
 use super::*;
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet, ABI_OK};
+use render_model::{EnvironmentOp, RenderDiff};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -16,6 +17,8 @@ struct House {
     session: NativeSpatialSessionHandle,
     place: NativeVoxelPlaceHandle,
     step: u64,
+    /// What its calls did to the scene.
+    drawn: Vec<EnvironmentOp>,
 }
 
 fn binding() -> RuntimeUiRuntimeBinding {
@@ -48,6 +51,7 @@ impl House {
             session: NativeSpatialSessionHandle::default(),
             place: NativeVoxelPlaceHandle::default(),
             step: 0,
+            drawn: Vec::new(),
         };
         house.call(|house, api| {
             let config = NativeSpatialSessionConfig {
@@ -97,8 +101,18 @@ impl House {
         self.services.begin_call(binding());
         let api = self.services.api();
         let result = calls(self, &api);
-        self.services.finish_call().expect("a call");
+        self.finish();
         result
+    }
+
+    fn finish(&mut self) {
+        let mut call = self.services.finish_call().expect("a call");
+        let frames = call.take_output().frames;
+        let ops = frames.into_iter().flat_map(|frame| frame.ops);
+        self.drawn.extend(ops.filter_map(|op| match op {
+            RenderDiff::Environment(op) => Some(op),
+            _ => None,
+        }));
     }
 
     /// Admits a second at a time, waiting for the worker after each, and gives
@@ -110,7 +124,7 @@ impl House {
             self.step += 60;
             let facts = crate::ocean::tests::update(self.step, 60);
             self.services.begin_update_call(binding(), facts);
-            self.services.finish_call().expect("an update");
+            self.finish();
             let mut waited = 0;
             readout = self.smoke();
             while !readout.at_rest && readout.time < due - 1e-6 {
@@ -401,4 +415,90 @@ fn a_fire_fills_its_room_and_the_next_one_once_a_wall_is_shot_through() {
         "{all} g of {}",
         after.smoke
     );
+}
+
+#[test]
+fn shown_smoke_fills_a_fog_region_while_there_is_any() {
+    let mut house = House::new();
+    house.read();
+    let place = house.place;
+    let show = |house: &mut House, cell_size| {
+        house.call(|_, api| {
+            let request = NativeSmokeShowRequest {
+                place,
+                fog_region: 5,
+                cell_size,
+                look: NativeSmokeLook::default(),
+            };
+            let smoke = &api.smoke;
+            let error = std::ptr::null_mut();
+            let status = unsafe { (smoke.show)(smoke.context, &request, error) };
+            assert_eq!(status, ABI_OK);
+        });
+    };
+    house.drawn.clear();
+    show(&mut house, 0.0);
+    house.burn(1);
+    // Clean air is no picture.
+    assert!(house.drawn.is_empty(), "{:?}", house.drawn);
+    house.set_fire(3000.0, 0.05);
+    let burnt = house.burn(20);
+    let regions = house
+        .drawn
+        .iter()
+        .filter(|op| matches!(op, EnvironmentOp::SetFogRegion { .. }));
+    assert_eq!(regions.count(), 1);
+    let EnvironmentOp::SetFogRegion { id: 5, region } = &house.drawn[0] else {
+        panic!("{:?}", house.drawn[0]);
+    };
+    // Whole voxels, the finest there are: a quarter of a metre.
+    let fields: Vec<_> = (house.drawn.iter())
+        .filter_map(|op| match op {
+            EnvironmentOp::SetFogField { id: 5, field } => Some(field),
+            _ => None,
+        })
+        .collect();
+    assert!((19..=81).contains(&fields.len()), "{}", fields.len());
+    let last = fields.last().expect("a picture");
+    assert_eq!(region.cells(), last.cells);
+    assert_eq!(burnt.drawn_cells, last.cells.iter().product::<u32>());
+    let volume = f64::from(region.half_extents[0] * 2.0 / last.cells[0] as f32).powi(3);
+    let grams: f64 = (last.rest.0.iter()).map(|cell| f64::from(cell[3])).sum();
+    let share = grams * volume / burnt.smoke;
+    assert!((0.95..1.001).contains(&share), "{share} of the smoke");
+    // Coarser cells, asked for as it stands.
+    house.drawn.clear();
+    show(&mut house, 0.5);
+    house.burn(1);
+    let coarser = house.drawn.iter().find_map(|op| match op {
+        EnvironmentOp::SetFogField { field, .. } => Some(field.cells),
+        _ => None,
+    });
+    let cells = coarser.expect("another picture");
+    assert!(
+        cells.iter().product::<u32>() * 6 < burnt.drawn_cells,
+        "{cells:?}"
+    );
+    // Hidden, and with its place gone.
+    let gone = [
+        EnvironmentOp::RemoveFogField { id: 5 },
+        EnvironmentOp::RemoveFogRegion { id: 5 },
+    ];
+    for hide in [true, false] {
+        house.drawn.clear();
+        house.call(|_, api| {
+            let error = std::ptr::null_mut();
+            let status = if hide {
+                unsafe { (api.smoke.hide)(api.smoke.context, place, error) }
+            } else {
+                unsafe { (api.voxel_place.destroy)(api.voxel_place.context, place, error) }
+            };
+            assert_eq!(status, ABI_OK);
+        });
+        assert_eq!(house.drawn, gone);
+        if hide {
+            show(&mut house, 0.0);
+            house.burn(1);
+        }
+    }
 }

@@ -149,6 +149,37 @@ fn fog_regions_and_stirrers_publish_in_call_order_and_bad_values_are_refused() {
             ),
             ABI_OK
         );
+        let cells = [NativeFogCell {
+            flow: vec3(0.1, 0.0, 0.0),
+            density: 2.5,
+        }; 8];
+        let field = |cells_len| NativeFogFieldRequest {
+            id: 1,
+            cells_x: 2,
+            cells_y: 2,
+            cells_z: 2,
+            ease_seconds: 0.25,
+            cells: cells.as_ptr(),
+            cells_len,
+        };
+        assert_eq!(
+            (view.set_fog_field)(view.context, &field(8), std::ptr::null_mut()),
+            ABI_OK
+        );
+        let mut refusal = empty_receipt();
+        assert_eq!(
+            (view.set_fog_field)(view.context, &field(7), &mut refusal),
+            0
+        );
+        assert_eq!(receipt_codes(&refusal), ["CSHARP_FOG_FIELD"]);
+        assert_eq!(
+            (view.remove_fog_field)(
+                view.context,
+                &NativeFogFieldRemoval { id: 1 },
+                std::ptr::null_mut()
+            ),
+            ABI_OK
+        );
         // 30 m at 0.2 m is 150 cells along x.
         let mut refusal = empty_receipt();
         assert_eq!(
@@ -173,7 +204,9 @@ fn fog_regions_and_stirrers_publish_in_call_order_and_bad_values_are_refused() {
                 render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFogStirrer { id: 7, stirrer }),
                 render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogStirrer { id: 7 }),
                 render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogRegion { id: 1 }),
-            ] if region.cells() == [120, 24, 16] && region.edge == 1.0
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::SetFogField { id: 1, field }),
+                render_model::RenderDiff::Environment(render_model::EnvironmentOp::RemoveFogField { id: 1 }),
+            ] if field.rest.0 == [[0.1, 0.0, 0.0, 2.5]; 8] && region.cells() == [120, 24, 16] && region.edge == 1.0
                 && stirrer.clear == 1.0 && stirrer.velocity == [3.0, 0.0, 0.0]
         ),
         "{ops:?}"

@@ -115,3 +115,17 @@ public readonly partial record struct OptionalSpatialSession
     /// <summary>The session; <c>default</c> is none.</summary>
     public static implicit operator OptionalSpatialSession(SpatialSession session) => new(session);
 }
+
+public readonly partial record struct FogRegionRequest
+{
+    /// <summary>The cells the Engine keeps over the region along each of its sides: as many as a field for it has.</summary>
+    public (uint X, uint Y, uint Z) Cells
+    {
+        get
+        {
+            float size = CellSize;
+            uint Along(float half) => (uint)System.MathF.Max(System.MathF.Ceiling(2 * half / size), 2);
+            return (Along(HalfExtents.X), Along(HalfExtents.Y), Along(HalfExtents.Z));
+        }
+    }
+}
