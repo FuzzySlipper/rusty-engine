@@ -331,7 +331,9 @@ over them. A game in a browser has the same panel, choices and route
 A new renderer setting is declared once, with its type and Engine default,
 in `renderer_settings!` (`render-model/src/settings.rs`): the renderer's
 options, the player's stored choices, the product manifest, scene snapshots
-and the readouts take it from there. The commit that adds it also adds:
+and the readouts take it from there. Snapshots captured before it no longer
+open; the GPU lane [fits its scenes to it](verification.md#the-gpu-lane). The
+commit that adds it also adds:
 - its entry in `RENDERER_SETTING_OPTIONS`
   (`render-model/src/settings_options.rs`): how a menu shows it, its
   `restart`, its measured `cost` and its `gallery` experiment, so the panel

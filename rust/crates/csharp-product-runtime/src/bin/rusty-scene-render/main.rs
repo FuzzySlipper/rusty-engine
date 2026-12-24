@@ -8,6 +8,7 @@
 //!                    [--clustered-lighting on|off] [--gpu-culling on|off] [--render-scale S]
 //!                    [--rerender-shadows] [--heightfield-triangles] [--ray-scene] [--ray-reach M] [--ray-terrain-triangles] [--gi-without-denoiser] [--choose ID=VALUE]...
 //! rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]
+//! rusty-scene-render --settings
 //! ```
 //!
 //! `--frames N` then draws N more frames into one target with readback and
@@ -32,6 +33,9 @@
 //! under any temporal stage, on a GPU without Ray Reconstruction.
 //! `--gallery DIR` draws the feature gallery instead: the scene as it is and
 //! once per feature it leaves off (docs/performance.md, "Feature gallery").
+//! `--settings` alone prints the renderer settings a snapshot must hold for
+//! this renderer to open it, each at its default: what `rusty-gpu-lane` fits
+//! older snapshots to.
 //!
 //! The view's light can be judged before exposure and tone mapping hide it
 //! (docs/lighting.md, "A reference to judge by"):
@@ -74,7 +78,8 @@ const USAGE: &str = "usage: rusty-scene-render <snapshot> <out.png> [--width W] 
      [--volumetric-fog-medium DENSITY[,ANISOTROPY]] [--motion OUT.png] [--guide diffuse|specular|normal|roughness OUT.png] [--last-frame OUT.png] \
      [--reference OUT.exr] [--reference-spp N] [--reference-batches N] [--reference-seed N] [--reference-direct] \
      [--linear OUT.exr] [--variance-frames N] [--compare-reference REF.exr] [--lights-alone] [--region NAME=X,Y,W,H]...\n\
-       rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]";
+       rusty-scene-render <snapshot> --gallery DIR [--width W] [--height H] [--frames N]\n\
+       rusty-scene-render --settings";
 
 /// Frames each gallery variant draws for its timings when `--frames` is not
 /// given.
@@ -413,6 +418,11 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
 }
 
 fn run() -> Result<(), String> {
+    if std::env::args().skip(1).eq(["--settings"]) {
+        let settings = serde_json::to_string(&RendererSettingsDescriptor::DEFAULT);
+        println!("{}", settings.map_err(|error| error.to_string())?);
+        return Ok(());
+    }
     let Some(Arguments {
         snapshot: snapshot_path,
         out,

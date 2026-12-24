@@ -14,7 +14,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::image::{compare, heat_map, Image, ImageDiff};
+use crate::{
+    fit::{fit, settings_of, Settings},
+    image::{compare, heat_map, Image, ImageDiff},
+};
 
 /// The lane's file at the root of its directory.
 pub const MANIFEST_FILE: &str = "scenes.json";
@@ -422,6 +425,9 @@ pub struct RunReport {
     /// `git log` and `git diff`.
     pub checkout: Option<String>,
     pub started_at: u64,
+    /// The settings a renderer drew scenes with that they were not captured
+    /// with (`fit`), a line each.
+    pub fitted: BTreeSet<String>,
     pub verdict: Verdict,
     pub scenes: Vec<SceneResult>,
 }
@@ -445,11 +451,19 @@ pub fn run(request: &RunRequest<'_>) -> Result<RunReport, String> {
     let manifest = LaneManifest::read(request.root)?;
     let baseline = MachineBaseline::read(request.root, request.machine)?;
     let baseline_renderer = baseline.renderer_path(request.root);
+    let renderers = [
+        (
+            baseline_renderer.as_path(),
+            settings_of(&baseline_renderer)?,
+        ),
+        (request.candidate, settings_of(request.candidate)?),
+    ];
     fs::create_dir_all(request.out)
         .map_err(|error| format!("{}: {error}", request.out.display()))?;
     let started_at = unix_seconds();
     let mut adapters = Vec::new();
     let mut software_adapter = false;
+    let mut fitted = BTreeSet::new();
     let mut scenes = Vec::new();
     let unmatched: Vec<String> = request
         .only
@@ -469,9 +483,10 @@ pub fn run(request: &RunRequest<'_>) -> Result<RunReport, String> {
             request,
             scene,
             &settings,
-            &baseline_renderer,
+            &renderers,
             &mut adapters,
             &mut software_adapter,
+            &mut fitted,
         )?;
         eprintln!("rusty-gpu-lane: {} {}", scene.name, result.verdict.word());
         scenes.push(result);
@@ -496,6 +511,7 @@ pub fn run(request: &RunRequest<'_>) -> Result<RunReport, String> {
         candidate_source: request.candidate_source.to_owned(),
         checkout: request.checkout.map(|path| path.display().to_string()),
         started_at,
+        fitted,
         verdict,
         scenes,
     };
@@ -507,9 +523,10 @@ fn run_scene(
     request: &RunRequest<'_>,
     scene: &LaneScene,
     settings: &LaneSettings,
-    baseline_renderer: &Path,
+    renderers: &[(&Path, Settings); 2],
     adapters: &mut Vec<String>,
     software_adapter: &mut bool,
+    fitted: &mut BTreeSet<String>,
 ) -> Result<SceneResult, String> {
     let directory = request.out.join(&scene.name);
     fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -519,8 +536,30 @@ fn run_scene(
     let mut images: [Vec<PathBuf>; 2] = [Vec::new(), Vec::new()];
     let mut reasons = Vec::new();
     let mut failed = [false, false];
-    let renderers = [baseline_renderer, request.candidate];
     let labels = ["baseline", "candidate"];
+    // Each renderer opens the scene with its own settings, so one that has
+    // landed since the capture stops neither.
+    let copies = labels.map(|label| directory.join(format!("{label}.rscene")));
+    let mut snapshots = [&snapshot, &snapshot];
+    for (which, (_, settings)) in renderers.iter().enumerate() {
+        match fit(&snapshot, settings, &copies[which]) {
+            Ok(None) => {}
+            Ok(Some(changes)) => {
+                snapshots[which] = &copies[which];
+                let label = labels[which];
+                fitted.extend(changes.added.iter().map(|setting| {
+                    format!("{label}: {setting}, its default, as the capture lacks it")
+                }));
+                fitted.extend(changes.dropped.iter().map(|setting| {
+                    format!("{label}: without {setting}, which this renderer lacks")
+                }));
+            }
+            Err(error) => {
+                failed[which] = true;
+                reasons.push(format!("{} failed: {error}", labels[which]));
+            }
+        }
+    }
     for repeat in 0..repeats {
         // Alternate which renderer goes first, so warm-up and load drift
         // fall on both.
@@ -530,7 +569,13 @@ fn run_scene(
                 continue;
             }
             let image = directory.join(format!("{}-{repeat}.png", labels[which]));
-            match render(renderers[which], &snapshot, &image, settings, &scene.args) {
+            match render(
+                renderers[which].0,
+                snapshots[which],
+                &image,
+                settings,
+                &scene.args,
+            ) {
                 Ok(run) => {
                     // Every render counts: a candidate falling back to a
                     // software adapter after a hardware baseline is caught.
@@ -547,6 +592,9 @@ fn run_scene(
                 }
             }
         }
+    }
+    for copy in &copies {
+        let _ = fs::remove_file(copy);
     }
     judge(
         Judged {
@@ -795,6 +843,13 @@ pub fn markdown(report: &RunReport) -> String {
     if report.scenes.is_empty() {
         text.push_str("**Nothing was rendered.**\n\n");
     }
+    if !report.fitted.is_empty() {
+        text.push_str("Settings the scenes were not captured with:\n\n");
+        for line in &report.fitted {
+            text.push_str(&format!("- {line}\n"));
+        }
+        text.push('\n');
+    }
     text.push_str("| Scene | Verdict | Changed | SSIM | Frame ms | Slowest pass change |\n| --- | --- | --- | --- | --- | --- |\n");
     for scene in &report.scenes {
         let (changed, ssim) = scene
@@ -998,7 +1053,9 @@ mod tests {
     /// A lane directory with one scene, `a`, and a baseline renderer that
     /// reports `baseline_adapter`; returns it and a candidate that reports
     /// `candidate_adapter`. Each renderer is a script that copies a small
-    /// PNG to its output and prints a report.
+    /// PNG to its output and prints a report. The scene was captured with the
+    /// baseline's settings; the candidate has one more, and like the real
+    /// renderer refuses a scene without it.
     #[cfg(unix)]
     fn stub_lane(
         name: &str,
@@ -1010,7 +1067,7 @@ mod tests {
             std::env::temp_dir().join(format!("render-verify-lane-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("scenes")).unwrap();
-        fs::write(root.join("scenes/a.rscene"), b"{}").unwrap();
+        crate::fit::tests::snapshot(&root.join("scenes/a.rscene"));
         fs::write(
             root.join(MANIFEST_FILE),
             r#"{"defaults":{"repeats":2},"scenes":[{"name":"a","file":"scenes/a.rscene"}]}"#,
@@ -1020,12 +1077,14 @@ mod tests {
         Image::new(8, 8, [40, 80, 120, 255])
             .write_png(&png)
             .unwrap();
-        let stub = |file: &str, (adapter, software): (&str, bool)| {
+        let stub = |file: &str, settings: &str, (adapter, software): (&str, bool)| {
             let path = root.join(file);
             fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\ncp '{}' \"$2\"\nprintf '%s' '{{\"adapter\":\"{adapter}\",\"softwareAdapter\":{software},\"timing\":{{\"medianMs\":1.0}},\"gpu\":{{\"passes\":[]}}}}'\n",
+                    "#!/bin/sh\nif [ $1 = --settings ]; then echo '{settings}'; exit; fi\n\
+                     case '{settings}' in *madeUp*) grep -aq madeUp \"$1\" || exit 1;; esac\n\
+                     cp '{}' \"$2\"\nprintf '%s' '{{\"adapter\":\"{adapter}\",\"softwareAdapter\":{software},\"timing\":{{\"medianMs\":1.0}},\"gpu\":{{\"passes\":[]}}}}'\n",
                     png.display()
                 ),
             )
@@ -1033,8 +1092,16 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
-        let baseline = stub("baseline.sh", baseline_adapter);
-        let candidate = stub("candidate.sh", candidate_adapter);
+        let baseline = stub(
+            "baseline.sh",
+            r#"{"shadows":false,"gone":0}"#,
+            baseline_adapter,
+        );
+        let candidate = stub(
+            "candidate.sh",
+            r#"{"shadows":false,"madeUp":7}"#,
+            candidate_adapter,
+        );
         accept(&root, "m", &baseline, "base", "test").unwrap();
         (root, candidate)
     }
@@ -1080,6 +1147,29 @@ mod tests {
             "but the misspelt one fails the run"
         );
         assert_eq!(mixed.unmatched, ["aa"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_setting_that_landed_since_the_capture_leaves_the_scene_drawn_by_both() {
+        let _stubs = stub_renderers();
+        let gpu = ("Radeon", false);
+        let (root, candidate) = stub_lane("settings", gpu, gpu);
+        let stored = fs::read(root.join("scenes/a.rscene")).unwrap();
+        let report = run_stub(&root, &candidate, &[]);
+        assert_eq!(report.verdict, Verdict::Pass, "{:?}", report.scenes);
+        let text = markdown(&report);
+        assert!(text.contains("candidate: madeUp=7, its default"), "{text}");
+        assert!(text.contains("candidate: without gone=2"), "{text}");
+        assert!(!text.contains("baseline: "), "{text}");
+        assert_eq!(fs::read(root.join("scenes/a.rscene")).unwrap(), stored);
+        let left = fs::read_dir(root.join("out/a")).unwrap();
+        let copies = left.filter(|file| {
+            let path = file.as_ref().unwrap().path();
+            path.extension().is_some_and(|kind| kind == "rscene")
+        });
+        assert_eq!(copies.count(), 0, "the copies are gone");
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -157,6 +157,7 @@ pub fn run(request: &DemosRequest<'_>) -> Result<RunReport, String> {
         candidate_source: format!("pair {}", request.candidate.version),
         checkout: Some(request.checkout.display().to_string()),
         started_at: unix_seconds(),
+        fitted: Default::default(),
         verdict: Verdict::Pass,
         scenes: Vec::new(),
     };

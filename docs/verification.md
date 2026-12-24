@@ -151,6 +151,19 @@ On an RTX adapter with the DLSS SDK configured, use
 `scripts/gpu-lane.sh --dlss [--scene NAME]...`. That enables DLSS for the full
 renderer suite, the explicit temporal assertions and the candidate renderer.
 
+**Renderer settings.** A renderer opens a snapshot only if it holds every
+renderer setting and no other. The lane therefore asks each of its two
+renderers which settings it has (`rusty-scene-render --settings`) and gives it
+a copy of the scene with those: a setting the capture lacks at the renderer's
+default, one the renderer lacks left out. The report lists both. So landing a
+renderer setting needs nothing done to the lane, and the stored scenes stay as
+captured. If the new default changes the picture, the scenes it changes are
+flagged like any other change.
+
+To open a lane scene elsewhere (a timing run, `web/renderer/run.mjs`), write
+the copy yourself: `rusty-gpu-lane fit --snapshot FILE --renderer
+target/release/rusty-scene-render --out FILE`.
+
 The JSON report records each snapshot and its arguments, and the first
 successful readout from each renderer: adapter, software status, product
 provenance, requested/effective settings, refusals and upscale method. Record
@@ -211,9 +224,9 @@ target/release/rusty-scene-render --source SHA --reason TEXT` makes a renderer
 this machine's baseline. Accept when a reviewed change has landed on `main`,
 so the next run compares against it. Each machine keeps its own baseline,
 since images differ between GPUs and drivers. When the snapshot format
-changes, an older baseline cannot open newer scenes; the lane flags those
-scenes (nothing compared) until the scenes are recaptured and a new baseline
-is accepted with that reason.
+changes in more than its renderer settings, an older baseline cannot open
+newer scenes; the lane flags those scenes (nothing compared) until the scenes
+are recaptured and a new baseline is accepted with that reason.
 
 ### Recapturing scenes
 
@@ -238,8 +251,9 @@ shows them captures the same each time only if its recipe holds the world at a
 set time: `holdAt`, or for the canyon scenes the scatter fixture's
 `scatter.holdat`.
 
-When the snapshot format changes, or a scene should show something new,
-recapture and rebase together:
+When the snapshot format changes in more than its renderer settings, or a
+scene should show something new (a setting turned on, say), recapture and
+rebase together:
 
 ```sh
 scripts/gpu-lane-pair.sh /tmp/lane-pair

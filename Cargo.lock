@@ -8614,9 +8614,11 @@ version = "0.1.0"
 dependencies = [
  "half",
  "png",
+ "product-container",
  "render-model",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

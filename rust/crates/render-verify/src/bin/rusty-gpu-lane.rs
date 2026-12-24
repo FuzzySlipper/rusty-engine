@@ -5,6 +5,7 @@
 //! rusty-gpu-lane accept  --root DIR --renderer RENDERER --source TEXT --reason TEXT [--machine NAME]
 //! rusty-gpu-lane status  --run DIR --repo OWNER/NAME --sha SHA [--review FILE] [--conclusion success|failure|neutral]
 //! rusty-gpu-lane capture --root DIR --pair DIR [--checkout DIR] [--scene NAME]... [--work DIR]
+//! rusty-gpu-lane fit     --snapshot FILE --renderer RENDERER --out FILE
 //! rusty-gpu-lane demos   --baseline PAIR --candidate PAIR --out DIR [--checkout DIR] [--demo NAME]... [--repeats N] [--work DIR] [--machine NAME]
 //! ```
 //!
@@ -18,7 +19,9 @@
 //! through the `gpu-lane-status` workflow (a check run needs the Actions
 //! token). `capture` recaptures the scene files from a pair by their recipes
 //! in `DIR/captures.json` (`render_verify::capture`); it exits 0 when every
-//! selected scene was captured, 2 when one failed. `demos` plays the
+//! selected scene was captured, 2 when one failed. `fit` writes one snapshot
+//! with the settings a renderer has, as `run` does for both of its own, so
+//! that renderer opens it (`render_verify::fit`). `demos` plays the
 //! rendering demos on two pairs, each a directory or an installed version, and
 //! compares them (`render_verify::demos`); it exits as `run` does.
 
@@ -30,6 +33,7 @@ use std::{
 use render_verify::{
     capture::{self, CaptureRequest, Pair},
     demos::{self, DemosRequest},
+    fit::{fit, settings_of},
     lane::{self, RunRequest, Verdict},
 };
 
@@ -37,7 +41,8 @@ const USAGE: &str = "usage: rusty-gpu-lane run --root DIR --candidate RENDERER -
 [--machine NAME] [--scene NAME]... [--repeats N] [--checkout DIR]\n       rusty-gpu-lane accept --root DIR --renderer RENDERER \
 --source TEXT --reason TEXT [--machine NAME]\n       rusty-gpu-lane status --run DIR --repo OWNER/NAME --sha SHA \
 [--review FILE] [--conclusion success|failure|neutral]\n       rusty-gpu-lane capture --root DIR --pair DIR \
-[--checkout DIR] [--scene NAME]... [--work DIR]\n       rusty-gpu-lane demos --baseline PAIR --candidate PAIR --out DIR \
+[--checkout DIR] [--scene NAME]... [--work DIR]\n       rusty-gpu-lane fit --snapshot FILE \
+--renderer RENDERER --out FILE\n       rusty-gpu-lane demos --baseline PAIR --candidate PAIR --out DIR \
 [--checkout DIR] [--demo NAME[/PLAY]]... [--repeats N] [--work DIR] [--machine NAME]";
 
 /// The check-run summary GitHub accepts through a workflow input is bounded;
@@ -205,6 +210,27 @@ fn dispatch(arguments: &[String]) -> Result<ExitCode, String> {
             let report: serde_json::Value =
                 serde_json::from_str(&text).map_err(|error| error.to_string())?;
             post_status(&options, &run, &report)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "fit" => {
+            let snapshot = options.require("snapshot")?;
+            let settings = settings_of(Path::new(options.require("renderer")?))?;
+            let out = Path::new(options.require("out")?);
+            match fit(Path::new(snapshot), &settings, out)? {
+                Some(changes) => {
+                    for setting in &changes.added {
+                        println!("added {setting}");
+                    }
+                    for setting in &changes.dropped {
+                        println!("left out {setting}");
+                    }
+                }
+                None => {
+                    std::fs::copy(snapshot, out)
+                        .map_err(|error| format!("{}: {error}", out.display()))?;
+                    println!("{snapshot} has this renderer's settings: copied as it is");
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         "capture" => {

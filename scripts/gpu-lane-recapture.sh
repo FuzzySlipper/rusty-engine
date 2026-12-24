@@ -2,6 +2,7 @@
 # Recaptures the GPU lane's scenes from a pair and makes that pair's renderer
 # this machine's baseline, together, with the reason recorded: what a change
 # to the scene snapshot format needs (docs/verification.md#recapturing-scenes).
+# A new or removed renderer setting does not: the lane fits its scenes to it.
 #
 #   scripts/gpu-lane-recapture.sh --pair DIR --reason TEXT [--scene NAME]...
 #
