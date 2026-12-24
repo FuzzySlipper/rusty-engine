@@ -122,18 +122,27 @@ impl Struck {
     }
 
     fn charge(&mut self, position: NativeVec3, joules: f64) {
-        let charge = NativeBlastCharge {
-            position,
-            joules,
-            smoke: 300.0,
-        };
-        let request = NativeBlastChargesRequest {
-            blast: self.blast,
-            charges: &charge,
-            charges_len: 1,
-        };
-        self.house
-            .call(|_, api| ask!(api.blast, detonate, &request));
+        self.charge_all(&[(position, joules)]);
+    }
+
+    /// Each on its own, in one call.
+    fn charge_all(&mut self, charges: &[(NativeVec3, f64)]) {
+        let blast = self.blast;
+        self.house.call(|_, api| {
+            for &(position, joules) in charges {
+                let charge = NativeBlastCharge {
+                    position,
+                    joules,
+                    smoke: 300.0,
+                };
+                let request = NativeBlastChargesRequest {
+                    blast,
+                    charges: &charge,
+                    charges_len: 1,
+                };
+                ask!(api.blast, detonate, &request);
+            }
+        });
     }
 
     fn sample(&self, api: &NativeEngineApi) -> NativeBlastSample {
@@ -362,8 +371,7 @@ fn a_charge_goes_off_only_inside_its_place() {
 fn what_goes_off_at_once_is_one_bang() {
     for silent in [false, true] {
         let mut struck = Struck::with_sound(at(1.5, 1.0, 0.0), silent);
-        struck.charge(at(-2.0, 1.0, 0.0), 1.0e4);
-        struck.charge(at(-1.0, 1.0, 0.0), 3.0e4);
+        struck.charge_all(&[(at(-2.0, 1.0, 0.0), 1.0e4), (at(-1.0, 1.0, 0.0), 3.0e4)]);
         let readout = struck.run(0.1);
         assert_eq!(readout.charges, 2, "{readout:?}");
         let bangs: Vec<_> = struck.house.bangs.iter().map(|bang| bang.joules).collect();

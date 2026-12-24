@@ -90,6 +90,9 @@ struct Blasts {
     heard: Option<(AudioBus, f32)>,
     /// What went off since the last call, in fine voxels, and its joules.
     bangs: Vec<([f64; 3], f64)>,
+    /// Charges of this call. The worker may take what waits at any time, and what
+    /// one call sets off goes off at once.
+    charges: Vec<Charge>,
     /// The number of the latest change handed over.
     revision: u64,
     /// The place, and as it was last handed over.
@@ -114,7 +117,7 @@ impl Blasts {
     }
 
     fn rests(&self) -> bool {
-        self.latest.rests && self.latest.revision == self.revision
+        self.latest.rests && self.latest.revision == self.revision && self.charges.is_empty()
     }
 
     /// Hands over the place where that is another now and matters, and the time
@@ -129,6 +132,10 @@ impl Blasts {
             let place = self.stands.clone();
             self.given = Some(place.clone());
             self.change(|changes| changes.place = Some(place));
+        }
+        if !self.charges.is_empty() {
+            let charges = std::mem::take(&mut self.charges);
+            self.change(|changes| changes.charges.extend(charges));
         }
         let waits = self.latest.revision != self.revision;
         if seconds > 0.0 && !self.rests() {
@@ -431,6 +438,7 @@ impl RuntimeBlastBridge {
                 (audio_bus(request.bus), volume)
             }),
             bangs: Vec::new(),
+            charges: Vec::new(),
             revision: 0,
             stands,
             given: None,
@@ -483,7 +491,9 @@ impl RuntimeBlastBridge {
                 smoke: f64::from(charge.smoke),
             });
         }
-        self.change(request.blast, |changes| changes.charges.extend(read))
+        let blast = self.blasts.get_mut(&request.blast.value);
+        blast.expect("found above").charges.extend(read);
+        Ok(())
     }
 
     fn read_breaks(
