@@ -423,6 +423,10 @@ fn what_reflects_nothing_of_the_scene_reflects_its_ambient_and_probe_light() {
     const AHEAD: f64 = 2.0;
     const PITCH: f64 = -30.0;
     let (_turn, gpu) = ray_gpu();
+    // A software adapter refuses the reflection itself.
+    if gpu.is_software() {
+        return;
+    }
     let fresnel = fresnel(SMOOTH, (1.0 / (1.0 + AHEAD * AHEAD).sqrt()) as f32);
     // The sheet alone but for walls that glow beside it, which no reflected
     // ray meets and the probes see; and, to read what the probes hold there, a
@@ -485,8 +489,7 @@ fn what_reflects_nothing_of_the_scene_reflects_its_ambient_and_probe_light() {
         }
         ops
     };
-    let rays = [false, true];
-    for ray_traced_reflections in rays.into_iter().filter(|rays| !rays || !gpu.is_software()) {
+    for ray_traced_reflections in [false, true] {
         let settings = RendererSettingsDescriptor {
             ray_traced_reflections,
             ..RendererSettingsDescriptor::DEFAULT
