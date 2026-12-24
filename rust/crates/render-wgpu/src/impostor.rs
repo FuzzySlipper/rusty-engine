@@ -326,8 +326,15 @@ pub(crate) struct Impostors {
     timed: Option<f64>,
     /// The measured GPU milliseconds of a light mesh's view, [`VIEW_WORK`].
     view_ms: Option<f64>,
+    /// The triangles drawn in the place of cards yet to bake.
+    standing_in: u64,
     readout: ImpostorReadout,
 }
+
+/// The most triangles, over every patch, that draw in the place of cards yet
+/// to bake: a wood of heavy trees drawn whole outlasts the driver's patience,
+/// and the first cards are a few frames away.
+const MOST_STANDING_IN: u64 = 100_000_000;
 
 impl Impostors {
     pub fn new(gpu: &crate::Gpu) -> Self {
@@ -376,6 +383,7 @@ impl Impostors {
             timer: PassTimer::new(gpu, PASS),
             timed: None,
             view_ms: None,
+            standing_in: 0,
             readout: ImpostorReadout::default(),
         }
     }
@@ -402,8 +410,22 @@ impl Impostors {
         self.queue.len() + usize::from(self.baking.is_some())
     }
 
+    /// Whether a patch's copies, of so many triangles, draw as meshes in the
+    /// place of cards yet to bake. The count starts again with the next bakes.
+    pub(crate) fn stand_in(&mut self, triangles: u64) -> bool {
+        let standing = self.standing_in.saturating_add(triangles);
+        let room = standing <= MOST_STANDING_IN;
+        if room && self.pending() > 0 {
+            self.standing_in = standing;
+        }
+        room
+    }
+
     /// Bake `key` again, or for the first time.
     fn ask(&mut self, key: &str) {
+        if self.pending() == 0 {
+            self.standing_in = 0;
+        }
         if let Some(card) = self.cards.get_mut(key) {
             card.asked.get_or_insert_with(Instant::now);
             card.refused = false;

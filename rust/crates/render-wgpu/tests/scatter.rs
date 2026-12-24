@@ -1815,8 +1815,9 @@ fn copies_draw_the_level_before_until_their_cards_are_baked_over_frames() {
 #[test]
 fn copies_too_heavy_to_draw_as_meshes_wait_for_their_cards_undrawn() {
     // A wood of heavy trees drawn whole while its cards bake outlasts the
-    // driver's patience (#12374): a hundred copies of a mesh of 200,000
-    // triangles, all but a few of them empty.
+    // driver's patience (#12374): six patches, each of a hundred copies of a
+    // mesh of 200,000 triangles, all but a few of them empty, and room for
+    // five of them. The sixth is the one in view.
     let mut heavy = post();
     if let MeshPayloadSource::Inline { indices, .. } = &mut heavy.source {
         let mut padded = indices.to_vec();
@@ -1828,9 +1829,20 @@ fn copies_too_heavy_to_draw_as_meshes_wait_for_their_cards_undrawn() {
     let mut harness = harness(false);
     let mut ops = stage(false);
     ops.extend(coloured_mesh(POST, heavy, [0.9, 0.9, 0.9, 1.0]));
-    let copies = whole().into_iter().cycle().take(100).collect();
-    let mut created = patch(20, 5, copies, ScatterFade::default(), false);
-    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+    let mut created: Vec<RenderDiff> = (0..6)
+        .map(|index| {
+            let copies = if index == 5 {
+                whole().into_iter().cycle().take(100).collect()
+            } else {
+                vec![copy([0.0, -1_000.0, 0.0], [1.0; 3]); 100]
+            };
+            patch(20 + index, 5, copies, ScatterFade::default(), false)
+        })
+        .collect();
+    for diff in &mut created {
+        let RenderDiff::CreateScatterPatch { patch, .. } = diff else {
+            continue;
+        };
         patch.lods = vec![ScatterLod {
             asset: format!("mesh/{POST}"),
             material_overrides: Vec::new(),
@@ -1845,7 +1857,7 @@ fn copies_too_heavy_to_draw_as_meshes_wait_for_their_cards_undrawn() {
     }
     harness.apply(ops);
     harness.settle = false;
-    harness.apply(vec![created]);
+    harness.apply(created);
     let first = render(&mut harness).1;
     if !harness.renderer.gpu_readout().scatter_selection.enabled {
         return;
