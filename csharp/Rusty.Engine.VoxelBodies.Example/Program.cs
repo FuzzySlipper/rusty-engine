@@ -21,6 +21,7 @@ host.Call(Keeping.ByItsOwnRule);
 host.Call(Saving.Run);
 host.Call(Splintering.Run);
 host.Call(Firelight.Run);
+Naming.Run();
 Showing showing = new();
 host.Call(showing.Build);
 host.Call(showing.Breach);

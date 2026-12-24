@@ -9,7 +9,8 @@ fires out and shoves water. The product says what goes off, how hard, and what
 its materials stand; what a blast does to anyone is the product's.
 
 How it works together with the rest of what runs in a place, with a whole example, is in
-[a world that reacts](reacting-worlds.md).
+[a world that reacts](reacting-worlds.md). A game that uses more than one of them
+names each material once for all, in a `MatterTable`.
 
 ```csharp
 Blast blast = engine.Blast.Create(new BlastCreateRequest(house, dynamicsWorld));

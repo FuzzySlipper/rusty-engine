@@ -9,7 +9,8 @@ goes up where a flat one goes out, a field burns with the wind and stops at a
 path, and a shut room starves its fire.
 
 How it works together with smoke, water, blasts and weather, with a whole example, is in
-[a world that reacts](reacting-worlds.md).
+[a world that reacts](reacting-worlds.md). A game that uses more than one of them
+names each material once for all, in a `MatterTable`.
 
 ```csharp
 Fire fire = engine.Fire.Create(new FireCreateRequest(session));

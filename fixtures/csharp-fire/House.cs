@@ -12,7 +12,7 @@ internal sealed class House : Play
     /// <summary>How far sound wood reaches out from what holds it, in voxels of its length. Charred, it reaches less than half of that.</summary>
     private const int Reach = 60, SoundStep = 2, CharredStep = 5;
     private const int FewestToFall = 8;
-    private const float Density = 500, TimberSeconds = 45;
+    private const float Density = 500;
     private const ulong FirstPane = 1;
     private const uint FogRegion = 1;
     // A game's smoke hides an eighth of what real smoke does, or there is no fire to see.
@@ -47,14 +47,10 @@ internal sealed class House : Play
         place = engine.VoxelPlace.Create(new VoxelPlaceCreateRequest(session, default, Plan.Width, Plan.Height, Plan.Depth));
         engine.VoxelPlace.SetSolids(new(place, Plan.Panes.Select((pane, at) =>
             new VoxelPlaceSolid(FirstPane + (ulong)at, pane.Middle, Quaternion.Identity, pane.Half, (uint)Of.Stone)).ToArray(), default));
-        engine.Smoke.SetMaterials(new(place, Plan.Heat));
         engine.Smoke.Show(place, FogRegion, Look);
 
         Fire = engine.Fire.Create(new FireCreateRequest(session));
-        engine.Fire.SetMatters(Fire,
-            FireMatters.Timber((uint)Of.Timber, (uint)Of.Char) with { Seconds = TimberSeconds, Grows = 4, Skin = 1_700 },
-            FireMatters.Char((uint)Of.Char) with { Seconds = TimberSeconds, Grows = 4, Skin = 1_700 },
-            FireMatters.Thatch((uint)Of.Books) with { Seconds = 60 }, FireMatters.Cloth((uint)Of.Cloth), FireMatters.Oil((uint)Of.Oil));
+        Plan.Materials.Tell(engine, place, Fire);
         engine.Fire.SetPlaces(Fire, place);
         flames = new(engine, Fire, new FireLook { Session = session, VoxelSize = Plan.Voxel, Blocks = Plan.Glass });
 

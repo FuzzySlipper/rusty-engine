@@ -13,7 +13,8 @@ in the open air, where there is no place, is
 [`engine.PowderSmoke`](powder-smoke.md)'s.
 
 How it works together with the rest of what runs in a place, with a whole example, is in
-[a world that reacts](reacting-worlds.md).
+[a world that reacts](reacting-worlds.md). A game that uses more than one of them
+names each material once for all, in a `MatterTable`.
 
 ```csharp
 engine.Smoke.SetMaterials(new SmokeMaterialsRequest(house, new[]

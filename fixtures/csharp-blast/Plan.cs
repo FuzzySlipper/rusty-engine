@@ -62,6 +62,17 @@ internal static class Plan
         new(76, Sill, Back, 88, Lintel, Back + Wall), new(114, Sill, Back, 126, Lintel, Back + Wall),
     ];
 
+    /// <summary>What each is to the blast, the smoke and the straw's fire. The walls and the ground stand, and only straw burns.</summary>
+    public static readonly MatterTable Materials = new()
+    {
+        [(uint)Stuff.Glass] = Matters.Glass with { Breaks = Matters.Glass.Breaks with { Dust = 0 } },
+        [(uint)Stuff.Boards] = Boards(), [(uint)Stuff.Roof] = Boards(),
+        [(uint)Stuff.Brick] = Matters.Brick with { Breaks = Matters.Brick.Breaks with { Dust = 0.5f }, Splinters = Matters.Brick.Splinters with { Colour = new(0.36f, 0.14f, 0.09f, 1) } },
+        [(uint)Stuff.Straw] = Matters.Thatch with { Burns = Matters.Thatch.Burns with { Seconds = 120 }, Breaks = default },
+    };
+
+    private static Matter Boards() => Matters.Boards(0) with { Burns = default, Breaks = Matters.Boards(0).Breaks with { Dust = 0.2f } };
+
     /// <summary>Later boxes are cut from, or built into, the earlier ones.</summary>
     private static readonly (Box Box, Stuff? Stuff)[] Built =
     [

@@ -7,7 +7,8 @@ heard, and the Engine makes the sounds from the contacts of each step and plays 
 where they happen.
 
 What else happens to things that break, burn and fall is in
-[a world that reacts](reacting-worlds.md).
+[a world that reacts](reacting-worlds.md). A game that uses more than one of them
+names each material once for all, in a `MatterTable`.
 
 ```csharp
 engine.Impacts.SetSounds(new ImpactSoundsRequest(

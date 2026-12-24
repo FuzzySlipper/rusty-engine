@@ -19,10 +19,13 @@ still has to do itself, and where every number is.
   physics on a worker of its own: [fire](fire.md), [smoke and heat](smoke.md),
   [water](place-water.md) and [blasts](blast.md). They read each other's results and
   the changed voxels, so what one does the next one meets.
-- **A table of materials for each.** A material is a voxel's slot number. The game
-  tells each solver what a slot is to it: how it burns, what pressure it stands, how
-  it passes on heat, how it sounds. What a solver is not told of is plain to it: it
-  does not burn, it stands any blast, it holds heat as stone does.
+- **A table of materials.** A material is a voxel's slot number. A `MatterTable` says what
+  each slot is to all of them: how it burns, what pressure it stands and what flies of
+  it, how it passes on heat, how it sounds, whether a shock runs through it. `Matters`
+  has boards, timber, char, thatch, cloth, oil, brick, stone, earth, glass and iron to
+  start from, and `Tell` gives the table to the solvers. A slot that is not in it is
+  plain: it does not burn, it stands any blast, it holds heat as stone does, it makes no
+  sound. Each solver also takes a table of its own, for a game that uses only one.
 
 There is no table of pairs. Nothing says "water puts out fire" as a rule between two
 materials: water wets what it stands against, and what is wet does not burn.
@@ -112,7 +115,7 @@ This is `Room.cs` of the [reacting room](../fixtures/csharp-reacting-room/README
 (`rusty demo reacting-room`): brick walls, a glass window, an iron post, and wood for
 the roof, the panels, the shelves and a table. Everything the Engine needs for all of
 the above is in it. Left out here is only what puts the voxels where they are (`Build`
-and `Table`), what looks for the point under the crosshair, and what the readout reads.
+and `Furniture`), what looks for the point under the crosshair, and what the readout reads.
 
 First everything is made and told what the materials are:
 
@@ -155,40 +158,29 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
     // The place: a box round the room with a metre of air about it. All that flows, flows in here.
     place = engine.VoxelPlace.Create(new VoxelPlaceCreateRequest(session, default, Wide, High, Deep));
 
-    // Smoke and heat: how each material passes warmth on. What is not named is stone.
-    engine.Smoke.SetMaterials(new(place, new SmokeMaterial[]
-    {
-        new((uint)Stuff.Wood, Conductivity: 0.15f, HeatCapacity: 800_000), new((uint)Stuff.Char, 0.1f, 300_000), new((uint)Stuff.Iron, 45, 3_500_000),
-    }));
+    // Smoke, and what of it leaves the place.
     engine.Smoke.Show(place, fogRegion: 1, new SmokeLook() with { Hides = 0.4f });
-    drift = new(engine, place);                                                 // and what of it leaves the place
+    drift = new(engine, place);
 
     // Water: only how it looks.
     engine.PlaceWater.Present(place, water, falls, new[] { (uint)Stuff.Glass });
     spray = new(engine, place);
 
-    // Fire: what burns. Brick, glass and iron are not named, so they only get warm.
+    // Fire, in the rooms of the place.
     fire = engine.Fire.Create(new FireCreateRequest(session));
-    engine.Fire.SetMatters(fire, FireMatters.Timber((uint)Stuff.Wood, (uint)Stuff.Char) with { Seconds = 60, Grows = 4, Skin = 1_700 },
-        FireMatters.Char((uint)Stuff.Char) with { Seconds = 60, Grows = 4, Skin = 1_700 }, FireMatters.Oil((uint)Stuff.Oil));
     engine.Fire.SetPlaces(fire, place);
     flames = new(engine, fire, new FireLook { Session = session, VoxelSize = Voxel });
 
-    // Blasts: what gives way, and how much it stands. Iron is not named, so it stands anything.
+    // Blasts, and the sound of them and of what falls and flies, which walls and doors muffle.
     blast = engine.Blast.Create(new BlastCreateRequest(place, world) with { Throws = 3 });
-    engine.Blast.SetMatters(blast, BlastMatters.Boards((uint)Stuff.Wood) with { Dust = 0.5f }, BlastMatters.Boards((uint)Stuff.Char) with { Pressure = 3_000, Dust = 2 },
-        BlastMatters.Brick((uint)Stuff.Brick) with { Dust = 1 }, BlastMatters.Glass((uint)Stuff.Glass) with { Dust = 0 });
-    bangs = new(engine, new BlastLook
-    {
-        Splinters = slot => (Stuff)slot switch { Stuff.Glass => BlastSplinters.Glass, Stuff.Brick => BlastSplinters.Masonry, _ => BlastSplinters.Timber },
-    });
-
-    // Sound: walls and doors muffle it, and what each is like when something hits it.
     engine.Audio.SetAcousticSpace(session);
-    engine.Impacts.SetSounds(new ImpactSoundsRequest(
-        new ImpactMaterial[] { new((uint)Stuff.Wood, ImpactSound.Wood), new((uint)Stuff.Brick, ImpactSound.Brick), new((uint)Stuff.Glass, ImpactSound.Glass), new((uint)Stuff.Iron, ImpactSound.Metal) },
-        new ImpactVoxel[] { new((uint)Stuff.Wood, (uint)Stuff.Wood), new((uint)Stuff.Char, (uint)Stuff.Wood), new((uint)Stuff.Brick, (uint)Stuff.Brick), new((uint)Stuff.Glass, (uint)Stuff.Glass), new((uint)Stuff.Iron, (uint)Stuff.Iron) }));
     engine.Impacts.Listen(world);
+
+    // What each material is to all of them: how it burns, breaks, splinters, passes warmth on and sounds.
+    MatterTable matters = Table();
+    matters.Tell(engine, place, fire, blast);
+    engine.Impacts.SetSounds(matters.Sounds());
+    bangs = new(engine, new BlastLook { Splinters = matters.Splinters });
 
     // And what keeps the voxels, their picture and what falls of them in step with the fire and the blasts.
     kept = new VoxelUpkeep(engine, session, world)
@@ -199,8 +191,24 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
 
     // A door in the doorway and a table to float, burn and fly.
     SetDoor(open: true);
-    kept.Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(new(14, 6, 8), Voxel, new Vector3(28, Floor, 16) * Voxel, Table())));
+    kept.Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(new(14, 6, 8), Voxel, new Vector3(28, Floor, 16) * Voxel, Furniture())));
     Float();
+}
+
+/// <summary>The Engine's materials, changed where the room wants them otherwise: quicker to burn, and with less dust in the way.</summary>
+private static MatterTable Table()
+{
+    Matter wood = Matters.Boards((uint)Stuff.Char), brick = Matters.Brick, glass = Matters.Glass;
+    FireMatter Quick(FireMatter burns) => burns with { Seconds = 60, Grows = 4, Skin = 1_700 };
+    return new()
+    {
+        [(uint)Stuff.Wood] = wood with { Burns = Quick(wood.Burns), Breaks = wood.Breaks with { Dust = 0.5f } },
+        [(uint)Stuff.Char] = Matters.Char with { Burns = Quick(Matters.Char.Burns), Breaks = Matters.Char.Breaks with { Dust = 2 } },
+        [(uint)Stuff.Brick] = brick with { Breaks = brick.Breaks with { Dust = 1 } },
+        [(uint)Stuff.Glass] = glass with { Breaks = glass.Breaks with { Dust = 0 } },
+        [(uint)Stuff.Iron] = Matters.Iron,
+        [(uint)Stuff.Oil] = Matters.Oil,
+    };
 }
 ```
 
@@ -334,6 +342,7 @@ Three things to know before it surprises you:
 
 | To have | Turn |
 | --- | --- |
+| Another material | `MatterTable`: `wood with { Burns = wood.Burns with { Seconds = 60 } }` |
 | Fire that spreads faster | `FireMatter.Skin` down (warms sooner), `Grows` down (full flame sooner), `Ignites` down |
 | Fire that lasts | `FireMatter.Seconds` up: 60 in the example, 120 as given, 3,600 for a real beam |
 | Fire that goes on by itself, or needs company | `FireMatter.Sustains` over 1, or well below |

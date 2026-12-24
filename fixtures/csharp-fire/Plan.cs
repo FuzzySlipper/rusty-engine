@@ -137,10 +137,13 @@ internal static class Plan
         return (new((uint)wide, (uint)high, (uint)deep), slots);
     }
 
-    /// <summary>What each does with the heat of the smoke.</summary>
-    public static readonly SmokeMaterial[] Heat =
-    [
-        .. ((Of[])[Of.Timber, Of.Char, Of.Books, Of.Cloth]).Select(of => new SmokeMaterial((uint)of, Conductivity: 0.15f, HeatCapacity: 800_000)),
-        new((uint)Of.Iron, Conductivity: 45, HeatCapacity: 3_500_000),
-    ];
+    /// <summary>What each is to the fire and the smoke. The timber is quicker to burn than the Engine's, to be looked at.</summary>
+    public static readonly MatterTable Materials = new()
+    {
+        [(uint)Of.Timber] = Quick(Matters.Boards((uint)Of.Char)), [(uint)Of.Char] = Quick(Matters.Char),
+        [(uint)Of.Books] = Matters.Thatch with { Burns = Matters.Thatch.Burns with { Seconds = 60 }, Warms = Matters.Boards(0).Warms },
+        [(uint)Of.Cloth] = Matters.Cloth, [(uint)Of.Iron] = Matters.Iron, [(uint)Of.Oil] = Matters.Oil,
+    };
+
+    private static Matter Quick(Matter wood) => wood with { Burns = wood.Burns with { Seconds = 45, Grows = 4, Skin = 1_700 } };
 }

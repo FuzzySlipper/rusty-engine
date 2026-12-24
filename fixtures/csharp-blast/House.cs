@@ -12,7 +12,7 @@ internal sealed class House : IDisposable
     private const ulong Door = 1, FirstTorch = 1;
     private const int Alight = 12;
     private const uint FogRegion = 1, FewestToFall = 12, MostToFall = 20_000;
-    private const float FallDensity = 500, StrawSeconds = 120, TorchWatts = 90_000, Reach = 60;
+    private const float FallDensity = 500, TorchWatts = 90_000, Reach = 60;
     /// <summary>Loose things fly this many times as far as they would: as one is used to from films.</summary>
     private const float Throws = 3;
     /// <summary>Of air, metres: as the Engine takes them by itself, which keeps up at full speed, and finer to look at its pressure slowly.</summary>
@@ -47,14 +47,12 @@ internal sealed class House : IDisposable
         engine.Smoke.Show(Place, FogRegion, Look);
 
         Fire = engine.Fire.Create(new FireCreateRequest(Session));
-        engine.Fire.SetMatters(Fire, FireMatters.Thatch((uint)Stuff.Straw) with { Seconds = StrawSeconds });
         engine.Fire.SetPlaces(Fire, Place);
         foreach ((ulong torch, Vector3 at) in Kindling()) engine.Fire.SetTorch(Fire, torch, at, TorchWatts);
         flames = new(engine, Fire, new FireLook { Session = Session, VoxelSize = Plan.Voxel });
 
         Blast = engine.Blast.Create(new BlastCreateRequest(Place, World) with { Throws = Throws, CellSize = roofless ? FineCells : Cells });
-        engine.Blast.SetMatters(Blast, BlastMatters.Glass((uint)Stuff.Glass) with { Dust = 0 }, BlastMatters.Boards((uint)Stuff.Boards) with { Dust = 0.2f },
-            BlastMatters.Boards((uint)Stuff.Roof) with { Dust = 0.2f }, BlastMatters.Brick((uint)Stuff.Brick) with { Dust = 0.5f });
+        Plan.Materials.Tell(engine, Place, Fire, Blast);
         kept = new(engine, Session, World)
         {
             Scene = scene, Drawn = debris, Place = Place, Fire = Fire, Blast = Blast,

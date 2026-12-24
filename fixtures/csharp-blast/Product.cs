@@ -66,7 +66,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine = context.Engine;
         look = new(engine);
-        blasts = new(engine, new BlastLook { Splinters = Splinters });
+        blasts = new(engine, new BlastLook { Splinters = Plan.Materials.Splinters });
         map = new(engine);
         (house, things, person) = Build();
         camera = engine.CameraView.CreateCamera(Camera());
@@ -257,13 +257,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Array.Fill(lit, true);
         return (built, new(engine, built), new(engine, Entrance));
     }
-
-    private static BlastSplinters Splinters(uint slot) => (Stuff)slot switch
-    {
-        Stuff.Glass => BlastSplinters.Glass,
-        Stuff.Brick => BlastSplinters.Masonry with { Colour = new(0.36f, 0.14f, 0.09f, 1) },
-        _ => BlastSplinters.Timber,
-    };
 
     private void SetOff(Vector3 at, float kilograms)
     {
