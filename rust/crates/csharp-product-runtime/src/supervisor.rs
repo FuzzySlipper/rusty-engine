@@ -89,6 +89,7 @@ pub(crate) fn run(args: Arguments) -> Result<std::process::ExitCode, String> {
         &termination,
         &diagnostics,
         args.supervised,
+        args.replay.is_some(),
         args.headless.then_some(args.chromium.as_deref()),
     )
 }
@@ -101,6 +102,7 @@ fn supervise(
     termination: &AtomicBool,
     diagnostics: &ProductHostLog,
     supervised: bool,
+    replay: bool,
     headless: Option<Option<&Path>>,
 ) -> Result<std::process::ExitCode, String> {
     let address = listener
@@ -119,8 +121,9 @@ fn supervise(
     let commands = supervised.then(read_supervisor_commands);
     // One automatic recovery attempt is intentionally small. A repeated
     // failure pauses until source restaging supplies a new product; no
-    // request is replayed in either case.
-    let mut automatic_restart_used = false;
+    // request is replayed in either case. A recording that ran into its crash
+    // would only run into it again.
+    let mut automatic_restart_used = replay;
     let mut reported = None;
     let reason = loop {
         // `rusty dev` records the process groups to signal if it must force
@@ -183,7 +186,7 @@ fn supervise(
                 pause(
                     diagnostics,
                     &unavailable,
-                    "the runtime exhausted its one automatic restart; waiting for source restage",
+                    "the runtime ended unexpectedly; waiting for source restage",
                 );
             } else {
                 automatic_restart_used = true;
@@ -862,6 +865,7 @@ mod tests {
                     &listener,
                     &termination,
                     &diagnostics,
+                    false,
                     false,
                     Some(Some(&chromium)),
                 ));

@@ -35,7 +35,8 @@ last minutes are there when something goes wrong:
   did, so the last minutes cannot be cut out of it, and loading a save in the
   game starts no new one.
 - **A crash:** the recording reaches into the call that crashed, with what
-  that call had taken in, and its replay runs into the same call.
+  that call had taken in, and its replay runs into the same call. `rusty dev`
+  then waits, and replays it again once the source is changed.
 - **When it cannot be written,** the game says so in its output and plays on.
 
 A bug report takes the session's whole folder along. It holds what the player
