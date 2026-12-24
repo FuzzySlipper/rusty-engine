@@ -242,6 +242,11 @@ fn chunk_draw_and_edit_cost() {
                 harness.render(&view(up, f64::from(frame) * 0.1));
             }
             let mut row = format!("{:5} chunks, {name:11}:", across * up);
+            let held = |harness: &Harness| {
+                let memory = harness.renderer.mesh_memory();
+                [memory.gpu_bytes, memory.shared_buffer_bytes].map(|bytes| bytes as f64 / 1e6)
+            };
+            let before = held(&harness);
             // (chunks replaced a frame, degrees turned a frame)
             for (replaced, turned) in [(0, 0.0), (0, 0.1), (1, 0.0), (8, 0.0), (64, 0.0)] {
                 let (mut applied, mut drawn) = (Vec::new(), Vec::new());
@@ -282,6 +287,12 @@ fn chunk_draw_and_edit_cost() {
                 row += &format!(" {case} {:.2} ms;", median(&mut drawn));
             }
             println!("{row}");
+            // Its meshes' bytes, and those of the buffers they are in, which
+            // other tests' meshes share.
+            let after = held(&harness);
+            println!(
+                "      MB of meshes in shared buffers: {before:.1?}, after the edits {after:.1?}"
+            );
         }
     }
 }
