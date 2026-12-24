@@ -1,7 +1,7 @@
 //! Volumetric fog (`volumetric_fog.wgsl`, `fog_pass.wgsl`): off, or on
 //! with nothing to light, draws exactly as without it; a medium hazes the
 //! view and the sky; what blends over the world stands in it at its own
-//! distance; fog in the shadow of a wall scatters less of the sun
+//! distance, and what is solid as a wall there does; fog in the shadow of a wall scatters less of the sun
 //! than fog in the open (light shafts); a glowing fog volume brightens where
 //! it stands and goes when removed; the pass is timed and reported. Same
 //! harness as `tests/screenshots.rs`.
@@ -557,6 +557,119 @@ enum Blends {
         product: bool,
     },
     Label(BillboardLayer),
+    /// A solid parts rig one of whose pieces blends, so that it draws with
+    /// what does.
+    LateRig,
+    /// What does not blend, to compare.
+    Solid(Solid),
+}
+
+/// What draws with the solid surfaces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Solid {
+    Mesh,
+    /// A sprite cut out by its alpha.
+    Sprite,
+    Rig,
+    /// A rig in blocks of the screen's pixels.
+    BlockRig,
+}
+
+/// A parts rig 0.6 m wide with its middle `far` ahead, its page all white.
+fn white_rig(texture: &str, far: f32, kind: Blends) -> [RenderDiff; 3] {
+    let piece = |drawable, blend| PartsRigPiece {
+        drawable,
+        clipped: None,
+        blend,
+        color: [1.0; 4],
+        dark: [0.0; 3],
+    };
+    let mut pieces = vec![piece(0, PartsRigBlend::Normal)];
+    if kind == Blends::LateRig {
+        // Out of the middle of the view, which the test looks at.
+        pieces.push(piece(1, PartsRigBlend::Additive));
+    }
+    let drawable = PartsRigDrawable {
+        page: 0,
+        uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        triangles: vec![0, 1, 2, 2, 3, 0],
+    };
+    let square = |x: f32, half: f32| {
+        [
+            [x - half, -half],
+            [x + half, -half],
+            [x + half, half],
+            [x - half, half],
+        ]
+    };
+    let vertices: Vec<[f32; 2]> = [square(0.0, 0.3), square(0.25, 0.02)]
+        .into_iter()
+        .take(pieces.len())
+        .flatten()
+        .collect();
+    let handle = RenderHandle::new(42);
+    [
+        RenderDiff::DefinePartsRig {
+            asset: PartsRigAsset {
+                id: "parts-rig/white".to_owned(),
+                pages: vec![PartsRigPage {
+                    texture: texture.to_owned(),
+                    premultiplied: false,
+                    detail: None,
+                }],
+                drawables: vec![drawable.clone(), drawable].into(),
+                figure: [-0.3, -0.3, 0.3, 0.3],
+            },
+        },
+        RenderDiff::CreatePartsRig {
+            handle,
+            parent: None,
+            rig: PartsRigInstanceDescriptor {
+                views: vec![PartsRigView {
+                    asset: "parts-rig/white".to_owned(),
+                    heading: 0.0,
+                    mirror: false,
+                }],
+                scale: 1.0,
+                size_mode: SpriteSizeMode::World,
+                billboard: BillboardMode::None,
+                tint: GLOW,
+                render_order: 0,
+                depth: SpriteDepthPolicy::Default,
+                layer: RenderLayer::Scene,
+                material: cut_out(),
+                texel_snap: 0.0,
+                figure_dome: false,
+                pixel_grid: 4 * u32::from(kind == Blends::Solid(Solid::BlockRig)),
+                pixel_coverage: 0.5,
+                palette: Vec::new(),
+                pose_rate: 0.0,
+                viewport_placement: None,
+                visible: true,
+                transform: transform([0.0, 0.0, -far], 0.0, [1.0; 3]),
+                metadata: RenderMetadata::default(),
+            },
+        },
+        RenderDiff::SetPartsRigPose {
+            handle,
+            view: 0,
+            pose: PartsRigPose {
+                seconds: 0.0,
+                vertices: vertices.into(),
+                pieces: pieces.into(),
+                uvs: Default::default(),
+                triangles: Default::default(),
+            },
+        },
+    ]
+}
+
+/// An unlit material whose sprite or rig is solid where its alpha says.
+fn cut_out() -> SpriteMaterialDescriptor {
+    SpriteMaterialDescriptor {
+        alpha: SpriteAlphaMode::Mask { cutoff: 0.5 },
+        ..SpriteMaterialDescriptor::default()
+    }
 }
 
 /// A shader of a product's that shows its material's colour.
@@ -635,7 +748,10 @@ fn blended_in_fog(
             ));
         }
         Some(Blends::ParticleCube) => particle = Some((ParticleVisual::Cube, false, 0.0)),
-        Some(Blends::Sprite) => {
+        Some(Blends::LateRig | Blends::Solid(Solid::Rig | Solid::BlockRig)) => {
+            ops.extend(white_rig("texture/white", far, kind.expect("a rig")));
+        }
+        Some(Blends::Sprite | Blends::Solid(Solid::Sprite)) => {
             ops.push(RenderDiff::DefineSpriteAtlas {
                 atlas: SpriteAtlasDescriptor {
                     id: "sprite/white".to_owned(),
@@ -664,7 +780,11 @@ fn blended_in_fog(
                     layer: RenderLayer::Scene,
                     viewport_placement: None,
                     shading: SpriteShading::Unlit,
-                    material: SpriteMaterialDescriptor::default(),
+                    material: if kind == Some(Blends::Sprite) {
+                        SpriteMaterialDescriptor::default()
+                    } else {
+                        cut_out()
+                    },
                     visible: true,
                     transform: transform([0.0, 0.0, -far], 0.0, [1.0; 3]),
                     attachment: SpriteAttachment::default(),
@@ -672,11 +792,16 @@ fn blended_in_fog(
                 },
             });
         }
-        Some(Blends::Pane) => {
+        Some(Blends::Pane | Blends::Solid(Solid::Mesh)) => {
+            let cover = if kind == Some(Blends::Pane) {
+                0.99
+            } else {
+                1.0
+            };
             ops.push(RenderDiff::DefineMaterial {
                 material: RenderMaterialDescriptor {
                     unlit: true,
-                    ..material("material/pane", [GLOW[0], GLOW[1], GLOW[2], 0.99], None)
+                    ..material("material/pane", [GLOW[0], GLOW[1], GLOW[2], cover], None)
                 },
             });
             ops.push(static_mesh(
@@ -854,6 +979,7 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
         .map(|(additive, soft)| Blends::Particle { additive, soft })
         .into_iter()
         .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane])
+        .chain([Blends::LateRig])
         .chain([false, true].map(|product| Blends::Cell { product }))
         .chain([BillboardLayer::DepthTested, BillboardLayer::Occluded].map(Blends::Label));
     for (antialiasing, kind) in ANTIALIASING
@@ -897,6 +1023,34 @@ fn what_blends_over_the_world_stands_in_the_fog_at_its_own_distance() {
     }
 }
 
+/// A solid sprite or rig has the fog before it that a mesh there has, once, and
+/// so from the first picture a renderer draws, which has no fog of an earlier
+/// one to read.
+#[test]
+fn a_solid_sprite_or_rig_stands_in_the_fog_as_a_mesh_there_does() {
+    if refused_on_software(&mut scene(VolumetricFogQuality::Low), vec![medium(DENSE)]) {
+        return;
+    }
+    for antialiasing in ANTIALIASING {
+        for far in [1.0, 3.0] {
+            let look = |kind| {
+                let mut fresh = Harness::new(options(VolumetricFogQuality::High));
+                let place = (true, Some(medium(DENSE)));
+                let kind = Some(Blends::Solid(kind));
+                blended_in_fog(&mut fresh, kind, far, place, antialiasing)
+            };
+            let mesh = look(Solid::Mesh);
+            for kind in [Solid::Sprite, Solid::Rig, Solid::BlockRig] {
+                let seen = look(kind);
+                assert!(
+                    (0..3).all(|channel| (seen[channel] - mesh[channel]).abs() < 0.01),
+                    "{kind:?} {far} m off, {antialiasing:?}: {seen:?}, and a mesh there {mesh:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The same of the distance fog, which the finish lays over the picture: what
 /// blends is behind the fog before it, over a wall that the fog hides and over
 /// a background that the fog leaves alone.
@@ -911,6 +1065,7 @@ fn what_blends_over_the_world_stands_in_the_distance_fog_at_its_own_distance() {
         .map(|(additive, soft)| Blends::Particle { additive, soft })
         .into_iter()
         .chain([Blends::ParticleCube, Blends::Sprite, Blends::Pane])
+        .chain([Blends::LateRig])
         .chain([false, true].map(|product| Blends::Cell { product }))
         .chain([BillboardLayer::DepthTested, BillboardLayer::Occluded].map(Blends::Label));
     for (antialiasing, kind) in ANTIALIASING

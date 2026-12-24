@@ -108,9 +108,13 @@ struct RigState {
     /// A viewport-placed rig's, drawn into its view's finished image after
     /// the finish, without depth (`EffectsPass::finished`).
     finished: bool,
-    /// A grid rig's, drawn into its scratch image (`effects/grid.rs`), whose
-    /// blocks take the volumetric fog.
+    /// A grid rig's, drawn into its scratch image (`effects/grid.rs`), over
+    /// whose blocks the volumetric fog lies.
     scratch: bool,
+    /// Drawn with the blended draws ([`SpriteDraw::late`]), once the
+    /// volumetric fog lies over the solid surfaces: it takes the fog in front
+    /// of itself.
+    late: bool,
     /// See [`SpriteState::traced`].
     traced: bool,
 }
@@ -118,7 +122,10 @@ struct RigState {
 /// Where a rig's pieces draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RigPlace {
-    World,
+    /// With the solid surfaces.
+    Solid,
+    /// See [`RigState::late`].
+    Late,
     /// See [`RigState::scratch`].
     Scratch,
     /// See [`RigState::finished`].
@@ -1319,9 +1326,9 @@ impl Effects {
             (
                 "vs_parts_rig",
                 match (opaque, state.scratch, state.blend) {
-                    (true, true, _) => "fs_parts_rig_scratch_opaque",
+                    (true, _, _) if state.late => "fs_parts_rig_late",
+                    (true, _, _) => "fs_parts_rig_opaque",
                     (false, true, _) => "fs_parts_rig_scratch",
-                    (true, false, _) => "fs_parts_rig_opaque",
                     (false, false, PartsRigBlend::Normal) => "fs_parts_rig",
                     (false, false, PartsRigBlend::Multiply) => "fs_parts_rig_multiplied",
                     (false, false, PartsRigBlend::Additive | PartsRigBlend::Screen) => {
@@ -1359,7 +1366,7 @@ impl Effects {
         effects: &EffectsPass,
     ) {
         for sprite in &effects.solid {
-            self.draw_sprite(pass, format, sprite);
+            self.draw_sprite(pass, format, sprite, RigPlace::Solid);
         }
     }
 
@@ -1384,6 +1391,7 @@ impl Effects {
                     rig: sprite.rig,
                     grid: None,
                 },
+                RigPlace::Late,
             );
         }
     }
@@ -1402,7 +1410,7 @@ impl Effects {
             &effects.soft_sprites
         };
         for sprite in sprites {
-            self.draw_sprite(pass, format, sprite);
+            self.draw_sprite(pass, format, sprite, RigPlace::Late);
         }
     }
 
@@ -1411,6 +1419,7 @@ impl Effects {
         pass: &mut wgpu::RenderPass<'_>,
         format: ColorTarget,
         sprite: &SpriteInstance,
+        place: RigPlace,
     ) {
         let Some(set) = self.formats.iter().find(|set| set.format == format) else {
             return;
@@ -1420,7 +1429,7 @@ impl Effects {
             return;
         }
         if let Some(key) = sprite.rig {
-            self.draw_rig(pass, set, sprite, key, RigPlace::World);
+            self.draw_rig(pass, set, sprite, key, place);
             return;
         }
         let (Some(pipeline), Some(bind_group)) = (
@@ -1879,6 +1888,7 @@ fn rig_state(state: SpriteState, blend: PartsRigBlend, place: RigPlace) -> RigSt
         blend,
         finished: place == RigPlace::Finished,
         scratch: place == RigPlace::Scratch,
+        late: place == RigPlace::Late,
         // The finish has no rays.
         traced: state.traced && place != RigPlace::Finished,
     }
@@ -1893,6 +1903,7 @@ fn rig_depth_state(state: SpriteState, place: RigPlace) -> Option<RigState> {
         blend: PartsRigBlend::Normal,
         finished: false,
         scratch: place == RigPlace::Scratch,
+        late: place == RigPlace::Late,
         traced: false,
     })
 }
@@ -3388,8 +3399,10 @@ impl Renderer {
                         (finished, RigPlace::Finished)
                     } else if admitted.is_some() {
                         (scratch, RigPlace::Scratch)
+                    } else if blends {
+                        (own, RigPlace::Late)
                     } else {
-                        (own, RigPlace::World)
+                        (own, RigPlace::Solid)
                     };
                     for run in rig.runs.clone() {
                         let state = rig_state(draw.state, run.blend, place);

@@ -210,10 +210,11 @@ engine.CameraView.RemoveFogVolume(new(1));
   does not leak through. Bloom, auto exposure and sun shafts read the picture
   with its fog. What water, the sea and glossy materials mirror stands behind
   fog too ([reflections](lighting.md#ray-traced-reflections)).
-- **What light goes through.** Particles, flames, sprites, parts rigs, splats,
-  glass and other blended materials, water, blended voxels, powder smoke, rain
-  and snow draw over the fogged picture, and each takes only the fog between
-  it and the eye, whatever is behind it: a flame a metre off in a smoky room
+- **What light goes through.** Particles, flames, blended sprites and parts
+  rigs, splats, glass and other blended materials, water, blended voxels, powder
+  smoke, rain and snow draw over the fogged picture, and each takes only the fog
+  between it and the eye, whatever is behind it (a solid or cut-out sprite or rig
+  is a solid surface): a flame a metre off in a smoky room
   is as bright as a metre of smoke leaves it. Glow that adds to the picture is
   only dimmed. Each fragment reads the grid once at its own distance. The fog
   *behind* a flame is in the picture it draws over, but the grid holds no

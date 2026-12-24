@@ -444,50 +444,25 @@ fn fs_sprite(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteColor {
     return blended_sprite(in, color);
 }
 
-struct OpaqueSpriteOut {
+// What draws with the solid surfaces: the volumetric fog lies over it with
+// them, once they are all drawn (`fog_pass.wgsl`).
+struct SolidSpriteOut {
     @location(0) color: vec4<f32>,
-#ifdef SUBMERGED
-    @location(1) surface: vec4<f32>,
-#endif
-#ifdef FOG_APART
-    // For the finish (`rusty::distance_fog` `Apart`).
-    @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
-#endif
     @builtin(sample_mask) mask: u32,
 };
-
-fn opaque_sprite_out(color: vec3<f32>, clip: vec4<f32>, place: vec3<f32>, mask: u32) -> OpaqueSpriteOut {
-    var out: OpaqueSpriteOut;
-#ifdef SUBMERGED
-    out.color = vec4<f32>(color * submerged_light(place - frame.camera.xyz), 1.0);
-    out.surface = submerged_surface(clip.z, 1.0);
-#else
-    out.color = fogged(vec4<f32>(color, 1.0), clip.xyz);
-#endif
-#ifdef FOG_APART
-    let fogged_apart = apart(out.color, hidden_at(clip.xyz));
-    out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
-#endif
-    out.mask = mask;
-    return out;
-}
 
 // Solid sprites cover their pixel (`world.wgsl` `fs_world_opaque`); a masked
 // one (a cutoff) covers its samples by its alpha, so its cut edge resolves
 // anti-aliased under multisampling.
 @fragment
-fn fs_sprite_opaque(in: SpriteOut, @builtin(front_facing) front: bool) -> OpaqueSpriteOut {
+fn fs_sprite_opaque(in: SpriteOut, @builtin(front_facing) front: bool) -> SolidSpriteOut {
     let cutoff = in.params.y;
     let color = shaded_sprite(in, front, false);
     var mask = 0xffffffffu;
     if cutoff > 0.0 {
         mask = mask_coverage(color.a, cutoff);
     }
-    return opaque_sprite_out(color.rgb, in.clip, in.world_position, mask);
+    return SolidSpriteOut(vec4<f32>(color.rgb, 1.0), mask);
 }
 
 // Parts rig: a posed figure's pieces on one plane, placed per view by a
@@ -679,8 +654,7 @@ fn fs_parts_rig_multiplied(in: PartsRigOut) -> SpriteColor {
 #endif
 }
 
-// A grid rig's pieces in its scratch image: its blocks take the fog
-// (`fs_parts_rig_grid`).
+// A grid rig's pieces in its scratch image: the fog lies over its blocks.
 @fragment
 fn fs_parts_rig_scratch(in: PartsRigOut) -> @location(0) vec4<f32> {
     return blended_parts_rig(in);
@@ -705,21 +679,52 @@ fn solid_parts_rig(in: PartsRigOut) -> SolidRig {
     return SolidRig(color.rgb, mask);
 }
 
-@fragment
-fn fs_parts_rig_opaque(in: PartsRigOut) -> OpaqueSpriteOut {
-    let solid = solid_parts_rig(in);
-    return opaque_sprite_out(solid.color, in.clip, in.world_position, solid.mask);
-}
-
-struct ScratchRig {
+// A solid rig that draws with the blended draws (`effects.rs`
+// `RigState::late`), as solid sprites are drawn but behind the volumetric fog
+// in front of it.
+struct LateRigOut {
     @location(0) color: vec4<f32>,
+#ifdef SUBMERGED
+    @location(1) surface: vec4<f32>,
+#endif
+#ifdef FOG_APART
+    // For the finish (`rusty::distance_fog` `Apart`).
+    @location(2) fog_light: vec4<f32>,
+    @location(3) fog_hidden_rg: vec4<f32>,
+    @location(4) fog_hidden_ba: vec4<f32>,
+#endif
     @builtin(sample_mask) mask: u32,
 };
 
+fn late_rig_out(color: vec3<f32>, clip: vec4<f32>, place: vec3<f32>, mask: u32) -> LateRigOut {
+    var out: LateRigOut;
+#ifdef SUBMERGED
+    out.color = vec4<f32>(color * submerged_light(place - frame.camera.xyz), 1.0);
+    out.surface = submerged_surface(clip.z, 1.0);
+#else
+    out.color = fogged(vec4<f32>(color, 1.0), clip.xyz);
+#endif
+#ifdef FOG_APART
+    let fogged_apart = apart(out.color, hidden_at(clip.xyz));
+    out.fog_light = fogged_apart.light;
+    out.fog_hidden_rg = fogged_apart.hidden_rg;
+    out.fog_hidden_ba = fogged_apart.hidden_ba;
+#endif
+    out.mask = mask;
+    return out;
+}
+
 @fragment
-fn fs_parts_rig_scratch_opaque(in: PartsRigOut) -> ScratchRig {
+fn fs_parts_rig_late(in: PartsRigOut) -> LateRigOut {
     let solid = solid_parts_rig(in);
-    return ScratchRig(vec4<f32>(solid.color, 1.0), solid.mask);
+    return late_rig_out(solid.color, in.clip, in.world_position, solid.mask);
+}
+
+// Any other solid rig, with the solid surfaces or in a scratch image.
+@fragment
+fn fs_parts_rig_opaque(in: PartsRigOut) -> SolidSpriteOut {
+    let solid = solid_parts_rig(in);
+    return SolidSpriteOut(vec4<f32>(solid.color, 1.0), solid.mask);
 }
 
 // A rig placed in the viewport draws after its view's finish, into the
@@ -860,14 +865,14 @@ fn grid_block(in: PartsRigGridOut) -> vec3<f32> {
 
 @fragment
 fn fs_parts_rig_grid(in: PartsRigGridOut) -> @location(0) vec4<f32> {
-    return fogged(vec4<f32>(grid_block(in), 1.0), in.clip.xyz);
+    return vec4<f32>(grid_block(in), 1.0);
 }
 
 // Beside a temporal stage's motion target its blocks mark the reactive
 // mask, as labels do: the stage keeps none of its history there.
 @fragment
 fn fs_parts_rig_grid_reactive(in: PartsRigGridOut) -> ReactivePartsRig {
-    return ReactivePartsRig(fogged(vec4<f32>(grid_block(in), 1.0), in.clip.xyz), vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0));
+    return ReactivePartsRig(vec4<f32>(grid_block(in), 1.0), vec4<f32>(0.0, 0.0, REACTIVE_OVERLAY, 1.0));
 }
 
 // Shadow casters: a sprite or a parts rig whose material casts, drawn into
