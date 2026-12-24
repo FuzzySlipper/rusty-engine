@@ -182,7 +182,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         string Room(string name, Box box)
         {
             SmokeRoom room = engine.Smoke.ReadRoom(new(house.Place, box.Low, box.High));
-            return $"{name}: {room.Smoke:F2} g in {room.Volume:F1} m3, {room.Warmth:F1} K over the outside, {room.Warmest:F1} at most";
+            return $"{name}: {room.Smoke:F2} g in {room.Volume:F1} m3, {room.Warmth:F1} K over the outside, {room.Warmest:F1} at most, draught {room.Flow.Length():F2} m/s, {room.Fastest:F2} at most";
         }
         float Wall(int z) => engine.Smoke.Sample(house.Place, Plan.Partition.Middle with { Y = 2.4f, Z = z * Plan.Voxel }).Warmth;
         return string.Join('\n',

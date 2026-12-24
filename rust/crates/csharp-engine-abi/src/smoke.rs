@@ -155,7 +155,7 @@ pub struct NativeSmokeRoomRequest {
 
 /// The air in a box, solid left out.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct NativeSmokeRoom {
     /// Cubic metres.
     pub volume: f32,
@@ -163,9 +163,14 @@ pub struct NativeSmokeRoom {
     /// densest.
     pub smoke: f32,
     pub densest: f32,
-    /// Kelvin over the outside, on the whole and where it is warmest.
+    /// Kelvin over the outside, on the whole and where it is warmest: below 0
+    /// where all of it is colder.
     pub warmth: f32,
     pub warmest: f32,
+    /// The draught in metres a second: of all the air taken together, which is
+    /// little where it only goes round, and where it is fastest.
+    pub flow: NativeVec3,
+    pub fastest: f32,
 }
 
 /// A line in the session's frame.

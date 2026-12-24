@@ -55,7 +55,10 @@ nothing is.
 `Sample` reads points, `ReadRoom` the air in a box, `ReadAlong` the smoke
 between two points and the share of light that gets through it, and `ReadCells`
 all the place's cells. Warmth is in kelvin over the outside, whose own
-temperature is the product's to add.
+temperature is the product's to add. A room's `Flow` is the draught of all its
+air taken together: air that goes in at one side and out at the other shows in
+it, air that only goes round cancels out. `Fastest` is the draught where it is
+strongest.
 
 `Read` is the account: grams and joules in the place, given since it was made,
 gone out past its edge, and settled or shut into solid. What is in it is what

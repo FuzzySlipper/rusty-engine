@@ -481,6 +481,12 @@ impl RuntimeVoxelPlaceBridge {
             densest: room.densest,
             warmth: room.warmth as f32,
             warmest: room.warmest,
+            flow: NativeVec3 {
+                x: room.flow[0] as f32,
+                y: room.flow[1] as f32,
+                z: room.flow[2] as f32,
+            },
+            fastest: room.fastest,
         })
     }
 

@@ -32,6 +32,9 @@ pub struct Room {
     /// The most of any of its air.
     pub densest: f32,
     pub warmest: f32,
+    /// Metres a second, of all its air taken together and the most of any.
+    pub flow: [f64; 3],
+    pub fastest: f32,
 }
 
 /// The state of a place's air and solids, shared with whoever reads it.
@@ -89,13 +92,24 @@ impl Readings {
         let mut room = Room::default();
         let voxel = self.edge.powi(3);
         let mut heat = 0.0;
+        let mut carried = [0.0; 3];
         let mut add = |reading: Reading, voxels: f64| {
             let volume = voxels * voxel;
+            // Air may be colder than the outside, all of it too.
+            room.warmest = match room.voxels > 0.0 {
+                true => room.warmest.max(reading.warmth),
+                false => reading.warmth,
+            };
             room.voxels += voxels;
             room.smoke += f64::from(reading.smoke) * volume;
             heat += f64::from(reading.warmth) * volume;
             room.densest = room.densest.max(reading.smoke);
-            room.warmest = room.warmest.max(reading.warmth);
+            let flow = reading.flow.map(f64::from);
+            for (carried, along) in carried.iter_mut().zip(flow) {
+                *carried += along * volume;
+            }
+            let speed = flow.iter().map(|part| part * part).sum::<f64>().sqrt();
+            room.fastest = room.fastest.max(speed as f32);
         };
         let side = pockets.side();
         for cell in pockets.cells_of(min, max) {
@@ -122,6 +136,7 @@ impl Readings {
         }
         if room.voxels > 0.0 && voxel > 0.0 {
             room.warmth = heat / (room.voxels * voxel);
+            room.flow = carried.map(|along| along / (room.voxels * voxel));
         }
         room
     }

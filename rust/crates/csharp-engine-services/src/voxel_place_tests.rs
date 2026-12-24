@@ -346,6 +346,28 @@ fn a_place_reads_its_sessions_voxels_and_only_what_an_edit_or_a_door_changed_aft
     );
 }
 
+#[test]
+fn a_cold_store_reads_colder_than_the_outside_everywhere_and_its_draught() {
+    let mut house = House::new();
+    house.read();
+    house.set_fire(-2000.0, 0.0);
+    house.burn(20);
+    let room = house.room(at(-2.75, 0.25, -1.75), at(0.0, 2.75, 1.75)).0;
+    assert!(room.warmest < 0.0 && room.warmth < room.warmest, "{room:?}");
+    assert!(room.fastest > 0.01, "{room:?}");
+
+    let point = at(-1.4, 0.4, 0.6);
+    let air = house.sample(&[point])[0];
+    let near = |by: f32| at(point.x + by, point.y + by, point.z + by);
+    let part = house.room(near(-0.05), near(0.05)).0;
+    let flow = |flow: NativeVec3| [flow.x, flow.y, flow.z];
+    assert_eq!(
+        (part.warmest, flow(part.flow)),
+        (air.warmth, flow(air.flow))
+    );
+    assert!(part.volume > 0.0 && part.fastest > 0.0);
+}
+
 /// The house is two rooms of 2.5 by 2.5 by 3.5 m with a wall a voxel thick
 /// between them, a fire in the one to the west.
 #[test]

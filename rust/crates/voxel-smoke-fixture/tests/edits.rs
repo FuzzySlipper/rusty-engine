@@ -323,6 +323,53 @@ fn a_shut_room_keeps_its_used_up_air_until_its_door_opens() {
     balanced(&coarse, "aired");
 }
 
+/// A shut room that is colder than the outside throughout, and its air sinking.
+#[test]
+fn a_room_reads_as_warm_as_its_warmest_air_and_as_draughty_as_its_air_moves() {
+    let room = Span([8, 8, 8], [24, 24, 24]);
+    let mut scene = Scene::still(Variant::default());
+    scene.voxels = Voxels::filled([32, 32, 32], 1);
+    scene.voxels.fill(room.0, room.1, AIR);
+    let mut coarse = Coarse::new(scene, 8);
+    for (index, voxel) in Span([0; 3], [2; 3]).voxels().enumerate() {
+        let joules = -2000.0 * (index + 1) as f64;
+        put(&mut coarse, voxel.map(|cell| 8 + cell * 8), joules, 0.0);
+    }
+    coarse.step(1.0);
+    let read = |Span(min, max): Span| coarse.readings.room(&coarse.pockets, min, max);
+    let speed = |flow: [f64; 3]| flow.iter().map(|part| part * part).sum::<f64>().sqrt();
+
+    // By its pockets, and by its voxels.
+    for span in [room, Span([9, 9, 9], [22, 23, 24])] {
+        let airs: Vec<_> = (span.voxels())
+            .map(|voxel| coarse.readings.air(&coarse.pockets, voxel))
+            .collect();
+        let whole = read(span);
+        let warmest = airs.iter().map(|air| air.warmth).fold(f32::MIN, f32::max);
+        assert!(whole.warmest == warmest && warmest < 0.0, "{whole:?}");
+        assert!(whole.warmth < f64::from(warmest), "{whole:?}");
+        for axis in 0..3 {
+            let sum: f64 = airs.iter().map(|air| f64::from(air.flow[axis])).sum();
+            let mean = sum / airs.len() as f64;
+            assert!((whole.flow[axis] - mean).abs() < 1e-9, "{whole:?} {mean}");
+        }
+        let speeds = airs.iter().map(|air| speed(air.flow.map(f64::from)));
+        let fastest = speeds.fold(0.0, f64::max);
+        assert!((f64::from(whole.fastest) - fastest).abs() < 1e-6);
+        assert!(fastest > 0.01, "{whole:?}");
+    }
+    // The air of a shut room goes round and nowhere.
+    let whole = read(room);
+    assert!(speed(whole.flow) < 0.1 * f64::from(whole.fastest));
+
+    // In one pocket, what a point of it says; in solid, nothing.
+    let part = read(Span([9, 9, 9], [12, 12, 12]));
+    let air = coarse.readings.air(&coarse.pockets, [10, 10, 10]);
+    assert_eq!(part.warmest, air.warmth);
+    assert_eq!(part.flow.map(|along| along as f32), air.flow);
+    assert_eq!(read(Span([0; 3], [8; 3])), flow_smoke::Room::default());
+}
+
 /// A shaft between two rooms: the warm one below sends its smoke up it.
 #[test]
 fn a_shaft_draws_warm_air_up_and_one_that_is_shut_draws_none() {
