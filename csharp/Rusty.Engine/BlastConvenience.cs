@@ -55,8 +55,8 @@ public static class BlastConvenience
     }
 
     /// <summary>
-    /// Adds the edits that take the session's voxels that broke away. Solids and pieces of voxel bodies are the
-    /// product's to take away; what it leaves stands again for the next charge.
+    /// Adds the edits that take the session's voxels that broke away. Solids and pieces of voxel bodies
+    /// (<see cref="BreakBodies"/>) are not among them; what the product leaves stands again for the next charge.
     /// </summary>
     public static void AddEdits(this ReadOnlyMemory<BlastBreak> breaks, ICollection<VoxelEdit> edits)
     {
@@ -64,6 +64,32 @@ public static class BlastConvenience
         {
             if (broken.Kind == BlastBreakKind.Voxel)
                 edits.Add(new VoxelEdit(0, VoxelEditKind.Clear, broken.Address, 0));
+        }
+    }
+
+    /// <summary>
+    /// Takes the cells out of voxel bodies that broke, as <see cref="AddEdits"/> does the session's voxels: one edit for each
+    /// body. <paramref name="then"/> is shown what each edit did, to take the pieces; those of fewer than
+    /// <paramref name="rubbleBelow"/> cells are gone. Bodies that went before are passed over.
+    /// </summary>
+    public static void BreakBodies(this ReadOnlyMemory<BlastBreak> breaks, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0)
+    {
+        Dictionary<VoxelBodyReference, List<VoxelBodyBrush>>? broke = null;
+        foreach (BlastBreak broken in breaks.Span)
+        {
+            if (broken.Kind != BlastBreakKind.Body) continue;
+            broke ??= [];
+            VoxelBodyReference body = new(broken.Id);
+            if (!broke.TryGetValue(body, out List<VoxelBodyBrush>? brushes)) broke[body] = brushes = [];
+            // Boxes, because voxels that broke side by side leave nothing between them.
+            brushes.Add(VoxelBodyBrush.Box(broken.Position, new Vector3(broken.Size / 2), Quaternion.Identity));
+        }
+        if (broke is null) return;
+        foreach ((VoxelBodyReference body, List<VoxelBodyBrush> brushes) in broke)
+        {
+            if (!bodies.Read(body).State.Present) continue;
+            VoxelBodyEditResult result = bodies.Edit(new VoxelBodyEditRequest(body, brushes.ToArray()) with { RubbleBelow = rubbleBelow });
+            then?.Invoke(result);
         }
     }
 }

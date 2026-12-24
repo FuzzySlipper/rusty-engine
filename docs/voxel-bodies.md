@@ -414,9 +414,54 @@ foreach (VoxelLoosePiece piece in loose.Pieces.Span)
   `TooLargeCount` says that it happened. Without a limit an island as large as the
   level is gone over whole.
 
+[`VoxelUpkeep`](#kept-up-with-fire-blasts-and-edits) does all of this, and what has to follow it.
+
 The search looks down first and stops where a side is known to stand, so its cost
 follows how far the ground is and not how large the scene is. It works in smooth
 scenes alike. The result is the caller's until its next `Voxel` call.
+
+### Kept up with fire, blasts and edits
+
+Where voxels burn, break or are shot at, each change has the same consequences, in an
+order that shows when it is wrong: a wall one walks through, a roof that hangs in the
+air, a piece that is there twice for a frame. `VoxelUpkeep` has them in one call.
+
+```csharp
+house = new VoxelUpkeep(engine, session, world)
+{
+    Scene = scene, Drawn = debris, Place = place, Fire = fire, Blast = blast,   // each may be left out
+    Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(floor) }, SmallestBody = 12, Body = new(Density: 600) },
+};
+house.Keep(table);                                 // a body of the product's joins in
+
+// Each update, before the world's step:
+VoxelUpkeepResult done = house.Follow();
+if (done.Changed) waysAreOld = true;               // done.Region says where
+blasts.Break(done.Broken.Span);                    // a BlastPresentation: splinters and dust
+// And whenever the product changes something itself:
+house.Edit(hole);
+```
+
+- **`Follow`** reads the fire's changes and the blast's breaks, burns and breaks the bodies,
+  takes broken solids out of the place and what burnt or broke out of the session. What comes
+  loose of it falls in the next call: crumbs go, and the rest are bodies. That call still
+  tells what burnt and broke, and leaves the session's other edits to the one after, so that
+  no update has both to pay for. Each binds the world's collision and refreshes the scene.
+  With nothing to do it costs two calls.
+- **`Edit`** makes the product's own edits, and what they leave loose falls at once, so that
+  a shot can push it. **`Changed`** does the same after a change that was made in another
+  way: a density edit, a brush, a body that `Settle` put back.
+- **`Take`** has the pieces of a body the product cut with `VoxelBodies.Edit`.
+- **The result** has what burnt and broke, the bodies that `Came`, each with its
+  `DynamicsBody` to push or to float, those that `Went`, and every voxel that is another now
+  (`Edits`), for a product that keeps a copy. `Times` says what each part took.
+- **`Rules`** say what holds, from how many voxels a piece is a body, up to how many it
+  stays up as part of the building, and how it falls. With no ground named nothing falls.
+  `Loosens` is the product's own rule instead, such as beams that carry only so far
+  ([the burning house](../fixtures/csharp-fire/House.cs)).
+
+It keeps the bodies until it is disposed, or until `Release` gives one back. What the
+product makes of voxels stays its own: ways to walk, sounds, dust.
 
 A body need not be shown. A product whose tree is a mesh of its own, with voxels
 only to collide with, puts the mesh where `Read` says the body is. In a world whose

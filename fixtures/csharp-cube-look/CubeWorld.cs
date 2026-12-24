@@ -8,8 +8,8 @@ namespace CsharpCubeLook;
 internal readonly record struct Damage(int Gone, int Pieces, int Dust, double Milliseconds, double Looking);
 
 /// <summary>
-/// A scene's cubes in the Engine: drawn, solid, and breakable. The product says which cubes a hit takes; the
-/// Engine finds which of the rest nothing holds any more, lifts those out as bodies and lets them fall.
+/// A scene's cubes in the Engine: drawn, solid, and breakable. The product says which cubes a hit takes; the SDK's
+/// <see cref="VoxelUpkeep"/> has the Engine find which of the rest nothing holds any more, and lets those fall.
 /// </summary>
 internal sealed class CubeWorld : IDisposable
 {
@@ -20,7 +20,7 @@ internal sealed class CubeWorld : IDisposable
     private const int ChunksAtOnce = 128;
     /// <summary>A lump of more cubes than this counts as part of the building.</summary>
     private const int HeldFrom = 300_000;
-    private const int DustBelow = 14;
+    private const uint DustBelow = 14;
     private const uint RubbleBelow = 10;
     private const float Push = 5;
 
@@ -35,7 +35,7 @@ internal sealed class CubeWorld : IDisposable
     private readonly VoxelScenePresentation presentation;
     private readonly VoxelBodyPresentation loose;
     private readonly DynamicsWorld world;
-    private readonly Dictionary<ulong, (VoxelBody Body, DynamicsBody Moving)> pieces = [];
+    private readonly VoxelUpkeep kept;
     private readonly List<VoxelBody> still = [];
     /// <summary>Unseen ground under the trees that were felled, by its handle.</summary>
     private readonly Dictionary<ulong, VoxelBody> grounds = [];
@@ -54,6 +54,11 @@ internal sealed class CubeWorld : IDisposable
         });
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, Gravity, 0)));
         engine.Dynamics.BindWorldCollision(new(world, session));
+        kept = new(engine, session, world)
+        {
+            Scene = presentation, Drawn = loose,
+            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(foundation) }, SmallestBody = DustBelow, MostVoxels = HeldFrom, Body = new(Density) },
+        };
         LoadMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
 
@@ -62,7 +67,7 @@ internal sealed class CubeWorld : IDisposable
     public double LoadMilliseconds { get; }
     /// <summary>Trees that stand round the scene without being part of it, if any do.</summary>
     public Grove? Grove { get; set; }
-    public int PieceCount => pieces.Count;
+    public int PieceCount => kept.Bodies.Count;
     public Damage Last { get; private set; }
 
     /// <summary>Gives the Engine every chunk that holds a cube.</summary>
@@ -105,10 +110,14 @@ internal sealed class CubeWorld : IDisposable
         {
             Transform = new(at, turned, Vector3.One),
         });
+        if (free)
+        {
+            kept.Keep(body);
+            return;
+        }
         engine.VoxelBodies.Show(new(loose, body));
-        DynamicsBody moving = engine.VoxelBodies.Bind(new(body, world, Density));
-        if (free) pieces[((VoxelBodyReference)body).Value] = (body, moving);
-        else still.Add(body);
+        engine.VoxelBodies.Bind(new(body, world, Density));
+        still.Add(body);
     }
 
     /// <summary>Where someone whose eye is at a place would stand: on the highest thing under them that bears.</summary>
@@ -130,7 +139,7 @@ internal sealed class CubeWorld : IDisposable
     public void Step(float seconds)
     {
         Grove?.Step();
-        if (pieces.Count > 0) engine.Dynamics.Step(new(world, seconds, 1, default));
+        if (kept.Bodies.Count > 0) engine.Dynamics.Step(new(world, seconds, 1, default));
     }
 
     /// <summary>Lands a shot: a ball of cubes gone, and whatever only they held falling.</summary>
@@ -147,8 +156,7 @@ internal sealed class CubeWorld : IDisposable
             VoxelBody tree = Grove.Fell(struck.Tree, out VoxelBody ground);
             grounds[((VoxelBodyReference)ground).Value] = ground;
             engine.VoxelBodies.Bind(new(ground, world, Density));
-            engine.VoxelBodies.Show(new(loose, tree));
-            pieces[((VoxelBodyReference)tree).Value] = (tree, engine.VoxelBodies.Bind(new(tree, world, Density)));
+            kept.Keep(tree);
             hit = engine.Dynamics.CastRay(new(world, eye, forward, Reach));
             strikesPiece = Strikes(hit);
             if (!strikesPiece) return Last = default;
@@ -184,25 +192,10 @@ internal sealed class CubeWorld : IDisposable
         }
         if (gone.Count == 0) return default;
         dust.Burst(at, -forward, stuff, radius * Size);
-        long started = Stopwatch.GetTimestamp();
-        List<VoxelAddress[]> lumps = Loosened(gone);
-        double looking = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        foreach (VoxelAddress[] small in lumps.Where(lump => lump.Length < DustBelow)) gone.AddRange(small);
-        engine.Voxel.ApplyEdits(new(session, gone.Select(cube => new VoxelEdit(VoxelEditKind.Clear, cube, 0)).ToArray()));
-        int fallen = 0;
-        foreach (VoxelAddress[] lump in lumps.Where(lump => lump.Length >= DustBelow))
-        {
-            VoxelBodyDetachReceipt taken = engine.VoxelBodies.Detach(new(session, lump));
-            VoxelBody body = engine.VoxelBodies.Take(taken.Body);
-            DynamicsBody moving = engine.VoxelBodies.Bind(new(body, world, Density));
-            pieces[((VoxelBodyReference)body).Value] = (body, moving);
-            engine.VoxelBodies.Show(new(loose, body));
-            Shove(body, moving, at, forward);
-            fallen++;
-        }
-        engine.Dynamics.BindWorldCollision(new(world, session));
-        engine.VoxelScenePresentation.RefreshScene(presentation);
-        return new(gone.Count, fallen, lumps.Count - fallen, 0, looking);
+        VoxelUpkeepResult done = kept.Edit(gone.Select(cube => new VoxelEdit(VoxelEditKind.Clear, cube, 0)));
+        foreach (VoxelEdit edit in done.Edits.Span) cubes[(int)edit.Address.X, (int)edit.Address.Y, (int)edit.Address.Z] = 0;
+        foreach (LooseVoxelBody lump in done.Came) Shove(lump, at, forward);
+        return new(gone.Count + done.Crumbs, done.Came.Count, done.Crumbs, 0, done.Times.Loosen.TotalMilliseconds);
     }
 
     public string Describe()
@@ -210,12 +203,12 @@ internal sealed class CubeWorld : IDisposable
         VoxelSceneReadout scene = engine.Voxel.ReadScene(new(session));
         VoxelBodyPresentationReadout drawn = engine.VoxelBodies.ReadPresentation(loose);
         return FormattableString.Invariant($"{scene.SolidVoxelCount} cubes in {scene.ResidentChunkCount} chunks, admitted in {LoadMilliseconds:0} ms; ")
-            + $"{pieces.Count} loose pieces, {still.Count} laid, {drawn.MeshedCount} of {drawn.BodyCount} bodies drawn as meshes; last hit {Last}";
+            + $"{kept.Bodies.Count} loose pieces, {still.Count} laid, {drawn.MeshedCount} of {drawn.BodyCount} bodies drawn as meshes; last hit {Last}";
     }
 
     public void Dispose()
     {
-        foreach ((VoxelBody body, _) in pieces.Values) body.Dispose();
+        kept.Dispose();
         foreach (VoxelBody body in still) body.Dispose();
         foreach (VoxelBody body in grounds.Values) body.Dispose();
         loose.Dispose();
@@ -235,33 +228,16 @@ internal sealed class CubeWorld : IDisposable
             });
         if (!cut.Destroyed.IsEmpty)
             dust.Burst(hit.Point, -forward, [.. cut.Destroyed.Span.ToArray().Select(lost => (ushort)lost.Value.MaterialSlot)], radius * Size);
-        foreach (VoxelBodyPiece piece in cut.Pieces.ToArray())
-        {
-            VoxelBody body = engine.VoxelBodies.Take(piece.Body);
-            DynamicsBody moving = engine.VoxelBodies.TakeDynamicsBody(piece.Body);
-            pieces[piece.Body.Value] = (body, moving);
-            engine.VoxelBodies.Show(new(loose, body));
-            Shove(body, moving, hit.Point, forward);
-        }
-        if (!cut.After.Present && pieces.Remove(hit.VoxelBody.Value, out (VoxelBody Body, DynamicsBody Moving) lostPiece)) lostPiece.Body.Dispose();
-        else if (pieces.TryGetValue(hit.VoxelBody.Value, out (VoxelBody Body, DynamicsBody Moving) left)) Shove(left.Body, left.Moving, hit.Point, forward);
+        foreach (LooseVoxelBody piece in kept.Take(cut)) Shove(piece, hit.Point, forward);
+        if (kept.Find(hit.VoxelBody) is { } left) Shove(left, hit.Point, forward);
         return new((int)cut.DestroyedCount, cut.Pieces.Length, cut.Rubble.Length, 0, 0);
     }
 
-    /// <summary>The lumps next to what is gone that no longer reach the ground, taken out of the field.</summary>
-    private List<VoxelAddress[]> Loosened(List<VoxelAddress> gone)
+    private void Shove(LooseVoxelBody piece, Vector3 from, Vector3 forward)
     {
-        VoxelLooseResult found = engine.Voxel.FindLoose(
-            new VoxelLooseRequest(session, gone.ToArray(), VoxelBodySceneRegion.Below(foundation)) with { MostVoxels = HeldFrom });
-        foreach (VoxelAddress cube in found.Voxels.Span) cubes[(int)cube.X, (int)cube.Y, (int)cube.Z] = 0;
-        return [.. found.Pieces.ToArray().Select(piece => found.VoxelsOf(piece).ToArray())];
-    }
-
-    private void Shove(VoxelBody body, DynamicsBody moving, Vector3 from, Vector3 forward)
-    {
-        VoxelBodyReadout read = engine.VoxelBodies.Read(body);
+        VoxelBodyReadout read = engine.VoxelBodies.Read(piece.Body);
         if (!read.State.Moving) return;
         float mass = (float)(read.State.SolidCount * Math.Pow(read.CellSize, 3) * Density);
-        engine.Dynamics.ApplyPointImpulse(new(moving, from, forward * (mass * Push / (1 + mass / 150))));
+        engine.Dynamics.ApplyPointImpulse(new(piece.Moving, from, forward * (mass * Push / (1 + mass / 150))));
     }
 }

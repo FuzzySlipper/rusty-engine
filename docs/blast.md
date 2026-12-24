@@ -15,10 +15,9 @@ engine.Blast.SetMatters(blast,
 
 engine.Blast.Detonate(blast, position, kilograms: 0.2f, smoke: 60);
 
-// Each update: make the world what the blast says it is.
-ReadOnlyMemory<BlastBreak> breaks = engine.Blast.ReadBreaks(blast);
-breaks.AddEdits(edits);
-engine.Voxel.ApplyEdits(new(session, edits.ToArray()));
+// Each update: make the world what the blast says it is. This is a VoxelUpkeep.
+VoxelUpkeepResult done = kept.Follow();
+blasts.Break(done.Broken.Span);                          // a BlastPresentation: splinters and dust
 ```
 
 Make it as the place is made: it reads the place then, and a charge need not
@@ -52,10 +51,12 @@ leaves:
 - pieces of **[voxel bodies](voxel-bodies.md)** that stand in the place, by the body.
 
 The blast goes through what broke at once, without waiting for the product.
-**The product makes its world so**: take the voxels and the door away, throw their
-pieces, and let go of what hung on them
-([`Voxel.FindLoose`](voxel-bodies.md#what-a-cut-leaves-loose)). What it leaves
-standing stands again for the next charge.
+**The product makes its world so**, and a
+[`VoxelUpkeep`](voxel-bodies.md#kept-up-with-fire-blasts-and-edits) does it for the
+product: it takes the voxels, the door and the pieces of bodies away and lets fall what
+hung on them. For a product that does otherwise there are `AddEdits` for the voxels and
+`BreakBodies` for the bodies. What it leaves standing stands again for the next charge, a
+solid once it is set again.
 
 ## What it moves
 
@@ -100,7 +101,7 @@ var blasts = new BlastPresentation(engine, new BlastLook
     Splinters = slot => slot == Glass ? BlastSplinters.Glass : BlastSplinters.Masonry,
 });
 blasts.GoesOff(at, kilograms: 1);                     // beside Detonate
-blasts.Break(engine.Blast.ReadBreaks(blast).Span);    // what broke of voxels
+blasts.Break(kept.Follow().Broken.Span);              // what broke of voxels, from a VoxelUpkeep or ReadBreaks
 blasts.Update(seconds);                               // once an update
 ```
 

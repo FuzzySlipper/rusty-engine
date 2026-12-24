@@ -1,0 +1,223 @@
+using System.Numerics;
+using Rusty.Engine;
+using Rusty.Engine.Testing;
+
+/// <summary>A gate that burns and is blown up, and what the SDK's <see cref="VoxelUpkeep"/> makes of it.</summary>
+internal static class Keeping
+{
+    private const uint Stone = 1;
+    private const uint Wood = 2;
+    private const uint Char = 3;
+    private const uint SmallestBody = 6;
+    private const float VoxelSize = 0.25f;
+    private const float StepSeconds = 1f / 60;
+    private const ulong Door = 7;
+    private static readonly VoxelBodySceneRegion Floor = new(new(-20, -2, -20), new(20, 0, 20)), Left = new(new(-10, 0, 0), new(-8, 12, 2)),
+        Right = new(new(8, 0, 0), new(10, 12, 2)), Beam = new(new(-10, 12, 0), new(10, 14, 2));
+
+    /// <summary>The right post burns, the left one is blown out, and the beam comes down once, in one piece.</summary>
+    public static void BurnAndBlast(IEngineContext real)
+    {
+        using Gate gate = new(real);
+        VoxelUpkeep kept = gate.Kept;
+        Check.That(kept.Follow() is { Changed: false, Edits.IsEmpty: true, Came.Count: 0 }, "nothing happened yet");
+
+        gate.Told.Burnt = [.. Within(new(new(8, 5, 0), new(10, 8, 2))).Select(at => Burn(at)), new(new(8, 4, 0), default, default, FireEvent.Charred, Char, true, false)];
+        VoxelUpkeepResult burnt = kept.Follow();
+        gate.Told.Broken = [new(BlastBreakKind.Solid, Wood, default, Door, Vector3.Zero, 0, Vector3.UnitX)];
+        Check.That(kept.Follow() is { Changed: false, Came.Count: 0, Broken.Length: 1 } && gate.Told.Removed.SequenceEqual([Door]), "nothing came loose, and the door is out of the place");
+        Check.That(burnt.Changed && burnt.Came.Count == 0 && burnt.Edits.Length == 13 && burnt.Burnt.Length == 13, "the other post holds the beam");
+        Check.That(burnt.Region == new VoxelBodySceneRegion(new(8, 4, 0), new(10, 8, 2)), "the box that changed");
+        Check.That(gate.Slot(new(8, 4, 0)) == Char && gate.Slot(new(8, 5, 0)) == 0, "charred and gone");
+
+        // A layer of a post is blown out above another, and what is left between them is too small to fall.
+        VoxelAddress crumb = new(-10, 6, 0);
+        gate.Told.Broken = [.. Within(new(new(-10, 5, 0), new(-8, 8, 2))).Where(at => at != crumb).Select(Break)];
+        VoxelUpkeepResult broke = kept.Follow();
+        Check.That(broke.Changed && broke.Edits.Length == 11 && broke.Came.Count == 0 && gate.Slot(crumb) != 0, "the layer is gone, and the rest hangs there for an update");
+        // Of what is told while the beam falls, the beam takes its own along, and the rest is for the update after.
+        VoxelAddress stump = new(8, 3, 0), chars = new(0, 12, 0);
+        gate.Told.Burnt = [Burn(stump), new(chars, default, default, FireEvent.Charred, Char, true, false)];
+        VoxelUpkeepResult blown = kept.Follow();
+        Check.That(blown.Came.Count == 1 && blown.Crumbs == 1 && gate.Slot(crumb) == 0, "the beam falls, and the crumb is gone");
+        Check.That(blown.Burnt.Length == 2 && gate.Slot(stump) == Wood && gate.Slot(chars) == 0, "what else burns is told at once");
+        LooseVoxelBody beam = blown.Came[0];
+        Check.That(beam == kept.Find(beam.Body) && real.VoxelBodies.Read(beam.Body).State.SolidCount == 80 + 16 + 16, "with what is left of the posts' tops");
+        Check.That(blown.Edits.Length == 1 + 1 + 80 + 32 && blown.Edits.ToArray().All(edit => gate.Slot(edit.Address) == 0), "all that is not there any more is told");
+        Check.That(blown.Region == new VoxelBodySceneRegion(new(-10, 6, 0), new(10, 14, 2)), "and the box it was in");
+        Check.That(real.VoxelBodies.ReadPresentation(gate.Drawn).BodyCount == 1, "the beam is drawn");
+
+        Check.That(kept.Follow().Edits.Length == 1 && gate.Slot(stump) == 0, "and made so an update later");
+
+        gate.Step(90);
+        // On what still stands of the posts, five voxels of each.
+        float lies = real.VoxelBodies.Read(beam.Body).Transform.Translation.Y;
+        Check.That(lies < 6 * VoxelSize && lies > 4 * VoxelSize, $"it fell onto the stumps: {lies}");
+
+        // The beam burns through and falls in two, both of which the product can push and float.
+        VoxelBodyReadout read = real.VoxelBodies.Read(beam.Body);
+        gate.Told.Burnt = [.. Enumerable.Range(0, (int)(read.Size.Y * read.Size.Z)).Select(at =>
+            new FireChange(default, beam.Body, new(9, (uint)at % read.Size.Y, (uint)at / read.Size.Y), FireEvent.Burnt, 0, false, false))];
+        VoxelUpkeepResult through = kept.Follow();
+        Check.That(!through.Changed && through.Came.Count == 1 && kept.Bodies.Count == 2, "it burnt through");
+        LooseVoxelBody half = through.Came[0];
+        Check.That(real.VoxelBodies.Read(half.Body).DynamicsBody == half.Moving && real.VoxelBodies.ReadPresentation(gate.Drawn).BodyCount == 2, "the other half moves and is drawn");
+
+        // And a blast takes all of that half.
+        BlastBreak[] BreakAll(VoxelBody body) => [.. gate.CellsOf(body).Select(middle => new BlastBreak(BlastBreakKind.Body, Wood, default, body.Handle.Value, middle, VoxelSize, default))];
+        gate.Told.Broken = BreakAll(half.Body);
+        VoxelUpkeepResult gone = kept.Follow();
+        Check.That(gone.Went.SequenceEqual([(VoxelBodyReference)half.Body]) && kept.Bodies.Count == 1 && !real.VoxelBodies.Read(half.Body).State.Present, "nothing is left of it");
+
+        // The rest burns up in the update in which a blast breaks it too.
+        read = real.VoxelBodies.Read(beam.Body);
+        gate.Told.Broken = BreakAll(beam.Body);
+        gate.Told.Burnt = [.. Enumerable.Range(0, (int)(read.Size.X * read.Size.Y * read.Size.Z)).Select(at => new FireChange(default, beam.Body,
+            new((uint)at % read.Size.X, (uint)at / read.Size.X % read.Size.Y, (uint)at / (read.Size.X * read.Size.Y)), FireEvent.Burnt, 0, false, false))];
+        Check.That(kept.Follow().Went.SequenceEqual([(VoxelBodyReference)beam.Body]) && kept.Bodies.Count == 0, "and nothing of the other");
+    }
+
+    /// <summary>The product shoots, builds and digs by itself, and has its own bodies.</summary>
+    public static void ByHand(IEngineContext real)
+    {
+        using Gate gate = new(real);
+        VoxelUpkeep kept = gate.Kept;
+        Check.That(kept.Edit(Clear(new(new(8, 5, 0), new(10, 8, 2)))).Came.Count == 0, "one post holds");
+        kept.Rules = kept.Rules with { MostVoxels = 100 };
+        VoxelUpkeepResult stays = kept.Edit(Clear(new(new(-10, 5, 0), new(-8, 6, 2))));
+        Check.That(stays.Came.Count == 0 && stays.TooLarge > 0, "what is too large stays up");
+        kept.Rules = kept.Rules with { MostVoxels = 0 };
+
+        // The Engine makes a change by itself, and the product says where.
+        real.Voxel.ApplyEdits(new(gate.Session, Clear(new(new(-10, 6, 0), new(-8, 7, 2)))));
+        VoxelUpkeepResult falls = kept.Changed(new(new(-10, 6, 0), new(-8, 7, 2)));
+        Check.That(falls.Changed && falls.Came.Count == 1 && falls.Edits.Length == 80 + 16 + 20, "and then it falls");
+
+        VoxelBody table = real.VoxelBodies.Create(new VoxelBodyCreateRequest(new(8, 1, 4), VoxelSize, new Vector3(0, 0, 3), Enumerable.Repeat(Wood, 32).ToArray()));
+        LooseVoxelBody stands = kept.Keep(table);
+        Check.That(gate.Told.Burns.SequenceEqual([(VoxelBodyReference)table]) && kept.Bodies.Count == 2, "it burns with the rest");
+        IReadOnlyList<LooseVoxelBody> halves = kept.Take(real.VoxelBodies.Edit(new VoxelBodyEditRequest(table,
+            VoxelBodyBrush.Box(new Vector3(4 * VoxelSize, 0, 3), new Vector3(VoxelSize / 2, 1, 2), Quaternion.Identity))));
+        Check.That(halves.Count == 1 && kept.Bodies.Count == 3 && kept.Find(table) == stands, "a shot breaks it in two");
+        Check.That(kept.Release(table) == stands && kept.Bodies.Count == 2, "and the product has one back");
+        stands.Body.Dispose();
+    }
+
+    /// <summary>A product whose beams carry only so far says itself what falls.</summary>
+    public static void ByItsOwnRule(IEngineContext real)
+    {
+        using Gate gate = new(real);
+        VoxelAddress[] end = Within(new(new(-7, 12, 0), new(-4, 14, 2))), bit = [new(-3, 12, 0)];
+        IReadOnlyList<VoxelEdit>? asked = null;
+        gate.Kept.Rules = gate.Kept.Rules with
+        {
+            Loosens = edits =>
+            {
+                asked = [.. edits];
+                return [end, bit];
+            },
+        };
+        VoxelUpkeepResult falls = gate.Kept.Edit([new(VoxelEditKind.Clear, new(-8, 12, 0), 0)]);
+        Check.That(asked!.Count == 1 && falls.Came.Count == 1 && falls.Crumbs == 1 && falls.Edits.Length == 1 + 1 + end.Length, "as it said");
+    }
+
+    private static FireChange Burn(VoxelAddress at) => new(at, default, default, FireEvent.Burnt, 0, false, false);
+
+    private static BlastBreak Break(VoxelAddress at) => new(BlastBreakKind.Voxel, Wood, at, 0, Vector3.Zero, VoxelSize, Vector3.UnitX);
+
+    private static VoxelEdit[] Clear(VoxelBodySceneRegion region) => [.. Within(region).Select(at => new VoxelEdit(VoxelEditKind.Clear, at, 0))];
+
+    private static VoxelAddress[] Within(VoxelBodySceneRegion region)
+    {
+        List<VoxelAddress> within = [];
+        for (long z = region.Min.Z; z < region.Max.Z; z++)
+            for (long y = region.Min.Y; y < region.Max.Y; y++)
+                for (long x = region.Min.X; x < region.Max.X; x++)
+                    within.Add(new(x, y, z));
+        return [.. within];
+    }
+
+    private sealed class Gate : IDisposable
+    {
+        private readonly IEngineContext _real;
+        private readonly Material _look;
+        private readonly DynamicsWorld _world;
+
+        public Gate(IEngineContext real)
+        {
+            _real = real;
+            Session = real.Spatial.CreateSession(new(VoxelSize, 16, VoxelSurfaceMode.GreedyCubes));
+            real.Voxel.ApplyEdits(new(Session, new[] { Set(Floor, Stone), Set(Left, Wood), Set(Right, Wood), Set(Beam, Wood) }.SelectMany(part => part).ToArray()));
+            _world = real.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
+            real.Dynamics.BindWorldCollision(new(_world, Session));
+            _look = real.Graphics.CreateMaterial(new MaterialRequest(new Color(0.6f, 0.4f, 0.2f, 1), default, 0.9f, new Color(1, 1, 1, 1), Vector3.Zero, 0, false));
+            VoxelSceneMaterialBinding[] looks = [new(Wood, _look)];
+            Drawn = real.VoxelBodies.CreatePresentation(new VoxelBodyPresentationCreateRequest(looks));
+            Told = new(real);
+            Kept = new(Told, Session, _world)
+            {
+                Drawn = Drawn, Place = new(new(1), () => { }), Fire = new(new(1), () => { }), Blast = new(new(1), () => { }),
+                Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(0) }, SmallestBody = SmallestBody },
+            };
+        }
+
+        public SpatialSession Session { get; }
+        public VoxelBodyPresentation Drawn { get; }
+        public Told Told { get; }
+        public VoxelUpkeep Kept { get; }
+
+        public uint Slot(VoxelAddress at) => _real.Voxel.Read(new(Session, at)).MaterialSlot;
+
+        public void Step(uint steps) => _real.Dynamics.Step(new(_world, StepSeconds, steps, default));
+
+        /// <summary>Where the middles of a body's cells are.</summary>
+        public IEnumerable<Vector3> CellsOf(VoxelBody body)
+        {
+            VoxelBodyReadout read = _real.VoxelBodies.Read(body);
+            return Enumerable.Range(0, (int)(read.Size.X * read.Size.Y * read.Size.Z)).Select(at => read.Transform.Translation + Vector3.Transform(
+                new Vector3(at % read.Size.X + 0.5f, at / read.Size.X % read.Size.Y + 0.5f, at / (read.Size.X * read.Size.Y) + 0.5f) * VoxelSize, read.Transform.Rotation));
+        }
+
+        public void Dispose()
+        {
+            Kept.Dispose();
+            Drawn.Dispose();
+            _look.Dispose();
+            _world.Dispose();
+            Session.Dispose();
+        }
+
+        private static VoxelEdit[] Set(VoxelBodySceneRegion region, uint slot) => [.. Within(region).Select(at => new VoxelEdit(VoxelEditKind.Set, at, slot))];
+    }
+
+    /// <summary>The Engine with a fire and a blast that say what the test has them say.</summary>
+    private sealed class Told(IEngineContext real) : EngineFake, IEngineContext, IFireService, IBlastService, IVoxelPlaceService
+    {
+        public FireChange[] Burnt { get; set; } = [];
+        public BlastBreak[] Broken { get; set; } = [];
+        public List<ulong> Removed { get; } = [];
+        public List<VoxelBodyReference> Burns { get; } = [];
+
+        IVoxelService IEngineContext.Voxel => real.Voxel;
+        IVoxelBodiesService IEngineContext.VoxelBodies => real.VoxelBodies;
+        IDynamicsService IEngineContext.Dynamics => real.Dynamics;
+
+        ReadOnlyMemory<FireChange> IFireService.ReadChanges(Fire fire)
+        {
+            FireChange[] told = Burnt;
+            Burnt = [];
+            return told;
+        }
+
+        void IFireService.SetBodies(FireBodiesRequest request) => Burns.AddRange(request.Bodies.Span);
+
+        ReadOnlyMemory<BlastBreak> IBlastService.ReadBreaks(Blast blast)
+        {
+            BlastBreak[] told = Broken;
+            Broken = [];
+            return told;
+        }
+
+        void IVoxelPlaceService.SetSolids(VoxelPlaceSolidsRequest request) => Removed.AddRange(request.Removed.Span);
+    }
+}

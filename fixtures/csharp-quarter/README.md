@@ -44,9 +44,11 @@ smokes, and smoke chokes it; a blast throws smoke, water, bodies and voxels, and
 gust of it blows flames out; wind carries smoke, and water floats what is loose. What
 the product passes on is in these files:
 
-- `Quarter.cs`: burnt and broken voxels into the session as one edit, what hangs on
-  nothing into bodies, which burn on and break by themselves, the doors as solids of the place, and the wind and rain to
-  the place, which its fire takes them from.
+- `Quarter.cs`: burnt and broken voxels out of the session and what hangs on nothing
+  into bodies, which the SDK's
+  [`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) does,
+  the doors as solids of the place, and the wind and rain to the place, which its fire
+  takes them from.
 - `Things.cs`: powder that goes off by fire or by a blast, and not under water.
 - `Folk.cs`: what people notice (smoke, glare, water, a bang) and do about it: which
   way out, what ways cost where it is bad, being thrown, swimming.

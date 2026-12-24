@@ -25,9 +25,7 @@ internal sealed class Quarter : IDisposable
     private readonly Clock clock;
     private readonly VoxelScenePresentation scene;
     private readonly VoxelBodyPresentation debris;
-    /// <summary>What fell, and the pieces that broke off it since.</summary>
-    private readonly Dictionary<VoxelBodyReference, (VoxelBody Body, DynamicsBody? Moving)> fallen = [];
-    private readonly List<VoxelEdit> edits = [];
+    private readonly VoxelUpkeep kept;
     private readonly float[] open = new float[Plan.Doors.Length];
     private float gate, time, told = -WeatherEvery;
 
@@ -73,6 +71,11 @@ internal sealed class Quarter : IDisposable
             Lath(Stuff.Plaster), Lath(Stuff.Ochre), Lath(Stuff.Rose), BlastMatters.Brick((uint)Stuff.Brick) with { Dust = WallDust },
             BlastMatters.Brick((uint)Stuff.Timber) with { Dust = LittleDust }, BlastMatters.Stone((uint)Stuff.Stone) with { Dust = WallDust });
         BuiltMilliseconds = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+        kept = new(engine, Session, World)
+        {
+            Scene = scene, Drawn = debris, Place = Place, Fire = Fire, Blast = Blast,
+            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Plan.Foundation) }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Body = new(FallDensity) },
+        };
     }
 
     public Cells Cells { get; }
@@ -88,8 +91,8 @@ internal sealed class Quarter : IDisposable
     /// <summary>Counts up whenever a body came or went that may float.</summary>
     public ulong Fell { get; private set; }
     /// <summary>What has fallen, and what was given to it.</summary>
-    public int FallenCount => fallen.Count;
-    public IEnumerable<DynamicsBody> FallenBodies => fallen.Values.Where(piece => piece.Moving is not null).Select(piece => piece.Moving!);
+    public int FallenCount => kept.Bodies.Count;
+    public IEnumerable<DynamicsBody> FallenBodies => kept.Bodies.Select(body => body.Moving);
     /// <summary>Counts up whenever voxels went, for whoever keeps something made of them.</summary>
     public ulong Changed { get; private set; }
 
@@ -116,14 +119,9 @@ internal sealed class Quarter : IDisposable
     }
 
     /// <summary>A body that is not of the session's voxels burns with the rest from here on, and goes with the quarter.</summary>
-    public void Take(VoxelBody body, DynamicsBody moving)
-    {
-        engine.VoxelBodies.Show(new(debris, body));
-        fallen.Add(body, (body, moving));
-        engine.Fire.SetBodies(Fire, body);
-    }
+    public void Take(VoxelBody body, DynamicsBody moving) => kept.Keep(body, moving);
 
-    public bool Holds(VoxelBody body) => fallen.ContainsKey(body);
+    public bool Holds(VoxelBody body) => kept.Find(body) is not null;
 
     /// <summary>In single flames, as in a house; the smoke is the place's.</summary>
     private FireLook Burning => new() { SmokeAmount = 0, Lamps = 9, LampReach = 13, Session = Session, VoxelSize = Plan.Voxel };
@@ -166,29 +164,25 @@ internal sealed class Quarter : IDisposable
     /// <summary>Makes the quarter what fire and blast say it is, and gives what the blast broke.</summary>
     public ReadOnlyMemory<BlastBreak> Follow()
     {
-        edits.Clear();
-        // Bodies are edited as this is gone through, which the list does not mind: only the fire's calls take it back.
-        ReadOnlyMemory<FireChange> changes = engine.Fire.ReadChanges(Fire);
-        changes.BurnBodies(engine.VoxelBodies, Broke, FewestToFall);
-        changes.AddEdits(edits);
-        Burnt += edits.Count(edit => edit.Kind == VoxelEditKind.Clear);
-        ReadOnlyMemory<BlastBreak> breaks = engine.Blast.ReadBreaks(Blast);
-        breaks.AddEdits(edits);
-        foreach (BlastBreak broken in breaks.Span)
+        VoxelUpkeepResult done = kept.Follow();
+        foreach (FireChange change in done.Burnt.Span)
+            if (change is { Event: FireEvent.Burnt, Solid: false, Ground: false, Body.Value: 0 }) Burnt++;
+        Broken += done.Broken.Length;
+        foreach (BlastBreak broken in done.Broken.Span)
         {
-            Broken++;
-            if (broken.Kind != BlastBreakKind.Solid || broken.Id is < FirstDoor or >= GateSolid) continue;
-            Gone[broken.Id - FirstDoor] = true;
-            engine.VoxelPlace.RemoveSolid(Place, broken.Id);
+            if (broken.Kind != BlastBreakKind.Solid) continue;
+            // The sluice stands whatever comes.
+            if (broken.Id == GateSolid) engine.VoxelPlace.SetSolid(Place, Gate);
+            else Gone[broken.Id - FirstDoor] = true;
         }
-        Apply();
-        return breaks;
+        Note(done);
+        return done.Broken;
     }
 
     /// <summary>Breaks a hole about a point into whatever a shot goes through, and says what it was of.</summary>
     public (int Count, Stuff Of) Shoot(Vector3 at, float radius)
     {
-        edits.Clear();
+        List<VoxelEdit> edits = [];
         Vector3 middle = at / Plan.Voxel;
         int reach = (int)MathF.Ceiling(radius / Plan.Voxel);
         Stuff of = Cells.At(at);
@@ -201,9 +195,8 @@ internal sealed class Quarter : IDisposable
                     if (stuff is Stuff.None or Stuff.Earth || voxel.Y < Plan.Foundation) continue;
                     if (Vector3.Distance(new Vector3(voxel.X, voxel.Y, voxel.Z) + new Vector3(0.5f), middle) * Plan.Voxel <= radius) edits.Add(new(0, VoxelEditKind.Clear, voxel, 0));
                 }
-        int count = edits.Count;
-        Apply();
-        return (count, of);
+        Note(kept.Edit(edits));
+        return (edits.Count, of);
     }
 
     /// <summary>Where a line of sight meets the voxels.</summary>
@@ -217,7 +210,7 @@ internal sealed class Quarter : IDisposable
 
     public void Dispose()
     {
-        foreach ((VoxelBody body, _) in fallen.Values) body.Dispose();
+        kept.Dispose();
         Flames.Dispose();
         Blast.Dispose();
         Fire.Dispose();
@@ -240,53 +233,17 @@ internal sealed class Quarter : IDisposable
         return true;
     }
 
-    /// <summary>A body lost cells to the fire: what broke off it falls by itself, and burns on.</summary>
-    private void Broke(VoxelBodyEditResult what)
+    /// <summary>Keeps the quarter's own copy of its voxels, and tells whoever makes something of them or floats what fell.</summary>
+    private void Note(VoxelUpkeepResult done)
     {
-        Fell++;
-        foreach (VoxelBodyPiece piece in what.Pieces.ToArray()) fallen.Add(piece.Body, (engine.VoxelBodies.Take(piece.Body), null));
-        if (!what.After.Present && fallen.Remove(what.Body, out (VoxelBody Body, DynamicsBody? Moving) gone)) gone.Body.Dispose();
-    }
-
-    private void Apply()
-    {
-        if (edits.Count == 0) return;
-        List<VoxelAddress[]> falls = clock.Time("- loose", Loosened);
-        foreach (VoxelEdit edit in edits) Cells[edit.Address] = edit.Kind == VoxelEditKind.Clear ? Stuff.None : (Stuff)edit.MaterialSlot;
-        clock.Time("- edit", () => engine.Voxel.ApplyEdits(new(Session, edits.ToArray())));
-        if (falls.Count > 0)
-        {
-            clock.Time("- fall", () => { foreach (VoxelAddress[] piece in falls) Fall(piece); });
-        }
-        clock.Time("- collision", () => engine.Dynamics.BindWorldCollision(new(World, Session)));
-        clock.Time("- mesh", () => engine.VoxelScenePresentation.RefreshScene(scene));
-        Changed++;
-    }
-
-    /// <summary>What hangs on nothing once the edits are made. Crumbs go with them.</summary>
-    private List<VoxelAddress[]> Loosened()
-    {
-        VoxelAddress[] cut = [.. edits.Where(edit => edit.Kind == VoxelEditKind.Clear).Select(edit => edit.Address)];
-        if (cut.Length == 0) return [];
-        VoxelLooseResult loose = engine.Voxel.FindLoose(new VoxelLooseRequest(Session, cut, VoxelBodySceneRegion.Below(Plan.Foundation)) with { MostVoxels = MostToFall });
-        List<VoxelAddress[]> falls = [];
-        foreach (VoxelLoosePiece piece in loose.Pieces.Span)
-        {
-            if (piece.Count >= FewestToFall) falls.Add(loose.VoxelsOf(piece).ToArray());
-            else foreach (VoxelAddress at in loose.VoxelsOf(piece).Span) edits.Add(new(0, VoxelEditKind.Clear, at, 0));
-        }
-        return falls;
-    }
-
-    private void Fall(VoxelAddress[] piece)
-    {
-        // What of it burns goes on burning.
-        foreach (VoxelAddress at in piece) Cells[at] = Stuff.None;
-        VoxelBody body = engine.VoxelBodies.Take(engine.VoxelBodies.Detach(new(Session, piece)).Body);
-        DynamicsBody moving = engine.VoxelBodies.Bind(new(body, World, FallDensity));
-        engine.VoxelBodies.Show(new(debris, body));
-        fallen.Add(body, (body, moving));
-        Fell++;
+        foreach (VoxelEdit edit in done.Edits.Span) Cells[edit.Address] = edit.Kind == VoxelEditKind.Clear ? Stuff.None : (Stuff)edit.MaterialSlot;
+        if (done.Changed) Changed++;
+        if (done.Came.Count + done.Went.Count > 0) Fell++;
+        clock.Add("- bodies", done.Times.Bodies.TotalMilliseconds);
+        clock.Add("- loose", done.Times.Loosen.TotalMilliseconds);
+        clock.Add("- edit", done.Times.Edit.TotalMilliseconds);
+        clock.Add("- fall", done.Times.Fall.TotalMilliseconds);
+        clock.Add("- follow", done.Times.Follow.TotalMilliseconds);
     }
 
     /// <summary>Gives the Engine every chunk that holds a voxel.</summary>

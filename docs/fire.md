@@ -17,9 +17,7 @@ engine.Fire.SetPlaces(fire, house);                 // its heat and smoke go to 
 engine.Fire.SetTorch(fire, TorchId, handPosition);  // each update it is held to something
 
 // Each update: make the world what the fire says it is.
-var edits = new List<VoxelEdit>();
-engine.Fire.ReadChanges(fire).AddEdits(edits);
-engine.Voxel.ApplyEdits(new(session, edits.ToArray()));
+kept.Follow();                                      // a VoxelUpkeep: what burnt goes, what hung on it falls
 flames.Update(seconds);                             // a FirePresentation: flames, sparks, light
 ```
 
@@ -64,13 +62,15 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 
 ## What the product does
 
-`ReadChanges` tells of everything that caught, went out, charred, burnt away or
-lost its cover, and of each once: a second read before anything new is empty.
-Changes to voxels that are gone by then are left out. The fire goes on by itself; **the product makes its world so**.
-`AddEdits` turns the changes to voxels into the edits. What those voxels held up is
-the product's to let go of: find what hangs on nothing, take it out with
-[`VoxelBodies.Detach`](voxel-bodies.md#out-of-a-scene-and-back) and it falls. A
-voxel edited by the product, burning or not, is read again by itself.
+`ReadChanges` tells of everything that caught, went out, charred, burnt away or lost
+its cover, and of each once: a second read before anything new is empty. Changes to
+voxels that are gone by then are left out. The fire goes on by itself; **the product
+makes its world so**.
+[`VoxelUpkeep`](voxel-bodies.md#kept-up-with-fire-blasts-and-edits) does that for a
+session and its bodies: it takes away what burnt, lets fall what that held up, and
+keeps collision and drawing in step. For a product that does otherwise, `AddEdits`
+turns the changes to voxels into edits, which leave all of the rest to it. A voxel
+edited by the product, burning or not, is read again by itself.
 
 What fire does to anyone is the product's too. `Sample` says for points whether
 what is there burns, the warmth of its skin, how much flame goes through, and the
@@ -89,8 +89,8 @@ its cells are as large as the session's voxels:
 - `SetBodies` lets any other burn: a table, a cart. It also takes one out.
 
 Its changes come with the others, with `Body` and `BodyCell` in place of an
-address. `BurnBodies` makes them so, one edit for each body, which breaks it where
-it burnt through:
+address. `VoxelUpkeep` follows them too. Without it, `BurnBodies` makes them so, one
+edit for each body, which breaks it where it burnt through:
 
 ```csharp
 engine.Fire.SetBodies(fire, table);

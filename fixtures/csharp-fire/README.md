@@ -21,13 +21,14 @@ rusty demo fire
 | H | the show |
 | R | start over |
 
-`House.cs` and `Field.cs` show what is a product's to do: take the changes and edit
-the voxels, find what hangs on nothing and let it fall
-([`VoxelBodies.Detach`](../../docs/voxel-bodies.md#out-of-a-scene-and-back)), give
-ground when it is asked for, take away burnt grass and strip burnt trees. The
-trees' leaves and trunks are voxels the fire can burn and nothing draws. The table
-is a [voxel body](../../docs/voxel-bodies.md) that burns and falls over when a leg is
-through. The flames, sparks and firelight are the SDK's `FirePresentation`.
+`House.cs` and `Field.cs` show what is a product's to do. In the house the SDK's
+[`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) takes
+away what burnt and lets fall what comes loose, by the house's own rule of how far wood
+carries, charred or sound. The field gives ground when it is asked for, takes away burnt
+grass and strips burnt trees. The trees' leaves and trunks are voxels the fire can burn
+and nothing draws. The table is a [voxel body](../../docs/voxel-bodies.md) that burns
+and falls over when a leg is through. The flames, sparks and firelight are the SDK's
+`FirePresentation`.
 
 The house's walls towards the viewer are glass that is in the place and not drawn.
 Its smoke hides an eighth of what real smoke does.

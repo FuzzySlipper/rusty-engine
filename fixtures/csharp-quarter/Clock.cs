@@ -51,5 +51,5 @@ internal sealed class Clock
         return read;
     }
 
-    private void Add(string part, double spent) => now[part] = now.GetValueOrDefault(part) + spent;
+    public void Add(string part, double spent) => now[part] = now.GetValueOrDefault(part) + spent;
 }

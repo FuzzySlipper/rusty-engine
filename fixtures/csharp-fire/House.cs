@@ -4,8 +4,8 @@ using Rusty.Engine;
 namespace CsharpFire;
 
 /// <summary>
-/// The house with fire, smoke and gravity in it. The Engine burns it; what is here is what the house does about that:
-/// it takes away what burnt, voxels and cells of bodies alike, and lets go of what the voxels held up.
+/// The house with fire, smoke and gravity in it. The Engine burns it, and the SDK's <see cref="VoxelUpkeep"/> takes away what
+/// burnt, voxels and cells of bodies alike. What is here is the house's own rule of what wood holds up and how far.
 /// </summary>
 internal sealed class House : Play
 {
@@ -25,9 +25,8 @@ internal sealed class House : Play
     private readonly VoxelBodyPresentation debris;
     private readonly DynamicsWorld world;
     private readonly Dictionary<VoxelAddress, Of> voxels = Plan.Build();
-    /// <summary>The table, and what came down.</summary>
-    private readonly Dictionary<VoxelBodyReference, VoxelBody> bodies = [];
-    private readonly List<VoxelEdit> edits = [];
+    /// <summary>Has the table, and what came down.</summary>
+    private readonly VoxelUpkeep kept;
     private readonly VoxelPlace place;
     private readonly FirePresentation flames;
     private int charred, gone;
@@ -60,9 +59,12 @@ internal sealed class House : Play
         flames = new(engine, Fire, new FireLook { Session = session, VoxelSize = Plan.Voxel, Blocks = Plan.Glass });
 
         (VoxelBodyCell size, uint[] slots) = Plan.Table();
-        VoxelBody table = engine.VoxelBodies.Create(new VoxelBodyCreateRequest(size, Plan.Voxel, Plan.TableStands.Low, slots));
-        Hold(table);
-        engine.Fire.SetBodies(Fire, table);
+        kept = new(engine, session, world)
+        {
+            Scene = scene, Drawn = debris, Place = place, Fire = Fire,
+            Rules = new() { SmallestBody = FewestToFall, Body = new(Density), Loosens = Loosens },
+        };
+        kept.Keep(engine.VoxelBodies.Create(new VoxelBodyCreateRequest(size, Plan.Voxel, Plan.TableStands.Low, slots)));
     }
 
     public override Fire Fire { get; }
@@ -80,7 +82,7 @@ internal sealed class House : Play
 
     public override void Step(float seconds)
     {
-        Follow();
+        kept.Follow();
         engine.Dynamics.Step(new(world, seconds, 1, default));
     }
 
@@ -101,7 +103,7 @@ internal sealed class House : Play
         SmokeRoom library = engine.Smoke.ReadRoom(new(place, Plan.Library.Low, Plan.Library.High));
         SmokeRoom bedroom = engine.Smoke.ReadRoom(new(place, Plan.Bedroom.Low, Plan.Bedroom.High));
         return string.Join('\n',
-            $"house: {charred} charred, {gone} gone, {bodies.Count} bodies",
+            $"house: {charred} charred, {gone} gone, {kept.Bodies.Count} bodies",
             $"library: {library.Smoke:F1} g, {library.Warmth:F0} K at the mean, {library.Warmest:F0} at most",
             $"bedroom: {bedroom.Smoke:F1} g, {bedroom.Warmth:F0} K at the mean, {bedroom.Warmest:F0} at most",
             $"smoke: load {engine.Smoke.Read(place).Load:P2}");
@@ -110,7 +112,7 @@ internal sealed class House : Play
     public override void Dispose()
     {
         flames.Dispose();
-        foreach (VoxelBody body in bodies.Values) body.Dispose();
+        kept.Dispose();
         Fire.Dispose();
         place.Dispose();
         debris.Dispose();
@@ -120,52 +122,21 @@ internal sealed class House : Play
         look.Dispose();
     }
 
-    /// <summary>Makes the house what the fire says it is.</summary>
-    private void Follow()
+    /// <summary>What falls once the house is as the fire says it is.</summary>
+    private IEnumerable<ReadOnlyMemory<VoxelAddress>> Loosens(IReadOnlyList<VoxelEdit> edits)
     {
-        // Bodies are edited as this is gone through, which the list does not mind: only the fire's calls take it back.
-        ReadOnlyMemory<FireChange> changes = engine.Fire.ReadChanges(Fire);
-        changes.BurnBodies(engine.VoxelBodies, Broke, FewestToFall);
-        edits.Clear();
-        changes.AddEdits(edits);
-        if (edits.Count == 0) return;
         foreach (VoxelEdit edit in edits)
         {
             if (edit.Kind == VoxelEditKind.Clear) { gone += voxels.Remove(edit.Address) ? 1 : 0; continue; }
             charred++;
             voxels[edit.Address] = (Of)edit.MaterialSlot;
         }
-        engine.Voxel.ApplyEdits(new(session, edits.ToArray()));
-        foreach (List<VoxelAddress> loose in Loose()) Fall(loose);
-        engine.Dynamics.BindWorldCollision(new(world, session));
-        engine.VoxelScenePresentation.RefreshScene(scene);
-    }
-
-    private void Fall(List<VoxelAddress> loose)
-    {
-        foreach (VoxelAddress at in loose) voxels.Remove(at);
-        if (loose.Count < FewestToFall)
+        foreach (List<VoxelAddress> loose in Loose())
         {
-            engine.Voxel.ApplyEdits(new(session, loose.Select(at => new VoxelEdit(0, VoxelEditKind.Clear, at, 0)).ToArray()));
-            gone += loose.Count;
-            return;
+            foreach (VoxelAddress at in loose) voxels.Remove(at);
+            if (loose.Count < FewestToFall) gone += loose.Count;
+            yield return loose.ToArray();
         }
-        // What of it burns goes on burning.
-        Hold(engine.VoxelBodies.Take(engine.VoxelBodies.Detach(new(session, loose.ToArray())).Body));
-    }
-
-    private void Hold(VoxelBody body)
-    {
-        engine.VoxelBodies.Bind(new(body, world, Density));
-        engine.VoxelBodies.Show(new(debris, body));
-        bodies.Add(body, body);
-    }
-
-    /// <summary>A body lost cells to the fire: what broke off it falls by itself, and burns on.</summary>
-    private void Broke(VoxelBodyEditResult what)
-    {
-        foreach (VoxelBodyPiece piece in what.Pieces.ToArray()) bodies.Add(piece.Body, engine.VoxelBodies.Take(piece.Body));
-        if (!what.After.Present && bodies.Remove(what.Body, out VoxelBody? gone)) gone.Dispose();
     }
 
     /// <summary>

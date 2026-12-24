@@ -4,8 +4,8 @@ using Rusty.Engine;
 namespace CsharpBlast;
 
 /// <summary>
-/// The house with blasts, smoke, fire and gravity in it. The Engine runs the front and says what gave way; what is
-/// here is what the house does about that: it takes it away, throws its pieces, and lets go of what they held up.
+/// The house with blasts, smoke, fire and gravity in it. The Engine runs the front and says what gave way, and the SDK's
+/// <see cref="VoxelUpkeep"/> takes that away and lets go of what it held up.
 /// </summary>
 internal sealed class House : IDisposable
 {
@@ -22,9 +22,8 @@ internal sealed class House : IDisposable
     private readonly IEngineContext engine;
     private readonly VoxelSceneMaterialBinding[] looks;
     private readonly VoxelBodyPresentation debris;
-    private readonly List<VoxelBody> fallen = [];
-    private readonly List<VoxelEdit> edits = [];
     private readonly FirePresentation flames;
+    private readonly VoxelUpkeep kept;
     private VoxelScenePresentation scene;
     private bool roofless, isLit = true;
 
@@ -54,6 +53,11 @@ internal sealed class House : IDisposable
         Blast = engine.Blast.Create(new BlastCreateRequest(Place, World) with { Throws = Throws, CellSize = roofless ? FineCells : Cells });
         engine.Blast.SetMatters(Blast, BlastMatters.Glass((uint)Stuff.Glass) with { Dust = 0 }, BlastMatters.Boards((uint)Stuff.Boards) with { Dust = 0.2f },
             BlastMatters.Boards((uint)Stuff.Roof) with { Dust = 0.2f }, BlastMatters.Brick((uint)Stuff.Brick) with { Dust = 0.5f });
+        kept = new(engine, Session, World)
+        {
+            Scene = scene, Drawn = debris, Place = Place, Fire = Fire, Blast = Blast,
+            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Plan.Floor) }, IgnoredSlots = new[] { (uint)Stuff.Front }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Body = new(FallDensity) },
+        };
     }
 
     public SpatialSession Session { get; }
@@ -63,7 +67,7 @@ internal sealed class House : IDisposable
     public Blast Blast { get; }
     public bool DoorStands { get; private set; } = true;
     public int Broken { get; private set; }
-    public int Fallen => fallen.Count;
+    public int Fallen => kept.Bodies.Count;
 
     /// <summary>Whether it is drawn without its roof, to look in from above.</summary>
     public bool Roofless
@@ -74,7 +78,7 @@ internal sealed class House : IDisposable
             if (roofless == value) return;
             roofless = value;
             scene.Dispose();
-            scene = Project();
+            kept.Scene = scene = Project();
         }
     }
 
@@ -90,23 +94,9 @@ internal sealed class House : IDisposable
     /// <summary>Makes the house what the blast says it is, and gives what broke.</summary>
     public ReadOnlyMemory<BlastBreak> Follow()
     {
-        ReadOnlyMemory<BlastBreak> breaks = engine.Blast.ReadBreaks(Blast);
-        if (breaks.IsEmpty) return breaks;
+        ReadOnlyMemory<BlastBreak> breaks = kept.Follow().Broken;
         Broken += breaks.Length;
-        edits.Clear();
-        breaks.AddEdits(edits);
-        foreach (BlastBreak broken in breaks.Span)
-            if (broken.Kind == BlastBreakKind.Solid && broken.Id == Door)
-            {
-                DoorStands = false;
-                engine.VoxelPlace.RemoveSolid(Place, Door);
-            }
-        if (edits.Count == 0) return breaks;
-        List<VoxelAddress[]> falls = Loosened();
-        engine.Voxel.ApplyEdits(new(Session, edits.ToArray()));
-        foreach (VoxelAddress[] piece in falls) Fall(piece);
-        engine.Dynamics.BindWorldCollision(new(World, Session));
-        engine.VoxelScenePresentation.RefreshScene(scene);
+        foreach (BlastBreak broken in breaks.Span) DoorStands &= broken.Kind != BlastBreakKind.Solid;
         return breaks;
     }
 
@@ -119,7 +109,7 @@ internal sealed class House : IDisposable
 
     public void Dispose()
     {
-        foreach (VoxelBody body in fallen) body.Dispose();
+        kept.Dispose();
         Blast.Dispose();
         flames.Dispose();
         Fire.Dispose();
@@ -135,29 +125,6 @@ internal sealed class House : IDisposable
     {
         Box top = Plan.Straw with { Y0 = Plan.Straw.Y1 - 1 };
         return top.Voxels().Select((at, index) => (FirstTorch + (ulong)index, (new Vector3(at.X, at.Y, at.Z) + new Vector3(0.5f)) * Plan.Voxel));
-    }
-
-    /// <summary>What hangs on nothing once the edits are made. Crumbs go with them.</summary>
-    private List<VoxelAddress[]> Loosened()
-    {
-        VoxelLooseResult loose = engine.Voxel.FindLoose(
-            new VoxelLooseRequest(Session, edits.Select(edit => edit.Address).ToArray(), VoxelBodySceneRegion.Below(Plan.Floor))
-                with { IgnoredSlots = new[] { (uint)Stuff.Front }, MostVoxels = MostToFall });
-        List<VoxelAddress[]> falls = [];
-        foreach (VoxelLoosePiece piece in loose.Pieces.Span)
-        {
-            if (piece.Count >= FewestToFall) falls.Add(loose.VoxelsOf(piece).ToArray());
-            else foreach (VoxelAddress at in loose.VoxelsOf(piece).Span) edits.Add(new(0, VoxelEditKind.Clear, at, 0));
-        }
-        return falls;
-    }
-
-    private void Fall(VoxelAddress[] piece)
-    {
-        VoxelBody body = engine.VoxelBodies.Take(engine.VoxelBodies.Detach(new(Session, piece)).Body);
-        engine.VoxelBodies.Bind(new(body, World, FallDensity));
-        engine.VoxelBodies.Show(new(debris, body));
-        fallen.Add(body);
     }
 
     private VoxelScenePresentation Project() => engine.VoxelScenePresentation.ProjectScene(new(Session,

@@ -1,0 +1,366 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+
+namespace Rusty.Engine;
+
+/// <summary>What holds a session's voxels up, and what becomes of those that nothing holds: change the defaults with <c>with</c>.</summary>
+public sealed record VoxelUpkeepRules
+{
+    /// <summary>Voxels in these regions stand by themselves, and so does what reaches them. With no ground named here or in <see cref="GroundSlots"/>, nothing falls.</summary>
+    public ReadOnlyMemory<VoxelBodySceneRegion> Ground { get; init; }
+
+    /// <summary>Materials that stand by themselves, wherever they are.</summary>
+    public ReadOnlyMemory<uint> GroundSlots { get; init; }
+
+    internal bool HasGround => !Ground.IsEmpty || !GroundSlots.IsEmpty;
+
+    /// <summary>What neither holds nor falls, such as water or a front that is not to break.</summary>
+    public ReadOnlyMemory<VoxelBodySceneRegion> IgnoredRegions { get; init; }
+    public ReadOnlyMemory<uint> IgnoredSlots { get; init; }
+
+    /// <summary>A piece of more voxels than this stays up as part of the building, which also ends the search for it. 0 is no limit.</summary>
+    public uint MostVoxels { get; init; } = 60_000;
+
+    /// <summary>What comes loose in pieces of fewer voxels than this is gone, from the session and from bodies alike.</summary>
+    public uint SmallestBody { get; init; } = 10;
+
+    /// <summary>How what falls weighs, slides and bounces.</summary>
+    public VoxelBodyProperties Body { get; init; } = new(Density: 500);
+
+    /// <summary>
+    /// The product's own say in what comes loose, for a beam that carries only so far or a wall that leans: given the edits
+    /// since it was last asked, some of which may still be about to be made, the voxels of each piece that falls once they
+    /// are. The rules above it that say what holds are left out then.
+    /// </summary>
+    public Func<IReadOnlyList<VoxelEdit>, IEnumerable<ReadOnlyMemory<VoxelAddress>>>? Loosens { get; init; }
+}
+
+/// <summary>A voxel body that moves by itself, and its body in the Dynamics world. Disposing the first takes away both.</summary>
+public sealed record LooseVoxelBody(VoxelBody Body, DynamicsBody Moving);
+
+/// <summary>What <see cref="VoxelUpkeep"/> spent on each part of a change.</summary>
+/// <param name="Bodies">Burning and breaking the bodies there were.</param>
+/// <param name="Loosen">Finding what hangs on nothing.</param>
+/// <param name="Edit">The session's voxels, with their meshes and collision.</param>
+/// <param name="Fall">Making bodies of what falls.</param>
+/// <param name="Follow">Giving the Dynamics world and the drawn scene what changed.</param>
+public readonly record struct VoxelUpkeepTimes(TimeSpan Bodies, TimeSpan Loosen, TimeSpan Edit, TimeSpan Fall, TimeSpan Follow);
+
+/// <summary>What <see cref="VoxelUpkeep"/> did in one call.</summary>
+public sealed class VoxelUpkeepResult
+{
+    internal static readonly VoxelUpkeepResult Nothing = new();
+
+    /// <summary>What the fire told, voxels, bodies and ground alike.</summary>
+    public ReadOnlyMemory<FireChange> Burnt { get; internal init; }
+
+    /// <summary>What the blast broke, with how each piece leaves: for splinters, dust and sound.</summary>
+    public ReadOnlyMemory<BlastBreak> Broken { get; internal init; }
+
+    /// <summary>
+    /// Every voxel of the session that is another now, for a product that keeps a copy of them: what was edited, the crumbs
+    /// that went with it, and what fell, which is a body now.
+    /// </summary>
+    public ReadOnlyMemory<VoxelEdit> Edits { get; internal set; }
+
+    /// <summary>Whether the session's voxels changed, for what a product makes of them: its ways, a map.</summary>
+    public bool Changed { get; internal set; }
+
+    /// <summary>The box in which they did.</summary>
+    public VoxelBodySceneRegion Region { get; internal set; }
+
+    /// <summary>The bodies that are new: what fell, and what came off another body.</summary>
+    public IReadOnlyList<LooseVoxelBody> Came { get; internal set; } = [];
+
+    /// <summary>The bodies of which nothing is left.</summary>
+    public IReadOnlyList<VoxelBodyReference> Went { get; internal set; } = [];
+
+    /// <summary>How many voxels went as crumbs.</summary>
+    public int Crumbs { get; internal set; }
+
+    /// <summary>How many pieces stayed up only for being larger than <see cref="VoxelUpkeepRules.MostVoxels"/>.</summary>
+    public uint TooLarge { get; internal set; }
+
+    public VoxelUpkeepTimes Times { get; internal set; }
+}
+
+/// <summary>
+/// Keeps a session's voxels, what is drawn of them and what collides with them in step with a fire, with blasts and with the
+/// product's own edits. What burnt or broke goes, what then hangs on nothing falls as a <see cref="VoxelBody"/>, crumbs go with
+/// it, and bodies burn, break and fall to pieces in the same way. Call <see cref="Follow"/> once an update, before the
+/// Dynamics world's step, and make the product's own changes with <see cref="Edit"/>.
+/// <code>
+/// house = new VoxelUpkeep(engine, session, world)
+/// {
+///     Scene = scene, Drawn = debris, Place = place, Fire = fire, Blast = blast,
+///     Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(floor) } },
+/// };
+/// </code>
+/// It keeps the bodies, and disposes them with itself. The rest stays the product's, which may leave out or change any of it.
+/// </summary>
+public sealed class VoxelUpkeep(IEngineContext engine, SpatialSession session, DynamicsWorld world) : IDisposable
+{
+    private readonly Dictionary<VoxelBodyReference, LooseVoxelBody> _loose = [];
+    private readonly List<VoxelEdit> _edits = [];
+    /// <summary>Edits that were made, and not yet looked at for what they left loose.</summary>
+    private readonly List<VoxelEdit> _made = [];
+    /// <summary>Edits for the next update, since something fell in this one. What they leave loose was looked for already.</summary>
+    private readonly List<VoxelEdit> _late = [];
+    private readonly List<LooseVoxelBody> _came = [];
+    private readonly List<VoxelBodyReference> _went = [];
+
+    /// <summary>What draws the session. A new one draws it as it is.</summary>
+    public VoxelScenePresentation? Scene { get; set; }
+
+    /// <summary>What draws the bodies, wherever they come from.</summary>
+    public VoxelBodyPresentation? Drawn { get; set; }
+
+    /// <summary>The place whose solids, such as doors, a blast breaks. Those are taken out of it.</summary>
+    public VoxelPlace? Place { get; set; }
+
+    public Fire? Fire { get; set; }
+    public Blast? Blast { get; set; }
+    public VoxelUpkeepRules Rules { get; set; } = new();
+
+    /// <summary>The bodies it keeps: what fell, what came off, and what <see cref="Keep(VoxelBody, bool)"/> added.</summary>
+    public IReadOnlyCollection<LooseVoxelBody> Bodies => _loose.Values;
+
+    /// <summary>One of them, if it is there still.</summary>
+    public LooseVoxelBody? Find(VoxelBodyReference body) => _loose.GetValueOrDefault(body);
+
+    /// <summary>
+    /// Makes the voxels and bodies what the fire and the blast say they are, and gives what they told since the last call. What
+    /// comes loose of it falls in the next call, which leaves the session's other edits to the one after: no update has both to
+    /// pay for.
+    /// </summary>
+    public VoxelUpkeepResult Follow()
+    {
+        ReadOnlyMemory<FireChange> burnt = Fire is null ? default : engine.Fire.ReadChanges(Fire);
+        ReadOnlyMemory<BlastBreak> broken = Blast is null ? default : engine.Blast.ReadBreaks(Blast);
+        if (burnt.IsEmpty && broken.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
+        Begin();
+        VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken };
+        long began = Stopwatch.GetTimestamp();
+        burnt.BurnBodies(engine.VoxelBodies, Break, Rules.SmallestBody);
+        broken.BreakBodies(engine.VoxelBodies, Break, Rules.SmallestBody);
+        TimeSpan bodies = Lap(ref began);
+        if (Place is not null)
+            foreach (BlastBreak solid in broken.Span)
+                if (solid.Kind == BlastBreakKind.Solid) engine.VoxelPlace.RemoveSolid(Place, solid.Id);
+        List<VoxelEdit> told = [];
+        burnt.AddEdits(told);
+        broken.AddEdits(told);
+        _late.AddRange(told);
+        bool falls = _made.Count > 0;
+        if (falls || Rules.Loosens is not null || (Rules.HasGround && told.Exists(edit => edit.Kind == VoxelEditKind.Clear))) _made.AddRange(told);
+        if (falls)
+        {
+            Loosen(done, null);
+        }
+        else
+        {
+            MakeLate();
+            Apply(done);
+            done.Times = new(default, default, Lap(ref began), default, default);
+        }
+        done.Times = done.Times with { Bodies = bodies };
+        End(done);
+        return done;
+    }
+
+    /// <summary>
+    /// Makes the product's own edits: a hole that is shot or dug, or a wall that is built. What they leave loose falls at once,
+    /// so that it can be pushed.
+    /// </summary>
+    public VoxelUpkeepResult Edit(IEnumerable<VoxelEdit> edits)
+    {
+        Begin();
+        MakeLate();
+        VoxelEdit[] own = [.. edits];
+        _edits.AddRange(own);
+        _made.AddRange(own);
+        VoxelUpkeepResult done = new();
+        Loosen(done, null);
+        End(done);
+        return done;
+    }
+
+    /// <summary>
+    /// Follows a change that was made to the session in another way: by a density edit or a brush, by a body that settled, or by
+    /// chunks that came or went. What it left loose in or beside <paramref name="changed"/> falls.
+    /// </summary>
+    public VoxelUpkeepResult Changed(VoxelBodySceneRegion changed)
+    {
+        Begin();
+        MakeLate();
+        VoxelUpkeepResult done = new() { Changed = true, Region = changed };
+        Loosen(done, changed);
+        End(done);
+        return done;
+    }
+
+    /// <summary>
+    /// Keeps a body of the product's with the others: a table, a cart, a tree that was felled. It is drawn, falls by
+    /// <see cref="VoxelUpkeepRules.Body"/> and breaks. With <paramref name="burns"/> it is in the fire too, if there is one,
+    /// which takes bodies whose cells are as large as the session's voxels.
+    /// </summary>
+    public LooseVoxelBody Keep(VoxelBody body, bool burns = true) =>
+        Keep(body, engine.VoxelBodies.Bind(new(body, world, Rules.Body)), burns);
+
+    /// <summary>As <see cref="Keep(VoxelBody, bool)"/>, for a body that is in the Dynamics world already.</summary>
+    public LooseVoxelBody Keep(VoxelBody body, DynamicsBody moving, bool burns = true)
+    {
+        if (burns && Fire is not null) engine.Fire.SetBodies(Fire, body);
+        return Add(body, moving);
+    }
+
+    /// <summary>Gives a body back to the product, which disposes it from then on: one that has settled into the scene, say. Nothing else changes for it.</summary>
+    public LooseVoxelBody? Release(VoxelBodyReference body) => _loose.Remove(body, out LooseVoxelBody? released) ? released : null;
+
+    /// <summary>
+    /// Takes over what an edit of the product's made of a body, as when a shot hits one: its pieces are kept with the others,
+    /// and it is disposed if nothing is left of it. Gives the pieces.
+    /// </summary>
+    public IReadOnlyList<LooseVoxelBody> Take(VoxelBodyEditResult edited)
+    {
+        Begin();
+        Break(edited);
+        return _came.ToArray();
+    }
+
+    public void Dispose()
+    {
+        foreach (LooseVoxelBody loose in _loose.Values) loose.Body.Dispose();
+        _loose.Clear();
+    }
+
+    private void Begin()
+    {
+        _edits.Clear();
+        _came.Clear();
+        _went.Clear();
+    }
+
+    private void Break(VoxelBodyEditResult edited)
+    {
+        foreach (VoxelBodyPiece piece in edited.Pieces.Span)
+        {
+            // It burns, is drawn and moves as its parent does, except that nothing holds it up any more.
+            VoxelBody body = engine.VoxelBodies.Take(piece.Body);
+            DynamicsBody moving = piece.DynamicsBody.Value != 0 ? engine.VoxelBodies.TakeDynamicsBody(piece.Body)
+                : engine.VoxelBodies.Bind(new(body, world, Rules.Body));
+            _came.Add(_loose[body] = new(body, moving));
+        }
+        if (edited.After.Present) return;
+        _went.Add(edited.Body);
+        if (_loose.Remove(edited.Body, out LooseVoxelBody? gone)) gone.Body.Dispose();
+    }
+
+    private LooseVoxelBody Add(VoxelBody body, DynamicsBody moving)
+    {
+        if (Drawn is not null) engine.VoxelBodies.Show(new(Drawn, body));
+        return _loose[body] = new(body, moving);
+    }
+
+    private void MakeLate()
+    {
+        _edits.AddRange(_late);
+        _late.Clear();
+    }
+
+    /// <summary>
+    /// Makes the edits, and bodies of what they and those before them leave loose. Late ones stay so, except to what falls,
+    /// which takes them along.
+    /// </summary>
+    private void Loosen(VoxelUpkeepResult done, VoxelBodySceneRegion? changed)
+    {
+        long began = Stopwatch.GetTimestamp();
+        // What falls is looked for before anything is edited, so that crumbs go in the same edit and nothing is meshed twice.
+        List<ReadOnlyMemory<VoxelAddress>> falls = [], crumbs = [];
+        foreach (ReadOnlyMemory<VoxelAddress> piece in Loosened(done, changed)) (piece.Length >= Rules.SmallestBody ? falls : crumbs).Add(piece);
+        _made.Clear();
+        if (_late.Count > 0 && falls.Count + crumbs.Count > 0)
+        {
+            HashSet<VoxelAddress> leaves = [.. falls.Concat(crumbs).SelectMany(piece => piece.ToArray())];
+            _edits.AddRange(_late.Where(edit => leaves.Contains(edit.Address)));
+            _late.RemoveAll(edit => leaves.Contains(edit.Address));
+        }
+        foreach (ReadOnlyMemory<VoxelAddress> piece in crumbs)
+        {
+            done.Crumbs += piece.Length;
+            Clear(piece);
+        }
+        TimeSpan loosen = Lap(ref began);
+        Apply(done);
+        TimeSpan edit = Lap(ref began);
+        foreach (ReadOnlyMemory<VoxelAddress> piece in falls)
+        {
+            VoxelBodyDetachReceipt left = engine.VoxelBodies.Detach(new(session, piece));
+            Widen(done, left.Scene);
+            Clear(piece);
+            VoxelBody body = engine.VoxelBodies.Take(left.Body);
+            _came.Add(Add(body, engine.VoxelBodies.Bind(new(body, world, Rules.Body))));
+        }
+        if (falls.Count > 0) done.Edits = _edits.ToArray();
+        done.Times = new(default, loosen, edit, Lap(ref began), default);
+    }
+
+    private void Clear(ReadOnlyMemory<VoxelAddress> piece)
+    {
+        foreach (VoxelAddress at in piece.Span) _edits.Add(new(VoxelEditKind.Clear, at, 0));
+    }
+
+    private void Apply(VoxelUpkeepResult done)
+    {
+        if (_edits.Count == 0) return;
+        done.Edits = _edits.ToArray();
+        VoxelEditReceipt receipt = engine.Voxel.ApplyEdits(new(session, done.Edits));
+        if (receipt.Status == VoxelEditStatus.Accepted) Widen(done, receipt);
+    }
+
+    private void End(VoxelUpkeepResult done)
+    {
+        long began = Stopwatch.GetTimestamp();
+        if (done.Changed)
+        {
+            engine.Dynamics.BindWorldCollision(new(world, session));
+            if (Scene is not null) engine.VoxelScenePresentation.RefreshScene(Scene);
+        }
+        if (_came.Count > 0) done.Came = _came.ToArray();
+        if (_went.Count > 0) done.Went = _went.ToArray();
+        done.Times = done.Times with { Follow = Lap(ref began) };
+    }
+
+    /// <summary>The pieces that hang on nothing once the edits are made.</summary>
+    private ReadOnlyMemory<VoxelAddress>[] Loosened(VoxelUpkeepResult done, VoxelBodySceneRegion? changed)
+    {
+        VoxelUpkeepRules rules = Rules;
+        if (rules.Loosens is { } own) return _made.Count > 0 || changed is not null ? [.. own(_made)] : [];
+        VoxelAddress[] cut = [.. _made.Concat(_edits).Where(edit => edit.Kind == VoxelEditKind.Clear).Select(edit => edit.Address).Distinct()];
+        if (!rules.HasGround || (cut.Length == 0 && changed is null)) return [];
+        VoxelLooseResult loose = engine.Voxel.FindLoose(new(session, cut, changed is { } region ? new[] { region } : default,
+            rules.Ground, rules.GroundSlots, rules.IgnoredRegions, rules.IgnoredSlots, rules.MostVoxels));
+        done.TooLarge = loose.TooLargeCount;
+        return [.. loose.Pieces.ToArray().Select(loose.VoxelsOf)];
+    }
+
+    private static void Widen(VoxelUpkeepResult done, VoxelEditReceipt receipt)
+    {
+        VoxelBodySceneRegion more = VoxelBodySceneRegion.Between(receipt.ChangedMin, receipt.ChangedMaxInclusive);
+        VoxelBodySceneRegion had = done.Changed ? done.Region : more;
+        done.Changed = true;
+        done.Region = new(
+            new(Math.Min(had.Min.X, more.Min.X), Math.Min(had.Min.Y, more.Min.Y), Math.Min(had.Min.Z, more.Min.Z)),
+            new(Math.Max(had.Max.X, more.Max.X), Math.Max(had.Max.Y, more.Max.Y), Math.Max(had.Max.Z, more.Max.Z)));
+    }
+
+    private static TimeSpan Lap(ref long began)
+    {
+        long now = Stopwatch.GetTimestamp();
+        TimeSpan took = Stopwatch.GetElapsedTime(began, now);
+        began = now;
+        return took;
+    }
+}
