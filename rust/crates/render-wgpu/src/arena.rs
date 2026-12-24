@@ -20,6 +20,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::pipelines::VERTEX_FLOATS;
+use crate::queue::Queue;
 
 const VERTEX_BYTES: u64 = (VERTEX_FLOATS * 4) as u64;
 const INDEX_BYTES: u64 = 4;
@@ -219,7 +220,7 @@ impl Arena {
     fn made(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &Queue,
         size: u64,
         usage: wgpu::BufferUsages,
     ) -> Option<wgpu::Buffer> {
@@ -244,7 +245,7 @@ impl Arena {
     pub fn allocate(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &Queue,
         units: u64,
     ) -> Option<BufferRange> {
         self.take(device, queue, units).map(|(range, _)| range)
@@ -254,7 +255,7 @@ impl Arena {
     fn take(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &Queue,
         units: u64,
     ) -> Option<(BufferRange, usize)> {
         let size = units.max(1) * self.unit;
@@ -316,7 +317,7 @@ impl Arena {
     pub fn mesh(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &Queue,
         vertices: &[u8],
         indices: &[u8],
     ) -> Option<MeshRanges> {

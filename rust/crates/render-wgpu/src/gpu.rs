@@ -4,6 +4,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::queue::Queue;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuError {
     NoAdapter(String),
@@ -83,7 +85,7 @@ pub struct Gpu {
     pub(crate) instance: wgpu::Instance,
     pub(crate) adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
-    pub(crate) queue: wgpu::Queue,
+    pub(crate) queue: Queue,
     /// Where the meshes of every renderer on the device lie (`arena.rs`).
     pub(crate) meshes: Option<crate::arena::Arena>,
     /// The device has NGX's Vulkan extensions for DLSS.
@@ -523,7 +525,7 @@ impl Gpu {
             instance,
             adapter,
             device,
-            queue,
+            queue: Queue::new(queue),
             #[cfg(feature = "dlss")]
             dlss,
             #[cfg(feature = "dlss")]

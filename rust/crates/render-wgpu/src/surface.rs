@@ -191,7 +191,10 @@ impl WindowSurface {
     }
 
     fn reconfigure(&mut self, gpu: &Gpu) {
-        self.surface.configure(&gpu.device, &self.config);
+        {
+            let _alone = gpu.queue.hold();
+            self.surface.configure(&gpu.device, &self.config);
+        }
         self.configured = true;
         let (width, height) = (self.config.width, self.config.height);
         self.depth_view = target::multisampled_depth(gpu, width, height, self.samples);

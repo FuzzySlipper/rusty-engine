@@ -76,6 +76,7 @@ mod precipitation;
 mod prepare;
 mod primitives;
 mod probes;
+mod queue;
 mod ray_direct;
 mod ray_gi;
 mod ray_glow;

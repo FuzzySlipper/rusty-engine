@@ -39,6 +39,7 @@ use welding::{HostWgpuContext, ImportedTexture, PopupRect};
 #[cfg(feature = "servo-overlay")]
 pub use servo_page::SERVO_VERSION;
 
+use crate::queue::Queue;
 use crate::{FrameStats, Gpu, Renderer, SurfaceFrame, WindowSurface};
 
 #[cfg(feature = "web-overlay")]
@@ -309,6 +310,8 @@ const PAGE_WAIT: Duration = Duration::from_millis(2);
 pub struct WebOverlay {
     producer: Producer,
     host: HostWgpuContext,
+    /// The queue in `host`, which the page's code submits to itself.
+    queue: Queue,
     /// The page's imported textures: Chromium's latest repaint, or each of
     /// Servo's buffers.
     pages: Vec<Layer>,
@@ -347,7 +350,7 @@ impl WebOverlay {
         scale_factor: f32,
         document_script: Option<&str>,
     ) -> Result<Self, String> {
-        let host = HostWgpuContext::new(gpu.device.clone(), gpu.queue.clone());
+        let host = HostWgpuContext::new(gpu.device.clone(), wgpu::Queue::clone(&gpu.queue));
         let (width, height) = (width.max(1), height.max(1));
         let producer = match &runtime.engine {
             #[cfg(feature = "web-overlay")]
@@ -417,6 +420,7 @@ impl WebOverlay {
         Ok(Self {
             producer,
             host,
+            queue: gpu.queue.clone(),
             pages: Vec::new(),
             shown: None,
             drawn_by: Vec::new(),
@@ -674,6 +678,8 @@ impl WebOverlay {
     /// textures drawn next. It touches no scene state, so do it before
     /// drawing.
     pub fn import_repaint(&mut self) {
+        let queue = self.queue.clone();
+        let _submitting = queue.submitting();
         match &self.producer {
             #[cfg(feature = "web-overlay")]
             Producer::Chromium(_) => self.import_chromium(),
@@ -947,7 +953,7 @@ impl WebOverlay {
                 pass.draw(0..3, 0..1);
             }
         }
-        let submitted = self.host.queue.submit([encoder.finish()]);
+        let submitted = self.queue.submit([encoder.finish()]);
         if let Some(drawn) = self.shown.and_then(|shown| self.drawn_by.get_mut(shown)) {
             *drawn = Some(submitted);
         }
