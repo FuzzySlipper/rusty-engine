@@ -231,8 +231,8 @@ impl EngineServiceSet {
         // Copies that collide stand in their sessions as their placements
         // land and their tiles come within reach.
         self.vegetation.settle_colliders(&mut self.spatial);
-        // Places take the voxels that changed, and what flows in them the time
-        // this call admitted.
+        // Places take the voxels that changed and the bodies that stand still,
+        // and what flows in them the time this call admitted.
         self.voxel_place.settle(&mut self.water_field, &self.ocean);
         // Water fields take the time this call admitted and draw what their
         // workers last published.

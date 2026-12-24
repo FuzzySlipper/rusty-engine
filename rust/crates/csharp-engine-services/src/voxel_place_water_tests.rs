@@ -515,3 +515,22 @@ fn a_crate_floats_in_the_water_of_its_room_and_in_no_other() {
     assert_eq!(dry.water.submerged_fraction, 0.0);
     assert!(close(dry.transform.translation.y, 1.6, 1.0e-4), "{dry:?}");
 }
+
+/// A crate at rest is solid until the water comes to it. Then the water stands
+/// where it was, for Dynamics to float it in, and one held in place stays.
+#[test]
+fn water_stands_where_a_loose_body_lay_and_not_where_one_is_held() {
+    let mut house = House::new();
+    house.body(at(-2.0, FLOOR, -0.5), [2; 3], false);
+    house.body(at(-1.0, FLOOR, -0.5), [2; 3], true);
+    house.read();
+    let middles = [at(-1.75, 0.5, -0.25), at(-0.75, 0.5, -0.25)];
+    assert!(middles.iter().all(|middle| house.under(*middle).solid));
+
+    house.fill(TANK);
+    let full = house.run(40);
+    assert!(balance(&full).abs() < 1e-9, "{full:?}");
+    let [loose, held] = middles.map(|middle| house.under(middle));
+    assert!(loose.wet && !loose.solid, "{loose:?}");
+    assert!(held.solid, "{held:?}");
+}

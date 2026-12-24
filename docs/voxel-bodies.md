@@ -51,6 +51,9 @@ is left, and free to move once the last has gone. The product chooses them: the
 foot of a pillar, the hinges of a door. `ProtectedCells` survive every brush.
 Both stay with their cells when a piece comes loose.
 
+A body that stands still is solid to the smoke, heat and water of a
+[voxel place](voxel-places.md#edits-doors-and-what-lets-things-through).
+
 ## An edit
 
 `Edit` takes every hit that lands on one body in the same moment. Landing them

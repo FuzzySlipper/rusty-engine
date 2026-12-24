@@ -600,7 +600,7 @@ impl RuntimeVoxelPlaceBridge {
         handle: NativeVoxelPlaceHandle,
     ) -> Result<NativePlaceWaterSavedResult, CsharpEngineServicesError> {
         self.place(handle)?;
-        self.hand_over_voxels(handle.value);
+        self.hand_over_voxels(handle.value, &self.still());
         let place = self.place(handle)?;
         let mut saved = Vec::new();
         if place.water.is_some() {

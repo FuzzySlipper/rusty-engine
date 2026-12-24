@@ -420,6 +420,124 @@ fn a_fire_fills_its_room_and_the_next_one_once_a_wall_is_shot_through() {
     );
 }
 
+impl House {
+    /// A voxel body of so many quarter-metre cells of stone from a corner, held
+    /// in place by its foot or loose.
+    fn body(&mut self, corner: NativeVec3, size: [u32; 3], held: bool) -> NativeVoxelBodyHandle {
+        self.call(|_, api| {
+            let slots = vec![STONE; size.iter().product::<u32>() as usize];
+            let [x, y, z] = size;
+            let foot = NativeVoxelBodyRegion {
+                min: NativeVoxelBodyCell::default(),
+                max: NativeVoxelBodyCell { x, y: 1, z },
+            };
+            let request = NativeVoxelBodyCreateRequest {
+                size: NativeVoxelBodyCell { x, y, z },
+                cell_size: 0.25,
+                transform: NativeTransform {
+                    translation: corner,
+                    rotation: UNTURNED,
+                    ..Default::default()
+                },
+                material_slots: slots.as_ptr(),
+                material_slots_len: slots.len(),
+                states: std::ptr::null(),
+                states_len: 0,
+                support_cells: &foot,
+                support_cells_len: usize::from(held),
+                protected_cells: std::ptr::null(),
+                protected_cells_len: 0,
+                texture_origin: address(0, 0, 0),
+                surface_session: NativeOptionalSpatialSession::default(),
+                densities: std::ptr::null(),
+                densities_len: 0,
+                crossings: std::ptr::null(),
+                crossings_len: 0,
+            };
+            let mut body = NativeVoxelBodyHandle::default();
+            let bodies = &api.voxel_bodies;
+            let error = std::ptr::null_mut();
+            let status = unsafe { (bodies.create)(bodies.context, &request, &mut body, error) };
+            assert_eq!(status, ABI_OK);
+            body
+        })
+    }
+
+    /// Shoots a ball of so wide a radius out of a body.
+    fn shoot(&mut self, body: NativeVoxelBodyHandle, center: NativeVec3, radius: f32) {
+        self.call(|_, api| {
+            let brush = NativeVoxelBodyBrush {
+                space: NativeVoxelBodySpace::World,
+                shape: NativeVoxelBodyBrushShape::Sphere,
+                center,
+                radius,
+                half_extents: at(0.0, 0.0, 0.0),
+                rotation: UNTURNED,
+                power: 1.0,
+                scorch: 0.0,
+            };
+            let request = NativeVoxelBodyEditRequest {
+                body: NativeVoxelBodyReference { value: body.value },
+                brushes: &brush,
+                brushes_len: 1,
+                resistances: std::ptr::null(),
+                resistances_len: 0,
+                scorches: std::ptr::null(),
+                scorches_len: 0,
+                impulses: std::ptr::null(),
+                impulses_len: 0,
+                split: true,
+                rubble_below: 0,
+            };
+            let mut result = std::mem::MaybeUninit::uninit();
+            let bodies = &api.voxel_bodies;
+            let error = std::ptr::null_mut();
+            let status =
+                unsafe { (bodies.edit)(bodies.context, &request, result.as_mut_ptr(), error) };
+            assert_eq!(status, ABI_OK);
+            assert!(unsafe { result.assume_init() }.changed);
+        });
+    }
+}
+
+const UNTURNED: NativeQuat = NativeQuat {
+    x: 0.0,
+    y: 0.0,
+    z: 0.0,
+    w: 1.0,
+};
+
+#[test]
+fn a_wall_that_is_a_voxel_body_holds_smoke_until_it_is_shot_through() {
+    let mut house = House::new();
+    let whole = house.read();
+    // The wall between the rooms is taken out of the voxels and put back as a
+    // body.
+    let wall: Vec<_> = (1..11)
+        .flat_map(|y| (-7..7).map(move |z| address(0, y, z)))
+        .collect();
+    house.call(|house, api| house.edit(api, &wall, 0));
+    assert_ne!(house.read().pockets, whole.pockets);
+    let wall = house.body(at(0.0, 0.25, -1.75), [1, 10, 14], true);
+    let shut = house.read();
+    assert_eq!(
+        (shut.reads, shut.pockets, shut.openings),
+        (3, whole.pockets, whole.openings)
+    );
+
+    let east = (at(0.25, 0.25, -1.75), at(2.75, 2.75, 1.75));
+    house.set_fire(3000.0, 0.05);
+    house.burn(30);
+    assert_eq!(house.room(east.0, east.1).0.smoke, 0.0);
+
+    house.shoot(wall, at(0.125, 2.25, 0.0), 0.5);
+    let shot = house.read();
+    assert_eq!(shot.reads, 4);
+    assert!(shot.cells_read <= 5 * 4 * 3, "{shot:?}");
+    house.burn(30);
+    assert!(house.room(east.0, east.1).0.smoke > 0.03);
+}
+
 #[test]
 fn shown_smoke_fills_a_fog_region_while_there_is_any() {
     let mut house = House::new();

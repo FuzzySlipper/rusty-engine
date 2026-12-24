@@ -23,6 +23,7 @@ use svc_volume::VoxelChunk;
 use voxel_pockets::Pockets;
 
 use super::{
+    bodies::Block,
     refused,
     smoke::{SmokeChanges, SmokeHeld, SmokeSnapshot},
     space::{Area, Read, Solid, Space},
@@ -40,6 +41,8 @@ pub(super) struct Changes {
     pub(super) chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
     /// Solids by the product's id; none for one taken away.
     pub(super) solids: BTreeMap<u64, Option<Solid>>,
+    /// Voxel bodies that stand still, by id; none for one that no longer does.
+    pub(super) bodies: BTreeMap<u64, Option<Block>>,
     pub(super) smoke: SmokeChanges,
     pub(super) water: WaterChanges,
     /// The number of the latest change among them.
@@ -53,6 +56,7 @@ impl Absorb for Changes {
     fn absorb(&mut self, later: Self) {
         self.chunks.extend(later.chunks);
         self.solids.extend(later.solids);
+        self.bodies.extend(later.bodies);
         self.smoke.absorb(later.smoke);
         self.water.absorb(later.water);
         self.revision = later.revision.or(self.revision);
@@ -172,7 +176,7 @@ impl Held {
 
     fn change(&mut self, changes: Changes) {
         self.snapshot.revision = changes.revision.unwrap_or(self.snapshot.revision);
-        self.read(changes.chunks, changes.solids);
+        self.read(changes.chunks, changes.solids, changes.bodies);
         let Some(pockets) = &self.snapshot.pockets else {
             return;
         };
@@ -196,9 +200,10 @@ impl Held {
         &mut self,
         chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
         solids: BTreeMap<u64, Option<Solid>>,
+        bodies: BTreeMap<u64, Option<Block>>,
     ) {
         let started = Instant::now();
-        let (pockets, read) = self.space.change(chunks, solids);
+        let (pockets, read) = self.space.change(chunks, solids, bodies);
         let cells = match &read {
             Read::Same => return,
             Read::First => pockets.cell_count(),

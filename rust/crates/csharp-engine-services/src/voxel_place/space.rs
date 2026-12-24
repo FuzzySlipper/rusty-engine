@@ -1,5 +1,5 @@
-//! A place's voxels with what the product set into them, and the pockets of
-//! air read from both.
+//! A place's voxels with what stands in them, and the pockets of air read
+//! from both.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,6 +8,8 @@ use std::{
 
 use svc_volume::VoxelChunk;
 use voxel_pockets::{Change, Pockets, Voxels, AIR};
+
+use super::bodies::{Block, Cast};
 
 /// The most materials a place tells apart; those met after them count as the
 /// last.
@@ -113,6 +115,10 @@ impl Stamp {
     }
 }
 
+fn meet(one: [[usize; 3]; 2], other: [[usize; 3]; 2]) -> bool {
+    (0..3).all(|axis| one[0][axis] < other[1][axis] && other[0][axis] < one[1][axis])
+}
+
 /// What reading a place again found.
 pub(super) enum Read {
     /// Nothing that air would notice.
@@ -133,6 +139,8 @@ pub(super) struct Space {
     base: Voxels,
     voxels: Voxels,
     solids: BTreeMap<u64, Solid>,
+    /// Voxel bodies that stand in it, by their ids.
+    bodies: BTreeMap<u64, Cast>,
     pockets: Option<Arc<Pockets>>,
 }
 
@@ -145,6 +153,7 @@ impl Space {
             base: Voxels::filled(area.size, AIR),
             voxels: Voxels::filled(area.size.map(|along| along * area.subdivide), AIR),
             solids: BTreeMap::new(),
+            bodies: BTreeMap::new(),
             pockets: None,
         }
     }
@@ -159,12 +168,13 @@ impl Space {
     }
 
     /// Reads the place with changed chunks of the session, none for one that
-    /// went, and solids set or, by none, taken away. Only cells with a voxel
-    /// that is not as it was are read again.
+    /// went, and solids and voxel bodies set or, by none, taken away. Only
+    /// cells with a voxel that is not as it was are read again.
     pub(super) fn change(
         &mut self,
         chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
         solids: BTreeMap<u64, Option<Solid>>,
+        bodies: BTreeMap<u64, Option<Block>>,
     ) -> (Arc<Pockets>, Read) {
         let mut boxes = Vec::new();
         for (corner, chunk) in chunks {
@@ -184,6 +194,13 @@ impl Space {
                         .map(|solid| solid.bounds(size)),
                 );
             }
+        }
+        for (id, block) in bodies {
+            let size = self.voxels.size();
+            let old = self.bodies.remove(&id);
+            let new = block.and_then(|block| Cast::of(&block, size, |raw| self.kind(raw)));
+            boxes.extend(Cast::apart(old.as_ref(), new.as_ref()));
+            self.bodies.extend(new.map(|cast| (id, cast)));
         }
         let mut touched = BTreeSet::new();
         for [min, max] in boxes {
@@ -257,8 +274,9 @@ impl Space {
     }
 
     /// Makes the fine voxels from `min` up to but not with `max` from the
-    /// session's and the solids over them, a later id over an earlier one, and
-    /// adds the cells of those that changed to `touched`.
+    /// session's, the voxel bodies over them and the solids over those, a later
+    /// id over an earlier one, and adds the cells of those that changed to
+    /// `touched`.
     fn compose(&mut self, min: [usize; 3], max: [usize; 3], touched: &mut BTreeSet<u32>) {
         let size = self.voxels.size();
         let all: Vec<Solid> = self.solids.values().copied().collect();
@@ -269,20 +287,28 @@ impl Space {
                 bounds: solid.bounds(size),
                 kind: self.kind(solid.material),
             })
-            .filter(|Stamp { bounds, .. }| {
-                (0..3).all(|axis| bounds[0][axis] < max[axis] && min[axis] < bounds[1][axis])
-            })
+            .filter(|stamp| meet(stamp.bounds, [min, max]))
+            .collect();
+        let bodies: Vec<(&Cast, [[usize; 3]; 2])> = (self.bodies.values())
+            .map(|cast| (cast, cast.bounds()))
+            .filter(|(_, bounds)| meet(*bounds, [min, max]))
             .collect();
         let (subdivide, side, cells) = (self.area.subdivide, self.area.side, self.area.cells());
         for z in min[2]..max[2] {
             for y in min[1]..max[1] {
                 for x in min[0]..max[0] {
                     let at = [x, y, z];
-                    let over = solids.iter().rev().find(|stamp| stamp.holds(at));
-                    let kind = match over {
-                        Some(stamp) => stamp.kind,
-                        None => self.base.get(at.map(|along| along / subdivide)),
+                    let solid = solids.iter().rev().find(|stamp| stamp.holds(at));
+                    let body = || {
+                        (bodies.iter().rev())
+                            .filter(|(_, [low, high])| {
+                                (0..3).all(|axis| (low[axis]..high[axis]).contains(&at[axis]))
+                            })
+                            .map(|(cast, _)| cast.kind(at))
+                            .find(|kind| *kind != AIR)
                     };
+                    let kind = (solid.map(|stamp| stamp.kind).or_else(body))
+                        .unwrap_or_else(|| self.base.get(at.map(|along| along / subdivide)));
                     if self.voxels.set(at, kind) {
                         let [x, y, z] = at.map(|along| along / side);
                         touched.insert((x + cells[0] * (y + cells[1] * z)) as u32);
@@ -295,9 +321,11 @@ impl Space {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bodies;
     use super::*;
-    use core_space::{ChunkDims, GridId, LocalVoxelCoord};
+    use core_space::{ChunkDims, GridId, LocalVoxelCoord, WorldPos};
     use core_voxel::VoxelValue;
+    use engine_spatial::{VoxelBody, VoxelBodyId, VoxelBodyPose};
 
     const STONE: u16 = 7;
     const GRASS: u16 = 9;
@@ -397,7 +425,9 @@ mod tests {
         };
         let first = chunks(&area, wall);
         assert!(matches!(
-            space.change(first.clone(), BTreeMap::new()).1,
+            space
+                .change(first.clone(), BTreeMap::new(), BTreeMap::new())
+                .1,
             Read::First
         ));
         assert_eq!(space.voxels.get([12, 9, 0]), 1);
@@ -406,13 +436,15 @@ mod tests {
 
         // The same chunks again are no change.
         assert!(matches!(
-            space.change(first.clone(), BTreeMap::new()).1,
+            space
+                .change(first.clone(), BTreeMap::new(), BTreeMap::new())
+                .1,
             Read::Same
         ));
 
         // Stone in the gap shuts it, and only cells about it are read again.
         let shut = chunks(&area, |at| (at[0] == 4).then_some(STONE));
-        let Read::Changed(change) = space.change(shut, BTreeMap::new()).1 else {
+        let Read::Changed(change) = space.change(shut, BTreeMap::new(), BTreeMap::new()).1 else {
             panic!("the gap was shut");
         };
         assert!(change.cells.len() < space.pockets.as_ref().unwrap().cell_count());
@@ -422,7 +454,7 @@ mod tests {
         // A chunk that went leaves air.
         let gone = first.keys().map(|corner| (*corner, None)).collect();
         assert!(matches!(
-            space.change(gone, BTreeMap::new()).1,
+            space.change(gone, BTreeMap::new(), BTreeMap::new()).1,
             Read::Changed(_)
         ));
         assert!(space.voxels.materials().iter().all(|kind| *kind == AIR));
@@ -438,7 +470,7 @@ mod tests {
         let house = chunks(&area, |at| {
             (at[0] == -6 && !(at[2] == 102 && at[1] < 2)).then_some(STONE)
         });
-        space.change(house, BTreeMap::new());
+        space.change(house, BTreeMap::new(), BTreeMap::new());
         let sides = [[4, 4, 20], [40, 4, 20]];
         assert!(joined(&space, sides[0], sides[1]));
 
@@ -452,13 +484,83 @@ mod tests {
                 half: [0.16, 8.0, 8.0],
                 material: STONE,
             };
-            space.change(BTreeMap::new(), BTreeMap::from([(3, Some(door))]));
+            space.change(
+                BTreeMap::new(),
+                BTreeMap::from([(3, Some(door))]),
+                BTreeMap::new(),
+            );
             as_fresh(&space);
             let shut = !joined(&space, sides[0], sides[1]);
             assert_eq!(shut, degrees < 60.0, "at {degrees} degrees");
         }
-        space.change(BTreeMap::new(), BTreeMap::from([(3, None)]));
+        space.change(
+            BTreeMap::new(),
+            BTreeMap::from([(3, None)]),
+            BTreeMap::new(),
+        );
         assert!(joined(&space, sides[0], sides[1]));
         as_fresh(&space);
+    }
+
+    /// A plate of cells one thick as wide as the place's diagonal, its middle
+    /// at `centre`, turned by `yaw` about y and then `roll` about x. Cells are
+    /// `cell` voxels of `fine` metres a side.
+    fn plate(centre: [f64; 3], [yaw, roll]: [f64; 2], cell: f64, fine: f64) -> VoxelBody {
+        let wide = (44.0 / cell) as u32;
+        let dims = ChunkDims::new(1, wide, wide).unwrap();
+        let cells = vec![VoxelValue::solid_raw(STONE); (wide * wide) as usize];
+        let mut body = VoxelBody::new(dims, cell * fine, &cells).unwrap();
+        let [(sy, cy), (sx, cx)] = [yaw, roll].map(|angle| (angle * 0.5).sin_cos());
+        let rotation = [cy * sx, sy * cx, -sy * sx, cy * cx];
+        let mut pose = VoxelBodyPose {
+            translation: WorldPos::ORIGIN,
+            rotation,
+        };
+        let half = f64::from(wide) * 0.5;
+        let middle = pose.to_world([0.5, half, half].map(|along| along * cell * fine));
+        pose.translation = WorldPos::new(
+            centre[0] * fine - middle.x,
+            centre[1] * fine - middle.y,
+            centre[2] * fine - middle.z,
+        );
+        body.set_pose(pose);
+        body
+    }
+
+    #[test]
+    fn a_body_a_cell_thick_parts_a_place_however_it_is_turned_until_it_moves_off() {
+        let area = area([32, 16, 24], 1);
+        let mut space = Space::new(area, BTreeSet::new());
+        space.change(BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let centre = [16.3, 8.1, 12.4];
+        for cell in [0.4, 0.5, 0.8, 1.0, 1.5] {
+            for turn in [
+                [0.0, 0.0],
+                [0.3, 0.0],
+                [0.785, 0.0],
+                [0.5, 0.6],
+                [-0.7, 1.1],
+            ] {
+                let body = plate(centre, turn, cell, area.fine());
+                let mut seen = BTreeMap::new();
+                let still = [(VoxelBodyId(7), true, &body)];
+                let read = bodies::look(&mut seen, &area, [0.0; 3], &still, None);
+                assert_eq!(read.len(), 1);
+                space.change(BTreeMap::new(), BTreeMap::new(), read);
+                as_fresh(&space);
+                let normal = body.pose().to_world([1.0, 0.0, 0.0]) - body.pose().translation;
+                let beside = |far: f64| {
+                    let normal = normal.to_array();
+                    [0, 1, 2].map(|k| (centre[k] + far * normal[k]) as usize)
+                };
+                let parted = !joined(&space, beside(-6.0), beside(6.0));
+                assert!(parted, "cells of {cell} turned by {turn:?}");
+
+                let read = bodies::look(&mut seen, &area, [0.0; 3], &[], None);
+                space.change(BTreeMap::new(), BTreeMap::new(), read);
+                as_fresh(&space);
+                assert!(space.voxels.materials().iter().all(|kind| *kind == AIR));
+            }
+        }
     }
 }

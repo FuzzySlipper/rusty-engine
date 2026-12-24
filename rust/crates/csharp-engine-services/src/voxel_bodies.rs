@@ -95,6 +95,24 @@ impl RuntimeVoxelBodiesBridge {
         live.map(|_| handle)
     }
 
+    /// The bodies that stand still, where they stand, and whether each has a
+    /// support cell to hold it there.
+    pub(crate) fn still(&mut self) -> Vec<(VoxelBodyId, bool, &VoxelBody)> {
+        let bound: Vec<_> = self.bound.keys().copied().collect();
+        for id in bound {
+            self.follow(id);
+        }
+        let dynamics = sibling(self.dynamics);
+        (self.bodies.iter())
+            .map(|(id, body)| (id, body.support().count() > 0, body))
+            .filter(|(id, held, _)| {
+                // Nothing moves a body without a Dynamics body but the product.
+                let world = dynamics.as_ref().zip(self.bound.get(id));
+                *held || world.is_none_or(|(dynamics, body)| dynamics.voxel_body_rests(*body))
+            })
+            .collect()
+    }
+
     /// The body a handle or reference names, unless it is gone. Refuses one
     /// that never named any.
     fn named(&self, value: u64) -> Result<Option<VoxelBodyId>, CsharpEngineServicesError> {

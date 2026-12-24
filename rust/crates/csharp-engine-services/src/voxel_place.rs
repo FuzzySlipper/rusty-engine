@@ -3,7 +3,8 @@
 //! water). A place's voxels, the pockets of air read from them
 //! ([`voxel_pockets`]) and what flows there live on one worker thread the
 //! bridge owns. As a call finishes, the bridge looks which chunks of the
-//! session changed and hands over those; the worker reads the cells that are
+//! session changed and which voxel bodies stand still in it, and hands over
+//! those; the worker reads the cells that are
 //! not as they were again, and the next call takes what it published.
 
 use std::{
@@ -15,7 +16,7 @@ use std::{
 use core_math::Vec3;
 use core_space::{ChunkCoord, VoxelCoord};
 use csharp_engine_abi::*;
-use engine_spatial::{EntityTransform, VoxelCollisionScene};
+use engine_spatial::{EntityTransform, VoxelBody, VoxelBodyId, VoxelCollisionScene};
 use render_model::{RenderDiff, RenderFrameDiff};
 use render_projection::WaterSurfaceProjector;
 use svc_volume::VoxelChunk;
@@ -26,10 +27,12 @@ use crate::{
     ocean::RuntimeOceanBridge,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
+    voxel_bodies::RuntimeVoxelBodiesBridge,
     water_field::RuntimeWaterFieldBridge,
     CsharpEngineServicesError,
 };
 
+mod bodies;
 mod smoke;
 mod smoke_show;
 mod space;
@@ -63,6 +66,7 @@ struct Place {
     /// chunk is another once it is written to, for as long as this looks on.
     publication: Option<u64>,
     seen: BTreeMap<ChunkCoord, Weak<VoxelChunk>>,
+    bodies: BTreeMap<VoxelBodyId, bodies::Seen>,
     /// Simulated seconds it was ever given to run.
     admitted: f64,
     /// Whether the product has put any smoke or heat in it.
@@ -175,6 +179,8 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     pub(crate) frames: Vec<RenderFrameDiff>,
     pub(crate) early: Vec<RenderDiff>,
     appearance: Option<*mut RuntimeAppearanceBridge>,
+    /// The sibling voxel bodies (`bind_bodies`).
+    bodies: Option<*mut RuntimeVoxelBodiesBridge>,
 }
 
 impl RuntimeVoxelPlaceBridge {
@@ -191,6 +197,7 @@ impl RuntimeVoxelPlaceBridge {
             frames: Vec::new(),
             early: Vec::new(),
             appearance: None,
+            bodies: None,
         }
     }
 
@@ -199,6 +206,19 @@ impl RuntimeVoxelPlaceBridge {
         // refreshed while assembling the call table and used only during a
         // synchronous callback.
         self.appearance = Some(appearance as *mut RuntimeAppearanceBridge);
+    }
+
+    pub(crate) fn bind_bodies(&mut self, bodies: &mut RuntimeVoxelBodiesBridge) {
+        // As `bind_appearance`.
+        self.bodies = Some(bodies as *mut RuntimeVoxelBodiesBridge);
+    }
+
+    /// The voxel bodies that stand still ([`RuntimeVoxelBodiesBridge::still`]).
+    fn still<'a>(&self) -> Vec<(VoxelBodyId, bool, &'a VoxelBody)> {
+        // SAFETY: as `bind_bodies` says; the places read them during a call and
+        // as it ends, when nothing else does, and keep none.
+        let bodies = self.bodies.map(|bodies| unsafe { &mut *bodies });
+        bodies.map_or_else(Vec::new, RuntimeVoxelBodiesBridge::still)
     }
 
     fn appearance_mut(
@@ -230,8 +250,13 @@ impl RuntimeVoxelPlaceBridge {
         }
     }
 
-    /// Hands a place's worker the chunks of its session that changed.
-    fn hand_over_voxels(&mut self, place: u64) {
+    /// Hands a place's worker the chunks of its session that changed, and the
+    /// bodies that came to stand still in it or no longer do.
+    fn hand_over_voxels(&mut self, place: u64, still: &[(VoxelBodyId, bool, &VoxelBody)]) {
+        let Some(corner) = (self.places.get(&place)).and_then(|place| self.corner(place).ok())
+        else {
+            return;
+        };
         let Some(place) = self.places.get_mut(&place) else {
             return;
         };
@@ -239,30 +264,49 @@ impl RuntimeVoxelPlaceBridge {
         let Ok(publication) = self.spatial.cursor_identity(place.session) else {
             return;
         };
-        if place.publication == Some(publication) {
-            return;
-        }
-        if let Ok(scene) = self.spatial.scene(place.session) {
-            place.publication = Some(publication);
-            let chunks = place.look(&scene);
-            if !chunks.is_empty() || place.revision == 0 {
-                place.change(|changes| changes.chunks.extend(chunks));
+        let mut chunks = BTreeMap::new();
+        if place.publication != Some(publication) {
+            if let Ok(scene) = self.spatial.scene(place.session) {
+                place.publication = Some(publication);
+                chunks = place.look(&scene);
             }
+        }
+        let (latest, fine) = (&place.latest, place.area.fine());
+        let water = latest.pockets.as_ref().zip(latest.water.as_ref());
+        let floats = water.map(|(pockets, water)| {
+            move |bounds: [[f64; 3]; 2]| {
+                bodies::beside(bounds).any(|at| {
+                    let at = at.map(|along| (along * fine) as f32);
+                    (water.readings.sample(pockets, at)).is_some_and(|sample| sample.wet)
+                })
+            }
+        });
+        let floats = (floats.as_ref()).map(|floats| floats as &dyn Fn([[f64; 3]; 2]) -> bool);
+        let bodies = bodies::look(&mut place.bodies, &place.area, corner, still, floats);
+        if !chunks.is_empty() || !bodies.is_empty() || place.revision == 0 {
+            place.change(|changes| {
+                changes.chunks.extend(chunks);
+                changes.bodies.extend(bodies);
+            });
         }
     }
 
-    /// As a call finishes: hand over the chunks it or a worker changed, and
-    /// the time it admitted where something flows.
+    /// As a call finishes: hand over the chunks and bodies it or a worker
+    /// changed, and the time it admitted where something flows.
     pub(crate) fn settle(
         &mut self,
         fields: &mut RuntimeWaterFieldBridge,
         oceans: &RuntimeOceanBridge,
     ) {
         let seconds = std::mem::take(&mut self.admitted);
+        if self.places.is_empty() {
+            return;
+        }
         let mut wake = false;
+        let still = self.still();
         let handles: Vec<u64> = self.places.keys().copied().collect();
         for handle in handles {
-            self.hand_over_voxels(handle);
+            self.hand_over_voxels(handle, &still);
         }
         self.settle_water(fields, oceans);
         for place in self.places.values_mut() {
@@ -358,6 +402,7 @@ impl RuntimeVoxelPlaceBridge {
                 revision: 0,
                 publication: None,
                 seen: BTreeMap::new(),
+                bodies: BTreeMap::new(),
                 admitted: 0.0,
                 smokes: false,
                 shown: None,

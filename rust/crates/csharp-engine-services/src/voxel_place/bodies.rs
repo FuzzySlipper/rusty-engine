@@ -1,0 +1,361 @@
+//! Voxel bodies in a place: a wall that can be shot to pieces, a door made of
+//! cells, rubble. One that stands still is solid like the voxels of the
+//! session; one on the move is not there.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use core_space::{LocalVoxelCoord, LocalVoxelRegion};
+use engine_spatial::{VoxelBody, VoxelBodyId, VoxelBodyRevisions};
+use svc_volume::VoxelChunk;
+use voxel_pockets::AIR;
+
+use super::space::Area;
+
+/// Fine voxels a body may be from where it was read and still stand there: a
+/// world-origin rebase leaves less.
+const STILL: f64 = 1e-3;
+
+/// Where a body's cells are in a place, in fine voxels from its corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Stance {
+    /// The corner of the body's grid, and its axes, each as long as a cell.
+    corner: [f64; 3],
+    axes: [[f64; 3]; 3],
+}
+
+impl Stance {
+    /// Where a body stands in a place whose corner is at `place`.
+    fn of(body: &VoxelBody, place: [f64; 3], fine: f64) -> Self {
+        let pose = body.pose();
+        let from = pose.translation.to_array();
+        let axis = |along: [f64; 3]| {
+            let turned = pose.to_world(along) - pose.to_world([0.0; 3]);
+            turned.to_array().map(|part| part * body.cell_size() / fine)
+        };
+        Self {
+            corner: [0, 1, 2].map(|along| (from[along] - place[along]) / fine),
+            axes: [
+                axis([1.0, 0.0, 0.0]),
+                axis([0.0, 1.0, 0.0]),
+                axis([0.0, 0.0, 1.0]),
+            ],
+        }
+    }
+
+    fn place(&self, cell: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|along| {
+            self.corner[along]
+                + (0..3)
+                    .map(|axis| cell[axis] * self.axes[axis][along])
+                    .sum::<f64>()
+        })
+    }
+
+    /// The box round the cells of `region`.
+    fn bounds(&self, region: LocalVoxelRegion) -> [[f64; 3]; 2] {
+        let ends = [region.min, region.max].map(|end| end.to_array().map(f64::from));
+        let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        for corner in 0..8 {
+            let at = self.place([0, 1, 2].map(|axis| ends[corner >> axis & 1][axis]));
+            for along in 0..3 {
+                bounds[0][along] = bounds[0][along].min(at[along]);
+                bounds[1][along] = bounds[1][along].max(at[along]);
+            }
+        }
+        bounds
+    }
+
+    fn stands_as(&self, other: &Self, region: LocalVoxelRegion) -> bool {
+        let far = region.max.to_array().map(f64::from);
+        [[0.0; 3], far].into_iter().all(|cell| {
+            let (one, two) = (self.place(cell), other.place(cell));
+            (0..3).all(|along| (one[along] - two[along]).abs() < STILL)
+        }) && (self.axes.iter().flatten())
+            .zip(other.axes.iter().flatten())
+            .all(|(one, two)| (one - two).abs() < STILL)
+    }
+}
+
+/// A body as it stands in a place, for the worker to read.
+#[derive(Debug, Clone)]
+pub(super) struct Block {
+    cells: Arc<VoxelChunk>,
+    occupied: LocalVoxelRegion,
+    stance: Stance,
+}
+
+/// A body as a place last saw it.
+pub(super) struct Seen {
+    revisions: VoxelBodyRevisions,
+    /// The place's corner then, and where the body stood from it.
+    corner: [f64; 3],
+    stance: Stance,
+    /// Whether it was handed to the worker and not taken back since.
+    read: bool,
+}
+
+/// What a place makes of the bodies that stand still now, given with whether
+/// each is held in place: those to read anew, and by none those that went,
+/// moved off or are in the water, of which `floats` is asked for loose ones
+/// where there is any.
+pub(super) fn look(
+    seen: &mut BTreeMap<VoxelBodyId, Seen>,
+    area: &Area,
+    corner: [f64; 3],
+    still: &[(VoxelBodyId, bool, &VoxelBody)],
+    floats: Option<&dyn Fn([[f64; 3]; 2]) -> bool>,
+) -> BTreeMap<u64, Option<Block>> {
+    let mut changed = BTreeMap::new();
+    let mut gone = std::mem::take(seen);
+    let size = area.cells().map(|cells| (cells * area.side) as f64);
+    for &(id, held, body) in still {
+        let Some(occupied) = body.occupied() else {
+            continue;
+        };
+        let revisions = body.revisions();
+        let last = gone.remove(&id);
+        let known = (last.as_ref())
+            .is_some_and(|last| last.revisions == revisions && last.corner == corner);
+        if known && (held || floats.is_none()) {
+            seen.extend(last.map(|last| (id, last)));
+            continue;
+        }
+        let stood = last.filter(|last| last.read);
+        let mut stance = Stance::of(body, corner, area.fine());
+        let bounds = stance.bounds(occupied);
+        let inside = (0..3).all(|along| bounds[1][along] > 0.0 && bounds[0][along] < size[along]);
+        let read = inside && (held || !floats.is_some_and(|floats| floats(bounds)));
+        let as_it_was = stood.as_ref().filter(|last| {
+            last.revisions.occupancy == revisions.occupancy
+                && last.revisions.material == revisions.material
+                && last.stance.stands_as(&stance, occupied)
+        });
+        match (read, as_it_was) {
+            // Keeps where it was read, so that small moves add up.
+            (true, Some(last)) => stance = last.stance,
+            (true, None) => {
+                let block = Block {
+                    cells: body.cells().clone(),
+                    occupied,
+                    stance,
+                };
+                changed.insert(id.0, Some(block));
+            }
+            (false, _) if stood.is_some() => {
+                changed.insert(id.0, None);
+            }
+            (false, _) => {}
+        }
+        let now = Seen {
+            revisions,
+            corner,
+            stance,
+            read,
+        };
+        seen.insert(id, now);
+    }
+    let went = gone.iter().filter(|(_, last)| last.read);
+    changed.extend(went.map(|(id, _)| (id.0, None)));
+    changed
+}
+
+/// Points round the foot of a box, a voxel off and half a voxel up: where water
+/// that comes to a body is first.
+pub(super) fn beside([min, max]: [[f64; 3]; 2]) -> impl Iterator<Item = [f64; 3]> {
+    let along = move |axis: usize| {
+        let middle = (min[axis] + max[axis]) * 0.5;
+        [min[axis] - 1.0, middle, max[axis] + 1.0]
+    };
+    let foot = min[1] + 0.5;
+    (0..9)
+        .filter(|at| *at != 4)
+        .map(move |at| [along(0)[at % 3], foot, along(2)[at / 3]])
+}
+
+/// The fine voxels a body holds in a place, by kind.
+pub(super) struct Cast {
+    min: [usize; 3],
+    size: [usize; 3],
+    kinds: Vec<u8>,
+}
+
+impl Cast {
+    /// A fine voxel is solid if its middle is in a cell or a cell's middle is
+    /// in it, so that a wall holds however it is turned and however thin.
+    pub(super) fn of(
+        block: &Block,
+        size: [usize; 3],
+        mut kind: impl FnMut(u16) -> u8,
+    ) -> Option<Self> {
+        let Block {
+            cells,
+            occupied,
+            stance,
+        } = block;
+        let clip = |along: usize, to: f64| to.clamp(0.0, size[along] as f64) as usize;
+        let [low, high] = stance.bounds(*occupied);
+        let min = [0, 1, 2].map(|along| clip(along, low[along].floor()));
+        let max = [0, 1, 2].map(|along| clip(along, high[along].ceil()));
+        if (0..3).any(|along| min[along] >= max[along]) {
+            return None;
+        }
+        let mut cast = Self {
+            min,
+            size: [0, 1, 2].map(|along| max[along] - min[along]),
+            kinds: Vec::new(),
+        };
+        cast.kinds = vec![AIR; cast.size.iter().product()];
+        let mut kind_of = |cell: LocalVoxelCoord| {
+            let material = cells.get(cell).and_then(|value| value.material());
+            material.map_or(AIR, |material| kind(material.raw()))
+        };
+        // Cells along each axis from a place: the axes stand square.
+        let long: f64 = stance.axes[0].iter().map(|part| part * part).sum();
+        let (first, end) = (occupied.min.to_array(), occupied.max.to_array());
+        for index in 0..cast.kinds.len() {
+            let at = cast.place_of(index);
+            let from = [0, 1, 2].map(|along| at[along] as f64 + 0.5 - stance.corner[along]);
+            let cell = stance.axes.map(|axis| {
+                let along: f64 = (0..3).map(|k| from[k] * axis[k]).sum();
+                (along / long).floor()
+            });
+            if (0..3).all(|k| (f64::from(first[k])..f64::from(end[k])).contains(&cell[k])) {
+                let [x, y, z] = cell.map(|along| along as u32);
+                cast.kinds[index] = kind_of(LocalVoxelCoord::new(x, y, z));
+            }
+        }
+        for z in first[2]..end[2] {
+            for y in first[1]..end[1] {
+                for x in first[0]..end[0] {
+                    let middle = stance.place([x, y, z].map(|along| f64::from(along) + 0.5));
+                    let Some(index) = cast.index_of(middle) else {
+                        continue;
+                    };
+                    if cast.kinds[index] == AIR {
+                        cast.kinds[index] = kind_of(LocalVoxelCoord::new(x, y, z));
+                    }
+                }
+            }
+        }
+        Some(cast)
+    }
+
+    fn place_of(&self, index: usize) -> [usize; 3] {
+        let [wide, high, _] = self.size;
+        [
+            self.min[0] + index % wide,
+            self.min[1] + index / wide % high,
+            self.min[2] + index / (wide * high),
+        ]
+    }
+
+    fn index_of(&self, at: [f64; 3]) -> Option<usize> {
+        let [x, y, z] = [0, 1, 2].map(|along| (at[along] - self.min[along] as f64).floor());
+        let [wide, high, deep] = self.size;
+        let within = |along: f64, size: usize| (0.0..size as f64).contains(&along);
+        (within(x, wide) && within(y, high) && within(z, deep))
+            .then(|| x as usize + wide * (y as usize + high * z as usize))
+    }
+
+    pub(super) fn bounds(&self) -> [[usize; 3]; 2] {
+        [
+            self.min,
+            [0, 1, 2].map(|along| self.min[along] + self.size[along]),
+        ]
+    }
+
+    /// What it holds at a fine voxel inside its bounds.
+    pub(super) fn kind(&self, at: [usize; 3]) -> u8 {
+        let [x, y, z] = [0, 1, 2].map(|along| at[along] - self.min[along]);
+        self.kinds[x + self.size[0] * (y + self.size[1] * z)]
+    }
+
+    /// The boxes in which a body that was `old` and is `new` may differ.
+    pub(super) fn apart(old: Option<&Self>, new: Option<&Self>) -> Vec<[[usize; 3]; 2]> {
+        if let (Some(old), Some(new)) = (old, new) {
+            if old.bounds() == new.bounds() {
+                let mut apart: Option<[[usize; 3]; 2]> = None;
+                for index in (0..old.kinds.len()).filter(|&at| old.kinds[at] != new.kinds[at]) {
+                    let at = old.place_of(index);
+                    let [low, high] = apart.get_or_insert([at, at]);
+                    for along in 0..3 {
+                        low[along] = low[along].min(at[along]);
+                        high[along] = high[along].max(at[along] + 1);
+                    }
+                }
+                return apart.into_iter().collect();
+            }
+        }
+        (old.into_iter().chain(new)).map(Self::bounds).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_space::{ChunkDims, WorldPos};
+    use core_voxel::VoxelValue;
+    use engine_spatial::VoxelBodyPose;
+
+    const AREA: Area = Area {
+        min: [0; 3],
+        size: [32, 16, 24],
+        subdivide: 1,
+        side: 8,
+        chunk: 16,
+        voxel: 0.25,
+    };
+
+    fn crate_at(x: f64, y: f64, z: f64) -> VoxelBody {
+        let dims = ChunkDims::cubic(4).unwrap();
+        let cells = [VoxelValue::solid_raw(5); 64];
+        let body = VoxelBody::new(dims, 0.25, &cells).unwrap();
+        body.with_pose(VoxelBodyPose::at(WorldPos::new(x, y, z)))
+    }
+
+    #[test]
+    fn a_body_is_read_where_it_stands_still_and_only_when_that_changes() {
+        let mut seen = BTreeMap::new();
+        let id = VoxelBodyId(1);
+        let mut look = |corner: [f64; 3], bodies: &[(VoxelBodyId, bool, &VoxelBody)], wet| {
+            let read = super::look(&mut seen, &AREA, corner, bodies, wet);
+            read.get(&1).map(Option::is_some)
+        };
+        let mut body = crate_at(2.0, 0.0, 2.0);
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(true));
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), None);
+
+        // The world's origin is put elsewhere, and all with it.
+        body.set_pose(VoxelBodyPose::at(WorldPos::new(-998.1, 0.0, 2.0)));
+        assert_eq!(look([-1000.1, 0.0, 0.0], &[(id, false, &body)], None), None);
+
+        // It moves on, comes to rest elsewhere, and is set down outside.
+        assert_eq!(look([-1000.1, 0.0, 0.0], &[], None), Some(false));
+        assert_eq!(look([-1000.1, 0.0, 0.0], &[], None), None);
+        let mut body = crate_at(3.0, 0.0, 2.0);
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(true));
+        body.set_pose(VoxelBodyPose::at(WorldPos::new(3.1, 0.0, 2.0)));
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(true));
+        body.set_pose(VoxelBodyPose::at(WorldPos::new(30.0, 0.0, 2.0)));
+        assert_eq!(look([0.0; 3], &[(id, false, &body)], None), Some(false));
+        assert_eq!(look([0.0; 3], &[(id, true, &body)], None), None);
+    }
+
+    #[test]
+    fn water_that_comes_to_a_loose_body_finds_it_gone_and_one_held_in_place_there() {
+        let (loose, held) = (crate_at(2.0, 0.0, 2.0), crate_at(5.0, 0.0, 2.0));
+        let still = [
+            (VoxelBodyId(1), false, &loose),
+            (VoxelBodyId(2), true, &held),
+        ];
+        let mut seen = BTreeMap::new();
+        let mut look = |wet| {
+            let read = super::look(&mut seen, &AREA, [0.0; 3], &still, Some(&|_| wet));
+            [1, 2].map(|id| read.get(&id).map(Option::is_some))
+        };
+        assert_eq!(look(false), [Some(true), Some(true)]);
+        assert_eq!(look(true), [Some(false), None]);
+        assert_eq!(look(true), [None, None]);
+        assert_eq!(look(false), [Some(true), None]);
+    }
+}
