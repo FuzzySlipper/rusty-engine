@@ -1499,6 +1499,8 @@ fn a_scene_past_one_buffer_is_lit_as_in_one_and_past_them_all_goes_on() {
     // A page's bytes; `None` for the device's own limit.
     let harness = |page: Option<u64>| {
         let mut harness = tracing(&gpu)?;
+        // Or its readout goes with the reference.
+        harness.renderer.set_ray_scene(true);
         if let Some(page) = page {
             harness.renderer.set_ray_pool_page(page);
         }
