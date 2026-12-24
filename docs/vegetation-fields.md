@@ -470,16 +470,15 @@ engine.Vegetation.SetLayerDetail(new(field, Oak,
   cube, and with it or `WindBow` pixels show through where a long face meets short
   ones. Near the camera a leaning tree's shadow is drawn again every frame, 1.7 ms on a
   Radeon 8060S among 2,700 trees; a still one's is kept.
-- **Baked light.** The [probe volume](lighting.md#indirect-light-the-probe-volume) sees no
-  field's copies: under them its ground is lit as open. Trees in the volume's box
-  look better published one by one, as an `AppearanceFact` each with the same
-  appearance, and a body that takes the place of one leaves the light as it was.
+- **Baked light.** The [probe volume](lighting.md#indirect-light-the-probe-volume)
+  sees planted trees of 1.5 m or more, in a layer that casts shadows, as it sees
+  trees published one by one. So a body that takes the place of one leaves the
+  light as it was.
 - **Turns.** A record's yaw in quarter turns keeps a copy's cubes in line with the
   ground's, and four turns of two dozen kinds repeat too seldom to see.
 
 **A tree that is hit** leaves the field and stands on as a voxel body of the
-same cells, which breaks as any body does. The change does not show, except under
-baked light as above. Making the body of a tree of a million cells takes 24 to 36 ms:
+same cells, which breaks as any body does. The change does not show. Making the body of a tree of a million cells takes 24 to 36 ms:
 
 ```csharp
 VegetationCopy hit = engine.Vegetation.RemoveCopies(new(field, Oak, x, z, 0.1)).Span[0];

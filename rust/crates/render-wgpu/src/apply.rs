@@ -28,8 +28,8 @@ use crate::scatter::{CopyMeasure, CopyRange, CopyRow};
 use crate::shaders::Features;
 use crate::tables::{
     Aabb, Builtin, CpuGeometry, GpuMesh, GpuTexture, MaterialRef, MaterialRow, MeshField, MeshRef,
-    NodeKind, NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, Surface,
-    Topology, VolumeDraw, VolumeSurface, CASTER_LEVELS,
+    NodeKind, NodeRow, Part, PartClass, PartId, PartRow, PayloadRow, SkinnedHistory, Stand,
+    Surface, Topology, VolumeDraw, VolumeSurface, CASTER_LEVELS,
 };
 use crate::volume_materials::ProductCells;
 use crate::volumes::Sees;
@@ -118,6 +118,9 @@ pub(crate) mod material_float {
 /// derivative-valued `textureSampleGrad` across a quad whose coordinates
 /// jump, which seams stochastic tiling.
 pub(crate) const MATERIAL_ANISOTROPY: u16 = 16;
+/// The most triangles of a scatter patch's mesh that the indirect light's
+/// bake reads before it takes a farther level's.
+const STAND_TRIANGLES: u64 = 100_000;
 /// Payload groups without a voxel material are fully rough.
 const FALLBACK_ROUGHNESS: f32 = 1.0;
 
@@ -1264,6 +1267,9 @@ impl Renderer {
         // (`SplatShadowCaster::Core` casts them).
         let mut part_cores: Vec<bool> = Vec::new();
         let mut last_mesh_level = 0u8;
+        // The mesh level whose copies the indirect light's bake reads, with
+        // its triangles.
+        let mut stand_level: Option<(u8, u64)> = None;
         // The texels each caster of the node starts at (`ScatterCaster`).
         let mut caster_texels: Vec<f32> = Vec::new();
         // A voxel volume's box, which its part draws in place of its mesh's,
@@ -1589,6 +1595,12 @@ impl Renderer {
                                 .map(|(_, _, count)| u64::from(*count))
                                 .sum();
                             level_triangles = indices / 3;
+                            // The bake reads the first mesh light enough, or
+                            // the lightest there is.
+                            if stand_level.is_none_or(|(_, triangles)| triangles > STAND_TRIANGLES)
+                            {
+                                stand_level = Some((last_mesh_level, level_triangles));
+                            }
                             last_mesh_level
                         }
                     };
@@ -1697,6 +1709,7 @@ impl Renderer {
         // A scattered node's copies' bounds under it, by mesh, and how far a
         // copy reaches from its origin.
         let mut scattered_bounds: Vec<(MeshRef, Aabb)> = Vec::new();
+        let mut stand_mesh = None;
         let mut copy_radius: f32 = 0.0;
         let mut largest_copy: f32 = 0.0;
         let mut waiting = false;
@@ -1735,6 +1748,10 @@ impl Renderer {
             }
             if volume_bounds.is_none() {
                 row.palette = mesh.palette(part.first_index);
+            }
+            let stands = part_levels.get(index).copied() == stand_level.map(|(level, _)| level);
+            if scattered.is_some() && stands && !mesh.billboard {
+                stand_mesh = Some(mesh.bounds);
             }
             let bounds = match &scattered {
                 Some((copies, _, _)) => {
@@ -1966,6 +1983,9 @@ impl Renderer {
                 self.scatter_copies.remove(range);
             }
         }
+        let stand = (scattered.as_ref().zip(stand_mesh))
+            .and_then(|((copies, _, _), mesh)| Stand::of(copies, mesh))
+            .map(Arc::new);
         let mut ids = Vec::with_capacity(made.len());
         for (index, (part, mut row, bounds, displacement, (class, place), surface)) in
             made.into_iter().enumerate()
@@ -1992,6 +2012,10 @@ impl Renderer {
             }
             if let Some((volume, _)) = &volume_apart {
                 self.tables.parts.volumes.insert(id, volume.clone());
+            }
+            let stands = part_levels.get(index).copied() == stand_level.map(|(level, _)| level);
+            if let Some(stand) = stand.as_ref().filter(|_| stands) {
+                self.tables.parts.stands.insert(id, stand.clone());
             }
             // Set before the first write, so that no level of a patch marks
             // anything the indirect light reads.

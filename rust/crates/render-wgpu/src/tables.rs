@@ -1267,9 +1267,35 @@ impl PartialEq for Shape {
     }
 }
 
+/// The copies of a scatter run that the indirect light's bake reads: those
+/// large enough to shade a place, under the run's node, and the box of the
+/// mesh they are read as.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Stand {
+    pub copies: Vec<Mat4>,
+    pub mesh: Aabb,
+}
+
+/// A copy whose longest side is shorter than this, in metres, shades no place
+/// the bake could tell from the next: grass and flowers, which stand by the
+/// hundred thousand.
+const STANDS: f32 = 1.5;
+
+impl Stand {
+    /// Those of `copies` of a mesh in this box that the bake reads, if any.
+    pub fn of(copies: &[Mat4], mesh: Aabb) -> Option<Self> {
+        let side = (mesh.max - mesh.min).max_element();
+        let large = |copy: &&Mat4| copy.x_axis.truncate().length() * side >= STANDS;
+        let copies: Vec<Mat4> = copies.iter().filter(large).copied().collect();
+        (!copies.is_empty()).then_some(Self { copies, mesh })
+    }
+}
+
 /// All the indirect light's bake reads of a part: a write that leaves it as
 /// it was is no change to the volume (`probes`).
 pub(crate) struct Reading {
+    /// Of a scatter run's part: it is there once for each of these.
+    pub stand: Option<Arc<Stand>>,
     pub shape: Shape,
     pub model: Mat4,
     pub two_sided: bool,
@@ -1282,6 +1308,7 @@ pub(crate) struct Reading {
 impl PartialEq for Reading {
     fn eq(&self, other: &Self) -> bool {
         self.shape == other.shape
+            && self.stand == other.stand
             && self.model == other.model
             && self.two_sided == other.two_sided
             && (self.bounds, self.reach) == (other.bounds, other.reach)
@@ -1303,7 +1330,27 @@ impl Reading {
             && self.bounds.min.abs_diff_eq(now.bounds.min, STILL)
             && self.bounds.max.abs_diff_eq(now.bounds.max, STILL)
             && self.shape == now.shape
+            && self.stand == now.stand
             && self.two_sided == now.two_sided
+    }
+
+    /// Each of its copies as a part of its own, or none if it is one.
+    pub fn standing(&self) -> impl Iterator<Item = Self> + '_ {
+        let stand = self.stand.as_deref().into_iter();
+        stand.flat_map(|stand| {
+            stand.copies.iter().map(|copy| {
+                let model = self.model * *copy;
+                let bounds = stand.mesh.transformed(&model);
+                Self {
+                    stand: None,
+                    shape: self.shape.clone(),
+                    model,
+                    two_sided: self.two_sided,
+                    bounds,
+                    reach: bounds,
+                }
+            })
+        })
     }
 }
 
@@ -1529,6 +1576,8 @@ pub(crate) struct Parts {
     pub posed: HashSet<PartId>,
     /// The voxel volume each part of one draws.
     pub volumes: HashMap<PartId, String>,
+    /// The copies the bake reads of each scatter run's parts that have any.
+    pub stands: HashMap<PartId, Arc<Stand>>,
     /// Where cells of voxel volumes changed in the world, and the luminance
     /// they gave or give off times its area.
     pub carved: Vec<(Aabb, f32)>,
@@ -1662,6 +1711,7 @@ impl Parts {
         self.dirty.remove(&id);
         self.reshaped.remove(&id);
         self.volumes.remove(&id);
+        self.stands.remove(&id);
         self.free.push(id);
         self.regrouped = true;
         self.relisted.insert(id);
@@ -1753,13 +1803,14 @@ impl Parts {
 
     /// What the indirect light's bake reads of a part as last written:
     /// `None` for one it leaves out, which is any but a shown, opaque part
-    /// of the world. Scattered copies are clutter, not the scene light
-    /// bounces in.
+    /// of the world. Of scattered copies it reads the large ones that cast
+    /// (`Stand`): the others are clutter, not the scene light bounces in.
     pub fn reading(&self, id: PartId) -> Option<Reading> {
         let part = self.meta[id as usize].as_ref()?;
         let state = &self.state[id as usize];
+        let stand = self.stands.get(&id).filter(|_| state.casts_shadows);
         if !state.shown
-            || state.scatter_level.is_some()
+            || (state.scatter_level.is_some() && stand.is_none())
             || state.layer != RenderLayer::Scene
             || state.class.blend
             || state.class.lines
@@ -1797,6 +1848,7 @@ impl Parts {
             }
         };
         Some(Reading {
+            stand: stand.cloned(),
             // A volume's part is double-sided for its box, which it draws; its
             // cells have insides.
             two_sided: state.class.double_sided && matches!(shape, Shape::Mesh { .. }),

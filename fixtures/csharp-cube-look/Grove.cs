@@ -5,9 +5,9 @@ using Rusty.Engine;
 namespace CsharpCubeLook;
 
 /// <summary>
-/// The trees round the clearing: a few kinds, each a mesh of its cubes, that stand many times. Those the
-/// clearing's baked light reaches stand one by one, for the bake sees no planted ones; the rest are planted. One
-/// that is shot at goes from there and stands on as a body of the same cubes.
+/// The trees round the clearing: a few kinds, each a mesh of its cubes, that stand many times. Those near the
+/// clearing stand one by one; the rest are planted. One that is shot at goes from there and stands on as a body
+/// of the same cubes.
 /// </summary>
 internal sealed class Grove : IDisposable
 {

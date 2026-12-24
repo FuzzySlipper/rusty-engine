@@ -1184,6 +1184,93 @@ fn a_material_rebakes_only_the_bricks_of_the_parts_drawing_it() {
     assert_eq!(repainted, baked_red);
 }
 
+/// Copies of `asset` at these places and scales, near mesh and far.
+fn planted(handle: u64, asset: &str, copies: &[([f32; 3], f32)]) -> RenderDiff {
+    let instances = copies.iter().map(|(translation, scale)| ScatterInstance {
+        translation: *translation,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: *scale,
+        tint: [1.0; 3],
+        rank: 0.5,
+    });
+    RenderDiff::CreateScatterPatch {
+        handle: RenderHandle::new(handle),
+        parent: None,
+        patch: ScatterPatchDescriptor {
+            asset: asset.to_owned(),
+            material_overrides: Vec::new(),
+            instances: instances.collect(),
+            fade: Default::default(),
+            shadow_casting: ShadowCasting::Cast,
+            lods: vec![ScatterLod {
+                asset: asset.to_owned(),
+                material_overrides: Vec::new(),
+                start: 20.0,
+                size: 0.0,
+                impostor: None,
+            }],
+            lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
+            thinning: Default::default(),
+        },
+    }
+}
+
+/// The crown of a tree, 6 m wide and 3 m above its root.
+fn tree() -> Vec<RenderDiff> {
+    let mut leaves = material("material/tree", [0.3, 0.4, 0.2, 1.0], None);
+    leaves.roughness = 1.0;
+    let crown = box_mesh([-3.0, 3.0, -3.0], [3.0, 5.0, 3.0], |_| 0);
+    vec![
+        RenderDiff::DefineMaterial { material: leaves },
+        static_mesh("mesh/tree", crown, "material/tree"),
+    ]
+}
+
+#[test]
+fn planted_trees_shade_the_ground_as_trees_of_their_own_do_and_one_that_goes_lights_its_place() {
+    const TREES: [([f32; 3], f32); 3] = [
+        ([20.0, 0.0, 20.0], 1.0),
+        ([14.0, 0.0, 22.0], 0.8),
+        ([-20.0, 0.0, -20.0], 1.0),
+    ];
+    let under_the_crown = camera([16.0, 1.5, 16.0], 135.0, -30.0);
+    let scene = |trees: Vec<RenderDiff>| {
+        let mut harness = own_lights();
+        ground_with_bricks(&mut harness);
+        harness.apply(tree());
+        harness.apply(trees);
+        bake(&mut harness);
+        harness
+    };
+    let shot = |mut harness: Harness| harness.render(&under_the_crown).1;
+    let open = shot(scene(Vec::new()));
+    let own = (TREES.iter().zip(40..))
+        .map(|((at, scale), handle)| {
+            instance(handle, None, "mesh/tree", transform(*at, 0.0, [*scale; 3]))
+        })
+        .collect();
+    let own = shot(scene(own));
+    let planted_there = |trees: &[([f32; 3], f32)]| planted(40, "mesh/tree", trees);
+    let field = shot(scene(vec![planted_there(&TREES)]));
+    let differs = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+    assert!(differs(&own, &open) > own.len() / 10, "the trees shade it");
+    assert_eq!(differs(&own, &field), 0);
+
+    // The patch made again without the last: only the bricks round that one.
+    let mut harness = scene(vec![planted_there(&TREES)]);
+    harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(40),
+        },
+        planted_there(&TREES[..2]),
+    ]);
+    harness.render(&under_the_crown);
+    let readout = bake(&mut harness);
+    assert_eq!(readout.last_batch_bricks, 8, "{readout:?}");
+}
+
 #[test]
 fn a_change_the_bake_does_not_read_rebakes_nothing() {
     let mut harness = own_lights();
@@ -1210,34 +1297,7 @@ fn a_change_the_bake_does_not_read_rebakes_nothing() {
         scale: [0.25, 1.0],
         offset: [0.5, 0.0],
     });
-    let scattered = RenderDiff::CreateScatterPatch {
-        handle: RenderHandle::new(33),
-        parent: None,
-        patch: ScatterPatchDescriptor {
-            asset: "mesh/crate".to_owned(),
-            material_overrides: Vec::new(),
-            instances: vec![ScatterInstance {
-                translation: [1.0, 0.0, 0.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                scale: 1.0,
-                tint: [1.0; 3],
-                rank: 0.5,
-            }],
-            fade: Default::default(),
-            shadow_casting: ShadowCasting::Cast,
-            lods: vec![ScatterLod {
-                asset: "mesh/crate".to_owned(),
-                material_overrides: Vec::new(),
-                start: 20.0,
-                size: 0.0,
-                impostor: None,
-            }],
-            lod_band: 0.0,
-            lod_size_band: 0.0,
-            casters: Vec::new(),
-            thinning: Default::default(),
-        },
-    };
+    let scattered = planted(33, "mesh/crate", &[([10.0, 0.0, 10.0], 0.5)]);
     for (what, change) in [
         ("held, it sways", update(32, [0.0, 0.1, 0.0], None)),
         ("placed where it is", update(31, [0.0; 3], None)),
@@ -1245,7 +1305,7 @@ fn a_change_the_bake_does_not_read_rebakes_nothing() {
             "its texture steps on",
             RenderDiff::DefineMaterial { material: flipbook },
         ),
-        ("scattered beside it, near mesh and far", scattered),
+        ("scattered, too small to shade a place", scattered),
     ] {
         harness.apply(vec![change]);
         harness.render(&over_the_ground());

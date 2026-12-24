@@ -761,6 +761,7 @@ mod tests {
                 model: Mat4::IDENTITY,
                 two_sided: false,
             },
+            stand: None,
         };
         let grey = Vec3::splat(0.6);
         let sources = vec![
@@ -1061,6 +1062,7 @@ mod tests {
                     model: Mat4::IDENTITY,
                     two_sided: false,
                 },
+                stand: None,
             }));
         }
         assert_eq!(gathered(&batch.sources).len(), 4);
@@ -1114,6 +1116,7 @@ mod tests {
                 model: Mat4::from_translation(Vec3::new(-10.0, 0.0, -5.0)),
                 two_sided: false,
             },
+            stand: None,
         }));
         batch.volumes = vec![(7, Arc::new(volume.clone())), (8, Arc::new(volume.clone()))];
         (batch, volume)

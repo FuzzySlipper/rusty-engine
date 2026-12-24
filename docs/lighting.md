@@ -457,6 +457,15 @@ draws exactly as before.
   any part. Of a voxel volume the open faces of its glowing cells count.
   Beyond that, a probe one of whose rays happens to meet it keeps
   that ray's light until its brick rebakes.
+- Of a [vegetation field](vegetation-fields.md) the volume sees the copies whose
+  longest side is 1.5 m or more, in layers that cast shadows. Grass, flowers and
+  layers that draw cards or sprites alone shade nothing in it. A copy counts as long
+  as its tile is there, at one level of detail whatever the camera's distance:
+  the finest mesh of at most 100,000 triangles, or else the last one. Its tint,
+  fade, thinning and sway don't count. A tile that comes or goes rebakes the ground
+  its copies reach, so give such a layer a reach beyond the volume's box. A mesh is
+  read once for all its copies; each bake then looks through the copies there are,
+  on its worker: about 4 ms for 2,500 and 90 ms for 50,000 on a Core i7-12700K.
 - A flicker rebakes nothing. A point or spot light that only
   changes colour or brightness rebakes once a channel is more than 25 % of
   the brighter level from the one its bricks were baked at, so a flame

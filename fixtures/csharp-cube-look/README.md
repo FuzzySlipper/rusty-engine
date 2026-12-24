@@ -31,9 +31,7 @@ Live debug commands:
 - `cubes.place <x> <y> <z> <yaw> <pitch>`: put the walker's eye somewhere.
 - `cubes.hidden <true|false>`: draw what other cubes hide too, to see what leaving it out saves.
 - `cubes.planted <true|false>`: the cottage with its woods planted from 24 kinds of tree, or
-  with every tree made of the ground's cubes, as it opens. Planted woods don't yet take the
-  sky's light from the ground and the trunks under them (#12434), so at the woods' edge they
-  are bright where the others have deep shade.
+  with every tree made of the ground's cubes, as it opens.
 - `cubes.wind <bend> <flutter> <bow> <strength> <gust>`: plant the woods so that they sway.
 - `cubes.report`: what building and loading the scene took, what the last hit did and cost,
   and where the walker's eye is.

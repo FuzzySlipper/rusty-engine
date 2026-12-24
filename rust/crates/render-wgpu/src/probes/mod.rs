@@ -65,7 +65,7 @@ use svc_cube_faces::{CubeShape, PackedFace};
 
 use crate::animated::SkinnedPose;
 use crate::sky_light::SkySource;
-use crate::tables::{CellLook, Corners, CpuGeometry, PartId, Reading, Shape, STILL};
+use crate::tables::{Aabb, CellLook, Corners, CpuGeometry, PartId, Reading, Shape, Stand, STILL};
 use crate::{Gpu, Renderer};
 use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
@@ -350,6 +350,8 @@ type Sources = Arc<Vec<Option<Source>>>;
 pub(crate) struct Source {
     form: Form,
     placed: Placed,
+    /// A scatter run's: it stands at each of these from there.
+    stand: Option<Arc<Stand>>,
 }
 
 #[derive(Clone)]
@@ -446,31 +448,36 @@ impl MeshSource {
 
 /// The parts there are, those that draw one mesh of cubes in one place as one:
 /// a chunk has a part for each of its materials, and a ray goes through it
-/// once.
+/// once. A scatter run's parts are there once for each copy.
 fn gathered(sources: &[Option<Source>]) -> Vec<Source> {
     let mut parts: Vec<Source> = Vec::new();
     let mut cubes: HashMap<_, Vec<(IndexRun, CellLook)>> = HashMap::new();
+    let place = |source: &Source, mesh: &MeshSource| {
+        let model = source.placed.model.to_cols_array().map(f32::to_bits);
+        let stand = source.stand.as_ref().map(Arc::as_ptr);
+        (Arc::as_ptr(&mesh.cpu), model, stand)
+    };
     for source in sources.iter().flatten() {
         match &source.form {
             Form::Mesh(mesh, looks) if mesh.cubes().is_some() => {
-                let model = source.placed.model.to_cols_array().map(f32::to_bits);
-                let drawn = cubes
-                    .entry((Arc::as_ptr(&mesh.cpu), model))
-                    .or_insert_with(|| {
-                        parts.push(source.clone());
-                        Vec::new()
-                    });
+                let drawn = cubes.entry(place(source, mesh)).or_insert_with(|| {
+                    parts.push(source.clone());
+                    Vec::new()
+                });
                 drawn.push((mesh.runs[0], looks[0]));
             }
             _ => parts.push(source.clone()),
         }
     }
     for part in &mut parts {
+        let drawn = match &part.form {
+            Form::Mesh(mesh, _) => cubes.remove(&place(part, mesh)),
+            Form::Volume(..) => None,
+        };
         let Form::Mesh(mesh, looks) = &mut part.form else {
             continue;
         };
-        let model = part.placed.model.to_cols_array().map(f32::to_bits);
-        if let Some(mut drawn) = cubes.remove(&(Arc::as_ptr(&mesh.cpu), model)) {
+        if let Some(mut drawn) = drawn {
             drawn.sort_by_key(|(run, _)| *run);
             (mesh.runs, *looks) = (
                 drawn.iter().map(|(run, _)| *run).collect(),
@@ -478,6 +485,18 @@ fn gathered(sources: &[Option<Source>]) -> Vec<Source> {
             );
         }
     }
+    let copies = parts.iter().flat_map(|part| {
+        let stand = part.stand.iter().flat_map(|stand| &stand.copies);
+        stand.map(|copy| {
+            let mut one = part.clone();
+            one.stand = None;
+            one.placed.model *= *copy;
+            one
+        })
+    });
+    let copies: Vec<Source> = copies.collect();
+    parts.retain(|part| part.stand.is_none());
+    parts.extend(copies);
     parts
 }
 
@@ -1419,6 +1438,7 @@ impl Renderer {
                 model: read.model,
                 two_sided: read.two_sided,
             },
+            stand: read.stand,
         })
     }
 
@@ -1432,7 +1452,7 @@ impl Renderer {
     )]
     pub(crate) fn mark_part_changes(&mut self) -> bool {
         let parts = &mut self.tables.parts;
-        let former: HashSet<Reading> = std::mem::take(&mut parts.former).into_iter().collect();
+        let former = std::mem::take(&mut parts.former);
         let relit = std::mem::take(&mut parts.relit);
         let posed = std::mem::take(&mut parts.posed);
         let carved = std::mem::take(&mut parts.carved);
@@ -1440,14 +1460,31 @@ impl Renderer {
             return false;
         }
         let parts = &self.tables.parts;
-        let now: HashSet<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();
+        let now: Vec<Reading> = relit.iter().filter_map(|id| parts.reading(*id)).collect();
+        // Of a scatter run made again, only the copies that differ changed:
+        // they are marked by the place, not one by one.
+        let copies = |readings: &[Reading]| -> HashSet<Reading> {
+            readings.iter().flat_map(Reading::standing).collect()
+        };
+        let mut around: HashMap<IVec3, (Aabb, f32)> = HashMap::new();
+        for copy in copies(&former).symmetric_difference(&copies(&now)) {
+            let place = (copy.bounds.min / BRICK).floor().as_ivec3();
+            let (reach, glow) = around.entry(place).or_insert((Aabb::EMPTY, 0.0));
+            *reach = reach.union(&copy.bounds);
+            *glow = glow.max(glow_of(copy));
+        }
+        let own = |readings: Vec<Reading>| -> HashSet<Reading> {
+            let alone = |reading: &Reading| reading.stand.is_none();
+            readings.into_iter().filter(alone).collect()
+        };
+        let (former, now) = (own(former), own(now));
         let posed: Vec<Reading> = posed.iter().filter_map(|id| parts.reading(*id)).collect();
         let mut marked = false;
         for reading in former.symmetric_difference(&now).chain(&posed) {
             let (reach, glow) = (reading.reach, glow_reach(glow_of(reading)));
             marked |= !reach.is_empty() && self.probes.mark_bounds(reach.min, reach.max, glow);
         }
-        for (at, glow) in carved {
+        for (at, glow) in carved.into_iter().chain(around.into_values()) {
             marked |= self.probes.mark_bounds(at.min, at.max, glow_reach(glow));
         }
         marked
