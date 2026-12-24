@@ -1803,13 +1803,16 @@ state: `CaptureCharacterContinuation` leaves the support body out, and the first
 step after a load finds it again. Crawler steps do not meet bodies.
 
 What holds a character up moves it, whether an obstacle, a mesh instance or a
-body, and `CharacterMotion.ControlledVelocity` is its speed over that. A jump or a
-step over the edge adds the support's speed to `ExternalVelocity`
-(`Platform.InheritDepartureVelocity`), and `SupportPointVelocity` says how much of
-it is the support's. Landing ends that part: on the same deck there is nothing
-left of it, on still ground the ground's friction stops the character. A knock
-given with `ExternalImpulse` goes on by `ExternalDecayPerSecond`, landing or not.
-Walking against a wall of the body it stands on gives that body nothing.
+body, and `CharacterMotion.ControlledVelocity` is its speed over that.
+`SupportPointVelocity` is how fast the place that holds it moves, and
+`ExternalVelocity` what knocks gave it: in the world it moves by the sum of the
+three. A jump or a step over the edge takes the support's speed along
+(`Platform.InheritDepartureVelocity`), and it stays in `SupportPointVelocity`
+until the character lands: on the same deck there is nothing left of it, on still
+ground the ground's friction stops the character, and in water the water does. A
+knock given with `ExternalImpulse` goes on by `ExternalDecayPerSecond`, landing or
+not. To stop a character in the air, set all three to zero. Walking against a wall
+of the body it stands on gives that body nothing.
 
 ### Character tethers
 

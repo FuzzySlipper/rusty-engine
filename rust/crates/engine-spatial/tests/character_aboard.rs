@@ -526,6 +526,96 @@ fn a_rail_of_a_body_that_is_gone_lets_go() {
     assert!(receipt.motion_after.grounded);
 }
 
+/// A platform a little way over the sea that a rope hangs from.
+const PLATFORM: DynamicsBodyId = DynamicsBodyId(4);
+
+/// Someone at the end of a rope under a platform that goes 5 m/s along x.
+fn on_a_rope(length: f64) -> (Aboard, CharacterMovementRequest) {
+    let mut on = Aboard::new(CALM, [2.6, DECK, 0.0]);
+    let boards = DynamicsShape::Cuboid {
+        half_extents: [0.5, 0.1, 0.5],
+    };
+    on.solver
+        .insert_body(DynamicsBodyInput {
+            translation: [60.0, 40.0, 0.0],
+            linear_velocity: [5.0, 0.0, 0.0],
+            gravity_scale: 0.0,
+            ..body(PLATFORM, boards, 5_000.0)
+        })
+        .unwrap();
+    let hangs = CharacterMovementRequest {
+        vertical_intent: 0.0,
+        ..climb(PLATFORM, [0.0, -length, 0.0], [0.0, 0.0, 0.0])
+    };
+    on.position = Vec3::new(60.0, (40.0 - length + 1.0) as f32, 0.0);
+    on.motion = CharacterMotion::at_rest(on.position.y);
+    (on, hangs)
+}
+
+#[test]
+fn who_hangs_on_a_long_rope_goes_with_what_it_hangs_from_and_weighs_on_it() {
+    let (mut on, hangs) = on_a_rope(16.0);
+    let does = |climbs| Does {
+        climbs,
+        ..Does::default()
+    };
+    let weight = 80.0 * on.config.vertical.gravity * TICK as f32;
+    // It takes hold of what goes by, and has it.
+    for _ in 0..10 {
+        on.tick(does(hangs));
+    }
+    for _ in 0..120 {
+        let receipt = on.tick(does(hangs));
+        let under = on.solver.body(PLATFORM).unwrap().translation[0] as f32;
+        assert!(receipt.movement.climb_attached);
+        assert_eq!(receipt.motion_after.support_body, Some(PLATFORM));
+        assert!((on.position.x - under).abs() < 0.01, "{:?}", on.position);
+        let [touch] = receipt.touches.as_slice() else {
+            panic!("{:?}", receipt.touches);
+        };
+        assert!((touch.impulse.y + weight).abs() < 0.01, "{touch:?}");
+    }
+    // It lets go, and flies on as fast.
+    let from = on.position.x;
+    for _ in 0..30 {
+        on.tick(Does::default());
+    }
+    assert!(
+        (on.position.x - from - 2.5).abs() < 0.01,
+        "{:?}",
+        on.position
+    );
+}
+
+#[test]
+fn who_lets_go_of_a_moving_rope_into_water_swims_on_as_fast() {
+    let (mut on, hangs) = on_a_rope(4.0);
+    for _ in 0..30 {
+        on.tick(Does {
+            climbs: hangs,
+            ..Does::default()
+        });
+    }
+    let water = CharacterMovementRequest {
+        mode: CharacterMovementMode::Swimming,
+        minimum: Vec3::new(-1_000.0, -1_000.0, -1_000.0),
+        maximum: Vec3::new(1_000.0, 1_000.0, 1_000.0),
+        ..CharacterMovementRequest::default()
+    };
+    for _ in 0..30 {
+        let from = on.position.x;
+        let receipt = on.tick(Does {
+            climbs: water,
+            ..Does::default()
+        });
+        assert_eq!(receipt.movement.mode, CharacterMovementMode::Swimming);
+        let speed = (on.position.x - from) / TICK as f32;
+        assert!((speed - 5.0).abs() < 0.01, "it goes {speed:.2} m/s");
+        assert!((on.motion.velocity().x - 5.0).abs() < 1.0e-3);
+        assert_eq!(on.motion.external_velocity, Vec3::ZERO);
+    }
+}
+
 /// Aboard a ship that runs, what else is aboard runs with her.
 #[test]
 fn who_walks_against_her_rail_strikes_no_blow_and_who_walks_into_a_crate_strikes_one_at_a_walk() {
@@ -656,6 +746,57 @@ fn a_raft_dips_under_who_climbs_onto_it_and_wherever_they_go_on_it() {
         near > 0.012 && far < -0.012,
         "it leans by {near:.3} and {far:.3}"
     );
+}
+
+#[test]
+fn a_sleeping_raft_wakes_under_who_takes_hold_of_it_and_sleeps_under_who_stays() {
+    let mut on = Aboard::new(CALM, [2.6, DECK, 0.0]);
+    let boards = DynamicsShape::Cuboid {
+        half_extents: [0.9, 0.1, 0.9],
+    };
+    on.solver
+        .insert_body(DynamicsBodyInput {
+            translation: RAFT_AT,
+            gravity_scale: 0.0,
+            sleeping: true,
+            ..body(RAFT, boards, 260.0)
+        })
+        .unwrap();
+    on.position = Vec3::new(31.3, -0.4, 0.0);
+    on.motion = CharacterMotion::at_rest(-0.4);
+    let weight = 80.0 * on.config.vertical.gravity * TICK as f32;
+    let up = climb(RAFT, [1.3, -0.4, 0.0], [1.3, 1.1, 0.0]);
+    let hangs = CharacterMovementRequest {
+        vertical_intent: 0.0,
+        ..up
+    };
+    // Nothing wakes the raft here: what it is given is left out.
+    let gives = |on: &mut Aboard, climbs| {
+        let receipt = on.tick(Does {
+            climbs,
+            ..Does::default()
+        });
+        assert!(receipt.movement.climb_attached);
+        receipt.touches[0].impulse.y / weight
+    };
+    assert!((gives(&mut on, hangs) + 1.0).abs() < 1.0e-3);
+    assert_eq!(gives(&mut on, hangs), 0.0);
+    for _ in 0..30 {
+        assert!((gives(&mut on, up) + 1.0).abs() < 1.0e-3);
+    }
+    // On its feet it is the same.
+    on.position = Vec3::new(30.0, 1.05, 0.0);
+    on.motion = CharacterMotion::at_rest(1.05);
+    let loads: Vec<_> = (0..90)
+        .map(|_| on.tick(Does::default()).touches)
+        .map(|touches| touches.iter().map(|touch| touch.impulse.y).sum::<f32>())
+        .collect();
+    assert!(on.motion.grounded);
+    assert!(
+        loads.iter().any(|&load| load <= -weight + 1.0e-3),
+        "{loads:?}"
+    );
+    assert_eq!(loads[60..], [0.0; 30]);
 }
 
 /// What a step costs among the shapes of a ship: run it in release with

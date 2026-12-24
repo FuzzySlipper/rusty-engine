@@ -34,9 +34,8 @@ pub struct CharacterMotion {
     pub support_local_anchor: Vec3,
     pub support_previous_translation: Vec3,
     pub support_previous_rotation: Quat,
-    /// How fast the place it stands on moves. In the air, what it still has of
-    /// that from the support it left: a part of `external_velocity`, until it
-    /// lands.
+    /// How fast the place that holds it moves. In the air, what it still has of
+    /// that from the support it left, until it lands.
     pub support_point_velocity: Vec3,
     pub fall_origin_y: f32,
     pub peak_y: f32,
@@ -45,6 +44,11 @@ pub struct CharacterMotion {
 }
 
 impl CharacterMotion {
+    /// How fast it moves, seen from the world.
+    pub fn velocity(&self) -> Vec3 {
+        self.controlled_velocity + self.external_velocity + self.support_point_velocity
+    }
+
     pub const fn at_rest(height: f32) -> Self {
         Self {
             tether_attached: false,

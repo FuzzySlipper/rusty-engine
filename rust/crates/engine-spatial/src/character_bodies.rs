@@ -15,9 +15,11 @@ use svc_collision::{
 
 use crate::{CharacterControllerConfig, EntityTransform, Quat};
 
-/// A character on a sleeping body does not wake it by its weight below this
-/// speed, in metres a second, or nothing it stands on would ever rest.
-const STANDING_STILL: f32 = 0.1;
+/// Whether a character moves so little over what holds it that it is at rest.
+pub(crate) fn stands_still(velocity: Vec3) -> bool {
+    const STANDING_STILL: f32 = 0.1;
+    velocity.length() < STANDING_STILL
+}
 
 /// The bodies of a Dynamics world a step meets by their own shapes.
 #[derive(Clone, Copy)]
@@ -139,16 +141,17 @@ impl Touches {
         });
     }
 
-    /// The character stands on a body for `seconds`.
+    /// The character stands on a body, or hangs on it, for `seconds`. One that
+    /// `rests` there gives a sleeping body no weight, or nothing it stands on
+    /// would ever sleep.
     pub(crate) fn stand(
         &mut self,
         body: &CharacterBody<'_>,
         point: Vec3,
         normal: Vec3,
-        velocity: Vec3,
+        rests: bool,
         seconds: f32,
     ) {
-        let still = Vec3::new(velocity.x, 0.0, velocity.z).length() < STANDING_STILL;
         self.add(Touch {
             body: body.id,
             kind: CharacterBodyTouchKind::Met,
@@ -156,7 +159,7 @@ impl Touches {
             normal,
             approach: 0.0,
             depth: 0.0,
-            stood: if body.sleeping && still { 0.0 } else { seconds },
+            stood: if body.sleeping && rests { 0.0 } else { seconds },
         });
     }
 

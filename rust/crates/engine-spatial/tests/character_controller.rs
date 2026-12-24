@@ -657,7 +657,6 @@ fn a_raft_s_speed_ends_on_still_ground_by_the_ground_s_friction() {
     let mut walker = Walker::at(Vec3::new(0.0, 2.5, 0.0));
     // As it is in the air after it left the raft.
     walker.motion.grounded = false;
-    walker.motion.external_velocity = Vec3::new(6.0, 0.0, 0.0);
     walker.motion.support_point_velocity = Vec3::new(6.0, 0.0, 0.0);
     let config = CharacterControllerConfig::default();
     let mut service = CharacterControllerService::default();
@@ -674,9 +673,17 @@ fn a_raft_s_speed_ends_on_still_ground_by_the_ground_s_friction() {
 
 #[test]
 fn a_knock_outlives_a_landing_and_the_raft_s_speed_does_not() {
-    let (at, motion) = jumps_from_a_raft(12.0, Vec3::new(2.0, 0.0, 0.0));
-    assert!(at > 2.0, "it went {at:.2} m along the raft");
-    assert!((motion.external_velocity.x - 2.0).abs() < 1.0e-3);
+    // Along the raft's way, against it, and as hard against it as the raft goes.
+    for knock in [2.0, -2.0, -6.0] {
+        let (at, motion) = jumps_from_a_raft(16.0, Vec3::new(knock, 0.0, 0.0));
+        assert_eq!(motion.support_entity, Some(EntityId::new(2)));
+        assert!(
+            at / knock > 1.0,
+            "{knock}: it went {at:.2} m along the raft"
+        );
+        assert!((motion.external_velocity.x - knock).abs() < 1.0e-3);
+        assert!(motion.controlled_velocity.length() < 0.01, "{motion:?}");
+    }
 }
 
 #[test]

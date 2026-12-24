@@ -45,13 +45,15 @@ impl CharacterBody<'_> {
 impl DynamicsSolver {
     /// Every enabled body with a collider that `capsule` may meet within
     /// `reach` metres, or that came as close in the last `seconds` at the speed
-    /// it has. The static environment is not in it. A body lighter than
+    /// it has, and the one that `holds` the character, however far its colliders
+    /// are. The static environment is not in it. A body lighter than
     /// `solid_mass`, in kilograms, is not solid to a character.
     pub fn character_bodies(
         &self,
         capsule: CharacterCapsule,
         reach: f64,
         seconds: f64,
+        holds: Option<DynamicsBodyId>,
         filter: DynamicsRayFilter,
         solid_mass: f64,
     ) -> Vec<CharacterBody<'_>> {
@@ -76,7 +78,7 @@ impl DynamicsSolver {
                 let pose =
                     body.position() * collider.position_wrt_parent().unwrap_or(&Pose::IDENTITY);
                 let bounds = collider.shape().compute_aabb(&pose);
-                if !bounds.intersects(&near) {
+                if holds != Some(id) && !bounds.intersects(&near) {
                     continue;
                 }
                 bodies.push(CharacterBody {

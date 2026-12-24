@@ -12,7 +12,7 @@ use svc_collision::{
     CharacterObstacle, CollisionProjection, DynamicsBodyId, StaticMeshInstanceId,
 };
 
-use crate::character_bodies::{body_of, note_passed, Touches};
+use crate::character_bodies::{body_of, note_passed, stands_still, Touches};
 use crate::character_tether::CharacterTetherSolve;
 use crate::{
     CharacterBodyTouch, CharacterBodyTouchKind, CharacterDynamics, CharacterMotion,
@@ -753,7 +753,7 @@ struct CharacterStepSolution {
     recovery_passes: u8,
     recovery_distance: f32,
     /// Whether its support has moved it for all of the command.
-    carried: bool,
+    carried: Carried,
     perceived: CharacterRequestPerception,
 }
 
@@ -1589,6 +1589,7 @@ impl CharacterControllerService {
                 whole,
                 f64::from(reach),
                 f64::from(command.step_seconds),
+                command.movement.rail_body,
                 dynamics.filter,
                 dynamics.solid_mass,
             )
@@ -1705,7 +1706,7 @@ impl CharacterControllerService {
         };
         let mut center = vec3_f64(position_before);
         let mut query_stats = CharacterCollisionQueryStats::default();
-        let (mut platform, carried) = match carry {
+        let (mut platform, mut carried) = match carry {
             Carry::For(seconds) => {
                 let platform = apply_platform_carry(
                     &environment.surroundings,
@@ -1716,7 +1717,9 @@ impl CharacterControllerService {
                     config,
                     &mut query_stats,
                 )?;
-                (platform, platform.is_some_and(|fact| !fact.departed))
+                let whole = platform.is_some_and(|fact| !fact.departed);
+                let left_at = Vec3::ZERO;
+                (platform, Carried { whole, left_at })
             }
             Carry::Over(carried) => (None, carried),
         };
@@ -1752,7 +1755,7 @@ impl CharacterControllerService {
                 Carry::For(seconds) => seconds.max(dt),
                 Carry::Over(_) => dt,
             },
-            velocity: motion.controlled_velocity + motion.external_velocity + rides(&motion),
+            velocity: motion.velocity(),
         };
         let mut attempts = 0;
         loop {
@@ -1833,7 +1836,8 @@ impl CharacterControllerService {
             // Existing external motion is the inertial lane. Planar control is
             // an acceleration contribution while attached, not a replacement
             // or planar speed clamp on swing momentum.
-            motion.external_velocity = motion.external_velocity + motion.controlled_velocity;
+            motion.external_velocity =
+                motion.external_velocity + motion.controlled_velocity + brought(&motion);
             motion.controlled_velocity = Vec3::ZERO;
             // The rope has a say in all of it, so none of it is a support's.
             if supporter(&motion).is_none() {
@@ -1860,10 +1864,17 @@ impl CharacterControllerService {
             .filter(|_| movement.climb_attached)
             .and_then(|(id, _)| bodies.iter().find(|body| body.id == id));
         if free_mode {
-            // Water, wings and a rail slow it down themselves.
-            let brought = brought(&motion);
-            motion.external_velocity = motion.external_velocity - brought;
-            controlled = controlled + brought;
+            // Water and wings slow down what it brings from a support. A rail
+            // is where it is, whatever it came with.
+            if movement.mode != crate::CharacterMovementMode::Climbing {
+                if supporter(&motion).is_some() {
+                    carried.leave(&mut motion, config);
+                    if let Some(fact) = &mut platform {
+                        fact.departed = true;
+                    }
+                }
+                controlled = controlled + motion.support_point_velocity;
+            }
             clear_support(&mut motion);
             motion.grounded = false;
             motion.jump_buffer_remaining = 0.0;
@@ -1898,7 +1909,7 @@ impl CharacterControllerService {
                 || (config.jump.held_input_retriggers && command.jump_held);
             if jump_available && jump_requested && motion.landing_lockout_remaining <= 0.0 {
                 if supporter(&motion).is_some() {
-                    leave_support(&mut motion, config);
+                    carried.leave(&mut motion, config);
                     if let Some(fact) = &mut platform {
                         fact.departed = true;
                     }
@@ -1926,27 +1937,17 @@ impl CharacterControllerService {
                 motion.support_point_velocity = Vec3::ZERO;
             }
         }
-        let external_speed = motion.external_velocity.length();
-        if external_speed > 0.0 {
-            let next_speed = (external_speed
-                - config.external_motion.external_decay_per_second * dt)
-                .max(0.0)
-                .min(config.external_motion.maximum_external_speed);
-            let kept = next_speed / external_speed;
-            motion.external_velocity = motion.external_velocity * kept;
-            if supporter(&motion).is_none() {
-                motion.support_point_velocity = motion.support_point_velocity * kept;
-            }
+        motion.external_velocity = decayed(motion.external_velocity, config, dt);
+        if supporter(&motion).is_none() {
+            motion.support_point_velocity = decayed(motion.support_point_velocity, config, dt);
         }
-        let total_velocity = tether.constrain_velocity(
-            vec3_from_pos(center)?,
-            controlled + motion.external_velocity,
-        );
-        // Its support moved it for all of this command already.
-        let moved = if carried {
-            brought(&motion)
-        } else {
-            Vec3::ZERO
+        // What moves it that is not its own doing.
+        let given = motion.external_velocity + brought(&motion);
+        let total_velocity = tether.constrain_velocity(vec3_from_pos(center)?, controlled + given);
+        // The support it left moved it for all of this command already.
+        let moved = match supporter(&motion) {
+            Some(_) => Vec3::ZERO,
+            None => carried.left_at,
         };
         let mut requested = (total_velocity - moved) * dt;
         if motion.grounded && requested.y < 0.0 {
@@ -1962,7 +1963,10 @@ impl CharacterControllerService {
         let was_grounded = motion.grounded;
         let (aboard, rides) = match holds {
             Some(body) => (Some(body.id), vec3_from_world(body.velocity_at(center))?),
-            None => (motion.support_body, moved + rides(&motion)),
+            None if supporter(&motion).is_some() => {
+                (motion.support_body, motion.support_point_velocity)
+            }
+            None => (None, moved),
         };
         let solve = move_and_slide(MoveSolveInput {
             surfaces,
@@ -1982,7 +1986,7 @@ impl CharacterControllerService {
         cast_count = cast_count.saturating_add(solve.casts);
         center = solve.center;
         blocks.extend(solve.blocks);
-        controlled = solve.velocity - motion.external_velocity;
+        controlled = solve.velocity - given;
         let contacts = solve.contacts;
         let step = solve.step;
 
@@ -2013,12 +2017,12 @@ impl CharacterControllerService {
                 snapped_distance: 0.0,
             });
         let mut floor_probe = None;
-        // Tethered airborne momentum lives in external_velocity. Snapping from
-        // only the controlled gravity contribution would pull an ascending
+        // Tethered airborne momentum is outside the controlled velocity. Snapping
+        // from only the controlled gravity contribution would pull an ascending
         // character back onto the floor, then turn each rope correction into
         // another launch impulse.
         let floor_probe_vertical_speed = if tether.fact.attached {
-            controlled.y + motion.external_velocity.y
+            controlled.y + given.y
         } else {
             controlled.y
         };
@@ -2047,11 +2051,7 @@ impl CharacterControllerService {
                         add_world(center, WorldVec::new(0.0, -f64::from(snap), 0.0));
                     if tether.admits_floor_snap(vec3_from_pos(snapped_center)?) {
                         center = snapped_center;
-                        controlled.y = if tether.fact.attached {
-                            -motion.external_velocity.y
-                        } else {
-                            0.0
-                        };
+                        controlled.y = if tether.fact.attached { -given.y } else { 0.0 };
                         accepted_support = Some(CharacterGroundFact {
                             source: hit.source,
                             point: vec3_from_pos(hit.point)?,
@@ -2084,11 +2084,8 @@ impl CharacterControllerService {
                                     add_world(center, WorldVec::new(0.0, -f64::from(snap), 0.0));
                                 if tether.admits_floor_snap(vec3_from_pos(snapped_center)?) {
                                     center = snapped_center;
-                                    controlled.y = if tether.fact.attached {
-                                        -motion.external_velocity.y
-                                    } else {
-                                        0.0
-                                    };
+                                    controlled.y =
+                                        if tether.fact.attached { -given.y } else { 0.0 };
                                     accepted_support = Some(CharacterGroundFact {
                                         source: support.source,
                                         point: vec3_from_pos(support.point)?,
@@ -2128,8 +2125,7 @@ impl CharacterControllerService {
             .clamp(0.0, 1.0);
             let accepted = correction * fraction;
             center = add_world(center, vec3_world(accepted));
-            controlled = tether.accept_correction(accepted, controlled + motion.external_velocity)
-                - motion.external_velocity;
+            controlled = tether.accept_correction(accepted, controlled + given) - given;
             if accepted.y > config.recovery.normal_nudge {
                 ground = None;
             }
@@ -2163,12 +2159,16 @@ impl CharacterControllerService {
                     0.0,
                 );
             }
-            touches.stand(body, ground.point, ground.normal, controlled, dt);
+            // Sideways: up and down it only follows its floor.
+            let over = Vec3::new(controlled.x, 0.0, controlled.z);
+            let rests = motion_before.support_body == Some(body.id) && stands_still(over);
+            touches.stand(body, ground.point, ground.normal, rests, dt);
         }
         let in_the_air = brought(&motion);
         if let Some(body) = holds {
             let hand = vec3_from_pos(center)?;
-            touches.stand(body, hand, Vec3::new(0.0, 1.0, 0.0), controlled, dt);
+            let rests = motion_before.support_body == Some(body.id) && stands_still(controlled);
+            touches.stand(body, hand, Vec3::new(0.0, 1.0, 0.0), rests, dt);
             let velocity = vec3_from_world(body.velocity_at(center))?;
             let (_, pose) = rail.expect("a rail's body holds it");
             let pose = pose.expect("a rail's body is somewhere");
@@ -2180,6 +2180,7 @@ impl CharacterControllerService {
                 &mut motion,
                 &ground,
                 &mut platform,
+                &mut carried,
                 config,
             )?;
         }
@@ -2187,34 +2188,32 @@ impl CharacterControllerService {
             // What it brings from the support it left is over: what it has of
             // that over the ground it came to is its own, for the ground's
             // friction. A knock goes on by its own decay.
-            let (brought, under) = match supporter(&motion) {
-                Some(_) => (in_the_air, motion.support_point_velocity),
-                None => (brought(&motion), Vec3::ZERO),
-            };
-            if brought != Vec3::ZERO {
-                motion.external_velocity = motion.external_velocity - brought;
-                controlled.x += brought.x - under.x;
-                controlled.z += brought.z - under.z;
-            }
             if supporter(&motion).is_none() {
                 motion.support_point_velocity = Vec3::ZERO;
+            }
+            if in_the_air != Vec3::ZERO {
+                let own = in_the_air - motion.support_point_velocity;
+                controlled = controlled + Vec3::new(own.x, 0.0, own.z);
             }
         }
         let accepted_velocity = tether.finish(
             vec3_from_pos(center)?,
-            controlled + motion.external_velocity,
+            controlled + motion.external_velocity + brought(&motion),
             &mut motion,
         );
         if tether.fact.attached && !motion.grounded {
             motion.external_velocity = accepted_velocity;
             controlled = Vec3::ZERO;
+            if supporter(&motion).is_none() {
+                motion.support_point_velocity = Vec3::ZERO;
+            }
         } else if tether.fact.attached {
             // Landing hands accepted momentum back to ordinary ground control,
             // so friction/braking continue to apply while the rope is slack.
             controlled = accepted_velocity;
             motion.external_velocity = Vec3::ZERO;
         } else {
-            controlled = accepted_velocity - motion.external_velocity;
+            controlled = accepted_velocity - motion.external_velocity - brought(&motion);
         }
         motion.controlled_velocity = controlled;
         if center.y as f32 > motion.peak_y {
@@ -2304,9 +2303,27 @@ enum Carry {
     /// It carries the character for the whole command, in seconds, on the
     /// command's first sub-step.
     For(f32),
-    /// The later sub-steps see a support that has not moved: whether it carried
-    /// the character.
-    Over(bool),
+    /// The later sub-steps see a support that has not moved.
+    Over(Carried),
+}
+
+/// What a support did for one command.
+#[derive(Clone, Copy)]
+struct Carried {
+    /// It moved the character for the whole command.
+    whole: bool,
+    /// How fast it did, where the character left it since: a velocity it has
+    /// covered already.
+    left_at: Vec3,
+}
+
+impl Carried {
+    fn leave(&mut self, motion: &mut CharacterMotion, config: &CharacterControllerConfig) {
+        leave_support(motion, config);
+        if self.whole {
+            self.left_at = motion.support_point_velocity;
+        }
+    }
 }
 
 /// The world one command's sub-steps all read.
@@ -3385,6 +3402,7 @@ fn update_platform_support(
     motion: &mut CharacterMotion,
     ground: &Option<CharacterGroundFact>,
     platform: &mut Option<CharacterPlatformFact>,
+    carried: &mut Carried,
     config: &CharacterControllerConfig,
 ) -> Result<(), CharacterControllerError> {
     let next = ground.as_ref().and_then(|ground| match ground.source {
@@ -3457,7 +3475,7 @@ fn update_platform_support(
             point_velocity: motion.support_point_velocity,
             departed: true,
         });
-        leave_support(motion, config);
+        carried.leave(motion, config);
     }
     Ok(())
 }
@@ -3496,27 +3514,27 @@ fn leave_support(motion: &mut CharacterMotion, config: &CharacterControllerConfi
         Vec3::ZERO
     };
     clear_support(motion);
-    motion.external_velocity = motion.external_velocity + speed;
     motion.support_point_velocity = speed;
 }
 
-/// What of its external velocity a character has from the support it left: no
-/// more than there is, as its caller may have stopped it.
+/// What a character in the air has from the support it left.
 fn brought(motion: &CharacterMotion) -> Vec3 {
-    let speed = motion.support_point_velocity;
-    if supporter(motion).is_some() || speed == Vec3::ZERO {
-        return Vec3::ZERO;
+    match supporter(motion) {
+        Some(_) => Vec3::ZERO,
+        None => motion.support_point_velocity,
     }
-    let left = motion.external_velocity.dot(speed) / speed.length_squared();
-    speed * left.clamp(0.0, 1.0)
 }
 
-/// What its support adds to the character's own velocity.
-fn rides(motion: &CharacterMotion) -> Vec3 {
-    match supporter(motion) {
-        Some(_) => motion.support_point_velocity,
-        None => Vec3::ZERO,
+/// A velocity that is not the character's own doing, after `dt` seconds more.
+fn decayed(velocity: Vec3, config: &CharacterControllerConfig, dt: f32) -> Vec3 {
+    let speed = velocity.length();
+    if speed == 0.0 {
+        return velocity;
     }
+    let next = (speed - config.external_motion.external_decay_per_second * dt)
+        .max(0.0)
+        .min(config.external_motion.maximum_external_speed);
+    velocity * (next / speed)
 }
 
 fn clear_support(motion: &mut CharacterMotion) {

@@ -1633,7 +1633,10 @@ pub struct NativeCharacterMotion {
     pub tether_anchor_id: u64,
     pub tether_anchor_point: NativeVec3,
     pub tether_local_anchor: NativeVec3,
+    /// Its speed over what holds it. In the world it moves by the sum of this,
+    /// `external_velocity` and `support_point_velocity`.
     pub controlled_velocity: NativeVec3,
+    /// What knocks gave it.
     pub external_velocity: NativeVec3,
     pub grounded: bool,
     pub stance: NativeCharacterStance,
@@ -1648,6 +1651,8 @@ pub struct NativeCharacterMotion {
     pub support_local_anchor: NativeVec3,
     pub support_previous_translation: NativeVec3,
     pub support_previous_rotation: NativeQuat,
+    /// How fast the place that holds it moves. In the air, what it still has of
+    /// that from the support it left, until it lands.
     pub support_point_velocity: NativeVec3,
     pub fall_origin_y: f32,
     pub peak_y: f32,
