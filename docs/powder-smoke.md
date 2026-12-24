@@ -55,6 +55,10 @@ powder's own white. It takes the light of every lamp, the sun through its
 shadows, the sky and the [indirect light](lighting.md#indirect-light-the-probe-volume),
 shades itself, and shades the ground.
 
+What draws it takes about half a second to make, on a worker, from the first call
+on. Call `SetLook` or `SetPolicy` while a level loads, with the defaults if need
+be, or the first shot has no smoke until it is made.
+
 [Fog stirrers](weather.md#fog-regions-and-stirrers) go through it: somebody who
 runs has a wake that closes behind them. It changes the picture and not what is
 hidden.

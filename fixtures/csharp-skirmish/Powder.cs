@@ -25,6 +25,7 @@ internal sealed class Powder : IDisposable
     internal Powder(IEngineContext engine, ulong firstLight)
     {
         (this.engine, this.firstLight) = (engine, firstLight);
+        engine.PowderSmoke.SetLook(default); // so that the first shot has its smoke
         for (int index = 0; index < LightCount; index++) lights[index] = engine.Graphics.CreateLight(Light(index));
     }
 

@@ -272,12 +272,17 @@ thread_local! {
     static FAMILY: RefCell<Shaders> = RefCell::new(Shaders::new());
 }
 
+/// `make` with this worker's family.
+pub(crate) fn with_family<Made>(make: impl FnOnce(&mut Shaders) -> Made) -> Made {
+    FAMILY.with(|family| make(&mut family.borrow_mut()))
+}
+
 impl VariantWork {
     /// Compose and make everything the variant needs. A world or caster
     /// entry the shader does not compose under is made with the standard
     /// stages instead, as `Layouts::world_shader` does, and its error kept.
     pub(crate) fn make(self, device: &wgpu::Device) -> MadeVariant {
-        FAMILY.with(|family| self.make_with(&mut family.borrow_mut(), device))
+        with_family(|family| self.make_with(family, device))
     }
 
     fn make_with(self, family: &mut Shaders, device: &wgpu::Device) -> MadeVariant {

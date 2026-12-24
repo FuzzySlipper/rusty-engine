@@ -264,6 +264,10 @@ impl Renderer {
             // Read where they draw. The renderer keeps every fog volume,
             // region and stirrer; the uploads take the first of them up to
             // the shaders' limits, in id order.
+            EnvironmentOp::SetPowderSmoke { .. } => {
+                environment.apply(change);
+                self.prepare_powder();
+            }
             _ => {
                 environment.apply(change);
             }
@@ -2296,6 +2300,42 @@ impl Renderer {
         }
     }
 
+    /// What draws powder smoke is made on a worker from the first smoke, or
+    /// word of how it is to look, on: it takes half a second. Until it is
+    /// taken in an output draws none; a reading makes its own.
+    fn prepare_powder(&mut self) {
+        const ID: &str = "powder smoke";
+        if self.tables.environment.powder_smoke.is_none()
+            || self.powder.is_some()
+            || self.preparation.join(ID)
+            || crate::powder::Powder::refusal(&self.gpu).is_some()
+        {
+            return;
+        }
+        let gpu = self.gpu.clone();
+        let layouts = self.powder_layouts();
+        let world = |(_, layers): &(_, u8)| layers & crate::frame::ViewLayer::World.bit() != 0;
+        let targets = self.world_targets().into_iter().filter(world);
+        let targets: Vec<_> = targets.map(|(target, _)| target).collect();
+        self.preparation.start(
+            ID.to_owned(),
+            crate::prepare::Definition::Powder,
+            Box::new(move || {
+                let made = crate::variants::with_family(|shaders| {
+                    crate::powder::Powder::new(&gpu, shaders, &layouts, &targets)
+                });
+                Ok(crate::prepare::Prepared::Powder(Box::new(made)))
+            }),
+        );
+    }
+
+    pub(crate) fn powder_layouts(&self) -> crate::powder::SceneLayouts {
+        crate::powder::SceneLayouts {
+            frame: self.layouts.frame.clone(),
+            depth: self.effects.scene_depth_layouts().map(Clone::clone),
+        }
+    }
+
     fn install_finished(
         &mut self,
         finished: Vec<(
@@ -2360,12 +2400,20 @@ impl Renderer {
                         }
                     }
                 }
+                (
+                    crate::prepare::Definition::Powder,
+                    Ok(crate::prepare::Prepared::Powder(made)),
+                ) => {
+                    // A reading may have made its own meanwhile.
+                    self.powder.get_or_insert(*made);
+                }
                 (definition, result) => issues.push(ApplyIssue {
                     op: match definition {
                         crate::prepare::Definition::Texture(_) => "defineTexture",
                         crate::prepare::Definition::Mesh(_) => "defineStaticMesh",
                         crate::prepare::Definition::Animated(_) => "defineAnimatedMesh",
                         crate::prepare::Definition::Variant { .. } => "defineMaterial",
+                        crate::prepare::Definition::Powder => "setPowderSmoke",
                     },
                     detail: result.err().unwrap_or_default(),
                 }),

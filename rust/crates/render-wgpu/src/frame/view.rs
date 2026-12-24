@@ -860,7 +860,7 @@ impl Renderer {
             || effects.particles()
             || overlay_lines > 0
             || precipitation.is_some()
-            || (world && self.tables.environment.powder_smoke.is_some());
+            || (world && self.tables.environment.has_powder_smoke());
         let mut splats_read = vec![true; blended.runs.len()];
         if let Some(Blended::Splats(last)) = blended.order.last() {
             splats_read[*last] = read_after;
@@ -2279,14 +2279,17 @@ impl Renderer {
             return None;
         }
         if self.powder.is_none() {
-            if crate::powder::Powder::refusal(&self.gpu).is_some() {
+            // An output waits for the one being made (`prepare_powder`).
+            let waits = self.names_targets && !self.reading && !self.still;
+            if waits || crate::powder::Powder::refusal(&self.gpu).is_some() {
                 return None;
             }
+            let layouts = self.powder_layouts();
             self.powder = Some(crate::powder::Powder::new(
                 &self.gpu,
                 &mut self.layouts.shaders,
-                &self.layouts.frame,
-                self.effects.scene_depth_layouts(),
+                &layouts,
+                &[],
             ));
         }
         let samples = view.target.samples;

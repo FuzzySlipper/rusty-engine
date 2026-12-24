@@ -56,7 +56,8 @@ impl RuntimePowderSmokeBridge {
         if !std::mem::take(&mut self.changed) {
             return None;
         }
-        let shows = !self.look.hidden && !self.bank.clouds.is_empty();
+        // Also while there is none: the renderer readies what draws it.
+        let shows = !self.look.hidden;
         if !shows && !self.shown {
             return None;
         }
@@ -125,6 +126,7 @@ impl RuntimePowderSmokeBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let plain = Policy::default();
         let or = |value: f32, plain: f32| if value > 0.0 { value } else { plain };
+        self.changed = true;
         self.bank.policy = Policy {
             hides: or(policy.hides, plain.hides),
             half_life: or(policy.half_life_seconds, plain.half_life),
@@ -408,14 +410,20 @@ mod tests {
         for _ in 0..600 {
             bridge.settle(1.0, Some(wind));
         }
-        assert!(matches!(
-            bridge.take_drawing(),
-            Some(RenderDiff::Environment(EnvironmentOp::SetPowderSmoke {
-                smoke: None
-            }))
-        ));
+        let gone = clouds(bridge.take_drawing()).expect("the scene's smoke");
+        assert!(gone.0.is_empty());
         bridge.settle(1.0, Some(wind));
         assert!(bridge.take_drawing().is_none());
+    }
+
+    #[test]
+    fn a_look_before_the_first_shot_has_the_renderer_ready_for_it() {
+        let mut bridge = RuntimePowderSmokeBridge::default();
+        bridge.settle(1.0, None);
+        assert!(bridge.take_drawing().is_none());
+        bridge.set_look(&Default::default()).expect("a look");
+        let none = clouds(bridge.take_drawing()).expect("the scene's smoke");
+        assert!(none.0.is_empty());
     }
 
     #[test]

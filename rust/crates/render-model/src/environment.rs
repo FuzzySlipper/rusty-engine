@@ -298,6 +298,12 @@ scene_environment! {
 }
 
 impl SceneEnvironment {
+    /// Whether there is powder smoke in the air, not only word of how it is
+    /// to look.
+    pub fn has_powder_smoke(&self) -> bool {
+        (self.powder_smoke.as_ref()).is_some_and(|smoke| !smoke.clouds.0.is_empty())
+    }
+
     /// The textures the environment draws with.
     pub fn textures(&self) -> impl Iterator<Item = &String> {
         let sky = match &self.background {

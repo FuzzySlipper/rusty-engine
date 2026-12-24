@@ -41,7 +41,7 @@ impl Renderer {
             crate::frame::drawn_clouds(environment.clouds, environment.cloud_regions.len());
         let filtered = (clouds.is_some() && self.volumetric_clouds_drawn())
             || self.volumetric_fog_reach().is_some()
-            || (environment.powder_smoke.is_some() && self.powder.is_some())
+            || (self.powder.is_some() && environment.has_powder_smoke())
             || (self.upscaled.method).is_some_and(crate::UpscaleMethod::temporal);
         let after = if filtered { FILTER_FRAMES } else { 0 };
         let tracing = (self.ray_scene_readout())

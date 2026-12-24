@@ -288,6 +288,13 @@ fn picture(
         .create_view(&Default::default())
 }
 
+/// The bind groups of a view's that the smoke's passes take: the frame's, and
+/// the world's depth, single-sample and multisampled.
+pub(crate) struct SceneLayouts {
+    pub frame: wgpu::BindGroupLayout,
+    pub depth: [wgpu::BindGroupLayout; 2],
+}
+
 impl Powder {
     /// Why `gpu` draws no powder smoke, if it does not.
     pub fn refusal(gpu: &Gpu) -> Option<String> {
@@ -300,9 +307,11 @@ impl Powder {
     pub fn new(
         gpu: &Gpu,
         shaders: &mut Shaders,
-        frame_layout: &wgpu::BindGroupLayout,
-        depth_layouts: [&wgpu::BindGroupLayout; 2],
+        scene: &SceneLayouts,
+        targets: &[ColorTarget],
     ) -> Self {
+        let frame_layout = &scene.frame;
+        let depth_layouts = scene.depth.each_ref();
         use Binding::{Picture, Read, Sampler, Uniform, Volume, WriteCells};
         let device = &gpu.device;
         let (compute, fragment) = (wgpu::ShaderStages::COMPUTE, wgpu::ShaderStages::FRAGMENT);
@@ -446,7 +455,7 @@ impl Powder {
         };
         let over_pipeline = depth_layouts
             .map(|depth| pipeline_layout(&[Some(frame_layout), Some(&over), Some(depth)]));
-        Self {
+        let mut made = Self {
             pipelines,
             layouts: Layouts {
                 fill,
@@ -467,7 +476,11 @@ impl Powder {
             views: Vec::new(),
             drawn: 0,
             timer: PassTimer::new(gpu, "powder-smoke"),
+        };
+        for target in targets {
+            made.ready_over(device, *target);
         }
+        made
     }
 
     pub fn timing(&self) -> Option<GpuPassTiming> {
@@ -682,10 +695,7 @@ impl Powder {
         format: ColorTarget,
         view: usize,
     ) {
-        if !self.over.iter().any(|(made, _)| *made == format) {
-            let pipeline = self.over_pipeline(device, format);
-            self.over.push((format, pipeline));
-        }
+        self.ready_over(device, format);
         let pipeline = (self.over.iter()).find(|(made, _)| *made == format);
         let (Some((_, pipeline)), Some(over)) = (pipeline, &self.views[view].over) else {
             return;
@@ -693,6 +703,13 @@ impl Powder {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(1, over, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    fn ready_over(&mut self, device: &wgpu::Device, format: ColorTarget) {
+        if !self.over.iter().any(|(made, _)| *made == format) {
+            let pipeline = self.over_pipeline(device, format);
+            self.over.push((format, pipeline));
+        }
     }
 
     fn over_pipeline(&self, device: &wgpu::Device, format: ColorTarget) -> wgpu::RenderPipeline {

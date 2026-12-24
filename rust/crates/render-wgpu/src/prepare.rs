@@ -45,6 +45,8 @@ pub(crate) enum Definition {
         features: crate::shaders::Features,
         wanted: crate::variants::Wanted,
     },
+    /// What draws the scene's powder smoke (`powder.rs`).
+    Powder,
 }
 
 /// What a worker made of a definition, boxed: it waits in the finished
@@ -58,6 +60,7 @@ pub(crate) enum Prepared {
     /// An animated mesh's GLB, decoded; it is uploaded as it is taken in.
     Animated(Box<crate::glb::GlbModel>),
     Variant(Box<crate::variants::MadeVariant>),
+    Powder(Box<crate::powder::Powder>),
 }
 
 impl Prepared {
