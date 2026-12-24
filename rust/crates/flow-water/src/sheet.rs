@@ -414,7 +414,7 @@ impl Sheet {
                 }
             }
             self.sides[id as usize] = sums.map(|(sum, area, _, node)| {
-                (area > 0.0).then(|| Side {
+                (area > 0.0).then_some(Side {
                     height: sum / area,
                     node,
                 })
