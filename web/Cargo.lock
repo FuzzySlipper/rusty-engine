@@ -845,6 +845,7 @@ dependencies = [
  "crc32fast",
  "csharp-engine-abi",
  "engine-spatial",
+ "flow-blast",
  "flow-fire",
  "flow-powder",
  "flow-smoke",
@@ -1457,6 +1458,13 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "flow-blast"
+version = "0.1.0"
+dependencies = [
+ "voxel-pockets",
 ]
 
 [[package]]
