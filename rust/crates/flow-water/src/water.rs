@@ -4,7 +4,7 @@ use voxel_pockets::Pockets;
 
 use crate::{
     sources::{Outside, Spring},
-    space::{Link, LinkId, NodeId, Space},
+    space::{Link, LinkId, Node, NodeId, Space},
     GRAVITY,
 };
 
@@ -569,8 +569,11 @@ impl Water {
             }
             let over = self.answer(link.area, link.length, below, above, dt) / link.length;
             let entry = link.entry[usize::from(!up)];
+            let room = if up { low } else { high };
+            let had = brings(from, room, link, entry);
             let drag = eddies(speed, dt);
-            let next = carry(speed, GRAVITY * drive * over, from, 1, entry, drag, over);
+            let gain = GRAVITY * drive * over;
+            let next = carry(speed, gain, from.through[1], had, entry, drag, over);
             return (next, next * link.area);
         }
         let held = match above.held {
@@ -587,7 +590,7 @@ impl Water {
         let arrives = (-above.through[1]).max(0.0);
         let drop = high.top - height;
         let entry = link.entry[1];
-        let drains = (energy(above, 1) + GRAVITY * depth / entry).sqrt();
+        let drains = (brings(above, high, link, entry) + GRAVITY * depth / entry).sqrt();
         // A small full node's head falls so fast as it drains that the drain
         // must come to its speed over some steps, or the two swing about.
         let swing = if above.held {
@@ -647,13 +650,15 @@ impl Water {
         let [a, b] = link.nodes.map(|node| self.space.node(node).bed);
         let depth = wet / widest;
         let rough = GRAVITY * ROUGHNESS * ROUGHNESS * a.max(b) / depth.powf(4.0 / 3.0);
-        let source = if speed >= 0.0 { ends[0] } else { ends[1] };
+        let side = usize::from(speed < 0.0);
+        let (source, room) = (ends[side], self.space.node(link.nodes[side]));
         let step = self.answer(wet, link.length, from, to, dt);
         let over = step / link.length;
         let gain = sign * GRAVITY * drive * over;
-        let entry = link.entry[usize::from(speed < 0.0)];
+        let entry = link.entry[side];
+        let had = brings(source, room, link, entry);
         let drag = rough * step * speed.abs() + eddies(speed, dt);
-        let next = carry(speed, gain, source, axis, entry, drag, over);
+        let next = carry(speed, gain, source.through[axis], had, entry, drag, over);
         (next, next * wet)
     }
 
@@ -667,32 +672,38 @@ impl Water {
     }
 }
 
-/// The square of the speed that what flows into a node brings with it, as far
-/// as it keeps it where it leaves along an axis.
-fn energy(node: &NodeState, axis: usize) -> f32 {
-    let all: f32 = node.through.iter().map(|way| way * way).sum();
-    let along = node.through[axis] * node.through[axis];
-    along + TURN * (all - along)
+/// The square of the speed that the water in a node brings to one of its
+/// openings.
+///
+/// Where the opening goes on as wide as the node, as down a shaft or through
+/// one plate read as two, the water has paid for that speed and keeps it. A
+/// wide node's water has not: it comes to the hole's edges like any other. Of
+/// its speed sideways the energy counts, since its level fell for it; how fast
+/// it sinks between far walls moved no level and counts for nothing.
+fn brings(state: &NodeState, node: &Node, link: &Link, entry: f32) -> f32 {
+    let axis = usize::from(link.axis);
+    let all: f32 = state.through.iter().map(|way| way * way).sum();
+    let along = state.through[axis] * state.through[axis];
+    let high = node.top - node.floor;
+    let (section, wide) = if axis == 1 {
+        (node.volume / high, 0.0)
+    } else {
+        ((node.volume * high).sqrt(), 0.5 / entry)
+    };
+    let fills = (link.area / section).min(1.0);
+    (along + TURN * (all - along)) * (wide + (1.0 - wide) * fills)
 }
 
-/// A link's speed a step on, given what the heads add to it.
+/// A link's speed a step on, given what the heads add to it, how fast its
+/// water came along its axis and the square of the speed it [`brings`].
 ///
 /// Water that must speed up to get through pays for the speed it has not got
 /// yet, whichever way it came; water that slows down pushes on what is ahead
 /// of it with the speed it had that way.
-fn carry(
-    speed: f32,
-    gain: f32,
-    from: &NodeState,
-    axis: usize,
-    entry: f32,
-    drag: f32,
-    over: f32,
-) -> f32 {
+fn carry(speed: f32, gain: f32, along: f32, had: f32, entry: f32, drag: f32, over: f32) -> f32 {
     let fast = speed.abs();
     let sign = if speed >= 0.0 { 1.0 } else { -1.0 };
-    let along = (from.through[axis] * sign).max(0.0);
-    let had = energy(from, axis);
+    let along = (along * sign).max(0.0);
     let (kept, paid) = if fast * fast > had {
         (entry * had, entry * fast)
     } else if fast < along {

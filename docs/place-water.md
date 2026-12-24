@@ -122,13 +122,14 @@ finished surface.
 Checked against particles of water a voxel across and against textbook
 orifices, weirs and channels, on voxels of 12.5 cm in cells of a metre:
 
-- **Holes in floors** pass 0.61 to 0.82 of what an ideal one would, by how thick
+- **Holes in floors** pass 0.61 to 0.76 of what an ideal one would, by how thick
   the floor is, as real ones do. Holes in walls pass 0.54 to 0.67, and doorways
   0.72 to 0.83 of what the particles did.
-- **Where a hole lies in its cell matters a little too much**: the same hole
-  read from places that begin elsewhere passed 0.44 now and then. A story of
-  five edits ended with 9.5 to 15 m³ in its tank over twelve such shifts. The
-  same place always gives the same story.
+- **Where a hole lies in its cell matters a little.** The same shot through the
+  floor of the same tank let out 28 to 31 m³ in 18 seconds over twelve places
+  of the building in the cells, and the particles 36. A hole in a wall read from
+  elsewhere passed 0.42 now and then. The same place always gives the same
+  story, dug in play or loaded as it is.
 - **Tunnels** pass 0.65 to 0.8 of the textbook's flow, so a flooded passage
   drains a little late. Dense rubble and gratings are within a tenth of the
   book's, and loose rubble passes a third too little.

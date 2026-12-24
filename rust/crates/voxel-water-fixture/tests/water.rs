@@ -7,7 +7,7 @@ use svc_water::WaterGrid;
 use voxel_bodies_fixture::{CellBox, Grid};
 use voxel_pockets::{Pockets, Voxels};
 use voxel_water_fixture::{
-    scenes::{cistern, Act, Scene},
+    scenes::{cistern, cistern_times, Act, Scene},
     Run, VOXEL,
 };
 
@@ -321,16 +321,8 @@ fn a_place_that_was_edited_is_the_place_read_again() {
     let mut run = Run::new(&cistern());
     run.advance(28.0);
     assert_eq!(run.edited.len(), 5);
-    let size = run.grid.dims.map(|edge| edge as usize);
-    let mut voxels = Voxels::filled(size, 0);
-    for (index, &material) in run.grid.cells.iter().enumerate() {
-        voxels.set(run.grid.cell(index).map(|at| at as usize), material);
-    }
-    let again = Water::new(
-        &Pockets::read(&voxels, run.pockets.side()),
-        f64::from(VOXEL),
-    );
-    let (edited, again) = (told(run.water.space()), told(again.space()));
+    let again = read_again(&run);
+    let (edited, again) = (told(run.water.space()), told(&again));
     for line in edited
         .keys()
         .filter(|line| !again.contains_key(*line))
@@ -346,4 +338,91 @@ fn a_place_that_was_edited_is_the_place_read_again() {
         println!("only again  {line}");
     }
     assert!(edited == again);
+}
+
+/// The voxels of a run, read as if for the first time.
+fn read_again(run: &Run) -> Space {
+    let size = run.grid.dims.map(|edge| edge as usize);
+    let mut voxels = Voxels::filled(size, 0);
+    for (index, &material) in run.grid.cells.iter().enumerate() {
+        voxels.set(run.grid.cell(index).map(|at| at as usize), material);
+    }
+    let pockets = Pockets::read(&voxels, run.pockets.side());
+    Water::new(&pockets, f64::from(VOXEL)).space().clone()
+}
+
+/// What an opening's stream pays hangs on walls some way off: a chamber dug
+/// about the mouth of a tunnel changes the tunnel, though none of the
+/// tunnel's own cells do.
+#[test]
+fn digging_beside_an_opening_changes_what_it_takes_from_its_stream() {
+    let water = CellBox::new([0, 8, 8], [8, 9, 16]);
+    let mut run = Run::new(&rock([32, 24, 24], &[([0, 8, 8], [32, 16, 16])], water));
+    let mouth = |space: &Space| {
+        let links = space.links().iter().flatten();
+        let mut at = links.filter(|link| link.axis == 0 && link.min == [2.0, 1.0, 1.0]);
+        at.next()
+            .expect("an opening from the second cell to the third")
+            .entry
+    };
+    assert_eq!(mouth(run.water.space()), [0.5, 0.5]);
+    let (dug, cross) = ([8, 0, 8], [8, 8, 0]);
+    run.perform(&Act::Fill(CellBox::new(dug, [16, 24, 16]), 0));
+    run.perform(&Act::Fill(CellBox::new(cross, [16, 16, 24]), 0));
+    let entry = mouth(run.water.space());
+    assert!(entry[0] > 0.6, "{entry:?}");
+    assert_eq!(told(run.water.space()), told(&read_again(&run)));
+}
+
+/// Whatever is dug and built where, one edit after another.
+#[test]
+fn a_place_edited_at_random_is_the_place_read_again() {
+    let mut run = Run::new(&rock(
+        [40, 32, 40],
+        &[([4, 4, 4], [30, 14, 36]), ([12, 14, 12], [20, 30, 20])],
+        CellBox::new([4, 4, 4], [30, 8, 36]),
+    ));
+    let mut seed = 12302_u32;
+    let mut next = |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % below
+    };
+    for turn in 0..60 {
+        let min = [next(38), next(30), next(38)];
+        let max = [40, 32, 40];
+        let max = std::array::from_fn(|k| (min[k] + 1 + next(10)).min(max[k]));
+        let material = u8::from(next(3) == 0);
+        run.perform(&Act::Fill(CellBox::new(min, max), material));
+        assert!(
+            told(run.water.space()) == told(&read_again(&run)),
+            "after edit {turn}, {min:?} to {max:?} of {material}"
+        );
+    }
+}
+
+/// The same shot through the floor of the same reservoir, wherever the
+/// building stands in the cells.
+#[test]
+fn the_reservoir_drains_alike_wherever_the_building_stands() {
+    let moved = (0..8).map(|by| [by, by * 3 % 8, by * 5 % 8]);
+    let moved = moved.chain([[4, 0, 0], [0, 4, 0], [0, 1, 0], [0, 6, 0]]);
+    let drained: Vec<f64> = std::thread::scope(|scope| {
+        let runs: Vec<_> = moved
+            .map(|by| {
+                scope.spawn(move || {
+                    let mut run = Run::new(&cistern().shifted(by));
+                    run.advance(cistern_times::BREACH - 0.05);
+                    let before = run.rooms()[0];
+                    run.advance(cistern_times::PLUG);
+                    before - run.rooms()[0]
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("a run"))
+            .collect()
+    });
+    let least = drained.iter().copied().fold(f64::MAX, f64::min);
+    let most = drained.iter().copied().fold(0.0, f64::max);
+    assert!(least > 27.0 && most < least * 1.15, "{drained:.2?}");
 }
