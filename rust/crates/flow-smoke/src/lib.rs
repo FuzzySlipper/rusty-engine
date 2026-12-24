@@ -828,7 +828,6 @@ impl Smoke {
             }
         });
         let solids = transport.solid_heat.iter().zip(network.solid.iter());
-        let resting: f64 = self.resting.values().flatten().sum();
         Readings {
             airs: airs.collect(),
             solids: solids
@@ -840,17 +839,21 @@ impl Smoke {
             materials: self.materials.clone(),
             edge: self.edge,
             accounts: transport.accounts,
-            smoke: transport.smoke.iter().sum(),
-            heat: transport
-                .heat
-                .iter()
-                .chain(&transport.solid_heat)
-                .sum::<f64>()
-                + resting,
+            smoke: total(&transport.smoke),
+            heat: total(
+                (transport.heat.iter())
+                    .chain(&transport.solid_heat)
+                    .chain(self.resting.values().flatten()),
+            ),
             cells: self.awake.len() as u32,
             nodes: network.air.in_use() as u32,
         }
     }
+}
+
+/// Adds up from zero: a plain sum of nothing is minus zero.
+fn total<'a>(amounts: impl IntoIterator<Item = &'a f64>) -> f64 {
+    amounts.into_iter().fold(0.0, |sum, amount| sum + amount)
 }
 
 /// A cell's seams, each with the cell beyond it: none for what meets inside

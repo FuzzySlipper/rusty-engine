@@ -223,6 +223,9 @@ fn a_place_wakes_as_far_as_something_happens_and_rests_after() {
     assert!(coarse.smoke.rests(&coarse.pockets));
     coarse.step(1.0);
     assert_eq!(coarse.readings.cells, 0);
+    // Nothing is zero and not minus zero, which would print.
+    let held = [coarse.readings.smoke, coarse.readings.heat];
+    assert!(held.iter().all(|held| held.to_bits() == 0), "{held:?}");
     coarse.act(Act::Door(8));
     coarse.act(Act::Fire {
         watts: 600.0,
