@@ -75,6 +75,8 @@ const BLUE_NOISE: &[u8; 8192] = include_bytes!("blue_noise.bin");
 const PART_BYTES: u64 = (PART_WORDS * 4) as u64;
 /// A part's texture slot when it has none (`ray.wgsl` `NO_TEXTURE`).
 const NO_TEXTURE: u32 = u32::MAX;
+/// The word of a pooled part's row that holds its slot.
+const SLOT: usize = 2;
 /// `RayPart.slots.w` (`ray.wgsl`).
 const PART_MASKED: u32 = 1;
 const PART_VOXEL: u32 = 2;
@@ -249,8 +251,10 @@ pub(crate) struct RayShadows {
     blue_noise: wgpu::Buffer,
     /// The scene generation the rows are of; none before they are laid out.
     prepared: Option<u64>,
-    /// A texture found no slot when all was last laid out.
-    short_of_slots: bool,
+    /// The pooled parts whose texture has no slot, with what each asked for.
+    unslotted: HashMap<PartId, Unslotted>,
+    /// How often all pooled parts were laid out at once.
+    pub layouts: u64,
     /// Counts the changes to what the groups bind but the TLAS.
     changes: u64,
     /// What the groups bind now; none before a TLAS is built.
@@ -326,7 +330,8 @@ impl RayShadows {
                 },
             ),
             prepared: None,
-            short_of_slots: false,
+            unslotted: HashMap::new(),
+            layouts: 0,
             changes: 0,
             bound: None,
             trace_group: None,
@@ -673,11 +678,15 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// A texture without a slot, and whether its part is masked: masked parts
+/// are given slots first.
+type Unslotted = (String, bool);
+
 /// What rays read of a pooled part.
 struct PooledRow {
     words: [u32; PART_WORDS],
-    /// Its texture, if it has one, has a slot.
-    slotted: bool,
+    /// Its texture, where no slot was left for it.
+    unslotted: Option<Unslotted>,
     emissive: Option<EmissivePart>,
 }
 
@@ -759,8 +768,15 @@ impl Renderer {
                 glowing = true;
             }
             // The slot it gave up may be another's.
-            if shadows.short_of_slots && was.is_some() && row.is_none() {
-                return false;
+            let slot = |row: [u32; PART_WORDS]| row[SLOT];
+            if let (false, Some(gone)) = (shadows.unslotted.is_empty(), was.map(slot)) {
+                let given_up = gone != NO_TEXTURE && row.map(slot) != Some(gone);
+                let holds = |(&part, row): (&PartId, &[u32; PART_WORDS])| {
+                    row[SLOT] == gone && !scene.is_volume(part)
+                };
+                if given_up && !shadows.rows.iter().any(holds) {
+                    return false;
+                }
             }
         }
         if glowing {
@@ -777,7 +793,8 @@ impl Renderer {
     }
 
     /// A part's row, if rays read one of it, its geometry placed and its
-    /// texture in a slot, and what it gives of light; none without room.
+    /// texture in a slot, and what it gives of light; none without room. A
+    /// part that asks for the texture it already went without has none still.
     #[allow(clippy::type_complexity)]
     fn lay_out_part(
         &self,
@@ -786,6 +803,7 @@ impl Renderer {
         part: PartId,
         encoder: &mut Option<wgpu::CommandEncoder>,
     ) -> Option<(Option<[u32; PART_WORDS]>, Option<EmissivePart>)> {
+        let without = shadows.unslotted.remove(&part);
         if scene.is_volume(part) {
             let (row, emissive) = self.volume_row(part);
             return Some((Some(row), emissive));
@@ -807,10 +825,17 @@ impl Renderer {
                 }
             }
         };
-        match self.pooled_row(&mut shadows.textures, &mut shadows.glow, masked, place) {
-            Some(row) => row.slotted.then_some((Some(row.words), row.emissive)),
-            None => Some((None, None)),
+        let Some(row) = self.pooled_row(&mut shadows.textures, &mut shadows.glow, masked, place)
+        else {
+            return Some((None, None));
+        };
+        if let Some(wanted) = row.unslotted {
+            if without.as_ref() != Some(&wanted) {
+                return None;
+            }
+            shadows.unslotted.insert(part, wanted);
         }
+        Some((Some(row.words), row.emissive))
     }
 
     /// Whether a part's material is masked.
@@ -821,6 +846,7 @@ impl Renderer {
 
     /// Lay every pooled part out, without what no part has any more.
     fn lay_out_all(&self, shadows: &mut RayShadows, scene: &crate::ray_scene::RayScene) {
+        shadows.layouts += 1;
         let mut masked: Vec<&Masked> = scene.all_pooled().collect();
         // Masked parts take their texture slots first: without one they lose
         // their cut-out, and the others a colour they keep as a mean.
@@ -872,13 +898,13 @@ impl Renderer {
         let placed = placed.unwrap_or_default();
         let mut rows = HashMap::with_capacity(placed.len());
         let mut textures = Vec::new();
-        shadows.short_of_slots = false;
+        shadows.unslotted.clear();
         shadows.glow.parts.clear();
         for (masked, place) in placed {
             let Some(row) = self.pooled_row(&mut textures, &mut shadows.glow, masked, place) else {
                 continue;
             };
-            shadows.short_of_slots |= !row.slotted;
+            (shadows.unslotted).extend(row.unslotted.map(|wanted| (masked.part, wanted)));
             shadows.glow.parts.extend(row.emissive);
             rows.insert(masked.part, row.words);
         }
@@ -938,7 +964,7 @@ impl Renderer {
     ) -> Option<PooledRow> {
         let parts = &self.tables.parts;
         let part = parts.meta[entry.part as usize].as_ref()?;
-        let mut slotted = true;
+        let mut unslotted = None;
         let mut emissive = None;
         // As the raster passes read it: the wind's flutter, or occlusion.
         let features = parts.state[entry.part as usize].class.features;
@@ -966,7 +992,7 @@ impl Renderer {
                                 textures.len() as u32 - 1
                             }
                             None => {
-                                slotted = false;
+                                unslotted = Some((texture.clone(), self.masks(entry.part)));
                                 NO_TEXTURE
                             }
                         }
@@ -1061,7 +1087,7 @@ impl Renderer {
         }
         Some(PooledRow {
             words: row,
-            slotted,
+            unslotted,
             emissive,
         })
     }

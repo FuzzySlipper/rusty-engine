@@ -592,6 +592,9 @@ pub struct RaySceneReadout {
     /// runs' tables were made since the ray scene was.
     pub parts_listed: u32,
     pub run_tables: u64,
+    /// How often the rows, geometry and textures rays read were laid out
+    /// for all parts at once, not only for those listed again.
+    pub full_layouts: u64,
     /// CPU milliseconds the last BLAS builds and the last TLAS build took
     /// to encode and submit, and all builds together since it was made.
     pub blas_cpu_ms: f64,
@@ -976,6 +979,7 @@ impl RayScene {
                 .as_ref()
                 .map_or(self.parts.len(), |listed| listed.len()) as u32,
             run_tables: self.run_tables,
+            full_layouts: 0,
             blas_cpu_ms: self.blas_cpu_ms,
             tlas_cpu_ms: self.tlas_cpu_ms,
             build_cpu_ms_total: self.build_cpu_ms_total,
@@ -1124,7 +1128,10 @@ impl Renderer {
             return None;
         }
         Some(match (&self.ray_scene, refusal(&self.gpu)) {
-            (Some(scene), _) => scene.readout(),
+            (Some(scene), _) => RaySceneReadout {
+                full_layouts: self.ray_shadows.as_ref().map_or(0, |held| held.layouts),
+                ..scene.readout()
+            },
             (None, refused) => RaySceneReadout {
                 refused,
                 blases: 0,
@@ -1145,6 +1152,7 @@ impl Renderer {
                 tlas_builds: 0,
                 parts_listed: 0,
                 run_tables: 0,
+                full_layouts: 0,
                 blas_cpu_ms: 0.0,
                 tlas_cpu_ms: 0.0,
                 build_cpu_ms_total: 0.0,

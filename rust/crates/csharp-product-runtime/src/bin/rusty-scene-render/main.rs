@@ -854,6 +854,7 @@ fn run() -> Result<(), String> {
             "blasBuilds": ray_scene.blas_builds,
             "tlasBuilds": ray_scene.tlas_builds,
             "partsListed": ray_scene.parts_listed,
+            "fullLayouts": ray_scene.full_layouts,
             "runTables": ray_scene.run_tables,
             "blasCpuMs": ray_scene.blas_cpu_ms,
             "tlasCpuMs": ray_scene.tlas_cpu_ms,

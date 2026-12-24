@@ -962,3 +962,95 @@ fn only_what_changes_is_listed_again() {
         assert_ne!(differing_pixels(&pair[0], &pair[1]), 0, "change {at} shows");
     }
 }
+
+/// A texture more than there are slots: the part without one casts whole,
+/// and moving it lays out nothing but its own row. It gets the first slot
+/// that nothing uses any more.
+#[test]
+fn a_part_without_a_texture_slot_moves_alone_and_takes_a_slot_that_falls_free() {
+    // `ray_shadows::RAY_TEXTURES`.
+    const SLOTS: u64 = 256;
+    const FIRST: u64 = 1000;
+    // Draws the first one's texture too.
+    const TWIN: u64 = FIRST + SLOTS;
+    const LAST: u64 = FIRST + SLOTS + 1;
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return;
+    }
+    let mut harness = Harness::on(gpu.clone(), options(true));
+    scene(&mut harness, None);
+    let place = |node: u64, step: usize| match node {
+        // Over the ground in view, and the others behind the camera.
+        LAST => [1.5, 0.0, -6.0 + step as f32 * 0.05],
+        _ => [((node - FIRST) % 16) as f32 * 2.0 - 16.0, 0.0, 6.0],
+    };
+    let mut ops = vec![static_mesh(
+        "mesh/leaves",
+        leaves(1, 1.0, false),
+        "material/ground",
+    )];
+    for node in FIRST..=LAST {
+        let id = if node == TWIN { FIRST } else { node };
+        let (texture, material) = (format!("texture/{id}"), format!("material/{id}"));
+        if node != TWIN {
+            // Clear all over, so a card whose texture is read casts nothing.
+            let texture =
+                harness
+                    .resources
+                    .texture(&texture, 1, 1, &[255, 255, 255, 0], TextureWrap::Clamp);
+            ops.push(RenderDiff::DefineTexture { texture });
+        }
+        ops.push(RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                alpha_mode: MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 },
+                double_sided: true,
+                ..self::material(&material, [0.9, 0.9, 0.9, 1.0], Some(&texture))
+            },
+        });
+        let mut op = instance(
+            node,
+            None,
+            "mesh/leaves",
+            transform(place(node, 0), 0.0, [1.0; 3]),
+        );
+        if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut op {
+            instance.material_overrides = vec![MeshMaterialSlot { slot: 0, material }];
+        }
+        ops.push(op);
+    }
+    harness.apply(ops);
+    for _ in 0..6 {
+        frame(&mut harness);
+    }
+    let laid_out = ray_scene_readout(&harness.renderer).full_layouts;
+    let mut whole = 0;
+    for step in 1..6 {
+        harness.apply(vec![RenderDiff::Update {
+            handle: RenderHandle::new(LAST),
+            transform: Some(transform(place(LAST, step), 0.0, [1.0; 3])),
+            material: None,
+            visible: None,
+            metadata: None,
+        }]);
+        whole = shadowed(&frame(&mut harness))[1];
+        let readout = ray_scene_readout(&harness.renderer);
+        assert_eq!(readout.full_layouts, laid_out, "step {step}: {readout:?}");
+        assert!(whole > 200, "step {step}: it casts whole: {whole}");
+    }
+    let mut without = |node: u64| {
+        harness.apply(vec![RenderDiff::Destroy {
+            handle: RenderHandle::new(node),
+        }]);
+        let cast = shadowed(&frame(&mut harness))[1];
+        (ray_scene_readout(&harness.renderer).full_layouts, cast)
+    };
+    assert_eq!(
+        without(TWIN),
+        (laid_out, whole),
+        "its texture is still used"
+    );
+    let (again, cast) = without(FIRST);
+    assert_eq!(again, laid_out + 1, "a slot fell free");
+    assert!(cast < 20, "its texture is read now: {cast}");
+}
