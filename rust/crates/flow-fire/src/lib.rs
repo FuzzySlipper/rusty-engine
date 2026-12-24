@@ -1,0 +1,493 @@
+//! Fire over cells: flames that rise, lean and lick along what they meet, light
+//! that crosses gaps, and the skin of things that warms, dries, catches, burns
+//! down and goes out.
+//!
+//! [`Fire`] keeps chunks of cells only near where something happens. Which
+//! ground lies there it asks for ([`Fire::wants`]) and is given
+//! ([`Fire::ground`]). A cell's rules look at that cell alone: fire goes from
+//! one to another by flames and by light, never because a neighbour burns.
+//!
+//! Metres, seconds, joules, grams, kilograms of water, and kelvin over the
+//! outside. Warm air, smoke and what lies deep in walls are not kept here: the
+//! fire says what it gives them ([`Fire::take_given`]) and is told of the air
+//! as it runs.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+mod cells;
+mod matter;
+mod step;
+#[cfg(test)]
+mod tests;
+
+use cells::{beside, cell_of, chunk_of, Chunks, Spot};
+pub use cells::{Cell, CELLS, SIDE};
+pub use matter::{Air, Matter, Remains, AMBIENT};
+
+/// Seconds of one step.
+pub const STEP: f64 = 0.1;
+
+/// Kinds of a chunk's cells, x fastest, then y, then z. Nothing is 0.
+pub type Kinds = Box<[u8; CELLS]>;
+
+/// A chunk of ground as it is given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ground {
+    pub kinds: Kinds,
+    /// What lies on each cell, if anything does.
+    pub covers: Option<Kinds>,
+}
+
+impl Ground {
+    pub fn air() -> Self {
+        Self {
+            kinds: Box::new([0; CELLS]),
+            covers: None,
+        }
+    }
+}
+
+/// A flame that burns whatever is there, until it is taken away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Torch {
+    /// In cells.
+    pub at: [f32; 3],
+    pub watts: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum What {
+    Caught,
+    /// It went out with something left to burn.
+    Out,
+    /// Half of it is gone, and its kind is now `kind`.
+    Charred,
+    /// It burnt out, and its kind is now `kind`.
+    Burnt,
+    /// The cover on it burnt away.
+    Bared,
+}
+
+/// Something that happened to a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    pub cell: Cell,
+    pub what: What,
+    /// The cell's kind after it, or for [`What::Bared`] the cover's before.
+    pub kind: u8,
+}
+
+/// Heat and smoke for the air of cells, and heat for solid ones. A cell may be
+/// named more than once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Given {
+    /// Joules and grams.
+    pub airs: Vec<(Cell, [f32; 2])>,
+    pub solids: Vec<(Cell, f32)>,
+}
+
+/// Joules since the fire was made. What was released, lit torches included,
+/// is what went to the rest and what is still in flames.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Account {
+    pub released: f64,
+    pub to_air: f64,
+    pub to_solids: f64,
+    /// Into the skin of what can burn.
+    pub to_skins: f64,
+    /// Light and flames that left the ground known.
+    pub away: f64,
+    /// Grams.
+    pub smoke: f64,
+}
+
+/// A cell on fire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Burning {
+    pub cell: Cell,
+    pub watts: f32,
+    /// Of its skin.
+    pub warmth: f32,
+    /// What burns: the cover, if there is one.
+    pub kind: u8,
+}
+
+/// What moves or cools, there only near a fire.
+#[derive(Debug, Clone)]
+struct Hot {
+    /// Of the skin.
+    warm: [f32; CELLS],
+    /// How far a cell is in fire, up to 1.
+    fire: [f32; CELLS],
+    /// Joules the skin got this step.
+    gain: [f32; CELLS],
+    /// Kelvin a step that a front eating its way through adds: once in, it
+    /// goes on without what lit it.
+    creep: [f32; CELLS],
+    /// Joules of flame in the air, and how far they still reach: metres to
+    /// the power of one and a half, which goes as the watts in a flame's width.
+    flame: [f32; CELLS],
+    reach: [f32; CELLS],
+    /// Joules of it that came in this step.
+    came: [f32; CELLS],
+}
+
+/// A chunk's cells.
+#[derive(Debug, Clone)]
+struct Plot {
+    /// As last given, and as the fire has them.
+    given: Ground,
+    kinds: Kinds,
+    covers: Kinds,
+    /// Shares of the cell and of what covers it that are left.
+    left: Box<[f32; CELLS]>,
+    coat: Box<[f32; CELLS]>,
+    /// Kilograms of water a square metre.
+    wet: Box<[f32; CELLS]>,
+    hot: Option<Box<Hot>>,
+    /// Anything here is not as the ground was given.
+    touched: bool,
+    /// The water rain had left on open ground when this last looked.
+    damp: f32,
+    calm: u32,
+}
+
+impl Plot {
+    fn new(given: Ground) -> Self {
+        let covers = given.covers.clone().unwrap_or_else(|| Box::new([0; CELLS]));
+        Self {
+            kinds: given.kinds.clone(),
+            covers,
+            given,
+            left: Box::new([1.0; CELLS]),
+            coat: Box::new([1.0; CELLS]),
+            wet: Box::new([0.0; CELLS]),
+            hot: None,
+            touched: false,
+            damp: 0.0,
+            calm: 0,
+        }
+    }
+
+    fn hot(&mut self) -> &mut Hot {
+        self.hot.get_or_insert_with(|| {
+            Box::new(Hot {
+                warm: [0.0; CELLS],
+                fire: [0.0; CELLS],
+                gain: [0.0; CELLS],
+                creep: [0.0; CELLS],
+                flame: [0.0; CELLS],
+                reach: [0.0; CELLS],
+                came: [0.0; CELLS],
+            })
+        })
+    }
+
+    /// What of the cell would burn: its cover first.
+    fn burns(&self, index: usize) -> u8 {
+        match self.covers[index] {
+            0 => self.kinds[index],
+            cover => cover,
+        }
+    }
+
+    /// Puts another kind in a cell, new and dry.
+    fn renew(&mut self, index: usize, kind: u8, cover: u8) {
+        self.kinds[index] = kind;
+        self.covers[index] = cover;
+        self.left[index] = 1.0;
+        self.coat[index] = 1.0;
+        self.wet[index] = 0.0;
+        if let Some(hot) = &mut self.hot {
+            hot.fire[index] = 0.0;
+            hot.warm[index] = 0.0;
+            hot.creep[index] = 0.0;
+        }
+    }
+}
+
+/// All of one fire, however many places it burns in.
+#[derive(Debug, Clone)]
+pub struct Fire {
+    /// Metres along a cell's side.
+    edge: f32,
+    seed: u64,
+    matter: Vec<Option<Matter>>,
+    /// Metres a second.
+    wind: [f32; 3],
+    /// Kilograms of rain a square metre and second, and what lies on open
+    /// ground nothing has happened on.
+    rain: f32,
+    damp: f32,
+    torches: BTreeMap<u64, Torch>,
+    /// Joules of flame, water and covers for ground that is not known yet.
+    waits: Vec<(Cell, Put)>,
+    chunks: Chunks<Plot>,
+    wants: BTreeSet<Cell>,
+    given: Given,
+    changes: Vec<Change>,
+    account: Account,
+    owed: f64,
+    steps: u64,
+}
+
+/// Something put into a cell from outside.
+#[derive(Debug, Clone, Copy)]
+enum Put {
+    Flame(f32),
+    Water(f32),
+    Cover(u8, f32),
+}
+
+impl Fire {
+    /// `edge` is a cell's, in metres. The same seed and the same calls give
+    /// the same fire.
+    pub fn new(edge: f64, seed: u64) -> Self {
+        Self {
+            edge: edge as f32,
+            seed,
+            matter: vec![None; usize::from(u8::MAX) + 1],
+            wind: [0.0; 3],
+            rain: 0.0,
+            damp: 0.0,
+            torches: BTreeMap::new(),
+            waits: Vec::new(),
+            chunks: Chunks::default(),
+            wants: BTreeSet::new(),
+            given: Given::default(),
+            changes: Vec::new(),
+            account: Account::default(),
+            owed: 0.0,
+            steps: 0,
+        }
+    }
+
+    /// How a kind of cell or cover burns; none does not.
+    pub fn set_matter(&mut self, kind: u8, matter: Option<Matter>) {
+        self.matter[usize::from(kind)] = matter;
+    }
+
+    pub fn set_wind(&mut self, wind: [f32; 3]) {
+        self.wind = wind;
+    }
+
+    /// Kilograms a square metre and second, on ground open to the sky.
+    pub fn set_rain(&mut self, rain: f32) {
+        self.rain = rain.max(0.0);
+    }
+
+    pub fn set_torch(&mut self, id: u64, torch: Option<Torch>) {
+        match torch {
+            Some(torch) => self.torches.insert(id, torch),
+            None => self.torches.remove(&id),
+        };
+    }
+
+    /// Fills a box of cells with flames at once.
+    pub fn flare(&mut self, min: Cell, max: Cell, joules: f32) {
+        let cells = boxed(min, max);
+        let share = joules / cells.len().max(1) as f32;
+        self.put(cells, Put::Flame(share));
+    }
+
+    /// Wets the solid cells of a box and puts out the flames in it.
+    pub fn wet(&mut self, min: Cell, max: Cell, water: f32) {
+        self.put(boxed(min, max), Put::Water(water));
+    }
+
+    /// Lays a cover on solid cells of a box with air over them; more of the
+    /// same comes on top. `amount` is in cells' worth of the cover.
+    pub fn cover(&mut self, min: Cell, max: Cell, kind: u8, amount: f32) {
+        self.put(boxed(min, max), Put::Cover(kind, amount));
+    }
+
+    fn put(&mut self, cells: Vec<Cell>, put: Put) {
+        for cell in cells {
+            if self.chunks.spot(cell).is_none() {
+                self.wants.insert(chunk_of(cell));
+            }
+            self.waits.push((cell, put));
+        }
+    }
+
+    /// Chunks of ground it cannot go on without, by their place in chunks.
+    pub fn wants(&self) -> impl Iterator<Item = Cell> + '_ {
+        self.wants.iter().copied()
+    }
+
+    /// Whether it has a chunk of ground, so that an edit there matters.
+    pub fn knows(&self, chunk: Cell) -> bool {
+        self.chunks.slot(chunk).is_some()
+    }
+
+    pub fn known(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Gives a chunk of ground, for the first time or after an edit. Cells
+    /// that are not as they were last given are new; the others stay as the
+    /// fire has them, so that ground which has not heard of a burnt cell yet
+    /// does not bring it back.
+    pub fn ground(&mut self, chunk: Cell, ground: Ground) {
+        self.wants.remove(&chunk);
+        let Some(slot) = self.chunks.slot(chunk) else {
+            let mut plot = Plot::new(ground);
+            plot.damp = 0.0;
+            self.chunks.put(chunk, plot);
+            return;
+        };
+        let plot = self.chunks.get_mut(slot);
+        if plot.given == ground {
+            return;
+        }
+        let cover = |ground: &Ground, index| ground.covers.as_ref().map_or(0, |all| all[index]);
+        for index in 0..CELLS {
+            let was = (plot.given.kinds[index], cover(&plot.given, index));
+            let is = (ground.kinds[index], cover(&ground, index));
+            if was == is || is == (plot.kinds[index], plot.covers[index]) {
+                continue;
+            }
+            // Only the cell is another: what was laid on it by hand stays.
+            let laid = if was.1 == is.1 && is.0 != 0 {
+                plot.covers[index]
+            } else {
+                is.1
+            };
+            plot.renew(index, is.0, laid);
+        }
+        plot.given = ground;
+    }
+
+    /// Runs time, in whole steps, and says how many; what is less than one
+    /// waits for the next. `air` gives the air of a cell.
+    pub fn run(&mut self, seconds: f64, air: &impl Fn(Cell) -> Air) -> u32 {
+        self.owed += seconds;
+        let mut steps = 0;
+        while self.owed >= STEP - 1e-9 {
+            self.owed -= STEP;
+            self.weather();
+            if self.rests() {
+                continue;
+            }
+            self.step(air);
+            steps += 1;
+        }
+        steps
+    }
+
+    /// Whether nothing happens.
+    pub fn rests(&self) -> bool {
+        self.torches.is_empty()
+            && self.waits.is_empty()
+            && !(self.chunks.slots().iter()).any(|slot| self.chunks.get(*slot).hot.is_some())
+    }
+
+    /// What the air and the solids got since this was last asked.
+    pub fn take_given(&mut self) -> Given {
+        std::mem::take(&mut self.given)
+    }
+
+    /// What happened since this was last asked, in order.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    pub fn account(&self) -> Account {
+        self.account
+    }
+
+    /// Joules in flames now.
+    pub fn in_flames(&self) -> f64 {
+        let hot = self.chunks.slots().into_iter();
+        hot.filter_map(|slot| self.chunks.get(slot).hot.as_ref())
+            .flat_map(|hot| hot.flame.iter())
+            .map(|joules| f64::from(*joules))
+            .sum()
+    }
+
+    /// The kind of a cell and of what covers it, as the fire has them.
+    pub fn kind(&self, cell: Cell) -> Option<[u8; 2]> {
+        let spot = self.chunks.spot(cell)?;
+        let (plot, index) = (self.chunks.get(spot.slot), usize::from(spot.index));
+        Some([plot.kinds[index], plot.covers[index]])
+    }
+
+    /// Of the skin of a cell.
+    pub fn warmth(&self, cell: Cell) -> f32 {
+        self.hot_at(cell)
+            .map_or(0.0, |(hot, index)| hot.warm[index])
+    }
+
+    /// The share of what burns there that is left.
+    pub fn left(&self, cell: Cell) -> f32 {
+        self.chunks.spot(cell).map_or(1.0, |spot| {
+            let (plot, index) = (self.chunks.get(spot.slot), usize::from(spot.index));
+            if plot.covers[index] != 0 {
+                plot.coat[index]
+            } else {
+                plot.left[index]
+            }
+        })
+    }
+
+    /// Watts of flame that go through a cell of air.
+    pub fn flame(&self, cell: Cell) -> f32 {
+        self.hot_at(cell)
+            .map_or(0.0, |(hot, index)| hot.flame[index] / STEP as f32)
+    }
+
+    pub fn burning(&self, cell: Cell) -> bool {
+        self.hot_at(cell)
+            .is_some_and(|(hot, index)| hot.fire[index] > 0.0)
+    }
+
+    fn hot_at(&self, cell: Cell) -> Option<(&Hot, usize)> {
+        let spot = self.chunks.spot(cell)?;
+        let hot = self.chunks.get(spot.slot).hot.as_deref()?;
+        Some((hot, usize::from(spot.index)))
+    }
+
+    /// Every cell on fire, by chunk.
+    pub fn all_burning(&self) -> Vec<Burning> {
+        let mut burning = Vec::new();
+        for slot in self.chunks.slots() {
+            let plot = self.chunks.get(slot);
+            let Some(hot) = &plot.hot else { continue };
+            for index in (0..CELLS).filter(|index| hot.fire[*index] > 0.0) {
+                let kind = plot.burns(index);
+                let Some(matter) = self.matter[usize::from(kind)] else {
+                    continue;
+                };
+                burning.push(Burning {
+                    cell: cell_of(self.chunks.at(slot), index),
+                    watts: matter.power * hot.fire[index] * self.edge * self.edge,
+                    warmth: hot.warm[index],
+                    kind,
+                });
+            }
+        }
+        burning
+    }
+
+    /// Chunks something happens in, of those it knows.
+    pub fn awake(&self) -> usize {
+        let slots = self.chunks.slots().into_iter();
+        slots
+            .filter(|slot| self.chunks.get(*slot).hot.is_some())
+            .count()
+    }
+
+    fn solid(&self, spot: Spot) -> bool {
+        self.chunks.get(spot.slot).kinds[usize::from(spot.index)] != 0
+    }
+}
+
+fn boxed(min: Cell, max: Cell) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    for z in min[2]..max[2] {
+        for y in min[1]..max[1] {
+            cells.extend((min[0]..max[0]).map(|x| [x, y, z]));
+        }
+    }
+    cells
+}

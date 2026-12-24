@@ -1,0 +1,709 @@
+//! One step of a fire.
+
+use crate::{
+    beside,
+    cells::{chunk_of, Draws, Walk, DOWN, FACES, SIDES, UP},
+    matter::{BOILS, EVAPORATION},
+    Air, Cell, Change, Fire, Matter, Put, Remains, Spot, What, CELLS, STEP,
+};
+
+const SECONDS: f32 = STEP as f32;
+/// Metres a second that flames rise.
+const RISE: f32 = 2.0;
+/// The share of a rising flame that goes to each side as it flickers.
+const FLICKER: f32 = 0.03;
+/// Metres a flame reaches that carries a megawatt through a metre of width;
+/// others go by the two thirds power, as line fires and wall flames do.
+const REACH: f32 = 4.0;
+/// Watts a square metre that a surface inside a flame gets, and the watts
+/// through a square metre of flame that are enough for it.
+const LICKS: f32 = 45_000.0;
+const THICK: f32 = 80_000.0;
+/// The most of a flame one surface takes in a step.
+const TAKES: f32 = 0.2;
+/// Joules a square metre under which a flame is not worth following: it could
+/// not keep what it touches as warm as wood catches at.
+const FAINT: f32 = 1_500.0;
+/// The share of a fire's heat that leaves it as light.
+const SHINES: f32 = 0.3;
+/// Rays of light a step, for the whole fire, and for one cell of a small one.
+const RAYS: usize = 1500;
+const RAYS_EACH: usize = 6;
+/// The share of its light towards where it stands that a flame does send there.
+const LOOKS_BACK: f32 = 0.1;
+/// Metres light is followed.
+const SIGHT: f32 = 24.0;
+/// How much faster a front eats its way down the wind, for each metre a second.
+const LEANS: f32 = 2.0;
+/// What a cell starts burning with, and below what it is out.
+const SPARK: f32 = 0.1;
+const DEAD: f32 = 0.02;
+/// It goes out below this share of the warmth it catches at.
+const HOLDS_ON: f32 = 0.9;
+/// Seconds in which a flame dies down for want of air.
+const CHOKES: f32 = 2.0;
+/// How far the warmths that cells of one kind catch at lie apart.
+const UNLIKE: f32 = 0.16;
+/// What counts as warm and as wet (too wet for a front to eat into), and steps before a chunk where nothing is
+/// goes to sleep.
+const WARM: f32 = 1.0;
+const WET: f32 = 1e-4;
+const DOZE: u32 = 10;
+/// Kilograms a square metre and second that open ground dries by, and the most
+/// rain leaves on it.
+const DRIES: f32 = 1.5e-4;
+const PUDDLES: f32 = 1.5;
+
+/// The shares of a flame that go through each face, of what would if nothing
+/// were in the way: up along what the wind presses it to, and out along what
+/// is over it.
+fn shares(free: [f32; FACES], open: [bool; FACES]) -> [f32; FACES] {
+    let mut shares = free;
+    for side in SIDES {
+        if !open[side] {
+            shares[UP] += std::mem::take(&mut shares[side]);
+        }
+    }
+    let up = std::mem::take(&mut shares[UP]);
+    let sides = SIDES.into_iter().filter(|side| open[*side]).count() as f32;
+    let aside = match (open[UP], sides > 0.0) {
+        (true, true) => up * FLICKER * 4.0,
+        (true, false) => 0.0,
+        (false, true) => up,
+        (false, false) => return shares,
+    };
+    if open[UP] {
+        shares[UP] = up - aside;
+    }
+    for side in SIDES.into_iter().filter(|side| open[*side]) {
+        shares[side] += aside / sides;
+    }
+    shares
+}
+
+impl Fire {
+    /// Rain falls and dries where nothing else happens.
+    pub(crate) fn weather(&mut self) {
+        let change = if self.rain > 0.0 { self.rain } else { -DRIES };
+        self.damp = (self.damp + change * SECONDS).clamp(0.0, PUDDLES);
+    }
+
+    pub(crate) fn step(&mut self, air: &impl Fn(Cell) -> Air) {
+        self.settle_puts();
+        self.move_flames();
+        self.light_torches();
+        self.lick();
+        self.burn(air);
+        self.skins(air);
+        self.sleep();
+        self.steps += 1;
+    }
+
+    /// Makes a chunk ready for something to happen in it, with the rain it
+    /// missed.
+    fn wake(&mut self, slot: u32) {
+        let damp = self.damp;
+        let plot = self.chunks.get(slot);
+        if plot.hot.is_some() {
+            return;
+        }
+        let more = damp - plot.damp;
+        if more != 0.0 {
+            self.rain_on(slot, more);
+        }
+        self.chunks.get_mut(slot).hot();
+    }
+
+    /// Wets, or dries, what is open to the sky in a chunk.
+    fn rain_on(&mut self, slot: u32, water: f32) {
+        let side = crate::SIDE;
+        let above = self.chunks.slot(beside(self.chunks.at(slot), UP));
+        let roofed: Vec<bool> = (0..side * side)
+            .map(|column| {
+                above.is_some_and(|above| {
+                    let kinds = &self.chunks.get(above).kinds;
+                    (0..side)
+                        .any(|y| kinds[column % side + side * (y + side * (column / side))] != 0)
+                })
+            })
+            .collect();
+        let plot = self.chunks.get_mut(slot);
+        for (column, roofed) in roofed.into_iter().enumerate() {
+            if roofed {
+                continue;
+            }
+            let index = |y| column % side + side * (y + side * (column / side));
+            let Some(top) = (0..side).rev().map(index).find(|at| plot.kinds[*at] != 0) else {
+                continue;
+            };
+            let burns = plot.burns(top);
+            if let Some(matter) = &self.matter[usize::from(burns)] {
+                plot.wet[top] = (plot.wet[top] + water).clamp(0.0, matter.holds);
+            }
+        }
+    }
+
+    fn settle_puts(&mut self) {
+        for (cell, put) in std::mem::take(&mut self.waits) {
+            let Some(spot) = self.chunks.spot(cell) else {
+                self.wants.insert(chunk_of(cell));
+                self.waits.push((cell, put));
+                continue;
+            };
+            let index = usize::from(spot.index);
+            let solid = self.solid(spot);
+            match put {
+                Put::Flame(joules) => {
+                    self.account.released += f64::from(joules);
+                    self.kindle(spot, joules);
+                }
+                Put::Water(_) if !solid => {
+                    let hot = self.chunks.get_mut(spot.slot).hot.as_mut();
+                    let joules = hot.map_or(0.0, |hot| std::mem::take(&mut hot.flame[index]));
+                    self.warm_air(cell, joules);
+                }
+                Put::Water(water) => {
+                    let burns = self.chunks.get(spot.slot).burns(index);
+                    if let Some(matter) = self.matter[usize::from(burns)] {
+                        self.wake(spot.slot);
+                        let plot = self.chunks.get_mut(spot.slot);
+                        plot.wet[index] = (plot.wet[index] + water).clamp(0.0, matter.holds);
+                    }
+                }
+                Put::Cover(kind, amount) => {
+                    let bare = (self.chunks.beside(spot, UP)).is_none_or(|over| !self.solid(over));
+                    if solid && bare {
+                        let plot = self.chunks.get_mut(spot.slot);
+                        let has = plot.covers[index] == kind;
+                        plot.coat[index] = amount + if has { plot.coat[index] } else { 0.0 };
+                        plot.covers[index] = kind;
+                        plot.touched = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds new flame to a cell of air: what passes there already is so much
+    /// longer for it.
+    fn feed(&mut self, at: Spot, joules: f32) {
+        self.wake(at.slot);
+        let megawatts = joules / SECONDS / self.edge / 1e6;
+        let hot = self.chunks.get_mut(at.slot).hot();
+        let index = usize::from(at.index);
+        let passes = if hot.came[index] > 0.0 {
+            hot.reach[index]
+        } else {
+            0.0
+        };
+        hot.flame[index] += joules;
+        hot.reach[index] = passes + REACH.powf(1.5) * megawatts;
+        hot.came[index] += joules;
+    }
+
+    /// Puts flame into a cell of air, or into the air by a solid one.
+    fn kindle(&mut self, spot: Spot, joules: f32) {
+        let open = |spot: &Spot| !self.solid(*spot);
+        let at = Some(spot).filter(open).or_else(|| {
+            [UP, 0, 1, 4, 5, DOWN]
+                .into_iter()
+                .filter_map(|face| self.chunks.beside(spot, face))
+                .find(open)
+        });
+        let Some(at) = at else {
+            self.account.away += f64::from(joules);
+            return;
+        };
+        // What it is held to is in it, standing off or not.
+        let area = self.edge * self.edge;
+        let below = self
+            .chunks
+            .beside(at, DOWN)
+            .filter(|below| self.solid(*below));
+        let touches = (joules / (SECONDS * area * THICK)).min(1.0) * LICKS * area * SECONDS;
+        let below = below.map(|below| (below, touches.min(joules * TAKES)));
+        self.feed(at, joules - below.map_or(0.0, |(_, takes)| takes));
+        if let Some((below, takes)) = below {
+            self.strike(below, takes);
+        }
+    }
+
+    fn warm_air(&mut self, cell: Cell, joules: f32) {
+        if joules != 0.0 {
+            self.account.to_air += f64::from(joules);
+            self.given.airs.push((cell, [joules, 0.0]));
+        }
+    }
+
+    fn light_torches(&mut self) {
+        let torches: Vec<_> = self.torches.values().copied().collect();
+        for torch in torches {
+            let cell = torch.at.map(|along| along.floor() as i32);
+            match self.chunks.spot(cell) {
+                Some(spot) => {
+                    let joules = torch.watts * SECONDS;
+                    self.account.released += f64::from(joules);
+                    self.kindle(spot, joules);
+                }
+                None => {
+                    self.wants.insert(chunk_of(cell));
+                }
+            }
+        }
+    }
+
+    /// Every cell of air with flame in it, and the joules.
+    fn flames(&self) -> Vec<(Spot, f32)> {
+        let mut flames = Vec::new();
+        for slot in self.chunks.slots() {
+            let Some(hot) = &self.chunks.get(slot).hot else {
+                continue;
+            };
+            for index in (0..CELLS).filter(|index| hot.flame[*index] > 0.0) {
+                let spot = Spot {
+                    slot,
+                    index: index as u16,
+                };
+                flames.push((spot, hot.flame[index]));
+            }
+        }
+        flames
+    }
+
+    /// Flames go up and with the wind, along what is over them, and burn out
+    /// by the way they went.
+    fn move_flames(&mut self) {
+        let edge = self.edge;
+        let gone = |speed: f32| speed * SECONDS / edge;
+        // The shares by face, before anything is in the way.
+        let mut free = [0.0; FACES];
+        free[UP] = gone(RISE);
+        for axis in [0, 2] {
+            let along = self.wind[axis];
+            free[2 * axis + usize::from(along > 0.0)] = gone(along.abs());
+        }
+        let all: f32 = free.iter().sum();
+        free = free.map(|share| share / all.max(1.0));
+
+        // Wind draws a flame out, though by less than it goes faster.
+        let drawn = (RISE / (RISE + self.wind[0].hypot(self.wind[2]))).sqrt();
+        let flames: Vec<(Spot, f32, f32)> = (self.flames().into_iter())
+            .map(|(spot, joules)| {
+                let hot = self.chunks.get_mut(spot.slot).hot();
+                let index = usize::from(spot.index);
+                hot.flame[index] = 0.0;
+                (spot, joules, std::mem::take(&mut hot.reach[index]))
+            })
+            .collect();
+        for slot in self.chunks.slots() {
+            if let Some(hot) = &mut self.chunks.get_mut(slot).hot {
+                hot.came = [0.0; CELLS];
+            }
+        }
+        // What stays where it was, and how far it reaches.
+        let mut stay = Vec::with_capacity(flames.len());
+        let mut into = Vec::with_capacity(flames.len());
+        for (spot, joules, reach) in flames {
+            let cell = self.chunks.cell(spot);
+            let beyond = [0, 1, 2, 3, 4, 5].map(|face| self.chunks.beside(spot, face));
+            let open = beyond.map(|spot| spot.is_none_or(|spot| !self.solid(spot)));
+            let shares = shares(free, open);
+            let goes: f32 = shares.iter().sum();
+            let way = goes.max(0.3) * edge * drawn;
+            let left = (1.0 - way / (reach * reach).cbrt()).max(0.0);
+            let left = left * left.sqrt();
+            let mut stays = joules * left;
+            if stays < FAINT * edge * edge {
+                stays = 0.0;
+            }
+            self.warm_air(cell, joules - stays);
+            if stays == 0.0 {
+                continue;
+            }
+            for face in 0..FACES {
+                let part = stays * shares[face];
+                if part <= 0.0 {
+                    continue;
+                }
+                if let Some(to) = beyond[face] {
+                    self.wake(to.slot);
+                    let hot = self.chunks.get_mut(to.slot).hot();
+                    let index = usize::from(to.index);
+                    hot.flame[index] += part;
+                    hot.came[index] += part;
+                    hot.reach[index] += part * reach * left;
+                    into.push(to);
+                } else {
+                    self.wants.insert(chunk_of(beside(cell, face)));
+                    self.account.away += f64::from(part);
+                }
+            }
+            stay.push((spot, stays * (1.0 - goes), reach * left));
+        }
+        // Flames that meet are as long as they were on average: most are parts
+        // of one that went two ways.
+        into.sort_unstable();
+        into.dedup();
+        for spot in into {
+            let hot = self.chunks.get_mut(spot.slot).hot();
+            let index = usize::from(spot.index);
+            hot.reach[index] /= hot.came[index];
+        }
+        for (spot, joules, reach) in stay {
+            let hot = self.chunks.get_mut(spot.slot).hot();
+            let index = usize::from(spot.index);
+            hot.flame[index] += joules;
+            if hot.came[index] == 0.0 {
+                hot.reach[index] = reach;
+            }
+        }
+    }
+
+    /// Flames warm what they touch.
+    fn lick(&mut self) {
+        let area = self.edge * self.edge;
+        // A flame stands off the ground it rises from until wind lays it down.
+        let blows = self.wind[0].hypot(self.wind[2]);
+        let lies = (blows / (blows + RISE)).powi(2);
+        for (spot, joules) in self.flames() {
+            let touches = (joules / (SECONDS * area * THICK)).min(1.0);
+            let most = (LICKS * touches * area * SECONDS).min(joules * TAKES);
+            let mut left = joules;
+            for face in 0..FACES {
+                let Some(solid) = self.chunks.beside(spot, face).filter(|to| self.solid(*to))
+                else {
+                    continue;
+                };
+                let each = if face == DOWN { most * lies } else { most };
+                self.strike(solid, each);
+                left -= each;
+            }
+            self.chunks.get_mut(spot.slot).hot().flame[usize::from(spot.index)] = left.max(0.0);
+        }
+    }
+
+    /// Gives heat to a solid cell: to its skin if it can burn.
+    fn strike(&mut self, spot: Spot, joules: f32) {
+        let index = usize::from(spot.index);
+        let burns = self.chunks.get(spot.slot).burns(index);
+        if self.matter[usize::from(burns)].is_some() {
+            self.account.to_skins += f64::from(joules);
+            self.wake(spot.slot);
+            self.chunks.get_mut(spot.slot).hot().gain[index] += joules;
+        } else {
+            self.account.to_solids += f64::from(joules);
+            let cell = self.chunks.cell(spot);
+            self.given.solids.push((cell, joules));
+        }
+    }
+
+    /// Cells on fire use themselves up, and give flames, light and smoke.
+    fn burn(&mut self, air: &impl Fn(Cell) -> Air) {
+        let area = self.edge * self.edge;
+        let mut lit = Vec::new();
+        for slot in self.chunks.slots() {
+            let plot = self.chunks.get(slot);
+            let Some(hot) = &plot.hot else { continue };
+            for index in (0..CELLS).filter(|index| hot.fire[*index] > 0.0) {
+                if let Some(matter) = self.matter[usize::from(plot.burns(index))] {
+                    let spot = Spot {
+                        slot,
+                        index: index as u16,
+                    };
+                    lit.push((spot, matter));
+                }
+            }
+        }
+        let rays = (RAYS as f32 / lit.len().max(1) as f32).min(RAYS_EACH as f32);
+        for (spot, matter) in lit {
+            let index = usize::from(spot.index);
+            let cell = self.chunks.cell(spot);
+            let faces: Vec<(usize, Option<Spot>)> = [UP, 0, 1, 4, 5, DOWN]
+                .into_iter()
+                .map(|face| (face, self.chunks.beside(spot, face)))
+                .filter(|(_, to)| to.is_none_or(|to| !self.solid(to)))
+                .collect();
+            // Air is told of by the cell over it, or the first beside it.
+            let fresh = faces
+                .first()
+                .map_or(0.0, |(face, _)| air(beside(cell, *face)).fresh);
+            let hot = self.chunks.get_mut(spot.slot).hot();
+            let fire = &mut hot.fire[index];
+            let to = fresh.clamp(0.0, 1.0);
+            let takes = if to < *fire {
+                matter.grows.min(CHOKES)
+            } else {
+                matter.grows
+            };
+            *fire += (to - *fire) * (SECONDS / takes).min(1.0);
+            let fire = *fire;
+            if fire < DEAD {
+                hot.fire[index] = 0.0;
+                self.happens(cell, What::Out, self.chunks.get(spot.slot).kinds[index]);
+                continue;
+            }
+            let joules = matter.power * area * fire * SECONDS;
+            self.account.released += f64::from(joules);
+            let over = beside(cell, faces[0].0);
+            let grams = joules * matter.smoke;
+            self.account.smoke += f64::from(grams);
+            self.given.airs.push((over, [0.0, grams]));
+
+            // Flames leave by the top if they can, or by every open side.
+            let ways = if faces[0].0 == UP {
+                &faces[..1]
+            } else {
+                &faces[..]
+            };
+            for (face, to) in ways {
+                let part = joules * (1.0 - SHINES) / ways.len() as f32;
+                match to {
+                    Some(to) => self.feed(*to, part),
+                    None => {
+                        self.wants.insert(chunk_of(beside(cell, *face)));
+                        self.account.away += f64::from(part);
+                    }
+                }
+            }
+            self.shine(cell, &faces, joules * SHINES, rays);
+            self.creep(spot, matter.creeps * SECONDS / self.edge);
+            self.use_up(spot, matter, fire * SECONDS / matter.seconds);
+        }
+    }
+
+    /// Sends a cell's light out, by as many rays as the fire can afford: a
+    /// share of a ray is one that goes now and then, with more in it.
+    fn shine(&mut self, cell: Cell, faces: &[(usize, Option<Spot>)], joules: f32, rays: f32) {
+        let mut draws = Draws::of(self.seed, self.steps, cell);
+        let count = if rays >= 1.0 {
+            rays.floor()
+        } else if draws.draw() < rays {
+            1.0
+        } else {
+            0.0
+        };
+        let each = joules / rays.max(1.0).floor() / rays.min(1.0);
+        for _ in 0..count as usize {
+            let face = faces[(draws.draw() * faces.len() as f32) as usize % faces.len()].0;
+            let from = beside(cell, face).map(|along| along as f32 + draws.draw());
+            let mut way = draws.direction();
+            // A flame shows little of itself to what it stands on: that is
+            // what feeds it, and is counted there.
+            let (axis, out) = (face / 2, if face % 2 == 1 { 1.0 } else { -1.0 });
+            if way[axis] * out < 0.0 && draws.draw() > LOOKS_BACK {
+                way[axis] = -way[axis];
+            }
+            let walk = Walk::new(from, way, SIGHT / self.edge);
+            let hit = (self.chunks).meet(walk, beside(cell, face), |plot, at| plot.kinds[at] != 0);
+            match hit {
+                Some(spot) => self.strike(spot, each),
+                None => self.account.away += f64::from(each),
+            }
+        }
+    }
+
+    /// Eats into the cells beside one on fire, and those a step up or down
+    /// from them: `share` of the way through them.
+    fn creep(&mut self, spot: Spot, share: f32) {
+        if share <= 0.0 {
+            return;
+        }
+        for side in SIDES {
+            let Some(next) = self.chunks.beside(spot, side) else {
+                continue;
+            };
+            let over = self.chunks.beside(next, UP);
+            let to = if over.is_some_and(|over| self.solid(over)) {
+                over
+            } else if self.solid(next) {
+                Some(next)
+            } else {
+                self.chunks.beside(next, DOWN)
+            };
+            let Some(to) = to.filter(|to| self.solid(*to)) else {
+                continue;
+            };
+            let index = usize::from(to.index);
+            let burns = self.chunks.get(to.slot).burns(index);
+            let along = self.wind[side / 2] * if side % 2 == 1 { 1.0 } else { -1.0 };
+            let share = share * (1.0 + LEANS * along.max(0.0));
+            if let Some(matter) = self.matter[usize::from(burns)] {
+                self.wake(to.slot);
+                let hot = self.chunks.get_mut(to.slot).hot();
+                hot.creep[index] = hot.creep[index].max(matter.ignites * share);
+            }
+        }
+    }
+
+    fn use_up(&mut self, spot: Spot, matter: Matter, share: f32) {
+        let index = usize::from(spot.index);
+        let cell = self.chunks.cell(spot);
+        let plot = self.chunks.get_mut(spot.slot);
+        plot.touched = true;
+        let cover = plot.covers[index];
+        if cover != 0 {
+            plot.coat[index] -= share;
+            if plot.coat[index] <= 0.0 {
+                plot.coat[index] = 1.0;
+                plot.covers[index] = 0;
+                plot.hot().fire[index] = 0.0;
+                self.happens(cell, What::Bared, cover);
+            }
+            return;
+        }
+        let was = plot.left[index];
+        plot.left[index] = was - share;
+        let left = plot.left[index];
+        if let (Some(char), true) = (matter.chars, was > 0.5 && left <= 0.5) {
+            plot.kinds[index] = char;
+            self.happens(cell, What::Charred, char);
+        }
+        if left <= 0.0 {
+            let plot = self.chunks.get_mut(spot.slot);
+            plot.left[index] = 0.0;
+            plot.hot().fire[index] = 0.0;
+            let kind = match matter.remains {
+                Remains::Air => 0,
+                Remains::Same => plot.kinds[index],
+                Remains::Kind(kind) => {
+                    plot.left[index] = 1.0;
+                    kind
+                }
+            };
+            plot.kinds[index] = kind;
+            self.happens(cell, What::Burnt, kind);
+        }
+    }
+
+    fn happens(&mut self, cell: Cell, what: What, kind: u8) {
+        self.changes.push(Change { cell, what, kind });
+    }
+
+    /// Skins warm by what struck them and the air by them, dry, catch and
+    /// cool.
+    fn skins(&mut self, air: &impl Fn(Cell) -> Air) {
+        let area = self.edge * self.edge;
+        for slot in self.chunks.slots() {
+            if self.chunks.get(slot).hot.is_none() {
+                continue;
+            }
+            if self.rain > 0.0 {
+                self.rain_on(slot, self.rain * SECONDS);
+            }
+            for index in 0..CELLS {
+                let spot = Spot {
+                    slot,
+                    index: index as u16,
+                };
+                let plot = self.chunks.get(slot);
+                if plot.kinds[index] == 0 {
+                    continue;
+                }
+                let hot = plot.hot.as_ref().expect("woken");
+                let (warm, gain) = (hot.warm[index], hot.gain[index]);
+                let (creep, burning) = (hot.creep[index], hot.fire[index] > 0.0);
+                let burns = plot.burns(index);
+                let Some(matter) = self.matter[usize::from(burns)] else {
+                    if warm != 0.0 {
+                        self.chunks.get_mut(slot).hot().warm[index] = 0.0;
+                    }
+                    continue;
+                };
+                // What nothing struck may still stand in hot air.
+                let over = [UP, 0, 1, 4, 5, DOWN].into_iter().find(|face| {
+                    (self.chunks.beside(spot, *face)).is_none_or(|to| !self.solid(to))
+                });
+                let by = over.map_or(Air::OUTSIDE, |face| {
+                    air(beside(self.chunks.cell(spot), face))
+                });
+                if gain == 0.0 && creep == 0.0 && warm < WARM && !burning && by.warmth < 20.0 {
+                    if warm != 0.0 {
+                        self.chunks.get_mut(slot).hot().warm[index] = 0.0;
+                    }
+                    continue;
+                }
+                let feeds = if burning {
+                    matter.feeds() * by.fresh
+                } else {
+                    0.0
+                };
+                let [watts, slope] = by.warms(warm, matter.sheds);
+                let joules = (watts + feeds) * SECONDS + gain / area;
+                // Where a front eats its way in, the cell's warmth says how
+                // far it has come, and that does not cool away.
+                let cools = joules / (matter.skin + slope * SECONDS);
+                let mut warm = warm
+                    + if creep > 0.0 {
+                        cools.max(0.0) + creep
+                    } else {
+                        cools
+                    };
+                let wet = plot.wet[index];
+                let mut dries = 0.0;
+                if warm > BOILS && wet > 0.0 {
+                    dries = ((warm - BOILS) * matter.skin / EVAPORATION).min(wet);
+                    warm -= dries * EVAPORATION / matter.skin;
+                }
+                let spent = plot.left[index] <= 0.0 && plot.covers[index] == 0;
+                let cell = self.chunks.cell(spot);
+                let unlike = Draws::of(self.seed, 0, cell).draw() - 0.5;
+                let ignites = matter.ignites * (1.0 + UNLIKE * unlike);
+                let kind = plot.kinds[index];
+                let plot = self.chunks.get_mut(slot);
+                plot.wet[index] = wet - dries;
+                let hot = plot.hot();
+                hot.gain[index] = 0.0;
+                if burning || wet > WET || by.fresh < 0.2 {
+                    hot.creep[index] = 0.0;
+                }
+                hot.warm[index] = warm.max(-crate::AMBIENT);
+                if burning && warm < ignites * HOLDS_ON {
+                    hot.fire[index] = 0.0;
+                    self.happens(cell, What::Out, kind);
+                } else if !burning && warm >= ignites && !spent && over.is_some() && by.fresh > 0.2
+                {
+                    hot.fire[index] = SPARK;
+                    self.happens(cell, What::Caught, kind);
+                }
+            }
+        }
+    }
+
+    /// Chunks where nothing has happened for a while stop being stepped, and
+    /// those that are as the ground was given are forgotten.
+    fn sleep(&mut self) {
+        let damp = self.damp;
+        for slot in self.chunks.slots() {
+            let plot = self.chunks.get_mut(slot);
+            let Some(hot) = &plot.hot else { continue };
+            let busy = |all: &[f32; CELLS], least: f32| all.iter().any(|some| *some > least);
+            if busy(&hot.flame, 0.0) || busy(&hot.fire, 0.0) || busy(&hot.warm, WARM) {
+                plot.calm = 0;
+                self.ask_around(slot);
+                continue;
+            }
+            plot.calm += 1;
+            if plot.calm < DOZE {
+                continue;
+            }
+            plot.hot = None;
+            plot.damp = damp;
+            let wetted = |wet: &f32| (*wet - damp).abs() > WET && *wet > WET;
+            if !plot.touched && !plot.wet.iter().any(wetted) {
+                self.chunks.take(slot);
+            }
+        }
+    }
+
+    /// Ground next to where something happens is wanted before a flame gets
+    /// there.
+    fn ask_around(&mut self, slot: u32) {
+        let at = self.chunks.at(slot);
+        for face in 0..FACES {
+            let beside = beside(at, face);
+            if self.chunks.slot(beside).is_none() {
+                self.wants.insert(beside);
+            }
+        }
+    }
+}
