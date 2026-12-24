@@ -61,6 +61,7 @@ mod voxel_content;
 mod voxel_place;
 mod voxel_scene_presentation;
 mod water_field;
+mod weather;
 mod world_origin;
 
 pub use animation::*;
@@ -115,4 +116,5 @@ pub use voxel_content::*;
 pub use voxel_place::*;
 pub use voxel_scene_presentation::*;
 pub use water_field::*;
+pub use weather::*;
 pub use world_origin::*;

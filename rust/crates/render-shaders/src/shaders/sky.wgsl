@@ -11,6 +11,7 @@
 #import rusty::types::{Moon, MOON_SLOTS, PI}
 #import rusty::depth::{DEPTH_FAR, depth_empty}
 #import rusty::view::{frame, world_equivalent}
+#import rusty::land_weather::has_weather_map
 #import rusty::clouds::{cloud_cover, cloud_coverage, cloud_detail, cloud_hash, cloud_kind_detail, cloud_moonlight, cloud_sunlight, CLOUD_OCTAVES}
 #import rusty::cloudscape::{
     scape, CLEAR_OF, ERODED, STORM_BILLOWS, block_here, block_run, cloud_here, eroded, extinction, filled, height_along, layer_cloud, light_depths, NO_CLOUD, map_place,
@@ -93,7 +94,11 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // An overcast sky reads grey: behind a heavy cloud layer the panorama
     // loses its colour and some of its brightness, as much as the coverage.
     let grey = vec3<f32>(dot(color, vec3<f32>(0.299, 0.587, 0.114)));
-    let overcast = sky.clouds.x * sky.clouds.x;
+    var coverage = sky.clouds.x;
+    if has_weather_map() && sky.clouds.z != 0.0 {
+        coverage = cloud_coverage(world_equivalent(frame.camera.xyz).xz).x;
+    }
+    let overcast = coverage * coverage;
     return vec4<f32>(mix(color, grey * OVERCAST_SKY, overcast * OVERCAST_SHARE), 1.0);
 }
 
@@ -358,6 +363,8 @@ struct Found {
     storm: f32,
     // Rain falling here, 0 to 1.
     rain: f32,
+    // The height it falls from.
+    from_height: f32,
     // How far on the next cloud can be at the nearest, metres (0: here).
     clear: f32,
 };
@@ -382,6 +389,9 @@ fn cloud_found(p: vec3<f32>, direction: vec3<f32>, stride: f32) -> Found {
     let here = cloud_here(place);
     let more = more_here(place);
     found.dark = more.x;
+    // It rains from this place's cloud, which may hang higher than the lowest.
+    found.from_height = max(scape.slab.x, here.z);
+    let falls = more.z > 0.004 && p.y < found.from_height;
     let texel = scape.weather[place.level].z / scape.weather[place.level].w;
     let level_run = texel * 0.9 / max(length(direction.xz), 0.05);
     if p.y < scape.slab.x {
@@ -395,6 +405,12 @@ fn cloud_found(p: vec3<f32>, direction: vec3<f32>, stride: f32) -> Found {
             found.clear = max(up, stride);
         }
         return found;
+    }
+    if falls {
+        found.rain = more.z;
+        if more.w <= 0.0 {
+            return found;
+        }
     }
     let above = here.x <= 0.004 || p.y > here.w;
     if more.w <= 0.0 && above {
@@ -414,7 +430,7 @@ fn cloud_found(p: vec3<f32>, direction: vec3<f32>, stride: f32) -> Found {
             rim = storm.xy;
             billowy = storm.z;
             found.storm = storm.w;
-        } else if above && storm.x <= CLEAR_OF {
+        } else if above && !falls && storm.x <= CLEAR_OF {
             found.clear = max(min(level_run, storm.y), stride);
             return found;
         }
@@ -451,6 +467,9 @@ fn shown(color: vec3<f32>) -> vec3<f32> {
     return min(color, vec3<f32>(knee)) + (1.0 - knee) * (1.0 - exp(-over / (1.0 - knee)));
 }
 
+// Farther than any world: the clouds before the sky alone.
+const BACKGROUND: f32 = 1e9;
+
 // The clouds and rain along `direction`, as far as `most` metres.
 fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -> CloudSample {
     var sample: CloudSample;
@@ -480,6 +499,7 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
     var through = 1.0;
     var color = vec3<f32>(0.0);
     var opacity = 0.0;
+    var veiled = 0.0;
     var weighted = 0.0;
     var weight = 0.0;
     let steps = i32(scape.counts.z);
@@ -563,7 +583,7 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
             } else {
                 // Rain, streaked as it falls, silver toward the light: smooth
                 // enough for longer steps, up to the clouds' base.
-                let base = select(3.0, (scape.slab.x - p.y) / (rise * stride), rise > 0.0);
+                let base = select(3.0, (found.from_height - p.y) / (rise * stride), rise > 0.0);
                 taken_steps = clamp(floor(base), 1.0, 3.0);
                 let slant = p.xz - scape.wind.xy * (p.y - scape.slab.x) * 0.22;
                 let streak = textureSampleLevel(shape_noise, repeating, vec3<f32>(slant.x / 5200.0, (p.y - scape.slab.x) / 40000.0, slant.y / 5200.0), 0.0).y;
@@ -577,6 +597,7 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
             let taken = through * (1.0 - passes);
             color += taken * clear * lit;
             opacity += taken * clear;
+            veiled += taken * (1.0 - clear);
             weighted += taken * t;
             weight += taken;
             through *= passes;
@@ -591,16 +612,24 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
     if opacity > 0.0 {
         color = shown(color / opacity) * opacity;
     }
+    var haze = vec3<f32>(0.0);
+    if most < BACKGROUND && veiled > 0.0 {
+        // The haze that hides a far cloud is the sky behind it. The land
+        // behind one is not to be seen through it.
+        haze = sky_toward(direction, 0.02) * veiled;
+        opacity += veiled;
+    }
     let wisps = high_wisps(eye, direction, sun_turn, moon_turn, zenith, most);
     // Over the lower clouds, or behind them.
     if eye.y > scape.wind.w {
         color = wisps.color.rgb + color * (1.0 - wisps.color.a);
+        haze *= 1.0 - wisps.color.a;
         opacity = wisps.color.a + opacity * (1.0 - wisps.color.a);
     } else {
         color += wisps.color.rgb * through;
         opacity += wisps.color.a * through;
     }
-    sample.color = vec4<f32>(sky.cloud_color.rgb * color, opacity);
+    sample.color = vec4<f32>(sky.cloud_color.rgb * color + haze, opacity);
     sample.distance = select(distance, wisps.distance, weight <= 1e-3 && wisps.color.a > 0.0);
     return sample;
 }
@@ -695,7 +724,7 @@ struct MarchOut {
 
 @fragment
 fn fs_clouds_march(in: SkyOut) -> MarchOut {
-    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, 1e9);
+    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, BACKGROUND);
     return MarchOut(sample.color, vec4<f32>(sample.distance * 0.001, 0.0, 0.0, 0.0));
 }
 

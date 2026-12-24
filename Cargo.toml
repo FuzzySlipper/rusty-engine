@@ -68,6 +68,7 @@ members = [
     "rust/crates/svc-spatial",
     "rust/crates/svc-volume",
     "rust/crates/svc-water",
+    "rust/crates/svc-weather",
 ]
 
 [workspace.package]
@@ -132,6 +133,7 @@ svc-ocean = { path = "rust/crates/svc-ocean" }
 svc-spatial = { path = "rust/crates/svc-spatial" }
 svc-volume = { path = "rust/crates/svc-volume" }
 svc-water = { path = "rust/crates/svc-water" }
+svc-weather = { path = "rust/crates/svc-weather" }
 svc-http = { path = "rust/crates/svc-http" }
 svc-host = { path = "rust/crates/svc-host" }
 svc-session = { path = "rust/crates/svc-session" }

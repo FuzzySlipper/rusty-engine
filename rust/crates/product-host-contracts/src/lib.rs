@@ -36,8 +36,8 @@ pub use engine_debug::{
     ProductHostStreamStatistics, ProductHostTerrainPageStatistics,
     ProductHostTerrainShadowStatistics, ProductHostTimeAnswer, ProductHostTimeMode,
     ProductHostTimedStep, ProductHostUiRepaints, ProductHostUpscaleStatistics,
-    ProductHostVoxelVolumeStatistics, ProductHostWetnessStatistics, ProductHostWindowMedians,
-    ProductHostWindowStatistics,
+    ProductHostVoxelVolumeStatistics, ProductHostWeatherMapStatistics,
+    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
 };
 pub use error::{ProductHostError, ProductHostRuntimeError};
 pub use log::{

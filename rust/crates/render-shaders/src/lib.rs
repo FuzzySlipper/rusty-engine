@@ -738,7 +738,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 47] = [
+const MODULES: [(&str, &str); 49] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -771,6 +771,14 @@ const MODULES: [(&str, &str); 47] = [
         include_str!("shaders/fog_reach.wgsl"),
     ),
     ("shaders/motion.wgsl", include_str!("shaders/motion.wgsl")),
+    (
+        "shaders/weather_map.wgsl",
+        include_str!("shaders/weather_map.wgsl"),
+    ),
+    (
+        "shaders/land_weather.wgsl",
+        include_str!("shaders/land_weather.wgsl"),
+    ),
     ("shaders/clouds.wgsl", include_str!("shaders/clouds.wgsl")),
     ("shaders/snow.wgsl", include_str!("shaders/snow.wgsl")),
     (

@@ -13,12 +13,14 @@
 // exposure, covering the background by its opacity.
 // A backdrop (`Frame.backdrop`) is fogged at its world-equivalent distance.
 // The analytic fog begins where the volumetric fog ends (`params.fog.w`), so
-// a surface is never fogged by both.
+// a surface is never fogged by both. The fog lying on the land is laid over
+// both, and over the background too (`under_ground_fog`).
 
 #import rusty::depth::{DEPTH_FAR, depth_empty}
 #import rusty::view::{frame, world_equivalent}
 #import rusty::finish::{finish_linear, toned}
 #import rusty::distance_fog::{fog_color, visibility}
+#import rusty::land_weather::ground_fog_left
 #import rusty::types::NO_MOTION
 
 struct FinishParams {
@@ -69,14 +71,41 @@ fn vs_finish(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> 
     return vec4<f32>(xy, 0.0, 1.0);
 }
 
+// A backdrop's way in the world.
+fn world_ray(along: vec3<f32>) -> vec3<f32> {
+    if frame.backdrop.w > 0.0 {
+        return world_equivalent(along) - world_equivalent(vec3<f32>(0.0));
+    }
+    return along;
+}
+
+// A ray this long goes on past everything.
+const ENDLESS: f32 = 1e6;
+
+// How much the fog on the land leaves of what stands at `depth` in the pixel,
+// or of the background behind it all.
+fn left_by_ground_fog(position: vec4<f32>, depth: f32) -> f32 {
+    if frame.modes.y == 0u {
+        return 1.0;
+    }
+    if depth_empty(depth) {
+        return ground_fog_left(normalize(way_to(position, AHEAD)) * ENDLESS);
+    }
+    return ground_fog_left(world_ray(way_to(position, depth)));
+}
+
+// A finished and premultiplied pixel with that fog over it.
+fn under_ground_fog(seen: vec4<f32>, position: vec4<f32>, left: f32) -> vec4<f32> {
+    if left >= 1.0 {
+        return seen;
+    }
+    return mix(vec4<f32>(fog_color(way_to(position, AHEAD)), 1.0), seen, left);
+}
+
 // What of the way `along` from the camera the analytic fog takes: past the
 // volumetric fog's reach, within which that stands in for it, never both.
 fn fogged_ray(along: vec3<f32>) -> vec3<f32> {
-    var ray = along;
-    if frame.backdrop.w > 0.0 {
-        // A backdrop's distance in the world.
-        ray = world_equivalent(ray) - world_equivalent(vec3<f32>(0.0));
-    }
+    var ray = world_ray(along);
     let reach = length(ray);
     if params.fog.w > 0.0 && reach > 0.0 {
         ray = ray * (max(reach - params.fog.w, 0.0) / reach);
@@ -116,17 +145,19 @@ fn glow_alone(glow: vec3<f32>, exposure: f32) -> vec3<f32> {
 // shafts added as light: finished and premultiplied again, that light over
 // the background finished alone where the sample does not cover it.
 fn finished(color: vec4<f32>, position: vec4<f32>, depth: f32, glow: vec3<f32>, exposure: f32) -> vec4<f32> {
+    let left = left_by_ground_fog(position, depth);
     if color.a <= 0.0 {
+        var alone = vec3<f32>(0.0);
         if glows() {
-            return vec4<f32>(glow_alone(glow, exposure), 0.0);
+            alone = glow_alone(glow, exposure);
         }
-        return vec4<f32>(0.0);
+        return under_ground_fog(vec4<f32>(alone, 0.0), position, left);
     }
     var ray = vec3<f32>(0.0);
     if !depth_empty(depth) && frame.modes.y != 0u {
         ray = way_to(position, depth);
     }
-    return vec4<f32>(seen_from(color, glow, ray, exposure), color.a);
+    return under_ground_fog(vec4<f32>(seen_from(color, glow, ray, exposure), color.a), position, left);
 }
 
 // From the camera to what stands at `depth` in the pixel.
@@ -160,6 +191,8 @@ fn finished_apart(
         let ray = fogged_ray(way_to(position, depth));
         behind = select(1.0 - visibility(ray), 0.0, all(ray == vec3<f32>(0.0)));
     }
+    let out_of_ground_fog = left_by_ground_fog(position, depth);
+    behind = 1.0 - (1.0 - behind) * out_of_ground_fog;
     // As `seen_from` finishes the light of what volumetric fog covers.
     let cover = select(color.a, 1.0, params.fog.x > 0.5 && depth_empty(depth));
     let rest = max(color.rgb - light.rgb, vec3<f32>(0.0));
@@ -179,7 +212,10 @@ fn finished_apart(
     if cover < 1.0 && glows() {
         seen += glow_alone(glow, exposure) * (1.0 - cover);
     }
-    return vec4<f32>(seen, color.a);
+    // And what no draw covers.
+    let open = (1.0 - color.a) * (1.0 - out_of_ground_fog);
+    seen += fog_color(way_to(position, AHEAD)) * open;
+    return vec4<f32>(seen, color.a + open);
 }
 
 // The pixel's added light: its bloom and its sun shafts in the sun's

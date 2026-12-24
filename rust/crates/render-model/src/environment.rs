@@ -19,7 +19,8 @@ use crate::{
     MoonDescriptor, OceanDescriptor, OceanDryVolumeDescriptor, PowderSmokeDescriptor,
     PrecipitationDescriptor, RendererSettingsDescriptor, SkyBackgroundDescriptor,
     SkyLightDescriptor, SnowDescriptor, StarsDescriptor, SunShaftsDescriptor,
-    ToneMappingDescriptor, VolumetricFogDescriptor, WetnessDescriptor, WindDescriptor, MOON_SLOTS,
+    ToneMappingDescriptor, VolumetricFogDescriptor, WeatherMapDescriptor, WetnessDescriptor,
+    WindDescriptor, MOON_SLOTS,
 };
 
 /// What is drawn behind the scene.
@@ -197,6 +198,10 @@ scene_environment! {
         wetness: Option<WetnessDescriptor> = SetWetness { wetness },
         /// The snow lying on the scene's surfaces; None is bare.
         snow: Option<SnowDescriptor> = SetSnow { snow },
+        /// The weather over the land, which the clouds, the ground fog and
+        /// the wet ground are read from; None is the scene's own cloud layer
+        /// and wetness everywhere.
+        weather_map: Option<WeatherMapDescriptor> = SetWeatherMap { map },
         /// The volumetric fog's medium.
         volumetric_fog: VolumetricFogDescriptor = SetVolumetricFog { fog },
         /// The textures decals sample; None draws each decal in its tint.
@@ -298,6 +303,12 @@ scene_environment! {
 }
 
 impl SceneEnvironment {
+    /// Whether the scene has fog a view finishes by distance: its own, or
+    /// what may lie on the land.
+    pub fn has_distance_fog(&self) -> bool {
+        self.fog.is_some() || self.weather_map.is_some()
+    }
+
     /// Whether there is powder smoke in the air, not only word of how it is
     /// to look.
     pub fn has_powder_smoke(&self) -> bool {

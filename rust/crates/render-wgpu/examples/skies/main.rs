@@ -4,17 +4,18 @@
 //!
 //! ```text
 //! cargo run --release -p render-wgpu --example skies -- --out DIR
-//!     --shot town|ridge|up|lake|back|above|within [--weather NAME]
+//!     --shot town|ridge|up|lake|back|high|above|within [--weather NAME]
 //!     [--sun noon|afternoon|low|set|dusk|dawn|moon] [--clouds off|low|high]
 //!     [--from SECONDS] [--frames N] [--lapse X] [--rate FPS]
-//!     [--walk M/S] [--turn DEG/S] [--yaw DEG] [--pitch DEG] [--fov DEG]
+//!     [--hours HOUR] [--valley-fog SHARE] [--walk M/S] [--turn DEG/S] [--yaw DEG] [--pitch DEG] [--fov DEG]
 //!     [--cover 0..1] [--taau SCALE] [--size 1920x1080] [--save 0,59] [--video] [--name NAME]
 //! ```
 //!
 //! - `--weather`: `clear`, `fair`, `broken`, `overcast`, `snow`, `front` (a
 //!   line of storms that comes in from the west and passes over the town),
 //!   `storm` (one tall cell beyond the hills), `far` (the same past the
-//!   horizon), `evening` (a broken deck).
+//!   horizon), `evening` (a broken deck), `hills` (a day's rain as the hills
+//!   shape it, at `--hours`).
 //! - `--cover`: the layer's coverage in place of the weather's.
 //! - `--lapse`: how many seconds of weather pass in one of the film.
 //! - Without `--frames` it draws 48, which settles what filters over frames.
@@ -24,6 +25,7 @@
 #[path = "../../tests/support/mod.rs"]
 mod support;
 
+mod hills;
 mod land;
 mod sky;
 
@@ -43,6 +45,8 @@ struct Arguments {
     sun: String,
     clouds: VolumetricCloudsQuality,
     from: f64,
+    hours: f64,
+    valley_fog: f64,
     frames: u32,
     lapse: f64,
     rate: f64,
@@ -68,6 +72,8 @@ fn arguments() -> Result<Arguments, String> {
         sun: "afternoon".into(),
         clouds: VolumetricCloudsQuality::High,
         from: 100.0,
+        hours: 14.5,
+        valley_fog: 1.0,
         frames: 48,
         lapse: 1.0,
         rate: 60.0,
@@ -99,6 +105,8 @@ fn arguments() -> Result<Arguments, String> {
                 }
             }
             "--from" => a.from = number(value()?)?,
+            "--hours" => a.hours = number(value()?)?,
+            "--valley-fog" => a.valley_fog = number(value()?)?,
             "--frames" => a.frames = number(value()?)? as u32,
             "--lapse" => a.lapse = number(value()?)?,
             "--rate" => a.rate = number(value()?)?,
@@ -243,6 +251,7 @@ fn shot(name: &str) -> ([f64; 3], f64, f64) {
         "up" => (standing(-36.0, 1.0, 1.7), 270.0, 42.0),
         "lake" => (standing(690.0, -620.0, 2.0), 262.0, 5.0),
         "back" => (standing(-60.0, 1.0, 1.7), 90.0, 12.0),
+        "high" => ([0.0, 900.0, 3_000.0], 280.0, -9.0),
         "above" => ([0.0, 4_200.0, 0.0], 270.0, -8.0),
         "within" => ([0.0, 1_750.0, 0.0], 270.0, 2.0),
         _ => (standing(-36.0, 1.0, 1.7), 270.0, 14.0),
@@ -391,9 +400,34 @@ fn main() {
     } else {
         arguments.save.clone()
     };
+    // A map lasts so many seconds of the film.
+    const MAP_SECONDS: f64 = 4.0;
+    let hills = (arguments.weather == "hills").then(|| hills::Hills::new(arguments.valley_fog));
+    let mut mapped = 0.0;
     for frame in 0..arguments.frames {
         let seconds = f64::from(frame) / arguments.rate;
         harness.at(arguments.from + seconds * arguments.lapse);
+        if let Some(hills) = hills.as_ref().filter(|_| frame == 0 || seconds >= mapped) {
+            let length = MAP_SECONDS * arguments.lapse;
+            let map = hills.map(
+                [eye[0], eye[2]],
+                arguments.hours + mapped * arguments.lapse / 3600.0,
+                length / 3600.0,
+                arguments.from + mapped * arguments.lapse,
+                length,
+            );
+            mapped += MAP_SECONDS;
+            harness.apply(vec![
+                environment(EnvironmentOp::SetWeatherMap { map: Some(map) }),
+                environment(EnvironmentOp::SetWetness {
+                    wetness: Some(WetnessDescriptor {
+                        wetness: 0.0,
+                        puddles: 0.4,
+                        frozen: 0.0,
+                    }),
+                }),
+            ]);
+        }
         let heading = yaw.to_radians();
         let walked = arguments.walk * seconds;
         let camera = RendererCompositionCamera {

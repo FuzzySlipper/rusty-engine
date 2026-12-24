@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::{Add, AddAssign, Range};
+use std::sync::Arc;
 use std::task::Poll;
 
 use glam::camera::rh::view::look_to_mat4;
@@ -98,7 +99,9 @@ pub(crate) mod frame_float {
     pub const MIST: usize = VOLUMETRIC_FOG + 4;
     pub const MIST_ALBEDO: usize = MIST + 4;
     pub const VIEWPORT: usize = MIST_ALBEDO + 4;
-    pub const CLUSTER_GRID: usize = VIEWPORT + 4;
+    pub const WEATHER_MAP: usize = VIEWPORT + 4;
+    pub const WEATHER_LEVELS: usize = WEATHER_MAP + 4;
+    pub const CLUSTER_GRID: usize = WEATHER_LEVELS + 8;
     pub const CLUSTER_DEPTH: usize = CLUSTER_GRID + 4;
     pub const GROUND_MARKS: usize = CLUSTER_DEPTH + 4;
     pub const GROUND_GRID: usize = GROUND_MARKS + 4;
@@ -116,6 +119,8 @@ const BACKDROP_NEAR_SHARE: f32 = 1e-4;
 /// for each of the world, viewmodel and backdrop layers
 /// (`update_view_list`).
 const VIEW_REGIONS: u32 = 6;
+/// Below everything: a view that meets no fog on the land.
+pub(crate) const NO_GROUND_FOG: f32 = -1e30;
 
 /// Per-frame counts for diagnostics.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1710,6 +1715,7 @@ impl Renderer {
         };
         let environment = &self.tables.environment;
         let weather = environment.wetness.is_some()
+            || environment.weather_map.is_some()
             || environment.snow.is_some()
             || environment.precipitation.is_some()
             || self.has_volumetric_fog();
@@ -3933,6 +3939,67 @@ impl Renderer {
         }
     }
 
+    /// The weather over the land, where the device holds it.
+    pub(crate) fn land_weather(&self) -> Option<&render_model::WeatherMapDescriptor> {
+        (self.tables.environment.weather_map.as_ref())
+            .filter(|_| crate::clouds::land_refusal(&self.gpu).is_none())
+    }
+
+    /// Its rows (`rusty::types` `Frame`): how far it has gone over, the
+    /// highest ground fog and the world's zero, then its two levels.
+    fn land_rows(&self) -> [[f32; 4]; 3] {
+        let Some(map) = self.land_weather() else {
+            return [[0.0, NO_GROUND_FOG, 0.0, 0.0], [0.0; 4], [0.0; 4]];
+        };
+        let fog = (map.cells.reach.fog_top).map_or(NO_GROUND_FOG, |top| top + map.ground);
+        let level = |index: usize| {
+            let render_model::WeatherLevel {
+                corner: [x, z],
+                cell,
+            } = map.levels[index];
+            let words = render_model::WeatherCells::WORDS / render_model::WeatherCells::LEVELS;
+            [
+                x,
+                z,
+                cell,
+                (crate::clouds::GROUND_LAND as usize + index * words) as f32,
+            ]
+        };
+        let over = map.gone_over(self.presentation_time);
+        [[over, fog, map.ground, 0.0], level(0), level(1)]
+    }
+
+    /// The buffer of what the sky lays on the ground, with room for its maps.
+    fn grow_cloud_ground(&mut self) {
+        if self.cloud_regions_buffer.size() < crate::clouds::GROUND_BYTES {
+            self.cloud_regions_buffer = storage_buffer(
+                &self.gpu.device,
+                "render-wgpu cloud regions",
+                crate::clouds::GROUND_BYTES,
+            );
+            self.rebind_frame();
+        }
+    }
+
+    /// Hand the GPU the weather over the land, once for each that comes.
+    pub(crate) fn prepare_land_weather(&mut self) {
+        let Some(cells) = self.land_weather().map(|map| map.cells.clone()) else {
+            self.land_uploaded = None;
+            return;
+        };
+        let same = |held: &Arc<render_model::WeatherCells>| Arc::ptr_eq(held, &cells);
+        if self.land_uploaded.as_ref().is_some_and(same) {
+            return;
+        }
+        self.grow_cloud_ground();
+        self.gpu.queue.write_buffer(
+            &self.cloud_regions_buffer,
+            crate::clouds::GROUND_LAND_AT,
+            bytemuck::cast_slice(&cells.words),
+        );
+        self.land_uploaded = Some(cells);
+    }
+
     /// Make this frame's share of the volumetric clouds (`clouds.rs`) about
     /// `eye`, before the frame's first world view and anything they shade.
     pub(crate) fn prepare_clouds(&mut self, eye: Vec3) {
@@ -3983,15 +4050,9 @@ impl Renderer {
                 .then(|| Vec3::new(moon[0], moon[1], moon[2])),
             lights: [0, 1].map(|index| lights.get(index).map(|light| light.1)),
             wind: wind.unwrap_or(Vec2::X),
+            land: (self.land_weather()).map(|map| (self.land_rows(), map.cells.reach)),
         };
-        if self.cloud_regions_buffer.size() < crate::clouds::GROUND_BYTES {
-            self.cloud_regions_buffer = storage_buffer(
-                &self.gpu.device,
-                "render-wgpu cloud regions",
-                crate::clouds::GROUND_BYTES,
-            );
-            self.rebind_frame();
-        }
+        self.grow_cloud_ground();
         self.cloudscape.prepare(
             &self.gpu,
             &mut self.layouts,
@@ -4069,6 +4130,7 @@ impl Renderer {
         let [finish, fog_color, modes] = finish_uniform(
             self.tables.environment.tone_mapping,
             self.tables.environment.fog,
+            self.land_weather().map(|map| map.fog_color),
             self.tables.environment.color_grading.is_some(),
             self.options.settings.specular_antialiasing,
         );
@@ -4182,14 +4244,10 @@ impl Renderer {
                 color: [0.0; 3],
                 texels_per_metre: 0.0,
             });
+        let wettest = (self.land_weather()).map_or(wetness.wetness, |map| map.cells.reach.wet);
         put(
             at::WEATHER,
-            &[
-                wetness.wetness,
-                wetness.puddles,
-                snow.amount,
-                snow.texels_per_metre,
-            ],
+            &[wettest, wetness.puddles, snow.amount, snow.texels_per_metre],
         );
         put(at::SNOW_COLOR, &snow.color);
         // The puddles' ice, and the screen reflection's march
@@ -4201,6 +4259,7 @@ impl Renderer {
             at::HELD_TURN,
             &held.map_or([0.0; 4], |held| held.orientation.to_array()),
         );
+        put(at::WEATHER_MAP, self.land_rows().as_flattened());
         bytes
     }
 }
@@ -4431,6 +4490,7 @@ fn neutral_rig(rows: &mut Vec<f32>, key_position: [f32; 3]) {
 fn finish_uniform(
     tone_mapping: ToneMappingDescriptor,
     fog: Option<FogDescriptor>,
+    ground_fog: Option<[f32; 3]>,
     graded: bool,
     specular_antialiasing: bool,
 ) -> [[f32; 4]; 3] {
@@ -4441,12 +4501,12 @@ fn finish_uniform(
         ToneMappingOperator::Rolloff => 3,
     };
     let (mode, start, end, density): (u32, f32, f32, f32) = match fog {
-        None => (0, 0.0, 0.0, 0.0),
+        None => (if ground_fog.is_some() { 4 } else { 0 }, 0.0, 0.0, 0.0),
         Some(FogDescriptor::Linear { start, end, .. }) => (1, start, end, 0.0),
         Some(FogDescriptor::Exponential { density, .. }) => (2, 0.0, 0.0, density),
         Some(FogDescriptor::ExponentialSquared { density, .. }) => (3, 0.0, 0.0, density),
     };
-    let [r, g, b] = fog.map_or([0.0; 3], |fog| fog.color());
+    let [r, g, b] = fog.map_or(ground_fog.unwrap_or_default(), |fog| fog.color());
     [
         [tone_mapping.exposure, start, end, density],
         [r, g, b, 0.0],
@@ -4649,7 +4709,10 @@ pub(crate) fn drawn_clouds(
 ) -> Option<render_model::CloudsDescriptor> {
     let region = environment.cloud_regions.values().next();
     match environment.clouds {
-        Some(clouds) => (clouds.coverage > 0.0 || region.is_some()).then_some(clouds),
+        Some(clouds) => {
+            let land = environment.weather_map.is_some();
+            (clouds.coverage > 0.0 || region.is_some() || land).then_some(clouds)
+        }
         None => region.map(|region| {
             let layer = render_model::CloudsDescriptor::default();
             render_model::CloudsDescriptor {

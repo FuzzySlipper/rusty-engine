@@ -364,7 +364,8 @@ software adapter, which refuses them (`SoftwareAdapter`).
 - **What stands where.** One weather map about the camera holds how much
   cloud stands at each place, of what kind and how high: 96 km across in
   cells of 375 m, and 410 km across in coarser ones. It is made each frame
-  from the layer and the regions. The layer's clouds are cut from noise about
+  from the layer and the regions, or from the
+  [weather a game's fronts bring](weather-fronts.md) where the scene shows it. The layer's clouds are cut from noise about
   `Scale` across, by their `Kind`: `Stratus` an even sheet with a soft
   underside, `Cumulus` (the default) flat-bottomed heaps, `Cumulonimbus` tall
   towers. Each cumulonimbus region has a volume of its own.

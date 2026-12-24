@@ -2019,6 +2019,7 @@ dependencies = [
  "svc-spatial",
  "svc-volume",
  "svc-water",
+ "svc-weather",
  "tempfile",
  "voxel-asset",
  "voxel-bodies-fixture",
@@ -8626,6 +8627,7 @@ dependencies = [
  "svc-cube-faces",
  "svc-ground-marks",
  "svc-ocean",
+ "svc-weather",
 ]
 
 [[package]]
@@ -8742,6 +8744,7 @@ dependencies = [
  "svc-mesh",
  "svc-ocean",
  "svc-volume",
+ "svc-weather",
  "url",
  "uuid 1.28.0",
  "voxel-bodies-fixture",
@@ -11746,6 +11749,10 @@ dependencies = [
 
 [[package]]
 name = "svc-water"
+version = "0.1.0"
+
+[[package]]
+name = "svc-weather"
 version = "0.1.0"
 
 [[package]]

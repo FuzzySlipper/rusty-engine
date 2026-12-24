@@ -145,6 +145,8 @@ mod tests {
             ("mist", frame_float::MIST),
             ("mist_albedo", frame_float::MIST_ALBEDO),
             ("viewport", frame_float::VIEWPORT),
+            ("weather_map", frame_float::WEATHER_MAP),
+            ("weather_levels", frame_float::WEATHER_LEVELS),
             ("cluster_grid", frame_float::CLUSTER_GRID),
             ("cluster_depth", frame_float::CLUSTER_DEPTH),
             ("ground_marks", frame_float::GROUND_MARKS),

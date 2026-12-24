@@ -105,8 +105,8 @@ struct Frame {
     // drifted, metres; z: the height of the world's zero in the scene.
     cloud_drifted: vec4<f32>,
     // The surfaces' wetness (`lighting.wgsl` `wetted`): x how wet (0 dry to
-    // 1 soaked), y how much standing water gathers in puddles (0 to 1). The
-    // snow lying on them (`snowed`): z how much (0 none to 1 covered), w the
+    // 1 soaked), the most anywhere where the weather map says; y how much
+    // standing water gathers in puddles (0 to 1). The snow lying on them (`snowed`): z how much (0 none to 1 covered), w the
     // texels per metre its edge steps at (0: a smooth edge).
     weather: vec4<f32>,
     // rgb: the snow's linear colour.
@@ -141,6 +141,14 @@ struct Frame {
     mist_albedo: vec4<f32>,
     // The view's viewport in target pixels: x, y, width, height.
     viewport: vec4<f32>,
+    // The weather over the land (`rusty::weather_map`): x how far the first
+    // weather of its cells has gone over into the second; y the height no
+    // ground fog reaches over (far below everything: there is none); z the
+    // height of the world's zero in the scene; w unused.
+    weather_map: vec4<f32>,
+    // Its levels: xy the low corner (world x, z), z metres a cell, w the
+    // level's first word in `cloud_ground.shade` (0: no map).
+    weather_levels: array<vec4<f32>, 2>,
     // Clustered lighting (`light_clusters.wgsl`): xyz: tiles across, tiles
     // down, depth slices; w: 1 when this pass's lights are read from the
     // clusters, 0 when they are looped over.
@@ -344,6 +352,7 @@ struct CloudGround {
     toward: array<vec4<f32>, 2>,
     // x: the first texel of the map drawn from, y: its texels a side.
     start: vec4<u32>,
+    // Two shade maps, then the weather map's words (`rusty::weather_map`).
     shade: array<u32>,
 };
 

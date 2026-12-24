@@ -1,0 +1,12 @@
+[package]
+name = "svc-weather"
+version.workspace = true
+edition.workspace = true
+
+# What hills do to the weather a game's fronts bring: the air at any place
+# and hour, and maps of it. It steps nothing and remembers nothing, and knows
+# neither a renderer nor a thread.
+[dependencies]
+
+[lints]
+workspace = true

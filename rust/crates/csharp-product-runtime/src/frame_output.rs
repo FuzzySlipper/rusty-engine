@@ -52,7 +52,8 @@ use product_host_contracts::{
     ProductHostSnowStatistics, ProductHostStreamMedians, ProductHostStreamStatistics,
     ProductHostTerrainPageStatistics, ProductHostTerrainShadowStatistics, ProductHostTimedStep,
     ProductHostUiRepaints, ProductHostUpscaleStatistics, ProductHostVoxelVolumeStatistics,
-    ProductHostWetnessStatistics, ProductHostWindowMedians, ProductHostWindowStatistics,
+    ProductHostWeatherMapStatistics, ProductHostWetnessStatistics, ProductHostWindowMedians,
+    ProductHostWindowStatistics,
 };
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewTarget};
 use render_stream::{DrawnFrame, FrameStreamer, StreamStats};
@@ -1185,6 +1186,12 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             refused: smoke.refused,
             clouds: smoke.clouds,
             bytes: smoke.bytes,
+        }),
+        weather_map: (readout.weather_map).map(|map| ProductHostWeatherMapStatistics {
+            refused: map.refused,
+            gone_over: map.gone_over,
+            worked_ms: map.worked_ms,
+            bytes: map.bytes,
         }),
         garments: (readout.garments.iter())
             .map(|one| ProductHostGarmentStatistics {

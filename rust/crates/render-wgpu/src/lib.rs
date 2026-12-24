@@ -117,6 +117,7 @@ mod water;
 pub mod web;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::task::Poll;
 
 /// The clock the renderer times its own work with. A browser module has no
@@ -304,6 +305,9 @@ pub struct GpuReadout {
     /// How wet the scene's surfaces are, and how frozen their puddles
     /// (`lighting.wgsl` `wet_under`).
     pub wetness: Option<render_model::WetnessDescriptor>,
+    /// The weather over the land (`frame.rs` `prepare_land_weather`); none
+    /// without any.
+    pub weather_map: Option<WeatherMapReadout>,
     /// The sea drawn, and what it keeps on the GPU (`ocean.rs`); none
     /// without one.
     pub ocean: Option<ocean::OceanReadout>,
@@ -355,6 +359,20 @@ pub struct UpscaleReadout {
 pub struct DlssRefusal {
     pub refusal: SettingRefusal,
     pub detail: String,
+}
+
+/// The weather over the land the scene has (`SetWeatherMap`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeatherMapReadout {
+    /// Why the device draws none of it: the scene's own cloud layer and
+    /// wetness stand then.
+    pub refused: Option<String>,
+    /// How far its first weather has gone over into the second.
+    pub gone_over: f32,
+    /// The milliseconds of a worker the two took.
+    pub worked_ms: f32,
+    /// What it keeps on the GPU.
+    pub bytes: u64,
 }
 
 /// The backdrop camera a world view drew its backdrop with (`SetBackdrop`):
@@ -498,6 +516,8 @@ pub struct Renderer {
     cloudscape: clouds::Cloudscape,
     /// It was made for this frame.
     clouds_prepared: bool,
+    /// The weather over the land the cloud regions' buffer holds.
+    land_uploaded: Option<Arc<render_model::WeatherCells>>,
     /// The star field's loaded catalogue and parameters (`SetStars`).
     star_field: stars::StarField,
     shadows: shadows::ShadowMaps,
@@ -981,6 +1001,7 @@ impl Renderer {
             cloud_views: clouds::CloudViews::new(gpu),
             cloudscape: Default::default(),
             clouds_prepared: false,
+            land_uploaded: None,
             star_field: stars::StarField::new(gpu),
             shadows,
             skies: Vec::new(),
@@ -1342,7 +1363,7 @@ impl Renderer {
             (backdrop, frame::ViewLayer::Backdrop.bit()),
         ];
         named.extend(submerged);
-        if self.tables.environment.fog.is_some() {
+        if self.tables.environment.has_distance_fog() {
             named.push((world.fog_apart(), frame::ViewLayer::World.bit()));
         }
         if self
@@ -1879,6 +1900,14 @@ impl Renderer {
             volumetric_fog: self.volumetric_fog.readout(),
             backdrop: self.backdrop,
             wetness: self.tables.environment.wetness,
+            weather_map: (self.tables.environment.weather_map.as_ref()).map(|map| {
+                WeatherMapReadout {
+                    refused: clouds::land_refusal(&self.gpu),
+                    gone_over: map.gone_over(self.presentation_time),
+                    worked_ms: map.cells.worked_ms,
+                    bytes: 4 * map.cells.words.len() as u64,
+                }
+            }),
             ocean: match &self.ocean_refused {
                 Some(refused) => Some(ocean::OceanReadout {
                     refused: Some(refused.clone()),

@@ -29,6 +29,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `smoke` | smoke and heat that keep to rooms, doors and holes, drawn in fog; a wall warm on one half and cold on the other | [csharp-smoke-house](../fixtures/csharp-smoke-house/README.md) |
 | `fire` | fire that spreads: a house that smokes, chars and comes down, a dry field with a front the wind drives, burning trees | [csharp-fire](../fixtures/csharp-fire/README.md) |
 | `weather-house` | a cottage in the weather: a chimney's smoke that drifts off, wind in at one door and out at the other, rain through a shot roof | [csharp-weather-house](../fixtures/csharp-weather-house/README.md) |
+| `weather-fronts` | a front that crosses a ridge: cloud over the climb, rain on one side of it, fog in the valleys at dawn, wet ground, and a forecast to check against it | [csharp-weather-fronts](../fixtures/csharp-weather-fronts/README.md) |
 | `soft-ground` | ground that takes marks: a man, a horse and a cart through snow, mud and sand, and snow that fills their marks | [csharp-soft-ground](../fixtures/csharp-soft-ground/README.md) |
 | `skirmish` | black-powder smoke over two firing lines and a battery; sparks, embers, dust, chips, leaves and splashes with what causes them | [csharp-skirmish](../fixtures/csharp-skirmish/README.md) |
 | `blast` | a charge in one room of a house of stone, boards and glass: the front through the door and round a pillar, windows and walls that go, things, smoke and flames driven along; as pressure from above | [csharp-blast](../fixtures/csharp-blast/README.md) |

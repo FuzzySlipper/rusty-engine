@@ -6,7 +6,8 @@
 //
 // The weather map (`cloud_weather.wgsl` `cs_weather`) says for each place
 // how much cloud stands over it, of what kind and between which heights: two
-// levels about the camera, made each frame from the layer and its regions.
+// levels about the camera, made each frame from the layer and its regions, or
+// from the weather over the land where the scene has it.
 // The layer's clouds are noise kept where the map wants cloud, drifting as a
 // whole. A storm (a cumulonimbus region) is a volume of its own
 // (`cloud_noise.wgsl` `cs_storm`) in its own frame, which goes where it goes,
@@ -79,6 +80,10 @@ struct Scape {
     // Toward the main light, and toward the second; w: whether it shines.
     sun: vec4<f32>,
     moon: vec4<f32>,
+    // The weather over the land, as in `Frame`; without it `land_levels[0].w`
+    // is 0 and the layer and its patches say the weather.
+    land: vec4<f32>,
+    land_levels: array<vec4<f32>, 2>,
     storms: array<Storm, STORMS>,
     patches: array<Patch, STORMS>,
 };

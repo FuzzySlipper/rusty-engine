@@ -639,6 +639,10 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         powderSmoke?: ProductHostPowderSmokeStatistics;
         /**
+         * The weather drawn over the land; absent without one.
+         */
+        weatherMap?: ProductHostWeatherMapStatistics;
+        /**
          * The marks in soft ground (`GroundMarks.Show`); absent until any are
          * drawn.
          */
@@ -1412,6 +1416,28 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         tilesRefused: number;
         refused?: string;
+    };
+    /**
+     * The weather drawn over the land (`Weather.Show`).
+     */
+    export type ProductHostWeatherMapStatistics = {
+        /**
+         * Why the device draws none of it: the scene's own cloud layer and
+         * wetness stand then.
+         */
+        refused?: string;
+        /**
+         * How far the weather it has now has gone over into the next, 0 to 1.
+         */
+        goneOver: number;
+        /**
+         * The milliseconds a worker took to make the two.
+         */
+        workedMs: number;
+        /**
+         * What the weather keeps on the GPU.
+         */
+        bytes: number;
     };
     /**
      * How wet the scene's lit surfaces are, as the world pass draws them.

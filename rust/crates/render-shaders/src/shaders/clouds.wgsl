@@ -6,6 +6,8 @@
 // shadow below agree.
 
 #import rusty::view::{frame, cloud_ground}
+#import rusty::land_weather::{has_weather_map, weather_at}
+#import rusty::weather_map::{WEATHER_COVER, WEATHER_KIND, WEATHER_BASE, WEATHER_TOP, WEATHER_DARKNESS}
 
 // A uniform value in [0, 1) for a cell of the cloud plane (pcg2d).
 fn cloud_hash(cell: vec2<i32>) -> f32 {
@@ -58,8 +60,14 @@ fn cloud_cover(p: vec2<f32>, detail: f32, coverage: f32, octaves: i32) -> f32 {
 // thirds of its radius, fading over the rest), drifting with the region; y
 // how dark the undersides are; z how tall the volumetric clouds stand there,
 // metres; w their kind (`cloud_profile`). A region's shape takes over from
-// the layer's as its coverage does.
+// the layer's as its coverage does. Where the scene has a weather map it says
+// all of it.
 fn cloud_coverage(xz: vec2<f32>) -> vec4<f32> {
+    if has_weather_map() {
+        return vec4<f32>(
+            weather_at(xz, WEATHER_COVER), weather_at(xz, WEATHER_DARKNESS),
+            weather_at(xz, WEATHER_TOP) - weather_at(xz, WEATHER_BASE), weather_at(xz, WEATHER_KIND));
+    }
     var coverage = frame.clouds.x;
     var darkness = 0.0;
     var thickness = frame.cloud_shape.x;

@@ -32,6 +32,7 @@ mod stars;
 mod static_mesh_file;
 mod texture_period;
 mod voxel_volume;
+mod weather_map;
 
 pub use assets::*;
 pub use audio_resource::*;
@@ -58,6 +59,7 @@ pub use stars::*;
 pub use static_mesh_file::*;
 pub use texture_period::*;
 pub use voxel_volume::*;
+pub use weather_map::*;
 
 mod irradiance;
 pub use irradiance::*;

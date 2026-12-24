@@ -387,9 +387,9 @@ fn puddles_freeze_from_their_edges_in_and_thaw_back() {
             .zip(&pools)
             .filter(|(iced, pool)| **iced && !**pool)
             .count()
-            * 10
+            * 5
             < count(&whole_ice),
-        "ice only where the puddles are (their soft rims aside): {} of {}",
+        "ice only where the puddles are (their soft rims aside, and far ground, where a pixel takes in some of one): {} of {}",
         whole_ice
             .iter()
             .zip(&pools)

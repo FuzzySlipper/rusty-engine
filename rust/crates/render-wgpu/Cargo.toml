@@ -125,6 +125,8 @@ animation-parts-rig.workspace = true
 serde_json.workspace = true
 # The shared voxel bodies scene (`tests/support/voxel_bodies.rs`).
 voxel-bodies-fixture.workspace = true
+# The weather over a land (`examples/skies`, `tests/weather_map.rs`).
+svc-weather.workspace = true
 # The smoke and heat scene (`examples/smoke_rooms.rs`).
 voxel-smoke-fixture.workspace = true
 voxel-pockets.workspace = true

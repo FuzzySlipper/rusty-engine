@@ -1,7 +1,8 @@
 #define_import_path rusty::distance_fog
 
 // The distance fog (`SetFog`, thinned with height and turned toward the haze
-// colour near the sun by the atmosphere). The finish pass lays it over the
+// colour near the sun by the atmosphere), and in its colour the fog that lies
+// on the land (`rusty::land_weather`, `SetWeatherMap`). The finish pass lays it over the
 // finished picture (`finish_pass.wgsl`), so a fog colour equal to the
 // background's fades geometry into it exactly.
 //
@@ -12,10 +13,13 @@
 // apart: `Apart`.
 
 #import rusty::view::{frame, world_equivalent}
+#import rusty::land_weather::ground_fog_left
 
 const FOG_LINEAR: u32 = 1u;
 const FOG_EXPONENTIAL: u32 = 2u;
 const FOG_EXPONENTIAL_SQUARED: u32 = 3u;
+// No more than the land's.
+const FOG_GROUND: u32 = 4u;
 
 // The fog's mean density along `ray` from the camera, relative to its
 // density at the base height.
@@ -50,7 +54,8 @@ fn fog_color(ray: vec3<f32>) -> vec3<f32> {
     return mix(frame.fog_color.rgb, frame.haze.rgb, pow(toward_sun, exponent));
 }
 
-// How much of what is seen along `ray` from the camera the fog leaves.
+// How much of what is seen along `ray` from the camera the distance fog
+// leaves.
 fn visibility(ray: vec3<f32>) -> f32 {
     // Thinner air above the base height reads as a shorter distance.
     return visibility_past(length(ray) * height_density(ray));
@@ -71,7 +76,8 @@ fn visibility_past(distance: f32) -> f32 {
 }
 
 // How much the fog hides of what stands at `position` in the target and its
-// depth. It begins where the volumetric fog ends, as the finish's does.
+// depth. The distance fog begins where the volumetric fog ends, as the
+// finish's does.
 fn hidden_at(position: vec3<f32>) -> f32 {
     let uv = (position.xy - frame.viewport.xy) / frame.viewport.zw;
     let world = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, position.z, 1.0);
@@ -80,11 +86,15 @@ fn hidden_at(position: vec3<f32>) -> f32 {
 
 fn hidden_along(ray: vec3<f32>) -> f32 {
     let reach = length(ray);
-    let past = reach - frame.volumetric_fog.x;
-    if past <= 0.0 || reach <= 0.0 {
+    if reach <= 0.0 {
         return 0.0;
     }
-    return 1.0 - visibility(ray * (past / reach));
+    var left = ground_fog_left(ray);
+    let past = reach - frame.volumetric_fog.x;
+    if past > 0.0 {
+        left *= visibility(ray * (past / reach));
+    }
+    return 1.0 - left;
 }
 
 #ifdef FOG_APART

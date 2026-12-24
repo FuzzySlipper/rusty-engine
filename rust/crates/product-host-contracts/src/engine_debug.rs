@@ -190,6 +190,10 @@ pub struct ProductHostGpuStatistics {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub powder_smoke: Option<ProductHostPowderSmokeStatistics>,
+    /// The weather drawn over the land; absent without one.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather_map: Option<ProductHostWeatherMapStatistics>,
     /// The marks in soft ground (`GroundMarks.Show`); absent until any are
     /// drawn.
     #[ts(optional)]
@@ -317,6 +321,24 @@ pub struct ProductHostPowderSmokeStatistics {
     /// The clouds the scene has.
     pub clouds: u32,
     /// What the smoke keeps on the GPU, for every view.
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+/// The weather drawn over the land (`Weather.Show`).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostWeatherMapStatistics {
+    /// Why the device draws none of it: the scene's own cloud layer and
+    /// wetness stand then.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// How far the weather it has now has gone over into the next, 0 to 1.
+    pub gone_over: f32,
+    /// The milliseconds a worker took to make the two.
+    pub worked_ms: f32,
+    /// What the weather keeps on the GPU.
     #[ts(type = "number")]
     pub bytes: u64,
 }

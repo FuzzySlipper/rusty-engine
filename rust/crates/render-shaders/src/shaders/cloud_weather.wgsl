@@ -7,6 +7,11 @@
     coarse_cloud, light_height, map_place, more_here,
 }
 
+#import rusty::weather_map::{
+    weather_place, weather_word, weather_between, weather_finer, WEATHER_SIDE, WEATHER_COVER, WEATHER_KIND, WEATHER_BASE,
+    WEATHER_TOP, WEATHER_DARKNESS, WEATHER_HIGH, WEATHER_RAIN,
+}
+
 struct Share {
     // The levels of the volume being made: xy the low corner, z how far it
     // reaches, w its texels a side.
@@ -27,6 +32,31 @@ struct Share {
 
 @group(3) @binding(8) var blocks_out: texture_storage_2d_array<rgba16float, write>;
 
+// The weather over the land (`CloudGround`), in words.
+@group(2) @binding(10) var<storage, read> land_words: array<u32>;
+// Its words are counted from the end of what stands before them.
+const LAND_FIRST: u32 = 276u;
+
+fn land_in(level: vec4<f32>, at: vec2<f32>, field: u32) -> f32 {
+    let place = weather_place(level, at);
+    let word = LAND_FIRST + weather_word(place, field);
+    let words = vec4<u32>(
+        land_words[word], land_words[word + 1u], land_words[word + WEATHER_SIDE], land_words[word + WEATHER_SIDE + 1u]);
+    return weather_between(place, field, words, scape.land.x);
+}
+
+fn land_at(at: vec2<f32>, field: u32) -> f32 {
+    let finer = weather_finer(scape.land_levels[0], at);
+    var value = 0.0;
+    if finer > 0.0 {
+        value = finer * land_in(scape.land_levels[0], at, field);
+    }
+    if finer < 1.0 {
+        value += (1.0 - finer) * land_in(scape.land_levels[1], at, field);
+    }
+    return value;
+}
+
 // Billows a cloud apart, evened (0 to 1), as fine as a texel resolves.
 fn heaps_at(at: vec2<f32>, tile: f32, texel: f32) -> f32 {
     return textureSampleLevel(shape_noise, repeating, vec3<f32>(at / tile, 0.55), clamp(log2(texel * 128.0 / tile) + 0.5, 0.0, 5.0)).x;
@@ -37,7 +67,8 @@ fn wide_noise(at: vec2<f32>, tile: f32, slice: f32) -> f32 {
 }
 
 // One texel of the weather: the layer, thicker here and thinner there over
-// some kilometres, then its regions, then the storms that reach it.
+// some kilometres, then its regions, or the weather over the land in place of
+// both, then the storms that reach it.
 @compute @workgroup_size(8, 8, 1)
 fn cs_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     let map = scape.weather[id.z];
@@ -49,17 +80,30 @@ fn cs_weather(@builtin(global_invocation_id) id: vec3<u32>) {
     // Smooth noise of about 0.5 ± 0.2.
     let broad = (wide_noise(drifted, 61000.0, 0.37) - 0.5) + 0.7 * (wide_noise(drifted.yx, 23000.0, 0.81) - 0.5);
     let fine = wide_noise(at, 9000.0, 0.13) - 0.5;
+    let on_land = scape.land_levels[0].w > 0.0;
     var cover = scape.layer.x;
-    // Fully clear and fully covered skies stay so, and a sheet is evener than
-    // heaps are.
-    cover = clamp(cover + broad * mix(2.2, 5.0, min(scape.layer.w, 1.0)) * cover * (1.0 - cover), 0.0, 1.0);
     var kind = scape.layer.w;
     var base = scape.layer.y;
     var tall = scape.layer.z;
     var dark = 0.0;
     var rain = 0.0;
     var wisps = scape.look.w;
-    for (var index = 0u; index < u32(scape.counts.y); index++) {
+    if on_land {
+        cover = land_at(at, WEATHER_COVER);
+        kind = land_at(at, WEATHER_KIND);
+        base = land_at(at, WEATHER_BASE);
+        tall = max(land_at(at, WEATHER_TOP) - base, 1.0);
+        base += scape.more.w;
+        dark = land_at(at, WEATHER_DARKNESS);
+        rain = land_at(at, WEATHER_RAIN);
+        wisps = land_at(at, WEATHER_HIGH);
+    }
+    // Fully clear and fully covered skies stay so, and a sheet is evener than
+    // heaps are.
+    cover = clamp(cover + broad * mix(2.2, 5.0, min(kind, 1.0)) * cover * (1.0 - cover), 0.0, 1.0);
+    // The land's weather has what the regions bring in it.
+    let patches = select(u32(scape.counts.y), 0u, on_land);
+    for (var index = 0u; index < patches; index++) {
         let region = scape.patches[index];
         let away = distance(at, region.place.xy) / max(region.place.z, 1.0);
         let inside = 1.0 - smoothstep(0.6, 1.0, away + (fine * 0.9 + broad * 0.5) * 0.5);
@@ -100,7 +144,9 @@ fn cs_weather(@builtin(global_invocation_id) id: vec3<u32>) {
         cover = max(cover, 0.55 * foot * storm.body.z);
         dark = max(dark, storm.body.y * foot);
         let under = 1.0 - smoothstep(0.45, 0.85, away / max(storm.place.z, 1.0) + fine * 0.7);
-        rain = max(rain, storm.body.w * under);
+        if !on_land {
+            rain = max(rain, storm.body.w * under);
+        }
     }
     textureStore(cloud_out, id.xy, id.z, vec4<f32>(cover, kind, base, base + tall));
     textureStore(more_out, id.xy, id.z, vec4<f32>(dark, wisps, rain, f32(found)));

@@ -243,8 +243,11 @@ impl Renderer {
     /// Whether surfaces are wet or under snow (`lighting.wgsl` `weathered`).
     fn weather_lies(&self) -> bool {
         let environment = &self.tables.environment;
-        environment.wetness.is_some_and(|wet| wet.wetness > 0.0)
-            || environment.snow.is_some_and(|snow| snow.amount > 0.0)
+        let wet = match &environment.weather_map {
+            Some(map) => map.cells.reach.wet > 0.0,
+            None => environment.wetness.is_some_and(|wet| wet.wetness > 0.0),
+        };
+        wet || environment.snow.is_some_and(|snow| snow.amount > 0.0)
     }
 
     /// Where each reader stands.

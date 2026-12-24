@@ -1,0 +1,228 @@
+//! The air at a place and an hour.
+
+use crate::{
+    front::{Disc, Fair, Front, Supply},
+    ground::{rain_share, Ground, Here, COLD},
+    smooth, sun,
+};
+
+/// Hours looked back over for the cold air of a night, and for the wet
+/// ground.
+const NIGHT_HOURS: usize = 12;
+const WET_HOURS: usize = 16;
+/// How much warmer air is for each metre lower.
+const LAPSE: f64 = 0.0065;
+/// The fog of a deep pool of cold air, extinction a metre.
+const POOL_FOG: f64 = 0.004;
+
+/// The weather at a place and an hour, as the hills left it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Air {
+    /// Share of the sky low and middle cloud covers.
+    pub cover: f64,
+    /// 0 a sheet, 1 heaped, 2 towering.
+    pub kind: f64,
+    /// Metres above the world's zero.
+    pub base: f64,
+    pub top: f64,
+    pub darkness: f64,
+    /// Cover of high ice.
+    pub high: f64,
+    /// Millimetres an hour of water, snow or not, and snow's share of it.
+    pub rain: f64,
+    pub snow: f64,
+    /// What falls here for 1 of the same fronts over flat land.
+    pub rain_share: f64,
+    /// Extinction a metre at the ground, and the height above the world's
+    /// zero the fog reaches.
+    pub fog: f64,
+    pub fog_top: f64,
+    /// Metres a second near the ground.
+    pub wind: [f64; 2],
+    /// Kelvin the air is over the fair air at this height.
+    pub warmth: f64,
+    /// In degrees, at the ground.
+    pub temperature: f64,
+    /// How wet the ground is, 0 to 1.
+    pub wet: f64,
+}
+
+/// A game's fronts and land.
+#[derive(Clone, Copy)]
+pub struct Weather<'a> {
+    pub fair: &'a Fair,
+    pub fronts: &'a [Front],
+    /// Flat without.
+    pub ground: Option<&'a Ground>,
+}
+
+/// The fronts at an hour, and in each hour before it, the oldest first.
+#[derive(Default)]
+pub(crate) struct Past<'a> {
+    pub hours: f64,
+    pub now: Vec<Disc<'a>>,
+    before: Vec<(f64, Vec<Disc<'a>>)>,
+}
+
+impl<'a> Past<'a> {
+    fn of(fronts: &'a [Front], hours: f64) -> Self {
+        let at = |hours| {
+            fronts
+                .iter()
+                .filter_map(|front| front.disc(hours))
+                .collect()
+        };
+        Self {
+            hours,
+            now: at(hours),
+            before: ((0..WET_HOURS).rev())
+                .map(|back| hours - back as f64 - 0.5)
+                .map(|then| (then, at(then)))
+                .collect(),
+        }
+    }
+
+    /// Those that reach into a circle.
+    pub fn near(&self, middle: [f64; 2], radius: f64) -> Self {
+        let near = |discs: &[Disc<'a>]| -> Vec<Disc<'a>> {
+            let reaches = |disc: &&Disc<'_>| disc.reaches(middle, radius);
+            discs.iter().filter(reaches).copied().collect()
+        };
+        Self {
+            hours: self.hours,
+            now: near(&self.now),
+            before: (self.before.iter())
+                .map(|(then, discs)| (*then, near(discs)))
+                .collect(),
+        }
+    }
+}
+
+impl<'a> Weather<'a> {
+    /// The air at a place `hours` on the game's clock.
+    pub fn air(&self, at: [f64; 2], hours: f64) -> Air {
+        self.airs(&[at], hours).remove(0)
+    }
+
+    /// The same for many places at one hour, which is cheaper.
+    pub fn airs(&self, places: &[[f64; 2]], hours: f64) -> Vec<Air> {
+        let past = self.past(hours);
+        places.iter().map(|at| self.within(&past, *at)).collect()
+    }
+
+    pub(crate) fn past(&self, hours: f64) -> Past<'a> {
+        Past::of(self.fronts, hours)
+    }
+
+    pub(crate) fn within(&self, past: &Past<'_>, at: [f64; 2]) -> Air {
+        let here = self
+            .ground
+            .map_or_else(Here::flat, |ground| ground.here(at));
+        let supply = Supply::new(self.fair, &past.now, at);
+        let mut air = self.now(&here, &supply);
+        let (cold, wet) = self.before(&here, past, at);
+        air.wet = wet;
+        let fog = self.fair.valley_fog * pooled_fog(here.pool(cold), cold);
+        if fog > 0.0 {
+            air.fog = air.fog.max(fog);
+            air.fog_top = air.fog_top.max(here.height() + here.pool(cold));
+        }
+        air
+    }
+
+    /// All but what the hours before left behind.
+    fn now(&self, here: &Here, supply: &Supply) -> Air {
+        let wind = here.wind(supply.wind);
+        let climb = here.climb(wind);
+        let left = here.left(supply.wind);
+        // Cloud stands over a climb and thins behind it.
+        let cap = smooth(0.03, 0.2, climb) * (0.2 + 0.5 * supply.cover) * left;
+        let thin = 1.0 - 0.75 * (1.0 - left) - 0.35 * smooth(0.03, 0.2, -climb);
+        let cover = 1.0 - (1.0 - supply.cover * thin.clamp(0.1, 1.0)) * (1.0 - cap);
+        // Air that sank to get here is warmer.
+        let sunk = 5.0 * (1.0 - left) * smooth(0.0, 0.1, -climb);
+        let warmth = supply.warmth + sunk;
+        let temperature = self.fair.temperature + warmth - LAPSE * here.height();
+        let share = rain_share(left, climb);
+        // A bank of fog lies level: the hills stand out of it.
+        let floor = here.height() + here.bowl().max(0.0) * 0.5;
+        Air {
+            cover,
+            kind: supply.kind,
+            base: supply.base - 500.0 * smooth(0.02, 0.2, climb) * left,
+            top: supply.top + 700.0 * smooth(0.0, 0.25, climb),
+            darkness: supply.darkness * (0.35 + 0.65 * left),
+            high: supply.high,
+            rain: supply.rain * share,
+            snow: snow_share(temperature),
+            rain_share: share,
+            fog: supply.fog,
+            fog_top: if supply.fog > 0.0 {
+                floor + supply.fog_height
+            } else {
+                here.height()
+            },
+            wind,
+            warmth,
+            temperature,
+            wet: 0.0,
+        }
+    }
+
+    /// Hours' worth of clear, still night a place has had, and how wet its
+    /// ground is.
+    fn before(&self, here: &Here, past: &Past<'_>, at: [f64; 2]) -> (f64, f64) {
+        let (mut cold, mut wet) = (0.0f64, 0.0f64);
+        let fair = Supply::new(self.fair, &[], at);
+        let ground = self.fair.temperature - LAPSE * here.height();
+        for (index, (then, discs)) in past.before.iter().enumerate() {
+            let covered = discs.iter().any(|disc| disc.over(at) > 0.0);
+            let supply = if covered {
+                Supply::new(self.fair, discs, at)
+            } else {
+                fair
+            };
+            let blows = supply.wind[0].hypot(supply.wind[1]);
+            if index >= WET_HOURS - NIGHT_HOURS {
+                cold = (cold + cooling(&supply, blows, *then)).clamp(0.0, NIGHT_HOURS as f64);
+            }
+            let rain = if supply.rain > 0.0 {
+                let share = rain_share(here.left(supply.wind), here.climb(here.wind(supply.wind)));
+                supply.rain * share * (1.0 - snow_share(ground + supply.warmth))
+            } else {
+                0.0
+            };
+            if rain > 0.0 || wet > 0.0 {
+                wet = soaked(wet, rain, blows, *then);
+            }
+        }
+        (cold, wet)
+    }
+}
+
+fn snow_share(temperature: f64) -> f64 {
+    smooth(2.5, 0.0, temperature)
+}
+
+/// How fast still, clear ground sheds heat, 0 to 1, less than 0 by day.
+fn cooling(supply: &Supply, blows: f64, hours: f64) -> f64 {
+    let still = 1.0 - smooth(3.5, 8.0, blows);
+    let clear = 1.0 - smooth(0.3, 0.9, supply.cover);
+    let height = sun(hours);
+    smooth(0.05, -0.15, height) * still * clear - 1.6 * smooth(0.0, 0.5, height)
+}
+
+/// How thick the fog is in cold air so deep after so many hours of cold: open
+/// ground, where it lies no deeper than it was made, stays clear.
+fn pooled_fog(pool: f64, cold: f64) -> f64 {
+    let gathered = pool - COLD * cold;
+    POOL_FOG * smooth(2.5, 6.0, cold) * smooth(10.0, 70.0, gathered)
+}
+
+/// The ground's wetness after an hour of this rain and wind.
+fn soaked(wet: f64, rain: f64, wind: f64, hours: f64) -> f64 {
+    let fills = rain * 0.9;
+    let dries = (0.06 + 0.4 * sun(hours).max(0.0)) * (0.7 + 0.06 * wind);
+    let rests = fills / (fills + dries);
+    rests + (wet - rests) * (-(fills + dries)).exp()
+}

@@ -1,6 +1,8 @@
 # Weather and wind
 
-Rain and snow, what they leave on surfaces, volumetric fog and the wind.
+Rain and snow, what they leave on surfaces, volumetric fog and the wind. A game
+whose weather comes and goes over a land lets
+[its fronts](weather-fronts.md) say how wet each place is and what falls there.
 Every colour here is linear; decode an sRGB colour with `Color.FromSrgb`
 ([colours](csharp-lifecycle.md#colours)).
 
@@ -63,6 +65,9 @@ WetnessReadout wet = engine.CameraView.ReadWetness();
 - `Puddles` (0 to 1, clamped) gathers standing water in patches about 2.5 m
   across on flat ground, as much as the surface is wet: darker still, nearly
   smooth and flat.
+- Far off, where a pixel takes in whole puddles, they go over into an even
+  sheen, and wet ground shines less (roughness 0.5), as ground that slopes every way
+  within a pixel does.
 - `Frozen` (0 to 1, clamped; `new WetnessRequest(.8f, .5f, Frozen: .5f)`)
   turns the puddles to ice: it grows in from each puddle's edge, a thin rim
   at 0.25, about half at 0.5 and the whole puddle at 1, so lowering it again

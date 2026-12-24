@@ -178,7 +178,20 @@ impl Finish {
         };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu finish frame"),
-            entries: &[uniform(0)],
+            entries: &[
+                uniform(0),
+                // The scene's weather map lies with its clouds' shade.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
         let layout = |multisampled: bool| {
             let texture = |binding, sample_type, multisampled| wgpu::BindGroupLayoutEntry {
@@ -890,7 +903,7 @@ impl Finish {
         encoder: &mut wgpu::CommandEncoder,
         target: &TargetView<'_>,
         viewport: [u32; 4],
-        frame: &wgpu::Buffer,
+        [frame, cloud_ground]: [&wgpu::Buffer; 2],
         post: FinishPost,
         apart: Option<DrawnApart>,
         timed: bool,
@@ -988,10 +1001,16 @@ impl Finish {
         let frame_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu finish frame"),
             layout: &self.frame_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: cloud_ground.as_entire_binding(),
+                },
+            ],
         });
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("render-wgpu finish"),

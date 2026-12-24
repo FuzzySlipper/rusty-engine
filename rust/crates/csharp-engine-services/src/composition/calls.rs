@@ -287,6 +287,12 @@ impl EngineServiceSet {
             self.presentation_world.environment().wind,
         );
         environment.extend(self.powder_smoke.take_drawing());
+        let origins = self.spatial.collision_source();
+        environment.extend(self.weather.settle(
+            self.presentation_world.elapsed_seconds() + self.call_elapsed_seconds,
+            primary.map(|(_, position)| position),
+            |session| Some(origins.world_origin(session)?.cell()),
+        )?);
         environment.extend(self.ground_marks.take_drawing());
         let mut output = self.take_raw_outputs(environment);
         // Water surfaces and voxel bodies drawn before this call are removed

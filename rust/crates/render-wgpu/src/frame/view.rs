@@ -610,6 +610,7 @@ impl Renderer {
     /// the ray scene built. Whether a backdrop drew, with the background
     /// behind it.
     fn begin_world_view(&mut self, view: &ViewPass<'_>) -> bool {
+        self.prepare_land_weather();
         self.prepare_clouds(view.camera.eye);
         if self.volumetric_fog_reach().is_some()
             && (self.volumetric_fog).prepare(&self.gpu, self.options.settings.volumetric_fog)
@@ -746,7 +747,8 @@ impl Renderer {
         });
         // Distance fog takes what blends apart from what it blends over, once
         // there is something to draw it with: an output's workers make that.
-        let distance_fog = world && !reference && !wet && self.tables.environment.fog.is_some();
+        let distance_fog =
+            world && !reference && !wet && self.tables.environment.has_distance_fog();
         let mut over_format = hdr_format;
         if distance_fog {
             let apart = hdr_format.fog_apart();
@@ -962,7 +964,7 @@ impl Renderer {
         let fog = world && !reference && !wet && self.volumetric_fog_reach().is_some();
         let read_after = view.motion.is_some()
             || view.reconstruct.is_some()
-            || self.tables.environment.fog.is_some()
+            || self.tables.environment.has_distance_fog()
             || fog
             || self.image_effect.active()
             || effects.particles()
@@ -1336,6 +1338,10 @@ impl Renderer {
             bytes[4 * (frame_float::MODES + 1)..][..4].fill(0);
             let taken = self.ocean.as_ref().map_or([0.0; 3], |sea| sea.absorption());
             bytes[4 * frame_float::SEA..][..12].copy_from_slice(bytemuck::cast_slice(&taken));
+        }
+        if plan.wet || !plan.world {
+            let none = NO_GROUND_FOG.to_ne_bytes();
+            bytes[4 * (frame_float::WEATHER_MAP + 1)..][..4].copy_from_slice(&none);
         }
         let phase = (self.temporal.frame())
             .filter(|_| view.jitter.is_some())
@@ -3021,7 +3027,7 @@ impl Renderer {
             encoder,
             &output.target,
             output.viewport(),
-            &self.frame_buffer,
+            [&self.frame_buffer, &self.cloud_regions_buffer],
             finish,
             apart,
             plan.world,

@@ -48,6 +48,7 @@ svc-water.workspace = true
 svc-ground-marks.workspace = true
 svc-impact.workspace = true
 svc-ocean.workspace = true
+svc-weather.workspace = true
 svc-volume.workspace = true
 sha2.workspace = true
 product-container.workspace = true

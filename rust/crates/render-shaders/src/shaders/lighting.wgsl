@@ -15,6 +15,7 @@
 #ifdef RAY_DIRECT
 #import rusty::ray::{ray_direct_lights, DIRECT_EXACT}
 #endif
+#import rusty::land_weather::ground_wetness
 #import rusty::clouds::{cloud_light, cloud_noise}
 #import rusty::snow::{snow_cover, snow_texel, SNOW_STEEPEST, SNOW_ROUGHNESS}
 #import rusty::types::Surface
@@ -1520,6 +1521,12 @@ const WET_WALLS: f32 = 0.5;
 const PUDDLE_METRES: f32 = 2.5;
 const PUDDLE_DARKENING: f32 = 0.7;
 const PUDDLE_ROUGHNESS: f32 = 0.03;
+// Far off, where a pixel takes in this many metres of ground, from and to,
+// puddles go over into their share of it; and wet ground shines no more than
+// this, for the ground a pixel takes in slopes every way.
+const PUDDLES_BLUR: vec2<f32> = vec2<f32>(0.5, 1.5);
+const WET_BLURS: vec2<f32> = vec2<f32>(0.5, 4.0);
+const WET_FAR_ROUGHNESS: f32 = 0.5;
 const ICE_TINT: vec3<f32> = vec3<f32>(0.66, 0.76, 0.86);
 const ICE_COVER: f32 = 0.55;
 const ICE_ROUGHNESS: f32 = 0.35;
@@ -1532,13 +1539,20 @@ fn wetted(surface: Surface) -> Surface {
     return wet_under(surface, open_sky(surface.world_position, surface.normal));
 }
 
+// About how many metres of level ground at `position` a pixel takes in.
+fn ground_in_pixel(position: vec3<f32>) -> f32 {
+    let ray = position - frame.camera.xyz;
+    let away = max(length(ray), 1e-3);
+    return away * frame.time.y / sqrt(max(abs(ray.y) / away, 0.01));
+}
+
 // `wetted` under a sky `open` (0 to 1) already looked up.
 fn wet_under(surface: Surface, open: f32) -> Surface {
-    let wetness = frame.weather.x;
     let up = surface.normal.y;
-    if wetness <= 0.0 || up < -0.3 {
+    if frame.weather.x <= 0.0 || up < -0.3 || open <= 0.0 {
         return surface;
     }
+    let wetness = ground_wetness(surface.world_position);
     let exposure = smoothstep(-0.3, 0.0, up) * mix(WET_WALLS, 1.0, clamp(up, 0.0, 1.0));
     let wet = wetness * exposure * open;
     if wet <= 0.0 {
@@ -1546,14 +1560,18 @@ fn wet_under(surface: Surface, open: f32) -> Surface {
     }
     var result = surface;
     result.base = vec4<f32>(result.base.rgb * mix(1.0, WET_DARKENING, wet * (1.0 - result.metalness)), result.base.a);
+    let taken_in = ground_in_pixel(surface.world_position);
+    let smooth_to = mix(WET_ROUGHNESS, WET_FAR_ROUGHNESS, smoothstep(WET_BLURS.x, WET_BLURS.y, taken_in));
     // Water only smooths: an already smoother surface keeps its roughness.
-    result.roughness = min(result.roughness, mix(result.roughness, WET_ROUGHNESS, wet));
+    result.roughness = min(result.roughness, mix(result.roughness, smooth_to, wet));
     let puddles = frame.weather.y * wet;
     if puddles > 0.0 && up > 0.85 {
         let p = surface.world_position.xz / PUDDLE_METRES;
         let shape = cloud_noise(p) * 0.65 + cloud_noise(p * 2.03 + vec2<f32>(17.1, 9.4)) * 0.35;
         let level = 1.0 - puddles * 0.6;
-        let pool = smoothstep(level - 0.04, level + 0.04, shape) * smoothstep(0.85, 0.95, up);
+        let share = smoothstep(0.2, 0.8, 1.0 - level) * (1.0 - smoothstep(PUDDLES_BLUR.y, WET_BLURS.y, taken_in));
+        let pool = mix(smoothstep(level - 0.04, level + 0.04, shape), share, smoothstep(PUDDLES_BLUR.x, PUDDLES_BLUR.y, taken_in))
+            * smoothstep(0.85, 0.95, up);
         result.base = vec4<f32>(result.base.rgb * mix(1.0, PUDDLE_DARKENING, pool), result.base.a);
         result.roughness = min(result.roughness, mix(result.roughness, PUDDLE_ROUGHNESS, pool));
         result.normal = normalize(mix(result.normal, vec3<f32>(0.0, 1.0, 0.0), pool));

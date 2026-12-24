@@ -82,6 +82,8 @@ The root [README](../README.md) is the repository landing page and
   tracing and its cost, ambient occlusion, and voxel irradiance queries.
 - [Skies](skies.md): the sky's light, panorama blending by product clock, sun,
   moon, stars, clouds and the backdrop.
+- [Weather from fronts](weather-fronts.md): rain, cloud, fog and wet ground from
+  a game's fronts, shaped by its hills, and a forecast that agrees with them.
 - [Weather and wind](weather.md): precipitation, wet and snowy surfaces,
   volumetric fog and the wind.
 - [Materials and shaders](materials-and-shaders.md): the standard shader,

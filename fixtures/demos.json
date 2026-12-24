@@ -750,6 +750,81 @@
       ]
     },
     {
+      "name": "weather-fronts",
+      "shows": "a belt of rain that crosses a ridge in a day: fog in the valleys at dawn, cloud over the climb, rain on one side, wet ground",
+      "project": "fixtures/csharp-weather-fronts/CsharpWeatherFronts.csproj",
+      "plays": [
+        {
+          "name": "day",
+          "setup": [
+            "fronts.rate 3",
+            "fronts.hour 6.2",
+            "fronts.view valley"
+          ],
+          "frameMs": 100,
+          "settle": 2,
+          "cues": [
+            {
+              "at": 20,
+              "say": [
+                "fronts.view high"
+              ]
+            },
+            {
+              "at": 70,
+              "say": [
+                "fronts.view front"
+              ]
+            },
+            {
+              "at": 120,
+              "say": [
+                "fronts.view crest"
+              ]
+            },
+            {
+              "at": 150,
+              "say": [
+                "fronts.view lee"
+              ]
+            },
+            {
+              "at": 200,
+              "say": [
+                "fronts.view high"
+              ]
+            }
+          ],
+          "moments": [
+            {
+              "name": "dawn",
+              "at": 16
+            },
+            {
+              "name": "forenoon",
+              "at": 60
+            },
+            {
+              "name": "climb",
+              "at": 110
+            },
+            {
+              "name": "crest",
+              "at": 140
+            },
+            {
+              "name": "lee",
+              "at": 170
+            },
+            {
+              "name": "after",
+              "at": 225
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "fire",
       "shows": "fire that spreads: a house of books and timber that smokes, chars and comes down, and a dry field in the wind",
       "project": "fixtures/csharp-fire/CsharpFire.csproj",

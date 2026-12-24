@@ -24,7 +24,10 @@ mod storms;
 mod views;
 
 use glam::{Vec2, Vec3};
-use render_model::{CloudKind, CloudRegionDescriptor, CloudsDescriptor, VolumetricCloudsQuality};
+use render_model::{
+    CloudKind, CloudRegionDescriptor, CloudsDescriptor, VolumetricCloudsQuality, WeatherCells,
+    WeatherReach,
+};
 use render_shaders::{Entry, Features};
 
 use crate::frame::{layer_thickness, region_thickness, CLOUD_REGION_BYTES};
@@ -59,12 +62,17 @@ const SHADE_FRAMES: u32 = 8;
 const JUMP: f32 = 6_000.0;
 
 /// `CloudGround` (`types.wgsl`): the regions' rows, the maps' places, the
-/// lights, the start, then two shade maps, one drawn while the other is made.
+/// lights, the start, then two shade maps, one drawn while the other is made,
+/// and the weather over the land.
 const GROUND_MAPS: u64 = CLOUD_REGION_BYTES * CloudRegionDescriptor::MAX_REGIONS as u64;
 const GROUND_SHADE: u64 = GROUND_MAPS + 5 * 16;
 const SHADE_WORDS: u32 = SHADE_CELLS * SHADE_CELLS * SHADE_LEVELS;
-pub(crate) const GROUND_BYTES: u64 = GROUND_SHADE + 2 * 4 * SHADE_WORDS as u64;
-/// The same without the shade maps, until volumetric clouds are drawn.
+/// The words of the shade maps, which the weather map's follow.
+pub(crate) const GROUND_LAND: u32 = 2 * SHADE_WORDS;
+pub(crate) const GROUND_LAND_AT: u64 = GROUND_SHADE + 4 * GROUND_LAND as u64;
+pub(crate) const GROUND_BYTES: u64 = GROUND_LAND_AT + 4 * WeatherCells::WORDS as u64;
+/// The same without the maps, until volumetric clouds or a weather map are
+/// drawn.
 pub(crate) const GROUND_BYTES_FLAT: u64 = GROUND_SHADE + 16;
 
 /// The planet's radius, metres: clouds sink behind the horizon over it.
@@ -109,7 +117,14 @@ pub(crate) struct Sky {
     pub lights: [Option<Vec3>; 2],
     /// The wind over the ground, unit length.
     pub wind: Vec2,
+    /// The weather over the land: its rows (`cloudscape.wgsl` `land`) and
+    /// what its cells hold at the most.
+    pub land: Option<([[f32; 4]; 3], WeatherReach)>,
 }
+
+/// The heights the clouds are looked for between go by so many metres where
+/// the weather map says them: the light is made anew when they change.
+const LAND_STEP: f32 = 500.0;
 
 /// Where a region stands at `time` (world x, z).
 pub(crate) fn centre(region: &CloudRegionDescriptor, time: f64) -> Vec2 {
@@ -121,6 +136,13 @@ impl Sky {
     fn drifted(&self) -> [f64; 3] {
         drifted(&self.layer, self.time)
     }
+}
+
+/// Why the device holds no weather over the land.
+pub(crate) fn land_refusal(gpu: &Gpu) -> Option<String> {
+    let most = gpu.device.limits().max_storage_buffer_binding_size;
+    (most < GROUND_BYTES)
+        .then(|| format!("the device binds {most} bytes at the most, of {GROUND_BYTES}"))
 }
 
 /// How far a layer's clouds have drifted by `time`, and how high the world's
@@ -513,6 +535,12 @@ impl Kit {
                     buffer_entry(0, stage, uniform, false),
                     sampler_entry(1, stage),
                     texture_entry(3, stage, D3, false),
+                    buffer_entry(
+                        10,
+                        stage,
+                        wgpu::BufferBindingType::Storage { read_only: true },
+                        false,
+                    ),
                 ],
             ),
             weather: group_layout(
@@ -665,6 +693,7 @@ impl Kit {
                 (0, scape.as_entire_binding()),
                 (1, sampled(&repeating)),
                 (3, view(&shape)),
+                (10, ground.as_entire_binding()),
             ],
         );
         let full = bind(
@@ -942,6 +971,16 @@ impl Kit {
                 }
             })
             .fold(own * 1.35, f32::max);
+        let mut slab = [layer.altitude, layer.altitude + tallest];
+        if let Some((_, reach)) = &sky.land {
+            // The noise takes tops a third higher.
+            let top = reach.top + 0.35 * (reach.top - reach.base).max(0.0);
+            let [low, high] = [reach.base, top].map(|height| height / LAND_STEP);
+            slab = [
+                slab[0].min(layer.ground + low.floor() * LAND_STEP),
+                slab[1].max(layer.ground + high.ceil() * LAND_STEP),
+            ];
+        }
         let mut out: Vec<f32> = Vec::with_capacity(SCAPE_BYTES as usize / 4);
         let mut put = |row: [f32; 4]| out.extend(row);
         let drifted = sky.drifted();
@@ -954,12 +993,7 @@ impl Kit {
                 put(row);
             }
         }
-        put([
-            layer.altitude,
-            layer.altitude + tallest,
-            LIGHT_SLICES as f32,
-            PLANET,
-        ]);
+        put([slab[0], slab[1], LIGHT_SLICES as f32, PLANET]);
         let gone = drifted.map(|metres| metres as f32);
         put([
             gone[0],
@@ -989,12 +1023,16 @@ impl Kit {
             .collect();
         put([towers.len() as f32, patches.len() as f32, steps, shortest]);
         put([REACH, HAZE, sky.time as f32, crossed]);
-        let raining = sky.regions.iter().any(|(_, region)| region.rain > 0.0);
+        let raining = sky.regions.iter().any(|(_, region)| region.rain > 0.0)
+            || (sky.land.as_ref()).is_some_and(|(_, reach)| reach.rain > 0.0);
         put([growth, taps, f32::from(u8::from(raining)), layer.ground]);
         for toward in [sky.sun, sky.moon] {
             put(toward.map_or([0.0, 1.0, 0.0, 0.0], |toward| {
                 [toward.x, toward.y, toward.z, 1.0]
             }));
+        }
+        for row in sky.land.map_or([[0.0; 4]; 3], |(rows, _)| rows) {
+            put(row);
         }
         for index in 0..CloudRegionDescriptor::MAX_REGIONS {
             for row in towers.get(index).copied().unwrap_or_default() {
@@ -1021,5 +1059,5 @@ impl Kit {
     }
 }
 
-/// `Scape`: eighteen rows, then four a storm and two a patch.
-const SCAPE_BYTES: u64 = 16 * (18 + (4 + 2) * CloudRegionDescriptor::MAX_REGIONS as u64);
+/// `Scape`: 21 rows, then four a storm and two a patch.
+const SCAPE_BYTES: u64 = 16 * (21 + (4 + 2) * CloudRegionDescriptor::MAX_REGIONS as u64);

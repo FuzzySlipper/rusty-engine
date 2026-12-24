@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <RustyEngineProductVolumetricClouds>high</RustyEngineProductVolumetricClouds>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpWeatherFronts.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-weather-fronts</RustyEngineProductId>
+    <RustyEngineProductTitle>Weather Fronts</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>weather-fronts</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>weather-fronts.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
+      <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- The skies and the houses' shapes are the voyage's, the conifer is the heightfield's: copies of them, made here. -->
+  <ItemGroup>
+    <Compile Include="../csharp-voyage/Shapes.cs" LinkBase="Shared" />
+    <SharedFrontsContent Include="../csharp-voyage/content/noon.png;../csharp-voyage/content/sunset.png;../csharp-heightfield/content/conifer.png" />
+  </ItemGroup>
+  <Target Name="CopySharedFrontsContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedFrontsContent)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
