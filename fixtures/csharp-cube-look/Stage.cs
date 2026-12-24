@@ -240,7 +240,7 @@ internal sealed class CottageStage : Stage
     private readonly Vector3 chimney;
     private int steps;
 
-    public CottageStage(IEngineContext engine, Paints paints, Dust dust) : base(engine)
+    public CottageStage(IEngineContext engine, Paints paints, Dust dust, bool planted, Sway sway) : base(engine)
     {
         House house = null!;
         World = new(engine, Built(cubes =>
@@ -250,7 +250,13 @@ internal sealed class CottageStage : Stage
             house = cottage.House;
         }), paints, dust, Cottage.Foundation);
         chimney = house.Smoke * CubeWorld.Size;
-        foreach (Woods ring in Woods.All()) Backdrop(ring, paints);
+        long started = Stopwatch.GetTimestamp();
+        IReadOnlyList<Woods> woods = Woods.All(planted);
+        WoodsMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        started = Stopwatch.GetTimestamp();
+        foreach (Woods ring in woods) Backdrop(ring, paints);
+        AdmitMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (planted) World.Grove = Keep(new Grove(engine, paints, sway, woods.SelectMany(ring => ring.Spots)));
 
         Lamp(LightDescriptor.Hemisphere(Paints.Linear(0xACC8EC), Paints.Linear(0x8C8E54), 1.5f));
         Fill(0xA8B4A8, 0.14f);
@@ -268,6 +274,9 @@ internal sealed class CottageStage : Stage
         AtEnd(() => engine.CameraView.SetIndirectLight(default));
         AtEnd(() => engine.CameraView.SetClouds(new(0, default, 700, 420, Vector3.One)));
     }
+
+    public double WoodsMilliseconds { get; }
+    public double AdmitMilliseconds { get; }
 
     public override string Name => "cottage";
 

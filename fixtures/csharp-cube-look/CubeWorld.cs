@@ -15,7 +15,8 @@ internal sealed class CubeWorld : IDisposable
 {
     public const float Size = 1f / PerMetre;
     public const int PerMetre = 16;
-    private const float CornerShade = 0.42f, Gravity = -9.81f, Density = 1900, Reach = 120;
+    public const float CornerShade = 0.42f;
+    private const float Gravity = -9.81f, Density = 1900, Reach = 120;
     private const int ChunksAtOnce = 128;
     /// <summary>A lump of more cubes than this counts as part of the building.</summary>
     private const int HeldFrom = 300_000;
@@ -36,6 +37,8 @@ internal sealed class CubeWorld : IDisposable
     private readonly DynamicsWorld world;
     private readonly Dictionary<ulong, (VoxelBody Body, DynamicsBody Moving)> pieces = [];
     private readonly List<VoxelBody> still = [];
+    /// <summary>Unseen ground under the trees that were felled, by its handle.</summary>
+    private readonly Dictionary<ulong, VoxelBody> grounds = [];
 
     /// <param name="foundation">Cubes below this height hold up everything that reaches them.</param>
     public CubeWorld(IEngineContext engine, Cubes cubes, Paints paints, Dust dust, int foundation)
@@ -57,6 +60,8 @@ internal sealed class CubeWorld : IDisposable
     public SpatialSession Session => session;
     public DynamicsWorld World => world;
     public double LoadMilliseconds { get; }
+    /// <summary>Trees that stand round the scene without being part of it, if any do.</summary>
+    public Grove? Grove { get; set; }
     public int PieceCount => pieces.Count;
     public Damage Last { get; private set; }
 
@@ -124,6 +129,7 @@ internal sealed class CubeWorld : IDisposable
 
     public void Step(float seconds)
     {
+        Grove?.Step();
         if (pieces.Count > 0) engine.Dynamics.Step(new(world, seconds, 1, default));
     }
 
@@ -133,12 +139,27 @@ internal sealed class CubeWorld : IDisposable
     {
         DynamicsRayHit hit = engine.Dynamics.CastRay(new(world, eye, forward, Reach));
         SpatialHit wall = engine.Spatial.PickVoxel(new(session, eye, forward, hit.Hit ? hit.Distance + Size : Reach));
-        bool strikesPiece = hit.Hit && hit.VoxelBody != default && (!wall.Present || hit.Distance < wall.Distance);
-        if (!strikesPiece && !wall.Present) return Last = default;
+        bool strikesPiece = Strikes(hit) && (!wall.Present || hit.Distance < wall.Distance);
+        float nearest = hit.Hit && hit.VoxelBody != default && (!wall.Present || hit.Distance < wall.Distance) ? hit.Distance : wall.Present ? (float)wall.Distance : Reach;
         long started = Stopwatch.GetTimestamp();
+        if (Grove?.Struck(eye, forward, nearest) is { } struck)
+        {
+            VoxelBody tree = Grove.Fell(struck.Tree, out VoxelBody ground);
+            grounds[((VoxelBodyReference)ground).Value] = ground;
+            engine.VoxelBodies.Bind(new(ground, world, Density));
+            engine.VoxelBodies.Show(new(loose, tree));
+            pieces[((VoxelBodyReference)tree).Value] = (tree, engine.VoxelBodies.Bind(new(tree, world, Density)));
+            hit = engine.Dynamics.CastRay(new(world, eye, forward, Reach));
+            strikesPiece = Strikes(hit);
+            if (!strikesPiece) return Last = default;
+        }
+        if (!strikesPiece && !wall.Present) return Last = default;
         Damage damage = strikesPiece ? Crack(hit, forward, radius, power) : Cut(wall.Point + forward * (radius * 0.35f * Size), forward, radius, power);
         return Last = damage with { Milliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds };
     }
+
+    /// <summary>Whether a ray met something that breaks: not the unseen ground of the woods.</summary>
+    private bool Strikes(DynamicsRayHit hit) => hit.Hit && hit.VoxelBody != default && !grounds.ContainsKey(hit.VoxelBody.Value);
 
     /// <summary>Takes the cubes within a ragged ball out of the scene.</summary>
     public Damage Cut(Vector3 at, Vector3 forward, float radius, float power)
@@ -196,6 +217,7 @@ internal sealed class CubeWorld : IDisposable
     {
         foreach ((VoxelBody body, _) in pieces.Values) body.Dispose();
         foreach (VoxelBody body in still) body.Dispose();
+        foreach (VoxelBody body in grounds.Values) body.Dispose();
         loose.Dispose();
         world.Dispose();
         presentation.Dispose();
@@ -239,7 +261,7 @@ internal sealed class CubeWorld : IDisposable
     {
         VoxelBodyReadout read = engine.VoxelBodies.Read(body);
         if (!read.State.Moving) return;
-        float mass = read.State.SolidCount * Size * Size * Size * Density;
+        float mass = (float)(read.State.SolidCount * Math.Pow(read.CellSize, 3) * Density);
         engine.Dynamics.ApplyPointImpulse(new(moving, from, forward * (mass * Push / (1 + mass / 150))));
     }
 }

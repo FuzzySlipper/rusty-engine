@@ -34,6 +34,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private Walker walker;
     private LookState aim;
     private Relief relief = Relief.Rich;
+    /// <summary>Off, because under planted trees the ground and the trunks get the whole sky's light.</summary>
+    private bool planted;
+    private Sway sway;
     private View? view;
     private Round? round;
     private uint step, readyAt;
@@ -105,6 +108,21 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return report;
     }
 
+    [DebugCommand("cubes.planted", Description = "Builds the cottage anew with the trees round it planted from a few kinds (true), or as cubes of the ground's own (false).")]
+    public string Plant(bool trees)
+    {
+        planted = trees;
+        return Scene("cottage");
+    }
+
+    [DebugCommand("cubes.wind", Description = "Plants the cottage's woods anew to lean by bend, flutter and bow in a wind of a strength and gusts.")]
+    public string Blow(float bend, float flutter, float bow, float strength, float gust)
+    {
+        sway = new(bend, flutter, bow);
+        engine.CameraView.SetWind(new(new(1, 0.35f), strength, gust));
+        return Plant(true);
+    }
+
     [DebugCommand("cubes.view", Description = "Looks from a named place of the scene, or from the walker's eyes (walker).")]
     public string Look(string name)
     {
@@ -155,7 +173,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     [DebugCommand("cubes.report", Description = "Read-only: the scene, its cubes, what loading them took and where the walker's eye is.")]
     public string Report() => FormattableString.Invariant(
-        $"{stage.Name}{(stage is HallStage hall ? $" {hall.Relief}" : "")}: worked out in {stage.BuildMilliseconds:0} ms; {stage.World.Describe()}; {(round is null ? "" : "on the round, ")}eye at {walker.Eye:0.00}");
+        $"{stage.Name}{(stage is HallStage hall ? $" {hall.Relief}" : "")}: worked out in {stage.BuildMilliseconds:0} ms; {stage.World.Describe()}; {(stage is CottageStage woods ? $"woods worked out in {woods.WoodsMilliseconds:0} ms, admitted in {woods.AdmitMilliseconds:0} ms; {stage.World.Grove?.Describe()}; " : "")}{(round is null ? "" : "on the round, ")}eye at {walker.Eye:0.00}");
 
     [DebugCommand("cubes.faces", Description = "Read-only: the open sides of cubes in each part of the scene.")]
     public string Faces() => stage.Faces();
@@ -173,7 +191,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         Stage raised = name switch
         {
             "cave" => new CaveStage(engine, paints, dust),
-            "cottage" => new CottageStage(engine, paints, dust),
+            "cottage" => new CottageStage(engine, paints, dust, planted, sway),
             _ => new HallStage(engine, paints, dust, relief),
         };
         View first = raised.Views[0];

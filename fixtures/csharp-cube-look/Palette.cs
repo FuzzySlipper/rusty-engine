@@ -169,15 +169,21 @@ internal static class Palette
         (ushort)(All.TryGetValue(stuff, out Look? look) && look.Worn != Stuff.Air ? look.Worn : stuff))];
 }
 
+/// <summary>How far a tree leans in the wind, a metre of its height; how far its leaves flutter; and below what height it stays stiff.</summary>
+internal readonly record struct Sway(float Bend, float Flutter, float Bow);
+
 /// <summary>The palette as the Engine draws it: one material a slot, for chunks and loose pieces alike.</summary>
 internal sealed class Paints : IDisposable
 {
     private static readonly Color White = new(1, 1, 1, 1);
 
     private readonly List<IDisposable> owned = [];
+    private readonly Dictionary<Stuff, MaterialRequest> requests = [];
+    private readonly IEngineContext engine;
 
     public Paints(IEngineContext engine)
     {
+        this.engine = engine;
         RenderResource shader = Keep(engine.Graphics.OpenResource(new RenderResourceRequest("shaders/cubes.wgsl")).Handle);
         Dictionary<string, RenderResource> pictures = [];
         List<VoxelSceneMaterialBinding> bindings = [];
@@ -203,12 +209,28 @@ internal sealed class Paints : IDisposable
                 },
             };
             if (look.GlowsAsPictured) request = request with { EmissionMap = picture };
+            requests[stuff] = request;
             bindings.Add(new((uint)stuff, Keep(engine.Graphics.CreateMaterial(request))));
         }
         Bindings = [.. bindings];
     }
 
     public VoxelSceneMaterialBinding[] Bindings { get; }
+
+    /// <summary>
+    /// What a tree of cubes is painted with. Bark and leaves lean alike, or the crown would part from its trunk.
+    /// </summary>
+    public VoxelSceneMaterialBinding[] Swaying(Sway sway, List<IDisposable> keeper)
+    {
+        List<VoxelSceneMaterialBinding> bindings = [];
+        foreach (Stuff stuff in (Stuff[])[Stuff.Bark, Stuff.Leaf, Stuff.LeafLight, Stuff.LeafDark])
+        {
+            Material material = engine.Graphics.CreateMaterial(requests[stuff] with { WindBend = sway.Bend, WindFlutter = sway.Flutter, WindBow = sway.Bow });
+            keeper.Add(material);
+            bindings.Add(new((uint)stuff, material));
+        }
+        return [.. bindings];
+    }
 
     public static Vector3 Linear(uint color) => new(Decode(color >> 16), Decode(color >> 8), Decode(color));
 

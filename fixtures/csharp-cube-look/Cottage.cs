@@ -29,6 +29,9 @@ internal sealed class Cottage(Cubes cubes)
         return Level / (float)M + roll + hills;
     }
 
+    /// <summary>Whether a place, in metres, lies in the clearing.</summary>
+    public static bool Clearing(float x, float z) => x >= 0 && z >= 0 && x < Wide / M && z < Deep / M;
+
     /// <summary>How far a place is from the middle of the path, in cubes.</summary>
     private static float FromPath(float x, float z) => z < HouseZ + 4 ? 1e3f : MathF.Abs(x - Path(z));
 
@@ -257,12 +260,18 @@ internal sealed class Woods : Land
     ];
 
     private readonly int ring;
+    private readonly bool planted;
+    private readonly List<Vector3> spots = [];
 
-    private Woods(int ring) : base(Rings[ring].Cube) => this.ring = ring;
+    private Woods(int ring, bool planted) : base(Rings[ring].Cube) => (this.ring, this.planted) = (ring, planted);
 
-    public static IReadOnlyList<Woods> All()
+    /// <summary>Where trees are to be planted, in metres; none when they are cubes of the ground's own.</summary>
+    public IReadOnlyList<Vector3> Spots => spots;
+
+    /// <param name="planted">Whether trees are planted later, and only their places are wanted.</param>
+    public static IReadOnlyList<Woods> All(bool planted)
     {
-        Woods[] woods = [.. Rings.Select((_, ring) => new Woods(ring))];
+        Woods[] woods = [.. Rings.Select((_, ring) => new Woods(ring, planted))];
         Parallel.ForEach(woods, ring => ring.Grow());
         return woods;
     }
@@ -301,6 +310,11 @@ internal sealed class Woods : Land
             float x = x0 + (column + Chance.Of(column, row, 0, 395)) * apart, z = z0 + (row + Chance.Of(column, row, 1, 395)) * apart;
             // Glades let the hills behind show.
             if (skip(x, z) || Chance.Rough(x / 40, z / 40, 0, 397, 2) > 0.60f) continue;
+            if (planted)
+            {
+                spots.Add(new(x, Height(x, z), z));
+                continue;
+            }
             float high = (7.4f + 4.2f * Chance.Of(column, row, 2, 395)) / Size, spread = high * 0.47f;
             uint seed = (uint)(column * 71 + row * 1009);
             (int cx, int cy, int cz) = ((int)MathF.Floor(x / Size), (int)MathF.Floor(Height(x, z) / Size), (int)MathF.Floor(z / Size));
