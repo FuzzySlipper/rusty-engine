@@ -49,7 +49,14 @@ public static class GroundMarksConvenience
 
     /// <summary>Says which materials, and which layers of terrain layer materials, are soft, instead of those before.</summary>
     public static void SetSurfaces(this IGroundMarksService service, GroundMarks marks, params SoftSurface[] surfaces) =>
-        service.SetSurfaces(new SoftSurfacesRequest(marks, surfaces));
+        service.SetSurfaces(new SoftSurfacesRequest(marks, surfaces, 0));
+
+    /// <summary>
+    /// The same, and the snow of <c>CameraView.SetSnow</c> is the soft ground <paramref name="snow"/>: it lies over
+    /// heightfields as deep as it covers them, and marks go into it there and on voxels.
+    /// </summary>
+    public static void SetSurfaces(this IGroundMarksService service, GroundMarks marks, uint snow, params SoftSurface[] surfaces) =>
+        service.SetSurfaces(new SoftSurfacesRequest(marks, surfaces, snow));
 
     /// <summary>Gives presses a sole to name by <paramref name="id"/>.</summary>
     public static void SetStamp(this IGroundMarksService service, GroundMarks marks, uint id, GroundSole sole) =>

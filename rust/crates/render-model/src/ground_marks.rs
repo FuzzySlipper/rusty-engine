@@ -58,6 +58,10 @@ pub struct GroundMarksDescriptor {
     /// terrain layer, which is the material itself, and on.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub surfaces: BTreeMap<String, [u8; SOFT_LAYERS]>,
+    /// The soft ground that the snow cover is (`SetSnow`), 0 none: over what
+    /// else lies there, as deep as the snow covers.
+    #[serde(default)]
+    pub snow: u8,
 }
 
 impl Default for GroundMarksDescriptor {
@@ -69,19 +73,21 @@ impl Default for GroundMarksDescriptor {
             level_height: grid.level_height,
             grounds: Vec::new(),
             surfaces: BTreeMap::new(),
+            snow: 0,
         }
     }
 }
 
 impl GroundMarksDescriptor {
-    /// The deepest of its grounds, metres.
+    /// The deepest of its grounds, with a snow cover over it, metres.
     pub fn deepest(&self) -> f32 {
-        self.grounds.iter().fold(0.0, |deep, ground| {
-            if ground.depth > deep {
-                ground.depth
-            } else {
-                deep
-            }
-        })
+        let deeper = |deep: f32, ground: &SoftGroundDescriptor| deep.max(ground.depth);
+        let cover = self.snow_cover().map_or(0.0, |snow| snow.depth.max(0.0));
+        self.grounds.iter().fold(0.0, deeper) + cover
+    }
+
+    /// The soft ground that the snow cover is.
+    pub fn snow_cover(&self) -> Option<&SoftGroundDescriptor> {
+        self.grounds.get(usize::from(self.snow).checked_sub(1)?)
     }
 }

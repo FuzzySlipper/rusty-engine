@@ -228,10 +228,37 @@ ocean: ProductHostOceanStatistics | null,
  */
 powderSmoke?: ProductHostPowderSmokeStatistics, 
 /**
+ * The marks in soft ground (`GroundMarks.Show`); absent until any are
+ * drawn.
+ */
+groundMarks?: ProductHostGroundMarksStatistics, 
+/**
  * The characters with garments marked to be solved as cloth
  * (`CharacterBodyRequest.SolvedSlots`).
  */
 garments: Array<ProductHostGarmentStatistics>, decals: ProductHostDecalStatistics, partsRigGrid: ProductHostPartsRigGridStatistics, upscale: ProductHostUpscaleStatistics, };
+
+/**
+ * The marks in soft ground (`GroundMarks`).
+ */
+export type ProductHostGroundMarksStatistics = { 
+/**
+ * Tiles of 64 by 64 cells drawn, and their bytes of the terrain pages.
+ */
+tiles: number, tileBytes: number, 
+/**
+ * Tiles that found no room there.
+ */
+overflowed: number, 
+/**
+ * Bytes written for marks since the renderer was made.
+ */
+writtenBytes: number, 
+/**
+ * Cells of the heightfields with marks in them, and how many of them
+ * the last view drew finer for it, in so many triangles.
+ */
+markedCells: number, patches: number, triangles: number, };
 
 /**
  * The cards vegetation levels draw: how many meshes are baked (a mesh with

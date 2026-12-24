@@ -1520,7 +1520,7 @@ impl ShadowMaps {
         let mut row = [0.0; VIEW_ROW_FLOATS];
         row[..16].copy_from_slice(&camera.relative_view_proj().to_cols_array());
         row[20..24].copy_from_slice(&to_kept.to_array());
-        row[24..27].copy_from_slice(&camera.eye.to_array());
+        row[24..].copy_from_slice(&camera.eye.extend(1.0).to_array());
         queue.write_buffer(
             &self.views_buffer,
             u64::from(slot) * (VIEW_ROW_FLOATS * 4) as u64,

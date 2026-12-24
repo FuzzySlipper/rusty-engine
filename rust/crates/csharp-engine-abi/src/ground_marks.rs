@@ -85,6 +85,9 @@ pub struct NativeSoftSurfacesRequest {
     pub marks: NativeGroundMarksHandle,
     pub surfaces: *const NativeSoftSurface,
     pub surfaces_len: usize,
+    /// The soft ground that the snow of `CameraView.SetSnow` is, over
+    /// heightfields and voxels, as deep as it covers them (0: none).
+    pub snow: u32,
 }
 
 /// A sole's or a hoof's underside, for presses to name by `id`: how far each

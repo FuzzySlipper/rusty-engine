@@ -166,6 +166,10 @@ patches drawn, the bytes held, or why the device draws none.
 held on the GPU: the pages and their bytes of the texture's, the pages derived
 and sample bytes sent since the renderer was made, the tiles no page had room
 for, and the pages turned into triangles for rays and baked probes.
+`gpu.groundMarks`, once any are drawn, is the [marks in soft
+ground](ground-marks.md): their tiles and bytes in that texture, the bytes
+written since the renderer was made, the cells of heightfields they are in, and
+the patches and triangles the last view drew of those.
 `gpu.terrainShadows` is the ground's
 [long shadows](heightfield-terrain.md#long-shadows): the maps and how far they
 reach, the tiles in them, how far the resident ground stretches, and the maps

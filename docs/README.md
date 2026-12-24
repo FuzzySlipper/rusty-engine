@@ -62,6 +62,8 @@ The root [README](../README.md) is the repository landing page and
   how it hangs and drifts, and how much is seen through it.
 - [Fire that spreads](fire.md): what the product says can burn catches, chars,
   burns down and goes out, over a session's voxels and over open ground.
+- [Ground that takes marks](ground-marks.md): snow, mud, sand and ash that feet,
+  wheels and bodies press into, that hold the mark and fill again.
 - [Water in places](place-water.md): water that stands, falls and presses
   through a voxel place's rooms and holes, floats bodies and is drawn.
 - [Water fields](water-fields.md): regions of moving column water over a

@@ -190,6 +190,11 @@ pub struct ProductHostGpuStatistics {
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub powder_smoke: Option<ProductHostPowderSmokeStatistics>,
+    /// The marks in soft ground (`GroundMarks.Show`); absent until any are
+    /// drawn.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_marks: Option<ProductHostGroundMarksStatistics>,
     /// The characters with garments marked to be solved as cloth
     /// (`CharacterBodyRequest.SolvedSlots`).
     pub garments: Vec<ProductHostGarmentStatistics>,
@@ -551,6 +556,26 @@ pub struct ProductHostTerrainPageStatistics {
     /// Pages turned into triangles, for baked probes and a masked tile's rays.
     #[ts(type = "number")]
     pub expanded: u64,
+}
+
+/// The marks in soft ground (`GroundMarks`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostGroundMarksStatistics {
+    /// Tiles of 64 by 64 cells drawn, and their bytes of the terrain pages.
+    pub tiles: usize,
+    #[ts(type = "number")]
+    pub tile_bytes: u64,
+    /// Tiles that found no room there.
+    pub overflowed: usize,
+    /// Bytes written for marks since the renderer was made.
+    #[ts(type = "number")]
+    pub written_bytes: u64,
+    /// Cells of the heightfields with marks in them, and how many of them
+    /// the last view drew finer for it, in so many triangles.
+    pub marked_cells: usize,
+    pub patches: u32,
+    pub triangles: u32,
 }
 
 /// The ground's shadows past the sun's cascades (`heightfieldShadows`).

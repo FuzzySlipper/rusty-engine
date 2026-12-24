@@ -30,8 +30,11 @@
 #ifdef TERRAIN_PAGE
 #import rusty::terrain::{terrain_vertex, terrain_color, terrain_weights, terrain_bed, terrain_data}
 #endif
+#ifdef SCATTER
+#import rusty::ground_marks::trodden
+#endif
 #ifdef SOFT_GROUND
-#import rusty::ground_marks::{Soft, marked, soft_layers, soft_whole, ground_lift}
+#import rusty::ground_marks::{Soft, marked, soft_layers, soft_whole, soft_snow, ground_lift}
 #ifdef TERRAIN_PAGE
 #import rusty::ground_patch::{ground_patched, patch_vertex, PATCH_UNDER}
 #endif
@@ -401,14 +404,15 @@ fn vs_world(
 #else
 #ifdef LAYER_WEIGHTS
 #ifdef TERRAIN_PAGE
-    let soft = soft_layers(weights, row.palette);
+    let own_soft = soft_layers(weights, row.palette);
 #else
-    let soft = soft_layers(vec4<u32>(pack4x8unorm(layer_weights_0), pack4x8unorm(layer_weights_1),
+    let own_soft = soft_layers(vec4<u32>(pack4x8unorm(layer_weights_0), pack4x8unorm(layer_weights_1),
         pack4x8unorm(layer_weights_2), pack4x8unorm(layer_weights_3)), row.palette);
 #endif
 #else
-    let soft = soft_whole();
+    let own_soft = soft_whole();
 #endif
+    let soft = soft_snow(own_soft, world, normalize(world_normal).y);
 #ifdef TERRAIN_PAGE
     // The soft ground lies over the ground; where patches draw it, this quad
     // lies under both.
@@ -445,6 +449,7 @@ fn vs_world(
     if material.weather.y > 0.5 {
         snow_open = copy_open_sky((row.model * vec4<f32>(0.0, top, 0.0, 1.0)).xyz);
         world = snow_sunk(world, row.model[3].xyz, snow_open);
+        world = trodden(world, row.model[3].xyz);
     }
 #endif
 #ifdef PRODUCT_SHADER
@@ -1405,10 +1410,6 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
         in.clip.xy * ambient_occlusion.params.yz).r;
     surface.occlusion *= mix(1.0, screen_occlusion, ambient_occlusion.params.x);
 #endif
-#ifdef SOFT_GROUND
-    // What was pressed into the ground, under what falls on it.
-    surface = marked(surface, Soft(in.soft_look, in.soft_depth), ground_wide);
-#endif
     // Rain wets what stands under the open sky (`Frame.weather`), unless
     // the material keeps dry, and snow lies on what faces up there.
 #ifdef SCATTER
@@ -1419,6 +1420,10 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     let copy_open = 0.0;
 #endif
     surface = weathered(surface, material.weather.x < 0.5, pales, copy_open);
+#ifdef SOFT_GROUND
+    // What was pressed into the ground, and into the snow that lies on it.
+    surface = marked(surface, Soft(in.soft_look, in.soft_depth), ground_wide);
+#endif
     // Decals over the opaque world, after the weather, so tracks show in
     // the snow. A scatter run's copies are vegetation; an animated mesh's
     // part has no fade and its fade's x below 0 (render-wgpu

@@ -130,6 +130,8 @@ SnowReadout snow = engine.CameraView.ReadSnow();
   move. It draws cheaper than
   standing grass under the same snow, since the sunk clumps cover fewer
   pixels.
+- It can be [soft ground](ground-marks.md): it then has a depth on heightfields,
+  and feet, wheels and bodies leave their marks in it.
 - Snow lies over wetness: covered ground is the snow's colour and
   roughness, and the ground between patches stays as wet as the rain left it.
   `KeepDry` keeps a material dry, not clear of snow.

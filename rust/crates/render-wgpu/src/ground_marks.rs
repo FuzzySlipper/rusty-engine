@@ -434,12 +434,13 @@ impl GroundMarks {
         };
         if looks {
             let mut texels = vec![[0; 4]; LOOKS as usize];
-            for (id, ground) in descriptor.grounds.iter().take(MOST_GROUNDS).enumerate() {
+            let snow = descriptor.snow_cover().map(|snow| (0, snow));
+            let grounds = (1..=MOST_GROUNDS).zip(&descriptor.grounds);
+            for (id, ground) in snow.into_iter().chain(grounds) {
                 let [r, g, b] = ground.pressed_color;
                 let firm = ground.depth * ground.firm.clamp(0.0, 1.0);
-                texels[(id + 1) * 2] = [r, g, b, ground.pressed_roughness].map(f32::to_bits);
-                texels[(id + 1) * 2 + 1] =
-                    [ground.depth, firm, ground.water, 1.0].map(f32::to_bits);
+                texels[id * 2] = [r, g, b, ground.pressed_roughness].map(f32::to_bits);
+                texels[id * 2 + 1] = [ground.depth, firm, ground.water, 1.0].map(f32::to_bits);
             }
             writes.push(head.first, texels);
         }

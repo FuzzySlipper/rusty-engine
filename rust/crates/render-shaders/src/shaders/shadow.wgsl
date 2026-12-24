@@ -14,7 +14,7 @@
 #ifdef TERRAIN_PAGE
 #import rusty::terrain::{terrain_vertex, terrain_color}
 #ifdef SOFT_GROUND
-#import rusty::ground_marks::{soft_layers, soft_whole, ground_lift}
+#import rusty::ground_marks::{soft_layers, soft_whole, soft_snow, ground_lift}
 #import rusty::terrain::{terrain_weights, TERRAIN_WEIGHTS}
 #import rusty::ground_patch::{ground_patched, patch_vertex, PATCH_UNDER}
 #endif
@@ -31,6 +31,7 @@
 #endif
 #ifdef SCATTER
 #import rusty::lighting::snow_sunk
+#import rusty::ground_marks::trodden
 #endif
 #ifdef PRODUCT_CASTS
 #import rusty::product::cast_shadow
@@ -181,10 +182,14 @@ fn vs_shadow(
 #else
     if ground_patched(row, vertex_index) {
         world.y -= PATCH_UNDER;
-    } else if (tile.flags & TERRAIN_WEIGHTS) != 0u {
-        world.y += ground_lift(soft_layers(terrain_weights(tile), row.palette).depth.x, world);
     } else {
-        world.y += ground_lift(soft_whole().depth.x, world);
+        // As `vs_world` has it.
+        let up = normalize(mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * normal).y;
+        if (tile.flags & TERRAIN_WEIGHTS) != 0u {
+            world.y += ground_lift(soft_snow(soft_layers(terrain_weights(tile), row.palette), world, up).depth.x, world);
+        } else {
+            world.y += ground_lift(soft_snow(soft_whole(), world, up).depth.x, world);
+        }
     }
 #endif
 #endif
@@ -213,6 +218,10 @@ fn vs_shadow(
     // layers cannot read the sky's layer they are drawn into.
     if material.weather.y > 0.5 {
         world = snow_sunk(world, row.model[3].xyz, 1.0);
+        // Its shadow stands as it stood, so no press redraws a light's map.
+        if shadow_views[layer.index].origin.w > 0.0 {
+            world = trodden(world, row.model[3].xyz);
+        }
     }
 #endif
 #ifdef PRODUCT_DISPLACES

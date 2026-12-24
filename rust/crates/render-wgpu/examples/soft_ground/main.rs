@@ -6,12 +6,16 @@
 //! cargo run --release -p render-wgpu --example soft_ground -- SHOT --out DIR
 //!     [--size 1920x1080] [--rate HZ] [--seconds S] [--cell M] [--ground M]
 //!     [--still S,S,...] [--marks yes|no] [--occlusion yes|no]
-//!     [--antialiasing msaa|temporal]
+//!     [--antialiasing msaa|temporal] [--as heightfield|mesh]
+//!     [--rays no|shadows|direct] [--time FRAMES] [--snowfall AMOUNT]
 //! ```
 //!
 //! Shots: `follow` behind the man, `low` beside his way as he comes past,
 //! `cart` beside the horse's way, `above` over both. A shot is a film of
-//! `--seconds`, or a picture at each `--still`.
+//! `--seconds`, or a picture at each `--still`; with `--time` it is what the
+//! GPU takes for the view at the first `--still`, the walkers going on. As a
+//! `mesh`, the ground is one of a voxel surface's, whose marks are shaded.
+//! With a `--snowfall` the weather's snow is what lies on the field, 0 to 1.
 
 #[path = "../../tests/support/mod.rs"]
 mod support;
@@ -49,6 +53,9 @@ struct Arguments {
     marks: bool,
     occlusion: bool,
     antialiasing: Antialiasing,
+    mesh: bool,
+    rays: String,
+    timed: u32,
 }
 
 fn arguments() -> Arguments {
@@ -60,11 +67,14 @@ fn arguments() -> Arguments {
         rate: 60,
         seconds: 12.0,
         cell: 0.02,
-        ground: 0.5,
+        ground: 0.25,
         stills: Vec::new(),
         marks: true,
         occlusion: true,
         antialiasing: Antialiasing::Msaa4,
+        mesh: false,
+        rays: "no".into(),
+        timed: 0,
     };
     while let Some(flag) = args.next() {
         let value = args
@@ -82,6 +92,12 @@ fn arguments() -> Arguments {
             "--cell" => parsed.cell = number(),
             "--ground" => parsed.ground = number(),
             "--marks" => parsed.marks = value == "yes",
+            "--as" => parsed.mesh = value == "mesh",
+            "--rays" => parsed.rays = value,
+            "--snowfall" => {
+                let _ = scene::SNOWFALL.set(number() as f32);
+            }
+            "--time" => parsed.timed = number() as u32,
             "--occlusion" => parsed.occlusion = value == "yes",
             "--antialiasing" => {
                 parsed.antialiasing = match value.as_str() {
@@ -242,11 +258,51 @@ impl Stage {
     }
 }
 
+/// The passes' medians over frames of the shot from `from` on, the walkers
+/// going on and pressing.
+fn time(stage: &mut Stage, a: &Arguments, shot: &Shot, from: f32) {
+    let step = 1.0 / a.rate as f32;
+    let mut walked = Vec::new();
+    for frame in 0..a.timed {
+        let t = from + frame as f32 * step;
+        let began = Instant::now();
+        let ops = stage.walk(step);
+        stage.harness.apply(ops);
+        walked.push(began.elapsed().as_secs_f64() * 1000.0);
+        stage.harness.renderer.set_presentation_time(f64::from(t));
+        let camera = (shot.camera)(from);
+        let harness = &mut stage.harness;
+        harness.renderer.render_offscreen(&camera, &harness.target);
+    }
+    stage.harness.target.read_rgba(&stage.harness.gpu);
+    walked.sort_by(f64::total_cmp);
+    let readout = stage.harness.renderer.gpu_readout();
+    let passes: Vec<String> = (readout.passes.iter())
+        .filter(|timing| timing.timed_frames > 0 && timing.within.is_none())
+        .map(|timing| format!("{} {:.4}", timing.pass, timing.median_gpu_ms))
+        .collect();
+    let whole: f64 = (readout.passes.iter())
+        .filter(|timing| timing.timed_frames > 0 && timing.within.is_none())
+        .map(|timing| timing.median_gpu_ms)
+        .sum();
+    println!(
+        "TIMED {} marks {} mesh {} rays {}: {whole:.4} ms; {}; walking {:.3} ms; {:?}",
+        a.shot,
+        a.marks,
+        a.mesh,
+        a.rays,
+        passes.join(", "),
+        walked[walked.len() / 2],
+        readout.ground_marks,
+    );
+}
+
 fn main() {
     let a = arguments();
     std::fs::create_dir_all(&a.out).expect("the directory for what is drawn");
+    let ray_turn = (a.rays != "no").then(support::ray_gpu);
     let mut harness = Harness::on(
-        support::gpu(),
+        (ray_turn.as_ref()).map_or_else(support::gpu, |(_, gpu)| gpu.clone()),
         RendererOptions {
             default_world_lights: false,
             settings: RendererSettingsDescriptor {
@@ -258,6 +314,8 @@ fn main() {
                 },
                 ambient_occlusion_radius: 0.6,
                 antialiasing: a.antialiasing,
+                ray_traced_shadows: a.rays == "shadows",
+                ray_traced_direct_light: a.rays == "direct",
                 ..RendererSettingsDescriptor::DEFAULT
             },
             ..RendererOptions::default()
@@ -266,7 +324,11 @@ fn main() {
     let samples = harness.renderer.samples();
     harness.target = OffscreenTarget::new(&harness.gpu, a.size[0], a.size[1], samples);
     let mut ops = scene::dress(&mut harness.resources, a.marks.then_some(a.cell));
-    ops.extend(scene::terrain(a.ground).settle([0.0, -4.0]));
+    if a.mesh {
+        ops.extend(scene::mesh_ground(a.ground as f32));
+    } else {
+        ops.extend(scene::terrain(a.ground).settle([0.0, -4.0]));
+    }
     harness.apply(ops);
 
     let mut marks = GroundMarks::new(Grid {
@@ -335,6 +397,10 @@ fn main() {
         stage.harness.renderer.set_presentation_time(f64::from(t));
         let camera = (shot.camera)(t);
         let still = stills.first().is_some_and(|still| *still <= t);
+        if still && a.timed > 0 {
+            time(&mut stage, &a, &shot, t);
+            break;
+        }
         if let Some(video) = &mut video {
             video.frame(&stage.harness.render(&camera).1);
         } else if still {

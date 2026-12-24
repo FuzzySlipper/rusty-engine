@@ -346,7 +346,7 @@ struct ShadowView {
     params: vec4<f32>,
     // xyz: zero for a shadow layer, whose view takes world positions; the
     // camera for a pre-pass, so its depth is the world pass's
-    // (`rusty::view::projected`).
+    // (`rusty::view::projected`). w: 1 for a pre-pass.
     origin: vec4<f32>,
 };
 

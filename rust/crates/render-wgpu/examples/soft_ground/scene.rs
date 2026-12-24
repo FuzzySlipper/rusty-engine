@@ -77,16 +77,35 @@ pub fn normal(x: f32, z: f32) -> Vec3 {
     Vec3::new(-slope(STEP, 0.0), 1.0, -slope(0.0, STEP)).normalize()
 }
 
-/// The shares of snow, mud and sand.
+/// How much snow the weather laid over the whole field, itself soft ground
+/// in place of what is painted. 0 is none.
+pub static SNOWFALL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+fn snowfall() -> f32 {
+    SNOWFALL.get().copied().unwrap_or(0.0)
+}
+
+/// The shares of snow, mud and sand that things sink into.
 pub fn softness(x: f32, z: f32) -> [f32; 3] {
-    let edge = z + (noise(x * 0.5, z * 0.5, 0, 9) - 0.5) * 2.4;
+    if snowfall() > 0.0 {
+        [1.0, 0.0, 0.0]
+    } else {
+        painted(x, z)
+    }
+}
+
+/// The shares of snow, mud and sand.
+fn painted(x: f32, z: f32) -> [f32; 3] {
+    let edge = z
+        + (noise(x * 0.5, z * 0.5, 0, 9) - 0.5) * 2.4
+        + (noise(x * 1.9, z * 1.9, 0, 10) - 0.5) * 0.7;
     let snow = smoothstep(-1.6, 0.2, edge);
     let sand = smoothstep(-12.2, -13.8, edge);
     [snow, (1.0 - snow - sand).max(0.0), sand]
 }
 
 fn weights(x: f64, z: f64) -> [f32; 6] {
-    let [snow, mud, sand] = softness(x as f32, z as f32);
+    let [snow, mud, sand] = painted(x as f32, z as f32);
     [snow, mud, sand, 0.0, 0.0, 0.0]
 }
 
@@ -97,6 +116,53 @@ pub fn terrain(cell: f64) -> Terrain {
         64,
         &[(cell, 60.0), (cell * 4.0, 240.0)],
     )
+}
+
+/// The field as a mesh that a voxel surface would be, as high as its soft
+/// ground lies: 60 metres across, `cell` metres a quad.
+pub fn mesh_ground(cell: f32) -> Vec<RenderDiff> {
+    let side = (60.0 / cell) as u32;
+    let (mut positions, mut normals, mut uvs, mut indices, mut shares) =
+        (vec![], vec![], vec![], vec![], vec![]);
+    let lies = |x: f32, z: f32| {
+        let shares = softness(x, z);
+        height(x, z)
+            + (0..3)
+                .map(|layer| shares[layer] * SOFT[layer].depth)
+                .sum::<f32>()
+    };
+    for row in 0..=side {
+        for column in 0..=side {
+            let (x, z) = (column as f32 * cell - 30.0, row as f32 * cell - 34.0);
+            positions.extend([x, lies(x, z), z]);
+            let slope = |dx: f32, dz: f32| (lies(x + dx, z + dz) - lies(x - dx, z - dz)) / 0.2;
+            let normal = Vec3::new(-slope(0.1, 0.0), 1.0, -slope(0.0, 0.1)).normalize();
+            normals.extend(normal.to_array());
+            uvs.extend([x, z]);
+            let mut weights = [0u8; LAYER_WEIGHTS_PER_VERTEX];
+            for (slot, share) in painted(x, z).into_iter().enumerate() {
+                weights[slot] = (share.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            shares.extend(weights);
+            if row < side && column < side {
+                let a = row * (side + 1) + column;
+                let below = a + side + 1;
+                indices.extend([a, below, a + 1, a + 1, below, below + 1]);
+            }
+        }
+    }
+    let count = indices.len() as u32;
+    let mut mesh = payload(positions, normals, uvs, indices, &[(0, count)]);
+    mesh.layer_weights = Some(shares.into());
+    let place = Transform {
+        translation: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
+    vec![
+        static_mesh("mesh/ground", mesh, GROUND),
+        crate::support::instance(9_000, None, "mesh/ground", place),
+    ]
 }
 
 const PICTURE: u32 = 512;
@@ -189,12 +255,16 @@ fn ground(resources: &mut Resources) -> Vec<RenderDiff> {
 /// The soft grounds of the field, and their marks' grid at the origin.
 pub fn soft_ground(cell_size: f64) -> RenderDiff {
     let mut layers = [0; SOFT_LAYERS];
-    layers[..3].copy_from_slice(&[1, 2, 3]);
+    let snowed = snowfall() > 0.0;
+    if !snowed {
+        layers[..3].copy_from_slice(&[1, 2, 3]);
+    }
     RenderDiff::Environment(EnvironmentOp::SetGroundMarks {
         marks: Some(GroundMarksDescriptor {
             cell_size,
             grounds: SOFT.to_vec(),
             surfaces: [(GROUND.to_owned(), layers)].into(),
+            snow: u8::from(snowed),
             ..Default::default()
         }),
     })
@@ -215,8 +285,8 @@ fn sky(resources: &mut Resources) -> Vec<RenderDiff> {
             let glow = 0.35 * d.dot(toward).max(0.0).powi(6);
             let high = smoothstep(-0.02, 0.55, d.y);
             let above = smoothstep(-0.03, 0.0, d.y);
-            let low = [0.70, 0.74, 0.80];
-            let zenith = [0.17, 0.33, 0.68];
+            let low = [0.62, 0.72, 0.86];
+            let zenith = [0.12, 0.29, 0.70];
             let ground = [0.45, 0.46, 0.48];
             for channel in 0..3 {
                 let sky = low[channel]
@@ -243,12 +313,12 @@ fn sky(resources: &mut Resources) -> Vec<RenderDiff> {
             background: Some(background),
         },
         EnvironmentOp::SetSkyLight {
-            sky_light: Some(SkyLightDescriptor { intensity: 0.75 }),
+            sky_light: Some(SkyLightDescriptor { intensity: 0.85 }),
         },
         EnvironmentOp::SetToneMapping {
             tone_mapping: ToneMappingDescriptor {
-                exposure: 0.62,
-                ..ToneMappingDescriptor::NONE
+                operator: ToneMappingOperator::Rolloff,
+                exposure: 0.95,
             },
         },
     ];
@@ -263,7 +333,7 @@ fn sun() -> RenderDiff {
         parent: None,
         light: LightDescriptor::Directional {
             color: [1.0, 0.86, 0.68],
-            intensity: 3.3,
+            intensity: 4.4,
             enabled: true,
             direction: SUN,
             range: Some(90.0),
@@ -548,5 +618,14 @@ pub fn dress(resources: &mut Resources, cell_size: Option<f64>) -> Vec<RenderDif
     }
     ops.extend(sky(resources));
     ops.push(sun());
+    if snowfall() > 0.0 {
+        ops.push(RenderDiff::Environment(EnvironmentOp::SetSnow {
+            snow: Some(SnowDescriptor {
+                amount: snowfall(),
+                color: [0.82, 0.86, 0.92],
+                texels_per_metre: 0.0,
+            }),
+        }));
+    }
     ops
 }

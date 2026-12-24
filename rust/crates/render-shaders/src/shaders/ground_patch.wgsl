@@ -13,7 +13,7 @@
 #import rusty::view::{frame, parts}
 #import rusty::types::Part
 #import rusty::terrain::{terrain_texel, terrain_color, terrain_weights, row_word, unpack_upward, morph_share, TerrainVertex, TERRAIN_FALLING, TERRAIN_WEIGHTS}
-#import rusty::ground_marks::{Soft, soft_layers, soft_whole, ground_lift, ground_at, ground_smooth, ground_held}
+#import rusty::ground_marks::{Soft, soft_layers, soft_whole, soft_snow, ground_lift, ground_at, ground_smooth, ground_held}
 
 // The squares of the finest patch, a side, and the coarser ones after it
 // (`ground_marks.rs`).
@@ -44,14 +44,23 @@ fn cell_distance(row: Part, base: u32, header: vec4<u32>, cell: vec2<u32>) -> f3
 }
 
 // Whether the quad of vertex index `index` in `row`'s page is one that
-// patches draw. The page's last texel says where its cells' bits are.
+// patches draw, or the skirt of one, which would stand as a wall in a mark
+// that goes on into the next tile. The page's last texel says where its
+// cells' bits are.
 fn ground_patched(row: Part, index: u32) -> bool {
     let base = row_word(row.instance.z);
     let header = terrain_texel(base);
     let cells = header.x & 0xffffu;
-    let quad = index >> 2u;
+    var quad = index >> 2u;
     if quad >= cells * cells {
-        return false;
+        // As `terrain_vertex` goes round the edges.
+        let step = (quad - cells * cells) % cells;
+        switch (quad - cells * cells) / cells {
+            case 0u: { quad = step; }
+            case 1u: { quad = step * cells + cells - 1u; }
+            case 2u: { quad = (cells - 1u) * cells + step; }
+            default: { quad = step * cells; }
+        }
     }
     let bits = terrain_texel(base + 1u + (cells + 1u) * (cells + 1u) * header.w).x;
     if bits == 0u {
@@ -109,6 +118,7 @@ fn patch_corner(row: Part, base: u32, header: vec4<u32>, place: vec2<u32>) -> Pa
         out.soft = soft_whole();
     }
     out.world = (row.model * vec4<f32>(out.position, 1.0)).xyz;
+    out.soft = soft_snow(out.soft, out.world, out.normal.y);
     out.world.y += ground_lift(out.soft.depth.x, out.world);
     return out;
 }

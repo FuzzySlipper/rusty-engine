@@ -1792,10 +1792,14 @@ impl Renderer {
                 features.without(Features::LAYER_WEIGHTS)
             };
             // Marks are pressed into ground, not into what stands on it.
+            // Snow alone is soft on the ground only: a heightfield, and voxels.
+            let ground = features.contains(Features::TERRAIN_PAGE)
+                || features.contains(Features::VOXEL_SURFACE);
             if scattered.is_some()
                 || impostor
                 || features.contains(Features::SKINNED)
                 || features.contains(Features::VOLUME)
+                || !ground && !descriptor.is_some_and(|own| self.is_soft(&own.id))
             {
                 features = features.without(Features::SOFT_GROUND);
             }
@@ -2384,6 +2388,8 @@ impl Renderer {
             })
         });
         params.soft = self.soft_ground(&descriptor.id);
+        params.soft_snow = (self.tables.environment.ground_marks.as_ref())
+            .is_some_and(|marks| marks.snow_cover().is_some());
         self.place_material(descriptor, &params, true)
     }
 
@@ -2392,6 +2398,11 @@ impl Renderer {
         (self.tables.environment.ground_marks.as_ref())
             .and_then(|marks| marks.surfaces.get(material).copied())
             .unwrap_or_default()
+    }
+
+    /// Whether a material has soft ground of its own, whatever snow lies on it.
+    fn is_soft(&self, material: &str) -> bool {
+        self.soft_ground(material).iter().any(|ground| *ground != 0)
     }
 
     /// Define the materials again whose soft ground is not what it was
@@ -2405,6 +2416,12 @@ impl Renderer {
             marks.map_or(0.0, render_model::GroundMarksDescriptor::deepest)
         };
         let deeper = deepest(before.as_ref()) != deepest(after);
+        let snow = |marks: Option<&render_model::GroundMarksDescriptor>| {
+            marks.is_some_and(|marks| marks.snow_cover().is_some())
+        };
+        // Any material may be of ground that snow lies on.
+        let snows = snow(before.as_ref()) != snow(after);
+        let deeper_snow = deeper && snow(after);
         let surface = |marks: Option<&render_model::GroundMarksDescriptor>, id: &str| {
             marks.and_then(|marks| marks.surfaces.get(id).copied())
         };
@@ -2413,7 +2430,7 @@ impl Renderer {
                 surface(before.as_ref(), &descriptor.id),
                 surface(after, &descriptor.id),
             );
-            was != is || deeper && is.is_some()
+            snows || deeper_snow || was != is || deeper && is.is_some()
         };
         let materials = &self.tables.materials;
         let mut changed = materials.current(|row| differs(&row.descriptor));
@@ -3447,6 +3464,8 @@ pub(crate) struct MaterialParams {
     /// The soft ground of each of its layers, 0 for none
     /// (`MaterialUniform.soft`).
     pub soft: [u8; render_model::SOFT_LAYERS],
+    /// Whether the snow that falls on it is soft ground.
+    pub soft_snow: bool,
 }
 
 /// How a card's material draws.
@@ -3612,6 +3631,7 @@ impl MaterialParams {
             card: None,
             terrain_layers: None,
             soft: Default::default(),
+            soft_snow: false,
             maps: MaterialMaps {
                 normal: descriptor.normal_map.as_ref().map(|map| {
                     (
@@ -3714,7 +3734,9 @@ impl MaterialParams {
         .with(Features::TERRAIN_LAYERS, layers.is_some())
         .with(
             Features::SOFT_GROUND,
-            self.water.is_none() && self.soft.iter().any(|ground| *ground != 0),
+            self.water.is_none()
+                && !self.unlit
+                && (self.soft_snow || self.soft.iter().any(|ground| *ground != 0)),
         )
     }
 }
@@ -3978,6 +4000,7 @@ pub(crate) fn builtin_materials(
                 card: None,
                 terrain_layers: None,
                 soft: Default::default(),
+                soft_snow: false,
             },
             white,
             &MapTextures {
@@ -4014,6 +4037,7 @@ pub(crate) fn builtin_materials(
                 card: None,
                 terrain_layers: None,
                 soft: Default::default(),
+                soft_snow: false,
             },
             white,
             &MapTextures {

@@ -220,6 +220,7 @@ fn a_scene_is_told_of_the_marks_it_shows_as_they_change() {
             marks: marks[0],
             surfaces: &surface,
             surfaces_len: 1,
+            snow: 1,
         };
         assert_eq!(
             unsafe { (api.set_surfaces)(api.context, &request, null_mut()) },
@@ -244,7 +245,7 @@ fn a_scene_is_told_of_the_marks_it_shows_as_they_change() {
     else {
         panic!("{ops:?}");
     };
-    assert_eq!(shown.grounds[0].depth, 0.3);
+    assert_eq!((shown.grounds[0].depth, shown.snow), (0.3, 1));
     let (id, layers) = shown.surfaces.first_key_value().expect("a soft material");
     assert!(id.ends_with(material.as_str()), "{id}");
     assert_eq!((layers[1], layers[2]), (0, 1));

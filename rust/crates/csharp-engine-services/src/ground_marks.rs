@@ -46,6 +46,7 @@ struct Marks {
     /// The soft grounds from id 1 on, and what is drawn of them, by material.
     grounds: Vec<SoftGroundDescriptor>,
     surfaces: BTreeMap<String, [u8; SOFT_LAYERS]>,
+    snow: u8,
 }
 
 impl Marks {
@@ -73,6 +74,7 @@ impl Marks {
             level_height: self.store.grid().level_height,
             grounds: self.grounds.clone(),
             surfaces: self.surfaces.clone(),
+            snow: self.snow,
         }
     }
 }
@@ -210,6 +212,7 @@ impl RuntimeGroundMarksBridge {
             stamps: BTreeMap::new(),
             grounds: Vec::new(),
             surfaces: BTreeMap::new(),
+            snow: 0,
         };
         if !(marks.origin.iter()).all(|value| value.is_finite())
             || !marks.store.grid().cell_size.is_finite()
@@ -295,6 +298,10 @@ impl RuntimeGroundMarksBridge {
         // SAFETY: bind_appearance points at the sibling owner retained by
         // EngineServiceSet; it is only read during this synchronous call.
         let catalog = unsafe { &(*appearance).call.state };
+        let snow = u8::try_from(request.snow)
+            .ok()
+            .filter(|snow| usize::from(*snow) <= MOST_GROUNDS)
+            .ok_or_else(|| refused(format!("snow is one of {MOST_GROUNDS} soft grounds")))?;
         let mut surfaces = BTreeMap::new();
         for row in rows {
             let (layer, ground) = (row.layer as usize, row.ground as usize);
@@ -309,7 +316,8 @@ impl RuntimeGroundMarksBridge {
                 .ok_or_else(|| refused("a soft surface's material must be live"))?;
             surfaces.entry(id.to_owned()).or_insert([0; SOFT_LAYERS])[layer] = ground as u8;
         }
-        self.live(request.marks)?.surfaces = surfaces;
+        let marks = self.live(request.marks)?;
+        (marks.surfaces, marks.snow) = (surfaces, snow);
         Ok(())
     }
 

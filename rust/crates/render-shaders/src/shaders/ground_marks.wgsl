@@ -8,7 +8,8 @@
 // one interpolated ground however many of its layers are soft.
 //
 // The marks are runs of texels in the terrain pages (`frame.ground_marks`):
-// - the soft grounds, two texels each by id (`soft_add`);
+// - the soft grounds, two texels each by id (`soft_add`), 0 the one that the
+//   weather's snow is (`soft_snow`);
 // - a table of the tiles, open addressing by `ground_hash`: a tile's place
 //   over the ground, its level, and its first texel;
 // - each tile: its cells' heights in tenths of a millimetre, below 0 pressed,
@@ -19,6 +20,7 @@
 #import rusty::terrain::terrain_texel
 #import rusty::types::{Part, Surface}
 #import rusty::material::material
+#import rusty::snow::{snow_depth, snow_texel}
 
 // `svc_ground_marks::TILE_CELLS`, as a shift, and the means of it kept.
 const GROUND_TILE_BITS: u32 = 6u;
@@ -81,6 +83,21 @@ fn soft_layers(weights: vec4<u32>, palette: vec4<u32>) -> Soft {
         }
     }
     return sum;
+}
+
+// With the weather's snow, where that is soft ground too
+// (`GroundMarksDescriptor::snow`), over what else lies at `world`, whose
+// normal's up part is `up`. It lies as under an open sky: a view's depth is
+// drawn before what could tell of a shelter.
+fn soft_snow(sum: Soft, world: vec3<f32>, up: f32) -> Soft {
+    if frame.weather.z <= 0.0 || frame.ground_marks.y == 0u {
+        return sum;
+    }
+    let share = snow_depth(snow_texel(world), up);
+    if share <= 0.0 {
+        return sum;
+    }
+    return soft_add(sum, 0u, share);
 }
 
 // How far soft ground lifts a heightfield at `world`: it lies its whole depth
@@ -228,12 +245,47 @@ fn ground_held(marks: vec3<f32>, soft: Soft) -> vec3<f32> {
     return vec3<f32>(height, marks.yz * select(1.0, thin, marks.x > 0.0));
 }
 
+// How far aside of a surface that is drawn flat, over the ground, its marks
+// are met: down the line of sight, for as deep as they go.
+fn marks_beside(world: vec3<f32>, room: f32, mean: f32) -> vec2<f32> {
+    let sight = world - frame.camera.xyz;
+    if frame.cluster_depth.w == 1.0 || sight.y > -0.02 * length(sight) || mean > 3.0 {
+        return vec2<f32>(0.0);
+    }
+    let way = sight.xz / -sight.y;
+    let deepest = min(room, SIGHT_REACH / max(length(way), 1e-3));
+    let level = min(u32(mean + 0.5), GROUND_MEANS);
+    // How far the sight is over the marks, before and after each step.
+    var over = 0.0;
+    var down = 0.0;
+    for (var step = 1u; step <= SIGHT_STEPS; step++) {
+        let next = deepest * f32(step) / f32(SIGHT_STEPS);
+        let at = ground_at(world + vec3<f32>(way.x, 0.0, way.y) * next);
+        var height = 0.0;
+        if at.base != 0u {
+            height = ground_mean(at, level).x;
+        }
+        let clear = -next - height;
+        if clear <= 0.0 {
+            down += (next - down) * saturate(over / max(over - clear, 1e-5));
+            return way * down;
+        }
+        over = clear;
+        down = next;
+    }
+    return way * down;
+}
+
+const SIGHT_STEPS: u32 = 6u;
+const SIGHT_REACH: f32 = 0.6;
+
 // What the light over a surface with marks has to know of them: its soft
-// ground (a depth of 0 is none), how high it stands in it, and how wide a
-// pixel reads.
+// ground (a depth of 0 is none), how high it stands in it, how wide a pixel
+// reads, and how far aside its marks are met.
 var<private> marked_depth: vec4<f32>;
 var<private> marked_height: f32;
 var<private> marked_mean: f32;
+var<private> marked_aside: vec2<f32>;
 
 // A surface with the marks pressed into its soft ground. `wide`: how far
 // apart the pixels about it are over the ground, metres.
@@ -242,11 +294,17 @@ fn marked(surface: Surface, soft: Soft, wide: f32) -> Surface {
     if soft.depth.w <= 0.002 || frame.ground_marks.y == 0u {
         return surface;
     }
-    let at = ground_at(surface.world_position);
+    let mean = log2(max(wide * frame.ground_grid.z, 1.0));
+    var place = surface.world_position;
+    marked_aside = vec2<f32>(0.0);
+#ifndef TERRAIN_PAGE
+    marked_aside = marks_beside(place, soft.depth.x - soft.depth.y, mean);
+    place += vec3<f32>(marked_aside.x, 0.0, marked_aside.y);
+#endif
+    let at = ground_at(place);
     if at.base == 0u {
         return surface;
     }
-    let mean = log2(max(wide * frame.ground_grid.z, 1.0));
     let read = ground_smooth(at, mean);
     let marks = ground_held(read, soft);
     marked_depth = soft.depth;
@@ -263,7 +321,7 @@ fn marked(surface: Surface, soft: Soft, wide: f32) -> Surface {
     let pressed = smoothstep(0.05, 0.6, -marks.x / room) * min(share * 1.5, 1.0);
     let look = soft.look / max(share, 1e-3);
     out.base = vec4<f32>(surface.base.rgb * mix(vec3<f32>(1.0), look.rgb, pressed), surface.base.a);
-    out.roughness = mix(surface.roughness, look.a, pressed);
+    out.roughness = mix(surface.roughness, min(surface.roughness, look.a), pressed);
     // Less of the sky is seen from in a mark: the ground about it, a hand's
     // breadth off, stands over it.
     let about = ground_smooth(at, max(mean, 2.5)).x;
@@ -312,7 +370,8 @@ fn marks_light(position: vec3<f32>, toward: vec3<f32>) -> f32 {
     let ratio = pow(reach / cell, 1.0 / f32(MARK_SHADOW_STEPS - 1u));
     var away = cell;
     for (var step = 0u; step < MARK_SHADOW_STEPS; step++) {
-        let place = position + vec3<f32>(along.x, 0.0, along.y) * away;
+        let beside = marked_aside + along * away;
+        let place = position + vec3<f32>(beside.x, 0.0, beside.y);
         let at = ground_at(place);
         if at.base != 0u {
             let mean = max(log2(max(away * 0.3 / cell, 1.0)), marked_mean);
@@ -324,4 +383,17 @@ fn marks_light(position: vec3<f32>, toward: vec3<f32>) -> f32 {
     }
     // Where a pixel covers several cells the shadow is a share of it.
     return mix(light, 1.0, saturate(marked_mean - 2.0));
+}
+
+// A low plant that sinks under snow (a scatter copy whose vertex is at
+// `world`) is trodden down with the ground it grows from, at `root`.
+const TRODDEN: f32 = 0.85;
+
+fn trodden(world: vec3<f32>, root: vec3<f32>) -> vec3<f32> {
+    let at = ground_at(root);
+    if at.base == 0u {
+        return world;
+    }
+    let down = TRODDEN * smoothstep(0.008, 0.05, -ground_mean(at, 2u).x);
+    return vec3<f32>(world.x, mix(world.y, root.y, down), world.z);
 }
