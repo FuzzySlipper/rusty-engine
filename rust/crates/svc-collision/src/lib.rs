@@ -44,6 +44,7 @@ mod inspection;
 mod joint;
 mod model_surface;
 mod nested;
+mod overlap;
 mod ragdoll;
 mod seams;
 mod shape;
@@ -365,12 +366,18 @@ impl ChunkCollider {
 
     /// The shapes a query within `query` (in the shapes' frame) can touch.
     fn shapes_within(&self, query: Option<WorldAabb>) -> impl Iterator<Item = &dyn Shape> {
-        self.cubes.iter().map(|cubes| &**cubes as &dyn Shape).chain(
-            self.surfaces()
-                .iter()
-                .filter(move |part| character_query_may_intersect(query, part.bounds))
-                .map(|part| &*part.shape as &dyn Shape),
-        )
+        self.cubes
+            .iter()
+            .map(|cubes| &**cubes as &dyn Shape)
+            .chain(self.surfaces_within(query))
+    }
+
+    /// The surface parts of [`Self::shapes_within`].
+    fn surfaces_within(&self, query: Option<WorldAabb>) -> impl Iterator<Item = &dyn Shape> {
+        self.surfaces()
+            .iter()
+            .filter(move |part| character_query_may_intersect(query, part.bounds))
+            .map(|part| &*part.shape as &dyn Shape)
     }
 }
 
@@ -1010,7 +1017,7 @@ impl CollisionProjection {
         let built_bounds = self.where_built(query_bounds);
         let mut stats = CharacterCollisionQueryStats::default();
         // The capsule where the cube shapes were built.
-        let buried = CharacterCapsule {
+        let built = CharacterCapsule {
             center: capsule.center - self.shape_shift,
             ..capsule
         };
@@ -1019,46 +1026,35 @@ impl CollisionProjection {
                 continue;
             }
             stats.voxel_candidates = stats.voxel_candidates.saturating_add(1);
-            for shape in collider.shapes_within(built_bounds) {
+            let source = CharacterCollisionSource::VoxelChunk(*coord);
+            if let Some(cubes) = &collider.cubes {
                 stats.voxel_narrow_phase_queries =
                     stats.voxel_narrow_phase_queries.saturating_add(1);
-                let result = contact(&capsule_pose, &capsule_shape, &obstacle_pose, shape, 0.0)
-                    .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
-                keep_deepest_character_overlap(
-                    &mut best,
-                    CharacterCollisionSource::VoxelChunk(*coord),
-                    result,
-                );
+                let contact = overlap::capsule_in_boxes(built, cubes).map(|mut contact| {
+                    contact.point1 += obstacle_pose.translation;
+                    contact.point2 += obstacle_pose.translation;
+                    contact
+                });
+                keep_deepest_character_overlap(&mut best, source, contact);
             }
-            // Deep inside a large merged box, parry finds no penetrating
-            // contact; the boxes are axis-aligned, so measure that directly.
-            if !best
-                .as_ref()
-                .is_some_and(|hit| hit.source == CharacterCollisionSource::VoxelChunk(*coord))
-            {
-                if let Some(cubes) = &collider.cubes {
-                    keep_deepest_character_overlap(
-                        &mut best,
-                        CharacterCollisionSource::VoxelChunk(*coord),
-                        buried_capsule_contact(buried, cubes).map(|mut contact| {
-                            contact.point1 += obstacle_pose.translation;
-                            contact.point2 += obstacle_pose.translation;
-                            contact
-                        }),
-                    );
-                }
+            for shape in collider.surfaces_within(built_bounds) {
+                stats.voxel_narrow_phase_queries =
+                    stats.voxel_narrow_phase_queries.saturating_add(1);
+                let result =
+                    overlap::capsule_in_shape(&capsule_pose, &capsule_shape, &obstacle_pose, shape)
+                        .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
+                keep_deepest_character_overlap(&mut best, source, result);
             }
         }
         for (instance, asset, shape) in self.static_meshes.near(query_bounds) {
             stats.static_mesh_candidates = stats.static_mesh_candidates.saturating_add(1);
             stats.static_mesh_narrow_phase_queries =
                 stats.static_mesh_narrow_phase_queries.saturating_add(1);
-            let result = contact(
+            let result = overlap::capsule_in_shape(
                 &capsule_pose,
                 &capsule_shape,
                 &static_pose,
                 shape.as_ref(),
-                0.0,
             )
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
             keep_deepest_character_overlap(
@@ -2220,95 +2216,6 @@ pub(crate) fn starts_solid(hit: &ShapeCastHit) -> bool {
 /// parry's shape casts take a time of impact below this (a share of the
 /// cast) as starting in contact.
 const START_CONTACT_TIME: f64 = 1.0e-4;
-
-/// The overlap of a capsule with the axis-aligned boxes of a cube collider:
-/// the contact parry's penetration solver does not find when the capsule
-/// lies well inside a box. A capsule overlaps a box when its axis segment
-/// comes within its radius of it. With the axis outside the box the
-/// overlap is that shortfall, along the closest approach; with the axis
-/// inside, it is the shortest way out of the box.
-fn buried_capsule_contact(capsule: CharacterCapsule, cubes: &Compound) -> Option<Contact> {
-    let center = [capsule.center.x, capsule.center.y, capsule.center.z];
-    let (low, high) = (
-        capsule.center.y - capsule.half_height,
-        capsule.center.y + capsule.half_height,
-    );
-    let mut deepest: Option<Contact> = None;
-    for (pose, shape) in cubes.shapes() {
-        let Some(cuboid) = shape.as_cuboid() else {
-            continue;
-        };
-        let middle = [pose.translation.x, pose.translation.y, pose.translation.z];
-        let half = [
-            cuboid.half_extents.x,
-            cuboid.half_extents.y,
-            cuboid.half_extents.z,
-        ];
-        let (min, max) = (
-            std::array::from_fn::<Real, 3, _>(|axis| middle[axis] - half[axis]),
-            std::array::from_fn::<Real, 3, _>(|axis| middle[axis] + half[axis]),
-        );
-        // The axis point closest to the box, and the box point closest to it.
-        let mut axis_point = center;
-        axis_point[1] = middle[1].clamp(low, high);
-        let closest: [Real; 3] =
-            std::array::from_fn(|axis| axis_point[axis].clamp(min[axis], max[axis]));
-        let gap: [Real; 3] = std::array::from_fn(|axis| axis_point[axis] - closest[axis]);
-        let distance = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
-        let (depth, normal, face) = if distance > 0.0 {
-            if distance >= capsule.radius {
-                continue;
-            }
-            (
-                capsule.radius - distance,
-                gap.map(|value| value / distance),
-                closest,
-            )
-        } else {
-            // The axis is inside: the shortest exit, by axis and side.
-            let reach = [
-                capsule.radius,
-                capsule.half_height + capsule.radius,
-                capsule.radius,
-            ];
-            let mut exit: Option<(Real, usize, Real)> = None;
-            for axis in 0..3 {
-                let below = (center[axis] + reach[axis]) - min[axis];
-                let above = max[axis] - (center[axis] - reach[axis]);
-                let (depth, side) = if above <= below {
-                    (above, 1.0)
-                } else {
-                    (below, -1.0)
-                };
-                if exit.is_none_or(|(least, _, _)| depth < least) {
-                    exit = Some((depth, axis, side));
-                }
-            }
-            let (depth, axis, side) = exit.expect("three axes");
-            let mut normal = [0.0; 3];
-            normal[axis] = side;
-            let mut face = center;
-            face[axis] = if side > 0.0 { max[axis] } else { min[axis] };
-            (depth, normal, face)
-        };
-        if deepest
-            .as_ref()
-            .is_some_and(|current| -current.dist >= depth)
-        {
-            continue;
-        }
-        let normal = Vector::new(normal[0], normal[1], normal[2]);
-        let face = Vector::new(face[0], face[1], face[2]);
-        deepest = Some(Contact::new(
-            face - normal * depth,
-            face,
-            -normal,
-            normal,
-            -depth,
-        ));
-    }
-    deepest
-}
 
 fn keep_deepest_character_overlap(
     best: &mut Option<CharacterCapsuleOverlap>,

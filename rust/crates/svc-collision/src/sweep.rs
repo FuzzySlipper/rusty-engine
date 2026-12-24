@@ -123,26 +123,35 @@ impl Sweep {
 /// to the one it is nearest to. Zero if they cross.
 fn gap(segment: &Segment, moved: Vector, triangle: &Triangle) -> Vector {
     let (a, b) = (segment.a + moved, segment.b + moved);
+    nearest(a, b, triangle).map_or(Vector::ZERO, |(on_axis, on_triangle)| on_triangle - on_axis)
+}
+
+/// The points of the segment from `a` to `b` and of `triangle` that are nearest
+/// to each other. None if the two cross.
+pub(crate) fn nearest(a: Vector, b: Vector, triangle: &Triangle) -> Option<(Vector, Vector)> {
     if crosses(a, b, triangle) {
-        return Vector::ZERO;
+        return None;
     }
     // Two that do not cross are nearest at an end of one or between two edges.
-    let mut nearest = Vector::ZERO;
+    let mut nearest = (a, a);
     let mut least = Real::MAX;
-    let mut keep = |gap: Vector| {
-        let length = gap.length_squared();
+    let mut keep = |on_axis: Vector, on_triangle: Vector| {
+        let length = (on_triangle - on_axis).length_squared();
         if length < least {
-            (nearest, least) = (gap, length);
+            (nearest, least) = ((on_axis, on_triangle), length);
         }
     };
     for end in [a, b] {
-        keep(triangle.project_local_point(end, true).point - end);
+        keep(end, triangle.project_local_point(end, true).point);
     }
     for edge in triangle.edges() {
         let (on_axis, on_edge) = closest_on_segments((&a, &b), (&edge.a, &edge.b));
-        keep(edge.point_at(&on_edge) - Segment::new(a, b).point_at(&on_axis));
+        keep(
+            Segment::new(a, b).point_at(&on_axis),
+            edge.point_at(&on_edge),
+        );
     }
-    nearest
+    Some(nearest)
 }
 
 /// Whether the segment from `a` to `b` goes through `triangle`.
@@ -160,13 +169,13 @@ fn crosses(a: Vector, b: Vector, triangle: &Triangle) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use parry3d_f64::query::ShapeCastStatus;
     use parry3d_f64::shape::TriMesh;
 
     /// Ground of uneven triangles 0.1 across, with a wall as rough along it.
-    fn rough_mesh() -> TriMesh {
+    pub(crate) fn rough_mesh() -> TriMesh {
         const SIDE: u32 = 40;
         let mut points = Vec::new();
         let mut triangles = Vec::new();

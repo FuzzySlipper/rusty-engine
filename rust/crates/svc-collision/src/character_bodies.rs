@@ -3,12 +3,13 @@
 
 use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry3d_f64::math::{Pose, Vector};
-use parry3d_f64::query::{contact, ShapeCastHit, ShapeCastOptions};
+use parry3d_f64::query::{ShapeCastHit, ShapeCastOptions};
 use parry3d_f64::shape::{Capsule, Shape};
 use rapier3d_f64::prelude::{Collider, RigidBody};
 
 use core_space::{WorldPos, WorldVec};
 
+use crate::overlap::capsule_in_shape;
 use crate::sweep::cast_capsule;
 use crate::voxel_body::Moving;
 use crate::voxel_sweep::{capsule_in_voxels, cast_capsule_at_voxels};
@@ -197,7 +198,7 @@ pub fn character_capsule_overlap_bodies<'a>(
         stats.active_obstacle_narrow_phase_queries += 1;
         let found = match body.shape.as_voxels() {
             Some(voxels) => capsule_in_voxels(&place, &shape, &body.pose, voxels),
-            None => contact(&place, &shape, &body.pose, body.shape, 0.0)
+            None => capsule_in_shape(&place, &shape, &body.pose, body.shape)
                 .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?,
         };
         keep_deepest_character_overlap(
