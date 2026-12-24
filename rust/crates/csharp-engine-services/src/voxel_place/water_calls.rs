@@ -730,6 +730,9 @@ impl RuntimeVoxelPlaceBridge {
         self.water(request.place, |_, _, kept, changes| {
             changes.drawn = Some(clear);
             was = std::mem::replace(&mut kept.look, look);
+            if let (Some(was), Some(look)) = (&was, &mut kept.look) {
+                look.told = was.told;
+            }
             Ok(())
         })?;
         let Some(was) = was else { return Ok(()) };

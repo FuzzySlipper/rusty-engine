@@ -65,7 +65,9 @@ pub(super) struct WaterSnapshot {
     /// or nothing is there to draw.
     pub(super) mesh: Option<StaticMeshAsset>,
     pub(super) triangles: u32,
-    /// Where it stands, for an eye in it; none where there is no mesh.
+    /// Where it stands, for an eye in it; none while it is not drawn or none
+    /// stands. Water up to the ceiling all round has no surface to draw, and
+    /// an eye in it all the same.
     pub(super) body: Option<Arc<Body>>,
     pub(super) account: Account,
     pub(super) volume: f64,
@@ -183,7 +185,8 @@ impl WaterHeld {
         let (mesh, readings) = self.sheet.read(pockets, &self.water);
         let triangles = (mesh.indices.len() / 3) as u32;
         let mesh = (self.drawn && triangles > 0).then(|| asset(mesh));
-        let body = (mesh.is_some()).then(|| Arc::new(self.sheet.body(pockets, &self.water)));
+        let body = (self.drawn).then(|| self.sheet.body(pockets, &self.water));
+        let body = body.filter(|body| !body.is_empty()).map(Arc::new);
         let surface = started.elapsed();
         self.spent += surface;
         if self.ran > 0.0 {

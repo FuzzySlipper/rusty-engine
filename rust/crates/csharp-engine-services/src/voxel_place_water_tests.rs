@@ -712,6 +712,81 @@ fn a_presented_place_draws_its_water_and_takes_it_out_again() {
     assert!(ops.contains(&RenderDiff::Environment(gone)), "{ops:?}");
 }
 
+/// A room full to its ceiling has no surface to draw, and an eye in it is told
+/// of its water all the same, until the last of it is gone, whatever it is
+/// drawn with by then.
+#[test]
+fn a_room_full_to_its_ceiling_is_told_of_without_a_mesh() {
+    let whole = NativePlaceWaterBox {
+        center: at(-1.375, 1.5, 0.0),
+        half_extents: at(1.5, 1.5, 1.9),
+    };
+    let mut house = House::new();
+    let present = |house: &mut House| {
+        house.call(|house, api| {
+            let request = NativePlaceWaterPresentRequest {
+                place: house.place,
+                material: NativeOptionalMaterial {
+                    material: material(api),
+                },
+                falls_material: NativeOptionalMaterial::default(),
+                clear_slots: std::ptr::null(),
+                clear_slots_len: 0,
+                side_material: NativeOptionalMaterial::default(),
+            };
+            let water = &api.place_water;
+            let error = std::ptr::null_mut();
+            assert_eq!(
+                unsafe { (water.present)(water.context, &request, error) },
+                ABI_OK
+            );
+        });
+    };
+    present(&mut house);
+    house.fill(whole);
+    let full = house.run(40);
+    assert_eq!(full.triangles, 0, "{full:?}");
+    let eye = at(-1.4, 2.0, 0.0);
+    assert!(house.under(eye).wet, "{full:?}");
+    let told = house.drawn.iter().rev().find_map(|op| match op {
+        EnvironmentOp::SetWaterBody { body, .. } => Some(body.clone()),
+        EnvironmentOp::RemoveWaterBody { .. } => panic!("it is still there"),
+        _ => None,
+    });
+    let told = told.expect("an eye in it is told");
+    let at_eye = [eye.x + 3.5, eye.y, eye.z + 2.5];
+    assert!(told.water.holds(at_eye));
+
+    // With another material, and no water by the time that is drawn.
+    present(&mut house);
+    house.wet(|water, place| {
+        let pour = NativePlaceWaterPour {
+            center: whole.center,
+            half_extents: whole.half_extents,
+            volume: -100.0,
+        };
+        let request = NativePlaceWaterPourRequest {
+            place,
+            pours: &pour,
+            pours_len: 1,
+        };
+        unsafe { (water.pour)(water.context, &request, std::ptr::null_mut()) }
+    });
+    let gone = house.run(40);
+    assert!(gone.volume < 1e-6, "{gone:?}");
+    house.read();
+    let last = house.drawn.iter().rev().find(|op| {
+        matches!(
+            op,
+            EnvironmentOp::SetWaterBody { .. } | EnvironmentOp::RemoveWaterBody { .. }
+        )
+    });
+    assert!(
+        matches!(last, Some(EnvironmentOp::RemoveWaterBody { .. })),
+        "{last:?}"
+    );
+}
+
 /// A crate floats in the flooded room at its draft, though a sea is said to
 /// stand over everything; in the dry room it lies on the floor.
 #[test]

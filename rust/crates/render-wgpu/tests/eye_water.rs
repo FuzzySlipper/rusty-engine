@@ -313,6 +313,44 @@ fn the_surface_from_beneath_is_a_window_overhead_and_a_mirror_aslant() {
     }
 }
 
+/// Water up to a ceiling has no surface to draw: what is in it, the ceiling
+/// too, is seen through it all the same.
+#[test]
+fn water_without_a_surface_is_seen_through_too() {
+    let look = |wet: bool, height: f64, pitch: f64| {
+        let mut ops = coloured_mesh(
+            "ceiling",
+            box_mesh([-4.0, LEVEL, -4.0], [4.0, 4.0, 4.0], |_| 0),
+            [0.8, 0.8, 0.8, 1.0],
+        );
+        ops.push(instance(
+            3,
+            None,
+            "mesh/ceiling",
+            transform([0.0; 3], 0.0, [1.0; 3]),
+        ));
+        ops.push(RenderDiff::Update {
+            handle: RenderHandle::new(1),
+            transform: None,
+            material: None,
+            visible: Some(false),
+            metadata: None,
+        });
+        middle(&flooded(wet, ops).render(&eye(height, pitch)).1)
+    };
+    let light = LIGHT / std::f32::consts::PI;
+    for (height, pitch, way, what) in [(0.7, 0.0, 3.5, "the wall"), (0.5, 89.0, 1.0, "the ceiling")]
+    {
+        let dry = look(false, height, pitch);
+        assert_close(
+            look(true, height, pitch),
+            behind(dry, way, light),
+            0.012,
+            what,
+        );
+    }
+}
+
 /// The fog of the air stays out of the water.
 #[test]
 fn distance_fog_stays_out_of_the_water() {
