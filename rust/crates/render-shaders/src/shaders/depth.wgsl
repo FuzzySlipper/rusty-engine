@@ -52,6 +52,12 @@ fn depth_distance(depth: f32, terms: vec4<f32>) -> f32 {
     return (terms.x * depth + terms.y) / (terms.z * depth + terms.w);
 }
 
+// How far on from the near plane to the far one a place at `depth` is under
+// an orthographic projection: 0 to 1.
+fn depth_flat_share(depth: f32) -> f32 {
+    return clamp(DEPTH_NEAR - depth, 0.0, 1.0);
+}
+
 // How far beyond its near plane a projection whose third and fourth rows are
 // `clip_z` and `clip_w` sees a place, as a row: zero on the plane and more
 // behind it.

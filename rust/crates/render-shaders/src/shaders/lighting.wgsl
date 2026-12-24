@@ -4,6 +4,7 @@
 // F0 0.04 tinted by metalness) under the pass's light rows, in linear light
 // with no tone mapping; the sRGB target encodes the output.
 
+#import rusty::depth::depth_flat_share
 #import rusty::types::{PI, RAY_SUN, Light}
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_sun_shadow
@@ -350,13 +351,11 @@ fn fragment_cluster(world_position: vec3<f32>) -> u32 {
     let ndc = clip.xyz / clip.w;
     let x = clamp(u32(max(ndc.x * 0.5 + 0.5, 0.0) * f32(grid.x)), 0u, grid.x - 1u);
     let y = clamp(u32(max(0.5 - ndc.y * 0.5, 0.0) * f32(grid.y)), 0u, grid.y - 1u);
-    let near = frame.cluster_depth.x;
-    let far = frame.cluster_depth.y;
     var slice: u32;
     if frame.cluster_depth.w == 1.0 {
-        let distance = near + clamp(ndc.z, 0.0, 1.0) * (far - near);
-        slice = u32((distance - near) / (far - near) * f32(grid.z));
+        slice = u32(depth_flat_share(ndc.z) * f32(grid.z));
     } else {
+        let near = frame.cluster_depth.x;
         let distance = max(clip.w, near);
         slice = u32(log(distance / near) / frame.cluster_depth.z * f32(grid.z));
     }

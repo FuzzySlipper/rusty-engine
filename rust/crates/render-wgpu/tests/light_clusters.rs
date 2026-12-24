@@ -6,7 +6,7 @@
 
 mod support;
 
-use render_host_contracts::RendererCompositionCamera;
+use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera};
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::RendererOptions;
@@ -157,6 +157,42 @@ fn clustered_shading_draws_the_looped_picture() {
         fraction * 100.0
     );
     assert_screenshot("light-clusters", &clustered);
+}
+
+/// An orthographic view's slices lie evenly between its planes, and a
+/// fragment looks its lights up in the slice the binning put them in: near
+/// the near plane, near the far one and between them.
+#[test]
+fn an_orthographic_view_reads_the_slices_its_lights_are_in() {
+    let mut harness = lit_scene();
+    let mut flat = view();
+    for (near, far) in [(1.0, 97.0), (0.1, 16.0), (0.1, 11.0)] {
+        flat.projection = RendererCameraProjection::Orthographic {
+            vertical_size: 8.0,
+            near,
+            far,
+        };
+        let mut draw = |clustered| {
+            harness.renderer.set_options(RendererOptions {
+                default_world_lights: false,
+                ..options(clustered)
+            });
+            harness.render(&flat).1
+        };
+        let (looped, clustered) = (draw(false), draw(true));
+        let readout = harness.renderer.gpu_readout().light_clusters;
+        assert!(readout.enabled || readout.refused.is_some());
+        let lit = (looped.as_chunks::<4>().0.iter())
+            .filter(|p| p[0] > 60)
+            .count();
+        assert!(lit > 1000, "{lit} lit pixels to {far} m");
+        let fraction = differing_fraction(&looped, &clustered);
+        assert!(
+            fraction < 0.002,
+            "{:.2}% of pixels differ between looped and clustered shading to {far} m",
+            fraction * 100.0
+        );
+    }
 }
 
 /// Each kind of light, with a range and without one, lights a clustered
