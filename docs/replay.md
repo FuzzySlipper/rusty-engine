@@ -27,6 +27,9 @@ starts the next one in `FOLDER-2`.
   starts from a copy, and leaves both the recording and your saves alone.
 - `recording.json`: the product, the Engine commit and the system.
 
+Ten minutes of play take 1 to 3 MB. Recording adds some 0.05 ms to an update
+of the `coastline` demo (1.8 ms, on a Ryzen AI Max+ 395).
+
 What a call takes in passes a *door* (`rust/crates/runtime-replay`): finished
 chunks, colliders, navigation grids, meshes cut and bodies built, vegetation
 placed, sampled tiles and `Jobs` in C#, saves written, sound routes, the
