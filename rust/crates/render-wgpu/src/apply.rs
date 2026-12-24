@@ -1615,9 +1615,9 @@ impl Renderer {
                                 .sum();
                             level_triangles = indices / 3;
                             // The bake reads the first mesh light enough, or
-                            // the lightest there is.
-                            if stand_level.is_none_or(|(_, triangles)| triangles > STAND_TRIANGLES)
-                            {
+                            // the last; a sprite is none.
+                            let heavy = |(_, triangles)| triangles > STAND_TRIANGLES;
+                            if !mesh.billboard && stand_level.is_none_or(heavy) {
                                 stand_level = Some((last_mesh_level, level_triangles));
                             }
                             last_mesh_level
@@ -1769,7 +1769,7 @@ impl Renderer {
                 row.palette = mesh.palette(part.first_index);
             }
             let stands = part_levels.get(index).copied() == stand_level.map(|(level, _)| level);
-            if scattered.is_some() && stands && !mesh.billboard {
+            if scattered.is_some() && stands {
                 stand_mesh = Some(mesh.bounds);
             }
             let bounds = match &scattered {

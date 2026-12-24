@@ -1310,6 +1310,16 @@ fn planted(handle: u64, asset: &str, copies: &[([f32; 3], f32)]) -> RenderDiff {
     }
 }
 
+/// [`planted`], with another mesh from 200 m on.
+fn planted_with_far(asset: &str, far: &str, copies: &[([f32; 3], f32)]) -> RenderDiff {
+    let mut planted = planted(40, asset, copies);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut planted {
+        patch.lods[0].asset = far.to_owned();
+        patch.lods[0].start = 200.0;
+    }
+    planted
+}
+
 /// The crown of a tree, 6 m wide and 3 m above its root.
 fn tree() -> Vec<RenderDiff> {
     let mut leaves = material("material/tree", [0.3, 0.4, 0.2, 1.0], None);
@@ -1364,6 +1374,43 @@ fn planted_trees_shade_the_ground_as_trees_of_their_own_do_and_one_that_goes_lig
     assert_eq!(readout.last_batch_bricks, 8, "{readout:?}");
 }
 
+/// A sprite far off is no mesh to bake from, however few its triangles are.
+#[test]
+fn a_tree_of_many_triangles_that_ends_in_a_sprite_shades_the_ground_as_without_it() {
+    const TREES: [([f32; 3], f32); 1] = [([20.0, 0.0, 20.0], 1.0)];
+    // More than the bake asks for of a level it need not take.
+    const ACROSS: u32 = 225;
+    let line = |at: u32| at as f32 / ACROSS as f32 * 6.0 - 3.0;
+    let points = (0..=ACROSS).flat_map(|z| (0..=ACROSS).map(move |x| [line(x), 3.0, line(z)]));
+    let row = ACROSS + 1;
+    let squares = (0..ACROSS).flat_map(|z| (0..ACROSS).map(move |x| z * row + x));
+    let crown = plain_payload(
+        points.flatten().collect(),
+        [0.0, -1.0, 0.0].repeat((row * row) as usize),
+        (squares.flat_map(|at| [at, at + 1, at + row + 1, at, at + row + 1, at + row])).collect(),
+    );
+    let mut sprite = floor(4.0);
+    sprite.billboard = true;
+    let under_the_crown = camera([16.0, 1.5, 16.0], 135.0, -30.0);
+    let shot = |trees: Option<RenderDiff>| {
+        let mut harness = own_lights();
+        ground_with_bricks(&mut harness);
+        harness.apply(tree());
+        harness.apply(vec![
+            static_mesh("mesh/fine", crown.clone(), "material/tree"),
+            static_mesh("mesh/sprite", sprite.clone(), "material/tree"),
+        ]);
+        harness.apply(trees.into_iter().collect());
+        bake(&mut harness);
+        harness.render(&under_the_crown).1
+    };
+    let of = |near, far| shot(Some(planted_with_far(near, far, &TREES)));
+    let alone = of("mesh/fine", "mesh/fine");
+    let differs = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+    assert!(differs(&alone, &shot(None)) > alone.len() / 10, "it shades");
+    assert_eq!(differs(&alone, &of("mesh/fine", "mesh/sprite")), 0);
+}
+
 #[test]
 fn a_change_the_bake_does_not_read_rebakes_nothing() {
     let mut harness = own_lights();
@@ -1391,6 +1438,16 @@ fn a_change_the_bake_does_not_read_rebakes_nothing() {
         offset: [0.5, 0.0],
     });
     let scattered = planted(33, "mesh/crate", &[([10.0, 0.0, 10.0], 0.5)]);
+    let mut sprite = floor(4.0);
+    sprite.billboard = true;
+    let look = "material/bush";
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: material(look, [0.3, 0.4, 0.2, 1.0], None),
+        },
+        static_mesh("mesh/bush", sprite, look),
+    ]);
+    let sprites = planted(34, "mesh/bush", &[([10.0, 0.0, 10.0], 1.0)]);
     for (what, change) in [
         ("held, it sways", update(32, [0.0, 0.1, 0.0], None)),
         ("placed where it is", update(31, [0.0; 3], None)),
@@ -1399,6 +1456,7 @@ fn a_change_the_bake_does_not_read_rebakes_nothing() {
             RenderDiff::DefineMaterial { material: flipbook },
         ),
         ("scattered, too small to shade a place", scattered),
+        ("scattered sprites, however large", sprites),
     ] {
         harness.apply(vec![change]);
         harness.render(&over_the_ground());

@@ -464,7 +464,8 @@ draws exactly as before.
   longest side is 1.5 m or more, in layers that cast shadows. Grass, flowers and
   layers that draw cards or sprites alone shade nothing in it. A copy counts as long
   as its tile is there, at one level of detail whatever the camera's distance:
-  the finest mesh of at most 100,000 triangles, or else the last one. Its tint,
+  the finest mesh of at most 100,000 triangles, or else the last mesh, whatever
+  sprite or card comes after it. Its tint,
   fade, thinning and sway don't count. A tile that comes or goes rebakes the ground
   its copies reach, so give such a layer a reach beyond the volume's box. A mesh is
   read once for all its copies; each bake then looks through the copies there are,
