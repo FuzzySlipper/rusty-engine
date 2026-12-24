@@ -149,7 +149,7 @@ impl EngineServiceSet {
         self.voxel_scene_presentation.begin_call();
         self.heightfield.begin_call();
         self.vegetation.begin_call();
-        self.voxel_place.begin_call();
+        self.voxel_place.begin_call(update);
         self.water_field.begin_call(update);
         self.voxel_bodies.begin_call();
         self.ocean.begin_call(
@@ -231,7 +231,8 @@ impl EngineServiceSet {
         // Copies that collide stand in their sessions as their placements
         // land and their tiles come within reach.
         self.vegetation.settle_colliders(&mut self.spatial);
-        // Places take the voxels that changed.
+        // Places take the voxels that changed, and what flows in them the time
+        // this call admitted.
         self.voxel_place.settle();
         // Water fields take the time this call admitted and draw what their
         // workers last published.

@@ -20,8 +20,8 @@ pub struct Reading {
 /// The air of a box of voxels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Room {
-    /// Cubic metres of air in it.
-    pub volume: f64,
+    /// Voxels of air in it.
+    pub voxels: f64,
     /// Grams of smoke.
     pub smoke: f64,
     /// Kelvin over the outside, over all its air.
@@ -87,7 +87,7 @@ impl Readings {
         let mut heat = 0.0;
         let mut add = |reading: Reading, voxels: f64| {
             let volume = voxels * voxel;
-            room.volume += volume;
+            room.voxels += voxels;
             room.smoke += f64::from(reading.smoke) * volume;
             heat += f64::from(reading.warmth) * volume;
             room.densest = room.densest.max(reading.smoke);
@@ -116,10 +116,17 @@ impl Readings {
                 }
             }
         }
-        if room.volume > 0.0 {
-            room.warmth = heat / room.volume;
+        if room.voxels > 0.0 && voxel > 0.0 {
+            room.warmth = heat / (room.voxels * voxel);
         }
         room
+    }
+
+    /// The air of one whole cell.
+    pub fn cell(&self, pockets: &Pockets, cell: u32) -> Room {
+        let side = pockets.side();
+        let low = pockets.cell_place(cell).map(|along| along * side);
+        self.room(pockets, low, low.map(|along| along + side))
     }
 
     /// Grams of smoke in a square metre of the way from one point to another,

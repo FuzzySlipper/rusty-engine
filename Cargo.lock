@@ -1981,6 +1981,7 @@ dependencies = [
  "crc32fast",
  "csharp-engine-abi",
  "engine-spatial",
+ "flow-smoke",
  "parahuman-core",
  "product-container",
  "render-host-contracts",

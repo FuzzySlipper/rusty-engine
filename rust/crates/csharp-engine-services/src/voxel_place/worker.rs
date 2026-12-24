@@ -7,7 +7,8 @@
 //! carried over to the new pockets, and then the time runs.
 //!
 //! What flows is a field of [`Held`] beside `space`, its changes one of
-//! [`Changes`], and what calls read of it one of [`Snapshot`].
+//! [`Changes`], and what calls read of it one of [`Snapshot`]: `smoke` of
+//! each ([`super::smoke`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -23,6 +24,7 @@ use voxel_pockets::Pockets;
 
 use super::{
     refused,
+    smoke::{SmokeChanges, SmokeHeld, SmokeSnapshot},
     space::{Area, Read, Solid, Space},
 };
 use crate::{
@@ -37,6 +39,7 @@ pub(super) struct Changes {
     pub(super) chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
     /// Solids by the product's id; none for one taken away.
     pub(super) solids: BTreeMap<u64, Option<Solid>>,
+    pub(super) smoke: SmokeChanges,
     /// The number of the latest change among them.
     pub(super) revision: Option<u64>,
 }
@@ -48,6 +51,7 @@ impl Absorb for Changes {
     fn absorb(&mut self, later: Self) {
         self.chunks.extend(later.chunks);
         self.solids.extend(later.solids);
+        self.smoke.absorb(later.smoke);
         self.revision = later.revision.or(self.revision);
     }
 
@@ -62,6 +66,8 @@ pub(super) struct Snapshot {
     /// None until the place has been read.
     pub(super) pockets: Option<Arc<Pockets>>,
     pub(super) counts: Counts,
+    /// None until there was any in it.
+    pub(super) smoke: Option<Arc<SmokeSnapshot>>,
     /// The latest change it has.
     pub(super) revision: u64,
     /// How often its voxels were read, the first time counted.
@@ -113,6 +119,7 @@ impl Shared {
 /// A place as its worker holds it.
 struct Held {
     space: Space,
+    smoke: Option<SmokeHeld>,
     snapshot: Snapshot,
 }
 
@@ -120,30 +127,64 @@ impl Held {
     fn new(shared: &Shared) -> Self {
         Self {
             space: Space::new(shared.area, shared.open.clone()),
+            smoke: None,
             snapshot: Snapshot::default(),
         }
     }
 
-    fn run(&mut self, segments: VecDeque<Segment>) {
+    /// Runs what waited, and says whether anything is not as it was.
+    fn run(&mut self, segments: VecDeque<Segment>) -> bool {
+        let mut changed = false;
+        let mut ran = false;
         for segment in segments {
             if !segment.changes.is_empty() {
-                self.read(segment.changes);
+                self.change(segment.changes);
+                changed = true;
             }
+            if let (Some(smoke), Some(pockets)) = (&mut self.smoke, &self.snapshot.pockets) {
+                ran |= smoke.run(pockets, segment.seconds);
+            }
+        }
+        if changed || ran {
+            self.snapshot.smoke = self.smoke.as_ref().map(|smoke| Arc::new(smoke.snapshot()));
+        }
+        changed || ran
+    }
+
+    fn change(&mut self, changes: Changes) {
+        self.snapshot.revision = changes.revision.unwrap_or(self.snapshot.revision);
+        self.read(changes.chunks, changes.solids);
+        let Some(pockets) = &self.snapshot.pockets else {
+            return;
+        };
+        if !changes.smoke.is_empty() && self.smoke.is_none() {
+            self.smoke = Some(SmokeHeld::new(self.space.area().fine()));
+        }
+        if let Some(smoke) = &mut self.smoke {
+            smoke.change(pockets, self.space.materials(), changes.smoke);
         }
     }
 
-    fn read(&mut self, changes: Changes) {
+    /// Reads the cells that are not as they were, and carries what flows over
+    /// to them.
+    fn read(
+        &mut self,
+        chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
+        solids: BTreeMap<u64, Option<Solid>>,
+    ) {
         let started = Instant::now();
-        self.snapshot.revision = changes.revision.unwrap_or(self.snapshot.revision);
-        let (pockets, read) = self.space.change(changes.chunks, changes.solids);
-        let cells = match read {
+        let (pockets, read) = self.space.change(chunks, solids);
+        let cells = match &read {
             Read::Same => return,
             Read::First => pockets.cell_count(),
             Read::Changed(change) => change.cells.len(),
         };
+        let was = self.snapshot.pockets.replace(pockets.clone());
+        if let (Some(smoke), Some(was), Read::Changed(change)) = (&mut self.smoke, was, &read) {
+            smoke.edit(&was, &pockets, change);
+        }
         let snapshot = &mut self.snapshot;
-        snapshot.counts = Counts::of(pockets);
-        snapshot.pockets = Some(pockets.clone());
+        snapshot.counts = Counts::of(&pockets);
         snapshot.reads += 1;
         snapshot.cells_read = cells as u32;
         snapshot.read_microseconds = started.elapsed().as_micros() as u64;
@@ -223,7 +264,9 @@ fn run(registry: &Registry) {
                 continue;
             }
             let held = held.entry(place).or_insert_with(|| Held::new(&shared));
-            held.run(segments);
+            if !held.run(segments) {
+                continue;
+            }
             *shared.published.lock().expect("voxel place slot") = Arc::new(held.snapshot.clone());
         }
         if registry.stop.load(Ordering::Relaxed) {

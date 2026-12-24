@@ -120,6 +120,6 @@ impl<C: Absorb> Pending<C> {
     }
 
     pub(crate) fn seconds(&self) -> f64 {
-        self.segments.iter().map(|segment| segment.seconds).sum()
+        (self.segments.iter()).fold(0.0, |all, segment| all + segment.seconds)
     }
 }

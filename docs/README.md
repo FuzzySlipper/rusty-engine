@@ -56,6 +56,8 @@ The root [README](../README.md) is the repository landing page and
   grown in tiles over product-sampled ground, beyond any voxel residency.
 - [Voxel places](voxel-places.md): a building, a cave or a level whose rooms
   and openings the Engine keeps, for what flows through them.
+- [Smoke and heat](smoke.md): smoke and heat through a voxel place, from the
+  product's fires to what a point, a room or a line of sight holds.
 - [Water fields](water-fields.md): regions of moving column water over a
   product's ground, advanced on an Engine worker through admitted time,
   sampled and drawn.

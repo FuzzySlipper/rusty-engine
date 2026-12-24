@@ -149,6 +149,15 @@ impl Space {
         }
     }
 
+    pub(super) fn area(&self) -> &Area {
+        &self.area
+    }
+
+    /// The material slots of its solid voxels, that of kind 1 first.
+    pub(super) fn materials(&self) -> &[u16] {
+        &self.materials
+    }
+
     /// Reads the place with changed chunks of the session, none for one that
     /// went, and solids set or, by none, taken away. Only cells with a voxel
     /// that is not as it was are read again.
@@ -156,7 +165,7 @@ impl Space {
         &mut self,
         chunks: BTreeMap<[i64; 3], Option<Arc<VoxelChunk>>>,
         solids: BTreeMap<u64, Option<Solid>>,
-    ) -> (&Arc<Pockets>, Read) {
+    ) -> (Arc<Pockets>, Read) {
         let mut boxes = Vec::new();
         for (corner, chunk) in chunks {
             boxes.extend(self.write_chunk(corner, chunk.as_deref()));
@@ -188,7 +197,7 @@ impl Space {
         };
         let (voxels, side) = (&self.voxels, self.area.side);
         let read_all = || Arc::new(Pockets::read(voxels, side));
-        (self.pockets.get_or_insert_with(read_all), read)
+        (self.pockets.get_or_insert_with(read_all).clone(), read)
     }
 
     /// Writes a chunk whose lowest voxel is `corner` into the session's

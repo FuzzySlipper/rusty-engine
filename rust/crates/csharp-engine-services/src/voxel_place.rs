@@ -20,18 +20,22 @@ use svc_volume::VoxelChunk;
 
 use crate::{
     composition::{borrowed_slice, native_quat_value},
-    operation_diagnostics::serve,
+    operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
     CsharpEngineServicesError,
 };
 
+mod smoke;
 mod space;
 mod worker;
+pub(crate) use smoke::smoke_api;
 use space::{Area, Solid};
 use worker::{Changes, Shared, Snapshot, Worker};
 
 /// The cell size aimed for where the product names none, in metres.
 const DEFAULT_CELL_METRES: f64 = 1.0;
+/// Worker seconds a place may owe before admitted time is dropped.
+const MAX_BACKLOG_SECONDS: f64 = 1.0;
 /// Fine voxels along a cell's side.
 const CELL_VOXELS: std::ops::RangeInclusive<u32> = 4..=voxel_pockets::MAX_SIDE as u32;
 
@@ -50,6 +54,8 @@ struct Place {
     /// chunk is another once it is written to, for as long as this looks on.
     publication: Option<u64>,
     seen: BTreeMap<ChunkCoord, Weak<VoxelChunk>>,
+    /// Whether the product has put any smoke or heat in it.
+    smokes: bool,
 }
 
 impl Place {
@@ -134,6 +140,9 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     places: BTreeMap<u64, Place>,
     next: u64,
     worker: Option<Worker>,
+    /// Simulated seconds this call admitted.
+    admitted: f64,
+    borrowed: BorrowedResult,
 }
 
 impl RuntimeVoxelPlaceBridge {
@@ -143,11 +152,17 @@ impl RuntimeVoxelPlaceBridge {
             places: BTreeMap::new(),
             next: 1,
             worker: None,
+            admitted: 0.0,
+            borrowed: BorrowedResult::default(),
         }
     }
 
-    /// A call begins: it reads what the worker has published since the last.
-    pub(crate) fn begin_call(&mut self) {
+    /// A call begins: it admits `update`'s steps (none without an update), and
+    /// reads what the worker has published since the last.
+    pub(crate) fn begin_call(&mut self, update: Option<NativeProductUpdateFacts>) {
+        self.admitted = update.map_or(0.0, |facts| {
+            facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
+        });
         for place in self.places.values_mut() {
             place.latest = place
                 .shared
@@ -158,25 +173,32 @@ impl RuntimeVoxelPlaceBridge {
         }
     }
 
-    /// As a call finishes: hand over the chunks it or a worker changed.
+    /// As a call finishes: hand over the chunks it or a worker changed, and
+    /// the time it admitted where something flows.
     pub(crate) fn settle(&mut self) {
+        let seconds = std::mem::take(&mut self.admitted);
         let mut wake = false;
         for place in self.places.values_mut() {
             // A session that went leaves its places as they were last read.
-            let Ok(publication) = self.spatial.cursor_identity(place.session) else {
-                continue;
-            };
-            if place.publication != Some(publication) {
-                let Ok(scene) = self.spatial.scene(place.session) else {
-                    continue;
-                };
-                place.publication = Some(publication);
-                let chunks = place.look(&scene);
-                if !chunks.is_empty() || place.revision == 0 {
-                    place.change(|changes| changes.chunks.extend(chunks));
+            if let Ok(publication) = self.spatial.cursor_identity(place.session) {
+                if place.publication != Some(publication) {
+                    if let Ok(scene) = self.spatial.scene(place.session) {
+                        place.publication = Some(publication);
+                        let chunks = place.look(&scene);
+                        if !chunks.is_empty() || place.revision == 0 {
+                            place.change(|changes| changes.chunks.extend(chunks));
+                        }
+                    }
                 }
             }
-            wake |= place.revision != place.latest.revision;
+            let waits = place.revision != place.latest.revision;
+            let flows = seconds > 0.0 && place.smokes(waits);
+            if flows {
+                let load = place.latest.smoke.as_ref().map_or(0.0, |smoke| smoke.load);
+                let mut pending = place.shared.pending.lock().expect("voxel place pending");
+                pending.admit(seconds, load, MAX_BACKLOG_SECONDS);
+            }
+            wake |= waits || flows;
         }
         if let (true, Some(worker)) = (wake, &self.worker) {
             worker.wake();
@@ -187,6 +209,15 @@ impl RuntimeVoxelPlaceBridge {
         self.places
             .get(&handle.value)
             .ok_or_else(|| refused("the voxel place does not live"))
+    }
+
+    /// Where a place's corner is in its session's frame now.
+    fn corner(&self, place: &Place) -> Result<[f64; 3], CsharpEngineServicesError> {
+        let [x, y, z] = place.area.min;
+        let scene = self.spatial.scene(place.session)?;
+        let grid = scene.voxel_world().grid();
+        let corner = grid.voxel_min_world(VoxelCoord::new(x, y, z));
+        Ok([corner.x, corner.y, corner.z])
     }
 
     fn create(
@@ -249,6 +280,7 @@ impl RuntimeVoxelPlaceBridge {
                 revision: 0,
                 publication: None,
                 seen: BTreeMap::new(),
+                smokes: false,
             },
         );
         Ok(NativeVoxelPlaceHandle { value })
@@ -272,13 +304,7 @@ impl RuntimeVoxelPlaceBridge {
             unsafe { borrowed_slice(request.removed, request.removed_len, "removed solids")? };
         let place = self.place(request.place)?;
         let area = place.area;
-        // Where the place's corner is in the session's frame now.
-        let [x, y, z] = area.min;
-        let scene = self.spatial.scene(place.session)?;
-        let grid = scene.voxel_world().grid();
-        let corner = grid.voxel_min_world(VoxelCoord::new(x, y, z));
-        let corner = [corner.x, corner.y, corner.z];
-        let metres = |value: NativeVec3| [value.x, value.y, value.z].map(f64::from);
+        let corner = self.corner(place)?;
         let mut changes: BTreeMap<u64, Option<Solid>> =
             removed.iter().map(|id| (*id, None)).collect();
         for solid in solids {
@@ -321,6 +347,10 @@ impl RuntimeVoxelPlaceBridge {
         place.change(|pending| pending.solids.extend(changes));
         Ok(())
     }
+}
+
+fn metres(value: NativeVec3) -> [f64; 3] {
+    [value.x, value.y, value.z].map(f64::from)
 }
 
 const fn greatest_common_divisor(a: u32, b: u32) -> u32 {

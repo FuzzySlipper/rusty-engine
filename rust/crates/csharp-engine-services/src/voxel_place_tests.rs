@@ -15,6 +15,19 @@ struct House {
     services: EngineServiceSet,
     session: NativeSpatialSessionHandle,
     place: NativeVoxelPlaceHandle,
+    step: u64,
+}
+
+fn binding() -> RuntimeUiRuntimeBinding {
+    RuntimeUiRuntimeBinding::new(
+        RuntimeInstanceId::new(1),
+        RuntimeGeneration::new(1),
+        RuntimeControlRevision::new(1),
+    )
+}
+
+fn at(x: f32, y: f32, z: f32) -> NativeVec3 {
+    NativeVec3 { x, y, z }
 }
 
 fn address(x: i64, y: i64, z: i64) -> NativeVoxelAddress {
@@ -34,6 +47,7 @@ impl House {
             services,
             session: NativeSpatialSessionHandle::default(),
             place: NativeVoxelPlaceHandle::default(),
+            step: 0,
         };
         house.call(|house, api| {
             let config = NativeSpatialSessionConfig {
@@ -80,15 +94,112 @@ impl House {
     }
 
     fn call<R>(&mut self, calls: impl FnOnce(&mut Self, &NativeEngineApi) -> R) -> R {
-        self.services.begin_call(RuntimeUiRuntimeBinding::new(
-            RuntimeInstanceId::new(1),
-            RuntimeGeneration::new(1),
-            RuntimeControlRevision::new(1),
-        ));
+        self.services.begin_call(binding());
         let api = self.services.api();
         let result = calls(self, &api);
         self.services.finish_call().expect("a call");
         result
+    }
+
+    /// Admits a second at a time, waiting for the worker after each, and gives
+    /// what is there at the end.
+    fn burn(&mut self, seconds: u64) -> NativeSmokeReadout {
+        let mut readout = self.smoke();
+        for _ in 0..seconds {
+            let due = readout.time + 1.0;
+            self.step += 60;
+            let facts = crate::ocean::tests::update(self.step, 60);
+            self.services.begin_update_call(binding(), facts);
+            self.services.finish_call().expect("an update");
+            let mut waited = 0;
+            readout = self.smoke();
+            while !readout.at_rest && readout.time < due - 1e-6 {
+                assert!(waited < PATIENCE, "the smoke never ran");
+                std::thread::sleep(Duration::from_millis(2));
+                waited += 1;
+                readout = self.smoke();
+            }
+        }
+        readout
+    }
+
+    fn smoke(&mut self) -> NativeSmokeReadout {
+        self.call(|house, api| {
+            let mut readout = NativeSmokeReadout::default();
+            let smoke = &api.smoke;
+            let error = std::ptr::null_mut();
+            let status = unsafe { (smoke.read)(smoke.context, house.place, &mut readout, error) };
+            assert_eq!(status, ABI_OK);
+            readout
+        })
+    }
+
+    fn set_fire(&mut self, watts: f32, smoke: f32) {
+        self.call(|house, api| {
+            let fire = NativeSmokeSource {
+                id: 1,
+                center: at(-1.5, 0.6, 0.0),
+                half_extents: at(0.3, 0.3, 0.3),
+                watts,
+                smoke,
+                radiant: 0.0,
+            };
+            let request = NativeSmokeSourcesRequest {
+                place: house.place,
+                sources: &fire,
+                sources_len: 1,
+                removed: std::ptr::null(),
+                removed_len: 0,
+            };
+            let smoke = &api.smoke;
+            let error = std::ptr::null_mut();
+            let status = unsafe { (smoke.set_sources)(smoke.context, &request, error) };
+            assert_eq!(status, ABI_OK);
+        });
+    }
+
+    fn sample(&mut self, points: &[NativeVec3]) -> Vec<NativeSmokeSample> {
+        self.call(|house, api| {
+            let request = NativeSmokeSampleRequest {
+                place: house.place,
+                points: points.as_ptr(),
+                points_len: points.len(),
+            };
+            let mut result = NativeSmokeSamplesResult {
+                samples: std::ptr::null(),
+                samples_len: 0,
+            };
+            let smoke = &api.smoke;
+            let error = std::ptr::null_mut();
+            let status = unsafe { (smoke.sample)(smoke.context, &request, &mut result, error) };
+            assert_eq!(status, ABI_OK);
+            unsafe { std::slice::from_raw_parts(result.samples, result.samples_len) }.to_vec()
+        })
+    }
+
+    /// The smoke of a box, and the light that gets through it along x.
+    fn room(&mut self, min: NativeVec3, max: NativeVec3) -> (NativeSmokeRoom, NativeSmokeLine) {
+        self.call(|house, api| {
+            let place = house.place;
+            let (mut room, mut line) = Default::default();
+            let smoke = &api.smoke;
+            let error = std::ptr::null_mut();
+            let box_request = NativeSmokeRoomRequest { place, min, max };
+            let y = (min.y + max.y) * 0.5;
+            let line_request = NativeSmokeLineRequest {
+                place,
+                from: at(min.x, y, 0.0),
+                to: at(max.x, y, 0.0),
+            };
+            let statuses = unsafe {
+                [
+                    (smoke.read_room)(smoke.context, &box_request, &mut room, error),
+                    (smoke.read_along)(smoke.context, &line_request, &mut line, error),
+                ]
+            };
+            assert_eq!(statuses, [ABI_OK; 2]);
+            (room, line)
+        })
     }
 
     /// Fills voxels with `material_slot`, or clears them where it is 0.
@@ -215,5 +326,79 @@ fn a_place_reads_its_sessions_voxels_and_only_what_an_edit_or_a_door_changed_aft
     assert_eq!(
         (again.pockets, again.openings),
         (open.pockets, open.openings)
+    );
+}
+
+/// The house is two rooms of 2.5 by 2.5 by 3.5 m with a wall a voxel thick
+/// between them, a fire in the one to the west.
+#[test]
+fn a_fire_fills_its_room_and_the_next_one_once_a_wall_is_shot_through() {
+    let mut house = House::new();
+    house.read();
+    let east = (at(0.25, 0.25, -1.75), at(2.75, 2.75, 1.75));
+    let west = (at(-2.75, 0.25, -1.75), at(0.0, 2.75, 1.75));
+
+    // No smoke, no time.
+    let still = house.burn(3);
+    assert!(still.at_rest);
+    assert_eq!((still.time, still.cells), (0.0, 0));
+
+    house.set_fire(3000.0, 0.05);
+    let filled = house.burn(30);
+    assert!((filled.smoke_added - 1.5).abs() < 1e-6, "{filled:?}");
+    assert!(filled.time >= 30.0 - 1e-6 && filled.load > 0.0);
+    let (room, line) = house.room(west.0, west.1);
+    assert!(
+        (f64::from(room.smoke) - filled.smoke).abs() < 1e-3,
+        "{room:?}"
+    );
+    assert!((room.volume - 2.75 * 2.5 * 3.5).abs() < 0.01, "{room:?}");
+    assert!(room.warmest > room.warmth && room.warmth > 2.0, "{room:?}");
+    assert!(line.smoke > 0.05 && line.seen < 0.7, "{line:?}");
+    assert_eq!(house.room(east.0, east.1).0.smoke, 0.0);
+    let [ceiling, floor, wall, beyond, outside] = house.sample(&[
+        at(-1.5, 2.6, 0.0),
+        at(-1.5, 0.3, 1.5),
+        at(0.125, 1.5, 0.0),
+        at(0.4, 1.5, 0.0),
+        at(50.0, 1.5, 0.0),
+    ])[..] else {
+        panic!("five samples");
+    };
+    assert!(ceiling.smoke > floor.smoke && ceiling.warmth > floor.warmth);
+    assert!(wall.solid && wall.warmth > 0.0 && wall.warmth < ceiling.warmth);
+    assert!(beyond.inside && !beyond.solid && beyond.smoke == 0.0);
+    assert!(!outside.inside);
+
+    // Shot through under the ceiling.
+    let hole: Vec<_> = (8..11)
+        .flat_map(|y| (-1..2).map(move |z| address(0, y, z)))
+        .collect();
+    house.call(|house, api| house.edit(api, &hole, 0));
+    let after = house.burn(30);
+    let through = house.room(east.0, east.1).0;
+    assert!(through.smoke > 0.03, "{through:?} of {after:?}");
+    let held = after.smoke + after.smoke_vented + after.smoke_removed;
+    assert!((held - after.smoke_added).abs() < 1e-9, "{after:?}");
+
+    let cells = house.call(|house, api| {
+        let mut result = NativeSmokeCellsResult {
+            cells: std::ptr::null(),
+            cells_len: 0,
+        };
+        let smoke = &api.smoke;
+        let error = std::ptr::null_mut();
+        let status = unsafe { (smoke.read_cells)(smoke.context, house.place, &mut result, error) };
+        assert_eq!(status, ABI_OK);
+        unsafe { std::slice::from_raw_parts(result.cells, result.cells_len) }.to_vec()
+    });
+    assert_eq!(cells.len(), 7 * 4 * 5);
+    let all: f64 = (cells.iter())
+        .map(|cell| f64::from(cell.air) * f64::from(cell.smoke))
+        .sum();
+    assert!(
+        (all - after.smoke).abs() < 1e-3,
+        "{all} g of {}",
+        after.smoke
     );
 }

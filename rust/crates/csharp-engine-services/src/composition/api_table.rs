@@ -83,6 +83,7 @@ pub(super) fn engine_api(
         heightfield: crate::heightfield::api(heightfield_bridge, appearance_bridge),
         vegetation: crate::vegetation::api(vegetation_bridge, appearance_bridge),
         voxel_place: crate::voxel_place::api(voxel_place_bridge),
+        smoke: crate::voxel_place::smoke_api(voxel_place_bridge),
         water_field: crate::water_field::api(water_field_bridge, appearance_bridge),
         ocean: crate::ocean::api(ocean_bridge),
         voxel_bodies: crate::voxel_bodies::api(voxel_bodies_bridge),

@@ -243,17 +243,21 @@ impl Smoke {
         self.arrange(was, is, change, self.awake.clone(), false);
     }
 
-    /// Runs time, in whole steps; what is less than one waits for the next.
-    pub fn run(&mut self, pockets: &Pockets, seconds: f64) {
+    /// Runs time, in whole steps, and says how many; what is less than one
+    /// waits for the next.
+    pub fn run(&mut self, pockets: &Pockets, seconds: f64) -> u32 {
         self.owed += seconds;
+        let mut steps = 0;
         while self.owed >= STEP - 1e-9 {
             if self.rests(pockets) {
                 self.owed = 0.0;
-                return;
+                break;
             }
             self.owed -= STEP;
             self.step(pockets);
+            steps += 1;
         }
+        steps
     }
 
     fn step(&mut self, pockets: &Pockets) {

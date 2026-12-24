@@ -3,7 +3,7 @@
 `engine.VoxelPlace` names a box of a session's voxels as one place: a
 building, a cave, a level. The Engine keeps the place's rooms and the openings
 between them, which is what smoke, heat and water go by. The product names a
-place once and runs in it whatever it needs.
+place once and runs in it whatever it needs; [smoke and heat](smoke.md) do.
 
 ```csharp
 VoxelPlace house = engine.VoxelPlace.Create(

@@ -798,4 +798,4 @@ unsafe extern "C" fn read(
 
 #[cfg(test)]
 #[path = "ocean_tests.rs"]
-mod tests;
+pub(crate) mod tests;

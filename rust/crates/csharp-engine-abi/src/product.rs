@@ -2287,6 +2287,7 @@ pub struct NativeEngineApi {
     pub heightfield: NativeHeightfieldApi,
     pub vegetation: NativeVegetationApi,
     pub voxel_place: NativeVoxelPlaceApi,
+    pub smoke: NativeSmokeApi,
     pub water_field: NativeWaterFieldApi,
     pub ocean: NativeOceanApi,
     pub voxel_bodies: NativeVoxelBodiesApi,
