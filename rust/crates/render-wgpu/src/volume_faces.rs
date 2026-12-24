@@ -4,18 +4,20 @@
 //! A volume's fragment walks its cells to what its pixel's ray meets, one ray
 //! a pixel, so on a multisampled target the edges between cells would stay
 //! stepped; and a volume that can be seen through is drawn twice, its opaque
-//! faces and its blended ones. A view therefore draws such volumes
-//! (`pipelines::reads_faces`) first into a single-sample target of its own
-//! size, which keeps the opaque face each pixel's ray meets, or none, and
-//! whether it went through a blended one before.
+//! faces and its blended ones. A view therefore draws such volumes, and any
+//! whose depth it needs before its picture (`pipelines::reads_faces`), first
+//! into a single-sample target of its own size, which keeps the opaque face
+//! each pixel's ray meets, or none, and whether it went through a blended one
+//! before.
 //!
 //! What else needs those faces takes them from here rather than walking again.
 //! A view that tests what is hidden (`occlusion.rs`) keeps the faces of the
 //! volumes that occlude before their depth, which starts from them, and those
 //! of the volumes its cull then finds in view after it: a volume is walked
-//! once either way. The depth its ambient occlusion and its rays start from
-//! reads them too; a depth pre-pass of half the view's size walks only where
-//! the four pixels in one of its own see several surfaces.
+//! once either way. The depth its rays or its ambient occlusion start from
+//! reads them too, and walks only where its own ray passes between pixels of
+//! the view that see several surfaces: at half the size, or beside a jittered
+//! picture.
 //!
 //! The world pass then walks no volume where a pixel's four neighbours see
 //! the surface it does: it lights the face that was kept. Where they do not,

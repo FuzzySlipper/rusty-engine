@@ -15,7 +15,7 @@ use std::ops::{Add, AddAssign, Range};
 use std::task::Poll;
 
 use glam::camera::rh::view::look_to_mat4;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::{
     AmbientOcclusionMode, AtmosphereDescriptor, ColorGradingDescriptor, FogDescriptor,
@@ -447,6 +447,14 @@ impl PixelRect {
 
     pub fn aspect(&self) -> f32 {
         self.width as f32 / self.height as f32
+    }
+
+    pub fn origin(&self) -> Vec2 {
+        Vec2::new(self.x as f32, self.y as f32)
+    }
+
+    pub fn size(&self) -> Vec2 {
+        Vec2::new(self.width as f32, self.height as f32)
     }
 
     /// Keep `pass` within it: its viewport and scissor.

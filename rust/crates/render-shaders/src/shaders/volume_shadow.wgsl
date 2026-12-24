@@ -139,23 +139,23 @@ fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
 }
 
 // The face kept where the fragment is, and whether it is what its ray meets:
-// for a pixel as wide as two of the view's, where the four it covers see one
-// surface.
+// that of the view's own pixel, or where the ray passes between its pixels'
+// rays, one that the four around it see alike.
 struct KeptThere {
     face: vec2<u32>,
     is_met: bool,
 };
 
 fn kept_there(in: VsOut) -> KeptThere {
-    let across = i32(shadow_views[layer.index].params.x);
-    let pixel = vec2<i32>(in.clip.xy) * across;
-    let face = kept_at(pixel);
-    if across < 2 {
-        return KeptThere(face, across == 1);
-    }
-    return KeptThere(face, is_one_surface(face, kept_at(pixel + vec2<i32>(1, 0)))
-        && is_one_surface(face, kept_at(pixel + vec2<i32>(0, 1)))
-        && is_one_surface(face, kept_at(pixel + vec2<i32>(1, 1))));
+    let kept = shadow_views[layer.index].params;
+    let place = in.clip.xy * kept.xy + kept.zw - 0.5;
+    let first = vec2<i32>(floor(place));
+    let last = vec2<i32>(ceil(place));
+    let face = kept_at(first);
+    return KeptThere(face, kept.x > 0.0
+        && is_one_surface(face, kept_at(vec2<i32>(last.x, first.y)))
+        && is_one_surface(face, kept_at(vec2<i32>(first.x, last.y)))
+        && is_one_surface(face, kept_at(last)));
 }
 
 // Into a depth pre-pass: the depth the world pass writes.

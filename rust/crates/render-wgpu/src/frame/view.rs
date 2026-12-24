@@ -1191,16 +1191,29 @@ impl Renderer {
                 .write_camera(&self.gpu.queue, &view.camera.view_proj);
         }
         if plan.draws_depth() {
-            // The faces a view keeps are those its world pass sees.
-            let across = u32::from(plan.volume_faces);
-            let steady = across * u32::from(view.jitter.is_none());
-            for (camera, matrices, across) in [
-                (DepthCamera::Halved, &view.camera, 2 * across),
-                (DepthCamera::Steady, &view.camera, steady),
-                (DepthCamera::Drawn, &view.drawn_camera(), across),
+            // The faces a view keeps are those its world pass sees, jittered.
+            let jitter = view.jitter.unwrap_or_default();
+            let area = view.viewport;
+            let halved = (plan.occlusion.as_ref()).map_or(area, ViewOcclusion::region);
+            let scale = area.size() / halved.size();
+            let from_halved = area.origin() - halved.origin() * scale + jitter;
+            for (camera, matrices, scale, offset) in [
+                (DepthCamera::Halved, &view.camera, scale, from_halved),
+                (DepthCamera::Steady, &view.camera, Vec2::ONE, jitter),
+                (
+                    DepthCamera::Drawn,
+                    &view.drawn_camera(),
+                    Vec2::ONE,
+                    Vec2::ZERO,
+                ),
             ] {
                 let slot = self.shadows.camera_slot(camera as u32);
-                (self.shadows).write_camera(&self.gpu.queue, slot, matrices, across);
+                let to_kept = if plan.volume_faces {
+                    glam::vec4(scale.x, scale.y, offset.x, offset.y)
+                } else {
+                    glam::Vec4::ZERO
+                };
+                (self.shadows).write_camera(&self.gpu.queue, slot, matrices, to_kept);
             }
         }
     }

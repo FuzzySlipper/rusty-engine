@@ -1424,18 +1424,19 @@ impl ShadowMaps {
     }
 
     /// Put a view's camera in `slot` for a depth pre-pass, which projects
-    /// from the eye as the world pass does, each of its pixels `across` of
-    /// those the view keeps faces for, or 0 without them.
+    /// from the eye as the world pass does. `to_kept` is the scale and the
+    /// offset from its pixels to those of the faces the view keeps
+    /// (`rusty::types` `ShadowView`).
     pub fn write_camera(
         &self,
         queue: &wgpu::Queue,
         slot: u32,
         camera: &CameraMatrices,
-        across: u32,
+        to_kept: glam::Vec4,
     ) {
         let mut row = [0.0; VIEW_ROW_FLOATS];
         row[..16].copy_from_slice(&camera.relative_view_proj().to_cols_array());
-        row[20] = across as f32;
+        row[20..24].copy_from_slice(&to_kept.to_array());
         row[24..27].copy_from_slice(&camera.eye.to_array());
         queue.write_buffer(
             &self.views_buffer,

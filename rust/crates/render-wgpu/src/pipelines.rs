@@ -319,13 +319,16 @@ pub(crate) fn is_volume(features: Features) -> bool {
 
 /// Whether a view into `target` keeps the faces it sees of a voxel volume
 /// before it draws `features` of it (`volume_faces.rs`): where a pixel has
-/// several samples, where the view's occluder depth starts from them, and of
-/// a volume that can be seen through, reflects or leaves some of its faces to
-/// other draws.
+/// several samples, where a depth of the view's own size is drawn first, for
+/// what it hides or for its rays, and of a volume that can be seen through,
+/// reflects or leaves some of its faces to other draws. For ambient occlusion's
+/// depth of half the size alone, a second walk costs no more than keeping them.
 pub(crate) fn reads_faces(target: ColorTarget, features: Features) -> bool {
     features.contains(Features::VOLUME)
         && (target.samples > 1
             || target.occluders
+            || target.ray_shadows
+            || target.ray_direct
             || features.contains(Features::MASK)
             || features.contains(Features::PRODUCT_CELLS)
             || features.is_material_cells()
