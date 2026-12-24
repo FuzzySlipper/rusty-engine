@@ -114,6 +114,7 @@ fn particle_descriptor() -> ParticleEmitterDescriptor {
         visible: true,
         collision: None,
         backdrop: false,
+        motion: Default::default(),
         lit: false,
     }
 }
@@ -738,6 +739,7 @@ fn cube_particles_validate_local_collision_without_an_asset_reference() {
     descriptor.visual = ParticleVisual::Cube;
     descriptor.flipbook_frames_per_second = 0.0;
     descriptor.collision = Some(ParticleCollisionDescriptor {
+        world: false,
         radius: 0.1,
         restitution: 0.5,
         friction: 0.25,
@@ -1030,6 +1032,7 @@ fn look_values_without_a_resource_behind_them_are_accepted() {
     descriptor.flipbook_frames_per_second = 0.0;
     descriptor.color_curve[0].color = [4.0, 2.0, 1.0, 1.0];
     descriptor.collision = Some(ParticleCollisionDescriptor {
+        world: false,
         radius: 5.0,
         restitution: 0.5,
         friction: 0.25,

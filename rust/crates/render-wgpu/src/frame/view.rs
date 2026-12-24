@@ -357,6 +357,19 @@ impl Renderer {
 
         // The view's pass, and what draws over it.
         let parts = self.encode_parts(&mut encoder, view, &plan, hdr);
+        if plan.world && !self.reading && self.particles.meets_world() {
+            if let Some(card) = &mut self.particles.card {
+                let area = view.viewport;
+                let seen = crate::particles::SeenView {
+                    view_proj: view.camera.view_proj,
+                    depth: view.target.depth,
+                    samples: view.target.samples,
+                    first: [area.x, area.y],
+                    size: [area.width, area.height],
+                };
+                card.encode_seen(&self.gpu, &mut encoder, &seen);
+            }
+        }
         self.encode_soft_effects(&mut encoder, view, &plan, hdr);
         self.encode_precipitation(&mut encoder, view, &plan, hdr);
         self.encode_ocean_under(&mut encoder, view, &plan, hdr);

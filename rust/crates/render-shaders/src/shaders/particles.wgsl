@@ -10,6 +10,8 @@
 // so blocks another emitter let go need no clearing. A particle keeps the
 // description (`rows`) it was born with.
 
+#import rusty::depth::depth_empty
+
 struct Particle {
     position: vec3<f32>,
     age: f32,
@@ -26,8 +28,11 @@ struct Particle {
     // Its own random number.
     seed: u32,
     impacts: u32,
+    // 1 once it has come to rest; its velocity is then the way up from what
+    // it lies on.
     sleeping: u32,
-    unused: u32,
+    // How far it has turned, in radians.
+    turned: f32,
 };
 
 const BLOCK: u32 = 64u;
@@ -42,20 +47,27 @@ const BLOCK: u32 = 64u;
 // keys (age, then the colour) and its collision volumes (normal and offset,
 // or the two corners; w of the second 1 for a box).
 
-const ROW: u32 = 7u;
+const ROW: u32 = 12u;
 
 const CUBE: u32 = 1u;
 const WORLD_SIZE: u32 = 2u;
 const ADDITIVE: u32 = 4u;
 const COLLIDES: u32 = 8u;
 const KILLED: u32 = 16u;
+const FACES_VELOCITY: u32 = 32u;
+const FACES_WORLD: u32 = 64u;
+const TURNED: u32 = 128u;
+const BALL: u32 = 256u;
+const BACKDROP: u32 = 512u;
+const MEETS_WORLD: u32 = 1024u;
 
 // --- Steps -------------------------------------------------------------------
 
 
 struct Step {
     // x: seconds; y: 1 when a frame drew since the last step, so where each
-    // particle is now is where that frame drew it.
+    // particle is now is where that frame drew it; z: the seconds the steps
+    // after it take.
     time: vec4<f32>,
     // x: the step's first word in `tables`; its blocks' pairs (block,
     // segment) start there.
@@ -73,6 +85,89 @@ fn vector(at: u32) -> vec3<f32> {
     return vec3<f32>(number(at), number(at + 1u), number(at + 2u));
 }
 
+// The air of the steps one frame takes.
+struct Air {
+    // xy: the wind's direction over the ground (world x, z); z: its strength;
+    // w: its gustiness (`Frame.wind`).
+    wind: vec4<f32>,
+    // x: presentation time at the end of the last step; y: the stirrers.
+    time: vec4<f32>,
+    // Each a body in the air: xyz: its middle, w: its radius; xyz: its
+    // velocity, w: how strongly it drags the air along.
+    stirrers: array<vec4<f32>, 64>,
+};
+
+@group(0) @binding(17) var<uniform> air: Air;
+
+// The wind's speed at a strength of 1, in metres per second.
+const WIND_SPEED: f32 = 3.0;
+
+// What stirs the air at `position`: a body takes it along and pushes it
+// aside, out to twice its radius.
+fn stirred(position: vec3<f32>) -> vec3<f32> {
+    var flow = vec3<f32>(0.0);
+    for (var index = 0u; index < u32(air.time.y); index += 1u) {
+        let body = air.stirrers[index * 2u];
+        let going = air.stirrers[index * 2u + 1u];
+        let away = position - body.xyz;
+        let far = length(away);
+        let share = going.w * (1.0 - smoothstep(1.0, 2.0, far / max(body.w, 1e-3)));
+        if share > 0.0 {
+            let aside = away / max(far, 1e-4);
+            flow += share * (going.xyz + 0.6 * length(going.xyz) * aside);
+        }
+    }
+    return flow;
+}
+
+// Eddies `metres` wide at presentation time `time`, about 1 metre a second:
+// three sizes of whirls that nothing piles up in or runs out of, each turned
+// its own way so no axis shows.
+fn eddies(position: vec3<f32>, metres: f32, time: f32) -> vec3<f32> {
+    let one = mat3x3<f32>(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
+    let two = one * one;
+    let scale = 3.14159 / metres;
+    let whirl = array<vec3<f32>, 3>(
+        position * scale + vec3<f32>(0.0, 1.7, 3.1) + time * 0.4,
+        (one * position) * (scale * 2.13) + vec3<f32>(2.0, 0.3, 5.2) - time * 0.9,
+        (two * position) * (scale * 4.37) + vec3<f32>(4.1, 2.9, 0.7) + time * 1.7,
+    );
+    var flows: array<vec3<f32>, 3>;
+    for (var size = 0u; size < 3u; size += 1u) {
+        let at = whirl[size];
+        flows[size] = sin(at.zxy) + cos(at.yzx);
+    }
+    // Each turned back; together as fast as one of them.
+    return 0.8 * (flows[0] + 0.6 * (flows[1] * one) + 0.35 * (flows[2] * two));
+}
+
+// How the air moves at `position`, `left` seconds before the last step's end,
+// for particles of description `row`.
+fn air_at(position: vec3<f32>, row: u32, left: f32) -> vec3<f32> {
+    let share = rows[row + 9u].w;
+    let eddy = rows[row + 10u].xy;
+    let time = air.time.x - left;
+    var flow = vec3<f32>(0.0);
+    if share != 0.0 && air.wind.z != 0.0 {
+        // In the gusts of `wind_lean` (view.wgsl).
+        let place = dot(position.xz, vec2<f32>(0.37, 0.61));
+        let gust = 0.5 + 0.5 * sin(time * GUST_RATE + place) * sin(time * GUST_RATE_2 + place * 1.7);
+        let speed = share * WIND_SPEED * air.wind.z * mix(1.0, gust, air.wind.w);
+        flow += speed * vec3<f32>(air.wind.x, 0.0, air.wind.y);
+    }
+    if eddy.x > 0.0 {
+        flow += eddy.x * eddies(position, eddy.y, time * eddy.x / eddy.y);
+    }
+    if (bitcast<u32>(rows[row + 2u].w) & BACKDROP) == 0u {
+        flow += stirred(position);
+    }
+    return flow;
+}
+
+// view.wgsl's.
+const GUST_RATE: f32 = 0.9;
+const GUST_RATE_2: f32 = 2.3;
+
 // PCG: the same seed and particle give the same draws.
 fn scrambled(value: u32) -> u32 {
     let state = value * 747796405u + 2891336453u;
@@ -85,6 +180,11 @@ var<private> random_state: u32;
 fn random() -> f32 {
     random_state = scrambled(random_state);
     return f32(random_state >> 8u) / 16777216.0;
+}
+
+// The particle's own draw number `nth`, 0 to 1, the same all its life.
+fn own(seed: u32, nth: u32) -> f32 {
+    return f32(scrambled(seed + nth * 7919u) >> 8u) / 16777216.0;
 }
 
 struct Hit {
@@ -150,18 +250,169 @@ fn sweep_box(begin: vec3<f32>, to: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -
     return Hit(enter, normal);
 }
 
-// The particle moved `seconds` on among its description's volumes.
+// --- What the scene draws ----------------------------------------------------
+//
+// Particles meet the scene as the last frame's depths have it: the view's
+// own, kept at half its size (`cs_seen`), and where that does not see, the
+// shadow maps that look down from the sky and from the sun.
+
+struct Surface {
+    view_proj: mat4x4<f32>,
+    inverse: mat4x4<f32>,
+    // xy: its first texel; z: 1 for the view's own; w: its shadow page.
+    first: vec4<f32>,
+    // xy: its texels.
+    size: vec4<f32>,
+};
+
+struct Surfaces {
+    // x: how many there are.
+    count: vec4<u32>,
+    views: array<Surface, 6>,
+};
+
+@group(0) @binding(18) var<uniform> surfaces: Surfaces;
+@group(0) @binding(19) var seen: texture_2d<f32>;
+@group(0) @binding(20) var shadow_pages: texture_depth_2d_array;
+
+fn surface_depth(view: u32, texel: vec2<i32>) -> f32 {
+    let size = vec2<i32>(ceil(surfaces.views[view].size.xy));
+    let first = surfaces.views[view].first;
+    let at = clamp(texel, vec2<i32>(0), size - 1) + vec2<i32>(first.xy);
+    if first.z > 0.5 {
+        return textureLoad(seen, at, 0).x;
+    }
+    return textureLoad(shadow_pages, at, i32(first.w), 0);
+}
+
+// The place drawn at `texel`; far off where nothing is.
+fn surface_place(view: u32, texel: vec2<i32>) -> vec3<f32> {
+    // The view's own is of the first of the four pixels a texel stands for.
+    let within = select(0.5, 0.25, surfaces.views[view].first.z > 0.5);
+    let share = (vec2<f32>(texel) + within) / surfaces.views[view].size.xy;
+    let place = surfaces.views[view].inverse
+        * vec4<f32>(share.x * 2.0 - 1.0, 1.0 - share.y * 2.0, max(surface_depth(view, texel), 1e-7), 1.0);
+    return place.xyz / place.w;
+}
+
+struct Under {
+    // Whether the view looks at the place at all.
+    seen: bool,
+    // The surface there, by a place on it and the way up from it.
+    surface: vec3<f32>,
+    normal: vec3<f32>,
+    // How far behind it the place is; before it, under 0.
+    by: f32,
+};
+
+fn under(view: u32, place: vec3<f32>) -> Under {
+    var out: Under;
+    let clip = surfaces.views[view].view_proj * vec4<f32>(place, 1.0);
+    let ndc = clip.xyz / clip.w;
+    if clip.w <= 0.0 || any(abs(ndc) > vec3<f32>(1.0)) || ndc.z < 0.0 {
+        return out;
+    }
+    out.seen = true;
+    let texel = vec2<i32>(vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * surfaces.views[view].size.xy);
+    let depth = surface_depth(view, texel);
+    if depth_empty(depth) {
+        out.by = -1e6;
+        return out;
+    }
+    out.surface = surface_place(view, texel);
+    // By the neighbour each way that lies nearer: the other may be of a thing
+    // before or behind.
+    let across = nearer_step(view, texel, vec2<i32>(1, 0), out.surface);
+    let down = nearer_step(view, texel, vec2<i32>(0, 1), out.surface);
+    let normal = cross(down, across);
+    let long = length(normal);
+    out.normal = select(vec3<f32>(0.0, 1.0, 0.0), normal / long, long > 0.0);
+    out.by = dot(out.surface - place, out.normal);
+    return out;
+}
+
+fn nearer_step(view: u32, texel: vec2<i32>, step: vec2<i32>, surface: vec3<f32>) -> vec3<f32> {
+    let one = surface_place(view, texel + step) - surface;
+    let other = surface - surface_place(view, texel - step);
+    let last = vec2<i32>(ceil(surfaces.views[view].size.xy)) - 1;
+    let ahead = all(texel + step <= last);
+    let behind = all(texel - step >= vec2<i32>(0));
+    return select(other, one, ahead && (!behind || dot(one, one) < dot(other, other)));
+}
+
+// Where the way from `begin` to `to` first meets what the scene draws. The
+// first view that sees both ends answers.
+fn sweep_scene(begin: vec3<f32>, to: vec3<f32>, radius: f32) -> Hit {
+    let way = distance(begin, to);
+    for (var view = 0u; view < surfaces.count.x; view += 1u) {
+        let last = under(view, to);
+        if !last.seen {
+            continue;
+        }
+        let first = under(view, begin);
+        if !first.seen || first.by > 0.05 {
+            continue;
+        }
+        if last.by <= 0.0 {
+            return Hit(2.0, vec3<f32>(0.0));
+        }
+        // One that was behind the plane of what now hides it went past its
+        // side, where this view does not see.
+        let before = last.by - dot(begin - to, last.normal);
+        if before > 0.05 {
+            continue;
+        }
+        let time = clamp(before / min(before - last.by, -1e-6), 0.0, 1.0);
+        return Hit(max(time - radius / max(way, 1e-4), 0.0), last.normal);
+    }
+    return Hit(2.0, vec3<f32>(0.0));
+}
+
+struct Region {
+    // The view's first texel and its size in its target.
+    first: vec2<u32>,
+    size: vec2<u32>,
+};
+
+@group(0) @binding(21) var<uniform> region: Region;
+@group(0) @binding(22) var drawn_depth: texture_depth_2d;
+@group(0) @binding(23) var drawn_depth_multisampled: texture_depth_multisampled_2d;
+@group(0) @binding(24) var seen_to: texture_storage_2d<r32float, write>;
+
+// The first of the four pixels a texel stands for.
+@compute @workgroup_size(8, 8)
+fn cs_seen(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = min(id.xy * 2u, region.size - 1u) + region.first;
+    textureStore(seen_to, id.xy, vec4<f32>(textureLoad(drawn_depth, at, 0), 0.0, 0.0, 0.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_seen_multisampled(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = min(id.xy * 2u, region.size - 1u) + region.first;
+    textureStore(seen_to, id.xy, vec4<f32>(textureLoad(drawn_depth_multisampled, at, 0), 0.0, 0.0, 0.0));
+}
+
+// The particle moved `seconds` on among its description's volumes, and what
+// the scene draws.
 fn collided(start: Particle, seconds: f32) -> Particle {
     var particle = start;
     let bounce = rows[particle.row + 5u];
     let limits = bitcast<vec4<u32>>(rows[particle.row + 6u]);
-    let kills = (bitcast<u32>(rows[particle.row + 2u].w) & KILLED) != 0u;
+    let flags = bitcast<u32>(rows[particle.row + 2u].w);
+    let kills = (flags & KILLED) != 0u;
     let radius = bounce.x;
     var left = seconds;
     for (var turn = 0u; turn < 4u && left > 1e-6; turn += 1u) {
         let begin = particle.position - particle.origin;
         let to = begin + particle.velocity * left;
         var nearest = Hit(2.0, vec3<f32>(0.0));
+        // Against the scene once: it is not there to a hair.
+        var steep = false;
+        if turn == 0u && (flags & MEETS_WORLD) != 0u {
+            nearest = sweep_scene(particle.position, particle.position + particle.velocity * left, radius);
+            // What meets a wall does not rest on it.
+            steep = nearest.normal.y < 0.5;
+        }
         for (var index = 0u; index < limits.z; index += 1u) {
             let low = rows[limits.y + index * 2u];
             let high = rows[limits.y + index * 2u + 1u];
@@ -173,6 +424,7 @@ fn collided(start: Particle, seconds: f32) -> Particle {
             }
             if hit.time < nearest.time {
                 nearest = hit;
+                steep = false;
             }
         }
         if nearest.time > 1.0 {
@@ -190,8 +442,8 @@ fn collided(start: Particle, seconds: f32) -> Particle {
             particle.age = particle.lifetime;
             return particle;
         }
-        if particle.impacts >= limits.x || length(particle.velocity) <= bounce.w {
-            particle.velocity = vec3<f32>(0.0);
+        if !steep && (particle.impacts >= limits.x || length(particle.velocity) <= bounce.w) {
+            particle.velocity = nearest.normal;
             particle.sleeping = 1u;
             return particle;
         }
@@ -200,13 +452,42 @@ fn collided(start: Particle, seconds: f32) -> Particle {
     return particle;
 }
 
+// How fast one lying about lets air pass before it is swept up, in metres
+// per second.
+const SWEPT_UP: f32 = 1.5;
+
 fn moved(start: Particle, seconds: f32) -> Particle {
     var particle = start;
     particle.age += seconds;
-    if particle.age >= particle.lifetime || particle.sleeping == 1u || seconds <= 0.0 {
+    if particle.age >= particle.lifetime || seconds <= 0.0 {
         return particle;
     }
-    particle.velocity += rows[particle.row].xyz * seconds;
+    let drag = rows[particle.row + 9u].z;
+    if particle.sleeping == 1u {
+        if drag <= 0.0 {
+            return particle;
+        }
+        let flow = stirred(particle.position);
+        if dot(flow, flow) < SWEPT_UP * SWEPT_UP {
+            return particle;
+        }
+        particle.sleeping = 0u;
+        particle.impacts = 0u;
+        particle.position += particle.velocity * 0.01;
+        particle.velocity = vec3<f32>(0.0, 0.5 * length(flow), 0.0);
+    }
+    let pull = rows[particle.row].xyz;
+    if drag > 0.0 {
+        // Toward where the air holds it against what pulls it.
+        let steady = air_at(particle.position, particle.row, step.time.z) + pull / drag;
+        particle.velocity = steady + (particle.velocity - steady) * exp(-drag * seconds);
+    } else {
+        particle.velocity += pull * seconds;
+    }
+    let spins = rows[particle.row + 11u].xy;
+    if any(spins != vec2<f32>(0.0)) {
+        particle.turned += mix(spins.x, spins.y, own(particle.seed, 1u)) * seconds;
+    }
     if (bitcast<u32>(rows[particle.row + 2u].w) & COLLIDES) != 0u {
         return collided(particle, seconds);
     }
@@ -234,7 +515,37 @@ fn born(spawn: u32, index: u32, serial: u32) -> Particle {
     let across = vec3<f32>(random(), random(), random());
     particle.velocity = mix(rows[row + 1u].xyz, rows[row + 2u].xyz, across);
     particle.seed = random_state;
-    particle.origin = mix(vector(spawn + 7u), vector(spawn + 10u), share);
+    let begin = vector(spawn + 7u);
+    let to = vector(spawn + 10u);
+    particle.origin = mix(begin, to, share);
+    let flags = bitcast<u32>(rows[row + 2u].w);
+    let extents = rows[row + 7u];
+    if any(extents.xyz > vec3<f32>(0.0)) {
+        var within = vec3<f32>(random(), random(), random()) * 2.0 - 1.0;
+        if (flags & BALL) != 0u {
+            let up = random() * 2.0 - 1.0;
+            let turn = random() * 6.2831853;
+            let out = pow(random(), 1.0 / 3.0);
+            within = out * vec3<f32>(vec2<f32>(cos(turn), sin(turn)) * sqrt(1.0 - up * up), up).xzy;
+        }
+        particle.origin += within * extents.xyz;
+    }
+    let cone = rows[row + 8u];
+    let speeds = rows[row + 9u].xy;
+    if any(speeds != vec2<f32>(0.0)) {
+        let along = mix(1.0, cone.w, random());
+        let turn = random() * 6.2831853;
+        let side = normalize(cross(cone.xyz, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(cone.y) > 0.9)));
+        let out = cos(turn) * side + sin(turn) * cross(cone.xyz, side);
+        particle.velocity += mix(speeds.x, speeds.y, random())
+            * (cone.xyz * along + out * sqrt(max(1.0 - along * along, 0.0)));
+    }
+    if step.time.x > 0.0 {
+        particle.velocity += extents.w * (to - begin) / step.time.x;
+    }
+    if (flags & TURNED) != 0u {
+        particle.turned = random() * 6.2831853;
+    }
     particle.position = particle.origin;
     particle.previous = particle.origin;
     return moved(particle, step.time.x - at);
@@ -313,6 +624,16 @@ const BUCKET: u32 = 2u;
 // The bits of a key under its bucket: how near the eye it is.
 const DEPTH_BITS: u32 = 16u;
 
+// How much longer than it is wide one is that streaks the way it flies.
+fn streak_of(particle: Particle) -> f32 {
+    let stretch = rows[particle.row + 10u].z;
+    if stretch == 0.0 || particle.sleeping == 1u
+        || (bitcast<u32>(rows[particle.row + 2u].w) & FACES_VELOCITY) == 0u {
+        return 0.0;
+    }
+    return stretch * length(particle.velocity);
+}
+
 struct Shown {
     size: f32,
     // Half extents in clip units, and 1 when they are a world size's.
@@ -362,9 +683,10 @@ fn color_at(row: u32, age: f32) -> vec4<f32> {
     return rows[at.left + 1u] * (1.0 - at.share) + rows[at.right + 1u] * at.share;
 }
 
-fn shown(row: u32, age: f32) -> Shown {
+fn shown(particle: Particle, age: f32) -> Shown {
+    let row = particle.row;
     let flags = bitcast<u32>(rows[row + 2u].w);
-    let size = max(size_at(row, age), 0.0);
+    let size = max(size_at(row, age), 0.0) * (1.0 - rows[row + 10u].w * own(particle.seed, 2u));
     if (flags & (CUBE | WORLD_SIZE)) != 0u {
         return Shown(size, 0.5 * size * list.unit.z, 0.5 * size * list.unit.w, 1.0);
     }
@@ -395,7 +717,7 @@ fn cs_list(
         return;
     }
     let cube = (bitcast<u32>(rows[row + 2u].w) & CUBE) != 0u;
-    let shape = shown(row, particle.age / particle.lifetime);
+    var shape = shown(particle, particle.age / particle.lifetime);
     if list.forward.w > 0.5 {
         // One sized on the screen counts by its middle.
         let reach = select(0.5 * shape.size * shape.world, shape.size, cube);
@@ -403,6 +725,10 @@ fn cs_list(
             return;
         }
     }
+    // A streak reaches as far past its middle every way.
+    let streak = streak_of(particle);
+    shape.half_x += 0.5 * streak * list.unit.z * shape.world;
+    shape.half_y += 0.5 * streak * list.unit.w * shape.world;
     let clip = list.view_proj * vec4<f32>(particle.position, 1.0);
     // A cube reaches its half diagonal, before and behind its middle too.
     let wide = select(1.0, 2.0, cube);
@@ -464,9 +790,13 @@ struct Sizes {
 @group(0) @binding(15) var<storage, read_write> instances: array<vec4<f32>>;
 @group(0) @binding(16) var<storage, read> sizes: Sizes;
 
-// Vectors of one row (`effects.wgsl` `ParticleIn`; a cube's first, second
-// and last are its own).
-const INSTANCE: u32 = 5u;
+// Vectors of one row (`effects.wgsl` `ParticleIn`, `CubeParticleIn`).
+const INSTANCE: u32 = 6u;
+
+// A turn by `angle` about the unit `axis`, of `v`.
+fn turned_about(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
+    return v * cos(angle) + cross(axis, v) * sin(angle) + axis * dot(axis, v) * (1.0 - cos(angle));
+}
 
 @compute @workgroup_size(64)
 fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -479,19 +809,66 @@ fn cs_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     let flags = bitcast<u32>(rows[row + 2u].w);
     let looks = rows[row + 3u];
     let age = particle.age / particle.lifetime;
-    let shape = shown(row, age);
+    let shape = shown(particle, age);
     let at = (tables[list.counts.z + bucket * BUCKET] + id.x - bucket_firsts[bucket]) * INSTANCE;
     let previous = select(particle.previous, particle.position, list.sizes.y > 0.5);
     let frames = max(looks.z, 1.0);
     let frame = floor(particle.age * looks.y) % frames;
     let additive = select(0.0, 1.0, (flags & ADDITIVE) != 0u);
-    instances[at] = vec4<f32>(
-        particle.position,
-        select(shape.half_x, shape.size, (flags & CUBE) != 0u),
-    );
-    instances[at + 1u] = color_at(row, age);
-    instances[at + 2u] = vec4<f32>(shape.half_y, frame, frames, shape.world);
-    instances[at + 3u] = vec4<f32>(looks.x, additive, 0.0, 0.0);
-    instances[at + 4u] = vec4<f32>(previous, 0.0);
+    // The way across and up a flat one, half its size long.
+    var across = normalize(vec3<f32>(list.view_proj[0].x, list.view_proj[1].x, list.view_proj[2].x));
+    var up = normalize(vec3<f32>(list.view_proj[0].y, list.view_proj[1].y, list.view_proj[2].y));
+    let cube = (flags & CUBE) != 0u;
+    var longer = 0.0;
+    if (flags & FACES_VELOCITY) != 0u && particle.sleeping == 0u {
+        let sight = normalize(particle.position - list.eye.xyz);
+        let seen = particle.velocity - sight * dot(particle.velocity, sight);
+        if dot(seen, seen) > 1e-6 {
+            up = normalize(seen);
+            across = normalize(cross(up, sight));
+            longer = streak_of(particle) * length(seen) / max(length(particle.velocity), 1e-6);
+        }
+    } else if cube || (flags & FACES_WORLD) != 0u {
+        // Any way round, or as it lies.
+        let yaw = select(0.0, own(particle.seed, 3u) * 6.2831853, (flags & TURNED) != 0u);
+        across = vec3<f32>(cos(yaw), 0.0, sin(yaw));
+        up = select(vec3<f32>(sin(yaw), 0.0, -cos(yaw)), vec3<f32>(0.0, 1.0, 0.0), cube);
+        if particle.sleeping == 0u && particle.turned != 0.0 {
+            let axis = normalize(vec3<f32>(
+                own(particle.seed, 4u) - 0.5,
+                0.3 * (own(particle.seed, 5u) - 0.5),
+                own(particle.seed, 6u) - 0.5,
+            ) + vec3<f32>(1e-3));
+            across = turned_about(across, axis, particle.turned);
+            up = turned_about(up, axis, particle.turned);
+        } else if particle.sleeping == 1u && !cube {
+            // Flat on what it lies on.
+            let normal = normalize(particle.velocity);
+            across = normalize(across - normal * dot(across, normal) + vec3<f32>(1e-5));
+            up = cross(normal, across);
+        }
+    } else if particle.turned != 0.0 {
+        let level = across;
+        across = cos(particle.turned) * level + sin(particle.turned) * up;
+        up = cos(particle.turned) * up - sin(particle.turned) * level;
+    }
+    let shade = 1.0 - rows[row + 11u].z * own(particle.seed, 7u);
+    let color = color_at(row, age);
+    if shape.world < 0.5 {
+        // Clip units, by which way it is turned on the screen.
+        let turn = select(particle.turned, 0.0, (flags & (FACES_VELOCITY | FACES_WORLD)) != 0u);
+        across = vec3<f32>(cos(turn) * shape.half_x, sin(turn) * shape.half_y, 0.0);
+        up = vec3<f32>(-sin(turn) * shape.half_x, cos(turn) * shape.half_y, 0.0);
+    } else {
+        across *= 0.5 * shape.size;
+        up *= 0.5 * (shape.size + longer);
+    }
+    // A thing in the world lies just off what it lies on.
+    let lifted = select(vec3<f32>(0.0), particle.velocity * 0.01, particle.sleeping == 1u && !cube);
+    instances[at] = vec4<f32>(particle.position + lifted, shape.world);
+    instances[at + 1u] = vec4<f32>(color.rgb * shade, color.a);
+    instances[at + 2u] = vec4<f32>(across, frame);
+    instances[at + 3u] = vec4<f32>(up, frames);
+    instances[at + 4u] = vec4<f32>(looks.x, additive, 0.0, 0.0);
+    instances[at + 5u] = vec4<f32>(previous + lifted, 0.0);
 }
-

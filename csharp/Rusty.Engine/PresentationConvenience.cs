@@ -223,6 +223,8 @@ public readonly partial record struct PresentationParticleDescriptor
             blend,
             softnessMetres,
             backdrop,
+            false,
+            default,
             false)
     {
     }

@@ -2,8 +2,8 @@ use super::*;
 use render_presentation::{
     ParticleAnchor, ParticleBlendMode, ParticleCollisionDescriptor, ParticleCollisionLimitBehavior,
     ParticleCollisionVolume, ParticleEmissionAdmissionOutcome, ParticleEmitterDescriptor,
-    ParticleEmitterPatch, ParticleProjectionDiagnosticCode, ParticleSizeMode, ParticleSpriteRef,
-    ParticleVisual,
+    ParticleEmitterPatch, ParticleFacing, ParticleMotion, ParticleProjectionDiagnosticCode,
+    ParticleSizeMode, ParticleSpriteRef, ParticleVisual,
 };
 
 impl RuntimeAppearanceBridge {
@@ -171,6 +171,7 @@ impl RuntimeAppearanceBridge {
             max_particles: Some(descriptor.max_particles),
             visible: Some(descriptor.visible),
             collision: Some(descriptor.collision),
+            motion: Some(descriptor.motion),
         };
         self.stage_particle(ParticleProjectionOp::Update { handle, patch })?;
         self.call.state.set_held(
@@ -246,15 +247,18 @@ impl RuntimeAppearanceBridge {
             color: native_color(key.color),
         })
         .collect();
-        let collision = request
-            .has_collision
+        let collision = (request.has_collision || request.meets_world)
             .then(|| {
-                let volumes = unsafe {
-                    borrowed_slice(
-                        request.collision_volumes,
-                        request.collision_volumes_len,
-                        "particle collision volumes",
-                    )?
+                let volumes = if request.has_collision {
+                    unsafe {
+                        borrowed_slice(
+                            request.collision_volumes,
+                            request.collision_volumes_len,
+                            "particle collision volumes",
+                        )?
+                    }
+                } else {
+                    &[]
                 }
                 .iter()
                 .map(|volume| match volume.kind {
@@ -287,6 +291,7 @@ impl RuntimeAppearanceBridge {
                         }
                     },
                     volumes,
+                    world: request.meets_world,
                 })
             })
             .transpose()?;
@@ -318,6 +323,7 @@ impl RuntimeAppearanceBridge {
             // Spawn-relative collision is the world's; backdrop particles
             // take none.
             collision: collision.filter(|_| !request.backdrop),
+            motion: particle_motion(&request.motion),
             backdrop: request.backdrop,
         })
     }
@@ -358,6 +364,34 @@ impl RuntimeAppearanceBridge {
                 ))
             }
         }
+    }
+}
+
+fn particle_motion(motion: &NativePresentationParticleMotion) -> ParticleMotion {
+    ParticleMotion {
+        spawn_half_extents: native_vec3_array(motion.spawn_half_extents),
+        spawn_ball: motion.spawn_ball,
+        cone_direction: native_vec3_array(motion.cone_direction),
+        cone_degrees: motion.cone_degrees,
+        cone_speed: [motion.cone_speed_min, motion.cone_speed_max],
+        anchor_velocity: motion.anchor_velocity,
+        drag: motion.drag,
+        wind: motion.wind,
+        turbulence: motion.turbulence,
+        turbulence_metres: motion.turbulence_metres,
+        facing: match motion.facing {
+            NativePresentationParticleFacing::Eye => ParticleFacing::Eye,
+            NativePresentationParticleFacing::Velocity => ParticleFacing::Velocity,
+            NativePresentationParticleFacing::World => ParticleFacing::World,
+        },
+        stretch_seconds: motion.stretch_seconds,
+        spin_degrees_per_second: [
+            motion.spin_min_degrees_per_second,
+            motion.spin_max_degrees_per_second,
+        ],
+        turned: motion.turned,
+        size_spread: motion.size_spread,
+        shade_spread: motion.shade_spread,
     }
 }
 

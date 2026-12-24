@@ -765,6 +765,16 @@ impl Renderer {
         if let Some(card) = &mut self.particles.card {
             card.begin_frame(&self.gpu);
         }
+        if !self.particles.is_empty() {
+            let environment = &self.tables.environment;
+            self.particles.air = crate::particles::Air {
+                wind: wind_uniform(environment.wind),
+                seconds: self.presentation_time as f32,
+                stirrers: environment.fog_stirrers.values().copied().collect(),
+                shadows: self.shadows.surfaces(),
+                pages: Some(self.shadows.array_view.clone()),
+            };
+        }
         self.particles.flush(&self.gpu);
         self.splats.begin_frame(&self.gpu);
         for timer in [&mut self.shadow_timer, &mut self.backdrop_shadow_timer]

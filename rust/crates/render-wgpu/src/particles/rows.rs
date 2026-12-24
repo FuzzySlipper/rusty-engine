@@ -6,18 +6,25 @@ use std::ops::Range;
 use glam::Vec3;
 use render_presentation::{
     ParticleBlendMode, ParticleCollisionLimitBehavior, ParticleCollisionVolume,
-    ParticleEmitterDescriptor, ParticleEmitterPatch, ParticleSizeMode, ParticleVisual,
+    ParticleEmitterDescriptor, ParticleEmitterPatch, ParticleFacing, ParticleSizeMode,
+    ParticleVisual,
 };
 
 use super::ranges::Ranges;
 
 /// Vectors of a description before its keys and volumes.
-const ROW: u32 = 7;
+const ROW: u32 = 12;
 const CUBE: u32 = 1;
 const WORLD_SIZE: u32 = 2;
 const ADDITIVE: u32 = 4;
 const COLLIDES: u32 = 8;
 const KILLED: u32 = 16;
+const FACES_VELOCITY: u32 = 32;
+const FACES_WORLD: u32 = 64;
+const TURNED: u32 = 128;
+const BALL: u32 = 256;
+const BACKDROP: u32 = 512;
+const MEETS_WORLD: u32 = 1024;
 
 type Vector = [f32; 4];
 
@@ -96,6 +103,7 @@ fn encoded(descriptor: &ParticleEmitterDescriptor, place: &Place) -> Vec<Vector>
     let with = |[x, y, z]: [f32; 3], w: f32| [x, y, z, w];
     let flag = |on: bool, bit: u32| if on { bit } else { 0 };
     let collision = descriptor.collision.as_ref();
+    let motion = &descriptor.motion;
     let flags = flag(descriptor.visual == ParticleVisual::Cube, CUBE)
         | flag(descriptor.size_mode == ParticleSizeMode::World, WORLD_SIZE)
         | flag(descriptor.blend == ParticleBlendMode::Additive, ADDITIVE)
@@ -105,6 +113,15 @@ fn encoded(descriptor: &ParticleEmitterDescriptor, place: &Place) -> Vec<Vector>
                 collision.limit_behavior == ParticleCollisionLimitBehavior::Kill
             }),
             KILLED,
+        )
+        | flag(motion.facing == ParticleFacing::Velocity, FACES_VELOCITY)
+        | flag(motion.facing == ParticleFacing::World, FACES_WORLD)
+        | flag(motion.turned, TURNED)
+        | flag(motion.spawn_ball, BALL)
+        | flag(descriptor.backdrop, BACKDROP)
+        | flag(
+            collision.is_some_and(|collision| collision.world) && !descriptor.backdrop,
+            MEETS_WORLD,
         );
     let frames = match &descriptor.visual {
         ParticleVisual::Billboard { sprite } => f32::from(sprite.frame_count.max(1)),
@@ -142,6 +159,32 @@ fn encoded(descriptor: &ParticleEmitterDescriptor, place: &Place) -> Vec<Vector>
             volumes.len() as u32,
             0,
         ]),
+        with(motion.spawn_half_extents, motion.anchor_velocity),
+        with(
+            crate::convert::vec3(motion.cone_direction)
+                .try_normalize()
+                .unwrap_or(Vec3::Y)
+                .to_array(),
+            motion.cone_degrees.clamp(0.0, 180.0).to_radians().cos(),
+        ),
+        [
+            motion.cone_speed[0],
+            motion.cone_speed[1],
+            motion.drag.max(0.0),
+            motion.wind,
+        ],
+        [
+            motion.turbulence.max(0.0),
+            motion.turbulence_metres.max(0.01),
+            motion.stretch_seconds.max(0.0),
+            motion.size_spread.clamp(0.0, 1.0),
+        ],
+        [
+            motion.spin_degrees_per_second[0].to_radians(),
+            motion.spin_degrees_per_second[1].to_radians(),
+            motion.shade_spread.clamp(0.0, 1.0),
+            0.0,
+        ],
     ];
     row.extend((descriptor.size_curve.iter()).map(|key| [key.age, key.value, 0.0, 0.0]));
     for key in &descriptor.color_curve {
@@ -173,6 +216,9 @@ pub(super) fn same_row(a: &ParticleEmitterDescriptor, b: &ParticleEmitterDescrip
     born == *a
 }
 
+/// The wind `reach` reckons with at a share of 1, in metres per second.
+const FASTEST_AIR: f32 = 20.0;
+
 /// How far from where it was born a particle of `descriptor` may be within
 /// `seconds`, at most its lifetime: the box's low and high corners, with its
 /// size.
@@ -193,7 +239,17 @@ pub(super) fn reach(descriptor: &ParticleEmitterDescriptor, seconds: f32) -> (Ve
         let far = Vec3::splat(far.length());
         (low, high) = (-far, far);
     }
-    let size = largest(descriptor);
+    let motion = &descriptor.motion;
+    let cone = motion.cone_speed[0].abs().max(motion.cone_speed[1].abs());
+    let air = if motion.drag > 0.0 {
+        FASTEST_AIR * motion.wind.abs() + 2.0 * motion.turbulence
+    } else {
+        0.0
+    };
+    let born = vector(motion.spawn_half_extents).abs();
+    let away = born + Vec3::splat((cone + air) * time);
+    (low, high) = (low - away, high + away);
+    let size = largest(descriptor) + motion.stretch_seconds * cone;
     (low - size, high + size)
 }
 
@@ -255,6 +311,7 @@ pub(super) fn patched(
             Some(collision) => collision.clone(),
             None => descriptor.collision.clone(),
         },
+        motion: patch.motion.unwrap_or(descriptor.motion),
         // An emitter keeps its layer: the patch moves it within it.
         backdrop: descriptor.backdrop,
     }

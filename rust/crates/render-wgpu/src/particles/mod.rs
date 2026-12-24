@@ -42,7 +42,7 @@ use std::sync::Arc;
 use glam::Vec3;
 use render_presentation::{ParticleAnchor, ParticleEmitterDescriptor, ParticleProjectionOp};
 
-pub(crate) use card::{Bucket, Card, ListView, DRAW_BYTES, ROW_BYTES};
+pub(crate) use card::{Air, Bucket, Card, ListView, SeenView, Surface, DRAW_BYTES, ROW_BYTES};
 pub use carry::LivingParticles;
 use ranges::Ranges;
 use rows::{longest, same_row, Place, Rows};
@@ -237,6 +237,7 @@ pub(crate) struct Particles {
     /// Slots whose last holder left, for the cache to drop.
     released: Vec<u32>,
     software: bool,
+    pub air: Air,
     pub card: Option<Card>,
 }
 
@@ -341,6 +342,14 @@ impl Particles {
                     high: look.high + high,
                 }
             })
+    }
+
+    /// Whether any emitter's particles meet what the scene draws.
+    pub fn meets_world(&self) -> bool {
+        (self.emitters.values()).any(|emitter| {
+            let collision = &emitter.descriptor.collision;
+            collision.as_ref().is_some_and(|collision| collision.world)
+        })
     }
 
     /// Whether any living particle is the backdrop's.

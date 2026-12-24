@@ -6,6 +6,7 @@
 //! by (`splats.wgsl`), here over buffers of its own.
 
 use glam::{Mat4, Vec3};
+use render_model::FogStirrerDescriptor;
 
 use super::{Particles, BLOCK};
 use crate::gpu::Gpu;
@@ -16,8 +17,12 @@ use crate::timing::PassTimer;
 pub(super) const PARTICLE_BYTES: u64 = 80;
 const STEP_BYTES: u64 = 32;
 const LIST_BYTES: u64 = 64 + 5 * 16;
+const AIR_BYTES: u64 = 2 * 16 + 64 * 16;
+/// The most views of the scene particles meet it by, and a view's bytes.
+const SURFACES: usize = 6;
+const SURFACE_BYTES: u64 = 2 * 64 + 2 * 16;
 /// Bytes of one row drawn, and of one bucket's draw.
-pub(crate) const ROW_BYTES: u64 = 80;
+pub(crate) const ROW_BYTES: u64 = 96;
 pub(crate) const DRAW_BYTES: u64 = 20;
 /// A uniform's slot, and the slots of a list's sort: the compaction's, then
 /// its passes'.
@@ -54,6 +59,101 @@ pub(crate) struct ListView {
     pub sorted: bool,
 }
 
+/// The air of the steps a frame takes.
+#[derive(Default)]
+pub(crate) struct Air {
+    /// The wind as [`crate::frame::wind_uniform`] has it.
+    pub wind: [f32; 4],
+    /// Presentation time at the end of the last step.
+    pub seconds: f32,
+    pub stirrers: Vec<FogStirrerDescriptor>,
+    /// The shadow maps particles meet the scene by where the view does not
+    /// see, and the pages they are in.
+    pub shadows: Vec<Surface>,
+    pub pages: Option<wgpu::TextureView>,
+}
+
+/// A depth map of the scene, and the view it was drawn by.
+#[derive(Clone, Copy)]
+pub(crate) struct Surface {
+    pub view_proj: Mat4,
+    /// Its first texel, and the page of the shadow maps it is in; none for
+    /// the view's own.
+    pub first: [u32; 2],
+    pub page: Option<u32>,
+    pub size: [f32; 2],
+}
+
+impl Surface {
+    fn uniform(&self) -> impl Iterator<Item = f32> {
+        let ([x, y], [width, height]) = (self.first, self.size);
+        let own = f32::from(self.page.is_none());
+        (self.view_proj.to_cols_array().into_iter())
+            .chain(self.view_proj.inverse().to_cols_array())
+            .chain([x as f32, y as f32, own, self.page.unwrap_or(0) as f32])
+            .chain([width, height, 0.0, 0.0])
+    }
+}
+
+/// The view's own depth as the last frame drew it, at half its size.
+struct Seen {
+    texture: wgpu::TextureView,
+    size: [u32; 2],
+    region: wgpu::Buffer,
+    /// The view it holds, once one was drawn.
+    surface: Option<Surface>,
+}
+
+impl Seen {
+    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render-wgpu particle surroundings"),
+            size: crate::target::extent(size[0], size[1]),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        Self {
+            texture: texture.create_view(&Default::default()),
+            size,
+            region: buffer(
+                device,
+                "render-wgpu particle surroundings",
+                16,
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            ),
+            surface: None,
+        }
+    }
+}
+
+/// The view whose depth particles meet the scene by.
+pub(crate) struct SeenView<'a> {
+    pub view_proj: Mat4,
+    pub depth: &'a wgpu::TextureView,
+    pub samples: u32,
+    /// Its first texel and size in the target.
+    pub first: [u32; 2],
+    pub size: [u32; 2],
+}
+
+impl Air {
+    fn uniform(&self) -> Vec<f32> {
+        let mut words = self.wind.to_vec();
+        let stirrers =
+            &self.stirrers[..self.stirrers.len().min(FogStirrerDescriptor::MAX_STIRRERS)];
+        words.extend([self.seconds, stirrers.len() as f32, 0.0, 0.0]);
+        for stirrer in stirrers {
+            let ([x, y, z], [vx, vy, vz]) = (stirrer.position, stirrer.velocity);
+            words.extend([x, y, z, stirrer.radius, vx, vy, vz, stirrer.push]);
+        }
+        words
+    }
+}
+
 pub(crate) struct Card {
     pipelines: Pipelines,
     pool: wgpu::Buffer,
@@ -61,7 +161,11 @@ pub(crate) struct Card {
     /// The words of the queued steps, and their uniforms.
     tables: wgpu::Buffer,
     steps: wgpu::Buffer,
-    step_group: Option<wgpu::BindGroup>,
+    air: wgpu::Buffer,
+    surfaces: wgpu::Buffer,
+    seen: Seen,
+    /// Bound where there are no shadow maps.
+    no_pages: wgpu::TextureView,
     /// A view's, and its sea's submerged layer's.
     lists: [List; 2],
     step_timer: Option<PassTimer>,
@@ -106,6 +210,8 @@ struct Pipelines {
     compact_layout: wgpu::BindGroupLayout,
     sort_layout: wgpu::BindGroupLayout,
     step: wgpu::ComputePipeline,
+    /// Of a single-sampled and a multisampled depth.
+    seen: [(wgpu::BindGroupLayout, wgpu::ComputePipeline); 2],
     list: wgpu::ComputePipeline,
     draws: wgpu::ComputePipeline,
     rows: wgpu::ComputePipeline,
@@ -198,7 +304,29 @@ impl Card {
                 SLOT * 2 * u64::from(super::MAX_STEPS + 1),
                 uniform,
             ),
-            step_group: None,
+            air: buffer(device, "render-wgpu particle air", AIR_BYTES, uniform),
+            surfaces: buffer(
+                device,
+                "render-wgpu particle surroundings",
+                16 + SURFACES as u64 * SURFACE_BYTES,
+                uniform,
+            ),
+            seen: Seen::new(device, [1, 1]),
+            no_pages: device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("render-wgpu no shadow pages"),
+                    size: crate::target::extent(1, 1),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::target::DEPTH_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                }),
             lists: [List::new(device), List::new(device)],
             step_timer: PassTimer::new(gpu, STEP_TIMER),
             list_timer: PassTimer::new(gpu, LIST_TIMER),
@@ -261,6 +389,50 @@ impl Card {
     pub fn drawn(&self, submerged: bool) -> (&wgpu::Buffer, &wgpu::Buffer) {
         let list = &self.lists[usize::from(submerged)];
         (&list.instances, &list.draws)
+    }
+
+    /// Encode keeping the view's opaque depth for the next frame's steps.
+    pub fn encode_seen(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &SeenView) {
+        let size = view.size.map(|side| side.div_ceil(2).max(1));
+        if self.seen.size != size {
+            self.seen = Seen::new(&gpu.device, size);
+        }
+        let [x, y] = view.first;
+        let [width, height] = view.size;
+        gpu.queue.write_buffer(
+            &self.seen.region,
+            0,
+            bytemuck::cast_slice(&[x, y, width, height]),
+        );
+        let ways = &self.pipelines.seen[usize::from(view.samples > 1)];
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu particle surroundings"),
+            layout: &ways.0,
+            entries: &[
+                entry(21, &self.seen.region),
+                wgpu::BindGroupEntry {
+                    binding: 22 + u32::from(view.samples > 1),
+                    resource: wgpu::BindingResource::TextureView(view.depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 24,
+                    resource: wgpu::BindingResource::TextureView(&self.seen.texture),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("render-wgpu particle surroundings"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&ways.1);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        self.seen.surface = Some(Surface {
+            view_proj: view.view_proj,
+            first: [0, 0],
+            page: None,
+            size: view.size.map(|side| side as f32 * 0.5),
+        });
     }
 
     /// Encode a view's list prepared by [`Particles::prepare_list`]: before
@@ -347,10 +519,10 @@ impl Particles {
             let bytes = u64::from(self.blocks.end() * BLOCK) * PARTICLE_BYTES;
             let pool = hold(gpu, &mut card.pool, "render-wgpu particles", bytes)?;
             let bytes = words.len() as u64 * 4;
-            let tables = hold(gpu, &mut card.tables, "render-wgpu particle steps", bytes)?;
-            Ok((rows, pool, tables))
+            hold(gpu, &mut card.tables, "render-wgpu particle steps", bytes)?;
+            Ok((rows, pool))
         });
-        let (rows, pool, tables) = match made {
+        let (rows, pool) = match made {
             Ok(made) => made,
             Err(error) => {
                 static SAID: std::sync::Once = std::sync::Once::new();
@@ -362,9 +534,6 @@ impl Particles {
                 return;
             }
         };
-        if rows || pool || tables {
-            card.step_group = None;
-        }
         if rows || pool {
             for list in &mut card.lists {
                 list.groups = None;
@@ -397,16 +566,30 @@ impl Particles {
             gpu.queue
                 .write_buffer(&card.tables, 0, bytemuck::cast_slice(&words));
             let mut uniforms = vec![0u8; steps.len() * SLOT as usize];
+            let mut left: f32 = steps.iter().map(|step| step.seconds).sum();
             for (step, slot) in steps
                 .iter()
                 .zip(uniforms.as_chunks_mut::<{ SLOT as usize }>().0)
             {
                 let follows = f32::from(step.follows_frame);
-                slot[..8].copy_from_slice(bytemuck::cast_slice(&[step.seconds, follows]));
+                left -= step.seconds;
+                let time = [step.seconds, follows, left.max(0.0)];
+                slot[..12].copy_from_slice(bytemuck::cast_slice(&time));
                 slot[16..20].copy_from_slice(&step.first.to_ne_bytes());
             }
             gpu.queue.write_buffer(&card.steps, 0, &uniforms);
-            let group = card.step_group.get_or_insert_with(|| {
+            let air = self.air.uniform();
+            gpu.queue
+                .write_buffer(&card.air, 0, bytemuck::cast_slice(&air));
+            let views: Vec<Surface> = (card.seen.surface.into_iter())
+                .chain(self.air.shadows.iter().copied())
+                .take(SURFACES)
+                .collect();
+            let mut words = vec![f32::from_bits(views.len() as u32), 0.0, 0.0, 0.0];
+            words.extend(views.iter().flat_map(Surface::uniform));
+            gpu.queue
+                .write_buffer(&card.surfaces, 0, bytemuck::cast_slice(&words));
+            let group = {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("render-wgpu particle step"),
                     layout: &card.pipelines.step_layout,
@@ -415,16 +598,28 @@ impl Particles {
                         entry(1, &card.pool),
                         entry(2, &card.tables),
                         entry(3, &card.rows),
+                        entry(17, &card.air),
+                        entry(18, &card.surfaces),
+                        wgpu::BindGroupEntry {
+                            binding: 19,
+                            resource: wgpu::BindingResource::TextureView(&card.seen.texture),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 20,
+                            resource: wgpu::BindingResource::TextureView(
+                                self.air.pages.as_ref().unwrap_or(&card.no_pages),
+                            ),
+                        },
                     ],
                 })
-            });
+            };
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu particle steps"),
                 timestamp_writes: card.step_timer.as_ref().and_then(PassTimer::compute_writes),
             });
             pass.set_pipeline(&card.pipelines.step);
             for (index, step) in steps.iter().enumerate() {
-                pass.set_bind_group(0, &*group, &[(index as u64 * SLOT) as u32]);
+                pass.set_bind_group(0, &group, &[(index as u64 * SLOT) as u32]);
                 pass.dispatch_workgroups(step.blocks, 1, 1);
             }
             drop(pass);
@@ -630,6 +825,11 @@ enum Binding {
     Slots,
     Read,
     Write,
+    /// A texture it reads: single floats, or a depth.
+    Floats,
+    Depths(wgpu::TextureViewDimension, bool),
+    /// A texture of single floats it writes.
+    WriteFloats,
 }
 
 fn layout(device: &wgpu::Device, label: &str, entries: &[(u32, Binding)]) -> wgpu::BindGroupLayout {
@@ -637,14 +837,34 @@ fn layout(device: &wgpu::Device, label: &str, entries: &[(u32, Binding)]) -> wgp
         .map(|&(binding, kind)| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: match kind {
-                    Binding::Uniform | Binding::Slots => wgpu::BufferBindingType::Uniform,
-                    Binding::Read => wgpu::BufferBindingType::Storage { read_only: true },
-                    Binding::Write => wgpu::BufferBindingType::Storage { read_only: false },
+            ty: match kind {
+                Binding::Uniform | Binding::Slots => wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: matches!(kind, Binding::Slots),
+                    min_binding_size: None,
                 },
-                has_dynamic_offset: matches!(kind, Binding::Slots),
-                min_binding_size: None,
+                Binding::Read | Binding::Write => wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage {
+                        read_only: matches!(kind, Binding::Read),
+                    },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                Binding::Floats => wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                Binding::Depths(view_dimension, multisampled) => wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension,
+                    multisampled,
+                },
+                Binding::WriteFloats => wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: wgpu::TextureFormat::R32Float,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
             },
             count: None,
         })
@@ -661,11 +881,21 @@ impl Pipelines {
         shader: &wgpu::ShaderModule,
         sorting: &wgpu::ShaderModule,
     ) -> Self {
-        use Binding::{Read, Slots, Uniform, Write};
+        use wgpu::TextureViewDimension::{D2Array, D2};
+        use Binding::{Depths, Floats, Read, Slots, Uniform, Write, WriteFloats};
         let step_layout = layout(
             device,
             "render-wgpu particle step",
-            &[(0, Slots), (1, Write), (2, Read), (3, Read)],
+            &[
+                (0, Slots),
+                (1, Write),
+                (2, Read),
+                (3, Read),
+                (17, Uniform),
+                (18, Uniform),
+                (19, Floats),
+                (20, Depths(D2Array, false)),
+            ],
         );
         let list_layout = layout(
             device,
@@ -751,7 +981,23 @@ impl Pipelines {
                 cache: None,
             })
         };
+        let seen = [(22, false, "cs_seen"), (23, true, "cs_seen_multisampled")].map(
+            |(binding, multisampled, name)| {
+                let layout = layout(
+                    device,
+                    "render-wgpu particle surroundings",
+                    &[
+                        (21, Uniform),
+                        (binding, Depths(D2, multisampled)),
+                        (24, WriteFloats),
+                    ],
+                );
+                let kernel = kernel(shader, &layout, name);
+                (layout, kernel)
+            },
+        );
         Self {
+            seen,
             step: kernel(shader, &step_layout, "cs_step"),
             list: kernel(shader, &list_layout, "cs_list"),
             draws: kernel(shader, &draws_layout, "cs_draws"),

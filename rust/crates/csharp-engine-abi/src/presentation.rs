@@ -309,6 +309,65 @@ pub struct NativePresentationParticleCollision {
     pub limit_behavior: NativePresentationParticleCollisionLimitBehavior,
 }
 
+/// How a flat particle stands: toward the eye (the zero default), spinning
+/// about the line of sight; toward the eye with its top the way it flies, for
+/// sparks and drops; or as a thing in the world that tumbles as it spins and
+/// lies flat where it comes to rest, for leaves and paper.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativePresentationParticleFacing {
+    #[default]
+    Eye = 0,
+    Velocity = 1,
+    World = 2,
+}
+
+/// Where particles are born about their anchor, how the air has them, and how
+/// they turn. All zero (the default) is a point, no air, and no turning.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativePresentationParticleMotion {
+    /// Half the size, in metres, of the box about the anchor they are born
+    /// in, or with `spawn_ball` of the ball that fills it.
+    pub spawn_half_extents: NativeVec3,
+    pub spawn_ball: bool,
+    /// The middle of a cone they fly out in, added to their velocity range.
+    /// Any length; zero is up.
+    pub cone_direction: NativeVec3,
+    /// From the cone's middle to its side; 180 is every way.
+    pub cone_degrees: f32,
+    /// Metres per second along the cone.
+    pub cone_speed_min: f32,
+    pub cone_speed_max: f32,
+    /// The share of the anchor's own velocity they set out with: 1 for what
+    /// is shaken off a thing that moves.
+    pub anchor_velocity: f32,
+    /// How fast the air takes them along, per second. At 0 no air moves them;
+    /// a spark has about 0.5, a leaf 3, smoke 5. With an acceleration it sets
+    /// how fast they fall: acceleration over drag.
+    pub drag: f32,
+    /// The share of the scene's wind (`CameraView.SetWind`) the air about
+    /// them has; a strength of 1 blows 3 metres per second, in the gusts the
+    /// trees lean in.
+    pub wind: f32,
+    /// How fast the air about them eddies, in metres per second.
+    pub turbulence: f32,
+    /// How wide the eddies are, in metres.
+    pub turbulence_metres: f32,
+    pub facing: NativePresentationParticleFacing,
+    /// With `Velocity` facing, how long a streak they draw: as far as they
+    /// fly in this many seconds, over their size.
+    pub stretch_seconds: f32,
+    pub spin_min_degrees_per_second: f32,
+    pub spin_max_degrees_per_second: f32,
+    /// Born turned any way.
+    pub turned: bool,
+    /// How much smaller than its size curve a particle may be, 0 to 1.
+    pub size_spread: f32,
+    /// How much darker than its colour curve a particle may be, 0 to 1.
+    pub shade_spread: f32,
+}
+
 /// A full replacement descriptor for a retained particle emitter. Curves use
 /// borrowed typed slices copied by Engine before the call returns. Optional
 /// presentation-only collision is spawn-relative and never uses Spatial or
@@ -361,6 +420,10 @@ pub struct NativePresentationParticleDescriptor {
     /// a cube on its faces. False (the default) draws its
     /// colours as they are, as a flame or spark is drawn.
     pub lit: bool,
+    pub motion: NativePresentationParticleMotion,
+    /// They meet what the scene draws, by the values of `collision`, with or
+    /// without volumes of their own (`has_collision`).
+    pub meets_world: bool,
 }
 
 /// Direct particle emissions are cosmetic. Valid one-shots return an

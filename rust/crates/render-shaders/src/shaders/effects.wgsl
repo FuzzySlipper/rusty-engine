@@ -855,12 +855,14 @@ fn fs_sprite_caster(in: CasterOut) {
 // depth bound in group 2, and tests and fades against that depth itself.
 struct ParticleIn {
     @location(0) corner: vec2<f32>,
-    // xyz: world position; w: half width in clip units.
+    // xyz: world position; w: 1 for one of a world size, 0 for one sized on
+    // the screen.
     @location(1) center: vec4<f32>,
     @location(2) color: vec4<f32>,
-    // x: half height in clip units; y: frame; z: frame count; w: 1 when the
-    // half extents are projected world sizes (no depth scaling), 0 for screen.
-    @location(3) flipbook: vec4<f32>,
+    // xyz: from its middle to its side and to its top, in the world or
+    // (x and y) in clip units; w: its frame, and the frames there are.
+    @location(6) across: vec4<f32>,
+    @location(3) up: vec4<f32>,
     // x: the metres over which the billboard fades out as it nears the
     // world behind it (0: a hard depth edge); y: 1 when its colour adds to
     // the frame (premultiplied by its alpha here), 0 when it blends by alpha.
@@ -902,28 +904,37 @@ fn passing_mark(center: vec3<f32>, previous: vec3<f32>, size: f32) -> f32 {
 #endif
 
 fn billboard_vertex(in: ParticleIn) -> ParticleOut {
-    var clip = frame.view_proj * vec4<f32>(in.center.xyz, 1.0);
-    let offset = (in.corner * 2.0 - 1.0) * vec2<f32>(in.center.w, in.flipbook.x);
-    let depth_scale = select(clip.w, 1.0, in.flipbook.w > 0.5);
-    clip = vec4<f32>(clip.xy + offset * depth_scale, clip.zw);
+    let side = in.corner * 2.0 - 1.0;
+    let offset = side.x * in.across.xyz + side.y * in.up.xyz;
+    let on_screen = in.center.w < 0.5;
+    var clip: vec4<f32>;
+    if on_screen {
+        clip = frame.view_proj * vec4<f32>(in.center.xyz, 1.0);
+        clip = vec4<f32>(clip.xy + offset.xy * clip.w, clip.zw);
+    } else {
+        clip = frame.view_proj * vec4<f32>(in.center.xyz + offset, 1.0);
+    }
     var out: ParticleOut;
     out.clip = clip;
 #ifdef MOTION
     // The corner about where the particle was, as it is placed about where
     // it is.
-    var earlier = previous_clip(in.previous.xyz);
-    earlier = vec4<f32>(earlier.xy + offset * select(earlier.w, 1.0, in.flipbook.w > 0.5), earlier.zw);
-    out.previous = target_pixel_of(earlier);
-    // Its width and height in metres, by how much of the target one takes.
-    let metre = vec2<f32>(
-        length(vec3<f32>(frame.view_proj[0].x, frame.view_proj[1].x, frame.view_proj[2].x)),
-        length(vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y)),
-    );
-    let size = 2.0 * depth_scale * vec2<f32>(in.center.w, in.flipbook.x) / metre;
+    var size = 2.0 * vec2<f32>(length(in.across.xyz), length(in.up.xyz));
+    if on_screen {
+        let earlier = previous_clip(in.previous.xyz);
+        out.previous = target_pixel_of(vec4<f32>(earlier.xy + offset.xy * earlier.w, earlier.zw));
+        // In metres, by how much of the target one takes.
+        size *= clip.w / vec2<f32>(
+            length(vec3<f32>(frame.view_proj[0].x, frame.view_proj[1].x, frame.view_proj[2].x)),
+            length(vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y)),
+        );
+    } else {
+        out.previous = target_pixel_of(previous_clip(in.previous.xyz + offset));
+    }
     out.passing = passing_mark(in.center.xyz, in.previous.xyz, min(size.x, size.y));
 #endif
-    let count = max(in.flipbook.z, 1.0);
-    let frame_index = clamp(floor(in.flipbook.y + 0.5), 0.0, count - 1.0);
+    let count = max(in.up.w, 1.0);
+    let frame_index = clamp(floor(in.across.w + 0.5), 0.0, count - 1.0);
     out.uv = vec2<f32>((frame_index + in.corner.x) / count, 1.0 - in.corner.y);
     out.color = in.color;
     out.world_position = in.center.xyz;
@@ -941,8 +952,12 @@ fn vs_particle(in: ParticleIn) -> ParticleOut {
 @vertex
 fn vs_particle_lit(in: ParticleIn) -> ParticleOut {
     var out = billboard_vertex(in);
-    let offset = (in.corner * 2.0 - 1.0) * vec2<f32>(in.center.w, in.flipbook.x)
-        * select(out.clip.w, 1.0, in.flipbook.w > 0.5);
+    let side = in.corner * 2.0 - 1.0;
+    if in.center.w > 0.5 {
+        out.world_position += side.x * in.across.xyz + side.y * in.up.xyz;
+        return out;
+    }
+    let offset = (side.x * in.across.xy + side.y * in.up.xy) * out.clip.w;
     // The world's way across and up the target, by which the corner went.
     let across = vec3<f32>(frame.view_proj[0].x, frame.view_proj[1].x, frame.view_proj[2].x);
     let up = vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y);
@@ -1134,9 +1149,12 @@ struct CubeParticleIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    // xyz: world position; w: edge length.
+    // xyz: world position.
     @location(3) center: vec4<f32>,
     @location(4) color: vec4<f32>,
+    // xyz: from its middle to its side and to its top.
+    @location(6) across: vec4<f32>,
+    @location(7) up: vec4<f32>,
 #ifdef MOTION
     // xyz: where the particle was drawn in the previous frame.
     @location(5) previous: vec4<f32>,
@@ -1153,14 +1171,21 @@ struct CubeParticleOut {
 #endif
 };
 
+// `way`, of the unit cube, as the particle is turned, in half edges.
+fn cube_way(in: CubeParticleIn, way: vec3<f32>) -> vec3<f32> {
+    let toward = cross(in.across.xyz, in.up.xyz) / max(length(in.up.xyz), 1e-9);
+    return way.x * in.across.xyz + way.y * in.up.xyz + way.z * toward;
+}
+
 fn cube_vertex(in: CubeParticleIn) -> CubeParticleOut {
     var out: CubeParticleOut;
-    out.world_position = in.center.xyz + in.position * in.center.w;
+    let offset = cube_way(in, in.position * 2.0);
+    out.world_position = in.center.xyz + offset;
     out.clip = frame.view_proj * vec4<f32>(out.world_position, 1.0);
     out.color = in.color;
 #ifdef MOTION
-    out.previous = previous_pixel(in.previous.xyz + in.position * in.center.w);
-    out.passing = passing_mark(in.center.xyz, in.previous.xyz, in.center.w);
+    out.previous = previous_pixel(in.previous.xyz + offset);
+    out.passing = passing_mark(in.center.xyz, in.previous.xyz, 2.0 * length(in.up.xyz));
 #endif
     return out;
 }
@@ -1193,7 +1218,7 @@ fn vs_particle_cube_lit(in: CubeParticleIn) -> LitCubeOut {
     out.previous = cube.previous;
     out.passing = cube.passing;
 #endif
-    out.normal = in.normal;
+    out.normal = normalize(cube_way(in, in.normal));
     return out;
 }
 

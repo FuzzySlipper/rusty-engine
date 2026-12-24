@@ -487,6 +487,7 @@ fn emitter(
         visible: true,
         collision: None,
         backdrop: false,
+        motion: Default::default(),
         lit: false,
     }
 }

@@ -466,6 +466,7 @@ fn backdrop_particles_draw_only_in_the_backdrop_and_the_world_covers_them() {
         visible: true,
         collision: None,
         backdrop: true,
+        motion: Default::default(),
         lit: false,
     };
     let wall = vec![

@@ -229,6 +229,7 @@ fn particle(
         visible: true,
         collision: None,
         backdrop: false,
+        motion: Default::default(),
         lit: false,
     };
     let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(vec![

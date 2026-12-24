@@ -202,9 +202,9 @@ struct ParticleRun {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ParticleLook {
-    Cube {
-        lit: bool,
-    },
+    /// Those that meet what the scene draws write no depth: they would meet
+    /// themselves in it.
+    Cube { lit: bool, meets_world: bool },
     Billboard {
         path: BillboardPath,
         additive: bool,
@@ -217,7 +217,11 @@ impl ParticleLook {
     fn of(descriptor: &ParticleEmitterDescriptor, texture: Option<u32>) -> Option<Self> {
         let lit = descriptor.lit;
         match descriptor.visual {
-            ParticleVisual::Cube => Some(Self::Cube { lit }),
+            ParticleVisual::Cube => Some(Self::Cube {
+                lit,
+                meets_world: (descriptor.collision.as_ref())
+                    .is_some_and(|collision| collision.world),
+            }),
             ParticleVisual::Billboard { .. } => Some(Self::Billboard {
                 path: BillboardPath {
                     soft: descriptor.softness_metres > 0.0,
@@ -425,7 +429,8 @@ struct FormatPipelines {
     /// depth themselves.
     billboards: [Option<BlendPipelines>; 4],
     /// Cubes, unlit and lit, the lit made at the first lit emitter.
-    cubes: [Option<wgpu::RenderPipeline>; 2],
+    /// By whether they are lit, and whether they meet the world.
+    cubes: [[Option<wgpu::RenderPipeline>; 2]; 2],
 }
 
 /// The soft billboard pass's layouts for one depth sample count: the world's
@@ -917,14 +922,20 @@ impl Effects {
             lit: false,
         };
         self.ensure_billboards(device, format, path);
-        self.ensure_cubes(device, format, false);
+        self.ensure_cubes(device, format, false, false);
         self.formats.len() - 1
     }
 
     /// The cube pipeline of this format.
-    fn ensure_cubes(&mut self, device: &wgpu::Device, format: ColorTarget, lit: bool) {
+    fn ensure_cubes(
+        &mut self,
+        device: &wgpu::Device,
+        format: ColorTarget,
+        lit: bool,
+        meets_world: bool,
+    ) {
         let index = self.format_index(device, format);
-        if self.formats[index].cubes[usize::from(lit)].is_some() {
+        if self.formats[index].cubes[usize::from(lit)][usize::from(meets_world)].is_some() {
             return;
         }
         let cube_vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
@@ -933,7 +944,7 @@ impl Effects {
             offset: vector * 16,
             shader_location: location,
         };
-        let cube_instance = [row(3, 0), row(4, 1), row(5, 4)];
+        let cube_instance = [row(3, 0), row(4, 1), row(6, 2), row(7, 3), row(5, 5)];
         let cube = self.pipeline(
             device,
             "render-wgpu particle cube",
@@ -952,18 +963,18 @@ impl Effects {
                 Some(wgpu::VertexBufferLayout {
                     array_stride: crate::particles::ROW_BYTES,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &cube_instance[..2 + usize::from(format.motion)],
+                    attributes: &cube_instance[..4 + usize::from(format.motion)],
                 }),
             ],
             wgpu::PrimitiveTopology::TriangleList,
             Some(wgpu::Face::Back),
             format,
             // Cube particles are transparent but write depth.
-            Some(depth_state(true, true)),
+            Some(depth_state(true, !meets_world)),
             Some(wgpu::BlendState::ALPHA_BLENDING),
             MotionWrite::BlendMarked,
         );
-        self.formats[index].cubes[usize::from(lit)] = Some(cube);
+        self.formats[index].cubes[usize::from(lit)][usize::from(meets_world)] = Some(cube);
     }
 
     /// A billboard pipeline: depth-tested by the world pass, or, for the
@@ -981,7 +992,8 @@ impl Effects {
             attributes: &wgpu::vertex_attr_array![0 => Float32x2],
         };
         let particle_attributes = wgpu::vertex_attr_array![
-            1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+            1 => Float32x4, 2 => Float32x4, 6 => Float32x4, 3 => Float32x4, 4 => Float32x4,
+            5 => Float32x4
         ];
         let (layout, depth) = if path.soft {
             (
@@ -1017,7 +1029,7 @@ impl Effects {
                 Some(wgpu::VertexBufferLayout {
                     array_stride: crate::particles::ROW_BYTES,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &particle_attributes[..4 + usize::from(format.motion)],
+                    attributes: &particle_attributes[..5 + usize::from(format.motion)],
                 }),
             ],
             wgpu::PrimitiveTopology::TriangleStrip,
@@ -1743,8 +1755,9 @@ impl Effects {
             let rows = rows.slice(u64::from(run.first) * ROW_BYTES..);
             let draw = index as u64 * DRAW_BYTES;
             match run.look {
-                ParticleLook::Cube { lit } => {
-                    let (Some(cube), Some(pipeline)) = (cube, &set.cubes[usize::from(lit)]) else {
+                ParticleLook::Cube { lit, meets_world } => {
+                    let pipeline = &set.cubes[usize::from(lit)][usize::from(meets_world)];
+                    let (Some(cube), Some(pipeline)) = (cube, pipeline) else {
                         continue;
                     };
                     pass.set_pipeline(pipeline);
@@ -3450,9 +3463,9 @@ impl Renderer {
             let mut sorted = false;
             for (look, (most, slots)) in looks {
                 let vertices = match look {
-                    ParticleLook::Cube { lit } => {
-                        self.effects.ensure_cubes(&self.gpu.device, target, lit);
-                        sorted |= under.is_some();
+                    ParticleLook::Cube { lit, meets_world } => {
+                        (self.effects).ensure_cubes(&self.gpu.device, target, lit, meets_world);
+                        sorted |= meets_world || under.is_some();
                         cube
                     }
                     ParticleLook::Billboard { path, additive, .. } => {

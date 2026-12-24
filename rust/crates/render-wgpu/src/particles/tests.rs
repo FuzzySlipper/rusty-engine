@@ -2,13 +2,14 @@
 
 use render_presentation::{
     ParticleCollisionDescriptor, ParticleCollisionLimitBehavior, ParticleCollisionVolume,
-    ParticleColorKey, ParticleEmitterHandle, ParticleEmitterPatch, ParticleScalarKey,
-    ParticleVisual,
+    ParticleColorKey, ParticleEmitterHandle, ParticleEmitterPatch, ParticleMotion,
+    ParticleScalarKey, ParticleVisual,
 };
 
 use super::*;
 use crate::shaders::{Entry, Shaders};
 use crate::Gpu;
+use render_model::FogStirrerDescriptor;
 
 /// A living particle as the card has it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,6 +104,7 @@ fn burst(count: u32) -> ParticleEmitterDescriptor {
         visible: true,
         collision: None,
         backdrop: false,
+        motion: Default::default(),
     }
 }
 
@@ -390,6 +392,7 @@ fn entity_anchors_resolve_through_the_caller_and_planes_stop_particles() {
         offset: [0.0, 0.5, 0.0],
     };
     descriptor.collision = Some(ParticleCollisionDescriptor {
+        world: false,
         radius: 0.0,
         restitution: 0.0,
         friction: 1.0,
@@ -441,6 +444,7 @@ fn entity_anchors_resolve_through_the_caller_and_planes_stop_particles() {
     descriptor.acceleration = [0.0; 3];
     (descriptor.velocity_min, descriptor.velocity_max) = ([4.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
     descriptor.collision = Some(ParticleCollisionDescriptor {
+        world: false,
         radius: 0.1,
         restitution: 0.5,
         friction: 0.0,
@@ -536,5 +540,164 @@ fn carried_particles_go_on_as_they_would_have() {
             assert!((new.position - old.position).length() < 1e-4);
             assert!((new.age - old.age).abs() < 1e-4);
         }
+    }
+}
+
+/// Of `count` still particles in air, for a second.
+fn in_air(gpu: &Gpu, air: Air, motion: ParticleMotion, falls: f32) -> Vec<Living> {
+    let mut particles = simulated(gpu);
+    particles.air = air;
+    let mut descriptor = burst(64);
+    descriptor.motion = motion;
+    descriptor.lifetime_seconds = [10.0, 10.0];
+    (descriptor.velocity_min, descriptor.velocity_max) = ([0.0; 3], [0.0; 3]);
+    descriptor.acceleration = [0.0, -falls, 0.0];
+    emit(&mut particles, descriptor).unwrap();
+    for _ in 0..60 {
+        particles.advance(1.0 / 60.0, NO_ENTITIES);
+        particles.flush(gpu);
+    }
+    particles.living(gpu)
+}
+
+#[test]
+fn air_takes_particles_along_by_their_drag() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let motion = ParticleMotion {
+        drag: 5.0,
+        wind: 1.0,
+        ..Default::default()
+    };
+    let wind = || Air {
+        wind: [0.6, 0.8, 2.0, 0.0],
+        ..Default::default()
+    };
+    // Falling as fast as the air lets it, and along with the wind.
+    for particle in in_air(&gpu, wind(), motion, 10.0) {
+        let expected = Vec3::new(3.6, -2.0, 4.8);
+        assert!(
+            (particle.velocity - expected).length() < 0.1,
+            "{particle:?}"
+        );
+    }
+    // Nothing without drag.
+    let heavy = ParticleMotion {
+        drag: 0.0,
+        ..motion
+    };
+    for particle in in_air(&gpu, wind(), heavy, 10.0) {
+        assert!((particle.velocity - Vec3::new(0.0, -10.0, 0.0)).length() < 0.01);
+    }
+    // Eddies take each its own way, about as fast as told, and no way more
+    // than another.
+    let eddies = ParticleMotion {
+        drag: 5.0,
+        turbulence: 1.0,
+        turbulence_metres: 0.5,
+        spawn_half_extents: [4.0; 3],
+        ..Default::default()
+    };
+    let drawn = in_air(&gpu, Air::default(), eddies, 0.0);
+    let mean = drawn.iter().map(|of| of.velocity).sum::<Vec3>() / drawn.len() as f32;
+    let speed = drawn.iter().map(|of| of.velocity.length()).sum::<f32>() / drawn.len() as f32;
+    assert!((0.4..2.0).contains(&speed), "{speed}");
+    assert!(mean.length() < 0.5, "{mean}");
+}
+
+#[test]
+fn a_stirrer_takes_along_what_it_passes_through_and_sweeps_up_what_lies() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let stirrer = |x: f32| FogStirrerDescriptor {
+        position: [x, 0.5, 0.0],
+        velocity: [4.0, 0.0, 0.0],
+        radius: 0.6,
+        push: 1.0,
+        clear: 0.0,
+    };
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(64);
+    descriptor.motion = ParticleMotion {
+        drag: 4.0,
+        spawn_half_extents: [0.3, 0.0, 0.3],
+        ..Default::default()
+    };
+    descriptor.lifetime_seconds = [20.0, 20.0];
+    (descriptor.velocity_min, descriptor.velocity_max) = ([0.0; 3], [0.0; 3]);
+    descriptor.collision = Some(ParticleCollisionDescriptor {
+        world: false,
+        radius: 0.0,
+        restitution: 0.0,
+        friction: 1.0,
+        maximum_impacts: 1,
+        sleep_speed: 0.1,
+        limit_behavior: ParticleCollisionLimitBehavior::Sleep,
+        volumes: vec![ParticleCollisionVolume::Aabb {
+            minimum: [-20.0, -2.0, -20.0],
+            maximum: [20.0, -1.0, 20.0],
+        }],
+    });
+    emit(&mut particles, descriptor).unwrap();
+    particles.advance(2.0, NO_ENTITIES);
+    let lying = particles.living(&gpu);
+    assert!(lying.iter().all(|of| of.sleeping));
+    for frame in 0..60 {
+        particles.air.stirrers = vec![stirrer(-2.0 + 4.0 * frame as f32 / 60.0)];
+        particles.advance(1.0 / 60.0, NO_ENTITIES);
+        particles.flush(&gpu);
+    }
+    let swept = particles.living(&gpu);
+    let along = |of: &[Living]| of.iter().map(|of| of.position.x).sum::<f32>() / of.len() as f32;
+    assert!(along(&swept) > along(&lying) + 0.3, "{}", along(&swept));
+}
+
+#[test]
+fn a_cone_a_ball_and_a_moving_anchor_set_particles_out() {
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let mut particles = simulated(&gpu);
+    let mut descriptor = burst(64);
+    (descriptor.velocity_min, descriptor.velocity_max) = ([0.0; 3], [0.0; 3]);
+    descriptor.acceleration = [0.0; 3];
+    descriptor.motion = ParticleMotion {
+        spawn_half_extents: [0.5; 3],
+        spawn_ball: true,
+        cone_direction: [3.0, 0.0, 0.0],
+        cone_degrees: 20.0,
+        cone_speed: [5.0, 6.0],
+        ..Default::default()
+    };
+    emit(&mut particles, descriptor.clone()).unwrap();
+    let born = particles.living(&gpu);
+    assert_eq!(born.len(), 64);
+    for of in &born {
+        assert!((of.position - Vec3::Y).length() <= 0.501, "{of:?}");
+        let speed = of.velocity.length();
+        assert!((4.99..=6.01).contains(&speed), "{of:?}");
+        assert!(of.velocity.x / speed >= 20f32.to_radians().cos() - 1e-4);
+    }
+    // Shaken off a thing that goes 3 m/s along z.
+    descriptor.motion = ParticleMotion {
+        anchor_velocity: 0.5,
+        ..Default::default()
+    };
+    descriptor.anchor = ParticleAnchor::EntityAttached {
+        entity: 9,
+        offset: [0.0; 3],
+    };
+    (descriptor.rate_per_second, descriptor.burst_count) = (100.0, 0);
+    let mut particles = simulated(&gpu);
+    create(&mut particles, 2, descriptor, None).unwrap();
+    for frame in 0..10 {
+        let at = |_| Some([0.0, 0.0, 0.3 * frame as f32]);
+        particles.advance(0.1, &at);
+        particles.flush(&gpu);
+    }
+    let shaken = particles.living(&gpu);
+    let moving = shaken.iter().filter(|of| of.age < 0.8);
+    assert!(moving.clone().count() > 40);
+    for of in moving {
+        assert!(
+            (of.velocity - Vec3::new(0.0, 0.0, 1.5)).length() < 1e-3,
+            "{of:?}"
+        );
     }
 }

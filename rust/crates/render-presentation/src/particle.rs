@@ -75,8 +75,94 @@ pub enum ParticleCollisionVolume {
     },
 }
 
+/// How a flat particle stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ParticleFacing {
+    /// Toward the eye, spinning about its line of sight.
+    #[default]
+    Eye,
+    /// Toward the eye, its top the way it flies: sparks, drops and rain.
+    Velocity,
+    /// As a thing in the world that tumbles as it spins, and lies flat where
+    /// it comes to rest: leaves, paper and ash.
+    World,
+}
+
+/// Where particles are born about their anchor, how the air has them, and
+/// how they turn. All zero is a point, still air, and no turning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ParticleMotion {
+    /// Half the size of the box they are born in, or of the ball in it.
+    pub spawn_half_extents: [f32; 3],
+    pub spawn_ball: bool,
+    /// A cone they fly out in, over their own velocities: its middle (any
+    /// length; none is up), half its angle (180 is every way), and their
+    /// speeds.
+    pub cone_direction: [f32; 3],
+    pub cone_degrees: f32,
+    pub cone_speed: [f32; 2],
+    /// The share of the anchor's own velocity they set out with.
+    pub anchor_velocity: f32,
+    /// How fast the air has them, by the share of the difference a second:
+    /// at 0 no air moves them, at 5 they go with it in a blink.
+    pub drag: f32,
+    /// The share of the scene's wind the air about them has.
+    pub wind: f32,
+    /// How fast the air about them eddies, in metres per second, and how
+    /// wide the eddies are.
+    pub turbulence: f32,
+    pub turbulence_metres: f32,
+    pub facing: ParticleFacing,
+    /// How long a streak one facing the way it flies draws, by the seconds
+    /// it flies along it.
+    pub stretch_seconds: f32,
+    /// The range their turning is drawn from, and whether they begin turned
+    /// any way.
+    pub spin_degrees_per_second: [f32; 2],
+    pub turned: bool,
+    /// How much smaller, or darker, than told one may be, from 0 to 1.
+    pub size_spread: f32,
+    pub shade_spread: f32,
+}
+
+impl ParticleMotion {
+    fn values(&self) -> impl Iterator<Item = f32> {
+        (self.spawn_half_extents.into_iter())
+            .chain(self.cone_direction)
+            .chain(self.cone_speed)
+            .chain(self.spin_degrees_per_second)
+            .chain([
+                self.cone_degrees,
+                self.anchor_velocity,
+                self.drag,
+                self.wind,
+                self.turbulence,
+                self.turbulence_metres,
+                self.stretch_seconds,
+                self.size_spread,
+                self.shade_spread,
+            ])
+    }
+
+    fn in_range(&self) -> bool {
+        self.spawn_half_extents.iter().all(|half| *half >= 0.0)
+            && in_range(self.cone_degrees, 0.0, 180.0)
+            && self.cone_speed[0] <= self.cone_speed[1]
+            && self.spin_degrees_per_second[0] <= self.spin_degrees_per_second[1]
+            && self.drag >= 0.0
+            && self.turbulence >= 0.0
+            && self.turbulence_metres >= 0.0
+            && self.stretch_seconds >= 0.0
+            && in_range(self.size_spread, 0.0, 1.0)
+            && in_range(self.shade_spread, 0.0, 1.0)
+    }
+}
+
 /// Approximate presentation-only collision captured relative to each particle's
-/// spawn anchor. It is deliberately independent of the live collision world.
+/// spawn anchor, and with `world` of what the scene draws. It is
+/// deliberately independent of the live collision world.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParticleCollisionDescriptor {
@@ -87,6 +173,9 @@ pub struct ParticleCollisionDescriptor {
     pub sleep_speed: f32,
     pub limit_behavior: ParticleCollisionLimitBehavior,
     pub volumes: Vec<ParticleCollisionVolume>,
+    /// Whether they meet what the scene draws, as well as the volumes.
+    #[serde(default)]
+    pub world: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155,6 +244,7 @@ pub struct ParticleEmitterDescriptor {
     pub max_particles: u32,
     pub visible: bool,
     pub collision: Option<ParticleCollisionDescriptor>,
+    pub motion: ParticleMotion,
     /// Drawn in the backdrop (`RenderLayer::Backdrop`) by the backdrop
     /// camera, not in the world: its anchor, velocities, acceleration and
     /// sizes are in backdrop units (a smoke column on the skyline at
@@ -193,6 +283,8 @@ struct ParticleEmitterDescriptorWire {
     visible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     collision: Option<ParticleCollisionDescriptor>,
+    #[serde(default)]
+    motion: ParticleMotion,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     backdrop: bool,
 }
@@ -223,6 +315,7 @@ impl Serialize for ParticleEmitterDescriptor {
             max_particles: self.max_particles,
             visible: self.visible,
             collision: self.collision.clone(),
+            motion: self.motion,
             backdrop: self.backdrop,
         }
         .serialize(serializer)
@@ -269,6 +362,7 @@ impl<'de> Deserialize<'de> for ParticleEmitterDescriptor {
             max_particles: wire.max_particles,
             visible: wire.visible,
             collision: wire.collision,
+            motion: wire.motion,
             backdrop: wire.backdrop,
         })
     }
@@ -302,6 +396,7 @@ pub struct ParticleEmitterPatch {
         deserialize_with = "deserialize_present_nullable"
     )]
     pub collision: Option<Option<ParticleCollisionDescriptor>>,
+    pub motion: Option<ParticleMotion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -731,6 +826,10 @@ impl ParticleProjector {
                 validate_collision(descriptor.collision.as_ref()),
                 "collision values outside their ranges",
             ),
+            (
+                descriptor.motion.in_range(),
+                "motion values outside their ranges",
+            ),
         ]
         .into_iter()
         .find_map(|(valid, perceived)| (!valid).then_some(perceived));
@@ -807,6 +906,9 @@ fn apply_patch(
     if let Some(value) = &patch.collision {
         descriptor.collision.clone_from(value);
     }
+    if let Some(value) = patch.motion {
+        descriptor.motion = value;
+    }
     descriptor
 }
 
@@ -830,6 +932,7 @@ fn descriptor_is_finite(descriptor: &ParticleEmitterDescriptor) -> bool {
     .chain(descriptor.velocity_min)
     .chain(descriptor.velocity_max)
     .chain(descriptor.acceleration)
+    .chain(descriptor.motion.values())
     .chain(
         descriptor
             .size_curve
@@ -865,7 +968,7 @@ fn validate_collision(collision: Option<&ParticleCollisionDescriptor>) -> bool {
         && in_range(collision.friction, 0.0, 1.0)
         && (1..=32).contains(&collision.maximum_impacts)
         && at_least(collision.sleep_speed, 0.0)
-        && (1..=16).contains(&collision.volumes.len())
+        && (usize::from(!collision.world)..=16).contains(&collision.volumes.len())
         && collision.volumes.iter().all(validate_collision_volume)
 }
 

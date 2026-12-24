@@ -1330,6 +1330,28 @@ impl ShadowMaps {
         }
     }
 
+    /// The maps that look over the world from above, as they were last drawn:
+    /// a sky's, then the sun's from its nearest cascade out.
+    pub fn surfaces(&self) -> Vec<crate::particles::Surface> {
+        let drawn = |layer: &&ShadowLayer| {
+            layer.tile.size > 0 && !layer.is_backdrop() && layer.drawn_view != Mat4::ZERO
+        };
+        let maps = |of: fn(&ShadowLayer) -> bool| {
+            (self.layers.iter())
+                .filter(drawn)
+                .filter(move |layer| of(layer))
+        };
+        maps(ShadowLayer::is_sky)
+            .chain(maps(ShadowLayer::is_cascade))
+            .map(|layer| crate::particles::Surface {
+                view_proj: layer.drawn_view,
+                first: [layer.tile.x, layer.tile.y],
+                page: Some(layer.tile.page),
+                size: [layer.tile.size as f32; 2],
+            })
+            .collect()
+    }
+
     /// Write one layer's view after a cascade fit.
     pub fn write_view(&self, queue: &wgpu::Queue, layer: usize) {
         queue.write_buffer(

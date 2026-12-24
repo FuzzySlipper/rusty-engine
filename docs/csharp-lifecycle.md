@@ -340,6 +340,36 @@ explicit collision material and spawn-relative plane/AABB volumes; set
 `Collision.LimitBehavior` and each volume's `Kind`. Collision is cosmetic and
 does not mutate Spatial or Dynamics.
 
+`Motion` says where about the anchor particles are born, how the air has them
+and how they turn; all zero is a point, no air and no turning:
+
+- `SpawnHalfExtents` is a box about the anchor, or with `SpawnBall` the ball in
+  it. `ConeDirection`, `ConeDegrees` (from its middle to its side, 180 for
+  every way) and `ConeSpeedMin`/`Max` throw them out in a cone, over their
+  velocity range. `AnchorVelocity` is the share of the anchor's own velocity
+  they set out with.
+- `Drag`, per second, is how fast the air takes them along: a spark has about
+  0.5, a leaf 3, smoke 5. One falls no faster than its acceleration over its
+  drag. At 0 nothing below moves it.
+- `Wind` is the share they take of the [scene's wind](weather.md#wind), which
+  at a strength of 1 blows 3 metres per second in the gusts the trees lean in.
+  `Turbulence` (metres per second) and `TurbulenceMetres` are eddies in the
+  air about them. The [stirrers](weather.md) of the fog, bodies that move
+  through it, push them aside and drag them along, and sweep up what lies.
+- `Facing` turns a billboard to the eye, spun about the line of sight; along
+  the way it flies, drawn as a streak of `StretchSeconds` of its flight; or as
+  a thing in the world, which tumbles as it spins and lies flat where it comes
+  to rest. `SpinMin`/`MaxDegreesPerSecond` turn it, and cubes too; `Turned`
+  has each born turned any way. `SizeSpread` and `ShadeSpread` (0 to 1) make
+  each smaller or darker than its curves by a draw of its own.
+
+`MeetsWorld = true` has particles meet what the scene draws, by the radius,
+restitution, friction and limits of `Collision`, with nothing listed: in view
+by the depth the last frame drew, and out of view by the shadow maps of an
+ambient light's sky and of the sun, where the scene has them. What neither
+sees they fall through. They rest on ground, not on walls. Water, glass and
+other blended surfaces are not met.
+
 A refused descriptor (a value that is not finite, a sprite that is not open)
 raises a named
 `EngineCallException`. Catching it lets

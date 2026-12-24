@@ -210,6 +210,7 @@ fn smoke(texture: String, position: [f32; 3]) -> ParticleEmitterDescriptor {
         visible: true,
         collision: None,
         backdrop: false,
+        motion: Default::default(),
     }
 }
 
