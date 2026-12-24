@@ -144,14 +144,16 @@ fn a_wind_blows_through_a_house_as_it_does_by_hand() {
                     "{speed} m/s, cells of {side}, house at {offset}: {front:.3} in, {back:.3} out for {expected:.3} m³/s"
                 );
                 for flow in [front, back] {
+                    assert!(flow > 0.0, "{flow:.3} m³/s against the wind");
                     worst = worst.max((flow / expected).max(expected / flow));
                 }
             }
             // From behind it goes the other way, from the side hardly at all.
             house.blow([-5.0, 0.0]);
             house.run(20.0);
-            let [front, _] = house.mean_through(5.0);
-            assert!((-front / by_hand(5.0) - 1.0).abs() < 0.3, "{front:.3}");
+            for flow in house.mean_through(5.0) {
+                assert!((-flow / by_hand(5.0) - 1.0).abs() < 0.3, "{flow:.3}");
+            }
             house.blow([0.0, 5.0]);
             house.run(20.0);
             let [front, _] = house.mean_through(5.0);
