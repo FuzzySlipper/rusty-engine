@@ -1,8 +1,22 @@
 #!/usr/bin/env bash
+# Check the Rust workspace: usage: scripts/verify.sh [lint | tests SHARE/SHARES]
+#
+# Without a part, everything. CI runs the parts on separate machines: `lint` is
+# all but the tests, and `tests 1/3` the first of three shares of them.
 set -euo pipefail
+
+part=${1:-all}
+case "$part:$#" in
+    all:0 | lint:1 | tests:2) ;;
+    *) echo "usage: scripts/verify.sh [lint | tests SHARE/SHARES]" >&2; exit 2 ;;
+esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+
+if [[ "$part" == tests ]]; then
+    exec ./scripts/run_tests.py "$2"
+fi
 
 METADATA_DIR="$(mktemp -d -t rusty-engine-verify-metadata.XXXXXX)"
 trap 'rm -rf "$METADATA_DIR"' EXIT
@@ -14,7 +28,9 @@ cargo metadata --format-version 1 --locked --all-features > "$METADATA_PATH"
 ./scripts/audit-standalone.sh
 python3 ./scripts/dependency_boundary_check.py --metadata "$METADATA_PATH"
 PYTHONDONTWRITEBYTECODE=1 python3 ./scripts/test_architecture_checks.py --metadata "$METADATA_PATH"
-# Every test target runs by default, including new renderer targets. Individual
+# Every test target runs, including new renderer targets. Individual
 # hardware-only tests stay visibly ignored here and run through the GPU lane.
-cargo test --workspace --locked
+if [[ "$part" == all ]]; then
+    ./scripts/run_tests.py
+fi
 cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Run the workspace's tests, or one share of them, with the test programs side by side.
+
+usage: scripts/run_tests.py [SHARE/SHARES]
+
+`cargo test` runs its test programs one after another, and most keep only a
+few threads busy. Here Cargo builds them and hands each over with its folder,
+environment and arguments (`target.*.runner`), and several run at once: one for
+every four threads, at least two. TESTS_AT_ONCE overrides that.
+
+CI runs shares on separate machines. Every test target is in exactly one share:
+they are read from Cargo, so a new one needs nothing here. SECONDS only balances
+the shares and starts the longest programs first.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+THREADS = 4
+# The library and binary tests of every crate stay together, with the
+# documentation tests and the examples' build: Cargo selects those by kind.
+UNITS = "--lib --bins"
+DEFAULT_SECONDS = 4
+# What the longest take on a GitHub runner, two at once.
+SECONDS = {
+    UNITS: 850,  # with what only they compile
+    "voxel_volumes": 353,
+    "ocean": 285,
+    "indirect_light": 206,
+    "scatter": 185,
+    "sun_squares": 164,
+    "shadow_casters": 107,
+    "heightfield_shadows": 105,
+    "ocean_submerged": 103,
+    "effects": 95,
+    "scene": 80,
+    "product_shaders": 70,
+    "stills": 67,
+    "motion": 54,
+    "voxel_pictures": 52,
+    "splats": 50,
+    "gpu_skinning": 45,
+    "parts_rigs": 44,
+    "scenes": 43,
+    "scatter_limit": 40,
+    "displaced_topology_repro": 37,
+    "decals": 37,
+    "backdrop": 36,
+    "scene_changes": 32,
+    "water": 32,
+    "heightfield_pages": 30,
+    "shared_meshes": 23,
+    "voxel_bodies": 23,
+    "far_texture_space": 23,
+    "animated": 23,
+    "heightfield": 22,
+    "ray_reference": 21,
+    "labels": 20,
+    "snow": 20,
+    # Among the units, so these only start early.
+    "render_wgpu": 207,
+    "csharp_product_core": 143,
+    "csharp_engine_services": 67,
+    "svc_collision": 43,
+}
+CARGO_TEST = ["cargo", "test", "--workspace", "--locked"]
+
+
+def shares(targets: set[str], count: int) -> list[list[str]]:
+    """The longest target first, each to the share with the least so far."""
+    total = [0] * count
+    share: list[list[str]] = [[] for _ in range(count)]
+    for target in sorted(targets, key=lambda name: (-SECONDS.get(name, DEFAULT_SECONDS), name)):
+        least = total.index(min(total))
+        total[least] += SECONDS.get(target, DEFAULT_SECONDS)
+        share[least].append(target)
+    return share
+
+
+def workspace_targets() -> set[str]:
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--no-deps"]))
+    # `--test NAME` runs that name in every crate that has it, so names are
+    # what is shared out.
+    return {UNITS} | {
+        target["name"]
+        for package in metadata["packages"]
+        for target in package["targets"]
+        if target["kind"] == ["test"] and target["test"]
+    }
+
+
+def note(directory: str, argv: list[str]) -> None:
+    """As Cargo's runner: write down the program instead of running it."""
+    handle, _ = tempfile.mkstemp(dir=directory)
+    with os.fdopen(handle, "w") as file:
+        json.dump({"argv": argv, "cwd": os.getcwd(), "env": dict(os.environ)}, file)
+
+
+def programs(selection: list[str]) -> list[dict]:
+    if subprocess.run([*CARGO_TEST, "--no-run", *selection]).returncode:
+        sys.exit("the tests do not build")
+    with tempfile.TemporaryDirectory(prefix="rusty-engine-tests.") as directory:
+        runner = json.dumps([sys.executable, str(Path(__file__).resolve()), "--note", directory])
+        listed = subprocess.run(
+            [*CARGO_TEST, "--color", "never", "--config", f"target.'cfg(all())'.runner={runner}", *selection],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        found = [json.loads(path.read_text()) for path in Path(directory).iterdir()]
+    # Cargo names each program it starts, so none can go missing here.
+    if listed.returncode or len(found) != len(re.findall(r"^\s+Running ", listed.stdout, re.M)) or not found:
+        sys.exit(f"{listed.stdout}\nCargo handed over {len(found)} test programs")
+    for program in found:
+        program["name"] = re.sub(r"-[0-9a-f]{16}(\.exe)?$", "", Path(program["argv"][0]).name)
+    return sorted(found, key=lambda p: (-SECONDS.get(p["name"], DEFAULT_SECONDS), p["name"]))
+
+
+def run(program: dict) -> tuple[dict, int, str, float]:
+    started = time.monotonic()
+    done = subprocess.run(
+        program["argv"], cwd=program["cwd"], env={**program["env"], "RUST_TEST_THREADS": str(THREADS)},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return program, done.returncode, done.stdout.decode(errors="replace"), time.monotonic() - started
+
+
+def main() -> None:
+    if len(sys.argv) > 3 and sys.argv[1] == "--note":
+        return note(sys.argv[2], sys.argv[3:])
+    match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", sys.argv[1] if len(sys.argv) == 2 else "1/1")
+    if len(sys.argv) > 2 or not match or int(match[1]) > int(match[2]):
+        sys.exit("usage: scripts/run_tests.py [SHARE/SHARES]")
+    share = shares(workspace_targets(), int(match[2]))[int(match[1]) - 1]
+    selection = [word for target in share for word in (target.split() if target == UNITS else ("--test", target))]
+    threads = int(os.environ.get("RUST_TEST_THREADS") or os.cpu_count() or THREADS)
+    at_once = int(os.environ.get("TESTS_AT_ONCE") or max(2, threads // THREADS))
+
+    found = programs(selection)
+    print(f"{len(found)} test programs, {at_once} at once", flush=True)
+    failed = []
+    with ThreadPoolExecutor(at_once) as pool:
+        for result in as_completed([pool.submit(run, program) for program in found]):
+            program, code, output, seconds = result.result()
+            name = f"{Path(program['cwd']).name} {program['name']}"
+            print(f"     Running {name} ({seconds:.1f} s)\n{output}", flush=True)
+            if code:
+                failed.append(f"{name} (exit {code})")
+    if UNITS in share:
+        # Neither has a test program: Cargo runs the first and only builds the second.
+        for what, command in (("documentation tests", [*CARGO_TEST, "--doc"]),
+                              ("examples", ["cargo", "build", "--workspace", "--locked", "--examples"])):
+            if subprocess.run(command).returncode:
+                failed.append(what)
+    if failed:
+        sys.exit("failed: " + ", ".join(sorted(failed)))
+
+
+if __name__ == "__main__":
+    main()

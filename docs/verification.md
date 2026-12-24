@@ -7,6 +7,10 @@ Changes route to their owning lanes. A pull request's newer check run cancels
 its older one; every commit pushed to `main` keeps its own runs, so each can
 gate a review. Pair publications run one at a time.
 
+The Rust lane runs as four jobs at once: `lint` (everything but the tests) and
+three shares of the tests, `scripts/verify.sh tests 1/3` and so on. The check
+reviews wait for, `verify-rust`, passes only when all four did.
+
 | Lane | Default evidence |
 | --- | --- |
 | Rust | Formatting, standalone and Cargo dependency boundary checks, workspace tests (including native desktop input/parser tests), Clippy with warnings as errors |
@@ -110,8 +114,9 @@ and says what got slower or looks different. Go to a game for what
 [no demo shows](demos.md#what-no-demo-shows). When a game shows something a demo
 should have, add it to the demo.
 
-`scripts/verify.sh` runs `cargo test --workspace --locked`, including every
-renderer target. New test files run by default. Refusal/limit, packed-output,
+`scripts/verify.sh` runs every test of the workspace, including every renderer
+target, with several test programs at once (`scripts/run_tests.py`); a failed
+one is not tried again. New test files run by default. Refusal/limit, packed-output,
 animation lifetime, retained-state and no-consumer/no-work assertions remain
 in this recurring run. Only individual hardware-only cases are explicitly
 ignored instead of returning an empty pass. The GPU lane runs the full
