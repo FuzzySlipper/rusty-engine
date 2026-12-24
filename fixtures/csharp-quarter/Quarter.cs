@@ -189,12 +189,6 @@ internal sealed class Quarter : IDisposable
     /// <summary>Where a line of sight meets the voxels.</summary>
     public SpatialHit Aim(Vector3 from, Vector3 along) => engine.Spatial.PickVoxel(new(Session, from, along, Reach));
 
-    /// <summary>What burns: of the voxels, and on what fell.</summary>
-    public void Gather(List<(Vector3 At, float Watts)> burning)
-    {
-        foreach (FireSpot spot in engine.Fire.ReadBurning(Fire).Span) burning.Add((spot.Position, spot.Watts));
-    }
-
     public void Dispose()
     {
         kept.Dispose();

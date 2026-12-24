@@ -34,18 +34,25 @@ internal sealed class Sounds : IDisposable
         _ => (uint)Stuff.Boards,
     };
 
-    public void Step(List<(Vector3 At, float Watts)> burning, float rainfall, float seconds)
+    public void Step(Quarter quarter, float seconds)
     {
         if ((since += seconds) < Every) return;
         since = 0;
-        float watts = burning.Sum(one => one.Watts), loud = Math.Min(1, MathF.Sqrt(watts / LoudFire));
-        Vector3 middle = watts > 0 ? burning.Aggregate(Vector3.Zero, (sum, one) => sum + one.At * one.Watts) / watts : hearth;
+        float watts = 0;
+        Vector3 middle = Vector3.Zero;
+        foreach (FireSpot spot in engine.Fire.ReadBurning(quarter.Fire).Span)
+        {
+            watts += spot.Watts;
+            middle += spot.Position * spot.Watts;
+        }
+        middle = watts > 0 ? middle / watts : hearth;
+        float loud = Math.Min(1, MathF.Sqrt(watts / LoudFire));
         if (MathF.Abs(loud - fireLoud) > Quietest || Vector3.Distance(middle, hearth) > Changes || loud == 0 && fireLoud > 0)
         {
             (fireLoud, hearth) = (loud, middle);
             engine.Audio.UpdateVoice(new(burns, Fire()));
         }
-        loud = Math.Min(1, MathF.Sqrt(rainfall / LoudRain)) * 0.6f;
+        loud = Math.Min(1, MathF.Sqrt(quarter.Rain / LoudRain)) * 0.6f;
         if (MathF.Abs(loud - rainLoud) <= Quietest) return;
         rainLoud = loud;
         engine.Audio.UpdateVoice(new(pours, Rain()));

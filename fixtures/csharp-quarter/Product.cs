@@ -55,7 +55,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly UiProjectionPublisher hudPublisher;
     private readonly UiValueBuilder hudValue = new();
     private readonly FpsInput input = new(FpsInputConfig.Standard);
-    private readonly List<(Vector3 At, float Watts)> burning = [];
     private readonly Random chance = new(12502);
 
     private Quarter quarter;
@@ -122,10 +121,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                 folk.Meet(outside is null ? visitor.Feet : null, aim.YawRadians);
                 folk.Step(passed);
             });
-            burning.Clear();
-            clock.Time("gather", () => quarter.Gather(burning));
             clock.Time("flames", () => quarter.Flames.Update(passed));
-            clock.Time("sounds", () => sounds.Step(burning, quarter.Rain, passed));
+            clock.Time("sounds", () => sounds.Step(quarter, passed));
             clock.Time("effects", () =>
             {
                 blasts.Update(passed);
@@ -553,7 +550,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         hudValue.Clear();
         uint root = hudValue.Object(
             ("calm", hudValue.Number(folk.How(Mood.Calm))), ("flee", hudValue.Number(folk.How(Mood.Flees))), ("down", hudValue.Number(folk.How(Mood.Thrown) + folk.How(Mood.Lies))),
-            ("out", hudValue.Number(folk.How(Mood.Out))), ("burning", hudValue.Number(burning.Count)), ("megawatts", hudValue.Number(burning.Sum(one => one.Watts) / 1e6)), ("smoke", hudValue.Number(smoke.Smoke)),
+            ("out", hudValue.Number(folk.How(Mood.Out))), ("burning", hudValue.Number(fire.Burning)), ("megawatts", hudValue.Number(fire.Watts / 1e6)), ("smoke", hudValue.Number(smoke.Smoke)),
             ("cellar", hudValue.Number(engine.PlaceWater.ReadRoom(new(quarter.Place, Plan.TavernCellar.Low, Plan.TavernCellar.High)).Volume)), ("kegs", hudValue.Number(things.KegsLeft)),
             ("rain", hudValue.Number(quarter.Rain)), ("wind", hudValue.Number(quarter.Wind.Length())), ("behind", hudValue.Number(Math.Max(blast.PendingSeconds, Math.Max(fire.PendingSeconds, smoke.PendingSeconds)))),
             ("update", hudValue.Number(updateMs)));
