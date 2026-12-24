@@ -730,6 +730,7 @@ impl Renderer {
                     let drawn = previous.as_ref().map(|row| &*row.mesh);
                     self.deformed_history(*handle, &mut mesh, drawn);
                 }
+                let drawn = previous.as_ref().map(|row| row.mesh.clone());
                 self.retire_payload(previous);
                 self.tables.payload_meshes.insert(
                     *handle,
@@ -738,6 +739,9 @@ impl Renderer {
                         distance_field,
                     },
                 );
+                if drawn.is_some_and(|drawn| deformed && self.deform_parts(*handle, &drawn)) {
+                    return Ok(());
+                }
                 let first = match &mut self.node_mut(*handle)?.kind {
                     NodeKind::Primitive { has_payload, .. } => {
                         !std::mem::replace(has_payload, true)
@@ -4241,6 +4245,42 @@ impl Renderer {
             .map_or(Vec::new(), |node| node.parts.clone())
     }
 
+    /// A deformed static mesh instance's next shape: when it has the vertex
+    /// count, the groups and the streams of `drawn`, the parts drawing that
+    /// one take it in place, as parts that moved. A cloth has one every step,
+    /// and parts made anew have every list of the scene built again (#12311).
+    /// Returns whether they did.
+    fn deform_parts(&mut self, handle: RenderHandle, drawn: &Arc<GpuMesh>) -> bool {
+        let tables = &mut self.tables;
+        let (Some(node), Some(row)) = (
+            tables.nodes.get(&handle),
+            tables.payload_meshes.get(&handle),
+        ) else {
+            return false;
+        };
+        let (mesh, parts) = (&row.mesh, &mut tables.parts);
+        let alike = mesh.cpu.positions.len() == drawn.cpu.positions.len()
+            && mesh.groups == drawn.groups
+            && mesh.features() == drawn.features()
+            && mesh.texture_space == drawn.texture_space
+            && mesh.layer_palette == drawn.layer_palette
+            && mesh.morph.is_none();
+        // Parts kept while the node's own wait may draw an older mesh.
+        let draws = |part: &crate::tables::PartId| {
+            let part = parts.meta[*part as usize].as_ref();
+            part.and_then(|part| part.held.as_ref())
+                .is_some_and(|held| Arc::ptr_eq(held, drawn))
+        };
+        if !alike || node.parts.len() != mesh.groups.len() || !node.parts.iter().all(draws) {
+            return false;
+        }
+        for &part in &node.parts {
+            parts.deform(part, mesh.clone());
+        }
+        tables.dirty_nodes.insert(handle);
+        true
+    }
+
     /// A static mesh instance's new shape (a soft body's surface): while
     /// frames draw motion, its vertices move from the shape the last frame
     /// with motion drew, as a skinned mesh's do (`animated.rs`). That is
@@ -4952,6 +4992,75 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert!(renderer.settle_prepared().is_empty());
         assert!(draws(&renderer, &new), "the new one once in");
         assert!(old.upgrade().is_none(), "the old one freed");
+    }
+
+    /// A deformed instance's next shape is drawn by the parts it has, and no
+    /// list is built again for it; a shape of other groups or another vertex
+    /// count takes new parts.
+    #[test]
+    fn a_deformed_mesh_keeps_its_parts() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let pngs = Pngs::default();
+        let apply = |renderer: &mut Renderer, ops| {
+            let issues = renderer.apply(&RenderFrameDiff { ops }, &pngs);
+            assert!(issues.is_empty(), "{issues:?}");
+        };
+        let shaped = |lift: f32| {
+            let mut payload = card();
+            payload.provenance = MeshProvenance::StaticAsset;
+            if let MeshPayloadSource::Inline { positions, .. } = &mut payload.source {
+                let mut moved = positions.to_vec();
+                moved[2] = lift;
+                *positions = moved.into();
+            }
+            payload.bounds.max[2] = lift;
+            payload
+        };
+        let deform = |renderer: &mut Renderer, payload| {
+            renderer.tables.parts.regrouped = false;
+            renderer.tables.parts.moved.clear();
+            let handle = RenderHandle::new(1);
+            apply(
+                renderer,
+                vec![RenderDiff::ReplaceMeshPayload { handle, payload }],
+            );
+            renderer.propagate_transforms();
+            let parts = &renderer.tables.parts;
+            let ids = renderer.tables.nodes[&handle].parts.clone();
+            let mesh = &renderer.tables.payload_meshes[&handle].mesh;
+            for &id in &ids {
+                let held = parts.meta[id as usize].as_ref().unwrap().held.as_ref();
+                assert!(Arc::ptr_eq(held.unwrap(), mesh), "it draws its new shape");
+                assert_eq!(parts.state[id as usize].local_bounds, mesh.bounds);
+                assert!(parts.moved.contains(&id));
+            }
+            let keys: Vec<_> = (ids.iter())
+                .map(|&id| parts.state[id as usize].key)
+                .collect();
+            (parts.regrouped, ids, keys)
+        };
+        apply(
+            &mut renderer,
+            vec![carded(&["material/a"; 3], card()), card_instance()],
+        );
+        assert!(deform(&mut renderer, shaped(0.1)).0, "off its asset's mesh");
+        let (_, ids, keys) = deform(&mut renderer, shaped(0.2));
+        for lift in [0.3, 0.4] {
+            let next = deform(&mut renderer, shaped(lift));
+            assert_eq!(next, (false, ids.clone(), keys.clone()));
+        }
+        let mut fewer = shaped(0.5);
+        fewer.groups.pop();
+        assert!(deform(&mut renderer, fewer).0, "other groups");
+        assert!(
+            !deform(&mut renderer, {
+                let mut fewer = shaped(0.6);
+                fewer.groups.pop();
+                fewer
+            })
+            .0
+        );
     }
 
     #[test]
