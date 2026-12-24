@@ -221,8 +221,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     /// <summary>One turn of the show: a whole house, and once its straw burns the charge.</summary>
     private static (double At, Action<Product> Do)[] Act(double at, string view, float kilograms, bool map)
     {
-        const double burns = 3.5, front = 0.06, runs = 0.09, flies = 0.6, falls = 1.4;
-        double off = at + (map ? 1 : burns);
+        const double burns = 3.5, front = 0.06, flies = 0.6, falls = 1.4;
+        // As colours one sees it come back from the walls, too.
+        double off = at + (map ? 1 : burns), runs = map ? 0.25 : 0.09;
         return
         [
             (at, product =>
@@ -233,7 +234,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                 product.View(view);
             }),
             (off - front, product => product.Rate(Slowest)), (off, product => product.Powder(kilograms)),
-            (off + runs, product => product.Rate(map ? Slowest : Slow)), (off + flies, product => product.Rate(3 * Slow)), (off + falls, product => product.Rate(1)),
+            (off + runs, product => product.Rate(Slow)), (off + flies, product => product.Rate(3 * Slow)), (off + falls, product => product.Rate(1)),
         ];
     }
 

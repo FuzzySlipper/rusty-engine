@@ -252,7 +252,11 @@ impl Held {
             if let Some(air) = &mut self.air {
                 if !air.rests() && segment.seconds > 0.0 {
                     air.run(segment.seconds);
-                    self.round += u32::from(air.rests());
+                    if air.rests() {
+                        // What was felt is forgotten, and pushes add up from nothing.
+                        self.round += 1;
+                        self.heaved = None;
+                    }
                     self.tell();
                     ran += segment.seconds;
                 }
