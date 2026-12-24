@@ -229,15 +229,12 @@ impl Features {
     /// that its ray meets in front of the opaque scene, whose depth it reads
     /// as WATER does. Only with VOLUME and MASK, in a blended pass.
     pub const BLENDED_CELLS: Self = Self::bit(1 << 39);
-    /// The view kept what faces it sees of its voxel volumes
-    /// (`volume_world.wgsl` `fs_faces`, render-wgpu `volume_faces.rs`): the
-    /// volume's opaque faces are lit from there and its blended ones looked
-    /// for where there are some, at each sample where pixels beside each
-    /// other see different ones. Only with VOLUME.
-    pub const VOLUME_FACES: Self = Self::bit(1 << 40);
+    /// A pixel of the view has one sample, whose face it kept: nothing that
+    /// several need is in the shader. Only with VOLUME.
+    pub const ONE_SAMPLE: Self = Self::bit(1 << 40);
     /// The faces of a voxel volume that reflect the scene draw apart, after a
     /// copy of it (SCREEN_REFLECTION): this draw is of the others, or keeps
-    /// which are which. Only with VOLUME_FACES.
+    /// which are which. Only with VOLUME.
     pub const REFLECTS_APART: Self = Self::bit(1 << 41);
     /// The lights that cast shadows reach the opaque world by rays, traced
     /// before its pass from its depth (`ray_direct.wgsl`): it shades those
@@ -254,17 +251,13 @@ impl Features {
     /// unsure (`rusty::lighting::scene_along`): a target's feature, as
     /// RAY_SHADOWS, on the pipelines of those.
     pub const RAY_REFLECTION: Self = Self::bit(1 << 44);
-    /// A pixel of the view has one sample, whose face it kept: nothing that
-    /// several need is in the shader. Only with VOLUME_FACES.
-    pub const ONE_SAMPLE: Self = Self::bit(1 << 45);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
-    /// EARLY_DEPTH, SUBMERGED, VOLUME_FACES, REFLECTS_APART, PRODUCT_CELLS and
-    /// ONE_SAMPLE.
+    /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART and PRODUCT_CELLS.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 46] = [
+    const DEFS: [(Self, &'static str); 45] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -305,12 +298,11 @@ impl Features {
         (Self::EARLY_DEPTH, "EARLY_DEPTH"),
         (Self::SUBMERGED, "SUBMERGED"),
         (Self::BLENDED_CELLS, "BLENDED_CELLS"),
-        (Self::VOLUME_FACES, "VOLUME_FACES"),
+        (Self::ONE_SAMPLE, "ONE_SAMPLE"),
         (Self::REFLECTS_APART, "REFLECTS_APART"),
         (Self::RAY_DIRECT, "RAY_DIRECT"),
         (Self::PRODUCT_CELLS, "PRODUCT_CELLS"),
         (Self::RAY_REFLECTION, "RAY_REFLECTION"),
-        (Self::ONE_SAMPLE, "ONE_SAMPLE"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -603,7 +595,7 @@ impl Features {
         // Some of a volume's faces draw apart from the rest: those that
         // reflect the scene, and those of materials with product shaders.
         let reflect = self.contains(Self::REFLECTS_APART)
-            || self.contains(Self::VOLUME_FACES | Self::SCREEN_REFLECTION);
+            || self.contains(Self::VOLUME | Self::SCREEN_REFLECTION);
         let products = of_material || self.contains(Self::PRODUCT_CELLS);
         for (apart, name) in [
             (reflect, "FACES_REFLECT"),
@@ -1454,14 +1446,13 @@ mod tests {
         {
             for volume in [Features::VOLUME, Features::VOLUME | Features::MASK] {
                 let features = (volume | look).with(Features::EARLY_DEPTH, early);
-                cases.push(FeatureCase::Material(features));
                 for reflecting in [
                     Features::default(),
                     Features::SCREEN_REFLECTION,
                     Features::REFLECTS_APART,
                 ] {
                     for samples in [Features::default(), Features::ONE_SAMPLE] {
-                        let features = features | Features::VOLUME_FACES | reflecting | samples;
+                        let features = features | reflecting | samples;
                         cases.push(FeatureCase::Material(features));
                         cases.push(FeatureCase::Material(features | Features::PRODUCT_CELLS));
                     }
@@ -1471,10 +1462,8 @@ mod tests {
                 }
             }
             let blended = Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | look;
-            let features = blended.with(Features::EARLY_DEPTH, early);
-            cases.push(FeatureCase::Material(features));
             for apart in [Features::default(), Features::PRODUCT_CELLS] {
-                let features = features | Features::VOLUME_FACES | apart;
+                let features = (blended | apart).with(Features::EARLY_DEPTH, early);
                 cases.push(FeatureCase::Material(features));
                 cases.push(FeatureCase::Material(features | Features::ONE_SAMPLE));
             }
@@ -1624,23 +1613,13 @@ mod tests {
             Features::VOLUME,
             Features::VOLUME | Features::EARLY_DEPTH,
             Features::VOLUME | Features::MASK,
-            Features::VOLUME | Features::VOLUME_FACES,
-            Features::VOLUME | Features::MASK | Features::VOLUME_FACES,
-            Features::VOLUME | Features::VOLUME_FACES | Features::ONE_SAMPLE,
-            Features::VOLUME | Features::VOLUME_FACES | Features::REFLECTS_APART,
-            Features::VOLUME | Features::VOLUME_FACES | Features::PRODUCT_CELLS,
-            Features::VOLUME | Features::VOLUME_FACES | Features::SCREEN_REFLECTION,
-            Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | Features::VOLUME_FACES,
-            Features::VOLUME
-                | Features::MASK
-                | Features::BLENDED_CELLS
-                | Features::VOLUME_FACES
-                | Features::ONE_SAMPLE,
-            Features::VOLUME
-                | Features::MASK
-                | Features::STOCHASTIC_TILING
-                | Features::FOLIAGE
-                | Features::VOLUME_FACES,
+            Features::VOLUME | Features::ONE_SAMPLE,
+            Features::VOLUME | Features::REFLECTS_APART,
+            Features::VOLUME | Features::PRODUCT_CELLS,
+            Features::VOLUME | Features::SCREEN_REFLECTION,
+            Features::VOLUME | Features::MASK | Features::BLENDED_CELLS,
+            Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | Features::ONE_SAMPLE,
+            Features::VOLUME | Features::MASK | Features::STOCHASTIC_TILING | Features::FOLIAGE,
             Features::WATER
                 | Features::WATER_SCENE
                 | Features::WATER_BED
@@ -1687,11 +1666,8 @@ mod tests {
         for features in [
             Features::SCREEN_REFLECTION,
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP | Features::MASK,
-            Features::VOLUME | Features::VOLUME_FACES | Features::SCREEN_REFLECTION,
-            Features::VOLUME
-                | Features::MASK
-                | Features::VOLUME_FACES
-                | Features::SCREEN_REFLECTION,
+            Features::VOLUME | Features::SCREEN_REFLECTION,
+            Features::VOLUME | Features::MASK | Features::SCREEN_REFLECTION,
             Features::WATER,
             Features::WATER
                 | Features::WATER_SCENE
@@ -2032,7 +2008,7 @@ fn shade(surface: Surface) -> vec4<f32> {
     /// faces by a product's shader: the material's, on each target it
     /// draws into.
     fn product_cells_cases(materials: &[Features]) -> Vec<Features> {
-        let cells = Features::VOLUME | Features::VOLUME_FACES | Features::VERTEX_OCCLUSION;
+        let cells = Features::VOLUME | Features::VERTEX_OCCLUSION;
         let opaque = [Features::default(), Features::SCREEN_REFLECTION];
         let blended = Features::BLENDED_CELLS;
         let mut cases = Vec::new();

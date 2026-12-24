@@ -504,8 +504,9 @@ pub(crate) struct ViewPass<'a> {
     /// (`PLAYER_VIEW` or an inspection view's id) shows them.
     pub overlays: Option<&'a str>,
     /// The primary frame's jitter in render pixels, which the projection
-    /// the pass draws with takes (`motion.rs`); `camera` stays unjittered
-    /// for culling, draw lists and shadow fitting.
+    /// the pass draws with takes (`motion.rs`), and what its occlusion tests
+    /// look through; `camera` stays unjittered for the frustum, draw lists
+    /// and shadow fitting.
     pub jitter: Option<glam::Vec2>,
     /// The motion target a primary view's world or viewmodel pass writes.
     pub motion: Option<crate::motion::MotionPass>,

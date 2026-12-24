@@ -624,7 +624,6 @@ impl Renderer {
                 // scene (`water.rs`) where the device binds it.
                 screen_reflections: rays.reflections
                     || self.screen_reflection_march().is_some() && self.layouts.reflect.is_some(),
-                occluders: samples == 1 && world && self.occludes_parts(),
                 reference: false,
                 submerged: false,
             }

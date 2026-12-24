@@ -173,8 +173,8 @@ pub(crate) struct Layouts {
     /// (`SCREEN_REFLECTION`, `water.rs`): the view's occlusion and the
     /// opaque scene's copies; none on a device that cannot bind them.
     pub reflect: Option<wgpu::BindGroupLayout>,
-    /// Group 2 of the pipelines of voxel volumes whose faces the view keeps
-    /// (`VOLUME_FACES`, `volume_faces.rs`).
+    /// Group 2 of the pipelines of voxel volumes, whose faces the view keeps
+    /// (`volume_faces.rs`).
     pub volume_faces: FacesLayouts,
     /// The groups of what keeps those faces.
     pub volume_keeping: KeepingLayouts,
@@ -318,22 +318,10 @@ pub(crate) fn is_volume(features: Features) -> bool {
 }
 
 /// Whether a view into `target` keeps the faces it sees of a voxel volume
-/// before it draws `features` of it (`volume_faces.rs`): where a pixel has
-/// several samples, where a depth of the view's own size is drawn first, for
-/// what it hides or for its rays, and of a volume that can be seen through,
-/// reflects or leaves some of its faces to other draws. For ambient occlusion's
-/// depth of half the size alone, a second walk costs no more than keeping them.
+/// before it draws `features` of it (`volume_faces.rs`): every one but the
+/// offline reference, whose samples are rays of their own.
 pub(crate) fn reads_faces(target: ColorTarget, features: Features) -> bool {
-    features.contains(Features::VOLUME)
-        && (target.samples > 1
-            || target.occluders
-            || target.ray_shadows
-            || target.ray_direct
-            || features.contains(Features::MASK)
-            || features.contains(Features::PRODUCT_CELLS)
-            || features.is_material_cells()
-            || reflects(target, features, Pass::Opaque))
-        && !target.reference
+    features.contains(Features::VOLUME) && !target.reference
 }
 
 /// Whether what `features` draws keeps them.
@@ -802,15 +790,6 @@ impl Layouts {
             ],
             immediate_size: 0,
         });
-        let volume_ray = with_ray(
-            "render-wgpu volume ray",
-            [
-                Some(&frame),
-                Some(&volumes),
-                Some(&ambient_occlusion),
-                Some(&decals),
-            ],
-        );
         let water_ray = with_ray(
             "render-wgpu water ray",
             [Some(&frame), Some(&material), Some(&water_depth), None],
@@ -1118,7 +1097,6 @@ impl Layouts {
                 reflecting_ray,
                 shadow: shadow_pipeline,
                 volume,
-                volume_ray,
                 faces,
                 cells,
                 volume_kept,
@@ -1664,7 +1642,6 @@ pub(crate) fn compiled(
     )
     .with(Features::REFERENCE, target.reference)
     .with(Features::SUBMERGED, target.submerged)
-    .with(Features::VOLUME_FACES, reads_faces)
     .with(Features::ONE_SAMPLE, reads_faces && target.samples == 1)
     .with(Features::REFLECTS_APART, apart)
 }
@@ -1689,17 +1666,17 @@ pub(crate) struct VariantLayouts {
     reflecting_ray: Option<wgpu::PipelineLayout>,
     /// Shadow casters and the pre-pass: parts, instances, shadow views.
     shadow: wgpu::PipelineLayout,
-    /// The same with a voxel volume's group in place of the material
-    /// (VOLUME): the world's, traced or not, and the casters'.
+    /// The world's with a voxel volume's group in place of the material
+    /// (VOLUME), for the offline reference.
     volume: wgpu::PipelineLayout,
-    volume_ray: Option<wgpu::PipelineLayout>,
-    /// The world's again for one that reads the faces the view kept
-    /// (VOLUME_FACES), and for those of a material with a product shader,
-    /// where the device can bind what they need.
+    /// The same for a view, which reads the faces it kept (`reads_faces`),
+    /// and for those of a material with a product shader, where the device
+    /// can bind what they need.
     faces: FacesPipelines,
     cells: Option<FacesPipelines>,
     /// Of what keeps them.
     volume_kept: wgpu::PipelineLayout,
+    /// The casters' with a volume's group.
     volume_shadow: wgpu::PipelineLayout,
     /// The casters' with the faces the view kept in group 3, for its depth
     /// pre-passes.
@@ -1819,7 +1796,7 @@ impl VariantLayouts {
                     target.binds_rays(),
                 ) {
                     _ if drawn == Drawn::Faces => &self.volume_kept,
-                    (_, reflects, ray) if compiled.contains(Features::VOLUME_FACES) => {
+                    (_, reflects, ray) if reads_faces(target, compiled) => {
                         let layouts = match compiled.is_material_cells() {
                             true => self.cells.as_ref().expect("a device that shades cells"),
                             false => &self.faces,
@@ -1838,10 +1815,7 @@ impl VariantLayouts {
                             .as_ref()
                             .expect("the device's layout")
                     }
-                    (_, _, false) if features.contains(Features::VOLUME) => &self.volume,
-                    (_, _, true) if features.contains(Features::VOLUME) => {
-                        self.volume_ray.as_ref().expect("a ray device's layout")
-                    }
+                    _ if features.contains(Features::VOLUME) => &self.volume,
                     (true, _, false) => &self.water,
                     (false, false, false) => &self.world,
                     (false, true, false) => self

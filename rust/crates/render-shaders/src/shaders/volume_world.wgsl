@@ -8,11 +8,11 @@
 // second part of the volume, over the opaque world (BLENDED_CELLS): each
 // fragment draws all of them its ray meets in front of it.
 //
-// Of such a volume, and of any into a multisampled target, a view first keeps
-// the face each pixel's own ray meets (`fs_faces`), and both parts read them
-// (VOLUME_FACES): no ray is followed twice, nor where nothing is blended. A
+// A view first keeps the face each pixel's own ray meets (`fs_faces`), and both
+// parts read them: no ray is followed twice, nor where nothing is blended. A
 // multisampled pixel whose neighbours see what it does is lit as it is kept,
-// and one where they do not follows a ray through each of its samples.
+// and one where they do not follows a ray through each of its samples. Only the
+// offline reference keeps none and follows its own (REFERENCE).
 //
 // The faces that reflect the scene draw after the others, over a copy of what
 // is drawn by then (SCREEN_REFLECTION, `rusty::scene_reflection`), as a mesh
@@ -30,7 +30,7 @@
 #import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_behind, near_plane}
 #import rusty::volume::{NEVER, volume_grid, volume_direction, volume_sight, volume_next, near_crossing, volume_beside, volume_normal, volume_corner_light, PixelRays, VolumeGrid, VolumeHit}
 #import rusty::volume_view::{VolumeFragment, volume_vertex, depth_of, previous_of, cells_origin, follow_ray, first_face}
-#ifdef VOLUME_FACES
+#ifndef REFERENCE
 #import rusty::volume::{box_across, rays_across, sample_place, kept_face, kept_hit, is_one_surface}
 #import rusty::volume_view::{hit_drawer, seen_faces, sample_face, samples_seeing, seen_place, pixel_samples, blended_rays, blended_place, DRAWER_OWN, DRAWER_REFLECTS}
 #endif
@@ -181,7 +181,7 @@ struct VolumeOut {
     @location(4) normal_roughness: vec4<f32>,
 #endif
     @builtin(frag_depth) depth: f32,
-#ifdef VOLUME_FACES
+#ifndef REFERENCE
     @builtin(sample_mask) covers: u32,
 #endif
 };
@@ -201,34 +201,7 @@ fn guided(drawn: VolumeOut, shown: Shown) -> VolumeOut {
 }
 #endif
 
-// What a fragment of the box shows.
-struct Drawn {
-    // Its ray met a cell before the far plane.
-    found: bool,
-    depth: f32,
-    // Where, in cells.
-    place: vec4<f32>,
-    shown: Shown,
-};
-
-fn drawn_surface(in: VolumeFragment) -> Drawn {
-    follow_ray(in, 0u, 1u);
-    let rays = PixelRays(in.point, in.point + dpdx(in.point), in.point + dpdy(in.point), in.eye);
-    let grid = volume_grid(parts[in.part].palette);
-    let hit = first_face(in, grid, rays, -NEVER);
-    var out: Drawn;
-    out.place = vec4<f32>(hit.point, 1.0);
-    out.depth = depth_of(in, out.place);
-    if !hit.found || out.depth < DEPTH_FAR {
-        return out;
-    }
-    out.found = true;
-    out.depth = min(out.depth, DEPTH_NEAR);
-    out.shown = shown_surface(in, grid, hit, rays.right, rays.below);
-    return out;
-}
-
-#ifdef VOLUME_FACES
+#ifndef REFERENCE
 struct FaceOut {
     @location(0) face: vec2<u32>,
     @builtin(frag_depth) depth: f32,
@@ -343,39 +316,19 @@ fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
 #ifdef EARLY_DEPTH
 @early_depth_test(less_equal)
 #endif
-fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
-    let drawn = drawn_surface(in);
-    var out: VolumeOut;
-    out.depth = drawn.depth;
-    if !drawn.found {
-        discard;
-        return out;
-    }
-    out.color = vec4<f32>(shaded(drawn.shown), 1.0);
-#ifdef MOTION
-    out.motion = surface_motion_output(in.clip, previous_of(in, drawn.place));
-#endif
-#ifdef GUIDES
-    out = guided(out, drawn.shown);
-#endif
-    return out;
-}
-#endif
-
-#ifdef REFERENCE
-@fragment
-#ifdef EARLY_DEPTH
-@early_depth_test(less_equal)
-#endif
 fn fs_reference(in: VolumeFragment) -> ReferenceOut {
-    let drawn = drawn_surface(in);
-    if !drawn.found {
+    follow_ray(in, 0u, 1u);
+    let rays = PixelRays(in.point, in.point + dpdx(in.point), in.point + dpdy(in.point), in.eye);
+    let grid = volume_grid(parts[in.part].palette);
+    let hit = first_face(in, grid, rays, -NEVER);
+    let depth = depth_of(in, vec4<f32>(hit.point, 1.0));
+    if !hit.found || depth < DEPTH_FAR {
         discard;
         var out: ReferenceOut;
-        out.depth = drawn.depth;
+        out.depth = depth;
         return out;
     }
-    return reference_surface(drawn.shown, drawn.depth);
+    return reference_surface(shown_surface(in, grid, hit, rays.right, rays.below), min(depth, DEPTH_NEAR));
 }
 #endif
 #else
@@ -391,7 +344,7 @@ struct BlendedOut {
 #endif
 };
 
-#ifdef VOLUME_FACES
+#ifndef REFERENCE
 // The share of the light behind them that the faces drawn so far may leave
 // before what is behind them no longer shows.
 const NOTHING_THROUGH: f32 = 0.002;
@@ -479,9 +432,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #endif
     return out;
 }
-#endif
-
-#ifdef REFERENCE
+#else
 // One of the blended faces a sample, each by its share of what the eye sees
 // of them, as `world.wgsl` `fs_reference_blended` chooses.
 @fragment

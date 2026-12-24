@@ -36,10 +36,6 @@ pub(crate) struct ColorTarget {
     /// `water.rs`): the view's screen reflections or its traced ones are on
     /// and the device binds the copy.
     pub screen_reflections: bool,
-    /// A single-sample view draws the depth of what occludes first, which
-    /// starts from the faces kept of its voxel volumes: their world pipelines
-    /// read those (`volume_faces.rs`). With several samples they always do.
-    pub occluders: bool,
     /// World pipelines write the surfaces of the offline reference
     /// (`REFERENCE`, `ray_reference.rs`) in place of a colour, blended ones
     /// too.
@@ -63,7 +59,6 @@ impl ColorTarget {
             ray_direct: false,
             ray_reflections: false,
             screen_reflections: false,
-            occluders: false,
             reference: false,
             submerged: false,
         }

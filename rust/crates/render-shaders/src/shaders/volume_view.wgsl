@@ -23,7 +23,7 @@
 #import rusty::volume_material::{foliage_ray, is_leaf}
 #endif
 #endif
-#ifdef VOLUME_FACES
+#ifndef REFERENCE
 #import rusty::volume::{point_across, rays_across, sample_place, kept_face, kept_hit, kept_time, kept_plane, kept_part, is_kept_of, is_one_surface, is_met_beside, time_hair, Across, CELLS_BEFORE, NO_PART}
 #ifdef BLENDED_CELLS
 #import rusty::volume::{DEPTH_HAIR, DEPTH_HAIR_SHARE, kept_through, kept_clear}
@@ -123,7 +123,7 @@ fn first_face(in: VolumeFragment, grid: VolumeGrid, rays: PixelRays, start: f32)
 #endif
 }
 
-#ifdef VOLUME_FACES
+#ifndef REFERENCE
 fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
     return textureLoad(volume_faces, pixel, 0).xy;
 }

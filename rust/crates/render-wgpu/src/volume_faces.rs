@@ -1,14 +1,13 @@
 //! The faces a view sees of its voxel volumes, kept before they are lit
 //! (`rusty::volume` `kept_face`).
 //!
-//! A volume's fragment walks its cells to what its pixel's ray meets, one ray
-//! a pixel, so on a multisampled target the edges between cells would stay
-//! stepped; and a volume that can be seen through is drawn twice, its opaque
-//! faces and its blended ones. A view therefore draws such volumes, and any
-//! whose depth it needs before its picture (`pipelines::reads_faces`), first
-//! into a single-sample target of its own size, which keeps the opaque face
-//! each pixel's ray meets, or none, and whether it went through a blended one
-//! before.
+//! A volume's fragment walks its cells to what its pixel's ray meets. A view
+//! draws its volumes first into a single-sample target of its own size, which
+//! keeps the opaque face each pixel's ray meets, or none, and whether it went
+//! through a blended one before. That costs about what walking them where they
+//! are lit does, since a shader that does both holds more registers, and saves
+//! every other pass its walk. Only the offline reference keeps none
+//! (`pipelines::reads_faces`), whose samples are rays of their own.
 //!
 //! What else needs those faces takes them from here rather than walking again.
 //! A view that tests what is hidden (`occlusion.rs`) keeps the faces of the
@@ -72,7 +71,7 @@ struct Target {
     depth: wgpu::TextureView,
 }
 
-/// Group 2 of the world pipelines that read kept faces (VOLUME_FACES): what
+/// Group 2 of the world pipelines of a volume, which read kept faces: what
 /// they read of the view besides, then the faces, then with `cells` what finds
 /// a volume's cell.
 pub(crate) struct FacesLayouts {

@@ -1267,7 +1267,6 @@ impl Renderer {
             ray_shadows: self.ray_shadows_drawn() && self.world_sun_casts(),
             ray_direct: self.ray_direct_drawn(),
             ray_gi: lit && samples == 1 && (reconstruct || self.ray_gi_without_denoiser),
-            occluders: samples == 1 && self.occludes_parts(),
             ..picture
         };
         let viewmodel = if reconstruct { plain(1) } else { picture };

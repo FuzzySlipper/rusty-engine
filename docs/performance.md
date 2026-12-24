@@ -118,14 +118,11 @@ compute limits are beside the passes. The passes are:
 - the occluder depth pass, `occlusion-depth`
   ([occlusion culling](#occlusion-culling));
 - `volume-faces`, which finds the face each pixel sees of the
-  [voxel volumes](voxel-bodies.md#on-the-screen) for the world pass to light:
-  of every volume under MSAA, with occlusion culling and with traced shadows or
-  direct light, and otherwise of those with cells that reflect the view or can
-  be seen through. The occluder depth, and the depth that rays and ambient
-  occlusion start from, begin at these faces. With occlusion culling on it runs
-  before `occlusion-depth`, for the volumes that occlude, and
-  `volume-faces-rest` runs after the cull, for those that come into view in that
-  frame;
+  [voxel volumes](voxel-bodies.md#on-the-screen) for the world pass to light.
+  The occluder depth, and the depth that rays and ambient occlusion start from,
+  begin at these faces. With occlusion culling on it runs before
+  `occlusion-depth`, for the volumes that occlude, and `volume-faces-rest` runs
+  after the cull, for those that come into view in that frame;
 - the frame's shadow-layer passes together (`shadows`, and `backdrop-shadows`
   for [the backdrop](skies.md#the-backdrop)'s cascades);
 - the rays that stand in for them, each with the depth pass they start from:
