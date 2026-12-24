@@ -53,7 +53,8 @@ const UNTIMED_VIEWS: u32 = 2;
 /// the most work whatever was timed: their passes are recorded on the CPU, and
 /// a frame of a heavy mesh's could outlast the driver's patience.
 const MOST_VIEWS: u32 = 32;
-/// Samples a texel side a view is drawn at, each of [`SAMPLES`].
+/// Samples a texel side a view is drawn at, each of [`SAMPLES`]; it reads the
+/// mesh's maps as much finer (`FINER` in impostor_bake.wgsl).
 const SUPERSAMPLED: u32 = 4;
 /// The widest a view is drawn; wider ones have fewer samples a texel.
 const WIDEST_VIEW: u32 = 1024;

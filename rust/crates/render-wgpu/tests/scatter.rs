@@ -1241,6 +1241,79 @@ fn an_impostor_level_draws_the_posts_baked_views_as_cards() {
     );
 }
 
+/// The needles of a conifer are thinner than a pixel of their card's views,
+/// and share a map with its bark.
+#[test]
+fn a_card_of_needles_takes_no_colour_from_what_is_beside_them_in_their_map() {
+    const NEEDLES: usize = 1800;
+    const ACROSS: usize = 300;
+    const WIDE: f32 = 0.0002;
+    let (mut positions, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for needle in 0..NEEDLES {
+        // A tenth of a view's pixel wide, a layer's between those before it.
+        let layer = needle / ACROSS;
+        let x = (needle % ACROSS) as f32 * 0.001 + layer as f32 * 0.00017 - 0.15;
+        let z = layer as f32 * 0.01;
+        let first = positions.len() as u32 / 3;
+        for (right, up) in [(0.0, 0.0), (WIDE, 0.0), (WIDE, 1.0), (0.0, 1.0)] {
+            positions.extend([x + right, up, z]);
+            uvs.extend([if right > 0.0 { 0.55 } else { 0.45 }, 0.5]);
+        }
+        indices.extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+    }
+    let corners = positions.len() / 3;
+    let groups = [(0, indices.len() as u32)];
+    let normals = [0.0, 0.0, 1.0].repeat(corners);
+    let needles = payload(positions, normals, uvs, indices, &groups);
+    // A green needle down the middle of a red map.
+    let map: Vec<u8> = (0..16 * 16)
+        .flat_map(|texel| match texel % 16 {
+            6..10 => [20, 200, 20, 255],
+            _ => [220, 10, 10, 255],
+        })
+        .collect();
+
+    let mut harness = harness(false);
+    let id = "texture/needles";
+    let (texture, _) = (harness.resources).define_texture(id, 16, 16, &map, TextureFilter::Linear);
+    let mut ops = vec![texture];
+    ops.extend(stage(false));
+    ops.extend([
+        RenderDiff::DefineMaterial {
+            material: material("material/needles", [1.0; 4], Some(id)),
+        },
+        static_mesh("mesh/needles", needles, "material/needles"),
+    ]);
+    let mut created = patch(20, 5, whole(), ScatterFade::default(), false);
+    if let RenderDiff::CreateScatterPatch { patch, .. } = &mut created {
+        patch.asset = "mesh/needles".to_owned();
+        patch.lods = vec![ScatterLod {
+            asset: "mesh/needles".to_owned(),
+            material_overrides: Vec::new(),
+            start: 2.0,
+            size: 0.0,
+            impostor: Some(ScatterImpostor::default()),
+        }];
+    }
+    ops.push(created);
+    harness.apply(ops);
+    let (_, frame) = render(&mut harness);
+    if !harness.renderer.gpu_readout().scatter_selection.enabled {
+        return;
+    }
+    let sum = |channel: usize| -> u32 {
+        (frame.as_chunks::<4>().0.iter())
+            .filter(|pixel| pixel[0].abs_diff(pixel[1]) > 20)
+            .map(|pixel| u32::from(pixel[channel]))
+            .sum()
+    };
+    let (red, green) = (sum(0), sum(1));
+    assert!(
+        green > 10_000 && red < green,
+        "red {red} against green {green}"
+    );
+}
+
 /// A bow holds a part stiff at its foot and bends it toward its top, by its
 /// mesh's own height at any size, and its card shows the same curve.
 #[test]

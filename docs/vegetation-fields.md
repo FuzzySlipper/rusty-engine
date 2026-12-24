@@ -320,6 +320,11 @@ thinning; setting the layer again keeps them.
     is behind the leaves does not tint a tree with distance. Close up a
     leaf's edge still blends with it: run the leaves' colour on past their
     edges, as `fixtures/csharp-forest/convert-trees.py` (`bled`) does.
+    Needles modelled one by one and thinner than a pixel take the colour of
+    whatever lies beside them in the map, so a conifer drawn small as its own
+    mesh turns browner and thinner if that is its bark: give needles a map of
+    their own, or leave a wide green border around them. Its cards keep the
+    needles' colour either way.
   - *What is baked.* Colour and coverage, normals (normal maps included),
     how much light its leaves let through, roughness, occlusion and depth, so
     a card is lit as its mesh is, from behind too, and leans or bows in the

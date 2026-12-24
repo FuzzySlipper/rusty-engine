@@ -352,11 +352,25 @@ fn sky_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 // Specular reflectance of a uniform environment: Karis' analytic fit of the
 // split-sum environment BRDF (no lookup texture).
-fn environment_brdf(f0: vec3<f32>, roughness: f32, n_dot_v: f32) -> vec3<f32> {
+fn environment_brdf_at(f0: vec3<f32>, roughness: f32, n_dot_v: f32) -> vec3<f32> {
     let r = roughness * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
     let a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
     let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
     return f0 * ab.x + ab.y;
+}
+
+fn environment_brdf(f0: vec3<f32>, roughness: f32, n_dot_v: f32) -> vec3<f32> {
+#ifdef IMPOSTOR
+    // The mean over the normals a card's fragment stands for, each of the
+    // roughness it has itself: a needle seen at a slant mirrors the sky far
+    // more than a surface as rough as all of them that faces the eye.
+    let mean = normal_accord * n_dot_v;
+    let off = sqrt(normal_spread(n_dot_v));
+    return 0.5 * (environment_brdf_at(f0, own_roughness, clamp(mean - off, 0.0, 1.0))
+        + environment_brdf_at(f0, own_roughness, clamp(mean + off, 0.0, 1.0)));
+#else
+    return environment_brdf_at(f0, roughness, n_dot_v);
+#endif
 }
 
 // The cluster of a world position in this pass's grid: its screen tile and
@@ -542,6 +556,16 @@ var<private> transmitted: vec3<f32>;
 // `rusty::card`): the length of their mean, 1 where they are one.
 #ifdef IMPOSTOR
 var<private> normal_accord: f32;
+// The roughness of each of them, as its mesh draws it (`filtered_roughness`).
+var<private> own_roughness: f32;
+
+// The variance of how far they face a direction that their mean's faces by
+// `along`.
+fn normal_spread(along: f32) -> f32 {
+    let edge = 2.0 * normal_accord - 1.0;
+    let square = (1.0 + edge + edge * edge) / 3.0;
+    return max(mix(0.5 - 0.5 * square, square - normal_accord * normal_accord, along * along), 0.0);
+}
 
 // The roughness of a surface of `roughness` whose normals agree by
 // `normal_accord`: its lobe widened by their variance, that of the von
@@ -550,6 +574,8 @@ fn spread_roughness(roughness: f32) -> f32 {
     let agreed = clamp(normal_accord, 0.0, 0.9999);
     let variance = (1.0 - agreed * agreed) / max(agreed * (3.0 - agreed * agreed), 1e-3);
     let alpha = roughness * roughness;
+    let filtered = select(0.0, min(2.0 * variance, SPECULAR_AA_THRESHOLD), frame.modes.w != 0u);
+    own_roughness = sqrt(sqrt(min(alpha * alpha + filtered, 1.0)));
     return sqrt(sqrt(min(alpha * alpha + 2.0 * variance, 1.0)));
 }
 #endif
@@ -602,12 +628,9 @@ fn light_facing(normal: vec3<f32>, direction: vec3<f32>) -> f32 {
     // The mean over normals spread evenly over the cap about `normal` whose
     // mean is as long as theirs: from how far they spread along the light,
     // within a few hundredths of the mean of each one's share.
-    let edge = 2.0 * normal_accord - 1.0;
-    let square = (1.0 + edge + edge * edge) / 3.0;
     let along = dot(normal, direction);
     let mean = normal_accord * along;
-    let spread = max(mix(0.5 - 0.5 * square, square - normal_accord * normal_accord, along * along), 0.0);
-    return clamp(0.5 * (mean + sqrt(mean * mean + 0.75 * spread)), 0.0, 1.0);
+    return clamp(0.5 * (mean + sqrt(mean * mean + 0.75 * normal_spread(along))), 0.0, 1.0);
 #else
     return clamp(dot(normal, direction), 0.0, 1.0);
 #endif

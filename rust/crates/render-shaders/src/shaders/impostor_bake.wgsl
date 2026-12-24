@@ -28,9 +28,13 @@ struct Bake {
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) color: vec4<f32>,
+    @location(1) @interpolate(perspective, centroid) normal: vec3<f32>,
+    @location(2) @interpolate(perspective, centroid) color: vec4<f32>,
     @location(3) position: vec3<f32>,
+    // `uv` where the triangle covers the pixel. Its middle, where `uv` is
+    // taken, lies outside a needle thinner than the pixel, on whatever is
+    // beside the needle in its map.
+    @location(4) @interpolate(perspective, centroid) inside: vec2<f32>,
 };
 
 @vertex
@@ -43,6 +47,7 @@ fn vs_bake(
     var out: VsOut;
     out.clip = bake.view_proj * vec4<f32>(position, 1.0);
     out.uv = uv;
+    out.inside = uv;
     out.normal = normal;
     out.color = color;
     out.position = position;
@@ -59,6 +64,11 @@ struct BakeOut {
 // The samples of the pass (render-wgpu `impostor::SAMPLES`).
 const SAMPLES: u32 = 4u;
 
+// How much finer than its pixels a view reads a map: by the pixels averaged
+// into a texel's side (render-wgpu `impostor::SUPERSAMPLED`). A level whose
+// texel is as wide as a pixel mixes a needle with what is beside it.
+const FINER: f32 = 0.25;
+
 // The samples a leaf covering `share` of a pixel takes: which, and how the
 // remainder rounds, drawn from the pixel and the triangle's depth.
 fn samples_of(share: f32, at: vec3<f32>) -> u32 {
@@ -72,7 +82,7 @@ fn samples_of(share: f32, at: vec3<f32>) -> u32 {
     return ((low << turn) | (low >> (SAMPLES - turn))) & ((1u << SAMPLES) - 1u);
 }
 
-// Where a map's texels are, and the one there, as the world pass reads them.
+// Where a map's texels are, as the world pass reads them.
 fn map_uv(to_u: vec4<f32>, to_v: vec4<f32>, uv: vec2<f32>) -> vec2<f32> {
     if bake.maps.w > 0.5 {
         return transform_uv(to_u, to_v, voxel_uv(uv, material.tile, material.sample_rect));
@@ -80,22 +90,25 @@ fn map_uv(to_u: vec4<f32>, to_v: vec4<f32>, uv: vec2<f32>) -> vec2<f32> {
     return transform_uv(to_u, to_v, uv);
 }
 
-fn map_texel(map: texture_2d<f32>, map_sampler: sampler, at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+// The texel of a map where the triangle covers the pixel. `at`: where it is
+// in the pixel's middle, from which its level is taken.
+fn map_texel(map: texture_2d<f32>, map_sampler: sampler, to_u: vec4<f32>, to_v: vec4<f32>, at: vec2<f32>, in: VsOut) -> vec4<f32> {
+    let inside = map_uv(to_u, to_v, in.inside);
     if bake.maps.w > 0.5 {
         let size = vec2<f32>(textureDimensions(map));
-        return textureSampleLevel(map, map_sampler, at, voxel_lod(uv, material.tile, material.sample_rect, size));
+        return textureSampleLevel(map, map_sampler, inside, voxel_lod(in.uv, material.tile, material.sample_rect, size));
     }
-    return textureSample(map, map_sampler, at);
+    return textureSampleGrad(map, map_sampler, inside, FINER * dpdx(at), FINER * dpdy(at));
 }
 
 @fragment
 fn fs_bake(in: VsOut, @builtin(front_facing) front: bool) -> BakeOut {
     let uv = map_uv(material.base_uv_u, material.base_uv_v, in.uv);
-    let texel = map_texel(albedo, albedo_sampler, uv, in.uv);
+    let texel = map_texel(albedo, albedo_sampler, material.base_uv_u, material.base_uv_v, uv, in);
     let normal_uv = map_uv(material.normal_uv_u, material.normal_uv_v, in.uv);
-    let normal_texel = map_texel(normal_map, normal_sampler, normal_uv, in.uv).rgb;
+    let normal_texel = map_texel(normal_map, normal_sampler, material.normal_uv_u, material.normal_uv_v, normal_uv, in).rgb;
     let occlusion_uv = map_uv(material.occlusion_uv_u, material.occlusion_uv_v, in.uv);
-    let occlusion_texel = map_texel(occlusion_map, occlusion_sampler, occlusion_uv, in.uv).rgb;
+    let occlusion_texel = map_texel(occlusion_map, occlusion_sampler, material.occlusion_uv_u, material.occlusion_uv_v, occlusion_uv, in).rgb;
     let across = fwidth(select(uv, in.uv / material.tile.xy, bake.maps.w > 0.5))
         * vec2<f32>(textureDimensions(albedo));
     let sharpened = clamp((texel.a - bake.params.x) / max(fwidth(texel.a), 1e-5) + 0.5, 0.0, 1.0);
