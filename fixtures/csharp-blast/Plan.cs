@@ -36,7 +36,7 @@ internal static class Plan
 {
     public const float Voxel = 0.125f;
     public const uint ChunkSize = 16;
-    public const int Width = 160, Height = 56, Depth = 64;
+    public const int Width = 160, Height = 88, Depth = 64;
 
     /// <summary>Where the ground, the walls and the front end.</summary>
     public const int Floor = 8;
