@@ -211,8 +211,9 @@ pub(crate) fn decode_jpeg(bytes: &[u8]) -> Result<DecodedImage, String> {
 
 /// Every mip level of an RGBA8 image after the first, smallest last: each a
 /// 2×2 box filter of the one above (odd edges repeat their last texel), in
-/// linear light for sRGB images. Returns the level count and the pixels of
-/// all levels, base first, as one texture upload expects them.
+/// linear light for sRGB images. An sRGB image's colour counts by its alpha,
+/// so what lies behind a leaf never tints it. Returns the level count and the
+/// pixels of all levels, base first, as one texture upload expects them.
 pub(crate) fn mip_chain(width: u32, height: u32, rgba: &[u8], srgb: bool) -> (u32, Vec<u8>) {
     let tables = srgb.then(srgb_tables);
     let levels = 32 - width.max(height).max(1).leading_zeros();
@@ -235,18 +236,31 @@ pub(crate) fn mip_chain(width: u32, height: u32, rgba: &[u8], srgb: bool) -> (u3
                     &bottom[left..left + 4],
                     &bottom[right..right + 4],
                 ];
-                // Colour averages in linear light; alpha as stored.
+                // Colour averages in linear light, by its alpha where any
+                // corner has some; alpha as stored.
                 let channels = match tables {
                     Some(_) => 3,
                     None => 0,
                 };
                 if let Some((decode, encode)) = tables {
-                    for channel in 0..3 {
-                        let linear: u32 = corners
-                            .iter()
-                            .map(|corner| u32::from(decode[usize::from(corner[channel])]))
-                            .sum();
-                        texel[channel] = encode[((linear + 2) / 4) as usize];
+                    let light = |corner: &[u8], channel: usize| {
+                        u32::from(decode[usize::from(corner[channel])])
+                    };
+                    let whole: u32 = corners.iter().map(|corner| u32::from(corner[3])).sum();
+                    let even = corners.iter().all(|corner| corner[3] == corners[0][3]);
+                    for (channel, out) in texel[..3].iter_mut().enumerate() {
+                        let mean = if even {
+                            let sum: u32 =
+                                corners.iter().map(|corner| light(corner, channel)).sum();
+                            (sum + 2) / 4
+                        } else {
+                            let sum: u32 = corners
+                                .iter()
+                                .map(|corner| light(corner, channel) * u32::from(corner[3]))
+                                .sum();
+                            (sum + whole / 2) / whole
+                        };
+                        *out = encode[mean as usize];
                     }
                 }
                 for channel in channels..4 {
@@ -532,6 +546,10 @@ mod tests {
         assert!(linear[32..]
             .chunks(4)
             .all(|texel| texel == [128, 128, 128, 255]));
+        // The colour behind a cut-out has no part in it: a green texel and
+        // three clear black ones leave green, a quarter there.
+        let leaf = [[0, 200, 0, 255], [0; 4], [0; 4], [0; 4]].concat();
+        assert_eq!(mip_chain(2, 2, &leaf, true).1[16..], [0, 200, 0, 64]);
         // An odd edge repeats its last texel.
         let (levels, pixels) = mip_chain(
             3,
