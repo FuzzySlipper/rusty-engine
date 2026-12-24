@@ -225,6 +225,10 @@ struct Aboard {
 impl Aboard {
     /// With the feet at a place in the ship.
     fn new(sea: Sea, feet: [f64; 3]) -> Self {
+        Self::of(ship(), sea, feet)
+    }
+
+    fn of(parts: Vec<DynamicsPart>, sea: Sea, feet: [f64; 3]) -> Self {
         let far = MaterialVoxel {
             address: [0, -4000, 0],
             material_slot: 1,
@@ -239,7 +243,7 @@ impl Aboard {
         )
         .unwrap();
         let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
-        let shape = DynamicsShape::Compound(Arc::new(DynamicsCompound::new(ship())));
+        let shape = DynamicsShape::Compound(Arc::new(DynamicsCompound::new(parts)));
         solver.insert_body(body(SHIP, shape, 200_000.0)).unwrap();
         let mut config = CharacterControllerConfig::responsive_fps();
         config.shape.radius = 0.25;
@@ -265,19 +269,29 @@ impl Aboard {
         aboard
     }
 
+    /// The bodies move, then the character does.
     fn tick(&mut self, does: Does) -> CharacterControllerReceipt {
+        self.moves();
+        self.step(self.command(does))
+    }
+
+    fn moves(&mut self) {
         self.time += TICK;
         let pose = self.sea.pose(self.time);
         self.solver.set_body_kinematic(SHIP, Some(pose)).unwrap();
         self.solver.step(TICK, 1, &[]).unwrap();
-        let [x, _, z] = turned(pose.1, [does.walks[0], 0.0, does.walks[1]]);
-        self.step(CharacterControllerCommand {
+    }
+
+    fn command(&self, does: Does) -> CharacterControllerCommand {
+        let (_, ship) = self.sea.pose(self.time);
+        let [x, _, z] = turned(ship, [does.walks[0], 0.0, does.walks[1]]);
+        CharacterControllerCommand {
             planar_intent: Vec2::new(0.0, x.hypot(z) as f32),
             heading_yaw_radians: (std::f64::consts::PI - x.atan2(z)) as f32,
             jump_pressed: does.jumps,
             movement: does.climbs,
             ..CharacterControllerCommand::idle(TICK as f32, self.sequence + 1)
-        })
+        }
     }
 
     fn step(&mut self, command: CharacterControllerCommand) -> CharacterControllerReceipt {
@@ -343,19 +357,9 @@ impl Aboard {
     /// From one end of a rail of the ship to the other.
     fn climbs(&mut self, from: [f64; 3], to: [f64; 3]) {
         let start = self.time;
-        let end = |[x, y, z]: [f64; 3]| Vec3::new(x as f32, y as f32, z as f32);
         loop {
             let receipt = self.tick(Does {
-                climbs: CharacterMovementRequest {
-                    mode: CharacterMovementMode::Climbing,
-                    minimum: end(from),
-                    maximum: end(to),
-                    rail_body: Some(SHIP),
-                    vertical_intent: 1.0,
-                    speed: 1.0,
-                    climb_reach: 0.9,
-                    ..CharacterMovementRequest::default()
-                },
+                climbs: climb(SHIP, from, to),
                 ..Does::default()
             });
             let (at, fact) = (self.feet(), receipt.movement);
@@ -365,6 +369,21 @@ impl Aboard {
                 return;
             }
         }
+    }
+}
+
+/// Up a rail that is part of a body.
+fn climb(body: DynamicsBodyId, from: [f64; 3], to: [f64; 3]) -> CharacterMovementRequest {
+    let end = |[x, y, z]: [f64; 3]| Vec3::new(x as f32, y as f32, z as f32);
+    CharacterMovementRequest {
+        mode: CharacterMovementMode::Climbing,
+        minimum: end(from),
+        maximum: end(to),
+        rail_body: Some(body),
+        vertical_intent: 1.0,
+        speed: 1.0,
+        climb_reach: 0.9,
+        ..CharacterMovementRequest::default()
     }
 }
 
@@ -483,16 +502,7 @@ fn a_ship_feels_the_weight_of_who_climbs_her_ladder() {
     let mut on = Aboard::new(STORM, [0.0, FLOOR, 4.8]);
     for _ in 0..60 {
         let receipt = on.tick(Does {
-            climbs: CharacterMovementRequest {
-                mode: CharacterMovementMode::Climbing,
-                minimum: Vec3::new(0.0, FLOOR as f32 + 0.92, 4.8),
-                maximum: Vec3::new(0.0, DECK as f32 + 1.0, 4.8),
-                rail_body: Some(SHIP),
-                vertical_intent: 1.0,
-                speed: 1.0,
-                climb_reach: 0.9,
-                ..CharacterMovementRequest::default()
-            },
+            climbs: climb(SHIP, [0.0, FLOOR + 0.92, 4.8], [0.0, DECK + 1.0, 4.8]),
             ..Does::default()
         });
         let [touch] = receipt.touches.as_slice() else {
@@ -509,15 +519,7 @@ fn a_ship_feels_the_weight_of_who_climbs_her_ladder() {
 fn a_rail_of_a_body_that_is_gone_lets_go() {
     let mut on = Aboard::new(CALM, [0.0, FLOOR, 4.8]);
     let receipt = on.tick(Does {
-        climbs: CharacterMovementRequest {
-            mode: CharacterMovementMode::Climbing,
-            maximum: Vec3::new(0.0, 3.0, 0.0),
-            rail_body: Some(DynamicsBodyId(99)),
-            vertical_intent: 1.0,
-            speed: 1.0,
-            climb_reach: 100.0,
-            ..CharacterMovementRequest::default()
-        },
+        climbs: climb(DynamicsBodyId(99), [0.0, -1.0, 4.8], [0.0, 2.0, 4.8]),
         ..Does::default()
     });
     assert!(!receipt.movement.climb_attached);
@@ -560,4 +562,174 @@ fn who_walks_against_her_rail_strikes_no_blow_and_who_walks_into_a_crate_strikes
         .map(|touch| touch.approach_speed)
         .fold(0.0, f32::max);
     assert!((2.0..4.0).contains(&hardest), "met at {hardest:.1} m/s");
+}
+
+/// A raft of 260 kg afloat beside the ship: a spring under each of its corners
+/// lifts it as the water would.
+const RAFT: DynamicsBodyId = DynamicsBodyId(3);
+const RAFT_AT: [f64; 3] = [30.0, 0.0, 0.0];
+
+/// The bodies move, the character does, and the raft feels it. Returns how far
+/// the raft's deck falls toward +x, as a sine.
+fn raft_tick(on: &mut Aboard, does: Does) -> (CharacterControllerReceipt, f64) {
+    const CORNER: f64 = 0.9;
+    const LIFT: f64 = 8_100.0;
+    const DRAG: f64 = 1_200.0;
+    let receipt = on.tick(does);
+    let corners = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(x, z)| {
+        let corner = [x * CORNER, 0.0, z * CORNER];
+        on.solver.observe_anchor(RAFT, corner).unwrap()
+    });
+    for at in corners {
+        let force = -LIFT * at.point[1] - DRAG * at.point_velocity[1];
+        let lift = [0.0, force.max(0.0) * TICK, 0.0];
+        on.solver
+            .apply_impulse_at_point(RAFT, at.point, lift)
+            .unwrap();
+    }
+    for touch in receipt.touches.iter().filter(|touch| touch.body == RAFT) {
+        let given = [touch.impulse.x, touch.impulse.y, touch.impulse.z].map(f64::from);
+        on.solver
+            .apply_impulse_at_point(RAFT, touch.anchor.point, given)
+            .unwrap();
+    }
+    let raft = on.solver.body(RAFT).unwrap().rotation;
+    (receipt, -turned(raft, [1.0, 0.0, 0.0])[1])
+}
+
+#[test]
+fn a_raft_dips_under_who_climbs_onto_it_and_wherever_they_go_on_it() {
+    let mut on = Aboard::new(CALM, [2.6, DECK, 0.0]);
+    on.config.vertical.gravity = 9.81;
+    let boards = DynamicsShape::Cuboid {
+        half_extents: [0.9, 0.1, 0.9],
+    };
+    on.solver
+        .insert_body(DynamicsBodyInput {
+            translation: RAFT_AT,
+            ..body(RAFT, boards, 260.0)
+        })
+        .unwrap();
+    // In the water beside it, no longer swimming.
+    on.position = Vec3::new(31.3, -0.4, 0.0);
+    on.motion = CharacterMotion::at_rest(-0.4);
+    let (low, high, over) = ([1.3, -0.4, 0.0], [1.3, 1.1, 0.0], [0.6, 1.1, 0.0]);
+    let mut dips = 0.0_f64;
+    for (from, to) in [(low, high), (high, over)] {
+        let mut there = false;
+        for _ in 0..300 {
+            let (receipt, dip) = raft_tick(
+                &mut on,
+                Does {
+                    climbs: climb(RAFT, from, to),
+                    ..Does::default()
+                },
+            );
+            assert!(receipt.movement.climb_attached);
+            dips = dips.max(dip);
+            there = receipt.movement.climb_at_top;
+            if there {
+                break;
+            }
+        }
+        assert!(there, "it is at {:?}", on.position);
+    }
+    assert!(dips > 0.02, "it dipped by {dips:.3}");
+    let mut stands = |x: f32| {
+        let mut dip = 0.0;
+        for _ in 0..240 {
+            let left = f64::from(30.0 + x - on.position.x);
+            let walks = [left.clamp(-0.5, 0.5), 0.0];
+            (_, dip) = raft_tick(
+                &mut on,
+                Does {
+                    walks,
+                    ..Does::default()
+                },
+            );
+        }
+        assert!(on.motion.grounded, "it is at {:?}", on.position);
+        dip
+    };
+    let (near, far) = (stands(0.6), stands(-0.6));
+    assert!(
+        near > 0.012 && far < -0.012,
+        "it leans by {near:.3} and {far:.3}"
+    );
+}
+
+/// What a step costs among the shapes of a ship: run it in release with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore = "timing measurement"]
+fn measure_a_step_aboard() {
+    // Crates lashed along the hold and the foredeck, to a hundred shapes.
+    let laden = || {
+        let mut parts = ship();
+        for crates in 0..100 - parts.len() {
+            let (row, side) = ((crates / 2) as f64, (crates % 2) as f64 * 2.0 - 1.0);
+            let hold = [side * 1.9, FLOOR + 0.3, -6.5 + row];
+            let deck = [side * 1.2, DECK + 0.3, 7.5 + (row - 10.0) * 0.9];
+            parts.push(slab(if row < 10.0 { hold } else { deck }, [0.3; 3]));
+        }
+        parts
+    };
+    let parts = laden().len();
+    let costs = |name: &str, on: &mut Aboard, does: &dyn Fn(&Aboard) -> Does| {
+        let mut taken = Vec::new();
+        let (mut casts, mut tests) = (0, 0);
+        for _ in 0..3_000 {
+            let does = does(on);
+            on.moves();
+            let command = on.command(does);
+            let started = std::time::Instant::now();
+            let receipt = on.step(command);
+            taken.push(started.elapsed().as_secs_f64() * 1.0e6);
+            casts += u32::from(receipt.cast_count);
+            tests += receipt
+                .collision_query_stats
+                .active_obstacle_narrow_phase_queries;
+        }
+        taken.sort_by(f64::total_cmp);
+        println!(
+            "{parts} shapes, {name}: median {:.1} us, p99 {:.1}, most {:.1}; {:.1} casts, {:.1} shapes tested",
+            taken[1_500],
+            taken[2_970],
+            taken[2_999],
+            f64::from(casts) / 3_000.0,
+            tests as f64 / 3_000.0,
+        );
+    };
+    let mut on = Aboard::of(laden(), STORM, [2.6, DECK, 0.0]);
+    costs("stands on deck", &mut on, &|_| Does::default());
+    let pace = |on: &Aboard, across: f64, from: f64, to: f64| {
+        let [x, _, z] = on.feet();
+        let way = if ((on.time / 6.0) as u32).is_multiple_of(2) {
+            to
+        } else {
+            from
+        };
+        Does {
+            walks: [(across - x).clamp(-0.5, 0.5), (way - z).clamp(-0.6, 0.6)],
+            ..Does::default()
+        }
+    };
+    costs("walks the side deck", &mut on, &|on| {
+        pace(on, 2.6, -6.0, 6.0)
+    });
+    let mut on = Aboard::of(laden(), STORM, [-1.0, FLOOR, 0.0]);
+    costs("walks the hold", &mut on, &|on| pace(on, -1.0, -5.0, 4.0));
+    costs("walks against the ribs", &mut on, &|on| {
+        pace(on, -3.0, -5.0, 4.0)
+    });
+    let mut on = Aboard::of(laden(), STORM, [0.0, FLOOR, 4.8]);
+    costs("climbs the ladder", &mut on, &|on| {
+        let up = ((on.time / 4.0) as u32).is_multiple_of(2);
+        let ends = ([0.0, FLOOR + 0.92, 4.8], [0.0, DECK + 1.0, 4.8]);
+        let (from, to) = if up { ends } else { (ends.1, ends.0) };
+        Does {
+            climbs: climb(SHIP, from, to),
+            ..Does::default()
+        }
+    });
 }
