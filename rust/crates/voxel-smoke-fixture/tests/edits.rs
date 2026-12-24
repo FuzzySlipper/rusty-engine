@@ -358,7 +358,17 @@ fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
         assert_eq!(low, span.0.map(|along| along / 2));
         assert_eq!(high, span.1.map(|along| (along - 1) / 2));
     }
-    // A burning building: nearly all of it, what hardly shows left out.
+    // In a niche with its open side on the place's, it thins to nothing there
+    // and nowhere else.
+    let niche = sealed(Span([24, 9, 9], [32, 15, 15]));
+    let open = niche.readings.drawn(&niche.pockets, 1).expect("smoke");
+    let row: Vec<_> = (24..32)
+        .map(|x| open.values[x + 32 * (12 + 32 * 12)][3])
+        .collect();
+    assert!(row.windows(2).all(|pair| pair[0] > pair[1]), "{row:?}");
+    assert!((row[7] / row[0] - 1.0 / 15.0).abs() < 1e-3, "{row:?}");
+    // A burning building: nearly all of it, less what hardly shows and what
+    // thins out where it is open.
     let mut coarse = Coarse::new(Scene::still(Variant::default()), 8);
     assert!(coarse.readings.drawn(&coarse.pockets, 2).is_none());
     coarse.act(FIRE);
@@ -368,7 +378,7 @@ fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
     let (grams, ..) = drawn(&coarse, 2);
     let held = coarse.readings.smoke;
     assert!(
-        held > 1.0 && (grams / held - 1.0).abs() < 2e-3,
+        held > 1.0 && (0.99..1.0).contains(&(grams / held)),
         "{grams} of {held}"
     );
 }

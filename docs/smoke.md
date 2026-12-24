@@ -78,7 +78,9 @@ picture and not the smoke. The billows go with the draught.
 The picture holds the smoke measured, spread evenly from cell to cell and not
 through solid. Its cells are the finest that fit one region, so in a large
 place a wall thinner than a cell shows a little smoke on its far side. Smoke
-that leaves the place is gone from the picture.
+that leaves the place is gone from the picture, which thins to nothing over the
+last metre before an open side. A place whose box reaches a few metres past a
+window shows the smoke come out of it.
 
 A product with smoke of its own fills a region itself with
 `CameraView.SetFogField`.

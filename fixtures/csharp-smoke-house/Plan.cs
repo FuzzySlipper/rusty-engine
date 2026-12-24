@@ -31,7 +31,9 @@ internal static class Plan
     public const float Voxel = 0.125f;
     public const uint ChunkSize = 16;
     public const uint Stone = 1, Metal = 2, Board = 3, Wood = 4, Glass = 5;
-    public const int Width = 92, Height = 26, Depth = 50;
+    /// <summary>Whole cells of the place along x, so that it ends where the open end of the house does.</summary>
+    public const int Width = 96;
+    public const int Height = 26, Depth = 50;
 
     private const int Floor = 2, Ceiling = 24, PartitionAt = 34, MetalUntil = 18, DoorFrom = 22, DoorTo = 30, DoorTop = 18;
 

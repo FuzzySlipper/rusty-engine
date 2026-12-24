@@ -21,7 +21,8 @@ pub struct Drawn {
     pub cells: [usize; 3],
     /// Each cell's draught, metres a second, and smoke, grams in a cubic
     /// metre of the whole cell; x fastest, then y, then z. All of them
-    /// together hold the smoke the place does.
+    /// together hold the smoke the place does, but for what thins out where
+    /// the place is open to the outside.
     pub values: Vec<[f32; 4]>,
 }
 
@@ -69,6 +70,32 @@ impl Drawn {
                         }
                         work.run.clear();
                         some = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Thins the smoke to nothing over the last `reach` cells before a side of
+/// the place that is open there: the picture ends at it, and would end in a
+/// flat cut.
+fn thin(drawn: &mut Drawn, open: &[bool], reach: usize) {
+    let (cells, strides) = (drawn.cells, drawn.strides());
+    for axis in 0..3 {
+        let [near, far] = [[1, 2], [0, 2], [0, 1]][axis];
+        let count = cells[axis];
+        for v in 0..cells[far] {
+            for u in 0..cells[near] {
+                let line = u * strides[near] + v * strides[far];
+                for last in [false, true] {
+                    for step in 0..reach.min(count) {
+                        let along = if last { count - 1 - step } else { step };
+                        let at = line + along * strides[axis];
+                        if !open[at] {
+                            break;
+                        }
+                        drawn.values[at][3] *= (step as f32 + 0.5) / reach as f32;
                     }
                 }
             }
@@ -134,7 +161,8 @@ impl Readings {
         if low[0] >= high[0] {
             return None;
         }
-        let cells = Drawn::cells(dims.map(|along| along * side), per);
+        let voxels = dims.map(|along| along * side);
+        let cells = Drawn::cells(voxels, per);
         let mut drawn = Drawn {
             cells,
             values: vec![[0.0; 4]; cells.iter().product()],
@@ -142,8 +170,15 @@ impl Readings {
         let airs = self.gather(pockets, [low, high], per, &mut drawn);
         // A cell with solid in it keeps what it has: a wall may run through
         // the middle of it.
-        let whole = per.pow(3) as u32;
-        let open: Vec<_> = airs.iter().map(|airs| *airs == whole).collect();
+        let strides = drawn.strides();
+        let open: Vec<_> = (airs.iter().enumerate())
+            .map(|(at, airs)| {
+                let place = [0, 1, 2].map(|axis| at / strides[axis] % cells[axis]);
+                // The last may reach past the place.
+                let inside = [0, 1, 2].map(|axis| per.min(voxels[axis] - place[axis] * per));
+                *airs == inside.iter().product::<usize>() as u32
+            })
+            .collect();
         let span = [0, 1, 2].map(|axis| low[axis] * side / per..(high[axis] * side).div_ceil(per));
         let reach = side / 2 / per;
         if reach > 0 {
@@ -154,12 +189,14 @@ impl Readings {
                 }
             }
         }
+        thin(&mut drawn, &open, (side / per).max(1));
+        let whole = per.pow(3) as f32;
         for (value, airs) in drawn.values.iter_mut().zip(airs) {
             if airs > 0 {
                 for flow in &mut value[..3] {
                     *flow /= airs as f32;
                 }
-                value[3] /= whole as f32;
+                value[3] /= whole;
             }
         }
         Some(drawn)
