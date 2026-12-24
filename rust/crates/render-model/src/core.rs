@@ -420,6 +420,10 @@ impl MoonDescriptor {
     }
 }
 
+/// The wind's speed at a strength of 1, in metres per second, two metres over
+/// the ground.
+pub const WIND_METRES_PER_SECOND: f32 = 3.0;
+
 /// The scene's wind, which materials with the wind feature
 /// (`RenderMaterialDescriptor::wind`) and product displace stages sway in.
 /// `direction` is over the ground (world x, z; any length, normalized when

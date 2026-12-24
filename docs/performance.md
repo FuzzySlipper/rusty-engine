@@ -114,7 +114,7 @@ compute limits are beside the passes. The passes are:
   (`ao-prepass`, `ao-occlusion`, `ao-blur`) and a frame's share of building
   [the sky's light](skies.md#the-skys-light) (`sky-light`), and
   `skinning`, which poses every skinned mesh with a new pose from its joint
-  palette;
+  palette, and the [particles](csharp-lifecycle.md#particle-bursts)' `particle-steps` and `particle-lists`;
 - the occluder depth pass, `occlusion-depth`
   ([occlusion culling](#occlusion-culling));
 - `volume-faces`, which finds the face each pixel sees of the
@@ -137,7 +137,8 @@ compute limits are beside the passes. The passes are:
   the [water](materials-and-shaders.md#water)'s copy of the opaque scene
   (`water-copy`), the [splats](splat-characters.md)' passes (`splats`,
   `splats-occlusion`) and ray-traced GI's (`gi-light-tiles`,
-  `gi-world-cache`, `gi-paths`). Then its `clouds`, `backdrop`, `particles`
+  `gi-world-cache`, `gi-paths`). Then its `clouds`, `backdrop`,
+  `powder-smoke` ([powder smoke](powder-smoke.md)), `particles`
   (soft sprites and billboards) and `precipitation` passes;
 - its `bloom-exposure` passes (with sun shafts) together and its `finish`
   pass

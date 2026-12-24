@@ -1,0 +1,10 @@
+[package]
+name = "flow-powder"
+version.workspace = true
+edition.workspace = true
+
+# Black-powder smoke in the open air, as clouds that jet, spread and drift.
+[dependencies]
+
+[lints]
+workspace = true

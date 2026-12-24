@@ -186,6 +186,10 @@ pub struct ProductHostGpuStatistics {
     pub snow: Option<ProductHostSnowStatistics>,
     /// The sea drawn; none without one.
     pub ocean: Option<ProductHostOceanStatistics>,
+    /// The powder smoke of the scene (`PowderSmoke.Fire`); absent without any.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub powder_smoke: Option<ProductHostPowderSmokeStatistics>,
     /// The characters with garments marked to be solved as cloth
     /// (`CharacterBodyRequest.SolvedSlots`).
     pub garments: Vec<ProductHostGarmentStatistics>,
@@ -291,6 +295,21 @@ pub struct ProductHostGarmentStatistics {
     /// `solved`, or why they follow the skeleton: `off` (the setting, or
     /// `settings.refused` says why), `preparing`, `anotherNearer` or `far`.
     pub drawn: String,
+}
+
+/// The powder smoke of the scene (`PowderSmoke.Fire`).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductHostPowderSmokeStatistics {
+    /// Why the device draws none.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// The clouds the scene has.
+    pub clouds: u32,
+    /// What the smoke keeps on the GPU, for every view.
+    #[ts(type = "number")]
+    pub bytes: u64,
 }
 
 /// The sea as the last frame drew it (`Ocean.Show`).

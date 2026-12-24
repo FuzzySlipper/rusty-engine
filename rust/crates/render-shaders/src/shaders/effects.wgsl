@@ -893,6 +893,52 @@ struct ParticleOut {
 @group(2) @binding(30) var scene_depth: texture_depth_2d;
 @group(2) @binding(31) var scene_depth_multisampled: texture_depth_multisampled_2d;
 
+// The view's powder smoke for the same: what it covers of the view's pixels,
+// two of them to a texel, how far off it stands there, and the view's place
+// in its target (xy its first pixel, zw its size), of none without smoke.
+@group(2) @binding(32) var smoke_picture: texture_2d<f32>;
+@group(2) @binding(33) var smoke_distances: texture_2d<f32>;
+@group(2) @binding(34) var<uniform> smoke_viewport: vec4<f32>;
+
+const SMOKE_NOWHERE: f32 = 60000.0;
+// The least depth smoke is taken to have on either side of where it stands,
+// metres, and as a share of how far that is.
+const SMOKE_DEPTH: f32 = 1.0;
+const SMOKE_DEPTH_SHARE: f32 = 0.15;
+
+// How much of what is at `place`, seen at `pixel`, the powder smoke before it
+// lets through.
+fn smoke_leaves(pixel: vec2<f32>, place: vec3<f32>) -> f32 {
+    if smoke_viewport.z <= 0.0 {
+        return 1.0;
+    }
+    let size = vec2<f32>(textureDimensions(smoke_picture));
+    let at = (pixel - smoke_viewport.xy) / smoke_viewport.zw * size - 0.5;
+    let first = floor(at);
+    let part = at - first;
+    var cover = 0.0;
+    var stands = 0.0;
+    for (var index = 0u; index < 4u; index += 1u) {
+        let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
+        let texel = vec2<i32>(clamp(first + corner, vec2<f32>(0.0), size - 1.0));
+        let far = textureLoad(smoke_distances, texel, 0).x;
+        if far < SMOKE_NOWHERE {
+            let near = mix(1.0 - part, part, corner);
+            let own = textureLoad(smoke_picture, texel, 0).a * near.x * near.y;
+            cover += own;
+            stands += own * far;
+        }
+    }
+    if cover <= 0.0 {
+        return 1.0;
+    }
+    stands /= cover;
+    // The share of it that is nearer: half at where it stands on the whole.
+    let past = (distance(place, frame.camera.xyz) - stands) / max(SMOKE_DEPTH, SMOKE_DEPTH_SHARE * stands);
+    let nearer = select(0.5 * exp(past), 1.0 - 0.5 * exp(-past), past > 0.0);
+    return pow(clamp(1.0 - cover, 1e-4, 1.0), nearer);
+}
+
 #ifdef MOTION
 // The reactive mask of a particle `size` across that went from `previous` to
 // `center` since the last frame: one over the frames it stands in a pixel. A
@@ -1031,12 +1077,12 @@ fn soft_fade(in: ParticleOut) -> f32 {
 
 @fragment
 fn fs_particle_soft(in: ParticleOut) -> ParticleColor {
-    return particle_output(in, particle_color(in, soft_fade(in)));
+    return particle_output(in, particle_color(in, soft_fade(in) * smoke_leaves(in.clip.xy, in.world_position)));
 }
 
 @fragment
 fn fs_particle_soft_lit(in: ParticleOut) -> ParticleColor {
-    return particle_output(in, particle_lit(in, particle_color(in, soft_fade(in))));
+    return particle_output(in, particle_lit(in, particle_color(in, soft_fade(in) * smoke_leaves(in.clip.xy, in.world_position))));
 }
 
 struct SoftMultisampledOut {
@@ -1097,13 +1143,13 @@ fn soft_multisampled_output(in: ParticleOut, mask: u32, color: vec4<f32>) -> Sof
 @fragment
 fn fs_particle_soft_multisampled(in: ParticleOut) -> SoftParticleMultisampledOut {
     let seen = sample_fade(in);
-    return soft_multisampled_output(in, seen.mask, particle_color(in, seen.fade));
+    return soft_multisampled_output(in, seen.mask, particle_color(in, seen.fade * smoke_leaves(in.clip.xy, in.world_position)));
 }
 
 @fragment
 fn fs_particle_soft_multisampled_lit(in: ParticleOut) -> SoftParticleMultisampledOut {
     let seen = sample_fade(in);
-    return soft_multisampled_output(in, seen.mask, particle_lit(in, particle_color(in, seen.fade)));
+    return soft_multisampled_output(in, seen.mask, particle_lit(in, particle_color(in, seen.fade * smoke_leaves(in.clip.xy, in.world_position))));
 }
 
 // A soft sprite against the world's depth at its pixel, as a soft billboard:
@@ -1111,7 +1157,7 @@ fn fs_particle_soft_multisampled_lit(in: ParticleOut) -> SoftParticleMultisample
 @fragment
 fn fs_sprite_soft(in: SpriteOut, @builtin(front_facing) front: bool) -> SpriteColor {
     let fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), in.soft.x);
-    let color = faded_sprite(in, front, fade);
+    let color = faded_sprite(in, front, fade * smoke_leaves(in.clip.xy, in.world_position));
     if fade <= 0.0 || color.a <= 0.001 {
         discard;
     }
@@ -1134,7 +1180,8 @@ fn fs_sprite_soft_multisampled(in: SpriteOut, @builtin(front_facing) front: bool
         }
     }
     // Sampled before the branch: the sprite's derivatives need uniform control flow.
-    let color = faded_sprite(in, front, fade / max(covered, 1.0));
+    let color = faded_sprite(
+        in, front, fade / max(covered, 1.0) * smoke_leaves(in.clip.xy, in.world_position));
     if covered <= 0.0 || color.a <= 0.001 {
         discard;
     }

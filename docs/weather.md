@@ -263,7 +263,7 @@ engine.CameraView.RemoveFogRegion(new(1));
   pocket. `Outward` blows what is near away from its middle, at so many metres
   per second: a blast is a stirrer as wide as it, set for a tenth of a second.
   Stirrers move [particles](csharp-lifecycle.md#particle-bursts) that have
-  drag, too. A product moves its
+  drag and part [powder smoke](powder-smoke.md) too. A product moves its
   stirrers each step its bodies move; an unchanged one is not sent again.
 - **The noise follows the flow.** Where a region's flow strays from its
   current (in a wake, around a body), its noise is carried along with it, so

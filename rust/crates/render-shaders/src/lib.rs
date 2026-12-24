@@ -643,8 +643,12 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 39] = [
+const MODULES: [(&str, &str); 40] = [
     ("shaders/depth.wgsl", DEPTH),
+    (
+        "shaders/powder_common.wgsl",
+        include_str!("shaders/powder_common.wgsl"),
+    ),
     ("shaders/types.wgsl", include_str!("shaders/types.wgsl")),
     ("shaders/srgb.wgsl", include_str!("shaders/srgb.wgsl")),
     ("shaders/random.wgsl", include_str!("shaders/random.wgsl")),
@@ -822,6 +826,11 @@ pub enum Entry {
     /// Particles stepped, and a view's listed and their rows written
     /// (`particles.wgsl`, compute).
     Particles,
+    /// Powder smoke's cells filled and lit (`powder.wgsl`, compute).
+    PowderCells,
+    /// Powder smoke marched through a view and drawn over it
+    /// (`powder_view.wgsl`).
+    PowderView,
     /// A product image effect over a view's finished picture
     /// (`image_effect.wgsl`, with the product's `fn image_effect`).
     ImageEffect,
@@ -979,6 +988,11 @@ impl Entry {
             Self::Particles => (
                 "shaders/particles.wgsl",
                 include_str!("shaders/particles.wgsl"),
+            ),
+            Self::PowderCells => ("shaders/powder.wgsl", include_str!("shaders/powder.wgsl")),
+            Self::PowderView => (
+                "shaders/powder_view.wgsl",
+                include_str!("shaders/powder_view.wgsl"),
             ),
             Self::ImageEffect => (
                 "shaders/image_effect.wgsl",
@@ -1738,6 +1752,8 @@ mod tests {
             Entry::ShadowRestore,
             Entry::Precipitation,
             Entry::Particles,
+            Entry::PowderCells,
+            Entry::PowderView,
             Entry::VolumetricFog,
             Entry::FogRegion,
             Entry::ScatterSelect,
@@ -1777,7 +1793,12 @@ mod tests {
         }
         compose_case(&mut shaders, Entry::VolumeRays, Features::MASK);
         // The passes that draw into a world target with its motion target.
-        for entry in [Entry::Effects, Entry::Ghost, Entry::Precipitation] {
+        for entry in [
+            Entry::Effects,
+            Entry::Ghost,
+            Entry::Precipitation,
+            Entry::PowderView,
+        ] {
             compose_case(&mut shaders, entry, Features::MOTION);
         }
         // The sea draws as water beside each of a world target's others.

@@ -27,7 +27,8 @@ struct FinishParams {
     // multisampled resolve of the target would); yz: the target's size.
     output: vec4<f32>,
     // x: bloom intensity (0 for none); y: 1 when auto exposure scales the
-    // exposure; z: sun shafts' strength (0 for none).
+    // exposure; z: sun shafts' strength (0 for none); w: 1 when the view
+    // drew powder smoke.
     post: vec4<f32>,
     // x: 1 when the view drew volumetric fog; y: the grid's reach in
     // metres; z: its depth in cells; w: where the analytic fog begins along
@@ -53,6 +54,14 @@ struct FinishParams {
 // the transmittance, by cell column and quadratic depth.
 @group(1) @binding(9) var fog_grid: texture_3d<f32>;
 @group(1) @binding(10) var fog_sampler: sampler;
+// The view's powder smoke (`powder_view.wgsl`): what it covers, and x how far
+// off it stands.
+@group(1) @binding(11) var powder: texture_2d<f32>;
+@group(1) @binding(12) var powder_distance: texture_2d<f32>;
+
+const POWDER_NOWHERE: f32 = 60000.0;
+// Any depth between the planes: the way through a pixel.
+const POWDER_AHEAD: f32 = 0.001;
 
 // The fog between the camera and `distance` metres along the pixel at
 // `position`: scattered light and transmittance. Inside the first cell it
@@ -78,6 +87,41 @@ fn vs_finish(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> 
     return vec4<f32>(xy, 0.0, 1.0);
 }
 
+// Linear light seen `ray` from the camera (zero: not fogged), through the
+// fogs and finished.
+fn seen_from(light: vec3<f32>, along: vec3<f32>, position: vec4<f32>, exposure: f32) -> vec3<f32> {
+    var ray = along;
+    if frame.backdrop.w > 0.0 {
+        // A backdrop's distance in the world.
+        ray = world_equivalent(ray) - world_equivalent(vec3<f32>(0.0));
+    }
+    let reach = length(ray);
+    var linear = light;
+    if params.fog.x > 0.5 && reach > 0.0 {
+        let fog = fog_at(position, reach);
+        linear = linear * fog.a + fog.rgb;
+    }
+    // The analytic fog takes the ray only past the volumetric fog's
+    // reach: within it the volumetric fog stands in for it, never both.
+    if params.fog.w > 0.0 && reach > 0.0 {
+        ray = ray * (max(reach - params.fog.w, 0.0) / reach);
+    }
+    return min(finish_linear(linear * exposure, ray), vec3<f32>(params.output.x));
+}
+
+// The powder smoke over a pixel: how much of what is seen there it is, and
+// how far off it stands.
+fn powder_at(uv: vec2<f32>) -> vec2<f32> {
+    if params.post.w < 0.5 {
+        return vec2<f32>(0.0);
+    }
+    let size = vec2<f32>(textureDimensions(powder_distance));
+    let far = textureLoad(powder_distance, vec2<i32>(min(uv * size, size - 1.0)), 0).x;
+    // Where it stands nowhere there is its shade alone.
+    let cover = textureSampleLevel(powder, bloom_sampler, uv, 0.0).a;
+    return vec2<f32>(select(cover, 0.0, far >= POWDER_NOWHERE), far);
+}
+
 // One premultiplied sample at its depth, with the pixel's bloom and sun
 // shafts added as light: finished and premultiplied again, that light over
 // the background finished alone where the sample does not cover it.
@@ -86,28 +130,24 @@ fn finished(color: vec4<f32>, position: vec4<f32>, depth: f32, glow: vec3<f32>, 
     let volumetric = params.fog.x > 0.5;
     var result = vec4<f32>(0.0);
     if color.a > 0.0 {
+        let fogged = frame.modes.y != 0u || volumetric;
+        let uv = (position.xy - params.viewport.xy) / params.viewport.zw;
+        let screen = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
         var ray = vec3<f32>(0.0);
-        if !depth_empty(depth) && (frame.modes.y != 0u || volumetric) {
-            let uv = (position.xy - params.viewport.xy) / params.viewport.zw;
-            let world = frame.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+        if !depth_empty(depth) && fogged {
+            let world = frame.inv_view_proj * vec4<f32>(screen, depth, 1.0);
             ray = world.xyz / world.w - frame.camera.xyz;
         }
-        if frame.backdrop.w > 0.0 {
-            // A backdrop's distance in the world.
-            ray = world_equivalent(ray) - world_equivalent(vec3<f32>(0.0));
+        let linear = color.rgb / color.a + glow;
+        var rgb = seen_from(linear, ray, position, exposure);
+        let smoke = powder_at(uv);
+        if fogged && smoke.x > 0.0 {
+            // What of the pixel is smoke is fogged at the smoke's distance.
+            let ahead = frame.inv_view_proj * vec4<f32>(screen, POWDER_AHEAD, 1.0);
+            let toward = normalize(ahead.xyz / ahead.w - frame.camera.xyz);
+            let share = select(smoke.x, 1.0, depth_empty(depth));
+            rgb = mix(rgb, seen_from(linear, toward * smoke.y, position, exposure), share);
         }
-        var linear = color.rgb / color.a + glow;
-        if volumetric && !depth_empty(depth) {
-            let fog = fog_at(position, length(ray));
-            linear = linear * fog.a + fog.rgb;
-        }
-        // The analytic fog takes the ray only past the volumetric fog's
-        // reach: within it the volumetric fog stands in for it, never both.
-        let reach = length(ray);
-        if params.fog.w > 0.0 && reach > 0.0 {
-            ray = ray * (max(reach - params.fog.w, 0.0) / reach);
-        }
-        let rgb = min(finish_linear(linear * exposure, ray), ceiling);
         result = vec4<f32>(rgb * color.a, color.a);
     }
     if (params.post.x > 0.0 || params.post.z > 0.0 || volumetric) && color.a < 1.0 {

@@ -262,6 +262,11 @@ impl EngineServiceSet {
         self.ocean.settle();
         environment.extend(self.ocean.take_drawing(&self.appearance));
         environment.extend(self.voxel_place.take_drawing());
+        self.powder_smoke.settle(
+            self.call_elapsed_seconds,
+            self.presentation_world.environment().wind,
+        );
+        environment.extend(self.powder_smoke.take_drawing());
         let mut output = self.take_raw_outputs(environment);
         // Water surfaces and voxel bodies drawn before this call are removed
         // ahead of its Graphics work, which may release a material they drew

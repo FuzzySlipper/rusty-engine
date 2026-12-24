@@ -99,7 +99,8 @@ and falling rain or snow back along its fall. An animated mesh's skinned
 vertices also move by their previous pose, ragdolls and severed pieces
 included, and what hangs from a joint moves with it; projected decals take the
 motion of the surface under them, and blended parts and particles cover
-it with theirs where they are at least half opaque. A product shader's
+it with theirs where they are at least half opaque, as [powder
+smoke](powder-smoke.md) does. A product shader's
 displacement moves with its part, not on its own.
 
 Beside the motion each opaque pixel keeps the depth its point had in that

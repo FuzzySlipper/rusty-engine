@@ -224,6 +224,10 @@ snow?: ProductHostSnowStatistics,
  */
 ocean: ProductHostOceanStatistics | null, 
 /**
+ * The powder smoke of the scene (`PowderSmoke.Fire`); absent without any.
+ */
+powderSmoke?: ProductHostPowderSmokeStatistics, 
+/**
  * The characters with garments marked to be solved as cloth
  * (`CharacterBodyRequest.SolvedSlots`).
  */
@@ -417,6 +421,23 @@ drawn: number,
  * left for its rectangle, or it stood across the eye's plane.
  */
 smooth: number, };
+
+/**
+ * The powder smoke of the scene (`PowderSmoke.Fire`).
+ */
+export type ProductHostPowderSmokeStatistics = { 
+/**
+ * Why the device draws none.
+ */
+refused?: string, 
+/**
+ * The clouds the scene has.
+ */
+clouds: number, 
+/**
+ * What the smoke keeps on the GPU, for every view.
+ */
+bytes: number, };
 
 /**
  * A frame the desktop window presented: when, in Unix milliseconds, the

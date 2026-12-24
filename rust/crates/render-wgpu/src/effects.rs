@@ -37,8 +37,8 @@ use render_model::{
     SpriteMaterialDescriptor, SpriteSizeMode, SpriteViewportFit, SpriteViewportPlacement,
 };
 use render_presentation::{
-    ParticleBlendMode, ParticleEmitterDescriptor, ParticleVisual,
-    PresentationFrameDiff, PresentationOp,
+    ParticleBlendMode, ParticleEmitterDescriptor, ParticleVisual, PresentationFrameDiff,
+    PresentationOp,
 };
 
 use crate::camera::CameraMatrices;
@@ -436,10 +436,21 @@ struct FormatPipelines {
 }
 
 /// The soft billboard pass's layouts for one depth sample count: the world's
-/// depth bound in group 2 (`effects.wgsl` `scene_depth*`).
+/// depth bound in group 2 (`effects.wgsl` `scene_depth*`), and for the
+/// billboards the view's powder smoke beside it (`smoke_*`).
 struct SoftLayouts {
     depth: wgpu::BindGroupLayout,
+    seen: wgpu::BindGroupLayout,
     pipeline: wgpu::PipelineLayout,
+}
+
+/// A view's powder smoke for what draws after it (`Powder::seen`).
+#[derive(Clone)]
+pub(crate) struct SeenSmoke {
+    pub picture: wgpu::TextureView,
+    pub distances: wgpu::TextureView,
+    /// The view's place in its target: first pixel and size.
+    pub viewport: wgpu::Buffer,
 }
 
 /// Which `SoftLayouts` a view's depth takes: single-sample or multisampled.
@@ -462,6 +473,8 @@ pub(crate) struct Effects {
     soft_sprite_layouts: [wgpu::PipelineLayout; 2],
     particle_pipeline_layout: wgpu::PipelineLayout,
     soft_layouts: [SoftLayouts; 2],
+    /// The powder smoke of a view without any.
+    clear: SeenSmoke,
     cube_pipeline_layout: wgpu::PipelineLayout,
     corners: wgpu::Buffer,
     sprite_rows: Rows,
@@ -513,6 +526,37 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+impl SeenSmoke {
+    /// Of a view of no size: none.
+    fn none(device: &wgpu::Device) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render-wgpu no smoke"),
+            size: crate::target::extent(1, 1),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        Self {
+            picture: view.clone(),
+            distances: view,
+            viewport: Self::viewport(device),
+        }
+    }
+
+    pub fn viewport(device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render-wgpu smoke viewport"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+}
+
 impl Effects {
     pub fn new(
         gpu: &Gpu,
@@ -545,25 +589,40 @@ impl Effects {
             })
         };
         let soft_layouts = [false, true].map(|multisampled| {
+            let depth = wgpu::BindGroupLayoutEntry {
+                binding: 30 + u32::from(multisampled),
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled,
+                },
+                count: None,
+            };
+            let viewport = wgpu::BindGroupLayoutEntry {
+                binding: 34,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                ..depth
+            };
+            let seen = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("render-wgpu particle scene"),
+                entries: &[depth, texture_entry(32), texture_entry(33), viewport],
+            });
             let depth = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("render-wgpu particle scene depth"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 30 + u32::from(multisampled),
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled,
-                    },
-                    count: None,
-                }],
+                label: Some("render-wgpu scene depth"),
+                entries: &[depth],
             });
             SoftLayouts {
                 pipeline: pipeline_layout(
                     "render-wgpu soft particle",
-                    &[Some(frame_layout), Some(&particle_layout), Some(&depth)],
+                    &[Some(frame_layout), Some(&particle_layout), Some(&seen)],
                 ),
                 depth,
+                seen,
             }
         });
         let soft_sprite_layouts = [0, 1].map(|index| {
@@ -572,7 +631,7 @@ impl Effects {
                 &[
                     Some(frame_layout),
                     Some(&sprite_layout),
-                    Some(&soft_layouts[index].depth),
+                    Some(&soft_layouts[index].seen),
                 ],
             )
         });
@@ -591,6 +650,7 @@ impl Effects {
                 &[Some(frame_layout), Some(&particle_layout)],
             ),
             soft_layouts,
+            clear: SeenSmoke::none(device),
             cube_pipeline_layout: pipeline_layout(
                 "render-wgpu particle cube",
                 &[Some(frame_layout)],
@@ -1081,6 +1141,36 @@ impl Effects {
                 binding: 30 + index as u32,
                 resource: wgpu::BindingResource::TextureView(depth),
             }],
+        })
+    }
+
+    /// The world's depth, and what `smoke` stands before it, bound for the
+    /// soft sprites and billboards.
+    pub fn soft_bind_group(
+        &self,
+        device: &wgpu::Device,
+        samples: u32,
+        depth: &wgpu::TextureView,
+        smoke: Option<&SeenSmoke>,
+    ) -> wgpu::BindGroup {
+        let index = soft_index(samples);
+        let smoke = smoke.unwrap_or(&self.clear);
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-wgpu particle scene"),
+            layout: &self.soft_layouts[index].seen,
+            entries: &[
+                view(30 + index as u32, depth),
+                view(32, &smoke.picture),
+                view(33, &smoke.distances),
+                wgpu::BindGroupEntry {
+                    binding: 34,
+                    resource: smoke.viewport.as_entire_binding(),
+                },
+            ],
         })
     }
 
@@ -1721,7 +1811,7 @@ impl Effects {
     }
 
     /// Draw the soft billboards in the particle pass, the world's depth
-    /// bound in group 2 (`scene_depth_bind_group`).
+    /// bound in group 2 (`soft_bind_group`).
     pub fn draw_soft_particles(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

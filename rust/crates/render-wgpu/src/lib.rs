@@ -65,6 +65,7 @@ mod particles;
 mod parts_rigs;
 mod pipelines;
 mod post;
+mod powder;
 mod precipitation;
 mod prepare;
 mod primitives;
@@ -202,6 +203,7 @@ pub use overlays::{
 };
 pub use particles::EntityPositions;
 pub use particles::LivingParticles;
+pub use powder::PowderSmokeReadout;
 pub use probes::{bake_indirect_light_in, BakeWorker, Baker, IndirectLightReadout};
 pub use render_model::{ReadbackRefusal, RendererSettingsReadout, SettingRefusal};
 pub use resources::{decode_png_rgba, encode_png, NoResources, ResourceSource, SharedBytes};
@@ -297,6 +299,8 @@ pub struct GpuReadout {
     /// The sea drawn, and what it keeps on the GPU (`ocean.rs`); none
     /// without one.
     pub ocean: Option<ocean::OceanReadout>,
+    /// The powder smoke of the scene (`powder.rs`); none without any.
+    pub powder_smoke: Option<powder::PowderSmokeReadout>,
     /// The characters with garments to solve, and what is drawn of them
     /// (`garments.rs`).
     pub garments: Vec<GarmentReadout>,
@@ -643,6 +647,9 @@ pub struct Renderer {
     splats: splats::Splats,
     /// Rain or snow around the camera (`precipitation.rs`).
     precipitation: precipitation::Precipitation,
+    /// The powder smoke, from the first view that draws some
+    /// (`powder.rs`).
+    powder: Option<powder::Powder>,
     /// The sea (`ocean.rs`), made when a scene first has one.
     ocean: Option<ocean::Ocean>,
     /// Why the device draws none, once a scene had one.
@@ -1048,6 +1055,7 @@ impl Renderer {
             ocean: None,
             ocean_refused: None,
             decals,
+            powder: None,
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
             particles: particles::Particles::new(gpu.is_software()),
@@ -1743,6 +1751,7 @@ impl Renderer {
                     self.light_clusters.timing(),
                 ])
                 .chain(self.volumetric_fog.timings())
+                .chain(self.powder.as_ref().and_then(powder::Powder::timing))
                 .chain([self.culling.timing(), self.culling.selection_timing()])
                 .chain(self.occlusion.timings())
                 .chain([
@@ -1815,6 +1824,13 @@ impl Renderer {
                 }),
                 None => self.ocean.as_ref().and_then(ocean::Ocean::readout),
             },
+            powder_smoke: (self.tables.environment.powder_smoke.as_ref()).map(|smoke| {
+                powder::PowderSmokeReadout {
+                    refused: powder::Powder::refusal(&self.gpu),
+                    clouds: smoke.clouds.0.len() as u32,
+                    bytes: self.powder.as_ref().map_or(0, powder::Powder::bytes),
+                }
+            }),
             garments: self.garment_readout(),
             snow: self.tables.environment.snow,
             decals: self.decals.readout(),

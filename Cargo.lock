@@ -1982,6 +1982,7 @@ dependencies = [
  "csharp-engine-abi",
  "engine-spatial",
  "flow-fire",
+ "flow-powder",
  "flow-smoke",
  "flow-water",
  "parahuman-core",
@@ -3311,6 +3312,10 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "flow-fire"
+version = "0.1.0"
+
+[[package]]
+name = "flow-powder"
 version = "0.1.0"
 
 [[package]]
@@ -8659,6 +8664,7 @@ dependencies = [
  "dpi",
  "engine-spatial",
  "euclid",
+ "flow-powder",
  "fontdue",
  "glam 0.33.12",
  "gleam",

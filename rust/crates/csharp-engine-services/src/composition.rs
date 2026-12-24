@@ -75,6 +75,7 @@ pub struct EngineServiceSet {
     fire: crate::fire::RuntimeFireBridge,
     water_field: crate::water_field::RuntimeWaterFieldBridge,
     ocean: crate::ocean::RuntimeOceanBridge,
+    powder_smoke: crate::powder_smoke::RuntimePowderSmokeBridge,
     voxel_bodies: crate::voxel_bodies::RuntimeVoxelBodiesBridge,
     implicit: crate::implicit_surfaces::RuntimeImplicitBridge,
     rng: RuntimeRngBridge,
@@ -195,6 +196,8 @@ impl EngineServiceSet {
         voxel_bodies.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut ocean = crate::ocean::RuntimeOceanBridge::new(spatial.collision_source());
         ocean.bind_diagnostics_sink(diagnostics_sink.clone());
+        let mut powder_smoke = crate::powder_smoke::RuntimePowderSmokeBridge::default();
+        powder_smoke.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut camera_view = Box::new(RuntimeCameraViewBridge::new());
         camera_view.bind_spatial(spatial.collision_source());
         camera_view.bind_diagnostics_sink(diagnostics_sink.clone());
@@ -243,6 +246,7 @@ impl EngineServiceSet {
             voxel_place,
             fire,
             water_field,
+            powder_smoke,
             voxel_bodies,
             ocean,
             implicit: crate::implicit_surfaces::RuntimeImplicitBridge::new(),
@@ -306,6 +310,7 @@ impl EngineServiceSet {
             &mut self.fire,
             &mut self.water_field,
             &mut self.ocean,
+            &mut self.powder_smoke,
             &mut self.voxel_bodies,
             &mut self.implicit,
             &mut self.rng,

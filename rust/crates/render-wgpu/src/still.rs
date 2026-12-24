@@ -5,7 +5,7 @@
 //! the ground's long shadows and the ray scene, which frames build a share at
 //! a time, are finished, and a sun's squares (`sun_squares.rs`) are drawn
 //! together.
-//! The volumetric clouds and fog filter over frames, and the ones they hold
+//! The volumetric clouds and fog and powder smoke filter over frames, and the ones they hold
 //! may be of the scene as somebody last watched it, so a still draws without.
 //!
 //! While nobody watches, a still also does what an output frame does to the
@@ -41,6 +41,7 @@ impl Renderer {
             crate::frame::drawn_clouds(environment.clouds, environment.cloud_regions.len());
         let filtered = (clouds.is_some() && self.volumetric_clouds_drawn())
             || self.volumetric_fog_reach().is_some()
+            || (environment.powder_smoke.is_some() && self.powder.is_some())
             || (self.upscaled.method).is_some_and(crate::UpscaleMethod::temporal);
         let after = if filtered { FILTER_FRAMES } else { 0 };
         let tracing = (self.ray_scene_readout())

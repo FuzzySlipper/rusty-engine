@@ -306,7 +306,8 @@ trail = engine.Presentation.CreateEmitter(
 | `Splash` | `Leaves`, `Motes` |
 
 They are lit where the scene lights such things, ride the wind, and bounce, lie or
-burst on what is there.
+burst on what is there. The smoke of black powder is
+[a service of its own](powder-smoke.md).
 
 The zero-initialized descriptor anchors in the world at the origin and draws
 billboards, but it is incomplete: lifetime and capacity are zero, and curves
@@ -336,7 +337,8 @@ world behind it, over that many metres, so a flame sheet meets the floor and a
 smoke puff meets a wall without a hard intersection line; 0 (the default) keeps
 the hard depth edge. Soft billboards draw after the world in a pass of their
 own that reads the view's depth, so they cost one more pass per view that has
-any; hard ones draw in the world pass. The
+any; hard ones draw in the world pass. Powder smoke before a soft billboard hides
+its share of it. The
 [lighting fixture](../fixtures/csharp-lighting-sky/Product.cs)'s
 `lighting.torch.flame true` lights a torch of a soft additive flame flipbook,
 soft additive embers and soft alpha smoke against a wall.

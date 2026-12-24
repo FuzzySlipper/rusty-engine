@@ -44,8 +44,8 @@ use product_host_contracts::{
     ProductHostGpuCullingStatistics, ProductHostGpuPass, ProductHostGpuStatistics,
     ProductHostImpostorStatistics, ProductHostIndirectLightStatistics,
     ProductHostLightClusterStatistics, ProductHostOcclusionStatistics, ProductHostOceanStatistics,
-    ProductHostPartsRigGridStatistics, ProductHostPresentedFrame, ProductHostRendererInspection,
-    ProductHostRendererSettings, ProductHostRendererStatistics,
+    ProductHostPartsRigGridStatistics, ProductHostPowderSmokeStatistics, ProductHostPresentedFrame,
+    ProductHostRendererInspection, ProductHostRendererSettings, ProductHostRendererStatistics,
     ProductHostScatterSelectionStatistics, ProductHostScatterStatistics,
     ProductHostShadowMapCopies, ProductHostShadowReader, ProductHostShadowStatistics,
     ProductHostSnowStatistics, ProductHostStreamMedians, ProductHostStreamStatistics,
@@ -1167,6 +1167,11 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             patches: ocean.patches,
             foam_steps: ocean.foam_steps,
             bytes: ocean.bytes,
+        }),
+        powder_smoke: (readout.powder_smoke).map(|smoke| ProductHostPowderSmokeStatistics {
+            refused: smoke.refused,
+            clouds: smoke.clouds,
+            bytes: smoke.bytes,
         }),
         garments: (readout.garments.iter())
             .map(|one| ProductHostGarmentStatistics {

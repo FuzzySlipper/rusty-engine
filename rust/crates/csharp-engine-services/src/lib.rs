@@ -32,6 +32,7 @@ mod ocean;
 mod operation_diagnostics;
 mod perception;
 mod persistence;
+mod powder_smoke;
 mod presentation;
 mod render_output;
 mod render_resources;

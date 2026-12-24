@@ -1,0 +1,270 @@
+//! Powder smoke (`powder.rs`): it hides what is behind it by as much as the
+//! smoke itself says (`flow_powder::Bank::seen`), stands in front of what is
+//! behind it and behind what is in front, is lit by the sun, parts for what
+//! goes through it, and is gone with its clouds. A software adapter draws
+//! none. Same harness as `tests/screenshots.rs`.
+
+mod support;
+
+use std::sync::Arc;
+
+use flow_powder::{Bank, Shot};
+use render_host_contracts::RendererCompositionCamera;
+use render_model::*;
+use render_presentation::{
+    ParticleAnchor, ParticleBlendMode, ParticleColorKey, ParticleEmitterDescriptor, ParticleMotion,
+    ParticleProjectionOp, ParticleScalarKey, ParticleShape, ParticleVisual, PresentationFrameDiff,
+    PresentationOp, PresentationOpMeta,
+};
+use render_wgpu::RendererOptions;
+use support::*;
+
+const EYE: [f64; 3] = [0.0, 1.5, 0.0];
+/// Where the smoke stands, and the white wall behind it.
+const SMOKE_Z: f32 = -12.0;
+const WALL_Z: f32 = -30.0;
+
+/// A white wall that shines by itself, and no light but that.
+fn scene() -> Harness {
+    wall([1.0; 4])
+}
+
+fn wall(color: [f32; 4]) -> Harness {
+    let mut harness = Harness::new(RendererOptions {
+        default_world_lights: false,
+        ..RendererOptions::default()
+    });
+    let mut paint = material("material/wall", color, None);
+    paint.unlit = true;
+    harness.apply(vec![
+        RenderDiff::DefineMaterial { material: paint },
+        static_mesh("mesh/wall", cube(), "material/wall"),
+        instance(
+            20,
+            None,
+            "mesh/wall",
+            transform([0.0, 0.0, WALL_Z], 0.0, [80.0, 60.0, 0.5]),
+        ),
+    ]);
+    harness
+}
+
+/// Charges let off in the open and left for `seconds` in still air, at
+/// `SMOKE_Z`.
+fn bank(shots: usize, seconds: f32) -> Bank {
+    let mut bank = Bank::default();
+    for shot in 0..shots {
+        bank.discharge(Shot {
+            at: [shot as f32 * 0.4 - 0.2 * shots as f32, 1.45, SMOKE_Z],
+            direction: [0.0; 3],
+            grams: 9.0,
+            height: 1.45,
+        });
+    }
+    bank.step(seconds, [0.0, 0.0]);
+    bank
+}
+
+fn smoke(bank: &Bank, albedo: f32, billows: f32) -> RenderDiff {
+    let clouds = bank.clouds.iter().map(|cloud| SmokeCloud {
+        at: cloud.at,
+        hides: cloud.hides,
+        spread: cloud.spread,
+        ground: cloud.ground,
+    });
+    RenderDiff::Environment(EnvironmentOp::SetPowderSmoke {
+        smoke: Some(PowderSmokeDescriptor {
+            clouds: Arc::new(SmokeClouds(clouds.collect())),
+            albedo: [albedo; 3],
+            billows,
+            ..PowderSmokeDescriptor::default()
+        }),
+    })
+}
+
+fn ahead() -> RendererCompositionCamera {
+    camera(EYE, 0.0, 0.0)
+}
+
+/// The last of a second's frames, which have settled into one another.
+fn settled(harness: &mut Harness) -> Vec<u8> {
+    let mut last = Vec::new();
+    for frame in 0..40 {
+        harness.renderer.set_animation_time(f64::from(frame) / 60.0);
+        last = harness.render(&ahead()).1;
+    }
+    last
+}
+
+/// The light in the middle of the picture.
+fn middle(frame: &[u8]) -> f32 {
+    let middle = mean(
+        frame,
+        WIDTH / 2 - 6..WIDTH / 2 + 6,
+        HEIGHT / 2 - 6..HEIGHT / 2 + 6,
+    );
+    srgb_linear(middle[1].round() as u8)
+}
+
+fn draws(harness: &Harness) -> bool {
+    !harness.gpu.is_software()
+}
+
+#[test]
+fn the_picture_hides_what_the_smoke_does() {
+    for (shots, seconds) in [(1, 3.0), (3, 4.0), (12, 6.0)] {
+        let mut harness = scene();
+        let bare = middle(&settled(&mut harness));
+        let bank = bank(shots, seconds);
+        // Black smoke without billows: what is left is what comes through.
+        harness.apply(vec![smoke(&bank, 0.0, 0.0)]);
+        let through = middle(&settled(&mut harness)) / bare;
+        let seen = bank.seen(EYE.map(|side| side as f32), [0.0, 1.5, WALL_Z]);
+        if !draws(&harness) {
+            assert!(
+                (through - 1.0).abs() < 0.01,
+                "a software adapter draws none"
+            );
+            return;
+        }
+        assert!(
+            (through - seen).abs() < 0.08,
+            "{shots} shots after {seconds} s: {seen} is seen, {through} is drawn"
+        );
+    }
+}
+
+#[test]
+fn it_stands_between_and_goes_with_its_clouds() {
+    let mut harness = scene();
+    let bare = settled(&mut harness);
+    harness.apply(vec![smoke(&bank(12, 6.0), 0.0, 0.0)]);
+    let hidden = middle(&settled(&mut harness));
+    if !draws(&harness) {
+        return;
+    }
+    assert!(hidden < 0.5 * middle(&bare), "{hidden}");
+    // The same wall before it is not hidden.
+    harness.apply(vec![instance(
+        21,
+        None,
+        "mesh/wall",
+        transform([0.0, 1.5, -4.0], 0.0, [3.0, 3.0, 0.2]),
+    )]);
+    let before = middle(&settled(&mut harness));
+    assert!(before > 0.97 * middle(&bare), "{before}");
+    harness.apply(vec![
+        RenderDiff::Destroy {
+            handle: RenderHandle::new(21),
+        },
+        RenderDiff::Environment(EnvironmentOp::SetPowderSmoke { smoke: None }),
+    ]);
+    assert!(mean_byte_difference(&bare, &settled(&mut harness)) < 0.02);
+}
+
+#[test]
+fn the_sun_lights_it() {
+    let mut harness = scene();
+    harness.apply(vec![smoke(&bank(12, 6.0), 0.97, 0.6)]);
+    let dark = middle(&settled(&mut harness));
+    harness.apply(vec![directional([0.0, -0.4, -1.0], false)]);
+    let lit = middle(&settled(&mut harness));
+    if draws(&harness) {
+        assert!(lit > dark + 0.1, "{dark} without the sun, {lit} with it");
+    }
+}
+
+#[test]
+fn it_parts_for_what_goes_through() {
+    let mut harness = scene();
+    harness.apply(vec![smoke(&bank(12, 6.0), 0.0, 0.0)]);
+    let whole = middle(&settled(&mut harness));
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetFogStirrer {
+            id: 1,
+            stirrer: FogStirrerDescriptor {
+                position: [0.0, 1.5, SMOKE_Z],
+                velocity: [3.0, 0.0, 0.0],
+                radius: 3.0,
+                push: 0.8,
+                clear: 1.0,
+                outward: 0.0,
+            },
+        },
+    )]);
+    let parted = middle(&settled(&mut harness));
+    if draws(&harness) {
+        assert!(parted > 1.5 * whole, "{whole} whole, {parted} parted");
+    }
+}
+
+/// A light hanging at `z` ahead, as wide in the picture wherever that is.
+fn spark(harness: &mut Harness, z: f32) {
+    let descriptor = ParticleEmitterDescriptor {
+        anchor: ParticleAnchor::World {
+            position: [0.0, 1.5, z],
+        },
+        visual: ParticleVisual::Shape {
+            shape: ParticleShape::Glow,
+        },
+        size_mode: Default::default(),
+        blend: ParticleBlendMode::Additive,
+        softness_metres: 0.1,
+        lit: false,
+        rate_per_second: 0.0,
+        burst_count: 1,
+        lifetime_seconds: [100.0, 100.0],
+        velocity_min: [0.0; 3],
+        velocity_max: [0.0; 3],
+        acceleration: [0.0; 3],
+        size_curve: vec![ParticleScalarKey {
+            age: 0.0,
+            value: 0.4 * z.abs(),
+        }],
+        color_curve: vec![ParticleColorKey {
+            age: 0.0,
+            color: [0.6, 0.6, 0.6, 1.0],
+        }],
+        flipbook_frames_per_second: 0.0,
+        seed: 3,
+        max_particles: 1,
+        visible: true,
+        collision: None,
+        motion: ParticleMotion::default(),
+        backdrop: false,
+    };
+    let issues = harness.apply_presentation(PresentationFrameDiff::from_ops(vec![
+        PresentationOp::Particle {
+            meta: PresentationOpMeta::new(0),
+            op: ParticleProjectionOp::Emit {
+                signal_id: "spark".to_owned(),
+                descriptor,
+            },
+        },
+    ]));
+    assert!(issues.is_empty(), "{issues:?}");
+    harness.renderer.advance_effects(0.01, &|_| None);
+}
+
+#[test]
+fn it_dims_the_sparks_behind_it() {
+    // Black smoke before a black wall: what is seen is the spark.
+    let seen = |z: f32, smoky: bool| {
+        let mut harness = wall([0.0, 0.0, 0.0, 1.0]);
+        if smoky {
+            harness.apply(vec![smoke(&bank(12, 6.0), 0.0, 0.0)]);
+        }
+        spark(&mut harness, z);
+        (middle(&settled(&mut harness)), draws(&harness))
+    };
+    for (z, least, most) in [(-3.0, 0.9, 1.01), (-24.0, 0.0, 0.5)] {
+        let (bare, _) = seen(z, false);
+        let (left, draws) = seen(z, true);
+        if !draws {
+            return;
+        }
+        assert!(bare > 0.05, "the spark shows: {bare}");
+        let share = left / bare;
+        assert!((least..=most).contains(&share), "at {z}: {share}");
+    }
+}

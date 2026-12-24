@@ -288,6 +288,7 @@ struct ViewEncoded {
     shadow_layers: u32,
     clustered: bool,
     fog: bool,
+    powder: bool,
     multi_draws: u32,
 }
 
@@ -370,7 +371,8 @@ impl Renderer {
                 card.encode_seen(&self.gpu, &mut encoder, &seen);
             }
         }
-        self.encode_soft_effects(&mut encoder, view, &plan, hdr);
+        let powder = self.encode_powder(&mut encoder, view, &plan, hdr);
+        self.encode_soft_effects(&mut encoder, view, &plan, hdr, powder);
         self.encode_precipitation(&mut encoder, view, &plan, hdr);
         self.encode_ocean_under(&mut encoder, view, &plan, hdr);
         let fog = self.encode_volumetric_fog(&mut encoder, view, &plan);
@@ -395,7 +397,7 @@ impl Renderer {
             }
         }
         self.encode_view_post(&mut encoder, view, &plan);
-        self.encode_finish(&mut encoder, view, &plan, fog);
+        self.encode_finish(&mut encoder, view, &plan, fog, powder);
         self.encode_clouds_before(&mut encoder, view, &plan);
         self.encode_finished_rigs(&mut encoder, &plan);
 
@@ -407,6 +409,7 @@ impl Renderer {
                 shadow_layers: shadows.layers,
                 clustered,
                 fog: fog.is_some(),
+                powder: powder.is_some(),
                 multi_draws: parts.multi_draws,
             },
         );
@@ -832,7 +835,8 @@ impl Renderer {
             || self.image_effect.active()
             || effects.particles()
             || overlay_lines > 0
-            || precipitation.is_some();
+            || precipitation.is_some()
+            || (world && self.tables.environment.powder_smoke.is_some());
         let mut splats_read = vec![true; blended.runs.len()];
         if let Some(Blended::Splats(last)) = blended.order.last() {
             splats_read[*last] = read_after;
@@ -2204,6 +2208,79 @@ impl Renderer {
         encoded
     }
 
+    /// Powder smoke over a world view, before the soft particles, so that
+    /// sparks and flame show in it: which view of its own it drew, if any.
+    fn encode_powder(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) -> Option<usize> {
+        let environment = &self.tables.environment;
+        let Some(smoke) = &environment.powder_smoke else {
+            return None;
+        };
+        if !plan.world || plan.wet || plan.hdr_format.reference || smoke.clouds.0.is_empty() {
+            return None;
+        }
+        if self.powder.is_none() {
+            if crate::powder::Powder::refusal(&self.gpu).is_some() {
+                return None;
+            }
+            self.powder = Some(crate::powder::Powder::new(
+                &self.gpu,
+                &mut self.layouts.shaders,
+                &self.layouts.frame,
+                self.effects.scene_depth_layouts(),
+            ));
+        }
+        let samples = view.target.samples;
+        let depth =
+            (self.effects).scene_depth_bind_group(&self.gpu.device, samples, view.target.depth);
+        let [x, z, strength, _] = crate::frame::wind_uniform(environment.wind);
+        let scene = crate::powder::SmokeScene {
+            smoke,
+            stirrers: environment.fog_stirrers.values().cloned().collect(),
+            wind: glam::Vec3::new(x, 0.0, z) * strength * render_model::WIND_METRES_PER_SECOND,
+            time: self.presentation_time,
+        };
+        let smoke_view = crate::powder::SmokeView {
+            camera: view.camera_id,
+            viewport: view.viewport,
+            matrices: &view.camera,
+            samples,
+            depth: &depth,
+            reading: self.reading,
+            still: self.still,
+        };
+        let Some(powder) = &mut self.powder else {
+            return None;
+        };
+        let drawn = powder.encode(
+            &self.gpu,
+            encoder,
+            &self.frame_bind_group,
+            &smoke_view,
+            &scene,
+        )?;
+        let mut pass = later_pass(
+            encoder,
+            "render-wgpu powder smoke",
+            view,
+            plan,
+            hdr,
+            None,
+            powder.last_writes(),
+        );
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(2, &depth, &[]);
+        powder.draw(&self.gpu.device, &mut pass, plan.hdr_format, drawn);
+        drop(pass);
+        powder.resolve(encoder);
+        Some(drawn)
+    }
+
     /// Soft billboards fade against the world's depth, which the world pass
     /// was drawing into, so they draw over its HDR target in a pass of their
     /// own with that depth bound as a texture.
@@ -2213,6 +2290,7 @@ impl Renderer {
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
         hdr: &HdrViews,
+        powder: Option<usize>,
     ) {
         if !plan.effects.soft() {
             return;
@@ -2226,7 +2304,15 @@ impl Renderer {
             None,
             self.finish.particles_writes(plan.world),
         );
-        self.bind_scene_depth(&mut pass, view);
+        let smoke = (powder.zip(self.powder.as_ref())).map(|(view, powder)| powder.seen(view));
+        let scene = self.effects.soft_bind_group(
+            &self.gpu.device,
+            view.target.samples,
+            view.target.depth,
+            smoke.as_ref(),
+        );
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(2, &scene, &[]);
         self.effects
             .draw_soft_sprites(&mut pass, plan.hdr_format, &plan.effects);
         self.effects.draw_soft_particles(
@@ -2357,10 +2443,10 @@ impl Renderer {
             self.particles.card.as_ref(),
             self.builtins.get(&Builtin::Cube),
         );
-        let scene_depth = self
+        let scene = self
             .effects
-            .scene_depth_bind_group(&self.gpu.device, 1, depth);
-        pass.set_bind_group(2, &scene_depth, &[]);
+            .soft_bind_group(&self.gpu.device, 1, depth, None);
+        pass.set_bind_group(2, &scene, &[]);
         self.effects
             .draw_soft_sprites(&mut pass, submerged.format, &plan.effects);
         self.effects.draw_soft_particles(
@@ -2561,6 +2647,7 @@ impl Renderer {
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
         fog: Option<FogLookup>,
+        powder: Option<usize>,
     ) {
         let (post, output) = (&plan.post, &plan.output);
         let finish = FinishPost {
@@ -2577,6 +2664,7 @@ impl Renderer {
                 ViewLayer::Viewmodel => 0.0,
             },
         };
+        let smoke = (self.powder.as_ref().zip(powder)).map(|(powder, view)| powder.seen(view));
         self.finish.encode(
             &self.gpu,
             encoder,
@@ -2586,6 +2674,9 @@ impl Renderer {
             finish,
             self.volumetric_fog.lookup_view(fog.is_some()),
             &self.volumetric_fog.sampler,
+            smoke
+                .as_ref()
+                .map(|smoke| [&smoke.picture, &smoke.distances]),
             plan.world,
         );
     }
@@ -2670,6 +2761,9 @@ impl Renderer {
         }
         if encoded.fog {
             self.volumetric_fog.submitted();
+        }
+        if let Some(powder) = self.powder.as_mut().filter(|_| encoded.powder) {
+            powder.submitted();
         }
         if let Some(shadows) = self.ray_shadows.as_mut().filter(|_| plan.rays.mask) {
             shadows.submitted();

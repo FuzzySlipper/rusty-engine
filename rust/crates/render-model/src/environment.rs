@@ -16,10 +16,10 @@ use crate::{
     CloudRegionDescriptor, CloudsDescriptor, ColorGradingDescriptor, DecalAtlasDescriptor,
     DecalDescriptor, FogDescriptor, FogFieldDescriptor, FogRegionDescriptor, FogStirrerDescriptor,
     FogVolumeDescriptor, ImageEffectDescriptor, IndirectLightDescriptor, MoonDescriptor,
-    OceanDescriptor, OceanDryVolumeDescriptor, PrecipitationDescriptor, RendererSettingsDescriptor,
-    SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor, StarsDescriptor,
-    SunShaftsDescriptor, ToneMappingDescriptor, VolumetricFogDescriptor, WetnessDescriptor,
-    WindDescriptor, MOON_SLOTS,
+    OceanDescriptor, OceanDryVolumeDescriptor, PowderSmokeDescriptor, PrecipitationDescriptor,
+    RendererSettingsDescriptor, SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor,
+    StarsDescriptor, SunShaftsDescriptor, ToneMappingDescriptor, VolumetricFogDescriptor,
+    WetnessDescriptor, WindDescriptor, MOON_SLOTS,
 };
 
 /// What is drawn behind the scene.
@@ -203,6 +203,8 @@ scene_environment! {
         decal_atlas: Option<DecalAtlasDescriptor> = SetDecalAtlas { atlas },
         /// The precipitation around the camera; None is without.
         precipitation: Option<PrecipitationDescriptor> = SetPrecipitation { precipitation },
+        /// The powder smoke in the open air; None is without.
+        powder_smoke: Option<PowderSmokeDescriptor> = SetPowderSmoke { smoke },
         /// The image effect over each primary view's finished picture; None
         /// is without.
         image_effect: Option<ImageEffectDescriptor> = SetImageEffect { effect },

@@ -58,6 +58,8 @@ The root [README](../README.md) is the repository landing page and
   and openings the Engine keeps, for what flows through them.
 - [Smoke and heat](smoke.md): smoke and heat through a voxel place, from the
   product's fires to what a point, a room or a line of sight holds.
+- [Powder smoke](powder-smoke.md): the smoke of muskets and guns in the open,
+  how it hangs and drifts, and how much is seen through it.
 - [Fire that spreads](fire.md): what the product says can burn catches, chars,
   burns down and goes out, over a session's voxels and over open ground.
 - [Water in places](place-water.md): water that stands, falls and presses

@@ -211,6 +211,18 @@ impl Finish {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    // The view's powder smoke (`powder.rs`) and how far off
+                    // it stands.
+                    texture(
+                        11,
+                        wgpu::TextureSampleType::Float { filterable: true },
+                        false,
+                    ),
+                    texture(
+                        12,
+                        wgpu::TextureSampleType::Float { filterable: false },
+                        false,
+                    ),
                 ],
             })
         };
@@ -821,6 +833,7 @@ impl Finish {
         post: FinishPost,
         fog_view: &wgpu::TextureView,
         fog_sampler: &wgpu::Sampler,
+        powder: Option<[&wgpu::TextureView; 2]>,
         timed: bool,
     ) {
         // The pipeline draws the image single-sample, averaging every sample
@@ -900,7 +913,7 @@ impl Finish {
             if bloom.is_some() { post.bloom } else { 0.0 },
             if post.auto_exposure { 1.0 } else { 0.0 },
             if shafts.is_some() { post.shafts } else { 0.0 },
-            0.0,
+            if powder.is_some() { 1.0 } else { 0.0 },
             if post.fog.is_some() { 1.0 } else { 0.0 },
             post.fog.map_or(1.0, |fog| fog.distance),
             post.fog.map_or(1.0, |fog| fog.slices as f32),
@@ -967,6 +980,18 @@ impl Finish {
                 wgpu::BindGroupEntry {
                     binding: 10,
                     resource: wgpu::BindingResource::Sampler(fog_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(
+                        powder.map_or(&self.post.black, |[picture, _]| picture),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(
+                        powder.map_or(&self.post.black, |[_, distance]| distance),
+                    ),
                 },
             ],
         });

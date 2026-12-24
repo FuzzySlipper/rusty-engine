@@ -125,6 +125,8 @@ voxel-bodies-fixture.workspace = true
 # The smoke and heat scene (`examples/smoke_rooms.rs`).
 voxel-smoke-fixture.workspace = true
 voxel-pockets.workspace = true
+# The powder smoke scene (`examples/powder`).
+flow-powder.workspace = true
 svc-volume.workspace = true
 # Window for the surface presentation example only; the desktop shell owns
 # the real window.
