@@ -14,6 +14,7 @@ try
         host.Call(Playing.WhenAScreenOpens);
         host.Call(Playing.OnFootAndInABoat);
         host.Call(Playing.WithAKeyThatChangesTheSet);
+        host.Call(Playing.Anyhow);
         host.Call(Playing.WithTheWheel);
         host.Call(Playing.WithATriggerInHand);
         host.Call(Playing.ByTheGameItself);
@@ -146,6 +147,58 @@ internal static class Playing
         // A screen that opens lets go of the lamp too.
         controls.Consume([Sent.Cleared]);
         Check.That(controls.LiveSet == "foot" && controls.Dropped(Do.Lamp) && controls.Dropped(Do.Row));
+        // One that opens in the same update leaves nothing of it, and the player on foot.
+        controls.Consume([]);
+        told.Clear();
+        controls.Consume([Sent.Down(KeyboardControl.KeyC), Sent.Down(KeyboardControl.KeyL), Sent.Cleared]);
+        Check.That(controls.Happened.IsEmpty && !controls.Dropped(Do.Crouch) && !controls.Held(Do.Lamp));
+        Check.That(told[^1] == new ActionEvent(Do.Lamp, ActionEdge.Dropped) && controls.LiveSet == "foot");
+        controls.Consume([Sent.Down(KeyboardControl.KeyG)]);
+        Check.That(controls.Pressed(Do.Kick) && !controls.Pressed(Do.Row));
+    }
+
+    /// <summary>Every press that is told ends once, and the set is the one of what is held.</summary>
+    public static void Anyhow(IEngineContext engine)
+    {
+        using PlayerControls controls = Do.Declare(engine);
+        InputAction[] all = [Do.Kick, Do.Row, Do.Lamp, Do.Crouch];
+        KeyboardControl[] keys = [KeyboardControl.KeyG, KeyboardControl.KeyL, KeyboardControl.KeyC];
+        HashSet<InputAction> down = [];
+        controls.OnEdge = change =>
+        {
+            Check.That(change.Edge == ActionEdge.Pressed ? down.Add(change.Action) : down.Remove(change.Action));
+            if (change.Action == Do.Lamp)
+            {
+                controls.Live(change.Edge == ActionEdge.Pressed ? "boat" : "foot");
+            }
+        };
+        var random = new Random(1);
+        for (int update = 0; update < 5000; update++)
+        {
+            var events = new ProductInputEvent[random.Next(6)];
+            for (int at = 0; at < events.Length; at++)
+            {
+                KeyboardControl key = keys[random.Next(keys.Length)];
+                events[at] = random.Next(8) == 0 ? Sent.Cleared : random.Next(2) == 0 ? Sent.Down(key) : Sent.Up(key);
+            }
+            if (random.Next(20) == 0)
+            {
+                controls.DropAll();
+            }
+            bool[] before = Array.ConvertAll(all, controls.Held);
+            controls.Consume(events);
+            for (int place = 0; place < all.Length; place++)
+            {
+                InputAction action = all[place];
+                ActionEdge[] edges = [.. controls.Happened.ToArray().Where(change => change.Action == action).Select(change => change.Edge)];
+                Check.That(controls.Held(action) == down.Contains(action));
+                Check.That(controls.Held(action) == (edges.Length > 0 ? edges[^1] == ActionEdge.Pressed : before[place]));
+                Check.That(controls.Pressed(action) == edges.Contains(ActionEdge.Pressed));
+                Check.That(controls.Released(action) == edges.Contains(ActionEdge.Released));
+                Check.That(controls.Dropped(action) == edges.Contains(ActionEdge.Dropped));
+            }
+            Check.That(controls.LiveSet == (controls.Held(Do.Lamp) ? "boat" : "foot"));
+        }
     }
 
     public static void WithTheWheel(IEngineContext engine)

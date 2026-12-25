@@ -140,9 +140,10 @@ public sealed class PlayerControls : IDisposable
     public void Release(InputAction action) => waiting.Add(new ActionEvent(action, ActionEdge.Released));
 
     /// <summary>
-    /// Called with each edge of <see cref="Happened"/> as it comes, before the rest of the
-    /// update's input is taken in. A key that changes the set calls <see cref="Live"/> here, so
-    /// that a second key in the same update is read by the new set.
+    /// Called with each edge as it comes, before the rest of the update's input is taken in. A
+    /// key that changes the set calls <see cref="Live"/> here, so that a second key in the same
+    /// update is read by the new set. Every press is followed by its end, also one that
+    /// <see cref="Happened"/> forgets because the game lost the keyboard in the same update.
     /// </summary>
     public Action<ActionEvent>? OnEdge { get; set; }
 
@@ -152,7 +153,7 @@ public sealed class PlayerControls : IDisposable
         happened.Clear();
         for (int place = 0; place < states.Length; place++)
         {
-            states[place] = states[place] with { Pressed = false, Released = false, Dropped = false, HeldBefore = states[place].Held };
+            states[place] = states[place] with { Pressed = false, Released = false, Dropped = false };
         }
         TakeWaiting();
         if (service.Read().Revision != revision)
@@ -163,7 +164,12 @@ public sealed class PlayerControls : IDisposable
         }
         foreach (ProductInputEvent input in events)
         {
-            int before = input.Kind == InputEventKind.Clear ? Forget() : happened.Count;
+            if (input.Kind == InputEventKind.Clear)
+            {
+                Forget();
+                continue;
+            }
+            int before = happened.Count;
             Take(input);
             Tell(before);
         }
@@ -397,28 +403,40 @@ public sealed class PlayerControls : IDisposable
 
     /// <summary>
     /// The game has lost the keyboard: what was held is dropped, and a press that came with it in
-    /// one update is forgotten. The answer is where the drops begin in <see cref="Happened"/>.
+    /// one update is forgotten with what ended it. <see cref="OnEdge"/>, which has been told of
+    /// that press, is told that it is dropped too.
     /// </summary>
-    private int Forget()
+    private void Forget()
     {
+        InputAction[] held = Array.FindAll(actions, action => states[places[action]].Held);
+        HashSet<InputAction> pressed = [];
         happened.RemoveAll(change =>
-            change.Edge == ActionEdge.Pressed
-            || (change.Edge == ActionEdge.Released && !states[places[change.Action]].HeldBefore));
+        {
+            if (change.Edge == ActionEdge.Pressed)
+            {
+                pressed.Add(change.Action);
+            }
+            return pressed.Contains(change.Action);
+        });
         for (int place = 0; place < states.Length; place++)
         {
-            ActionState state = states[place];
-            states[place] = state with
+            InputAction action = actions[place];
+            states[place] = states[place] with
             {
                 Pressed = false,
-                Released = state.Released && state.HeldBefore,
-                Held = state.Held && state.HeldBefore && !state.Released,
+                Released = happened.Contains(new ActionEvent(action, ActionEdge.Released)),
+                Dropped = happened.Contains(new ActionEvent(action, ActionEdge.Dropped)),
+                Held = states[place].Held && !pressed.Contains(action),
             };
         }
-        int drops = happened.Count;
         DropAll(happened);
         buttonValues.Clear();
         wheel = 0;
-        return drops;
+        foreach (InputAction action in held)
+        {
+            OnEdge?.Invoke(new ActionEvent(action, ActionEdge.Dropped));
+            TakeWaiting();
+        }
     }
 
     private void Drop(int place, List<ActionEvent> into)
@@ -452,7 +470,6 @@ public sealed class PlayerControls : IDisposable
     private readonly record struct ActionState
     {
         public bool Held { get; init; }
-        public bool HeldBefore { get; init; }
         public bool Pressed { get; init; }
         public bool Released { get; init; }
         public bool Dropped { get; init; }
