@@ -208,7 +208,9 @@ pub struct ScatterUploadReadout {
 pub use fog_regions::{FogField, FogFieldRegion};
 pub use garments::{GarmentReadout, GarmentsDrawn};
 pub use ghost::GhostPlateReadout;
-pub use gpu::{AdapterSummary, ComputeLimits, Gpu, GpuError};
+pub use gpu::{
+    AdapterSummary, ComputeLimits, Gpu, GpuError, GpuMemory, GpuMemoryBlock, GpuMemoryLabel,
+};
 pub use inspection::InspectionView;
 pub use light_clusters::LightClusterReadout;
 pub use linear_tap::LinearPicture;

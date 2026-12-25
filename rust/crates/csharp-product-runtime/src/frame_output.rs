@@ -661,6 +661,25 @@ impl FrameOutput {
         })
     }
 
+    /// The `engine.renderer.memory` readout: what the graphics device holds.
+    pub(crate) fn memory(&self) -> Result<Value, String> {
+        let memory = self
+            .driver
+            .gpu()
+            .memory()
+            .ok_or("this graphics backend does not say what its memory holds")?;
+        Ok(json!({
+            "allocatedBytes": memory.allocated,
+            "reservedBytes": memory.reserved,
+            "labels": memory.labels.iter().map(|label| json!({
+                "label": label.label, "bytes": label.bytes, "count": label.count,
+            })).collect::<Vec<_>>(),
+            "blocks": memory.blocks.iter().map(|block| json!({
+                "bytes": block.bytes, "allocatedBytes": block.allocated, "count": block.count,
+            })).collect::<Vec<_>>(),
+        }))
+    }
+
     fn draw_now(&self) -> Result<Option<DrawnFrame>, String> {
         let Some((streamer, _)) = &self.stream else {
             return Ok(None);

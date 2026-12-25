@@ -43,6 +43,8 @@ type CoreclrProductBindV1 = unsafe extern "system" fn(
 
 /// `engine.renderer.snapshot <path>`: the one renderer command with an argument.
 const SCENE_SNAPSHOT_COMMAND: &str = "engine.renderer.snapshot";
+/// What the graphics device's memory holds, by label.
+const MEMORY_COMMAND: &str = "engine.renderer.memory";
 const GALLERY_COMMAND: &str = "engine.renderer.gallery";
 
 /// Where committed audio plays: the manifest's `audio.output`.
@@ -707,6 +709,17 @@ fn execute_output_debug(
         let answer =
             frames.execute_inspection(command, || outputs.refresh_collision_wires(services));
         return settled(match answer.map(|answer| pretty_json(&answer)) {
+            Ok(Ok(message)) => ProductHostDebugResult::new(true, message),
+            Ok(Err(error)) => return Some(Err(error)),
+            Err(detail) => ProductHostDebugResult::new(false, detail),
+        });
+    }
+    if let Some(frames) = outputs
+        .frame_output
+        .as_ref()
+        .filter(|_| command.trim() == MEMORY_COMMAND)
+    {
+        return settled(match frames.memory().map(|answer| pretty_json(&answer)) {
             Ok(Ok(message)) => ProductHostDebugResult::new(true, message),
             Ok(Err(error)) => return Some(Err(error)),
             Err(detail) => ProductHostDebugResult::new(false, detail),

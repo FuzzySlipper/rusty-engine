@@ -1,6 +1,7 @@
 //! Device and adapter selection. The runtime owns one `Gpu`; the renderer,
 //! offscreen targets and window surfaces borrow it.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +39,36 @@ pub struct AdapterSummary {
     /// Why the device draws with DX12 rather than Vulkan, when Windows fell
     /// back to it ([`Gpu`]).
     pub fallback: Option<String>,
+}
+
+/// What a device's memory holds ([`Gpu::memory`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuMemory {
+    /// Bytes its buffers and textures take.
+    pub allocated: u64,
+    /// Bytes of the blocks they lie in: what the driver counts. A block goes
+    /// back to the driver once nothing lies in it.
+    pub reserved: u64,
+    /// The block with the most unused bytes first.
+    pub blocks: Vec<GpuMemoryBlock>,
+    /// The label with the most bytes first.
+    pub labels: Vec<GpuMemoryLabel>,
+}
+
+/// One block of [`GpuMemory`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuMemoryBlock {
+    pub bytes: u64,
+    pub allocated: u64,
+    pub count: usize,
+}
+
+/// The buffers and textures of [`GpuMemory`] that carry one label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuMemoryLabel {
+    pub label: String,
+    pub bytes: u64,
+    pub count: usize,
 }
 
 impl AdapterSummary {
@@ -633,6 +664,46 @@ impl Gpu {
         Some(report.total_allocated_bytes)
     }
 
+    /// What the device's memory holds now, by the labels of its buffers and
+    /// textures, where the backend keeps count (Vulkan and DX12).
+    pub fn memory(&self) -> Option<GpuMemory> {
+        let report = self.device.generate_allocator_report()?;
+        let mut labels = HashMap::<String, (u64, usize)>::new();
+        for allocation in &report.allocations {
+            let (bytes, count) = labels.entry(allocation.name.clone()).or_default();
+            *bytes += allocation.size;
+            *count += 1;
+        }
+        let mut labels: Vec<_> = labels
+            .into_iter()
+            .map(|(label, (bytes, count))| GpuMemoryLabel {
+                label,
+                bytes,
+                count,
+            })
+            .collect();
+        labels.sort_by(|a, b| (b.bytes, &a.label).cmp(&(a.bytes, &b.label)));
+        let mut blocks: Vec<_> = report
+            .blocks
+            .iter()
+            .map(|block| GpuMemoryBlock {
+                bytes: block.size,
+                allocated: report.allocations[block.allocations.clone()]
+                    .iter()
+                    .map(|allocation| allocation.size)
+                    .sum(),
+                count: block.allocations.len(),
+            })
+            .collect();
+        blocks.sort_by_key(|block| std::cmp::Reverse(block.bytes - block.allocated));
+        Some(GpuMemory {
+            allocated: report.total_allocated_bytes,
+            reserved: report.total_reserved_bytes,
+            blocks,
+            labels,
+        })
+    }
+
     /// The most bytes one buffer holds on this device (a capture's readback
     /// among them).
     pub fn max_buffer_size(&self) -> u64 {
@@ -1192,6 +1263,37 @@ pub(crate) mod test_device {
             gpu
         })
         .clone()
+    }
+
+    #[test]
+    fn a_devices_memory_is_told_by_label_and_goes_with_what_held_it() {
+        const LABEL: &str = "memory by label";
+        let gpu = gpu();
+        let held = |gpu: &Gpu| {
+            let memory = gpu.memory().expect("the backend keeps count");
+            let blocks: u64 = memory.blocks.iter().map(|block| block.allocated).sum();
+            let labels: u64 = memory.labels.iter().map(|label| label.bytes).sum();
+            assert_eq!((blocks, labels), (memory.allocated, memory.allocated));
+            assert!(memory.reserved >= memory.allocated);
+            let mut labels = memory.labels.into_iter();
+            labels.find(|label| label.label == LABEL)
+        };
+        assert_eq!(held(&gpu), None);
+        let buffers = [1 << 20, 3 << 20].map(|size| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(LABEL),
+                size,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        });
+        let two = held(&gpu).expect("the buffers are told");
+        assert!(two.count == 2 && two.bytes >= 4 << 20, "{two:?}");
+        drop(buffers);
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the device is there");
+        assert_eq!(held(&gpu), None);
     }
 
     /// The device, beside the other tests that share it.

@@ -542,6 +542,11 @@ const RUNTIME_RENDERER_COMMANDS: &[EngineDebugCommand] = &[
         &[],
     ),
     (
+        "engine.renderer.memory",
+        "Read what the graphics device's memory holds: bytes allocated and reserved, bytes and count by label (largest first), and each block the driver gave (most unused bytes first)",
+        &[],
+    ),
+    (
         "engine.inspect.view",
         "Engine cameras beside the player view: engine.inspect.view [list] | create ID [anchor NAME] | close ID | select ID | camera ID X Y Z YAW PITCH [FOV] | orbit ID DYAW DPITCH | pan ID DX DY | zoom ID FACTOR | frame ID front|back|left|right|side|top|underside|close HANDLE|camera|target NAME | capture ID PATH [WIDTH HEIGHT] [overlays] | compare ID FRAMING HANDLE|camera|target NAME REFERENCE.png [PATH] [onion] [overlays]: frames, captures at the reference's size and writes capture, reference and an optional onion-skin blend side by side",
         &[],
