@@ -427,6 +427,16 @@ impl RuntimeAudioBridge {
                     control: AudioBusControl::SetClock { clock: bus.clock },
                 },
             });
+            ops.push(PresentationOp::Audio {
+                meta: PresentationOpMeta::new(ops.len() as u32),
+                op: AudioProjectionOp::BusControl {
+                    bus: bus.bus,
+                    control: AudioBusControl::SetLowPass {
+                        low_pass_hz: bus.low_pass_hz,
+                        seconds: 0.0,
+                    },
+                },
+            });
         }
         if let Some(sounds) = state.projector.impacts() {
             ops.push(PresentationOp::Audio {
@@ -1007,6 +1017,19 @@ impl RuntimeAudioBridge {
         })
     }
 
+    fn set_bus_low_pass(
+        &mut self,
+        request: NativeAudioBusLowPassRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.stage_op(AudioProjectionOp::BusControl {
+            bus: audio_bus(request.bus),
+            control: AudioBusControl::SetLowPass {
+                low_pass_hz: request.low_pass_hz,
+                seconds: request.seconds,
+            },
+        })
+    }
+
     fn read(&mut self) -> Result<NativeAudioResult, CsharpEngineServicesError> {
         let readout = self.state.projector.readout();
         let diagnostics = readout
@@ -1081,6 +1104,7 @@ impl RuntimeAudioBridge {
                 AudioClock::World => NativeAudioClock::World,
                 AudioClock::Host => NativeAudioClock::Host,
             },
+            low_pass_hz: readout.low_pass_hz,
         })
     }
 
@@ -1481,6 +1505,18 @@ pub(crate) unsafe extern "C" fn set_audio_bus_clock(
         },
     )
 }
+pub(crate) unsafe extern "C" fn set_audio_bus_low_pass(
+    context: *mut c_void,
+    request: *const NativeAudioBusLowPassRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAudioBridge| bridge.set_bus_low_pass(*request),
+    )
+}
 pub(crate) unsafe extern "C" fn read_audio(
     context: *mut c_void,
     result: *mut NativeAudioResult,
@@ -1591,6 +1627,7 @@ pub(crate) fn api(bridge: &mut RuntimeAudioBridge) -> NativeAudioApi {
         set_bus_volume: set_audio_bus_volume,
         set_bus_muted: set_audio_bus_muted,
         set_bus_clock: set_audio_bus_clock,
+        set_bus_low_pass: set_audio_bus_low_pass,
         read: read_audio,
         read_voice: read_audio_voice,
         read_bus: read_audio_bus,
@@ -2051,6 +2088,13 @@ mod tests {
         bridge
             .set_bus_muted(NativeAudioBus::Ui, true)
             .expect("set fixed bus mute");
+        bridge
+            .set_bus_low_pass(NativeAudioBusLowPassRequest {
+                bus: NativeAudioBus::Ui,
+                low_pass_hz: 700.0,
+                seconds: 0.5,
+            })
+            .expect("set fixed bus low-pass");
         assert_eq!(
             bridge
                 .read_bus(NativeAudioBus::Ui)
@@ -2059,6 +2103,7 @@ mod tests {
                 volume: 0.25,
                 muted: true,
                 clock: NativeAudioClock::Host,
+                low_pass_hz: 700.0,
             }
         );
         assert_eq!(
@@ -2066,7 +2111,7 @@ mod tests {
             NativeAudioDiagnosticCode::InvalidControl
         );
 
-        assert_eq!(bridge.frame.take().expect("audio frame").ops.len(), 6);
+        assert_eq!(bridge.frame.take().expect("audio frame").ops.len(), 7);
     }
 
     #[test]
@@ -2329,7 +2374,7 @@ mod tests {
         ));
         assert_eq!(
             baseline.ops.len(),
-            13,
+            17,
             "one restored voice and four bus states"
         );
         assert_eq!(bridge.state.projector.readout(), before);

@@ -1670,10 +1670,27 @@ fn a_bang_round_a_corner_comes_later_and_behind_a_wall_it_is_a_thud() {
     assert!(early == 0.0 && late > 0.1, "{early} {late}");
 }
 
-/// A tenth of a second at one level, 16-bit mono WAV: loud from its first
-/// frame, as a shot is.
+/// A tenth of a second at one level: loud from its first frame, as a shot is.
 fn hard_start() -> Arc<[u8]> {
-    let frames = SAMPLE_RATE / 10;
+    wav_of(&[16_000; SAMPLE_RATE as usize / 10])
+}
+
+/// A second of one pitch, which goes round without a seam.
+fn pure(hertz: u32) -> Arc<[u8]> {
+    pitch(hertz, SAMPLE_RATE)
+}
+
+fn pitch(hertz: u32, frames: u32) -> Arc<[u8]> {
+    let turn = std::f64::consts::TAU * f64::from(hertz) / f64::from(SAMPLE_RATE);
+    let samples: Vec<i16> = (0..frames)
+        .map(|at| (16_000.0 * (turn * f64::from(at)).sin()) as i16)
+        .collect();
+    wav_of(&samples)
+}
+
+/// 16-bit mono WAV.
+fn wav_of(samples: &[i16]) -> Arc<[u8]> {
+    let frames = samples.len() as u32;
     let mut bytes = b"RIFF".to_vec();
     bytes.extend((36 + 2 * frames).to_le_bytes());
     bytes.extend(b"WAVEfmt ");
@@ -1687,7 +1704,7 @@ fn hard_start() -> Arc<[u8]> {
     bytes.extend([2_u16, 16].map(u16::to_le_bytes).concat());
     bytes.extend(b"data");
     bytes.extend((2 * frames).to_le_bytes());
-    bytes.extend(16_000_i16.to_le_bytes().repeat(frames as usize));
+    bytes.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
     bytes.into()
 }
 
@@ -1695,11 +1712,7 @@ fn hard_start() -> Arc<[u8]> {
 /// reverb's echoes all add up in the deepest bass.
 #[test]
 fn a_rooms_reverb_leaves_the_deepest_bass_out() {
-    let mut realizer =
-        AudioRealizer::<OfflineBackend>::with_backend_settings(OfflineBackendSettings {
-            sample_rate: SAMPLE_RATE,
-        })
-        .expect("offline backend opens");
+    let mut realizer = offline();
     realizer.set_space_reverb(Some(SpaceReverb {
         send: 1.0,
         feedback: 0.92,
@@ -1727,11 +1740,7 @@ fn a_rooms_reverb_leaves_the_deepest_bass_out() {
 #[test]
 fn a_shot_behind_a_wall_is_muffled_from_its_start() {
     let peak = |acoustics: VoiceAcoustics| {
-        let mut realizer =
-            AudioRealizer::<OfflineBackend>::with_backend_settings(OfflineBackendSettings {
-                sample_rate: SAMPLE_RATE,
-            })
-            .expect("offline backend opens");
+        let mut realizer = offline();
         realizer.set_space_reverb(Some(SpaceReverb {
             send: 0.0,
             feedback: 0.0,
@@ -1761,4 +1770,125 @@ fn a_shot_behind_a_wall_is_muffled_from_its_start() {
     };
     let (open, walled) = (peak(open), peak(walled));
     assert!(open > 0.1 && walled < 0.12 * open, "{walled} beside {open}");
+}
+
+fn low_pass(bus: AudioBus, low_pass_hz: f32, seconds: f32) -> PresentationOp {
+    op(
+        3,
+        AudioProjectionOp::BusControl {
+            bus,
+            control: AudioBusControl::SetLowPass {
+                low_pass_hz,
+                seconds,
+            },
+        },
+    )
+}
+
+/// One pitch played on `Sfx` for good, mixed with no device.
+fn humming(hertz: u32) -> AudioRealizer<OfflineBackend> {
+    let mut realizer = offline();
+    let clips = |_: &str| Some(pure(hertz));
+    let hum = descriptor("sha256:wav", true);
+    realizer.apply(&[emit(1, 7, hum)], &clips, &NoEntityPositions);
+    render(&mut realizer, 0.1);
+    realizer
+}
+
+fn offline() -> AudioRealizer<OfflineBackend> {
+    AudioRealizer::with_backend_settings(OfflineBackendSettings {
+        sample_rate: SAMPLE_RATE,
+    })
+    .expect("offline backend opens")
+}
+
+/// The left side of the next `seconds`.
+fn render(realizer: &mut AudioRealizer<OfflineBackend>, seconds: f32) -> Vec<f32> {
+    let frames = (SAMPLE_RATE as f32 * seconds) as usize;
+    let heard = realizer.backend_mut().render(frames);
+    heard.into_iter().step_by(2).collect()
+}
+
+fn peak_of(heard: &[f32]) -> f32 {
+    heard.iter().fold(0.0, |peak, at| peak.max(at.abs()))
+}
+
+fn say(realizer: &mut AudioRealizer<OfflineBackend>, said: PresentationOp) {
+    realizer.apply(&[said], &|_: &str| None, &NoEntityPositions);
+}
+
+#[test]
+fn a_bus_with_a_low_pass_keeps_what_is_below_it_and_loses_what_is_above() {
+    let left = |hertz: u32, bus: AudioBus| {
+        let mut realizer = humming(hertz);
+        let open = peak_of(&render(&mut realizer, 0.1));
+        say(&mut realizer, low_pass(bus, 500.0, 0.0));
+        render(&mut realizer, 0.1);
+        peak_of(&render(&mut realizer, 0.1)) / open
+    };
+    let [low, at, high] = [100, 500, 4_000].map(|hertz| left(hertz, AudioBus::Sfx));
+    assert!((low - 1.0).abs() < 0.02, "100 Hz keeps {low}");
+    assert!((at - 0.707).abs() < 0.02, "500 Hz keeps {at}");
+    assert!(high < 0.02, "4,000 Hz keeps {high}");
+    // Another bus's is nothing to it.
+    assert_eq!(left(4_000, AudioBus::Music), 1.0);
+}
+
+#[test]
+fn a_low_pass_glides_evenly_by_ear_and_without_a_click() {
+    // Halfway in time from 20,000 to 500 Hz is halfway in octaves: 3,162 Hz.
+    let mut realizer = humming(3_162);
+    let open = peak_of(&render(&mut realizer, 0.1));
+    say(&mut realizer, low_pass(AudioBus::Sfx, 500.0, 1.0));
+    render(&mut realizer, 0.49);
+    let halfway = peak_of(&render(&mut realizer, 0.02)) / open;
+    assert!((halfway - 0.707).abs() < 0.03, "halfway it keeps {halfway}");
+
+    // A click is a bend no tone of 200 Hz has.
+    let bend = |heard: &[f32]| {
+        let bends = heard.windows(3).map(|at| at[0] - 2.0 * at[1] + at[2]);
+        bends.fold(0.0_f32, |most, bend| most.max(bend.abs()))
+    };
+    for seconds in [0.0, 0.2] {
+        let mut realizer = humming(200);
+        let own = bend(&render(&mut realizer, 0.1));
+        for hertz in [500.0, OPEN_CUTOFF_HZ, 500.0] {
+            say(&mut realizer, low_pass(AudioBus::Sfx, hertz, seconds));
+            // The last one turns round before it is there.
+            let most = bend(&render(&mut realizer, 0.15));
+            assert!(
+                most < 1.2 * own,
+                "{hertz} Hz in {seconds} s: {most} of {own}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_buses_reverb_goes_through_its_low_pass_and_a_reset_opens_it() {
+    let after = |low_pass_hz: f32, reset: bool| {
+        let mut realizer = offline();
+        realizer.set_space_reverb(Some(SpaceReverb {
+            send: 1.0,
+            feedback: 0.92,
+        }));
+        say(&mut realizer, low_pass(AudioBus::Sfx, low_pass_hz, 0.0));
+        if reset {
+            realizer.reset();
+        }
+        let near = AudioEmitter::World3d {
+            position: [0.0, 0.0, -1.0],
+        };
+        realizer.apply(
+            &[emit(1, 7, spatial("sha256:wav", near, false))],
+            &|_: &str| Some(pitch(4_000, SAMPLE_RATE / 10)),
+            &NoEntityPositions,
+        );
+        render(&mut realizer, 0.15);
+        peak_of(&render(&mut realizer, 0.1))
+    };
+    let open = after(OPEN_CUTOFF_HZ, false);
+    assert!(open > 0.001, "the room rings: {open}");
+    assert!(after(500.0, false) < 0.05 * open);
+    assert_eq!(after(500.0, true), open);
 }

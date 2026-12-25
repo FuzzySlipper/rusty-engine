@@ -53,6 +53,9 @@ pub enum AudioBus {
     Music,
 }
 
+/// The cutoff of a low-pass that leaves a sound as it is; so does a higher one.
+pub const OPEN_CUTOFF_HZ: f32 = 20_000.0;
+
 /// The time a bus's sounds follow. `World` sounds hold while gameplay time is
 /// held, resume where they held, and play at the gameplay rate; `Host` sounds
 /// play on at their own rate through holds and rate changes.
@@ -220,9 +223,21 @@ pub enum AudioVoiceControl {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AudioBusControl {
-    SetVolume { volume: f32 },
-    SetMuted { muted: bool },
-    SetClock { clock: AudioClock },
+    SetVolume {
+        volume: f32,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    SetClock {
+        clock: AudioClock,
+    },
+    /// Muffles all of the bus above `low_pass_hz`, getting there in `seconds`.
+    /// [`OPEN_CUTOFF_HZ`] and more leave it as it is.
+    SetLowPass {
+        low_pass_hz: f32,
+        seconds: f32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,6 +258,8 @@ pub struct AudioBusReadout {
     pub volume: f32,
     pub muted: bool,
     pub clock: AudioClock,
+    /// Where the bus's low-pass is, or is on its way to.
+    pub low_pass_hz: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -369,6 +386,7 @@ struct AudioBusState {
     volume: f32,
     muted: bool,
     clock: AudioClock,
+    low_pass_hz: f32,
 }
 
 impl AudioBusState {
@@ -377,6 +395,7 @@ impl AudioBusState {
             volume: 1.0,
             muted: false,
             clock: bus.default_clock(),
+            low_pass_hz: OPEN_CUTOFF_HZ,
         }
     }
 }
@@ -451,6 +470,7 @@ impl AudioProjector {
             volume: state.volume,
             muted: state.muted,
             clock: state.clock,
+            low_pass_hz: state.low_pass_hz,
         }
     }
 
@@ -629,8 +649,15 @@ impl AudioProjector {
                 };
             }
             AudioProjectionOp::BusControl { bus, control } => {
-                if matches!(control, AudioBusControl::SetVolume { volume } if !at_least(*volume, 0.0))
-                {
+                let plays = match control {
+                    AudioBusControl::SetVolume { volume } => at_least(*volume, 0.0),
+                    AudioBusControl::SetLowPass {
+                        low_pass_hz,
+                        seconds,
+                    } => at_least(*low_pass_hz, 0.0) && at_least(*seconds, 0.0),
+                    AudioBusControl::SetMuted { .. } | AudioBusControl::SetClock { .. } => true,
+                };
+                if !plays {
                     return Err(AudioProjectionDiagnosticCode::InvalidControl);
                 }
                 let state = self
@@ -641,6 +668,9 @@ impl AudioProjector {
                     AudioBusControl::SetVolume { volume } => state.volume = *volume,
                     AudioBusControl::SetMuted { muted } => state.muted = *muted,
                     AudioBusControl::SetClock { clock } => state.clock = *clock,
+                    AudioBusControl::SetLowPass { low_pass_hz, .. } => {
+                        state.low_pass_hz = *low_pass_hz;
+                    }
                 }
             }
             AudioProjectionOp::SetImpacts { sounds } => {

@@ -57,6 +57,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly IEngineContext engine;
     private readonly Look look;
     private readonly WaterPresentation spray;
+    private readonly Sounds sounds;
     private readonly Camera camera;
     private readonly UiStream hud;
     private readonly UiProjectionPublisher hudPublisher;
@@ -77,6 +78,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private double showAt = -1;
     /// <summary>What part of their way the person goes in the show.</summary>
     private int goes = Way.Length;
+    /// <summary>Where someone sent the person, and what they look at there.</summary>
+    private (Vector3 Feet, Vector3 Target)? sent;
 
     public Product(ProductCreateContext context)
     {
@@ -84,6 +87,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         look = new(engine);
         (works, crates, person, wire) = Build(null);
         spray = new(engine, works.Place);
+        sounds = new(engine);
+        sounds.Enter(works.Session);
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
         hud = engine.Ui.OpenStream(new UiStreamRequest(Stream, Contract));
@@ -105,9 +110,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Move(frame, step == 0, seconds);
             wire.Step(works, person, seconds);
             spray.Update(seconds);
+            sounds.Step(works.Place, seconds);
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
-        look.See(engine.PlaceWater.Sample(works.Place, Eye).Wet);
+        bool under = engine.PlaceWater.Sample(works.Place, Eye).Wet;
+        look.See(under);
+        sounds.Hear(under);
         look.Publish(works, crates, outside is { } eye && Vector3.Distance(eye, person.Eye) > Close ? person : null, wire);
         PublishHud();
         return ProductUpdateResult.None;
@@ -124,6 +132,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         hud.Dispose();
         crates.Dispose();
         spray.Dispose();
+        sounds.Dispose();
         works.Dispose();
         look.Dispose();
         camera.Dispose();
@@ -142,7 +151,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         Rebuild(null);
         showAt = -1;
-        goes = Way.Length;
+        (sent, goes) = (null, Way.Length);
         return "reset";
     }
 
@@ -163,9 +172,17 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("flood.place", Description = "Puts the person's feet at x y z metres, looking at x y z.")]
     public string Place(float x, float y, float z, float targetX, float targetY, float targetZ)
     {
-        outside = null;
+        (outside, sent) = (null, null);
         person.PutAt(new(x, y, z));
         Face(new Vector3(targetX, targetY, targetZ) - person.Eye);
+        return Inspect();
+    }
+
+    [DebugCommand("flood.go", Description = "Sends the person to feet at x y z metres, on foot or swimming, to stay there, also under water, and look at x y z. Walking on takes over.")]
+    public string Send(float x, float y, float z, float targetX, float targetY, float targetZ)
+    {
+        outside = null;
+        sent = (new(x, y, z), new(targetX, targetY, targetZ));
         return Inspect();
     }
 
@@ -280,6 +297,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         works.Dispose();
         (works, crates, person, wire) = Build(from);
         spray.Place = works.Place;
+        sounds.Enter(works.Session);
     }
 
     /// <summary>What a key press changes at once, whether or not the world steps.</summary>
@@ -320,6 +338,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Go(seconds);
             return;
         }
+        if ((sent is not null || goes < Way.Length) && frame.Movement == Vector2.Zero)
+        {
+            Go(seconds);
+            Turn(sent is { } to ? to.Target - person.Eye : goes < Way.Length ? Way[goes] - person.Feet : Forward, seconds);
+            return;
+        }
+        (sent, goes) = (null, Way.Length);
         // One swims where one looks, and up or down by the keys.
         float rise = (frame.JumpHeld ? 1 : 0) - (keys.Held(KeyboardControl.KeyC) ? 1 : 0) + MathF.Sin(aim.PitchRadians) * frame.Movement.Y;
         person.Step(works, crates, frame.Movement, Math.Clamp(rise, -1, 1), aim.YawRadians, frame.SprintHeld, first && frame.JumpPressed, seconds);
@@ -330,10 +355,20 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         const float near = 0.35f, slows = 0.5f, climbs = 2;
         if (goes < Way.Length && Vector3.Distance(Way[goes], person.Feet) < near) goes++;
-        Vector3 along = goes < Way.Length ? Way[goes] - person.Feet : Vector3.Zero;
+        Vector3 along = (sent?.Feet ?? (goes < Way.Length ? Way[goes] : person.Feet)) - person.Feet;
         float ahead = MathF.Min(new Vector2(along.X, along.Z).Length() / slows, 1);
         if (ahead > 0) faces = MathF.Atan2(along.X, -along.Z);
         person.Step(works, crates, new(0, ahead), Math.Clamp(along.Y * climbs, -1, 1), faces, false, false, seconds);
+    }
+
+    /// <summary>Turns their eyes along something, not at once.</summary>
+    private void Turn(Vector3 along, float seconds)
+    {
+        const float turns = 2.5f, steepest = 0.5f;
+        float yaw = MathF.Atan2(along.X, -along.Z), pitch = MathF.Atan2(along.Y, new Vector2(along.X, along.Z).Length());
+        float part = Math.Min(1, turns * seconds);
+        aim = new(aim.YawRadians + MathF.IEEERemainder(yaw - aim.YawRadians, MathF.Tau) * part,
+            aim.PitchRadians + (Math.Clamp(pitch, -steepest, steepest) - aim.PitchRadians) * part);
     }
 
     private void Cue(float seconds)

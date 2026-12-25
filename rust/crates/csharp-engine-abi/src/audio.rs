@@ -239,6 +239,18 @@ pub struct NativeAudioBusClockRequest {
     pub clock: NativeAudioClock,
 }
 
+/// Muffles everything on a bus above `low_pass_hz`, its reverb too: ears under
+/// water, behind a helmet, stunned. It lies over what walls take from each
+/// sound. 20,000 Hz is unfiltered, and what a bus begins with. The cutoff
+/// glides there in `seconds`, evenly by ear, from wherever it is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeAudioBusLowPassRequest {
+    pub bus: NativeAudioBus,
+    pub low_pass_hz: f32,
+    pub seconds: f32,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAudioResult {
@@ -282,6 +294,8 @@ pub struct NativeAudioBusReadout {
     pub volume: f32,
     pub muted: bool,
     pub clock: NativeAudioClock,
+    /// Where the bus's low-pass is, or is on its way to; 20,000 is unfiltered.
+    pub low_pass_hz: f32,
 }
 
 #[repr(C)]

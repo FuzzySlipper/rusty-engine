@@ -15,6 +15,7 @@
 
 mod bangs;
 mod impacts;
+mod low_pass;
 mod offline;
 mod opus;
 mod player;
@@ -46,12 +47,14 @@ use render_presentation::{
     bang_reach, AudioAcoustics, AudioBus, AudioBusControl, AudioClipRef, AudioClock, AudioEmitter,
     AudioHandle, AudioProjectionDiagnostic, AudioProjectionDiagnosticCode, AudioProjectionOp,
     AudioRolloff, AudioSignalHandle, AudioSourceDescriptor, AudioSourcePatch, AudioVoiceControl,
-    AudioVoiceDesiredState, Bang, ImpactPlace, PresentationOp,
+    AudioVoiceDesiredState, Bang, ImpactPlace, PresentationOp, OPEN_CUTOFF_HZ,
 };
 pub use render_presentation::{
     AcousticKey, AcousticSource, AudioClipSource, AudioEntityPositions, AudioPlayer,
     NoEntityPositions, RealizedAudioFact, SoundLevels, SpaceReverb, VoiceAcoustics,
 };
+
+use low_pass::LowPass;
 
 pub use kira::backend::mock::{MockBackend, MockBackendSettings};
 pub use kira::backend::Backend as AudioBackend;
@@ -81,8 +84,6 @@ const ACOUSTIC_TWEEN: Tween = Tween {
 /// in over kira's first block of 128 frames, which would be the loudest of a
 /// shot.
 const BEFORE_ACOUSTICS: std::time::Duration = std::time::Duration::from_millis(5);
-/// A low-pass filter at or above this cutoff leaves the sound as it is.
-const OPEN_CUTOFF_HZ: f32 = 20_000.0;
 /// How quickly a space's reverb loses its high frequencies.
 const REVERB_DAMPING: f64 = 0.4;
 /// What is below this, in hertz, stays out of the reverb: all of its echoes add
@@ -382,6 +383,9 @@ pub struct AudioRealizer<B: Backend = DefaultBackend> {
     /// The listener's space, while one is set.
     space: Option<SpaceReverb>,
     bus_states: [BusState; BUSES.len()],
+    /// What each bus's sounds and their reverb go through, over whatever each
+    /// sound goes through itself.
+    low_passes: [LowPass; BUSES.len()],
     /// The player's own levels, over the buses' volumes.
     levels: SoundLevels,
     clips: HashMap<String, ClipData>,
@@ -458,29 +462,33 @@ impl<B: Backend> AudioRealizer<B> {
                 mint::Quaternion::from([0.0, 0.0, 0.0, 1.0]),
             )
             .map_err(|error| error.to_string())?;
-        let mut bus = || {
+        let low_passes = BUSES.map(|_| LowPass::open());
+        let [sfx, ambient, ui, music] = &low_passes;
+        let mut bus = |low_pass: &LowPass| {
             manager
                 .add_sub_track(
                     TrackBuilder::new()
                         .sound_capacity(BUS_SOUND_CAPACITY)
-                        .sub_track_capacity(SUB_TRACK_CAPACITY),
+                        .sub_track_capacity(SUB_TRACK_CAPACITY)
+                        .with_effect(low_pass.clone()),
                 )
                 .map_err(|error| error.to_string())
         };
-        let buses = [bus()?, bus()?, bus()?, bus()?];
-        let mut reverb = || {
+        let buses = [bus(sfx)?, bus(ambient)?, bus(ui)?, bus(music)?];
+        let mut reverb = |low_pass: &LowPass| {
             let bass = FilterBuilder::new()
                 .mode(FilterMode::HighPass)
                 .cutoff(REVERB_LOWEST_HZ);
             let mut builder = SendTrackBuilder::new().with_effect(bass);
             let handle =
                 builder.add_effect(ReverbBuilder::new().damping(REVERB_DAMPING).mix(Mix::WET));
+            builder.add_effect(low_pass.clone());
             manager
                 .add_send_track(builder)
                 .map(|track| (track, handle))
                 .map_err(|error| error.to_string())
         };
-        let reverbs = [reverb()?, reverb()?, reverb()?, reverb()?];
+        let reverbs = [reverb(sfx)?, reverb(ambient)?, reverb(ui)?, reverb(music)?];
         Ok(Self {
             manager,
             listener,
@@ -488,6 +496,7 @@ impl<B: Backend> AudioRealizer<B> {
             reverbs,
             space: None,
             bus_states: BUSES.map(BusState::new),
+            low_passes,
             levels: SoundLevels::default(),
             clips: HashMap::new(),
             voices: BTreeMap::new(),
@@ -569,6 +578,7 @@ impl<B: Backend> AudioRealizer<B> {
         let before = self.timing();
         for bus in BUSES {
             self.bus_states[bus_index(bus)] = BusState::new(bus);
+            self.low_passes[bus_index(bus)].set(OPEN_CUTOFF_HZ, 0.0);
             self.apply_bus_gain(bus);
         }
         // Only released one-shots remain to follow a clock the reset changed;
@@ -1323,6 +1333,10 @@ impl<B: Backend> AudioRealizer<B> {
                     AudioBusControl::SetMuted { muted } => state.muted = muted,
                     // Sounds already playing on the bus follow it from now on.
                     AudioBusControl::SetClock { clock } => state.clock = clock,
+                    AudioBusControl::SetLowPass {
+                        low_pass_hz,
+                        seconds,
+                    } => self.low_passes[bus_index(*bus)].set(low_pass_hz, seconds),
                 }
                 self.apply_bus_gain(*bus);
                 self.follow_timing(before, clips, entities);

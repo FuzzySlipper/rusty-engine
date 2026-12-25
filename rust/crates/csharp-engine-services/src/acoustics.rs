@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use engine_spatial::{AirGraph, AirRoute, Enclosure, VoxelCollisionScene, ENCLOSURE_METRES};
 use render_presentation::AudioRolloff;
+pub use render_presentation::OPEN_CUTOFF_HZ;
 
 /// The collision a sound travels through.
 pub use engine_spatial::VoxelCollisionScene as Scene;
@@ -28,8 +29,6 @@ pub struct AcousticWorld {
 pub const OCCLUSION_DECIBELS: f32 = 6.0;
 /// And each metre of it this much more.
 pub const OCCLUSION_DECIBELS_PER_METRE: f32 = 10.0;
-/// The cutoff of an unfiltered sound.
-pub const OPEN_CUTOFF_HZ: f32 = 20_000.0;
 /// The cutoff halves for each this many metres of solid crossed...
 pub const CUTOFF_HALVING_METRES: f32 = 0.25;
 /// ...down to this.

@@ -188,7 +188,8 @@ what is solid is. The surface, if its material is two-sided, shows what is above
 within 49 degrees of straight up and mirrors the water past that. With the eye at
 the surface the water ends in a line across the picture, where the near plane
 meets the surface as it is drawn. A product has nothing to do for any of this; it
-muffles the sound, with `Wet` at the eyes.
+muffles the sound, with [`Audio.SetBusLowPass`](recorded-audio.md#buses) by `Wet`
+at the eyes, as the flood demo's `Sounds.cs` does.
 
 It is drawn for the nearest water about the eye of the view: a glass wall with
 water behind it is the surface's and the side's to draw. The air's fogs stop at the

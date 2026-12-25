@@ -4,8 +4,8 @@ use crate::NativeProductAbiFingerprint;
 
 pub const PRODUCT_ABI_PROTOCOL_VERSION: u32 = 1;
 pub const PRODUCT_ABI_FINGERPRINT: NativeProductAbiFingerprint = NativeProductAbiFingerprint {
-    word0: 0xA28935DF57A4638A,
-    word1: 0xD4A99AB3980F141A,
-    word2: 0xEBCF2E48E0880338,
-    word3: 0xD39FF33EA90420A9,
+    word0: 0x804E5870C31D9239,
+    word1: 0x4E7D1F0487AD5F37,
+    word2: 0x67B30692740973CE,
+    word3: 0xA8315D0ECE8F3D7C,
 };

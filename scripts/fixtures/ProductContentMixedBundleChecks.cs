@@ -168,6 +168,11 @@ public sealed class ProductContentMixedBundleChecks : IDisposable
             "a product moves the music bus onto world time");
         // Open runs again later and checks the default once more.
         engine.Audio.SetBusClock(new AudioBusClockRequest(AudioBus.Music, AudioClock.Host));
+        engine.Audio.SetBusLowPass(new AudioBusLowPassRequest(AudioBus.Sfx, LowPassHz: 500, Seconds: 0.15f));
+        Require(engine.Audio.ReadBus(new AudioBusReadRequest(AudioBus.Sfx)).LowPassHz == 500
+            && engine.Audio.ReadBus(new AudioBusReadRequest(AudioBus.Music)).LowPassHz == 20_000,
+            "a low-pass is its bus's own");
+        engine.Audio.SetBusLowPass(new AudioBusLowPassRequest(AudioBus.Sfx, LowPassHz: 20_000, Seconds: 0));
 
         resources = new MixedBundleResources(
             texture,

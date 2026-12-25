@@ -812,6 +812,11 @@ pub type NativeSetAudioBusClock = unsafe extern "C" fn(
     *const NativeAudioBusClockRequest,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetAudioBusLowPass = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeAudioBusLowPassRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeReadAudio = unsafe extern "C" fn(
     *mut c_void,
     *mut NativeAudioResult,
@@ -2163,6 +2168,7 @@ pub struct NativeAudioApi {
     pub set_bus_volume: NativeSetAudioBusVolume,
     pub set_bus_muted: NativeSetAudioBusMuted,
     pub set_bus_clock: NativeSetAudioBusClock,
+    pub set_bus_low_pass: NativeSetAudioBusLowPass,
     pub read: NativeReadAudio,
     pub read_voice: NativeReadAudioVoice,
     pub read_bus: NativeReadAudioBus,

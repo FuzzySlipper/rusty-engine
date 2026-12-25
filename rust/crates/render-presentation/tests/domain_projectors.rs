@@ -351,6 +351,7 @@ fn audio_retained_voice_controls_and_fixed_bus_state_are_owner_truth() {
             volume: 0.25,
             muted: true,
             clock: AudioClock::World,
+            low_pass_hz: OPEN_CUTOFF_HZ,
         }
     );
     assert_eq!(projector.readout().active_sources, 1);

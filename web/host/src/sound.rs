@@ -1250,9 +1250,15 @@ mod tests {
                         7 => AudioProjectionOp::Destroy { handle: recent },
                         8 => AudioProjectionOp::BusControl {
                             bus: AudioBus::Sfx,
-                            control: AudioBusControl::SetClock {
-                                clock: [AudioClock::Host, AudioClock::World][pick(2) as usize],
-                            },
+                            control: [
+                                AudioBusControl::SetClock {
+                                    clock: [AudioClock::Host, AudioClock::World][pick(2) as usize],
+                                },
+                                AudioBusControl::SetLowPass {
+                                    low_pass_hz: [500.0, 20_000.0][pick(2) as usize],
+                                    seconds: pick(3) as f32 / 10.0,
+                                },
+                            ][pick(2) as usize],
                         },
                         _ => AudioProjectionOp::VoiceControl {
                             handle: recent,

@@ -108,13 +108,13 @@ An entity with no published node reports `HostFailure`.
 
 ## Buses
 
-Every voice and one-shot plays on one of four buses, `Sfx`, `Ambient`, `Ui`
-and `Music`, each with its own volume, mute and clock (`Audio.SetBusVolume`,
-`SetBusMuted`, `SetBusClock`, and `ReadBus` for all three), which are the
-product's own mix. The player's levels, one overall and one for each bus, lie
-over it: the Engine keeps them ([player options](player-options.md)) and
-multiplies them in, also over a video's sound, so a product neither stores nor
-applies them.
+Every voice and one-shot plays on one of four buses, `Sfx`, `Ambient`, `Ui` and
+`Music`, each with its own volume, mute, clock and low-pass
+(`Audio.SetBusVolume`, `SetBusMuted`, `SetBusClock`, `SetBusLowPass`, and
+`ReadBus` for all four), which are the product's own mix. The player's levels,
+one overall and one for each bus, lie over it: the Engine keeps them ([player
+options](player-options.md)) and multiplies them in, also over a video's sound,
+so a product neither stores nor applies them.
 
 A bus's clock (`AudioClock`) says which time its sounds follow. `Sfx` follows
 `World` and `Ambient`, `Ui` and `Music` follow `Host`, so a menu, inventory or
@@ -130,6 +130,20 @@ engine.Audio.SetBusClock(new AudioBusClockRequest(AudioBus.Ambient, AudioClock.W
 
 A sound that should pause with the world goes on a `World` bus; there are no
 other tags.
+
+A bus's low-pass muffles everything on it at once, as ears under water hear it:
+
+```csharp
+// Going under; 20,000 Hz is unfiltered and opens it again.
+engine.Audio.SetBusLowPass(new AudioBusLowPassRequest(AudioBus.Sfx, LowPassHz: 500, Seconds: 0.15f));
+```
+
+What is above the cutoff loses 12 dB an octave. It lies over what walls take from
+each sound (below), and the bus's reverb goes through it too. The cutoff glides
+there evenly by ear in `Seconds`, in real time and also while the world holds;
+the shortest glide is 20 ms, so that no change clicks, and one on its way turns
+round from where it is. Buses the product leaves alone keep all of theirs, so
+music and the interface stay clear. An open one costs nothing.
 
 ## Spatial range
 
