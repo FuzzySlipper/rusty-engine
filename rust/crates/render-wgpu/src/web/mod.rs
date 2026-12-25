@@ -544,7 +544,9 @@ impl WebOverlay {
                     .map_err(|e| e.to_string())?;
                 if input.pressed && !input.modifiers.ctrl && !input.modifiers.meta {
                     for character in input.text.iter().flat_map(|text| text.chars()) {
-                        if character.is_control() {
+                        // Enter's is what presses a button, submits a form and
+                        // starts a line; the others only repeat their key.
+                        if character.is_control() && character != '\r' {
                             continue;
                         }
                         producer

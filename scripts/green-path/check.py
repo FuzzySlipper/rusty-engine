@@ -677,6 +677,10 @@ class Check:
         for letter in 'abcdefghijklmnopqrstuvwxyz':
             self.key(letter, 0.08)
         typed = self.runtime.eval('document.getElementById("text").value').get('value')
+        self.runtime.eval('const press = document.createElement("button"); press.id = "press"; press.onclick = () => { press.dataset.pressed = "yes"; }; '
+                          'document.body.append(press); press.focus(); null')
+        self.key('Return', 0.3)
+        entered = self.runtime.eval('const press = document.getElementById("press"); const by = press.dataset.pressed; press.remove(); by ?? "no"').get('value')
         # The same letters from a keyboard device: one in the private KWin,
         # which hands them on as it does a real keyboard's keys, or a kernel
         # one the desktop session reads. The KWin device goes once typed:
@@ -719,6 +723,7 @@ class Check:
                               if e.get('event') == 'keydown' and e.get('code', '').startswith('Key'))
         self.record('probe', 'typed letters', typed == 'abcdefghijklmnopqrstuvwxyz',
                     f'field {typed!r}; keydowns {typed_codes!r}')
+        self.record('probe', 'Enter presses a button', entered == 'yes', f'clicked: {entered}')
         for name, typed in device_typed.items():
             self.record('probe', f'typed letters through {name}', typed == 'abcdefghijklmnopqrstuvwxyz', f'field {typed!r}')
         held = [e for e in keys if e.get('code') == 'KeyD']
