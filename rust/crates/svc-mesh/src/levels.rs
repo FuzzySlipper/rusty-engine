@@ -8,10 +8,11 @@
 //! blade goes. The cube is made of what most of its open sides show, not of
 //! what most of it is: turf one cube deep stays green over its earth. Where
 //! those are unlike, the sides beside them count too, so of a line one cube
-//! wide nothing is left, not a dot at each crossing.
+//! wide nothing is left, not a dot at each crossing. Unless it glows: of a
+//! lit window narrower than its frame the light is left.
 
 use core_space::{ChunkCoord, ChunkDims, Direction6, LocalVoxelCoord, VoxelGridSpec};
-use core_voxel::VoxelValue;
+use core_voxel::{VoxelMaterialId, VoxelValue};
 use svc_cube_faces::CubeShape;
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
@@ -28,6 +29,10 @@ const STANDS_FROM: usize = 4;
 /// that lies beside those counts, by halves.
 const OWN_VOTE: u32 = 12;
 const HALF_VOTE_BESIDE: u32 = 4;
+
+/// How many times over a look that glows counts: enough for a line of light
+/// one cube wide to stay, and few enough for a single cube of it to go.
+const GLOW_COUNTS: u32 = 4;
 
 /// The rows of the chunk above that a chunk's top cubes read: the block that
 /// stood on them and what covers it.
@@ -270,7 +275,7 @@ impl Padded {
                 }
             }
         }
-        votes.most()
+        votes.most(options)
     }
 
     /// The steps out of the wider cube at `place` from the cell of its block at
@@ -361,11 +366,15 @@ impl Votes {
     }
 
     /// The value with most votes, the first given of those that share them.
-    fn most(&self) -> VoxelValue {
+    /// One that glows has [`GLOW_COUNTS`] times its own.
+    fn most(&self, options: &SurfaceMeshOptions) -> VoxelValue {
         let mut most = (VoxelValue::EMPTY, 0);
-        for given in &self.given[..self.count] {
-            if given.1 > most.1 {
-                most = *given;
+        for (value, votes) in self.given[..self.count].iter().copied() {
+            let glows = |slot: VoxelMaterialId| options.glowing.contains(&slot.raw());
+            let counts = value.material().is_some_and(glows);
+            let votes = if counts { GLOW_COUNTS * votes } else { votes };
+            if votes > most.1 {
+                most = (value, votes);
             }
         }
         most.0
@@ -682,6 +691,28 @@ mod tests {
             if at % 2 == 1 {
                 assert_eq!(bars(&|y, z| two(y) && two(z)), 1, "a sign, at {at}");
             }
+        }
+    }
+
+    #[test]
+    fn a_line_of_light_stays_one_cube_wide_and_a_single_cube_of_it_goes() {
+        const LIGHT: u16 = 2;
+        let options = SurfaceMeshOptions {
+            glowing: [LIGHT].into(),
+            ..SurfaceMeshOptions::default()
+        };
+        for at in 0..2 {
+            let lit = |is_lit: &dyn Fn(i64, i64) -> bool| {
+                let wall = world([0; 3], [EDGE * 2; 3], |[x, y, z]| match x {
+                    0..2 => 1 + u16::from(is_lit(y, z - at)),
+                    _ => 0,
+                });
+                let wide = halved(&wall, &options);
+                let places = (0..EDGE).flat_map(|y| (0..EDGE).map(move |z| [0, y, z]));
+                places.filter(|at| slot(&wide, *at) == LIGHT).count()
+            };
+            assert_eq!(lit(&|y, z| z == 4 && (4..10).contains(&y)), 3, "at {at}");
+            assert_eq!(lit(&|y, z| z == 4 && y == 4), 0, "at {at}");
         }
     }
 

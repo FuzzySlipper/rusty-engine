@@ -523,7 +523,7 @@ impl CubeLevelsRebuild {
 mod tests {
     use super::*;
     use crate::{
-        VoxelChunkIdentity, VoxelChunkPayload, VoxelChunkResidencyOperation,
+        MaterialVoxel, VoxelChunkIdentity, VoxelChunkPayload, VoxelChunkResidencyOperation,
         VoxelChunkResidencyService, VoxelEdit, VoxelEditService,
     };
 
@@ -643,6 +643,35 @@ mod tests {
         assert_ne!(scene.voxel_world.grid().origin_world(), grid.origin_world());
         scene.set_coarse_meshes(false);
         assert!(scene.cube_levels().is_none() && !scene.keeps_coarse_meshes());
+    }
+
+    #[test]
+    fn levels_take_in_a_material_that_begins_to_glow() {
+        // A line of 2 one cube wide in a wall of 1.
+        let cells = (0..16).flat_map(|x| (0..16).map(move |y| [x, y, 0]));
+        let wall = cells.map(|address| MaterialVoxel {
+            state: 0,
+            address,
+            material_slot: if address[0] == 4 { 2 } else { 1 },
+        });
+        let mut scene = VoxelCollisionScene::from_material_voxels(0.5, EDGE, wall).unwrap();
+        scene.set_coarse_meshes(true);
+        let shown = |scene: &VoxelCollisionScene| {
+            let section = scene.cube_levels().unwrap().section_mesh(1, [0, 0, 0]);
+            let groups = section.unwrap().groups.iter();
+            groups
+                .map(|group| group.material_slot)
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(shown(&scene), [1].into());
+        scene.add_glowing_materials(&[2, 7].into());
+        // The chunks that show it, and none for a slot nothing is made of.
+        assert_eq!(scene.chunks_ahead_of_levels().count(), 2);
+        settle(&mut scene);
+        assert_eq!(shown(&scene), [1, 2].into());
+        assert_current(&scene);
+        scene.add_glowing_materials(&[2].into());
+        assert_eq!(scene.chunks_ahead_of_levels().count(), 0);
     }
 
     #[test]

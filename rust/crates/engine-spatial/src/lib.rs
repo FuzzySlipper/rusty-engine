@@ -905,6 +905,23 @@ impl VoxelCollisionScene {
         self.record_mesh_update(&BTreeSet::new());
     }
 
+    /// Count these material slots as glowing in what far cubes are made of
+    /// ([`Self::cube_levels`]), beside those that already are. The levels take
+    /// in the chunks that show them as they do an edit. A slot stays one, so a
+    /// lamp that goes on and off costs that once.
+    pub fn add_glowing_materials(&mut self, slots: &BTreeSet<u16>) {
+        let new: BTreeSet<u16> = (slots - &self.mesh_options.glowing).into_iter().collect();
+        if let Some(levels) = &mut self.cube_levels {
+            let shows = |mesh: &VoxelMeshChunk| {
+                let mut groups = mesh.groups.iter();
+                groups.any(|group| new.contains(&group.material_slot))
+            };
+            let chunks = self.mesh_chunks.iter();
+            levels.changed(chunks.filter(|(_, mesh)| shows(mesh)).map(|(at, _)| *at));
+        }
+        self.mesh_options.glowing.extend(new);
+    }
+
     /// Replace the surface modes and characters. Every chunk is remeshed and
     /// its collision rebuilt from what is drawn; the voxels, static meshes,
     /// collision materials, source revision and world origin are kept. A

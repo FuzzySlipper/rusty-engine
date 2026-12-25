@@ -28,6 +28,9 @@ pub struct VoxelBodyLook {
     /// The slots that do not hide the face of a cell beside them, such as
     /// glass: what `svc_mesh::SurfaceMeshOptions::non_occluding` is to a scene.
     pub see_through: BTreeSet<u16>,
+    /// The slots that glow, for a mesh of wider cubes ([`crate::cube_mesh`]):
+    /// what `svc_mesh::SurfaceMeshOptions::glowing` is to a scene.
+    pub glowing: BTreeSet<u16>,
     /// How a body that has a surface ([`VoxelBody::has_surface`]) draws it: as
     /// the scene did that it came from. Its limits and corner shade are not
     /// read.

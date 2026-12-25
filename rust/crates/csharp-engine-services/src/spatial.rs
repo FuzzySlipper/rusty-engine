@@ -341,6 +341,22 @@ impl RuntimeSpatialBridge {
         })
     }
 
+    /// The material slots a presentation of the session draws glowing
+    /// (`VoxelCollisionScene::add_glowing_materials`).
+    pub(crate) fn add_glowing_materials(
+        &mut self,
+        handle: NativeSpatialSessionHandle,
+        slots: &std::collections::BTreeSet<u16>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let options = self.session_mut(handle)?.scene.mesh_options();
+        if slots.is_subset(&options.glowing) {
+            return Ok(());
+        }
+        self.edit_scene(handle, |session| {
+            Arc::make_mut(&mut session.scene).add_glowing_materials(slots)
+        })
+    }
+
     pub(crate) fn bind_dynamics(&mut self, dynamics: &crate::dynamics::RuntimeDynamicsBridge) {
         // As `bind_appearance`.
         self.sibling_dynamics = Some(dynamics);

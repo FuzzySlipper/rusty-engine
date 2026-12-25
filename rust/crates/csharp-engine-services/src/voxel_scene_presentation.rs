@@ -218,6 +218,24 @@ impl RuntimeVoxelScenePresentationBridge {
         self.spatial_owner = Some(spatial as *mut crate::spatial::RuntimeSpatialBridge);
     }
 
+    /// Tell a presentation's session which of its materials glow, for its far
+    /// cubes.
+    fn tell_what_glows(&mut self, presentation: u64) -> Result<(), CsharpEngineServicesError> {
+        let presentation = &self.state.presentations[&presentation];
+        let own = presentation.base_materials.iter();
+        let faces = presentation.face_materials.iter();
+        let glowing = (own.map(|(slot, material)| (*slot, material)))
+            .chain(faces.map(|((slot, _, _), material)| (*slot, material)))
+            .filter(|(_, material)| material.glows())
+            .map(|(slot, _)| slot)
+            .collect();
+        let Some(spatial) = self.spatial_owner else {
+            return Ok(());
+        };
+        // SAFETY: as in `keep_coarse_meshes`.
+        unsafe { &mut *spatial }.add_glowing_materials(presentation.session, &glowing)
+    }
+
     /// Keep `session`'s coarse meshes while a presentation of it draws
     /// distant chunks coarse, and drop them once none does.
     fn keep_coarse_meshes(
@@ -350,6 +368,7 @@ impl RuntimeVoxelScenePresentationBridge {
         );
         // First, so that far cubes are never projected in full. The refresh
         // reports a session that is not there.
+        let _ = self.tell_what_glows(value);
         let _ = self.keep_coarse_meshes(request.session);
         if let Err(error) = self.refresh(NativeVoxelScenePresentationHandle { value }) {
             self.state.presentations.remove(&value);
@@ -834,6 +853,8 @@ impl RuntimeVoxelScenePresentationBridge {
         presentation.base_material_provenance = resolved.base_material_provenance;
         presentation.face_material_provenance = resolved.face_material_provenance;
         presentation.base_material_count = resolved.base_material_count;
+        // The refresh reports a session that is not there.
+        let _ = self.tell_what_glows(request.presentation.value);
         match self.refresh(request.presentation) {
             Ok(readout) => Ok(readout),
             Err(error) => {
@@ -1759,6 +1780,14 @@ mod tests {
         appearance: &mut RuntimeAppearanceBridge,
         color: NativeColor,
     ) -> NativeMaterialHandle {
+        material_with_glow(appearance, color, 0.0)
+    }
+
+    fn material_with_glow(
+        appearance: &mut RuntimeAppearanceBridge,
+        color: NativeColor,
+        glow: f32,
+    ) -> NativeMaterialHandle {
         let mut handle = NativeMaterialHandle::default();
         assert_eq!(
             unsafe {
@@ -1782,8 +1811,12 @@ mod tests {
                             b: 1.0,
                             a: 1.0,
                         },
-                        emission_color: NativeVec3::default(),
-                        emission_intensity: 0.0,
+                        emission_color: NativeVec3 {
+                            x: 1.0,
+                            y: 0.5,
+                            z: 0.0,
+                        },
+                        emission_intensity: glow,
                         double_sided: false,
                         alpha_mode: NativeMaterialAlphaMode::Opaque,
                         alpha_cutoff: 0.5,
@@ -1861,6 +1894,59 @@ mod tests {
             },
             ABI_OK
         );
+    }
+
+    #[test]
+    fn far_cubes_know_which_of_their_materials_glow() {
+        let mut spatial = RuntimeSpatialBridge::new();
+        let session = session_with_voxel_mode(&mut spatial, NativeVoxelSurfaceMode::GreedyCubes);
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
+        appearance.begin_call();
+        let dark = material(&mut appearance);
+        let lit = material_with_glow(&mut appearance, NativeColor::default(), 2.0);
+        let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        bridge.bind_appearance(&mut appearance);
+        bridge.bind_spatial(&mut spatial);
+        bridge.begin_call();
+        let bound = |materials: [NativeMaterialHandle; 3]| {
+            let mut slot = 0;
+            materials.map(|material| {
+                slot += 1;
+                NativeVoxelSceneMaterialBinding {
+                    material_slot: slot,
+                    material,
+                }
+            })
+        };
+        let bindings = bound([dark, lit, dark]);
+        let presentation = bridge
+            .project_scene(NativeProjectVoxelSceneRequest {
+                session,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+            })
+            .unwrap();
+        let source = spatial.collision_source();
+        let glowing = || {
+            let scene = source.scene(session).unwrap();
+            scene.mesh_options().glowing.clone()
+        };
+        assert_eq!(glowing(), [2].into());
+        // Another is lit and the first goes out, which it may do often.
+        let bindings = bound([dark, dark, lit]);
+        bridge
+            .update_directional(NativeUpdateVoxelScenePresentationDirectionalRequest {
+                presentation,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+                face_materials: std::ptr::null(),
+                face_materials_len: 0,
+            })
+            .unwrap();
+        assert_eq!(glowing(), [2, 3].into());
     }
 
     #[test]

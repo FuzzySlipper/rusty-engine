@@ -99,6 +99,7 @@ pub fn cube_mesh(
     let options = SurfaceMeshOptions {
         vertex_occlusion: look.corner_occlusion,
         non_occluding: look.see_through.clone(),
+        glowing: look.glowing.clone(),
         ..SurfaceMeshOptions::default()
     };
     let widened;

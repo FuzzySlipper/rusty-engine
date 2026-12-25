@@ -3,6 +3,7 @@
 
 use core_space::{ChunkDims, GridId};
 use csharp_engine_abi::{NativeCubeMeshRequest, NativeMaterialHandle};
+use render_model::RenderMaterialDescriptor;
 use render_projection::{cube_mesh, cube_mesh_slots, CubeMeshCells, VoxelBodyLook};
 use svc_volume::VoxelChunk;
 
@@ -147,7 +148,7 @@ unsafe fn create(
         handles.insert(id.clone(), material.value);
         Some(id)
     };
-    let look = VoxelBodyLook {
+    let mut look = VoxelBodyLook {
         materials: (materials.into_iter())
             .filter_map(|(slot, material)| Some((slot, id(material)?)))
             .collect(),
@@ -161,6 +162,15 @@ unsafe fn create(
             .collect(),
         ..VoxelBodyLook::default()
     };
+    let own = look.materials.iter().map(|(slot, id)| (*slot, id));
+    let faces = (look.face_materials.iter()).map(|((slot, _, _), id)| (*slot, id));
+    look.glowing = (own.chain(faces))
+        .filter(|(_, id)| {
+            let material = bridge.catalog_material(id);
+            material.is_some_and(RenderMaterialDescriptor::glows)
+        })
+        .map(|(slot, _)| slot)
+        .collect();
     let period = |id: &String| {
         let period = bridge.catalog_material(id)?.voxel_tile_period()?;
         Some((id.clone(), period))

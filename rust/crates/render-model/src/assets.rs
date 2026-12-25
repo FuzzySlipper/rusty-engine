@@ -764,6 +764,11 @@ fn is_zero(value: &f32) -> bool {
 }
 
 impl RenderMaterialDescriptor {
+    /// Whether the material gives light of its own.
+    pub fn glows(&self) -> bool {
+        self.emission_intensity > 0.0 && self.emission_color.iter().any(|part| *part > 0.0)
+    }
+
     /// Whether a voxel volume ([`crate::VoxelVolume`]) shows the material as a
     /// mesh does. Its cells stay where they are and are no water, so one that
     /// sways or is water loses that. `shades` says of a product's shader, by

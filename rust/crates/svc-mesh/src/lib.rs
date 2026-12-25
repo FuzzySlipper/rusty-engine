@@ -239,6 +239,10 @@ pub struct SurfaceMeshOptions {
     /// Material slots that do not hide a neighbour's cube face, such as water
     /// or glass. Two voxels of one such slot still hide their shared face.
     pub non_occluding: BTreeSet<u16>,
+    /// Material slots that glow. A small light is what one looks for far
+    /// away, so it counts for more in what a wider cube is made of
+    /// ([`coarser_chunk`]); nothing else reads them.
+    pub glowing: BTreeSet<u16>,
     /// Give every vertex weights for these layers ([`MeshPayload::layer_weights`]).
     pub terrain_layers: Option<TerrainLayers>,
     /// Build each chunk's coarse signed distance field with its mesh
