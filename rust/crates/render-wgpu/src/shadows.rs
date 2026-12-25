@@ -232,6 +232,18 @@ impl LayerSource {
         }
     }
 
+    /// The same cascade or map of the same sun, whose light row another light
+    /// may have moved.
+    fn same_but_row(&self, other: &Self) -> bool {
+        let mut moved = *other;
+        match (self, &mut moved) {
+            (Self::Cascade { row, .. }, Self::Cascade { row: to, .. })
+            | (Self::Horizon { row, .. }, Self::Horizon { row: to, .. }) => *to = *row,
+            _ => return false,
+        }
+        *self == moved
+    }
+
     /// Both are the same cascade of the same light row.
     fn same_cascade(&self, other: &Self) -> bool {
         matches!(
@@ -1120,6 +1132,35 @@ impl ShadowMaps {
         pages: u32,
         layer_capacity: u32,
     ) -> Self {
+        let (array_view, page_views, side) = Self::atlas(device, pages);
+        let (views_buffer, layer_bind_group) = Self::slots(device, layer_layout, layer_capacity);
+        Self {
+            array_view,
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("render-wgpu shadow comparison"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                compare: Some(depth::NO_FARTHER),
+                ..Default::default()
+            }),
+            views_buffer,
+            page_views,
+            side,
+            page_sizes: Vec::new(),
+            layer_capacity,
+            layer_bind_group,
+            layers: Vec::new(),
+            timed: [false; 2],
+            time: [0.0; 2],
+            cache: (0..pages).map(|_| None).collect(),
+        }
+    }
+
+    /// An atlas of `pages`: the array, each page, and the pages' side.
+    fn atlas(
+        device: &wgpu::Device,
+        pages: u32,
+    ) -> (wgpu::TextureView, Vec<wgpu::TextureView>, u32) {
         // A placeholder before any layer is read is one texel.
         let side = if pages == 0 { 1 } else { PAGE_SIZE };
         let pages = pages.max(1);
@@ -1153,6 +1194,16 @@ impl ShadowMaps {
                 })
             })
             .collect();
+        (array_view, page_views, side)
+    }
+
+    /// The views buffer and the layer uniform's bind group for
+    /// `layer_capacity` layers.
+    fn slots(
+        device: &wgpu::Device,
+        layer_layout: &wgpu::BindGroupLayout,
+        layer_capacity: u32,
+    ) -> (wgpu::Buffer, wgpu::BindGroup) {
         // Past the layers' slots a view's camera, that as jittered, and the
         // layers' near views.
         let slots = 2 * layer_capacity + CAMERA_SLOTS;
@@ -1187,32 +1238,12 @@ impl ShadowMaps {
                 }),
             }],
         });
-        Self {
-            array_view,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("render-wgpu shadow comparison"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                compare: Some(depth::NO_FARTHER),
-                ..Default::default()
-            }),
-            views_buffer,
-            page_views,
-            side,
-            page_sizes: Vec::new(),
-            layer_capacity,
-            layer_bind_group,
-            layers: Vec::new(),
-            timed: [false; 2],
-            time: [0.0; 2],
-            cache: (0..pages).map(|_| None).collect(),
-        }
+        (views_buffer, layer_bind_group)
     }
 
-    /// Hold the layers' sources and place each in the atlas. A layer whose
-    /// source changed is stale and keeps no casters (and a cascade no fit),
-    /// except a cascade whose light only turned or changed range; the others
-    /// keep theirs, and their tiles. The per-layer buffers grow as needed,
+    /// Hold the layers' sources and place each in the atlas. Those there were
+    /// keep their casters and their tiles (`keep_layers`), wherever in
+    /// `sources` they stand now. The per-layer buffers grow as needed,
     /// and the pages once a view reads a layer in them (`hold_read`).
     /// Returns whether the texture or buffers were replaced (the frame bind
     /// group must be rebuilt) and whether any layer changed (casters must be
@@ -1224,23 +1255,7 @@ impl ShadowMaps {
         layer_layout: &wgpu::BindGroupLayout,
         sources: &[LayerSource],
     ) -> (bool, bool) {
-        let mut layers = std::mem::take(&mut self.layers);
-        let mut changed = layers.len() != sources.len();
-        layers.truncate(sources.len());
-        for (index, &source) in sources.iter().enumerate() {
-            match layers.get_mut(index) {
-                Some(layer) if layer.source == source => {}
-                // A turning sun or a new range keeps the cascade: the next
-                // fit gives it a view, and re-renders it only if that view
-                // changed.
-                Some(layer) if layer.source.same_cascade(&source) => layer.source = source,
-                Some(layer) => {
-                    *layer = ShadowLayer::new(source);
-                    changed = true;
-                }
-                None => layers.push(ShadowLayer::new(source)),
-            }
-        }
+        let (mut layers, changed) = keep_layers(std::mem::take(&mut self.layers), sources);
         let mut page_sizes = std::mem::take(&mut self.page_sizes);
         let most = device.limits().max_texture_array_layers;
         let placed = place_within(&mut layers, &mut page_sizes, most);
@@ -1276,8 +1291,9 @@ impl ShadowMaps {
         replaced
     }
 
-    /// Make the texture and buffers anew when they hold fewer than `pages`
-    /// pages or fewer layers than there are: whether they were.
+    /// Make the texture anew when it holds fewer than `pages` pages, and the
+    /// buffers when they hold fewer layers than there are: whether either was.
+    /// The maps drawn outlast new buffers.
     fn hold(
         &mut self,
         device: &wgpu::Device,
@@ -1291,32 +1307,26 @@ impl ShadowMaps {
             0
         };
         let needed = self.layers.len() as u32;
-        if pages <= held && needed <= self.layer_capacity {
-            return false;
+        let (more_pages, more_layers) = (pages > held, needed > self.layer_capacity);
+        if more_layers {
+            self.layer_capacity = needed.next_power_of_two();
+            (self.views_buffer, self.layer_bind_group) =
+                Self::slots(device, layer_layout, self.layer_capacity);
         }
-        // Rounded up within the device's array layers.
-        let most = device.limits().max_texture_array_layers;
-        let pages = match pages {
-            0 => held,
-            pages => held.max(pages.next_power_of_two()).min(most.max(pages)),
-        };
-        let mut layers = std::mem::take(&mut self.layers);
-        // A new texture holds nothing.
-        for layer in &mut layers {
-            layer.stale = Stale::Whole;
-            layer.cached = None;
+        if more_pages {
+            // Rounded up within the device's array layers.
+            let most = device.limits().max_texture_array_layers;
+            let pages = pages.next_power_of_two().min(most.max(pages));
+            (self.array_view, self.page_views, self.side) = Self::atlas(device, pages);
+            self.cache = (0..pages).map(|_| None).collect();
+            (self.timed, self.time) = ([false; 2], [0.0; 2]);
+            // A new texture holds nothing.
+            for layer in &mut self.layers {
+                layer.stale = Stale::Whole;
+                layer.cached = None;
+            }
         }
-        *self = Self {
-            layers,
-            page_sizes: std::mem::take(&mut self.page_sizes),
-            ..Self::with_capacity(
-                device,
-                layer_layout,
-                pages,
-                needed.max(self.layer_capacity).max(1).next_power_of_two(),
-            )
-        };
-        true
+        more_pages || more_layers
     }
 
     /// Write every layer's view.
@@ -1528,6 +1538,43 @@ impl ShadowMaps {
             bytemuck::cast_slice(&row),
         );
     }
+}
+
+/// The layers of `sources`, in their order: of the `layers` there were, each
+/// that a source names again, and new ones, which are stale. So a lamp that
+/// comes on, goes out or takes a smaller shadow has its own maps drawn alone,
+/// not those of every lamp after it too. Returns whether any layer is new,
+/// gone or at another place.
+fn keep_layers(layers: Vec<ShadowLayer>, sources: &[LayerSource]) -> (Vec<ShadowLayer>, bool) {
+    let mut changed = layers.len() != sources.len();
+    let mut old: Vec<Option<ShadowLayer>> = layers.into_iter().map(Some).collect();
+    // Lights keep their order, so what follows the last one found is most
+    // often the next.
+    let mut next = 0;
+    let kept = (sources.iter().enumerate())
+        .map(|(index, source)| {
+            let find = |same: &dyn Fn(&LayerSource) -> bool| {
+                (next..old.len())
+                    .chain(0..next)
+                    .find(|&at| old[at].as_ref().is_some_and(|layer| same(&layer.source)))
+            };
+            // A turning sun or a new range keeps the cascade: the next fit
+            // gives it a view, and re-renders it only if that view changed.
+            let found = find(&|held| held == source)
+                .or_else(|| find(&|held| held.same_but_row(source)))
+                .or_else(|| find(&|held| held.same_cascade(source)));
+            let Some(at) = found else {
+                changed = true;
+                return ShadowLayer::new(*source);
+            };
+            changed |= at != index;
+            next = at + 1;
+            let mut layer = old[at].take().expect("found");
+            layer.source = *source;
+            layer
+        })
+        .collect();
+    (kept, changed)
 }
 
 /// [`place`], within `most` pages: where tiles kept where they were leave

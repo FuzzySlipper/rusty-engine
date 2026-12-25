@@ -3453,6 +3453,62 @@ fn a_lamp_past_the_budget_keeps_its_light_behind_a_wall() {
     assert!((lit_small - lit).abs() < 1.0, "{lit_small} for {lit}");
 }
 
+/// #12587: a charge's flash came on before the lamps of its place in the list
+/// of lights, and every lamp's maps were drawn again, 107,000 casters in a
+/// frame. Its own are, also where the lamps' maps had filled the buffers.
+#[test]
+fn a_lamp_that_comes_on_before_others_redraws_its_own_maps_alone() {
+    let options = || RendererOptions {
+        default_world_lights: false,
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        ..RendererOptions::default()
+    };
+    let flash = |harness: &mut Harness| {
+        harness.apply(vec![RenderDiff::CreateLight {
+            handle: RenderHandle::new(900),
+            parent: None,
+            light: LightDescriptor::Point {
+                color: [1.0, 0.66, 0.34],
+                intensity: 20.0,
+                enabled: true,
+                position: [3.0, 1.2, 1.0],
+                range: Some(6.0),
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: LightShadowSettings {
+                    resolution: 256,
+                    ..Default::default()
+                },
+            },
+        }]);
+    };
+    let eye = camera([12.0, 9.0, 14.0], 0.0, -32.0);
+    let mut harness = Harness::new(options());
+    // Thirty faces, of the 32 the buffers hold then.
+    lamp_row(&mut harness, 5, 256);
+    let before = harness.render(&eye).1;
+    assert_eq!(harness.renderer.shadow_report().layers, 30);
+    flash(&mut harness);
+    let lit = harness.render(&eye).1;
+    let report = harness.renderer.shadow_report();
+    assert_eq!(report.layers, 36);
+    assert!((1..=6).contains(&report.rendered_layers), "{report:?}");
+    let mut fresh = Harness::new(options());
+    lamp_row(&mut fresh, 5, 256);
+    flash(&mut fresh);
+    assert!(fresh.render(&eye).1 == lit, "as drawn whole");
+    assert!(lit != before, "the flash shows");
+    harness.apply(vec![RenderDiff::Destroy {
+        handle: RenderHandle::new(900),
+    }]);
+    let after = harness.render(&eye).1;
+    assert_eq!(harness.renderer.shadow_report().rendered_layers, 0);
+    assert!(after == before, "as before it");
+}
+
 #[test]
 fn shadow_layers_report_their_gpu_time_and_atlas_bytes() {
     let mut harness = Harness::new(RendererOptions {
