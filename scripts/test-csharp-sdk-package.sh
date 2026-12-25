@@ -522,6 +522,12 @@ fi
 # product compiles against.
 cmp "$consumer_packages/rusty.engine/$package_version/buildTransitive/coreclr/linux-x64/Rusty.Engine.dll" \
     "$staged_product_directory/coreclr/Rusty.Engine.dll"
+# A bundle to be copied to Windows takes the one precompiled for it.
+(cd "$consumer_dir" && DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
+    dotnet msbuild Consumer.csproj -nologo -verbosity:minimal -t:StageRustyEngineCoreClrProduct \
+    -p:RustyEngineCoreClrRuntimeIdentifier=win-x64 -p:RustyEngineStagedProductDirectory="$work_dir/for-windows")
+cmp "$consumer_packages/rusty.engine/$package_version/buildTransitive/coreclr/win-x64/Rusty.Engine.dll" \
+    "$work_dir/for-windows/coreclr/Rusty.Engine.dll"
 [[ -f "$staged_product_directory/ui/main.js" && -f "$staged_product_directory/content/trial.txt" && -f "$staged_product_directory/content/mixed/texture.png" && -f "$staged_product_directory/content/mixed/character.glb" && -f "$staged_product_directory/content/mixed/clip-pack.glb" && -f "$staged_product_directory/content/mixed/NotoSans-Regular.woff2" && -f "$staged_product_directory/content/mixed/tone.wav" ]] || {
     echo "test-csharp-sdk-package: Product UI/content were not staged." >&2
     exit 1

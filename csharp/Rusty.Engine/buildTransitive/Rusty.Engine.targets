@@ -281,11 +281,14 @@
     </ItemGroup>
     <Copy SourceFiles="@(_RustyEngineCoreClrOutputFiles)"
           DestinationFiles="@(_RustyEngineCoreClrOutputFiles->'$(RustyEngineStagedProductDirectory)/coreclr/%(RecursiveDir)%(Filename)%(Extension)')" />
-    <!-- The SDK's assembly precompiled for this machine, where the package has
-         it, so the first use of a service does not compile it within an update.
-         It takes the place of the plain one, which has the same IL. -->
+    <!-- The SDK's assembly precompiled for the platform that runs the bundle,
+         this machine's unless a product names another, so the first use of a
+         service does not compile it within an update. It takes the place of the
+         plain one, which has the same IL, runs on every platform and stays
+         where the package has none for the one named. -->
     <PropertyGroup>
-      <_RustyEnginePrecompiledAssembly>$(MSBuildThisFileDirectory)coreclr/$(NETCoreSdkPortableRuntimeIdentifier)/Rusty.Engine.dll</_RustyEnginePrecompiledAssembly>
+      <RustyEngineCoreClrRuntimeIdentifier Condition="'$(RustyEngineCoreClrRuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RustyEngineCoreClrRuntimeIdentifier>
+      <_RustyEnginePrecompiledAssembly>$(MSBuildThisFileDirectory)coreclr/$(RustyEngineCoreClrRuntimeIdentifier)/Rusty.Engine.dll</_RustyEnginePrecompiledAssembly>
     </PropertyGroup>
     <Copy Condition="'$(RustyEngineUseSourceDevelopment)' != 'true' and Exists('$(_RustyEnginePrecompiledAssembly)')"
           SourceFiles="$(_RustyEnginePrecompiledAssembly)"

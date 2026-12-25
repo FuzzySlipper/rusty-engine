@@ -51,6 +51,15 @@ DOTNET_JitStdOutFile=/tmp/compiled.txt DOTNET_JitDisasmSummary=1 rusty dev
 
 NativeAOT compiles nothing while it runs.
 
+The staged file is the one for the machine that builds, and another platform
+refuses it with `BadImageFormatException`. To stage a bundle on Linux that is
+copied to Windows, name the platform; `any` stages the plain assembly, which
+runs on both and is compiled at first use:
+
+```bash
+dotnet msbuild src/Game/Game.csproj -restore -t:StageRustyEngineCoreClrProduct -p:RustyEngineCoreClrRuntimeIdentifier=win-x64
+```
+
 ## Capture managed work and allocation
 
 Install the ordinary Microsoft tools where convenient; no product changes are
