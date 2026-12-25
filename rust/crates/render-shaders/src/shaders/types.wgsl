@@ -219,7 +219,8 @@ struct Part {
     // words too). A scatter part's: what its copies' rows are measured by
     // (`unpack_copy`). A voxel volume's further part's: the volume's own part
     // (x), and for one of a single material's cells (MATERIAL_CELLS) the
-    // material's place in the volume's (y).
+    // material's place in the volume's (y). A mesh of cubes': how much of it
+    // is there (x, `rusty::cubes::cube_vertex`).
     instance: vec4<f32>,
     // A layered mesh's palette (LAYER_WEIGHTS): the terrain layer each of its
     // sixteen weights stands for, a byte each, four to a word.

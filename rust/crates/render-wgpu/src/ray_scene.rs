@@ -1318,6 +1318,7 @@ impl Renderer {
         let scattered = state.scatter_level.is_some();
         let features = state.class.features;
         if !state.shown
+            || state.went
             || state.layer != render_model::RenderLayer::Scene
             || state.class.lines
             || features.contains(crate::shaders::Features::IMPOSTOR)

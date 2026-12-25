@@ -353,7 +353,12 @@ fn vs_world(
     let layer_weights_3 = unpack4x8unorm(weights.w);
 #endif
 #else ifdef CUBE_FACES
-    let cube = cube_vertex(row, vertex_index);
+#ifdef SCATTER
+    let there = 0.0;
+#else
+    let there = row.instance.x;
+#endif
+    let cube = cube_vertex(row, vertex_index, there);
     let mesh_position = cube.position;
     let mesh_normal = cube.normal;
     let uv = cube.tile;
@@ -960,7 +965,9 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #endif
 #ifndef MORPH
 #ifndef VOLUME
+#ifndef CUBE_FACES
     surface.instance_parameter = row.instance;
+#endif
 #endif
 #endif
     surface.world_position = in.world_position;

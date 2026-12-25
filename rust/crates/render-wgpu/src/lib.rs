@@ -72,6 +72,7 @@ mod ocean;
 mod overlays;
 mod particles;
 mod parts_rigs;
+mod pieces;
 mod pipelines;
 mod post;
 mod powder;
@@ -592,6 +593,7 @@ pub struct Renderer {
     /// precipitation): `animation_time`, or up to a step past it while the
     /// world runs between calls (`Renderer::set_presentation_time`).
     presentation_time: f64,
+    piece_changes: pieces::PieceChanges,
     animation_facts: Vec<animated::AnimationFact>,
     /// Realization generation per source entity, as the runtime reads it.
     animation_generations: HashMap<u64, u64>,
@@ -1071,6 +1073,7 @@ impl Renderer {
             failed_variants: HashMap::new(),
             animation_time: 0.0,
             presentation_time: 0.0,
+            piece_changes: Default::default(),
             animation_facts: Vec::new(),
             animation_generations: HashMap::new(),
             skinned_settling: Vec::new(),

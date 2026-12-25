@@ -1518,6 +1518,8 @@ pub(crate) struct PartState {
     /// enough the eye (`ground_marks/meshes.rs`): the CPU lists it, and it
     /// draws by itself, for the runs of its other indices.
     pub cut: bool,
+    /// The scene has it no more (`Parts::let_go`).
+    pub went: bool,
 }
 
 /// GPU row per part: model matrix, normal matrix (3 columns), linear colour
@@ -1757,6 +1759,7 @@ impl Parts {
             copies: None,
             scatter_level: None,
             cut: false,
+            went: false,
         };
         let id = if let Some(id) = self.free.pop() {
             self.meta[id as usize] = Some(part);
@@ -1815,7 +1818,15 @@ impl Parts {
         }
     }
 
-    pub fn remove(&mut self, id: PartId) {
+    /// What casts and lights has it no more, though it is drawn.
+    pub fn let_go(&mut self, id: PartId) {
+        self.unread(id);
+        let state = &mut self.state[id as usize];
+        (state.casts_shadows, state.went) = (false, true);
+        self.relisted.insert(id);
+    }
+
+    fn unread(&mut self, id: PartId) {
         self.surfaces.remove(&id);
         if self.lighting {
             let marked = self.marked[id as usize].take();
@@ -1825,6 +1836,10 @@ impl Parts {
             self.stirred.remove(&id);
             self.written.insert(id);
         }
+    }
+
+    pub fn remove(&mut self, id: PartId) {
+        self.unread(id);
         if let Some(part) = self.meta[id as usize].take() {
             self.release_key(&part);
         }
@@ -2493,6 +2508,18 @@ impl Tables {
         let node = self.nodes.get(&handle);
         for part in node.into_iter().flat_map(|node| &node.parts) {
             self.parts.keep_light(*part, came);
+        }
+    }
+
+    /// The scene has the node no more, which is still drawn for a while
+    /// (`pieces.rs`): it casts nothing and the bake reads it no longer.
+    pub fn let_go(&mut self, handle: RenderHandle) {
+        let Some(node) = self.nodes.get_mut(&handle) else {
+            return;
+        };
+        node.shadow_casting = render_model::ShadowCasting::None;
+        for part in &node.parts {
+            self.parts.let_go(*part);
         }
     }
 

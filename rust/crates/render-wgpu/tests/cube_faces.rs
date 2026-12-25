@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use core_space::{ChunkDims, WorldPos};
 use core_voxel::VoxelValue;
@@ -83,8 +83,12 @@ const CASE: Case = Case {
     frames: 0,
 };
 
-/// Pictures of the hills, and of them dug into.
-fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
+/// The light and sky the hills are drawn in, and their materials.
+fn stage(
+    gpu: &Gpu,
+    case: &Case,
+    drawn: Drawn,
+) -> (Harness, BTreeMap<u16, RenderMaterialDescriptor>) {
     let mut harness = Harness::on(
         gpu.clone(),
         RendererOptions {
@@ -143,6 +147,12 @@ fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
             },
         },
     ]);
+    (harness, materials)
+}
+
+/// Pictures of the hills, and of them dug into.
+fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
+    let (mut harness, materials) = stage(gpu, case, drawn);
     let mut projector = VoxelRenderProjector::new();
     if case.levels {
         let level = VoxelLevelOfDetail {
@@ -310,6 +320,105 @@ fn a_mesh_of_cubes_draws_from_its_faces_as_from_its_streams() {
 
 /// The ray scene is built of the faces' corners, and what a ray hits is read
 /// from the face.
+/// Pieces that change to another level of detail come and go over a fifth of
+/// a second, never leaving a hole, and leave nothing of what they were.
+#[test]
+fn pieces_change_their_level_of_detail_without_a_jump_or_a_hole() {
+    let gpu = gpu();
+    let (mut harness, materials) = stage(&gpu, &CASE, Drawn::Faces);
+    let mut projector = VoxelRenderProjector::new();
+    let mut scene = hills(false);
+    scene.set_coarse_meshes(true);
+    // Every level it goes through is applied before the next frame.
+    let mut from_afar = |harness: &mut Harness, coarse_distance| {
+        projector.set_level_of_detail(
+            "hills",
+            Some(VoxelLevelOfDetail {
+                viewer: CORNER.map(|at| at as f64),
+                coarse_distance,
+                zoom: None,
+            }),
+        );
+        let mut came = HashSet::new();
+        for _ in 0..12 {
+            let instance = VoxelProjectionInstance {
+                instance_id: "hills".to_owned(),
+                asset_id: "hills".to_owned(),
+                transform: transform([-110_264.0, -14.0, 36_880.0], 0.0, [1.0; 3]),
+                scene: &scene,
+            };
+            let ops = projector.project(&[instance], &materials).frame.ops;
+            for op in &ops {
+                match op {
+                    RenderDiff::Create { handle, .. } => _ = came.insert(*handle),
+                    RenderDiff::Destroy { handle } => _ = came.remove(handle),
+                    _ => {}
+                }
+            }
+            harness.apply(ops);
+        }
+        came
+    };
+    let view = camera([0.0, 0.0, 0.0], 0.0, -30.0);
+    from_afar(&mut harness, 1000.0);
+    let fine = harness.render(&view).1;
+    from_afar(&mut harness, 10.0);
+    let at = |seconds: f64, harness: &mut Harness| {
+        harness.renderer.set_presentation_time(seconds);
+        let picture = harness.render(&view).1;
+        keep(&format!("cubes-change-{seconds}"), &picture);
+        picture
+    };
+    let [start, early, both, late, end] =
+        [1.0, 1.05, 1.1, 1.15, 1.25].map(|seconds| at(seconds, &mut harness));
+    let coarse = harness.render_fresh(&view).1;
+    assert!(differing_fraction(&fine, &coarse) > 0.05);
+    // A piece beside one that changed closes its side at once.
+    assert!(differing_fraction(&fine, &start) < 0.01);
+    assert_eq!(differing_fraction(&coarse, &end), 0.0);
+    let sky = &fine[..4];
+    let open = |picture: &[u8], at| picture[at..at + 4] == *sky;
+    for (name, picture) in [("early", &early), ("both", &both), ("late", &late)] {
+        assert!(differing_fraction(&fine, picture) > 0.01, "{name}");
+        assert!(differing_fraction(&coarse, picture) > 0.01, "{name}");
+        let holes = (0..picture.len())
+            .step_by(4)
+            .filter(|&at| open(picture, at) && !open(&fine, at) && !open(&coarse, at));
+        assert_eq!(holes.count(), 0, "{name}");
+    }
+    // A game that is paused is drawn at one time, and the change ends all the same.
+    from_afar(&mut harness, 1000.0);
+    let paused = (0..60).map(|_| harness.render(&view).1).last().unwrap();
+    assert_eq!(differing_fraction(&fine, &paused), 0.0);
+    // What went is let go of.
+    let mut fresh = harness.fresh(&view).0;
+    let held = |renderer: &mut render_wgpu::Renderer| renderer.mesh_memory().gpu_bytes;
+    assert_eq!(held(&mut harness.renderer), held(&mut fresh));
+
+    // Pieces that move, as with a new world origin, leave none behind.
+    at(2.0, &mut harness);
+    let came = from_afar(&mut harness, 10.0);
+    assert!(!came.is_empty());
+    at(2.01, &mut harness);
+    let away = came.into_iter().map(|handle| RenderDiff::Update {
+        handle,
+        transform: Some(transform([0.0, 500.0, 0.0], 0.0, [1.0; 3])),
+        material: None,
+        visible: None,
+        metadata: None,
+    });
+    harness.apply(away.collect());
+    let moved = harness.render(&view).1;
+    assert!(open(
+        &moved,
+        4 * (WIDTH * (HEIGHT - 1) + WIDTH / 2) as usize
+    ));
+    assert_eq!(
+        differing_fraction(&moved, &harness.render_fresh(&view).1),
+        0.0
+    );
+}
+
 #[test]
 fn rays_meet_a_mesh_of_cubes_in_its_faces_as_in_its_streams() {
     let (_turn, gpu) = ray_gpu();

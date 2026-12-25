@@ -452,6 +452,9 @@ nothing to such a session.
   and floors one cube thick stay, and posts and blades of grass go. It has the
   material that shows the most of its open sides, the upper ones first.
 - Where two levels meet, a small mesh of the faces neither has closes the step.
+- Another level comes in over a fifth of a second, face by face, and only then
+  do the faces before it go. Both are drawn meanwhile; shadows, rays and the
+  baked light have the new one from the start.
 - Pictures are as large on wide cubes as on narrow ones. Tone and relief drawn
   by a product's shader from tile coordinates carry on through a change of
   level: a wide cube shows the tones of the small ones it stands for, which

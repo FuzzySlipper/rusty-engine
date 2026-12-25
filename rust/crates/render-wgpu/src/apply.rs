@@ -38,7 +38,7 @@ use crate::Renderer;
 
 /// What the frame being applied has taken away, until its end.
 #[derive(Default)]
-struct Gone {
+pub(crate) struct Gone {
     /// The entities whose drawing nodes it destroyed
     /// (`NodeRow::succeeds_drawn`), with a static mesh instance's parts,
     /// which the entity's next node draws while its own wait.
@@ -53,6 +53,9 @@ struct Gone {
     /// The nodes it draws at another level of detail
     /// (`RenderDiff::ChangeDetail`).
     redetailed: HashSet<RenderHandle>,
+    /// Those of them it made, and those that go.
+    came: HashSet<RenderHandle>,
+    went: Vec<RenderHandle>,
 }
 
 /// What was where a new node now is.
@@ -178,6 +181,11 @@ impl Renderer {
         self.drawable.clear();
         for handle in &gone.redetailed {
             self.tables.keep_light(*handle, true);
+        }
+        if !gone.went.is_empty() {
+            let (mut came, went) = (gone.came, gone.went);
+            came.retain(|handle| self.is_piece(*handle));
+            self.piece_changes.start(came, went);
         }
         // Parts held for an entity whose node the call did not make again.
         for part in gone.drawn.into_values().flatten() {
@@ -430,6 +438,7 @@ impl Renderer {
                 );
                 // It draws its bare geometry until its mesh comes.
                 if gone.redetailed.contains(handle) {
+                    gone.came.insert(*handle);
                     self.tables.keep_light(*handle, true);
                 }
             }
@@ -659,7 +668,9 @@ impl Renderer {
                 }
                 if let Some(transform) = transform {
                     node.local = crate::convert::transform_matrix(transform);
+                    self.piece_changes.moved(*handle);
                 }
+                let node = self.node_mut(*handle)?;
                 if let Some(visible) = visible {
                     node.visible = *visible;
                 }
@@ -698,7 +709,14 @@ impl Renderer {
                     );
                 }
             }
-            RenderDiff::Destroy { handle } => self.destroy_node(*handle, gone),
+            RenderDiff::Destroy { handle } => {
+                if gone.redetailed.contains(handle) && self.is_piece(*handle) {
+                    self.tables.let_go(*handle);
+                    gone.went.push(*handle);
+                } else {
+                    self.destroy_node(*handle, gone);
+                }
+            }
             RenderDiff::SetMorphFocus { handle, focus } => {
                 let node = self.node_mut(*handle)?;
                 node.morph_focus = *focus;
@@ -1115,7 +1133,7 @@ impl Renderer {
     }
 
     /// Destroy a node and its whole subtree, as `PresentationWorld` does.
-    fn destroy_node(&mut self, handle: RenderHandle, gone: &mut Gone) {
+    pub(crate) fn destroy_node(&mut self, handle: RenderHandle, gone: &mut Gone) {
         let Some(node) = self.tables.nodes.remove(&handle) else {
             return;
         };

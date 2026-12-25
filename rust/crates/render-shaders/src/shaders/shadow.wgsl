@@ -131,7 +131,13 @@ fn vs_shadow(
     let uv = vec2<f32>(0.0);
     let color = terrain_color(tile);
 #else ifdef CUBE_FACES
-    let cube = cube_vertex(row, vertex_index);
+#ifdef SCATTER
+    let there = 0.0;
+#else
+    // A light's map has all of what comes and of what goes.
+    let there = row.instance.x * shadow_views[layer.index].origin.w;
+#endif
+    let cube = cube_vertex(row, vertex_index, there);
     let mesh_position = cube.position;
     let mesh_normal = cube.normal;
     let uv = cube.tile;

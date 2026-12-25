@@ -1022,6 +1022,7 @@ mod tests {
             carried: false,
             scatter_level: None,
             cut: false,
+            went: false,
         }
     }
 

@@ -100,7 +100,11 @@ struct CubeVertex {
 // The vertex index `index` stands for in the mesh `row`'s part draws: four a
 // face. Its two triangles join their corners 0, 1, 2 and 0, 2, 3, so a face
 // split the other way counts its corners from its second.
-fn cube_vertex(row: Part, index: u32) -> CubeVertex {
+//
+// `share` is of a mesh that comes in place of others, or goes (render-wgpu
+// `pieces.rs`): above 0, how many of its faces have come; below 0, how many
+// have gone. A face not there is a point.
+fn cube_vertex(row: Part, index: u32, share: f32) -> CubeVertex {
     let mesh = row.palette.x;
     let first = mesh & CUBE_FIRST;
     let texels = terrain_two(first, first + CUBE_HEADER + (index >> 3u));
@@ -108,8 +112,11 @@ fn cube_vertex(row: Part, index: u32) -> CubeVertex {
     let pair = texels.b;
     let face = select(pair.xy, pair.zw, (index & 4u) != 0u);
     let corner = (index + select(0u, 1u, cube_split(mesh, face))) & 3u;
-    let along = select(0.0, 1.0, corner == 1u || corner == 2u);
-    let cell = vec3<f32>(bitcast<vec3<i32>>(header.xyz)) + cube_place(face, along, f32(corner >> 1u));
+    let place = f32(((index >> 2u) * 2654435769u) >> 8u) / 16777216.0;
+    let there = share == 0.0 || (place < abs(share)) == (share > 0.0);
+    let along = select(0.0, 1.0, there && (corner == 1u || corner == 2u));
+    let over = select(0.0, 1.0, there && corner >= 2u);
+    let cell = vec3<f32>(bitcast<vec3<i32>>(header.xyz)) + cube_place(face, along, over);
     var light = 1.0;
     if (mesh & CUBE_SHADED) != 0u {
         light = bitcast<vec4<f32>>(terrain_texel(first + 1u))[cube_level(face, corner)];

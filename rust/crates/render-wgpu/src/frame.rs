@@ -845,6 +845,7 @@ impl Renderer {
         if self.probes.poll(&self.gpu) {
             self.rebind_frame();
         }
+        self.change_pieces();
         for range in std::mem::take(&mut self.tables.parts.freed_copies) {
             self.scatter_copies.remove(range);
         }
