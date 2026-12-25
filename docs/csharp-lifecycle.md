@@ -1606,6 +1606,13 @@ small standing clearance. A position with no support within the snap returns
 `StartNotWalkable` or `GoalNotWalkable`. Supply both endpoints in the session's
 current local frame.
 
+A wall or a solid area can run through a cell in which a body still fits on one
+side. On a grid derived from collision, a position on the other side of it
+takes the nearest open support that nothing separates from it, up to a cell
+away whatever `SnapAcross` says, so the route begins and ends on the side its
+positions are on. Where there is none, it is not walkable. A position that
+touches the wall keeps the containing cell.
+
 A mover that needs only the next waypoint asks `Spatial.EvaluateNavigationWaypoint`
 with the same request, which copies no route.
 

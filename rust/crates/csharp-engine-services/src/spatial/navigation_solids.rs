@@ -49,6 +49,25 @@ struct Near {
 }
 
 impl NavigationState {
+    /// The solid areas that may lie within `reach` metres across of the way
+    /// between two places.
+    pub(super) fn solid_boxes(&self, ends: [Vec3; 2], reach: f64) -> Vec<SolidBox> {
+        let ends = ends.map(|end| self.grid_position([end.x, end.y, end.z].map(f64::from)));
+        let is_near = |area: &&NavigationArea| {
+            let [low, high] = area.across();
+            [0, 2]
+                .into_iter()
+                .zip(low.into_iter().zip(high))
+                .all(|(axis, (low, high))| {
+                    let [one, other] = ends.map(|end| end[axis]);
+                    low - reach <= one.max(other) && one.min(other) <= high + reach
+                })
+        };
+        let areas = self.traversal.solids().into_iter();
+        let near = areas.flat_map(|solids| &solids.areas).filter(is_near);
+        near.map(|area| area.solid(self.grid_origin)).collect()
+    }
+
     /// Finds what the solid areas among the grid's areas close, as far as they
     /// are others than before. `policy` is what a derived grid was derived by;
     /// one that was not has no body, and a solid area closes there what a

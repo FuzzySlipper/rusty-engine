@@ -13,6 +13,7 @@ mod crowd_ground;
 mod heightfield_collider;
 mod inspection;
 mod navigation_areas;
+mod navigation_ends;
 mod navigation_grids;
 mod navigation_paths;
 mod navigation_solids;

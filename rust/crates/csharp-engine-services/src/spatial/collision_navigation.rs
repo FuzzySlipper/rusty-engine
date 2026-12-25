@@ -2046,7 +2046,8 @@ mod tests {
         bridge: &RuntimeSpatialBridge,
         session: NativeSpatialSessionHandle,
     ) -> (u64, usize, Vec<(VoxelCoord, u64)>) {
-        let navigation = bridge.sessions[&session.value].grid(0).unwrap();
+        let state = &bridge.sessions[&session.value];
+        let navigation = state.grid(0).unwrap();
         let heights = navigation
             .vertical_mapping
             .as_ref()
@@ -2170,6 +2171,17 @@ mod tests {
         negative.config.snap_across = f64::NAN;
         let error = bridge.replace_collision_navigation(&negative).unwrap_err();
         assert_eq!(error.code(), "CSHARP_COLLISION_NAVIGATION_CONFIG");
+
+        // Nothing across: not even the cell a point lies in.
+        let mut own = ordered;
+        for (across, held) in [(0.0, true), (-1.0, false)] {
+            own.config.snap_across = across;
+            bridge.replace_collision_navigation(&own).unwrap();
+            let grid = bridge.sessions[&session.value].grid(0).unwrap();
+            let cell = grid.projection.walkable_cells().next().unwrap();
+            let found = grid.world_cell(grid.cell_center(cell));
+            assert_eq!(found == cell, held, "{across}");
+        }
     }
 
     #[test]
@@ -2406,8 +2418,10 @@ mod tests {
         // The rock cap and both floors; a stair column has its own step.
         assert_eq!(column(4, 4), [3.0, 9.0, 20.0]);
         assert_eq!(column(10, 1), [6.0, 20.0]);
-        let navigation = bridge.sessions[&session.value].grid(0).unwrap();
+        let state = &bridge.sessions[&session.value];
+        let navigation = state.grid(0).unwrap();
         let (step, path) = evaluate_navigation_step_facts(
+            state,
             navigation,
             NativeNavigationStepRequest {
                 session,
@@ -3128,9 +3142,11 @@ mod tests {
             [0.0, -2.0, 0.0],
             [8.0, 12.0, 10.0],
         );
-        let navigation = bridge.sessions[&session.value].grid(0).unwrap();
+        let state = &bridge.sessions[&session.value];
+        let navigation = state.grid(0).unwrap();
         let at = |x: f32, z: f32| NativeVec3 { x, y: 1.0, z };
         evaluate_navigation_step_facts(
+            state,
             navigation,
             NativeNavigationStepRequest {
                 session,
@@ -3585,9 +3601,11 @@ mod tests {
             }
         };
         let (low, high) = (feet(&mut bridge, 0), feet(&mut bridge, 7));
-        let navigation = bridge.sessions[&session.value].grid(0).unwrap();
+        let state = &bridge.sessions[&session.value];
+        let navigation = state.grid(0).unwrap();
         [(low, high), (high, low)].map(|(from, target)| {
             evaluate_navigation_step_facts(
+                state,
                 navigation,
                 NativeNavigationStepRequest {
                     session,
@@ -4000,8 +4018,10 @@ mod tests {
         );
         // A diagonal route is shorter, and republishing after an edit beside
         // a diagonal edge matches a full derivation.
-        let navigation = bridge.sessions[&session.value].grid(0).unwrap();
+        let state = &bridge.sessions[&session.value];
+        let navigation = state.grid(0).unwrap();
         let (step, path) = evaluate_navigation_step_facts(
+            state,
             navigation,
             NativeNavigationStepRequest {
                 session,
@@ -4062,8 +4082,10 @@ mod tests {
         let mut config = flat_config(1.0, 1, 0.3, 1.6, 45.0);
         let at = |x: f32, y: f32| NativeVec3 { x, y, z: 0.5 };
         let step = |bridge: &RuntimeSpatialBridge, from: NativeVec3, to: NativeVec3| {
-            let navigation = bridge.sessions[&session_of(bridge)].grid(0).unwrap();
+            let state = &bridge.sessions[&session_of(bridge)];
+            let navigation = state.grid(0).unwrap();
             evaluate_navigation_step_facts(
+                state,
                 navigation,
                 NativeNavigationStepRequest {
                     session: NativeSpatialSessionHandle {
@@ -4147,8 +4169,10 @@ mod tests {
         let (bridge, session) =
             publish_over(scene, person(cell_voxels), [0.0, 0.0, 0.0], [4.0, 4.0, 2.0]);
         let at = |x, y| NativeVec3 { x, y, z: 1.0 };
+        let state = &bridge.sessions[&session.value];
         let (step, _) = evaluate_navigation_step_facts(
-            bridge.sessions[&session.value].grid(0).unwrap(),
+            state,
+            state.grid(0).unwrap(),
             NativeNavigationStepRequest {
                 session,
                 from: at(0.6, 0.125),
@@ -4381,8 +4405,10 @@ mod tests {
             .unwrap();
         assert_eq!(receipt.walkable_cell_count, 21);
         assert_eq!(receipt.component_count, 2);
-        let navigation = bridge.sessions[&session.value].grid(0).unwrap();
+        let state = &bridge.sessions[&session.value];
+        let navigation = state.grid(0).unwrap();
         let (step, _) = evaluate_navigation_step_facts(
+            state,
             navigation,
             NativeNavigationStepRequest {
                 session,

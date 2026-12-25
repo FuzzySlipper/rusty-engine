@@ -273,7 +273,7 @@ impl RuntimeSpatialBridge {
                 ..Default::default()
             });
         };
-        let (mut result, path_cells) = evaluate_navigation_step_facts(navigation, request);
+        let (mut result, path_cells) = evaluate_navigation_step_facts(session, navigation, request);
         let edge_kinds = navigation.path_edge_kinds(&path_cells);
         let path = native_path(&path_cells);
         result.path = path.as_ptr();
@@ -303,7 +303,7 @@ impl RuntimeSpatialBridge {
                 ..Default::default()
             });
         };
-        let (step, path) = evaluate_navigation_step_facts(navigation, request);
+        let (step, path) = evaluate_navigation_step_facts(session, navigation, request);
         let next = &path[..path.len().min(2)];
         let (next_edge_kind, next_jump_departure) = next_edge(
             session,
@@ -365,6 +365,7 @@ pub(super) fn next_jump_departure(
 }
 
 pub(super) fn evaluate_navigation_step_facts(
+    session: &SpatialSession,
     navigation: &NavigationState,
     request: NativeNavigationStepRequest,
 ) -> (NativeNavigationStepResult, Vec<VoxelCoord>) {
@@ -382,8 +383,8 @@ pub(super) fn evaluate_navigation_step_facts(
             Vec::new(),
         );
     }
-    let start = navigation.world_cell(from);
-    let goal = navigation.world_cell(target);
+    let [start, goal] = [from, target]
+        .map(|end| navigation_ends::route_end(session, navigation, request.grid_id, end));
     // Evaluation is the read-only route used by assisted movement. It must use
     // the same retained traversal overlay as the weighted full-path query so
     // product-owned door or hazard facts cannot be bypassed by a pure step.

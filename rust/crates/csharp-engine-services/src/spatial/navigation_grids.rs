@@ -707,6 +707,17 @@ impl NavigationState {
     }
 
     pub(super) fn world_cell(&self, position: Vec3) -> VoxelCoord {
+        self.nearest_support(position, None, |_| true)
+    }
+
+    /// The nearest support to `position` that `admits` takes, within the snap
+    /// or, if that is less, `across` metres across.
+    pub(super) fn nearest_support(
+        &self,
+        position: Vec3,
+        across: Option<f64>,
+        admits: impl Fn(VoxelCoord) -> bool,
+    ) -> VoxelCoord {
         let [px, y, pz] = self.grid_position([position.x, position.y, position.z].map(f64::from));
         let base = self
             .projection
@@ -717,7 +728,7 @@ impl NavigationState {
         };
         let grid = self.projection.grid();
         let cell_size = grid.voxel_size();
-        let snap = vertical.snap.unwrap_or_else(|| {
+        let mut snap = vertical.snap.unwrap_or_else(|| {
             // An admitted artifact's walker steps up or down max_step_cells
             // levels between neighbouring cells, so a point stands on a
             // support within one such step (at least a level) of its height,
@@ -729,6 +740,7 @@ impl NavigationState {
                 across: cell_size,
             }
         });
+        snap.across = across.map_or(snap.across, |across| snap.across.max(across));
         // The nearest support across, then up or down, within the snap: the
         // containing cell's own supports are across zero. A translated
         // artifact's cell covers the cell around its translated centre, which
@@ -763,7 +775,7 @@ impl NavigationState {
                 continue;
             }
             let key = (across, rise.abs());
-            if best.is_none_or(|(a, r, _)| key < (a, r)) {
+            if best.is_none_or(|(a, r, _)| key < (a, r)) && admits(cell) {
                 best = Some((key.0, key.1, cell));
             }
         }

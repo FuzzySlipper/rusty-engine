@@ -75,7 +75,7 @@ impl NavigationArea {
     }
 
     /// The least and the most of x and z in it.
-    fn across(&self) -> [[f64; 2]; 2] {
+    pub(super) fn across(&self) -> [[f64; 2]; 2] {
         if self.turn == 0.0 {
             return [self.min, self.max].map(|at| [at[0], at[2]]);
         }

@@ -575,3 +575,115 @@ fn measure_solid_areas() {
         println!("SOLID_AREA cell={cell} shuts_us={shuts:?} opens_us={opens:?} grid_us={grid:?}");
     }
 }
+
+/// A route between two places of [`GRID`]: its outcome, and its cells.
+fn route(
+    bridge: &RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+    [from, target]: [Vec3; 2],
+) -> (NativeNavigationPathOutcome, Vec<VoxelCoord>) {
+    let session_state = &bridge.sessions[&session.value];
+    let request = NativeNavigationStepRequest {
+        session,
+        from: native_vec3(from),
+        target: native_vec3(target),
+        max_step_units: 100.0,
+        max_visited: 8192,
+        grid_id: GRID,
+    };
+    let grid = session_state.grid(GRID).unwrap();
+    let (step, path) = evaluate_navigation_step_facts(session_state, grid, request);
+    (step.outcome, path)
+}
+
+/// A wall 10 cm thick across the rooms at `z`, with a doorway at its far end.
+fn thin_wall(z: f32) -> [Leaf; 2] {
+    [[0.0, 4.0], [5.4, 6.0]].map(|[low, high]: [f32; 2]| Leaf {
+        middle: [(low + high) * 0.5, 1.0, z],
+        half: [(high - low) * 0.5, 1.0, 0.05],
+        turn: 0.0,
+    })
+}
+
+/// The floor with `leaves` on it, as colliders or as solid areas.
+fn floor_with(
+    leaves: &[Leaf],
+    areas: bool,
+    cell: f64,
+    radius: f32,
+) -> (RuntimeSpatialBridge, NativeSpatialSessionHandle) {
+    let stand = if areas { &[] } else { leaves };
+    let (mut bridge, session) = laid(rooms(0..WIDE, stand), cell, radius);
+    if areas {
+        let areas: Vec<_> = leaves
+            .iter()
+            .zip(1..)
+            .map(|(leaf, id)| leaf.area(id))
+            .collect();
+        set(&mut bridge, session, &areas, &[]);
+    }
+    (bridge, session)
+}
+
+#[test]
+fn a_route_keeps_to_the_side_of_a_thin_wall_its_ends_are_on() {
+    let mut cut = 0;
+    for (areas, cell, radius) in [
+        (false, 1.0, 0.2),
+        (true, 1.0, 0.2),
+        (false, 1.0, 0.3),
+        (true, 1.0, 0.3),
+        (false, 0.75, 0.2),
+        (true, 0.75, 0.2),
+    ] {
+        for at in 0..20 {
+            let wall = 4.0 + at as f32 * 0.05;
+            let (bridge, session) = floor_with(&thin_wall(wall), areas, cell, radius);
+            let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+            for side in [-1.0, 1.0] {
+                let near = Vec3::new(0.8, 0.0, wall + side * (0.05 + radius + 0.02));
+                let far = Vec3::new(0.8, 0.0, wall - side * 2.5);
+                let own = grid.world_cell(near);
+                let is_beyond = |cell| (grid.cell_center(cell).z - wall) * side < 0.0;
+                if !grid.projection.is_walkable(own) || !grid.traversal().is_allowed(own) {
+                    continue;
+                }
+                cut += usize::from(is_beyond(own));
+                for ends in [[near, far], [far, near]] {
+                    let (outcome, path) = route(&bridge, session, ends);
+                    let case = (areas, cell, radius, wall, side, &path);
+                    assert_eq!(outcome, NativeNavigationPathOutcome::Reached, "{case:?}");
+                    let beyond = [path[0], path[path.len() - 1]].map(is_beyond);
+                    assert_eq!(beyond, ends.map(|end| end == far), "{case:?}");
+                    // Round by the doorway, more than 3 m off.
+                    assert!(path.len() as f64 * cell > 6.0, "{case:?}");
+                }
+            }
+        }
+    }
+    assert!(cut >= 10, "a wall cut the cell of {cut} places");
+}
+
+#[test]
+fn a_place_walls_part_from_every_cell_is_not_walkable() {
+    // Between two walls half a metre apart nobody stands in a cell's middle,
+    // and the cell they cut is open beyond one of them.
+    let walls = [3.7, 4.3].map(|z| Leaf {
+        middle: [3.0, 1.0, z],
+        half: [3.0, 1.0, 0.05],
+        turn: 0.0,
+    });
+    for areas in [false, true] {
+        let (bridge, session) = floor_with(&walls, areas, 1.0, 0.2);
+        let between = Vec3::new(1.3, 0.0, 4.02);
+        let beyond = Vec3::new(1.3, 0.0, 6.5);
+        assert_eq!(
+            route(&bridge, session, [between, beyond]).0,
+            NativeNavigationPathOutcome::StartNotWalkable
+        );
+        assert_eq!(
+            route(&bridge, session, [beyond, between]).0,
+            NativeNavigationPathOutcome::GoalNotWalkable
+        );
+    }
+}
