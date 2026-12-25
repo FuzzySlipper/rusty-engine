@@ -267,6 +267,48 @@ fn door() -> (StaticMeshColliderAsset, StaticMeshColliderInstance) {
     )
 }
 
+/// Two calls that hear `sounds` behind a wall, and what the tape says at the
+/// end. The routes of the first are there in the second.
+fn heard_on_tape(
+    mut tape: runtime_replay::Tape,
+    sounds: &[Sounding],
+) -> Option<runtime_replay::Progress> {
+    let wall = (0..4).flat_map(|y| (-4..4).map(move |z| [5, y, z]));
+    let scene = Arc::new(Scene::from_solid_voxels(1.0, 8, wall).unwrap());
+    let mut listening = ListenerAcoustics::default();
+    for call in 0..2_u64 {
+        tape.next::<u64>(std::time::Duration::MAX);
+        tape.asked(std::time::Duration::from_millis(call), &call, false);
+        let mut slot = Some(tape);
+        let held = runtime_replay::hold(&mut slot);
+        runtime_replay::begin_call("update", call);
+        listening.hear(&scene, &Arc::default(), [0.5, 1.5, 0.5], sounds);
+        runtime_replay::end_call();
+        drop(held);
+        tape = slot.expect("given back");
+        tape.done();
+        while listening.routing() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    tape.progress()
+}
+
+#[test]
+fn a_replay_whose_sounds_have_ended_waits_for_no_routes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("session.jsonl.zst");
+    let sound = Sounding {
+        position: [10.0, 1.5, 0.5],
+        max_distance: 40.0,
+        rolloff: AudioRolloff::Linear,
+        bang: false,
+    };
+    heard_on_tape(runtime_replay::Tape::record(&path).unwrap(), &[sound]);
+    let progress = heard_on_tape(runtime_replay::Tape::replay(&path).unwrap(), &[]).unwrap();
+    assert!(progress.differences.is_empty(), "{progress:?}");
+}
+
 /// Places or takes away the door in the session's scene and tells its
 /// keeper, as publishing it would; how long until the graph shows it.
 fn swing_door(

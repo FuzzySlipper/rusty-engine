@@ -93,7 +93,7 @@ pub struct Arrival {
 }
 
 /// An open path round solid, as an arrival reads it.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AroundPath {
     pub metres: f64,
     /// A point about three metres along it from the sound.
@@ -491,14 +491,11 @@ impl ListenerAcoustics {
         let Some(worker) = &self.worker else {
             return;
         };
-        // One thread answers in the order it was asked.
-        for mut routes in runtime_replay::arrivals("routes", &worker.done, &mut Vec::new(), |_| 0) {
-            // The air they were found through is built as time allows.
-            if runtime_replay::is_held() {
-                let found = routes.around.into_iter().collect();
-                let found: Vec<(RouteSound, _)> = runtime_replay::value("routes found", found);
-                routes.around = found.into_iter().collect();
-            }
+        // One thread answers in the order it was asked. No door: which sounds
+        // still play is the sound device's to say, so a replay, which plays
+        // them at another rate, asks for other routes than the recording. The
+        // product hears nothing of them.
+        for routes in worker.done.try_iter() {
             self.routes = Some(routes);
             self.routing = false;
         }
@@ -576,7 +573,7 @@ impl ListenerAcoustics {
                 .collect();
             let key = RouteKey {
                 scene: SceneKey::of(scene),
-                air: runtime_replay::value("air", air.revision()),
+                air: air.revision(),
                 listener: air_cell(at),
                 sounds: sound_keys.clone(),
             };

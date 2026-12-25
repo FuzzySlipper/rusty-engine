@@ -76,8 +76,8 @@ A start links every save into the recording, on a laptop of 2017 with Windows
 
 What a call takes in passes a *door* (`rust/crates/runtime-replay`): finished
 chunks, colliders, navigation grids, meshes cut and bodies built, vegetation
-placed, sampled tiles and `Jobs` in C#, saves written, sound routes, the
-renderer's and the sound device's reports, the page's size. For
+placed, sampled tiles and `Jobs` in C#, saves written, the renderer's and
+the sound device's reports, the page's size. For
 [fire](fire.md), [voxel places](voxel-places.md) and
 [water fields](water-fields.md) it is where their workers cut the admitted
 time into batches, and which batches a call had. Recording writes

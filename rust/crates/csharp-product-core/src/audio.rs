@@ -108,10 +108,9 @@ impl Acoustics {
         };
         world.air.focus(listener.map(f64::from));
         let now = self.clock.elapsed().as_secs_f64();
-        let due = runtime_replay::ready("acoustics", || {
-            self.refreshed
-                .is_none_or(|at| now - at >= ACOUSTIC_REFRESH_SECONDS)
-        });
+        let due = self
+            .refreshed
+            .is_none_or(|at| now - at >= ACOUSTIC_REFRESH_SECONDS);
         let mut sources = player.acoustic_sources(entities);
         if !due && !sources.iter().any(|source| source.fresh) {
             return;
