@@ -372,6 +372,39 @@ fn an_eye_in_the_sea_sees_water_and_the_sky_overhead() {
     assert!(red > 2 * green, "fog over the sea: {red} {green}");
 }
 
+/// No drop falls under the sea, though the box they fall in reaches there.
+#[test]
+fn it_does_not_rain_under_the_sea() {
+    let mut harness = voyage(SeaConditions::sheltered_bay());
+    let rain = environment(EnvironmentOp::SetPrecipitation {
+        precipitation: Some(PrecipitationDescriptor {
+            drops: 40_000,
+            shape: PrecipitationShape::Streak,
+            velocity: [0.0, -14.0, 0.0],
+            size: 0.03,
+            streak_seconds: 0.05,
+            color: [2.0, 2.0, 2.2, 0.8],
+            additive: false,
+            radius: 15.0,
+            height: 10.0,
+            pixel_size: 0.0,
+        }),
+    });
+    let mut wetter = |height: f64| {
+        harness.at(5.0);
+        let eye = camera([0.0, height, 0.0], 0.0, -10.0);
+        harness.apply(vec![environment(EnvironmentOp::SetPrecipitation {
+            precipitation: None,
+        })]);
+        let dry = harness.render(&eye).1;
+        harness.apply(vec![rain.clone()]);
+        apart(&dry, &harness.render(&eye).1)
+    };
+    let (over, under) = (wetter(4.0), wetter(-8.0));
+    assert!(over > 1.0, "it rains over the sea: {over}");
+    assert_eq!(under, 0.0, "and not under it");
+}
+
 /// Where a coast gives the water to another, and in a hollow the level has
 /// not reached over its bank, the sea is not drawn.
 #[test]

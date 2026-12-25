@@ -46,7 +46,9 @@ engine.CameraView.SetPrecipitation(new(Drops: 30_000, PrecipitationShape.Streak,
   the world and fade softly into it, and fade out toward the box's sides.
 - Nothing is simulated: each drop is one instanced quad placed by its index
   and the presentation time, so it holds while the simulation is paused. It
-  draws in its own pass after the world, timed as `precipitation`.
+  draws in its own pass over the finished picture, timed as `precipitation`:
+  it takes the tone mapping, the fog and [bloom](renderer-settings.md) as the
+  world does, and auto exposure does not count it.
 
 ## Wet surfaces
 

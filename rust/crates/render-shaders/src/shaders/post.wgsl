@@ -5,6 +5,8 @@
 // rays toward it). A pass reads only its region of the source, so views
 // sharing a target never sample each other.
 
+#import rusty::bloom::past_threshold
+
 struct PostParams {
     // xy: the source's texel size; z: the bloom threshold; w: the soft knee
     // (shafts: zw the sun's place in the view's uv; auto exposure's
@@ -96,12 +98,7 @@ fn fs_bloom_prefilter(in: FullscreenOut) -> @location(0) vec4<f32> {
         let glow = textureLoad(previous, vec2<i32>(in.clip.xy), 0).rgb;
         color += glow * (1.0 - clamp(world.a, 0.0, 1.0));
     }
-    let brightness = max(color.r, max(color.g, color.b));
-    let threshold = params.texel.z;
-    let knee = max(params.texel.w, 1e-4);
-    let soft = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
-    let contribution = max(soft * soft / (4.0 * knee), brightness - threshold) / max(brightness, 1e-4);
-    return vec4<f32>(color * max(contribution, 0.0), 1.0);
+    return vec4<f32>(past_threshold(color, params.texel.z, params.texel.w), 1.0);
 }
 
 // The source's coverage at half resolution, to keep only what it leaves

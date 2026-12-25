@@ -14,7 +14,7 @@ use render_presentation::{
     ParticleAnchor, ParticleColorKey, ParticleEmitterDescriptor, ParticleProjectionOp,
     ParticleScalarKey, ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
 };
-use render_wgpu::{FrameStats, OverlayShown, RendererOptions};
+use render_wgpu::{FrameStats, OffscreenTarget, OverlayShown, RendererOptions};
 use support::*;
 
 /// The motion view's range: `compose.wgsl` `MOTION_VIEW_RANGE`.
@@ -32,6 +32,18 @@ fn shown() -> OverlayShown {
 
 fn harness() -> Harness {
     let mut harness = Harness::new(RendererOptions::default());
+    harness.renderer.set_overlay_shown(shown());
+    harness
+}
+
+/// One that draws one sample a pixel, as with a temporal stage: drops, which
+/// draw over the finished picture, leave their motion in no other.
+fn unsampled() -> Harness {
+    let mut options = RendererOptions::default();
+    options.settings.antialiasing = Antialiasing::Off;
+    let mut harness = Harness::new(options);
+    let samples = harness.renderer.samples();
+    harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
     harness.renderer.set_overlay_shown(shown());
     harness
 }
@@ -704,7 +716,7 @@ fn particles_move_from_where_they_were_drawn() {
 
 #[test]
 fn falling_rain_moves_down() {
-    let mut harness = harness();
+    let mut harness = unsampled();
     harness.apply(vec![
         RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
             color: [0.05, 0.05, 0.07, 1.0],
@@ -762,7 +774,7 @@ const BLOCK: u32 = 4;
 
 #[test]
 fn pixel_drops_carry_their_fall_whole_over_a_block() {
-    let mut harness = harness();
+    let mut harness = unsampled();
     harness.apply(pixel_flakes(-4.0));
     let view = eye(0.0);
     harness.renderer.set_animation_time(3.0);

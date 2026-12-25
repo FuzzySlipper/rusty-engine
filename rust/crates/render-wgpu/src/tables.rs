@@ -26,7 +26,7 @@
 //! | `wetness` | (single) | how wet the scene's surfaces are, in the frame uniform | `SetWetness` |
 //! | `snow` | (single) | the snow lying on the scene's surfaces, in the frame uniform | `SetSnow` |
 //! | `backdrop` | (single) | the backdrop layer's link to the world's cameras | `SetBackdrop` |
-//! | `precipitation` | (single) | rain or snow around the camera, drawn after the world | `SetPrecipitation` |
+//! | `precipitation` | (single) | rain or snow around the camera, drawn over the finished picture | `SetPrecipitation` |
 //! | `image_effect` | (single) | a product image effect over each primary view's picture | `SetImageEffect` |
 //! | `sky_light` | (single) | the sky's light: the background as an environment (`sky_light.rs`) | `SetSkyLight` |
 //!

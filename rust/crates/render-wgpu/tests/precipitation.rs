@@ -674,3 +674,98 @@ fn pixel_drops_are_whole_blocks_when_multisampled() {
     assert!(lit > 100, "the drops draw: {lit} cells");
     assert_eq!(broken, 0, "{broken} of {lit} cells are not whole");
 }
+
+/// In distance fog, what blends leaves the finish three textures of the
+/// picture's size. Rain is fogged as it is drawn, and brings none.
+#[test]
+fn rain_alone_takes_no_textures_for_its_fog() {
+    let mut harness = scene();
+    let bare = look(&mut harness, 3.0);
+    let fog = |density| {
+        RenderDiff::Environment(EnvironmentOp::SetFog {
+            fog: Some(FogDescriptor::Exponential {
+                color: [0.05, 0.05, 0.07],
+                density,
+            }),
+        })
+    };
+    harness.apply(vec![fog(0.001), rain(40_000)]);
+    let thin = look(&mut harness, 3.0);
+    assert!(
+        changed(&bare, &thin) > (WIDTH * HEIGHT) as usize / 20,
+        "it rains"
+    );
+    // Deep fog of the background's colour hides ground and rain alike.
+    harness.apply(vec![fog(4.0)]);
+    let deep = look(&mut harness, 3.0);
+    harness.apply(vec![rain(0)]);
+    let dry = look(&mut harness, 3.0);
+    let left = changed(&dry, &deep);
+    assert!(
+        left < changed(&bare, &thin) / 10,
+        "the fog hides the rain: {left} pixels show"
+    );
+
+    let fogged_apart = |harness: &Harness| {
+        let memory = harness.gpu.memory()?;
+        let label = |label: &render_wgpu::GpuMemoryLabel| label.label.contains("fogged apart");
+        Some(memory.labels.iter().any(label))
+    };
+    if let Some(made) = fogged_apart(&harness) {
+        assert!(!made, "rain made textures for its fog");
+        harness.apply(vec![
+            fog(0.001),
+            RenderDiff::DefineMaterial {
+                material: material("material/glass", [0.9, 0.2, 0.2, 0.5], None),
+            },
+            static_mesh(
+                "mesh/pane",
+                box_mesh([-1.0, 0.0, -4.1], [1.0, 2.0, -4.0], |_| 0),
+                "material/glass",
+            ),
+            instance(21, None, "mesh/pane", transform([0.0; 3], 0.0, [1.0; 3])),
+        ]);
+        look(&mut harness, 3.0);
+        assert_eq!(fogged_apart(&harness), Some(true), "a pane of glass does");
+    }
+}
+
+/// Bloom takes of drops as bright as it asks for, though they come after it.
+#[test]
+fn bright_flakes_bloom_and_dim_ones_do_not() {
+    for (light, pixel_size, glows) in [(6.0, 0.0, true), (6.0, 4.0, true), (0.4, 0.0, false)] {
+        let mut harness = scene();
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetPrecipitation {
+                precipitation: Some(PrecipitationDescriptor {
+                    drops: 2_000,
+                    shape: PrecipitationShape::Flake,
+                    velocity: [0.0, -1.0, 0.0],
+                    size: 0.1,
+                    streak_seconds: 0.0,
+                    color: [light, light, light, 0.9],
+                    additive: true,
+                    radius: 15.0,
+                    height: 10.0,
+                    pixel_size,
+                }),
+            },
+        )]);
+        let sharp = look(&mut harness, 3.0);
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBloom {
+            bloom: Some(BloomDescriptor {
+                threshold: 1.0,
+                intensity: 0.5,
+            }),
+        })]);
+        let around = changed(&sharp, &look(&mut harness, 3.0));
+        if glows {
+            assert!(
+                around > (WIDTH * HEIGHT) as usize / 50,
+                "a glow around flakes of {pixel_size}: {around} pixels"
+            );
+        } else {
+            assert_eq!(around, 0, "none around dim ones");
+        }
+    }
+}

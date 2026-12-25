@@ -168,6 +168,10 @@ fn at(stamps: Stamps<'_>, first: bool, last: bool) -> Stamps<'_> {
     })
 }
 
+/// Draws the light of what comes over the finished picture into bloom's first
+/// mip.
+pub(crate) type DrawGlow<'a> = &'a mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView);
+
 /// How a post pass writes its target: replacing it, adding to it, or
 /// keeping it where the source leaves it uncovered (its alpha).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -475,8 +479,8 @@ impl Post {
     }
 
     /// Bloom from `region` (x, y, width, height in uv) of the resolved world
-    /// (`source`, `size` texels), with the chain's sun glow where `glow`,
-    /// into `chain`; `stamps` opens on its first pass and closes on its last
+    /// (`source`, `size` texels), with the chain's sun glow where `glow`
+    /// and that of `drops`, into `chain`; `stamps` opens on its first pass and closes on its last
     /// as asked.
     #[allow(clippy::too_many_arguments)]
     pub fn bloom(
@@ -488,6 +492,7 @@ impl Post {
         chain: &Chain,
         bloom: BloomDescriptor,
         glow: bool,
+        drops: Option<DrawGlow<'_>>,
         stamps: Stamps<'_>,
     ) {
         let texel = |(width, height): (u32, u32)| [1.0 / width as f32, 1.0 / height as f32];
@@ -513,6 +518,9 @@ impl Post {
             ],
             at(stamps, true, chain.views.len() == 1),
         );
+        if let Some(draw) = drops {
+            draw(encoder, &chain.views[0]);
+        }
         for level in 1..chain.views.len() {
             let [x, y] = texel(chain.sizes[level - 1]);
             self.pass(

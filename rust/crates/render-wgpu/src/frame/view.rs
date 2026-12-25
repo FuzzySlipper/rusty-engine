@@ -9,6 +9,7 @@ use crate::ambient_occlusion::ViewOcclusion;
 use crate::effects::SeaOver;
 use crate::finish::HdrViews;
 use crate::pipelines::{edges_apart, is_volume, keeps_faces, reads_faces, reflects};
+use crate::precipitation::{Drawn, DropView, Precipitation};
 use crate::shadow_readers::ViewReaders;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
@@ -352,9 +353,11 @@ impl Renderer {
         }
 
         let environment = &self.tables.environment;
-        if plan.world && environment.fog.is_some() && environment.auto_exposure.is_some() {
+        let finishes_early = environment.fog.is_some() || plan.precipitation.is_some();
+        if plan.world && finishes_early && environment.auto_exposure.is_some() {
             // The fog's colour is one the finish shows, so what fogs light
-            // before it has to know the exposure (`light_shown_as`).
+            // before it has to know the exposure (`light_shown_as`), and so
+            // do drops, which draw after it.
             (self.finish.post).copy_exposure(
                 &mut encoder,
                 &self.frame_buffer,
@@ -429,7 +432,6 @@ impl Renderer {
         }
         let powder = self.encode_powder(&mut encoder, view, &plan, hdr);
         self.encode_soft_effects(&mut encoder, view, &plan, hdr, powder);
-        self.encode_precipitation(&mut encoder, view, &plan, hdr);
         self.encode_ocean_under(&mut encoder, view, &plan, hdr);
         if let Some(gi) = self.ray_gi.as_ref().filter(|_| plan.rays.gi) {
             gi.resolve(&mut encoder);
@@ -455,6 +457,7 @@ impl Renderer {
         let apart = (hdr.apart.as_ref()).is_some_and(|apart| apart.drawn.get());
         self.encode_finish(&mut encoder, view, &plan, apart);
         self.encode_clouds_before(&mut encoder, view, &plan);
+        self.encode_precipitation(&mut encoder, view, &plan);
         self.encode_finished_rigs(&mut encoder, &plan);
 
         self.gpu.queue.submit([encoder.finish()]);
@@ -949,7 +952,6 @@ impl Renderer {
             && blended.order.is_empty()
             && !effects.particles()
             && !effects.soft()
-            && precipitation.is_none()
             && !self.tables.environment.has_powder_smoke()
         {
             over_format = hdr_format;
@@ -2653,44 +2655,62 @@ impl Renderer {
         }
     }
 
-    /// Rain or snow around the camera, over the world and its particles,
-    /// with the world's depth bound to hide and fade the drops.
+    /// Rain or snow around the camera, over the finished picture, with the
+    /// world's depth bound to hide and fade the drops.
     fn encode_precipitation(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
-        hdr: &HdrViews,
     ) {
         let Some(precipitation) = &plan.precipitation else {
             return;
         };
-        let drop_view = crate::precipitation::DropView {
-            scale: view.render_scale,
-            size: [view.viewport.width as f32, view.viewport.height as f32],
-            jitter: view.jitter.unwrap_or_default().to_array(),
+        let output = &plan.output;
+        let drop_view = self.drop_view(view, plan, output.area);
+        self.precipitation.write(
+            &self.gpu,
+            precipitation,
+            self.presentation_time,
+            drop_view,
+            Drawn::Drops,
+        );
+        // One sample a pixel: the drops' shader takes the depth's samples.
+        let format = ColorTarget {
+            samples: 1,
+            ..output.rig_format
         };
         self.precipitation
-            .write(&self.gpu, precipitation, self.presentation_time, drop_view);
-        self.precipitation.prepare_target(
-            &self.gpu.device,
-            &mut self.layouts.shaders,
-            plan.over_format,
-        );
-        let mut pass = over_pass(
+            .prepare_target(&self.gpu.device, &mut self.layouts.shaders, format);
+        let mut pass = finished_pass(
             encoder,
             "render-wgpu precipitation",
-            view,
-            plan,
-            hdr,
-            None,
+            output,
             self.finish.precipitation_writes(),
         );
         self.bind_scene_depth(&mut pass, view);
-        self.precipitation
-            .draw(&self.gpu.device, &mut pass, plan.over_format, precipitation);
+        self.precipitation.draw(
+            &self.gpu.device,
+            &mut pass,
+            (format, view.target.samples),
+            precipitation,
+        );
         drop(pass);
         self.finish.resolve_precipitation(encoder);
+    }
+
+    /// The view as its drops see it, drawn over `area` of a picture.
+    fn drop_view(&self, view: &ViewPass<'_>, plan: &ViewPlan<'_>, area: PixelRect) -> DropView {
+        let ocean = (self.ocean.as_ref()).filter(|ocean| plan.ocean && ocean.below());
+        DropView {
+            scale: view.render_scale,
+            size: [view.viewport.width as f32, view.viewport.height as f32],
+            jitter: view.jitter.unwrap_or_default().to_array(),
+            corner: [area.x as f32, area.y as f32],
+            drawn: view.viewport.width as f32 / area.width.max(1) as f32,
+            ceiling: crate::finish::ceiling(plan.output.rig_format.format),
+            sea: ocean.and_then(|ocean| ocean.level(self.presentation_time)),
+        }
     }
 
     /// The sea's waves at the presentation time, and what the view's passes
@@ -3080,6 +3100,45 @@ impl Renderer {
         }
         if post.encodes() {
             self.exposure_adapted |= post.adapting.is_some();
+            // Drops come over the finished picture, and bloom from before it:
+            // bright ones draw their glow into that themselves.
+            let glowing = plan.precipitation.as_ref().zip(post.bloom);
+            let glowing = glowing.filter(|(drops, bloom)| Precipitation::glows(drops, *bloom));
+            if let Some((precipitation, bloom)) = glowing {
+                let area = PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: (output.area.width / 2).max(1),
+                    height: (output.area.height / 2).max(1),
+                };
+                self.precipitation.write(
+                    &self.gpu,
+                    precipitation,
+                    self.presentation_time,
+                    self.drop_view(view, plan, area),
+                    Drawn::Glow(bloom),
+                );
+            }
+            let mut draw_glow = glowing.map(|(precipitation, _)| {
+                let scene_depth = self.effects.scene_depth_bind_group(
+                    &self.gpu.device,
+                    view.target.samples,
+                    view.target.depth,
+                );
+                let (gpu, frame, drops) =
+                    (&self.gpu, &self.frame_bind_group, &mut self.precipitation);
+                move |encoder: &mut wgpu::CommandEncoder, mip: &wgpu::TextureView| {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("render-wgpu glow of drops"),
+                        color_attachments: &[Some(kept_color(mip, None))],
+                        ..Default::default()
+                    });
+                    pass.set_bind_group(0, frame, &[]);
+                    pass.set_bind_group(2, &scene_depth, &[]);
+                    let samples = view.target.samples;
+                    drops.draw_glow(&gpu.device, &mut pass, samples, precipitation.drops);
+                }
+            });
             self.finish.encode_post(
                 &self.gpu,
                 encoder,
@@ -3087,6 +3146,7 @@ impl Renderer {
                 viewport,
                 post.bloom,
                 (plan.world && post.glow != Glow::None, glow_drawn),
+                (draw_glow.as_mut()).map(|draw| draw as crate::post::DrawGlow<'_>),
                 post.adapting,
                 post.shafts.map(|(uv, length, _)| (uv, length)),
                 self.presentation_time,
@@ -3187,22 +3247,7 @@ impl Renderer {
             return;
         }
         let output = &plan.output;
-        let attachments = [
-            Some(kept_color(output.target.color, None)),
-            output
-                .rig_motion
-                .as_ref()
-                .map(|motion| kept_color(motion, None)),
-        ];
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("render-wgpu finished parts rigs"),
-            color_attachments: &attachments[..1 + usize::from(output.rig_motion.is_some())],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        output.area.set_on(&mut pass);
+        let mut pass = finished_pass(encoder, "render-wgpu finished parts rigs", output, None);
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         self.effects
             .draw_finished(&mut pass, output.rig_format, &plan.effects);
@@ -3389,6 +3434,31 @@ fn later_pass_beside<'e>(
         multiview_mask: None,
     });
     view.viewport.set_on(&mut pass);
+    pass
+}
+
+/// Begin a pass over the view's finished picture, and its motion where a
+/// temporal stage reads that next.
+fn finished_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    output: &ViewOutput<'_>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    let motion = output.rig_motion.as_ref();
+    let attachments = [
+        Some(kept_color(output.target.color, None)),
+        motion.map(|motion| kept_color(motion, None)),
+    ];
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &attachments[..1 + usize::from(motion.is_some())],
+        depth_stencil_attachment: None,
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    output.area.set_on(&mut pass);
     pass
 }
 

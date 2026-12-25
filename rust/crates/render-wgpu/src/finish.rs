@@ -556,6 +556,7 @@ impl Finish {
         viewport: [u32; 4],
         bloom: Option<BloomDescriptor>,
         (glow, glow_drawn): (bool, bool),
+        drops: Option<crate::post::DrawGlow<'_>>,
         auto_exposure: Option<AutoExposureDescriptor>,
         shafts: Option<([f32; 2], f32)>,
         now: f64,
@@ -640,6 +641,7 @@ impl Finish {
                 &target.bloom[chain],
                 bloom,
                 glow,
+                drops,
                 stamps,
             );
         }

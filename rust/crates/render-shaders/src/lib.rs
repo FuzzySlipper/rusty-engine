@@ -738,7 +738,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 50] = [
+const MODULES: [(&str, &str); 51] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -838,6 +838,7 @@ const MODULES: [(&str, &str); 50] = [
         include_str!("shaders/scene_reflection.wgsl"),
     ),
     ("shaders/tonemap.wgsl", include_str!("shaders/tonemap.wgsl")),
+    ("shaders/bloom.wgsl", include_str!("shaders/bloom.wgsl")),
     (
         "shaders/distance_fog.wgsl",
         include_str!("shaders/distance_fog.wgsl"),
@@ -2081,7 +2082,6 @@ mod tests {
         // What leaves the finish what it is fogged by, beside those or not.
         for entry in [
             Entry::Effects,
-            Entry::Precipitation,
             Entry::PowderView,
             Entry::Splats,
             Entry::SplatLight,

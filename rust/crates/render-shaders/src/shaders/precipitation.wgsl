@@ -7,16 +7,19 @@
 // Drops fade out toward the box's sides so the wrap never pops, are hidden
 // behind the world and fade softly into it (the world's depth in group 2),
 // and are not drawn where an ambient light's sky layer says the sky is
-// closed overhead. With a block size (`Precipitation.grid`) a drop is hard
+// closed overhead, nor under the sea. They draw over the finished picture, so
+// each is finished here: toned, and behind the distance fog before it.
+// With a block size (`Precipitation.grid`) a drop is hard
 // blocks on a screen grid instead (`block_drop`).
 
 #import rusty::view::{frame, projected, world_fade}
+#import rusty::depth::depth_empty
 #import rusty::lighting::open_sky_filtered
 #import rusty::fog_reach::{fogged, fogged_added, distance_at}
 #import rusty::eye_water::{in_eye_water, eye_water_reach}
-#ifdef FOG_APART
-#import rusty::distance_fog::{Apart, apart_straight, apart_added, hidden_at}
-#endif
+#import rusty::distance_fog::{fog_color, hidden_at}
+#import rusty::finish::toned
+#import rusty::bloom::past_threshold
 #ifdef MOTION
 #import rusty::types::REACTIVE_DROP
 #import rusty::motion::{previous_pixel, previous_time, marked_motion_output, target_pixel_of}
@@ -34,12 +37,19 @@ struct Precipitation {
     phase: vec4<f32>,
     // rgb: linear radiance, a: alpha.
     color: vec4<f32>,
-    // x: 1 when the colour adds to the frame; zw: this frame's jitter, target
-    // pixels.
+    // x: 1 when the colour adds to the frame; y: the largest value the target
+    // holds; zw: this frame's jitter, view pixels.
     params: vec4<f32>,
-    // x: the side of a block, target pixels (0: smooth drops); yz: the
-    // viewport's size, target pixels.
+    // x: the side of a block, view pixels (0: smooth drops); yz: the
+    // viewport's size, view pixels; w: the height under which none falls.
     grid: vec4<f32>,
+    // From a pixel of the picture to the view's, whose depth is read: xy: the
+    // picture's corner; z: view pixels to one of the picture.
+    place: vec4<f32>,
+    // Where they draw their glow: x: the light that blooms, y: from how far
+    // below it. z: how wide a pixel's samples stand, in pixels: 1, and 2 for
+    // the glow, which bloom takes of the world from as many.
+    glow: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> precipitation: Precipitation;
@@ -64,7 +74,8 @@ const BLOCK_NEAREST_W: f32 = 0.05;
 
 struct DropOut {
     @builtin(position) clip: vec4<f32>,
-    // x across the drop (-1 to 1), y along it (0 tail to 1 head).
+    // x across the drop (-1 to 1), y along it (0 tail to 1 head). Block drops:
+    // the place in their blocks, 0 to 1 each way.
     @location(0) local: vec2<f32>,
     @location(1) world_position: vec3<f32>,
     @location(2) fade: f32,
@@ -160,7 +171,10 @@ fn block_drop(uv: vec2<f32>, position: vec3<f32>, toward: vec3<f32>, fade: f32) 
     } else {
         drop = flake_blocks(head, position, toward);
     }
-    out.cell = mix(drop.low, drop.high, uv);
+    // A glow spreads past the blocks, for all that its samples meet.
+    let rim = select(0.0, 0.5 * precipitation.glow.z * precipitation.place.z / precipitation.grid.x, precipitation.glow.z > 1.0);
+    out.cell = mix(drop.low - rim, drop.high + rim, uv);
+    out.local = (out.cell - drop.low) / (drop.high - drop.low);
     out.line = drop.line;
     let pixel = out.cell * precipitation.grid.x / precipitation.grid.yz;
     out.clip = vec4<f32>(pixel.x * 2.0 - 1.0, 1.0 - pixel.y * 2.0, head_clip.z / head_clip.w, 1.0);
@@ -175,6 +189,17 @@ fn block_drop(uv: vec2<f32>, position: vec3<f32>, toward: vec3<f32>, fade: f32) 
     }
 #endif
     return out;
+}
+
+// The row of the projection that gives a place its depth from the eye.
+fn frame_row_w() -> vec4<f32> {
+    return vec4<f32>(frame.view_proj[0].w, frame.view_proj[1].w, frame.view_proj[2].w, frame.view_proj[3].w);
+}
+
+// The side of a pixel of the picture `w` before the eye.
+fn metres_per_pixel(w: f32) -> f32 {
+    let up = length(vec3<f32>(frame.view_proj[0].y, frame.view_proj[1].y, frame.view_proj[2].y));
+    return 2.0 * max(w, 0.0) * precipitation.place.z / (up * precipitation.grid.z);
 }
 
 @vertex
@@ -197,6 +222,10 @@ fn vs_drop(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u
         return block_drop(uv, position, toward, drop_fade);
     }
     var world = position;
+    // Wider by half a pixel on each side, for all that `shape_at` may meet.
+    let rim = 0.5 * precipitation.glow.z * metres_per_pixel(dot(frame_row_w(), vec4<f32>(position, 1.0)));
+    let across_local = (uv.x * 2.0 - 1.0) * (1.0 + 2.0 * rim / size);
+    var along_local = uv.y;
     if precipitation.box_shape.w < 0.5 {
         // A streak: from where the drop was `velocity.w` seconds ago to
         // where it is, as wide as its size, turned to face the eye.
@@ -209,7 +238,8 @@ fn vs_drop(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u
         }
         across = normalize(across);
         let length_metres = max(speed * precipitation.velocity.w, size);
-        world = position + across * (uv.x - 0.5) * size - along * (1.0 - uv.y) * length_metres;
+        along_local = uv.y + (uv.y * 2.0 - 1.0) * rim / length_metres;
+        world = position + across * across_local * 0.5 * size - along * (1.0 - along_local) * length_metres;
     } else {
         // A flake: a square of its size facing the eye.
         var right = cross(toward, vec3<f32>(0.0, 1.0, 0.0));
@@ -218,89 +248,136 @@ fn vs_drop(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u
         }
         right = normalize(right);
         let up = cross(right, toward);
-        world = position + (right * (uv.x - 0.5) + up * (uv.y - 0.5)) * size;
+        along_local = uv.y + (uv.y * 2.0 - 1.0) * rim / size;
+        world = position + (right * across_local * 0.5 + up * (along_local - 0.5)) * size;
     }
     var out: DropOut;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
 #ifdef MOTION
     out.previous = previous_pixel(world - precipitation.velocity.xyz * (frame.time.x - previous_time()));
 #endif
-    out.local = vec2<f32>(uv.x * 2.0 - 1.0, uv.y);
+    out.local = vec2<f32>(across_local, along_local);
     out.world_position = position;
     out.fade = drop_fade;
     return out;
 }
 
-// Whether a block streak's stepped line misses the fragment's block: the
-// line takes one block per step along its longer axis.
 fn off_line(in: DropOut) -> bool {
-    if !blocks() || precipitation.box_shape.w >= 0.5 {
+    return blocks() && line_misses(in.line, in.cell);
+}
+
+// Whether a block streak's stepped line misses the block at `place`: the
+// line takes one block per step along its longer axis.
+fn line_misses(line: vec4<f32>, place: vec2<f32>) -> bool {
+    if precipitation.box_shape.w >= 0.5 {
         return false;
     }
-    let cell = floor(in.cell);
-    let tail = in.line.xy;
-    let run = in.line.zw - tail;
+    let cell = floor(place);
+    let tail = line.xy;
+    let run = line.zw - tail;
     if abs(run.x) >= abs(run.y) {
         return run.x != 0.0 && cell.y != round(tail.y + run.y * (cell.x - tail.x) / run.x);
     }
     return cell.x != round(tail.x + run.x * (cell.y - tail.y) / run.y);
 }
 
+// The pixel of the view that a fragment is in, whose depth it reads.
+fn view_pixel(in: DropOut) -> vec2<f32> {
+    return (in.clip.xy - precipitation.place.xy) * precipitation.place.z + frame.viewport.xy;
+}
+
 // The pixel a block takes its fade into the world at, its centre, so it
-// fades whole; a smooth drop's own. Within `size`, the depth target's.
+// fades whole. Within `size`, the depth target's.
 fn fade_pixel(in: DropOut, size: vec2<u32>) -> vec2<i32> {
-    if !blocks() {
-        return vec2<i32>(in.clip.xy);
-    }
-    let centre = in.clip.xy + (floor(in.cell) + 0.5 - in.cell) * precipitation.grid.x;
+    let centre = view_pixel(in) + (floor(in.cell) + 0.5 - in.cell) * precipitation.grid.x;
     return clamp(vec2<i32>(centre), vec2<i32>(0), vec2<i32>(size) - 1);
 }
 
-// The drop's colour at a pixel, faded by `fade`: a streak thin and soft
-// across and brightest at its head, a flake a soft disc, a block solid;
-// premultiplied when it adds to the frame.
-fn drop_color(in: DropOut, fade: f32) -> vec4<f32> {
-    var shape = 1.0;
-    if blocks() {
-        // Solid.
-    } else if precipitation.box_shape.w < 0.5 {
-        shape = (1.0 - in.local.x * in.local.x) * (0.35 + 0.65 * in.local.y);
+// Where in a pixel its samples stand, from its middle: those of a
+// multisampled depth, in their order.
+const SAMPLES: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
+    vec2<f32>(-0.125, -0.375), vec2<f32>(0.375, -0.125), vec2<f32>(-0.375, 0.125), vec2<f32>(0.125, 0.375),
+);
+
+// How much of its colour a smooth drop has at a place on it: a streak thin
+// and soft across and brightest at its head, a flake a soft disc.
+fn shape_at(local: vec2<f32>) -> f32 {
+    if precipitation.box_shape.w < 0.5 {
+        if local.y < 0.0 || local.y > 1.0 {
+            return 0.0;
+        }
+        return max(1.0 - local.x * local.x, 0.0) * (0.35 + 0.65 * local.y);
+    }
+    let at = vec2<f32>(local.x, local.y * 2.0 - 1.0);
+    return saturate(1.0 - dot(at, at));
+}
+
+// A drop before it lies over anything: its light through what is in the air
+// before it (as much of it as reaches the picture at all), that toned, and
+// the distance fog before it.
+struct Look {
+    light: vec3<f32>,
+    whole: vec3<f32>,
+    fog: vec3<f32>,
+    hidden: f32,
+};
+
+fn shown(light: vec3<f32>) -> vec3<f32> {
+    return min(toned(light * frame.volumetric_fog.z), vec3<f32>(precipitation.params.y));
+}
+
+fn look_of(in: DropOut) -> Look {
+    let position = vec3<f32>(view_pixel(in), in.clip.z);
+    var look: Look;
+    if adds() {
+        look.light = fogged_added(precipitation.color, position).rgb;
     } else {
-        let at = vec2<f32>(in.local.x, in.local.y * 2.0 - 1.0);
-        shape = saturate(1.0 - dot(at, at));
+        look.light = fogged(precipitation.color, position).rgb;
     }
-    var color = precipitation.color;
-    color.a = color.a * shape * fade * in.fade;
-    if precipitation.params.x > 0.5 {
-        color = vec4<f32>(color.rgb * color.a, color.a);
-    }
-    return color;
+    look.whole = shown(look.light);
+    look.fog = fog_color(in.world_position - frame.camera.xyz);
+    look.hidden = hidden_at(position);
+    return look;
 }
 
-// `color` behind the fog in front of the drop (`rusty::fog_reach`).
-fn fogged_drop(in: DropOut, color: vec4<f32>) -> vec4<f32> {
-    if precipitation.params.x > 0.5 {
-        return fogged_added(color, in.clip.xyz);
-    }
-    return fogged(color, in.clip.xyz);
+fn adds() -> bool {
+    return precipitation.params.x > 0.5;
 }
 
-#ifdef FOG_APART
-// The same of `color` for the finish.
-fn apart_drop(in: DropOut, color: vec4<f32>) -> Apart {
-    let hidden = hidden_at(in.clip.xyz);
-    if precipitation.params.x > 0.5 {
-        return apart_added(color, hidden);
+// What a drop of opacity `alpha` adds to the finished picture where the view's
+// depth is `depth`, and how much it takes of what is there (a).
+//
+// The tone mapping would have seen the drop's light and what is left of the
+// light behind it as one. Over black that shows `shown(light * alpha)`, over
+// light as bright as its own `whole`: so it takes as much of the light behind
+// as leads from the one to the other. Of the background, which is not toned,
+// and of the fog behind it, it takes its opacity.
+fn over(in: DropOut, look: Look, alpha: f32, depth: f32) -> vec4<f32> {
+    if alpha <= 0.0 {
+        return vec4<f32>(0.0);
     }
-    return apart_straight(color, hidden);
+    let own = shown(look.light * alpha);
+    if adds() {
+        return vec4<f32>(own * (1.0 - look.hidden), alpha);
+    }
+    if depth_empty(depth) {
+        return vec4<f32>(mix(look.whole, look.fog, look.hidden), 1.0) * alpha;
+    }
+    let brightest = max(look.whole.r, max(look.whole.g, look.whole.b));
+    let share = clamp(max(own.r, max(own.g, own.b)) / max(brightest, 1e-6), 0.0, 1.0);
+    let takes = mix(share, alpha, hidden_at(vec3<f32>(view_pixel(in), depth)));
+    return vec4<f32>(own * (1.0 - look.hidden) + look.fog * look.hidden * takes, takes);
 }
-#endif
 
 // Under cover (an ambient light's sky layer closed overhead) no drop falls,
-// nor in the water the eye is in.
+// nor in the water the eye is in, nor under the sea.
 fn sheltered(in: DropOut) -> bool {
-    let uv = (in.clip.xy - frame.viewport.xy) / frame.viewport.zw;
-    if in_eye_water(uv) && distance_at(in.clip.xy, in.clip.z) < eye_water_reach(uv) {
+    if in.world_position.y < precipitation.grid.w {
+        return true;
+    }
+    let pixel = view_pixel(in);
+    let uv = (pixel - frame.viewport.xy) / frame.viewport.zw;
+    if in_eye_water(uv) && distance_at(pixel, in.clip.z) < eye_water_reach(uv) {
         return true;
     }
     return open_sky_filtered(in.world_position, vec3<f32>(0.0, 1.0, 0.0), 0) < 0.5;
@@ -312,95 +389,112 @@ struct DropColor {
     // Blended over what lies behind by the drop's alpha.
     @location(1) motion: vec4<f32>,
 #endif
-#ifdef FOG_APART
-    // For the finish (`rusty::distance_fog` `Apart`).
-    @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
-#endif
 };
 
+// `opacity`: of the drop over the pixel, for its motion.
+// A drop's opacity over a pixel of its glow, in the mean of its samples.
+fn mean_opacity(in: DropOut) -> f32 {
+    if in.fade <= 0.0 || sheltered(in) {
+        return 0.0;
+    }
+    let across = dpdx(in.local) * precipitation.glow.z;
+    let down = dpdy(in.local) * precipitation.glow.z;
+    let cells = precipitation.glow.z * precipitation.place.z / max(precipitation.grid.x, 1.0);
+    var covers = 0.0;
+    for (var sample = 0; sample < 4; sample++) {
+        let at = SAMPLES[sample];
+        let local = in.local + across * at.x + down * at.y;
+        if !blocks() {
+            covers += 0.25 * shape_at(local);
+        } else if all(local >= vec2<f32>(0.0)) && all(local < vec2<f32>(1.0)) && !line_misses(in.line, in.cell + at * cells) {
+            covers += 0.25;
+        }
+    }
+    return precipitation.color.a * in.fade * covers;
+}
+
+// What bloom spreads of a drop, into its first mip: the picture that the rest
+// of the bloom is taken from has no drops.
+fn glow_of(in: DropOut, depth: f32) -> vec4<f32> {
+    let alpha = mean_opacity(in) * world_fade(in.clip.z, depth, SOFTNESS_METRES);
+    if alpha <= 0.001 {
+        discard;
+    }
+    return vec4<f32>(past_threshold(look_of(in).light * alpha, precipitation.glow.x, precipitation.glow.y), 0.0);
+}
+
 @fragment
-fn fs_drop(in: DropOut) -> DropColor {
-    var fade = world_fade(in.clip.z, textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0), SOFTNESS_METRES);
-    if blocks() && fade > 0.0 {
-        // The world in front still cuts a block; only its fade is whole.
-        fade = world_fade(in.clip.z, textureLoad(scene_depth, fade_pixel(in, textureDimensions(scene_depth)), 0), SOFTNESS_METRES);
-    }
-    if fade <= 0.0 || in.fade <= 0.0 || off_line(in) || sheltered(in) {
-        discard;
-    }
-    let color = drop_color(in, fade);
-    if color.a <= 0.001 {
-        discard;
-    }
+fn fs_glow(in: DropOut) -> @location(0) vec4<f32> {
+    return glow_of(in, textureLoad(scene_depth, vec2<i32>(view_pixel(in)), 0));
+}
+
+@fragment
+fn fs_glow_multisampled(in: DropOut) -> @location(0) vec4<f32> {
+    return glow_of(in, textureLoad(scene_depth_multisampled, vec2<i32>(view_pixel(in)), 0));
+}
+
+fn drop_out(in: DropOut, color: vec4<f32>, opacity: f32) -> DropColor {
     var out: DropColor;
-    out.color = fogged_drop(in, color);
-#ifdef FOG_APART
-    let fogged_apart = apart_drop(in, out.color);
-    out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
-#endif
+    out.color = color;
 #ifdef MOTION
-    out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
+    out.motion = marked_motion_output(in.clip, in.previous, opacity, REACTIVE_DROP);
 #endif
     return out;
 }
 
-struct DropMultisampledOut {
-    @location(0) color: vec4<f32>,
-#ifdef MOTION
-    @location(1) motion: vec4<f32>,
-#endif
-#ifdef FOG_APART
-    // For the finish (`rusty::distance_fog` `Apart`).
-    @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
-#endif
-    @builtin(sample_mask) mask: u32,
-};
+@fragment
+fn fs_drop(in: DropOut) -> DropColor {
+    let depth = textureLoad(scene_depth, vec2<i32>(view_pixel(in)), 0);
+    var fade = world_fade(in.clip.z, depth, SOFTNESS_METRES);
+    if blocks() {
+        // The world in front still cuts a block; only its fade is whole.
+        if fade > 0.0 {
+            let middle = fade_pixel(in, textureDimensions(scene_depth));
+            fade = world_fade(in.clip.z, textureLoad(scene_depth, middle, 0), SOFTNESS_METRES);
+        }
+    } else {
+        fade *= shape_at(in.local);
+    }
+    let alpha = precipitation.color.a * in.fade * fade;
+    if alpha <= 0.001 || off_line(in) || sheltered(in) {
+        discard;
+    }
+    return drop_out(in, over(in, look_of(in), alpha, depth), alpha);
+}
 
 @fragment
-fn fs_drop_multisampled(in: DropOut) -> DropMultisampledOut {
+fn fs_drop_multisampled(in: DropOut) -> DropColor {
+    let across = dpdx(in.local);
+    let down = dpdy(in.local);
+    let pixel = vec2<i32>(view_pixel(in));
+    let samples = i32(textureNumSamples(scene_depth_multisampled));
     if in.fade <= 0.0 || off_line(in) || sheltered(in) {
         discard;
     }
-    let samples = i32(textureNumSamples(scene_depth_multisampled));
-    var mask = 0u;
-    var fade = 0.0;
-    var covered = 0.0;
-    for (var sample = 0; sample < samples; sample++) {
-        let sample_fade = world_fade(in.clip.z, textureLoad(scene_depth_multisampled, vec2<i32>(in.clip.xy), sample), SOFTNESS_METRES);
-        if sample_fade > 0.0 {
-            mask |= 1u << u32(sample);
-            fade += sample_fade;
-            covered += 1.0;
-        }
-    }
-    if covered <= 0.0 {
-        discard;
-    }
-    var shown = fade / covered;
+    var whole = precipitation.color.a * in.fade;
     if blocks() {
-        shown = world_fade(in.clip.z, textureLoad(scene_depth_multisampled, fade_pixel(in, textureDimensions(scene_depth_multisampled)), 0), SOFTNESS_METRES);
+        let middle = fade_pixel(in, textureDimensions(scene_depth_multisampled));
+        whole *= world_fade(in.clip.z, textureLoad(scene_depth_multisampled, middle, 0), SOFTNESS_METRES);
     }
-    let color = drop_color(in, shown);
-    if color.a <= 0.001 {
+    // Each of the pixel's samples as the finish pass would have it, then
+    // their mean.
+    let look = look_of(in);
+    var sum = vec4<f32>(0.0);
+    var opacity = 0.0;
+    for (var sample = 0; sample < samples; sample++) {
+        let depth = textureLoad(scene_depth_multisampled, pixel, sample);
+        var fade = world_fade(in.clip.z, depth, SOFTNESS_METRES);
+        if blocks() {
+            fade = step(1e-6, fade);
+        } else {
+            let at = SAMPLES[sample % 4];
+            fade *= shape_at(in.local + across * at.x + down * at.y);
+        }
+        sum += over(in, look, whole * fade, depth);
+        opacity += whole * fade;
+    }
+    if opacity <= 0.001 {
         discard;
     }
-    var out: DropMultisampledOut;
-    out.color = fogged_drop(in, color);
-#ifdef FOG_APART
-    let fogged_apart = apart_drop(in, out.color);
-    out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
-#endif
-#ifdef MOTION
-    out.motion = marked_motion_output(in.clip, in.previous, color.a, REACTIVE_DROP);
-#endif
-    out.mask = mask;
-    return out;
+    return drop_out(in, sum / f32(samples), opacity / f32(samples));
 }

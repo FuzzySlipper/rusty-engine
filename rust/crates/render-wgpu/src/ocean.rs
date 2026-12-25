@@ -522,6 +522,12 @@ impl Ocean {
         Some(((level - highest) as f32, (level + highest) as f32))
     }
 
+    /// Where the water stands without its waves at a presentation time.
+    pub fn level(&self, presentation: f64) -> Option<f32> {
+        let sea = self.sea.as_ref()?;
+        Some((sea.anchor[1] + sea.sea.level(self.time(presentation))) as f32)
+    }
+
     /// Whether the view last encoded may see water from inside it.
     pub fn below(&self) -> bool {
         self.below
