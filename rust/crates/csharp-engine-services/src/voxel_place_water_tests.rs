@@ -355,8 +355,11 @@ fn a_room_that_floods_gives_its_smoke_to_the_next() {
     let mut tank = TANK;
     (tank.center.y, tank.half_extents.y) = (1.0, 1.0);
     house.fill(tank);
-    house.burn(5);
+    // The smoke and the water each have a worker: first until the water is
+    // there, then until the smoke has run on with it.
+    house.run(4);
     assert!(house.under(at(-1.5, 1.0, 0.0)).wet);
+    house.burn(4);
     let under = house.sample(&[at(-1.5, 0.5, 0.0), at(-1.5, 1.6, 0.0)]);
     assert!(
         under.iter().all(|air| air.inside && air.smoke == 0.0),
