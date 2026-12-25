@@ -695,3 +695,87 @@ fn what_drifts_or_rises_slowly_stays_awake() {
     let risen = solver.body(DynamicsBodyId(2)).unwrap();
     assert!(risen.translation[1] > SURFACE - 0.7, "{risen:?}");
 }
+
+/// Water that rises and falls as a whole, and flows. It counts how often it is
+/// read.
+struct Tide {
+    began: f64,
+    seconds: f64,
+    flows: f64,
+    read: std::cell::Cell<u32>,
+}
+
+impl DynamicsWaves for Tide {
+    fn advance(&mut self, seconds: f64) {
+        self.seconds = seconds;
+    }
+
+    fn plane_span(&self, _index: usize) -> f64 {
+        0.5
+    }
+
+    fn decides(&self, _index: usize, _place: [f64; 3]) -> bool {
+        true
+    }
+
+    fn water(
+        &self,
+        _index: usize,
+        _place: [f64; 3],
+        _span: f64,
+        _rest: &mut Option<[f64; 2]>,
+    ) -> Option<DynamicsWave> {
+        self.read.set(self.read.get() + 1);
+        let at = (self.began + self.seconds) * PI;
+        Some(DynamicsWave {
+            surface: SURFACE + 0.1 * at.sin(),
+            normal: [0.0, 1.0, 0.0],
+            velocity: [self.flows, 0.0, 0.0],
+            surface_speed: 0.1 * PI * at.cos(),
+        })
+    }
+}
+
+/// A chip that hardly gets on reads the water in every other step of a call
+/// and rides it as one that reads it in each. A fast one reads it in each.
+#[test]
+fn what_drifts_slowly_reads_the_water_every_other_step() {
+    let ride = |steps: u32, flows: f64| {
+        let mut chip = raft(1, [0.0, SURFACE, 0.0]);
+        chip.shape = DynamicsShape::Cuboid {
+            half_extents: [0.1, 0.05, 0.1],
+        };
+        chip.mass = 1.0;
+        chip.linear_velocity[0] = flows;
+        let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
+        solver.insert_body(chip).unwrap();
+        solver.set_water(Vec::new(), None).unwrap();
+        let sea = DynamicsFluid {
+            density: WATER_DENSITY,
+            linear_drag: DRAG,
+            angular_drag: DRAG,
+        };
+        solver.set_moving_water(&[], &[], &[sea]);
+        let mut tide = Tide {
+            began: 0.0,
+            seconds: 0.0,
+            flows,
+            read: Default::default(),
+        };
+        let mut heights = Vec::new();
+        for _ in 0..240 / steps {
+            solver.step_on(STEP, steps, &[], Some(&mut tide)).unwrap();
+            tide.began += f64::from(steps) * STEP;
+            heights.push(solver.body(DynamicsBodyId(1)).unwrap().translation[1]);
+        }
+        (heights, tide.read.get())
+    };
+    let (each, read) = ride(1, 0.3);
+    assert_eq!(read, 240);
+    let (other, read) = ride(2, 0.3);
+    assert_eq!(read, 120);
+    for (each, other) in each.iter().skip(1).step_by(2).zip(&other) {
+        assert!((each - other).abs() < 0.0005, "{each} against {other}");
+    }
+    assert_eq!(ride(2, 6.0).1, 240);
+}

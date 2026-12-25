@@ -1186,7 +1186,13 @@ impl DynamicsSolver {
         forces: &mut Vec<(DynamicsBodyId, RigidBodyHandle, WaterLoad)>,
     ) {
         let gravity = self.world.gravity;
-        let Substep { dt, since, .. } = substep;
+        let Substep {
+            dt,
+            since,
+            into_call,
+            even,
+            ..
+        } = substep;
         // Both are in the order of their ids.
         let mut bodies = self.bodies.iter();
         for (index, ((id, floating), sum)) in
@@ -1200,6 +1206,8 @@ impl DynamicsSolver {
             if let (true, Some(held)) = (asleep, &floating.held) {
                 if !turns {
                     held.add_to(sum);
+                    // It reads the water anew once it wakes.
+                    floating.over = None;
                     continue;
                 }
             }
@@ -1272,10 +1280,17 @@ impl DynamicsSolver {
                         let Some(waves) = waves else {
                             break 'load WaterLoad::default();
                         };
-                        // What keeps to its place keeps to the water it found.
+                        // What keeps to its place keeps to the water it found,
+                        // and what hardly gets on to how it moves.
                         let plane_span = waves.plane_span(index);
-                        let known = floating.stays && !turns && plane_span > 0.0;
-                        if since == 0.0 && !(known && floating.over.is_some()) {
+                        let stays = floating.stays && !turns && plane_span > 0.0;
+                        let gets_on = body.linvel().length() * (into_call - floating.read_at);
+                        let slow = !even && gets_on < GETS_ON_WITHIN * plane_span;
+                        let known = floating.over.is_some() && (stays || slow);
+                        if since == 0.0 && (stays || !known) {
+                            floating.read_at = into_call;
+                        }
+                        if since == 0.0 && !known {
                             let bounds = (body.colliders().iter())
                                 .map(|&part| self.world.colliders[part].compute_aabb())
                                 .reduce(|all, part| BoundingVolume::merged(&all, &part));
@@ -1297,7 +1312,7 @@ impl DynamicsSolver {
                         let Some(over) = floating.over else {
                             break 'load WaterLoad::default();
                         };
-                        let surface = over.after(since);
+                        let surface = over.after(into_call - floating.read_at);
                         let (part, volume) = match (shape, self.voxels.get_mut(id)) {
                             (Some(shape), _) => (
                                 submerged_under(shape, pose.translation, pose.rotation, &surface),
@@ -1485,6 +1500,8 @@ impl DynamicsSolver {
                 let reading = Substep {
                     dt,
                     since,
+                    into_call: substep as f64 * dt,
+                    even: (substep / subdivisions).is_multiple_of(2),
                     iterations: self.world.integration_parameters.num_solver_iterations,
                 };
                 if let Some(waves) = waves.as_mut().filter(|_| since == 0.0) {
@@ -1918,6 +1935,8 @@ struct Floating {
     /// footing as the step began.
     water: Option<Water>,
     over: Option<LocalWater>,
+    /// Seconds into the call to step at which that was.
+    read_at: f64,
     /// While it sleeps, what the water carries it with. It stays on the body.
     held: Option<WaterLoad>,
     /// Where it was as it last moved, and whether it has kept to that.
@@ -1946,6 +1965,10 @@ impl Floating {
 /// own speeds would stop one that still drifts, or comes to its draught slowly.
 const STAYS_WITHIN: f64 = 0.002;
 const STAYS_TURNED_WITHIN: f64 = 0.004;
+
+/// What gets on by less than this share of one of the water's cells in a step
+/// reads the water in every other step of a call.
+const GETS_ON_WITHIN: f64 = 0.125;
 
 /// In every which call to step the water of a body that sleeps is looked at,
 /// and where it says how it slopes that of one that keeps to its place.

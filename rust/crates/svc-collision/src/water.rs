@@ -187,6 +187,11 @@ pub(crate) struct Substep {
     pub(crate) dt: f64,
     /// Seconds into its step at which it begins.
     pub(crate) since: f64,
+    /// Seconds into the call to step at which it begins.
+    pub(crate) into_call: f64,
+    /// Of an even step of the call. What the water carries slowly keeps what
+    /// it read then through the odd one after it.
+    pub(crate) even: bool,
     /// The small steps the solver takes in it.
     pub(crate) iterations: usize,
 }
