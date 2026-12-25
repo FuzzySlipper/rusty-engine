@@ -66,6 +66,10 @@ fn compose_content_navigation<'a>(
         }
     }
     let projection = NavProjection::from_walkable_cells(grid, supports.keys().copied());
+    let stands = supports.iter().map(|(&cell, &height)| {
+        let place = cell_centers[&cell];
+        (cell, Stand { height, place })
+    });
     Ok(NavigationState {
         source: NavigationSource::HostWalkableCells,
         traversal: NavigationRules::default(),
@@ -82,12 +86,11 @@ fn compose_content_navigation<'a>(
         volumetric_traversal: VolumetricNavTraversalOverlay::empty(),
         vertical_mapping: Some(NavigationVerticalMapping::new(
             level_quantum.unwrap_or(1.0),
-            supports,
-            cell_centers,
+            ColumnTable::new(stands),
             has_continuous_horizontal_translation,
             None,
             true,
-            grid.voxel_size(),
+            grid,
         )),
         revision,
         grid_origin,
@@ -120,10 +123,6 @@ fn composed_navigation_view(
         .vertical_mapping
         .as_ref()
         .expect("composed mapping");
-    assert_eq!(
-        vertical.support_heights.keys().collect::<Vec<_>>(),
-        vertical.cell_centers.keys().collect::<Vec<_>>()
-    );
     (
         (
             navigation.projection.grid(),
@@ -137,18 +136,11 @@ fn composed_navigation_view(
         (
             vertical.level_quantum.to_bits(),
             vertical
-                .support_heights
-                .iter()
-                .map(|(cell, support)| {
-                    (
-                        *cell,
-                        support.to_bits(),
-                        vertical.cell_centers[cell].map(f64::to_bits),
-                    )
-                })
+                .stood_on()
+                .map(|(cell, height, center)| (cell, height.to_bits(), center.map(f64::to_bits)))
                 .collect(),
             vertical.has_continuous_horizontal_translation,
-            vertical.columns.iter().copied().collect(),
+            vertical.centred.iter().flatten().copied().collect(),
         ),
     )
 }
@@ -166,11 +158,10 @@ fn composed_position_cells(navigation: &NavigationState, position: Vec3) -> Vec<
     let cell_size = grid.voxel_size();
     let step = f64::from(navigation.policy.max_step_cells.max(1)) * vertical.level_quantum;
     let keyed: Vec<((f64, f64), VoxelCoord)> = vertical
-        .support_heights
-        .iter()
-        .filter_map(|(&cell, &support)| {
+        .stood_on()
+        .filter_map(|(cell, support, center)| {
             let [low_x, low_z] = if vertical.has_continuous_horizontal_translation {
-                vertical.cell_centers[&cell].map(|center| center - cell_size * 0.5)
+                center.map(|center| center - cell_size * 0.5)
             } else {
                 [cell.x as f64 * cell_size, cell.z as f64 * cell_size]
             };

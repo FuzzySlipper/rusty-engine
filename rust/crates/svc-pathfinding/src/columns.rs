@@ -20,13 +20,14 @@ const COMPACT_MINIMUM: usize = 1_024;
 
 /// Values keyed by cell, held by X/Z column. Each column's cells take one run
 /// of positions in flat arrays, so a position stands for its cell until the
-/// table changes and a search can index its own arrays by position.
+/// table changes and a search can index its own arrays by position. A column
+/// taken out whole and added again whole keeps its cells from the lowest up.
 ///
 /// A column that outgrows its run moves it to the end of the arrays with
 /// room to spare. When cells are added and the positions that hold no cell
 /// outnumber the cells, the table is laid out afresh.
 #[derive(Debug, Clone)]
-pub(crate) struct ColumnTable<T> {
+pub struct ColumnTable<T> {
     index: ColumnIndex,
     /// Per column, where its cells lie.
     runs: Vec<Run>,
@@ -106,6 +107,15 @@ impl ColumnIndex {
     }
 }
 
+/// `cell` moved by a number of cells.
+pub(crate) fn moved(cell: VoxelCoord, by: VoxelCoord) -> VoxelCoord {
+    VoxelCoord::new(
+        cell.x.wrapping_add(by.x),
+        cell.y.wrapping_add(by.y),
+        cell.z.wrapping_add(by.z),
+    )
+}
+
 /// The least and greatest X and Z of `columns`.
 fn bounds(columns: impl Iterator<Item = Column>) -> (Column, Column) {
     columns.fold(
@@ -116,7 +126,7 @@ fn bounds(columns: impl Iterator<Item = Column>) -> (Column, Column) {
 
 impl<T: Copy> ColumnTable<T> {
     /// A table of `entries`; of a repeated cell, the first value is kept.
-    pub(crate) fn new(entries: impl IntoIterator<Item = (VoxelCoord, T)>) -> Self {
+    pub fn new(entries: impl IntoIterator<Item = (VoxelCoord, T)>) -> Self {
         let mut entries: Vec<_> = entries.into_iter().collect();
         entries.sort_by_key(|(cell, _)| (cell.x, cell.z, cell.y));
         entries.dedup_by_key(|(cell, _)| *cell);
@@ -160,17 +170,82 @@ impl<T: Copy> ColumnTable<T> {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.len
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Moves every cell by the same number of cells. Positions stay.
+    pub fn translate(&mut self, by: VoxelCoord) {
+        for cell in &mut self.cells {
+            *cell = moved(*cell, by);
+        }
+        match &mut self.index {
+            ColumnIndex::Box { min_x, min_z, .. } => {
+                *min_x = min_x.wrapping_add(by.x);
+                *min_z = min_z.wrapping_add(by.z);
+            }
+            ColumnIndex::Sparse(slots) => {
+                *slots = std::mem::take(slots)
+                    .into_iter()
+                    .map(|((x, z), slot)| ((x.wrapping_add(by.x), z.wrapping_add(by.z)), slot))
+                    .collect();
+            }
+        }
+    }
+
+    /// The columns from `low` to `high` inclusive that hold cells, in order:
+    /// each one's cells and their values.
+    pub fn columns_in(
+        &self,
+        low: (i64, i64),
+        high: (i64, i64),
+    ) -> impl Iterator<Item = (&[VoxelCoord], &[T])> + '_ {
+        let boxed = match &self.index {
+            ColumnIndex::Box {
+                min_x,
+                min_z,
+                width,
+                depth,
+            } if self.len > 0 => {
+                let last = |low: i64, count: u64| low.saturating_add_unsigned(count - 1);
+                let (low_x, high_x) = (low.0.max(*min_x), high.0.min(last(*min_x, *width)));
+                let (low_z, high_z) = (low.1.max(*min_z), high.1.min(last(*min_z, *depth)));
+                let columns =
+                    (low_x..=high_x).flat_map(move |x| (low_z..=high_z).map(move |z| (x, z)));
+                Some(columns.filter_map(|column| self.index.slot(column)))
+            }
+            _ => None,
+        };
+        let sparse = match &self.index {
+            ColumnIndex::Sparse(slots) if low <= high => {
+                let along = low.1..=high.1;
+                let slots = slots.range((low.0, low.1)..=(high.0, high.1));
+                Some(slots.filter_map(move |((_, z), slot)| along.contains(z).then_some(*slot)))
+            }
+            _ => None,
+        };
+        let slots = boxed
+            .into_iter()
+            .flatten()
+            .chain(sparse.into_iter().flatten());
+        slots.filter_map(|slot| {
+            let run = self.runs[slot];
+            let held = run.start..run.start + run.count;
+            (run.count > 0).then(|| (&self.cells[held.clone()], &self.values[held]))
+        })
+    }
+
     /// How many positions a search over this table indexes.
-    pub(crate) fn positions(&self) -> usize {
+    pub fn positions(&self) -> usize {
         self.cells.len()
     }
 
     /// The first position of a column and the cells it holds.
-    pub(crate) fn column(&self, x: i64, z: i64) -> (usize, &[VoxelCoord]) {
+    pub fn column(&self, x: i64, z: i64) -> (usize, &[VoxelCoord]) {
         match self.index.slot((x, z)) {
             Some(slot) => {
                 let run = self.runs[slot];
@@ -180,7 +255,7 @@ impl<T: Copy> ColumnTable<T> {
         }
     }
 
-    pub(crate) fn position(&self, cell: VoxelCoord) -> Option<usize> {
+    pub fn position(&self, cell: VoxelCoord) -> Option<usize> {
         let (start, cells) = self.column(cell.x, cell.z);
         cells
             .iter()
@@ -188,27 +263,38 @@ impl<T: Copy> ColumnTable<T> {
             .map(|offset| start + offset)
     }
 
-    pub(crate) fn cell(&self, position: usize) -> VoxelCoord {
+    pub fn cell(&self, position: usize) -> VoxelCoord {
         self.cells[position]
     }
 
-    pub(crate) fn get(&self, cell: VoxelCoord) -> Option<&T> {
+    /// The cells a column holds, and their values.
+    pub fn column_values(&self, x: i64, z: i64) -> (&[VoxelCoord], &[T]) {
+        let (start, cells) = self.column(x, z);
+        (cells, &self.values[start..start + cells.len()])
+    }
+
+    pub fn get(&self, cell: VoxelCoord) -> Option<&T> {
         self.position(cell).map(|position| &self.values[position])
     }
 
-    pub(crate) fn get_mut(&mut self, cell: VoxelCoord) -> Option<&mut T> {
+    pub fn get_mut(&mut self, cell: VoxelCoord) -> Option<&mut T> {
         self.position(cell)
             .map(|position| &mut self.values[position])
     }
 
+    /// Changes every value in turn.
+    pub fn for_each_value(&mut self, change: impl FnMut(&mut T)) {
+        self.values.iter_mut().for_each(change);
+    }
+
     /// Every held cell, by column; within a column in no particular order.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (VoxelCoord, &T)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (VoxelCoord, &T)> + '_ {
         self.held()
             .map(|(position, cell)| (cell, &self.values[position]))
     }
 
     /// Every held position and its cell, in the order of [`Self::iter`].
-    pub(crate) fn held(&self) -> impl Iterator<Item = (usize, VoxelCoord)> + '_ {
+    pub fn held(&self) -> impl Iterator<Item = (usize, VoxelCoord)> + '_ {
         let slots: Box<dyn Iterator<Item = usize> + '_> = match &self.index {
             ColumnIndex::Box { .. } => Box::new(0..self.runs.len()),
             ColumnIndex::Sparse(slots) => Box::new(slots.values().copied()),
@@ -219,7 +305,7 @@ impl<T: Copy> ColumnTable<T> {
         })
     }
 
-    pub(crate) fn remove(&mut self, cell: VoxelCoord) -> Option<T> {
+    pub fn remove(&mut self, cell: VoxelCoord) -> Option<T> {
         let slot = self.index.slot((cell.x, cell.z))?;
         let run = &mut self.runs[slot];
         let last = run.start + run.count.checked_sub(1)?;
@@ -236,7 +322,7 @@ impl<T: Copy> ColumnTable<T> {
     /// run to the end, with room for twice its cells if it held some; a
     /// column outside a box widens the box, or the index turns sparse. As many cells as the table
     /// holds, or more, are laid out afresh with it.
-    pub(crate) fn insert_new(&mut self, mut entries: Vec<(VoxelCoord, T)>) {
+    pub fn insert_new(&mut self, mut entries: Vec<(VoxelCoord, T)>) {
         if entries.len() >= self.len.max(1) {
             entries.extend(self.iter().map(|(cell, value)| (cell, *value)));
             entries.sort_by_key(|(cell, _)| (cell.x, cell.z, cell.y));

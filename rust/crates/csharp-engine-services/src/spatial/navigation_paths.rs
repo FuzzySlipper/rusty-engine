@@ -359,13 +359,8 @@ pub(super) fn next_jump_departure(
     };
     let support = |cell: &VoxelCoord| {
         let vertical = navigation.vertical_mapping.as_ref()?;
-        let height = *vertical.support_heights.get(cell)?;
-        let center = navigation.projection.grid().voxel_center_world(*cell);
-        let [x, z] = vertical
-            .cell_centers
-            .get(cell)
-            .copied()
-            .unwrap_or([center.x, center.z]);
+        let height = vertical.height(*cell)?;
+        let [x, z] = vertical.center(*cell)?;
         Some(core_space::WorldPos::new(x, height, z))
     };
     let (Some(from), Some(to)) = (support(from), support(to)) else {

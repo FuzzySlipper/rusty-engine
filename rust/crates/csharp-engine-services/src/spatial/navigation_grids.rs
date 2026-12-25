@@ -1,6 +1,5 @@
 use super::*;
 use core_space::{ChunkDims, GridId};
-use std::ops::RangeInclusive;
 use svc_pathfinding::{
     build_nav_projection, NavComponents, NavProjectionConfig, NavTraversalCell,
     VolumetricAgentVolume, VolumetricNavConfig, VolumetricNavTraversalCell, VolumetricNeighborSet,
@@ -13,7 +12,7 @@ pub(super) const COLLISION_NAVIGATION_CLEARANCE_EPSILON: f64 = 0.02;
 /// A published grid.
 pub(super) struct NavigationGrid {
     pub(super) navigation: NavigationState,
-    /// A collision-derived grid's columns and edges, kept so the next
+    /// What a collision-derived grid was derived from, kept so the next
     /// derivation derives only what moved or changed.
     pub(super) cache: Option<CollisionNavigationCache>,
 }
@@ -29,15 +28,13 @@ struct GridFinish {
 }
 
 impl GridFinish {
-    /// The grid `delta` describes, applied to the cache it was derived
-    /// against and the graph installed from it (in place) when there are
-    /// those, with its components labelled and hashed. Its receipt's time
-    /// runs from `started`.
+    /// The grid `delta` describes: `installed`, which it was derived from,
+    /// changed in place, or one laid whole. Its components are labelled anew
+    /// unless nothing changed. Its receipt's time runs from `started`.
     fn build(
         self,
         delta: CollisionNavigationDelta,
-        previous: Option<CollisionNavigationCache>,
-        installed: Option<CollisionNavigationGraph>,
+        installed: Option<(CollisionNavigationCache, NavigationState)>,
         started: Instant,
     ) -> DerivedGrid {
         let (derived_columns, reused_columns, edge_tests) = (
@@ -45,26 +42,37 @@ impl GridFinish {
             delta.reused_columns(),
             delta.edge_tests(),
         );
-        let (cache, graph) = delta.apply(self.grid, previous, installed);
+        let same = delta.changes_nothing();
+        let (previous, components) = installed
+            .and_then(|(cache, navigation)| {
+                let (graph, components) = navigation.into_graph()?;
+                Some(((cache, graph), components))
+            })
+            .unzip();
+        let (cache, graph) = delta.apply(self.grid, previous);
         let CollisionNavigationGraph {
             projection,
-            supports: support_heights,
-            centers: cell_centers,
+            stands,
             edge_admission,
             jumps,
         } = graph;
-        let components = NavComponents::label(&projection, &edge_admission, self.policy);
+        let components = match components.filter(|_| same) {
+            Some(mut components) => {
+                components.translated(&projection, &edge_admission);
+                components
+            }
+            None => NavComponents::label(&projection, &edge_admission, self.policy),
+        };
         let projection_hash = collision_navigation_projection_hash(&projection, &edge_admission);
         // Supports standing off their column's centre keep their cells:
         // positions still map to cells by column.
         let vertical_mapping = NavigationVerticalMapping::new(
             self.cell_size,
-            support_heights,
-            cell_centers,
+            stands,
             false,
             Some(self.snap),
             false,
-            self.cell_size,
+            self.grid,
         );
         let receipt = NativeCollisionNavigationReplaceReceipt {
             walkable_cell_count: projection.walkable_len() as u64,
@@ -100,32 +108,6 @@ impl GridFinish {
                 }),
             },
         }
-    }
-}
-
-impl GridFinish {
-    /// The grid installed from `cache`, published again with nothing of it
-    /// changed: what a publication resets is reset, the rest stays.
-    fn keep(
-        self,
-        mut cache: CollisionNavigationCache,
-        mut navigation: NavigationState,
-        started: Instant,
-    ) -> DerivedGrid {
-        cache.keep();
-        navigation.traversal = NavigationRules::default();
-        navigation.volumetric_traversal = VolumetricNavTraversalOverlay::empty();
-        if let Some(vertical) = &mut navigation.vertical_mapping {
-            vertical.snap = Some(self.snap);
-        }
-        if let NavigationSource::CollisionDerived(receipt) = &mut navigation.source {
-            receipt.derived_column_count = 0;
-            receipt.reused_column_count = cache.bounds().len();
-            receipt.edge_test_count = 0;
-            receipt.derivation_microseconds =
-                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        }
-        DerivedGrid { cache, navigation }
     }
 }
 
@@ -238,9 +220,21 @@ impl SpatialSession {
         Some(&mut grid.navigation)
     }
 
-    /// The columns and edges of the grid a request names.
+    /// What the grid a request names was derived from.
     pub(super) fn grid_cache(&self, grid_id: u64) -> Option<&CollisionNavigationCache> {
         self.grids.get(&self.named(grid_id))?.cache.as_ref()
+    }
+
+    /// The collision-derived grid a request names.
+    pub(super) fn published(&self, grid_id: u64) -> Option<Previous<'_>> {
+        self.collision_grid(self.named(grid_id))
+    }
+
+    /// The collision-derived grid of an id.
+    fn collision_grid(&self, grid_id: u64) -> Option<Previous<'_>> {
+        let NavigationGrid { navigation, cache } = self.grids.get(&grid_id)?;
+        let cache = cache.as_ref()?;
+        Some(Previous { cache, navigation })
     }
 
     /// Takes a collision-derived grid out, for the publication that updates
@@ -262,7 +256,7 @@ impl SpatialSession {
         derived: DerivedGrid,
     ) -> (NativeCollisionNavigationReplaceReceipt, ReplacedGrid) {
         let DerivedGrid {
-            mut cache,
+            cache,
             mut navigation,
         } = derived;
         self.navigation_revision += 1;
@@ -273,7 +267,6 @@ impl SpatialSession {
         receipt.navigation_revision = revision;
         let receipt = *receipt;
         navigation.revision = revision;
-        cache.set_installed();
         self.refused_derivations.remove(&grid_id);
         // Replacing the composition's own grid ends the composition.
         let content = match self.grids.get(&grid_id) {
@@ -430,11 +423,9 @@ impl NavigationEdgeKinds {
 
 pub(super) struct NavigationVerticalMapping {
     pub(super) level_quantum: f64,
-    pub(super) support_heights: BTreeMap<VoxelCoord, f64>,
-    /// Continuous X/Z centers for composed authored cells. The integer
-    /// projection remains the topology; these centers keep path waypoints and
-    /// position admission on the same transform as collision.
-    pub(super) cell_centers: BTreeMap<VoxelCoord, [f64; 2]>,
+    grid: VoxelGridSpec,
+    /// How each supported cell is stood in.
+    pub(super) stands: ColumnTable<Stand>,
     /// Whether any authored cell moved off the integer navigation grid in X/Z.
     /// The position lookup can stay column-indexed for the common aligned case.
     pub(super) has_continuous_horizontal_translation: bool,
@@ -443,60 +434,78 @@ pub(super) struct NavigationVerticalMapping {
     /// artifacts (`None`) a step of the session's policy and one cell
     /// across; see [`NavigationState::world_cell`].
     snap: Option<SupportSnap>,
-    /// Whether [`Self::columns`] keys a cell by the grid column its centre
-    /// lies in (composed artifact cells) rather than its own column
-    /// (collision-derived supports, which stand off their column's centre).
-    columns_by_centre: bool,
-    /// Every supported cell, ordered by the X/Z column a position looks it
-    /// up in. A composed cell's centre lies in its own column until an
-    /// artifact is translated, so one keying serves both lookups and a
-    /// translation arriving or leaving changes only its own cells' keys. A
-    /// position reads only the columns near it, whatever the session's cell
-    /// count.
-    pub(super) columns: BTreeSet<([i64; 2], VoxelCoord)>,
+    /// Composed artifact cells by the grid column their centre lies in, which
+    /// is where a position looks them up; collision-derived supports, which
+    /// stand off their column's centre, are looked up in their own column.
+    pub(super) centred: Option<BTreeSet<([i64; 2], VoxelCoord)>>,
 }
 
-/// The X/Z column a position looks `cell` up in; see
-/// [`NavigationVerticalMapping::columns`].
-fn lookup_column(
-    cell: VoxelCoord,
-    center: Option<&[f64; 2]>,
-    by_centre: bool,
-    cell_size: f64,
-) -> [i64; 2] {
-    match center {
-        Some(center) if by_centre => center.map(|at| (at / cell_size).floor() as i64),
-        _ => [cell.x, cell.z],
-    }
+/// How a cell is stood in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Stand {
+    pub(super) height: f64,
+    /// Where across X and Z: of a composed authored cell the continuous
+    /// centre, which keeps path waypoints and position admission on the same
+    /// transform as collision; of a collision-derived support how far from its
+    /// column's centre.
+    pub(super) place: [f64; 2],
 }
 
 impl NavigationVerticalMapping {
+    /// Over `stands`; `centred` if they are composed artifact cells.
     pub(super) fn new(
         level_quantum: f64,
-        support_heights: BTreeMap<VoxelCoord, f64>,
-        cell_centers: BTreeMap<VoxelCoord, [f64; 2]>,
+        stands: ColumnTable<Stand>,
         has_continuous_horizontal_translation: bool,
         snap: Option<SupportSnap>,
-        columns_by_centre: bool,
-        cell_size: f64,
+        centred: bool,
+        grid: VoxelGridSpec,
     ) -> Self {
-        let columns = support_heights
-            .keys()
-            .map(|&cell| {
-                let key =
-                    lookup_column(cell, cell_centers.get(&cell), columns_by_centre, cell_size);
-                (key, cell)
-            })
-            .collect();
-        Self {
+        let mut mapping = Self {
             level_quantum,
-            support_heights,
-            cell_centers,
+            grid,
+            stands,
             has_continuous_horizontal_translation,
             snap,
-            columns_by_centre,
-            columns,
+            centred: None,
+        };
+        mapping.centred = centred.then(|| {
+            let cells = mapping.stands.iter();
+            cells
+                .map(|(cell, stand)| (mapping.column_of(stand.place), cell))
+                .collect()
+        });
+        mapping
+    }
+
+    /// The grid column a point lies in.
+    fn column_of(&self, at: [f64; 2]) -> [i64; 2] {
+        at.map(|at| (at / self.grid.voxel_size()).floor() as i64)
+    }
+
+    pub(super) fn height(&self, cell: VoxelCoord) -> Option<f64> {
+        self.stands.get(cell).map(|stand| stand.height)
+    }
+
+    /// Where across X and Z a supported cell is stood in, in the grid's frame.
+    pub(super) fn center(&self, cell: VoxelCoord) -> Option<[f64; 2]> {
+        let stand = self.stands.get(cell)?;
+        if self.centred.is_some() {
+            return Some(stand.place);
         }
+        let middle = self.grid.voxel_center_world(cell);
+        Some([middle.x + stand.place[0], middle.z + stand.place[1]])
+    }
+
+    /// Every supported cell in coordinate order, with the height and centre
+    /// it is stood on at.
+    #[cfg(test)]
+    pub(super) fn stood_on(&self) -> impl Iterator<Item = (VoxelCoord, f64, [f64; 2])> + '_ {
+        let mut cells: Vec<_> = self.stands.iter().map(|(cell, _)| cell).collect();
+        cells.sort_unstable();
+        cells
+            .into_iter()
+            .map(|cell| (cell, self.height(cell).unwrap(), self.center(cell).unwrap()))
     }
 
     /// The cells looked up in a box of columns, and the heights they are
@@ -506,29 +515,38 @@ impl NavigationVerticalMapping {
         low: [i64; 2],
         high: [i64; 2],
     ) -> impl Iterator<Item = (VoxelCoord, f64)> + '_ {
-        let ends = [self.columns.first(), self.columns.last()];
-        let ends = ends.map(|end| end.map_or(0, |(column, _)| column[0]));
-        (low[0].max(ends[0])..=high[0].min(ends[1])).flat_map(move |x| {
-            let cells = self.column_cells(x, low[1]..=high[1]);
-            cells.filter_map(|cell| Some((cell, *self.support_heights.get(&cell)?)))
-        })
-    }
-
-    /// The cells looked up in column `x` at rows `z`.
-    fn column_cells(
-        &self,
-        x: i64,
-        z: RangeInclusive<i64>,
-    ) -> impl Iterator<Item = VoxelCoord> + '_ {
-        let low = VoxelCoord::new(i64::MIN, i64::MIN, i64::MIN);
-        let high = VoxelCoord::new(i64::MAX, i64::MAX, i64::MAX);
-        self.columns
-            .range(([x, *z.start()], low)..=([x, *z.end()], high))
-            .map(|&(_, cell)| cell)
+        let own = self.centred.is_none();
+        let own = own.then(|| self.stands.columns_in(low.into(), high.into()));
+        let own = own.into_iter().flatten().flat_map(|(cells, stands)| {
+            let heights = stands.iter().map(|stand| stand.height);
+            cells.iter().copied().zip(heights)
+        });
+        let centred = self.centred.iter().flat_map(move |cells| {
+            let ends = [cells.first(), cells.last()].map(|end| end.map_or(0, |(at, _)| at[0]));
+            (low[0].max(ends[0])..=high[0].min(ends[1])).flat_map(move |x| {
+                let least = VoxelCoord::new(i64::MIN, i64::MIN, i64::MIN);
+                let most = VoxelCoord::new(i64::MAX, i64::MAX, i64::MAX);
+                cells
+                    .range(([x, low[1]], least)..=([x, high[1]], most))
+                    .filter_map(|&(_, cell)| Some((cell, self.height(cell)?)))
+            })
+        });
+        own.chain(centred)
     }
 }
 
 impl NavigationState {
+    /// What a publication updates of a collision-derived navigation.
+    fn into_graph(self) -> Option<(CollisionNavigationGraph, NavComponents)> {
+        let graph = CollisionNavigationGraph {
+            projection: self.projection,
+            stands: self.vertical_mapping?.stands,
+            edge_admission: self.edge_admission?,
+            jumps: self.edge_kinds?.jumps,
+        };
+        Some((graph, self.components?))
+    }
+
     pub(super) fn is_collision_derived(&self) -> bool {
         matches!(self.source, NavigationSource::CollisionDerived(_))
     }
@@ -541,38 +559,38 @@ impl NavigationState {
         touched: &[VoxelCoord],
         level_quantum: f64,
     ) {
-        let cell_size = self.projection.grid().voxel_size();
         let Some(vertical) = self.vertical_mapping.as_mut() else {
             return;
         };
-        let by_centre = vertical.columns_by_centre;
+        let mut centred = vertical.centred.take().unwrap_or_default();
         let mut walkable = Vec::new();
+        let mut added = Vec::new();
         for &cell in touched {
-            let was = vertical.support_heights.contains_key(&cell);
-            if was {
-                let key =
-                    lookup_column(cell, vertical.cell_centers.get(&cell), by_centre, cell_size);
-                vertical.columns.remove(&(key, cell));
+            let was = vertical.stands.get(cell).map(|stand| stand.place);
+            if let Some(place) = was {
+                centred.remove(&(vertical.column_of(place), cell));
             }
             match composed.composed(cell) {
-                Some((support, center)) => {
-                    vertical.support_heights.insert(cell, support);
-                    vertical.cell_centers.insert(cell, center);
-                    let key = lookup_column(cell, Some(&center), by_centre, cell_size);
-                    vertical.columns.insert((key, cell));
-                    if !was {
-                        walkable.push((cell, true));
+                Some((height, place)) => {
+                    centred.insert((vertical.column_of(place), cell));
+                    let stand = Stand { height, place };
+                    match vertical.stands.get_mut(cell) {
+                        Some(held) => *held = stand,
+                        None => {
+                            added.push((cell, stand));
+                            walkable.push((cell, true));
+                        }
                     }
                 }
                 None => {
-                    vertical.support_heights.remove(&cell);
-                    vertical.cell_centers.remove(&cell);
-                    if was {
+                    if vertical.stands.remove(cell).is_some() {
                         walkable.push((cell, false));
                     }
                 }
             }
         }
+        vertical.stands.insert_new(added);
+        vertical.centred = Some(centred);
         vertical.has_continuous_horizontal_translation = !composed.translated.is_empty();
         vertical.level_quantum = level_quantum;
         self.projection.set_walkable_cells(walkable);
@@ -662,31 +680,28 @@ impl NavigationState {
             [base.x, base.z]
         };
         let mut best: Option<(f64, f64, VoxelCoord)> = None;
-        for cx in x.saturating_sub(ring)..=x.saturating_add(ring) {
-            for cell in vertical.column_cells(cx, z.saturating_sub(ring)..=z.saturating_add(ring)) {
-                let Some(&support) = vertical.support_heights.get(&cell) else {
+        let low = [x, z].map(|at| at.saturating_sub(ring));
+        let high = [x, z].map(|at| at.saturating_add(ring));
+        for (cell, support) in vertical.supports_in(low, high) {
+            let low = if translated {
+                let Some([center_x, center_z]) = vertical.center(cell) else {
                     continue;
                 };
-                let low = if translated {
-                    let Some(&[center_x, center_z]) = vertical.cell_centers.get(&cell) else {
-                        continue;
-                    };
-                    [center_x - half_cell, center_z - half_cell]
-                } else {
-                    let min = grid.voxel_min_world(VoxelCoord::new(cell.x, 0, cell.z));
-                    [min.x, min.z]
-                };
-                let across = [(px, low[0]), (pz, low[1])]
-                    .map(|(at, low)| (low - at).max(at - (low + cell_size)).max(0.0));
-                let across = across[0].hypot(across[1]);
-                let rise = y - support;
-                if across > snap.across || rise > snap.above || -rise > snap.below {
-                    continue;
-                }
-                let key = (across, rise.abs());
-                if best.is_none_or(|(a, r, _)| key < (a, r)) {
-                    best = Some((key.0, key.1, cell));
-                }
+                [center_x - half_cell, center_z - half_cell]
+            } else {
+                let min = grid.voxel_min_world(VoxelCoord::new(cell.x, 0, cell.z));
+                [min.x, min.z]
+            };
+            let across = [(px, low[0]), (pz, low[1])]
+                .map(|(at, low)| (low - at).max(at - (low + cell_size)).max(0.0));
+            let across = across[0].hypot(across[1]);
+            let rise = y - support;
+            if across > snap.across || rise > snap.above || -rise > snap.below {
+                continue;
+            }
+            let key = (across, rise.abs());
+            if best.is_none_or(|(a, r, _)| key < (a, r)) {
+                best = Some((key.0, key.1, cell));
             }
         }
         // No support within the snap: a cell no navigation holds, so the
@@ -705,8 +720,7 @@ impl NavigationState {
         let height = |cell: &VoxelCoord| {
             self.vertical_mapping
                 .as_ref()
-                .and_then(|vertical| vertical.support_heights.get(cell))
-                .copied()
+                .and_then(|vertical| vertical.height(*cell))
         };
         std::iter::once(NativeNavigationEdgeKind::Walk)
             .chain(path.windows(2).map(|pair| {
@@ -742,13 +756,12 @@ impl NavigationState {
         let y = self
             .vertical_mapping
             .as_ref()
-            .and_then(|vertical| vertical.support_heights.get(&cell))
-            .copied()
+            .and_then(|vertical| vertical.height(cell))
             .unwrap_or(center.y);
         let [x, z] = self
             .vertical_mapping
             .as_ref()
-            .and_then(|vertical| vertical.cell_centers.get(&cell).copied())
+            .and_then(|vertical| vertical.center(cell))
             .unwrap_or([center.x, center.z]);
         Vec3::new((x + ox) as f32, (y + oy) as f32, (z + oz) as f32)
     }
@@ -1008,10 +1021,7 @@ impl RuntimeSpatialBridge {
         let session = self.session_mut(request.session)?;
         session.derivations.remove(&grid_id);
         let started = std::time::Instant::now();
-        let previous = session
-            .grids
-            .get(&grid_id)
-            .and_then(|grid| grid.cache.as_ref());
+        let previous = session.collision_grid(grid_id);
         let delta = derive_collision_navigation(
             &session.scene,
             grid,
@@ -1025,33 +1035,9 @@ impl RuntimeSpatialBridge {
             CsharpEngineServicesError::new("CSHARP_COLLISION_NAVIGATION_PROJECTION", error.code())
         })?
         .expect("a derivation in the call is never cancelled");
-        // The installed navigation is updated in place when it is the one the
-        // cache describes; nothing below can fail.
-        let (previous, installed) = match session.take_collision_grid(grid_id) {
-            Some((cache, navigation)) if cache.is_installed() => {
-                if delta.changes_nothing(&cache) {
-                    let derived = finish.keep(cache, navigation, started);
-                    return Ok(session.install_collision_grid(grid_id, derived).0);
-                }
-                (Some(cache), Some(navigation))
-            }
-            Some((cache, _)) => (Some(cache), None),
-            None => (None, None),
-        };
-        let installed = installed.and_then(|navigation| {
-            let vertical = navigation.vertical_mapping?;
-            Some(CollisionNavigationGraph {
-                projection: navigation.projection,
-                supports: vertical.support_heights,
-                centers: vertical.cell_centers,
-                edge_admission: navigation.edge_admission?,
-                jumps: navigation
-                    .edge_kinds
-                    .map(|kinds| kinds.jumps)
-                    .unwrap_or_default(),
-            })
-        });
-        let derived = finish.build(delta, previous, installed, started);
+        // The installed navigation is updated in place; nothing below can fail.
+        let installed = session.take_collision_grid(grid_id);
+        let derived = finish.build(delta, installed, started);
         let (receipt, _) = session.install_collision_grid(grid_id, derived);
         Ok(receipt)
     }
@@ -1097,7 +1083,7 @@ impl RuntimeSpatialBridge {
                     // Collision edits stop copying the scene once it is let go.
                     let scene = solid.then_some(scene);
                     Ok(delta.map(|delta| {
-                        let mut derived = finish.build(delta, None, None, started);
+                        let mut derived = finish.build(delta, None, started);
                         if let Some(scene) = scene {
                             let DerivedGrid { cache, navigation } = &mut derived;
                             navigation.traversal.set_areas(areas);

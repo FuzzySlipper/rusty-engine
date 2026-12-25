@@ -151,6 +151,71 @@ fn over(
     (bridge, request)
 }
 
+/// Moves the session's origin along X, and what publishes the same ground.
+fn move_origin(
+    bridge: &mut RuntimeSpatialBridge,
+    request: &mut NativeCollisionNavigationReplaceRequest,
+    by: i64,
+) {
+    let world_origin = crate::world_origin::api(bridge);
+    let mut prepared = NativeWorldOriginPreparedHandle::default();
+    let origin = bridge.sessions[&request.session.value]
+        .world_origin
+        .origin();
+    let prepare = NativeWorldOriginPrepareRequest {
+        session: request.session,
+        target_cell_x: origin.cell()[0] + by,
+        target_cell_y: 0,
+        target_cell_z: 0,
+        entities: std::ptr::null(),
+        entities_len: 0,
+        exclude_outside_envelope: false,
+    };
+    let context = world_origin.context;
+    let no_error = std::ptr::null_mut();
+    let prepare = unsafe { (world_origin.prepare)(context, &prepare, &mut prepared, no_error) };
+    let commit = NativeWorldOriginCommitRequest { prepared };
+    let mut committed = NativeWorldOriginCommitReceipt::default();
+    let commit = unsafe { (world_origin.commit)(context, commit, &mut committed, no_error) };
+    assert_eq!((prepare, commit), (ABI_OK, ABI_OK));
+    request.world_min.x -= by as f32;
+    request.world_max.x -= by as f32;
+}
+
+/// After the origin has moved, twice over, a house wall is taken out: the
+/// grid is the one derived whole there, though little of it is derived.
+#[test]
+fn a_grid_changed_after_the_origin_moved_is_the_one_derived_whole() {
+    let scene = streets(1);
+    for diagonal in [false, true] {
+        let (mut bridge, mut request) = over(&scene, 1, 0.5, diagonal);
+        let session = request.session;
+        bridge.replace_collision_navigation(&request).unwrap();
+        move_origin(&mut bridge, &mut request, 40);
+        move_origin(&mut bridge, &mut request, -7);
+        let moved = bridge.sessions.get_mut(&session.value).unwrap();
+        moved
+            .change_static_meshes(|session| {
+                let walls = [StaticMeshInstanceId(16)];
+                Arc::make_mut(&mut session.scene).apply_static_mesh_residency([], [], [], walls)
+            })
+            .unwrap();
+        let receipt = bridge.replace_collision_navigation(&request).unwrap();
+        assert!(receipt.derived_column_count > 0);
+        assert!(receipt.derived_column_count * 4 < receipt.reused_column_count);
+
+        let moved = Arc::clone(&bridge.sessions[&session.value].scene);
+        let (mut whole, mut at_once) = over(&moved, 1, 0.5, diagonal);
+        (at_once.world_min, at_once.world_max) = (request.world_min, request.world_max);
+        let fresh = whole.replace_collision_navigation(&at_once).unwrap();
+        assert_eq!(
+            fingerprint(&bridge, session),
+            fingerprint(&whole, at_once.session)
+        );
+        assert_eq!(receipt.component_count, fresh.component_count);
+    }
+}
+
 /// A box over which nothing changed is published again as it was: a solid
 /// area stays, a cell closed for the publication before does not, and later
 /// changes are still followed.
@@ -165,10 +230,10 @@ fn a_grid_published_again_unchanged_is_the_grid_that_was() {
         let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
         !grid.traversal().is_allowed(cell)
     };
-    let cell = *{
+    let cell = {
         let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
         let mapping = grid.vertical_mapping.as_ref().unwrap();
-        mapping.support_heights.keys().next().unwrap()
+        mapping.stood_on().next().unwrap().0
     };
     let closed = [NativeNavigationTraversalCell {
         cell: native_nav_cell(cell),
@@ -184,8 +249,6 @@ fn a_grid_published_again_unchanged_is_the_grid_that_was() {
         })
         .unwrap();
     assert!(blocked(&bridge, cell));
-    let cache = bridge.sessions[&session.value].grid_cache(GRID).unwrap();
-    assert!(cache.is_installed());
 
     let again = bridge.replace_collision_navigation(&request).unwrap();
     assert_eq!(fingerprint(&bridge, session), was);
@@ -227,10 +290,10 @@ fn measure_streets() {
             continue;
         }
         let scene = streets(count);
-        let (mut took, mut again) = (Vec::new(), Vec::new());
+        let (mut took, mut again, mut moved) = (Vec::new(), Vec::new(), Vec::new());
         let mut last = None;
         for _ in 0..times {
-            let (mut bridge, request) = over(&scene, count, cell, diagonal);
+            let (mut bridge, mut request) = over(&scene, count, cell, diagonal);
             let session = request.session;
             let started = std::time::Instant::now();
             let receipt = bridge.replace_collision_navigation(&request).unwrap();
@@ -240,19 +303,29 @@ fn measure_streets() {
                 bridge.replace_collision_navigation(&request).unwrap();
             }
             again.push(started.elapsed().as_secs_f64() * 1.0e6 / f64::from(REPEATS));
+            let whole = fingerprint(&bridge, session);
+            let started = std::time::Instant::now();
+            for by in [16, -16] {
+                move_origin(&mut bridge, &mut request, by);
+                bridge.replace_collision_navigation(&request).unwrap();
+            }
+            moved.push(started.elapsed().as_secs_f64() * 1.0e6 / 2.0);
+            assert_eq!(fingerprint(&bridge, session), whole);
             last = Some((bridge, session, receipt));
         }
         took.sort_by(f64::total_cmp);
         again.sort_by(f64::total_cmp);
+        moved.sort_by(f64::total_cmp);
         let (bridge, session, receipt) = last.unwrap();
         let columns = receipt.derived_column_count as f64;
         println!(
-            "{name}: {columns} columns, {} cells, {} edge tests; {:.1} ms, {:.2} us a column, {:.0} us again; {}",
+            "{name}: {columns} columns, {} cells, {} edge tests; {:.1} ms, {:.2} us a column, {:.0} us again, {:.0} us with the origin moved; {}",
             receipt.walkable_cell_count,
             receipt.edge_test_count,
             took[times / 2] / 1000.0,
             took[times / 2] / columns,
             again[times / 2],
+            moved[times / 2],
             fingerprint(&bridge, session),
         );
     }
@@ -264,11 +337,14 @@ fn fingerprint(bridge: &RuntimeSpatialBridge, session: NativeSpatialSessionHandl
     let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     let mapping = grid.vertical_mapping.as_ref().unwrap();
-    for (cell, height) in &mapping.support_heights {
+    for (cell, height, _) in mapping.stood_on() {
         (cell.x, cell.y, cell.z, height.to_bits()).hash(&mut hash);
     }
-    for (cell, center) in &mapping.cell_centers {
-        (cell.x, cell.z, center.map(f64::to_bits)).hash(&mut hash);
+    for (cell, _, center) in mapping.stood_on() {
+        let middle = grid.projection.grid().voxel_center_world(cell);
+        if center != [middle.x, middle.z] {
+            (cell.x, cell.z, center.map(f64::to_bits)).hash(&mut hash);
+        }
     }
     format!("{:016x} {:016x}", grid.projection_hash(), hash.finish())
 }

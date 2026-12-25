@@ -164,15 +164,11 @@ impl ComposedCells {
                 _ => composed.push((cell, support, center)),
             }
         }
-        let supports: BTreeMap<_, _> = composed
-            .iter()
-            .map(|&(cell, support, _)| (cell, support))
-            .collect();
-        let cell_centers = composed
+        let cells = composed.iter().map(|&(cell, ..)| cell);
+        let projection = NavProjection::from_walkable_cells(grid, cells);
+        let stands = composed
             .into_iter()
-            .map(|(cell, _, center)| (cell, center))
-            .collect();
-        let projection = NavProjection::from_walkable_cells(grid, supports.keys().copied());
+            .map(|(cell, height, place)| (cell, Stand { height, place }));
         NavigationState {
             source: NavigationSource::HostWalkableCells,
             traversal: NavigationRules::default(),
@@ -189,12 +185,11 @@ impl ComposedCells {
             volumetric_traversal: VolumetricNavTraversalOverlay::empty(),
             vertical_mapping: Some(NavigationVerticalMapping::new(
                 level_quantum,
-                supports,
-                cell_centers,
+                ColumnTable::new(stands),
                 !self.translated.is_empty(),
                 None,
                 true,
-                grid.voxel_size(),
+                grid,
             )),
             revision,
             grid_origin,

@@ -126,7 +126,7 @@ impl NavigationState {
         // Where the grid's own body stands, in the frame of the collision.
         let own = |cell: VoxelCoord, height: f64| {
             let center = plain.voxel_center_world(cell);
-            let [x, z] = (vertical.cell_centers.get(&cell)).map_or([center.x, center.z], |at| *at);
+            let [x, z] = vertical.center(cell).unwrap_or([center.x, center.z]);
             Support {
                 cell,
                 height: height + oy,
@@ -174,7 +174,7 @@ impl NavigationState {
                     let height = stand.height + oy;
                     (Support { height, ..stand }, true)
                 }),
-                None => Some((own(cell, *vertical.support_heights.get(&cell)?), false)),
+                None => Some((own(cell, vertical.height(cell)?), false)),
             }
         };
         let step = f64::from(policy.character.surface.maximum_step_height);

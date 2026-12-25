@@ -153,9 +153,8 @@ impl RuntimeSpatialBridge {
         let grid = self.crowd_grid(session, grid_id)?;
         let spec = grid.projection.grid();
         let supports = grid.vertical_mapping.as_ref();
-        let supports = supports.map(|vertical| &vertical.support_heights);
         let height = |cell: VoxelCoord| {
-            let support = supports.and_then(|supports| supports.get(&cell).copied());
+            let support = supports.and_then(|supports| supports.height(cell));
             support.unwrap_or_else(|| spec.voxel_center_world(cell).y)
         };
         let step_height = grid.edge_kinds.as_ref().map(|kinds| kinds.step_height);

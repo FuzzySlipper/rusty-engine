@@ -61,7 +61,7 @@ use std::{
     time::Instant,
 };
 use svc_pathfinding::{
-    planar_nav_offsets, NavEdgeAdmission, NavProjection, NavTraversalOverlay,
+    planar_nav_offsets, ColumnTable, NavEdgeAdmission, NavProjection, NavTraversalOverlay,
     PlanarNavNeighborPolicy, VolumetricNavTraversalOverlay,
 };
 
@@ -74,8 +74,8 @@ use character::{
 };
 use collision_navigation::{
     derive_collision_navigation, ChangesSince, CollisionNavigationCache, CollisionNavigationDelta,
-    CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, Lane, SceneRevisions,
-    SupportSnap,
+    CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, Lane, Previous,
+    SceneRevisions, SupportSnap,
 };
 use collision_residency::{
     apply_collision_residency, read_collision_residency, replace_spatial_collision,
@@ -100,7 +100,7 @@ use navigation_grids::{
     replace_spatial_collision_navigation, replace_spatial_navigation,
     replace_spatial_navigation_traversal, replace_spatial_volumetric_navigation_traversal,
     replace_spatial_voxel_navigation, volumetric_config, CancelOnDrop, NavigationGrid,
-    NavigationSource, NavigationState, NavigationVerticalMapping, PendingDerivation,
+    NavigationSource, NavigationState, NavigationVerticalMapping, PendingDerivation, Stand,
     COLLISION_NAVIGATION_CLEARANCE_EPSILON, COLLISION_NAVIGATION_EPSILON,
 };
 #[cfg(test)]

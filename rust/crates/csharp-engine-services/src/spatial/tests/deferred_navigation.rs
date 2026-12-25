@@ -104,9 +104,8 @@ fn installed(bridge: &RuntimeSpatialBridge, session: NativeSpatialSessionHandle)
         .vertical_mapping
         .as_ref()
         .unwrap()
-        .support_heights
-        .iter()
-        .map(|(cell, height)| (*cell, height.to_bits()))
+        .stood_on()
+        .map(|(cell, height, _)| (cell, height.to_bits()))
         .collect();
     Some((
         navigation.projection_hash(),

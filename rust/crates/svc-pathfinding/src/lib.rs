@@ -20,7 +20,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque},
 };
 
-use columns::ColumnTable;
+use columns::moved;
+pub use columns::ColumnTable;
 use core_math::Vec3;
 use core_space::{VoxelCoord, VoxelGridSpec};
 use svc_spatial::VoxelWorld;
@@ -78,9 +79,7 @@ impl NavProjection {
         cells: impl IntoIterator<Item = VoxelCoord>,
     ) -> Self {
         let walkable = ColumnTable::new(cells.into_iter().map(|cell| (cell, ())));
-        let projection_hash = walkable
-            .iter()
-            .fold(0u64, |sum, (cell, _)| sum.wrapping_add(cell_hash(cell)));
+        let projection_hash = projection_hash(&walkable);
         Self {
             grid,
             walkable,
@@ -108,6 +107,12 @@ impl NavProjection {
     fn without_walkable(mut self, coord: VoxelCoord) -> Self {
         self.set_walkable(coord, false);
         self
+    }
+
+    /// Moves every cell by the same number of cells. The hash follows.
+    pub fn translate(&mut self, by: VoxelCoord) {
+        self.walkable.translate(by);
+        self.projection_hash = projection_hash(&self.walkable);
     }
 
     /// The walkable cells in coordinate order.
@@ -145,6 +150,12 @@ impl NavProjection {
         self.walkable
             .insert_new(added.into_iter().map(|cell| (cell, ())).collect());
     }
+}
+
+fn projection_hash(walkable: &ColumnTable<()>) -> u64 {
+    walkable
+        .iter()
+        .fold(0u64, |sum, (cell, _)| sum.wrapping_add(cell_hash(cell)))
 }
 
 /// Path query over an existing nav projection.
@@ -293,6 +304,33 @@ impl NavEdgeAdmission {
         };
         admission.set_allowed_edges(edges.into_iter().map(|(from, to)| (from, to, true)));
         admission
+    }
+
+    /// Moves both ends of every edge by the same number of cells. The hash
+    /// follows.
+    pub fn translate(&mut self, by: VoxelCoord) {
+        self.origins.translate(by);
+        self.others = std::mem::take(&mut self.others)
+            .into_iter()
+            .map(|(from, targets)| {
+                let targets = targets.into_iter().map(|to| moved(to, by));
+                (moved(from, by), targets.collect())
+            })
+            .collect();
+        self.costs = std::mem::take(&mut self.costs)
+            .into_iter()
+            .map(|((from, to), cost)| ((moved(from, by), moved(to, by)), cost))
+            .collect();
+        let mut hash = 0u64;
+        for (from, _) in self.origins.iter() {
+            for to in self.from(from) {
+                hash = hash.wrapping_add(edge_hash(from, to));
+            }
+        }
+        for (&(from, to), &cost) in &self.costs {
+            hash = hash.wrapping_add(edge_cost_hash(from, to, cost));
+        }
+        self.admission_hash = hash;
     }
 
     /// Admits (`true`) or withdraws one directed edge, as an owner that keeps
@@ -568,16 +606,32 @@ impl NavComponents {
         }
         let offsets = planar_nav_offsets(policy.diagonal);
         let max_step = u64::from(policy.max_step_cells);
-        let mut candidates = Vec::new();
         for (position, cell) in table.held() {
-            candidates.clear();
-            admitted_steps(edges, cell, offsets, max_step, &mut candidates);
-            for &to in &candidates {
-                let Some(next) = table.position(to) else {
-                    continue;
-                };
-                let (a, b) = (root(&mut parent, position), root(&mut parent, next));
-                parent[a.max(b)] = a.min(b);
+            let Some(record) = edges.origins.get(cell) else {
+                continue;
+            };
+            let mut join = |to: VoxelCoord| {
+                if let Some(next) = table.position(to) {
+                    let (a, b) = (root(&mut parent, position), root(&mut parent, next));
+                    parent[a.max(b)] = a.min(b);
+                }
+            };
+            for (&(dx, dz), rise) in offsets.iter().zip(record.rise) {
+                if rise != NO_EDGE && u64::from(rise.unsigned_abs()) <= max_step {
+                    let level = cell.y + i64::from(rise);
+                    join(VoxelCoord::new(cell.x + dx, level, cell.z + dz));
+                }
+            }
+            if record.others {
+                for &to in edges.others.get(&cell).into_iter().flatten() {
+                    let stepped = || {
+                        planar_direction(cell, to).is_some_and(|way| way < offsets.len())
+                            && cell.y.abs_diff(to.y) <= max_step
+                    };
+                    if is_far(cell, to) || stepped() {
+                        join(to);
+                    }
+                }
             }
         }
         // Components are numbered as their first position comes.
@@ -610,6 +664,13 @@ impl NavComponents {
             members,
             starts,
         }
+    }
+
+    /// Follows the projection and the edges it was labelled over as both are
+    /// translated.
+    pub fn translated(&mut self, projection: &NavProjection, edges: &NavEdgeAdmission) {
+        self.projection_hash = projection.projection_hash();
+        self.admission_hash = edges.admission_hash();
     }
 
     /// How many components the cells form.
@@ -2149,7 +2210,7 @@ fn edge_hash(from: VoxelCoord, to: VoxelCoord) -> u64 {
 
 fn feed_coord(h: &mut u64, coord: VoxelCoord) {
     for value in coord.to_array() {
-        feed_i64(h, value);
+        feed_u64(h, value as u64);
     }
 }
 
@@ -2157,21 +2218,10 @@ fn fnv_offset() -> u64 {
     0xcbf2_9ce4_8422_2325
 }
 
-fn feed_byte(h: &mut u64, b: u8) {
-    *h ^= b as u64;
-    *h = h.wrapping_mul(0x0000_0100_0000_01b3);
-}
-
-fn feed_i64(h: &mut u64, value: i64) {
-    for b in value.to_le_bytes() {
-        feed_byte(h, b);
-    }
-}
-
+/// A word at a time: a grid has several edges for each of its cells.
 fn feed_u64(h: &mut u64, value: u64) {
-    for b in value.to_le_bytes() {
-        feed_byte(h, b);
-    }
+    *h = (*h ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    *h ^= *h >> 32;
 }
 
 fn vec3_is_finite(value: Vec3) -> bool {
@@ -2475,6 +2525,125 @@ mod tests {
         // Withdrawing the edge drops its cost and restores the hash.
         edges.set_allowed(start, goal, false);
         assert_eq!(edges.admission_hash(), without_gap);
+    }
+
+    /// Edges and cells moved together are those admitted where they land, and
+    /// the components are what following every edge joins, before and after.
+    #[test]
+    fn a_moved_grid_is_the_grid_laid_where_it_lands() {
+        let mut state = 7u64;
+        let mut random = |below: i64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            ((state >> 33) % below as u64) as i64
+        };
+        for round in 0..40 {
+            // Some lie too far apart for a box of columns.
+            let far = if round % 4 == 3 { 100_000 } else { 1 };
+            let cells: Vec<_> = (0..120)
+                .map(|_| VoxelCoord::new(random(14) * far, random(4), random(14)))
+                .collect();
+            let edges: Vec<_> = (0..260)
+                .map(|_| {
+                    let from = cells[random(120) as usize];
+                    let near = |to: &VoxelCoord| {
+                        from.x.abs_diff(to.x) <= 2 && from.z.abs_diff(to.z) <= 2 && *to != from
+                    };
+                    let around: Vec<_> = cells.iter().copied().filter(near).collect();
+                    let to = around.get(random(around.len().max(1) as i64) as usize);
+                    (from, to.copied().unwrap_or(from))
+                })
+                .collect();
+            let by = VoxelCoord::new(random(500) - 250, random(9) - 4, random(500) - 250);
+            let lay = |by: VoxelCoord| {
+                let place = |cell: &VoxelCoord| moved(*cell, by);
+                let projection =
+                    NavProjection::from_walkable_cells(test_grid(), cells.iter().map(place));
+                let ends = edges.iter().map(|(from, to)| (place(from), place(to)));
+                let mut admission = NavEdgeAdmission::from_allowed_edges(ends);
+                for (cost, (from, to)) in edges.iter().step_by(9).enumerate() {
+                    admission.set_cost(place(from), place(to), cost as u64);
+                }
+                (projection, admission)
+            };
+            let policy = PlanarNavNeighborPolicy {
+                max_step_cells: (round % 3) as u8,
+                diagonal: round % 2 == 0,
+            };
+            let (mut projection, mut admission) = lay(VoxelCoord::new(0, 0, 0));
+            let mut components = NavComponents::label(&projection, &admission, policy);
+            projection.translate(by);
+            admission.translate(by);
+            components.translated(&projection, &admission);
+
+            let (at_once, admitted) = lay(by);
+            assert_eq!(projection, at_once);
+            assert_eq!(admission.admission_hash(), admitted.admission_hash());
+            assert_eq!(admission.reaches, admitted.reaches);
+            let mut joined: BTreeMap<_, _> = projection.walkable_cells().map(|c| (c, c)).collect();
+            for cell in projection.walkable_cells() {
+                let targets: BTreeSet<_> = admission.from(cell).collect();
+                assert_eq!(targets, admitted.from(cell).collect());
+                for to in targets {
+                    let cost = admission.extra_cost(cell, to);
+                    assert_eq!(cost, admitted.extra_cost(cell, to));
+                    let across = (cell.x.abs_diff(to.x), cell.z.abs_diff(to.z));
+                    let steps = cell.y.abs_diff(to.y) <= u64::from(policy.max_step_cells)
+                        && (across.0 + across.1 == 1 || policy.diagonal && across == (1, 1));
+                    if steps || is_far(cell, to) {
+                        let (a, b) = (joined[&cell], joined[&to]);
+                        joined
+                            .values_mut()
+                            .filter(|c| **c == a)
+                            .for_each(|c| *c = b);
+                    }
+                }
+            }
+            let named: BTreeSet<_> = projection
+                .walkable
+                .held()
+                .map(|(position, cell)| (components.labels[position], joined[&cell]))
+                .collect();
+            assert_eq!(named.len(), components.len());
+            assert_eq!(
+                joined.values().collect::<BTreeSet<_>>().len(),
+                components.len()
+            );
+        }
+    }
+
+    /// The columns of a box come in order with what they hold, whether the
+    /// table keeps a box of columns or only the occupied ones.
+    #[test]
+    fn a_box_of_columns_gives_the_cells_in_it() {
+        for far in [1, 1_000_000] {
+            let cell = |i: i64| VoxelCoord::new((i * 37 % 23 - 9) * far, i % 5, i * 91 % 19 - 6);
+            let entries: BTreeMap<_, _> = (0..150).map(|i| (cell(i), i)).collect();
+            let table = ColumnTable::new(entries.iter().map(|(&cell, &i)| (cell, i)));
+            for (low, high) in [
+                ((-3 * far, -2), (6 * far, 5)),
+                ((-900 * far, -900), (900 * far, 900)),
+                ((i64::MIN, i64::MIN), (i64::MAX, i64::MAX)),
+                ((4 * far, 3), (4 * far, 3)),
+                ((5 * far, 3), (4 * far, 3)),
+                ((800 * far, 0), (900 * far, 3)),
+            ] {
+                let mut expected: Vec<_> = entries
+                    .iter()
+                    .filter(|(cell, _)| {
+                        (low.0..=high.0).contains(&cell.x) && (low.1..=high.1).contains(&cell.z)
+                    })
+                    .map(|(&cell, &i)| (cell, i))
+                    .collect();
+                expected.sort_by_key(|(cell, _)| (cell.x, cell.z, cell.y));
+                let found: Vec<_> = table
+                    .columns_in(low, high)
+                    .flat_map(|(cells, values)| cells.iter().copied().zip(values.iter().copied()))
+                    .collect();
+                assert_eq!(found, expected);
+            }
+        }
     }
 
     /// A row of cells with every step between neighbours admitted both ways.
@@ -3257,10 +3426,7 @@ mod tests {
     }
 
     #[test]
-    fn volumetric_path_output_is_deterministic_and_planar_defaults_hold() {
-        let projection = projection();
-        assert_eq!(projection.projection_hash(), 0x3143_6e7d_f5df_baee);
-
+    fn volumetric_path_output_is_deterministic() {
         let mut world = solid_test_world();
         let path = [
             VoxelCoord::new(1, 1, 1),

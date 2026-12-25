@@ -254,8 +254,9 @@ impl ColumnBounds {
     }
 }
 
-/// The columns and edges of the last collision-derived publication, and the
-/// world regions whose collision changed since.
+/// What the last collision-derived publication was derived from, and the
+/// world regions whose collision changed since. Its columns and edges are
+/// those of the navigation installed beside it.
 #[derive(Debug, Clone)]
 pub(super) struct CollisionNavigationCache {
     key: DerivationKey,
@@ -263,14 +264,35 @@ pub(super) struct CollisionNavigationCache {
     /// other scene derives everything.
     scene: SceneRevisions,
     bounds: ColumnBounds,
-    columns: BTreeMap<Column, Vec<Support>>,
-    edges: BTreeMap<VoxelCoord, Vec<EdgeTarget>>,
     /// World-space `[min_x, min_z, max_x, max_z]` of changes since; `None`
-    /// when too many were recorded.
+    /// once too many were recorded.
     dirty: Option<Vec<[f64; 4]>>,
-    /// Whether the projection, supports and edge admission installed beside
-    /// it hold exactly these columns and edges: until a rebase moves these.
-    installed: bool,
+    /// How far the world's origin has moved the ground since the navigation
+    /// beside it was numbered.
+    moved: Moved,
+}
+
+/// A move by whole cells, and how far up that is.
+#[derive(Debug, Clone, Copy)]
+struct Moved {
+    cells: VoxelCoord,
+    up: f64,
+}
+
+impl Moved {
+    const NOT: Self = Self {
+        cells: VoxelCoord { x: 0, y: 0, z: 0 },
+        up: 0.0,
+    };
+
+    fn is_none(self) -> bool {
+        self.cells == Self::NOT.cells
+    }
+
+    fn cell(self, cell: VoxelCoord) -> VoxelCoord {
+        let by = self.cells;
+        VoxelCoord::new(cell.x + by.x, cell.y + by.y, cell.z + by.z)
+    }
 }
 
 /// Records changed world boxes, or nothing once too many were recorded.
@@ -345,68 +367,62 @@ impl Lane<'_> {
 /// updates in place.
 pub(super) struct CollisionNavigationGraph {
     pub(super) projection: NavProjection,
-    pub(super) supports: BTreeMap<VoxelCoord, f64>,
-    /// Where across X and Z the supports that stand off their column's
-    /// centre stand, in the grid's frame.
-    pub(super) centers: BTreeMap<VoxelCoord, [f64; 2]>,
+    pub(super) stands: ColumnTable<Stand>,
     pub(super) edge_admission: NavEdgeAdmission,
     /// The admitted edges that are jumps.
     pub(super) jumps: BTreeSet<(VoxelCoord, VoxelCoord)>,
 }
 
 impl CollisionNavigationGraph {
-    fn from_cache(grid: VoxelGridSpec, cache: &CollisionNavigationCache) -> Self {
-        let supports: BTreeMap<VoxelCoord, f64> = cache
-            .columns
-            .values()
-            .flatten()
-            .map(|support| (support.cell, support.height))
-            .collect();
+    fn new(
+        grid: VoxelGridSpec,
+        derived: &[(Column, Vec<Support>)],
+        edges: Vec<(VoxelCoord, Vec<EdgeTarget>)>,
+        jump_cost: u32,
+    ) -> Self {
+        let supports = || derived.iter().flat_map(|(_, supports)| supports);
         let mut graph = Self {
-            projection: NavProjection::from_walkable_cells(grid, supports.keys().copied()),
-            supports,
-            centers: cache
-                .columns
-                .values()
-                .flatten()
-                .filter_map(|support| off_center(grid, support))
-                .collect(),
+            projection: NavProjection::from_walkable_cells(
+                grid,
+                supports().map(|support| support.cell),
+            ),
+            stands: ColumnTable::new(supports().map(Support::stand)),
             edge_admission: NavEdgeAdmission::from_allowed_edges(std::iter::empty()),
             jumps: BTreeSet::new(),
         };
-        graph.replace_edges(
-            Vec::new(),
-            cache
-                .edges
-                .iter()
-                .flat_map(|(&from, targets)| targets.iter().map(move |&target| (from, target)))
-                .collect(),
-            cache.key.policy.jump.cost,
-        );
+        graph.replace_edges(Vec::new(), edges, jump_cost);
         graph
+    }
+
+    fn translate(&mut self, by: Moved) {
+        self.projection.translate(by.cells);
+        self.stands.translate(by.cells);
+        self.stands.for_each_value(|stand| stand.height += by.up);
+        self.edge_admission.translate(by.cells);
+        self.jumps = std::mem::take(&mut self.jumps)
+            .into_iter()
+            .map(|(from, to)| (by.cell(from), by.cell(to)))
+            .collect();
     }
 
     /// Withdraws one set of edges and admits another, together.
     fn replace_edges(
         &mut self,
-        withdrawn: Vec<(VoxelCoord, EdgeTarget)>,
-        admitted: Vec<(VoxelCoord, EdgeTarget)>,
+        withdrawn: Vec<(VoxelCoord, VoxelCoord)>,
+        admitted: Vec<(VoxelCoord, Vec<EdgeTarget>)>,
         jump_cost: u32,
     ) {
-        self.edge_admission.set_allowed_edges(
-            withdrawn
-                .iter()
-                .map(|&(from, target)| (from, target.to, false))
-                .chain(
-                    admitted
-                        .iter()
-                        .map(|&(from, target)| (from, target.to, true)),
-                ),
-        );
-        for (from, target) in withdrawn {
-            self.jumps.remove(&(from, target.to));
+        for edge in &withdrawn {
+            self.jumps.remove(edge);
         }
-        for (from, target) in admitted.into_iter().filter(|(_, target)| target.jump) {
+        let admitted = || {
+            let each = admitted.iter();
+            each.flat_map(|(from, targets)| targets.iter().map(|&target| (*from, target)))
+        };
+        let withdrawn = withdrawn.iter().map(|&(from, to)| (from, to, false));
+        let changes = withdrawn.chain(admitted().map(|(from, target)| (from, target.to, true)));
+        self.edge_admission.set_allowed_edges(changes);
+        for (from, target) in admitted().filter(|(_, target)| target.jump) {
             self.jumps.insert((from, target.to));
             self.edge_admission
                 .set_cost(from, target.to, u64::from(jump_cost));
@@ -447,8 +463,8 @@ impl CollisionNavigationCache {
     /// Follows a world-origin rebase that moved local coordinates by
     /// `shift`. The grid is world-aligned, so a shift of whole cells moves
     /// every column and edge unchanged; any other shift leaves the cache
-    /// describing nothing. The installed navigation does not move, so the
-    /// next publication rebuilds it from the moved columns and edges.
+    /// describing nothing. The installed navigation keeps its cells until the
+    /// next publication, which moves them.
     pub(super) fn rebase(
         &mut self,
         before: SceneRevisions,
@@ -467,34 +483,10 @@ impl CollisionNavigationCache {
             return;
         }
         let [dx, dy, dz] = cells.map(|value| value as i64);
-        let moved = |cell: VoxelCoord| VoxelCoord::new(cell.x + dx, cell.y + dy, cell.z + dz);
-        self.columns = std::mem::take(&mut self.columns)
-            .into_iter()
-            .map(|((x, z), supports)| {
-                let supports = supports
-                    .into_iter()
-                    .map(|support| Support {
-                        cell: moved(support.cell),
-                        height: support.height + shift[1],
-                        ..support
-                    })
-                    .collect();
-                ((x + dx, z + dz), supports)
-            })
-            .collect();
-        self.edges = std::mem::take(&mut self.edges)
-            .into_iter()
-            .map(|(from, targets)| {
-                let targets = targets
-                    .into_iter()
-                    .map(|target| EdgeTarget {
-                        to: moved(target.to),
-                        ..target
-                    })
-                    .collect();
-                (moved(from), targets)
-            })
-            .collect();
+        self.moved = Moved {
+            cells: self.moved.cell(VoxelCoord::new(dx, dy, dz)),
+            up: self.moved.up + shift[1],
+        };
         if let Some(dirty) = &mut self.dirty {
             for region in dirty {
                 *region = [
@@ -513,22 +505,6 @@ impl CollisionNavigationCache {
         };
         self.key = self.key.clone().translated(shift[1]);
         self.scene = after;
-        self.installed = false;
-    }
-
-    /// Whether the graph installed beside it still matches it.
-    pub(super) fn is_installed(&self) -> bool {
-        self.installed
-    }
-
-    pub(super) fn set_installed(&mut self) {
-        self.installed = true;
-    }
-
-    /// Follows a publication that changes nothing: what was recorded lies
-    /// off the box.
-    pub(super) fn keep(&mut self) {
-        self.dirty = Some(Vec::new());
     }
 
     pub(super) fn bounds(&self) -> ColumnBounds {
@@ -538,15 +514,42 @@ impl CollisionNavigationCache {
     pub(super) fn key(&self) -> &DerivationKey {
         &self.key
     }
+}
 
-    pub(super) fn admits(&self, from: VoxelCoord, to: VoxelCoord) -> bool {
-        self.edges
-            .get(&from)
-            .is_some_and(|targets| targets.iter().any(|target| target.to == to))
+/// A publication that another derives from: what it was derived from, and
+/// the navigation it installed.
+#[derive(Clone, Copy)]
+pub(super) struct Previous<'a> {
+    pub(super) cache: &'a CollisionNavigationCache,
+    pub(super) navigation: &'a NavigationState,
+}
+
+impl<'a> Previous<'a> {
+    /// The supports a column has now.
+    fn supports(self, (x, z): Column) -> impl Iterator<Item = Support> + 'a {
+        let moved = self.cache.moved;
+        let stands = self.navigation.vertical_mapping.as_ref();
+        let column = stands.map(|vertical| {
+            let (cells, stands) = vertical
+                .stands
+                .column_values(x - moved.cells.x, z - moved.cells.z);
+            cells.iter().zip(stands)
+        });
+        column
+            .into_iter()
+            .flatten()
+            .map(move |(&cell, stand)| Support {
+                cell: moved.cell(cell),
+                height: stand.height + moved.up,
+                offset: stand.place,
+            })
     }
 
-    fn supports(&self, column: Column) -> &[Support] {
-        self.columns.get(&column).map_or(&[], Vec::as_slice)
+    fn admits(self, from: VoxelCoord, to: VoxelCoord) -> bool {
+        let by = self.cache.moved.cells;
+        let was = |cell: VoxelCoord| VoxelCoord::new(cell.x - by.x, cell.y - by.y, cell.z - by.z);
+        let edges = self.navigation.edge_admission.as_ref();
+        edges.is_some_and(|edges| edges.allows(was(from), was(to)))
     }
 }
 
@@ -577,92 +580,67 @@ impl CollisionNavigationDelta {
         self.edge_tests
     }
 
-    /// Whether `cache`, which it was derived against, is what it describes.
-    pub(super) fn changes_nothing(&self, cache: &CollisionNavigationCache) -> bool {
-        self.incremental && self.bounds == cache.bounds && self.derived.is_empty()
+    /// Whether what it was derived from is the grid it describes.
+    pub(super) fn changes_nothing(&self) -> bool {
+        self.incremental && self.derived.is_empty() && self.removed.is_empty()
     }
 
     pub(super) fn reused_columns(&self) -> u64 {
         self.bounds.len() - self.derived_columns()
     }
 
-    /// Applies the delta to the cache it was derived against and to the
-    /// graph installed from that cache, in place: the cost follows the
-    /// derived columns, not the box. Without an installed graph (after a
-    /// rebase) the graph is rebuilt from the updated cache.
+    /// The graph the delta describes: `installed`, which it was derived from,
+    /// changed in place, or one laid whole. The cost of a change follows the
+    /// derived columns; an origin moved since adds a pass over the box.
     pub(super) fn apply(
         self,
         grid: VoxelGridSpec,
-        previous: Option<CollisionNavigationCache>,
-        installed: Option<CollisionNavigationGraph>,
+        previous: Option<(CollisionNavigationCache, CollisionNavigationGraph)>,
     ) -> (CollisionNavigationCache, CollisionNavigationGraph) {
-        let Some(mut cache) = previous.filter(|_| self.incremental) else {
-            let cache = CollisionNavigationCache {
-                key: self.key,
-                scene: self.scene,
-                bounds: self.bounds,
-                columns: self.derived.into_iter().collect(),
-                edges: self.edges.into_iter().collect(),
-                dirty: Some(Vec::new()),
-                installed: false,
-            };
-            let graph = CollisionNavigationGraph::from_cache(grid, &cache);
+        let jump_cost = self.key.policy.jump.cost;
+        let cache = CollisionNavigationCache {
+            key: self.key,
+            scene: self.scene,
+            bounds: self.bounds,
+            dirty: Some(Vec::new()),
+            moved: Moved::NOT,
+        };
+        let Some((previous, mut graph)) = previous.filter(|_| self.incremental) else {
+            let graph = CollisionNavigationGraph::new(grid, &self.derived, self.edges, jump_cost);
             return (cache, graph);
         };
-        let mut graph = installed;
+        if !previous.moved.is_none() {
+            graph.translate(previous.moved);
+        }
         let mut withdrawn = Vec::new();
-        for column in &self.edge_columns {
-            let Some(supports) = cache.columns.get(column) else {
-                continue;
-            };
-            for &Support { cell: from, .. } in supports {
-                let Some(targets) = cache.edges.remove(&from) else {
-                    continue;
-                };
-                withdrawn.extend(targets.into_iter().map(|target| (from, target)));
+        for &(x, z) in &self.edge_columns {
+            for &from in graph.stands.column(x, z).1 {
+                withdrawn.extend(graph.edge_admission.from(from).map(|to| (from, to)));
             }
         }
         let mut walkable = Vec::new();
-        for column in self
-            .removed
-            .iter()
-            .chain(self.derived.iter().map(|(column, _)| column))
-        {
-            for support in cache.columns.remove(column).unwrap_or_default() {
-                walkable.push((support.cell, false));
-                if let Some(graph) = &mut graph {
-                    graph.supports.remove(&support.cell);
-                    graph.centers.remove(&support.cell);
-                }
+        let derived = self.derived.iter().map(|(column, _)| column);
+        for &(x, z) in self.removed.iter().chain(derived) {
+            let gone = walkable.len();
+            walkable.extend(
+                graph
+                    .stands
+                    .column(x, z)
+                    .1
+                    .iter()
+                    .map(|&cell| (cell, false)),
+            );
+            for &(cell, _) in &walkable[gone..] {
+                graph.stands.remove(cell);
             }
         }
-        for (column, supports) in self.derived {
-            for support in &supports {
-                walkable.push((support.cell, true));
-                if let Some(graph) = &mut graph {
-                    graph.supports.insert(support.cell, support.height);
-                    if let Some((cell, center)) = off_center(grid, support) {
-                        graph.centers.insert(cell, center);
-                    }
-                }
-            }
-            cache.columns.insert(column, supports);
-        }
-        let mut admitted = Vec::new();
-        for (from, targets) in self.edges {
-            admitted.extend(targets.iter().map(|&target| (from, target)));
-            cache.edges.insert(from, targets);
-        }
-        if let Some(graph) = &mut graph {
-            graph.projection.set_walkable_cells(walkable);
-            graph.replace_edges(withdrawn, admitted, self.key.policy.jump.cost);
-        }
-        cache.key = self.key;
-        cache.scene = self.scene;
-        cache.bounds = self.bounds;
-        cache.dirty = Some(Vec::new());
-        cache.installed = false;
-        let graph = graph.unwrap_or_else(|| CollisionNavigationGraph::from_cache(grid, &cache));
+        let supports = || self.derived.iter().flat_map(|(_, supports)| supports);
+        walkable.extend(supports().map(|support| (support.cell, true)));
+        graph
+            .stands
+            .insert_new(supports().map(Support::stand).collect());
+        graph.projection.set_walkable_cells(walkable);
+        graph.replace_edges(withdrawn, self.edges, jump_cost);
         (cache, graph)
     }
 }
@@ -682,7 +660,7 @@ pub(super) fn derive_collision_navigation(
     world_y: [f64; 2],
     policy: CollisionNavigationPolicy,
     bounds: ColumnBounds,
-    previous: Option<&CollisionNavigationCache>,
+    previous: Option<Previous<'_>>,
     lane: Lane,
 ) -> Result<Option<CollisionNavigationDelta>, CharacterControllerError> {
     let key = DerivationKey {
@@ -691,12 +669,13 @@ pub(super) fn derive_collision_navigation(
         world_max_y: world_y[1],
     };
     let revisions = SceneRevisions::of(scene);
-    let previous = previous.filter(|cache| cache.key == key && cache.scene == revisions);
+    let previous =
+        previous.filter(|Previous { cache, .. }| cache.key == key && cache.scene == revisions);
     let radius = f64::from(policy.character.shape.radius);
     let mut to_derive = Vec::new();
     let mut removed = Vec::new();
     match previous {
-        Some(cache) => {
+        Some(Previous { cache, .. }) => {
             to_derive.extend(
                 bounds
                     .columns()
@@ -732,19 +711,21 @@ pub(super) fn derive_collision_navigation(
         derived.push((column, supports?));
     }
     let all = derived.len() as u64 == bounds.len();
-    let supports_of = |column: Column| -> &[Support] {
-        if !bounds.contains(column) {
-            return &[];
-        }
+    let supports_of = |column: Column| {
+        let inside = bounds.contains(column);
         let at = if all {
             Ok(bounds.index(column))
         } else {
             derived.binary_search_by_key(&column, |&(column, _)| column)
         };
-        match at {
-            Ok(at) => &derived[at].1,
-            Err(_) => previous.map_or(&[], |cache| cache.supports(column)),
-        }
+        let fresh = at.ok().filter(|_| inside);
+        let kept = previous.filter(|_| inside && fresh.is_none());
+        let fresh = fresh.map(|at| derived[at].1.iter().copied());
+        let kept = kept.map(|previous| previous.supports(column));
+        fresh
+            .into_iter()
+            .flatten()
+            .chain(kept.into_iter().flatten())
     };
     // An edge depends on the columns it joins, and one that reaches further
     // also on the columns it crosses, so a changed column changes the edges of
@@ -767,7 +748,7 @@ pub(super) fn derive_collision_navigation(
     let sources: Vec<Support> = edge_columns
         .iter()
         .filter(|&&column| bounds.contains(column))
-        .flat_map(|&column| supports_of(column).iter().copied())
+        .flat_map(|&column| supports_of(column))
         .collect();
     let Some(targets) = in_parallel(&sources, lane, |&from| {
         derive_edges(scene.into(), grid, &policy, &supports_of, from)
@@ -943,6 +924,14 @@ pub(super) struct Support {
 }
 
 impl Support {
+    fn stand(&self) -> (VoxelCoord, Stand) {
+        let stand = Stand {
+            height: self.height,
+            place: self.offset,
+        };
+        (self.cell, stand)
+    }
+
     /// Where a standing capsule's feet rest.
     pub(super) fn position(self, grid: VoxelGridSpec) -> core_space::WorldPos {
         let center = grid.voxel_center_world(VoxelCoord::new(self.cell.x, 0, self.cell.z));
@@ -1328,11 +1317,11 @@ fn placement(
 /// whose columns have no support within the vertical reach of the start. Drops
 /// and ledge jumps reach across such columns too, as far as the body has to
 /// stand from the ledge's side. Also how many edges were tested.
-fn derive_edges<'a>(
+fn derive_edges<S: Iterator<Item = Support>>(
     ground: CharacterGround<'_>,
     grid: VoxelGridSpec,
     policy: &CollisionNavigationPolicy,
-    supports_of: &(dyn Fn(Column) -> &'a [Support] + Sync),
+    supports_of: &(impl Fn(Column) -> S + Sync),
     from_support: Support,
 ) -> Result<(Vec<EdgeTarget>, u64), CharacterControllerError> {
     let from = from_support.cell;
@@ -1361,8 +1350,8 @@ fn derive_edges<'a>(
     let reach = i64::from(policy.reach_cells());
     // Few supports lie over one another, so a column's are all looked at.
     let near = |column: Column| {
-        let within = move |support: &&Support| (support.cell.y - from.y).abs() <= reach;
-        supports_of(column).iter().filter(within).copied()
+        let within = move |support: &Support| (support.cell.y - from.y).abs() <= reach;
+        supports_of(column).filter(within)
     };
     let step = f64::from(policy.character.surface.maximum_step_height);
     for (dx, dz) in planar_nav_offsets(policy.diagonal) {
@@ -1426,15 +1415,6 @@ pub(super) fn jump_plan(
     to: core_space::WorldPos,
 ) -> Result<CharacterJumpPlan, CharacterControllerError> {
     character_jump_plan(ground, &policy.character, from, to, policy.maximum_drop)
-}
-
-/// A support that stands off its column's centre, and where across X and Z
-/// it stands in the grid's frame.
-fn off_center(grid: VoxelGridSpec, support: &Support) -> Option<(VoxelCoord, [f64; 2])> {
-    (support.offset != [0.0, 0.0]).then(|| {
-        let at = support.position(grid);
-        (support.cell, [at.x, at.z])
-    })
 }
 
 pub(super) fn edge_outcome(
@@ -1732,10 +1712,8 @@ impl RuntimeSpatialBridge {
         request: &NativeCollisionNavigationEdgeRequest,
     ) -> Result<NativeCollisionNavigationEdgeReadout, CsharpEngineServicesError> {
         let session = self.planar_session(request.session, request.grid_id)?;
-        let cache = session
-            .grid_cache(request.grid_id)
-            .ok_or_else(unpublished)?;
-        let key = cache.key();
+        let published = session.published(request.grid_id).ok_or_else(unpublished)?;
+        let key = published.cache.key();
         let grid = key.policy.grid()?;
         let world_y = [key.world_min_y, key.world_max_y];
         let support = |cell: VoxelCoord| {
@@ -1841,7 +1819,7 @@ impl RuntimeSpatialBridge {
         };
         Ok(NativeCollisionNavigationEdgeReadout {
             outcome,
-            admitted: cache.admits(from, to),
+            admitted: published.admits(from, to),
             allowed: session
                 .grid(request.grid_id)
                 .is_none_or(|grid| grid.traversal().allows_step(from, to)),
@@ -1985,9 +1963,8 @@ mod tests {
             .vertical_mapping
             .as_ref()
             .unwrap()
-            .support_heights
-            .iter()
-            .map(|(cell, height)| (*cell, height.to_bits()))
+            .stood_on()
+            .map(|(cell, height, _)| (cell, height.to_bits()))
             .collect();
         (
             navigation.projection_hash(),
@@ -3648,24 +3625,20 @@ mod tests {
             [0.0, -2.0, 0.0],
             [16.0, 12.0, 16.0],
         );
-        let cache = bridge.sessions[&session.value].grid_cache(0).unwrap();
+        let grid = bridge.sessions[&session.value].grid(0).unwrap();
+        let edges = grid.edge_admission.as_ref().unwrap();
         let mut interior = 0;
-        for (&(x, z), supports) in &cache.columns {
-            if !(1..15).contains(&x) || !(1..15).contains(&z) {
+        for from in grid.projection.walkable_cells() {
+            if !(1..15).contains(&from.x) || !(1..15).contains(&from.z) {
                 continue;
             }
-            for &Support { cell: from, .. } in supports {
-                interior += 1;
-                for (dx, dz) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                    assert!(
-                        cache.edges.get(&from).is_some_and(|targets| targets
-                            .iter()
-                            .any(|target| (target.to.x, target.to.z) == (x + dx, z + dz))),
-                        "{from:?} has no edge toward ({}, {})",
-                        x + dx,
-                        z + dz
-                    );
-                }
+            interior += 1;
+            for (x, z) in [(1, 0), (0, 1), (-1, 0), (0, -1)].map(|(x, z)| (from.x + x, from.z + z))
+            {
+                assert!(
+                    edges.from(from).any(|to| (to.x, to.z) == (x, z)),
+                    "{from:?} has no edge toward ({x}, {z})"
+                );
             }
         }
         assert!(interior > 150, "{interior} interior supports");
