@@ -696,6 +696,116 @@ fn nobody_arrives_through_a_wall_however_near() {
     }
 }
 
+/// Presses somebody from `from` against a wall at `to` between two others, by
+/// one that does not give way. The least `clear` says any of the three has.
+fn pressed(
+    place: &mut Place,
+    [from, to]: [[f32; 2]; 2],
+    clear: impl Fn([f32; 2]) -> f32,
+) -> (f32, NativeCrowdWalker) {
+    let way = [to[0] - from[0], to[1] - from[1]];
+    let far = way[0].hypot(way[1]);
+    let way = way.map(|along| along / far);
+    let aside = |by: f32| [from[0] - way[1] * by, from[1] + way[0] * by];
+    let back = |by: f32| [from[0] - way[0] * by, from[1] - way[1] * by];
+    let presses = NativeCrowdBody {
+        mover: NativeCrowdMover::Product,
+        ..slim(9, back(0.5))
+    };
+    let three = [0.0, 0.4, -0.4].map(aside);
+    place.remove(&[1, 2, 3, 9]);
+    place.set(
+        &[
+            slim(1, three[0]),
+            slim(2, three[1]),
+            slim(3, three[2]),
+            presses,
+        ],
+        &[],
+    );
+    place.run(0.2);
+    let (mut least, mut whose) = (f32::INFINITY, None);
+    for step in 0..90 {
+        place.put(9, back(0.5 - (step as f32 / 60.0).min(1.0) * 0.45));
+        for walker in place.run(1.0 / 60.0).into_iter().take(3) {
+            let clear = clear([walker.position.x, walker.position.z]);
+            if clear < least {
+                (least, whose) = (clear, Some(walker));
+            }
+        }
+    }
+    (least, whose.unwrap())
+}
+
+/// What one has of its radius who has turned sideways, and a little for how
+/// exactly the walls are known.
+const SIDEWAYS: f32 = SLIM * 0.6 - 0.01;
+
+#[test]
+fn who_is_pressed_against_a_thin_wall_stays_out_of_it() {
+    for cell in [1.0, 0.5, 0.25] {
+        for step in 0..10 {
+            let wall = 4.0 + step as f32 * 0.1;
+            let mut place = walled_in(cell, &[wall], [7.0, 9.0]);
+            for side in [-1.0, 1.0] {
+                let near = wall + side * (THIN + SLIM + 0.05);
+                let (least, whose) = pressed(&mut place, [[1.8, near], [1.8, wall]], |[_, z]| {
+                    (z - wall) * side - THIN
+                });
+                assert!(least > SIDEWAYS, "{cell} {wall} {side} {least} {whose:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn who_is_pressed_against_a_shut_leaf_stays_out_of_it() {
+    // A leaf of 2 m in the middle of the floor, at any angle.
+    let (middle, half) = ([3.6f32, 4.3f32], [1.0f32, 0.03f32]);
+    for cell in [0.5, 0.25] {
+        for turn in [0.0f32, 0.3, 0.8, 1.2] {
+            let mut place = walled_in(cell, &[], [7.0, 9.0]);
+            place.call(|place, api| {
+                let door = NativeNavigationArea {
+                    id: 1,
+                    min: at(middle[0] - half[0], middle[1] - half[1]),
+                    max: NativeVec3 {
+                        y: 2.0,
+                        ..at(middle[0] + half[0], middle[1] + half[1])
+                    },
+                    turn,
+                    kind: NativeNavigationAreaKind::Solid,
+                    ..Default::default()
+                };
+                let request = NativeNavigationAreasRequest {
+                    session: place.session,
+                    areas: &door,
+                    areas_len: 1,
+                    removed: std::ptr::null(),
+                    removed_len: 0,
+                    grid_id: 2,
+                };
+                ask!(api.spatial, set_navigation_areas, &request);
+            });
+            // From the middle of the leaf to a point beside it, and back.
+            let (sin, cos) = turn.sin_cos();
+            let of = |[x, z]: [f32; 2]| {
+                let [x, z] = [x - middle[0], z - middle[1]];
+                [x * cos - z * sin, x * sin + z * cos]
+            };
+            for side in [-1.0, 1.0] {
+                let far = side * (half[1] + SLIM + 0.05);
+                let from = [middle[0] + far * sin, middle[1] + far * cos];
+                let (least, whose) = pressed(&mut place, [from, middle], |point| {
+                    let [along, off] = of(point).map(f32::abs);
+                    (along - half[0]).max(0.0).hypot((off - half[1]).max(0.0))
+                });
+                assert!(least > SIDEWAYS, "{cell} {turn} {side} {least} {whose:?}");
+            }
+        }
+    }
+}
+
 /// Microseconds the call and the step after it take in which a thousand
 /// bodies are put down, each with its own goal: in the open, and each beside a
 /// thin wall that cuts its cell.
@@ -742,6 +852,58 @@ fn measure_putting_a_thousand_down() {
             times.sort_by_key(|time| time[part]);
             println!("PUT {name}, {step}: {} us", times[times.len() / 2][part]);
         }
+    }
+}
+
+/// How many of a hundred come through a door of 1.4 m in a thin wall in each
+/// ten seconds, and what an update takes in which a thousand walk by walls.
+#[test]
+#[ignore = "a measurement"]
+fn measure_walking_by_thin_walls() {
+    for cell in [0.5, 0.25] {
+        let mut place = walled_in(cell, &[8.2], [12.0, 20.0]);
+        let ids: Vec<u64> = (1..=100).collect();
+        let row = |id: u64| [0.6 + (id % 20) as f32 * 0.55, (id / 20) as f32 * 0.6];
+        let bodies: Vec<_> = (ids.iter())
+            .map(|id| slim(*id, [row(*id)[0], 3.0 + row(*id)[1]]))
+            .collect();
+        let goals: Vec<_> = (ids.iter())
+            .map(|id| go(*id, row(*id)[0], 14.0 + row(*id)[1]))
+            .collect();
+        place.set(&bodies, &goals);
+        let through = [(); 6].map(|_| {
+            let there = place.run(10.0);
+            there.iter().filter(|one| one.position.z > 8.2).count()
+        });
+        println!("DOOR {cell} m cells: through after each ten seconds {through:?}");
+
+        let walls: Vec<f32> = (0..25).map(|row| row as f32 * 2.0 + 0.7).collect();
+        let mut place = walled_in(cell, &walls, [60.0, 50.0]);
+        let spot = |id: u64| {
+            let id = id % 1000;
+            [1.0 + (id / 25) as f32 * 1.45, (id % 25) as f32 * 2.0 + 1.4]
+        };
+        let bodies: Vec<_> = (1..=1000).map(|id| slim(id, spot(id))).collect();
+        let goals: Vec<_> = (1..=1000)
+            .map(|id| {
+                let [x, z] = spot(id * 7 + 501);
+                go(id, x, z)
+            })
+            .collect();
+        place.set(&bodies, &goals);
+        let mut times: Vec<f64> = (0..600)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                place.run(1.0 / 60.0);
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        let first = times[..60].iter().sum::<f64>() / 60.0;
+        times.sort_by(f64::total_cmp);
+        println!(
+            "WALK {cell} m cells: an update {:.3} ms, {first:.3} in the first second, {:.3} at the worst",
+            times[300], times[599]
+        );
     }
 }
 

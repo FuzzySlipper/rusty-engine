@@ -23,6 +23,9 @@ const LEAN: f32 = 0.25;
 /// Cells looked ahead for walls.
 const FAR_WALL: u8 = 12;
 
+/// The point nearest another that is clear of what stands in a cell.
+pub type Clear<'a> = &'a dyn Fn(u32, [f32; 2]) -> [f32; 2];
+
 /// One cell as given: its column, its level there, and the height of its floor.
 #[derive(Debug, Clone, Copy)]
 pub struct CellIn {
@@ -629,20 +632,31 @@ impl Ground {
         (x, z)
     }
 
-    /// The point nearest another at which one may stand in a cell.
-    pub fn within(&self, cell: u32, point: [f32; 2]) -> [f32; 2] {
+    /// Where one may stand in a cell that is to be at `x`, `z` from its middle,
+    /// in cells, and is no further than `clear` lets it.
+    fn rests(&self, cell: u32, x: f32, z: f32, clear: Clear) -> [f32; 2] {
+        let (x, z) = self.held(cell, x, z);
+        let at = [x * self.size, z * self.size];
+        let off = clear(cell, at);
+        if off == at {
+            return at;
+        }
+        let (x, z) = self.held(cell, off[0] / self.size, off[1] / self.size);
+        [x * self.size, z * self.size]
+    }
+
+    /// The point nearest another at which one may stand in a cell. `clear` says
+    /// it for a cell and a point from its middle, in metres.
+    pub fn within(&self, cell: u32, point: [f32; 2], clear: Clear) -> [f32; 2] {
         let [mx, _, mz] = self.middle(cell);
-        let (x, z) = self.held(
-            cell,
-            (point[0] - mx) / self.size,
-            (point[1] - mz) / self.size,
-        );
-        [mx + x * self.size, mz + z * self.size]
+        let along = |at: f32, middle: f32| (at - middle) / self.size;
+        let [x, z] = self.rests(cell, along(point[0], mx), along(point[1], mz), clear);
+        [mx + x, mz + z]
     }
 
     /// Goes from a point in a cell towards another, along walls where they
     /// are in the way. Says the cell and the point it comes to.
-    pub fn go(&self, mut cell: u32, from: [f32; 2], to: [f32; 2]) -> (u32, [f32; 2]) {
+    pub fn go(&self, mut cell: u32, from: [f32; 2], to: [f32; 2], clear: Clear) -> (u32, [f32; 2]) {
         let size = self.size;
         let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
         let steps = ((dx.abs().max(dz.abs())) / (size * 0.45)).ceil().max(1.0);
@@ -673,9 +687,9 @@ impl Ground {
                     (ox, oz) = (0, 0);
                 }
             }
-            let (x, z) = self.held(cell, x - ox as f32, z - oz as f32);
+            let [x, z] = self.rests(cell, x - ox as f32, z - oz as f32, clear);
             let [mx, _, mz] = self.middle(cell);
-            at = [mx + x * size, mz + z * size];
+            at = [mx + x, mz + z];
         }
         (cell, at)
     }
@@ -957,11 +971,11 @@ mod tests {
     fn nobody_goes_through_a_wall_or_round_its_corner() {
         let ground = drawn(0.5, &["......", "..##..", "..##..", "......"]);
         let from = [0.75, 0.75];
-        let (at, point) = ground.go(cell(&ground, 0.75, 0.75), from, [2.75, 0.75]);
+        let (at, point) = ground.go(cell(&ground, 0.75, 0.75), from, [2.75, 0.75], &|_, at| at);
         assert_eq!(at, cell(&ground, 0.75, 0.75));
         assert!(point[0] <= 0.75 + 0.25 * 0.5 + 1e-5, "{point:?}");
         // Along the wall it slides on.
-        let (_, point) = ground.go(at, from, [1.25, 1.75]);
+        let (_, point) = ground.go(at, from, [1.25, 1.75], &|_, at| at);
         assert!(point[1] > 1.5, "{point:?}");
         assert!(ground.line(at, from, [2.75, 0.75], |_| true).is_none());
         assert!(ground.line(at, from, [0.75, 1.9], |_| true).is_some());
@@ -971,9 +985,9 @@ mod tests {
     fn stairs_rise_evenly_and_a_ledge_does_not_join() {
         let ground = drawn(0.5, &["01234", "0####", "00009"]);
         let start = cell(&ground, 0.25, 0.25);
-        let (top, point) = ground.go(start, [0.25, 0.25], [2.25, 0.25]);
+        let (top, point) = ground.go(start, [0.25, 0.25], [2.25, 0.25], &|_, at| at);
         assert_eq!(ground.floor(top, point), 1.0);
-        let (half, point) = ground.go(start, [0.25, 0.25], [1.0, 0.25]);
+        let (half, point) = ground.go(start, [0.25, 0.25], [1.0, 0.25], &|_, at| at);
         assert!((ground.floor(half, point) - 0.375).abs() < 1e-3);
         assert!(!ground.joined(start, cell(&ground, 2.25, 1.25), false));
     }

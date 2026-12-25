@@ -1,7 +1,7 @@
 //! The cells a route between two positions begins and ends in (#12650).
 
 use super::*;
-use engine_spatial::CharacterControllerConfig;
+use engine_spatial::{CharacterControllerConfig, Surroundings};
 
 /// How thick the post is that is moved to find a wall between two places:
 /// thin, as a goal may lie closer to a wall than a body stands.
@@ -96,6 +96,132 @@ impl RuntimeSpatialBridge {
         } else {
             svc_crowd::Side::Here
         }
+    }
+}
+
+/// Metres by which a wall may be off a straight line and still go on.
+const SAME_WALL: f64 = 0.03;
+
+impl RuntimeSpatialBridge {
+    /// The walls in one of a crowd's cells towards its `shut` sides, as far as
+    /// they are in the way of the grid's own body there.
+    pub(crate) fn crowd_faces(
+        &self,
+        session: NativeSpatialSessionHandle,
+        grid_id: u64,
+        cell: [i32; 3],
+        shut: [bool; 4],
+        faces: &mut Vec<svc_crowd::Face>,
+    ) {
+        let session = self.sessions.get(&session.value);
+        let grid = session.and_then(|session| Some((session, session.grid(grid_id)?)));
+        let Some((session, navigation)) = grid else {
+            return;
+        };
+        let [x, y, z] = cell.map(i64::from);
+        let cell = VoxelCoord::new(x, y, z);
+        let Some(walls) = Walls::of(session, navigation, grid_id) else {
+            return;
+        };
+        if !navigation.is_open(cell) {
+            return;
+        }
+        let size = navigation.projection.grid().voxel_size();
+        let radius = f64::from(walls.body.shape.radius);
+        let stand = navigation.standing_place(cell);
+        let [ox, _, oz] = navigation.grid_origin;
+        let middle = navigation.projection.grid().voxel_center_world(cell);
+        let middle = [middle.x + ox, middle.z + oz];
+        // Seen from the middle of the cell.
+        let stand_at = [stand.x - middle[0], stand.z - middle[1]];
+        let feet = Vec3::new(stand.x as f32, stand.y as f32, stand.z as f32);
+        let reach = radius + 1.5 * size;
+        let ends = [-reach, reach].map(|by| feet + Vec3::splat(by as f32));
+        let areas = navigation.solid_boxes(ends, 0.0);
+        let post = walls.post([feet; 2]);
+        // All it may meet, gathered once.
+        let tall = post.half_height + post.radius;
+        let corner = |by: f64, up: f64| {
+            core_space::WorldPos::new(middle[0] + by, post.center.y + up, middle[1] + by)
+        };
+        let near = Surroundings::new(corner(-reach, -tall), corner(reach, tall));
+        CharacterGround::with_boxes(walls.scene, &areas, |ground| {
+            let ground = ground.knowing(&near);
+            // Where the post meets something on its way from one point to
+            // another, if it is free at first.
+            let meets = |from: [f64; 2], way: [f64; 2]| {
+                let mut post = post;
+                post.center.x = middle[0] + from[0];
+                post.center.z = middle[1] + from[1];
+                let way = core_space::WorldVec::new(way[0], 0.0, way[1]);
+                let hit = ground.cast(post, way, 0.0).ok().flatten()?;
+                (!hit.start_solid).then(|| [hit.point.x - middle[0], hit.point.z - middle[1]])
+            };
+            for (way, _) in shut.iter().enumerate().filter(|(_, shut)| **shut) {
+                let (dx, dz) = svc_crowd::WAYS[way];
+                let way = [f64::from(dx), f64::from(dz)];
+                let side = [-way[1], way[0]];
+                let along = |at: [f64; 2], way: [f64; 2]| at[0] * way[0] + at[1] * way[1];
+                let to = |at: [f64; 2], far: f64, way: [f64; 2]| {
+                    [at[0] + way[0] * far, at[1] + way[1] * far]
+                };
+                // From within the body, which is clear of everything, on past
+                // the cell: a slanted wall is nearer elsewhere in it.
+                let far = size + radius - along(stand_at, way);
+                let within = radius - POST_RADIUS;
+                let met = [-within, 0.0, within].map(|aside| {
+                    let from = to(stand_at, aside, side);
+                    meets(from, [way[0] * far, way[1] * far])
+                });
+                let mut met: Vec<[f64; 2]> = met.into_iter().flatten().collect();
+                let (Some(&first), Some(&last)) = (met.first(), met.last()) else {
+                    continue;
+                };
+                // The same wall on to the cell's sides, where it goes on.
+                let long = along(last, side) - along(first, side);
+                let slope = if long > SAME_WALL {
+                    (along(last, way) - along(first, way)) / long
+                } else {
+                    0.0
+                };
+                for (end, edge) in [(first, -0.5 * size), (last, 0.5 * size)] {
+                    let more = edge - along(end, side);
+                    if more * edge <= 0.0 {
+                        continue;
+                    }
+                    let there = to(to(end, more, side), more * slope, way);
+                    let back = (radius * 0.5).min(0.1);
+                    let from = to(there, -back, way);
+                    let goes_on = meets(from, [way[0] * 2.0 * back, way[1] * 2.0 * back])
+                        .filter(|at| (along(*at, way) - along(there, way)).abs() < SAME_WALL);
+                    if let Some(at) = goes_on {
+                        let place = if edge < 0.0 { 0 } else { met.len() };
+                        met.insert(place, at);
+                    }
+                }
+                let single = |at: [f64; 2]| at.map(|at| at as f32);
+                let face =
+                    |ends: [[f64; 2]; 2]| svc_crowd::Face::new(ends.map(single), single(stand_at));
+                if let [only] = met[..] {
+                    faces.push(face([only; 2]));
+                }
+                // Points of one wall are one stretch.
+                let mut from = 0;
+                for next in 1..met.len() {
+                    let straight = met.get(next + 1).is_some_and(|after| {
+                        let [a, b] = [met[from], *after];
+                        let long = along(b, side) - along(a, side);
+                        let share = (along(met[next], side) - along(a, side)) / long.max(1e-6);
+                        let on = along(a, way) + (along(b, way) - along(a, way)) * share;
+                        (on - along(met[next], way)).abs() < 0.01
+                    });
+                    if !straight {
+                        faces.push(face([met[from], met[next]]));
+                        from = next;
+                    }
+                }
+            }
+        });
     }
 }
 

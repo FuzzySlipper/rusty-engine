@@ -6,7 +6,6 @@
 //! comes in, and answers with a [`Side`].
 
 use super::*;
-use std::collections::HashMap;
 
 /// From where the cell of a point is looked for.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -95,20 +94,28 @@ impl Spot {
     }
 }
 
+/// What a crowd asks of what stands on its grounds.
+pub trait Collision {
+    /// From where the cell is looked for around a point of a ground, no more
+    /// than `reach` metres away.
+    fn side(&mut self, ground: u64, at: [f32; 3], reach: f32) -> Side;
+
+    /// The walls within a cell towards those of its sides, in the order of
+    /// [`WAYS`], that are `shut`.
+    fn faces(&mut self, ground: u64, cell: [i32; 3], shut: [bool; 4], faces: &mut Vec<Face>);
+}
+
 impl Crowd {
     /// Finds the sides of what came in since the last time, and of the goals on
-    /// the `changed` grounds. `side` says it for a ground's number, a point and
-    /// how many metres off a cell may be.
-    pub fn mind_walls(
-        &mut self,
-        changed: &[u64],
-        side: &mut dyn FnMut(u64, [f32; 3], f32) -> Side,
-    ) {
+    /// the `changed` grounds, and the walls of cells somebody has come into.
+    pub fn mind_walls(&mut self, changed: &[u64], walls: &mut dyn Collision) {
         // Many have the same goal.
         let mut known = HashMap::new();
         let mut side = |ground: u64, at: [f32; 3], reach: f32| {
             let key = (ground, at.map(f32::to_bits), reach.to_bits());
-            *known.entry(key).or_insert_with(|| side(ground, at, reach))
+            *known
+                .entry(key)
+                .or_insert_with(|| walls.side(ground, at, reach))
         };
         let mut again = AGAIN;
         let grounds: Vec<u64> = self.floors.iter().map(|floor| floor.id).collect();
@@ -182,6 +189,7 @@ impl Crowd {
                 self.fields.retain(|shared| shared.goal != End::Any(*id));
             }
         }
+        self.mind_faces(walls);
     }
 
     /// Whether a body put at `at` is on the side of every wall it was on: it is
@@ -203,7 +211,7 @@ impl Crowd {
         let end = match to.side {
             Side::Here => (ground.nearest(to.point, 0.0, LEADS)).map(|_| flat(to.point)),
             side => (side.cell(ground, to.point, LEADS, LEADS))
-                .map(|cell| ground.within(cell, flat(to.point))),
+                .map(|cell| floor.within(cell, flat(to.point), walker.body.radius)),
         };
         end.is_none_or(|end| {
             let line = ground.line(walker.cell, flat(walker.at), end, |_| true);

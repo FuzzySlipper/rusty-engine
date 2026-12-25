@@ -62,6 +62,11 @@ begin with. A position that walls part from every cell, as inside a wall or a st
 the cell it is in. The walls are looked for in the update after a body, a goal or a point was
 set.
 
+In a press nobody is pushed into a wall or a shut leaf either, however it stands in its cells:
+a body keeps its radius from it, or three fifths of that turned sideways, but no more than the
+grid's own body needs. The walls of a cell are looked for when somebody first comes into it. For
+a long body this holds for its middle alone.
+
 The grid may have [`DiagonalNeighbors`](csharp-lifecycle.md) or not. Without them the crowd
 steps over a corner by itself where both ways round it are open.
 

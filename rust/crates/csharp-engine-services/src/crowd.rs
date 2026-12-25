@@ -196,6 +196,29 @@ impl Making {
     }
 }
 
+/// What stands on a crowd's grids.
+struct Standing<'a> {
+    spatial: &'a RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+}
+
+impl svc_crowd::Collision for Standing<'_> {
+    fn side(&mut self, ground: u64, at: [f32; 3], reach: f32) -> svc_crowd::Side {
+        self.spatial.crowd_side(self.session, ground, at, reach)
+    }
+
+    fn faces(
+        &mut self,
+        ground: u64,
+        cell: [i32; 3],
+        shut: [bool; 4],
+        faces: &mut Vec<svc_crowd::Face>,
+    ) {
+        self.spatial
+            .crowd_faces(self.session, ground, cell, shut, faces);
+    }
+}
+
 /// What a ground is made from: new cells, or those there with other costs.
 enum From {
     Cells(CrowdCells),
@@ -415,10 +438,11 @@ impl Walkers {
             self.grids.insert(id, known);
         }
         // Its own thread does not have the walls.
-        let session = self.session;
-        crowd.mind_walls(&changed, &mut |ground, at, reach| {
-            spatial.crowd_side(session, ground, at, reach)
-        });
+        let mut standing = Standing {
+            spatial,
+            session: self.session,
+        };
+        crowd.mind_walls(&changed, &mut standing);
         grounds
     }
 

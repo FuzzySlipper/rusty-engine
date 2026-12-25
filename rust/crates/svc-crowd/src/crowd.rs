@@ -1,5 +1,6 @@
 //! Everybody who walks, stepped together.
 
+mod faces;
 mod side;
 
 use crate::field::{Down, Field, Flight};
@@ -7,11 +8,13 @@ use crate::ground::{Air, Ground, Leap, Shut, NONE};
 use crate::near::{Squares, Stood};
 use crate::passage::Passages;
 use crate::steer::{self, Near, Walls};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-pub use side::Side;
+pub use faces::Face;
+use faces::Faces;
 use side::{Asks, Spot, LEADS, STANDS};
+pub use side::{Collision, Side};
 
 /// Runs `work` for every number below a count, on threads if it has any.
 pub trait Threads: Sync {
@@ -341,6 +344,8 @@ struct Walker {
     spot: [f32; 3],
     at: [f32; 3],
     cell: u32,
+    /// The ground and the cell whose walls it has asked for.
+    looked: (u64, u32),
     velocity: [f32; 2],
     wanted: [f32; 2],
     /// Toward the next stretch of its way.
@@ -482,6 +487,7 @@ struct Floor {
     id: u64,
     ground: Arc<Ground>,
     passages: Passages,
+    faces: Faces,
 }
 
 /// A ground with its narrow places found, ready for a crowd.
@@ -797,10 +803,17 @@ impl Crowd {
         let same = match self.floors.iter_mut().find(|floor| floor.id == id) {
             Some(floor) => {
                 let same = floor.ground.cells() == ground.cells();
+                let mut faces = std::mem::take(&mut floor.faces);
+                if same {
+                    faces.renew();
+                } else {
+                    faces = Faces::default();
+                }
                 *floor = Floor {
                     id,
                     ground,
                     passages,
+                    faces,
                 };
                 same
             }
@@ -809,6 +822,7 @@ impl Crowd {
                     id,
                     ground,
                     passages,
+                    faces: Faces::default(),
                 });
                 false
             }
@@ -827,6 +841,7 @@ impl Crowd {
         for index in 0..self.walkers.len() {
             if self.walkers[index].body.ground == id {
                 self.walkers[index].leaves = None;
+                self.walkers[index].looked = (id, NONE);
                 self.locate(index);
                 self.walkers[index].fresh = true;
                 self.walkers[index].pass = None;
@@ -1036,6 +1051,7 @@ impl Crowd {
                         held: 0.0,
                         close: 0.0,
                         slim: 0.0,
+                        looked: (0, NONE),
                         left: 0.0,
                         field: NONE,
                         pass: None,
@@ -1144,7 +1160,7 @@ impl Crowd {
         let floor = self.floor(walker.body.ground);
         let at = match (cell, floor) {
             (Some(cell), Some(floor)) if moves => {
-                let on = floor.ground.within(cell, flat(walker.at));
+                let on = floor.within(cell, flat(walker.at), walker.body.radius);
                 [on[0], floor.ground.floor(cell, on), on[1]]
             }
             _ => walker.at,
@@ -1295,7 +1311,7 @@ impl Crowd {
             let leap = ground.leap(leap);
             let (from, to) = (ground.middle(leap.from), ground.middle(leap.to));
             let point = [0, 2].map(|axis| to[axis] + walker.at[axis] - from[axis]);
-            let point = ground.within(leap.to, point);
+            let point = floor.within(leap.to, point, walker.body.radius);
             let to = [point[0], ground.floor(leap.to, point), point[1]];
             let radius = walker.body.radius;
             if self.every(walker) < 8 {
@@ -1655,11 +1671,11 @@ impl Crowd {
                 return;
             };
             goal = End::Cell(cell);
-            end = ground.within(cell, flat(to));
+            end = floor.within(cell, flat(to), walker.body.radius);
             far = apart(at, end);
             // Straight there, if nothing is in the way.
             let mut look = || {
-                ground.line(walker.cell, at, end, |cell| {
+                floor.sees(walker, end, |cell| {
                     door.meet(ground, passages, cell, at);
                     !(ground.cost(cell) > 1.0
                         || passages
@@ -1796,10 +1812,11 @@ impl Crowd {
         let mut look = count;
         let mut toward = None;
         while look > 0 {
-            let to = flat(ground.middle(cells[look - 1]));
+            let middle = flat(ground.middle(cells[look - 1]));
+            let to = floor.within(cells[look - 1], middle, walker.radius());
             // The line may end on another storey, over or under that cell.
             let seen = look == 1
-                || ground.line(walker.cell, at, to, |cell| {
+                || floor.sees(walker, to, |cell| {
                     ground.cost(cell) <= ground.cost(walker.cell).max(1.0)
                 }) == Some(cells[look - 1]);
             let way = unit([to[0] - at[0], to[1] - at[1]]).filter(|_| seen);
@@ -2082,7 +2099,7 @@ impl Crowd {
         }
         let mut heeded = [Near::default(); steer::HEEDS];
         let mut count = 0;
-        let me = walker.body.radius * (1.0 - SIDEWAYS * walker.slim);
+        let me = walker.radius();
         let mut aside = [0.0f32; 2];
         for (_, who) in near.iter().filter(|near| near.0.is_finite()) {
             let other = &self.walkers[*who as usize];
@@ -2161,7 +2178,7 @@ impl Crowd {
                     base
                 }
             };
-            let touch = me + other.body.radius * (1.0 - SIDEWAYS * other.slim);
+            let touch = me + other.radius();
             let room = touch + walker.body.room * (1.0 - walker.slim);
             let mut reach = room.min((far - 0.03).max(touch));
             if thought.pass.is_some() {
@@ -2409,7 +2426,7 @@ impl Crowd {
                 at: flat(walker.at),
                 y: walker.at[1],
                 cell: walker.cell,
-                radius: walker.body.radius * (1.0 - SIDEWAYS * walker.slim),
+                radius: walker.radius(),
                 half: walker.half(),
                 weight: walker.body.weight.max(1e-3),
                 fixed: walker.body.mover != Mover::Crowd
@@ -2443,7 +2460,7 @@ impl Crowd {
                 return;
             }
             if let Some(floor) = self.floor(walker.body.ground) {
-                (stand.cell, stand.at) = floor.ground.go(stand.cell, stand.at, to);
+                (stand.cell, stand.at) = floor.go(stand.cell, stand.at, to, stand.radius);
             }
         });
         // Who may touch whom while they are parted.
@@ -2550,7 +2567,7 @@ impl Crowd {
                 let push = at_most([push[0] * part, push[1] * part], 0.1);
                 let to = [stand.at[0] + push[0], stand.at[1] + push[1]];
                 if let Some(floor) = self.floor(self.walkers[index].body.ground) {
-                    (stand.cell, stand.at) = floor.ground.go(stand.cell, stand.at, to);
+                    (stand.cell, stand.at) = floor.go(stand.cell, stand.at, to, stand.radius);
                 }
             });
             std::mem::swap(&mut stands, &mut moved);
