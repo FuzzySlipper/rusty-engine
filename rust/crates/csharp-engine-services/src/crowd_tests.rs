@@ -696,6 +696,27 @@ fn nobody_arrives_through_a_wall_however_near() {
     }
 }
 
+#[test]
+fn who_stands_at_a_point_across_the_wall_is_no_queue_at_ones_own() {
+    for (first, second, goes_round) in [(3.9, 4.3, true), (3.9, 3.9, false), (3.9, 3.7, false)] {
+        let mut place = walled(&[4.1], [7.0, 9.0]);
+        place.set(&[slim(1, [1.5, 3.65])], &[go(1, 1.5, first)]);
+        place.run(1.0);
+        place.set(&[slim(2, [1.5, 3.2])], &[go(2, 1.5, second)]);
+        let there = place.run(0.5)[1];
+        let state = if goes_round {
+            NativeCrowdState::Walks
+        } else {
+            NativeCrowdState::Stands
+        };
+        assert_eq!(there.state, state, "{second} {there:?}");
+        let there = place.run(20.0)[1];
+        assert_eq!(there.state, NativeCrowdState::Stands, "{second} {there:?}");
+        let beyond = there.position.z > 4.1;
+        assert_eq!(beyond, goes_round, "{second} {there:?}");
+    }
+}
+
 /// Presses somebody from `from` against a wall at `to` between two others, by
 /// one that does not give way. The least `clear` says any of the three has.
 fn pressed(

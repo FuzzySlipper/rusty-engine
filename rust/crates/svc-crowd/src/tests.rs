@@ -904,6 +904,40 @@ fn a_shut_way_has_no_step_over_its_corners() {
     assert_eq!(steps_of(&ground), bare);
 }
 
+#[test]
+fn who_stands_beyond_a_leaf_on_another_ground_is_no_queue() {
+    // A leaf at z = 3 up to x = 5, on two grounds.
+    let mut ground = planned(0.5, [14; 2], true, |_, _| false);
+    let leaf = ground.shut((0..10).flat_map(|x| {
+        (-1..=1).flat_map(move |by| {
+            let (near, far) = ([x, 0, 5], [x + by, 0, 6]);
+            [[near, far], [far, near]]
+        })
+    }));
+    ground.set_costs(vec![1.0; ground.len()], leaf);
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, Plan::new(ground.clone()));
+    crowd.set_ground(1, Plan::new(ground));
+    let on = |ground: u64| Body {
+        ground,
+        ..Body::default()
+    };
+    crowd.set(1, on(1), [2.0, 0.0, 3.3], 0.0);
+    crowd.set_goal(1, go(2.0, 3.4));
+    (0..60).for_each(|_| crowd.step(DT, &Alone));
+    crowd.set(2, on(0), [2.0, 0.0, 2.7], 0.0);
+    crowd.set_goal(2, go(2.0, 3.4));
+    (0..30).for_each(|_| crowd.step(DT, &Alone));
+    let second = |crowd: &Crowd| crowd.read().find(|one| one.id == 2).unwrap();
+    assert_eq!(second(&crowd).state, State::Walks, "{:?}", second(&crowd));
+    (0..60 * 15).for_each(|_| crowd.step(DT, &Alone));
+    let there = second(&crowd);
+    assert!(
+        there.state == State::Stands && there.at[2] > 3.0,
+        "{there:?}"
+    );
+}
+
 /// What a step costs in a town of 64 by 64 m, with walls every 16 m that have
 /// gaps of 2 m, and stalls between.
 #[test]

@@ -1578,12 +1578,19 @@ impl Crowd {
         let near = far <= within + ((walker.close - 1.5) * 0.4).clamp(0.0, 1.5);
         level
             && ((near || there) && self.comes_to(floor, walker, toward)
-                || self.crowded(floor, index, to))
+                || self.crowded(floor, index, toward))
     }
 
     /// Whether the way ends at somebody who has arrived at the same point.
-    fn crowded(&self, floor: &Floor, index: usize, to: [f32; 3]) -> bool {
+    fn crowded(&self, floor: &Floor, index: usize, toward: Toward) -> bool {
         let walker = &self.walkers[index];
+        let to = toward.point;
+        // What it wants may be another point, beyond a wall.
+        let is_there = |other: &Walker, theirs: [f32; 3]| {
+            theirs == to
+                || (self.floor(other.body.ground))
+                    .is_some_and(|on| other.cell != NONE && self.comes_to(on, other, toward))
+        };
         let mut crowded = false;
         self.squares.around(flat(walker.at), 1.0, |stood| {
             let other = &self.walkers[stood.who as usize];
@@ -1599,10 +1606,12 @@ impl Crowd {
                 && apart(flat(other.at), flat(walker.at))
                     < other.body.radius + walker.body.radius + 0.12
                 && apart(flat(other.at), flat(to)) < apart(flat(walker.at), flat(to))
-                && (other.body.ground != floor.id
-                    || (floor.ground)
-                        .line(walker.cell, flat(walker.at), flat(other.at), |_| true)
-                        .is_some());
+                && ((floor.ground)
+                    .line(walker.cell, flat(walker.at), flat(other.at), |_| true)
+                    .is_some()
+                    // One of another ground may stand where this one has no cell.
+                    || other.body.ground != floor.id && self.comes_to(floor, walker, toward))
+                && is_there(other, theirs);
         });
         crowded
     }
