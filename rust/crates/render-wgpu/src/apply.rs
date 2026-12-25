@@ -12,8 +12,8 @@ use render_model::{
     MaterialAlphaModeDescriptor, MeshPayloadSource, MeshProvenance, RenderDiff, RenderHandle,
     RenderLayer, RenderMaterialDescriptor, RenderMetadata, SceneBackground, SceneEnvironment,
     SceneKind, ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor, TextureFilter,
-    TextureWrap, VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS, MAX_SCATTER_LODS,
-    PAYLOAD_SLOT_MATERIAL_PREFIX, SCENE_OF_CUBES_TAG,
+    TextureWrap, VoxelSurfaceAlphaModeDescriptor, CUBE_RELIEF_TAG, MAX_SCATTER_CASTERS,
+    MAX_SCATTER_LODS, PAYLOAD_SLOT_MATERIAL_PREFIX, SCENE_OF_CUBES_TAG,
 };
 use svc_cube_faces::FACE_VERTICES;
 use wgpu::util::DeviceExt;
@@ -203,6 +203,9 @@ impl Renderer {
     fn note_cubes(&mut self, metadata: &RenderMetadata) {
         if metadata.tags.iter().any(|tag| tag == SCENE_OF_CUBES_TAG) {
             self.defined_kinds.add(SceneKind::Cubes);
+        }
+        if metadata.tags.iter().any(|tag| tag == CUBE_RELIEF_TAG) {
+            self.defined_kinds.add(SceneKind::Relief);
         }
     }
 

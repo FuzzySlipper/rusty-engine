@@ -197,6 +197,9 @@ pub struct NativeRendererSettingsRequest {
     /// primitives, `CharacterBodyRequest.SolvedSlots`) move as cloth, on a
     /// GPU with 16-bit floats in shaders. The rest follow the skeleton.
     pub garment_solving: bool,
+    /// Cubes near the viewer show the relief their materials have
+    /// (`NativeCubeReliefRequest`). On by default.
+    pub surface_relief: bool,
 }
 
 /// Why the device draws a setting differently from the request.

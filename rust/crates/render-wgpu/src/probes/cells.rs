@@ -353,6 +353,7 @@ mod tests {
             id: "volume".to_owned(),
             cell_size: 0.25,
             texture_origin: [0; 3],
+            half_cells: false,
             corner_occlusion: 0.0,
             materials: ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec(),
             palette: vec![

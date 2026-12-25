@@ -14,7 +14,7 @@
 #import rusty::types::Part
 
 // The bits of `Part.palette.x`: the mesh's first texel, how many times a cell
-// is twice as wide as one of its pictures' (`cube_cells`), whether it shades
+// is twice as wide as half of one of its pictures' (`cube_cells`), whether it shades
 // its corners, and whether a face is split between its brighter corners. The
 // rest of the palette is where its pictures' places count from.
 const CUBE_FIRST: u32 = 0x1ffffffu;
@@ -69,7 +69,7 @@ fn cube_cells(palette: vec4<u32>, cell: vec3<f32>) -> vec3<f32> {
 
 // How many of their pictures' cells the cubes of such a mesh are wide.
 fn cube_width(palette: vec4<u32>) -> f32 {
-    return f32(1u << ((palette.x >> CUBE_WIDER_AT) & 31u));
+    return 0.5 * f32(1u << ((palette.x >> CUBE_WIDER_AT) & 31u));
 }
 
 // Where a face's picture has the grid point `point`

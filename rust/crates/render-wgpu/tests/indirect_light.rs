@@ -2454,6 +2454,7 @@ fn cells(
         id: id.to_owned(),
         cell_size: 0.5,
         texture_origin: [0; 3],
+        half_cells: false,
         corner_occlusion: 0.0,
         materials: materials.iter().map(|&id| id.to_owned()).collect(),
         palette,
@@ -2685,6 +2686,97 @@ fn an_edit_of_a_volume_rebakes_the_bricks_around_its_cells_alone() {
     }]);
     harness.render(&beside_the_crate());
     assert_eq!(bake(&mut harness).last_batch_bricks, 16);
+}
+
+/// A volume whose cells come in halves, and meshes that come in sight in
+/// place of others, leave the light as it is where they are said to be the
+/// same at another level of detail, and are what it is of from then on.
+#[test]
+fn relief_that_comes_and_goes_rebakes_nothing() {
+    let place = || transform(ALONG_THE_EDGE, 0.0, [1.0; 3]);
+    let whole = wall_of_cells(&["material/ground"], |_| 1);
+    let halves = VoxelVolume {
+        cell_size: 0.25,
+        half_cells: true,
+        ..cells(
+            "volume/wall",
+            [160, 8, 8],
+            &["material/ground"],
+            // Cut along its top.
+            |[x, y, _]| u16::from(y < 7 || x % 4 > 0),
+        )
+    };
+    let mut harness = own_lights();
+    ground_with_bricks(&mut harness);
+    harness.apply(cells_at(31, &whole, place()));
+    let [plain, cut] = [40, 42].map(RenderHandle::new);
+    let meshes = |root: RenderHandle, high, visible| {
+        let mesh = RenderHandle::new(root.raw() + 1);
+        vec![
+            RenderDiff::Create {
+                handle: root,
+                parent: None,
+                node: RenderNode {
+                    transform: transform([20.0, 0.0, -20.0], 0.0, [1.0; 3]),
+                    visible,
+                    ..RenderNode::new(Geometry::Group)
+                },
+            },
+            RenderDiff::Create {
+                handle: mesh,
+                parent: Some(root),
+                node: RenderNode::new(Geometry::Cube),
+            },
+            RenderDiff::ReplaceMeshPayload {
+                handle: mesh,
+                payload: box_mesh([-1.0, 0.0, -1.0], [1.0, high, 1.0], |_| 0),
+            },
+        ]
+    };
+    harness.apply(meshes(plain, 2.0, true));
+    bake(&mut harness);
+    let rebakes = |harness: &mut Harness, changes: Vec<RenderDiff>| {
+        harness.apply(changes);
+        harness.render(&beside_the_crate());
+        harness.renderer.indirect_light_readout().pending
+    };
+    let detail = |handles: &[RenderHandle]| RenderDiff::ChangeDetail {
+        handles: handles.to_vec(),
+        coarse: Vec::new(),
+    };
+    let define = |volume: &VoxelVolume| RenderDiff::DefineVoxelVolume {
+        volume: volume.clone(),
+    };
+    let wall = RenderHandle::new(31);
+    assert!(!rebakes(
+        &mut harness,
+        vec![detail(&[wall]), define(&halves)]
+    ));
+    assert!(!rebakes(
+        &mut harness,
+        vec![detail(&[wall]), define(&whole)]
+    ));
+    // Made out of sight, over some frames.
+    assert!(!rebakes(&mut harness, meshes(cut, 1.75, false)));
+    let swap = vec![
+        detail(&[41, 43].map(RenderHandle::new)),
+        RenderDiff::Update {
+            handle: cut,
+            transform: None,
+            material: None,
+            visible: Some(true),
+            metadata: None,
+        },
+        RenderDiff::Destroy { handle: plain },
+    ];
+    assert!(!rebakes(&mut harness, swap));
+    assert!(rebakes(
+        &mut harness,
+        vec![RenderDiff::Destroy { handle: cut }]
+    ));
+    assert_eq!(bake(&mut harness).last_batch_bricks, 8);
+    // Not said to be the same, it is a change.
+    assert!(rebakes(&mut harness, vec![define(&halves)]));
 }
 
 /// A volume's light follows its materials, and a change of one the bake does

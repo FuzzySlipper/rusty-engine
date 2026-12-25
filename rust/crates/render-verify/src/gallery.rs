@@ -755,6 +755,7 @@ mod tests {
                     | "splatCardLevelBias"
                     | "voxelVolumes"
                     | "smallestCube"
+                    | "surfaceRelief"
                     | "garmentSolving"
             )));
     }

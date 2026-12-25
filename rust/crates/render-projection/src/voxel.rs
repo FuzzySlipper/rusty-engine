@@ -9,7 +9,7 @@ use render_model::{
     MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
     MeshPayloadSource, MeshProvenance, MeshStream, MeshTextureSpace, RenderDiff, RenderFrameDiff,
     RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata, RenderNode, Transform,
-    SCENE_OF_CUBES_TAG,
+    CUBE_RELIEF_TAG, SCENE_OF_CUBES_TAG,
 };
 use svc_cube_faces::{CubeShape, PackedFace, FACE_INDICES};
 use svc_mesh::texture_mapping::voxel_tile_offset;
@@ -40,6 +40,8 @@ pub struct VoxelLevelOfDetail {
     /// the distance, so a viewer at the boundary does not flip it. Each
     /// further level of cubes is drawn from twice the distance of the last.
     pub coarse_distance: f64,
+    /// How far off a chunk of cubes has its relief at most: 0 for none.
+    pub relief_distance: f64,
     /// What a narrow view sees larger. Cubes alone heed it.
     pub zoom: Option<Zoom>,
 }
@@ -62,6 +64,7 @@ impl VoxelLevelOfDetail {
     pub const FAR: Self = Self {
         viewer: [f64::INFINITY; 3],
         coarse_distance: 1.0,
+        relief_distance: 0.0,
         zoom: None,
     };
 }
@@ -142,8 +145,9 @@ struct InstanceSnapshot {
     /// Whether the caller mapped the instance's slots: an empty mapping
     /// leaves every slot unbound, where no mapping draws each as its own.
     mapped: bool,
-    /// Its root was said to be a scene of cubes'.
+    /// Its root was said to be a scene of cubes', and of ones with relief.
     cubes: bool,
+    relief: bool,
     chunks: BTreeMap<DrawnMesh, ChunkSnapshot>,
     /// The pieces a scene of cubes is drawn in while it has a level of
     /// detail.
@@ -648,9 +652,12 @@ impl VoxelRenderProjector {
                             metadata: None,
                         });
                     }
-                    // Its materials may have become all cubes since.
-                    if !snapshot.cubes && scene.has_cube_levels() {
-                        snapshot.cubes = true;
+                    // Its materials may have become all cubes since, or have
+                    // been given relief.
+                    let cubes = snapshot.cubes || scene.has_cube_levels();
+                    let relief = snapshot.relief || scene.reliefs().is_some();
+                    if (snapshot.cubes, snapshot.relief) != (cubes, relief) {
+                        (snapshot.cubes, snapshot.relief) = (cubes, relief);
                         operations.push(RenderDiff::Update {
                             handle,
                             transform: None,
@@ -681,6 +688,7 @@ impl VoxelRenderProjector {
                         material_slots: plan.slots.clone(),
                         mapped: plan.mapped,
                         cubes: scene.has_cube_levels(),
+                        relief: scene.reliefs().is_some(),
                         chunks: BTreeMap::new(),
                         pieces: DrawnPieces::default(),
                         coarse: BTreeMap::new(),
@@ -1194,6 +1202,9 @@ fn root_node(instance: &VoxelProjectionInstance<'_>, layer: RenderLayer) -> Rend
     ];
     if instance.scene.has_cube_levels() {
         tags.push(SCENE_OF_CUBES_TAG.to_string());
+    }
+    if instance.scene.reliefs().is_some() {
+        tags.push(CUBE_RELIEF_TAG.to_string());
     }
     RenderNode {
         geometry: Geometry::Group,
@@ -1769,6 +1780,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -1821,6 +1833,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -1838,6 +1851,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [x, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             })
         };
@@ -1894,6 +1908,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -1943,6 +1958,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -2023,6 +2039,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -2091,6 +2108,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [20.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -2147,6 +2165,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -2209,6 +2228,7 @@ mod tests {
             Some(VoxelLevelOfDetail {
                 viewer: [0.0, 4.0, 4.0],
                 coarse_distance: 10.0,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );

@@ -207,6 +207,15 @@ impl Cells {
         }
     }
 
+    /// Every value a cell has, and maybe some that none has now.
+    pub fn values(&self) -> &[VoxelValue] {
+        match self {
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Named { values, .. } => values,
+            Self::Whole(cells) => cells,
+        }
+    }
+
     /// Put `value` in one of the chunk's `count` cells. Returns what was
     /// there.
     pub fn replace(&mut self, index: usize, value: VoxelValue, count: usize) -> VoxelValue {

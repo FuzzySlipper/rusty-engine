@@ -107,6 +107,8 @@ struct VolumeGrid {
     high: vec3<i32>,
     // A ray may go on through some of its cells (`volume_next`).
     see_through: bool,
+    // How wide a cell is to its materials' pictures: 1, or half as wide.
+    tile: f32,
 };
 
 fn unpack_cell(word: u32) -> vec3<i32> {
@@ -121,7 +123,8 @@ fn volume_grid(words: vec4<u32>) -> VolumeGrid {
         f32(words.y >> 24u) / 255.0,
         unpack_cell(words.z),
         unpack_cell(words.w) + 1,
-        (words.z >> 30u) != 0u,
+        (words.z & 0x40000000u) != 0u,
+        select(1.0, 0.5, (words.z >> 31u) != 0u),
     );
 }
 

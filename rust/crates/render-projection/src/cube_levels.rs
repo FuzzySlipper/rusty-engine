@@ -3,12 +3,16 @@
 //! level from twice the distance of the one before. Where pieces of two
 //! levels meet, a seam, a mesh of the faces neither has
 //! (`VoxelCollisionScene::level_seam`), goes with the finer.
+//!
+//! Nearest of all, chunks have their relief (`VoxelCollisionScene::relief`),
+//! once a worker made it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use core_space::Direction6;
-use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk, CUBE_LEVELS};
+use engine_spatial::{ReliefPiece, VoxelCollisionScene, VoxelMeshChunk, CUBE_LEVELS};
 
 use crate::voxel::{VoxelLevelOfDetail, Zoom, COARSE_HYSTERESIS};
 
@@ -48,6 +52,14 @@ const SAW: f64 = 1.4;
 /// Over how many updates the seams of pieces chosen again are made.
 const SHARES: usize = 4;
 
+/// How long an update waits for the relief of chunks whose cells changed, so
+/// that a hole is there in the frame it is shot in. What takes longer is there
+/// some frames later.
+const EDIT_WAITS: Duration = Duration::from_millis(2);
+
+/// The chunks drawn with their relief.
+type Reliefs = BTreeMap<[i64; 3], Arc<ReliefPiece>>;
+
 type Pieces = BTreeMap<Piece, Option<Arc<VoxelMeshChunk>>>;
 
 /// The pieces an instance is drawn in.
@@ -55,7 +67,9 @@ type Pieces = BTreeMap<Piece, Option<Arc<VoxelMeshChunk>>>;
 pub(crate) struct DrawnPieces {
     /// Those chosen, with their meshes: `None` where one shows no face.
     pieces: Pieces,
-    /// The seams on the finer piece's sides.
+    relief: Reliefs,
+    /// The seams on the finer piece's sides, and on that of a chunk with
+    /// relief beside one without.
     seams: BTreeMap<(Piece, Direction6), VoxelMeshChunk>,
     /// What they were chosen by; `None` before anything was.
     chosen: Option<Chosen>,
@@ -87,6 +101,7 @@ struct Chosen {
     saw: Option<Zoom>,
     levels_state: u64,
     mesh_state: u64,
+    relief_state: u64,
 }
 
 impl Chosen {
@@ -96,6 +111,7 @@ impl Chosen {
             saw,
             levels_state: scene.cube_levels_state(),
             mesh_state: scene.mesh_state(),
+            relief_state: scene.relief_state(),
         }
     }
 
@@ -119,6 +135,7 @@ impl Chosen {
 struct Next {
     chosen: Chosen,
     pieces: Pieces,
+    relief: Reliefs,
     unfinished: bool,
     changes: PieceChanges,
     /// The sides that may have another seam than now.
@@ -153,9 +170,14 @@ impl Next {
     fn new(drawn: &DrawnPieces, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> Self {
         // A viewer that jumped sees everything anew, and at once.
         let some = (drawn.chosen).is_some_and(|chosen| !chosen.left(scene, level, JUMPED));
+        // Of before the relief is read: what is ready later is chosen again.
+        let chosen = Chosen::now(scene, level, drawn.saw());
         let Choice {
-            pieces, unfinished, ..
-        } = Choice::of(scene, level, drawn.saw(), &drawn.pieces, some);
+            pieces,
+            unfinished,
+            relief,
+            ..
+        } = Choice::of(scene, level, drawn, some);
         let mut changed = BTreeSet::new();
         for (piece, mesh) in &pieces {
             let same = match (drawn.pieces.get(piece), mesh) {
@@ -186,17 +208,29 @@ impl Next {
             for side in Direction6::ALL {
                 sides.insert((*piece, side));
                 finer_beside(&pieces, scene, *piece, side, &mut sides);
+                // Relief beside it ends at it, or no longer does.
+                let near = beside(piece.1, side);
+                if piece.0 == 0 && (relief.contains_key(&near) || drawn.relief.contains_key(&near))
+                {
+                    sides.insert(((0, near), opposite(side)));
+                }
             }
         }
+        // Relief that came in place of what was drawn shows the same cells.
+        let shows_other_cells = relief.iter().any(|(chunk, piece)| {
+            (drawn.relief.get(chunk)).is_some_and(|held| piece.is_of_other_cells(held))
+        });
         Self {
-            chosen: Chosen::now(scene, level, drawn.saw()),
+            chosen,
             pieces,
+            relief,
             unfinished,
             changes: PieceChanges {
                 pieces: changed,
                 seams: BTreeSet::new(),
                 refined,
-                detail_alone: drawn.chosen.is_some_and(|chosen| chosen.holds(scene)),
+                detail_alone: drawn.chosen.is_some_and(|chosen| chosen.holds(scene))
+                    && !shows_other_cells,
             },
             sides: sides.into_iter().collect(),
             seams: Vec::new(),
@@ -210,9 +244,18 @@ impl Next {
                 .then(|| wider_beside(&self.pieces, *piece, *side))
                 .flatten();
             let seam = beside.and_then(|beside| scene.level_seam(*piece, *side, beside));
-            self.seams.push(seam);
+            self.seams
+                .push(seam.or_else(|| self.relief_seam(*piece, *side)));
         }
         self.seams.len() == self.sides.len()
+    }
+
+    /// The faces missing where a chunk with relief lies beside one without.
+    fn relief_seam(&self, (level, coord): Piece, side: Direction6) -> Option<VoxelMeshChunk> {
+        let relief = self.relief.get(&coord).filter(|_| level == 0)?;
+        let near = beside(coord, side);
+        let seam = relief.seams[side as usize].as_deref();
+        seam.filter(|_| !self.relief.contains_key(&near)).cloned()
     }
 }
 
@@ -241,10 +284,13 @@ impl DrawnPieces {
     fn may_change(&self, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> bool {
         self.chosen.is_none_or(|chosen| {
             chosen.levels_state != scene.cube_levels_state()
+                || chosen.relief_state != scene.relief_state()
                 || self.unfinished
                 || !zooms_alike(chosen.saw, self.saw())
                 || level.zoom.is_some() && !zooms_alike(chosen.level.zoom, level.zoom)
                 || (chosen.level.coarse_distance / level.coarse_distance - 1.0).abs() > EASES_BY
+                || (chosen.level.relief_distance - level.relief_distance).abs()
+                    > EASES_BY * level.relief_distance
                 || chosen.left(scene, level, CHOOSE_AGAIN_AFTER)
         })
     }
@@ -281,6 +327,7 @@ impl DrawnPieces {
         level: &VoxelLevelOfDetail,
         may_choose: bool,
     ) -> PieceCheck {
+        scene.take_in_relief();
         self.hold(level.zoom);
         self.forget_next(scene, level);
         if let Some(next) = &mut self.next {
@@ -345,6 +392,7 @@ impl DrawnPieces {
             }
         }
         self.pieces = next.pieces;
+        self.relief = next.relief;
         self.unfinished = next.unfinished;
         self.chosen = Some(next.chosen);
         next.changes
@@ -433,6 +481,10 @@ struct Choice<'a> {
     level: &'a VoxelLevelOfDetail,
     saw: Option<Zoom>,
     held: &'a Pieces,
+    held_relief: &'a Reliefs,
+    relief: Reliefs,
+    /// The chunks near enough for relief.
+    near: BTreeSet<[i64; 3]>,
     /// The sections over chunks that changed since the levels were built,
     /// which may not have them yet: a chunk near the viewer is drawn at once.
     ahead: BTreeSet<Piece>,
@@ -452,8 +504,7 @@ impl<'a> Choice<'a> {
     fn of(
         scene: &'a VoxelCollisionScene,
         level: &'a VoxelLevelOfDetail,
-        saw: Option<Zoom>,
-        held: &'a Pieces,
+        drawn: &'a DrawnPieces,
         some: bool,
     ) -> Self {
         let mut ahead = BTreeSet::new();
@@ -465,8 +516,11 @@ impl<'a> Choice<'a> {
         let mut choice = Self {
             scene,
             level,
-            saw,
-            held,
+            saw: drawn.saw(),
+            held: &drawn.pieces,
+            held_relief: &drawn.relief,
+            relief: BTreeMap::new(),
+            near: BTreeSet::new(),
             ahead,
             pieces: BTreeMap::new(),
             some,
@@ -483,7 +537,66 @@ impl<'a> Choice<'a> {
             choice.choose((CUBE_LEVELS, section));
         }
         choice.split();
+        choice.carve();
         choice
+    }
+
+    /// Give the chunks near the viewer their relief, as far as it is made.
+    fn carve(&mut self) {
+        let scene = self.scene;
+        if scene.reliefs().is_none() {
+            return;
+        }
+        scene.keep_relief(&self.near);
+        let mut edited = Vec::new();
+        for chunk in &self.near {
+            let Some(relief) = scene.relief(*chunk) else {
+                continue;
+            };
+            if self.held_relief.contains_key(chunk) && !relief.shows(scene, *chunk) {
+                edited.push(*chunk);
+            }
+            self.relief.insert(*chunk, relief);
+        }
+        if !edited.is_empty() {
+            scene.await_relief(&edited, EDIT_WAITS);
+            for chunk in edited {
+                self.relief
+                    .extend(scene.relief(chunk).map(|relief| (chunk, relief)));
+            }
+        }
+        for (chunk, relief) in &self.relief {
+            let piece = (0, *chunk);
+            let plain = scene.mesh_chunk(*chunk);
+            let mesh = (relief.mesh.as_ref()).map(|mesh| match plain {
+                Some(plain) if plain.field_hash != mesh.field_hash => {
+                    self.with_field_of(piece, mesh, plain)
+                }
+                _ => Arc::clone(mesh),
+            });
+            self.pieces.insert(piece, mesh);
+        }
+    }
+
+    /// The distance field is of the whole cubes with relief too.
+    fn with_field_of(
+        &self,
+        piece: Piece,
+        mesh: &VoxelMeshChunk,
+        plain: &VoxelMeshChunk,
+    ) -> Arc<VoxelMeshChunk> {
+        let held = self.held.get(&piece).and_then(Option::as_ref);
+        let same = held.filter(|held| {
+            (held.content_hash, held.field_hash, held.translation)
+                == (mesh.content_hash, plain.field_hash, mesh.translation)
+        });
+        same.cloned().unwrap_or_else(|| {
+            Arc::new(VoxelMeshChunk {
+                distance_field: Arc::clone(&plain.distance_field),
+                field_hash: plain.field_hash,
+                ..mesh.clone()
+            })
+        })
     }
 
     /// Draw the coarsest of the held pieces that should be finer in the next
@@ -518,6 +631,9 @@ impl<'a> Choice<'a> {
         if level == 0 {
             if let Some(mesh) = self.scene.shared_mesh_chunk(coord) {
                 let mesh = (mesh.index_count() > 0).then(|| Arc::clone(mesh));
+                if mesh.is_some() && self.relief_nearness(piece) < 1.0 {
+                    self.near.insert(coord);
+                }
                 self.pieces.insert(piece, mesh);
             }
             return;
@@ -569,14 +685,32 @@ impl<'a> Choice<'a> {
     fn nearness(&self, piece: Piece) -> f64 {
         let held = self.held.contains_key(&piece);
         let from = self.level.coarse_distance * f64::from(1 << (piece.0 - 1));
+        self.nearness_to(
+            piece,
+            from,
+            held,
+            if held { 1.0 } else { COARSE_HYSTERESIS },
+        )
+    }
+
+    /// How far a chunk is, in the distance up to which it has its relief: it
+    /// keeps it somewhat farther out than it gets it.
+    fn relief_nearness(&self, piece: Piece) -> f64 {
+        let held = self.held_relief.contains_key(&piece.1);
+        let hysteresis = if held { COARSE_HYSTERESIS } else { 1.0 };
+        self.nearness_to(piece, self.level.relief_distance, !held, hysteresis)
+    }
+
+    /// How far a piece is, in the distance `from` with some more. A `coarse`
+    /// one is not made finer by what a view zoomed in saw of late.
+    fn nearness_to(&self, piece: Piece, from: f64, coarse: bool, hysteresis: f64) -> f64 {
         // What was seen closer of late keeps finer pieces, and makes none.
-        let saw = self.saw.filter(|_| !held);
+        let saw = self.saw.filter(|_| !coarse);
         let zooms = self.level.zoom.into_iter().chain(saw);
         let times = zooms
-            .filter(|zoom| self.sees(zoom, piece, if held { SEES } else { SAW }))
+            .filter(|zoom| self.sees(zoom, piece, if coarse { SEES } else { SAW }))
             .map(|zoom| zoom.times)
             .fold(1.0, f64::max);
-        let hysteresis = if held { 1.0 } else { COARSE_HYSTERESIS };
         self.distance(piece) / (from * times * hysteresis)
     }
 
@@ -647,6 +781,7 @@ mod tests {
         VoxelLevelOfDetail {
             viewer: [x, 6.0, z],
             coarse_distance: NEAR,
+            relief_distance: 0.0,
             zoom: None,
         }
     }
@@ -768,6 +903,92 @@ mod tests {
         rebuild.install(&mut scene);
         assert!(drawn.may_change(&scene, &away));
         drawn.update(&scene, &away);
+        assert_whole(&drawn, &scene);
+    }
+
+    /// Relief is made on workers while a viewer stands and walks, a shot is
+    /// seen at once or soon, and there is a seam wherever it ends.
+    #[test]
+    fn what_is_near_has_its_relief_and_a_seam_where_it_ends() {
+        const RELIEF: f64 = 4.0;
+        const LONG: Duration = Duration::from_secs(30);
+        let mut scene = hills();
+        let cut = vec![true, false, false, false];
+        let bricks = Arc::new(svc_mesh::CubeRelief::new(2, cut, 0, 0.0).unwrap());
+        let reliefs = svc_mesh::Reliefs::of([1, 2].map(|slot| (slot, bricks.clone())));
+        scene.set_reliefs(Arc::new(reliefs));
+        let near = |x: f64| VoxelLevelOfDetail {
+            relief_distance: RELIEF,
+            ..at(x, 0.0)
+        };
+        let mut drawn = DrawnPieces::default();
+        drawn.update(&scene, &near(0.0));
+        let settle =
+            |drawn: &mut DrawnPieces, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail| {
+                let asked: Vec<_> = scene.mesh_chunks().map(|chunk| chunk.chunk).collect();
+                scene.await_relief(&asked, LONG);
+                let changes = drawn.update(scene, level);
+                assert!(!drawn.may_change(scene, level));
+                for chunk in asked {
+                    let mesh = drawn.mesh((0, chunk));
+                    let relief = drawn.relief.get(&chunk);
+                    if let (Some(mesh), Some(relief)) = (mesh, relief) {
+                        assert_eq!(Some(mesh), relief.mesh.as_deref());
+                        assert!(relief.shows(scene, chunk));
+                    }
+                    for side in Direction6::ALL {
+                        let beside = beside(chunk, side);
+                        let ends = relief.is_some()
+                            && drawn.pieces.contains_key(&(0, beside))
+                            && !drawn.relief.contains_key(&beside);
+                        let seam = relief.and_then(|relief| relief.seams[side as usize].as_deref());
+                        if drawn.pieces.contains_key(&(0, chunk)) && (ends || relief.is_none()) {
+                            let wider = wider_beside(&drawn.pieces, (0, chunk), side);
+                            let seam = match wider {
+                                Some(wider) => scene.level_seam((0, chunk), side, wider),
+                                None => seam.filter(|_| ends).cloned(),
+                            };
+                            assert_eq!(drawn.seam(((0, chunk), side)), seam.as_ref());
+                        }
+                    }
+                }
+                changes
+            };
+        let changes = settle(&mut drawn, &scene, &near(0.0));
+        assert!(changes.detail_alone && !changes.seams.is_empty());
+        let first = drawn.relief.len();
+        assert!(first > 4 && first < drawn.pieces.len() / 2, "{first}");
+        // A walk makes what comes near and forgets what is left.
+        for step in 1..12 {
+            let level = near(f64::from(step));
+            drawn.update(&scene, &level);
+            let changes = settle(&mut drawn, &scene, &level);
+            assert!(changes.pieces.is_empty() || changes.detail_alone);
+        }
+        assert!(drawn.relief.len() < 2 * first);
+        assert!(!drawn.relief.contains_key(&[-1, 1, 0]));
+
+        // A shot hits the ground at the viewer's feet.
+        let level = near(11.0);
+        let top = (0..20)
+            .rev()
+            .find(|y| scene.material_voxel([22, *y, 0]).is_some());
+        let address = [22, top.unwrap(), 0];
+        let hole = [VoxelEdit::Clear { address }];
+        VoxelEditService::apply(&mut scene, &hole).unwrap();
+        let hit = address.map(|edge: i64| edge.div_euclid(i64::from(EDGE)));
+        let at_once = drawn.update(&scene, &level);
+        let later = settle(&mut drawn, &scene, &level);
+        // In whichever of the two it is seen, it is no mere change of detail.
+        let seen = [&at_once, &later].map(|changes| changes.pieces.contains(&(0, hit)));
+        assert!(seen.contains(&true));
+        assert!(!at_once.detail_alone && (seen[0] || !later.detail_alone));
+
+        // Without relief it is as it was.
+        drawn.update(&scene, &at(11.0, 0.0));
+        assert!(drawn.relief.is_empty());
+        let mesh = scene.mesh_chunk(hit).unwrap();
+        assert_eq!(drawn.mesh((0, hit)), Some(mesh));
         assert_whole(&drawn, &scene);
     }
 

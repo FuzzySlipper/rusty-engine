@@ -202,6 +202,11 @@ impl RuntimeRendererSettingsBridge {
         self.readout.effective.voxel_volumes
     }
 
+    /// Whether cubes show the relief of their materials.
+    pub(crate) fn surface_relief(&self) -> bool {
+        self.readout.effective.surface_relief
+    }
+
     /// How small a scene's cubes may get on the screen, in pixels.
     pub(crate) fn smallest_cube(&self) -> f64 {
         f64::from(self.readout.effective.smallest_cube)
@@ -330,6 +335,7 @@ pub fn renderer_settings_descriptor(
         ray_traced_reflections: request.ray_traced_reflections,
         voxel_volumes: request.voxel_volumes,
         smallest_cube: request.smallest_cube,
+        surface_relief: request.surface_relief,
         garment_solving: request.garment_solving,
     }
 }
@@ -395,6 +401,7 @@ pub fn renderer_settings_request(
         ray_traced_reflections: settings.ray_traced_reflections,
         voxel_volumes: settings.voxel_volumes,
         smallest_cube: settings.smallest_cube,
+        surface_relief: settings.surface_relief,
         garment_solving: settings.garment_solving,
     }
 }

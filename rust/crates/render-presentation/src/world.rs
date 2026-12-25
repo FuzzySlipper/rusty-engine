@@ -1275,6 +1275,7 @@ mod tests {
                     id: "body/1".to_string(),
                     cell_size: 0.125,
                     texture_origin: [0; 3],
+                    half_cells: false,
                     corner_occlusion: 0.0,
                     materials: vec!["voxel-material/1".to_string()],
                     palette: vec![VolumePaletteEntry::default(); 2],

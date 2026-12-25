@@ -111,7 +111,8 @@ impl CubePages {
         }
         let indices = self.quads(gpu, faces)?;
         let shape = &cubes.shape;
-        if !shape.tile_scale.is_power_of_two() {
+        let halves = (shape.tile_scale * 2.0) as u32;
+        if !halves.is_power_of_two() {
             return None;
         }
         let [x, y, z] = shape.base.map(|cell| cell as u32);
@@ -139,7 +140,7 @@ impl CubePages {
             page: CubePage {
                 texels: held,
                 faces,
-                flags: (shape.tile_scale.trailing_zeros() << WIDER_AT)
+                flags: (halves.trailing_zeros() << WIDER_AT)
                     | flag(shape.corner_light.is_some(), SHADED)
                     | flag(shape.brighter_diagonal, BRIGHTER),
                 runs: cubes.runs.clone(),

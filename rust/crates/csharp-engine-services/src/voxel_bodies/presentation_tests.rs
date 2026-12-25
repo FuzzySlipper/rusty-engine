@@ -142,6 +142,71 @@ impl Game {
         crate::appearance::tests::shaded_material(appearance, path)
     }
 
+    /// Gives the cubes of `material` the relief of `picture`.
+    fn cut_relief(&self, material: NativeMaterialHandle, picture: &str) {
+        let request = NativeCubeReliefRequest {
+            material,
+            picture: NativeUtf8Slice {
+                bytes: picture.as_ptr(),
+                len: picture.len(),
+            },
+            border: 0,
+            wear: 0.0,
+        };
+        let graphics = &self.api.graphics;
+        let code = unsafe { (graphics.set_cube_relief)(graphics.context, &request, null_mut()) };
+        assert_eq!(code, ABI_OK);
+    }
+
+    /// Someone looks along the beam from two metres before it.
+    fn look_on(&self) {
+        let vector = |x, y, z| NativeVec3 { x, y, z };
+        let descriptor = NativeCameraDescriptor {
+            pose: NativeCameraPose {
+                position: vector(1.5, 0.25, 2.5),
+                pitch_degrees: 0.0,
+                yaw_degrees: 0.0,
+            },
+            basis_mode: NativeCameraBasisMode::Derived,
+            basis: NativeCameraBasis::default(),
+            projection: NativeCameraProjection {
+                kind: NativeCameraProjectionKind::Perspective,
+                fov_y_degrees: 60.0,
+                vertical_size: 10.0,
+                near: 0.1,
+                far: 100.0,
+            },
+            viewport: NativeCameraViewport {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            viewmodel_fov_y_degrees: 0.0,
+        };
+        let view = &self.api.camera_view;
+        let mut camera = NativeCameraHandle::default();
+        unsafe {
+            let code = (view.create_camera)(view.context, &descriptor, &mut camera, null_mut());
+            assert_eq!(code, ABI_OK);
+            let code = (view.set_active_camera)(view.context, camera, null_mut());
+            assert_eq!(code, ABI_OK);
+        }
+    }
+
+    /// Calls until the volumes are cut in halves, or whole again.
+    #[track_caller]
+    fn wait_for_halves(&mut self, halves: bool) {
+        for _ in 0..5_000 {
+            self.call(|_| ());
+            if self.volumes().iter().all(|one| one.half_cells == halves) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("never in halves: {halves}");
+    }
+
     fn drop_material(&self, material: NativeMaterialHandle) {
         let graphics = &self.api.graphics;
         let code = unsafe { (graphics.destroy_material)(graphics.context, material, null_mut()) };
@@ -1035,4 +1100,46 @@ fn a_body_drawn_anew_is_drawn_in_place_of_what_it_was() {
         game.cut(body.value, 0.0, 6..7);
     });
     assert_eq!(in_place(&late), [InPlaceOf::Scene; 3]);
+}
+
+#[test]
+fn a_body_has_the_relief_of_its_material_until_the_player_or_the_game_takes_it() {
+    let mut game = Game::new();
+    let ((body, wood, presentation), _) = game.call(|game| {
+        game.look_on();
+        let wood = game.material();
+        // Every other half cube, in rows.
+        game.cut_relief(wood, "#.\n#.");
+        let presentation = game.presentation(wood);
+        let body = game.beam();
+        game.show(presentation, body.value, true);
+        (body, wood, presentation)
+    });
+    game.wait_for_halves(true);
+    let volume = &game.volumes()[0];
+    assert_eq!(volume.cells.dims(), BEAM.map(|edge| 2 * edge));
+    assert!(solid(volume) < 48 * 8 && volume.cell_size == 0.5 * CELL as f32);
+
+    // Its pieces have it, in this call or soon.
+    let (pieces, _) = game.call(|game| game.cut(body.value, 0.0, 4..5));
+    assert_eq!((pieces.len(), game.volumes().len()), (1, 2));
+    game.wait_for_halves(true);
+
+    // As the renderer reports it after the player chose.
+    let switch = |game: &mut Game, surface_relief: bool| {
+        let mut readout = game.settings();
+        readout.effective.surface_relief = surface_relief;
+        game.services.ingest_renderer_settings(readout);
+    };
+    switch(&mut game, false);
+    game.wait_for_halves(false);
+    switch(&mut game, true);
+    game.wait_for_halves(true);
+
+    // Taken from the material, it goes when the presentation next takes that.
+    game.call(|game| {
+        game.cut_relief(wood, "");
+        game.update(presentation, wood, NativeVoxelBodyDrawing::Volume);
+    });
+    game.wait_for_halves(false);
 }

@@ -492,6 +492,13 @@ impl VoxelChunk {
         self.cells.all_empty(self.count())
     }
 
+    /// Whether some cell may be one `wanted` says yes to: without reading the
+    /// cells where few values are named, so also for one that is no longer
+    /// there.
+    pub fn may_hold(&self, mut wanted: impl FnMut(VoxelValue) -> bool) -> bool {
+        self.cells.values().iter().any(|value| wanted(*value))
+    }
+
     /// How many cells are solid.
     pub fn solid_count(&self) -> usize {
         let runs = self.cells.row(0, self.count()).runs();

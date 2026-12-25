@@ -39,6 +39,7 @@ fn settings() -> RendererSettingsDescriptor {
         splat_card_level_bias: -1.0,
         voxel_volumes: true,
         smallest_cube: 3,
+        surface_relief: true,
         garment_solving: false,
     }
 }

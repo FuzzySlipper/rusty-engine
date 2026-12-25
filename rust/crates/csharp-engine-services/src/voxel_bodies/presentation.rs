@@ -191,6 +191,10 @@ impl Presentations {
         };
         let (materials, faces) = material_bindings(materials, faces)?;
         let appearance = self.appearance()?;
+        let slots = materials
+            .iter()
+            .map(|(slot, material)| (*slot, material.value));
+        let relief = appearance.cube_reliefs(slots);
         let mut held = Vec::new();
         let mut hold = |material: NativeMaterialHandle| {
             let id = appearance.hold_for_engine_surface(material.value)?;
@@ -228,6 +232,7 @@ impl Presentations {
                 // Not a number is no shade.
                 corner_occlusion: look.corner_occlusion.clamp(0.0, 1.0).max(0.0),
                 see_through,
+                relief: (!relief.is_empty()).then(|| Arc::new(relief)),
                 ..VoxelBodyLook::default()
             },
             drawing: look.drawing,
@@ -286,6 +291,7 @@ impl Presentations {
         let (looks, early) = (&self.presentations, &mut self.early);
         let drawings = &mut self.drawings;
         drawings.draw_volumes(surroundings.volumes);
+        drawings.see_from(surroundings.scene, surroundings.backdrop);
         // The bodies on the screen in the last frame that are drawn anew.
         let mut on_screen = std::mem::take(&mut self.detached);
         self.drawn.retain(|&id, drawn| {

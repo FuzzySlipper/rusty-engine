@@ -231,8 +231,10 @@ impl EngineServiceSet {
                     sight: self.camera_view.primary_sight(render_scale)?,
                 })
             });
-        self.voxel_scene_presentation
-            .set_smallest_cube(self.renderer_settings.smallest_cube())?;
+        self.voxel_scene_presentation.set_smallest_cube(
+            self.renderer_settings.smallest_cube(),
+            self.renderer_settings.surface_relief(),
+        )?;
         self.voxel_scene_presentation
             .settle_level_of_detail(viewer)?;
         // Heightfields and vegetation fields focused on a camera measure
@@ -277,10 +279,15 @@ impl EngineServiceSet {
         // Voxel bodies draw as the call's edits and the solver left them, those
         // left to the Engine by how large the primary view sees them.
         let primary = self.camera_view.primary_camera();
+        let sight = self.camera_view.primary_sight(render_scale);
+        let relief = (sight.filter(|_| self.renderer_settings.surface_relief()))
+            .map(|sight| sight.relief(1.0, self.renderer_settings.smallest_cube()));
         let seen = |(camera, [x, y, z]): (u64, [f64; 3])| {
             Some(render_projection::VoxelBodyEye {
                 position: core_space::WorldPos::new(x, y, z),
                 half_height: self.camera_view.half_height(camera)?,
+                relief: relief.unwrap_or(0.0),
+                orthographic: sight.is_some_and(|sight| sight.orthographic),
             })
         };
         self.voxel_bodies

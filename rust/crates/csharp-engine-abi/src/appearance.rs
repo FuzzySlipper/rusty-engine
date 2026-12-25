@@ -1034,6 +1034,35 @@ pub struct NativeMaterialUpdateRequest {
     pub replacement: NativeMaterialRequest,
 }
 
+/// Depth for the cubes of a material: near the viewer the sides that show are
+/// cut, one half cube deep, as `picture` says. A wall of 6.25 cm cubes has
+/// rivets, planks and seams of 3 cm then. Only what is drawn is cut: what
+/// stands, collides, breaks, is picked and is saved is the whole cubes.
+///
+/// `picture` is rows of text, the top one first, a character for a half cube:
+/// `.` is cut and anything else (`#`, say) stays. It is laid on each flat
+/// patch of cubes with the picture as a frame on a window: `border` of its
+/// half cubes at each side, at most 8, keep to the patch's edges, and what is
+/// between them is repeated. On walls it stands upright. So it follows what is
+/// built, and a hole that is shot has the frame around it too. Materials with
+/// equal requests share patches. `wear` is the share of the outer edges, 0 to
+/// 1, that is chipped.
+///
+/// Voxel scenes whose materials are all cubes, and voxel bodies, show it from
+/// when a presentation of them next takes its materials; meshes the Engine
+/// makes of cubes (`NativeCubeMeshRequest`) do not. It is drawn as far away as
+/// a half cube is two pixels wide or as wide as
+/// `NativeRendererSettingsRequest::smallest_cube`, and the player can switch it
+/// off (`surface_relief`). An empty picture takes it away.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCubeReliefRequest {
+    pub material: NativeMaterialHandle,
+    pub picture: NativeUtf8Slice,
+    pub border: u32,
+    pub wear: f32,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativePrimitiveAppearanceRequest {

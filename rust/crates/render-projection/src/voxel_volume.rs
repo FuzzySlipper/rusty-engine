@@ -9,9 +9,10 @@ use core_voxel::VoxelValue;
 use engine_spatial::{VoxelBody, VoxelBodyEdit, VoxelBodyId};
 use render_model::{
     RenderDiff, RenderHandle, VolumeBox, VolumeCells, VolumeEdit, VolumePaletteEntry, VolumePatch,
-    VoxelVolume, VoxelVolumeInstanceDescriptor, VOLUME_TILE_CELLS,
+    VoxelVolume, VoxelVolumeInstanceDescriptor, MAX_VOLUME_CELLS, VOLUME_TILE_CELLS,
 };
-use svc_mesh::state_direction;
+use svc_mesh::{relief_cells, state_direction, Reliefs, SurfaceMeshOptions, RELIEF_REACH};
+use svc_volume::VoxelChunk;
 
 use crate::{
     voxel_body_drawing::{transform, Place},
@@ -27,6 +28,8 @@ use crate::{
 struct Looks {
     /// The volume's entry for each entry of the body's own palette.
     of: Vec<u16>,
+    /// The same by value, for cells in halves.
+    of_value: HashMap<VoxelValue, u16>,
     entries: Vec<VolumePaletteEntry>,
     entry_of: HashMap<VolumePaletteEntry, u16>,
     /// The volume's materials.
@@ -36,13 +39,35 @@ struct Looks {
 impl Looks {
     /// Follow the body's palette. It only grows, so what was known stays.
     fn follow(&mut self, body: &VoxelBody, shown: &VoxelBodyLook) {
-        if self.entries.is_empty() {
-            self.entries.push(VolumePaletteEntry::default());
-        }
+        self.begin();
         for &value in &body.palette().values()[self.of.len()..] {
             let entry = self.look(value, shown);
             self.of.push(entry);
         }
+    }
+
+    fn begin(&mut self) {
+        if self.entries.is_empty() {
+            self.entries.push(VolumePaletteEntry::default());
+        }
+    }
+
+    /// The entries of a region's cells in halves.
+    fn halves(&mut self, values: &[VoxelValue], shown: &VoxelBodyLook) -> Vec<u16> {
+        self.begin();
+        let mut entries = Vec::with_capacity(values.len());
+        for run in values.chunk_by(|one, other| one == other) {
+            let entry = match self.of_value.get(&run[0]) {
+                Some(entry) => *entry,
+                None => {
+                    let entry = self.look(run[0], shown);
+                    self.of_value.insert(run[0], entry);
+                    entry
+                }
+            };
+            entries.resize(entries.len() + run.len(), entry);
+        }
+        entries
     }
 
     fn look(&mut self, value: VoxelValue, shown: &VoxelBodyLook) -> u16 {
@@ -88,6 +113,85 @@ struct Drawn {
     volume: String,
     look: Arc<VoxelBodyLook>,
     looks: Looks,
+    /// It has its relief: its cells are halves of the body's.
+    carved: bool,
+}
+
+/// A body's cells in halves with their relief, as its volume holds them.
+#[derive(Debug, Clone)]
+pub(crate) struct Carved {
+    looks: Looks,
+    cells: VolumeCells,
+}
+
+/// The most cells of a body that is carved, a volume of eight times as many.
+const MOST_CARVED: u64 = 1 << 21;
+
+/// The most cells that an edit carves within the update.
+const CARVED_AT_ONCE: u32 = 24 * 24 * 24;
+
+/// Whether a volume has room for the body's cells in halves.
+pub(crate) fn may_be_carved(body: &VoxelBody) -> bool {
+    let dims = body.dims();
+    let edges = dims.to_array();
+    edges.iter().all(|edge| 2 * edge <= MAX_VOLUME_CELLS) && dims.volume() <= MOST_CARVED
+}
+
+fn relief_options(look: &VoxelBodyLook) -> SurfaceMeshOptions {
+    SurfaceMeshOptions {
+        non_occluding: look.see_through.clone(),
+        ..SurfaceMeshOptions::default()
+    }
+}
+
+/// Carve a body's cells, on a thread.
+pub(crate) fn carve(
+    cells: &VoxelChunk,
+    address: [i64; 3],
+    look: &VoxelBodyLook,
+    reliefs: &Reliefs,
+) -> Carved {
+    let dims = cells.dims();
+    let whole = LocalVoxelRegion::new(
+        LocalVoxelCoord::new(0, 0, 0),
+        LocalVoxelCoord::new(dims.x(), dims.y(), dims.z()),
+    );
+    let values = relief_cells(cells, whole, address, reliefs, &relief_options(look));
+    let mut looks = Looks::default();
+    let mut entries = looks.halves(&values, look).into_iter();
+    let cells = VolumeCells::from_fn(dims.to_array().map(|edge| 2 * edge), |_| {
+        entries.next().unwrap_or(0)
+    });
+    Carved { looks, cells }
+}
+
+/// A shown body as its volume is defined.
+fn define(drawn: &Drawn, body: &VoxelBody, cells: VolumeCells) -> RenderDiff {
+    let occupied = body.occupied().map(volume_box);
+    let (cell_size, occupied) = match drawn.carved {
+        true => (0.5 * body.cell_size(), occupied.map(doubled)),
+        false => (body.cell_size(), occupied),
+    };
+    RenderDiff::DefineVoxelVolume {
+        volume: VoxelVolume {
+            id: drawn.volume.clone(),
+            cell_size: cell_size as f32,
+            texture_origin: body.texture_origin().to_array().map(|at| at as i32),
+            half_cells: drawn.carved,
+            corner_occlusion: drawn.look.corner_occlusion,
+            materials: drawn.looks.materials.clone(),
+            palette: drawn.looks.entries.clone(),
+            occupied,
+            cells,
+        },
+    }
+}
+
+fn doubled(cells: VolumeBox) -> VolumeBox {
+    VolumeBox {
+        min: cells.min.map(|at| 2 * at),
+        max: cells.max.map(|at| 2 * at),
+    }
 }
 
 /// Retained voxel bodies drawn as volumes.
@@ -115,35 +219,35 @@ impl Volumes {
         self.registry.handle_of(&id)
     }
 
-    /// Show `body` as it now is.
+    /// Show `body` as it now is, `carved` or without relief.
     pub fn show(
         &mut self,
         id: VoxelBodyId,
         body: &VoxelBody,
         look: Arc<VoxelBodyLook>,
         place: Place,
+        carved: Option<Carved>,
         ops: &mut Vec<RenderDiff>,
     ) {
-        let mut looks = Looks::default();
-        looks.follow(body, &look);
         let volume = format!("{}/{}", self.name, id.0);
-        ops.push(RenderDiff::DefineVoxelVolume {
-            volume: VoxelVolume {
-                id: volume.clone(),
-                cell_size: body.cell_size() as f32,
-                texture_origin: body.texture_origin().to_array().map(|at| at as i32),
-                corner_occlusion: look.corner_occlusion,
-                materials: looks.materials.clone(),
-                palette: looks.entries.clone(),
-                occupied: body.occupied().map(volume_box),
-                cells: VolumeCells::from_fn(body.dims().to_array(), |cell| looks.entry(body, cell)),
+        self.drawn.insert(
+            id,
+            Drawn {
+                volume: volume.clone(),
+                look: look.clone(),
+                looks: Looks::default(),
+                carved: false,
             },
+        );
+        ops.extend(match carved {
+            Some(carved) => self.carve(id, body, carved),
+            None => self.smooth(id, body),
         });
         ops.push(RenderDiff::CreateVoxelVolumeInstance {
             handle: self.registry.allocate(id),
             parent: None,
             instance: VoxelVolumeInstanceDescriptor {
-                volume: volume.clone(),
+                volume,
                 transform: transform(body.pose()),
                 visible: place.visible,
                 layer: look.layer,
@@ -152,18 +256,84 @@ impl Volumes {
                 in_place_of: place.in_place_of,
             },
         });
-        self.drawn.insert(
-            id,
-            Drawn {
-                volume,
-                look,
-                looks,
-            },
+    }
+
+    /// Give a shown body its relief.
+    pub fn carve(
+        &mut self,
+        id: VoxelBodyId,
+        body: &VoxelBody,
+        carved: Carved,
+    ) -> Option<RenderDiff> {
+        let drawn = self.drawn.get_mut(&id)?;
+        (drawn.looks, drawn.carved) = (carved.looks, true);
+        Some(define(drawn, body, carved.cells))
+    }
+
+    /// Show a shown body without relief, as it now is.
+    pub fn smooth(&mut self, id: VoxelBodyId, body: &VoxelBody) -> Option<RenderDiff> {
+        let drawn = self.drawn.get_mut(&id)?;
+        (drawn.looks, drawn.carved) = (Looks::default(), false);
+        drawn.looks.follow(body, &drawn.look);
+        let cells =
+            VolumeCells::from_fn(body.dims().to_array(), |cell| drawn.looks.entry(body, cell));
+        Some(define(drawn, body, cells))
+    }
+
+    /// Whether a shown body has its relief.
+    pub fn is_carved(&self, id: VoxelBodyId) -> bool {
+        self.drawn.get(&id).is_some_and(|drawn| drawn.carved)
+    }
+
+    /// As [`Self::edit`], for a body with its relief. One changed too widely
+    /// for the update loses it.
+    fn edit_carved(&mut self, edit: &VoxelBodyEdit, body: &VoxelBody) -> Option<RenderDiff> {
+        let drawn = self.drawn.get_mut(&edit.body)?;
+        let reliefs = drawn.look.relief.as_deref()?;
+        let dims = body.dims().to_array();
+        // One box around all of it: what each hit reaches overlaps.
+        let changed = edit.changed_regions(u32::MAX).first().map(|changed| {
+            let changed = volume_box(*changed);
+            let reach = RELIEF_REACH as u32;
+            let grown = VolumeBox {
+                min: changed.min.map(|at| at.saturating_sub(reach)),
+                max: std::array::from_fn(|axis| (changed.max[axis] + reach).min(dims[axis])),
+            };
+            // Of whole bricks in halves.
+            grown.bricks(dims)
+        })?;
+        if changed.cells() as u32 > CARVED_AT_ONCE {
+            return self.smooth(edit.body, body);
+        }
+        let [min, max] = [changed.min, changed.max].map(|[x, y, z]| LocalVoxelCoord::new(x, y, z));
+        let values = relief_cells(
+            body.cells(),
+            LocalVoxelRegion::new(min, max),
+            body.texture_origin().to_array(),
+            reliefs,
+            &relief_options(&drawn.look),
         );
+        let (entries, materials) = (drawn.looks.entries.len(), drawn.looks.materials.len());
+        let cells = drawn.looks.halves(&values, &drawn.look);
+        Some(RenderDiff::UpdateVoxelVolume {
+            volume: drawn.volume.clone(),
+            edit: VolumeEdit {
+                occupied: body.occupied().map(volume_box).map(doubled),
+                patches: vec![VolumePatch {
+                    region: doubled(changed),
+                    cells,
+                }],
+                palette: drawn.looks.entries[entries..].to_vec(),
+                materials: drawn.looks.materials[materials..].to_vec(),
+            },
+        })
     }
 
     /// Bring a shown body to `body`, where `edit` left it, or later.
     pub fn edit(&mut self, edit: &VoxelBodyEdit, body: &VoxelBody) -> Option<RenderDiff> {
+        if self.is_carved(edit.body) {
+            return self.edit_carved(edit, body);
+        }
         let drawn = self.drawn.get_mut(&edit.body)?;
         let (entries, materials) = (drawn.looks.entries.len(), drawn.looks.materials.len());
         drawn.looks.follow(body, &drawn.look);

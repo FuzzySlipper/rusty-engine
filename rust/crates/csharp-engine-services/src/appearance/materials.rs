@@ -7,6 +7,20 @@ impl RuntimeAppearanceState {
     }
 }
 
+/// The relief a product states: `None` for an empty picture. Rows shorter
+/// than the widest stay whole past their ends.
+fn cube_relief(picture: &str, border: u32, wear: f32) -> Option<svc_mesh::CubeRelief> {
+    let rows: Vec<&str> = (picture.lines().map(str::trim))
+        .filter(|row| !row.is_empty())
+        .collect();
+    let width = rows.iter().map(|row| row.chars().count()).max()?;
+    let cut = rows.iter().flat_map(|row| {
+        let stays = std::iter::repeat('#');
+        (row.chars().chain(stays).take(width)).map(|half| half == '.')
+    });
+    svc_mesh::CubeRelief::new(width, cut.collect(), border as usize, wear)
+}
+
 impl RuntimeAppearanceBridge {
     /// A material of the catalog as this call has it.
     pub(crate) fn catalog_material(&self, id: &str) -> Option<&RenderMaterialDescriptor> {
@@ -370,6 +384,44 @@ impl RuntimeAppearanceBridge {
         }))
     }
 
+    pub(super) fn set_cube_relief(
+        &mut self,
+        material: NativeMaterialHandle,
+        relief: Option<svc_mesh::CubeRelief>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let state = &mut self.call.state;
+        if !state.materials.contains_key(&material.value) {
+            return Err(CsharpEngineServicesError::new(
+                "CSHARP_MATERIAL_HANDLE",
+                "material handle is not live",
+            ));
+        }
+        match relief {
+            Some(relief) => {
+                // Materials with equal ones share it.
+                let known = (state.cube_reliefs.values()).find(|known| ***known == relief);
+                let relief = known.cloned().unwrap_or_else(|| Arc::new(relief));
+                state.cube_reliefs.insert(material.value, relief);
+            }
+            None => {
+                state.cube_reliefs.remove(&material.value);
+            }
+        }
+        Ok(())
+    }
+
+    /// The relief of the cubes of each slot whose material has one.
+    pub(crate) fn cube_reliefs(
+        &self,
+        slots: impl IntoIterator<Item = (u16, u64)>,
+    ) -> svc_mesh::Reliefs {
+        let known = &self.call.state.cube_reliefs;
+        svc_mesh::Reliefs::of(
+            (slots.into_iter())
+                .filter_map(|(slot, material)| Some((slot, known.get(&material)?.clone()))),
+        )
+    }
+
     pub(super) fn update_material(
         &mut self,
         request: NativeMaterialUpdateRequest,
@@ -399,8 +451,13 @@ impl RuntimeAppearanceBridge {
         // A call keeps what it did, so the replacement is refused before the
         // prior material is released.
         let built = self.build_material(request.replacement)?;
+        let relief = (self.call.state.cube_reliefs)
+            .get(&request.material.value)
+            .cloned();
         self.destroy_material(request.material)?;
-        Ok(self.install_material(built))
+        let material = self.install_material(built);
+        (self.call.state.cube_reliefs).extend(relief.map(|relief| (material.value, relief)));
+        Ok(material)
     }
 
     pub(super) fn destroy_material(
@@ -414,6 +471,7 @@ impl RuntimeAppearanceBridge {
             // tombstone. Its later IDisposable release is normal teardown.
             return Ok(());
         };
+        call.state.cube_reliefs.remove(&material.value);
         // What still names it draws the lit fallback (af8d922fc): slots and
         // surfaces name the catalog id, and a surface lets go of it without a
         // lookup (`release_for_engine_surface`). Material handles are never
@@ -478,6 +536,28 @@ pub(crate) unsafe extern "C" fn create_terrain_layer_material(
             {
                 bridge.create_terrain_layer_material(request)
             }
+        },
+    )
+}
+
+pub(crate) unsafe extern "C" fn set_cube_relief(
+    context: *mut c_void,
+    request: *const NativeCubeReliefRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = *request;
+            let picture = borrowed_utf8(
+                request.picture.bytes,
+                request.picture.len,
+                "cube relief picture",
+            )?;
+            let relief = cube_relief(picture, request.border, request.wear);
+            bridge.set_cube_relief(request.material, relief)
         },
     )
 }

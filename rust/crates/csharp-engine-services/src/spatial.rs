@@ -357,6 +357,22 @@ impl RuntimeSpatialBridge {
         })
     }
 
+    /// The relief a presentation of the session draws its cubes with
+    /// (`VoxelCollisionScene::set_reliefs`).
+    pub(crate) fn set_reliefs(
+        &mut self,
+        handle: NativeSpatialSessionHandle,
+        reliefs: Arc<svc_mesh::Reliefs>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let now = self.session_mut(handle)?.scene.reliefs();
+        if now.map_or(reliefs.is_empty(), |now| **now == *reliefs) {
+            return Ok(());
+        }
+        self.edit_scene(handle, |session| {
+            Arc::make_mut(&mut session.scene).set_reliefs(reliefs)
+        })
+    }
+
     pub(crate) fn bind_dynamics(&mut self, dynamics: &crate::dynamics::RuntimeDynamicsBridge) {
         // As `bind_appearance`.
         self.sibling_dynamics = Some(dynamics);

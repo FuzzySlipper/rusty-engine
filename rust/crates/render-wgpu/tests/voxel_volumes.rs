@@ -5,6 +5,8 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
 use core_voxel::{VoxelState, VoxelValue};
@@ -16,11 +18,12 @@ use glam::{Quat, Vec3};
 use render_host_contracts::RendererCompositionCamera;
 use render_model::*;
 use render_projection::{
-    VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook, VoxelProjectionInstance,
-    VoxelRenderProjector,
+    voxel_material_id, VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye,
+    VoxelBodyLook, VoxelBodyMeshReadout, VoxelProjectionInstance, VoxelRenderProjector,
 };
 use render_wgpu::{Gpu, OffscreenTarget, RendererOptions};
 use support::*;
+use svc_mesh::{CubeRelief, Reliefs};
 
 const CELL: f64 = 0.125;
 const MARKED: u16 = 1;
@@ -372,6 +375,137 @@ fn a_volume_draws_what_its_cube_mesh_does() {
         keep(&format!("cubes-{index}"), mesh);
         let differing = differing_fraction(mesh, &volume);
         assert!(differing < EDGES, "view {index} differs in {differing}");
+    }
+}
+
+/// [`look`] with relief on two of the materials: a panel with a cross in it,
+/// and studs.
+fn carved_look() -> VoxelBodyLook {
+    let picture = |cut: fn(usize, usize) -> bool, wear| {
+        let cells = (0..64).map(|at| cut(at % 8, at / 8)).collect();
+        Arc::new(CubeRelief::new(8, cells, 2, wear).expect("a picture"))
+    };
+    let cross = picture(|x, y| (3..5).contains(&x) || (3..5).contains(&y), 0.3);
+    let studs = picture(|x, y| x % 3 == 1 || y % 3 == 1, 0.0);
+    VoxelBodyLook {
+        relief: Some(Arc::new(Reliefs::of([(MARKED, cross), (PLAIN, studs)]))),
+        materials: [MARKED, PLAIN, GLOWING]
+            .map(|slot| (slot, voxel_material_id(slot)))
+            .into(),
+        ..look()
+    }
+}
+
+/// `body` with [`carved_look`] beside the viewer, drawn `way`, on `harness`.
+fn carved(mut harness: Harness, body: VoxelBody, way: VoxelBodyDrawing) -> Shown {
+    let mut bodies = VoxelBodies::default();
+    let mut projector = VoxelBodyDrawings::new("body", 16, SurfaceMeshOptions::default());
+    let id = bodies.insert(body);
+    let eye = VoxelBodyEye {
+        position: WorldPos::ORIGIN,
+        half_height: 0.7,
+        relief: 1000.0,
+        orthographic: false,
+    };
+    projector.see_from(Some(eye), None);
+    let shown = bodies.get(id).expect("inserted");
+    let mut ops = projector.show(id, shown, carved_look(), way, None, |_| true);
+    let snapshot = harness.world.snapshot();
+    let defined = snapshot.frame.ops.into_iter().filter_map(|op| match op {
+        RenderDiff::DefineMaterial { material } => Some((material.id.clone(), material)),
+        _ => None,
+    });
+    let materials: BTreeMap<_, _> = defined.collect();
+    let material = |id: &str| materials.get(id);
+    for _ in 0..5_000 {
+        let conditions = VoxelBodyConditions {
+            scene: Some(eye),
+            backdrop: None,
+            by_volumes: &|_| true,
+            asleep: &|_| true,
+            more: &mut |_| true,
+        };
+        let mut meshed = VoxelBodyMeshReadout::default();
+        projector
+            .choose(&bodies, material, conditions, &mut ops, &mut meshed)
+            .expect("relief");
+        if projector.has_relief(id) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(projector.has_relief(id));
+    ops.extend(projector.draw(&bodies, material).expect("meshes").0);
+    harness.apply(ops);
+    Shown {
+        harness,
+        bodies,
+        projector,
+        id,
+    }
+}
+
+/// Cells cut in halves by relief look the same walked as meshed, with their
+/// pictures where they are on whole cells, and so they do after a shot.
+#[test]
+fn relief_looks_the_same_on_a_volume_as_on_its_meshes() {
+    // Walls thick enough for it, which one cube would not be.
+    let hall = Cells::new([18, 17, 35], |[x, y, z]| {
+        let turned = ((x / 3 + y / 5 + z / 7) % 4) as u16;
+        let shell = !(3..=14).contains(&x) || y < 2;
+        let wall = (19..22).contains(&z) && !((6..12).contains(&x) && y < 11);
+        match (shell, wall) {
+            (true, _) => Some((MARKED, turned)),
+            (_, true) if y == 12 => Some((GLOWING, 0)),
+            (_, true) => Some((PLAIN, 0)),
+            _ => None,
+        }
+    });
+    let body = hall.body().with_pose(tilted());
+    let stage = |maps: bool| {
+        let mut harness = staged(false);
+        if maps {
+            mapped(&mut harness);
+        }
+        harness
+    };
+    for maps in [false, true] {
+        let mut plain = Shown::on(stage(maps), body.clone());
+        let mut meshes = carved(stage(maps), body.clone(), VoxelBodyDrawing::Meshes);
+        let mut volume = carved(stage(maps), body.clone(), VoxelBodyDrawing::Volume);
+        let hole = |shown: &Shown| {
+            let solid = shown.body().solid();
+            let cells = solid.iter().filter(|cell| {
+                let [x, y, z] = cell.to_array();
+                x > 14 && (4..12).contains(&y) && (6..15).contains(&z)
+            });
+            VoxelBodyPlan {
+                destroyed: cells.collect(),
+                ..VoxelBodyPlan::default()
+            }
+        };
+        for shot in [false, true] {
+            if shot {
+                let plan = hole(&volume);
+                volume.commit(plan);
+                assert!(volume.projector.has_relief(volume.id));
+                meshes = carved(stage(maps), volume.body().clone(), VoxelBodyDrawing::Meshes);
+            }
+            for (index, view) in views().iter().enumerate() {
+                let [plain, mesh, volume] = [&mut plain, &mut meshes, &mut volume]
+                    .map(|shown| shown.harness.render(view).1);
+                let name = format!("{maps}-{shot}-{index}");
+                keep(&format!("carved-plain-{name}"), &plain);
+                keep(&format!("carved-meshes-{name}"), &mesh);
+                keep(&format!("carved-volume-{name}"), &volume);
+                let differing = differing_fraction(&mesh, &volume);
+                let shows = differing_fraction(&plain, &volume);
+                println!("{name}: {differing}, relief shows in {shows}");
+                // Relief has several times the edges of a plain wall.
+                assert!(differing < 2.0 * EDGES, "{name} differs in {differing}");
+                assert!(shows > 0.03, "{name} shows relief in {shows}");
+            }
+        }
     }
 }
 

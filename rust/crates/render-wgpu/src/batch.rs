@@ -1198,6 +1198,7 @@ mod tests {
                 id: "volume/block".to_owned(),
                 cell_size: 0.1,
                 texture_origin: [0; 3],
+                half_cells: false,
                 corner_occlusion: 0.0,
                 materials: vec!["material/none".to_owned()],
                 palette: vec![VolumePaletteEntry::default(); 2],

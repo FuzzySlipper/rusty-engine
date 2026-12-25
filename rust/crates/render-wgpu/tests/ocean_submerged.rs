@@ -104,6 +104,7 @@ fn cells(harness: &mut Harness, at: [f32; 3]) {
                 id: VOLUME.to_owned(),
                 cell_size: 0.1,
                 texture_origin: [0; 3],
+                half_cells: false,
                 occupied: Some(VolumeBox {
                     min: [0; 3],
                     max: DIMS,

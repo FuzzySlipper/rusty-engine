@@ -1324,7 +1324,9 @@ impl Volumes {
                 tiles | (stored.across[0] - 1) << 20 | (stored.across[1] - 1) << 26,
                 // In steps of 1/255, over the most rows there are.
                 palette | ((volume.corner_occlusion.clamp(0.0, 1.0) * 255.0).round() as u32) << 24,
-                packed_cell(occupied.min) | u32::from(stored.sees.through) << 30,
+                packed_cell(occupied.min)
+                    | u32::from(stored.sees.through) << 30
+                    | u32::from(volume.half_cells) << 31,
                 packed_cell(occupied.max.map(|at| at - 1)),
             ],
             texture_space: [x, y, z, 1.0 / volume.cell_size],
@@ -1724,6 +1726,7 @@ mod tests {
             id: id.to_owned(),
             cell_size: 0.25,
             texture_origin: [0; 3],
+            half_cells: false,
             corner_occlusion: 0.0,
             materials: vec!["voxel-material/1".to_owned()],
             palette: vec![VolumePaletteEntry::default(); 2],

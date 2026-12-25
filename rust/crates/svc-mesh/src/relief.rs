@@ -1,0 +1,968 @@
+//! Cubes drawn with relief: in cubes half as wide, some of which are cut away
+//! on the sides that show. What stands, collides, is picked and is saved stays
+//! the whole cubes; the half ones are made for a drawing and go with it.
+//!
+//! What is cut is a picture of its material's, laid on each flat patch as a
+//! frame is on a window: its corners on the patch's corners, its edges along
+//! the patch's edges and its middle over and over between them. So it follows
+//! whatever is built, and what is shot open has its frame anew. Where the
+//! patch turns about a cube's corner that is left whole, so a line of cubes
+//! laid diagonally stays one.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use core_space::{ChunkCoord, Direction6, LocalVoxelRegion};
+use core_voxel::VoxelValue;
+use svc_cube_faces::{in_plane_axes, CubeShape};
+use svc_spatial::VoxelWorld;
+use svc_volume::{CellRow, VoxelChunk};
+
+use crate::{
+    binary, greedy_merge_faces, occlusion, CubeFaces, Face, MeshError, SurfaceMeshOptions,
+    OPEN_CORNERS,
+};
+
+/// How many cubes past the drawn ones their relief reads: half the widest
+/// border and what is before the last of those, and one for a cube beside the
+/// drawn ones.
+pub const RELIEF_REACH: usize = MAX_BORDER / 2 + 2;
+
+/// The widest border of a picture, in half cubes.
+pub const MAX_BORDER: usize = 8;
+
+/// A chip runs for so many half cubes, and some of those stay.
+const CHIP_LENGTH: i64 = 3;
+const CHIPPED_IN_A_CHIP: f32 = 0.8;
+
+/// What is cut from the sides of a material's cubes, one half cube deep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CubeRelief {
+    width: usize,
+    /// Whether a half cube is cut, by rows from the top one, each from the
+    /// left.
+    cut: Vec<bool>,
+    border: usize,
+    wear: f32,
+}
+
+impl CubeRelief {
+    /// A picture `width` half cubes wide. `border` of it on each side is for
+    /// a patch's edges, at most [`MAX_BORDER`] and less than half the picture;
+    /// `wear` is the share of the outer edges that is chipped. `None` for one
+    /// without a whole row.
+    pub fn new(width: usize, cut: Vec<bool>, border: usize, wear: f32) -> Option<Self> {
+        let height = cut.len().checked_div(width)?;
+        (height > 0 && cut.len() == width * height).then(|| Self {
+            width,
+            border: border.min(MAX_BORDER).min((width.min(height) - 1) / 2),
+            wear: wear.clamp(0.0, 1.0),
+            cut,
+        })
+    }
+
+    fn height(&self) -> usize {
+        self.cut.len() / self.width
+    }
+}
+
+/// The relief of each material that has any. Materials with equal pictures
+/// share one, and cubes of theirs side by side are one patch.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reliefs {
+    pictures: Vec<Arc<CubeRelief>>,
+    /// By material slot, which picture.
+    slots: BTreeMap<u16, u8>,
+}
+
+impl Reliefs {
+    /// The relief of each material slot. A 256th picture is left out.
+    pub fn of(slots: impl IntoIterator<Item = (u16, Arc<CubeRelief>)>) -> Self {
+        let mut reliefs = Self::default();
+        for (slot, relief) in slots {
+            let known = reliefs.pictures.iter().position(|known| *known == relief);
+            let at = known.unwrap_or(reliefs.pictures.len());
+            // Pictures are named from 1 in a byte.
+            let Some(at) = u8::try_from(at).ok().filter(|at| *at < u8::MAX) else {
+                continue;
+            };
+            if known.is_none() {
+                reliefs.pictures.push(relief);
+            }
+            reliefs.slots.insert(slot, at);
+        }
+        reliefs
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// Whether any of `cells` may have relief: quick, and true for a grid that
+    /// had such a cell and lost it.
+    pub fn may_show_on(&self, cells: &VoxelChunk) -> bool {
+        cells.may_hold(|value| {
+            let slot = value.material();
+            slot.is_some_and(|slot| self.slots.contains_key(&slot.raw()))
+        })
+    }
+}
+
+/// A chunk with its relief.
+#[derive(Debug)]
+pub struct ReliefMesh {
+    pub mesh: Option<CubeFaces>,
+    /// By [`Direction6::ALL`], the faces of what is beside it that show where
+    /// a half cube is cut: they are missing where that is drawn without
+    /// relief.
+    pub seams: [Option<CubeFaces>; 6],
+}
+
+fn chance(of: [i64; 3], seed: u32) -> f32 {
+    let mut h = (of[0] as u32).wrapping_mul(0x9e37_79b1)
+        ^ (of[1] as u32).wrapping_mul(0x85eb_ca77)
+        ^ (of[2] as u32).wrapping_mul(0xc2b2_ae3d)
+        ^ seed.wrapping_mul(0x27d4_eb2f);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
+    (h ^ (h >> 15)) as f32 / u32::MAX as f32
+}
+
+/// A box of cubes and those within [`RELIEF_REACH`] about it.
+struct Around<'a> {
+    reliefs: &'a Reliefs,
+    see_through: &'a std::collections::BTreeSet<u16>,
+    size: [usize; 3],
+    /// `size` with those about it.
+    edges: [usize; 3],
+    /// The address of the box's first cube, by which pictures are placed.
+    first: [i64; 3],
+    cells: Vec<VoxelValue>,
+    /// One more than the picture of each; 0 for none.
+    picture: Vec<u8>,
+    /// Whether what is beside it shows a side there.
+    open: Vec<bool>,
+}
+
+impl<'a> Around<'a> {
+    fn new(
+        reliefs: &'a Reliefs,
+        options: &'a SurfaceMeshOptions,
+        size: [usize; 3],
+        first: [i64; 3],
+    ) -> Self {
+        let edges = size.map(|edge| edge + 2 * RELIEF_REACH);
+        let count = edges.iter().product();
+        Self {
+            reliefs,
+            see_through: &options.non_occluding,
+            size,
+            edges,
+            first,
+            cells: vec![VoxelValue::EMPTY; count],
+            picture: vec![0; count],
+            open: vec![true; count],
+        }
+    }
+
+    /// Put in the cells `from` of a grid whose first cell is `at` from the
+    /// box's, as far as there is room.
+    fn put(&mut self, grid: &VoxelChunk, at: [i64; 3]) {
+        let reach = RELIEF_REACH as i64;
+        let dims = grid.dims().to_array();
+        let from: [Range<i64>; 3] = std::array::from_fn(|axis| {
+            let low = (-reach - at[axis]).max(0);
+            let high = (self.size[axis] as i64 + reach - at[axis]).min(i64::from(dims[axis]));
+            low..high.max(low)
+        });
+        if from.iter().any(Range::is_empty) {
+            return;
+        }
+        let [xs, ys, zs] = from;
+        for z in zs {
+            for y in ys.clone() {
+                let mut to = self.index([at[0] + xs.start, at[1] + y, at[2] + z]);
+                let row = grid.row(y as u32, z as u32);
+                for (value, count) in row.columns(xs.start as usize..xs.end as usize).runs() {
+                    if let Some(slot) = value.material() {
+                        let slot = slot.raw();
+                        let picture = self.reliefs.slots.get(&slot).map_or(0, |at| at + 1);
+                        self.cells[to..to + count].fill(value);
+                        self.picture[to..to + count].fill(picture);
+                        self.open[to..to + count].fill(self.see_through.contains(&slot));
+                    }
+                    to += count;
+                }
+            }
+        }
+    }
+
+    fn index(&self, at: [i64; 3]) -> usize {
+        let [x, y, z] = at.map(|edge| (edge + RELIEF_REACH as i64) as usize);
+        x + self.edges[0] * (y + self.edges[1] * z)
+    }
+
+    fn step(&self, axis: usize) -> isize {
+        [1, self.edges[0], self.edges[0] * self.edges[1]][axis] as isize
+    }
+
+    fn step_to(&self, side: Direction6) -> isize {
+        let step = self.step(side.axis().index());
+        if side.is_positive() {
+            step
+        } else {
+            -step
+        }
+    }
+
+    /// How many cubes the patch goes on from `at` by `step`, as far as its
+    /// picture's border reads.
+    fn goes_on(&self, at: usize, step: isize, out: isize) -> usize {
+        let picture = self.picture[at];
+        (1..=self.picture(at).border.div_ceil(2))
+            .take_while(|by| {
+                let there = at.wrapping_add_signed(step * *by as isize);
+                self.picture[there] == picture && self.open[there.wrapping_add_signed(out)]
+            })
+            .count()
+    }
+
+    /// Whether the patch turns about a corner of the cube, as it does on both
+    /// sides of a diagonal line of cubes: its edge passes by there though the
+    /// patch goes on both ways.
+    fn turns(&self, at: usize, side: Direction6) -> bool {
+        let (u, v) = in_plane_axes(side);
+        let out = self.step_to(side);
+        let is_patch = |step: isize| {
+            let there = at.wrapping_add_signed(step);
+            self.picture[there] == self.picture[at] && self.open[there.wrapping_add_signed(out)]
+        };
+        let us = [-self.step(u), self.step(u)].map(|step| (step, is_patch(step)));
+        let vs = [-self.step(v), self.step(v)].map(|step| (step, is_patch(step)));
+        let mut corners = us.iter().flat_map(|u| vs.iter().map(move |v| (u, v)));
+        corners.any(|((u, u_is), (v, v_is))| *u_is && *v_is && !is_patch(u + v))
+    }
+
+    fn picture(&self, at: usize) -> &CubeRelief {
+        &self.reliefs.pictures[usize::from(self.picture[at]) - 1]
+    }
+
+    /// Which half cubes of a side of a cube its picture cuts, by `u + 2 * v`
+    /// along the side's plane.
+    fn cut(&self, cube: [i64; 3], at: usize, side: Direction6) -> [bool; 4] {
+        let relief = self.picture(at);
+        let (u_axis, v_axis) = in_plane_axes(side);
+        let out = self.step_to(side);
+        // The picture stands upright on the sides.
+        let (across, up) = if u_axis == 1 {
+            (v_axis, u_axis)
+        } else {
+            (u_axis, v_axis)
+        };
+        let along = |axis: usize, length: usize| {
+            let border = relief.border;
+            let lows = 2 * self.goes_on(at, -self.step(axis), out);
+            let highs = 2 * self.goes_on(at, self.step(axis), out);
+            [0, 1].map(|half| {
+                let (low, high) = (lows + half, highs + 1 - half);
+                if low < border && low <= high {
+                    low
+                } else if high < border {
+                    length - 1 - high
+                } else {
+                    let place = 2 * (self.first[axis] + cube[axis]) + half as i64;
+                    border + place.rem_euclid((length - 2 * border) as i64) as usize
+                }
+            })
+        };
+        let columns = along(across, relief.width);
+        let rows = along(up, relief.height()).map(|row| relief.height() - 1 - row);
+        std::array::from_fn(|part| {
+            let (u, v) = (part & 1, part >> 1);
+            let (column, row) = if u_axis == 1 { (v, u) } else { (u, v) };
+            relief.cut[columns[column] + relief.width * rows[row]]
+        })
+    }
+
+    /// Which of a cube's eight halves are cut, one that shows and has a
+    /// picture.
+    fn halves_cut(&self, cube: [i64; 3], at: usize, shows: [bool; 6]) -> [bool; 8] {
+        // A side whose other side shows too is left: it would be cut through.
+        let cuts: [Option<[bool; 4]>; 6] = std::array::from_fn(|side| {
+            (shows[side] && !shows[side ^ 1]).then(|| {
+                let side = Direction6::ALL[side];
+                let cut = self.cut(cube, at, side);
+                if cut != [false; 4] && self.turns(at, side) {
+                    return [false; 4];
+                }
+                cut
+            })
+        });
+        let relief = self.picture(at);
+        std::array::from_fn(|part| {
+            let half = [part & 1, part >> 1 & 1, part >> 2];
+            let (mut seen, mut pictured, mut cut) = (0, 0, 0);
+            for (index, side) in Direction6::ALL.into_iter().enumerate() {
+                let axis = side.axis().index();
+                if !shows[index] || (half[axis] == 1) != side.is_positive() {
+                    continue;
+                }
+                seen += 1;
+                let (u, v) = in_plane_axes(side);
+                if let Some(picture) = &cuts[index] {
+                    pictured += 1;
+                    cut += usize::from(picture[half[u] + 2 * half[v]]);
+                }
+            }
+            // An edge stays where only one of its sides is cut.
+            if seen == 0 || cut == seen {
+                return seen > 0;
+            }
+            if (seen, pictured) != (2, 2) || relief.wear == 0.0 {
+                return false;
+            }
+            let place: [i64; 3] =
+                std::array::from_fn(|axis| 2 * (self.first[axis] + cube[axis]) + half[axis] as i64);
+            let chip = place.map(|edge| edge.div_euclid(CHIP_LENGTH));
+            chance(chip, 7) < relief.wear && chance(place, 11) < CHIPPED_IN_A_CHIP
+        })
+    }
+
+    /// The box in half cubes, with one about it.
+    fn halves(&self) -> Halves {
+        let edges = self.size.map(|edge| 2 * edge + 2);
+        let mut halves = Halves {
+            edges,
+            cells: vec![VoxelValue::EMPTY; edges.iter().product()],
+        };
+        let last = self.size.map(|edge| edge as i64);
+        let sides = Direction6::ALL.map(|side| self.step_to(side));
+        for z in -1..=last[2] {
+            for y in -1..=last[1] {
+                let row = self.index([-1, y, z]);
+                let cells = row..row + self.size[0] + 2;
+                for (value, xs) in
+                    runs(&self.cells[cells.clone()]).filter(|(value, _)| value.is_solid())
+                {
+                    let from = (2 * xs.start).saturating_sub(1);
+                    let to = (2 * xs.end - 1).min(edges[0]);
+                    for part in 0..4 {
+                        let [y, z] = [2 * y + (part & 1), 2 * z + (part >> 1)];
+                        if let Some(row) = halves.row(y, z) {
+                            halves.cells[row + from..row + to].fill(value);
+                        }
+                    }
+                }
+                for (x, at) in (-1..).zip(cells) {
+                    if self.picture[at] == 0 {
+                        continue;
+                    }
+                    let shows = sides.map(|side| self.open[at.wrapping_add_signed(side)]);
+                    // Most are within a wall.
+                    if shows == [false; 6] {
+                        continue;
+                    }
+                    let cut = self.halves_cut([x, y, z], at, shows);
+                    for part in (0..8_i64).filter(|part| cut[*part as usize]) {
+                        let half = [
+                            2 * x + (part & 1),
+                            2 * y + (part >> 1 & 1),
+                            2 * z + (part >> 2),
+                        ];
+                        if let Some(at) = halves.index(half) {
+                            halves.cells[at] = VoxelValue::EMPTY;
+                        }
+                    }
+                }
+            }
+        }
+        halves
+    }
+}
+
+/// The runs of like values in a row, with where they are.
+fn runs(row: &[VoxelValue]) -> impl Iterator<Item = (VoxelValue, Range<usize>)> + '_ {
+    let mut at = 0;
+    row.chunk_by(|one, other| one == other).map(move |run| {
+        let from = at;
+        at += run.len();
+        (run[0], from..at)
+    })
+}
+
+/// A box of half cubes, with one about it.
+struct Halves {
+    /// With those about it.
+    edges: [usize; 3],
+    cells: Vec<VoxelValue>,
+}
+
+impl Halves {
+    /// Where the row at `y` and `z` starts, one before the box.
+    fn row(&self, y: i64, z: i64) -> Option<usize> {
+        let [y, z] = [usize::try_from(y + 1).ok()?, usize::try_from(z + 1).ok()?];
+        (y < self.edges[1] && z < self.edges[2]).then_some(self.edges[0] * (y + self.edges[1] * z))
+    }
+
+    fn index(&self, [x, y, z]: [i64; 3]) -> Option<usize> {
+        let x = usize::try_from(x + 1).ok().filter(|x| *x < self.edges[0])?;
+        Some(self.row(y, z)? + x)
+    }
+
+    /// The faces of the box, whose first half cube is `base` from its mesh's
+    /// origin.
+    fn mesh(
+        &self,
+        base: [i32; 3],
+        cell_size: f64,
+        options: &SurfaceMeshOptions,
+    ) -> Result<Option<CubeFaces>, MeshError> {
+        let shaded = options.vertex_occlusion > 0.0;
+        let size = self.edges.map(|edge| edge - 2);
+        // Each in parts the boards have room for.
+        let parts = size.map(|edge| edge.div_ceil(binary::MAX_EDGE));
+        let spans = |axis: usize| {
+            let wide = size[axis].div_ceil(parts[axis]);
+            (0..parts[axis]).map(move |part| part * wide..((part + 1) * wide).min(size[axis]))
+        };
+        let mut meshes = Vec::new();
+        for zs in spans(2) {
+            for ys in spans(1) {
+                for xs in spans(0) {
+                    let spans = [&xs, &ys, &zs];
+                    let faces = binary::with_boards(spans.map(|span| span.len()), |boards| {
+                        for z in 0..zs.len() + 2 {
+                            for y in 0..ys.len() + 2 {
+                                let row =
+                                    self.edges[0] * (ys.start + y + self.edges[1] * (zs.start + z));
+                                let cells = &self.cells[row + xs.start..row + xs.end + 2];
+                                boards.put_row(
+                                    [0, y, z],
+                                    CellRow::of(cells),
+                                    &options.non_occluding,
+                                );
+                            }
+                        }
+                        boards.faces(shaded)
+                    });
+                    if faces.quads.is_empty() {
+                        continue;
+                    }
+                    meshes.push(CubeFaces::of(
+                        &faces.quads,
+                        CubeShape {
+                            base: spans.map(|span| span.start as i32),
+                            ..half_shape(cell_size, options)
+                        },
+                        [0; 3],
+                        [faces.source_faces, faces.faces_culled],
+                        options.limits,
+                    )?);
+                }
+            }
+        }
+        CubeFaces::joined(meshes, base.map(|edge| -edge), options.limits)
+    }
+}
+
+/// What the faces of half cubes in a grid of `cell_size` share.
+fn half_shape(cell_size: f64, options: &SurfaceMeshOptions) -> CubeShape {
+    CubeShape {
+        base: [0; 3],
+        cell_size: cell_size / 2.0,
+        tile_scale: 0.5,
+        corner_light: (options.vertex_occlusion > 0.0)
+            .then(|| occlusion::corner_light(options.vertex_occlusion)),
+        brighter_diagonal: false,
+    }
+}
+
+/// Mesh a chunk whose materials are all cubes with its relief, placed as its
+/// own mesh is. `None` for one that is not there.
+pub fn mesh_relief_chunk(
+    world: &VoxelWorld,
+    coord: ChunkCoord,
+    reliefs: &Reliefs,
+    options: &SurfaceMeshOptions,
+) -> Option<Result<ReliefMesh, MeshError>> {
+    world.get(coord)?;
+    let grid = world.grid();
+    let size = grid.chunk_dims().to_array().map(|edge| edge as usize);
+    let first = grid.chunk_origin_voxel(coord).to_array();
+    let mut around = Around::new(reliefs, options, size, first);
+    let steps = size.map(|edge| {
+        let chunks = RELIEF_REACH.div_ceil(edge) as i64;
+        -chunks..=chunks
+    });
+    for z in steps[2].clone() {
+        for y in steps[1].clone() {
+            for x in steps[0].clone() {
+                let there = ChunkCoord::new(coord.x + x, coord.y + y, coord.z + z);
+                if let Some(chunk) = world.get(there).filter(|chunk| !chunk.is_empty()) {
+                    let by = [x, y, z];
+                    around.put(
+                        chunk,
+                        std::array::from_fn(|axis| by[axis] * size[axis] as i64),
+                    );
+                }
+            }
+        }
+    }
+    let halves = around.halves();
+    let mesh = halves.mesh([0; 3], grid.voxel_size(), options);
+    Some(mesh.map(|mesh| ReliefMesh {
+        mesh: mesh.map(|mut mesh| {
+            mesh.origin = first;
+            mesh
+        }),
+        seams: seams(&around, &halves, grid.voxel_size(), options),
+    }))
+}
+
+/// Mesh the cells of one region of a grid with nothing beyond it with their
+/// relief, as [`crate::mesh_cube_region`] does without. `address` is the
+/// address its first cell has, by which pictures are placed. A region reads
+/// [`RELIEF_REACH`] cells around itself.
+pub fn mesh_relief_region(
+    cells: &VoxelChunk,
+    region: LocalVoxelRegion,
+    cell_size: f64,
+    address: [i64; 3],
+    reliefs: &Reliefs,
+    options: &SurfaceMeshOptions,
+) -> Result<Option<CubeFaces>, MeshError> {
+    let low = region.min.to_array().map(i64::from);
+    let size = region.size().map(|edge| edge as usize);
+    if size.contains(&0) {
+        return Ok(None);
+    }
+    let first = std::array::from_fn(|axis| address[axis] + low[axis]);
+    let mut around = Around::new(reliefs, options, size, first);
+    around.put(cells, low.map(|edge| -edge));
+    let base = low.map(|edge| 2 * edge as i32);
+    let mesh = around.halves().mesh(base, cell_size, options)?;
+    Ok(mesh.map(|mut mesh| {
+        mesh.shape.brighter_diagonal = options.vertex_occlusion > 0.0;
+        // Its pictures are placed from the grid's first cell, as without.
+        mesh.origin = [0; 3];
+        mesh
+    }))
+}
+
+/// The cells of one region of a grid with nothing beyond it in half cubes,
+/// with their relief: twice as many along each edge, X-fastest. As
+/// [`mesh_relief_region`] else.
+pub fn relief_cells(
+    cells: &VoxelChunk,
+    region: LocalVoxelRegion,
+    address: [i64; 3],
+    reliefs: &Reliefs,
+    options: &SurfaceMeshOptions,
+) -> Vec<VoxelValue> {
+    let low = region.min.to_array().map(i64::from);
+    let size = region.size().map(|edge| edge as usize);
+    if size.contains(&0) {
+        return Vec::new();
+    }
+    let first = std::array::from_fn(|axis| address[axis] + low[axis]);
+    let mut around = Around::new(reliefs, options, size, first);
+    around.put(cells, low.map(|edge| -edge));
+    let halves = around.halves();
+    let [x, y, z] = size.map(|edge| 2 * edge);
+    let mut values = Vec::with_capacity(x * y * z);
+    for row in (0..z as i64).flat_map(|z| (0..y as i64).map(move |y| (y, z))) {
+        let row = halves.row(row.0, row.1).expect("a row of the box") + 1;
+        values.extend_from_slice(&halves.cells[row..row + x]);
+    }
+    values
+}
+
+/// The faces of what is beside a chunk that a half cube cut from it shows,
+/// where that has no relief.
+fn seams(
+    around: &Around<'_>,
+    halves: &Halves,
+    cell_size: f64,
+    options: &SurfaceMeshOptions,
+) -> [Option<CubeFaces>; 6] {
+    let last = around.size.map(|edge| 2 * edge as i64 - 1);
+    Direction6::ALL.map(|side| {
+        let axis = side.axis().index();
+        let (u_axis, v_axis) = in_plane_axes(side);
+        let (border, step) = if side.is_positive() {
+            (last[axis], 1)
+        } else {
+            (0, -1)
+        };
+        let toward = Direction6::ALL[side as usize ^ 1];
+        let mut faces = Vec::new();
+        for v in 0..=last[v_axis] {
+            for u in 0..=last[u_axis] {
+                let mut half = [border; 3];
+                half[u_axis] = u;
+                half[v_axis] = v;
+                let whole = around.index(half.map(|edge| edge >> 1));
+                let at = halves.index(half).expect("in the box");
+                if around.picture[whole] == 0 || halves.cells[at].is_solid() {
+                    continue;
+                }
+                half[axis] += step;
+                let beyond = around.cells[around.index(half.map(|edge| edge >> 1))];
+                if let Some(slot) = beyond.material() {
+                    faces.push(Face {
+                        state: beyond.state().raw(),
+                        slot: slot.raw(),
+                        // One in from the mesh's base, which is one out.
+                        coordinate: half.map(|edge| edge + 1),
+                        dir: toward,
+                        occlusion: OPEN_CORNERS,
+                    });
+                }
+            }
+        }
+        if faces.is_empty() {
+            return None;
+        }
+        let count = faces.len() as u32;
+        let shape = CubeShape {
+            base: [-1; 3],
+            ..half_shape(cell_size, options)
+        };
+        let quads = greedy_merge_faces(faces).ok()?;
+        CubeFaces::of(&quads, shape, around.first, [count, 0], options.limits).ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelGridSpec};
+    use svc_cube_faces::CubeFace;
+
+    use super::*;
+
+    /// All of a grid in half cubes.
+    fn carved(cells: &VoxelChunk, reliefs: &Reliefs, options: &SurfaceMeshOptions) -> VoxelChunk {
+        let [x, y, z] = cells.dims().to_array();
+        let whole =
+            LocalVoxelRegion::new(LocalVoxelCoord::new(0, 0, 0), LocalVoxelCoord::new(x, y, z));
+        let values = relief_cells(cells, whole, [0; 3], reliefs, options);
+        let dims = ChunkDims::new(2 * x, 2 * y, 2 * z).unwrap();
+        VoxelChunk::from_values(cells.grid_id(), dims, &values).unwrap()
+    }
+
+    const EDGE: u32 = 8;
+
+    /// A picture drawn as a game draws it: `.` is cut.
+    fn drawn(rows: &[&str], border: usize, wear: f32) -> Arc<CubeRelief> {
+        let cut = rows.iter().flat_map(|row| row.bytes().map(|at| at == b'.'));
+        Arc::new(CubeRelief::new(rows[0].len(), cut.collect(), border, wear).unwrap())
+    }
+
+    /// A plate with a rim, a dent in its upper left corner and a rivet in its
+    /// middle.
+    fn plate(wear: f32) -> Arc<CubeRelief> {
+        let rows = [
+            "########", "#.....##", "#......#", "#......#", "#......#", "#......#", "#......#",
+            "########",
+        ];
+        drawn(&rows, 3, wear)
+    }
+
+    fn grid(size: [u32; 3], solid: impl Fn([i64; 3]) -> Option<u16>) -> VoxelChunk {
+        let dims = ChunkDims::new(size[0], size[1], size[2]).unwrap();
+        let mut chunk = VoxelChunk::new(GridId::new(1), dims);
+        for z in 0..size[2] {
+            for y in 0..size[1] {
+                for x in 0..size[0] {
+                    if let Some(slot) = solid([x, y, z].map(i64::from)) {
+                        let at = LocalVoxelCoord::new(x, y, z);
+                        chunk.set(at, VoxelValue::solid_raw(slot)).unwrap();
+                    }
+                }
+            }
+        }
+        chunk
+    }
+
+    /// A block of a plated material 1 on a floor of plain 2, a pillar on it
+    /// and a thin wall, over several chunks.
+    fn built([x, y, z]: [i64; 3]) -> Option<u16> {
+        let block = (3..19).contains(&x) && (2..13).contains(&y) && (4..14).contains(&z);
+        let hole = (8..11).contains(&x) && (6..9).contains(&y) && z < 6;
+        let pillar = (10..13).contains(&x) && y >= 13 && (7..10).contains(&z);
+        let thin = x == 21 && (2..12).contains(&y);
+        match y < 2 {
+            true => Some(2),
+            false => (block && !hole || pillar || thin).then_some(1),
+        }
+    }
+
+    const SIZE: [u32; 3] = [3 * EDGE, 2 * EDGE, 2 * EDGE];
+
+    type HalfFace = ([i64; 3], Direction6);
+
+    /// Each face of a mesh as faces of half cubes, by where those are, for a
+    /// mesh whose origin is `origin` half cubes from the first.
+    fn half_faces(mesh: &CubeFaces, origin: [i64; 3], found: &mut Vec<HalfFace>) {
+        let wide = (2.0 * mesh.shape.tile_scale) as i64;
+        for face in mesh.faces.iter().map(|face| CubeFace::unpack(*face)) {
+            let (u_axis, v_axis) = in_plane_axes(face.direction);
+            for v in 0..i64::from(face.sides[1]) * wide {
+                for u in 0..i64::from(face.sides[0]) * wide {
+                    let mut at: [i64; 3] = std::array::from_fn(|axis| {
+                        let cell = i64::from(mesh.shape.base[axis]) + i64::from(face.cell[axis]);
+                        origin[axis] + cell * wide
+                    });
+                    at[u_axis] += u;
+                    at[v_axis] += v;
+                    let axis = face.direction.axis().index();
+                    at[axis] += i64::from(face.direction.is_positive()) * (wide - 1);
+                    found.push((at, face.direction));
+                }
+            }
+        }
+    }
+
+    /// The faces of a grid of half cubes, one by one.
+    fn shown(halves: &VoxelChunk) -> Vec<HalfFace> {
+        let dims = halves.dims().to_array();
+        let solid = |at: [i64; 3]| {
+            let inside = (0..3).all(|axis| (0..i64::from(dims[axis])).contains(&at[axis]));
+            let [x, y, z] = at.map(|edge| edge as u32);
+            inside
+                && !halves
+                    .get(LocalVoxelCoord::new(x, y, z))
+                    .unwrap()
+                    .is_empty()
+        };
+        let mut found = Vec::new();
+        for (at, _) in halves.iter().filter(|(_, value)| value.is_solid()) {
+            let at = at.to_array().map(i64::from);
+            for side in Direction6::ALL {
+                let step = side.offset();
+                if !solid(std::array::from_fn(|axis| at[axis] + i64::from(step[axis]))) {
+                    found.push((at, side));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    fn world() -> VoxelWorld {
+        let dims = ChunkDims::cubic(EDGE).unwrap();
+        let mut world = VoxelWorld::new(VoxelGridSpec::new(GridId::new(1), 1.0, dims).unwrap());
+        let whole = grid(SIZE, built);
+        for (at, value) in whole.iter().filter(|(_, value)| value.is_solid()) {
+            let at = at.to_array().map(i64::from);
+            let chunk = at.map(|edge| edge.div_euclid(i64::from(EDGE)));
+            let coord = ChunkCoord::new(chunk[0], chunk[1], chunk[2]);
+            if world.get(coord).is_none() {
+                world.insert_shared(coord, Arc::new(VoxelChunk::new(GridId::new(1), dims)));
+            }
+            let [x, y, z] = at.map(|edge| edge.rem_euclid(i64::from(EDGE)) as u32);
+            let chunk = world.get_mut(coord).unwrap();
+            chunk.set(LocalVoxelCoord::new(x, y, z), value).unwrap();
+        }
+        world
+    }
+
+    #[test]
+    fn a_picture_is_laid_on_a_patch_as_a_frame_with_its_middle_repeated() {
+        // A plate of 6 by 5 cubes on the front of a wall two thick.
+        let wall = grid([6, 5, 2], |_| Some(1));
+        let reliefs = Reliefs::of([(1, plate(0.0))]);
+        let options = SurfaceMeshOptions::default();
+        let halves = carved(&wall, &reliefs, &options);
+        assert_eq!(halves.dims().to_array(), [12, 10, 4]);
+        let row = |y: u32| {
+            let cells = halves.row(y, 3).iter();
+            cells
+                .map(|cell| if cell.is_solid() { '#' } else { '.' })
+                .collect::<String>()
+        };
+        assert_eq!(row(9), "############");
+        assert_eq!(row(8), "#.........##");
+        for y in 1..8 {
+            assert_eq!(row(y), "#..........#", "{y}");
+        }
+        assert_eq!(row(0), "############");
+        // One deep: nothing behind it is cut. The back of the wall has it too.
+        let behind = |y| halves.row(y, 2).columns(1..11);
+        assert!((1..9).all(|y| behind(y).iter().all(VoxelValue::is_solid)));
+        assert_eq!(
+            halves
+                .row(4, 0)
+                .iter()
+                .filter(|cell| cell.is_solid())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_diagonal_line_of_cubes_is_not_cut_along_its_middle() {
+        // A brace three cubes wide on a wall.
+        let options = SurfaceMeshOptions::default();
+        let reliefs = Reliefs::of([(1, plate(0.0))]);
+        let wall = grid([12, 12, 4], |[x, y, z]| match z {
+            0..2 => Some(2),
+            _ => ((x - y).abs() < 2).then_some(1),
+        });
+        let halves = carved(&wall, &reliefs, &options);
+        for cube in 1..11 {
+            let rows = (0..2).map(|half| halves.row(2 * cube + half, 7));
+            let columns = 2 * cube as usize..2 * cube as usize + 2;
+            for row in rows {
+                let cells = row.columns(columns.clone());
+                assert!(cells.iter().all(|cell| cell.is_solid()), "{cube}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_shows_on_both_sides_or_has_no_picture_stays_whole() {
+        let options = SurfaceMeshOptions::default();
+        let reliefs = Reliefs::of([(1, plate(1.0))]);
+        for (cells, slot) in [([6, 5, 1], 1), ([6, 5, 3], 2)] {
+            let wall = grid(cells, |_| Some(slot));
+            let halves = carved(&wall, &reliefs, &options);
+            let cut = halves.dims().volume() as usize - halves.solid_count();
+            assert_eq!(cut, 0, "{cells:?}");
+        }
+    }
+
+    #[test]
+    fn edges_are_chipped_as_often_as_a_picture_says() {
+        let block = grid([20, 20, 20], |_| Some(1));
+        let options = SurfaceMeshOptions::default();
+        let cut = |wear| {
+            let reliefs = Reliefs::of([(1, plate(wear))]);
+            let halves = carved(&block, &reliefs, &options);
+            halves.dims().volume() as usize - halves.solid_count()
+        };
+        let edges = 12 * (40 - 4);
+        let chipped = cut(0.5) - cut(0.0);
+        assert!(
+            (edges / 4..edges / 2).contains(&chipped),
+            "{chipped} of {edges}"
+        );
+    }
+
+    #[test]
+    fn chunks_show_every_face_of_the_whole_once_and_regions_too() {
+        let whole = grid(SIZE, built);
+        let world = world();
+        let options = SurfaceMeshOptions::default();
+        let reliefs = Reliefs::of([(1, plate(0.4))]);
+        let expected = shown(&carved(&whole, &reliefs, &options));
+        let mut chunks = Vec::new();
+        for (coord, _) in world.resident_chunks() {
+            let made = mesh_relief_chunk(&world, coord, &reliefs, &options);
+            let mesh = made.unwrap().unwrap().mesh;
+            let origin = coord.to_array().map(|edge| 2 * edge * i64::from(EDGE));
+            mesh.iter()
+                .for_each(|mesh| half_faces(mesh, origin, &mut chunks));
+        }
+        chunks.sort();
+        assert_eq!(chunks, expected);
+
+        let mut regions = Vec::new();
+        for part in 0..12 {
+            let at = [part % 3, part / 3 % 2, part / 6].map(|by| by * EDGE);
+            let corner = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
+            let region = LocalVoxelRegion::new(corner(at), corner(at.map(|edge| edge + EDGE)));
+            let mesh = mesh_relief_region(&whole, region, 1.0, [0; 3], &reliefs, &options);
+            let mesh = mesh.unwrap();
+            mesh.iter()
+                .for_each(|mesh| half_faces(mesh, [0; 3], &mut regions));
+        }
+        regions.sort();
+        assert_eq!(regions, expected);
+    }
+
+    #[test]
+    fn a_chunk_with_relief_has_no_gap_beside_one_without() {
+        let world = world();
+        let options = SurfaceMeshOptions::default();
+        let reliefs = Reliefs::of([(1, plate(0.4))]);
+        // The middle column of chunks has relief, those beside it have none.
+        let with = |x: i64| x == 1;
+        let (mut found, mut solid) = (Vec::new(), BTreeSet::new());
+        for (coord, chunk) in world.resident_chunks() {
+            let origin = coord.to_array().map(|edge| 2 * edge * i64::from(EDGE));
+            let halves = if with(coord.x) {
+                let made = mesh_relief_chunk(&world, coord, &reliefs, &options);
+                let made = made.unwrap().unwrap();
+                let sides = [Direction6::PosX, Direction6::NegX];
+                let seams = sides.map(|side| made.seams[side as usize].as_ref());
+                assert!(seams.iter().any(Option::is_some));
+                for mesh in made.mesh.iter().chain(seams.into_iter().flatten()) {
+                    half_faces(mesh, origin, &mut found);
+                }
+                let whole = grid(SIZE, built);
+                let halves = carved(&whole, &reliefs, &options);
+                let own = |at: &[i64; 3]| {
+                    (0..3).all(|axis| {
+                        at[axis].div_euclid(2 * i64::from(EDGE)) == coord.to_array()[axis]
+                    })
+                };
+                let cells = halves.iter().filter(|(_, value)| value.is_solid());
+                let cells = cells.map(|(at, _)| at.to_array().map(i64::from));
+                cells.filter(own).collect::<Vec<_>>()
+            } else {
+                let mesh = crate::mesh_voxel_chunk(&world, coord, &options)
+                    .unwrap()
+                    .unwrap();
+                let crate::VoxelMesh::Cubes(mesh) = mesh else {
+                    panic!("cubes")
+                };
+                half_faces(&mesh, origin, &mut found);
+                let cells = chunk.iter().filter(|(_, value)| value.is_solid());
+                let halves = cells.flat_map(|(at, _)| {
+                    let at = at.to_array();
+                    (0..8).map(move |part| {
+                        std::array::from_fn(|axis| {
+                            origin[axis] + 2 * i64::from(at[axis]) + (part >> axis & 1)
+                        })
+                    })
+                });
+                halves.collect()
+            };
+            solid.extend(halves);
+        }
+        found.sort();
+        let count = found.len();
+        found.dedup();
+        assert_eq!(found.len(), count, "a face is drawn twice");
+        let found: BTreeSet<_> = found.into_iter().collect();
+        for at in &solid {
+            for side in Direction6::ALL {
+                let step = side.offset();
+                let beside = std::array::from_fn(|axis| at[axis] + i64::from(step[axis]));
+                if !solid.contains(&beside) {
+                    assert!(found.contains(&(*at, side)), "{at:?} {side:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn materials_with_one_picture_are_one_patch() {
+        let options = SurfaceMeshOptions::default();
+        let reliefs = |other| Reliefs::of([(1, plate(0.0)), (2, other)]);
+        let wall = grid([12, 5, 2], |[x, ..]| Some(1 + (x % 2) as u16));
+        let one = grid([12, 5, 2], |_| Some(1));
+        let solid = |cells: &VoxelChunk, reliefs: &Reliefs| {
+            let halves = carved(cells, reliefs, &options);
+            halves.solid_count()
+        };
+        let same = reliefs(plate(0.0));
+        assert_eq!(solid(&wall, &same), solid(&one, &same));
+        let bricks = drawn(&["##", ".."], 0, 0.0);
+        assert_ne!(solid(&wall, &reliefs(bricks)), solid(&one, &same));
+    }
+}

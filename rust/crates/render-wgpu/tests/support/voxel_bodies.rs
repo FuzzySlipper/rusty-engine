@@ -379,6 +379,8 @@ impl BodyDrawing for Projected {
         self.eye = Some(VoxelBodyEye {
             position: WorldPos::new(x, y, z),
             half_height: (0.5 * camera.fov_y_degrees.to_radians()).tan(),
+            relief: 0.0,
+            orthographic: false,
         });
     }
 

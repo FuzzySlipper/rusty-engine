@@ -311,7 +311,7 @@ impl Baker {
                 let shape = CubeShape {
                     base: [(); 3].map(|()| read.u32() as i32),
                     cell_size: f64::from_bits(read.number()),
-                    tile_scale: 1,
+                    tile_scale: 1.0,
                     corner_light: None,
                     brighter_diagonal: false,
                 };
@@ -1073,7 +1073,7 @@ mod tests {
             shape: CubeShape {
                 base: [0; 3],
                 cell_size: 0.25,
-                tile_scale: 1,
+                tile_scale: 1.0,
                 corner_light: None,
                 brighter_diagonal: false,
             },
@@ -1122,6 +1122,7 @@ mod tests {
             id: "wall".to_owned(),
             cell_size: 0.5,
             texture_origin: [0; 3],
+            half_cells: false,
             corner_occlusion: 0.0,
             materials: vec!["stone".to_owned(), "lamp".to_owned()],
             palette: vec![entry(0), entry(0), entry(1)],

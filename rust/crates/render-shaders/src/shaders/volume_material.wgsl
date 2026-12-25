@@ -272,7 +272,8 @@ struct FaceBase {
 // `normal` is the way the hit's face looks and `turned_by` its cell's quarter
 // turns; `dx` and
 // `dy` say how the hit moves over the pixel's right and lower neighbour, in
-// cells; `origin` is the texture-space cell of the volume's first.
+// cells; `tile` is `VolumeGrid.tile` and `origin` where the volume's first cell
+// lies among the pictures.
 fn face_maps(
     material: VolumeMaterial,
     turned_by: u32,
@@ -280,16 +281,17 @@ fn face_maps(
     normal: vec3<f32>,
     dx: vec3<f32>,
     dy: vec3<f32>,
+    tile: f32,
     origin: vec3<f32>,
 ) -> FaceMaps {
     let turns = select(turned_by & 3u, 0u, (material.flags & MATERIAL_TRIPLANAR) != 0u);
     var out: FaceMaps;
     out.back = (4u - turns) & 3u;
-    let place = face_place(normal, turns, point + origin);
+    let place = face_place(normal, turns, point * tile + origin);
     out.basis = place.basis;
     out.uv = place.uv;
-    let across = turned(dx, turns);
-    let down = turned(dy, turns);
+    let across = turned(dx, turns) * tile;
+    let down = turned(dy, turns) * tile;
     out.read.at = voxel_uv(out.uv, material.tile, material.rect);
     out.read.dx = vec2<f32>(dot(across, out.basis.u), dot(across, out.basis.v)) / material.tile.xy;
     out.read.dy = vec2<f32>(dot(down, out.basis.u), dot(down, out.basis.v)) / material.tile.xy;
@@ -385,7 +387,7 @@ fn volume_surface(
     let palette = volume_row(grid.palette + hit.entry);
     let index = face_material(palette, face_of(normal));
     let material = volume_material(index);
-    let maps = face_maps(material, palette.w, hit.point, normal, dx, dy, origin);
+    let maps = face_maps(material, palette.w, hit.point, normal, dx, dy, grid.tile, origin);
     let base = face_base(material, index, maps);
     let read = maps.read;
 
@@ -500,7 +502,7 @@ fn face_seen(grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, origin: vec3<f32
                 dx = vec3<f32>(0.0);
                 dy = vec3<f32>(0.0);
             }
-            let maps = face_maps(material, palette.w, hit.point, normal, dx, dy, origin);
+            let maps = face_maps(material, palette.w, hit.point, normal, dx, dy, grid.tile, origin);
             alpha *= face_base(material, index, maps).color.a;
 #ifdef CELLS_LEAVES
             if (flags & MATERIAL_FOLIAGE) != 0u && foliage_ray.z > 0.0 {

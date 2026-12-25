@@ -50,7 +50,7 @@ pub(crate) use lights::{
 };
 pub(crate) use materials::{
     create_authored_material, create_material, create_terrain_layer_material, destroy_material,
-    replace_material, update_material,
+    replace_material, set_cube_relief, update_material,
 };
 pub(crate) use overlays::{publish_overlay_set, read_landmarks};
 pub use overlays::{LandmarkPairDrawn, LandmarkPairReport, LandmarkSetReport};
@@ -188,6 +188,8 @@ pub(crate) struct RuntimeAppearanceState {
     parented_lights: BTreeMap<u64, BTreeSet<u64>>,
     next_light: u64,
     materials: BTreeMap<u64, String>,
+    /// The relief of the cubes of each material that has one.
+    cube_reliefs: BTreeMap<u64, Arc<svc_mesh::CubeRelief>>,
     appearance_materials: BTreeMap<u64, BTreeSet<u64>>,
     /// Appearances binding each material, by material handle, with how many.
     material_appearances: BTreeMap<u64, u32>,
@@ -392,6 +394,7 @@ impl RuntimeAppearanceBridge {
             parented_lights: BTreeMap::new(),
             next_light: 1,
             materials: BTreeMap::new(),
+            cube_reliefs: BTreeMap::new(),
             appearance_materials: BTreeMap::new(),
             material_appearances: BTreeMap::new(),
             next_material: 1,

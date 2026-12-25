@@ -52,6 +52,8 @@ pub enum SceneKind {
     Fog,
     Garments,
     Heightfields,
+    /// Cubes whose materials have relief.
+    Relief,
     SplatCharacters,
     VoxelVolumes,
 }
@@ -62,13 +64,14 @@ pub enum SceneKind {
 pub struct SceneKinds(u16);
 
 impl SceneKinds {
-    const ALL: [SceneKind; 8] = [
+    const ALL: [SceneKind; 9] = [
         SceneKind::Backdrop,
         SceneKind::Clouds,
         SceneKind::Cubes,
         SceneKind::Fog,
         SceneKind::Garments,
         SceneKind::Heightfields,
+        SceneKind::Relief,
         SceneKind::SplatCharacters,
         SceneKind::VoxelVolumes,
     ];

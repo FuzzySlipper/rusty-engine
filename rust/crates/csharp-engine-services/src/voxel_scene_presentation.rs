@@ -81,6 +81,8 @@ struct VoxelScenePresentationState {
     /// How small the cubes of a presentation whose materials are all cubes
     /// may get on the screen, in pixels; zero draws every one.
     smallest_cube: f64,
+    /// Whether cubes near the viewer have their relief.
+    relief: bool,
     /// The renderer materials the last projection derived: a refresh
     /// derives them again only when a presentation's materials or a scene's
     /// non-occluding slots changed.
@@ -134,24 +136,41 @@ impl Sight {
     /// perspective one draws all of a scene as large as it does.
     const STANDS_OFF: f64 = 1.0e6;
 
+    /// How many pixels across the half cubes of relief are at least.
+    const SMALLEST_HALF: f64 = 2.0;
+
+    /// From how far away what is `size` wide is `pixels` across.
+    fn up_to(&self, size: f64, pixels: f64) -> f64 {
+        size * self.pixels_a_metre / pixels.max(self.drawn_pixel)
+    }
+
+    /// Up to where cubes of `size` have their relief: where the half ones are
+    /// as wide as cubes may get, `pixels`, or as [`Self::SMALLEST_HALF`].
+    pub fn relief(&self, size: f64, pixels: f64) -> f64 {
+        self.up_to(0.5 * size, pixels.max(Self::SMALLEST_HALF))
+    }
+
     /// From where, and from what distance, cubes of `size` seen from `viewer`
     /// are drawn wider to stay `pixels` across: none at all for 0.
     fn cubes(&self, viewer: [f64; 3], size: f64, pixels: f64) -> VoxelLevelOfDetail {
         let distance = match pixels {
             0.0 => f64::INFINITY,
-            pixels => size * self.pixels_a_metre / pixels.max(self.drawn_pixel),
+            pixels => self.up_to(size, pixels),
         };
+        let relief = self.relief(size, pixels);
         let [x, y, z] = viewer;
         if self.orthographic {
             VoxelLevelOfDetail {
                 viewer: [x, y + Self::STANDS_OFF, z],
                 coarse_distance: distance * Self::STANDS_OFF,
+                relief_distance: relief * Self::STANDS_OFF,
                 zoom: None,
             }
         } else {
             VoxelLevelOfDetail {
                 viewer,
                 coarse_distance: distance,
+                relief_distance: relief,
                 zoom: self.zoom,
             }
         }
@@ -187,6 +206,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 smallest_cube: f64::from(
                     render_model::RendererSettingsDescriptor::DEFAULT.smallest_cube,
                 ),
+                relief: render_model::RendererSettingsDescriptor::DEFAULT.surface_relief,
                 renderer_materials: None,
                 projection_microseconds: 0,
                 diagnostics: None,
@@ -219,8 +239,8 @@ impl RuntimeVoxelScenePresentationBridge {
     }
 
     /// Tell `session` which of the materials it is drawn with glow, for its
-    /// far cubes.
-    fn tell_what_glows(
+    /// far cubes, and which have relief, for its near ones.
+    fn tell_of_materials(
         &mut self,
         session: NativeSpatialSessionHandle,
     ) -> Result<(), CsharpEngineServicesError> {
@@ -239,8 +259,20 @@ impl RuntimeVoxelScenePresentationBridge {
         let Some(spatial) = self.spatial_owner else {
             return Ok(());
         };
+        // Where two presentations of a session differ, the first says.
+        let mut slots = BTreeMap::new();
+        for shown in self.state.presentations.values() {
+            if shown.session.value == session.value {
+                for (&slot, &material) in &shown.base_material_provenance {
+                    slots.entry(slot).or_insert(material);
+                }
+            }
+        }
+        let reliefs = Arc::new(self.appearance_mut()?.cube_reliefs(slots));
         // SAFETY: as in `keep_coarse_meshes`.
-        unsafe { &mut *spatial }.set_glowing_materials(session, glowing)
+        let spatial = unsafe { &mut *spatial };
+        spatial.set_glowing_materials(session, glowing)?;
+        spatial.set_reliefs(session, reliefs)
     }
 
     /// Keep `session`'s coarse meshes while a presentation of it draws
@@ -375,7 +407,7 @@ impl RuntimeVoxelScenePresentationBridge {
         );
         // First, so that far cubes are never projected in full. The refresh
         // reports a session that is not there.
-        let _ = self.tell_what_glows(request.session);
+        let _ = self.tell_of_materials(request.session);
         let _ = self.keep_coarse_meshes(request.session);
         if let Err(error) = self.refresh(NativeVoxelScenePresentationHandle { value }) {
             self.state.presentations.remove(&value);
@@ -486,15 +518,17 @@ impl RuntimeVoxelScenePresentationBridge {
     }
 
     /// Keep the cubes of scenes of cubes from getting smaller on the screen,
-    /// as the renderer's `smallest_cube` says.
+    /// as the renderer's `smallest_cube` says, and those near the viewer with
+    /// their `relief` or without.
     pub(crate) fn set_smallest_cube(
         &mut self,
         pixels: f64,
+        relief: bool,
     ) -> Result<(), CsharpEngineServicesError> {
-        if self.state.smallest_cube == pixels {
+        if (self.state.smallest_cube, self.state.relief) == (pixels, relief) {
             return Ok(());
         }
-        self.state.smallest_cube = pixels;
+        (self.state.smallest_cube, self.state.relief) = (pixels, relief);
         if let Some(frame) = project_level_changes(&mut self.state, &self.spatial)? {
             self.frames.push(frame);
         }
@@ -862,14 +896,14 @@ impl RuntimeVoxelScenePresentationBridge {
         presentation.base_material_count = resolved.base_material_count;
         let session = presentation.session;
         // The refresh reports a session that is not there.
-        let _ = self.tell_what_glows(session);
+        let _ = self.tell_of_materials(session);
         match self.refresh(request.presentation) {
             Ok(readout) => Ok(readout),
             Err(error) => {
                 self.state
                     .presentations
                     .insert(request.presentation.value, previous);
-                let _ = self.tell_what_glows(session);
+                let _ = self.tell_of_materials(session);
                 Err(error)
             }
         }
@@ -894,7 +928,7 @@ impl RuntimeVoxelScenePresentationBridge {
         self.frames.push(frame);
         // The session may already be gone.
         let _ = self.keep_coarse_meshes(removed.session);
-        let _ = self.tell_what_glows(removed.session);
+        let _ = self.tell_of_materials(removed.session);
         self.release_scatters([removed])
     }
 
@@ -1203,7 +1237,11 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
         let level = if let Some((size, chunks)) = cubes {
             match (viewer, state.viewer) {
                 (Some(viewer), Some(PresentationViewer { sight, .. })) => {
-                    Some(sight.cubes(viewer, size, state.smallest_cube))
+                    let mut level = sight.cubes(viewer, size, state.smallest_cube);
+                    if !state.relief {
+                        level.relief_distance = 0.0;
+                    }
+                    Some(level)
                 }
                 // Cubes nobody looks at yet are drawn from their widest
                 // level: projected in full, a wide scene of small ones is
@@ -1222,6 +1260,7 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
                 .map(|viewer| VoxelLevelOfDetail {
                     viewer,
                     coarse_distance: presentation.coarse_distance,
+                    relief_distance: 0.0,
                     zoom: None,
                 })
         };
@@ -1972,6 +2011,94 @@ mod tests {
     }
 
     #[test]
+    fn near_cubes_have_the_relief_of_their_material_until_it_is_switched_off() {
+        let mut spatial = RuntimeSpatialBridge::new();
+        let session = session_with_voxel_mode(&mut spatial, NativeVoxelSurfaceMode::GreedyCubes);
+        lay_floor(&mut spatial, session);
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
+        appearance.begin_call();
+        let stone = material(&mut appearance);
+        let picture = "#.\n..";
+        let relief = NativeCubeReliefRequest {
+            material: stone,
+            picture: NativeUtf8Slice {
+                bytes: picture.as_ptr(),
+                len: picture.len(),
+            },
+            border: 0,
+            wear: 0.0,
+        };
+        let context = (&mut appearance as *mut RuntimeAppearanceBridge).cast();
+        let set = |relief| unsafe {
+            crate::appearance::set_cube_relief(context, &relief, std::ptr::null_mut())
+        };
+        assert_eq!(set(relief), ABI_OK);
+        // Of a material that is not there it is refused.
+        let gone = NativeMaterialHandle { value: 9_999 };
+        assert_ne!(
+            set(NativeCubeReliefRequest {
+                material: gone,
+                ..relief
+            }),
+            ABI_OK
+        );
+        let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        bridge.bind_appearance(&mut appearance);
+        bridge.bind_spatial(&mut spatial);
+        bridge.begin_call();
+        let bindings = [NativeVoxelSceneMaterialBinding {
+            material_slot: 1,
+            material: stone,
+        }];
+        bridge
+            .project_scene(NativeProjectVoxelSceneRequest {
+                session,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+            })
+            .unwrap();
+        // A half cube takes the two pixels of the smallest cube up to 2.5 m.
+        bridge.set_smallest_cube(0.0, true).unwrap();
+        let source = spatial.collision_source();
+        let faces = |bridge: &mut RuntimeVoxelScenePresentationBridge, done: bool| {
+            for _ in 0..2_000 {
+                bridge.begin_call();
+                bridge
+                    .settle_level_of_detail(standing([4.0, 4.0, 4.0]))
+                    .unwrap();
+                let ops = bridge.frames.iter().flat_map(|frame| &frame.ops);
+                let meshed: Vec<_> = ops
+                    .filter_map(|op| match op {
+                        RenderDiff::ReplaceMeshPayload { payload, .. } => {
+                            Some(payload.layout.index_count)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if !meshed.is_empty() || done {
+                    return meshed;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("nothing was drawn anew");
+        };
+        let whole = {
+            let scene = source.scene(session).unwrap();
+            scene.mesh_chunk([0, 0, 0]).expect("a chunk").index_count()
+        };
+        let carved = faces(&mut bridge, false);
+        assert_eq!(carved.len(), 2, "a chunk and its seam: {carved:?}");
+        assert!(carved[0] > 4 * whole, "{carved:?} of {whole}");
+        assert!(faces(&mut bridge, true).is_empty());
+        bridge.begin_call();
+        bridge.set_smallest_cube(0.0, false).unwrap();
+        assert_eq!(faces(&mut bridge, false), [whole]);
+    }
+
+    #[test]
     fn far_cubes_draw_from_their_levels_which_follow_an_edit_by_themselves() {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = session_with_voxel_mode(&mut spatial, NativeVoxelSurfaceMode::GreedyCubes);
@@ -1997,7 +2124,7 @@ mod tests {
             })
             .unwrap();
         // Set before the world is there, and before anyone looks at it.
-        bridge.set_smallest_cube(1.0).unwrap();
+        bridge.set_smallest_cube(1.0, true).unwrap();
         lay_floor(&mut spatial, session);
         let source = spatial.collision_source();
         let settled = |spatial: &mut RuntimeSpatialBridge| {
@@ -2045,7 +2172,7 @@ mod tests {
         // is new, so that the renderer changes them over a moment.
         for (pixels, coarse) in [(0.0, 0), (1.0, 1)] {
             bridge.begin_call();
-            bridge.set_smallest_cube(pixels).unwrap();
+            bridge.set_smallest_cube(pixels, true).unwrap();
             for _ in 0..20 {
                 if !bridge.frames.is_empty() {
                     break;

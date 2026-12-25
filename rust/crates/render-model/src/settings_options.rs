@@ -166,6 +166,8 @@ const ANTIALIASING_CHOICES: &[RendererSettingChoice] = &[
     },
 ];
 
+const SURFACE_RELIEF_COST: &str = "A hall of 6.25 cm cubes at 1920×1080 on a Radeon 8060S: 0.6 to 0.8 ms a frame, 1.4 ms at 4x multisampling. Three processor threads work for a moment on what comes near.";
+
 const SMALLEST_CUBE_CHOICES: &[RendererSettingChoice] = &[
     RendererSettingChoice {
         value: "0",
@@ -571,6 +573,16 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
+        id: "surfaceRelief",
+        label: "Surface relief",
+        group: "Quality",
+        description: "Walls and floors made of cubes show rivets, planks and seams as real depth near you, where the game has them. Off, they are flat; what breaks is the same.",
+        kind: RendererSettingKind::Toggle,
+        restart: false,
+        cost: SURFACE_RELIEF_COST,
+        gallery: GalleryExperiment::None,
+    },
+    RendererSettingOption {
         id: "garmentSolving",
         label: "Cloth simulation",
         group: "Quality",
@@ -853,6 +865,7 @@ pub fn renderer_setting_kind(id: &str) -> Option<SceneKind> {
         "volumetricFog" => SceneKind::Fog,
         "volumetricClouds" => SceneKind::Clouds,
         SMALLEST_CUBE => SceneKind::Cubes,
+        "surfaceRelief" => SceneKind::Relief,
         "voxelVolumes" => SceneKind::VoxelVolumes,
         "garmentSolving" => SceneKind::Garments,
         _ => return None,

@@ -2,6 +2,7 @@
 //! and that a body is on the screen once, as it is, through every change.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
@@ -17,6 +18,8 @@ use render_projection::{
     VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook,
     VoxelBodyMeshReadout,
 };
+
+use svc_mesh::{CubeRelief, Reliefs};
 
 const STONE: u16 = 1;
 const GLASS: u16 = 2;
@@ -104,7 +107,8 @@ impl Retained {
                     self.nodes.retain(|_, node| node.parent != Some(handle));
                 }
                 RenderDiff::DefineVoxelVolume { volume } => {
-                    assert!(self.volumes.insert(volume.id.clone(), volume).is_none());
+                    // One that is there is the same body with its relief, or without.
+                    self.volumes.insert(volume.id.clone(), volume);
                 }
                 RenderDiff::UpdateVoxelVolume { volume, edit } => {
                     self.volumes.get_mut(&volume).unwrap().apply(&edit);
@@ -112,7 +116,7 @@ impl Retained {
                 RenderDiff::ReleaseVoxelVolume { volume } => {
                     assert!(self.volumes.remove(&volume).is_some());
                 }
-                RenderDiff::DefineStaticMesh { .. } => {}
+                RenderDiff::DefineStaticMesh { .. } | RenderDiff::ChangeDetail { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -186,6 +190,7 @@ struct Scene {
     choice: VoxelBodyDrawing,
     materials: BTreeMap<String, RenderMaterialDescriptor>,
     see_through: BTreeSet<u16>,
+    relief: Option<Arc<Reliefs>>,
     awake: BTreeSet<VoxelBodyId>,
     volumes: bool,
     eye: Option<VoxelBodyEye>,
@@ -206,11 +211,14 @@ impl Scene {
             choice: VoxelBodyDrawing::Automatic,
             materials: materials.into(),
             see_through: BTreeSet::new(),
+            relief: None,
             awake: BTreeSet::new(),
             volumes: true,
             eye: Some(VoxelBodyEye {
                 position: WorldPos::ORIGIN,
                 half_height: 0.7,
+                relief: 0.0,
+                orthographic: false,
             }),
             time: 100,
             beyond: Duration::ZERO,
@@ -222,12 +230,14 @@ impl Scene {
         let look = VoxelBodyLook {
             materials: [(STONE, "stone".into()), (GLASS, "glass".into())].into(),
             see_through: self.see_through.clone(),
+            relief: self.relief.clone(),
             ..VoxelBodyLook::default()
         };
         let id = self.bodies.insert(body);
         let (body, choice) = (self.bodies.get(id).unwrap(), self.choice);
         let materials = &self.materials;
         self.drawings.draw_volumes(self.volumes);
+        self.drawings.see_from(self.eye, None);
         let ops = (self.drawings).show(id, body, look, choice, None, |id| {
             is_by_volumes(materials.get(id))
         });
@@ -283,17 +293,35 @@ impl Scene {
         }
     }
 
+    /// As many calls as threads need for what they are asked to make.
+    fn settle_until(&mut self, done: impl Fn(&Self) -> bool) {
+        for _ in 0..5_000 {
+            self.settle();
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("not drawn as it should be");
+    }
+
     /// The scene's bodies drawn afresh, each the way it is now.
     fn afresh(&self) -> Vec<String> {
         let mut fresh = Scene::new();
+        fresh.relief = self.relief.clone();
+        fresh.eye = self.eye;
+        let mut has_relief = Vec::new();
         for (id, body) in self.bodies.iter() {
             fresh.choice = match self.drawings.is_meshed(id).expect("shown") {
                 true => VoxelBodyDrawing::Meshes,
                 false => VoxelBodyDrawing::Volume,
             };
-            fresh.show(body.clone());
+            has_relief.push((fresh.show(body.clone()), self.drawings.has_relief(id)));
         }
-        fresh.settle();
+        fresh.settle_until(|fresh| {
+            let as_it_is = |(id, relief): &(_, bool)| fresh.drawings.has_relief(*id) == *relief;
+            has_relief.iter().all(as_it_is)
+        });
         fresh.retained.picture()
     }
 
@@ -877,4 +905,113 @@ fn every_body_is_on_the_screen_once_through_every_change() {
         covered,
         "{changes:?}, {hit_waiting} hit as they waited, {scorched} scorched"
     );
+}
+
+fn destroy(destroyed: Vec<LocalVoxelCoord>) -> VoxelBodyPlan {
+    VoxelBodyPlan {
+        destroyed,
+        ..VoxelBodyPlan::default()
+    }
+}
+
+#[test]
+fn a_body_near_the_viewer_has_its_relief_and_so_have_its_pieces() {
+    let cut = (0..64).map(|at| (2..6).contains(&(at % 8)) && (2..6).contains(&(at / 8)));
+    let relief = Arc::new(CubeRelief::new(8, cut.collect(), 2, 0.2).unwrap());
+    let mut scene = Scene::new();
+    scene.relief = Some(Arc::new(Reliefs::of([(STONE, relief)])));
+    let eye = |far: f64, relief: f64| {
+        Some(VoxelBodyEye {
+            position: WorldPos::new(0.0, 0.0, far),
+            half_height: 0.7,
+            relief,
+            orthographic: false,
+        })
+    };
+    // Up to 10 m away.
+    scene.eye = eye(0.0, 10.0 / CELL);
+    let wall = scene.show(pillar([20, 40, 6], 5.0, true));
+    let has = |scene: &Scene, id| scene.drawings.has_relief(id);
+    scene.settle_until(|scene| has(scene, wall));
+    assert!(scene.meshed(wall));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+
+    // Shot through, and its upper half comes loose with its relief.
+    let hole: Vec<_> = (rows(&scene, wall, 10..12).into_iter())
+        .filter(|cell| cell.x < 3)
+        .collect();
+    scene.commit(wall, destroy(hole));
+    scene.settle();
+    assert!(has(&scene, wall), "a hole is drawn at once");
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    let breaks = VoxelBodyPlan {
+        children: vec![rows(&scene, wall, 21..40)],
+        ..destroy(rows(&scene, wall, 20..21))
+    };
+    let [piece] = scene.commit(wall, breaks)[..] else {
+        panic!("one piece")
+    };
+    scene.awake.insert(piece);
+    scene.settle_until(|scene| has(scene, piece));
+    assert!(!scene.meshed(piece) && has(&scene, wall));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+
+    // Shot as it falls, once a little and once all over.
+    let nick = rows(&scene, piece, 0..1).into_iter().take(3).collect();
+    scene.commit(piece, destroy(nick));
+    assert!(has(&scene, piece), "a nick is carved at once");
+    scene.settle();
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    let holes = |scene: &Scene, id| {
+        let cells = rows(scene, id, 2..38).into_iter();
+        let holes = cells.filter(|cell| [cell.x, cell.y].iter().all(|at| at % 4 == 0));
+        destroy(holes.collect())
+    };
+    scene.commit(piece, holes(&scene, piece));
+    assert!(has(&scene, piece));
+    scene.settle();
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    // A larger one is carved again by threads, and has no relief until it is.
+    let large = scene.show(pillar([40, 40, 12], 5.0, false));
+    scene.awake.insert(large);
+    scene.settle_until(|scene| has(scene, large));
+    scene.commit(large, holes(&scene, large));
+    assert!(!has(&scene, large));
+    scene.settle_until(|scene| has(scene, large));
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    let ops = scene.drawings.release(large);
+    scene.retained.apply(&ops);
+    scene.bodies.remove(large);
+
+    // At rest it is meshes, and a volume when it moves on, with relief always.
+    scene.awake.clear();
+    scene.settle_until(|scene| {
+        assert!(has(scene, piece));
+        scene.meshed(piece)
+    });
+    assert_eq!(scene.retained.picture(), scene.afresh());
+    scene.awake.insert(piece);
+    let pose = VoxelBodyPose::at(WorldPos::new(0.0, 1.0, -5.0));
+    scene.place(piece, pose);
+    scene.settle_until(|scene| {
+        assert!(has(scene, piece));
+        !scene.meshed(piece)
+    });
+    assert_eq!(scene.retained.picture(), scene.afresh());
+
+    // The viewer goes away and comes back, and then has it switched off.
+    for (eye, relief) in [
+        (eye(20.0, 10.0 / CELL), false),
+        (eye(0.0, 10.0 / CELL), true),
+        (eye(0.0, 0.0), false),
+    ] {
+        scene.eye = eye;
+        scene.settle_until(|scene| [wall, piece].iter().all(|id| has(scene, *id) == relief));
+        assert_eq!(scene.retained.picture(), scene.afresh());
+        assert!(scene.meshed(wall) && !scene.meshed(piece));
+    }
+    // What is made for nothing is not kept.
+    scene.settle_for(3);
+    assert!(!scene.drawings.waits(wall) && !scene.drawings.waits(piece));
+    assert_eq!(scene.retained.volumes.len(), 1);
 }

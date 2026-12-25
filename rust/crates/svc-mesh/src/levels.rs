@@ -484,7 +484,7 @@ pub fn mesh_level_seam(
     let shape = CubeShape {
         base: [-1; 3],
         cell_size: grid.voxel_size(),
-        tile_scale: 1,
+        tile_scale: 1.0,
         corner_light: (options.vertex_occlusion > 0.0)
             .then(|| crate::occlusion::corner_light(options.vertex_occlusion)),
         brighter_diagonal: false,

@@ -354,7 +354,7 @@ fn in_scene_voxels(mut mesh: VoxelMeshChunk, level: u32) -> VoxelMeshChunk {
     mesh.voxel_size /= wide as f32;
     mesh.size = mesh.size.map(|edge| edge * wide);
     match &mut mesh.surface {
-        VoxelSurface::Cubes { shape, .. } => shape.tile_scale = wide,
+        VoxelSurface::Cubes { shape, .. } => shape.tile_scale = f64::from(wide),
         VoxelSurface::Triangles(triangles) => {
             for tile in Arc::make_mut(&mut triangles.tile_coordinates) {
                 *tile *= wide as f32;

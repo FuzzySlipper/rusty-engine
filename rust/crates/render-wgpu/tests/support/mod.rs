@@ -1287,6 +1287,7 @@ pub fn volume(id: &str, dims: [u32; 3], solid: impl Fn([u32; 3]) -> bool) -> Ren
             id: id.to_owned(),
             cell_size: CELL,
             texture_origin: [0; 3],
+            half_cells: false,
             corner_occlusion: 0.0,
             materials: vec![VOLUME_MATERIAL.to_owned()],
             palette: vec![VolumePaletteEntry::default(); 2],

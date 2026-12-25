@@ -873,6 +873,11 @@ pub type NativeCreateTerrainLayerMaterial = unsafe extern "C" fn(
     *mut NativeMaterialHandle,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetCubeRelief = unsafe extern "C" fn(
+    *mut c_void,
+    *const crate::NativeCubeReliefRequest,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeUpdateMaterial = unsafe extern "C" fn(
     *mut c_void,
     NativeMaterialUpdateRequest,
@@ -2012,6 +2017,7 @@ pub struct NativeGraphicsApi {
     pub create_authored_material: NativeCreateAuthoredMaterial,
     pub create_terrain_layer_material: NativeCreateTerrainLayerMaterial,
     pub read_resource_preparation: NativeReadResourcePreparation,
+    pub set_cube_relief: NativeSetCubeRelief,
 }
 
 /// Named renderer-neutral facts. Handles identify product-owned billboard and

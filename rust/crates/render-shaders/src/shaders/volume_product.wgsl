@@ -44,7 +44,7 @@ fn meshed(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit) -> VsOut {
     out.normal = mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * normal;
     out.part = in.part;
     out.color = vec4<f32>(1.0, 1.0, 1.0, volume_corner_light(grid, hit));
-    let place = hit.point + cells_origin(in.part);
+    let place = hit.point * grid.tile + cells_origin(in.part);
 #ifdef TRIPLANAR
     out.texture_position = place;
     out.texture_normal = normal;

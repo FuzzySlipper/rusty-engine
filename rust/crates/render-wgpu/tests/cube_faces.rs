@@ -65,7 +65,7 @@ struct Case {
     /// Faces are split between their brighter corners, as a body's are.
     brighter: bool,
     /// The cells of its pictures a cell covers along a side.
-    tile_scale: u32,
+    tile_scale: f64,
     wireframe: bool,
     /// The far ones are drawn from wider cubes.
     levels: bool,
@@ -78,7 +78,7 @@ const CASE: Case = Case {
     settings: RendererSettingsDescriptor::DEFAULT,
     second: |_| {},
     brighter: false,
-    tile_scale: 1,
+    tile_scale: 1.0,
     wireframe: false,
     levels: false,
     frames: 0,
@@ -159,6 +159,7 @@ fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
         let level = VoxelLevelOfDetail {
             viewer: [0, 1, 2].map(|axis| CORNER[axis] as f64),
             coarse_distance: 10.0,
+            relief_distance: 0.0,
             zoom: None,
         };
         projector.set_level_of_detail("hills", Some(level));
@@ -265,7 +266,7 @@ fn a_mesh_of_cubes_draws_from_its_faces_as_from_its_streams() {
         },
         Case {
             name: "wide",
-            tile_scale: 8,
+            tile_scale: 8.0,
             ..CASE
         },
         Case {
@@ -337,6 +338,7 @@ fn pieces_change_their_level_of_detail_without_a_jump_or_a_hole() {
             Some(VoxelLevelOfDetail {
                 viewer: CORNER.map(|at| at as f64),
                 coarse_distance,
+                relief_distance: 0.0,
                 zoom: None,
             }),
         );
@@ -472,7 +474,7 @@ fn rays_meet_a_mesh_of_cubes_in_its_faces_as_in_its_streams() {
             settings: sun,
             second: masked,
             brighter: true,
-            tile_scale: 2,
+            tile_scale: 2.0,
             frames: 3,
             ..CASE
         },

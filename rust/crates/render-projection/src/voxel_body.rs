@@ -7,7 +7,7 @@ use core_space::{ChunkDims, Direction6};
 use core_voxel::{VoxelState, VoxelValue};
 use engine_spatial::VoxelBody;
 use render_model::{RenderLayer, RenderMetadata, ShadowCasting};
-use svc_mesh::SurfaceMeshOptions;
+use svc_mesh::{Reliefs, SurfaceMeshOptions};
 
 /// What a body's cells are drawn with. The pieces that come off a body are
 /// shown the same way.
@@ -31,6 +31,8 @@ pub struct VoxelBodyLook {
     /// The slots that glow, for a mesh of wider cubes ([`crate::cube_mesh`]):
     /// what `svc_mesh::SurfaceMeshOptions::glowing` is to a scene.
     pub glowing: BTreeSet<u16>,
+    /// The relief of its materials' cubes, which a body near the viewer shows.
+    pub relief: Option<Arc<Reliefs>>,
     /// How a body that has a surface ([`VoxelBody::has_surface`]) draws it: as
     /// the scene did that it came from. Its limits and corner shade are not
     /// read.

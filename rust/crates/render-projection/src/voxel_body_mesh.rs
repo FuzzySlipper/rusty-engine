@@ -10,8 +10,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use core_space::{LocalVoxelCoord, LocalVoxelRegion};
-use engine_spatial::{VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, BROKEN_SURFACE_REACH};
+use core_space::{LocalVoxelCoord, LocalVoxelRegion, VoxelCoord};
+use engine_spatial::{
+    make_relief, VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, BROKEN_SURFACE_REACH,
+};
 use render_model::{
     Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
     MeshBufferLayout, MeshCollisionPolicy, MeshGroupDescriptor, MeshIndexWidth, MeshMaterialSlot,
@@ -20,8 +22,10 @@ use render_model::{
     StaticMeshInstanceDescriptor, Transform,
 };
 use svc_mesh::{
-    mesh_surface_region, MeshError, MeshGroup, SurfaceMeshOptions, VoxelMesh, CUBE_REGION_MAX_EDGE,
+    mesh_relief_region, mesh_surface_region, MeshError, MeshGroup, Reliefs, SurfaceMeshOptions,
+    VoxelMesh, CUBE_REGION_MAX_EDGE, RELIEF_REACH,
 };
+use svc_volume::VoxelChunk;
 
 use crate::voxel::{
     cube_faces_source, draw_groups, placed_tile_coordinates, voxel_attributes, TiledGroup,
@@ -119,8 +123,56 @@ impl BoundLook {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum BodyMeshKey {
-    Root(VoxelBodyId),
-    Region(VoxelBodyId, [u32; 3]),
+    Root(Drawing),
+    Region(Drawing, [u32; 3]),
+}
+
+/// A body's meshes with relief or without: it has both for as long as the one
+/// is made to take the other's place.
+pub(crate) type Drawing = (VoxelBodyId, bool);
+
+/// Blocks of a body, each with its mesh if it shows a face.
+pub(crate) type Blocks = Vec<([u32; 3], Result<Option<VoxelMesh>, MeshError>)>;
+
+/// How a body's blocks are meshed, for whichever thread does it.
+#[derive(Clone)]
+pub(crate) struct Mesher {
+    cells: Arc<VoxelChunk>,
+    cell_size: f64,
+    origin: VoxelCoord,
+    edge: u32,
+    options: SurfaceMeshOptions,
+    relief: Option<Arc<Reliefs>>,
+}
+
+impl Mesher {
+    fn block(&self, block: [u32; 3]) -> Result<Option<VoxelMesh>, MeshError> {
+        let dims = self.cells.dims().to_array();
+        let min = block.map(|at| at * self.edge);
+        let max: [u32; 3] = std::array::from_fn(|axis| (min[axis] + self.edge).min(dims[axis]));
+        let corner = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
+        let region = LocalVoxelRegion::new(corner(min), corner(max));
+        let (cells, options) = (&self.cells, &self.options);
+        match &self.relief {
+            Some(reliefs) => {
+                let address = self.origin.to_array();
+                mesh_relief_region(cells, region, self.cell_size, address, reliefs, options)
+                    .map(|mesh| mesh.map(|mesh| VoxelMesh::Cubes(Box::new(mesh))))
+            }
+            None => mesh_surface_region(cells, region, self.cell_size, self.origin, options),
+        }
+    }
+
+    /// Mesh all of the body.
+    pub fn blocks(&self) -> Blocks {
+        let blocks = all_blocks(self.cells.dims().to_array(), self.edge);
+        blocks.map(|block| (block, self.block(block))).collect()
+    }
+}
+
+fn all_blocks(dims: [u32; 3], edge: u32) -> impl Iterator<Item = [u32; 3]> {
+    let [x, y, z] = dims.map(|cells| cells.div_ceil(edge));
+    (0..z).flat_map(move |z| (0..y).flat_map(move |y| (0..x).map(move |x| [x, y, z])))
 }
 
 /// The blocks to mesh again.
@@ -141,6 +193,8 @@ struct DrawnBody {
     /// The blocks that have a mesh.
     regions: BTreeSet<[u32; 3]>,
     stale: Stale,
+    /// The meshes of blocks that a thread made.
+    given: BTreeMap<[u32; 3], Option<VoxelMesh>>,
     /// Out of sight until all its blocks have theirs ([`Meshes::build`]).
     building: bool,
 }
@@ -152,11 +206,11 @@ pub(crate) struct Meshes {
     region_edge: u32,
     options: SurfaceMeshOptions,
     registry: StableHandleRegistry<BodyMeshKey>,
-    bodies: BTreeMap<VoxelBodyId, DrawnBody>,
+    bodies: BTreeMap<Drawing, DrawnBody>,
     /// Bodies that look alike share one look.
     looks: Vec<(Arc<BoundLook>, Periods)>,
     /// The bodies with blocks to mesh.
-    changed: BTreeSet<VoxelBodyId>,
+    changed: BTreeSet<Drawing>,
     empty_defined: bool,
 }
 
@@ -175,12 +229,12 @@ impl Meshes {
     }
 
     /// The node a shown body's meshes hang from.
-    pub fn handle(&self, id: VoxelBodyId) -> Option<RenderHandle> {
+    pub fn handle(&self, id: Drawing) -> Option<RenderHandle> {
         self.bodies.get(&id).map(|drawn| drawn.root)
     }
 
     /// How many meshes a body is drawn with.
-    pub fn mesh_count(&self, id: VoxelBodyId) -> usize {
+    pub fn mesh_count(&self, id: Drawing) -> usize {
         self.bodies.get(&id).map_or(0, |drawn| drawn.regions.len())
     }
 
@@ -188,7 +242,7 @@ impl Meshes {
     /// has them from [`Self::build`] and stays out of sight.
     pub fn show(
         &mut self,
-        id: VoxelBodyId,
+        id: Drawing,
         body: &VoxelBody,
         look: &Arc<VoxelBodyLook>,
         place: Place,
@@ -221,21 +275,25 @@ impl Meshes {
             DrawnBody {
                 root,
                 look: bound,
-                edge: self.edge_of(body),
-                reach: match body.has_surface() {
-                    true => BROKEN_SURFACE_REACH,
-                    false => 1,
+                edge: self.edge_of(body, id.1),
+                reach: match (body.has_surface(), id.1) {
+                    (true, _) => BROKEN_SURFACE_REACH,
+                    (false, true) => RELIEF_REACH as u32,
+                    (false, false) => 1,
                 },
                 regions: BTreeSet::new(),
                 stale: Stale::All,
+                given: BTreeMap::new(),
                 building,
             },
         );
         create
     }
 
-    fn edge_of(&self, body: &VoxelBody) -> u32 {
-        let whole = (2 * self.region_edge).min(CUBE_REGION_MAX_EDGE);
+    fn edge_of(&self, body: &VoxelBody, relief: bool) -> u32 {
+        // With relief, a block has several times the faces.
+        let edges = if relief { 1 } else { 2 };
+        let whole = (edges * self.region_edge).min(CUBE_REGION_MAX_EDGE);
         let fits = body.dims().to_array().iter().all(|&cells| cells <= whole);
         if fits {
             whole
@@ -246,17 +304,19 @@ impl Meshes {
 
     /// Follow `edit` of a shown body.
     pub fn edit(&mut self, edit: &VoxelBodyEdit) {
-        let Some(drawn) = self.bodies.get_mut(&edit.body) else {
-            return;
-        };
-        if let Stale::Regions(regions) = &mut drawn.stale {
-            regions.extend(edit.tiles_reading(drawn.edge, drawn.reach));
+        for id in [(edit.body, false), (edit.body, true)] {
+            let Some(drawn) = self.bodies.get_mut(&id) else {
+                continue;
+            };
+            if let Stale::Regions(regions) = &mut drawn.stale {
+                regions.extend(edit.tiles_reading(drawn.edge, drawn.reach));
+            }
+            self.changed.insert(id);
         }
-        self.changed.insert(edit.body);
     }
 
     /// Take a body out of the scene.
-    pub fn release(&mut self, id: VoxelBodyId) -> Option<RenderDiff> {
+    pub fn release(&mut self, id: Drawing) -> Option<RenderDiff> {
         let drawn = self.bodies.remove(&id)?;
         self.changed.remove(&id);
         for region in drawn.regions {
@@ -279,7 +339,7 @@ impl Meshes {
         self.read_materials(material);
         for id in std::mem::take(&mut self.changed) {
             let building = self.bodies.get(&id).is_some_and(|drawn| drawn.building);
-            if let Some(body) = bodies.get(id).filter(|_| !building) {
+            if let Some(body) = bodies.get(id.0).filter(|_| !building) {
                 self.draw_body(id, body, operations, readout, &mut || true)?;
             }
         }
@@ -291,7 +351,7 @@ impl Meshes {
     /// [`Self::reveal`]; it follows its materials until then.
     pub fn build<'m>(
         &mut self,
-        id: VoxelBodyId,
+        id: Drawing,
         body: &VoxelBody,
         material: &impl Fn(&str) -> Option<&'m RenderMaterialDescriptor>,
         operations: &mut Vec<RenderDiff>,
@@ -305,8 +365,59 @@ impl Meshes {
         Ok(whole)
     }
 
+    /// How a thread meshes a body shown as `building`, for [`Self::give`].
+    pub fn mesher(&self, id: Drawing, body: &VoxelBody) -> Mesher {
+        self.mesher_of(&self.bodies[&id], id, body)
+    }
+
+    fn mesher_of(&self, drawn: &DrawnBody, id: Drawing, body: &VoxelBody) -> Mesher {
+        let look = &drawn.look.look;
+        let mut options = SurfaceMeshOptions {
+            vertex_occlusion: look.corner_occlusion,
+            non_occluding: look.see_through.clone(),
+            ..self.options.clone()
+        };
+        if let Some(surface) = (look.surface.as_deref()).filter(|_| body.has_surface()) {
+            options = SurfaceMeshOptions {
+                limits: options.limits,
+                vertex_occlusion: options.vertex_occlusion,
+                distance_fields: false,
+                ..surface.clone()
+            };
+        }
+        Mesher {
+            cells: Arc::clone(body.cells()),
+            cell_size: body.cell_size(),
+            origin: body.texture_origin(),
+            edge: drawn.edge,
+            options,
+            relief: look.relief.clone().filter(|_| id.1),
+        }
+    }
+
+    /// Take what a thread meshed of a body shown as `building`, for
+    /// [`Self::build`].
+    pub fn give(&mut self, id: Drawing, blocks: Blocks) -> Result<(), MeshError> {
+        if let Some(drawn) = self.bodies.get_mut(&id) {
+            for (block, mesh) in blocks {
+                drawn.given.insert(block, mesh?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The nodes of a body's meshes.
+    pub fn nodes(&self, id: Drawing) -> impl Iterator<Item = RenderHandle> + '_ {
+        let regions = self.bodies.get(&id).into_iter();
+        let keys = regions.flat_map(move |drawn| {
+            let keys = drawn.regions.iter();
+            keys.map(move |region| BodyMeshKey::Region(id, *region))
+        });
+        keys.filter_map(|key| self.registry.handle_of(&key))
+    }
+
     /// Bring a body into sight that was built out of it.
-    pub fn reveal(&self, id: VoxelBodyId) -> Option<RenderDiff> {
+    pub fn reveal(&self, id: Drawing) -> Option<RenderDiff> {
         Some(RenderDiff::Update {
             handle: self.handle(id)?,
             transform: None,
@@ -342,59 +453,43 @@ impl Meshes {
     /// none is left.
     fn draw_body(
         &mut self,
-        id: VoxelBodyId,
+        id: Drawing,
         body: &VoxelBody,
         operations: &mut Vec<RenderDiff>,
         readout: &mut VoxelBodyMeshReadout,
         more: &mut dyn FnMut() -> bool,
     ) -> Result<bool, MeshError> {
+        let mesher = self.mesher_of(&self.bodies[&id], id, body);
         let drawn = self.bodies.get_mut(&id).expect("a shown body");
         let bound = &drawn.look;
         let shared = self.looks.iter().find(|(look, _)| Arc::ptr_eq(look, bound));
         let (_, periods) = shared.expect("a drawn body's look is kept");
-        let (dims, edge) = (body.dims().to_array(), drawn.edge);
-        let mut options = SurfaceMeshOptions {
-            vertex_occlusion: bound.look.corner_occlusion,
-            non_occluding: bound.look.see_through.clone(),
-            ..self.options.clone()
-        };
-        if let Some(surface) = (bound.look.surface.as_deref()).filter(|_| body.has_surface()) {
-            options = SurfaceMeshOptions {
-                limits: options.limits,
-                vertex_occlusion: options.vertex_occlusion,
-                distance_fields: false,
-                ..surface.clone()
-            };
-        }
         let regions: Vec<[u32; 3]> =
             match std::mem::replace(&mut drawn.stale, Stale::Regions(BTreeSet::new())) {
                 Stale::Regions(regions) => regions.into_iter().collect(),
-                Stale::All => {
-                    let [x, y, z] = dims.map(|cells| cells.div_ceil(edge));
-                    (0..z)
-                        .flat_map(|z| (0..y).flat_map(move |y| (0..x).map(move |x| [x, y, z])))
-                        .collect()
-                }
+                Stale::All => all_blocks(body.dims().to_array(), drawn.edge).collect(),
             };
         if !regions.is_empty() && !std::mem::replace(&mut self.empty_defined, true) {
             operations.push(RenderDiff::DefineStaticMesh {
                 asset: empty_mesh(),
             });
         }
+        // Those with relief are worth the threads that make it.
+        if id.1 && drawn.given.is_empty() && regions.len() > 1 {
+            let threads = mesher.clone();
+            let make = move |block: &[u32; 3]| (*block, threads.block(*block));
+            for (block, mesh) in make_relief(regions.clone(), make) {
+                drawn.given.insert(block, mesh?);
+            }
+        }
         let mut regions = regions.into_iter();
         let mut first = true;
         while regions.len() > 0 && (std::mem::take(&mut first) || more()) {
             let region = regions.next().expect("one is left");
-            let min = region.map(|at| at * edge);
-            let max: [u32; 3] = std::array::from_fn(|axis| (min[axis] + edge).min(dims[axis]));
-            let corner = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
-            let mesh = mesh_surface_region(
-                body.cells(),
-                LocalVoxelRegion::new(corner(min), corner(max)),
-                body.cell_size(),
-                body.texture_origin(),
-                &options,
-            )?;
+            let mesh = match drawn.given.remove(&region) {
+                Some(mesh) => mesh,
+                None => mesher.block(region)?,
+            };
             readout.meshed_regions += 1;
             let key = BodyMeshKey::Region(id, region);
             let Some(mesh) = mesh else {

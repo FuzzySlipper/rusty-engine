@@ -169,7 +169,7 @@ mod tests {
         let shape = CubeShape {
             base,
             cell_size: SIDE,
-            tile_scale: 1,
+            tile_scale: 1.0,
             corner_light: None,
             brighter_diagonal: false,
         };

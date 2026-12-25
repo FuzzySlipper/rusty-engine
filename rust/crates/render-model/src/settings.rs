@@ -119,6 +119,9 @@ renderer_settings! {
     /// pixels: where they would be smaller, wider ones are drawn. 0 draws
     /// every cube.
     smallest_cube: u32 = 2,
+    /// Cubes near the viewer show the relief their materials have, cut from
+    /// half cubes. Without it they are plain, as they are farther away.
+    surface_relief: bool = true,
     /// Bin each world view's lights into view-frustum clusters before
     /// shading, instead of shading every light per fragment. A device
     /// without compute shaders loops regardless.

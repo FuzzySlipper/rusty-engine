@@ -25,6 +25,8 @@ mod acoustics;
 mod cube_levels;
 mod density_batch;
 mod entity_motion;
+mod relief;
+mod relief_work;
 pub use acoustics::{Enclosure, ENCLOSURE_METRES};
 mod air_graph;
 pub use air_graph::{
@@ -124,6 +126,8 @@ pub use trigger::{
 };
 
 pub use cube_levels::{CubeLevels, CubeLevelsRebuild, CUBE_LEVELS};
+pub use relief::ReliefPiece;
+pub use relief_work::{make_relief, Asked, ReliefWork};
 pub use svc_collision::{
     cast_character_capsule_against_obstacles, character_capsule_overlap_obstacles,
     CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
@@ -442,6 +446,7 @@ pub struct VoxelCollisionScene {
     stale_coarse: BTreeSet<ChunkCoord>,
     /// What a scene of cubes keeps for that instead.
     cube_levels: Option<cube_levels::KeptLevels>,
+    relief: Option<relief::KeptRelief>,
     /// Each resident chunk's share of `solid_voxel_count`, so a chunk that
     /// leaves is accounted without walking its voxels.
     chunk_accounts: BTreeMap<ChunkCoord, usize>,
@@ -758,6 +763,7 @@ impl VoxelCollisionScene {
             coarse_chunks: None,
             stale_coarse: BTreeSet::new(),
             cube_levels: None,
+            relief: None,
             chunk_accounts,
             source_revision: revisions.source,
             projected_revision: None,
@@ -948,6 +954,7 @@ impl VoxelCollisionScene {
             .projection
             .copy_static_meshes_from(&self.projection);
         candidate.set_coarse_meshes(self.keeps_coarse_meshes());
+        candidate.relief = self.relief.as_ref().map(relief::KeptRelief::renewed);
         *self = candidate;
         Ok(())
     }
@@ -1187,6 +1194,7 @@ impl VoxelCollisionScene {
             );
         }
         candidate.cube_levels = self.cube_levels.as_ref().map(|kept| kept.rebased(grid));
+        candidate.relief = self.relief.as_ref().map(|kept| kept.rebased(grid));
         // Every mesh moved: readers compare them all, as after a build.
         candidate.mesh_update = VoxelChunkMeshUpdate {
             source_revision: self.source_revision,

@@ -15,6 +15,11 @@
 //! While volumes are off ([`VoxelBodyDrawings::draw_volumes`]) every body is
 //! meshes, whatever was chosen for it.
 //!
+//! A body near the viewer whose materials have relief ([`VoxelBodyLook::relief`])
+//! shows it either way. Threads make it: a piece that breaks off has it in its
+//! first frame, or if there are many a little later, and a body that comes near
+//! goes on as it is until it is ready.
+//!
 //! Only the drawing changes: the body, its pose and its physics are not touched.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,8 +28,8 @@ use std::time::Duration;
 
 use core_space::WorldPos;
 use engine_spatial::{
-    VoxelBodies, VoxelBody, VoxelBodyChild, VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion,
-    VoxelBodyPose,
+    Asked, ReliefWork, VoxelBodies, VoxelBody, VoxelBodyChild, VoxelBodyEdit, VoxelBodyId,
+    VoxelBodyMotion, VoxelBodyPose,
 };
 use render_model::{
     InPlaceOf, RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, Transform,
@@ -33,8 +38,8 @@ use render_model::{
 use svc_mesh::{MeshError, SurfaceMeshOptions};
 
 use crate::{
-    voxel_body_mesh::{Meshes, VoxelBodyMeshReadout},
-    voxel_volume::Volumes,
+    voxel_body_mesh::{Blocks, Meshes, VoxelBodyMeshReadout},
+    voxel_volume::{carve, may_be_carved, Carved, Volumes},
     VoxelBodyLook,
 };
 
@@ -79,12 +84,59 @@ const MOVING_MESH: f64 = 23.0;
 /// making them volumes, beyond the time there is.
 const RELIEF: f64 = 0.25;
 
+/// How long a frame waits for the relief of what broke in it.
+const RELIEF_WAITS: Duration = Duration::from_millis(2);
+
+/// How many cells of bodies newly shown with meshes have their relief meshed at
+/// once in a frame.
+const RELIEF_AT_ONCE: u64 = 40 * 1000;
+
+/// How much farther than where it gets its relief a body keeps it.
+const KEEPS_RELIEF: f64 = 1.15;
+
+/// What comes of `nodes` shows the same cells with relief or without: the
+/// light baked around them stays.
+fn another_detail(nodes: Vec<RenderHandle>) -> RenderDiff {
+    RenderDiff::ChangeDetail {
+        handles: nodes,
+        coarse: Vec::new(),
+    }
+}
+
 /// Where a view is seen from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoxelBodyEye {
     pub position: WorldPos,
     /// The tangent of half its vertical angle.
     pub half_height: f64,
+    /// From how far away cells have their relief, in cells' edges; 0 for none.
+    pub relief: f64,
+    /// It sees what is far away as large as what is near: cells have their
+    /// relief wherever they are if they have it a metre away.
+    pub orthographic: bool,
+}
+
+/// The primary view's eye in the scene and in the backdrop.
+#[derive(Debug, Clone, Copy, Default)]
+struct Eyes {
+    scene: Option<VoxelBodyEye>,
+    backdrop: Option<VoxelBodyEye>,
+}
+
+impl Eyes {
+    fn on(&self, layer: RenderLayer) -> Option<VoxelBodyEye> {
+        match layer {
+            RenderLayer::Backdrop => self.backdrop,
+            _ => self.scene,
+        }
+    }
+}
+
+/// What a thread made of a body.
+#[derive(Debug)]
+enum Made {
+    Volume(Carved),
+    Meshes(Blocks),
 }
 
 /// What the drawing of the bodies left to it depends on beside the bodies.
@@ -116,15 +168,21 @@ struct SharedLook {
     beyond_volumes: BTreeSet<u16>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Shown {
     choice: VoxelBodyDrawing,
     look: Arc<VoxelBodyLook>,
     visible: bool,
     /// Meshes are on the screen; else a volume is.
     meshed: bool,
-    /// Meshes are being made to take the volume's place.
-    building: bool,
+    /// What is on the screen has relief.
+    relief: bool,
+    /// Meshes are being made to take its place, with relief or without.
+    building: Option<bool>,
+    /// The relief a thread is making for it.
+    asked: Option<Asked>,
+    /// Its cells may show relief.
+    may_have_relief: bool,
     /// It has them all, still out of sight.
     ready: bool,
     /// It waits for its other drawing, or for the rest of it.
@@ -145,8 +203,8 @@ struct Shown {
 }
 
 impl Shown {
-    /// Look at the body's cells again.
-    fn measure(&mut self, body: &VoxelBody, beyond: &BTreeSet<u16>) {
+    /// Look at how the body stands again.
+    fn measure(&mut self, body: &VoxelBody) {
         let state = body.state();
         self.stands = state.motion() == VoxelBodyMotion::Fixed;
         if let Some(solid) = state.occupied {
@@ -156,6 +214,13 @@ impl Shown {
             let across: f64 = (0..3).map(|axis| (max[axis] - min[axis]).powi(2)).sum();
             self.radius = 0.5 * across.sqrt();
         }
+        let relief = self.look.relief.as_ref();
+        self.may_have_relief =
+            !body.has_surface() && relief.is_some_and(|reliefs| reliefs.may_show_on(body.cells()));
+    }
+
+    /// Look at what its cells are again.
+    fn read(&mut self, body: &VoxelBody, beyond: &BTreeSet<u16>) {
         let has = |slot: Option<u16>| slot.is_some_and(|slot| beyond.contains(&slot));
         // A piece has its parent's palette, and not every value in it.
         let slot = |value: core_voxel::VoxelValue| value.material().map(|material| material.raw());
@@ -175,6 +240,22 @@ impl Shown {
         // Two unit quaternions are half as far apart as the angle between them.
         let moved = apart.length() + 2.0 * turned.sqrt() * self.radius;
         moved > MOVED_CELLS * body.cell_size()
+    }
+
+    /// Whether it is near enough to `eyes` for its relief.
+    fn wants_relief(&self, body: &VoxelBody, eyes: &Eyes) -> bool {
+        if !self.may_have_relief || !self.visible {
+            return false;
+        }
+        eyes.on(self.look.layer).is_some_and(|eye| {
+            let has = self.relief || self.building == Some(true);
+            let up_to = eye.relief * body.cell_size() * if has { KEEPS_RELIEF } else { 1.0 };
+            let far = (body.pose().to_world(self.middle) - eye.position).length();
+            match eye.orthographic {
+                true => up_to >= 1.0,
+                false => up_to > 0.0 && far - self.radius < up_to,
+            }
+        })
     }
 
     /// How much of the view's height it fills, or 1 without a view.
@@ -211,7 +292,7 @@ pub struct VoxelBodyChoiceReadout {
 /// ([`Self::edit`]) and its pose ([`Self::place`]); its pieces show themselves
 /// from the edit that made them. [`Self::choose`] and then [`Self::draw`] end a
 /// round of changes.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct VoxelBodyDrawings {
     volumes: Volumes,
     meshes: Meshes,
@@ -221,6 +302,12 @@ pub struct VoxelBodyDrawings {
     draws_volumes: bool,
     /// For how many calls some body has been ready.
     ready_calls: u32,
+    eyes: Eyes,
+    relief: ReliefWork<(VoxelBodyId, Made)>,
+    /// The bodies that broke since the last call.
+    broke: BTreeSet<VoxelBodyId>,
+    /// How many cells may still be meshed with relief at once.
+    at_once: u64,
 }
 
 impl VoxelBodyDrawings {
@@ -238,7 +325,16 @@ impl VoxelBodyDrawings {
             looks: Vec::new(),
             draws_volumes: true,
             ready_calls: 0,
+            eyes: Eyes::default(),
+            relief: ReliefWork::default(),
+            broke: BTreeSet::new(),
+            at_once: RELIEF_AT_ONCE,
         }
+    }
+
+    /// Where the frame is seen from, for what is shown from here on.
+    pub fn see_from(&mut self, scene: Option<VoxelBodyEye>, backdrop: Option<VoxelBodyEye>) {
+        self.eyes = Eyes { scene, backdrop };
     }
 
     /// Whether a body may be a volume from here on: `voxel_volumes` of the
@@ -250,10 +346,16 @@ impl VoxelBodyDrawings {
 
     /// The node a shown body draws at.
     pub fn handle(&self, id: VoxelBodyId) -> Option<RenderHandle> {
-        match self.shown.get(&id)?.meshed {
-            true => self.meshes.handle(id),
+        let shown = self.shown.get(&id)?;
+        match shown.meshed {
+            true => self.meshes.handle((id, shown.relief)),
             false => self.volumes.handle(id),
         }
+    }
+
+    /// Whether a shown body is drawn with its relief.
+    pub fn has_relief(&self, id: VoxelBodyId) -> bool {
+        self.shown.get(&id).is_some_and(|shown| shown.relief)
     }
 
     /// Whether a shown body is drawn with meshes; else it is a volume.
@@ -268,8 +370,8 @@ impl VoxelBodyDrawings {
 
     /// How many meshes a body is drawn with.
     pub fn mesh_count(&self, id: VoxelBodyId) -> usize {
-        match self.is_meshed(id) {
-            Some(true) => self.meshes.mesh_count(id),
+        match self.shown.get(&id) {
+            Some(shown) if shown.meshed => self.meshes.mesh_count((id, shown.relief)),
             _ => 0,
         }
     }
@@ -319,7 +421,10 @@ impl VoxelBodyDrawings {
             look,
             visible: place.visible,
             meshed: false,
-            building: false,
+            relief: false,
+            building: None,
+            asked: None,
+            may_have_relief: false,
             ready: false,
             waits: false,
             placed: false,
@@ -330,6 +435,10 @@ impl VoxelBodyDrawings {
             middle: [0.0; 3],
             radius: 0.0,
         };
+        let automatic = choice == VoxelBodyDrawing::Automatic;
+        if automatic || shown.look.relief.is_some() {
+            shown.measure(body);
+        }
         shown.meshed = match choice {
             VoxelBodyDrawing::Volume => {
                 shown.beyond_volumes = !fits_a_volume(body);
@@ -337,12 +446,46 @@ impl VoxelBodyDrawings {
             }
             VoxelBodyDrawing::Meshes => true,
             VoxelBodyDrawing::Automatic => {
-                shown.measure(body, self.beyond_volumes(&shown.look));
+                shown.read(body, self.beyond_volumes(&shown.look));
                 shown.stands || shown.beyond_volumes || !self.draws_volumes
             }
         };
+        if shown.meshed && shown.wants_relief(body, &self.eyes) {
+            let cells = body.dims().volume();
+            shown.relief = cells <= self.at_once;
+            self.at_once -= if shown.relief { cells } else { 0 };
+        }
         self.put(id, body, &shown, place, ops);
+        self.break_into(id, body, &mut shown);
         self.shown.insert(id, shown);
+    }
+
+    /// A volume that is new, or changed so far that it lost its relief, has it
+    /// made before all else.
+    fn break_into(&mut self, id: VoxelBodyId, body: &VoxelBody, shown: &mut Shown) {
+        if !shown.meshed
+            && !self.volumes.is_carved(id)
+            && may_be_carved(body)
+            && shown.wants_relief(body, &self.eyes)
+        {
+            shown.asked = Some(self.ask_carved(id, body, shown, true));
+            self.broke.insert(id);
+        }
+    }
+
+    fn ask_carved(
+        &mut self,
+        id: VoxelBodyId,
+        body: &VoxelBody,
+        shown: &Shown,
+        urgent: bool,
+    ) -> Asked {
+        let (cells, look) = (Arc::clone(body.cells()), Arc::clone(&shown.look));
+        let address = body.texture_origin().to_array();
+        self.relief.ask(urgent, move || {
+            let reliefs = look.relief.as_deref().expect("its relief is wanted");
+            (id, Made::Volume(carve(&cells, address, &look, reliefs)))
+        })
     }
 
     /// Give the scene a body's drawing.
@@ -355,9 +498,11 @@ impl VoxelBodyDrawings {
         ops: &mut Vec<RenderDiff>,
     ) {
         if shown.meshed {
+            let id = (id, shown.relief);
             ops.push(self.meshes.show(id, body, &shown.look, place, false));
         } else {
-            self.volumes.show(id, body, shown.look.clone(), place, ops);
+            self.volumes
+                .show(id, body, shown.look.clone(), place, None, ops);
         }
     }
 
@@ -371,20 +516,23 @@ impl VoxelBodyDrawings {
     /// body as it now is.
     pub fn edit(&mut self, edit: &VoxelBodyEdit, bodies: &VoxelBodies) -> Vec<RenderDiff> {
         let mut ops = Vec::new();
-        let (Some(mut shown), Some(node)) =
-            (self.shown.get(&edit.body).cloned(), self.handle(edit.body))
-        else {
+        let node = self.handle(edit.body);
+        let (Some(node), Some(mut shown)) = (node, self.shown.remove(&edit.body)) else {
             return ops;
         };
         // What was made for the cells it had is no use now.
         self.stop_building(edit.body, &mut shown, &mut ops);
         shown.rested = 0;
+        let was = (edit.body, shown.relief);
         let was_meshed = shown.meshed;
         let left = bodies.get(edit.body);
         if let Some(body) = left {
             let automatic = shown.choice == VoxelBodyDrawing::Automatic;
+            if automatic || shown.look.relief.is_some() {
+                shown.measure(body);
+            }
             if automatic {
-                shown.measure(body, self.beyond_volumes(&shown.look));
+                shown.read(body, self.beyond_volumes(&shown.look));
             }
             // One that comes loose, or was, is about to move: it is given no
             // meshes for the cells it has left.
@@ -394,7 +542,7 @@ impl VoxelBodyDrawings {
                 && !shown.beyond_volumes
                 && self.draws_volumes
             {
-                shown.meshed = false;
+                (shown.meshed, shown.relief) = (false, false);
                 let place = Place {
                     visible: shown.visible,
                     in_place_of: Some(InPlaceOf::Node {
@@ -407,7 +555,9 @@ impl VoxelBodyDrawings {
                 self.meshes.edit(edit);
             } else {
                 ops.extend(self.volumes.edit(edit, body));
+                shown.relief = self.volumes.is_carved(edit.body);
             }
+            self.break_into(edit.body, body, &mut shown);
         }
         for child in &edit.children {
             if let Some(body) = bodies.get(child.id) {
@@ -424,7 +574,7 @@ impl VoxelBodyDrawings {
             ops.extend(self.release(edit.body));
         } else {
             if was_meshed && !shown.meshed {
-                ops.extend(self.meshes.release(edit.body));
+                ops.extend(self.meshes.release(was));
             }
             self.shown.insert(edit.body, shown);
         }
@@ -432,9 +582,9 @@ impl VoxelBodyDrawings {
     }
 
     fn stop_building(&mut self, id: VoxelBodyId, shown: &mut Shown, ops: &mut Vec<RenderDiff>) {
-        shown.ready = false;
-        if std::mem::take(&mut shown.building) {
-            ops.extend(self.meshes.release(id));
+        (shown.ready, shown.asked) = (false, None);
+        if let Some(relief) = shown.building.take() {
+            ops.extend(self.meshes.release((id, relief)));
         }
     }
 
@@ -444,11 +594,11 @@ impl VoxelBodyDrawings {
         id: VoxelBodyId,
         pose: VoxelBodyPose,
     ) -> impl Iterator<Item = RenderDiff> {
-        let building = self.shown.get_mut(&id).is_some_and(|shown| {
+        let building = self.shown.get_mut(&id).and_then(|shown| {
             shown.placed = true;
             shown.building
         });
-        let unseen = building.then(|| self.meshes.handle(id)).flatten();
+        let unseen = building.and_then(|relief| self.meshes.handle((id, relief)));
         let nodes = self.handle(id).into_iter().chain(unseen);
         nodes.map(move |handle| RenderDiff::Update {
             handle,
@@ -474,8 +624,46 @@ impl VoxelBodyDrawings {
     pub fn release(&mut self, id: VoxelBodyId) -> Vec<RenderDiff> {
         self.shown.remove(&id);
         let mut ops = self.volumes.release(id);
-        ops.extend(self.meshes.release(id));
+        for relief in [false, true] {
+            ops.extend(self.meshes.release((id, relief)));
+        }
         ops
+    }
+
+    /// Take in what the threads made, waiting a little for what just broke.
+    /// Returns the volumes of bodies that are meshes yet.
+    fn take_in(
+        &mut self,
+        bodies: &VoxelBodies,
+        ops: &mut Vec<RenderDiff>,
+    ) -> Result<BTreeMap<VoxelBodyId, Carved>, MeshError> {
+        let broke = std::mem::take(&mut self.broke);
+        let first = (broke.iter()).filter_map(|id| self.shown.get(id)?.asked.as_ref());
+        let mut volumes = BTreeMap::new();
+        for (job, (id, made)) in self.relief.take_in(first, RELIEF_WAITS) {
+            let shown = self.shown.get_mut(&id);
+            let shown = shown.filter(|shown| shown.asked.as_ref().is_some_and(|own| own.is(job)));
+            let (Some(shown), Some(body)) = (shown, bodies.get(id)) else {
+                continue;
+            };
+            shown.asked = None;
+            match made {
+                Made::Meshes(blocks) => self.meshes.give((id, true), blocks)?,
+                Made::Volume(carved) if shown.meshed => {
+                    volumes.insert(id, carved);
+                }
+                Made::Volume(carved) => {
+                    if !broke.contains(&id) {
+                        ops.push(another_detail(
+                            self.volumes.handle(id).into_iter().collect(),
+                        ));
+                    }
+                    ops.extend(self.volumes.carve(id, body, carved));
+                    shown.relief = true;
+                }
+            }
+        }
+        Ok(volumes)
     }
 
     /// Change how the bodies left to it are drawn, and a [`VoxelBodyDrawing::Volume`]
@@ -492,9 +680,15 @@ impl VoxelBodyDrawings {
         meshed: &mut VoxelBodyMeshReadout,
     ) -> Result<VoxelBodyChoiceReadout, MeshError> {
         self.read_materials(bodies, conditions.by_volumes);
+        self.see_from(conditions.scene, conditions.backdrop);
+        self.at_once = RELIEF_AT_ONCE;
+        let mut carved = self.take_in(bodies, ops)?;
         let (mut moving, mut resting) = (Vec::new(), Vec::new());
+        // The volumes that come within reach of their relief, or leave it.
+        let mut nearing = Vec::new();
         for (&id, shown) in &mut self.shown {
-            if shown.choice == VoxelBodyDrawing::Meshes {
+            let only_ever_meshes = shown.choice == VoxelBodyDrawing::Meshes;
+            if only_ever_meshes && !shown.may_have_relief {
                 continue;
             }
             let automatic = shown.choice == VoxelBodyDrawing::Automatic;
@@ -505,17 +699,23 @@ impl VoxelBodyDrawings {
                 false => 0,
             };
             shown.waits = false;
-            let only_meshes = shown.beyond_volumes || !self.draws_volumes;
+            let only_meshes = only_ever_meshes || shown.beyond_volumes || !self.draws_volumes;
             let Some(body) = bodies.get(id) else {
                 continue;
             };
             if rests {
                 shown.lay = body.pose();
             }
+            let wanted = shown.wants_relief(body, &self.eyes);
             let stays = only_meshes || (automatic && (rests || !shown.left(body)));
-            if shown.building && !stays {
-                (shown.building, shown.ready) = (false, false);
-                ops.extend(self.meshes.release(id));
+            // A body its meshes show as they should be needs no others.
+            let needs = match shown.meshed {
+                true => shown.relief != wanted,
+                false => true,
+            };
+            if let Some(relief) = shown.building.filter(|_| !stays || !needs) {
+                (shown.building, shown.ready, shown.asked) = (None, false, None);
+                ops.extend(self.meshes.release((id, relief)));
             }
             if !shown.visible {
                 continue;
@@ -523,65 +723,118 @@ impl VoxelBodyDrawings {
             if shown.meshed {
                 if !stays {
                     shown.waits = true;
-                    moving.push((MOVING_MESH * self.meshes.mesh_count(id) as f64, id));
+                    let cost = MOVING_MESH * self.meshes.mesh_count((id, shown.relief)) as f64;
+                    moving.push((cost, wanted && may_be_carved(body), id));
+                } else if needs {
+                    shown.waits = true;
+                    let fills = shown.fills(body.pose(), self.eyes.on(shown.look.layer));
+                    let gain = match shown.building {
+                        Some(_) => f64::MAX,
+                        None => VOLUME_WALK * fills.powi(2),
+                    };
+                    resting.extend((!shown.ready).then_some((gain, wanted, id)));
+                } else {
+                    shown.asked = None;
                 }
                 continue;
             }
             let gain = if shown.beyond_volumes {
                 f64::INFINITY
-            } else if only_meshes || shown.building {
+            } else if only_meshes || shown.building.is_some() {
                 f64::MAX
             } else if automatic && shown.rested >= RESTED_CALLS {
-                let eye = match shown.look.layer {
-                    RenderLayer::Backdrop => conditions.backdrop,
-                    _ => conditions.scene,
-                };
+                let eye = self.eyes.on(shown.look.layer);
                 VOLUME_WALK * shown.fills(body.pose(), eye).powi(2) - RESTING_MESH
             } else {
+                0.0
+            };
+            if gain > 0.0 || (shown.stands && automatic) {
+                shown.waits = true;
+                resting.extend((!shown.ready).then_some((gain, wanted, id)));
+            } else if shown.relief != (wanted && may_be_carved(body)) {
+                nearing.push((id, !shown.relief));
+            } else {
+                shown.asked = None;
+            }
+        }
+        for (id, relief) in nearing {
+            let (Some(body), Some(mut shown)) = (bodies.get(id), self.shown.remove(&id)) else {
                 continue;
             };
-            if gain > 0.0 || shown.stands {
-                shown.waits = true;
-                resting.extend((!shown.ready).then_some((gain, id)));
+            if !relief {
+                ops.push(another_detail(
+                    self.volumes.handle(id).into_iter().collect(),
+                ));
+                ops.extend(self.volumes.smooth(id, body));
+                (shown.relief, shown.asked) = (false, None);
+            } else if shown.asked.is_none() {
+                shown.asked = Some(self.ask_carved(id, body, &shown, false));
             }
+            self.shown.insert(id, shown);
         }
         let mut readout = VoxelBodyChoiceReadout::default();
         let mut first = true;
         moving.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let cost: f64 = moving.iter().map(|(cost, _)| cost).sum();
+        let cost: f64 = moving.iter().map(|(cost, ..)| cost).sum();
         let relief = Duration::from_secs_f64(1e-6 * RELIEF * cost);
-        for (_, id) in moving {
-            if !std::mem::take(&mut first) && !(conditions.more)(relief) {
+        for (_, wanted, id) in moving {
+            let Some(body) = bodies.get(id) else {
+                continue;
+            };
+            let halves = carved.remove(&id);
+            if wanted && halves.is_none() {
+                // It goes on as meshes until its volume is made.
+                if let Some(mut shown) = self.shown.remove(&id) {
+                    if shown.asked.is_none() {
+                        shown.asked = Some(self.ask_carved(id, body, &shown, true));
+                    }
+                    self.shown.insert(id, shown);
+                }
+                continue;
+            }
+            if !std::mem::take(&mut first) && halves.is_none() && !(conditions.more)(relief) {
                 break;
             }
-            let node = self.meshes.handle(id).expect("a meshed body's node");
-            let (Some(body), Some(shown)) = (bodies.get(id), self.shown.get_mut(&id)) else {
+            let node = self.handle(id).expect("a meshed body's node");
+            let Some(shown) = self.shown.get_mut(&id) else {
                 continue;
             };
             let place = in_place_of(node);
-            (self.volumes).show(id, body, shown.look.clone(), place, ops);
-            ops.extend(self.meshes.release(id));
+            let was = (id, std::mem::replace(&mut shown.relief, halves.is_some()));
+            (self.volumes).show(id, body, shown.look.clone(), place, halves, ops);
+            ops.extend(self.meshes.release(was));
             (shown.meshed, shown.waits) = (false, false);
             readout.to_volumes += 1;
         }
         resting.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut unready = resting.len();
-        for (gain, id) in resting {
+        for (gain, wanted, id) in resting {
             let at_once = gain == f64::INFINITY;
             let free = std::mem::take(&mut first) || at_once;
             if !free && !(conditions.more)(Duration::ZERO) {
                 break;
             }
-            let node = self.volumes.handle(id).expect("a volume's node");
+            let node = self.handle(id).expect("a shown body's node");
             let (Some(body), Some(shown)) = (bodies.get(id), self.shown.get_mut(&id)) else {
                 continue;
             };
-            if !std::mem::replace(&mut shown.building, true) {
+            // What must be meshes in this call has no time for relief.
+            let relief = shown.building.unwrap_or(wanted && !at_once);
+            if shown.building.is_none() {
+                shown.building = Some(relief);
                 let place = in_place_of(node);
-                ops.push(self.meshes.show(id, body, &shown.look, place, true));
+                let drawing = (id, relief);
+                ops.push(self.meshes.show(drawing, body, &shown.look, place, true));
+                shown.asked = relief.then(|| {
+                    let mesher = self.meshes.mesher(drawing, body);
+                    (self.relief).ask(false, move || (id, Made::Meshes(mesher.blocks())))
+                });
+            }
+            if shown.asked.is_some() {
+                continue;
             }
             let more = &mut || at_once || (conditions.more)(Duration::ZERO);
-            shown.ready = (self.meshes).build(id, body, &material, ops, meshed, more)?;
+            shown.ready = (self.meshes).build((id, relief), body, &material, ops, meshed, more)?;
             if !shown.ready {
                 break;
             }
@@ -593,8 +846,8 @@ impl VoxelBodyDrawings {
         Ok(readout)
     }
 
-    /// Put the meshes that are ready in their volumes' places, all at once,
-    /// unless there are `others` worth waiting for.
+    /// Put the meshes that are ready in place of what the bodies were drawn as,
+    /// all at once, unless there are `others` worth waiting for.
     fn reveal(
         &mut self,
         others: bool,
@@ -604,7 +857,7 @@ impl VoxelBodyDrawings {
         let ready = (self.shown.iter_mut()).filter(|(_, shown)| shown.ready && shown.visible);
         let ready: Vec<_> = ready.collect();
         // A volume that does not show its body as it is goes at once.
-        let wrong = |shown: &Shown| shown.beyond_volumes || !self.draws_volumes;
+        let wrong = |shown: &Shown| !shown.meshed && (shown.beyond_volumes || !self.draws_volumes);
         self.ready_calls = match ready.is_empty() {
             true => 0,
             false => self.ready_calls + 1,
@@ -615,10 +868,19 @@ impl VoxelBodyDrawings {
         }
         self.ready_calls = 0;
         for (&id, shown) in ready {
-            ops.extend(self.meshes.reveal(id));
-            ops.extend(self.volumes.release(id));
-            (shown.building, shown.ready) = (false, false);
-            (shown.meshed, shown.waits) = (true, false);
+            let relief = shown.building.take().expect("it was built");
+            if shown.meshed {
+                let nodes = [false, true].map(|relief| self.meshes.nodes((id, relief)));
+                ops.push(another_detail(nodes.into_iter().flatten().collect()));
+            }
+            ops.extend(self.meshes.reveal((id, relief)));
+            if shown.meshed {
+                ops.extend(self.meshes.release((id, shown.relief)));
+            } else {
+                ops.extend(self.volumes.release(id));
+            }
+            (shown.ready, shown.waits) = (false, false);
+            (shown.meshed, shown.relief) = (true, relief);
             readout.to_meshes += 1;
         }
     }
@@ -639,7 +901,7 @@ impl VoxelBodyDrawings {
             });
             for (&id, shown) in automatic {
                 if let Some(body) = bodies.get(id) {
-                    shown.measure(body, &shared.beyond_volumes);
+                    shown.read(body, &shared.beyond_volumes);
                 }
             }
         }

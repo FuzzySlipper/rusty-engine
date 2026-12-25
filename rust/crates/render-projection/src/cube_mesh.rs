@@ -119,7 +119,7 @@ pub fn cube_mesh(
         return Ok(None);
     };
     // Pictures are as large on wide cubes as on narrow ones.
-    mesh.shape.tile_scale = wide;
+    mesh.shape.tile_scale = f64::from(wide);
     let origin =
         std::array::from_fn(|axis| texture_origin[axis] + mesh.origin[axis] * i64::from(wide));
     let slots = cube_mesh_slots(look);
