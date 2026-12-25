@@ -272,6 +272,7 @@ opt-level = 1
 opt-level = 1
 
 [patch.crates-io]
+dlss_wgpu = { path = "rust/vendor/dlss_wgpu" }
 fidget-mesh = { path = "rust/vendor/fidget-mesh" }
 kira = { path = "rust/vendor/kira" }
 naga = { path = "rust/vendor/naga" }
