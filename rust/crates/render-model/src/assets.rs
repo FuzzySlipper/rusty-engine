@@ -630,7 +630,7 @@ pub struct MaterialShaderDescriptor {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub displacement_bound: f32,
     /// Skinned meshes draw it: the renderer makes the variants a skinned
-    /// mesh draws it with as it makes its own, so a skinned part's first
+    /// mesh draws it with as the material is made, so a skinned part's first
     /// draw does not wait for them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub skinned: bool,

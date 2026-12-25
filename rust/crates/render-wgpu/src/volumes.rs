@@ -1394,6 +1394,11 @@ impl Volumes {
             .filter_map(|&place| self.materials.name(place))
     }
 
+    /// Whether a volume is of material `id`.
+    pub fn has_material(&self, id: &str) -> bool {
+        self.materials.has(id)
+    }
+
     /// Node `handle` draws volume `id`, until [`Self::drawn_no_more`].
     pub fn draw_with(&mut self, id: &str, handle: RenderHandle) {
         self.drawn.entry(id.to_owned()).or_default().insert(handle);

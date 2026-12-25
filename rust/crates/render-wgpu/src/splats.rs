@@ -1221,10 +1221,7 @@ pub(crate) struct Splats {
 impl Splats {
     pub fn new(
         gpu: &Gpu,
-        module: wgpu::ShaderModule,
-        light_module: wgpu::ShaderModule,
-        cards_module: wgpu::ShaderModule,
-        base_module: wgpu::ShaderModule,
+        [module, light_module, cards_module, base_module]: [wgpu::ShaderModule; 4],
         frame_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let device = &gpu.device;
@@ -5119,38 +5116,17 @@ mod tests {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let device = &gpu.device;
         let mut shaders = crate::shaders::Shaders::new();
-        let module = crate::pipelines::standard(shaders.module(
-            device,
-            render_shaders::Entry::Splats,
-            render_shaders::Features::default(),
-        ));
-        let light_module = crate::pipelines::standard(shaders.module(
-            device,
-            render_shaders::Entry::SplatLight,
-            render_shaders::Features::default(),
-        ));
-        let cards_module = crate::pipelines::standard(shaders.module(
-            device,
-            render_shaders::Entry::SplatCards,
-            render_shaders::Features::default(),
-        ));
-        let base_module = crate::pipelines::standard(shaders.module(
-            device,
-            render_shaders::Entry::SplatBase,
-            render_shaders::Features::default(),
-        ));
+        let modules = {
+            use render_shaders::Entry::{SplatBase, SplatCards, SplatLight, Splats};
+            [Splats, SplatLight, SplatCards, SplatBase].map(|entry| {
+                crate::pipelines::standard(shaders.module(device, entry, Default::default()))
+            })
+        };
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[],
         });
-        let mut splats = Splats::new(
-            &gpu,
-            module,
-            light_module,
-            cards_module,
-            base_module,
-            &frame_layout,
-        );
+        let mut splats = Splats::new(&gpu, modules, &frame_layout);
         if let Some(refusal) = &splats.refusal {
             panic!("splats refused on this adapter: {refusal}");
         }

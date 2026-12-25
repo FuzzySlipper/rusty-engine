@@ -992,11 +992,11 @@ pub(crate) struct PayloadRow {
 pub(crate) struct Materials {
     rows: Slots<Arc<MaterialRow>>,
     sampling: HashMap<String, BTreeSet<u32>>,
-    /// Materials whose last definition waits for a texture it samples or
-    /// its product shader's variant to be prepared, and the features that
-    /// variant compiles: what names one draws its row meanwhile, the
-    /// definition before, and waits itself without one.
-    waiting: BTreeMap<u32, (RenderMaterialDescriptor, crate::shaders::Features)>,
+    /// Materials whose last definition waits for a texture it samples to be
+    /// prepared, or for the end of its call (`Renderer::define_material`):
+    /// what names one draws its row meanwhile, the definition before, and
+    /// waits itself without one.
+    waiting: BTreeMap<u32, RenderMaterialDescriptor>,
 }
 
 /// Reads go to the rows; writes go through `Materials`, which keeps the index.
@@ -1036,16 +1036,11 @@ impl Materials {
     }
 
     /// `descriptor` waits to be material `id`'s row.
-    pub fn wait(
-        &mut self,
-        id: u32,
-        descriptor: RenderMaterialDescriptor,
-        features: crate::shaders::Features,
-    ) {
-        self.waiting.insert(id, (descriptor, features));
+    pub fn wait(&mut self, id: u32, descriptor: RenderMaterialDescriptor) {
+        self.waiting.insert(id, descriptor);
     }
 
-    pub fn waiting(&self) -> &BTreeMap<u32, (RenderMaterialDescriptor, crate::shaders::Features)> {
+    pub fn waiting(&self) -> &BTreeMap<u32, RenderMaterialDescriptor> {
         &self.waiting
     }
 

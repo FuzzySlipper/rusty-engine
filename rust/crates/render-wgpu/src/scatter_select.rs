@@ -539,7 +539,7 @@ pub(crate) struct ScatterSelect {
 
 impl ScatterSelect {
     /// The selection of the runs `layer` (World or Backdrop) draws.
-    pub fn new(gpu: &Gpu, shader: wgpu::ShaderModule, layer: ViewLayer) -> Self {
+    pub fn new(gpu: &Gpu, shader: &wgpu::ShaderModule, layer: ViewLayer) -> Self {
         let device = &gpu.device;
         let layouts = KERNEL_BINDINGS.map(|bindings| {
             let entries: Vec<_> = bindings
@@ -606,7 +606,7 @@ impl ScatterSelect {
                 device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(KERNELS[kernel]),
                     layout: Some(&pipeline_layout),
-                    module: &shader,
+                    module: shader,
                     entry_point: Some(KERNELS[kernel]),
                     compilation_options: Default::default(),
                     cache: None,

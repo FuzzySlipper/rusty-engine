@@ -235,8 +235,8 @@ pub(crate) struct Layouts {
     pub ambient_occlusion: wgpu::BindGroupLayout,
     /// Group 3 of the world pipelines: the decals (`decals.rs`).
     pub decals: wgpu::BindGroupLayout,
-    /// Product shaders that did not compose since last taken; their
-    /// materials draw with the standard shade stage.
+    /// Of product shaders that did not compose where a frame drew with them
+    /// (`Renderer::take_late_issues`).
     pub shader_errors: Vec<String>,
     pub variants: Variants,
 }
@@ -282,23 +282,32 @@ impl Variants {
     }
 }
 
-/// One target format's pipelines: the sky, the sun and moon added over the
-/// background, the cloud layer blended over both, and a world pipeline per
+/// What a view's background draws, in this order, each with a pipeline of its
+/// own (`Layouts::background`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Background {
+    Sky,
+    /// The star field's band and stars added over the panorama
+    /// (`stars.wgsl`).
+    StarBand,
+    Stars,
+    /// The sun and the moons added over them.
+    Sun,
+    Moon,
+    /// The cloud layer blended over all that, and the raymarched clouds'
+    /// reduced target likewise (`fs_clouds_composite`).
+    Clouds,
+    MarchedClouds,
+}
+
+/// One target format's pipelines: the background's, and a world pipeline per
 /// feature set and pass, created as materials need them.
 pub(crate) struct Pipelines {
     pub target: ColorTarget,
-    pub sky: wgpu::RenderPipeline,
-    pub sun: wgpu::RenderPipeline,
-    /// The moon added over the background after the sun (`fs_moon`).
-    pub moon: wgpu::RenderPipeline,
-    /// The star field's band and stars added over the panorama
-    /// (`stars.wgsl`).
-    pub star_band: wgpu::RenderPipeline,
-    pub stars: wgpu::RenderPipeline,
-    pub clouds: wgpu::RenderPipeline,
-    /// The raymarched clouds' reduced target over the background
-    /// (`fs_clouds_composite`).
-    pub clouds_composite: wgpu::RenderPipeline,
+    /// By [`Background`], each made as a view first draws it: a driver that
+    /// has compiled none of them takes a quarter of a second over all, and
+    /// the world's own targets have no background (#12660).
+    background: [Option<wgpu::RenderPipeline>; 7],
     /// On a world target with a motion target: the sky's motion where the
     /// world leaves it open (`sky.wgsl` `fs_sky_motion`), through no
     /// clouds, the flat layer or the raymarched clouds (`SkyClouds::index`),
@@ -421,6 +430,22 @@ impl Drawn {
 }
 
 impl Pipelines {
+    /// A target's set, before any pipeline is made.
+    pub fn new(target: ColorTarget) -> Self {
+        Self {
+            target,
+            background: Default::default(),
+            sky_motion: Default::default(),
+            world: IdMap::default(),
+            cut_out: IdMap::default(),
+            faces: IdMap::default(),
+            reflections: IdMap::default(),
+            edges: IdMap::default(),
+            reflected_edges: IdMap::default(),
+            layers: 0,
+        }
+    }
+
     /// Whether parts draw `features` in `pass` into this target: the
     /// submerged layer takes blended parts alone, and no water, and the target
     /// of what distance fog takes apart blended parts alone. The offline
@@ -1184,186 +1209,134 @@ impl Layouts {
         }
     }
 
-    /// The world entry compiled with `features`, compiled now if new. A
-    /// product shader that does not compose is compiled with the standard
-    /// shade stage instead, and its error kept in `shader_errors`.
-    pub fn world_shader(
-        &mut self,
-        device: &wgpu::Device,
-        features: Features,
-    ) -> &wgpu::ShaderModule {
-        self.world_shaders.entry(features).or_insert_with(|| {
-            self.shaders
-                .module(device, Entry::World, features)
-                .unwrap_or_else(|error| {
-                    self.shader_errors.push(error);
-                    standard(
-                        self.shaders
-                            .module(device, Entry::World, features.standard_shade()),
-                    )
-                })
-        })
-    }
-
     /// Feature sets compiled for the world and caster passes.
     pub fn shader_variants(&self) -> usize {
         self.world_shaders.len() + self.shadow_shaders.len()
     }
 
-    /// A target's pipeline set, before any world pipeline is prepared.
-    pub fn pipelines(&self, device: &wgpu::Device, target: ColorTarget) -> Pipelines {
-        let background = |label, layout, (vertex, fragment), blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &self.sky_shader,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                // The background pass draws without depth.
-                depth_stencil: None,
-                multisample: target.multisample(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.sky_shader,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target.format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let added = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
+    /// The pipeline that draws `part` of a background into the target of
+    /// `pipelines`, made now if new.
+    pub fn background<'a>(
+        &self,
+        device: &wgpu::Device,
+        pipelines: &'a mut Pipelines,
+        part: Background,
+    ) -> &'a wgpu::RenderPipeline {
+        let target = pipelines.target;
+        pipelines.background[part as usize]
+            .get_or_insert_with(|| self.background_pipeline(device, target, part))
+    }
+
+    fn background_pipeline(
+        &self,
+        device: &wgpu::Device,
+        target: ColorTarget,
+        part: Background,
+    ) -> wgpu::RenderPipeline {
+        let blend = |src_factor, dst_factor| wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
             operation: wgpu::BlendOperation::Add,
         };
-        // Added over the background, as the sun is.
-        let star_pipeline =
-            |label, vertex, fragment, buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&self.stars_pipeline),
-                    vertex: wgpu::VertexState {
-                        module: &self.stars_shader,
-                        entry_point: Some(vertex),
-                        compilation_options: Default::default(),
-                        buffers,
-                    },
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: target.multisample(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &self.stars_shader,
-                        entry_point: Some(fragment),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: target.format,
-                            blend: Some(wgpu::BlendState {
-                                color: added,
-                                alpha: added,
-                            }),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-        Pipelines {
-            target,
-            sky: background(
+        let added = wgpu::BlendState {
+            color: blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One),
+            alpha: blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One),
+        };
+        // Premultiplied over the background, which keeps its alpha.
+        let over = wgpu::BlendState {
+            color: blend(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha),
+            alpha: blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::One),
+        };
+        let star = [Some(wgpu::VertexBufferLayout {
+            array_stride: crate::stars::STAR_BYTES,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3,
+                1 => Float32,
+                2 => Float32x3,
+            ],
+        })];
+        let (sky, stars) = (&self.sky_shader, &self.stars_shader);
+        let (label, layout, module, (vertex, fragment), blend) = match part {
+            Background::Sky => (
                 "render-wgpu sky",
                 &self.sky_pipeline,
+                sky,
                 ("vs_sky", "fs_sky"),
                 None,
             ),
-            sun: background(
+            Background::StarBand => (
+                "render-wgpu star band",
+                &self.stars_pipeline,
+                stars,
+                ("vs_star_band", "fs_star_band"),
+                Some(added),
+            ),
+            Background::Stars => (
+                "render-wgpu stars",
+                &self.stars_pipeline,
+                stars,
+                ("vs_star", "fs_star"),
+                Some(added),
+            ),
+            Background::Sun => (
                 "render-wgpu sun",
                 &self.sun_pipeline,
+                sky,
                 ("vs_sky", "fs_sun"),
-                Some(wgpu::BlendState {
-                    color: added,
-                    alpha: added,
-                }),
+                Some(added),
             ),
-            moon: background(
+            Background::Moon => (
                 "render-wgpu moon",
                 &self.moon_pipeline,
+                sky,
                 ("vs_moon", "fs_moon"),
-                Some(wgpu::BlendState {
-                    color: added,
-                    alpha: added,
-                }),
+                Some(added),
             ),
-            star_band: star_pipeline("render-wgpu star band", "vs_star_band", "fs_star_band", &[]),
-            stars: star_pipeline(
-                "render-wgpu stars",
-                "vs_star",
-                "fs_star",
-                &[Some(wgpu::VertexBufferLayout {
-                    array_stride: crate::stars::STAR_BYTES,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32,
-                        2 => Float32x3,
-                    ],
-                })],
-            ),
-            // Premultiplied over the background, which keeps its alpha.
-            clouds: background(
+            Background::Clouds => (
                 "render-wgpu clouds",
                 &self.sky_pipeline,
+                sky,
                 ("vs_sky", "fs_clouds"),
-                Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                }),
+                Some(over),
             ),
-            // The raymarched clouds' reduced target, blended as the flat
-            // layer.
-            clouds_composite: background(
+            Background::MarchedClouds => (
                 "render-wgpu volumetric clouds",
                 &self.cloud_composite_pipeline,
+                sky,
                 ("vs_sky", "fs_clouds_composite"),
-                Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                }),
+                Some(over),
             ),
-            sky_motion: [None, None, None],
-            world: IdMap::default(),
-            cut_out: IdMap::default(),
-            faces: IdMap::default(),
-            reflections: IdMap::default(),
-            edges: IdMap::default(),
-            reflected_edges: IdMap::default(),
-            layers: 0,
-        }
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(vertex),
+                compilation_options: Default::default(),
+                buffers: match part {
+                    Background::Stars => &star,
+                    _ => &[],
+                },
+            },
+            primitive: Default::default(),
+            // The background pass draws without depth.
+            depth_stencil: None,
+            multisample: target.multisample(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target.format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     /// Make the sky's motion pipeline on a world target with a motion
@@ -1567,8 +1540,10 @@ impl Layouts {
         let target = pipelines.target;
         for drawn in Drawn::all(target, features, pass) {
             let compiled = compiled(target, features, pass, drawn);
-            self.world_shader(device, compiled);
-            let shader = &self.world_shaders[&compiled];
+            let shader = self.world_shaders.entry(compiled).or_insert_with(|| {
+                let errors = &mut self.shader_errors;
+                (self.shaders).module_or_standard(device, Entry::World, compiled, errors)
+            });
             let pipeline = (self.variant_layouts)
                 .world_pipeline(device, target, shader, features, pass, drawn);
             pipelines.held(drawn).insert((features, pass), pipeline);
@@ -1594,10 +1569,10 @@ impl Layouts {
             if self.shadow.pipelines.contains_key(&(features, cull_mode)) {
                 continue;
             }
-            let shader = self
-                .shadow_shaders
-                .entry(features)
-                .or_insert_with(|| standard(self.shaders.module(device, Entry::Shadow, features)));
+            let shader = self.shadow_shaders.entry(features).or_insert_with(|| {
+                let errors = &mut self.shader_errors;
+                (self.shaders).module_or_standard(device, Entry::Shadow, features, errors)
+            });
             let pipeline = self
                 .variant_layouts
                 .caster_pipeline(device, shader, features, cull_mode);
@@ -1644,10 +1619,10 @@ impl Layouts {
         {
             return false;
         }
-        let shader = self
-            .shadow_shaders
-            .entry(features)
-            .or_insert_with(|| standard(self.shaders.module(device, Entry::Shadow, features)));
+        let shader = self.shadow_shaders.entry(features).or_insert_with(|| {
+            let errors = &mut self.shader_errors;
+            (self.shaders).module_or_standard(device, Entry::Shadow, features, errors)
+        });
         let pipeline = self
             .variant_layouts
             .depth_only_pipeline(device, shader, features, pass, samples);

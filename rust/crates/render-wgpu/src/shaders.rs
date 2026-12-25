@@ -45,6 +45,24 @@ impl Shaders {
             source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
         }))
     }
+
+    /// The same. A product shader that does not compose is compiled with the
+    /// standard stages instead, and its error kept in `errors`, once.
+    pub fn module_or_standard(
+        &mut self,
+        device: &wgpu::Device,
+        entry: Entry,
+        features: Features,
+        errors: &mut Vec<String>,
+    ) -> wgpu::ShaderModule {
+        self.module(device, entry, features)
+            .unwrap_or_else(|error| {
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+                crate::pipelines::standard(self.module(device, entry, features.standard_shade()))
+            })
+    }
 }
 
 /// A composed module as the WGSL a browser compiles. wgpu writes it the

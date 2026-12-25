@@ -243,7 +243,7 @@ pub(crate) struct Skinning {
 }
 
 impl Skinning {
-    pub fn new(gpu: &Gpu, module: impl FnOnce() -> wgpu::ShaderModule) -> Self {
+    pub fn new(gpu: &Gpu, module: wgpu::ShaderModule) -> Self {
         let device = &gpu.device;
         let refusal = gpu.compute_refusal([WORKGROUP, 1, 1], 0).or_else(|| {
             (device.limits().max_storage_buffers_per_shader_stage < 8)
@@ -296,7 +296,7 @@ impl Skinning {
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("render-wgpu skin"),
                 layout: Some(&layout),
-                module: &module(),
+                module: &module,
                 entry_point: Some("cs_skin"),
                 compilation_options: Default::default(),
                 cache: None,

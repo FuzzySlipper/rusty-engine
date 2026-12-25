@@ -435,12 +435,13 @@ pub enum NativeTextureColorSpace {
 /// checks only that it is UTF-8 and its keywords. The renderer compiles it on
 /// its workers once a material uses it, from when the call creating that
 /// material ends, and what draws with the material draws nothing until the
-/// compiled shader is taken in, a few frames later. That call's preparation
-/// batch (`NativeResourcePreparationReadout`) says when; a material made
-/// before anything draws with it compiles the shader ahead. A shader that
-/// does not compose counts as failed there, its materials draw with the
-/// standard shade stage, and the renderer's skipped ops name its file and
-/// line.
+/// compiled shader is taken in, a few frames later. The preparation batch
+/// (`NativeResourcePreparationReadout`) of the call that makes something draw
+/// with it says when. A material that nothing draws yet has its shader
+/// compiled ahead, after all that is drawn, and no batch waits for that. A
+/// shader that does not compose counts as failed there, its materials draw
+/// with the standard shade stage, and the renderer's skipped ops name its file
+/// and line.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeRenderResourceRequest {
@@ -973,9 +974,9 @@ pub struct NativeMaterialShader {
     /// mesh's bounds alone.
     pub displacement_bound: f32,
     /// Skinned meshes draw the material: the renderer makes the variants a
-    /// skinned mesh draws it with (with and without vertex tangents) as it
-    /// makes the material's own, in the same preparation batch, so
-    /// `ReadResourcePreparation` reports it done only once a skinned part
+    /// skinned mesh draws it with (with and without vertex tangents) in the
+    /// preparation batch of the call that makes the material, so
+    /// `ReadResourcePreparation` reports that done only once a skinned part
     /// would draw at once. Without it, those variants are made when a
     /// skinned part first draws the material, and it waits for them.
     pub skinned: bool,
@@ -1423,7 +1424,8 @@ pub struct NativeResourcePreparationReadout {
     /// resource. 0 before any.
     pub last_batch: u64,
     /// Deferred textures and meshes, and shader compiles, the renderer has
-    /// not yet taken in, as of this call's start.
+    /// not yet taken in, as of this call's start. A shader compiled ahead for
+    /// a material that nothing draws yet counts here, and in no batch.
     pub pending_resources: u32,
     /// Deferred textures and meshes that could not be prepared, and shader
     /// compiles that did not compose; the renderer's skipped ops say why.

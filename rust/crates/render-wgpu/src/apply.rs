@@ -149,8 +149,31 @@ impl Renderer {
     }
 
     /// Apply one delta from `PresentationWorld` (a fresh backend applies the
-    /// world's snapshot frame first). Returns the ops it could not realize.
+    /// world's snapshot frame first), a call of its own. Returns the ops it
+    /// could not realize.
     pub fn apply(
+        &mut self,
+        frame: &render_model::RenderFrameDiff,
+        resources: &dyn ResourceSource,
+    ) -> Vec<ApplyIssue> {
+        let issues = self.apply_frame(frame, resources);
+        self.end_call();
+        issues
+    }
+
+    /// The deltas of a call are applied. Its materials that wait for nothing
+    /// any more are realized: what one waits for may have been defined at once
+    /// in place of a deferred one, or released, and one given another product
+    /// shader waits for this (`Self::define_material`). What nothing draws is
+    /// made ahead: a call's voxel bodies come in a later delta than their
+    /// materials.
+    pub(crate) fn end_call(&mut self) {
+        self.define_ready_materials();
+        self.make_ahead();
+    }
+
+    /// Apply one of the deltas of a call, which [`Self::end_call`] ends.
+    pub(crate) fn apply_frame(
         &mut self,
         frame: &render_model::RenderFrameDiff,
         resources: &dyn ResourceSource,
@@ -194,9 +217,6 @@ impl Renderer {
         self.tables.parts.order_free();
         self.rebuild_users(&gone.released);
         self.carry_in_place(&gone.in_place);
-        // What a waiting material waits on may stop being prepared in the
-        // call: defined at once in place of a deferred one, or released.
-        self.define_ready_materials();
         issues
     }
 
@@ -1770,8 +1790,8 @@ impl Renderer {
         // definition that draws (`Renderer::define_ready_materials`), which
         // rebuilds the node; what they wait for is its batch's work too.
         for id in &waits {
-            if let Some((descriptor, features)) = materials.waiting().get(id) {
-                material_waits(&mut self.preparation, descriptor, *features);
+            if let Some(descriptor) = materials.waiting().get(id) {
+                material_waits(&mut self.preparation, descriptor);
             }
         }
         let waits = !waits.is_empty();
@@ -1997,13 +2017,12 @@ impl Renderer {
             let may_wait = !drew || class.features.product() != 0;
             let drawn = (class, view_layer, may_cast);
             let known = self.drawable.contains(&drawn);
-            let ready =
-                known || !may_wait || self.part_variant_ready(class, Some(view_layer), may_cast);
+            let ready = known || !may_wait || self.part_variant_ready(class, view_layer, may_cast);
             // Both asked for, so both are made at once.
             let selected_ready = !(selected && may_wait)
-                || self.part_variant_ready(selected_class, Some(view_layer), selected_may_cast);
+                || self.part_variant_ready(selected_class, view_layer, selected_may_cast);
             let patches_ready =
-                !(patched && may_wait) || self.part_variant_ready(patches, Some(view_layer), false);
+                !(patched && may_wait) || self.part_variant_ready(patches, view_layer, false);
             if !(ready && selected_ready && patches_ready) {
                 waiting = true;
             }
@@ -2039,7 +2058,7 @@ impl Renderer {
                 };
                 let view_layer = ViewLayer::of(layer);
                 let may_cast = crate::batch::may_cast(class, casts, layer);
-                if self.part_variant_ready(class, Some(view_layer), may_cast) {
+                if self.part_variant_ready(class, view_layer, may_cast) {
                     self.prepare_part(class, view_layer, may_cast);
                 } else {
                     self.waiting_for_variants.insert(handle);
@@ -2386,8 +2405,9 @@ impl Renderer {
     /// everything being prepared. Returns the definitions that failed.
     fn install_prepared(&mut self, wait: bool) -> Vec<ApplyIssue> {
         let mut issues = Vec::new();
-        // Taking a variant in can ask for more (a material's, then its
-        // parts'): waiting waits for those too.
+        // Taking something in can ask for more (a mesh's variants, then
+        // what is made ahead), and so can a material taken up: waiting waits
+        // for those too.
         loop {
             let finished = self.preparation.take_finished(wait);
             let took = !finished.is_empty();
@@ -2408,29 +2428,30 @@ impl Renderer {
                 }
             }
             self.preparation.taken_in();
+            self.make_ahead();
             if wait && self.impostors_pending() {
                 // Its material asks for variants, waited for next.
                 self.advance_impostors(true);
                 continue;
             }
-            if !wait || !took || self.preparation.is_idle() {
+            if !wait || self.preparation.is_idle() {
                 return issues;
             }
         }
     }
 
-    /// Define the materials whose definition waited (`Materials::waiting`)
+    /// Realize the materials whose definition waited (`Materials::waiting`)
     /// and has nothing being prepared to wait for any more: until then none
-    /// is realized (its terrain layer arrays, say).
+    /// is (its terrain layer arrays, say).
     fn define_ready_materials(&mut self) {
         let preparation = &mut self.preparation;
         let ready: Vec<RenderMaterialDescriptor> = (self.tables.materials.waiting().values())
-            .filter(|(descriptor, features)| !material_waits(preparation, descriptor, *features))
-            .map(|(descriptor, _)| descriptor.clone())
+            .filter(|descriptor| !material_waits(preparation, descriptor))
+            .cloned()
             .collect();
         for descriptor in ready {
             // Its errors were reported when it was defined.
-            let _ = self.define_material(descriptor);
+            let _ = self.realize_material(descriptor);
         }
     }
 
@@ -2546,28 +2567,16 @@ impl Renderer {
                     }
                 }
                 (
-                    crate::prepare::Definition::Variant { features, wanted },
+                    crate::prepare::Definition::Variant | crate::prepare::Definition::Ahead,
                     Ok(crate::prepare::Prepared::Variant(mut made)),
                 ) => {
                     *variants = true;
                     let errors = std::mem::take(&mut made.errors);
                     self.layouts.install_variant(&mut self.pipelines, *made);
-                    for detail in &errors {
-                        issues.push(ApplyIssue {
-                            op: "defineMaterial",
-                            detail: detail.clone(),
-                        });
-                    }
-                    if let (crate::variants::Wanted::Material, Some(error)) =
-                        (wanted, errors.first())
-                    {
-                        self.failed_variants.insert(features, error.clone());
-                        // What draws it draws the standard shade stage.
-                        let failed = |row: &MaterialRow| row.features == features;
-                        for descriptor in self.tables.materials.current(failed) {
-                            let _ = self.define_material(descriptor);
-                        }
-                    }
+                    issues.extend(errors.into_iter().map(|detail| ApplyIssue {
+                        op: "defineMaterial",
+                        detail,
+                    }));
                 }
                 (
                     crate::prepare::Definition::Powder,
@@ -2587,7 +2596,9 @@ impl Renderer {
                         crate::prepare::Definition::Texture(_) => "defineTexture",
                         crate::prepare::Definition::Mesh(_) => "defineStaticMesh",
                         crate::prepare::Definition::Animated(_) => "defineAnimatedMesh",
-                        crate::prepare::Definition::Variant { .. } => "defineMaterial",
+                        crate::prepare::Definition::Variant | crate::prepare::Definition::Ahead => {
+                            "defineMaterial"
+                        }
                         crate::prepare::Definition::Powder => "setPowderSmoke",
                         crate::prepare::Definition::EyeWater => "setWaterBody",
                     },
@@ -2597,7 +2608,29 @@ impl Renderer {
         }
     }
 
+    /// A material as the product defines it: while a texture it samples is
+    /// being prepared it waits, and what names it draws the definition before
+    /// (`Materials::waiting`). One given another product shader waits for the
+    /// end of its call, so that what the call makes in the place of something
+    /// that drew with it (a body's meshes in that of its volume) draws that
+    /// too, until its own variants are made (`rebuild_parts`).
     fn define_material(&mut self, descriptor: RenderMaterialDescriptor) -> Result<(), String> {
+        let id = self.tables.names.id(&descriptor.id);
+        let shader = self.product_of(&descriptor);
+        let drawn = (self.tables.materials.get(id)).map(|row| row.features.product());
+        let reshaded =
+            matches!((&shader, drawn), (Ok(shader), Some(drawn)) if ![0, drawn].contains(shader));
+        if !material_waits(&mut self.preparation, &descriptor) && !reshaded {
+            return self.realize_material(descriptor);
+        }
+        self.tables.materials.wait(id, descriptor);
+        if self.tables.materials.get(id).is_none() {
+            self.rebuild_users(&[id]);
+        }
+        shader.map(drop)
+    }
+
+    fn realize_material(&mut self, descriptor: RenderMaterialDescriptor) -> Result<(), String> {
         // The indirect light needs no mark of its own: placing the material
         // rebuilds the parts naming it, and their removed bounds rebake
         // the bricks they reach; its albedo factor goes with its row.
@@ -2668,9 +2701,9 @@ impl Renderer {
         let materials = &self.tables.materials;
         let mut changed = materials.current(|row| differs(&row.descriptor));
         changed.extend(
-            (materials.waiting().iter())
-                .filter(|(_, (latest, _))| differs(latest))
-                .map(|(_, (latest, _))| latest.clone()),
+            (materials.waiting().values())
+                .filter(|latest| differs(latest))
+                .cloned(),
         );
         let mut error = Ok(());
         for descriptor in changed {
@@ -2701,9 +2734,8 @@ impl Renderer {
             .set(&device, &mut self.layouts.shaders, product, recompose)
     }
 
-    /// Hold a product shader, and redefine the materials it shades so they
-    /// compile it. Its error, if it does not compose, names its file and
-    /// line; those materials draw with the standard shade stage.
+    /// Hold a product shader, and redefine the materials it shades so what
+    /// draws them compiles it (`variants.rs`).
     fn define_shader(&mut self, shader: &render_model::ShaderDescriptor) -> Result<(), String> {
         // A new material of a voxel scene brings its shader along, held
         // already or not: as it is, nothing that draws with it changes.
@@ -2740,10 +2772,10 @@ impl Renderer {
         let mut dependents = materials.current(|row| uses(&row.descriptor));
         dependents.extend(
             (materials.waiting().iter())
-                .filter(|(id, (latest, _))| {
+                .filter(|(id, latest)| {
                     uses(latest) || (materials.get(**id)).is_some_and(|row| uses(&row.descriptor))
                 })
-                .map(|(_, (latest, _))| latest.clone()),
+                .map(|(_, latest)| latest.clone()),
         );
         let mut errors: Vec<String> = Vec::new();
         for descriptor in dependents {
@@ -2759,9 +2791,20 @@ impl Renderer {
         }
     }
 
+    /// The product shader a material draws with, 0 without one. An error for
+    /// one that is not defined.
+    fn product_of(&self, descriptor: &RenderMaterialDescriptor) -> Result<u32, String> {
+        let Some(used) = &descriptor.shader else {
+            return Ok(0);
+        };
+        let shader = self.tables.shaders.get(&used.shader);
+        let product = shader.map(|(_, product)| *product);
+        product.ok_or_else(|| format!("{} is not defined", used.shader))
+    }
+
     /// Realize a material with `params` and re-derive the parts drawing it.
-    /// A product shader that is not defined, or does not compose, is an
-    /// error; the material draws with the standard shade stage.
+    /// A product shader that is not defined is an error; the material draws
+    /// with the standard shade stage.
     pub(crate) fn insert_material(
         &mut self,
         descriptor: RenderMaterialDescriptor,
@@ -2770,56 +2813,17 @@ impl Renderer {
         self.place_material(descriptor, params, false)
     }
 
-    /// The same, for a material the product defines (`defined`): while a
-    /// texture it samples or its variant is being prepared it waits, and
-    /// what names it draws the definition before (`Materials::waiting`).
+    /// The same, for a material the product defined too (`defined`).
     fn place_material(
         &mut self,
         descriptor: RenderMaterialDescriptor,
         params: &MaterialParams,
         defined: bool,
     ) -> Result<(), String> {
-        let mut error = None;
-        let product = match &descriptor.shader {
-            Some(used) => match self.tables.shaders.get(&used.shader) {
-                Some((_, product)) => *product,
-                None => {
-                    error = Some(format!("{} is not defined", used.shader));
-                    0
-                }
-            },
-            None => 0,
-        };
-        let retained = self.retained_params(params);
-        let mut features = retained.features().with_product(product);
-        // A product shader that did not compose where it was made draws with
-        // the standard shade stage.
-        if let Some(failed) = self.failed_variants.get(&features) {
-            error = Some(failed.clone());
-            features = features.with_product(0);
-        }
-        self.prepare_material(features, blends(&descriptor), descriptor.double_sided);
-        if descriptor
-            .shader
-            .as_ref()
-            .is_some_and(|shader| shader.skinned)
-        {
-            self.prepare_skinned(features, &descriptor);
-        }
-        let composed = self.layouts.shader_errors.drain(..).next();
-        if let Some(composed) = composed {
-            error = Some(composed);
-            features = features.with_product(0);
-            self.prepare_material(features, blends(&descriptor), descriptor.double_sided);
-        }
+        let shader = self.product_of(&descriptor);
+        let product = *shader.as_ref().unwrap_or(&0);
         let id = self.tables.names.id(&descriptor.id);
-        if defined && material_waits(&mut self.preparation, &descriptor, features) {
-            self.tables.materials.wait(id, descriptor, features);
-            if self.tables.materials.get(id).is_none() {
-                self.rebuild_users(&[id]);
-            }
-            return error.map_or(Ok(()), Err);
-        }
+        let retained = self.retained_params(params);
         let (bind_group, made) = self.material_bind_group(&descriptor, retained);
         self.tables.materials.insert(
             id,
@@ -2841,11 +2845,14 @@ impl Renderer {
                     })
                 },
                 bind_group,
-                features: made.with_product(features.product()),
+                features: made.with_product(product),
                 maps: params.maps.clone(),
                 descriptor,
             },
         );
+        if product != 0 {
+            self.preparation.expect(id);
+        }
         // Parts bound to this material carry its colour and emission in their
         // rows, parts waiting for it draw the fallback, and cards baked with
         // it bake again: re-derive the nodes that name it.
@@ -2853,35 +2860,43 @@ impl Renderer {
         self.volumes_material_changed(&name);
         self.renew_impostors(&name);
         self.rebuild_users(&[id]);
-        error.map_or(Ok(()), Err)
+        shader.map(drop)
     }
 
-    /// Ask for the variants a skinned mesh's part draws a product shader
-    /// material with (`MaterialShaderDescriptor::skinned`), as
-    /// `part_variant_ready` will, with and without vertex tangents.
-    fn prepare_skinned(&mut self, features: Features, descriptor: &RenderMaterialDescriptor) {
-        if features.product() == 0 {
-            return;
-        }
-        for streams in [
+    /// Ask for the variants of product shaders' materials that no object asks
+    /// for, behind those their batches' own objects did
+    /// (`Preparation::expect`): for a material nothing draws, what a mesh in
+    /// the world that casts would draw it with, which no batch waits for; and
+    /// for one made for skinned meshes (`MaterialShaderDescriptor::skinned`),
+    /// in its batch, what those draw, in the world and held, with and without
+    /// vertex tangents.
+    fn make_ahead(&mut self) {
+        let skins = [
             Features::SKINNED,
             Features::SKINNED | Features::VERTEX_TANGENTS,
-        ] {
-            let mut class = PartClass {
-                blend: blends(descriptor),
-                shadow: false,
-                double_sided: descriptor.double_sided,
-                lines: false,
-                features: features | streams,
+        ];
+        for id in self.preparation.take_expected() {
+            let Some(row) = self.tables.materials.get(id) else {
+                continue;
             };
-            // Whatever layer and node the mesh turns out to be on: its
-            // casters too.
-            self.part_variant_ready(class, None, true);
-            if held_light(features, RenderLayer::Viewmodel) {
-                class.features = class.features | Features::HELD;
-                self.part_variant_ready(class, Some(ViewLayer::Viewmodel), false);
+            let features = row.features;
+            let passes = material_passes(&row.descriptor);
+            let skinned = (row.descriptor.shader.as_ref()).is_some_and(|shader| shader.skinned);
+            let drawn = self.tables.users.contains_key(&id)
+                || self.volumes.has_material(self.tables.names.name(id));
+            if !drawn {
+                self.request_ahead(features, passes);
+            }
+            for streams in skins.into_iter().filter(|_| skinned) {
+                for (layer, casts) in [(RenderLayer::Scene, true), (RenderLayer::Viewmodel, false)]
+                {
+                    let features =
+                        (features | streams).with(Features::HELD, held_light(features, layer));
+                    self.request_variant(features, passes, ViewLayer::of(layer), casts);
+                }
             }
         }
+        self.preparation.taken_in();
     }
 
     /// Note the variants a part of `class` on `layer` draws with, mirrored
@@ -2900,47 +2915,60 @@ impl Renderer {
         }
     }
 
-    /// Ask the workers for a product shader's material's variant as it is
-    /// defined, so its error is known and a part drawing it draws at once
-    /// (`variants.rs`). A standard material asks for nothing: its pipelines
-    /// follow the parts that draw it, which add their meshes' features.
-    pub(crate) fn prepare_material(&mut self, features: Features, blend: bool, double_sided: bool) {
-        if features.product() != 0 {
-            let passes = material_passes(blend, double_sided);
-            // No part names it yet: its casters too, as a part that casts
-            // may draw it.
-            self.request_variant(features, passes, crate::variants::Wanted::Material, true);
-        }
-    }
-
-    /// Ask the workers to make what drawing `features` in `passes` needs
-    /// and is not made yet (`variants.rs`), its casters only for what may
-    /// cast (`casts`). Whether everything is made, so it draws.
+    /// Ask the workers to make what drawing `features` in `passes` on
+    /// `layer` needs and is not made yet (`variants.rs`), its casters only
+    /// for what may cast (`casts`). Whether everything is made, so it draws.
     pub(crate) fn request_variant(
         &mut self,
         features: Features,
         passes: &[Pass],
-        wanted: crate::variants::Wanted,
+        layer: ViewLayer,
         casts: bool,
     ) -> bool {
         let Some(work) = self.layouts.variant_work(
             &self.pipelines,
             features,
             passes,
-            wanted,
+            layer,
             casts,
             self.options.settings.shadows,
         ) else {
             return true;
         };
-        let id = variant_id(features, passes, wanted);
-        if self.preparation.join(&id) {
-            return false;
+        let id = variant_id(features, passes, layer);
+        if !self.preparation.join(&id) {
+            self.start_variant(id, crate::prepare::Definition::Variant, work);
         }
+        false
+    }
+
+    /// Ask the workers to make what a mesh in the world that casts would draw
+    /// `features` in `passes` with, and nothing does yet: no batch waits for
+    /// it.
+    fn request_ahead(&mut self, features: Features, passes: &[Pass]) {
+        let layer = ViewLayer::World;
+        let shadows = self.options.settings.shadows;
+        let sets = &self.pipelines;
+        let Some(work) = (self.layouts).variant_work(sets, features, passes, layer, true, shadows)
+        else {
+            return;
+        };
+        let id = variant_id(features, passes, layer);
+        if !self.preparation.prepares(&id) {
+            self.start_variant(id, crate::prepare::Definition::Ahead, work);
+        }
+    }
+
+    /// Have a worker do `work`, which `id` names.
+    fn start_variant(
+        &mut self,
+        id: String,
+        definition: crate::prepare::Definition,
+        work: crate::variants::VariantWork,
+    ) {
         let device = self.gpu.device.clone();
         #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
         let later = work.clone().make_later(&device);
-        let definition = crate::prepare::Definition::Variant { features, wanted };
         let at_once = Box::new(move || {
             Ok(crate::prepare::Prepared::Variant(Box::new(
                 work.make(&device),
@@ -2955,22 +2983,15 @@ impl Renderer {
         );
         #[cfg(not(all(feature = "webgpu", target_arch = "wasm32")))]
         self.preparation.start(id, definition, at_once);
-        false
     }
 
     /// Whether a part of `class` on `layer` draws now: the variant it draws
     /// with is made, its caster too if it may cast (`casts`), or is asked
     /// for and it waits.
-    fn part_variant_ready(
-        &mut self,
-        class: PartClass,
-        layer: Option<ViewLayer>,
-        casts: bool,
-    ) -> bool {
+    fn part_variant_ready(&mut self, class: PartClass, layer: ViewLayer, casts: bool) -> bool {
         let mut passes = vec![Pass::of(class, false), Pass::of(class, true)];
         passes.dedup();
-        let wanted = crate::variants::Wanted::Part(layer);
-        self.request_variant(class.features, &passes, wanted, casts)
+        self.request_variant(class.features, &passes, layer, casts)
     }
 
     /// `params` with the maps whose textures are retained alone: another
@@ -3693,25 +3714,17 @@ fn held_light(features: Features, layer: RenderLayer) -> bool {
     ViewLayer::of(layer) == ViewLayer::Viewmodel && !features.contains(Features::UNLIT)
 }
 
-/// Whether a material waits: a texture it samples, or its product shader's
-/// variant, is being prepared (`prepare.rs`). Each is its batch's work from
-/// now on, whichever batch started it (`Preparation::join`).
+/// Whether a material waits: a texture it samples is being prepared
+/// (`prepare.rs`), which is its batch's work from now on, whichever batch
+/// started it (`Preparation::join`).
 fn material_waits(
     preparation: &mut crate::prepare::Preparation,
     descriptor: &RenderMaterialDescriptor,
-    features: Features,
 ) -> bool {
     if preparation.is_idle() {
         return false;
     }
-    let variant = (features.product() != 0).then(|| {
-        variant_id(
-            features,
-            material_passes(blends(descriptor), descriptor.double_sided),
-            crate::variants::Wanted::Material,
-        )
-    });
-    (descriptor.textures().chain(&variant)).fold(false, |waits, id| preparation.join(id) | waits)
+    (descriptor.textures()).fold(false, |waits, id| preparation.join(id) | waits)
 }
 
 /// What a material bind group's uniform carries.
@@ -4034,10 +4047,9 @@ impl MaterialParams {
     }
 }
 
-/// Whether a retained material draws alpha-blended.
 /// The passes a material draws in.
-pub(crate) fn material_passes(blend: bool, double_sided: bool) -> &'static [Pass] {
-    match (blend, double_sided) {
+pub(crate) fn material_passes(descriptor: &RenderMaterialDescriptor) -> &'static [Pass] {
+    match (blends(descriptor), descriptor.double_sided) {
         (false, false) => &[Pass::Opaque, Pass::OpaqueMirrored],
         (false, true) => &[Pass::OpaqueDoubleSided],
         (true, false) => &[Pass::Blend, Pass::BlendMirrored],
@@ -4045,12 +4057,13 @@ pub(crate) fn material_passes(blend: bool, double_sided: bool) -> &'static [Pass
     }
 }
 
-/// What a product shader variant is prepared as (`prepare.rs`): one for
-/// each feature set, passes and use.
-fn variant_id(features: Features, passes: &[Pass], wanted: crate::variants::Wanted) -> String {
-    format!("variant {features:?} {passes:?} {wanted:?}")
+/// What a shader variant is prepared as (`prepare.rs`): one for each feature
+/// set, passes and layer.
+fn variant_id(features: Features, passes: &[Pass], layer: ViewLayer) -> String {
+    format!("variant {features:?} {passes:?} {layer:?}")
 }
 
+/// Whether a retained material draws alpha-blended.
 pub(crate) fn blends(descriptor: &RenderMaterialDescriptor) -> bool {
     match &descriptor.voxel_surface {
         Some(surface) => surface.alpha_mode == VoxelSurfaceAlphaModeDescriptor::Blend,
@@ -4955,116 +4968,68 @@ fn shade(surface: Surface) -> vec4<f32> {
 }
 ";
 
-    /// A material defined again while an earlier definition waits (for a
-    /// texture being prepared, or a product shader's variant made) is
-    /// placed as soon as what it draws with is ready, whatever the one it
-    /// replaced waited on; that taken in later changes nothing.
+    /// A material defined again while an earlier definition waits for a
+    /// texture being prepared is placed as soon as what it draws with is
+    /// ready, whatever the one it replaced waited on; that taken in later
+    /// changes nothing.
     #[test]
     fn a_material_defined_again_waits_on_its_own_dependencies_not_the_replaced_ones() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
-        for superseded in ["texture", "variant"] {
-            let mut renderer = Renderer::new(&gpu, RendererOptions::default());
-            let mut pngs = Pngs::default();
-            let red = pngs.texture("texture/red", [255, 0, 0, 255]);
-            let green = pngs.texture("texture/green", [0, 255, 0, 255]);
-            let mut blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
-            blue.deferred = true;
-            let diff = |ops| RenderFrameDiff { ops };
-            assert!(renderer
-                .apply(
-                    &diff(vec![
-                        RenderDiff::DefineTexture { texture: red },
-                        RenderDiff::DefineTexture { texture: green },
-                        RenderDiff::DefineShader {
-                            shader: render_model::ShaderDescriptor {
-                                id: "shader/flat".to_owned(),
-                                path: "shaders/flat.wgsl".to_owned(),
-                                source: FLAT.to_owned(),
-                                keywords: Vec::new(),
-                            },
-                        },
-                        RenderDiff::DefineMaterial {
-                            material: textured("material/wall", "texture/red"),
-                        },
-                    ]),
-                    &pngs,
-                )
-                .is_empty());
-            let id = renderer.tables.names.id("material/wall");
-            let drawn = |renderer: &Renderer| {
-                let row = renderer.tables.materials.get(id).unwrap();
-                (
-                    row.descriptor.texture.clone().unwrap(),
-                    row.mean.unwrap().albedo,
-                )
-            };
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let mut pngs = Pngs::default();
+        let red = pngs.texture("texture/red", [255, 0, 0, 255]);
+        let green = pngs.texture("texture/green", [0, 255, 0, 255]);
+        let mut blue = pngs.texture("texture/blue", [0, 0, 255, 255]);
+        blue.deferred = true;
+        let diff = |ops| RenderFrameDiff { ops };
+        let wall = |texture| RenderDiff::DefineMaterial {
+            material: textured("material/wall", texture),
+        };
+        let ops = vec![
+            RenderDiff::DefineTexture { texture: red },
+            RenderDiff::DefineTexture { texture: green },
+            wall("texture/red"),
+        ];
+        assert!(renderer.apply(&diff(ops), &pngs).is_empty());
+        let id = renderer.tables.names.id("material/wall");
+        let drawn = |renderer: &Renderer| {
+            let row = renderer.tables.materials.get(id).unwrap();
+            (
+                row.descriptor.texture.clone().unwrap(),
+                row.mean.unwrap().albedo,
+            )
+        };
 
-            // Defined again to what is not ready yet: it waits.
-            let waiting = match superseded {
-                "texture" => {
-                    let blue = RenderDiff::DefineTexture {
-                        texture: blue.clone(),
-                    };
-                    vec![
-                        blue,
-                        RenderDiff::DefineMaterial {
-                            material: textured("material/wall", "texture/blue"),
-                        },
-                    ]
-                }
-                _ => vec![RenderDiff::DefineMaterial {
-                    material: RenderMaterialDescriptor {
-                        shader: Some(render_model::MaterialShaderDescriptor {
-                            shader: "shader/flat".to_owned(),
-                            parameters: Default::default(),
-                            textures: [None, None],
-                            displacement_bound: 0.0,
-                            skinned: false,
-                        }),
-                        ..textured("material/wall", "texture/red")
-                    },
-                }],
-            };
-            assert!(renderer.apply(&diff(waiting), &pngs).is_empty());
-            assert!(waits(&renderer, id), "{superseded}: it waits");
-            assert_eq!(drawn(&renderer).0, "texture/red", "{superseded}");
+        // Defined again to what is not ready yet: it waits.
+        let waiting = vec![
+            RenderDiff::DefineTexture { texture: blue },
+            wall("texture/blue"),
+        ];
+        assert!(renderer.apply(&diff(waiting), &pngs).is_empty());
+        assert!(waits(&renderer, id), "it waits");
+        assert_eq!(drawn(&renderer).0, "texture/red");
 
-            // Defined again to what is ready, before that is in: placed
-            // at once, the next frame green.
-            let realized = renderer.materials_realized.get();
-            assert!(renderer
-                .apply(
-                    &diff(vec![RenderDiff::DefineMaterial {
-                        material: textured("material/wall", "texture/green"),
-                    }]),
-                    &pngs,
-                )
-                .is_empty());
-            assert!(
-                renderer.preparation_readout().pending > 0,
-                "{superseded}: what it replaced waited on is still prepared"
-            );
-            assert!(!waits(&renderer, id), "{superseded}: placed");
-            let (texture, [r, g, b]) = drawn(&renderer);
-            assert_eq!(texture, "texture/green", "{superseded}");
-            assert!(g > r && g > b, "{superseded}: green");
-            assert_eq!(
-                renderer.materials_realized.get(),
-                realized + 1,
-                "{superseded}"
-            );
+        // Defined again to what is ready, before that is in: placed at
+        // once, the next frame green.
+        let realized = renderer.materials_realized.get();
+        let ready = vec![wall("texture/green")];
+        assert!(renderer.apply(&diff(ready), &pngs).is_empty());
+        assert!(
+            renderer.preparation_readout().pending > 0,
+            "what it replaced waited on is still prepared"
+        );
+        assert!(!waits(&renderer, id), "placed");
+        let (texture, [r, g, b]) = drawn(&renderer);
+        assert_eq!(texture, "texture/green");
+        assert!(g > r && g > b, "green");
+        assert_eq!(renderer.materials_realized.get(), realized + 1);
 
-            // What the replaced definition waited on, taken in: the row
-            // stays green and is not placed again.
-            assert!(renderer.settle_prepared().is_empty());
-            assert_eq!(drawn(&renderer).0, "texture/green", "{superseded}");
-            assert!(!waits(&renderer, id), "{superseded}");
-            assert_eq!(
-                renderer.materials_realized.get(),
-                realized + 1,
-                "{superseded}: nothing placed again"
-            );
-        }
+        // What the replaced definition waited on, taken in: the row stays
+        // green and is not placed again.
+        assert!(renderer.settle_prepared().is_empty());
+        assert_eq!(drawn(&renderer).0, "texture/green");
+        assert!(!waits(&renderer, id));
+        assert_eq!(renderer.materials_realized.get(), realized + 1);
     }
 
     /// The indirect light reads a material's emission through the mean of

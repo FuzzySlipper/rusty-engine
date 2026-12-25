@@ -837,9 +837,10 @@ the mesh itself on a worker, then upload it like these
 
 A product shader is always compiled this way, with no flag: a call that
 creates or updates a material shaded by one joins a batch, and the renderer
-compiles the shader's variants on its workers from when the call ends.
-Objects drawing with a new material draw nothing until then; a material
-updated in place stays as it was until then, for every object drawing it
+compiles the shader on its workers from when the call ends. An object drawing
+with a new material draws nothing until then; one whose material is updated in
+place stays as it was until then. A material that nothing draws yet is compiled
+ahead, after everything that something draws, and no batch waits for that
 ([product shaders](materials-and-shaders.md#product-shaders)).
 
 The pipelines an object draws with are made this way too, with no flag, for
@@ -888,7 +889,7 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
   never goes back, even when the renderer is rebuilt and prepares the committed
   world again.
 - `PendingResources`: the deferred textures and meshes, and the sets of
-  pipelines, the renderer had not
+  pipelines, those made ahead too, the renderer had not
   taken in as of the start of this call, and the deferred mesh partitions still
   being cut ([deferred partitions](csharp-lifecycle.md#runtime-generated-geometry))
   and character bodies still being built
@@ -898,7 +899,13 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
   failed resource draws as it would for one the renderer could not realize.
 
 A batch is usually drawn one or two updates after it is opened, and seconds
-after where it brings pipelines the driver's shader cache does not hold. A
+after where it brings pipelines the driver's shader cache does not hold: the
+first time the game runs on a machine, and the first after a new graphics
+driver. The small cubes demo's hall is whole 4.5 s after the renderer began on
+an RTX 3080 then, 6 s after on a GTX 1050 with a processor of four threads and
+1 s after on a Radeon 8060S, against 1.3, 2 and 0.5 s at every later start.
+Most of that is compiling, on up to eight threads, so a game with a title
+screen or a menu publishes its first level behind it. A
 product that needs a location visible before the player reaches it publishes
 the location's objects behind its loading screen and waits for that call's
 batch: the frame that first shows the location then compiles none of the

@@ -36,7 +36,7 @@ use crate::effects::EffectsPass;
 use crate::finish::{FinishPost, HDR_FORMAT};
 use crate::ids::IdSet;
 use crate::light_clusters::{ClusterUniform, CLUSTER_CAPACITY};
-use crate::pipelines::{reads_marks, CastFaces, ReadsMarks};
+use crate::pipelines::{reads_marks, Background, CastFaces, Pipelines, ReadsMarks};
 use crate::shaders::Features;
 use crate::shadow_area::Stale;
 use crate::shadows::{self, Casts, ShadowMaps};
@@ -3562,8 +3562,7 @@ impl Renderer {
         match self.pipelines.iter().position(|set| set.target == target) {
             Some(index) => index,
             None => {
-                self.pipelines
-                    .push(self.layouts.pipelines(&self.gpu.device, target));
+                self.pipelines.push(Pipelines::new(target));
                 self.pipelines.len() - 1
             }
         }
@@ -3874,7 +3873,11 @@ impl Renderer {
         }
         if let (true, true, Some(sky)) = (view.sky, self.sky_panorama, &self.sky_bind_group) {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            pass.set_pipeline(&self.pipelines[sky_index].sky);
+            pass.set_pipeline(self.layouts.background(
+                &self.gpu.device,
+                &mut self.pipelines[sky_index],
+                Background::Sky,
+            ));
             pass.set_bind_group(1, sky, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -3895,10 +3898,18 @@ impl Renderer {
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 pass.set_bind_group(1, &group, &[]);
                 if band.is_some() && field.band_strength > 0.0 {
-                    pass.set_pipeline(&self.pipelines[sky_index].star_band);
+                    pass.set_pipeline(self.layouts.background(
+                        &self.gpu.device,
+                        &mut self.pipelines[sky_index],
+                        Background::StarBand,
+                    ));
                     pass.draw(0..3, 0..1);
                 }
-                pass.set_pipeline(&self.pipelines[sky_index].stars);
+                pass.set_pipeline(self.layouts.background(
+                    &self.gpu.device,
+                    &mut self.pipelines[sky_index],
+                    Background::Stars,
+                ));
                 pass.set_vertex_buffer(0, stars.slice(..));
                 pass.draw(0..6, 0..count);
             }
@@ -3914,14 +3925,22 @@ impl Renderer {
             });
         if view.sky && sun_shown && self.sky_sun().is_some() {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            pass.set_pipeline(&self.pipelines[sky_index].sun);
+            pass.set_pipeline(self.layouts.background(
+                &self.gpu.device,
+                &mut self.pipelines[sky_index],
+                Background::Sun,
+            ));
             pass.draw(0..3, 0..1);
         }
         // The moons over them, under the clouds, each drawn as the instance
         // of its slot.
         if view.sky && self.moon_bind_groups.iter().any(Option::is_some) {
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            pass.set_pipeline(&self.pipelines[sky_index].moon);
+            pass.set_pipeline(self.layouts.background(
+                &self.gpu.device,
+                &mut self.pipelines[sky_index],
+                Background::Moon,
+            ));
             for (slot, moon) in self.moon_bind_groups.iter().enumerate() {
                 if let Some(moon) = moon {
                     let slot = slot as u32;
@@ -3995,10 +4014,18 @@ impl Renderer {
             pass.set_bind_group(1, sky, &[]);
             match &reduced {
                 Some(frame) => {
-                    pass.set_pipeline(&self.pipelines[sky_index].clouds_composite);
+                    pass.set_pipeline(self.layouts.background(
+                        &self.gpu.device,
+                        &mut self.pipelines[sky_index],
+                        Background::MarchedClouds,
+                    ));
                     pass.set_bind_group(3, self.cloud_views.composite_group(frame), &[]);
                 }
-                None => pass.set_pipeline(&self.pipelines[sky_index].clouds),
+                None => pass.set_pipeline(self.layouts.background(
+                    &self.gpu.device,
+                    &mut self.pipelines[sky_index],
+                    Background::Clouds,
+                )),
             }
             pass.draw(0..3, 0..1);
             drop(pass);

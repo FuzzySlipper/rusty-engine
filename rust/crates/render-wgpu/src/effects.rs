@@ -538,7 +538,7 @@ struct FormatPipelines {
     /// Grid rigs' block quads, by depth test and write (`grid.rs`).
     grids: HashMap<(bool, bool), wgpu::RenderPipeline>,
     particles: ParticlePipelines,
-    /// Those a thread is making (`Renderer::expect_effect_pipelines`).
+    /// Those the compilers are making (`Renderer::expect_effect_pipelines`).
     coming: Option<ComingPipelines>,
 }
 

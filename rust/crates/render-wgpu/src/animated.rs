@@ -737,8 +737,9 @@ impl Renderer {
                 }
             }
         }
-        // A material drawn with the second stream or skinned needs its own
-        // pipelines: make them now rather than at its first draw.
+        // A product shader's material drawn with the second stream or
+        // skinned needs its own pipelines: ask for them now rather than at
+        // its first draw.
         let streamed: BTreeSet<(usize, crate::shaders::Features)> = model
             .meshes
             .iter()
@@ -760,15 +761,14 @@ impl Renderer {
                 &self.tables.materials,
                 &materials[index],
             )
+            .filter(|(_, row)| row.features.product() != 0)
             .map(|(_, row)| {
-                (
-                    row.features | streams,
-                    crate::apply::blends(&row.descriptor),
-                    row.descriptor.double_sided,
-                )
+                let passes = crate::apply::material_passes(&row.descriptor);
+                (row.features | streams, passes)
             });
-            if let Some((features, blend, double_sided)) = prepared {
-                self.prepare_material(features, blend, double_sided);
+            if let Some((features, passes)) = prepared {
+                let world = crate::frame::ViewLayer::World;
+                self.request_variant(features, passes, world, true);
             }
         }
         let mut splat_sets = Vec::new();

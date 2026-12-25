@@ -28,6 +28,7 @@ mod animated;
 mod apply;
 mod arena;
 mod batch;
+mod beside;
 mod camera;
 mod capture;
 mod card_outlines;
@@ -123,6 +124,7 @@ mod voxel;
 mod water;
 #[cfg(feature = "ui-overlay")]
 pub mod web;
+mod workers;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -231,6 +233,7 @@ pub use upscale::{FrameResolution, UpscaleMethod};
 pub use video::{VideoFact, VideoFailure};
 pub use volumetric_fog::VolumetricFogReadout;
 
+use beside::beside;
 use pipelines::{Layouts, Pipelines};
 use shaders::{Entry, Features};
 use tables::{Builtin, GpuMesh, GpuTexture, Tables};
@@ -773,9 +776,6 @@ pub struct Renderer {
     /// How many material bind groups were made (`material_bind_group`).
     #[cfg(test)]
     materials_realized: std::cell::Cell<u32>,
-    /// Material features whose product shader did not compose, and why:
-    /// those materials draw with the standard shade stage.
-    failed_variants: HashMap<shaders::Features, String>,
 }
 
 /// The screen reflection's march at low and high quality: its steps and its
@@ -820,59 +820,75 @@ impl Renderer {
         let backdrop_shadow_timer = timing::PassTimer::new(gpu, "backdrop-shadows");
         let probes = probes::ProbeVolume::new(gpu);
         let scatter_copies = scatter::ScatterCopies::new(gpu);
-        let light_clusters = light_clusters::LightClusters::new(
-            gpu,
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::LightClusters,
-                Features::default(),
-            )),
-        );
-        let culling = culling::GpuCulling::new(
-            gpu,
-            pipelines::standard(
-                layouts
-                    .shaders
-                    .module(device, Entry::Cull, Features::default()),
-            ),
-        );
-        let mut selection = |layer| {
-            scatter_select::ScatterSelect::new(
-                gpu,
-                pipelines::standard(layouts.shaders.module(
-                    device,
-                    Entry::ScatterSelect,
-                    Features::default(),
-                )),
-                layer,
-            )
-        };
-        let scatter_select = selection(frame::ViewLayer::World);
-        let backdrop_select = selection(frame::ViewLayer::Backdrop);
-        let occlusion = occlusion::Occlusion::new(
-            gpu,
-            pipelines::standard(
-                layouts
-                    .shaders
-                    .module(device, Entry::Hiz, Features::default()),
-            ),
-        );
         let temporal = motion::Temporal::new(gpu);
         let ground_marks = ground_marks::GroundMarks::new(gpu);
-        let terrain_pages = terrain_pages::TerrainPages::new(gpu, || {
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::TerrainDerive,
-                Features::default(),
-            ))
+        // What compiles kernels of its own, at once: the longest first.
+        let shaders = &mut layouts.shaders;
+        let (frame_layout, occlusion_layout) = (&layouts.frame, &layouts.ambient_occlusion);
+        let (
+            volumetric_fog,
+            splats,
+            [scatter_select, backdrop_select],
+            terrain_pages,
+            distance_fields,
+            skinning,
+            ambient_occlusion,
+            culling,
+            light_clusters,
+            occlusion,
+        ) = std::thread::scope(|scope| {
+            let mut module =
+                |entry| pipelines::standard(shaders.module(device, entry, Features::default()));
+            let fog = [Entry::VolumetricFog, Entry::FogPass, Entry::FogRegion].map(&mut module);
+            let volumetric_fog = beside(scope, move || {
+                volumetric_fog::VolumetricFog::new(gpu, fog, frame_layout)
+            });
+            let splat = [
+                Entry::Splats,
+                Entry::SplatLight,
+                Entry::SplatCards,
+                Entry::SplatBase,
+            ]
+            .map(&mut module);
+            let splats = beside(scope, move || splats::Splats::new(gpu, splat, frame_layout));
+            let select = module(Entry::ScatterSelect);
+            let selections = beside(scope, move || {
+                [frame::ViewLayer::World, frame::ViewLayer::Backdrop]
+                    .map(|layer| scatter_select::ScatterSelect::new(gpu, &select, layer))
+            });
+            let derive = module(Entry::TerrainDerive);
+            let terrain_pages =
+                beside(scope, move || terrain_pages::TerrainPages::new(gpu, derive));
+            let field = module(Entry::DistanceField);
+            let distance_fields = beside(scope, move || {
+                distance_fields::DistanceFields::new(gpu, field)
+            });
+            let skin = module(Entry::Skin);
+            let skinning = beside(scope, move || skin::Skinning::new(gpu, skin));
+            let occlude = module(Entry::AmbientOcclusion);
+            let ambient_occlusion = beside(scope, move || {
+                ambient_occlusion::AmbientOcclusionPass::new(gpu, occlude, occlusion_layout)
+            });
+            let cull = module(Entry::Cull);
+            let culling = beside(scope, move || culling::GpuCulling::new(gpu, cull));
+            let assign = module(Entry::LightClusters);
+            let light_clusters = beside(scope, move || {
+                light_clusters::LightClusters::new(gpu, assign)
+            });
+            let occlusion = occlusion::Occlusion::new(gpu, module(Entry::Hiz));
+            (
+                volumetric_fog.take(),
+                splats.take(),
+                selections.take(),
+                terrain_pages.take(),
+                distance_fields.take(),
+                skinning.take(),
+                ambient_occlusion.take(),
+                culling.take(),
+                light_clusters.take(),
+                occlusion,
+            )
         });
-        let volumetric_fog = volumetric_fog::VolumetricFog::new(
-            gpu,
-            [Entry::VolumetricFog, Entry::FogPass, Entry::FogRegion].map(|entry| {
-                pipelines::standard(layouts.shaders.module(device, entry, Features::default()))
-            }),
-            &layouts.frame,
-        );
         let [frame_bind_group, marks_bind_group, ground_fog_bind_group] = frame::frame_bind_groups(
             device,
             &layouts,
@@ -922,37 +938,6 @@ impl Renderer {
                 Features::default(),
             )),
         );
-        let skinning = skin::Skinning::new(gpu, || {
-            pipelines::standard(
-                layouts
-                    .shaders
-                    .module(device, Entry::Skin, Features::default()),
-            )
-        });
-        let splats = splats::Splats::new(
-            gpu,
-            pipelines::standard(
-                layouts
-                    .shaders
-                    .module(device, Entry::Splats, Features::default()),
-            ),
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::SplatLight,
-                Features::default(),
-            )),
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::SplatCards,
-                Features::default(),
-            )),
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::SplatBase,
-                Features::default(),
-            )),
-            &layouts.frame,
-        );
         let precipitation = precipitation::Precipitation::new(
             device,
             &mut layouts.shaders,
@@ -964,24 +949,6 @@ impl Renderer {
             Entry::Compose,
             Features::default(),
         ));
-        let ambient_occlusion_shader = pipelines::standard(layouts.shaders.module(
-            device,
-            Entry::AmbientOcclusion,
-            Features::default(),
-        ));
-        let ambient_occlusion = ambient_occlusion::AmbientOcclusionPass::new(
-            gpu,
-            ambient_occlusion_shader,
-            &layouts.ambient_occlusion,
-        );
-        let distance_fields = distance_fields::DistanceFields::new(
-            gpu,
-            pipelines::standard(layouts.shaders.module(
-                device,
-                Entry::DistanceField,
-                Features::default(),
-            )),
-        );
         let mut renderer = Self {
             gpu: gpu.clone(),
             product_settings: options.settings,
@@ -1066,7 +1033,6 @@ impl Renderer {
             waiting_for_variants: std::collections::BTreeSet::new(),
             #[cfg(test)]
             materials_realized: Default::default(),
-            failed_variants: HashMap::new(),
             animation_time: 0.0,
             presentation_time: 0.0,
             piece_changes: Default::default(),
@@ -1262,6 +1228,14 @@ impl Renderer {
         if reskin {
             self.reset_animated_instances();
         }
+        // What only the options before drew into keeps its pipelines and
+        // takes no more.
+        for set in &mut self.pipelines {
+            set.layers = 0;
+        }
+        if self.names_targets {
+            self.name_world_targets();
+        }
         self.tables.lights_dirty = true;
         if was != now {
             self.field_entries = None;
@@ -1438,8 +1412,7 @@ impl Renderer {
             let index = match self.pipelines.iter().position(|set| set.target == key) {
                 Some(index) => index,
                 None => {
-                    self.pipelines
-                        .push(self.layouts.pipelines(&self.gpu.device, key));
+                    self.pipelines.push(Pipelines::new(key));
                     if layers & frame::ViewLayer::World.bit() != 0 {
                         self.expect_effect_pipelines(key);
                     }
@@ -1488,12 +1461,7 @@ impl Renderer {
         }
         let mut ready = true;
         for (features, layer, passes, casts) in wanted {
-            ready &= self.request_variant(
-                features,
-                &passes,
-                variants::Wanted::Part(Some(layer)),
-                casts,
-            );
+            ready &= self.request_variant(features, &passes, layer, casts);
         }
         ready
     }
@@ -1562,7 +1530,12 @@ impl Renderer {
 
     /// What the frames drawn since the last call could not do.
     pub fn take_late_issues(&mut self) -> Vec<ApplyIssue> {
-        std::mem::take(&mut self.late_issues)
+        let composed = self.layouts.shader_errors.drain(..);
+        let composed = composed.map(|detail| ApplyIssue {
+            op: "defineMaterial",
+            detail,
+        });
+        self.late_issues.drain(..).chain(composed).collect()
     }
 
     /// Trace global illumination but leave it out of the picture, which then

@@ -258,31 +258,39 @@ fn shade(surface: Surface) -> vec4<f32> {
   normal and does not call it; without it, the mesh's normal shades.
 - **Compiled off the update.** `OpenResource` only reads a shader: it
   refuses one that is not UTF-8 or has a malformed keyword with
-  `CSHARP_SHADER`, and costs what opening any small file costs. The renderer
-  composes the shader with the standard modules, and makes its pipelines, on
-  its workers once a material uses it, from when the call creating the
-  material ends; a keyword variant is compiled the same way. An object
-  drawing with a new material draws nothing until it is taken in, usually a
-  few frames on (seconds with a cold driver shader cache). That takes no
+  `CSHARP_SHADER`, and costs what opening any small file costs. Once a call
+  has made something draw with a material of it, the renderer's workers compose
+  the shader with the standard modules and make the pipelines that takes; a
+  keyword variant is made the same way. An object drawing with a new material
+  draws nothing until they are taken in, usually a few frames on (seconds with
+  a cold driver shader cache). That takes no
   further call, so it shows in a held world too, and the window, the stream
-  and a capture all show it from then on. A material updated in place stays
-  as it was until then, for every object drawing it, and so does a static
-  mesh object given another appearance or whose material bindings
-  are updated (`UpdateStaticMeshMaterials`): it draws its old appearance
-  until the new one is in. The material's call joins a [preparation
+  and a capture all show it from then on. An object whose material is updated in
+  place stays as it was until then, and so does a static mesh object given
+  another appearance or whose material bindings are updated
+  (`UpdateStaticMeshMaterials`): it draws its old appearance until the new one
+  is in. The call that makes something draw with the material
+  joins a [preparation
   batch](csharp-product-project.md#deferred-textures-and-meshes), so
-  `ReadResourcePreparation` says when it draws, and making a material before
-  anything draws with it compiles the shader ahead. A skinned mesh draws a
+  `ReadResourcePreparation` says when it draws.
+- **Compiled ahead.** A material that nothing draws yet has what a mesh in the
+  world would draw it with compiled too, behind everything that something
+  draws, so a mesh shown with it later need not wait. No batch waits for that,
+  and `PendingResources` counts it. So a game that makes the materials of
+  things to come behind its menu or its loading screen has them compiled by
+  the time they come. A skinned mesh draws a
   material with variants of its own; a material that skinned meshes draw
   sets `MaterialShader.Skinned`, and its call makes those (with and without
-  vertex tangents) in the same batch, so once the batch is done a character
+  vertex tangents) in its own batch, so once the batch is done a character
   shown with it draws in its first frame. Without it, a skinned part waits
   for them at its first draw. What is held (`RenderLayer.Viewmodel`) draws
   with variants of its own as well: a `Skinned` material's call makes those
-  too, and anything else waits for them when it is first held. A shader that
-  does not
-  compose counts as failed there, its materials draw with the standard shade
-  stage, and the renderer's skipped ops name its file, line and column. A
+  too, and anything else waits for them when it is first held.
+- **A shader that does not compile.** One that does not
+  compose is found out by the first pipelines made with it, an object's or
+  those made ahead: they count as failed there, its materials draw with the
+  standard shade stage, and the renderer's skipped ops name its file, line and
+  column. A
   product shader draws in blended passes too, and on
   [the cells of a voxel body](voxel-bodies.md#cells-with-a-products-shader)
   however it is drawn.

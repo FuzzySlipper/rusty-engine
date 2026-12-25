@@ -3,12 +3,18 @@
 //! caster entries and making their pipelines costs milliseconds a variant
 //! with a warm driver cache and a fifth of a second or more with a cold
 //! one, so it never runs where a call is applied or a frame drawn: a part
-//! that needs a variant not yet made, or a material defined with a product
-//! shader, asks for it here (`Renderer::request_variant`), and what draws
-//! it draws nothing until a later committed call takes it in
-//! (`prepare.rs`). The worker composes with its own family, as the
-//! renderer's composes; the modules and pipelines it makes are those
-//! `Layouts` would have made, and are kept as if it had.
+//! that needs a variant not yet made asks for it here
+//! (`Renderer::request_variant`), and draws nothing until a later committed
+//! call takes it in (`prepare.rs`). The worker composes with its own
+//! family, as the renderer's composes; the modules and pipelines it makes
+//! are those `Layouts` would have made, and are kept as if it had.
+//!
+//! A product shader's variants are its parts' to ask for, which add their
+//! meshes' features. Only for a material that nothing draws, once its
+//! batch's parts have asked for theirs, is one made ahead
+//! (`Renderer::make_ahead`), for what comes to draw it later: no batch waits
+//! for it. A shader that does not compose is known by its first variant,
+//! which is made with the standard stages instead.
 //!
 //! A variant's world pipelines are made on the targets its layer draws
 //! into. The output's are named before it draws
@@ -30,52 +36,9 @@ use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
 use crate::volume_edges::EdgesPipelines;
 
-/// What a variant is wanted for. Either makes its casters when it may
-/// cast and shadows may draw, and its pre-pass pipelines once that draws
-/// and it may draw in the world, the one layer with a depth pre-pass.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Wanted {
-    /// A product shader's material defined with these features
-    /// (`Renderer::prepare_material`): its world entry too, so its error is
-    /// known, and its pipelines on every target the world layer draws
-    /// into, so a part drawing a material made ahead of it draws at once.
-    Material,
-    /// A part on this view layer drawing them (`Layouts::note_variant`):
-    /// its pipelines on each target the layer draws into. A skinned
-    /// mesh's, asked ahead for a product shader's material, names none and
-    /// takes every target.
-    Part(Option<ViewLayer>),
-}
-
-impl Wanted {
-    /// Whether the variant's world pipelines are made on a target these
-    /// `layers` draw into.
-    fn on(self, layers: u8) -> bool {
-        match self {
-            Self::Part(Some(layer)) => layers & layer.bit() != 0,
-            // A material names no layer: the world's, where most draw. A
-            // part drawing it elsewhere asks for that layer's.
-            Self::Material => layers & ViewLayer::World.bit() != 0,
-            Self::Part(None) => layers != 0,
-        }
-    }
-
-    /// Whether the variant may draw in a world view, whose depth pre-pass
-    /// is the only one (`Renderer::encode_view`): a part of the viewmodel
-    /// or the backdrop draws its colour alone.
-    fn in_world(self) -> bool {
-        match self {
-            Self::Part(Some(layer)) => layer == ViewLayer::World,
-            Self::Material | Self::Part(None) => true,
-        }
-    }
-}
-
 /// One module or pipeline a variant still needs.
 #[derive(Clone, Copy)]
 enum Need {
-    /// The world entry compiled with these features.
-    Module(Features),
     World {
         set: usize,
         target: ColorTarget,
@@ -125,28 +88,27 @@ pub(crate) struct MadeVariant {
 }
 
 impl Layouts {
-    /// What drawing `features` in `passes` for `wanted` needs that is not
-    /// made yet; its casters only for what may cast a shadow (`casts`),
+    /// What drawing `features` in `passes` on `layer` needs that is not made
+    /// yet (`Self::note_variant`): its pipelines on each target the layer
+    /// draws into, its casters only for what may cast a shadow (`casts`),
     /// where shadows may draw (`shadows`, or they have), its pre-pass
-    /// pipelines only for what may draw in the world, and its occluder
-    /// pipelines only for what occludes.
+    /// pipelines only for the world, whose depth pre-pass is the only one
+    /// (`Renderer::encode_view`), and its occluder pipelines only for what
+    /// occludes.
     pub(crate) fn variant_work(
         &self,
         sets: &[Pipelines],
         features: Features,
         passes: &[Pass],
-        wanted: Wanted,
+        layer: ViewLayer,
         casts: bool,
         shadows: bool,
     ) -> Option<VariantWork> {
         let mut needs = Vec::new();
-        if wanted == Wanted::Material && !self.world_shaders.contains_key(&features) {
-            needs.push(Need::Module(features));
-        }
         let casters = casts && (shadows || self.variants.casters);
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
-                if wanted.on(pipelines.layers)
+                if pipelines.layers & layer.bit() != 0
                     && pipelines.takes(features, pass)
                     && !pipelines.world.contains_key(&(features, pass))
                 {
@@ -181,7 +143,8 @@ impl Layouts {
                     });
                 }
             }
-            if wanted.in_world() && pass < Pass::Lines && !features.is_material_cells() {
+            let in_world = layer == ViewLayer::World;
+            if in_world && pass < Pass::Lines && !features.is_material_cells() {
                 let caster = features.caster();
                 for samples in self.variants.depth_samples(features) {
                     if !self
@@ -198,6 +161,11 @@ impl Layouts {
                 }
             }
         }
+        self.work(needs, features)
+    }
+
+    /// What a worker makes `needs`, of `features`, from.
+    fn work(&self, needs: Vec<Need>, features: Features) -> Option<VariantWork> {
         if needs.is_empty() {
             return None;
         }
@@ -206,7 +174,7 @@ impl Layouts {
         let mut shadow_shaders = Vec::new();
         for need in &needs {
             match *need {
-                Need::Module(_) | Need::Edges { .. } => {}
+                Need::Edges { .. } => {}
                 Need::World {
                     target,
                     features,
@@ -287,9 +255,7 @@ pub(crate) fn with_family<Made>(make: impl FnOnce(&mut Shaders) -> Made) -> Made
 }
 
 impl VariantWork {
-    /// Compose and make everything the variant needs. A world or caster
-    /// entry the shader does not compose under is made with the standard
-    /// stages instead, as `Layouts::world_shader` does, and its error kept.
+    /// Compose and make everything the variant needs.
     pub(crate) fn make(self, device: &wgpu::Device) -> MadeVariant {
         with_family(|family| self.make_with(family, device))
     }
@@ -333,14 +299,8 @@ impl VariantWork {
             if let Some((_, module)) = known.iter().find(|(known, _)| *known == features) {
                 return module.clone();
             }
-            let module = family
-                .module(device, entry, local(features))
-                .unwrap_or_else(|error| {
-                    made.errors.push(error);
-                    family
-                        .module(device, entry, features.standard_shade())
-                        .unwrap_or_else(|error| panic!("{error}"))
-                });
+            let errors = &mut made.errors;
+            let module = family.module_or_standard(device, entry, local(features), errors);
             match entry {
                 Entry::Shadow => made.shadow_shaders.push((features, module.clone())),
                 _ => made.world_shaders.push((features, module.clone())),
@@ -350,10 +310,6 @@ impl VariantWork {
         let mut edges = Vec::new();
         for need in self.needs {
             let (entry, features) = match need {
-                Need::Module(features) => {
-                    module(&mut made, Entry::World, features);
-                    continue;
-                }
                 Need::Edges { seen_through } => {
                     edges.push(seen_through);
                     continue;
@@ -390,9 +346,7 @@ fn pipeline_with<R>(
     make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
 ) -> R {
     match need {
-        Need::Module(_) | Need::Edges { .. } => {
-            unreachable!("made with the modules")
-        }
+        Need::Edges { .. } => unreachable!("made with the modules"),
         Need::World {
             target,
             features,
@@ -415,7 +369,7 @@ impl MadeVariant {
     /// Keep the pipeline made for `need`.
     fn keep(&mut self, need: Need, pipeline: wgpu::RenderPipeline) {
         match need {
-            Need::Module(_) | Need::Edges { .. } => {}
+            Need::Edges { .. } => {}
             Need::World { .. } => self.world.push((need, pipeline)),
             Need::Caster { features, cull } => self.casters.push(((features, cull), pipeline)),
             Need::DepthOnly {
@@ -636,6 +590,44 @@ mod tests {
             morph: None,
             product_data: None,
             water_bed: None,
+        }
+    }
+
+    /// A mesh of its own asset, of this material.
+    fn static_mesh(
+        asset: &str,
+        payload: render_model::MeshPayloadDescriptor,
+        material: &str,
+        deferred: bool,
+    ) -> RenderDiff {
+        RenderDiff::DefineStaticMesh {
+            asset: render_model::StaticMeshAsset {
+                asset: asset.to_owned(),
+                payload,
+                material_slots: vec![render_model::MeshMaterialSlot {
+                    slot: 0,
+                    material: material.to_owned(),
+                }],
+                collision: render_model::MeshCollisionPolicy::VisualOnly,
+                deferred,
+            },
+        }
+    }
+
+    /// An object in the scene drawing a mesh.
+    fn instance(handle: u64, asset: &str) -> RenderDiff {
+        RenderDiff::CreateStaticMeshInstance {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            instance: render_model::StaticMeshInstanceDescriptor {
+                asset: asset.to_owned(),
+                transform: render_model::Transform::IDENTITY,
+                visible: true,
+                material_overrides: Vec::new(),
+                metadata: RenderMetadata::default(),
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+            },
         }
     }
 
@@ -2254,39 +2246,11 @@ fn shade(surface: Surface) -> vec4<f32> {
     /// own batch is not complete until the node has its parts.
     #[test]
     fn a_batch_whose_mesh_arrives_stays_open_while_a_later_batch_makes_its_variant() {
-        use render_model::{
-            MaterialAlphaModeDescriptor, MeshCollisionPolicy, MeshMaterialSlot, StaticMeshAsset,
-            StaticMeshInstanceDescriptor, Transform,
-        };
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
-        let material = material(MaterialAlphaModeDescriptor::Opaque);
-        let mesh = |asset: &str, deferred| RenderDiff::DefineStaticMesh {
-            asset: StaticMeshAsset {
-                asset: asset.to_owned(),
-                payload: card(false),
-                material_slots: vec![MeshMaterialSlot {
-                    slot: 0,
-                    material: "material".to_owned(),
-                }],
-                collision: MeshCollisionPolicy::VisualOnly,
-                deferred,
-            },
-        };
-        let instance = |handle, asset: &str| RenderDiff::CreateStaticMeshInstance {
-            handle: RenderHandle::new(handle),
-            parent: None,
-            instance: StaticMeshInstanceDescriptor {
-                asset: asset.to_owned(),
-                transform: Transform::IDENTITY,
-                visible: true,
-                material_overrides: Vec::new(),
-                metadata: RenderMetadata::default(),
-                layer: RenderLayer::Scene,
-                shadow_casting: Default::default(),
-            },
-        };
+        let material = material(render_model::MaterialAlphaModeDescriptor::Opaque);
+        let mesh = |asset: &str, deferred| static_mesh(asset, card(false), "material", deferred);
         let apply = |renderer: &mut Renderer, ops| {
             let frame = RenderFrameDiff { ops };
             assert!(renderer.apply(&frame, &NoResources).is_empty());
@@ -2331,6 +2295,123 @@ fn shade(surface: Surface) -> vec4<f32> {
         }
         assert_eq!(renderer.preparation_readout().completed_batch, 2);
         assert!(draws(&renderer, 1) && draws(&renderer, 2));
+    }
+
+    /// A product shader, and a material of it.
+    fn product_shader(id: &str, source: &str) -> RenderDiff {
+        RenderDiff::DefineShader {
+            shader: render_model::ShaderDescriptor {
+                id: id.to_owned(),
+                path: format!("{id}.wgsl"),
+                source: source.to_owned(),
+                keywords: Vec::new(),
+            },
+        }
+    }
+
+    fn product_material(id: &str, shader: &str) -> RenderDiff {
+        RenderDiff::DefineMaterial {
+            material: render_model::RenderMaterialDescriptor {
+                id: id.to_owned(),
+                shader: Some(render_model::MaterialShaderDescriptor {
+                    shader: shader.to_owned(),
+                    parameters: Default::default(),
+                    textures: [None, None],
+                    displacement_bound: 0.0,
+                    skinned: false,
+                }),
+                ..material(render_model::MaterialAlphaModeDescriptor::Opaque)
+            },
+        }
+    }
+
+    const PLAIN: &str = "#import rusty::types::Surface
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return surface.base;
+}
+";
+
+    /// A product shader's material has the variants its objects draw and no
+    /// other, and they wait for no other (#12660): its call asks for them all.
+    /// One that nothing draws has a plain mesh's made ahead.
+    #[test]
+    fn a_material_has_a_variant_made_ahead_only_while_nothing_draws_it() {
+        use crate::shaders::Features;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        // Of the shader of a material: what its world pipelines draw.
+        let made = |renderer: &Renderer, id: &str| {
+            let (_, product) = renderer.tables.shaders[id];
+            let sets = renderer.pipelines.iter();
+            let made = sets.flat_map(|set| set.world.keys().map(|(features, _)| *features));
+            made.filter(|features| features.product() == product)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+
+        renderer.set_preparation_batch(1);
+        // What draws a call's materials may come after them, as a voxel body's
+        // chunks do.
+        for ops in [
+            vec![
+                product_shader("shader/drawn", PLAIN),
+                product_shader("shader/ahead", PLAIN),
+                product_material("ahead", "shader/ahead"),
+                product_material("drawn", "shader/drawn"),
+            ],
+            vec![
+                static_mesh("card", card(true), "drawn", false),
+                instance(1, "card"),
+            ],
+        ] {
+            assert!(renderer
+                .apply_frame(&RenderFrameDiff { ops }, &NoResources)
+                .is_empty());
+        }
+        renderer.end_call();
+        let readout = renderer.preparation_readout();
+        assert_eq!((readout.completed_batch, readout.pending), (0, 2));
+        assert!(renderer.settle_prepared().is_empty());
+        assert_eq!(renderer.preparation_readout().completed_batch, 1);
+        let occluded = |features: &Features| features.contains(Features::VERTEX_OCCLUSION);
+        let drawn = made(&renderer, "shader/drawn");
+        assert!(!drawn.is_empty() && drawn.iter().all(occluded), "{drawn:?}");
+        let ahead = made(&renderer, "shader/ahead");
+        assert!(ahead.len() == 1 && !ahead.iter().any(occluded), "{ahead:?}");
+    }
+
+    /// A shader that does not compose is known by the first variant of it,
+    /// what an object waits for or what is made ahead, and named once.
+    #[test]
+    fn a_shader_that_does_not_compose_is_reported_by_its_first_variant() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        renderer.name_world_targets();
+        let broken = PLAIN.replace("surface.base", "missing");
+        let object = [
+            static_mesh("card", card(false), "drawn", false),
+            instance(1, "card"),
+        ];
+        for (failed, id, objects) in [(1, "ahead", &[][..]), (2, "drawn", &object[..])] {
+            let shader = format!("shader/{id}");
+            let mut ops = vec![
+                product_shader(&shader, &broken),
+                product_material(id, &shader),
+            ];
+            ops.extend_from_slice(objects);
+            assert!(renderer
+                .apply(&RenderFrameDiff { ops }, &NoResources)
+                .is_empty());
+            let issues = renderer.settle_prepared();
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert_eq!(issues[0].op, "defineMaterial");
+            let place = format!("{shader}.wgsl:4:");
+            assert!(issues[0].detail.contains(&place), "{}", issues[0].detail);
+            assert_eq!(renderer.preparation_readout().failed, failed);
+        }
+        let parts = &renderer.tables.nodes[&RenderHandle::new(1)].parts;
+        assert_eq!(parts.len(), 1, "drawn with the standard shade stage");
     }
 
     /// Shadows first chosen in a held world, whose product makes no further
@@ -2402,6 +2483,80 @@ fn shade(surface: Surface) -> vec4<f32> {
         }
     }
 
+    /// The settings a call sets count for all of it, so what comes with them
+    /// asks for no pipelines on the target of those before; and a target only
+    /// earlier settings drew into takes no more once they are replaced
+    /// (#12660).
+    #[test]
+    fn a_target_only_earlier_settings_drew_into_takes_no_more_pipelines() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let call = |ops| crate::SceneCall {
+            changes: vec![crate::SceneChange::Frame(RenderFrameDiff { ops })],
+            entities: Default::default(),
+            state: crate::SceneState {
+                elapsed_seconds: 0.0,
+                world_revision: 1,
+                step: 1,
+                held: false,
+                lead: None,
+                preparation_batch: 1,
+            },
+        };
+        let choose = |antialiasing| {
+            let settings = RendererSettingsDescriptor {
+                antialiasing,
+                ..RendererSettingsDescriptor::DEFAULT
+            };
+            RenderDiff::Environment(EnvironmentOp::SetRendererSettings { settings })
+        };
+        // By the samples a target takes: how many there are, and the world
+        // pipelines they hold.
+        let held = |driver: &crate::SceneDriver, samples| {
+            let (held, _) = driver.draw(|renderer, _| {
+                let sets = renderer.pipelines.iter();
+                let sets = sets.filter(|set| set.target.samples == samples);
+                sets.fold((0, 0), |(sets, pipelines), set| {
+                    (sets + 1, pipelines + set.world.len())
+                })
+            });
+            held
+        };
+
+        let driver = crate::SceneDriver::new(gpu.clone(), RendererOptions::default());
+        assert_eq!(
+            RendererOptions::default().settings.antialiasing,
+            Antialiasing::Msaa4
+        );
+        let mut start = level().ops;
+        start.push(choose(Antialiasing::Off));
+        driver.apply(call(start), NoResources);
+        driver.settle_prepared();
+        assert_eq!(held(&driver, 4), (0, 0), "nothing draws into four samples");
+        assert!(held(&driver, 1).1 > 0);
+
+        driver.apply(call(vec![choose(Antialiasing::Msaa4)]), NoResources);
+        driver.settle_prepared();
+        let single = held(&driver, 1);
+        let four = held(&driver, 4);
+        assert!(four.1 > 0, "what draws now is made for four samples");
+        let occluded = RenderHandle::new(20);
+        let part = vec![
+            RenderDiff::Create {
+                handle: occluded,
+                parent: None,
+                node: RenderNode::new(Geometry::Cube),
+            },
+            RenderDiff::ReplaceMeshPayload {
+                handle: occluded,
+                payload: card(true),
+            },
+        ];
+        driver.apply(call(part), NoResources);
+        driver.settle_prepared();
+        assert!(held(&driver, 4).1 > four.1, "the new part's are made there");
+        assert_eq!(held(&driver, 1), single, "and nowhere else");
+    }
+
     /// A renderer replaced while it draws (`SceneDriver::rebaseline`) shows
     /// the scene whole in its first frame; the first one, which drew
     /// nothing, leaves its level's pipelines to the workers.
@@ -2442,10 +2597,9 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     /// A scatter patch that draws goes on drawing, with its copies and
     /// levels, while what it draws with after a change is made: a material
-    /// given a product shader waits for its own variant, then the patch for
-    /// its copies', whose mesh defined again meanwhile leaves it the one it
-    /// drew; a mesh given product data waits for the copies' alone. On the
-    /// selection's path and on the CPU lists'.
+    /// given a product shader, under whose copies the mesh is defined again
+    /// meanwhile, and a mesh given product data. On the selection's path and
+    /// on the CPU lists'.
     #[test]
     fn a_patch_that_draws_goes_on_drawing_while_what_it_changes_to_is_made() {
         use render_model::{
@@ -2610,7 +2764,6 @@ fn shade(surface: Surface) -> vec4<f32> {
                     _ => mesh(bars(1, 0.2, true)),
                 }],
             );
-            // Its own variants are asked for once the material's is in.
             let mut waited = false;
             while renderer.preparation_readout().pending > 0 {
                 if !waited && !renderer.waiting_for_variants.is_empty() {

@@ -207,6 +207,11 @@ impl VolumeMaterials {
         Some(self.named.get(place as usize)?.as_ref()?.id.as_str())
     }
 
+    /// Whether a volume names material `id`.
+    pub fn has(&self, id: &str) -> bool {
+        self.places.contains_key(id)
+    }
+
     /// Material `id` is not what it was: its place, if a volume names it.
     pub fn changed(&mut self, id: &str) -> Option<u32> {
         let place = self.places.get(id).copied();

@@ -274,7 +274,7 @@ impl TerrainPage {
 }
 
 impl TerrainPages {
-    pub fn new(gpu: &Gpu, module: impl FnOnce() -> wgpu::ShaderModule) -> Self {
+    pub fn new(gpu: &Gpu, module: wgpu::ShaderModule) -> Self {
         let device = &gpu.device;
         let refusal = gpu.compute_refusal([WORKGROUP, WORKGROUP, 1], 0);
         let written = |binding| wgpu::BindGroupLayoutEntry {
@@ -314,7 +314,7 @@ impl TerrainPages {
                         immediate_size: 0,
                     }),
                 ),
-                module: &module(),
+                module: &module,
                 entry_point: Some("cs_derive"),
                 compilation_options: Default::default(),
                 cache: None,

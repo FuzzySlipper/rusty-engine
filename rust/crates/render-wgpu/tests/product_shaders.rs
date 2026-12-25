@@ -234,40 +234,15 @@ fn a_product_shader_that_does_not_compose_is_reported_by_line_and_shades_as_stan
         ..RendererOptions::default()
     });
     let broken = FLAT.replace("material.parameters[0]", "missing_value");
-    let frame = harness
-        .world
-        .apply(RenderFrameDiff {
-            ops: vec![
-                shader("shader/flat", &broken),
-                RenderDiff::DefineMaterial {
-                    material: shaded(
-                        "material/right",
-                        [0.8, 0.8, 0.8, 1.0],
-                        [0.0, 1.0, 0.0, 1.0],
-                        [0.0; 4],
-                    ),
-                },
-            ],
-        })
-        .unwrap();
-    // Composed on the workers: its error is reported as it is taken in,
-    // and it counts as failed.
-    let mut issues = harness.renderer.apply(&frame, &harness.resources);
-    assert!(issues.is_empty(), "{issues:?}");
-    issues.extend(harness.renderer.settle_prepared());
-    assert_eq!(harness.renderer.preparation_readout().failed, 1);
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert_eq!(issues[0].op, "defineMaterial");
-    assert!(
-        issues[0].detail.contains("shaders/flat.wgsl"),
-        "{}",
-        issues[0].detail
-    );
-    assert!(issues[0].detail.contains(":9:"), "{}", issues[0].detail);
-    // It still draws, with the standard shade stage.
     harness.apply(vec![
+        shader("shader/flat", &broken),
         RenderDiff::DefineMaterial {
-            material: material("material/plain", [0.8, 0.8, 0.8, 1.0], None),
+            material: shaded(
+                "material/right",
+                [0.8, 0.8, 0.8, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0; 4],
+            ),
         },
         static_mesh(
             "mesh/right",
@@ -304,6 +279,16 @@ fn a_product_shader_that_does_not_compose_is_reported_by_line_and_shades_as_stan
         drawn[0], drawn[1],
         "grey, not the parameter's green: {drawn:?}"
     );
+    // What draws no output finds the error as it draws.
+    let issues = harness.renderer.take_late_issues();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].op, "defineMaterial");
+    assert!(
+        issues[0].detail.contains("shaders/flat.wgsl"),
+        "{}",
+        issues[0].detail
+    );
+    assert!(issues[0].detail.contains(":9:"), "{}", issues[0].detail);
 }
 
 /// Its own two textures, alternating every half second of presentation time.

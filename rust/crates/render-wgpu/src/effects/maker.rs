@@ -4,9 +4,10 @@
 //! more each, and a third of a second for the first sprite.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 
 use super::*;
+use crate::workers::Job;
 
 /// Billboard pipelines by blend: alpha, additive.
 type BlendPipelines = [wgpu::RenderPipeline; 2];
@@ -505,91 +506,112 @@ impl Maker {
     }
 }
 
-/// What the thread of `ComingPipelines` made.
+/// A kind of pipelines that a compiler makes for `ComingPipelines`.
+enum Kind {
+    Cubes { lit: bool, meets_world: bool },
+    Billboards(BillboardPath),
+    Sprite(SpriteState),
+}
+
+impl Kind {
+    /// Those that particles of a world view into `format` may take, and those
+    /// its sprites usually do; what burns in every fight first.
+    fn all(format: ColorTarget) -> Vec<Self> {
+        let mut kinds = Vec::new();
+        for lit in [true, false] {
+            kinds.extend([true, false].map(|meets_world| Self::Cubes { lit, meets_world }));
+            for (soft, broad) in [(true, false), (true, true), (false, false)] {
+                // None is drawn broad into the submerged layer.
+                if !(broad && format.submerged) {
+                    kinds.push(Self::Billboards(BillboardPath { soft, broad, lit }));
+                }
+            }
+        }
+        kinds.extend(SpriteState::usual().map(Self::Sprite));
+        kinds
+    }
+
+    fn make(self, maker: &Maker, device: &wgpu::Device, format: ColorTarget) -> Made {
+        let mut particles = ParticlePipelines::default();
+        match self {
+            Self::Cubes { lit, meets_world } => {
+                particles.ensure_cubes(maker, device, format, lit, meets_world);
+            }
+            Self::Billboards(path) => particles.ensure_billboards(maker, device, format, path),
+            Self::Sprite(state) => return Made::Sprite(state, maker.sprite(device, format, state)),
+        }
+        Made::Particles(particles)
+    }
+}
+
+/// What a compiler made for `ComingPipelines`.
 enum Made {
     Particles(ParticlePipelines),
     Sprite(SpriteState, wgpu::RenderPipeline),
 }
 
-/// The particle and sprite pipelines of one format, being made on a thread of
-/// their own, which hands each kind over as it is made: a burst that comes
-/// before the last has those there are, and makes the others itself.
+/// The particle and sprite pipelines of one format, being made by the
+/// compilers in the time that what something waits for leaves them, each kind
+/// handed over as it is made: a burst that comes before the last has those
+/// there are, and makes the others itself.
 pub(super) struct ComingPipelines {
     made: mpsc::Receiver<Made>,
     unwanted: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ComingPipelines {
-    /// `None` without a thread to spare.
-    fn start(device: wgpu::Device, mut maker: Maker, format: ColorTarget) -> Option<Self> {
+    /// With what is to be done for them.
+    fn new(device: wgpu::Device, maker: Maker, format: ColorTarget) -> (Self, Vec<Job>) {
         let (give, made) = mpsc::channel();
         let unwanted = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&unwanted);
-        let make = move || {
-            for shape in crate::particles::SHAPES {
+        // The maker with the shaders `format` takes, by the job that comes
+        // first.
+        let ready = Arc::new(OnceLock::<Maker>::new());
+        let pictures = crate::particles::SHAPES.map(|shape| -> Job {
+            Box::new(move || {
                 crate::particles::shape_picture(shape);
-            }
-            maker.ready_shaders(&device, &mut crate::shaders::Shaders::new(), format);
-            let hand = |make: &dyn Fn(&mut ParticlePipelines)| {
-                if !stop.load(Ordering::Relaxed) {
-                    let mut kind = ParticlePipelines::default();
-                    make(&mut kind);
-                    let _ = give.send(Made::Particles(kind));
-                }
-            };
-            for lit in [true, false] {
-                for meets_world in [true, false] {
-                    hand(&|kind| kind.ensure_cubes(&maker, &device, format, lit, meets_world));
-                }
-                for (soft, broad) in [(true, false), (true, true), (false, false)] {
-                    // None is drawn broad into the submerged layer.
-                    if !(broad && format.submerged) {
-                        let path = BillboardPath { soft, broad, lit };
-                        hand(&|kind| kind.ensure_billboards(&maker, &device, format, path));
-                    }
-                }
-            }
-            for state in SpriteState::usual() {
+            })
+        });
+        let kinds = Kind::all(format).into_iter().map(|kind| -> Job {
+            let (give, stop) = (give.clone(), Arc::clone(&unwanted));
+            let (ready, device) = (Arc::clone(&ready), device.clone());
+            let mut maker = maker.clone();
+            Box::new(move || {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                let pipeline = maker.sprite(&device, format, state);
-                let _ = give.send(Made::Sprite(state, pipeline));
-            }
-        };
-        let thread = std::thread::Builder::new()
-            .name("rusty-render-effect-looks".to_owned())
-            .spawn(make)
-            .ok()?;
-        Some(Self {
-            made,
-            unwanted,
-            thread: Some(thread),
-        })
+                let maker = ready.get_or_init(|| {
+                    let shaders = &mut crate::shaders::Shaders::new();
+                    maker.ready_shaders(&device, shaders, format);
+                    maker
+                });
+                let _ = give.send(kind.make(maker, &device, format));
+            })
+        });
+        let jobs = pictures.into_iter().chain(kinds).collect();
+        (Self { made, unwanted }, jobs)
     }
 }
 
-/// It ends with the renderer, after the kind it is making.
+/// What no compiler has begun by then is not made.
 impl Drop for ComingPipelines {
     fn drop(&mut self) {
         self.unwanted.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
 impl Renderer {
     /// Have every pipeline that particles of a world view into `format` may
-    /// take made ahead, and those its sprites usually do. A software adapter makes each as it is needed: it would
-    /// draw with the processors that compile them.
+    /// take made ahead, and those its sprites usually do. A software adapter
+    /// makes each as it is needed: it would draw with the processors that
+    /// compile them. So does a renderer without a thread to spare.
     pub(crate) fn expect_effect_pipelines(&mut self, format: ColorTarget) {
         if self.gpu.is_software() {
             return;
         }
         let maker = self.effects.maker.clone();
-        let coming = ComingPipelines::start(self.gpu.device.clone(), maker, format);
+        let (coming, jobs) = ComingPipelines::new(self.gpu.device.clone(), maker, format);
+        let coming = (self.preparation.compile_in_spare_time(jobs)).then_some(coming);
         let index = self.effects.format_index(format);
         self.effects.formats[index].coming = coming;
     }

@@ -19,7 +19,8 @@
 //! ([`Renderer::set_preparation_batch`]); the readout says which batches
 //! are done, as the services' deferred residency does. A variant that
 //! taking a mesh or texture in asks for belongs to that one's batch, so a
-//! batch is done when what it brought can draw.
+//! batch is done when what it brought can draw. No batch waits for a variant
+//! made ahead for a material that nothing draws ([`Definition::Ahead`]).
 //!
 //! A browser has no workers: a job runs where it starts. A shader
 //! variant's pipelines are asked of the browser there, which compiles them
@@ -27,32 +28,55 @@
 //! (`VariantWork::make_later`): frames are drawn meanwhile, and a batch
 //! there covers the compile too.
 
-use std::collections::HashMap;
-use std::sync::{mpsc, Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc;
+#[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+use std::sync::{Arc, Mutex};
 
 use render_model::{AnimatedMeshAsset, StaticMeshAsset, TextureDescriptor};
 
 use crate::probes::Thumb;
 use crate::tables::{GpuMesh, GpuTexture};
+use crate::workers::{Job, Workers};
 
-/// Workers at most: decoding is the cost, and the product's thread and the
-/// draw keep theirs.
-const MAX_WORKERS: usize = 4;
+/// Threads at most that decode and upload: decoding is the cost, and the
+/// product's thread and the draw keep theirs.
+const MAX_LOADERS: usize = 4;
+
+/// Threads at most that compile. A driver takes a second for a world shader it
+/// has not seen, and a level seen for the first time waits for a dozen: that
+/// takes every processor there is, up to these.
+const MAX_COMPILERS: usize = 8;
 
 /// What is waiting to be taken in.
 pub(crate) enum Definition {
     Texture(TextureDescriptor),
     Mesh(Box<StaticMeshAsset>),
     Animated(Box<AnimatedMeshAsset>),
-    /// A shader variant: these features, wanted for this.
-    Variant {
-        features: crate::shaders::Features,
-        wanted: crate::variants::Wanted,
-    },
+    /// A shader variant something draws with, or will by its product's word.
+    Variant,
+    /// A shader variant for what nothing draws yet: no batch waits for it.
+    Ahead,
     /// What draws the scene's powder smoke (`powder.rs`).
     Powder,
     /// What draws the water of a place from inside it (`eye_water.rs`).
     EyeWater,
+}
+
+impl Definition {
+    /// Whether what prepares it is a shader compiler.
+    fn compiles(&self) -> bool {
+        !matches!(self, Self::Texture(_) | Self::Mesh(_) | Self::Animated(_))
+    }
+
+    /// Whether an object waits for it before it asks for the variants it
+    /// draws with.
+    fn opens(&self) -> bool {
+        match self {
+            Self::Texture(_) | Self::Mesh(_) | Self::Animated(_) => true,
+            Self::Variant | Self::Ahead | Self::Powder | Self::EyeWater => false,
+        }
+    }
 }
 
 /// What a worker made of a definition, boxed: it waits in the finished
@@ -80,12 +104,6 @@ impl Prepared {
 
 type Work = Box<dyn FnOnce() -> Result<Prepared, String> + Send>;
 
-struct Job {
-    id: String,
-    generation: u64,
-    work: Work,
-}
-
 struct Finished {
     id: String,
     generation: u64,
@@ -108,7 +126,13 @@ pub(crate) struct Preparation {
     /// definition or release replaces it, and an earlier one's work is
     /// dropped when it finishes.
     pending: HashMap<String, Pending>,
-    jobs: Option<Workers>,
+    /// What decodes and uploads, and what compiles.
+    loaders: Option<Workers>,
+    compilers: Option<Workers>,
+    /// What the compilers are given to do in their spare time once they have
+    /// what the calls applied by then ask for
+    /// ([`Self::compile_in_spare_time`]).
+    spare: Vec<Job>,
     finished_sender: mpsc::Sender<Finished>,
     finished: mpsc::Receiver<Finished>,
     generation: u64,
@@ -117,6 +141,9 @@ pub(crate) struct Preparation {
     /// The earliest batch of what is being taken in now: what taking it in
     /// starts belongs to that batch.
     taking_in: Option<u64>,
+    /// The materials to have variants made that no object asks for, each with
+    /// its batch ([`Self::expect`]).
+    expected: BTreeMap<u32, u64>,
     /// Definitions prepared and taken in, and those that failed.
     installed: u64,
     failed: u64,
@@ -131,12 +158,15 @@ impl Default for Preparation {
         let (finished_sender, finished) = mpsc::channel();
         Self {
             pending: HashMap::new(),
-            jobs: None,
+            loaders: None,
+            compilers: None,
+            spare: Vec::new(),
             finished_sender,
             finished,
             generation: 0,
             batch: 0,
             taking_in: None,
+            expected: BTreeMap::new(),
             installed: 0,
             failed: 0,
             #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
@@ -149,11 +179,12 @@ impl Default for Preparation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PreparationReadout {
     /// Every batch numbered up to this one is drawn: its deferred textures
-    /// and meshes and the shader variants its parts draw with were
-    /// prepared and taken in, or failed.
+    /// and meshes and the shader variants its parts draw with were prepared
+    /// and taken in, or failed.
     pub completed_batch: u64,
     /// Deferred textures and meshes, and shader variants, not yet taken
-    /// in.
+    /// in: those that are made ahead of what will draw them too, which no
+    /// batch waits for.
     pub pending: u32,
     /// Taken in, and failed (the renderer's skipped ops name why; a
     /// product shader that does not compose fails).
@@ -169,13 +200,20 @@ impl Preparation {
     /// prepared stays open until its own parts can draw.
     pub(crate) fn join(&mut self, id: &str) -> bool {
         let batch = self.taking_in.unwrap_or(self.batch);
-        match self.pending.get_mut(id) {
-            Some(pending) => {
-                pending.batch = pending.batch.min(batch);
-                true
-            }
-            None => false,
+        let Some(pending) = self.pending.get_mut(id) else {
+            return false;
+        };
+        if let Definition::Ahead = pending.definition {
+            pending.definition = Definition::Variant;
+            pending.batch = batch;
         }
+        pending.batch = pending.batch.min(batch);
+        true
+    }
+
+    /// Whether `id` is being prepared, whoever waits for it.
+    pub(crate) fn prepares(&self, id: &str) -> bool {
+        self.pending.contains_key(id)
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -191,6 +229,7 @@ impl Preparation {
     pub(crate) fn start(&mut self, id: String, definition: Definition, work: Work) {
         self.generation += 1;
         let generation = self.generation;
+        let compiles = definition.compiles();
         self.pending.insert(
             id.clone(),
             Pending {
@@ -201,20 +240,30 @@ impl Preparation {
                 at_once: None,
             },
         );
-        let job = Job {
-            id,
-            generation,
-            work,
+        let finished = self.finished_sender.clone();
+        let job = move || run(id, generation, work, &finished);
+        let workers = if compiles {
+            self.compilers()
+        } else {
+            self.loaders()
         };
-        match self.workers() {
-            Some(workers) => {
-                if let Err(mpsc::SendError(job)) = workers.jobs.send(job) {
-                    run(job, &self.finished_sender);
-                }
-            }
+        match workers {
+            Some(workers) => workers.add(Box::new(job)),
             // No thread to spare: prepared here, taken in as one that was.
-            None => run(job, &self.finished_sender),
+            None => job(),
         }
+    }
+
+    /// Have the compilers do `jobs` in the time that what something waits for
+    /// leaves them: pipelines that nothing asks for yet. They begin once the
+    /// call being applied is, or its own would find every thread at one of
+    /// them. False without a thread to spare, and then none is done.
+    pub(crate) fn compile_in_spare_time(&mut self, jobs: Vec<Job>) -> bool {
+        let compiles = self.compilers().is_some();
+        if compiles {
+            self.spare.extend(jobs);
+        }
+        compiles
     }
 
     /// Prepare `definition`, finished when `later` resolves: a variant's
@@ -299,6 +348,10 @@ impl Preparation {
     ) -> Vec<(Definition, Result<Prepared, String>)> {
         let mut taken = Vec::new();
         self.taking_in = None;
+        let spare = std::mem::take(&mut self.spare);
+        if let (false, Some(compilers)) = (spare.is_empty(), &self.compilers) {
+            compilers.add_spare(spare);
+        }
         // What the browser has finished is taken as it is; what it has not
         // is made here, and its own making of it is dropped when it comes.
         #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
@@ -306,12 +359,7 @@ impl Preparation {
             self.receive(false, &mut taken);
             for (id, pending) in &mut self.pending {
                 if let Some(work) = pending.at_once.take() {
-                    let job = Job {
-                        id: id.clone(),
-                        generation: pending.generation,
-                        work,
-                    };
-                    run(job, &self.finished_sender);
+                    run(id.clone(), pending.generation, work, &self.finished_sender);
                 }
             }
         }
@@ -361,10 +409,37 @@ impl Preparation {
         self.taking_in = None;
     }
 
+    /// Material `id` is there: what is to be made for it that no object asks
+    /// for is started once its batch's own objects have asked for what they
+    /// draw with ([`Self::take_expected`]).
+    pub(crate) fn expect(&mut self, id: u32) {
+        let batch = self.taking_in.unwrap_or(self.batch);
+        let expected = self.expected.entry(id).or_insert(batch);
+        *expected = batch.min(*expected);
+    }
+
+    /// The materials expected whose batch, and every one before it, has
+    /// nothing being prepared that its objects wait for to ask. What is
+    /// started for them belongs to the earliest of their batches, until
+    /// [`Self::taken_in`].
+    pub(crate) fn take_expected(&mut self) -> Vec<u32> {
+        let opening = (self.pending.values()).filter(|pending| pending.definition.opens());
+        let earliest = opening.map(|pending| pending.batch).min();
+        let mut ready = Vec::new();
+        self.expected.retain(|id, batch| {
+            let waits = earliest.is_some_and(|earliest| earliest <= *batch);
+            if !waits {
+                ready.push(*id);
+                self.taking_in = Some(self.taking_in.map_or(*batch, |at| at.min(*batch)));
+            }
+            waits
+        });
+        ready
+    }
+
     pub(crate) fn readout(&self) -> PreparationReadout {
-        let completed_batch = self
-            .pending
-            .values()
+        let completed_batch = (self.pending.values())
+            .filter(|pending| !matches!(pending.definition, Definition::Ahead))
             .map(|pending| pending.batch.saturating_sub(1))
             .min()
             .unwrap_or(self.batch);
@@ -376,81 +451,35 @@ impl Preparation {
         }
     }
 
-    /// The workers' queue, started on first use.
-    fn workers(&mut self) -> Option<&Workers> {
-        if self.jobs.is_none() {
-            let (jobs, queue) = mpsc::channel::<Job>();
-            let queue = Arc::new(Mutex::new(queue));
-            let count = std::thread::available_parallelism()
-                .map_or(1, |threads| threads.get() / 2)
-                .clamp(1, MAX_WORKERS);
-            let mut threads = Vec::with_capacity(count);
-            for _ in 0..count {
-                let queue = Arc::clone(&queue);
-                let finished = self.finished_sender.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("rusty-render-prepare".to_owned())
-                    .spawn(move || loop {
-                        let job = queue
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .recv();
-                        match job {
-                            Ok(job) => run(job, &finished),
-                            // The renderer is gone.
-                            Err(_) => return,
-                        }
-                    });
-                threads.extend(spawned);
-            }
-            if threads.is_empty() {
-                return None;
-            }
-            self.jobs = Some(Workers {
-                jobs,
-                queue,
-                threads,
-            });
+    /// Both are started on first use.
+    fn loaders(&mut self) -> Option<&Workers> {
+        if self.loaders.is_none() {
+            let count = (processors() / 2).clamp(1, MAX_LOADERS);
+            self.loaders = Workers::start("rusty-render-prepare", count);
         }
-        self.jobs.as_ref()
+        self.loaders.as_ref()
+    }
+
+    fn compilers(&mut self) -> Option<&Workers> {
+        if self.compilers.is_none() {
+            let count = processors().min(MAX_COMPILERS);
+            self.compilers = Workers::start("rusty-render-compile", count);
+        }
+        self.compilers.as_ref()
     }
 }
 
-/// The worker threads and the queue they take from.
-struct Workers {
-    jobs: mpsc::Sender<Job>,
-    queue: Arc<Mutex<mpsc::Receiver<Job>>>,
-    threads: Vec<std::thread::JoinHandle<()>>,
+fn processors() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
 }
 
-/// A job holds the device, and the last to let go of it unloads the graphics
-/// drivers: the workers end with the renderer, not some time after it, when
-/// the process may be exiting. What they have not begun is dropped.
-impl Drop for Workers {
-    fn drop(&mut self) {
-        self.jobs = mpsc::channel().0;
-        // A worker waiting for a job holds the queue until it sees that no
-        // more come.
-        while self
-            .queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .try_recv()
-            .is_ok()
-        {}
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn run(job: Job, finished: &mpsc::Sender<Finished>) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.work))
+fn run(id: String, generation: u64, work: Work, finished: &mpsc::Sender<Finished>) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err("preparing it panicked".to_owned()));
     // A renderer replaced since has no use for it.
     let _ = finished.send(Finished {
-        id: job.id,
-        generation: job.generation,
+        id,
+        generation,
         result,
     });
 }
@@ -458,13 +487,6 @@ fn run(job: Job, finished: &mpsc::Sender<Finished>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn variant() -> Definition {
-        Definition::Variant {
-            features: crate::shaders::Features::default(),
-            wanted: crate::variants::Wanted::Part(None),
-        }
-    }
 
     fn made() -> Work {
         Box::new(|| Ok(Prepared::Variant(Box::default())))
@@ -476,13 +498,13 @@ mod tests {
     fn what_taking_a_batch_in_starts_joins_that_batch() {
         let mut preparation = Preparation::default();
         preparation.set_batch(1);
-        preparation.start("mesh".to_owned(), variant(), made());
+        preparation.start("mesh".to_owned(), Definition::Variant, made());
         preparation.set_batch(3);
         assert_eq!(preparation.take_finished(true).len(), 1);
-        preparation.start("its pipelines".to_owned(), variant(), made());
+        preparation.start("its pipelines".to_owned(), Definition::Variant, made());
         assert_eq!(preparation.readout().completed_batch, 0);
         preparation.taken_in();
-        preparation.start("the call's".to_owned(), variant(), made());
+        preparation.start("the call's".to_owned(), Definition::Variant, made());
         assert_eq!(preparation.take_finished(true).len(), 2);
         assert_eq!(preparation.readout().completed_batch, 3);
     }
@@ -494,12 +516,12 @@ mod tests {
     fn work_an_earlier_batch_comes_to_wait_on_keeps_that_batch_open() {
         let mut preparation = Preparation::default();
         preparation.set_batch(1);
-        preparation.start("mesh".to_owned(), variant(), made());
+        preparation.start("mesh".to_owned(), Definition::Variant, made());
         preparation.set_batch(2);
         let (release, held) = mpsc::channel::<()>();
         preparation.start(
             "its pipeline".to_owned(),
-            variant(),
+            Definition::Variant,
             Box::new(move || {
                 let _ = held.recv();
                 Ok(Prepared::Variant(Box::default()))
@@ -515,6 +537,59 @@ mod tests {
         preparation.taken_in();
         assert_eq!(preparation.readout().completed_batch, 0);
         release.send(()).expect("the worker waits");
+        assert_eq!(preparation.take_finished(true).len(), 1);
+        assert_eq!(preparation.readout().completed_batch, 2);
+    }
+
+    /// What no object asks for of a material is asked for once its batch's
+    /// objects know what they draw with, whatever later batches still bring.
+    #[test]
+    fn a_material_is_made_ahead_once_its_batchs_objects_have_asked() {
+        let texture = || {
+            Definition::Texture(TextureDescriptor {
+                id: String::new(),
+                width: 1,
+                height: 1,
+                filter: render_model::TextureFilter::Nearest,
+                wrap: render_model::TextureWrap::Clamp,
+                identity: None,
+                version: 1,
+                payload: None,
+                deferred: true,
+            })
+        };
+        let mut preparation = Preparation::default();
+        preparation.set_batch(1);
+        preparation.start("its texture".to_owned(), texture(), made());
+        preparation.expect(7);
+        preparation.start("a pipeline".to_owned(), Definition::Variant, made());
+        preparation.set_batch(2);
+        preparation.start("another texture".to_owned(), texture(), made());
+        preparation.expect(8);
+        assert!(preparation.take_expected().is_empty());
+        preparation.forget("its texture");
+        assert_eq!(preparation.take_expected(), [7]);
+        preparation.start("skinned".to_owned(), Definition::Variant, made());
+        preparation.taken_in();
+        preparation.forget("a pipeline");
+        assert_eq!(preparation.readout().completed_batch, 0);
+        assert_eq!(preparation.take_finished(true).len(), 2);
+        assert_eq!(preparation.take_expected(), [8]);
+        assert_eq!(preparation.readout().completed_batch, 2);
+    }
+
+    /// No batch waits for what is made ahead of anything that draws it, until
+    /// something is to draw it: then that one's does.
+    #[test]
+    fn a_batch_waits_for_what_is_made_ahead_once_something_draws_it() {
+        let mut preparation = Preparation::default();
+        preparation.set_batch(1);
+        preparation.start("ahead".to_owned(), Definition::Ahead, made());
+        let readout = preparation.readout();
+        assert_eq!((readout.completed_batch, readout.pending), (1, 1));
+        preparation.set_batch(2);
+        assert!(preparation.join("ahead"));
+        assert_eq!(preparation.readout().completed_batch, 1);
         assert_eq!(preparation.take_finished(true).len(), 1);
         assert_eq!(preparation.readout().completed_batch, 2);
     }

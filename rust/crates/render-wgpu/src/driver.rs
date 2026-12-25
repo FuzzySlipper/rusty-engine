@@ -28,6 +28,7 @@ use crate::Instant;
 pub use lost::DeviceNews;
 pub use render_host_contracts::PresentationLead;
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewportAnchors};
+use render_model::{EnvironmentOp, RenderDiff, RendererSettingsDescriptor};
 pub use render_presentation::{SceneCall, SceneChange, SceneState};
 
 use crate::{
@@ -934,6 +935,18 @@ impl SceneDriver {
     }
 }
 
+/// The renderer settings `changes` end with, where they set any.
+fn settings_set(changes: &[SceneChange]) -> Option<&RendererSettingsDescriptor> {
+    let ops = changes.iter().flat_map(|change| match change {
+        SceneChange::Frame(frame) => frame.ops.as_slice(),
+        _ => &[],
+    });
+    ops.rev().find_map(|op| match op {
+        RenderDiff::Environment(EnvironmentOp::SetRendererSettings { settings }) => Some(settings),
+        _ => None,
+    })
+}
+
 /// The camera of the composition's first primary view as the last frame
 /// drew it (never the observer).
 fn primary_camera(renderer: &Renderer) -> Option<PrimaryCamera> {
@@ -1041,7 +1054,11 @@ impl Scene {
         now: f64,
     ) -> bool {
         // The output's targets are named before anything asks for a
-        // pipeline on them.
+        // pipeline on them, by the settings the call ends with: those are
+        // what its parts draw into.
+        if let Some(settings) = settings_set(changes) {
+            self.renderer.set_settings(settings);
+        }
         self.renderer.name_world_targets();
         self.renderer.set_preparation_batch(state.preparation_batch);
         let late = self.renderer.take_late_issues();
@@ -1050,7 +1067,7 @@ impl Scene {
         let mut applied = false;
         for change in changes {
             let issues = match change {
-                SceneChange::Frame(frame) => self.renderer.apply(frame, resources),
+                SceneChange::Frame(frame) => self.renderer.apply_frame(frame, resources),
                 SceneChange::Presentation(frame) => {
                     self.renderer.apply_presentation(frame, resources, entities)
                 }
@@ -1067,6 +1084,7 @@ impl Scene {
         // A setting the call changed draws into other targets.
         if !changes.is_empty() {
             self.renderer.name_world_targets();
+            self.renderer.end_call();
         }
         let previous_seconds = self.elapsed_seconds;
         let advanced = state.elapsed_seconds - self.elapsed_seconds;
