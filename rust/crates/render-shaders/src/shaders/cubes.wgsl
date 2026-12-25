@@ -10,7 +10,7 @@
 // - the cell its faces' cells count from, and a cell's width;
 // - the light at a corner of each of the four levels.
 
-#import rusty::terrain::terrain_texel
+#import rusty::terrain::{terrain_texel, terrain_two}
 #import rusty::types::Part
 
 // The bits of `Part.palette.x`: the mesh's first texel, how many times a cell
@@ -99,11 +99,12 @@ struct CubeVertex {
 fn cube_vertex(row: Part, index: u32) -> CubeVertex {
     let mesh = row.palette.x;
     let first = mesh & CUBE_FIRST;
-    let pair = terrain_texel(first + CUBE_HEADER + (index >> 3u));
+    let texels = terrain_two(first, first + CUBE_HEADER + (index >> 3u));
+    let header = texels.a;
+    let pair = texels.b;
     let face = select(pair.xy, pair.zw, (index & 4u) != 0u);
     let corner = (index + select(0u, 1u, cube_split(mesh, face))) & 3u;
     let along = select(0.0, 1.0, corner == 1u || corner == 2u);
-    let header = terrain_texel(first);
     let cell = vec3<f32>(bitcast<vec3<i32>>(header.xyz)) + cube_place(face, along, f32(corner >> 1u));
     var light = 1.0;
     if (mesh & CUBE_SHADED) != 0u {

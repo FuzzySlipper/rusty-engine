@@ -32,16 +32,31 @@ const TERRAIN_OVERLAP: f32 = 4e-7;
 
 fn page_texel(at: u32) -> vec4<u32> {
     let place = vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS % TERRAIN_DOWN);
-    switch at / (TERRAIN_ACROSS * TERRAIN_DOWN) {
-        case 1u: { return textureLoad(ray_pages_1, place, 0); }
-        case 2u: { return textureLoad(ray_pages_2, place, 0); }
-        case 3u: { return textureLoad(ray_pages_3, place, 0); }
-        case 4u: { return textureLoad(ray_pages_4, place, 0); }
-        case 5u: { return textureLoad(ray_pages_5, place, 0); }
-        case 6u: { return textureLoad(ray_pages_6, place, 0); }
-        case 7u: { return textureLoad(ray_pages_7, place, 0); }
-        default: { return textureLoad(ray_pages_0, place, 0); }
+    // A `switch` would ask for every other one before the first, where most
+    // of them are.
+    let texture = at / (TERRAIN_ACROSS * TERRAIN_DOWN);
+    if texture == 0u {
+        return textureLoad(ray_pages_0, place, 0);
     }
+    if texture == 1u {
+        return textureLoad(ray_pages_1, place, 0);
+    }
+    if texture == 2u {
+        return textureLoad(ray_pages_2, place, 0);
+    }
+    if texture == 3u {
+        return textureLoad(ray_pages_3, place, 0);
+    }
+    if texture == 4u {
+        return textureLoad(ray_pages_4, place, 0);
+    }
+    if texture == 5u {
+        return textureLoad(ray_pages_5, place, 0);
+    }
+    if texture == 6u {
+        return textureLoad(ray_pages_6, place, 0);
+    }
+    return textureLoad(ray_pages_7, place, 0);
 }
 
 // A part's page, and what moves its vertices.
