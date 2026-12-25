@@ -230,6 +230,8 @@ impl EngineServiceSet {
                 })
             });
         self.voxel_scene_presentation
+            .set_smallest_cube(self.renderer_settings.smallest_cube())?;
+        self.voxel_scene_presentation
             .settle_level_of_detail(viewer)?;
         // Heightfields and vegetation fields focused on a camera measure
         // from where it stands now, in the backdrop under its link for one

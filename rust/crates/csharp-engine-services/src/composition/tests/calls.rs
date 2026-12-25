@@ -564,6 +564,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         ray_traced_direct_light: true,
         ray_traced_reflections: true,
         voxel_volumes: false,
+        smallest_cube: 3,
         garment_solving: true,
     };
     services.begin_call(binding());
@@ -601,6 +602,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
                 specular_antialiasing: false,
                 splat_card_level_bias: -1.25,
                 voxel_volumes: false,
+                smallest_cube: 3,
                 garment_solving: true,
             },
         });

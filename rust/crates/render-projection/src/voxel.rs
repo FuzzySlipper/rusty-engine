@@ -9,6 +9,7 @@ use render_model::{
     MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
     MeshPayloadSource, MeshProvenance, MeshStream, MeshTextureSpace, RenderDiff, RenderFrameDiff,
     RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata, RenderNode, Transform,
+    SCENE_OF_CUBES_TAG,
 };
 use svc_cube_faces::{CubeShape, PackedFace, FACE_INDICES};
 use svc_mesh::texture_mapping::voxel_tile_offset;
@@ -1172,6 +1173,14 @@ fn instances_by_id<'a>(
 }
 
 fn root_node(instance: &VoxelProjectionInstance<'_>, layer: RenderLayer) -> RenderNode {
+    let mut tags = vec![
+        format!("voxel-asset:{}", instance.asset_id),
+        "voxel-instance".to_string(),
+        format!("voxel-instance:{}", instance.instance_id),
+    ];
+    if instance.scene.mesh_options().all_greedy() {
+        tags.push(SCENE_OF_CUBES_TAG.to_string());
+    }
     RenderNode {
         geometry: Geometry::Group,
         material: Material::DEFAULT,
@@ -1182,11 +1191,7 @@ fn root_node(instance: &VoxelProjectionInstance<'_>, layer: RenderLayer) -> Rend
         metadata: RenderMetadata {
             source_entity: None,
             source_scene_node: None,
-            tags: vec![
-                format!("voxel-asset:{}", instance.asset_id),
-                "voxel-instance".to_string(),
-                format!("voxel-instance:{}", instance.instance_id),
-            ],
+            tags,
             label: Some(instance.instance_id.clone()),
         },
         in_place_of: None,

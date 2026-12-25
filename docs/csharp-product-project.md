@@ -1406,7 +1406,10 @@ cascades. `RustyEngineProductSteadySunShadows`, `disabled` (the default) or
 
 `RustyEngineProductVoxelVolumes`, `enabled` (the default) or `disabled`, lets
 [voxel bodies](voxel-bodies.md#without-volumes) be drawn as volumes; without it
-every one is meshes.
+every one is meshes. `RustyEngineProductSmallestCube`, 2 by default, is how
+many pixels wide the cubes of a
+[scene of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) stay on the screen
+before wider ones stand in for them; 0 draws every cube.
 
 `RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`,
 traces the brightest casting sun's

@@ -433,13 +433,17 @@ mesh.
 ### Scenes of cubes
 
 A session whose materials are all cubes has five levels instead, its cubes 2,
-4, 8, 16 and 32 times as wide, and is told how small a cube may get on the
-screen: `VoxelScenePresentation.SetSmallestCube(new(presentation, pixels))`.
-Where its cubes would be smaller it draws them twice as wide, twice as far away
-twice as wide again, and so on, each level in sections as many cubes wide as a
-chunk: 32 times as far costs no more meshes than near by. Only the meshes drawn
-are on the GPU. Zero, the default, draws every cube. `SetLevelOfDetail` does
-nothing to such a session.
+4, 8, 16 and 32 times as wide. Where its cubes would be smaller on the screen
+than two pixels it draws them twice as wide, twice as far away twice as wide
+again, and so on, each level in sections as many cubes wide as a chunk: 32 times
+as far costs no more meshes than near by. Only the meshes drawn are on the GPU.
+`SetLevelOfDetail` does nothing to such a session.
+
+A game asks for another size with `RendererSettingsRequest.SmallestCube` or
+`RustyEngineProductSmallestCube`, in whole pixels; zero draws every cube. Its
+players have the same as "Distant cubes" among the
+[video options](renderer-settings.md#video-options), which a game that has shown
+no scene of cubes leaves out. A change shows while playing.
 
 - The size is in pixels of the surface, so a larger window or a 4K screen shows
   more of the small cubes. At a render scale under 1 no cube is drawn smaller
@@ -466,9 +470,9 @@ nothing to such a session.
 - A change of level is no change to the baked indirect light. What was baked
   from cubes wider than a fifth of the probes' spacing bakes again when smaller
   ones take their place: light leaks through walls that wide.
-- Until a camera is seen, the whole scene is drawn from its widest level, so
-  a scene made before its first view does not send all its chunks first. Set
-  the size before admitting the world.
+- Until a camera is seen, a scene of more than 64 chunks is drawn from its
+  widest level, so one made before its first view does not send all its chunks
+  first.
 
 ## Scatter
 

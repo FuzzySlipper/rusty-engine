@@ -202,6 +202,11 @@ impl RuntimeRendererSettingsBridge {
         self.readout.effective.voxel_volumes
     }
 
+    /// How small a scene's cubes may get on the screen, in pixels.
+    pub(crate) fn smallest_cube(&self) -> f64 {
+        f64::from(self.readout.effective.smallest_cube)
+    }
+
     /// The share of the surface's pixels, along a side, that it draws.
     pub(crate) fn render_scale(&self) -> f64 {
         f64::from(self.readout.effective.render_scale)
@@ -324,6 +329,7 @@ pub fn renderer_settings_descriptor(
         ray_traced_direct_light: request.ray_traced_direct_light,
         ray_traced_reflections: request.ray_traced_reflections,
         voxel_volumes: request.voxel_volumes,
+        smallest_cube: request.smallest_cube,
         garment_solving: request.garment_solving,
     }
 }
@@ -388,6 +394,7 @@ pub fn renderer_settings_request(
         ray_traced_direct_light: settings.ray_traced_direct_light,
         ray_traced_reflections: settings.ray_traced_reflections,
         voxel_volumes: settings.voxel_volumes,
+        smallest_cube: settings.smallest_cube,
         garment_solving: settings.garment_solving,
     }
 }

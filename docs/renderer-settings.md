@@ -307,6 +307,7 @@ clamped to their ranges.
 | `shadowBudget` | Quality | `4`, `8`, `16`, `32`, `none` |
 | `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
 | `voxelVolumes` | Quality | on or off |
+| `smallestCube` | Quality | `0` (every cube), `1`, `2`, `3`, `4` pixels; only in a game with [scenes of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) |
 | `garmentSolving` | Quality | on or off |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |
 | `ambientOcclusionStrength` | Lighting | 0 to 2 |

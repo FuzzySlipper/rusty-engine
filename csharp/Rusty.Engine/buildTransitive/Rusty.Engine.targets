@@ -395,6 +395,7 @@
       <_RustyEngineRendererSetting Include="vsync" Value="$(RustyEngineProductVsync)" />
       <_RustyEngineRendererSetting Include="windowMode" Value="$(RustyEngineProductWindowMode)" />
       <_RustyEngineRendererSetting Include="voxelVolumes" Value="$(RustyEngineProductVoxelVolumes)" />
+      <_RustyEngineRendererSetting Include="smallestCube" Value="$(RustyEngineProductSmallestCube)" />
       <_RustyEngineRendererSetting Include="clusteredLighting" Value="$(RustyEngineProductClusteredLighting)" />
       <_RustyEngineRendererSetting Include="gpuCulling" Value="$(RustyEngineProductGpuCulling)" />
       <_RustyEngineRendererSetting Include="occlusionCulling" Value="$(RustyEngineProductOcclusionCulling)" />

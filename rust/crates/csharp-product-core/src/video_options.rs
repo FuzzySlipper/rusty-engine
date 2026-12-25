@@ -15,6 +15,7 @@ use csharp_engine_services::renderer_settings_request;
 use render_model::{
     renderer_setting_value, RendererSettingsDescriptor, RendererSettingsOverrides,
     RendererSettingsReadout, SettingRefusal, RENDERER_SETTING_OPTIONS, RENDERER_SETTING_PRESETS,
+    SMALLEST_CUBE,
 };
 use serde_json::{json, Value};
 
@@ -177,10 +178,12 @@ impl VideoOptions {
 
     /// Every option with its value in effect, what was asked, the game's own
     /// value, whether the player chose it, what the device refused and what
-    /// waits for a restart.
+    /// waits for a restart. One that does nothing to what the game draws is
+    /// left out.
     pub fn catalogue(&self, readout: &RendererSettingsReadout) -> Value {
         let options: Vec<Value> = RENDERER_SETTING_OPTIONS
             .iter()
+            .filter(|option| readout.cubes || option.id != SMALLEST_CUBE)
             .map(|option| {
                 let mut entry = serde_json::to_value(option).unwrap_or(Value::Null);
                 if let Some(object) = entry.as_object_mut() {
@@ -526,6 +529,7 @@ mod tests {
             voxel_volume_shaders: None,
             ocean: None,
             fog_field_readback: None,
+            cubes: true,
             ray_queries_after_restart: false,
         };
         let catalogue = options.catalogue(&readout);
@@ -570,6 +574,15 @@ mod tests {
             "The game runs in a browser page, which has no window of its own."
         );
         assert_eq!(catalogue["presets"][0]["id"], "low");
+        // Its cubes' size is nothing to a game without scenes of cubes.
+        assert_eq!(entry("smallestCube")["value"], "2");
+        let readout = RendererSettingsReadout {
+            cubes: false,
+            ..readout
+        };
+        let without = options.catalogue(&readout);
+        assert!((without["options"].as_array().unwrap().iter())
+            .all(|entry| entry["id"] != "smallestCube"));
     }
 
     /// A game that edits its settings from `Read().Requested` and sets them
@@ -610,6 +623,7 @@ mod tests {
                 voxel_volume_shaders: None,
                 ocean: None,
                 fog_field_readback: None,
+                cubes: true,
                 ray_queries_after_restart: false,
             }
         };
@@ -685,6 +699,7 @@ mod tests {
             voxel_volume_shaders: None,
             ocean: None,
             fog_field_readback: None,
+            cubes: true,
             ray_queries_after_restart: after_restart,
         };
         let entry = |catalogue: &Value, id: &str| {

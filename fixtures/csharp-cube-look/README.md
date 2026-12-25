@@ -23,6 +23,10 @@ rusty demo cubes
 | G | be walked round the scene, shooting on the way: the same every time |
 | R | build the scene again |
 
+"Video options" (Escape lets go of the mouse) opens the Engine's
+[video options](../../docs/renderer-settings.md#video-options): "Distant cubes" says how small
+a cube may get on the screen before a wider one stands in for it.
+
 Live debug commands:
 
 - `cubes.scene <hall|cave|cottage>`, `cubes.relief <plain|light|rich>`, `cubes.view <name>`,

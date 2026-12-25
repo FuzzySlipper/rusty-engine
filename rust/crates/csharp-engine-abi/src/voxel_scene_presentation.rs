@@ -82,27 +82,12 @@ pub struct NativeUpdateVoxelScenePresentationDirectionalRequest {
 /// draws every chunk at full resolution. Collision and picking keep the full
 /// mesh. Sessions whose chunk edge is odd draw at full resolution, as do
 /// those whose materials are all cubes: see
-/// [`NativeVoxelSceneSmallestCubeRequest`].
+/// [`crate::NativeRendererSettingsRequest::smallest_cube`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NativeVoxelSceneLevelOfDetailRequest {
     pub presentation: NativeVoxelScenePresentationHandle,
     pub coarse_distance: f64,
-}
-
-/// How small the cubes of a retained presentation, whose materials are all
-/// cubes, may get on the screen, in pixels: where they would be smaller, it
-/// draws cubes twice as wide, and farther out twice as wide again, up to 32
-/// times. At a render scale under 1 none is drawn smaller than a pixel drawn,
-/// whatever this says. Zero draws every cube. It is measured from the camera
-/// of the lowest-ordered primary view, by its field of view. Collision and
-/// picking keep every cube. Sessions with reconstructed materials take
-/// [`NativeVoxelSceneLevelOfDetailRequest`] instead.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct NativeVoxelSceneSmallestCubeRequest {
-    pub presentation: NativeVoxelScenePresentationHandle,
-    pub pixels: f64,
 }
 
 /// Draws a presentation in the scene's layer or the backdrop's
@@ -297,12 +282,6 @@ pub type NativeSetVoxelSceneLevelOfDetail = unsafe extern "C" fn(
     *mut NativeVoxelScenePresentationReadout,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
-pub type NativeSetVoxelSceneSmallestCube = unsafe extern "C" fn(
-    *mut c_void,
-    *const NativeVoxelSceneSmallestCubeRequest,
-    *mut NativeVoxelScenePresentationReadout,
-    *mut NativeOperationErrorReceipt,
-) -> i32;
 pub type NativeSetVoxelSceneScatter = unsafe extern "C" fn(
     *mut c_void,
     *const NativeVoxelSceneScatterRequest,
@@ -356,5 +335,4 @@ pub struct NativeVoxelScenePresentationApi {
     pub remove_scatter: NativeRemoveVoxelSceneScatter,
     pub set_scatter_exclusions: NativeSetVoxelSceneScatterExclusions,
     pub set_layer: NativeSetVoxelSceneLayer,
-    pub set_smallest_cube: NativeSetVoxelSceneSmallestCube,
 }

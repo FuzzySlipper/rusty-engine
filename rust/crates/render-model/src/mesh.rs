@@ -48,6 +48,10 @@ pub enum MeshResourceEncoding {
 /// slot `N` draws `voxel-material/N`.
 pub const PAYLOAD_SLOT_MATERIAL_PREFIX: &str = "voxel-material/";
 
+/// Tags the root node of a voxel scene whose materials are all cubes, whose
+/// far cubes [`crate::RendererSettingsDescriptor::smallest_cube`] is about.
+pub const SCENE_OF_CUBES_TAG: &str = "voxel-scene-of-cubes";
+
 /// Largest integer-valued tile coordinate that survives an f32 transport
 /// exactly. Voxel producers use the same limit when admitting coordinates.
 pub const MAX_EXACT_VOXEL_TILE_COORDINATE: f32 = 16_777_216.0;

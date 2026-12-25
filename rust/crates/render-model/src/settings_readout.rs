@@ -98,6 +98,8 @@ pub struct RendererSettingsReadout {
     /// no setting asks for: refused, a renderer rebuilt for a rebaseline
     /// and a snapshot start their regions at rest.
     pub fog_field_readback: Option<ReadbackRefusal>,
+    /// A scene of cubes has been drawn, which `smallest_cube` is about.
+    pub cubes: bool,
     /// The ray-traced settings' `NoRayQueries` is only this device's: the
     /// GPU traces rays on Vulkan, and the device was made before a
     /// ray-traced setting was selected. They draw after a restart.

@@ -183,6 +183,16 @@ pub struct NativeRendererSettingsRequest {
     /// third of the cost or less on a slow GPU. On by default; the player's
     /// Low preset turns it off.
     pub voxel_volumes: bool,
+    /// How small the cubes of a voxel scene whose materials are all cubes may
+    /// get on the screen, in pixels: where they would be smaller, it draws
+    /// cubes twice as wide, and farther out twice as wide again, up to 32
+    /// times. At a render scale under 1 none is drawn smaller than a pixel
+    /// drawn, whatever this says. 2 by default; 0 draws every cube. It is
+    /// measured from the camera of the lowest-ordered primary view, by its
+    /// field of view. Collision and picking keep every cube. Scenes with
+    /// reconstructed materials take [`crate::NativeVoxelSceneLevelOfDetailRequest`]
+    /// instead.
+    pub smallest_cube: u32,
     /// The loose vertices of one near character's garments (a GLB's `_HELD`
     /// primitives, `CharacterBodyRequest.SolvedSlots`) move as cloth, on a
     /// GPU with 16-bit floats in shaders. The rest follow the skeleton.

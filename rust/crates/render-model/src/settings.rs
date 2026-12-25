@@ -115,6 +115,10 @@ renderer_settings! {
     /// GPU a third of that and an edit more CPU. A software adapter draws
     /// them as meshes.
     voxel_volumes: bool = true,
+    /// How small the cubes of a scene of cubes may get on the screen, in
+    /// pixels: where they would be smaller, wider ones are drawn. 0 draws
+    /// every cube.
+    smallest_cube: u32 = 2,
     /// Bin each world view's lights into view-frustum clusters before
     /// shading, instead of shading every light per fragment. A device
     /// without compute shaders loops regardless.

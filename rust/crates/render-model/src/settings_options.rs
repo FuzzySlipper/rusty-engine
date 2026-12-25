@@ -166,6 +166,29 @@ const ANTIALIASING_CHOICES: &[RendererSettingChoice] = &[
     },
 ];
 
+const SMALLEST_CUBE_CHOICES: &[RendererSettingChoice] = &[
+    RendererSettingChoice {
+        value: "0",
+        label: "Every cube",
+    },
+    RendererSettingChoice {
+        value: "1",
+        label: "Finest (1 pixel)",
+    },
+    RendererSettingChoice {
+        value: "2",
+        label: "Fine (2 pixels)",
+    },
+    RendererSettingChoice {
+        value: "3",
+        label: "Coarse (3 pixels)",
+    },
+    RendererSettingChoice {
+        value: "4",
+        label: "Coarsest (4 pixels)",
+    },
+];
+
 const SHADOW_BUDGET_CHOICES: &[RendererSettingChoice] = &[
     RendererSettingChoice {
         value: "4",
@@ -536,6 +559,18 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
+        id: SMALLEST_CUBE,
+        label: "Distant cubes",
+        group: "Quality",
+        description: "How small the cubes the world is made of may look in the distance before larger ones stand in for them. Finer keeps more detail far away; coarser is faster and flickers less.",
+        kind: RendererSettingKind::Choice {
+            choices: SMALLEST_CUBE_CHOICES,
+        },
+        restart: false,
+        cost: "Woods in 6.25 cm cubes at 1920×1080 on an RTX A4500: 14.7 ms a frame with every cube and 6.7 ms at 2 pixels. On a Radeon 8060S, woods 500 m deep take 20.5 ms and 60 GB with every cube, 5.2 ms and 0.9 GB at 2.4 pixels.",
+        gallery: GalleryExperiment::None,
+    },
+    RendererSettingOption {
         id: "garmentSolving",
         label: "Cloth simulation",
         group: "Quality",
@@ -630,6 +665,9 @@ impl RendererSettingsOverrides {
                         ))
                     }
                 },
+                _ if id == SMALLEST_CUBE => text.parse::<u32>().map(Value::from).map_err(|_| {
+                    refused("a whole number of pixels (0 for every cube)".to_owned())
+                })?,
                 RendererSettingKind::Toggle => match text.as_str() {
                     "enabled" => Value::from(true),
                     "disabled" => Value::from(false),
@@ -696,7 +734,7 @@ impl RendererSettingsOverrides {
                         let names: Vec<&str> = choices.iter().map(|choice| choice.value).collect();
                         format!("{id} takes one of {}", names.join(", "))
                     })?;
-                if id == SHADOW_BUDGET {
+                if id == SHADOW_BUDGET || id == SMALLEST_CUBE {
                     text.parse::<u32>().map_or(Value::Null, Value::from)
                 } else {
                     Value::from(text)
@@ -801,8 +839,12 @@ impl RendererSettingsDescriptor {
     }
 }
 
-/// The option whose product and menu forms are its own: a count, or none.
+/// The options whose product and menu forms are their own: a count, or none,
+/// and a count.
 const SHADOW_BUDGET: &str = "shadowBudget";
+/// It does nothing to a scene that is not of cubes
+/// ([`crate::RendererSettingsReadout::cubes`]).
+pub const SMALLEST_CUBE: &str = "smallestCube";
 
 fn setting_option(id: &str) -> Result<&'static RendererSettingOption, String> {
     RENDERER_SETTING_OPTIONS
@@ -840,7 +882,7 @@ pub fn renderer_setting_value(settings: &RendererSettingsDescriptor, id: &str) -
     let value = settings.values().remove(id)?;
     Some(match (id, value) {
         (SHADOW_BUDGET, Value::Null) => Value::from("none"),
-        (SHADOW_BUDGET, layers) => Value::from(layers.to_string()),
+        (SHADOW_BUDGET | SMALLEST_CUBE, count) => Value::from(count.to_string()),
         (_, value) => value,
     })
 }
@@ -876,6 +918,7 @@ mod tests {
             .unwrap();
         overrides.choose("shadowBudget", &json!("none")).unwrap();
         overrides.choose("renderScale", &json!(0.75)).unwrap();
+        overrides.choose("smallestCube", &json!("4")).unwrap();
         let base = RendererSettingsDescriptor {
             shadow_budget: Some(8),
             ..RendererSettingsDescriptor::DEFAULT
@@ -885,6 +928,7 @@ mod tests {
         assert_eq!(applied.ambient_occlusion, AmbientOcclusionMode::ScreenSpace);
         assert_eq!(applied.shadow_budget, None);
         assert_eq!(applied.render_scale, 0.75);
+        assert_eq!(applied.smallest_cube, 4);
         assert_eq!(applied.vsync, base.vsync);
         assert!(applied.valid());
     }
@@ -962,6 +1006,14 @@ mod tests {
             ),
             ("shadowBudget", "0", defaults),
             (
+                "smallestCube",
+                "0",
+                RendererSettingsDescriptor {
+                    smallest_cube: 0,
+                    ..defaults
+                },
+            ),
+            (
                 "ambientOcclusion",
                 "enabled",
                 RendererSettingsDescriptor {
@@ -1006,6 +1058,11 @@ mod tests {
                 "shadowBudget",
                 "many",
                 "RustyEngineProductShadowBudget must be a whole number of shadow layers (0 for no limit), not `many`.",
+            ),
+            (
+                "smallestCube",
+                "1.5",
+                "RustyEngineProductSmallestCube must be a whole number of pixels (0 for every cube), not `1.5`.",
             ),
             (
                 "ambientOcclusion",

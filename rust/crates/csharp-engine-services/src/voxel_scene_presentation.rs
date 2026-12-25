@@ -49,9 +49,6 @@ struct RetainedVoxelScenePresentation {
     /// Chunks farther than this from the viewer are drawn coarse; zero or
     /// less draws every chunk at full resolution.
     coarse_distance: f64,
-    /// How small its cubes may get on the screen, in pixels, where its
-    /// materials are all cubes; zero or less draws every one.
-    smallest_cube: f64,
     /// What grows on the ground around the viewer, by the product's key.
     scatters: BTreeMap<u32, RetainedScatter>,
     /// Boxes none of the scatters grow in, rebase-stable
@@ -81,6 +78,9 @@ struct VoxelScenePresentationState {
     /// The camera of the lowest-ordered primary view when a call last
     /// settled, which levels of detail are measured from.
     viewer: Option<PresentationViewer>,
+    /// How small the cubes of a presentation whose materials are all cubes
+    /// may get on the screen, in pixels; zero draws every one.
+    smallest_cube: f64,
     /// The renderer materials the last projection derived: a refresh
     /// derives them again only when a presentation's materials or a scene's
     /// non-occluding slots changed.
@@ -181,6 +181,9 @@ impl RuntimeVoxelScenePresentationBridge {
                 projector: VoxelRenderProjector::new(),
                 next_presentation: 1,
                 viewer: None,
+                smallest_cube: f64::from(
+                    render_model::RendererSettingsDescriptor::DEFAULT.smallest_cube,
+                ),
                 renderer_materials: None,
                 projection_microseconds: 0,
                 diagnostics: None,
@@ -223,7 +226,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 .filter(|presentation| presentation.session.value == session.value)
         };
         let smooth = of_session().any(|presentation| presentation.coarse_distance > 0.0);
-        let cubes = of_session().any(|presentation| presentation.smallest_cube > 0.0);
+        let cubes = self.state.smallest_cube > 0.0 && of_session().next().is_some();
         let Some(spatial) = self.spatial_owner else {
             return Ok(());
         };
@@ -336,13 +339,15 @@ impl RuntimeVoxelScenePresentationBridge {
                 base_material_count: resolved.base_material_count,
                 materials_revision: next_materials_revision(),
                 coarse_distance: 0.0,
-                smallest_cube: 0.0,
                 scatters: BTreeMap::new(),
                 scatter_exclusions: Arc::default(),
                 layer: render_model::RenderLayer::Scene,
                 unbound_warned: BTreeSet::new(),
             },
         );
+        // First, so that far cubes are never projected in full. The refresh
+        // reports a session that is not there.
+        let _ = self.keep_coarse_meshes(request.session);
         if let Err(error) = self.refresh(NativeVoxelScenePresentationHandle { value }) {
             self.state.presentations.remove(&value);
             self.state.next_presentation = value;
@@ -387,24 +392,6 @@ impl RuntimeVoxelScenePresentationBridge {
         // A product may set the distance whenever its view changes, even every
         // update: only chunks that change level are projected again.
         presentation.coarse_distance = request.coarse_distance;
-        self.keep_coarse_meshes(session)?;
-        if let Some(frame) = project_level_changes(&mut self.state, &spatial)? {
-            self.frames.push(frame);
-        }
-        presentation_readout(request.presentation, session, &self.state, &spatial)
-    }
-
-    /// Keep a presentation's cubes from getting smaller on the screen.
-    fn set_smallest_cube(
-        &mut self,
-        request: NativeVoxelSceneSmallestCubeRequest,
-    ) -> Result<NativeVoxelScenePresentationReadout, CsharpEngineServicesError> {
-        let spatial = self.spatial.clone();
-        let session = self.retained_session(request.presentation)?;
-        let presentation = (self.state.presentations)
-            .get_mut(&request.presentation.value)
-            .expect("retained");
-        presentation.smallest_cube = request.pixels;
         self.keep_coarse_meshes(session)?;
         if let Some(frame) = project_level_changes(&mut self.state, &spatial)? {
             self.frames.push(frame);
@@ -469,17 +456,48 @@ impl RuntimeVoxelScenePresentationBridge {
         self.state.viewer
     }
 
+    /// Keep the cubes of scenes of cubes from getting smaller on the screen,
+    /// as the renderer's `smallest_cube` says.
+    pub(crate) fn set_smallest_cube(
+        &mut self,
+        pixels: f64,
+    ) -> Result<(), CsharpEngineServicesError> {
+        if self.state.smallest_cube == pixels {
+            return Ok(());
+        }
+        self.state.smallest_cube = pixels;
+        self.keep_presented_meshes();
+        if let Some(frame) = project_level_changes(&mut self.state, &self.spatial)? {
+            self.frames.push(frame);
+        }
+        Ok(())
+    }
+
+    /// Keep the coarse meshes of every session drawn: one's materials may
+    /// have become all cubes, or no longer be, since it was first shown.
+    fn keep_presented_meshes(&mut self) {
+        let sessions: BTreeSet<u64> = (self.state.presentations.values())
+            .map(|presentation| presentation.session.value)
+            .collect();
+        for value in sessions {
+            // The session may already be gone.
+            let _ = self.keep_coarse_meshes(NativeSpatialSessionHandle { value });
+        }
+    }
+
     pub(crate) fn settle_level_of_detail(
         &mut self,
         viewer: Option<PresentationViewer>,
     ) -> Result<(), CsharpEngineServicesError> {
+        self.keep_presented_meshes();
         let state = &mut self.state;
         if viewer.is_some() {
             state.viewer = viewer;
         }
         if !state.presentations.values().any(|presentation| {
             presentation.coarse_distance > 0.0
-                || presentation.smallest_cube > 0.0
+                || (self.spatial.scene(presentation.session).ok())
+                    .is_some_and(|scene| scene.cube_levels().is_some())
                 || !presentation.scatters.is_empty()
         }) {
             return Ok(());
@@ -1131,6 +1149,10 @@ fn presentation_instances(scenes: &[PresentationScene]) -> Vec<VoxelProjectionIn
 
 /// Give the projector each presentation's level of detail at the last
 /// known viewer.
+/// A scene of cubes in no more chunks than this is drawn whole until a camera
+/// looks at it.
+const SMALL_SCENE_CHUNKS: usize = 64;
+
 fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &SpatialCollisionSource) {
     for (handle, presentation) in &state.presentations {
         state
@@ -1144,16 +1166,19 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
         });
         let cubes = (spatial.scene(presentation.session).ok())
             .filter(|scene| scene.cube_levels().is_some())
-            .map(|scene| scene.voxel_size());
-        let level = if let Some(size) = cubes.filter(|_| presentation.smallest_cube > 0.0) {
+            .map(|scene| (scene.voxel_size(), scene.mesh_chunks().len()));
+        let level = if let Some((size, chunks)) = cubes.filter(|_| state.smallest_cube > 0.0) {
             match (viewer, state.viewer) {
                 (Some(viewer), Some(PresentationViewer { sight, .. })) => {
-                    Some(sight.cubes(viewer, size, presentation.smallest_cube))
+                    Some(sight.cubes(viewer, size, state.smallest_cube))
                 }
                 // Cubes nobody looks at yet are drawn from their widest
                 // level: projected in full, a wide scene of small ones is
                 // gigabytes.
-                (_, None) if presentation.layer != render_model::RenderLayer::Backdrop => {
+                (_, None)
+                    if chunks > SMALL_SCENE_CHUNKS
+                        && presentation.layer != render_model::RenderLayer::Backdrop =>
+                {
                     Some(VoxelLevelOfDetail::FAR)
                 }
                 _ => None,
@@ -1489,7 +1514,6 @@ pub(crate) fn api(
         remove_scatter,
         set_scatter_exclusions,
         set_layer,
-        set_smallest_cube,
     }
 }
 
@@ -1571,17 +1595,6 @@ unsafe extern "C" fn set_level_of_detail(
 ) -> i32 {
     timed(context, output, error, |bridge| {
         bridge.set_level_of_detail(*request)
-    })
-}
-
-unsafe extern "C" fn set_smallest_cube(
-    context: *mut c_void,
-    request: *const NativeVoxelSceneSmallestCubeRequest,
-    output: *mut NativeVoxelScenePresentationReadout,
-    error: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    timed(context, output, error, |bridge| {
-        bridge.set_smallest_cube(*request)
     })
 }
 
@@ -1874,12 +1887,7 @@ mod tests {
             })
             .unwrap();
         // Set before the world is there, and before anyone looks at it.
-        bridge
-            .set_smallest_cube(NativeVoxelSceneSmallestCubeRequest {
-                presentation,
-                pixels: 1.0,
-            })
-            .unwrap();
+        bridge.set_smallest_cube(1.0).unwrap();
         lay_floor(&mut spatial, session);
         let source = spatial.collision_source();
         let settled = |spatial: &mut RuntimeSpatialBridge| {
@@ -1895,14 +1903,15 @@ mod tests {
         };
         settled(&mut spatial);
         bridge.begin_call();
+        bridge.refresh(presentation).unwrap();
         bridge.settle_level_of_detail(None).unwrap();
-        // Nobody looks yet, and no chunk is sent in full.
+        // Nobody looks yet, and it is small: every chunk is sent.
         let in_full = |bridge: &RuntimeVoxelScenePresentationBridge, chunk| {
             let instance = presentation_instance_id(presentation.value);
             let projector = &bridge.state.projector;
             projector.chunk_handle(&instance, [chunk, 0, 0]).is_some()
         };
-        assert!((0..4).all(|chunk| !in_full(&bridge, chunk)));
+        assert!((0..4).all(|chunk| in_full(&bridge, chunk)));
 
         // A cube a metre wide takes a pixel at 10 m: chunks 0 and 1 are near,
         // and the section over 2 and 3 beyond 10 x 1.1.
@@ -1946,6 +1955,28 @@ mod tests {
         }
         assert!(!bridge.frames.is_empty());
         assert_eq!(bridge.refresh(presentation).unwrap().coarse_chunk_count, 0);
+
+        // Of a wide scene nobody looks at, no chunk is sent in full.
+        let row: Vec<_> = (0..SMALL_SCENE_CHUNKS as i64)
+            .map(|chunk| NativeVoxelEdit {
+                state: 0,
+                kind: NativeVoxelEditKind::Set,
+                address: NativeVoxelAddress {
+                    x: 0,
+                    y: 0,
+                    z: 8 * (chunk + 1),
+                },
+                material_slot: 1,
+            })
+            .collect();
+        apply_edits(&mut spatial, session, &row);
+        settled(&mut spatial);
+        bridge.state.viewer = None;
+        for _ in 0..40 {
+            bridge.begin_call();
+            bridge.settle_level_of_detail(None).unwrap();
+        }
+        assert!((0..2).all(|chunk| !in_full(&bridge, chunk)));
     }
 
     #[test]

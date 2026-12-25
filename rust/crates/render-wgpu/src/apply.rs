@@ -13,7 +13,7 @@ use render_model::{
     RenderMaterialDescriptor, SceneBackground, SceneEnvironment, ShadowCasting, StaticMeshAsset,
     TextureColorSpace, TextureDescriptor, TextureFilter, TextureWrap,
     VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS, MAX_SCATTER_LODS,
-    PAYLOAD_SLOT_MATERIAL_PREFIX,
+    PAYLOAD_SLOT_MATERIAL_PREFIX, SCENE_OF_CUBES_TAG,
 };
 use svc_cube_faces::FACE_VERTICES;
 use wgpu::util::DeviceExt;
@@ -414,6 +414,7 @@ impl Renderer {
                 parent,
                 node,
             } => {
+                self.cubes |= (node.metadata.tags.iter()).any(|tag| tag == SCENE_OF_CUBES_TAG);
                 let kind = match node.geometry {
                     Geometry::Group => NodeKind::Group,
                     geometry => NodeKind::Primitive {

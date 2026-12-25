@@ -477,6 +477,8 @@ pub struct Renderer {
     /// lacks variants the workers are making (`Renderer::traced_world_ready`).
     traced_waits: bool,
     product_settings: RendererSettingsDescriptor,
+    /// A scene of cubes has been drawn (`RendererSettingsReadout::cubes`).
+    cubes: bool,
     player_settings: RendererSettingsOverrides,
     layouts: Layouts,
     pipelines: Vec<Pipelines>,
@@ -991,6 +993,7 @@ impl Renderer {
         let mut renderer = Self {
             gpu: gpu.clone(),
             product_settings: options.settings,
+            cubes: false,
             player_settings: RendererSettingsOverrides::default(),
             options,
             pending_options: None,
@@ -1775,6 +1778,7 @@ impl Renderer {
                 .map(|_| SettingRefusal::TooFewTextureBindings),
             ocean: ocean::Ocean::refusal(&self.gpu).map(|_| SettingRefusal::NoComputeShaders),
             fog_field_readback: self.gpu.readback_refusal(),
+            cubes: self.cubes,
             ray_queries_after_restart: ray_scene::after_restart(&self.gpu),
         }
     }

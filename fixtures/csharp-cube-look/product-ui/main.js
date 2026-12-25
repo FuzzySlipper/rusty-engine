@@ -18,7 +18,25 @@ export function mountProductUi(root, context) {
   readout.dataset.fixtureHud = 'cube-look';
   readout.style.cssText = 'position:absolute;right:12px;top:12px;text-align:right;' + PANEL;
   layer.append(reticle, keys, readout);
-  root.append(layer);
+  // The Engine's video options, as a game's menu has them: "Distant cubes"
+  // under Quality.
+  const toggle = document.createElement('button');
+  toggle.textContent = 'Video options';
+  toggle.className = 'cube-look-video-options-toggle';
+  toggle.style.cssText = 'position:absolute;left:12px;top:12px;font:15px system-ui;padding:8px 12px';
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:absolute;left:12px;top:56px;max-height:calc(100% - 68px);overflow:auto';
+  let panel = null;
+  toggle.addEventListener('click', async () => {
+    if (panel) {
+      panel.dispose();
+      panel = null;
+      return;
+    }
+    const { mountVideoOptions } = await import('@rusty-engine/video-options');
+    panel = await mountVideoOptions(holder, {});
+  });
+  root.append(layer, toggle, holder);
 
   const unsubscribe = context.projection?.subscribe((projection) => {
     if (projection?.contract !== CONTRACT) return;
@@ -26,6 +44,7 @@ export function mountProductUi(root, context) {
     // A named view is for looking.
     reticle.hidden = value.view !== '';
     keys.hidden = value.view !== '';
+    toggle.hidden = value.view !== '' && !panel;
     readout.textContent = [
       `${value.scene}${value.relief ? `, ${value.relief} relief` : ''}`,
       ...(value.building ? [`building ${value.building} …`] : []),
@@ -34,5 +53,11 @@ export function mountProductUi(root, context) {
     ].join('\n');
   }) ?? (() => {});
 
-  return { dispose() { unsubscribe(); layer.remove(); } };
+  return {
+    dispose() {
+      unsubscribe();
+      panel?.dispose();
+      for (const element of [layer, toggle, holder]) element.remove();
+    },
+  };
 }
