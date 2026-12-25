@@ -1379,15 +1379,25 @@ impl Crowd {
                 let level = |point: &&[f32; 3]| (point[1] - walker.at[1]).abs() < 1.0;
                 let near = points.iter().filter(level);
                 let near = near.min_by(|one, other| far(one).total_cmp(&far(other)));
-                // Straight there where that costs no more than elsewhere.
+                // Straight there where that costs no more than elsewhere, and
+                // where it has arrived whatever that costs.
                 let sees = |point: &&[f32; 3]| {
-                    let ground = &floor.ground;
-                    let near = far(point) < within + 1.0;
-                    let cheap = |cell: u32| near || ground.cost(cell) <= 1.0;
-                    (near || far(point) < CLOSE)
-                        && ground.line(walker.cell, at, flat(**point), cheap).is_some()
+                    let line = |costs: f32| {
+                        let cheap = |cell: u32| floor.ground.cost(cell) <= costs;
+                        (floor.ground.line(walker.cell, at, flat(**point), cheap)).is_some()
+                    };
+                    far(point) < CLOSE
+                        && (line(1.0) || self.arrived(index, **point, within) && line(f32::MAX))
                 };
-                match (near.filter(sees), points.first()) {
+                // One whose cell it is in: no way leads any nearer.
+                let here = |point: &&[f32; 3]| {
+                    far(point) < CLOSE
+                        && floor.ground.nearest(**point, 2.0, 2.0) == Some(walker.cell)
+                };
+                let near = near
+                    .filter(sees)
+                    .or_else(|| points.iter().filter(level).find(here));
+                match (near, points.first()) {
                     (Some(point), _) => {
                         self.arrive(floor, index, *point, within, None, &mut thought);
                     }
@@ -1471,11 +1481,7 @@ impl Crowd {
     ) {
         let walker = &self.walkers[index];
         let far = apart(flat(to), flat(walker.at));
-        let level = (to[1] - walker.at[1]).abs() < walker.body.height.max(1.0);
-        let there = walker.state == State::Stands && far <= within + 0.6;
-        // Who has tried for a while is as near as he gets.
-        let near = far <= within + ((walker.close - 1.5) * 0.4).clamp(0.0, 1.5);
-        if level && (near || there || self.crowded(index, to)) {
+        if self.arrived(index, to, within) {
             thought.state = State::Stands;
             thought.left = far;
             thought.face = yaw;
@@ -1483,6 +1489,17 @@ impl Crowd {
             let pace = self.pace(walker).min((far - within * 0.5).max(0.2) * 2.5);
             self.route(floor, walker, to.into(), pace, thought);
         }
+    }
+
+    /// Whether it is near enough to a point to stand there.
+    fn arrived(&self, index: usize, to: [f32; 3], within: f32) -> bool {
+        let walker = &self.walkers[index];
+        let far = apart(flat(to), flat(walker.at));
+        let level = (to[1] - walker.at[1]).abs() < walker.body.height.max(1.0);
+        let there = walker.state == State::Stands && far <= within + 0.6;
+        // Who has tried for a while is as near as he gets.
+        let near = far <= within + ((walker.close - 1.5) * 0.4).clamp(0.0, 1.5);
+        level && (near || there || self.crowded(index, to))
     }
 
     /// Whether the way ends at somebody who has arrived at the same point.

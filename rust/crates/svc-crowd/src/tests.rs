@@ -997,6 +997,33 @@ fn who_wants_any_of_several_points_goes_where_the_way_costs_least() {
 }
 
 #[test]
+fn who_is_almost_at_a_burning_exit_takes_the_clear_one() {
+    for (exits, ends) in [
+        (vec![[10.0, 0.0, 1.0], [5.9, 0.0, 1.0]], 5.9),
+        // With no other it goes through the fire.
+        (vec![[10.0, 0.0, 1.0]], 10.0),
+        // Or one that burns as much, and is further.
+        (vec![[10.0, 0.0, 1.0], [2.0, 0.0, 1.0]], 10.0),
+    ] {
+        let mut crowd = Crowd::new();
+        let ground = plan(0.25, 60, 8, |_, _| false);
+        let burns = |[x, _, _]: [f32; 3]| if !(3.0..9.25).contains(&x) { 40.0 } else { 1.0 };
+        let cost = dear(&ground, burns);
+        crowd.set_ground(0, Plan::new(ground.clone()));
+        crowd.set_ground(0, Plan::with_costs(ground, cost));
+        crowd.set_points(7, exits);
+        crowd.set(1, Body::default(), [8.9, 0.0, 1.0], 0.0);
+        crowd.set_goal(1, Goal::Nearest { of: 7, within: 0.3 });
+        for _ in 0..60 * 12 {
+            crowd.step(DT, &Alone);
+        }
+        let end = crowd.read().next().unwrap();
+        assert_eq!(end.state, State::Stands, "{end:?}");
+        assert!((end.at[0] - ends).abs() <= 0.31, "{ends}: {end:?}");
+    }
+}
+
+#[test]
 fn who_stands_too_deep_is_afloat_until_it_is_put_ashore() {
     let mut crowd = Crowd::new();
     crowd.set_ground(0, Plan::new(plan(0.25, 80, 40, |_, _| false)));

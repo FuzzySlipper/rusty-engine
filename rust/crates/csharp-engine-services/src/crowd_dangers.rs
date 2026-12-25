@@ -19,7 +19,7 @@ const SHONE_ON: f32 = 0.6;
 const NOTHING: f32 = 0.4;
 /// The part of the depth one walks in at which a cell is open again.
 const OPENS: f32 = 0.85;
-/// The dearest a metre is; a way takes it for as much.
+/// The dearest a danger makes a metre; a way takes none for more.
 const DEAREST: f32 = 64.0;
 /// Cells one thread looks at in one go.
 const PIECE: usize = 2_048;
@@ -142,7 +142,7 @@ impl Dangers {
                     + glare * glare * self.worth.glare
                     + water * self.worth.water;
                 if more > NOTHING {
-                    *cost = stepped((*cost + more).min(DEAREST), was);
+                    *cost = dearer_by(*cost, more, was);
                     *dearer += 1;
                 }
             }
@@ -154,6 +154,12 @@ impl Dangers {
         drop(pieces);
         (cost, dearer)
     }
+}
+
+/// What a cell costs with a danger that is worth so much, and that was priced
+/// before: never less than without it.
+fn dearer_by(cost: f32, more: f32, was: f32) -> f32 {
+    stepped((cost + more).min(DEAREST), was).max(cost)
 }
 
 /// The nearest step to a cost, or the one there was while it is about right.
@@ -168,6 +174,18 @@ fn stepped(cost: f32, was: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_danger_never_makes_a_cell_cheaper() {
+        for cost in [1.0, 2.0, 9.0, 50.0, 64.0, 100.0, 1_000.0] {
+            for more in [0.41, 1.0, 5.0, 80.0] {
+                for was in [1.0, cost * 0.8, cost, cost + more, f32::INFINITY] {
+                    let with = dearer_by(cost, more, was);
+                    assert!(with >= cost, "{cost} and {more} make {with}, before {was}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_cost_that_flickers_keeps_its_step() {
