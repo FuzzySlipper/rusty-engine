@@ -262,8 +262,9 @@ run time. On Windows a build with DLSS links the C runtime statically
 NGX's library for the dynamic runtime cannot link beside the host's static
 nethost. On the shared machines the SDK lives outside any repository at
 `~/sdk/nvidia-dlss-310.9.1` (den-agents, with `VULKAN_SDK=/usr`) and
-`C:\Users\agent\sdk\nvidia-dlss-310.9.1` (den-win11, with the Vulkan SDK
-in `C:\VulkanSDK\1.4.363.0` and LLVM in `C:\Program Files\LLVM`).
+`sdk\nvidia-dlss-310.9.1` in the runner's home on den-win11 and
+den-oldxps (with the Vulkan SDK in `C:\VulkanSDK\1.4.363.0` and LLVM in
+`C:\Program Files\LLVM`).
 
 A pack built with it carries NVIDIA's DLSS library beside the host in
 `bin/` (`nvngx_dlss.dll` on win-x64, `libnvidia-ngx-dlss.so.310.9.1` on

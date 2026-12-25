@@ -4,11 +4,11 @@ name: pair
 # revision that changes what the pair contains. The SDK package comes first, the
 # same one for every target. Then side by side: linux-x64, on the machine that
 # the repository variable LINUX_PAIR_RUNNER names or else on GitHub's, win-x64
-# with DLSS on den-win11's self-hosted runner, and the web pack, one for
-# every platform, whose page is tried once the Linux pair is there. The `pair`
-# job publishes them all at once, or nothing when any build or the checks of the
-# web workspace or the desktop window's UI fail. The consumer checks and the
-# publication use the same archives.
+# with DLSS on the machine that WINDOWS_PAIR_RUNNER names or else on den-win11,
+# and the web pack, one for every platform, whose page is tried once the Linux
+# pair is there. The `pair` job publishes them all at once, or nothing when any
+# build or the checks of the web workspace or the desktop window's UI fail. The
+# consumer checks and the publication use the same archives.
 # Documentation-only changes do not produce a pair.
 #
 # The repository is public: only a push to main and a manual dispatch (which
@@ -47,7 +47,7 @@ on:
   workflow_dispatch:
     inputs:
       urgent:
-        description: Build for Windows at once, beside whatever runs on den-win11
+        description: Build for Windows at once, beside whatever runs on that machine
         type: boolean
         default: false
 
@@ -166,7 +166,7 @@ jobs:
         if: steps.published.outputs.skip != 'true'
         run: ./scripts/pack-csharp-sdk.sh "${{ steps.published.outputs.version }}" "$RUNNER_TEMP/sdk-feed"
 
-      # The Windows job may wait up to a day for den-win11 before it starts,
+      # The Windows job may wait up to a day for its machine before it starts,
       # so every artifact outlives that wait plus the builds and publication.
       - name: Keep the SDK package for both pairs
         if: steps.published.outputs.skip != 'true'
@@ -556,13 +556,14 @@ jobs:
       - name: Build and open a product's page with the pair and the web pack
         run: ./scripts/test-web-pack.sh "$RUNNER_TEMP"/linux/pair/*.tar.gz "$RUNNER_TEMP"/web/rusty-engine-web-pack-*.tar.xz
 
-  # den-win11 (crew-services docs/playtest-windows.md) keeps its Cargo target
-  # and Chromium distribution in C:/ci between runs, and holds the DLSS SDK,
-  # which is not redistributable and never leaves the machine.
+  # The machine (den-oldxps, or den-win11 without the variable) keeps its Cargo
+  # target and Chromium distribution in C:/ci between runs, and holds the DLSS
+  # SDK in its runner's home: it is not redistributable and never leaves our
+  # machines.
   pair-windows:
     needs: sdk-feed
     if: needs.sdk-feed.outputs.skip != 'true'
-    runs-on: [self-hosted, windows, den-win11]
+    runs-on: ${{ fromJSON(vars.WINDOWS_PAIR_RUNNER || '["self-hosted", "windows", "den-win11"]') }}
     # At most 30 of them waiting for the machine.
     timeout-minutes: 120
     env:
@@ -581,10 +582,10 @@ jobs:
           name: sdk-feed
           path: ${{ runner.temp }}/sdk-feed
 
-      # C: is the shared box's only disk, and a full disk stalls sshd and
+      # C: is den-win11's only disk, and a full disk stalls sshd and
       # every session there. The warm target goes when free space runs low,
       # and the build does not start without room for a cold one.
-      - name: Keep room on den-win11
+      - name: Keep room for the Windows build
         shell: powershell
         run: |
           $free = (Get-PSDrive C).Free / 1GB
@@ -595,7 +596,7 @@ jobs:
             $free = (Get-PSDrive C).Free / 1GB
           }
           "C: has {0:N0} GB free" -f $free
-          if ($free -lt 40) { throw "den-win11 needs 40 GB free on C: for a cold pair build" }
+          if ($free -lt 40) { throw "$env:RUNNER_NAME needs 40 GB free on C: for a cold pair build" }
 
       - name: Find the MSVC build tools
         shell: powershell
@@ -603,7 +604,7 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           "VS_INSTALL=$vs" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      # Others time their work on den-win11, so the build takes its turn there: it
+      # Others time their work on both machines, so the build takes its turn: it
       # waits for the running job, though at most 30 minutes, and after a build of
       # ours it lets one waiting job go first. An urgent release doesn't wait.
       # den-tool's own messages name other people's work, so they stay on the
@@ -615,9 +616,9 @@ jobs:
           TURN: ${{ !inputs.urgent && '--wait --next --max-wait 30m' || '' }}
         run: |
           call "%VS_INSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
-          if defined TURN echo Waiting for a turn on den-win11, at most 30 minutes. The build's output starts below.
-          C:\ci\board\den-tool.exe resources run %TURN% --host den-win11 --owner "GitHub Actions" --project rusty-engine --purpose "%GITHUB_REPOSITORY% %GITHUB_JOB% at %GITHUB_SHA:~0,9%" -- "%ProgramFiles%\Git\bin\bash.exe" scripts/build-windows-pair.sh --sdk-feed "%RUNNER_TEMP%\sdk-feed" --output "%RUNNER_TEMP%\windows" --dlss C:/Users/agent/sdk/nvidia-dlss-310.9.1 2>C:\ci\board\turn.log && exit /b 0
-          echo The build failed, or never started: den-tool's own messages are in C:\ci\board\turn.log on den-win11.
+          if defined TURN echo Waiting for a turn on %RUNNER_NAME%, at most 30 minutes. The build's output starts below.
+          C:\ci\board\den-tool.exe resources run %TURN% --host %RUNNER_NAME% --owner "GitHub Actions" --project rusty-engine --purpose "%GITHUB_REPOSITORY% %GITHUB_JOB% at %GITHUB_SHA:~0,9%" -- "%ProgramFiles%\Git\bin\bash.exe" scripts/build-windows-pair.sh --sdk-feed "%RUNNER_TEMP%\sdk-feed" --output "%RUNNER_TEMP%\windows" --dlss "%USERPROFILE%\sdk\nvidia-dlss-310.9.1" 2>C:\ci\board\turn.log && exit /b 0
+          echo The build failed, or never started: den-tool's own messages are in C:\ci\board\turn.log on %RUNNER_NAME%.
           exit /b 1
 
       - name: Keep the win-x64 pair for publication

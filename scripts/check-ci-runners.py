@@ -2,8 +2,9 @@
 """Refuse a workflow that runs a self-hosted job for pull requests.
 
 The repository is public: a pull request, from a fork too, must never reach
-den-win11 or gpu-lab, the self-hosted runners that build the pair. A repository
-variable can name one, so such a workflow may not take its machine from one.
+den-oldxps, den-win11 or gpu-lab, the self-hosted runners that build the pair.
+A repository variable can name one, so such a workflow may not take its machine
+from one.
 """
 
 import sys

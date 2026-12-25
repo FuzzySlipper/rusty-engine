@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build this checkout's win-x64 C# pair and desktop runtime pack on the
-# Windows pair runner (den-win11), reusing the SDK package the Linux pair
+# Windows pair runner (den-oldxps or den-win11), reusing the SDK package the Linux pair
 # built for the same revision: the package is the same on every target. The
 # pair workflow's `pair-windows` job runs it in Git Bash inside vcvars64's
 # environment; the `pair` job publishes the result beside the Linux pair.

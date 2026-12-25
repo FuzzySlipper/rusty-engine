@@ -181,12 +181,13 @@ same source revision.
 
 - **Where they are built:** in the pair workflow. Beside the Linux pair, the
   `pair-windows` job builds the win-x64 pair from the same SDK package
-  (`scripts/build-windows-pair.sh`) on den-win11, a self-hosted Actions
-  runner (crew-services `docs/playtest-windows.md`), and checks it with the
-  pair's bundled verifier. The `pair` job then publishes both targets at
+  (`scripts/build-windows-pair.sh`) on den-oldxps, a self-hosted Actions
+  runner (`server-access`' `den-oldxps/README.md`), and checks it with the
+  pair's bundled verifier. den-win11 stands in for it
+  ([how pairs are published](#how-pairs-are-published)). The `pair` job then publishes both targets at
   once. A pair is published only when both build, so a Windows break fails
-  `pair` on the commit that caused it, and publication waits while den-win11
-  is offline. Only a push to `main` and a manual dispatch reach the runner,
+  `pair` on the commit that caused it, and publication waits while the
+  machine is offline. Only a push to `main` and a manual dispatch reach the runner,
   never a pull request; a dispatch from another branch builds both targets
   and publishes nothing. GitHub refuses the workflow a release on a commit
   whose workflow files no branch head has: when `main`'s change during a
@@ -198,8 +199,9 @@ same source revision.
   Bash, Rust, .NET, Node and pnpm, cmake and ninja, and Python 3.
 - **DLSS:** with `--dlss <C:/path>`, the win-x64 runtime and desktop packs are
   built with NVIDIA DLSS from the DLSS SDK at that path on the build machine
-  ([DLSS](renderer-settings.md#dlss)); the pair workflow passes den-win11's.
-  The SDK is not redistributable and never leaves that machine: the packs
+  ([DLSS](renderer-settings.md#dlss)); the pair workflow passes the
+  one in the runner's home. The SDK is not redistributable and never leaves our
+  machines: the packs
   carry only NVIDIA's signed library and its licence text. Linux pairs have
   no DLSS.
 
@@ -315,19 +317,29 @@ gh variable set LINUX_PAIR_RUNNER --body '["self-hosted", "linux", "gpu-lab"]'
 gh variable delete LINUX_PAIR_RUNNER
 ```
 
-The Windows build takes its turn on den-win11, where others time their work. It
+The repository variable `WINDOWS_PAIR_RUNNER` names the machine for
+`pair-windows`: den-oldxps, which leaves den-win11's RTX 3080 to those who need
+it. When den-oldxps is off, delete the variable, and the next release builds on
+den-win11, which keeps its runner; cancel a run that already waits:
+
+```bash
+gh variable set WINDOWS_PAIR_RUNNER --body '["self-hosted", "windows", "den-oldxps"]'
+gh variable delete WINDOWS_PAIR_RUNNER
+```
+
+The Windows build takes its turn on its machine, where others time their work. It
 books a place on the Resources board (den-services `docs/resources-operations.md`)
 and starts when the running job has ended, before the jobs that wait there. After
 a Windows build one of those goes first, so two builds never follow each other
 while someone waits. It waits at most 30 minutes and then starts beside whatever
 runs.
 
-- **What to expect:** a release takes about 15 minutes while nobody uses
-  den-win11 and up to about 45 when it has to wait. One release at a time is
+- **What to expect:** a release takes about 15 to 25 minutes, the more
+  commits the longer, and up to 30 more when den-oldxps is in use. One release at a time is
   under way; pushes meanwhile go out together in the next one.
 - **A release at once:** start an urgent one, which builds for Windows without
   waiting and disturbs what is being timed there. It takes the place of the
-  release that is next in line. A release that still waits for den-win11 holds it
+  release that is next in line. A release that still waits for its turn holds it
   up, so cancel that one; its commits are in the urgent one.
 
   ```bash
