@@ -2,8 +2,8 @@
 //! blasts left them and the air among them, and runs it in admitted time
 //! ([`crate::admitted_work`]).
 //!
-//! It takes the place's voxels over while a charge runs, and once they have come
-//! to stand still while none does, so that the next finds all of it ready. It
+//! It takes the place's voxels over while a charge runs, and once they have stood
+//! still for a second while none does, so that the next finds all of it ready. It
 //! takes only those that are not as the place last had them: a wall that a blast
 //! broke is open to it before the product has made it so.
 

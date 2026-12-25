@@ -387,6 +387,36 @@ fn what_a_product_leaves_standing_stands_again_and_a_weak_charge_breaks_nothing(
 
 /// A door that is shut or opened between two blasts is so for whoever asks,
 /// though the worker last read the place with its doorway open.
+/// What changes a place all the time, as a fire does, costs a blast at rest
+/// nothing. Once the place stands, it is made ready for the next charge.
+#[test]
+fn a_place_is_made_ready_once_it_has_stood_a_while_and_not_at_every_change() {
+    let mut struck = Struck::new(at(1.5, 1.0, 0.0));
+    let ready = struck.run(1.0 / 60.0);
+    assert!(ready.ready && ready.at_rest, "{ready:?}");
+    let update = |struck: &mut Struck| {
+        struck.run(1.0 / 60.0);
+        struck.house.read();
+        struck.run(1.0 / 60.0).work_microseconds
+    };
+    let mut work = ready.work_microseconds;
+    for change in 0..60 {
+        let slot = if change % 2 == 0 { 0 } else { GLASS };
+        struck.house.call(|house, api| {
+            house.edit(api, &[address(-8, 4, 7)], slot);
+        });
+        for _ in 0..5 {
+            work = update(&mut struck);
+        }
+    }
+    let changing = work - ready.work_microseconds;
+    for _ in 0..90 {
+        work = update(&mut struck);
+    }
+    let once = work - ready.work_microseconds - changing;
+    assert!(once > 0 && changing < 10 * once, "{changing} and {once} us");
+}
+
 #[test]
 fn a_door_between_blasts_is_open_or_shut_as_it_stands() {
     let mut struck = Struck::new(DOORWAY);

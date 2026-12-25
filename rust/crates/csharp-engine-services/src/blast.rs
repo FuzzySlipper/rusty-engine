@@ -34,6 +34,10 @@ use worker::{Changes, Charge, Snapshot, Worker};
 
 /// Worker seconds a place's blasts may owe before admitted time is dropped.
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
+/// Seconds that a place has stood as it is before it is handed over for a charge
+/// that may come. A fire that eats at it changes it every few updates, and to
+/// take it over each time would be work without end.
+const STANDS: f64 = 1.0;
 /// Metres a second that a fire does not mind.
 const DRAUGHT: f32 = 5.0;
 /// Charges that go off at once within so many metres are one bang.
@@ -103,8 +107,8 @@ struct Blasts {
     /// The place, and as it was last handed over.
     stands: PlaceAir,
     given: Option<PlaceAir>,
-    /// The place as it was in the last call.
-    stood: Option<PlaceAir>,
+    /// The place as it was in the last call, and the seconds it has stood so.
+    stood: Option<(PlaceAir, f64)>,
     /// Up to when the bodies had what was done to them.
     thrown: Option<Arc<Snapshot>>,
     /// Simulated seconds it was ever given to run.
@@ -130,8 +134,10 @@ impl Blasts {
     /// Hands over the place where that is another now and matters, and the time
     /// a call admitted.
     fn admit(&mut self, seconds: f64) {
-        let stood = self.stood.replace(self.stands.clone());
-        let still = stood.is_some_and(|stood| stood.stands_as(&self.stands));
+        let stood = (self.stood.take()).filter(|(stood, _)| stood.stands_as(&self.stands));
+        let stood = stood.map_or(0.0, |(_, stood)| stood + seconds);
+        self.stood = Some((self.stands.clone(), stood));
+        let still = stood >= STANDS;
         let rests = self.rests();
         let given = (self.given.as_ref()).is_some_and(|given| {
             // While nothing goes off, what changes is handed over when it has
