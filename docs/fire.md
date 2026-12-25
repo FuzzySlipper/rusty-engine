@@ -193,7 +193,8 @@ altogether makes it from `ReadBurning`.
 It stays affordable however much burns: indoors at most 24 bursts of many flames
 each at a step, in the open one emitter over a
 [list of places](csharp-lifecycle.md#particle-bursts), and a lamp for each patch of
-1.6 metres up to 8. What burns is read ten times a second in the open and at every
+1.6 metres up to 8. A lamp stays where it is until the middle of its patch is a quarter
+of a metre off, since a lamp that moves has its shadow maps drawn anew. What burns is read ten times a second in the open and at every
 step indoors, and less often the more there is: a step passes for each 3,000 cells. In
 the open at most 8,192 of them are places at once, and more take turns. A look of your
 own wants the same: every living burst costs the renderer's thread time at each step,
