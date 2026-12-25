@@ -291,7 +291,7 @@ impl Sheet {
         self.behind_glass(space, &mut mesh);
         mesh.sides = mesh.indices.len();
         let mut streams = Vec::new();
-        for mouth in mouths(water) {
+        for mouth in mouths(pockets, water) {
             streams.push(self.stream(pockets, water, &mouth, &mut mesh));
         }
         let mut wet: Vec<Wet> = (self.wet.iter())
@@ -703,7 +703,8 @@ impl Sheet {
                     Some(None) => Some(true),
                     Some(Some(pocket)) => {
                         let node = space.id(pocket);
-                        (water.falling(node) <= 0.5
+                        (next[1] < mouth.foot
+                            && water.falling(node) <= 0.5
                             && next[1] < self.stands[node as usize]
                             && ring + part > 1)
                             .then_some(true)
@@ -746,35 +747,56 @@ struct Mouth {
     max: [f32; 3],
     flow: f32,
     speed: f32,
+    /// Under this height it can strike water. Over it is what it came from.
+    foot: f32,
 }
 
 /// Every opening that pours into the air; one hole over several cells pours
 /// as one.
-fn mouths(water: &Water) -> Vec<Mouth> {
+fn mouths(pockets: &Pockets, water: &Water) -> Vec<Mouth> {
     const GAP: f32 = 0.01;
     let space = water.space();
     let mut mouths: Vec<Mouth> = Vec::new();
     let mut flowing = water.awake_links.clone();
     flowing.sort_unstable();
-    for id in flowing {
+    let pours = |id: LinkId| {
+        let flow = water.flow(id).1;
+        flow.abs() >= TRICKLE && (space.link(id).axis != 1 || flow < 0.0)
+    };
+    flowing.retain(|&id| pours(id));
+    let falls = Falls::new(water, &flowing);
+    let box_of = |id: LinkId| {
         let link = space.link(id);
         let (speed, flow) = water.flow(id);
-        if flow.abs() < TRICKLE || (link.axis == 1 && flow > 0.0) {
-            continue;
-        }
-        let from = link.nodes[usize::from(flow < 0.0)];
-        let stands = water.level(from) - space.node(from).floor.max(link.sill);
-        // Out of a body of water and into the air.
-        if stands < 0.25 * space.edge() || !ends_in_air(water, id) || is_stream(water, from) {
-            continue;
-        }
-        let mut mouth = Mouth {
+        Mouth {
             axis: link.axis as usize,
             min: link.min,
             max: link.max,
             flow,
             speed: speed.abs().max(0.3),
-        };
+            foot: f32::INFINITY,
+        }
+    };
+    // What a node with a kerb in it gives to those beside it falls already.
+    let mut kerbs: BTreeMap<(NodeId, LinkId), Mouth> = BTreeMap::new();
+    for &id in &flowing {
+        let link = space.link(id);
+        if link.axis == 1 && ends_in_air(water, &falls, id) {
+            let over = over_kerb(pockets, space, link.nodes[1], &box_of(id));
+            kerbs.extend(over.map(|over| ((link.nodes[1], id), over)));
+        }
+    }
+    for id in flowing {
+        let link = space.link(id);
+        let from = link.nodes[usize::from(water.flow(id).1 < 0.0)];
+        let stands = water.level(from) - space.node(from).floor.max(link.sill);
+        let kerb = kerbs.get(&(from, id)).copied();
+        // Out of a body of water and into the air.
+        let thin = kerb.is_none() && stands < 0.25 * space.edge();
+        if thin || !ends_in_air(water, &falls, id) || is_stream(water, &falls, from, &kerbs) {
+            continue;
+        }
+        let mut mouth = kerb.unwrap_or_else(|| box_of(id));
         let beside = |a: &Mouth, b: &Mouth| {
             a.axis == b.axis
                 && a.flow.signum() == b.flow.signum()
@@ -789,6 +811,7 @@ fn mouths(water: &Water) -> Vec<Mouth> {
             let flow = mouth.flow + other.flow;
             mouth.speed = (mouth.speed * mouth.flow + other.speed * other.flow) / flow;
             mouth.flow = flow;
+            mouth.foot = mouth.foot.min(other.foot);
             for k in 0..3 {
                 mouth.min[k] = mouth.min[k].min(other.min[k]);
                 mouth.max[k] = mouth.max[k].max(other.max[k]);
@@ -799,12 +822,86 @@ fn mouths(water: &Water) -> Vec<Mouth> {
     mouths
 }
 
+/// Where water comes over a kerb to the opening under a node. Both sides of a
+/// kerb a voxel high are one node, whose opening lies deeper than its water
+/// falls from. None where no side of the opening has a kerb along it, or several do.
+fn over_kerb(pockets: &Pockets, space: &Space, from: NodeId, mouth: &Mouth) -> Option<Mouth> {
+    let edge = space.edge();
+    let voxel = |at: f32| (at / edge).round() as usize;
+    let inside = |at: [usize; 3]| {
+        let pocket = pockets.pocket_at(at);
+        pocket.is_some_and(|pocket| space.id(pocket) == from)
+    };
+    let [low, high] = [mouth.min.map(voxel), mouth.max.map(voxel)];
+    let floor = low[1];
+    let mut found = None;
+    for (axis, up) in [(0, false), (0, true), (2, false), (2, true)] {
+        let across = 2 - axis;
+        // Past the cell is another node.
+        let side = if up { high[axis] } else { low[axis] };
+        if side % pockets.side() == 0 {
+            continue;
+        }
+        // From the opening on over the kerb to where the water stands.
+        let is_kerb = |along: &usize| {
+            let mut at = [0; 3];
+            at[across] = *along;
+            let within = side % pockets.side();
+            let most = if up { pockets.side() - within } else { within };
+            for past in 0..most {
+                at[axis] = if up { side + past } else { side - past - 1 };
+                let [foot, over] = [floor, floor + 1].map(|height| {
+                    at[1] = height;
+                    inside(at)
+                });
+                if foot || !over {
+                    return foot && past > 0;
+                }
+            }
+            false
+        };
+        let kerb: Vec<usize> = (low[across]..high[across]).filter(is_kerb).collect();
+        let (Some(first), Some(last)) = (kerb.first(), kerb.last()) else {
+            continue;
+        };
+        if 2 * kerb.len() < high[across] - low[across] {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let (mut min, mut max) = (mouth.min, mouth.max);
+        let plane = if up { max[axis] } else { min[axis] };
+        (min[axis], max[axis]) = (plane, plane);
+        (min[across], max[across]) = (*first as f32 * edge, (last + 1) as f32 * edge);
+        min[1] = (floor + 1) as f32 * edge;
+        max[1] = min[1] + space.cell();
+        // As fast as water goes over an edge by itself.
+        let flow = mouth.flow.abs();
+        let speed = (GRAVITY * flow / (max[across] - min[across])).cbrt();
+        found = Some(Mouth {
+            axis,
+            min,
+            max,
+            flow: if up { -flow } else { flow },
+            speed: speed.max(0.3),
+            foot: floor as f32 * edge,
+        });
+    }
+    found
+}
+
 /// Whether what flows through a link has air to fall through behind it.
-fn ends_in_air(water: &Water, id: LinkId) -> bool {
+fn ends_in_air(water: &Water, falls: &Falls, id: LinkId) -> bool {
     let space = water.space();
     let link = space.link(id);
     let to = link.nodes[usize::from(water.flow(id).1 > 0.0)];
-    let below = water.level(to).max(space.node(to).floor);
+    // What falls past a sill does not stand against it.
+    let below = if falls.past(water, id, to) {
+        space.node(to).floor
+    } else {
+        water.level(to).max(space.node(to).floor)
+    };
     let from = link.nodes[usize::from(water.flow(id).1 < 0.0)];
     let hole = link.axis != 1 && water.head(from) > link.lintel && space.roofed(link);
     // What shoots out of a hole does so over water that reaches into it.
@@ -816,19 +913,90 @@ fn ends_in_air(water: &Water, id: LinkId) -> bool {
     below <= foot
 }
 
+/// The shafts and the open air that water falls through, each of nodes side by
+/// side, and what comes into it from outside by the side it comes from.
+#[derive(Default)]
+struct Falls {
+    /// The first node of the same air.
+    air: BTreeMap<NodeId, NodeId>,
+    comes: BTreeMap<NodeId, [f32; 4]>,
+}
+
+impl Falls {
+    fn new(water: &Water, flowing: &[LinkId]) -> Self {
+        let mut falls = Self::default();
+        let space = water.space();
+        let is_air = |node: NodeId| water.falling(node) > 0.5;
+        for &id in flowing.iter().filter(|&&id| space.link(id).axis != 1) {
+            let link = space.link(id);
+            let flow = water.flow(id).1;
+            let into = link.nodes[usize::from(flow > 0.0)];
+            let from = link.nodes[usize::from(flow < 0.0)];
+            if !is_air(into) || is_air(from) {
+                continue;
+            }
+            if !falls.air.contains_key(&into) {
+                let mut reached = vec![into];
+                falls.air.insert(into, into);
+                while let Some(node) = reached.pop() {
+                    for &side in space.links_of(node) {
+                        let link = space.link(side);
+                        let beside = link.nodes[usize::from(link.nodes[0] == node)];
+                        if link.axis != 1 && is_air(beside) && !falls.air.contains_key(&beside) {
+                            falls.air.insert(beside, into);
+                            reached.push(beside);
+                        }
+                    }
+                }
+            }
+            let comes = falls.comes.entry(falls.air[&into]).or_default();
+            comes[side_of(water, id)] += flow.abs();
+        }
+        falls
+    }
+
+    /// Whether what comes in at a side falls by itself. In a hole that fills
+    /// from several it runs together first.
+    fn past(&self, water: &Water, id: LinkId, to: NodeId) -> bool {
+        const MOST: f32 = 0.75;
+        let comes = self.air.get(&to).and_then(|air| self.comes.get(air));
+        water.space().link(id).axis != 1
+            && comes
+                .is_some_and(|comes| comes[side_of(water, id)] > MOST * comes.iter().sum::<f32>())
+    }
+}
+
+/// Which way water goes through an opening at the side.
+fn side_of(water: &Water, id: LinkId) -> usize {
+    let axis = usize::from(water.space().link(id).axis);
+    axis + usize::from(water.flow(id).1 > 0.0)
+}
+
 /// Whether what falls through a node came into it as a stream, which goes on
 /// from where it began.
-fn is_stream(water: &Water, node: NodeId) -> bool {
+fn is_stream(
+    water: &Water,
+    falls: &Falls,
+    node: NodeId,
+    kerbs: &BTreeMap<(NodeId, LinkId), Mouth>,
+) -> bool {
     if water.falling(node) <= 0.5 {
         return false;
     }
     let (mut fell, mut ran) = (0.0, 0.0);
     for &id in water.space().links_of(node) {
         let flow = water.flow(id).1;
-        if flow == 0.0 || water.space().link(id).nodes[usize::from(flow > 0.0)] != node {
+        let link = water.space().link(id);
+        let [to, from] = [flow > 0.0, flow < 0.0].map(|at| link.nodes[usize::from(at)]);
+        if flow == 0.0 || to != node {
             continue;
         }
-        *(if ends_in_air(water, id) {
+        let over = link.axis != 1
+            && kerbs
+                .range((from, 0)..=(from, LinkId::MAX))
+                .next()
+                .is_some();
+        *(if over || ends_in_air(water, falls, id) {
             &mut fell
         } else {
             &mut ran

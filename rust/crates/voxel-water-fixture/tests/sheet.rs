@@ -2,8 +2,12 @@
 
 use std::collections::HashMap;
 
-use flow_water::{Mesh, Readings};
-use voxel_water_fixture::{scenes::cistern, Run};
+use flow_water::{Mesh, Readings, Source};
+use voxel_bodies_fixture::{CellBox, Grid};
+use voxel_water_fixture::{
+    scenes::{cistern, Scene},
+    Run, VOXEL,
+};
 
 fn at(seconds: f64) -> (Run, Readings, Mesh) {
     let mut run = Run::new(&cistern());
@@ -104,4 +108,94 @@ fn what_pours_is_told_with_where_it_strikes() {
     assert!((7.4..7.8).contains(&most.from[1]), "{most:?}");
     assert!((4.8..5.6).contains(&most.to[1]), "{most:?}");
     assert!((4.0..9.0).contains(&most.speed), "{most:?}");
+}
+
+/// Both sides of a sill a voxel over the floor of its cell are one node, whose
+/// water leaves by that floor.
+#[test]
+fn water_over_a_sill_falls_from_the_sill() {
+    for (sill, rate) in [(8, 1.0), (9, 0.3), (9, 1.0), (9, 2.0), (10, 1.0), (12, 1.0)] {
+        let mut grid = Grid::filled([48, 32, 32], 1);
+        grid.fill(CellBox::new([1, 1, 1], [47, 25, 31]), 0);
+        grid.fill(CellBox::new([12, 1, 1], [13, 25, 31]), 1);
+        grid.fill(CellBox::new([12, sill, 4], [13, 20, 28]), 0);
+        let mut run = Run::new(&Scene {
+            name: "sill",
+            grid,
+            water: vec![CellBox::new([1, 1, 1], [12, sill, 31])],
+            acts: vec![],
+            rooms: vec![],
+            seconds: 1.0,
+        });
+        let source = Source {
+            min: [2, sill as usize, 6],
+            max: [4, sill as usize + 2, 26],
+            rate,
+        };
+        run.water.set_source(&run.pockets, 1, Some(source));
+        for tick in 0..60 {
+            run.advance(2.0 + f64::from(tick) * 0.05);
+            let (_, readings) = run.read();
+            let streams = &readings.streams;
+            let from_sill = |at: f32| (0.0..0.4).contains(&(at - sill as f32 * VOXEL));
+            assert!(
+                !streams.is_empty() && streams.iter().all(|stream| from_sill(stream.from[1])),
+                "{rate} m3/s over a sill at {sill}: {streams:?}"
+            );
+            // To the floor outside, or to the water on it. Trickles aside.
+            let mut falls = streams.iter().filter(|stream| stream.flow > 0.02);
+            assert!(
+                falls.all(|fall| fall.strikes && fall.to[0] > 13.0 * VOXEL && fall.to[1] < 0.8),
+                "{rate} m3/s over a sill at {sill}, {:.2} s: {streams:?}",
+                run.time()
+            );
+        }
+    }
+}
+
+#[test]
+fn water_out_of_part_of_a_window_falls_from_its_sill() {
+    // Beside the opening the wall goes on, so what runs out also runs along it
+    // in the air, from cell to cell.
+    for sill in [9u32, 10, 11] {
+        for wall in [10u32, 12, 14] {
+            for (from, to) in [(4u32, 28u32), (2, 11), (8, 16), (9, 13), (12, 30)] {
+                let mut grid = Grid::filled([48, 32, 32], 1);
+                grid.fill(CellBox::new([1, 1, 1], [47, 25, 31]), 0);
+                grid.fill(CellBox::new([wall, 1, 1], [wall + 1, 25, 31]), 1);
+                grid.fill(CellBox::new([wall, sill, from], [wall + 1, 20, to]), 0);
+                let mut run = Run::new(&Scene {
+                    name: "window",
+                    grid,
+                    water: vec![CellBox::new([1, 1, 1], [wall, sill, 31])],
+                    acts: vec![],
+                    rooms: vec![],
+                    seconds: 1.0,
+                });
+                let source = Source {
+                    min: [2, sill as usize, 6],
+                    max: [4, sill as usize + 2, 26],
+                    rate: 0.8,
+                };
+                run.water.set_source(&run.pockets, 1, Some(source));
+                for tick in 0..12 {
+                    run.advance(2.0 + f64::from(tick) * 0.25);
+                    let (_, readings) = run.read();
+                    let at = format!(
+                        "sill {sill}, wall {wall}, {from}..{to}, {:.2} s",
+                        run.time()
+                    );
+                    assert!(!readings.streams.is_empty(), "nothing falls: {at}");
+                    for stream in readings.streams.iter().filter(|it| it.flow > 0.02) {
+                        let low = sill as f32 * VOXEL - 0.01;
+                        assert!(
+                            stream.from[1] >= low,
+                            "hangs loose: {at}, {:?}",
+                            stream.from
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
