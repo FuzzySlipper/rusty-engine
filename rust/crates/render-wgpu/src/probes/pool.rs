@@ -290,7 +290,7 @@ mod tests {
     /// it was: a brick's slot is read from one.
     #[test]
     fn a_texel_lands_in_its_place_to_the_bit() {
-        let gpu = Gpu::headless_with_ray_queries().expect("a wgpu adapter");
+        let (_turn, gpu) = crate::gpu::test_device::shared();
         let module = Shaders::new().module(&gpu.device, Entry::ProbeTexels, Features::default());
         let mut pool = Pool::new(&gpu, false);
         pool.kernel = Some(kernel(&gpu, &module.expect("it composes")));
