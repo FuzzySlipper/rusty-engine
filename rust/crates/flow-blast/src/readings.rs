@@ -43,6 +43,8 @@ pub struct Readings {
     pockets: Arc<Pockets>,
     /// In order, each with its first voxel.
     cells: Arc<Vec<(Node, [usize; 3], Reading)>>,
+    /// The nodes alone, to look one up in: hundreds of bodies do each step.
+    nodes: Arc<[Node]>,
     /// Seconds of the blast's own time.
     pub now: f64,
 }
@@ -51,8 +53,36 @@ impl Readings {
     /// The air in a fine voxel; none in solid.
     pub fn at(&self, voxel: [usize; 3]) -> Option<Reading> {
         let node = self.pockets.pocket_at(voxel)?;
-        let at = self.cells.binary_search_by_key(&node, |(node, ..)| *node);
-        Some(at.map_or(Reading::STILL, |at| self.cells[at].2))
+        Some(self.of(node).copied().unwrap_or(Reading::STILL))
+    }
+
+    /// The air of a pocket it has come to.
+    fn of(&self, node: Node) -> Option<&Reading> {
+        let at = self.nodes.binary_search(&node).ok()?;
+        Some(&self.cells[at].2)
+    }
+
+    /// What was felt in a fine voxel by now, and by the time of `was`; none in
+    /// solid.
+    pub fn felt_since<'a>(
+        &'a self,
+        was: Option<&'a Self>,
+        voxel: [usize; 3],
+    ) -> Option<(&'a Felt, &'a Felt)> {
+        let node = self.pockets.pocket_at(voxel)?;
+        let was = was.and_then(|was| {
+            let same = Arc::ptr_eq(&self.pockets, &was.pockets);
+            was.of(if same {
+                node
+            } else {
+                was.pockets.pocket_at(voxel)?
+            })
+        });
+        let [now, was] = [self.of(node), was].map(|reading| match reading {
+            Some(reading) => &reading.felt,
+            None => &Felt::NOTHING,
+        });
+        Some((now, was))
     }
 
     pub fn pockets(&self) -> &Pockets {
@@ -125,12 +155,14 @@ impl Blast {
                 (*node, net.airs[*slot as usize].first, reading)
             })
             .collect::<Vec<_>>();
+        let nodes = net.order.iter().map(|(node, _)| *node).collect();
         for slot in &self.net.reached {
             self.net.felt[*slot as usize].fastest = 0.0;
         }
         Readings {
             pockets: self.pockets.clone(),
             cells: Arc::new(cells),
+            nodes,
             now: self.now,
         }
     }

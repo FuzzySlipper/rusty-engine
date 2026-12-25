@@ -256,9 +256,7 @@ impl DynamicsBlast for Thrown<'_> {
         let Some(voxel) = self.frame.voxel(place, self.size) else {
             return Some(DynamicsGust::default());
         };
-        let now = self.now.at(voxel)?.felt;
-        let was = self.was.and_then(|was| was.at(voxel)).map(|was| was.felt);
-        let was = was.unwrap_or(flow_blast::Felt::NOTHING);
+        let (now, was) = self.now.felt_since(self.was, voxel)?;
         let since = |is: [f64; 3], was: [f64; 3]| {
             [0, 1, 2].map(|axis| (is[axis] - was[axis]) * self.throws)
         };
