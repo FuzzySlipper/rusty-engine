@@ -8,13 +8,16 @@ use std::sync::{Arc, LazyLock};
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-/// How many awake bodies make a crowd. Handing a step over takes some 40
-/// microseconds, and milliseconds on a machine whose processors are all busy,
-/// so a smaller world stays on the caller's thread.
-const CROWD: usize = 32;
-/// As many voxels count as one more body: finding the contacts of a ragged
-/// piece of thousands takes milliseconds.
-const VOXELS_A_BODY: usize = 256;
+/// How many awake bodies make a crowd. A smaller world stays on the caller's
+/// thread. A step hands its work over many times, which takes longer than up
+/// to some 200 to 400 boxes, hulls or limbs do on one thread, and tens of
+/// milliseconds on a machine whose processors are all busy.
+const CROWD: usize = 256;
+/// Finding the contacts of a body made of voxels takes as long as for so many
+/// others, and for one more with each `VOXELS_A_BODY`: a ragged piece of
+/// thousands takes milliseconds.
+const VOXEL_BODY: usize = 4;
+const VOXELS_A_BODY: usize = 64;
 /// Half of what the machine has are for crowds, and at most this many.
 const MOST: usize = 8;
 
@@ -30,20 +33,41 @@ fn threads(count: usize) -> Arc<ThreadPool> {
     let pool = ThreadPoolBuilder::new()
         .num_threads(count)
         .thread_name(|index| format!("dynamics-{index}"))
+        .start_handler(|_| run_above_normal())
         .build()
         .expect("threads to step on");
     Arc::new(pool)
 }
 
-/// The threads for a world where bodies of so many voxels each are `awake`, if
-/// not the caller's.
+/// Windows runs the update above normal (`product-host`), and an update that
+/// waits for threads below it waits for all that keeps the processors busy.
+/// Linux does not let a product raise a thread.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn run_above_normal() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    // SAFETY: the current thread's pseudo-handle is always valid and is not
+    // closed. A refusal leaves the thread at normal priority.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+}
+
+#[cfg(not(windows))]
+fn run_above_normal() {}
+
+/// The threads for a world where bodies of so many voxels each, or of none, are
+/// `awake`, if not the caller's.
 pub(crate) fn step_on(
     mut awake: impl Iterator<Item = usize>,
     soft_bodies: bool,
 ) -> Option<Arc<ThreadPool>> {
     let mut bodies = 0;
     let crowded = awake.any(|voxels| {
-        bodies += 1 + voxels / VOXELS_A_BODY;
+        bodies += match voxels {
+            0 => 1,
+            _ => VOXEL_BODY + voxels / VOXELS_A_BODY,
+        };
         bodies >= CROWD
     });
     if crowded {

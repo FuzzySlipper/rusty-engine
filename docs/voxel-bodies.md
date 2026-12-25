@@ -163,9 +163,11 @@ inside the piece it lands on. A slow piece pays nothing for it, and pieces blown
 apart next to nothing. Many sent into each other at once do: 400 of 4 by 4 by 4
 cells at 15 m/s, every way, take 8 ms in the first tick and 5 ms without it.
 
-A world with 32 or more awake bodies is stepped on up to eight threads, half of
-what the machine has. In a browser there is one, and a crowd takes several times
-as long.
+A crowded world is stepped on up to eight threads, half of what the machine has. A
+crowd is 256 awake bodies, where a voxel body counts as four and one more for each 64
+cells: 37 pieces of 6 by 6 by 6, or four of 16 by 16 by 16. Fewer are done sooner on
+the update's own thread, and there other busy programs hold them up less. In a browser
+there is only that one, and a crowd takes several times as long.
 
 Disposing the `DynamicsBody` takes the body out of the world and leaves it where
 it last stood; destroying the world does so to every body in it. Disposing the

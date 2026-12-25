@@ -3,8 +3,10 @@ name    = "svc-collision"
 version.workspace = true
 edition.workspace = true
 
-[lints]
-workspace = true
+# Denied rather than forbidden: a crowd's threads set their priority through the
+# Windows API in one allowed function (src/threads.rs).
+[lints.rust]
+unsafe_code = "deny"
 
 [dependencies]
 core-space  = { path = "../core-space" }
@@ -21,6 +23,9 @@ rapier3d-f64 = { version = "0.36", default-features = false, features = ["dim3",
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rapier3d-f64 = { version = "0.36", default-features = false, features = ["parallel"] }
 rayon        = "1.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 serde_json.workspace = true
