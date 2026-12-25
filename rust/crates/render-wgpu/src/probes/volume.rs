@@ -327,12 +327,16 @@ impl Volume {
     }
 
     /// What stood within `min..=max` since the reading `since` is drawn finer:
-    /// the bricks around that were baked from it rebake.
-    pub fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64) -> bool {
+    /// the bricks around that were baked from it rebake, and if it was so
+    /// `rough` that it may have sheltered what is open, or let in light where
+    /// there is a roof, the columns are looked at again.
+    pub fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64, rough: bool) -> bool {
         let around = Vec3::splat(BRICK);
         let mut bricks = self.touching(min - around, max + around);
         bricks.retain(|brick| self.bricks.get(brick).is_some_and(|kept| kept.read > since));
-        self.changed.extend(bricks.iter().map(|brick| brick.xz()));
+        if rough {
+            self.changed.extend(bricks.iter().map(|brick| brick.xz()));
+        }
         let any = !bricks.is_empty();
         self.mark(bricks, Change::Here);
         any
@@ -703,12 +707,21 @@ pub(super) mod tests {
             assert!(hall.iter().all(|brick| volume.is_shown(*brick)));
             assert!((done.iter()).all(|work| hall.iter().all(|brick| !work.bake.contains(brick))));
         }
-        // Its roof goes, and with it the bricks.
-        volume.mark_bounds(
-            Vec3::new(193.0, 9.0, 1.0),
-            Vec3::new(206.0, 10.0, 14.0),
-            0.0,
-        );
+        // Drawn a little finer it keeps them, whatever light it lets in now;
+        // when it was a rough block before, it is looked at again.
+        let roof = [Vec3::new(193.0, 9.0, 1.0), Vec3::new(206.0, 10.0, 14.0)];
+        for (rough, left) in [(false, 2), (true, 0)] {
+            assert!(volume.mark_refined(roof[0], roof[1], 0, rough));
+            volume.release(true);
+            finish(&mut volume, |_| Vec::new());
+            assert_eq!(volume.sheltered(), left);
+        }
+        volume.mark_bounds(roof[0], roof[1], 0.0);
+        volume.release(true);
+        finish(&mut volume, sheltered);
+        assert_eq!(volume.sheltered(), 2);
+        // The roof goes, and with it the bricks.
+        volume.mark_bounds(roof[0], roof[1], 0.0);
         volume.release(true);
         finish(&mut volume, |_| Vec::new());
         assert_eq!(volume.len(), 32);

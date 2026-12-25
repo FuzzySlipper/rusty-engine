@@ -125,6 +125,10 @@ const OPENING_SHARE: Duration = Duration::from_millis(4);
 /// How wide cubes may be, in the probes' spacing, for light baked from them to
 /// be as good as from finer ones. From wider ones it leaks into rooms.
 const FINE: f32 = 0.2;
+/// From how wide on, in the same, they may shelter what is open, or leave a
+/// roof out. A wood's crowns shelter the ground by a hair more or less at each
+/// level, and it is not to change its light each time.
+const ROUGH: f32 = 1.0;
 /// How far around it a change rebakes what is there, in metres.
 pub(crate) const BRICK: f32 = 16.0;
 /// The faintest irradiance from a part's own glow that a change to the part
@@ -979,10 +983,10 @@ impl ProbeVolume {
             .is_some_and(|volume| volume.mark_bounds(min, max, beyond))
     }
 
-    fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64) -> bool {
+    fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64, rough: bool) -> bool {
         self.volume
             .as_mut()
-            .is_some_and(|volume| volume.mark_refined(min, max, since))
+            .is_some_and(|volume| volume.mark_refined(min, max, since, rough))
     }
 
     /// The bake read `part` and does no longer, or will from its next time on.
@@ -1633,7 +1637,8 @@ impl Renderer {
         let spacing = (self.tables.environment.indirect_light).map_or(0.0, |light| light.spacing);
         for (at, since, wide) in refined {
             if wide > FINE * spacing {
-                marked |= self.probes.mark_refined(at.min, at.max, since);
+                marked |=
+                    (self.probes).mark_refined(at.min, at.max, since, wide >= ROUGH * spacing);
             }
         }
         for (at, glow) in carved.into_iter().chain(around.into_values()) {
