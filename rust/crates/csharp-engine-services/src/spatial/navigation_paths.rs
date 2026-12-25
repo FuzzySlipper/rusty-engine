@@ -354,18 +354,10 @@ pub(super) fn next_jump_departure(
     navigation: &NavigationState,
     path: &[VoxelCoord],
 ) -> Result<f32, CsharpEngineServicesError> {
-    let (Some(cache), [from, to, ..]) = (session.grid_cache(grid_id), path) else {
+    let (Some(cache), &[from, to, ..]) = (session.grid_cache(grid_id), path) else {
         return Ok(0.0);
     };
-    let support = |cell: &VoxelCoord| {
-        let vertical = navigation.vertical_mapping.as_ref()?;
-        let height = vertical.height(*cell)?;
-        let [x, z] = vertical.center(*cell)?;
-        Some(core_space::WorldPos::new(x, height, z))
-    };
-    let (Some(from), Some(to)) = (support(from), support(to)) else {
-        return Ok(0.0);
-    };
+    let [from, to] = [from, to].map(|cell| navigation.standing_place(cell));
     let policy = &cache.key().policy;
     let plan = collision_navigation::jump_plan((&*session.scene).into(), policy, from, to)
         .map_err(collision_navigation::projection_error)?;

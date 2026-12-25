@@ -804,29 +804,32 @@ impl NavigationState {
     }
 
     pub(super) fn cell_center(&self, cell: VoxelCoord) -> Vec3 {
+        let at = self.standing_place(cell);
+        Vec3::new(at.x as f32, at.y as f32, at.z as f32)
+    }
+
+    /// Where a cell is stood in, in the session's local frame.
+    pub(super) fn standing_place(&self, cell: VoxelCoord) -> core_space::WorldPos {
         let center = self.projection.grid().voxel_center_world(cell);
-        let [ox, oy, oz] = self.grid_origin;
+        let vertical = self.vertical_mapping.as_ref();
         // A solid area makes who passes it stand aside.
-        let solids = self.traversal.solids();
-        if let Some(stand) = solids.and_then(|solids| solids.stand(cell)) {
-            let [x, z] = stand.offset;
-            return Vec3::new(
-                (center.x + x + ox) as f32,
-                (stand.height + oy) as f32,
-                (center.z + z + oz) as f32,
-            );
-        }
-        let y = self
-            .vertical_mapping
-            .as_ref()
-            .and_then(|vertical| vertical.height(cell))
-            .unwrap_or(center.y);
-        let [x, z] = self
-            .vertical_mapping
-            .as_ref()
-            .and_then(|vertical| vertical.center(cell))
-            .unwrap_or([center.x, center.z]);
-        Vec3::new((x + ox) as f32, (y + oy) as f32, (z + oz) as f32)
+        let aside = (self.traversal.solids()).and_then(|solids| solids.stand(cell));
+        let ([x, z], y) = match aside {
+            Some(stand) => {
+                let [x, z] = stand.offset;
+                ([center.x + x, center.z + z], stand.height)
+            }
+            None => (
+                vertical
+                    .and_then(|vertical| vertical.center(cell))
+                    .unwrap_or([center.x, center.z]),
+                vertical
+                    .and_then(|vertical| vertical.height(cell))
+                    .unwrap_or(center.y),
+            ),
+        };
+        let [ox, oy, oz] = self.grid_origin;
+        core_space::WorldPos::new(x + ox, y + oy, z + oz)
     }
 }
 

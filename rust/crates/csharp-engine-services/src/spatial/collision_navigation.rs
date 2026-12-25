@@ -3301,6 +3301,25 @@ mod tests {
         let (_, down) = path_kinds(&mut bridge, session, [7, 2, 2], [0, 1, 2]);
         assert!(down.contains(&NativeNavigationEdgeKind::Drop), "{down:?}");
         assert!(!down.contains(&NativeNavigationEdgeKind::Jump), "{down:?}");
+        // The jump is the same one after the origin moved along.
+        let [x, y, z] = low.map(|at| at as f32);
+        let mut jump = NativeNavigationStepRequest {
+            session,
+            from: native_vec3(Vec3::new(x + 0.5, y, z + 0.5)),
+            target: native_vec3(Vec3::new(7.5, 2.2, z + 0.5)),
+            max_step_units: 1.0,
+            max_visited: 256,
+            grid_id: 0,
+        };
+        let before = bridge.evaluate_navigation(jump).unwrap();
+        assert_eq!(before.next_edge_kind, NativeNavigationEdgeKind::Jump);
+        assert!(before.next_jump_departure > 0.0);
+        let by = super::super::tests::commit_world_origin(&mut bridge, session, [3, 0, 0]);
+        jump.from.x += by[0];
+        jump.target.x += by[0];
+        let after = bridge.evaluate_navigation(jump).unwrap();
+        assert_eq!(after.next_edge_kind, NativeNavigationEdgeKind::Jump);
+        assert_eq!(after.next_jump_departure, before.next_jump_departure);
 
         // A ceiling 2.5 m over the low floor leaves no room to jump.
         let (mut bridge, session) = publish_over(

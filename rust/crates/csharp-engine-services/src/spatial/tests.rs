@@ -14,6 +14,7 @@ mod triggers;
 mod vegetation_collider;
 
 use super::*;
+pub(super) use navigation_grids::commit_world_origin;
 
 fn utf8(value: &str) -> NativeUtf8Slice {
     NativeUtf8Slice {

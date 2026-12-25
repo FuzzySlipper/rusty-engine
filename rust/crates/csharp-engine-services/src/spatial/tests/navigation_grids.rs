@@ -702,7 +702,7 @@ fn volumetric_weighted_navigation_bridge_retains_overlay_and_source_identity() {
 
 /// Commits `session`'s world origin to `target` and returns how far local
 /// coordinates moved: origin before minus origin after.
-pub(super) fn commit_world_origin(
+pub(in crate::spatial) fn commit_world_origin(
     bridge: &mut RuntimeSpatialBridge,
     session: NativeSpatialSessionHandle,
     target: [i64; 3],
