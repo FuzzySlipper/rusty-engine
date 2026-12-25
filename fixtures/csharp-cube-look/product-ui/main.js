@@ -1,7 +1,8 @@
 const CONTRACT = 'cube-look.hud.v1';
 const PANEL = 'white-space:pre;line-height:17px;padding:8px 10px;border-radius:6px;background:rgba(12,12,16,.55)';
 const KEYS = [
-  ['1 2 3', 'hall, cave, cottage'], ['T', 'hall: plain, light, rich'], ['V', 'next view, then walk'],
+  ['1 2 3', 'hall, cave, cottage'], ['T', 'hall: plain, light, rich'], ['C', 'hall: cut in half cubes, or not'],
+  ['V', 'next view, then walk'],
   ['WASD', 'walk'], ['Shift', 'run'], ['Space', 'jump'], ['F', 'fly'], ['G', 'be walked round, shooting'],
   ['Left', 'shoot'], ['Right', 'blast'], ['R', 'build it again'],
 ];
@@ -19,7 +20,7 @@ export function mountProductUi(root, context) {
   readout.style.cssText = 'position:absolute;right:12px;top:12px;text-align:right;' + PANEL;
   layer.append(reticle, keys, readout);
   // The Engine's video options, as a game's menu has them: "Distant cubes"
-  // under Quality.
+  // and "Surface relief" under Quality.
   const toggle = document.createElement('button');
   toggle.textContent = 'Video options';
   toggle.className = 'cube-look-video-options-toggle';

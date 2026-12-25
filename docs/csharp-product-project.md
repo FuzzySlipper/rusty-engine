@@ -1424,6 +1424,9 @@ every one is meshes. `RustyEngineProductSmallestCube`, 2 by default, is how
 many pixels wide the cubes of a
 [scene of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) stay on the screen
 before wider ones stand in for them; 0 draws every cube.
+`RustyEngineProductSurfaceRelief`, `enabled` (the default) or `disabled`, lets cubes
+near the viewer show the
+[relief](smooth-voxel-surfaces.md#relief-of-half-cubes) their materials have.
 
 `RustyEngineProductRayTracedShadows`, `disabled` (the default) or `enabled`,
 traces the brightest casting sun's

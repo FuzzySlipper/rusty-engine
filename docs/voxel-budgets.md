@@ -113,6 +113,25 @@ frame:
 | Relief, 6.25 cm | 143,000 | 31 MB | 2.5 ms, 0.9 ms | 3.9 ms, 2.3 ms |
 | Relief, 3.1 cm | 1,145,000 | 247 MB | 3.7 ms, 2.7 ms | 6.6 ms, 7.9 ms |
 
+Half cubes that a material's picture cuts out of 6.25 cm cubes
+([cube relief](smooth-voxel-surfaces.md#relief-of-half-cubes)) cost less than cubes of
+3.1 cm, for they are near the viewer only. The demo's hall at 1920×1080, without its
+shadows, and all of those drawn again in one frame:
+
+| Hall | RTX A4500: temporal, 4× MSAA, shadows | Radeon 8060S: temporal, 4× MSAA, shadows |
+| --- | ---: | ---: |
+| Middle, whole cubes | 3.5 ms, 3.7 ms, 1.2 ms | 3.8 ms, 4.4 ms, 1.2 ms |
+| Middle, with cube relief | 4.3 ms, 4.9 ms, 2.2 ms | 4.5 ms, 6.2 ms, 2.6 ms |
+| At a pillar, whole cubes | 2.6 ms, 2.6 ms, 1.2 ms | 2.8 ms, 3.1 ms, 1.2 ms |
+| At a pillar, with cube relief | 3.3 ms, 3.6 ms, 2.3 ms | 3.5 ms, 4.4 ms, 2.6 ms |
+
+Walking round the hall it adds 0.3 ms to 3.0 ms of the Radeon, and nothing to the CPU.
+With such pictures on everything it adds 0.7 to 1.1 ms in the cottage, of 26 million
+cubes, and 0.1 to 0.3 ms in the cave, of 45 million: the size of a level does not
+count. Its meshes take 2 to 3 MB in the hall and 6 to 21 MB in the other two. The
+update of a shot takes 7 ms instead of 3 to 4, longest 10, since it waits for the
+relief of the new hole; the frames after it take no longer.
+
 Tracing the level instead, as `Volume` does a [voxel body](voxel-bodies.md#on-the-screen),
 costs the GPU about twice as much at each of these sizes and at 1.6 cm, and in halls
 with relief 1.4 to 3 times as much.

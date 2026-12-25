@@ -16,6 +16,7 @@ rusty demo cubes
 | --- | --- |
 | 1, 2, 3 | the hall, the cave, the cottage |
 | T | the hall with its detail plain (flat walls), light or rich |
+| C | the hall's plates, girders and floors cut in half cubes near the viewer, or in whole ones |
 | V | the scene's next view, then the walker's eyes again |
 | WASD, Shift, Space, mouse | walk, run, jump, look |
 | left button, right button | a round, a blast |
@@ -25,13 +26,15 @@ rusty demo cubes
 
 "Video options" (Escape lets go of the mouse) opens the Engine's
 [video options](../../docs/renderer-settings.md#video-options): "Distant cubes" says how small
-a cube may get on the screen before a wider one stands in for it.
+a cube may get on the screen before a wider one stands in for it, and "Surface relief" is
+what C switches.
 
 Live debug commands:
 
 - `cubes.scene <hall|cave|cottage>`, `cubes.relief <plain|light|rich>`, `cubes.view <name>`,
   `cubes.round`, `cubes.fly <true|false>`, `cubes.fire <round|blast>`: as the keys.
   `cubes.view` with any other word lists the scene's views.
+- `cubes.cuts <true|false>`: as C.
 - `cubes.place <x> <y> <z> <yaw> <pitch>`: put the walker's eye somewhere.
 - `cubes.hidden <true|false>`: draw what other cubes hide too, to see what leaving it out saves.
 - `cubes.planted <true|false>`: the cottage with its woods planted from 24 kinds of tree, as
@@ -48,6 +51,8 @@ Live debug commands:
 - `Masonry.cs`, `Hall.cs`, `House.cs`, `Cave.cs`, `Growth.cs` and `Land.cs` build with them.
   `Palette.cs` names what cubes are made of and `content/shaders/cubes.wgsl` shades it: a
   picture runs on over many cubes, and each cube keeps a tint of its own.
+- `Cuts.cs` is the [relief](../../docs/smooth-voxel-surfaces.md#relief-of-half-cubes) of the hall's
+  materials, drawn as text: rivets, seams and grooves of 3 cm on cubes of 6.25 cm.
 - `CubeWorld.cs` shows a field as chunks, takes cubes away, and has the SDK's
   [`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) let fall what hung on them.
 - What is far is made of larger cubes: the woods' ground lies in four rings of 1/8, 1/4, 1/2

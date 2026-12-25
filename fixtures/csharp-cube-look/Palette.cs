@@ -219,7 +219,9 @@ internal sealed class Paints : IDisposable
             };
             if (look.GlowsAsPictured) request = request with { EmissionMap = picture };
             requests[stuff] = request;
-            bindings.Add(new((uint)stuff, Keep(engine.Graphics.CreateMaterial(request))));
+            Material material = Keep(engine.Graphics.CreateMaterial(request));
+            if (Cuts.All.TryGetValue(stuff, out Cut? cut)) engine.Graphics.SetCubeRelief(new(material, cut.Picture, cut.Border, cut.Wear));
+            bindings.Add(new((uint)stuff, material));
         }
         Bindings = [.. bindings];
     }

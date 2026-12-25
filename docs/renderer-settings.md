@@ -281,7 +281,7 @@ A player chooses renderer settings under Video in the Engine's
 [panel](csharp-product-project.md#video-options) that has them alone. Both
 draw a catalogue of the settings this pair has, without those about something
 the game has never drawn: `backdropShadows`, `heightfieldShadows`,
-`splatCardLevelBias`, `voxelVolumes`, `smallestCube`, `garmentSolving`, `volumetricFog` and
+`splatCardLevelBias`, `voxelVolumes`, `smallestCube`, `surfaceRelief`, `garmentSolving`, `volumetricFog` and
 `volumetricClouds` are there once it has. What was drawn is kept with the
 choices, so they are there from the next start on. The player's choices apply
 over the game's own: over the manifest at startup and over every
@@ -313,6 +313,7 @@ clamped to their ranges.
 | `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
 | `voxelVolumes` | Quality | on or off |
 | `smallestCube` | Quality | `0` (every cube), `1`, `2`, `3`, `4` pixels, of [scenes of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) |
+| `surfaceRelief` | Quality | on or off, of [cubes near the viewer](smooth-voxel-surfaces.md#relief-of-half-cubes) |
 | `garmentSolving` | Quality | on or off |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |
 | `ambientOcclusionStrength` | Lighting | 0 to 2 |

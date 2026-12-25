@@ -251,6 +251,11 @@ mesh do, that line stays stepped: a volume's face has one depth in a pixel. At 1
 on a Radeon 8060S, 4× MSAA adds 0.8 ms to the 1.7 ms the fixture's corridor takes,
 and 0.3 ms to the 0.7 ms of its meshes; the temporal modes smooth both for 0.6 ms.
 
+Cubes whose material has [relief](smooth-voxel-surfaces.md#relief-of-half-cubes) show it
+near the viewer, either way. A piece that breaks off has it in its first frame. When
+many break at once, or a large one does, some have it a few frames later. A body of
+more than 512 cells along an edge or two million in all shows none while it is a volume.
+
 `SeeThroughSlots` names the materials that do not hide the cell behind them, such
 as glass or a grate: those a scene has from `Voxel.ConfigureMaterialOcclusion`.
 Two cells of one such slot still hide their shared face. A material that blends or

@@ -487,6 +487,63 @@ no scene of cubes leaves out. A change shows while playing.
   widest level, so one made before its first view does not send all its chunks
   first.
 
+### Relief of half cubes
+
+Walls that break in cubes of 6.25 cm can have rivets, seams and grooves of 3 cm.
+A game draws a small picture for a material, and near the viewer the Engine cuts
+it, one half cube deep, into the sides that show:
+
+```csharp
+engine.Graphics.SetCubeRelief(new(plate, Picture: """
+    ############
+    #..........#
+    #.#......#.#
+    #..........#
+    #..........#
+    #.#......#.#
+    #..........#
+    ############
+    """, Border: 4, Wear: 0.2f));
+```
+
+- **The picture** is rows of text, the top one first. A character is a half cube:
+  a dot is cut, anything else stays. Rivets are what stays in a field that is cut.
+- **It is laid like the frame of a window** on each flat patch of the material:
+  `Border` half cubes at each side (8 at most) keep to the patch's edges, and what
+  is between them is repeated. So a plate of any size has its rim and its rivets in
+  the corners, and a hole that is shot has the rim around it too. With a border of
+  0 the picture repeats through the world, for tread plates and planks.
+- A cube stays whole where the patch's edge turns beside it, so a line of cubes laid
+  diagonally is not cut to pieces.
+- **`Wear`** is the share of outer edges that is chipped, 0 to 1.
+- Materials with equal requests share their patches, such as a plate and its worn
+  cubes. A material without a picture stays as it is and costs nothing.
+
+**Only the drawing is cut.** What stands, collides, breaks, is picked, saved and sent
+to other players is the whole cubes. A thing one cube thick that shows on both sides
+is not cut, so nothing gets holes.
+
+Scenes of cubes have it, and [voxel bodies](voxel-bodies.md#on-the-screen): a piece
+shot out of a wall keeps its relief as it falls and lies. A presentation takes the
+pictures of its materials when it next takes the materials, so state them before it
+is made. The meshes of `CreateCubeMesh` and smooth or layered scenes have none; a
+planted tree that is hit is a body and has it.
+
+Relief is drawn as far away as a half cube is as wide on the screen as `SmallestCube`,
+and at least two pixels: 14.5 m for cubes of 6.25 cm at 1080p and 60 degrees. So it
+goes before cubes grow wider, and what it costs follows what is near, not the size of
+a level. Threads make it. A hole that is shot has it in the same frame, unless that
+would hold the update for more than 2 ms; then it comes some frames later, and the
+cubes are whole until then.
+
+Shadows and rays meet it where it is drawn. Baked indirect light does not follow it:
+the light around a wall stays when its relief comes or goes.
+
+Players switch it off with "Surface relief" among the
+[video options](renderer-settings.md#video-options), which a game that has shown none
+leaves out. A game does with `RendererSettingsRequest.SurfaceRelief` or
+`RustyEngineProductSurfaceRelief`.
+
 ## Scatter
 
 Grass, bushes, stones and flowers grow on a presentation's ground through

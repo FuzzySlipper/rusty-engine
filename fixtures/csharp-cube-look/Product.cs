@@ -107,6 +107,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return report;
     }
 
+    [DebugCommand("cubes.cuts", Description = "Cuts half cubes from the hall's plates, girders and floors near the viewer (true, as at the start), or leaves the cubes whole (false).")]
+    public string Cut(bool cut)
+    {
+        engine.RendererSettings.Set(engine.RendererSettings.Read().Requested with { SurfaceRelief = cut });
+        return cut ? "cut in half cubes" : "whole cubes";
+    }
+
     [DebugCommand("cubes.planted", Description = "Builds the cottage anew with the trees round it planted from a few kinds (true), or as cubes of the ground's own (false).")]
     public string Plant(bool trees)
     {
@@ -210,6 +217,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Relief after = (Relief)(((int)relief + 1) % 3);
             wanted = ($"the hall, {after} relief".ToLowerInvariant(), () => SetRelief($"{after}"), UpdatesToSay);
         }
+        if (keys.Pressed(KeyboardControl.KeyC)) Cut(!engine.RendererSettings.Read().Requested.SurfaceRelief);
         if (keys.Pressed(KeyboardControl.KeyF)) walker.Flies = !walker.Flies;
         if (keys.Pressed(KeyboardControl.KeyG))
         {
