@@ -78,6 +78,10 @@ native interop rather than in the Engine's unsafe-free crates.
   A drawn buffer is handed to the GPU with a fence (`flush`) and becomes the
   front one when the fence has signalled (`finished`), so the window's thread
   never sits in `glFinish` behind the scene's queued frames (#12329).
+- `src/gl_target/windows.rs`: ANGLE's GLES drawing into shared D3D11 textures.
+  Each target has a D3D11 device of its own (`EGL_PLATFORM_DEVICE_EXT` over
+  `eglCreateDeviceANGLE`): by adapter ANGLE gives every caller one display, and
+  ending a page ended the one opened in its place too (#12697).
 - `Cargo.toml`: the `gl-target` feature and its optional `gleam`, `glow` and
   `khronos-egl` (dynamic) dependencies.
 

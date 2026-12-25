@@ -1130,7 +1130,9 @@ mod tests {
     }
 
     /// Servo draws a page with GL into a shared buffer; the device imports
-    /// it and the composite shows it the right way up, byte for byte.
+    /// it and the composite shows it the right way up, byte for byte. So does
+    /// the page that takes its place, opened while the first is still there,
+    /// as after a lost device.
     #[cfg(feature = "servo-overlay")]
     #[test]
     #[ignore = "needs a GPU: software Vulkan cannot import the page's buffer"]
@@ -1162,8 +1164,9 @@ mod tests {
                 [0, 0, 0, 0]
             }
         };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut deadline = Instant::now() + Duration::from_secs(60);
         let mut composited = Vec::new();
+        let mut replaced = false;
         while Instant::now() < deadline {
             runtime.pump();
             while overlay.poll_event().is_some() {}
@@ -1181,13 +1184,20 @@ mod tests {
             });
             if matches {
                 assert_eq!(overlay.stats().import_errors, 0);
-                return;
+                if replaced {
+                    return;
+                }
+                overlay = WebOverlay::new(&runtime, &gpu, PAGE, WIDTH, HEIGHT, 1.0, None)
+                    .expect("another page opens");
+                replaced = true;
+                deadline = Instant::now() + Duration::from_secs(60);
+                continue;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         let first = composited.get(..4);
         panic!(
-            "the page never composited as drawn (first pixel {first:?}, {} repaints)",
+            "the page (another: {replaced}) never composited as drawn (first pixel {first:?}, {} repaints)",
             overlay.stats().imports
         );
     }

@@ -3,9 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Windows: ANGLE's GLES over D3D11 on the adapter of the host's Vulkan or
-//! D3D12 device (by LUID; WARP where the host draws on it), drawing into D3D11 textures with NT shared handles
-//! bound as GL textures (`EGL_ANGLE_image_d3d11_texture`). ANGLE's
+//! Windows: ANGLE's GLES over a D3D11 device of the target's own, on the
+//! adapter of the host's Vulkan or D3D12 device (by LUID; WARP where the host
+//! draws on it), drawing into D3D11 textures with NT shared handles bound as
+//! GL textures (`EGL_ANGLE_image_d3d11_texture`). ANGLE's
 //! `libEGL.dll` and `libGLESv2.dll` load from beside the executable.
 
 use std::cell::{Cell, RefCell};
@@ -17,30 +18,25 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use gleam::gl::{self, Gl};
 use khronos_egl as egl;
-use windows::Win32::Foundation::{GENERIC_ALL, LUID};
+use windows::Win32::Foundation::GENERIC_ALL;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_SHARED,
     D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
     ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIResource1};
+use windows::Win32::Graphics::Dxgi::IDXGIResource1;
 use windows::core::{Interface, PCWSTR};
 
 use super::{GL_TARGET_BUFFERS, GlTargetError};
 use crate::native_frame::{Dx12SharedTexture, HostWgpuContext, NativeFrame};
 
-const EGL_PLATFORM_ANGLE_ANGLE: egl::Enum = 0x3202;
-const EGL_PLATFORM_ANGLE_TYPE_ANGLE: egl::Attrib = 0x3203;
-const EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE: egl::Attrib = 0x3208;
-const EGL_PLATFORM_ANGLE_D3D_LUID_HIGH_ANGLE: egl::Attrib = 0x34A0;
-const EGL_PLATFORM_ANGLE_D3D_LUID_LOW_ANGLE: egl::Attrib = 0x34A1;
-const EGL_DEVICE_EXT: i32 = 0x322C;
+const EGL_PLATFORM_DEVICE_EXT: egl::Enum = 0x313F;
 const EGL_D3D11_DEVICE_ANGLE: i32 = 0x33A1;
 const EGL_D3D11_TEXTURE_ANGLE: egl::Enum = 0x3484;
 
-type QueryDisplayAttrib = unsafe extern "C" fn(egl::EGLDisplay, i32, *mut isize) -> egl::Boolean;
-type QueryDeviceAttrib = unsafe extern "C" fn(*mut c_void, i32, *mut isize) -> egl::Boolean;
+type CreateDevice = unsafe extern "C" fn(i32, *mut c_void, *const egl::Attrib) -> *mut c_void;
+type ReleaseDevice = unsafe extern "C" fn(*mut c_void) -> egl::Boolean;
 type ImageTargetTexture = unsafe extern "C" fn(u32, *mut c_void);
 
 /// One shared colour buffer and the GL objects drawing into it.
@@ -70,8 +66,76 @@ pub(super) struct Target {
     image_target_texture: ImageTargetTexture,
     device: ID3D11Device,
     egl: egl::DynamicInstance<egl::EGL1_5>,
-    display: egl::Display,
+    display: Display,
     context: egl::Context,
+}
+
+/// An EGL display on a D3D11 device of its own. By adapter ANGLE gives every
+/// caller the same display, and ending one page would end the next one's too,
+/// opened after the host lost its device.
+struct Display {
+    display: egl::Display,
+    device: *mut c_void,
+    release: ReleaseDevice,
+}
+
+impl Display {
+    fn open(
+        egl: &egl::DynamicInstance<egl::EGL1_5>,
+        d3d: &ID3D11Device,
+    ) -> Result<Self, GlTargetError> {
+        let address = |name: &str| {
+            egl.get_proc_address(name)
+                .ok_or_else(|| GlTargetError::new(format!("ANGLE has no {name}")))
+        };
+        // SAFETY: the extension functions have these signatures
+        // (EGL_ANGLE_device_creation).
+        let (create, release) = unsafe {
+            (
+                std::mem::transmute::<extern "system" fn(), CreateDevice>(address(
+                    "eglCreateDeviceANGLE",
+                )?),
+                std::mem::transmute::<extern "system" fn(), ReleaseDevice>(address(
+                    "eglReleaseDeviceANGLE",
+                )?),
+            )
+        };
+        // SAFETY: a live D3D11 device, which ANGLE keeps a reference to.
+        let device = unsafe { create(EGL_D3D11_DEVICE_ANGLE, d3d.as_raw(), std::ptr::null()) };
+        if device.is_null() {
+            return Err(GlTargetError::new("eglCreateDeviceANGLE failed"));
+        }
+        // SAFETY: `device` is the live EGL device made above, the native
+        // display type of EGL_PLATFORM_DEVICE_EXT.
+        let display = unsafe {
+            egl.get_platform_display(EGL_PLATFORM_DEVICE_EXT, device, &[egl::ATTRIB_NONE])
+        }
+        .map_err(|e| e.to_string())
+        .and_then(|display| {
+            egl.initialize(display).map_err(|e| e.to_string())?;
+            Ok(display)
+        });
+        match display {
+            Ok(display) => Ok(Self {
+                display,
+                device,
+                release,
+            }),
+            Err(error) => {
+                // SAFETY: no initialized display is on the device.
+                unsafe { release(device) };
+                Err(GlTargetError::new(format!(
+                    "ANGLE's D3D11 display: {error}"
+                )))
+            }
+        }
+    }
+
+    fn close(&self, egl: &egl::DynamicInstance<egl::EGL1_5>) {
+        let _ = egl.terminate(self.display);
+        // SAFETY: the display on it has ended.
+        unsafe { (self.release)(self.device) };
+    }
 }
 
 impl Target {
@@ -87,30 +151,14 @@ impl Target {
             egl::DynamicInstance::<egl::EGL1_5>::load_required_from_filename("libEGL.dll")
         }
         .map_err(|e| GlTargetError::new(format!("ANGLE's libEGL.dll: {e}")))?;
-        // SAFETY: the default display with ANGLE's documented attributes.
-        let display = unsafe {
-            egl.get_platform_display(
-                EGL_PLATFORM_ANGLE_ANGLE,
-                egl::DEFAULT_DISPLAY,
-                &[
-                    EGL_PLATFORM_ANGLE_TYPE_ANGLE,
-                    EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
-                    EGL_PLATFORM_ANGLE_D3D_LUID_HIGH_ANGLE,
-                    luid.HighPart as egl::Attrib,
-                    EGL_PLATFORM_ANGLE_D3D_LUID_LOW_ANGLE,
-                    luid.LowPart as egl::Attrib,
-                    egl::ATTRIB_NONE,
-                ],
-            )
-        }
-        .map_err(|e| GlTargetError::new(format!("ANGLE's D3D11 display: {e}")))?;
-        egl.initialize(display)
-            .map_err(|e| GlTargetError::new(format!("eglInitialize (ANGLE): {e}")))?;
-        let opened = open_context(&egl, display, luid);
-        let (context, gleam, glow, image_target_texture, device) = match opened {
+        let (device, _) = crate::native_frame::d3d11::device_on(luid)
+            .map_err(|e| GlTargetError::new(e.to_string()))?;
+        let display = Display::open(&egl, &device)?;
+        let opened = open_context(&egl, display.display);
+        let (context, gleam, glow, image_target_texture) = match opened {
             Ok(opened) => opened,
             Err(error) => {
-                let _ = egl.terminate(display);
+                display.close(&egl);
                 return Err(error);
             }
         };
@@ -137,7 +185,7 @@ impl Target {
 
     pub(super) fn make_current(&self) -> Result<(), GlTargetError> {
         self.egl
-            .make_current(self.display, None, None, Some(self.context))
+            .make_current(self.display.display, None, None, Some(self.context))
             .map_err(|e| GlTargetError::new(format!("eglMakeCurrent: {e}")))
     }
 
@@ -280,7 +328,7 @@ impl Target {
         // device, which EGL_ANGLE_image_d3d11_texture takes.
         let image = unsafe {
             self.egl.create_image(
-                self.display,
+                self.display.display,
                 egl::Context::from_ptr(egl::NO_CONTEXT),
                 EGL_D3D11_TEXTURE_ANGLE,
                 egl::ClientBuffer::from_ptr(texture.as_raw()),
@@ -343,7 +391,7 @@ impl Target {
         gl.delete_framebuffers(&[buffer.framebuffer]);
         gl.delete_renderbuffers(&[buffer.depth]);
         gl.delete_textures(&[buffer.gl_texture]);
-        let _ = self.egl.destroy_image(self.display, buffer.image);
+        let _ = self.egl.destroy_image(self.display.display, buffer.image);
         drop(buffer.texture);
     }
 }
@@ -354,26 +402,23 @@ impl Drop for Target {
         for buffer in buffers {
             self.release(buffer);
         }
-        let _ = self.egl.make_current(self.display, None, None, None);
-        let _ = self.egl.destroy_context(self.display, self.context);
-        let _ = self.egl.terminate(self.display);
+        let _ = self.egl.make_current(self.display.display, None, None, None);
+        let _ = self.egl.destroy_context(self.display.display, self.context);
+        self.display.close(&self.egl);
     }
 }
 
-/// A GLES 3 context on `display`, current, and ANGLE's D3D11 device, which
-/// must be the adapter `luid` names.
+/// A GLES 3 context on `display`, current.
 #[allow(clippy::type_complexity)]
 fn open_context(
     egl: &egl::DynamicInstance<egl::EGL1_5>,
     display: egl::Display,
-    luid: LUID,
 ) -> Result<
     (
         egl::Context,
         Rc<dyn Gl>,
         Arc<glow::Context>,
         ImageTargetTexture,
-        ID3D11Device,
     ),
     GlTargetError,
 > {
@@ -415,52 +460,11 @@ fn open_context(
         egl.get_proc_address(name)
             .ok_or_else(|| GlTargetError::new(format!("ANGLE has no {name}")))
     };
-    // SAFETY: the extension functions have these signatures
-    // (EGL_EXT_device_query, OES_EGL_image).
-    let (query_display, query_device, image_target_texture) = unsafe {
-        (
-            std::mem::transmute::<extern "system" fn(), QueryDisplayAttrib>(address(
-                "eglQueryDisplayAttribEXT",
-            )?),
-            std::mem::transmute::<extern "system" fn(), QueryDeviceAttrib>(address(
-                "eglQueryDeviceAttribEXT",
-            )?),
-            std::mem::transmute::<extern "system" fn(), ImageTargetTexture>(address(
-                "glEGLImageTargetTexture2DOES",
-            )?),
-        )
+    // SAFETY: the extension function has this signature (OES_EGL_image).
+    let image_target_texture = unsafe {
+        std::mem::transmute::<extern "system" fn(), ImageTargetTexture>(address(
+            "glEGLImageTargetTexture2DOES",
+        )?)
     };
-    // SAFETY: EGL_EXT_device_query on a live display; the D3D11 device is
-    // borrowed from ANGLE and cloned (AddRef) to keep it.
-    let device = unsafe {
-        let mut egl_device = 0isize;
-        if query_display(display.as_ptr(), EGL_DEVICE_EXT, &mut egl_device) == 0 {
-            return Err(GlTargetError::new("eglQueryDisplayAttribEXT(EGL_DEVICE_EXT) failed"));
-        }
-        let mut d3d = 0isize;
-        if query_device(egl_device as *mut c_void, EGL_D3D11_DEVICE_ANGLE, &mut d3d) == 0 {
-            return Err(GlTargetError::new(
-                "eglQueryDeviceAttribEXT(EGL_D3D11_DEVICE_ANGLE) failed",
-            ));
-        }
-        ID3D11Device::from_raw_borrowed(&(d3d as *mut c_void))
-            .ok_or_else(|| GlTargetError::new("ANGLE gave a null D3D11 device"))?
-            .clone()
-    };
-    // SAFETY: plain queries on a live device.
-    let adapter = unsafe {
-        device
-            .cast::<IDXGIDevice>()
-            .and_then(|dxgi| dxgi.GetAdapter())
-            .and_then(|adapter| adapter.GetDesc())
-    }
-    .map_err(|e| GlTargetError::new(format!("ANGLE's adapter: {e}")))?;
-    if adapter.AdapterLuid.LowPart != luid.LowPart || adapter.AdapterLuid.HighPart != luid.HighPart
-    {
-        return Err(GlTargetError::new(format!(
-            "ANGLE draws on {}, not the window's GPU",
-            String::from_utf16_lossy(&adapter.Description).trim_end_matches('\0')
-        )));
-    }
-    Ok((context, gleam, glow, image_target_texture, device))
+    Ok((context, gleam, glow, image_target_texture))
 }

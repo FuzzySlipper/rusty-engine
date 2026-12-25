@@ -23,55 +23,9 @@ pub struct D3d11CallbackFrameCopier {
 
 impl D3d11CallbackFrameCopier {
     pub fn new(ctx: &HostWgpuContext) -> Result<Self, ImportError> {
-        use windows::{
-            Win32::{
-                Foundation::HMODULE,
-                Graphics::{
-                    Direct3D::{
-                        D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
-                        D3D_FEATURE_LEVEL_11_1,
-                    },
-                    Direct3D11::{
-                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
-                        ID3D11Device, ID3D11Device1, ID3D11DeviceContext,
-                    },
-                    Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4},
-                },
-            },
-            core::Interface,
-        };
+        use windows::{Win32::Graphics::Direct3D11::ID3D11Device1, core::Interface};
 
-        let luid = device_luid(ctx)?;
-        let adapter = unsafe {
-            let factory = CreateDXGIFactory1::<IDXGIFactory4>()
-                .map_err(|err| ImportError::Hal(format!("CreateDXGIFactory1 failed: {err}")))?;
-            factory
-                .EnumAdapterByLuid::<IDXGIAdapter>(luid)
-                .map_err(|err| ImportError::Hal(format!("EnumAdapterByLuid failed: {err}")))?
-        };
-
-        let mut device: Option<ID3D11Device> = None;
-        let mut context: Option<ID3D11DeviceContext> = None;
-        let mut feature_level = D3D_FEATURE_LEVEL::default();
-        let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
-        unsafe {
-            D3D11CreateDevice(
-                Some(&adapter),
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&feature_levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                Some(&mut feature_level),
-                Some(&mut context),
-            )
-        }
-        .map_err(|err| ImportError::Hal(format!("D3D11CreateDevice failed: {err}")))?;
-        let device = device
-            .ok_or_else(|| ImportError::Hal("D3D11CreateDevice returned no device".into()))?;
-        let context = context
-            .ok_or_else(|| ImportError::Hal("D3D11CreateDevice returned no context".into()))?;
+        let (device, context) = device_on(device_luid(ctx)?)?;
         let device1 = device
             .cast::<ID3D11Device1>()
             .map_err(|err| ImportError::Hal(format!("ID3D11Device1 cast failed: {err}")))?;
@@ -216,6 +170,62 @@ impl WgpuTextureImporter {
         let (copied_frame, _d3d11_target) = copier.copy_to_owned_shared_frame(frame)?;
         Ok(copied_frame)
     }
+}
+
+/// A D3D11 device of its own on the adapter `luid` names.
+pub(crate) fn device_on(
+    luid: windows::Win32::Foundation::LUID,
+) -> Result<
+    (
+        windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    ),
+    ImportError,
+> {
+    use windows::Win32::{
+        Foundation::HMODULE,
+        Graphics::{
+            Direct3D::{
+                D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_11_1,
+            },
+            Direct3D11::{
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                ID3D11Device, ID3D11DeviceContext,
+            },
+            Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4},
+        },
+    };
+
+    let adapter = unsafe {
+        let factory = CreateDXGIFactory1::<IDXGIFactory4>()
+            .map_err(|err| ImportError::Hal(format!("CreateDXGIFactory1 failed: {err}")))?;
+        factory
+            .EnumAdapterByLuid::<IDXGIAdapter>(luid)
+            .map_err(|err| ImportError::Hal(format!("EnumAdapterByLuid failed: {err}")))?
+    };
+    let mut device: Option<ID3D11Device> = None;
+    let mut context: Option<ID3D11DeviceContext> = None;
+    let mut feature_level = D3D_FEATURE_LEVEL::default();
+    let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+    unsafe {
+        D3D11CreateDevice(
+            Some(&adapter),
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&feature_levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            Some(&mut feature_level),
+            Some(&mut context),
+        )
+    }
+    .map_err(|err| ImportError::Hal(format!("D3D11CreateDevice failed: {err}")))?;
+    Ok((
+        device.ok_or_else(|| ImportError::Hal("D3D11CreateDevice returned no device".into()))?,
+        context.ok_or_else(|| ImportError::Hal("D3D11CreateDevice returned no context".into()))?,
+    ))
 }
 
 /// The LUID of the GPU behind the host's Vulkan or D3D12 device, which
