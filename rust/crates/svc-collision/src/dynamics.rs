@@ -636,6 +636,7 @@ impl DynamicsSolver {
         self.bodies.insert(body.id, handle);
         if let Some(floating) = self.floating.get_mut(&body.id) {
             floating.held = None;
+            floating.over = None;
         }
         self.reattach_soft_bodies(body.id, soft_attachments);
         self.shapes.insert(body.id, body.shape);
@@ -679,6 +680,9 @@ impl DynamicsSolver {
             _ => return Err(DynamicsError::InvalidBody { body: id }),
         };
         self.still.change(handle);
+        if let Some(floating) = self.floating.get_mut(&id) {
+            floating.over = None;
+        }
         let body = &mut self.world.bodies[handle];
         let locks = body.locked_axes();
         body.set_translation(vector(translation), false);
@@ -981,6 +985,9 @@ impl DynamicsSolver {
         for tether in self.tethers.values_mut() {
             tether.translate(&mut self.world, delta);
         }
+        for floating in self.floating.values_mut() {
+            floating.over = None;
+        }
         self.translate_soft_bodies(delta);
         (self.nested.write().expect("the nested bodies")).translate(delta);
         for readout in &mut self.tether_readouts {
@@ -1185,7 +1192,7 @@ impl DynamicsSolver {
             dt,
             since,
             into_call,
-            even,
+            step,
             ..
         } = substep;
         // Both are in the order of their ids.
@@ -1279,8 +1286,11 @@ impl DynamicsSolver {
                         // and what hardly gets on to how it moves.
                         let plane_span = waves.plane_span(index);
                         let stays = floating.stays && !turns && plane_span > 0.0;
-                        let gets_on = body.linvel().length() * (into_call - floating.read_at);
-                        let slow = !even && gets_on < GETS_ON_WITHIN * plane_span;
+                        let ago = into_call - floating.read_at;
+                        let gets_on = body.linvel().length() * ago;
+                        let slow = !floating.stays
+                            && ago < 1.5 * step
+                            && gets_on < GETS_ON_WITHIN * plane_span;
                         let known = floating.over.is_some() && (stays || slow);
                         if since == 0.0 && (stays || !known) {
                             floating.read_at = into_call;
@@ -1498,7 +1508,7 @@ impl DynamicsSolver {
                     dt,
                     since,
                     into_call: substep as f64 * dt,
-                    even: (substep / subdivisions).is_multiple_of(2),
+                    step: step_seconds,
                     iterations: self.world.integration_parameters.num_solver_iterations,
                 };
                 if let Some(waves) = waves.as_mut().filter(|_| since == 0.0) {
@@ -1547,6 +1557,8 @@ impl DynamicsSolver {
             last.buoyancy = average(sum.buoyancy);
             last.drag = average(sum.drag);
             last.torque = average(sum.torque);
+            // Counted from where the next call begins.
+            floating.read_at -= step_seconds * f64::from(steps);
         }
         // Rapier keeps user forces until reset; an action's force lasts one call.
         for (id, handle) in forced {
@@ -1932,7 +1944,7 @@ struct Floating {
     /// footing as the step began, where that is known: none over dry ground.
     water: Option<Water>,
     over: Option<Option<LocalWater>>,
-    /// Seconds into the call to step at which that was.
+    /// Seconds into the call to step at which that was, less than 0 before it.
     read_at: f64,
     /// While it sleeps, what the water carries it with. It stays on the body.
     held: Option<WaterLoad>,
@@ -1964,7 +1976,7 @@ const STAYS_WITHIN: f64 = 0.002;
 const STAYS_TURNED_WITHIN: f64 = 0.004;
 
 /// What gets on by less than this share of one of the water's cells in a step
-/// reads the water in every other step of a call.
+/// reads the water in every other step.
 const GETS_ON_WITHIN: f64 = 0.125;
 
 /// In every which call to step the water of a body that sleeps is looked at,

@@ -817,19 +817,23 @@ impl DynamicsWaves for Tide {
     }
 }
 
-/// A chip that hardly gets on reads the water in every other step of a call
-/// and rides it as one that reads it in each. A fast one reads it in each.
+/// A chip that hardly gets on reads the water in every other step, however many
+/// a call has, and rides it as one that reads it in each. A fast one reads it in
+/// each.
 #[test]
 fn what_drifts_slowly_reads_the_water_every_other_step() {
-    let ride = |steps: u32, flows: f64| {
+    let chip = |flows: f64| {
         let mut chip = raft(1, [0.0, SURFACE, 0.0]);
         chip.shape = DynamicsShape::Cuboid {
             half_extents: [0.1, 0.05, 0.1],
         };
         chip.mass = 1.0;
         chip.linear_velocity[0] = flows;
+        chip
+    };
+    let ride = |steps: u32, flows: f64, each: bool| {
         let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
-        solver.insert_body(chip).unwrap();
+        solver.insert_body(chip(flows)).unwrap();
         solver.set_water(Vec::new(), None).unwrap();
         let sea = DynamicsFluid {
             density: WATER_DENSITY,
@@ -845,20 +849,103 @@ fn what_drifts_slowly_reads_the_water_every_other_step() {
         };
         let mut heights = Vec::new();
         for _ in 0..240 / steps {
+            if each {
+                // Where a shift of the world sets everything, all is read anew.
+                solver.translate([0.0; 3]);
+            }
             solver.step_on(STEP, steps, &[], Some(&mut tide)).unwrap();
             tide.began += f64::from(steps) * STEP;
             heights.push(solver.body(DynamicsBodyId(1)).unwrap().translation[1]);
         }
         (heights, tide.read.get())
     };
-    let (each, read) = ride(1, 0.3);
+    let (each, read) = ride(1, 0.3, true);
     assert_eq!(read, 240);
-    let (other, read) = ride(2, 0.3);
-    assert_eq!(read, 120);
-    for (each, other) in each.iter().skip(1).step_by(2).zip(&other) {
-        assert!((each - other).abs() < 0.0005, "{each} against {other}");
+    for steps in [1, 2, 3] {
+        let (other, read) = ride(steps, 0.3, false);
+        assert_eq!(read, 120, "{steps} steps a call");
+        let steps = steps as usize;
+        for (each, other) in each.iter().skip(steps - 1).step_by(steps).zip(&other) {
+            assert!((each - other).abs() < 0.0005, "{each} against {other}");
+        }
     }
-    assert_eq!(ride(2, 6.0).1, 240);
+    assert_eq!(ride(1, 6.0, false).1, 240);
+    assert_eq!(ride(2, 6.0, false).1, 240);
+}
+
+/// What is put elsewhere, or shifted with the world, floats by the water there
+/// from its first step on.
+#[test]
+fn what_is_put_elsewhere_does_not_keep_the_water_it_knew() {
+    for shifts in [false, true] {
+        let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
+        let mut lies = raft(1, [0.0, SURFACE, 0.0]);
+        lies.sleep.seconds = 1.0e6;
+        solver.insert_body(lies).unwrap();
+        solver.set_water(Vec::new(), None).unwrap();
+        let sea = DynamicsFluid {
+            density: WATER_DENSITY,
+            linear_drag: DRAG,
+            angular_drag: DRAG,
+        };
+        solver.set_moving_water(&[], &[], &[sea]);
+        let mut water = Level(SURFACE);
+        for _ in 0..900 {
+            solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
+        }
+        let up = 20.0;
+        let lay = solver.body(DynamicsBodyId(1)).unwrap();
+        water.0 += up;
+        if shifts {
+            solver.translate([0.0, up, 0.0]);
+        } else {
+            let [x, y, z] = lay.translation;
+            let still = [0.0; 3];
+            solver
+                .set_body_motion(
+                    DynamicsBodyId(1),
+                    [x, y + up, z],
+                    lay.rotation,
+                    still,
+                    still,
+                    false,
+                )
+                .unwrap();
+        }
+        solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
+        let lies = solver.body(DynamicsBodyId(1)).unwrap();
+        assert!(lies.linear_velocity[1].abs() < 0.001, "{shifts}: {lies:?}");
+    }
+}
+
+/// Level water that says how it slopes.
+struct Level(f64);
+
+impl DynamicsWaves for Level {
+    fn advance(&mut self, _seconds: f64) {}
+
+    fn plane_span(&self, _index: usize) -> f64 {
+        0.5
+    }
+
+    fn decides(&self, _index: usize, _place: [f64; 3]) -> bool {
+        true
+    }
+
+    fn water(
+        &self,
+        _index: usize,
+        _place: [f64; 3],
+        _span: f64,
+        _rest: &mut Option<[f64; 2]>,
+    ) -> Option<DynamicsWave> {
+        Some(DynamicsWave {
+            surface: self.0,
+            normal: [0.0, 1.0, 0.0],
+            velocity: [0.0; 3],
+            surface_speed: 0.0,
+        })
+    }
 }
 
 /// Water that is not there yet. It counts how often it is asked for.
