@@ -54,3 +54,43 @@ pub(crate) fn step_on(
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use rapier3d_f64::prelude::{ColliderBuilder, PhysicsWorld, RigidBodyBuilder, Vector};
+
+    /// As many worlds step at once as there are threads, so that each thread is
+    /// in a step. A step hands part of its work on, and none of the threads
+    /// may only wait for its part: nobody would be left to do it (#12658).
+    #[test]
+    fn as_many_worlds_step_at_once_as_there_are_threads() {
+        const THREADS: usize = 2;
+        const BODIES: usize = 64;
+        const STEPS: usize = 2_000;
+        let pool = super::threads(THREADS);
+        let (done, all_done) = channel();
+        for _ in 0..THREADS {
+            let (pool, done) = (pool.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut world = PhysicsWorld::default();
+                world.set_thread_pool(Some(pool));
+                for body in 0..BODIES {
+                    let at = Vector::new(body as f64 * 4.0, 0.0, 0.0);
+                    let falls = RigidBodyBuilder::dynamic().translation(at);
+                    world.insert(falls, ColliderBuilder::ball(0.5));
+                }
+                for step in 0..STEPS {
+                    world.step();
+                    done.send(step).expect("the test waits");
+                }
+            });
+        }
+        for steps in 0..THREADS * STEPS {
+            let step = all_done.recv_timeout(Duration::from_secs(20));
+            step.unwrap_or_else(|_| panic!("each thread waits in a step, after {steps} steps"));
+        }
+    }
+}

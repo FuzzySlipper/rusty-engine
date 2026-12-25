@@ -79,11 +79,23 @@ again. Three things were wrong:
 `a_wall_created_asleep_stands_until_it_is_touched_and_then_carries_itself` and
 `a_wall_carries_itself_in_the_step_a_touch_wakes_it` in `svc-collision` fail without.
 
+## A step that waits does what is queued for its thread (Engine #12658)
+
+In `src/pipeline/physics_pipeline/mod.rs`. A step hands the tidying of its tree of
+boxes to another thread of the pool, and takes the tree back before it moves the
+boxes. Rapier only waited for it. With as many worlds in a step at once as the pool
+has threads, every thread could wait and none was left to tidy: they stood for
+ever. Two worlds were enough on a machine of four processors, where the pool has
+two threads. The thread now runs what is queued for it, which is the tidying
+itself if nobody has begun it
+(`as_many_worlds_step_at_once_as_there_are_threads` in `svc-collision`).
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all five: picks from the contacts a step
+When a `rapier3d-f64` release does all six: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
 take, orders pairs by nothing that comes from elsewhere, describes a sweep only
-when it is needed, and leaves asleep what was put there asleep and holds what wakes. Offering the change
+when it is needed, leaves asleep what was put there asleep and holds what wakes, and
+never only waits on a thread of the pool. Offering the change
 upstream is Patch's call, and has not been done. Keep the version at the one
 `Cargo.lock` names.

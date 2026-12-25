@@ -136,7 +136,24 @@ impl PhysicsPipeline {
     fn join_deferred_bvh_optimize(&mut self, broad_phase: &mut BroadPhaseBvh) {
         #[cfg(feature = "parallel")]
         if let Some(rx) = self.deferred_bvh.get_mut().unwrap().take() {
-            let task = rx.recv().expect("the deferred BVH optimization task died");
+            use std::sync::mpsc::RecvTimeoutError;
+
+            // Rusty (#12658): upstream only waits. The pass then stays undone if every
+            // thread of the pool is in the step of some world and waits here for its own.
+            // So the thread runs what is queued for it: the pass itself, unless another
+            // thread has begun it, or its part of another step's broadcast.
+            const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_micros(100);
+            let task = loop {
+                let idle = !matches!(rayon::yield_local(), Some(rayon::Yield::Executed));
+                let wait = if idle { LOOK_AGAIN } else { Default::default() };
+                match rx.recv_timeout(wait) {
+                    Ok(task) => break task,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => {
+                        panic!("the deferred BVH optimization task died")
+                    }
+                }
+            };
             broad_phase.finish_deferred_optimize(task);
             return;
         }

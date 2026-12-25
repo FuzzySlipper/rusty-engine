@@ -21,10 +21,12 @@ such a test fails if the adapter traces none.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import ctypes
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +36,10 @@ THREADS = 4
 WORKERS_NICE = 10
 # A program that hangs is stopped after this many seconds: the longest take twenty minutes.
 LIMIT = 1800
+# Then the log says where its threads are, this many calls deep.
+FRAMES = 40
+GDB_LIMIT = 120
+LIBC = ctypes.CDLL(None) if sys.platform == "linux" else None
 # The library and binary tests of every crate stay together, with the
 # documentation tests and the examples' build: Cargo selects those by kind.
 UNITS = "--lib --bins"
@@ -143,20 +149,47 @@ def programs(selection: list[str]) -> list[dict]:
     return sorted(found, key=lambda p: (-SECONDS.get(p["name"], DEFAULT_SECONDS), p["name"]))
 
 
+def let_gdb_attach() -> None:
+    """In a program about to start: a debugger that isn't its parent may attach (Yama, Linux)."""
+    PR_SET_PTRACER, ANY = 0x59616D61, ctypes.c_ulong(-1)
+    LIBC.prctl(PR_SET_PTRACER, ANY, 0, 0, 0)
+
+
+def stacks(process: int) -> str:
+    """Where each thread of a program that hangs is."""
+    if not shutil.which("gdb") and os.environ.get("GITHUB_ACTIONS"):
+        subprocess.run(["sudo", "apt-get", "install", "--yes", "--quiet", "gdb"], stdout=subprocess.DEVNULL)
+    if not shutil.which("gdb"):
+        return "no gdb here to tell where its threads are"
+    try:
+        return subprocess.run(
+            ["gdb", "--batch", "--pid", str(process), "-ex", f"thread apply all backtrace {FRAMES}"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
+            timeout=GDB_LIMIT).stdout
+    except subprocess.TimeoutExpired:
+        return f"gdb took more than {GDB_LIMIT} s to tell where its threads are"
+
+
 def run(program: dict) -> tuple[dict, str, str, float]:
     """The program, how it failed (empty if it did not), its output and its seconds."""
     started = time.monotonic()
+    hangs_at = ""
     # A file, since a program's own children can outlive it and keep a pipe open.
     with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            program["argv"], cwd=program["cwd"], env={**program["env"], "RUST_TEST_THREADS": str(THREADS)},
+            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+            preexec_fn=let_gdb_attach if sys.platform == "linux" else None)
         try:
-            code = subprocess.run(
-                program["argv"], cwd=program["cwd"], env={**program["env"], "RUST_TEST_THREADS": str(THREADS)},
-                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, timeout=LIMIT).returncode
+            code = process.wait(LIMIT)
             failure = f"exit {code}" if code else ""
         except subprocess.TimeoutExpired:
             failure = f"stopped after {LIMIT} s"
+            hangs_at = f"\nIt was stopped here:\n{stacks(process.pid)}"
+            process.kill()
+            process.wait()
         output.seek(0)
-        return program, failure, output.read().decode(errors="replace"), time.monotonic() - started
+        return program, failure, output.read().decode(errors="replace") + hangs_at, time.monotonic() - started
 
 
 def not_checked(outputs: dict[str, str]) -> str:
