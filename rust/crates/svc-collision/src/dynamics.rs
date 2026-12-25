@@ -1468,7 +1468,7 @@ impl DynamicsSolver {
                 let voxels = || self.voxels.get(id).map_or(0, SolverVoxelBody::count);
                 (body.is_dynamic() && !body.is_sleeping()).then(voxels)
             });
-            let threads = crate::threads::step_on(awake, soft);
+            let threads = crate::threads::step_on(awake);
             self.world.set_thread_pool(threads);
         }
         self.begin_soft_step();

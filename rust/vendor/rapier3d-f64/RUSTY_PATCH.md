@@ -104,19 +104,19 @@ hold altogether wakes by itself.
 `a_beam_that_embers_eat_sleeps_on_until_it_loses_a_hold_or_some_weight` in
 `svc-collision` fail without.
 
-## A step without a pool stays on the caller's thread (Engine #12668)
+## A step without a pool stays on the caller's thread (Engine #12668, #12699)
 
 `threads` and `min_len` in `src/utils/mod.rs`, and wherever a step shares its work in
-`src/geometry`, `src/pipeline`, `src/dynamics/ccd` and `staged_island_solver/joints.rs`.
+`src/geometry`, `src/pipeline` and `src/dynamics`.
 A step that was given no pool used all of Rayon's own threads, one for each processor,
 as soon as five pairs were near each other. Waking them took longer than the step. With
 8 boxes pushed about it was 0.5 ms and 4 ms of processor time, and 3 ms beside other
 busy programs, on Windows 31. On the caller's thread it is 0.02, 0.03 and 0.09 ms. A
-step now shares only with the pool it runs in. The answers are the same. Soft bodies'
-own places are left, as they are always stepped in a pool. A loop of Rayon's stays on
-its thread until it is split, so most places only say that one thread may take
-everything (`a_small_world_is_stepped_while_every_shared_thread_is_busy` in
-`svc-collision`). `parry3d-f64` is changed in the same way.
+step now shares only with the pool it runs in. The answers are the same. A loop of
+Rayon's stays on its thread until it is split, so most places only say that one thread
+may take everything (`a_small_world_is_stepped_while_every_shared_thread_is_busy` and
+`cloth_is_stepped_while_every_shared_thread_is_busy` in `svc-collision`).
+`parry3d-f64` is changed in the same way.
 
 ## What does not touch moves by its own size (Engine #12541)
 

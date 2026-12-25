@@ -1,11 +1,13 @@
-//! A world with few bodies awake is stepped on the caller's thread alone (#12668).
+//! A world with few bodies awake, or with cloth, is stepped on the caller's thread
+//! alone (#12668, #12699).
 
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use svc_collision::{
     CollisionProjection, DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsShape,
-    DynamicsSolver,
+    DynamicsSoftBodyCellModel, DynamicsSoftBodyId, DynamicsSoftBodyInput, DynamicsSoftBodyMaterial,
+    DynamicsSoftBodyShape, DynamicsSoftBodySolver, DynamicsSolver,
 };
 use svc_spatial::VoxelWorld;
 
@@ -76,10 +78,11 @@ fn cube(id: usize) -> DynamicsBodyInput {
     }
 }
 
-/// Everything Rayon's global threads could do for a step stays undone here:
-/// each of them waits until the test is over.
-#[test]
-fn a_small_world_is_stepped_while_every_shared_thread_is_busy() {
+/// Does `work` while each of Rayon's global threads waits for it to be over:
+/// all that they could do for a step stays undone.
+fn while_shared_threads_are_busy<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let mut held = Vec::new();
     for _ in 0..rayon::current_num_threads() {
         let (hold, until) = channel::<()>();
@@ -89,7 +92,14 @@ fn a_small_world_is_stepped_while_every_shared_thread_is_busy() {
         });
     }
     let (done, all_done) = channel();
-    std::thread::spawn(move || {
+    std::thread::spawn(move || done.send(work()).expect("the test waits"));
+    let made = all_done.recv_timeout(Duration::from_secs(60));
+    made.expect("a small world's step waits for another thread")
+}
+
+#[test]
+fn a_small_world_is_stepped_while_every_shared_thread_is_busy() {
+    let first = while_shared_threads_are_busy(|| {
         let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
         solver.bind_environment(&floor());
         for id in 0..AWAKE + ASLEEP {
@@ -113,13 +123,60 @@ fn a_small_world_is_stepped_while_every_shared_thread_is_busy() {
                 .collect();
             solver.step(TICK, 1, &hops).expect("step");
         }
-        done.send(solver.body(DynamicsBodyId(0)))
-            .expect("the test waits");
+        solver.body(DynamicsBodyId(0))
     });
-    let first = all_done.recv_timeout(Duration::from_secs(60));
-    let first = first.expect("a small world's step waits for another thread");
     assert!(
         first.expect("the first cube").sleeping,
         "it hopped and lay down"
     );
+}
+
+/// Particles across and down a sheet: more than Rapier fills, or tests against
+/// the sheet itself, on one thread.
+const SHEET: u32 = 48;
+
+#[test]
+fn cloth_is_stepped_while_every_shared_thread_is_busy() {
+    let highest = while_shared_threads_are_busy(|| {
+        let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
+        solver.bind_environment(&floor());
+        for id in [1, 2] {
+            let sheet = DynamicsSoftBodyInput {
+                id: DynamicsSoftBodyId(id),
+                shape: DynamicsSoftBodyShape::Cloth {
+                    origin: [3.0 * id as f64, 0.1, 1.0],
+                    across: [0.05, 0.0, 0.0],
+                    down: [0.0, 0.0, 0.05],
+                    columns: SHEET,
+                    rows: SHEET,
+                },
+                mass: 1.0,
+                particle_radius: None,
+                linear_damping: 0.0,
+                gravity_scale: 1.0,
+                cell_model: DynamicsSoftBodyCellModel::Volume,
+                solver: DynamicsSoftBodySolver::Constraints,
+                material: DynamicsSoftBodyMaterial::default(),
+                volume_preservation: false,
+                volume_factor: 1.0,
+                shape_matching: false,
+                self_contacts: true,
+                collision_groups: u32::MAX,
+                collision_mask: u32::MAX,
+                friction: 0.5,
+                restitution: 0.0,
+                extra_substeps: 0,
+                extra_iterations: 0,
+                can_sleep: true,
+                pinned: Vec::new(),
+            };
+            solver.insert_soft_body(sheet).expect("insert");
+        }
+        for _ in 0..20 {
+            solver.step(TICK, 1, &[]).expect("step");
+        }
+        let sheet = solver.soft_body(DynamicsSoftBodyId(1));
+        sheet.expect("the first sheet").bounds_max[1]
+    });
+    assert!(highest > 0.0, "the floor's cubes hold it up: {highest}");
 }

@@ -26,9 +26,6 @@ static FOR_CROWDS: LazyLock<Arc<ThreadPool>> = LazyLock::new(|| {
     threads((cores / 2).clamp(1, MOST))
 });
 
-/// Cloth takes as long on one thread as on eight.
-static FOR_SOFT_BODIES: LazyLock<Arc<ThreadPool>> = LazyLock::new(|| threads(1));
-
 fn threads(count: usize) -> Arc<ThreadPool> {
     let pool = ThreadPoolBuilder::new()
         .num_threads(count)
@@ -57,11 +54,9 @@ fn run_above_normal() {
 fn run_above_normal() {}
 
 /// The threads for a world where bodies of so many voxels each, or of none, are
-/// `awake`, if not the caller's.
-pub(crate) fn step_on(
-    mut awake: impl Iterator<Item = usize>,
-    soft_bodies: bool,
-) -> Option<Arc<ThreadPool>> {
+/// `awake`, if not the caller's. Cloth and other soft bodies do not count: they
+/// take as long on one thread as on eight.
+pub(crate) fn step_on(mut awake: impl Iterator<Item = usize>) -> Option<Arc<ThreadPool>> {
     let mut bodies = 0;
     let crowded = awake.any(|voxels| {
         bodies += match voxels {
@@ -70,13 +65,7 @@ pub(crate) fn step_on(
         };
         bodies >= CROWD
     });
-    if crowded {
-        Some(FOR_CROWDS.clone())
-    } else if soft_bodies {
-        Some(FOR_SOFT_BODIES.clone())
-    } else {
-        None
-    }
+    crowded.then(|| FOR_CROWDS.clone())
 }
 
 #[cfg(test)]
