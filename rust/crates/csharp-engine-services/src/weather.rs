@@ -186,7 +186,6 @@ impl Worker {
         std::thread::Builder::new()
             .name("rusty-weather".to_owned())
             .spawn(move || {
-                crate::worker_priority::below_normal();
                 for job in asked {
                     match job {
                         Job::Land(grounds) => grounds.work_out(),

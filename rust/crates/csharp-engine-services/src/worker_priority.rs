@@ -1,10 +1,17 @@
 //! The priority of Engine background workers.
 
 /// Lowers the calling thread for good, so what a background worker does leaves
-/// the update and the window their processors (#10718, #12573). Only a thread
-/// that a worker started for itself calls it: on Linux it may not be raised
-/// again, and a thread it starts is as low, so it starts no pool that others
-/// use.
+/// the update and the window their processors (#10718, #12573).
+///
+/// It is for work that goes on as long as the game does (fire, smoke, water) or
+/// is only seen (meshes, bodies). What has an end and tells the game something,
+/// such as a walking grid, the air that sound goes through or a blast, stays at
+/// normal priority: lowered, it may never get done beside other busy programs
+/// (#12618).
+///
+/// Only a thread that a worker started for itself calls it: on Linux it may not
+/// be raised again, and a thread it starts is as low, so it starts no pool that
+/// others use.
 #[cfg(windows)]
 pub(crate) fn below_normal() {
     use windows_sys::Win32::System::Threading::{

@@ -193,7 +193,8 @@ altogether makes it from `ReadBurning`.
 It stays affordable however much burns: indoors at most 24 bursts of many flames
 each at a step, in the open one emitter over a
 [list of places](csharp-lifecycle.md#particle-bursts), and a lamp for each patch of
-1.6 metres up to 8. What burns is read ten times a second in the open and at every
+1.6 metres up to 8. A lamp stays where it is until the middle of its patch is a quarter
+of a metre off, since a lamp that moves has its shadow maps drawn anew. What burns is read ten times a second in the open and at every
 step indoors, and less often the more there is: a step passes for each 3,000 cells. In
 the open at most 8,192 of them are places at once, and more take turns. A look of your
 own wants the same: every living burst costs the renderer's thread time at each step,
@@ -208,8 +209,9 @@ first second. What has charred looks as the material of its slot does. The [demo
 Only chunks of 16 by 16 by 16 cells where something happens are stepped, ten times
 a simulated second. A fire at rest (`AtRest`) takes no time. `Read` gives the
 worker's time for a step and its load, seconds of work per simulated second. A
-worker that cannot keep up drops time and counts it. The fire then burns more
-slowly, but still step by step: with 16,000 cells on fire, an i7-7700HQ gives
+worker that cannot keep up drops time and counts it. It runs below the game's
+priority, so where processors are short the fire gives way first. It then burns
+more slowly, but still step by step: with 16,000 cells on fire, an i7-7700HQ gives
 something new every 0.15 to 0.2 seconds.
 
 The demo at 1920 by 1080. The steps are a Ryzen AI Max+ 395's:

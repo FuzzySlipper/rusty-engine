@@ -441,7 +441,6 @@ impl RouteWorker {
         let thread = std::thread::Builder::new()
             .name("rusty-audio-acoustics".to_owned())
             .spawn(move || {
-                crate::worker_priority::below_normal();
                 while let Ok(job) = inbox.recv() {
                     if outbox.send(job.run()).is_err() {
                         break;

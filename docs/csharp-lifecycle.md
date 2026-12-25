@@ -1548,9 +1548,8 @@ if (!grid.Pending) { /* grid.Installed is the publication's receipt */ }
 - **Cost.** A deferred derivation derives every column, not only those a
   previous publication could lend, so republishing a small change is cheaper
   synchronous. Its worker uses one thread for every four cores the machine
-  has (at least one) and runs below normal priority on Windows and Linux, so
-  the update, the renderer and the window keep their cores and the derivation
-  takes longer.
+  has (at least one), so the update, the renderer and the window keep their
+  cores and the derivation takes longer.
 
 ### Collision navigation coordinates
 

@@ -110,6 +110,11 @@ public sealed class FirePresentation : IDisposable
     /// <summary>In the open, how many of what burns are places for particles at once. More take turns, each time it is read.</summary>
     private const int MostPlaces = 8_192;
     private const float Fades = 5, FadesForAnother = 20, Keeps = 1.25f, LampWatts = 60_000, LeastLamp = 200, FlamesPerSecond = 14;
+    /// <summary>
+    /// Metres that the middle of what burns goes before its lamp follows, and that it follows it to. The middle is never
+    /// still, and a lamp that moves has its whole shadow maps drawn again: three did, in each frame.
+    /// </summary>
+    private const float Strays = 0.25f, Arrives = 0.02f;
     // In the open, by two lists of places: one that gives everything as many flames, and one that goes by the watts.
     private const ulong ByCount = 0, ByWatts = 1, JustBurnt = 2, ByGrams = 3, FirstOwn = 4;
     private const float GramsAPuff = 4, GramsAPuffInside = 2, GlowsInside = 2.5f, HidesInside = 1.8f, MostSteamASecond = 3_600;
@@ -517,7 +522,7 @@ public sealed class FirePresentation : IDisposable
         public float Watts, Height;
     }
 
-    private readonly record struct Lamp(ulong Id, Light Light, Vector3 At, float Watts);
+    private readonly record struct Lamp(ulong Id, Light Light, Vector3 At, float Watts, bool Goes = false, bool Shadows = false);
 
     /// <summary>
     /// One lamp for what burns in each cell of a coarse grid, the brightest of them, which follow it smoothly. A lamp that
@@ -549,16 +554,18 @@ public sealed class FirePresentation : IDisposable
             else wait = true;
         }
         float follow = 1 - MathF.Exp(-Fades * seconds), leave = wait ? 1 - MathF.Exp(-FadesForAnother * seconds) : follow;
-        (int, int, int)[] shadowed = [.. lamps.OrderByDescending(light => light.Value.Watts).Take(Look.ShadowedLamps).Select(light => light.Key)];
+        (int, int, int)[] shadowed = [.. lamps.OrderByDescending(light => light.Value.Watts * (light.Value.Shadows ? Keeps : 1)).Take(Look.ShadowedLamps).Select(light => light.Key)];
         foreach (((int, int, int) cell, Lamp was) in lamps.ToArray())
         {
             Heat? hearth = lit.Contains(cell) ? hearths[cell] : null;
             float wanted = hearth?.Watts ?? 0;
             float now = was.Watts + (wanted - was.Watts) * (wanted > 0 ? follow : leave);
             if (wanted == 0 && now < LeastLamp) { was.Light.Dispose(); lamps.Remove(cell); continue; }
-            Vector3 there = wanted > 0 ? Vector3.Lerp(was.At, hearth!.Sum / wanted, follow) : was.At;
-            lamps[cell] = was with { At = there, Watts = now };
-            engine.Graphics.UpdateLight(new(was.Light, new(was.Id, false, 0, Shining(there, now, (was.Id - firstId) * 1.7, shadowed.Contains(cell)))));
+            Vector3 middle = wanted > 0 ? hearth!.Sum / wanted : was.At;
+            bool goes = Vector3.Distance(was.At, middle) > (was.Goes ? Arrives : Strays), shadows = shadowed.Contains(cell);
+            Vector3 there = goes ? Vector3.Lerp(was.At, middle, follow) : was.At;
+            lamps[cell] = was with { At = there, Watts = now, Goes = goes, Shadows = shadows };
+            engine.Graphics.UpdateLight(new(was.Light, new(was.Id, false, 0, Shining(there, now, (was.Id - firstId) * 1.7, shadows))));
         }
     }
 

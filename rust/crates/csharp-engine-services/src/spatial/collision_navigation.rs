@@ -876,9 +876,6 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
         let handles: Vec<_> = (0..threads.min(runs.len()))
             .map(|_| {
                 scope.spawn(move || {
-                    if let Lane::Worker(_) = lane {
-                        crate::worker_priority::below_normal();
-                    }
                     let mut done = Vec::new();
                     loop {
                         if lane.cancelled() {
