@@ -13,6 +13,7 @@ try
         host.Call(Playing.Quickly);
         host.Call(Playing.WhenAScreenOpens);
         host.Call(Playing.OnFootAndInABoat);
+        host.Call(Playing.WithAKeyThatChangesTheSet);
         host.Call(Playing.WithTheWheel);
         host.Call(Playing.WithATriggerInHand);
         host.Call(Playing.ByTheGameItself);
@@ -124,6 +125,29 @@ internal static class Playing
         Check.That(controls.Pressed(Do.Row) && !controls.Pressed(Do.Kick));
     }
 
+    public static void WithAKeyThatChangesTheSet(IEngineContext engine)
+    {
+        using PlayerControls controls = Do.Declare(engine);
+        var told = new List<ActionEvent>();
+        controls.OnEdge = change =>
+        {
+            told.Add(change);
+            if (change.Action == Do.Lamp)
+            {
+                controls.Live(change.Edge == ActionEdge.Pressed ? "boat" : "foot");
+            }
+        };
+        // Crouched, the lamp puts the player into the boat, where G rows.
+        controls.Consume([Sent.Down(KeyboardControl.KeyC), Sent.Down(KeyboardControl.KeyL), Sent.Down(KeyboardControl.KeyG)]);
+        Check.That(controls.Pressed(Do.Row) && !controls.Pressed(Do.Kick) && controls.Dropped(Do.Crouch));
+        Check.That(told.SequenceEqual([
+            new(Do.Crouch, ActionEdge.Pressed), new(Do.Lamp, ActionEdge.Pressed), new(Do.Crouch, ActionEdge.Dropped), new(Do.Row, ActionEdge.Pressed),
+        ]) && told.SequenceEqual(controls.Happened.ToArray()));
+        // A screen that opens lets go of the lamp too.
+        controls.Consume([Sent.Cleared]);
+        Check.That(controls.LiveSet == "foot" && controls.Dropped(Do.Lamp) && controls.Dropped(Do.Row));
+    }
+
     public static void WithTheWheel(IEngineContext engine)
     {
         using PlayerControls controls = Do.Declare(engine);
@@ -229,6 +253,8 @@ internal static class Changing
     {
         using PlayerControls controls = Do.Declare(engine);
         Check.That(controls.IsSwitched(Do.Crouch));
+        PlayerActionEntry crouch = controls.All.ToArray().Single(entry => entry.Name == "crouch");
+        Check.That((crouch.Sets, crouch.Controls, crouch.ControlLabels) == ("foot", "key-c", "C"));
         Check.That(controls.Label(Do.Lamp, onController: true) == "A" && controls.Label(Do.Lamp, onController: false) == "L");
     }
 }

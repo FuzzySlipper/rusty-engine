@@ -743,15 +743,21 @@ impl RuntimePlayerOptionsBridge {
         let shared = self.options.shared();
         let actions = shared.actions();
         let keys = Keys::new(actions.clone(), &self.kept.actions);
-        let texts: Vec<[String; 5]> = actions
+        let texts: Vec<[String; 7]> = actions
             .iter()
             .map(|action| {
-                let controls: Vec<_> = keys.of(&action.name).all().map(Control::name).collect();
+                let slots = keys.of(&action.name);
+                let each = |text: fn(Control) -> String| {
+                    let texts: Vec<_> = slots.all().map(text).collect();
+                    texts.join("\n")
+                };
                 [
                     action.name.clone(),
                     action.label.clone(),
                     action.group.clone(),
-                    controls.join("\n"),
+                    action.sets.join("\n"),
+                    each(Control::name),
+                    each(Control::label),
                     action.fixed.clone(),
                 ]
             })
@@ -763,8 +769,10 @@ impl RuntimePlayerOptionsBridge {
                 name: slice(&texts[0]),
                 label: slice(&texts[1]),
                 group: slice(&texts[2]),
-                controls: slice(&texts[3]),
-                fixed_because: slice(&texts[4]),
+                sets: slice(&texts[3]),
+                controls: slice(&texts[4]),
+                control_labels: slice(&texts[5]),
+                fixed_because: slice(&texts[6]),
                 switching: match action.switching {
                     Switching::No => NativePlayerActionSwitching::None,
                     Switching::Starts { .. } if keys.switched(action) => {

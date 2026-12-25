@@ -20,9 +20,10 @@ export function mountProductUi(root, context) {
 ```
 
 The page's import map has the package; nothing is installed or copied. Escape
-and a controller's Menu button open and close it, and the game stands while it
-is open (`pauses: false` leaves it running). `menu.open('controls')` opens it at
-a tab, for a title screen's button.
+and a controller's Menu button open and close it. The game stands while it is
+open (`pauses: false` leaves it running), and a page that is loaded again
+meanwhile has it open again. `menu.open('controls')` opens it at a tab, for a
+title screen's button.
 
 A tab, a heading and an option are there when the game has them: no Controls
 tab without a key to change, no Controller column where no action starts with a
@@ -168,7 +169,9 @@ each update.
 - **Sets.** `Sets = ["foot"]` has an action live only while
   `Controls.Live("foot")` holds; one without sets is always live. Two actions
   can have one key only where no set has both. Walking's own sets are
-  `FpsInputConfig.Sets`.
+  `FpsInputConfig.Sets`. A key that itself changes the set, such as one that is
+  held for a row of others, calls `Live` from `Controls.OnEdge`: a second key
+  in the same update is then read by the new set.
 - **Following.** `Follows = Crouch` gives an action the keys of another until
   the player gives it its own.
 - **Hold or switch.** `Switching = PlayerActionSwitching.Hold` lets the player
@@ -179,7 +182,10 @@ each update.
   changed. Escape and the controller's Menu button open and close the menu, so
   no action can be given them.
 - **Prompts.** `Controls.Label(Do.Kick)` is the key's name on the device the
-  player used last.
+  player used last. `Controls.All` lists every action with all its keys by name
+  (`Controls`) and as a player calls them (`ControlLabels`), and its sets.
+- **Sticks.** A stick's direction is no key of an action. A list the player goes
+  through takes the left stick beside its keys, as the menu does.
 - **Typed play and tests.** `Controls.Press(Do.Kick)` and `Release` do what the
   key would. `TryBind("kick", "key-t", PlayerBindingClash.Refuse, out refusal)`
   changes a key by name, and the refusal says who has it. `TryResetKeys("kick",

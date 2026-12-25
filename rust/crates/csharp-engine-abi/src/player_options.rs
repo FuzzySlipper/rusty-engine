@@ -292,8 +292,12 @@ pub struct NativePlayerActionEntry {
     pub name: NativeUtf8Slice,
     pub label: NativeUtf8Slice,
     pub group: NativeUtf8Slice,
+    /// The sets it is live in, one on each line; empty for one that always is.
+    pub sets: NativeUtf8Slice,
     /// The names of its controls, one on each line.
     pub controls: NativeUtf8Slice,
+    /// What a player calls each of them, one on each line.
+    pub control_labels: NativeUtf8Slice,
     /// Why the player cannot change them; empty where they can.
     pub fixed_because: NativeUtf8Slice,
     pub switching: NativePlayerActionSwitching,

@@ -139,6 +139,13 @@ public sealed class PlayerControls : IDisposable
 
     public void Release(InputAction action) => waiting.Add(new ActionEvent(action, ActionEdge.Released));
 
+    /// <summary>
+    /// Called with each edge of <see cref="Happened"/> as it comes, before the rest of the
+    /// update's input is taken in. A key that changes the set calls <see cref="Live"/> here, so
+    /// that a second key in the same update is read by the new set.
+    /// </summary>
+    public Action<ActionEvent>? OnEdge { get; set; }
+
     /// <summary>Takes in an update's input, once in each update.</summary>
     public void Consume(ReadOnlySpan<ProductInputEvent> events)
     {
@@ -150,11 +157,30 @@ public sealed class PlayerControls : IDisposable
         TakeWaiting();
         if (service.Read().Revision != revision)
         {
+            int before = happened.Count;
             ReadBindings();
+            Tell(before);
         }
         foreach (ProductInputEvent input in events)
         {
+            int before = input.Kind == InputEventKind.Clear ? Forget() : happened.Count;
             Take(input);
+            Tell(before);
+        }
+    }
+
+    private void Tell(int from)
+    {
+        // What a call adds is told as it is taken in.
+        int end = happened.Count;
+        for (int at = from; at < end; at++)
+        {
+            if (OnEdge is null)
+            {
+                return;
+            }
+            OnEdge(happened[at]);
+            TakeWaiting();
         }
     }
 
@@ -217,8 +243,12 @@ public sealed class PlayerControls : IDisposable
 
     private void TakeWaiting()
     {
-        foreach (ActionEvent change in waiting)
+        // What is told of one may change the set for the next, or add to them.
+        while (waiting.Count > 0)
         {
+            ActionEvent change = waiting[0];
+            waiting.RemoveAt(0);
+            int before = happened.Count;
             int place = places[change.Action];
             switch (change.Edge)
             {
@@ -235,8 +265,8 @@ public sealed class PlayerControls : IDisposable
                     happened.Add(change);
                     break;
             }
+            Tell(before);
         }
-        waiting.Clear();
     }
 
     /// <summary>The keys as the player has them now. A key that an action keeps stays held.</summary>
@@ -294,9 +324,6 @@ public sealed class PlayerControls : IDisposable
                 break;
             case InputEventKind.ControllerAxis:
                 OnController |= MathF.Abs(input.X) > StickInUse;
-                break;
-            case InputEventKind.Clear:
-                Forget();
                 break;
         }
     }
@@ -370,9 +397,9 @@ public sealed class PlayerControls : IDisposable
 
     /// <summary>
     /// The game has lost the keyboard: what was held is dropped, and a press that came with it in
-    /// one update is forgotten.
+    /// one update is forgotten. The answer is where the drops begin in <see cref="Happened"/>.
     /// </summary>
-    private void Forget()
+    private int Forget()
     {
         happened.RemoveAll(change =>
             change.Edge == ActionEdge.Pressed
@@ -387,9 +414,11 @@ public sealed class PlayerControls : IDisposable
                 Held = state.Held && state.HeldBefore && !state.Released,
             };
         }
+        int drops = happened.Count;
         DropAll(happened);
         buttonValues.Clear();
         wheel = 0;
+        return drops;
     }
 
     private void Drop(int place, List<ActionEvent> into)
