@@ -236,7 +236,7 @@ impl Precipitation {
     }
 
     /// Whether drops are bright enough for `bloom` to take some of their
-    /// light.
+    /// light: rain seldom is, and snow in the sun or falling glints are.
     pub fn glows(precipitation: &PrecipitationDescriptor, bloom: BloomDescriptor) -> bool {
         let [red, green, blue, opacity] = precipitation.color;
         red.max(green).max(blue) * opacity > bloom.threshold * (1.0 - crate::post::BLOOM_KNEE)

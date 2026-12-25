@@ -47,8 +47,9 @@ engine.CameraView.SetPrecipitation(new(Drops: 30_000, PrecipitationShape.Streak,
 - Nothing is simulated: each drop is one instanced quad placed by its index
   and the presentation time, so it holds while the simulation is paused. It
   draws in its own pass over the finished picture, timed as `precipitation`:
-  it takes the tone mapping, the fog and [bloom](renderer-settings.md) as the
-  world does, and auto exposure does not count it.
+  it takes the tone mapping and the fog as the world does. Drops brighter than
+  [bloom](renderer-settings.md)'s threshold glow. Auto exposure does not count
+  them.
 
 ## Wet surfaces
 
