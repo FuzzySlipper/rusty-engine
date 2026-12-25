@@ -1069,6 +1069,8 @@ publishes the NativeAOT product. Compiler output and dotnet's exit code are pass
 Without --project, it builds the repository's <RustyEngineProject> default, as `rusty dev` does.
 In a pinned product the pair's own `rusty` does all of this with the arguments as given, unless
 --runtime or --engine-source chooses something else; `rusty build --help` there shows its help.
+--pack, --release and --web build the product's C# in Release; staging alone uses the project's own
+Configuration, Debug by default, as `rusty dev` does.
 
 --pack then writes the staged Product as a release: <release-dir>/product.rpak holds product.json,
 the UI and the content; the CoreCLR assemblies or NativeAOT module are copied loose beside it.

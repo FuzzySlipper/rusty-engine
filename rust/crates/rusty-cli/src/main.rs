@@ -1081,6 +1081,10 @@ fn build(options: &BuildOptions) -> Result<ExitCode, String> {
     ];
     arguments.extend(source_properties(options.engine_source.as_deref())?);
     arguments.extend(DevelopmentRoots::of(&project)?.msbuild_properties()?);
+    // What a player gets is optimized; a project's own default is Debug.
+    if options.release.is_some() || options.pack.is_some() || options.web.is_some() {
+        arguments.push("-p:Configuration=Release".to_owned());
+    }
     if let Some((_, pack)) = &web_pair {
         arguments.push(format!(
             "-p:RustyEngineWebPack={}",

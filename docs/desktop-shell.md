@@ -371,6 +371,10 @@ browser downloaded). The release runs where no `rusty`,
   [symbols archive](runtime-profiling.md#optimized-linux-native-capture). On
   linux-x64 the desktop host is about 175 MB and the test host library about
   40 MB.
+- **Optimized C#.** `--release`, `--pack` and `--web` build the product and
+  the projects it references with `-p:Configuration=Release`; `rusty dev`
+  uses their default, Debug. Release leaves out what stands under `#if DEBUG`,
+  the refusal of Engine calls made off the Engine's call lane included.
 - **The launcher** is the executable a player starts. It is named by
   `RustyEngineProductLauncherName`, which defaults to the assembly name, with
   `.exe` on Windows. It runs `bin/rusty-product-host --product
