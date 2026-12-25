@@ -301,8 +301,8 @@ fn what_takes_a_place_that_was_left_does_not_show(
     }
 }
 
-/// Tiles and cubes on both sides of the border between two textures, and one
-/// across it, draw as they do in the first.
+/// Tiles and cubes in the second texture, on both sides of its border with the
+/// first, and one across it, draw as they do in the first.
 fn what_lies_in_two_textures_draws_as_in_one(
     gpu: &Gpu,
     name: &'static str,
@@ -314,11 +314,13 @@ fn what_lies_in_two_textures_draws_as_in_one(
     const CUBES: u32 = 480;
     let near = sparse([9, 7, 5]);
     let entered = ("entered".to_owned(), &near, [-4.0, 0.0, -18.0]);
-    // From the first texel, then with the border among the faces of the cubes,
-    // and in the middle of each tile about the eye.
+    // From the first texel, then all in the second texture, with the border
+    // among the faces of the cubes, and in the middle of each tile about the
+    // eye.
     let tiles = (0..4).map(|tile| CUBES + tile * TILE + TILE / 2);
     let mut first = None;
-    for before in [None, Some(CUBES / 2)].into_iter().chain(tiles.map(Some)) {
+    let places = [None, Some(0), Some(CUBES / 2)].into_iter();
+    for before in places.chain(tiles.map(Some)) {
         let mut scene = Scene::new(gpu, name, settings);
         scene.ground = Terrain::rings(ridged, 64, &[(0.4, 10.0)]);
         if let Some(before) = before {
@@ -328,7 +330,7 @@ fn what_lies_in_two_textures_draws_as_in_one(
         scene.lay_ground();
         scene.soften();
         scene.press(-4.0);
-        let picture = scene.picture(&format!("border-{}", before.unwrap_or(0)));
+        let picture = scene.picture(&format!("border-{before:?}"));
         let pages = scene.pages();
         assert_eq!(
             pages.texture_bytes > 128 << 20,
