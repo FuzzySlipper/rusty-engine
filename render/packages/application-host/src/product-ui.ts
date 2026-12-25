@@ -143,7 +143,8 @@ export interface RustyApplicationUiInputPort {
   readonly subscribe: (observer: (input: RustyApplicationInterfaceInputObservation) => void) => () => void;
   /**
    * Tells `listener` when the controller's Menu button is pressed in gameplay
-   * mode, for the UI to open its menu; the product gets the press as well.
+   * mode, for the UI to open its menu; while the game has the focus the
+   * product gets the press as well.
    * Returns an unsubscribe function.
    */
   readonly onMenuButton: (listener: () => void) => () => void;

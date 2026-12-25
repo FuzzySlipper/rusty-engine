@@ -85,6 +85,7 @@ export interface RustyApplicationInputPort {
   readonly sampleController: () => number;
 }
 
+const MENU_BUTTON_INDEX = 9;
 const MENU_BUTTON: ControllerButton = 'button-9';
 
 interface RustyApplicationInputIngressEnvironment {
@@ -108,7 +109,7 @@ interface RustyApplicationInputIngressEnvironment {
   readonly gamepads: () => readonly (Gamepad | null)[];
   /** Exclusive interface delivery; these observations never enter the gameplay queue. */
   readonly observeInterfaceInput?: (observation: RustyApplicationInterfaceInputObservation) => void;
-  /** The Menu button was pressed for gameplay, which has it too. */
+  /** The Menu button was pressed in gameplay mode; gameplay has it too while it has the focus. */
   readonly observeMenuButton?: () => void;
 }
 
@@ -158,6 +159,7 @@ export function createRustyApplicationInputIngress(
   let disposed = false;
   let controllerEpoch = 0;
   let controllerSamplingBlocked = false;
+  let menuButtonHeld = false;
 
   const pointerLocked = (): boolean => environment.document.pointerLockElement === environment.canvas();
   const capturesPointer = (): boolean =>
@@ -338,18 +340,24 @@ export function createRustyApplicationInputIngress(
   const sampleController = (): number => {
     if (disposed || normalized.selectedController === null) return 0;
     const mode = environment.interactionMode();
-    if (!environment.active() || environment.document.hasFocus?.() === false
-      || mode === 'modal' || (mode === 'gameplay' && !gameplayFocused())) {
+    const menuButtonWasHeld = menuButtonHeld;
+    const inFront = environment.active() && environment.document.hasFocus?.() !== false;
+    const controller = inFront ? environment.gamepads()[normalized.selectedController] : null;
+    // Whatever was pressed in another window counts as held.
+    menuButtonHeld = !inFront || controller?.buttons[MENU_BUTTON_INDEX]?.pressed === true;
+    if (!inFront || mode === 'modal' || (mode === 'gameplay' && !gameplayFocused())) {
       // Clearing wakes the input pump, which samples again. Publish the loss
       // once per blocked interval rather than creating a self-sustaining loop.
       if (!controllerSamplingBlocked) {
         controllerSamplingBlocked = true;
         clear('interaction-mode-loss');
       }
+      // Play goes on while the page's own element has the focus, and its
+      // menu opens from there too.
+      if (inFront && menuButtonHeld && !menuButtonWasHeld && mode === 'gameplay') environment.observeMenuButton?.();
       return 0;
     }
     controllerSamplingBlocked = false;
-    const controller = environment.gamepads()[normalized.selectedController];
     if (controller === null || controller === undefined || !controller.connected) {
       if (heldControllerButtons.size > 0 || controllerAxes.size > 0 || controllerButtonValues.size > 0) clear('interaction-mode-loss');
       return 0;

@@ -746,6 +746,7 @@ void test('controller sampling clears on focus loss, skips gamepad reads while u
     get activeElement() { return focused ? canvas : null; },
     pointerLockElement: null,
     defaultView: windowTarget,
+    hasFocus: () => focused,
   } as unknown as Document;
   const ingress = createRustyApplicationInputIngress({
     binding: INITIAL,
@@ -1133,5 +1134,46 @@ test('the Menu button in play is told to the UI and still reaches the product', 
   ingress.interactionModeChanged();
   ingress.sampleController();
   assert.equal(menu, 1);
+  ingress.dispose();
+});
+
+test('the Menu button is told to the UI while an element of the page has the focus in play', () => {
+  const buttons = Array.from({ length: 16 }, () => ({ value: 0, pressed: false }));
+  const gamepad = { index: 0, connected: true, axes: [0, 0, 0, 0], buttons } as unknown as Gamepad;
+  const canvas = {} as HTMLCanvasElement;
+  let focused = true;
+  const document = {
+    ...createListenerTarget(),
+    activeElement: {},
+    pointerLockElement: null,
+    defaultView: createListenerTarget() as unknown as Window,
+    hasFocus: () => focused,
+  } as unknown as Document & { activeElement: unknown };
+  let menu = 0;
+  const ingress = createRustyApplicationInputIngress({ binding: INITIAL, selectedController: { index: 0 } }, {
+    canvas: () => canvas,
+    eventTarget: createListenerTarget() as unknown as HTMLElement,
+    document,
+    allowsGameplayInput: () => true,
+    interactionMode: () => 'gameplay',
+    active: () => true,
+    focusGameplay: () => undefined,
+    gamepads: () => [gamepad],
+    observeMenuButton: () => { menu += 1; },
+  });
+  const press = (pressed: boolean): void => {
+    buttons[9] = { value: pressed ? 1 : 0, pressed };
+    ingress.sampleController();
+    ingress.sampleController();
+  };
+  press(true);
+  assert.equal(menu, 1);
+  press(false);
+  press(true);
+  assert.equal(menu, 2);
+  press(false);
+  focused = false;
+  press(true);
+  assert.equal(menu, 2, 'the window is not in front');
   ingress.dispose();
 });
