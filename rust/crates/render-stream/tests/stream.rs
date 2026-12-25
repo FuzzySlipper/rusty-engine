@@ -5,6 +5,7 @@
 //! (parallel devices can crash the Vulkan loader).
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Duration;
 
 use product_host::ProductHostFrameStream;
@@ -14,7 +15,8 @@ use render_host_contracts::{
 };
 use render_stream::FrameStreamer;
 use render_wgpu::{
-    Gpu, RendererOptions, ResourceSource, SceneCall, SceneChange, SceneDriver, SceneState,
+    DeviceNews, Gpu, RendererOptions, ResourceSource, SceneCall, SceneChange, SceneDriver,
+    SceneState,
 };
 
 /// A committed call of `changes`, reading no resources and following no
@@ -35,6 +37,15 @@ fn state(step: u64, held: bool) -> SceneState {
         held,
         lead: None,
         preparation_batch: 0,
+    }
+}
+
+/// Resources that live as long as the call they came with.
+struct Holds(#[allow(dead_code)] Arc<()>);
+
+impl ResourceSource for Holds {
+    fn bytes(&self, _identity: &str) -> Option<Cow<'_, [u8]>> {
+        None
     }
 }
 
@@ -219,7 +230,7 @@ fn frames_follow_viewers_and_simulation_time() {
     // A tool's capture publishes nothing to the stream; without a size it
     // takes the stream's last frame size.
     let latest = streamer.inspection().last_drawn.unwrap().sequence;
-    let default = streamer.capture(None, false);
+    let default = streamer.capture(None, false).unwrap();
     assert_eq!(
         (default.width, default.height),
         (observed.width, observed.height)
@@ -248,9 +259,9 @@ fn frames_follow_viewers_and_simulation_time() {
     assert_eq!(drawn_ratio(), 1.6);
     // A capture at the stream's size draws that frame; one larger than the
     // device draws at its own fitted ratio and leaves the stream's.
-    let default = streamer.capture(None, false);
+    let default = streamer.capture(None, false).unwrap();
     assert_eq!((default.width, default.height), (wide.width, wide.height));
-    let oversized = streamer.capture(Some((side * 2, 64)), false);
+    let oversized = streamer.capture(Some((side * 2, 64)), false).unwrap();
     assert_eq!(oversized.width, side);
     assert_eq!(drawn_ratio(), 1.6);
 
@@ -282,6 +293,32 @@ fn frames_follow_viewers_and_simulation_time() {
             }
         }
         assert!(!scene.gpu().is_same(&gpu));
+
+        // Lost over and over, the stream ends. The game goes on, and what it
+        // hands over is let go though nothing is drawn.
+        let ended = std::time::Instant::now();
+        while frames.ended().is_none() {
+            assert!(ended.elapsed() < 6 * wait, "the stream goes on");
+            scene.gpu().lose_device();
+            scene.gpu().wait();
+            if let Some(DeviceNews::Another(_)) = scene.take_news() {
+                scene.rebaseline(call(Vec::new(), state(13, true)), NoResources);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let held = Arc::new(());
+        for step in 14..=30 {
+            scene.apply(call(Vec::new(), state(step, false)), Holds(held.clone()));
+        }
+        scene.rebaseline(call(Vec::new(), state(31, true)), Holds(held.clone()));
+        let handed = std::time::Instant::now();
+        while Arc::strong_count(&held) > 1 {
+            assert!(handed.elapsed() < 6 * wait, "the calls are kept");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let last = header(&frames.next_after(0, None, wait).unwrap());
+        assert!(last.step < 14, "a frame after the end: {}", last.step);
+        assert!(streamer.capture(None, false).is_err());
     }
     drop(streamer);
 }

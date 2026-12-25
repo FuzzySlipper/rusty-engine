@@ -789,6 +789,7 @@ impl ApplicationHandler for Shell {
             Ok(true) => {}
             Ok(false) => {
                 // The page and the input go on; no image is asked for.
+                self.scene.undrawn();
                 if let Some(open) = &mut self.window {
                     drop(open.presenter.take());
                     open.next_frame = Instant::now() + DEVICE_WAIT;

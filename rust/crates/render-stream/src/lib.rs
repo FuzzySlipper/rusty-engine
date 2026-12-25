@@ -203,7 +203,7 @@ impl FrameStreamer {
 
     /// A tool's capture ([`SceneDriver::capture`]), at `size` or else the
     /// stream's last frame size.
-    pub fn capture(&self, size: Option<(u32, u32)>, overlays: bool) -> Capture {
+    pub fn capture(&self, size: Option<(u32, u32)>, overlays: bool) -> Result<Capture, String> {
         let output_size = self.shared.state().output_size;
         self.driver.capture(size.or(output_size), overlays)
     }
@@ -309,6 +309,9 @@ fn render_loop(driver: &SceneDriver, shared: &Shared, frames: &ProductHostFrameS
                 if shared.state().stop {
                     return;
                 }
+                // The game goes on: what it hands over is let go, and its
+                // clips and video still end.
+                driver.advance_undrawn();
                 std::thread::sleep(DEVICE_WAIT);
                 continue;
             }

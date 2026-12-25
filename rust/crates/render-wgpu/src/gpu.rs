@@ -654,6 +654,17 @@ impl Gpu {
             .clone()
     }
 
+    /// An error once the device is lost, for a tool that would hand on a
+    /// picture read from it.
+    pub fn refuse_lost(&self) -> Result<(), String> {
+        match self.lost() {
+            Some(why) => Err(format!(
+                "the graphics device was lost ({why}): nothing is drawn"
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Calls `finished` when the GPU has done the work submitted so far. A
     /// browser's draw returns before its GPU process has compiled the
     /// frame's pipelines, so there this is when the frame can be shown; a

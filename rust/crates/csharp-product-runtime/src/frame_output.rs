@@ -384,11 +384,10 @@ impl FrameOutput {
             let captured = match (&request.view, streamer) {
                 (Some(view), _) => driver
                     .capture_view(view, request.size, request.overlays)
-                    .ok_or_else(|| format!("INSPECT_NO_VIEW: no inspection view {view}"))?,
-                (None, Some(streamer)) => streamer.capture(request.size, request.overlays),
-                (None, None) => driver.capture(request.size, request.overlays),
+                    .ok_or_else(|| format!("INSPECT_NO_VIEW: no inspection view {view}"))??,
+                (None, Some(streamer)) => streamer.capture(request.size, request.overlays)?,
+                (None, None) => driver.capture(request.size, request.overlays)?,
             };
-            driver.refuse_lost()?;
             let view = captured.view.as_ref().map(|view| {
                 json!({
                     "view": crate::inspect_view::view_answer(view, None),

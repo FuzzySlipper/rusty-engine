@@ -105,10 +105,9 @@ impl SceneDriver {
             }
             match std::mem::take(&mut lost.state) {
                 State::Ready(another) => {
-                    *self.gpu.lock().unwrap_or_else(|held| held.into_inner()) = (*another).clone();
+                    lost.state = State::Ready(another.clone());
                     drop(beside);
-                    // Takes up the scene, on the other device.
-                    drop(self.scene());
+                    self.change_to(&another);
                     return Ok(Some(*another));
                 }
                 State::Looking(since, next) if now >= next => {
@@ -152,6 +151,16 @@ impl SceneDriver {
             Err(_) => {}
         }
         Ok(None)
+    }
+
+    /// Puts the other device and the scene handed over for it in place of the
+    /// old ones, with the scene held throughout: whoever holds it finds the
+    /// device its renderer draws with ([`Self::gpu`]).
+    fn change_to(&self, another: &Gpu) {
+        let scene = self.lock_scene();
+        *self.gpu.lock().unwrap_or_else(|held| held.into_inner()) = another.clone();
+        self.beside().lost.state = State::Drawing;
+        drop(self.caught_up(scene));
     }
 
     /// What the runtime has not heard yet of a lost device.

@@ -216,7 +216,10 @@ impl Stage {
     }
 
     fn capture(&self) -> Vec<u8> {
-        self.driver.capture(Some((WIDTH, HEIGHT)), false).rgba
+        self.driver
+            .capture(Some((WIDTH, HEIGHT)), false)
+            .unwrap()
+            .rgba
     }
 }
 

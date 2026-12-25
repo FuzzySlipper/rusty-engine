@@ -504,7 +504,7 @@ impl SceneDriver {
         id: &str,
         size: Option<(u32, u32)>,
         overlays: bool,
-    ) -> Option<Capture> {
+    ) -> Option<Result<Capture, String>> {
         let now = self.now();
         let mut scene = self.scene();
         let view = scene
@@ -555,7 +555,7 @@ impl SceneDriver {
         drop(scene);
         let mut rgba = Vec::new();
         target.read_rgba_into(&gpu, &mut rgba);
-        Some(Capture { rgba, ..capture })
+        Some(gpu.refuse_lost().map(|()| Capture { rgba, ..capture }))
     }
 
     /// What inspection shows, and the overlay sets the renderer holds.
@@ -727,8 +727,9 @@ impl SceneDriver {
     /// ([`Renderer::capture_view_composition`]): under a temporal stage it
     /// draws without one, and leaves the outputs' history alone. While time
     /// is held or nobody watches the output it is a still, which shows the
-    /// scene as an output would have settled to it (`still.rs`).
-    pub fn capture(&self, size: Option<(u32, u32)>, overlays: bool) -> Capture {
+    /// scene as an output would have settled to it (`still.rs`). An error
+    /// when the device it was drawn on is lost: the picture is not whole.
+    pub fn capture(&self, size: Option<(u32, u32)>, overlays: bool) -> Result<Capture, String> {
         let now = self.now();
         let mut scene = self.scene();
         // A capture leaves out what inspection shows unless it asks for it.
@@ -787,7 +788,8 @@ impl SceneDriver {
         drop(scene);
         let mut rgba = Vec::new();
         target.read_rgba_into(&gpu, &mut rgba);
-        Capture { rgba, ..capture }
+        gpu.refuse_lost()?;
+        Ok(Capture { rgba, ..capture })
     }
 
     /// The renderer's GPU pass readout ([`Renderer::gpu_readout`]).
@@ -880,7 +882,8 @@ impl SceneDriver {
         }
     }
 
-    /// The device the renderer draws with.
+    /// The device the renderer draws with. It changes only while the scene is
+    /// held.
     pub fn gpu(&self) -> Gpu {
         self.gpu
             .lock()
@@ -888,24 +891,19 @@ impl SceneDriver {
             .clone()
     }
 
-    /// An error once the device is lost, for a tool that would hand on a
-    /// picture: none is drawn until another is there.
-    pub fn refuse_lost(&self) -> Result<(), String> {
-        match self.gpu().lost() {
-            Some(why) => Err(format!(
-                "the graphics device was lost ({why}): nothing is drawn"
-            )),
-            None => Ok(()),
-        }
-    }
-
     /// Holds the scene, first taking up everything handed over, in order,
     /// and taking in what the workers have prepared.
     fn scene(&self) -> HeldScene<'_> {
-        let mut scene = self
-            .scene
+        self.caught_up(self.lock_scene())
+    }
+
+    fn lock_scene(&self) -> MutexGuard<'_, Scene> {
+        self.scene
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn caught_up<'a>(&'a self, mut scene: MutexGuard<'a, Scene>) -> HeldScene<'a> {
         let edits = {
             let mut beside = self.beside();
             if beside.lost.holds_edits() {

@@ -128,14 +128,14 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
 
     // A tool's capture draws at its own size and counts its own sequence;
     // with no size and no window it draws at 1920x1080.
-    let capture = scene.capture(Some((40, 20)), false);
+    let capture = scene.capture(Some((40, 20)), false).unwrap();
     assert_eq!(
         (capture.width, capture.height, capture.rgba.len()),
         (40, 20, 40 * 20 * 4)
     );
     assert_eq!((capture.step, capture.held, capture.sequence), (3, true, 1));
     assert!(capture.cameras[0].observer, "it draws what an output draws");
-    let default = scene.capture(None, false);
+    let default = scene.capture(None, false).unwrap();
     assert_eq!(
         (default.width, default.height, default.sequence),
         (1920, 1080, 2)

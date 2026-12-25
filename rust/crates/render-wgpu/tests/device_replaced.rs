@@ -5,6 +5,7 @@
 mod support;
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use render_model::RenderFrameDiff;
 use render_wgpu::{
@@ -93,22 +94,64 @@ fn a_lost_device_is_replaced_and_the_picture_comes_back() {
     assert_eq!(driver.take_news(), None);
     driver.apply(scene(0.5, 2), NoResources);
     assert!(driver.device().unwrap().is_none());
-    assert!(driver.refuse_lost().is_err());
 
     driver.rebaseline(scene(0.0, 3), NoResources);
     // A tool that takes the scene now leaves the change of devices to the
     // output.
-    assert!(driver.capture(Some((WIDTH, HEIGHT)), false).rgba.is_empty());
+    assert!(driver.capture(Some((WIDTH, HEIGHT)), false).is_err());
     let second = driver.device().unwrap().expect("the other device");
     assert!(!second.is_same(&first));
     assert!(driver.gpu().is_same(&second));
     assert!(driver.view_state().changed, "the picture is drawn again");
     assert_eq!(picture(&driver, &second), before);
-    assert!(driver.refuse_lost().is_ok());
     assert_eq!(driver.gpu_readout().device_lost, None);
 
+    // Pictures taken while the device changes are whole, or say why not.
+    let (done, broken, whole, refused) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
+    let taken = |of: &AtomicUsize| {
+        let before = of.load(Ordering::Acquire);
+        while of.load(Ordering::Acquire) == before {
+            std::thread::yield_now();
+        }
+    };
+    let third = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                match driver.capture(Some((WIDTH, HEIGHT)), false) {
+                    Ok(capture) => {
+                        // Told after the join: a panic here leaves `taken` waiting.
+                        if capture.rgba.len() != (WIDTH * HEIGHT * 4) as usize {
+                            broken.store(true, Ordering::Release);
+                        }
+                        whole.fetch_add(1, Ordering::Release);
+                    }
+                    Err(_) => {
+                        refused.fetch_add(1, Ordering::Release);
+                    }
+                }
+            }
+        });
+        taken(&whole);
+        assert!(second.lose_device());
+        assert!(!second.wait());
+        taken(&refused);
+        assert!(driver.device().unwrap().is_none());
+        driver.rebaseline(scene(0.0, 4), NoResources);
+        let third = driver.device().unwrap().expect("a third device");
+        taken(&whole);
+        done.store(true, Ordering::Release);
+        third
+    });
+    assert!(!broken.into_inner(), "a capture without its picture");
+    assert_eq!(picture(&driver, &third), before);
+
     // Lost over and over, the scene is what loses it.
-    let mut gpu = second;
+    let mut gpu = third;
     let why = loop {
         assert!(gpu.lose_device());
         assert!(!gpu.wait());
