@@ -58,8 +58,9 @@ A thin wall, or a shut leaf, can run through a cell of the grid in which a body 
 side of it alone. On a grid derived from collision the crowd keeps to the side a position is
 on: a body put down behind such a wall takes the nearest cell on its own side, up to 3 m
 away, and one that goes to a point behind it goes round by the door, however near it was to
-begin with. Where walls part a body or its goal from every cell, it has `NoWay`. The walls
-are looked for in the update after a body, a goal or a point was set.
+begin with. A position that walls part from every cell, as inside a wall or a statue, keeps
+the cell it is in. The walls are looked for in the update after a body, a goal or a point was
+set.
 
 A **goal** stays until another is set:
 

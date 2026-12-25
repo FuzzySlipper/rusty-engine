@@ -16,8 +16,6 @@ pub enum Side {
     Here,
     /// From there: a wall parts the point from the cell around it.
     There([f32; 3]),
-    /// Walls part it from every cell near it.
-    Nowhere,
 }
 
 /// Metres at which a body and a danger take a cell, and at which a goal does.
@@ -38,7 +36,6 @@ impl Side {
         match self {
             Self::Here => ground.nearest(point, reach, tall),
             Self::There(point) => ground.nearest(point, reach, tall),
-            Self::Nowhere => None,
         }
     }
 
@@ -121,13 +118,8 @@ impl Crowd {
             if !grounds.contains(&ground) {
                 continue;
             }
-            if changed.contains(&ground) {
-                if walker.asks == Asks::Never {
-                    walker.asks = Asks::Again;
-                }
-                if walker.side == Side::Nowhere {
-                    walker.lands = Some(walker.at);
-                }
+            if changed.contains(&ground) && walker.asks == Asks::Never {
+                walker.asks = Asks::Again;
             }
             let asks = match walker.asks {
                 Asks::Never => false,

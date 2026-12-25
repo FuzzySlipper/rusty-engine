@@ -6,11 +6,13 @@ use engine_spatial::CharacterControllerConfig;
 /// How thick the post is that is moved to find a wall between two places:
 /// thin, as a goal may lie closer to a wall than a body stands.
 const POST_RADIUS: f64 = 0.02;
+/// How far the post stays over what the body steps onto, and over the floor of
+/// a body that does not step: over a steep one too.
+const POST_CLEARANCE: f64 = 0.05;
 
 /// The cell a route from or to `position` begins or ends in. A wall can run
 /// through a cell in which a body fits on one side of it alone. From its other
-/// side the nearest cell is taken that nothing parts from the position, or
-/// none.
+/// side the nearest cell is taken that nothing parts from the position.
 pub(super) fn route_end(
     session: &SpatialSession,
     navigation: &NavigationState,
@@ -25,8 +27,9 @@ pub(super) fn route_end(
 }
 
 /// The nearest open cell that nothing parts from `position`, up to `reach` or
-/// a cell away, if something parts it from the open `cell`: one that no grid
-/// holds if there is none.
+/// a cell away, if something parts it from the open `cell`. Where everything is
+/// parted from it, as from inside a wall, there is none, and `cell` is as good
+/// as any: who got into a wall is led out of it again.
 fn beside_walls(
     session: &SpatialSession,
     navigation: &NavigationState,
@@ -43,8 +46,7 @@ fn beside_walls(
         body: &policy.character,
     };
     let is_parted = |cell| walls.part(position, navigation.cell_center(cell));
-    // What touches a wall already is on neither side of it.
-    if !is_parted(cell) || walls.touch(position) {
+    if !is_parted(cell) {
         return None;
     }
     let nearest = |reach| {
@@ -56,7 +58,7 @@ fn beside_walls(
     // by is found with few.
     let near = nearest(policy.cell_size);
     let further = reach.filter(|reach| *reach > policy.cell_size && !navigation.is_open(near));
-    Some(further.map_or(near, nearest))
+    Some(further.map_or(near, nearest)).filter(|cell| navigation.is_open(*cell))
 }
 
 impl RuntimeSpatialBridge {
@@ -85,10 +87,7 @@ impl RuntimeSpatialBridge {
         }
         match beside_walls(session, navigation, grid_id, position, cell, Some(reach)) {
             None => svc_crowd::Side::Here,
-            Some(cell) if navigation.is_open(cell) => {
-                svc_crowd::Side::There(navigation.cell_center(cell).to_array())
-            }
-            Some(_) => svc_crowd::Side::Nowhere,
+            Some(cell) => svc_crowd::Side::There(navigation.cell_center(cell).to_array()),
         }
     }
 }
@@ -104,30 +103,34 @@ struct Walls<'a> {
 impl Walls<'_> {
     /// Whether something is in the way straight from one place to another.
     fn part(&self, from: Vec3, to: Vec3) -> bool {
-        let [x, y, z] = (to - from).to_array().map(f64::from);
+        let across = core_space::WorldVec::new(
+            f64::from(to.x) - f64::from(from.x),
+            0.0,
+            f64::from(to.z) - f64::from(from.z),
+        );
         let areas = self.navigation.solid_boxes([from, to], POST_RADIUS);
         CharacterGround::with_boxes(self.scene, &areas, |ground| {
-            let way = core_space::WorldVec::new(x, y, z);
-            ground.stops(self.post(from), way).unwrap_or(false)
+            let post = self.post([from, to]);
+            ground.stops(post, across).unwrap_or(false)
         })
     }
 
-    fn touch(&self, at: Vec3) -> bool {
-        let areas = self.navigation.solid_boxes([at; 2], POST_RADIUS);
-        CharacterGround::with_boxes(self.scene, &areas, |ground| {
-            ground.intersects(self.post(at)).unwrap_or(false)
-        })
-    }
-
-    /// A post over `feet`, from as high as the body steps to as far under its
-    /// head, so that neither a stair nor a lintel is a wall.
-    fn post(&self, feet: Vec3) -> CharacterCapsule {
+    /// A post at the first of two places, over the higher floor of both. It
+    /// goes from over what the body steps onto to as far under its head, so
+    /// that neither the floor, a stair nor a lintel is a wall.
+    fn post(&self, [from, to]: [Vec3; 2]) -> CharacterCapsule {
         let height = f64::from(self.body.shape.standing_height);
         let step = f64::from(self.body.surface.maximum_step_height);
-        let [x, y, z] = feet.to_array().map(f64::from);
+        // Of the middles of its two round ends.
+        let low = step + POST_CLEARANCE + POST_RADIUS;
+        let high = (height - low).max(low);
         CharacterCapsule {
-            center: core_space::WorldPos::new(x, y + height * 0.5, z),
-            half_height: (height * 0.5 - step).max(0.0),
+            center: core_space::WorldPos::new(
+                f64::from(from.x),
+                f64::from(from.y.max(to.y)) + (low + high) * 0.5,
+                f64::from(from.z),
+            ),
+            half_height: (high - low) * 0.5,
             radius: POST_RADIUS,
         }
     }

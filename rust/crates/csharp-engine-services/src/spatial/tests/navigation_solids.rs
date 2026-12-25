@@ -113,9 +113,23 @@ fn derive(
     radius: f32,
     deferred: bool,
 ) {
+    derive_for(bridge, session, cell, body(radius), deferred);
+}
+
+fn body(radius: f32) -> CharacterControllerConfig {
     let mut character = CharacterControllerConfig::default();
     character.shape.radius = radius;
     character.shape.standing_height = 1.7;
+    character
+}
+
+fn derive_for(
+    bridge: &mut RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+    cell: f64,
+    character: CharacterControllerConfig,
+    deferred: bool,
+) {
     let mut config = collision_navigation::flat_config(cell, 1, 0.3, 1.7, 45.0);
     config.grid_id = GRID;
     config.character = native_character_config(character);
@@ -143,10 +157,18 @@ fn laid(
     cell: f64,
     radius: f32,
 ) -> (RuntimeSpatialBridge, NativeSpatialSessionHandle) {
+    laid_for(scene, cell, body(radius))
+}
+
+fn laid_for(
+    scene: Arc<VoxelCollisionScene>,
+    cell: f64,
+    character: CharacterControllerConfig,
+) -> (RuntimeSpatialBridge, NativeSpatialSessionHandle) {
     let mut bridge = RuntimeSpatialBridge::new();
     let session = create_session(&api(&mut bridge));
     bridge.sessions.get_mut(&session.value).unwrap().scene = scene;
-    derive(&mut bridge, session, cell, radius, false);
+    derive_for(&mut bridge, session, cell, character, false);
     (bridge, session)
 }
 
@@ -614,10 +636,10 @@ fn floor_with(
     leaves: &[Leaf],
     areas: bool,
     cell: f64,
-    radius: f32,
+    character: CharacterControllerConfig,
 ) -> (RuntimeSpatialBridge, NativeSpatialSessionHandle) {
     let stand = if areas { &[] } else { leaves };
-    let (mut bridge, session) = laid(rooms(0..WIDE, stand), cell, radius);
+    let (mut bridge, session) = laid_for(rooms(0..WIDE, stand), cell, character);
     if areas {
         let areas: Vec<_> = leaves
             .iter()
@@ -629,47 +651,97 @@ fn floor_with(
     (bridge, session)
 }
 
-#[test]
-fn a_route_keeps_to_the_side_of_a_thin_wall_its_ends_are_on() {
-    let mut cut = 0;
-    for (areas, cell, radius) in [
-        (false, 1.0, 0.2),
-        (true, 1.0, 0.2),
-        (false, 1.0, 0.3),
-        (true, 1.0, 0.3),
-        (false, 0.75, 0.2),
-        (true, 0.75, 0.2),
-    ] {
-        for at in 0..20 {
-            let wall = 4.0 + at as f32 * 0.05;
-            let (bridge, session) = floor_with(&thin_wall(wall), areas, cell, radius);
-            let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
-            for side in [-1.0, 1.0] {
-                let near = Vec3::new(0.8, 0.0, wall + side * (0.05 + radius + 0.02));
-                let far = Vec3::new(0.8, 0.0, wall - side * 2.5);
-                let own = grid.world_cell(near);
-                let is_beyond = |cell| (grid.cell_center(cell).z - wall) * side < 0.0;
-                if !grid.projection.is_walkable(own) || !grid.traversal().is_allowed(own) {
-                    continue;
-                }
-                cut += usize::from(is_beyond(own));
-                for ends in [[near, far], [far, near]] {
-                    let (outcome, path) = route(&bridge, session, ends);
-                    let case = (areas, cell, radius, wall, side, &path);
-                    assert_eq!(outcome, NativeNavigationPathOutcome::Reached, "{case:?}");
-                    let beyond = [path[0], path[path.len() - 1]].map(is_beyond);
-                    assert_eq!(beyond, ends.map(|end| end == far), "{case:?}");
-                    // Round by the doorway, more than 3 m off.
-                    assert!(path.len() as f64 * cell > 6.0, "{case:?}");
-                }
-            }
-        }
-    }
-    assert!(cut >= 10, "a wall cut the cell of {cut} places");
+/// A body that steps as the default one does, and one that does not step.
+fn with_and_without_steps(radius: f32) -> [CharacterControllerConfig; 2] {
+    let stepping = body(radius);
+    let mut level = stepping.clone();
+    level.surface.maximum_step_height = 0.0;
+    [stepping, level]
 }
 
 #[test]
-fn a_place_walls_part_from_every_cell_is_not_walkable() {
+fn a_route_keeps_to_the_side_of_a_thin_wall_its_ends_are_on() {
+    for (cell, radius) in [(1.0, 0.2), (1.0, 0.3), (0.75, 0.2)] {
+        for character in with_and_without_steps(radius) {
+            for areas in [false, true] {
+                let cut = (0..20)
+                    .map(|at| {
+                        assert_keeps_to_its_side(4.0 + at as f32 * 0.05, areas, cell, &character)
+                    })
+                    .sum::<usize>();
+                assert!(cut > 0, "{:?}", (cell, radius, areas));
+            }
+        }
+    }
+}
+
+/// Goes from either side of a thin wall at `wall` to the other and back, and
+/// says how many of the places beside it lie in a cell open beyond it.
+fn assert_keeps_to_its_side(
+    wall: f32,
+    areas: bool,
+    cell: f64,
+    character: &CharacterControllerConfig,
+) -> usize {
+    let (bridge, session) = floor_with(&thin_wall(wall), areas, cell, character.clone());
+    let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+    let mut cut = 0;
+    for side in [-1.0, 1.0] {
+        // On the floor, and as far off it as the snap lets a position be.
+        for feet in [0.0, -0.09, 0.09] {
+            let off = side * (0.05 + character.shape.radius + 0.02);
+            let near = Vec3::new(1.3, feet, wall + off);
+            let far = Vec3::new(1.3, 0.0, wall - side * 2.5);
+            let own = grid.world_cell(near);
+            let is_beyond = |cell| (grid.cell_center(cell).z - wall) * side < 0.0;
+            if !grid.projection.is_walkable(own) || !grid.traversal().is_allowed(own) {
+                continue;
+            }
+            cut += usize::from(is_beyond(own));
+            for ends in [[near, far], [far, near]] {
+                let (outcome, path) = route(&bridge, session, ends);
+                let step = character.surface.maximum_step_height;
+                let case = (areas, cell, step, wall, near, &path);
+                assert_eq!(outcome, NativeNavigationPathOutcome::Reached, "{case:?}");
+                let beyond = [path[0], path[path.len() - 1]].map(is_beyond);
+                assert_eq!(beyond, ends.map(|end| end == far), "{case:?}");
+                // Round by the doorway, more than 3 m off.
+                assert!(path.len() as f64 * cell > 6.0, "{case:?}");
+            }
+        }
+    }
+    cut
+}
+
+/// Checks that a route begins and ends in the cell `place` lies in, which is
+/// open, though walls part the place from every cell.
+fn assert_keeps_its_cell(walls: &[Leaf], cell: f64, place: Vec3) {
+    for character in with_and_without_steps(0.2) {
+        for areas in [false, true] {
+            let (bridge, session) = floor_with(walls, areas, cell, character.clone());
+            let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+            let own = grid.world_cell(place);
+            assert!(grid.projection.is_walkable(own) && grid.traversal().is_allowed(own));
+            // On the side its own cell is open on.
+            let side = (grid.cell_center(own).z - place.z).signum();
+            let away = Vec3::new(place.x, 0.0, place.z + side * 2.5);
+            for ends in [[place, away], [away, place]] {
+                let (outcome, path) = route(&bridge, session, ends);
+                let case = (areas, cell, place, &path);
+                assert_eq!(outcome, NativeNavigationPathOutcome::Reached, "{case:?}");
+                let end = if ends[0] == place {
+                    path[0]
+                } else {
+                    path[path.len() - 1]
+                };
+                assert_eq!(end, own, "{case:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_place_walls_part_from_every_cell_keeps_its_own() {
     // Between two walls half a metre apart nobody stands in a cell's middle,
     // and the cell they cut is open beyond one of them.
     let walls = [3.7, 4.3].map(|z| Leaf {
@@ -677,17 +749,100 @@ fn a_place_walls_part_from_every_cell_is_not_walkable() {
         half: [3.0, 1.0, 0.05],
         turn: 0.0,
     });
-    for areas in [false, true] {
-        let (bridge, session) = floor_with(&walls, areas, 1.0, 0.2);
-        let between = Vec3::new(1.3, 0.0, 4.02);
-        let beyond = Vec3::new(1.3, 0.0, 6.5);
-        assert_eq!(
-            route(&bridge, session, [between, beyond]).0,
-            NativeNavigationPathOutcome::StartNotWalkable
-        );
-        assert_eq!(
-            route(&bridge, session, [beyond, between]).0,
-            NativeNavigationPathOutcome::GoalNotWalkable
-        );
+    assert_keeps_its_cell(&walls, 1.0, Vec3::new(1.3, 0.0, 4.02));
+}
+
+#[test]
+fn who_got_into_a_wall_is_led_out_of_it() {
+    // A wall 0.4 m thick that ends somewhere in a cell, and somebody who
+    // clipped its end: so deep in it as to touch none of its faces, or barely.
+    for (cell, radius) in [(0.5, 0.2), (0.75, 0.2), (1.0, 0.2), (0.75, 0.3), (1.0, 0.3)] {
+        for areas in [false, true] {
+            let mut looked = 0;
+            for end in [3.3, 3.5, 3.53, 3.6, 4.0] {
+                for middle in [4.3, 4.5, 4.7] {
+                    looked += assert_leads_out_of(end, middle, areas, cell, radius);
+                }
+            }
+            assert!(looked > 0, "{:?}", (cell, radius, areas));
+        }
+    }
+}
+
+/// Checks that somebody inside a wall has a route to and from both sides of it
+/// wherever their cell is open, and says at how many places it is.
+fn assert_leads_out_of(end: f32, middle: f32, areas: bool, cell: f64, radius: f32) -> usize {
+    let wall = Leaf {
+        middle: [(0.7 + end) * 0.5, 1.0, middle],
+        half: [(end - 0.7) * 0.5, 1.0, 0.2],
+        turn: 0.0,
+    };
+    let (bridge, session) = floor_with(&[wall], areas, cell, body(radius));
+    let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+    let mut looked = 0;
+    for [back, off] in [
+        [0.1, -0.15],
+        [0.1, 0.0],
+        [0.05, 0.15],
+        [0.03, 0.0],
+        [0.01, 0.0],
+    ] {
+        let place = Vec3::new(end - back, 0.0, middle + off);
+        let own = grid.world_cell(place);
+        if !grid.projection.is_walkable(own) || !grid.traversal().is_allowed(own) {
+            continue;
+        }
+        looked += 1;
+        for z in [1.5, 7.5] {
+            let away = Vec3::new(2.0, 0.0, z);
+            for ends in [[place, away], [away, place]] {
+                let (outcome, path) = route(&bridge, session, ends);
+                let case = (areas, cell, radius, ends, &path);
+                assert_eq!(outcome, NativeNavigationPathOutcome::Reached, "{case:?}");
+            }
+        }
+    }
+    looked
+}
+
+#[test]
+fn a_slope_parts_no_place_from_its_cell() {
+    // 40 degrees up along x and along z, under a body that steps and one that
+    // does not. The snap is as wide as a cell rises.
+    let rise = 40f64.to_radians().tan();
+    for along in [[1.0, 0.0], [0.0, 1.0]] {
+        let height = |x: f64, z: f64| (x * along[0] + z * along[1]) * rise * 0.9;
+        let corners = [[-1.0, -1.0], [7.0, -1.0], [7.0, 10.0], [-1.0, 10.0]];
+        let corners = corners.map(|[x, z]| [x, height(x, z), z]).to_vec();
+        let id = StaticMeshAssetId(1);
+        let mut scene = VoxelCollisionScene::from_solid_voxels(VOXEL, 16, []).unwrap();
+        let ramp = StaticMeshColliderAsset::new(id, corners, vec![[0, 2, 1], [0, 3, 2]]).unwrap();
+        let instance = StaticMeshColliderInstance {
+            id: StaticMeshInstanceId(1),
+            asset: id,
+            transform: StaticMeshTransform::IDENTITY,
+        };
+        scene
+            .replace_static_mesh_colliders(vec![ramp], vec![instance])
+            .unwrap();
+        let scene = Arc::new(scene);
+        for character in with_and_without_steps(0.2) {
+            let step = character.surface.maximum_step_height;
+            let (bridge, session) = laid_for(scene.clone(), 0.5, character);
+            let state = &bridge.sessions[&session.value];
+            let grid = state.grid(GRID).unwrap();
+            let mut looked = 0;
+            for (x, z) in (0..40).flat_map(|x| (0..40).map(move |z| (x, z))) {
+                let [x, z] = [x, z].map(|at| 0.1 + f64::from(at) * 0.05);
+                let at = Vec3::new(x as f32, height(x, z) as f32, z as f32);
+                let own = grid.world_cell(at);
+                if grid.projection.is_walkable(own) {
+                    looked += 1;
+                    let end = navigation_ends::route_end(state, grid, GRID, at);
+                    assert_eq!(end, own, "{at:?} {step}");
+                }
+            }
+            assert!(looked > 100, "{looked} places");
+        }
     }
 }

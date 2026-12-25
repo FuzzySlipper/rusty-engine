@@ -1152,9 +1152,7 @@ impl Crowd {
         let walker = &mut self.walkers[index];
         walker.cell = cell.unwrap_or(NONE);
         walker.at = at;
-        if walker.side != Side::Nowhere {
-            walker.side = Side::Here;
-        }
+        walker.side = Side::Here;
     }
 
     pub fn len(&self) -> usize {

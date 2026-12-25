@@ -634,19 +634,6 @@ fn a_goal_behind_a_thin_wall_is_reached_round_by_the_door() {
     });
 }
 
-#[test]
-fn between_two_thin_walls_where_no_cell_is_there_is_no_way() {
-    let mut place = walled(&[3.7, 4.3], [7.0, 9.0]);
-    place.set(
-        &[slim(1, [1.3, 4.02]), slim(2, [1.3, 6.5])],
-        &[go(1, 1.3, 6.5), go(2, 1.3, 4.02)],
-    );
-    let there = place.run(3.0);
-    assert_eq!(there[0].state, NativeCrowdState::NoWay, "{:?}", there[0]);
-    assert_eq!((there[0].position.x, there[0].position.z), (1.3, 4.02));
-    assert_eq!(there[1].state, NativeCrowdState::NoWay, "{:?}", there[1]);
-}
-
 /// Microseconds the call and the step after it take in which a thousand
 /// bodies are put down, each with its own goal: in the open, and each beside a
 /// thin wall that cuts its cell.
