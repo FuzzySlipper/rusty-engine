@@ -138,8 +138,8 @@ pub(crate) struct Preparation {
     generation: u64,
     /// The batch the definitions now applied belong to.
     batch: u64,
-    /// The earliest batch of what is being taken in now: what taking it in
-    /// starts belongs to that batch.
+    /// The earliest batch of what is being taken in now, but for what was made
+    /// ahead: what taking it in starts belongs to that batch.
     taking_in: Option<u64>,
     /// The materials to have variants made that no object asks for, each with
     /// its batch ([`Self::expect`]).
@@ -395,10 +395,12 @@ impl Preparation {
                 Ok(prepared) if !prepared.failed() => self.installed += 1,
                 _ => self.failed += 1,
             }
-            self.taking_in = Some(
-                self.taking_in
-                    .map_or(pending.batch, |batch| batch.min(pending.batch)),
-            );
+            if !matches!(pending.definition, Definition::Ahead) {
+                self.taking_in = Some(
+                    self.taking_in
+                        .map_or(pending.batch, |batch| batch.min(pending.batch)),
+                );
+            }
             taken.push((pending.definition, finished.result));
         }
     }
@@ -539,6 +541,43 @@ mod tests {
         release.send(()).expect("the worker waits");
         assert_eq!(preparation.take_finished(true).len(), 1);
         assert_eq!(preparation.readout().completed_batch, 2);
+    }
+
+    /// What was made ahead belongs to no batch: taking it in retries every part
+    /// that waits, and a later batch's keeps its own.
+    #[test]
+    fn what_was_made_ahead_holds_back_no_batch_as_it_is_taken_in() {
+        let mut preparation = Preparation::default();
+        let held = |preparation: &mut Preparation, batch, definition, id: &str| {
+            let (release, held) = mpsc::channel::<()>();
+            let work: Work = Box::new(move || {
+                let _ = held.recv();
+                Ok(Prepared::Variant(Box::default()))
+            });
+            preparation.set_batch(batch);
+            preparation.start(id.to_owned(), definition, work);
+            release
+        };
+        let take_one = |preparation: &mut Preparation| {
+            while preparation.take_finished(false).is_empty() {
+                std::thread::yield_now();
+            }
+        };
+        let first = held(&mut preparation, 1, Definition::Ahead, "ahead");
+        let second = held(&mut preparation, 2, Definition::Variant, "the second's");
+        let third = held(&mut preparation, 3, Definition::Variant, "the third's");
+        drop(first);
+        take_one(&mut preparation);
+        assert!(preparation.join("the third's"));
+        preparation.taken_in();
+        assert_eq!(preparation.readout().completed_batch, 1);
+        drop(second);
+        take_one(&mut preparation);
+        preparation.taken_in();
+        assert_eq!(preparation.readout().completed_batch, 2);
+        drop(third);
+        take_one(&mut preparation);
+        assert_eq!(preparation.readout().completed_batch, 3);
     }
 
     /// What no object asks for of a material is asked for once its batch's

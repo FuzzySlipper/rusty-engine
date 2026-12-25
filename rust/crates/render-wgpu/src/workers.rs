@@ -108,13 +108,14 @@ impl Workers {
 /// the process may be exiting. What they have not begun is dropped.
 impl Drop for Workers {
     fn drop(&mut self) {
-        let not_begun = std::mem::replace(
-            &mut *self.queue.jobs(),
-            Jobs {
-                over: true,
-                ..Jobs::default()
-            },
-        );
+        let not_begun = {
+            let mut jobs = self.queue.jobs();
+            jobs.over = true;
+            (
+                std::mem::take(&mut jobs.first),
+                std::mem::take(&mut jobs.spare),
+            )
+        };
         self.queue.more.notify_all();
         drop(not_begun);
         for thread in self.threads.drain(..) {
@@ -166,6 +167,26 @@ mod tests {
         }));
         drop(workers);
         assert_eq!(done.iter().collect::<Vec<_>>(), Vec::<&str>::new());
+    }
+
+    /// The renderer may end while a spare job is done: its thread ends as any.
+    #[test]
+    fn a_spare_job_may_outlast_the_workers() {
+        let mut workers = Workers::start("test", 1).expect("a thread");
+        let (begin, begun) = mpsc::channel::<()>();
+        let (started, starts) = mpsc::channel();
+        workers.add_spare([Box::new(move || {
+            let _ = started.send(());
+            // Until the job that holds the other end is dropped.
+            let _ = begun.recv_timeout(std::time::Duration::from_secs(20));
+        }) as Job]);
+        starts.recv().expect("it has begun");
+        workers.add(Box::new(move || drop(begin)));
+        let threads = std::mem::take(&mut workers.threads);
+        drop(workers);
+        for thread in threads {
+            thread.join().expect("the thread ends without a panic");
+        }
     }
 
     /// However many spare jobs there are, one that something waits for finds a
