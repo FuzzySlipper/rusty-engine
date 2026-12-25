@@ -11,7 +11,8 @@ use crate::net::Busy;
 /// on all threads, and gives what came of each, in the blocks' order. A thread
 /// begins with the same part of them every time, as their cells are then still
 /// in its core's own memory: with any thread at any block, a step waited for
-/// them more than it worked. One that is through helps the others.
+/// them more than it worked. One that is through helps the others, and nobody
+/// waits for one that got no turn.
 pub(crate) fn on_busy<T: Send, R: Send>(
     blocks: impl Iterator<Item = T>,
     busy: &Busy,
@@ -29,9 +30,11 @@ pub(crate) fn on_busy<T: Send, R: Send>(
     let ends: Vec<usize> = (1..=threads).map(ends).collect();
     let blocks: Vec<Mutex<Option<(usize, T)>>> =
         (blocks.into_iter().map(|one| Mutex::new(Some(one)))).collect();
-    let done = rayon::broadcast(|thread| {
+    let all = Mutex::new(Vec::with_capacity(blocks.len()));
+    let help = || {
         let mut done = Vec::new();
-        for share in (0..threads).map(|more| (thread.index() + more) % threads) {
+        let first = rayon::current_thread_index().unwrap_or_default();
+        for share in (first..first + threads).map(|share| share % threads) {
             loop {
                 let at = next[share].fetch_add(1, Ordering::Relaxed);
                 if at >= ends[share] {
@@ -44,9 +47,16 @@ pub(crate) fn on_busy<T: Send, R: Send>(
                 }
             }
         }
-        done
+        let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+        all.append(&mut done);
+    };
+    rayon::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(|_| help());
+        }
+        help();
     });
-    let mut done: Vec<(usize, R)> = done.into_iter().flatten().collect();
+    let mut done = all.into_inner().unwrap_or_else(PoisonError::into_inner);
     done.sort_unstable_by_key(|(block, _)| *block);
     done.into_iter().map(|(_, done)| done).collect()
 }

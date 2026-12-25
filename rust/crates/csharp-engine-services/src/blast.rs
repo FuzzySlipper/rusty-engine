@@ -28,6 +28,7 @@ use crate::{
     CsharpEngineServicesError,
 };
 
+mod threads;
 mod worker;
 use worker::{Changes, Charge, Snapshot, Worker};
 
@@ -171,6 +172,12 @@ impl Blasts {
             let pending = self.worker.lane.queue();
             pending.dropped
         };
+        // The rest of an update in which all came to rest is not worked for.
+        let owed = if self.rests() {
+            0.0
+        } else {
+            self.admitted - latest.ran - dropped
+        };
         let [awake, cells] = latest.cells.map(|cells| cells as u32);
         let work = latest.work.as_micros() as u64;
         NativeBlastReadout {
@@ -185,7 +192,7 @@ impl Blasts {
             joules: latest.account.joules,
             joules_left: latest.account.joules_left + latest.account.joules_cooled,
             time: latest.ran,
-            pending_seconds: still_pending(self.admitted - latest.ran - dropped),
+            pending_seconds: still_pending(owed),
             dropped_seconds: dropped,
             work_microseconds: runtime_replay::value("blast work", work),
             bytes: latest.bytes,

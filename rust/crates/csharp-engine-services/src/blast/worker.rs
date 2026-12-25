@@ -9,10 +9,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, LazyLock,
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -22,7 +19,7 @@ use flow_smoke::{Blow, Puff};
 use rayon::prelude::*;
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
 
-use super::refused;
+use super::{refused, threads};
 use crate::{
     admitted_work::{self, Absorb, Bell},
     voxel_place::{Blown, Break, PlaceAir, Whose},
@@ -152,56 +149,11 @@ impl Default for Snapshot {
     }
 }
 
-/// At most this many threads share the steps of the air: six took as long.
-const MOST_THREADS: usize = 4;
-/// The part of what the machine runs at once that they take: half of its cores
-/// where each runs two. The game has the others.
-const OF_THREADS: usize = 4;
-
-/// The threads all places' blasts are stepped on. They are their own, as a step
-/// waits for each of its parts some hundred times a batch, and would for
-/// whatever else ran there.
-static THREADS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    rayon::ThreadPoolBuilder::new()
-        .num_threads((cores / OF_THREADS).clamp(1, MOST_THREADS))
-        .thread_name(|index| format!("blast-{index}"))
-        .build()
-        .ok()
-});
-
 /// Batches whose drafts are told of at once.
 const TOGETHER: u32 = 3;
 
 /// Cells of air that stir from which it is worth keeping the threads awake.
 const FEW: usize = 256;
-
-/// Works while the pool's other threads look for a share of it all the time. A
-/// step hands its work out seven times, some 80 microseconds each: threads that
-/// fell asleep in between took longer to wake than to do it.
-fn wide_awake<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    /// Lets them go, also if the work panics.
-    struct Ends<'a>(&'a AtomicBool);
-    impl Drop for Ends<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
-        }
-    }
-    let over = AtomicBool::new(false);
-    rayon::scope(|scope| {
-        for _ in 1..rayon::current_num_threads() {
-            scope.spawn(|_| {
-                while !over.load(Ordering::Relaxed) {
-                    if rayon::yield_now() != Some(rayon::Yield::Executed) {
-                        std::hint::spin_loop();
-                    }
-                }
-            });
-        }
-        let _ends = Ends(&over);
-        work()
-    })
-}
 
 /// The worker thread. Dropping it stops the thread without waiting: a batch it
 /// is in finishes and is thrown away.
@@ -319,11 +271,7 @@ impl Held {
                 self.run(segments);
                 (Arc::new(self.snapshot()), std::mem::take(&mut self.done))
             };
-            lane.publish(match THREADS.as_ref() {
-                Some(threads) if wide => threads.install(|| wide_awake(batch)),
-                Some(threads) => threads.install(batch),
-                None => batch(),
-            });
+            lane.publish(threads::run(wide, batch));
         }
     }
 
