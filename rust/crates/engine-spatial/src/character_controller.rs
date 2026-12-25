@@ -974,10 +974,7 @@ impl<'a> CharacterGround<'a> {
         capsule: CharacterCapsule,
     ) -> Result<bool, CharacterCollisionQueryError> {
         // The few boxes are asked sooner than the scene.
-        let mut stats = CharacterCollisionQueryStats::default();
-        let bodies = self.bodies.iter().copied();
-        Ok(!self.bodies.is_empty()
-            && character_capsule_overlap_bodies(capsule, bodies, &mut stats)?.is_some()
+        Ok(self.boxes_stop(capsule, WorldVec::ZERO)
             || match self.near.and_then(|near| {
                 near.collision(&self.scene.projection)
                     .meets(capsule, WorldVec::ZERO)
@@ -989,47 +986,33 @@ impl<'a> CharacterGround<'a> {
 
     /// Whether a capsule meets anything on its way.
     pub fn stops(
-        self,
+        mut self,
         capsule: CharacterCapsule,
         translation: WorldVec,
     ) -> Result<bool, CharacterControllerError> {
+        if translation.y == 0.0 {
+            if self.boxes_stop(capsule, translation) {
+                return Ok(true);
+            }
+            self.bodies = &[];
+        }
         let mut stats = CharacterCollisionQueryStats::default();
         is_met(self.surfaces(), capsule, translation, &mut stats)
     }
 
     /// Whether one of the boxes overlaps all of some capsules that differ only
     /// in where they are. A box is convex, so it overlaps any between them too.
-    pub fn box_fills(
-        self,
-        capsules: impl Iterator<Item = CharacterCapsule> + Clone,
-    ) -> Result<bool, CharacterCollisionQueryError> {
-        let mut stats = CharacterCollisionQueryStats::default();
-        for body in self.bodies {
-            let mut fills = true;
-            for capsule in capsules.clone() {
-                let body = std::iter::once(*body);
-                fills = character_capsule_overlap_bodies(capsule, body, &mut stats)?.is_some();
-                if !fills {
-                    break;
-                }
-            }
-            if fills {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub fn box_fills(self, capsules: impl Iterator<Item = CharacterCapsule> + Clone) -> bool {
+        let fills = |solid: &SolidBox| {
+            (capsules.clone()).all(|capsule| solid.is_met(capsule, WorldVec::ZERO))
+        };
+        self.boxes.iter().any(fills)
     }
 
-    /// Whether a capsule meets one of the boxes on its way.
-    pub fn boxes_stop(
-        self,
-        capsule: CharacterCapsule,
-        translation: WorldVec,
-    ) -> Result<bool, CharacterCollisionQueryError> {
-        let mut stats = CharacterCollisionQueryStats::default();
-        let bodies = self.bodies.iter().copied();
-        cast_character_capsule_against_bodies(capsule, translation, 0.0, bodies, &mut stats)
-            .map(|hit| hit.is_some())
+    /// Whether a capsule meets one of the boxes on its way, which leads neither
+    /// up nor down.
+    fn boxes_stop(self, capsule: CharacterCapsule, way: WorldVec) -> bool {
+        self.boxes.iter().any(|solid| solid.is_met(capsule, way))
     }
 
     /// Whether the boxes, whatever the scene has, keep a character of a shape
@@ -1040,26 +1023,22 @@ impl<'a> CharacterGround<'a> {
         config: &CharacterControllerConfig,
         from: WorldPos,
         to: WorldPos,
-        [low, high]: [f64; 2],
-    ) -> Result<bool, CharacterCollisionQueryError> {
+        heights: [f64; 2],
+    ) -> bool {
         let height = stance_height(config, CharacterStance::Standing);
         let across = WorldVec::new(to.x - from.x, 0.0, to.z - from.z);
-        let mut stats = CharacterCollisionQueryStats::default();
+        let capsules = heights.map(|feet| {
+            let start = standing_center(config, height, WorldPos::new(from.x, feet, from.z));
+            capsule_at(start, height, config.shape.radius)
+        });
         // What a box takes of the ways and heights is convex: one that is in
         // the way of the lowest and of the highest leaves no way between.
-        for body in self.bodies {
-            let mut bars = |feet: f64| {
-                let start = standing_center(config, height, WorldPos::new(from.x, feet, from.z));
-                let capsule = capsule_at(start, height, config.shape.radius);
-                let body = std::iter::once(*body);
-                cast_character_capsule_against_bodies(capsule, across, 0.0, body, &mut stats)
-                    .map(|hit| hit.is_some())
-            };
-            if bars(low)? && bars(high)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let bars = |solid: &SolidBox| {
+            capsules
+                .iter()
+                .all(|capsule| solid.is_met(*capsule, across))
+        };
+        self.boxes.iter().any(bars)
     }
 
     /// The first thing a capsule meets on its way.

@@ -42,6 +42,8 @@ impl Solids {
 
 /// The areas near one that came or went, as what stands there.
 struct Near {
+    /// The one that came or went.
+    changed: SolidBox,
     /// The columns whose cells it can change.
     columns: [[i64; 2]; 2],
     boxes: Vec<SolidBox>,
@@ -136,6 +138,7 @@ impl NavigationState {
                     .filter(|other| area.is_near(other, reach + margin));
                 let boxes: Vec<_> = boxes.map(|area| area.solid(self.grid_origin)).collect();
                 Near {
+                    changed: area.solid(self.grid_origin),
                     columns: area.columns_within(margin, size),
                     bounds: boxes.iter().map(SolidBox::bounds).collect(),
                     boxes,
@@ -153,18 +156,32 @@ impl NavigationState {
             }
         };
 
+        // From a cell's middle to its corner.
+        let half = size * std::f64::consts::FRAC_1_SQRT_2;
         let mut cells: BTreeMap<VoxelCoord, (usize, Support)> = BTreeMap::new();
         for (index, near) in near.iter().enumerate() {
             let [low, high] = near.columns;
             for (cell, height) in vertical.supports_in(low, high) {
+                let middle = grid.voxel_center_world(cell);
+                if near.changed.across([middle; 2]) > margin + half {
+                    continue;
+                }
                 solids.stands.remove(&cell);
                 cells.entry(cell).or_insert((index, own(cell, height)));
             }
         }
-        // Where nothing stands any more, all is as the grid has it.
-        let cells: Vec<_> = (cells.into_values())
-            .filter(|(index, _)| !near[*index].boxes.is_empty())
-            .collect();
+        // All is as the grid has it where nothing stands in reach of the body,
+        // nor within half a cell of one in the middle, which would have it
+        // stand aside.
+        let is_reached = |(index, own): &(usize, Support)| {
+            let middle = grid.voxel_center_world(own.cell);
+            let own = own.position(grid);
+            let mut boxes = near[*index].boxes.iter();
+            boxes.any(|solid| {
+                solid.across([own; 2]) <= margin || solid.across([middle; 2]) <= margin + size * 0.5
+            })
+        };
+        let cells: Vec<_> = cells.into_values().filter(is_reached).collect();
         let stands = in_parallel(&cells, lane, |(index, own)| {
             CharacterGround::with_boxes(scene, &near[*index].boxes, |ground| {
                 support_beside(ground, grid, policy, *own)
@@ -233,15 +250,14 @@ impl NavigationState {
                     (radius + skin, step)
                 };
                 let tall = f64::from(shape.standing_height) + skin + up;
-                let passes = |[low, high]: &[core_space::WorldPos; 2]| {
-                    low.x <= a.x.max(b.x) + aside
-                        && high.x >= a.x.min(b.x) - aside
-                        && low.z <= a.z.max(b.z) + aside
-                        && high.z >= a.z.min(b.z) - aside
-                        && low.y <= a.y.max(b.y) + tall
+                let near = &near[index];
+                let passes = |(solid, [low, high]): (&SolidBox, &[core_space::WorldPos; 2])| {
+                    low.y <= a.y.max(b.y) + tall
                         && high.y >= a.y.min(b.y) - skin
+                        && solid.across([a, b]) <= aside
                 };
-                if start_moved || end_moved || near[index].bounds.iter().any(passes) {
+                let mut beside = near.boxes.iter().zip(&near.bounds);
+                if start_moved || end_moved || beside.any(passes) {
                     asked.push((index, start, end, jumps));
                 }
             }
@@ -261,7 +277,7 @@ impl NavigationState {
                 let [a, b] = [start, end].map(|support| support.position(grid));
                 let lift = step.max((b.x - a.x).hypot(b.z - a.z) * slope) + 2.0 * skin + SAME;
                 let heights = [a.y.min(b.y), a.y.max(b.y) + lift];
-                if matches!(ground.boxes_bar(&policy.character, a, b, heights), Ok(true)) {
+                if ground.boxes_bar(&policy.character, a, b, heights) {
                     return false;
                 }
                 let walk = edge_outcome(ground, grid, policy, start, end);

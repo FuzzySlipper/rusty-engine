@@ -1471,10 +1471,11 @@ cell. The whole cells a `Closed` box takes would close ground beside a thin leaf
 body fits.
 
 No collision is made and no grid derived. Only the cells and steps within about a cell of
-the box are looked at, in the call that sets it: shutting a doorway of 1.5 m took 0.45 ms
-on a 16-core machine, on cells of 0.5 m and of 0.25 m, and opening it 0.01 ms. It is the
-same however large the grid. A box set again where it is costs nothing. The areas of a grid
-that is replaced are looked at once more, by the worker if the replacement is `Deferred`.
+the box are looked at, in the call that sets it. Shutting a doorway of 1.5 m took 0.07 ms on
+cells of 0.5 m and 0.17 ms on cells of 0.25 m, 0.15 and 0.25 ms with a leaf that stands at
+an angle to the grid, and opening it 0.01 ms, on a 16-core machine. It is the same however
+large the grid. A box set again where it is costs nothing. The areas of a grid that is
+replaced are looked at once more, by the worker if the replacement is `Deferred`.
 
 A route from or to a cell that a solid area closes gets the answer it gets for a `Closed`
 one: `StartBlocked` or `GoalBlocked`. In a crowd, who stands there walks out to the

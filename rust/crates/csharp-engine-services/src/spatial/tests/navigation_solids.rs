@@ -537,8 +537,12 @@ fn a_crowd_has_the_steps_that_ways_have() {
 fn measure_solid_areas() {
     const ROUNDS: u32 = 200;
     let door = 8..14;
-    let leaf = shut(&door, 4.25).area(1);
-    for cell in [0.5, 0.25] {
+    for (cell, turn) in [(0.5, 0.0), (0.5, 0.4), (0.25, 0.0), (0.25, 0.4)] {
+        let leaf = Leaf {
+            turn,
+            ..shut(&door, 4.25)
+        };
+        let leaf = leaf.area(1);
         let (mut bridge, session) = laid(rooms(door.clone(), &[]), cell, 0.25);
         let mut time = |turn: &mut dyn FnMut(&mut RuntimeSpatialBridge) -> Duration| {
             let mut took: Vec<_> = (0..ROUNDS)
@@ -572,7 +576,7 @@ fn measure_solid_areas() {
             derive(bridge, session, cell, 0.25, false);
             started.elapsed()
         });
-        println!("SOLID_AREA cell={cell} shuts_us={shuts:?} opens_us={opens:?} grid_us={grid:?}");
+        println!("SOLID_AREA cell={cell} turn={turn} shuts_us={shuts:?} opens_us={opens:?} grid_us={grid:?}");
     }
 }
 

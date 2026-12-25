@@ -70,6 +70,57 @@ impl SolidBox {
         [bounds.mins, bounds.maxs].map(|at| WorldPos::new(at.x, at.y, at.z))
     }
 
+    /// Seen from above, how far it is from the straight way between two places,
+    /// where they are not in it.
+    pub fn across(&self, [from, to]: [WorldPos; 2]) -> f64 {
+        let half = [self.shape.half_extents.x, self.shape.half_extents.z];
+        let local = |at: WorldPos| {
+            let middle = self.pose.translation;
+            let off = Vector::new(at.x - middle.x, 0.0, at.z - middle.z);
+            let off = self.pose.rotation.inverse() * off;
+            [off.x, off.z]
+        };
+        let (from, to) = (local(from), local(to));
+        let outside = |at: [f64; 2]| {
+            let [x, z] = [0, 1].map(|axis| (at[axis].abs() - half[axis]).max(0.0));
+            x.hypot(z)
+        };
+        let ends = outside(from).min(outside(to));
+        let way = [to[0] - from[0], to[1] - from[1]];
+        let long = way[0] * way[0] + way[1] * way[1];
+        if long == 0.0 || ends == 0.0 {
+            return ends;
+        }
+        // Of its corners, how far each is to one side of the way, and off it.
+        let corners = [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]].map(|[x, z]| {
+            let off = [x * half[0] - from[0], z * half[1] - from[1]];
+            let share = (off[0] * way[0] + off[1] * way[1]) / long;
+            let share = share.clamp(0.0, 1.0);
+            let aside = off[0] * way[1] - off[1] * way[0];
+            let least = (off[0] - way[0] * share).hypot(off[1] - way[1] * share);
+            (aside, least)
+        });
+        let beyond = (0..2).any(|axis| {
+            from[axis].min(to[axis]) > half[axis] || from[axis].max(to[axis]) < -half[axis]
+        });
+        let beside = corners.iter().all(|(aside, _)| *aside > 0.0)
+            || corners.iter().all(|(aside, _)| *aside < 0.0);
+        if !beyond && !beside {
+            return 0.0;
+        }
+        corners.iter().fold(ends, |least, (_, off)| least.min(*off))
+    }
+
+    /// Whether a capsule meets it on its way, which leads neither up nor down.
+    pub fn is_met(&self, capsule: CharacterCapsule, way: WorldVec) -> bool {
+        // Upright both, they are apart as far across as they are in height.
+        let up = (capsule.center.y - self.pose.translation.y).abs();
+        let up = (up - capsule.half_height - self.shape.half_extents.y).max(0.0);
+        let from = capsule.center;
+        let to = WorldPos::new(from.x + way.x, from.y, from.z + way.z);
+        up < capsule.radius && self.across([from, to]).hypot(up) < capsule.radius
+    }
+
     /// Where a ray straight down from outside meets it first within
     /// `distance`: the height, and how far up the surface faces.
     pub fn under(&self, from: WorldPos, distance: f64) -> Option<(f64, f64)> {
@@ -264,4 +315,64 @@ pub fn character_capsule_overlap_bodies<'a>(
         );
     }
     Ok(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A number from 0 to 1 that follows the one before.
+    fn next(state: &mut u64) -> f64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (*state >> 40) as f64 / (1u64 << 24) as f64
+    }
+
+    #[test]
+    fn a_box_is_met_where_a_cast_at_its_shape_meets_it() {
+        let state = &mut 7;
+        let (mut met, mut missed) = (0, 0);
+        for case in 0..4000 {
+            let mut within = |low: f64, high: f64| low + (high - low) * next(state);
+            let solid = SolidBox::new(
+                WorldPos::new(within(-0.5, 0.5), within(0.0, 3.0), within(-0.5, 0.5)),
+                WorldVec::new(within(0.02, 0.8), within(0.1, 1.2), within(0.02, 0.8)),
+                within(-3.0, 3.0),
+            );
+            let capsule = CharacterCapsule {
+                center: WorldPos::new(within(-1.5, 1.5), 1.0, within(-1.5, 1.5)),
+                half_height: within(0.0, 0.6),
+                radius: within(0.05, 0.5),
+            };
+            let way = match case % 4 {
+                0 => WorldVec::ZERO,
+                1 => WorldVec::new(within(-1.0, 1.0), 0.0, 0.0),
+                _ => WorldVec::new(within(-1.0, 1.0), 0.0, within(-1.0, 1.0)),
+            };
+            let cast = |radius: f64| {
+                let capsule = CharacterCapsule { radius, ..capsule };
+                let (body, stats) = (solid.body(), &mut Default::default());
+                if way == WorldVec::ZERO {
+                    let overlap = character_capsule_overlap_bodies(capsule, [&body], stats);
+                    return overlap.unwrap().is_some();
+                }
+                let hit = cast_character_capsule_against_bodies(capsule, way, 0.0, [&body], stats);
+                hit.unwrap().is_some()
+            };
+            // Where a hair more or less tells, either is right.
+            let hair = 1.0e-4;
+            if cast(capsule.radius - hair) != cast(capsule.radius + hair) {
+                continue;
+            }
+            let expected = cast(capsule.radius);
+            assert_eq!(
+                solid.is_met(capsule, way),
+                expected,
+                "{solid:?} {capsule:?} {way:?}"
+            );
+            *(if expected { &mut met } else { &mut missed }) += 1;
+        }
+        assert!(met > 500 && missed > 1000, "{met} {missed}");
+    }
 }

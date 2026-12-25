@@ -1131,7 +1131,7 @@ fn place(
         }
         // It comes to rest no more than a step up.
         let up = [0.0, step].map(|up| collision_navigation_capsule(at, standing_y + up, standing));
-        if ground.box_fills(up.into_iter())? {
+        if ground.box_fills(up.into_iter()) {
             return Ok(None);
         }
         match rest_height(ground, at, standing_y, standing)? {
@@ -1231,7 +1231,7 @@ pub(super) fn support_beside(
             collision_navigation_capsule(at, height, &policy.character)
         })
     });
-    if ground.box_fills(ends)? {
+    if ground.box_fills(ends) {
         return Ok(None);
     }
     let within = [own.height - step, own.height + step];
