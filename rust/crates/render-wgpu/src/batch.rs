@@ -369,8 +369,13 @@ type Entry = ((u8, Pass), Features, u64, PartId, Pass);
 /// one to the order, and keys past 24 bits wrap: such batches bind, or part,
 /// more often.
 fn by_material(state: &PartState) -> u64 {
+    (u64::from(state.material) << 32) | by_buffer(state)
+}
+
+/// The order of casters that read no material: by buffer, then by batch key.
+fn by_buffer(state: &PartState) -> u64 {
     let chunk = (state.place).map_or(0xff, |place| u64::from(place.chunk.min(0xff)));
-    (u64::from(state.material) << 32) | (chunk << 24) | u64::from(state.key & 0xff_ffff)
+    (chunk << 24) | u64::from(state.key & 0xff_ffff)
 }
 
 /// Blended order: larger squared distances sort earlier.
@@ -629,8 +634,10 @@ fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum, near: bool) -> Ent
     let features = state.class.features.map_caster();
     let order = if features.contains(Features::VOLUME) {
         nearest_first(frustum.depth(parts.cull_bounds(id)), 0)
-    } else {
+    } else if features.caster_reads_material() {
         by_material(state)
+    } else {
+        by_buffer(state)
     };
     let last = !writes_depth(features);
     ((u8::from(last), pass), features, order, id, pass)
@@ -1101,6 +1108,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn casters_that_read_no_material_come_by_what_they_are_drawn_from() {
+        // Meshes of six materials, in four of the arena's buffers.
+        let placed = |features: Features| {
+            let mut parts = Parts::default();
+            parts.state = (0..60)
+                .map(|id| {
+                    let mut state = caster(0, Vec3::ZERO);
+                    state.class.features = features;
+                    state.key = id;
+                    state.material = id * 7 % 6;
+                    state.place = Some(crate::arena::Place {
+                        chunk: id * 5 % 4,
+                        index_chunk: 0,
+                        streams: crate::arena::Streams::Plain,
+                        base_vertex: 0,
+                        first_index: 0,
+                    });
+                    state
+                })
+                .collect();
+            let all = caster_candidates(&parts, RenderLayer::Scene);
+            let list = caster_list(&parts, &all, &sun(45.0), false, 0);
+            // How often one batch's material and buffer are not the last's.
+            let changes = |of: fn(&PartState) -> u32| {
+                let of = |batch: &Batch| of(&parts.state[batch.part as usize]);
+                let pairs = list.batches.windows(2);
+                pairs.filter(|pair| of(&pair[0]) != of(&pair[1])).count()
+            };
+            assert_eq!(list.batches.len(), 60);
+            (
+                changes(|state| state.material),
+                changes(|state| state.place.expect("placed").chunk),
+            )
+        };
+        for features in [Features::default(), Features::CUBE_FACES] {
+            assert_eq!(placed(features | Features::NORMAL_MAP).1, 3);
+        }
+        assert_eq!(placed(Features::MASK).0, 5);
     }
 
     /// What a hundred casters that change cost the lists of a sun's four

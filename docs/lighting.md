@@ -127,7 +127,10 @@ nothing, whatever the scene holds; a layer whose view changed is listed from
 every caster. The cache holds a 16 MiB page
 for each page of the atlas where a layer has had a dynamic caster
 (`staticCacheBytes`), and makes one a frame: a layer whose page is still to
-come draws all its casters. A cascade
+come draws all its casters. Casters of an opaque material that no wind or
+stage of its own moves draw together whatever they are made of, so a layer
+costs the processor little more for walls of many materials than for walls of
+one. A cascade
 draws whole in a frame its view changed: the camera moved or the light
 turned. Each turn of a sun culls and redraws its cascades' static casters,
 so a product that turns its sun by small steps many times a second pays

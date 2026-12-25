@@ -2298,7 +2298,7 @@ impl Renderer {
                 continue;
             }
             let selected = pipeline(draw.pass, features);
-            let reads_material = !depth_only || features.caster() != Features::default();
+            let reads_material = !depth_only || features.caster_reads_material();
             let shared = self.tables.parts.state[draw.part as usize].place;
             // A run drawing alike continues the gathered one.
             let joins = current.is_some_and(|current| current == selected)
@@ -2983,7 +2983,11 @@ impl Renderer {
                 material_bound = None;
                 encoded.pipeline_binds += 1;
             }
-            let reads_material = !depth_only || features.caster() != Features::default();
+            let reads_material = match drawing {
+                Drawing::Lit => true,
+                Drawing::Depth => features.caster_reads_material(),
+                Drawing::Casters => features.map_caster().caster_reads_material(),
+            };
             if material_bound.is_none_or(|bound| reads_material && bound != material) {
                 runs.end(self, pass, most, &mut encoded);
                 pass.set_bind_group(1, material, &[]);

@@ -416,9 +416,11 @@ impl Features {
     /// uv remap, triplanar planes and hex tiles it samples through, whether
     /// the vertex colours' alpha is occlusion rather than alpha, the
     /// wind that moves the vertices, and a product shader that defines a
-    /// caster or a displace stage.
+    /// caster or a displace stage. Where nothing samples the material
+    /// (`caster_fragment`), how it is sampled is left out too: walls of any
+    /// material then cast with one pipeline and bind none.
     pub fn caster(self) -> Self {
-        Self {
+        let caster = Self {
             bits: self.bits
                 & (Self::MASK.bits
                     | Self::VOXEL_SURFACE.bits
@@ -448,7 +450,13 @@ impl Features {
             } else {
                 0
             },
+        };
+        if caster.caster_fragment() {
+            return caster;
         }
+        caster.without(
+            Self::VOXEL_SURFACE | Self::TRIPLANAR | Self::STOCHASTIC_TILING | Self::PLANE_UVS,
+        )
     }
 
     /// What a light's map compiles: `caster`, with the ground under its soft
@@ -456,6 +464,14 @@ impl Features {
     pub fn map_caster(self) -> Self {
         self.caster()
             .without(Self::SOFT_GROUND | Self::GROUND_PATCH)
+    }
+
+    /// Whether a caster of these features (`caster`, `map_caster`) reads its
+    /// material. One of a mesh or of cubes' faces that nothing discards or
+    /// moves does not: such casters draw together whatever they are made of.
+    pub fn caster_reads_material(self) -> bool {
+        let plain = Self::CUBE_FACES | Self::VERTEX_OCCLUSION;
+        self.caster().without(plain) != Self::default()
     }
 
     /// Whether what soft ground of these features is drawn from can draw
@@ -1854,6 +1870,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_caster_that_samples_nothing_leaves_out_how_its_material_is_sampled() {
+        let sampled = Features::VOXEL_SURFACE
+            | Features::TRIPLANAR
+            | Features::STOCHASTIC_TILING
+            | Features::PLANE_UVS;
+        assert_eq!(sampled.caster(), Features::default());
+        let solid = sampled | Features::VERTEX_OCCLUSION;
+        let masked = solid | Features::MASK;
+        assert_eq!(masked.caster(), masked);
+        let cubes = Features::CUBE_FACES;
+        assert!(!(solid | cubes).caster_reads_material());
+        assert!((masked | cubes).caster_reads_material());
+        assert!((Features::WIND | cubes).caster_reads_material());
+        // A map has the ground under its soft layer; a view's depth reads
+        // how deep that lies.
+        assert!(Features::SOFT_GROUND.caster_reads_material());
+        assert!(!Features::SOFT_GROUND.map_caster().caster_reads_material());
     }
 
     /// Cheap composition coverage for each entry and representative world and
