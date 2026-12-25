@@ -177,7 +177,7 @@ and sample bytes sent since the renderer was made, the tiles no page had room
 for, and the pages turned into triangles for rays and baked probes. The faces of
 [meshes of cubes](voxel-budgets.md) lie in the same textures; `--cube-triangles`
 draws them from vertex and index streams instead, for comparing the two.
-`takenBytes` is what these and ground marks take of the textures' `textureBytes`.
+`takenBytes` is what both take of the textures' `textureBytes`.
 There are up to eight of 64 MB, the first of them smaller until it is needed: to
 grow is to have one more, since the frame in which a texture comes waits the
 longer the larger it is. A thread makes it once seven eighths are taken, and only
