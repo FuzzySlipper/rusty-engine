@@ -88,6 +88,7 @@ const context = {
   lifecycle: { state: () => attached ? state : null, subscribe: (listener) => { states.add(listener); return () => states.delete(listener); }, pausedForMenu: () => state === 'paused' && forMenu, pauseForMenu: async () => { await window.answered; state = 'paused'; forMenu = true; return {}; }, resume: async () => { await window.answered; state = 'running'; return {}; } },
   input: { subscribe: (observer) => { observers.add(observer); return () => observers.delete(observer); }, onMenuButton: (listener) => { menuButton.add(listener); return () => menuButton.delete(listener); } },
 };
+window.toolPauses = () => { state = 'paused'; forMenu = false; };
 window.press = (button) => {
   if (mode === 'gameplay') { if (button === 'button-9') for (const listener of [...menuButton]) listener(); return; }
   for (const edge of ['pressed', 'released']) for (const observer of [...observers]) observer({ context: 'interface', fact: { kind: 'controller-button', button, edge } });
@@ -164,16 +165,24 @@ test('a menu opened again before the game went on still has the game stand', () 
   assert.deepEqual(await page.evaluate('[state, menu.isOpen()]'), ['paused', true]);
 }));
 
-test('a page that starts anew over a standing game lets it go on when the menu closes', () => onPage(async (page) => {
+test('the menu leaves a pause that a tool made alone, also in a page that starts over it', () => onPage(async (page) => {
   await page.addInitScript('window.stands = true');
   await page.reload();
   await page.waitForFunction('window.ready');
   await page.evaluate('attach()');
+  const closed = async (): Promise<void> => {
+    await page.waitForSelector('[role=tab]');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    assert.deepEqual(await page.evaluate('[state, menu.isOpen()]'), ['paused', false]);
+  };
   await page.keyboard.press('Escape');
-  await page.waitForSelector('[role=tab]');
-  assert.equal(await page.evaluate('state'), 'paused');
-  await page.keyboard.press('Escape');
-  assert.equal(await page.evaluate('state'), 'running');
+  await closed();
+  // The tool lets the game go on under the open menu, and has it stand again.
+  await page.evaluate(`window.state = 'running', menu.open()`);
+  await page.waitForFunction(`state === 'paused'`);
+  await page.evaluate('toolPauses()');
+  await closed();
 }));
 
 test('a page that finds the game paused for its menu opens the menu, and only then', () => onPage(async (page) => {
