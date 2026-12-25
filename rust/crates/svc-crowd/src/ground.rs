@@ -115,6 +115,9 @@ pub struct Ground {
     /// step comes from.
     next: Vec<[u32; 8]>,
     back: Vec<[u32; 8]>,
+    /// Given without steps over corners: it has them where both ways round one
+    /// are open.
+    square: bool,
     /// Steps to the last cell before a wall in each way, up to `FAR_WALL`.
     open: Vec<[u8; 8]>,
     /// Which cells steps join, either way.
@@ -161,6 +164,7 @@ impl Ground {
             shut: Shut::default(),
             next: vec![[NONE; 8]; count],
             back: vec![[NONE; 8]; count],
+            square: !(cells.iter()).any(|cell| cell.rises[4..].iter().any(Option::is_some)),
             open: vec![[0; 8]; count],
             part: vec![NONE; count],
             dear: false,
@@ -353,6 +357,9 @@ impl Ground {
 
     /// Finds what follows from which cells are closed.
     fn settle(&mut self) {
+        if self.square {
+            self.cut_corners();
+        }
         self.back.fill([NONE; 8]);
         for from in 0..self.next.len() {
             for way in 0..8 {
@@ -364,6 +371,22 @@ impl Ground {
         }
         self.join();
         self.look();
+    }
+
+    /// Steps over each corner that both ways round lead past, to one cell.
+    fn cut_corners(&mut self) {
+        for cell in 0..self.next.len() as u32 {
+            for (way, &(dx, dz)) in WAYS.iter().enumerate().skip(4) {
+                let round = |first: usize, then: usize| match self.step(cell, first) {
+                    NONE => NONE,
+                    beside => self.step(beside, then),
+                };
+                let (across, along) = (way_of(dx, 0), way_of(0, dz));
+                let to = round(across, along);
+                let to = if to == round(along, across) { to } else { NONE };
+                self.next[cell as usize][way] = to;
+            }
+        }
     }
 
     /// Labels what steps join, and what steps and leaps do.
@@ -865,6 +888,16 @@ pub(crate) mod plans {
         depth: i32,
         solid: impl Fn(i32, i32) -> bool,
     ) -> Ground {
+        planned(size, [width, depth], true, solid)
+    }
+
+    /// The same, with steps over corners or without.
+    pub(crate) fn planned(
+        size: f32,
+        [width, depth]: [i32; 2],
+        corners: bool,
+        solid: impl Fn(i32, i32) -> bool,
+    ) -> Ground {
         let open = |x: i32, z: i32| x >= 0 && z >= 0 && x < width && z < depth && !solid(x, z);
         let mut cells = Vec::new();
         for x in 0..width {
@@ -876,8 +909,8 @@ pub(crate) mod plans {
                         cost: 1.0,
                         rises: std::array::from_fn(|way| {
                             let (dx, dz) = WAYS[way];
-                            (open(x + dx, z + dz) && open(x + dx, z) && open(x, z + dz))
-                                .then_some(0)
+                            let open = open(x + dx, z + dz) && open(x + dx, z) && open(x, z + dz);
+                            (open && (corners || way < 4)).then_some(0)
                         }),
                     });
                 }

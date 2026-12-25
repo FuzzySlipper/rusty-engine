@@ -62,6 +62,9 @@ begin with. A position that walls part from every cell, as inside a wall or a st
 the cell it is in. The walls are looked for in the update after a body, a goal or a point was
 set.
 
+The grid may have [`DiagonalNeighbors`](csharp-lifecycle.md) or not. Without them the crowd
+steps over a corner by itself where both ways round it are open.
+
 A **goal** stays until another is set:
 
 | `CrowdGoal` | |

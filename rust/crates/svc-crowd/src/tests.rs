@@ -1,6 +1,6 @@
 //! Small places full of people.
 
-use crate::ground::plans::{drawn, leaping, plan, storeys};
+use crate::ground::plans::{drawn, leaping, plan, planned, storeys};
 use crate::*;
 
 const DT: f32 = 1.0 / 60.0;
@@ -835,6 +835,73 @@ fn threads_change_nothing() {
         crowd.read().collect::<Vec<_>>()
     };
     assert_eq!(run(&Alone), run(&Scoped(3)));
+}
+
+/// Each step of a ground: from, the way, and to.
+fn steps_of(ground: &Ground) -> Vec<(u32, usize, u32)> {
+    (0..ground.len() as u32)
+        .flat_map(|cell| (0..8).map(move |way| (cell, way, ground.step(cell, way))))
+        .filter(|(_, _, to)| *to != NONE)
+        .collect()
+}
+
+#[test]
+fn a_grid_without_steps_over_corners_is_walked_as_one_with_them() {
+    let solid = |x: i32, z: i32| (x, z) == (20, 7) || x == 30 && z % 9 != 4;
+    let [with, without] = [true, false].map(|corners| planned(0.5, [40; 2], corners, solid));
+    assert!(steps_of(&with) == steps_of(&without));
+
+    // On open floor each way takes about what its length does.
+    let floor = Plan::new(planned(1.0, [40; 2], false, |_, _| false));
+    let mut worst = 0.0f32;
+    for eighth in 0..32 {
+        let (sin, cos) = (eighth as f32 * std::f32::consts::TAU / 32.0).sin_cos();
+        let mut crowd = Crowd::new();
+        crowd.set_ground(0, floor.clone());
+        crowd.set(1, Body::default(), [19.5, 0.0, 19.5], 0.0);
+        crowd.set_goal(1, go(19.5 + cos * 14.0, 19.5 + sin * 14.0));
+        let mut steps = 0;
+        while crowd.tally().walking > 0 || steps == 0 {
+            crowd.step(DT, &Alone);
+            steps += 1;
+            assert!(steps < 60 * 30, "{eighth} {:?}", crowd.read().next());
+        }
+        worst = worst.max(steps as f32 * DT / (14.0 / 1.4));
+    }
+    println!("at the worst {worst:.2} of the time its length takes");
+    assert!(worst < 1.15, "{worst}");
+}
+
+#[test]
+fn a_shut_way_has_no_step_over_its_corners() {
+    let mut ground = planned(0.5, [12; 2], false, |_, _| false);
+    let bare = steps_of(&ground);
+    let count = ground.len();
+    let cost = |closed: [i32; 3]| -> Vec<f32> {
+        let cost = |cell: &[i32; 3]| if *cell == closed { f32::INFINITY } else { 1.0 };
+        ground.cells().iter().map(cost).collect()
+    };
+    let one_closed = cost([5, 0, 8]);
+    // A leaf between the rows 5 and 6, from wall to wall.
+    let leaf = ground.shut((0..12).flat_map(|x| {
+        let (near, far) = ([x, 0, 5], [x, 0, 6]);
+        [[near, far], [far, near]]
+    }));
+    ground.set_costs(vec![1.0; count], leaf);
+    let row = |cell: u32| ground.cells()[cell as usize][2];
+    let through = |&&(from, _, to): &&(u32, usize, u32)| (row(from) < 6) != (row(to) < 6);
+    assert_eq!(steps_of(&ground).iter().filter(through).count(), 0);
+    let [near, far] = [5, 6].map(|z| ground.cell_at(3, 0, z));
+    assert!(!ground.joined(near, far, false));
+
+    ground.set_costs(one_closed, Shut::default());
+    let beside = [ground.cell_at(5, 0, 7), ground.cell_at(4, 0, 8)];
+    let steps = steps_of(&ground);
+    let over = |(from, _, to): &(u32, usize, u32)| [*from, *to] == beside;
+    assert!(!steps.iter().any(over));
+
+    ground.set_costs(vec![1.0; count], Shut::default());
+    assert_eq!(steps_of(&ground), bare);
 }
 
 /// What a step costs in a town of 64 by 64 m, with walls every 16 m that have
