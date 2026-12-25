@@ -873,6 +873,81 @@ fn what_drifts_slowly_reads_the_water_every_other_step() {
     assert_eq!(ride(2, 6.0, false).1, 240);
 }
 
+/// Bricks on the ground sleep on while the water slops to and fro over them, and
+/// go once it pulls them along, but for the one behind a post, which goes once
+/// the post is gone.
+#[test]
+fn what_lies_on_the_ground_sleeps_on_as_water_slops_over_it() {
+    const SLOPS: f64 = 0.05;
+    const PULLS: f64 = 3.0;
+    const POST: DynamicsBodyId = DynamicsBodyId(8);
+    let mut floor = body(
+        9,
+        DynamicsShape::Cuboid {
+            half_extents: [20.0, 0.5, 20.0],
+        },
+        1.0e6,
+        [0.0, SURFACE - 2.5, 0.0],
+    );
+    floor.locked_translation_axes = [true; 3];
+    floor.locked_rotation_axes = [true; 3];
+    let mut post = floor.clone();
+    post.id = POST;
+    post.shape = DynamicsShape::Cuboid {
+        half_extents: [0.1, 0.5, 0.5],
+    };
+    post.translation = [0.2, SURFACE - 1.5, 0.0];
+    let brick = |id: u64, x: f64| {
+        let shape = DynamicsShape::Cuboid {
+            half_extents: [0.1; 3],
+        };
+        body(
+            id,
+            shape,
+            1.7 * 0.008 * WATER_DENSITY,
+            [x, SURFACE - 1.9, 0.0],
+        )
+    };
+    let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
+    for one in [floor, post, brick(1, 0.0), brick(2, -3.0)] {
+        solver.insert_body(one).unwrap();
+    }
+    let bricks = [1, 2].map(DynamicsBodyId);
+    solver.set_water(Vec::new(), Some(&bricks)).unwrap();
+    let sea = DynamicsFluid {
+        density: WATER_DENSITY,
+        linear_drag: 10.0,
+        angular_drag: DRAG,
+    };
+    solver.set_moving_water(&[], &[], &[sea]);
+    // Where they are after so many steps, and how many of those they slept.
+    let flow = |solver: &mut DynamicsSolver, steps: u32, flows: &dyn Fn(f64) -> f64| {
+        let mut slept = 0;
+        for step in 0..steps {
+            let mut water = Level {
+                surface: SURFACE,
+                flows: flows(f64::from(step) * STEP),
+            };
+            solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
+            let sleeps = |id| solver.body(id).unwrap().sleeping;
+            slept += u32::from(bricks.into_iter().all(sleeps));
+        }
+        let at = bricks.map(|id| solver.body(id).unwrap().translation[0]);
+        (at, slept)
+    };
+    let slops = |seconds: f64| SLOPS * (seconds * PI).sin();
+    let (lay, _) = flow(&mut solver, 240, &slops);
+    let (lie, slept) = flow(&mut solver, 600, &slops);
+    assert_eq!((lie, slept), (lay, 600));
+
+    let (went, _) = flow(&mut solver, 180, &|_| PULLS);
+    assert!((went[0] - lie[0]).abs() < 0.02, "{went:?} from {lie:?}");
+    assert!(went[1] > lie[1] + 0.3, "{went:?} from {lie:?}");
+    solver.remove_body(POST);
+    let (goes, _) = flow(&mut solver, 60, &|_| PULLS);
+    assert!(goes[0] > went[0] + 0.1, "{goes:?} from {went:?}");
+}
+
 /// What is put elsewhere, or shifted with the world, floats by the water there
 /// from its first step on.
 #[test]
@@ -889,13 +964,16 @@ fn what_is_put_elsewhere_does_not_keep_the_water_it_knew() {
             angular_drag: DRAG,
         };
         solver.set_moving_water(&[], &[], &[sea]);
-        let mut water = Level(SURFACE);
+        let mut water = Level {
+            surface: SURFACE,
+            flows: 0.0,
+        };
         for _ in 0..900 {
             solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
         }
         let up = 20.0;
         let lay = solver.body(DynamicsBodyId(1)).unwrap();
-        water.0 += up;
+        water.surface += up;
         if shifts {
             solver.translate([0.0, up, 0.0]);
         } else {
@@ -919,7 +997,10 @@ fn what_is_put_elsewhere_does_not_keep_the_water_it_knew() {
 }
 
 /// Level water that says how it slopes.
-struct Level(f64);
+struct Level {
+    surface: f64,
+    flows: f64,
+}
 
 impl DynamicsWaves for Level {
     fn advance(&mut self, _seconds: f64) {}
@@ -940,9 +1021,9 @@ impl DynamicsWaves for Level {
         _rest: &mut Option<[f64; 2]>,
     ) -> Option<DynamicsWave> {
         Some(DynamicsWave {
-            surface: self.0,
+            surface: self.surface,
             normal: [0.0, 1.0, 0.0],
-            velocity: [0.0; 3],
+            velocity: [self.flows, 0.0, 0.0],
             surface_speed: 0.0,
         })
     }

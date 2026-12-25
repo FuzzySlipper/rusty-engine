@@ -108,6 +108,11 @@ const WAKES_AT_RISE: f64 = 0.02;
 /// But at the latest as its lift has changed by this share of its weight, which
 /// for one that floats is a share of its draught.
 const WAKES_AT_LIFT: f64 = 0.1;
+/// What lies on the ground, or is held under water, is pressed on what holds it
+/// by its weight less its lift, and only a change of the load by this share of
+/// that wakes it: friction holds it against less, and water that slops to and fro
+/// would keep every brick on its ground awake. What floats is pressed on nothing.
+const WAKES_AT_PRESS: f64 = 0.2;
 
 impl WaterLoad {
     /// Put the load on `body` as a force, or with a `sign` of -1 take it back.
@@ -134,18 +139,21 @@ impl WaterLoad {
         let weight = mass * gravity.length();
         // As wide as the water that weighs what it does.
         let width = (mass / WATER_DENSITY).cbrt();
-        let least = weight * (WAKES_AT_RISE / width).min(WAKES_AT_LIFT);
+        let pressed = (mass * gravity + other.buoyancy).length();
+        let held = pressed * WAKES_AT_PRESS;
+        let least = (weight * (WAKES_AT_RISE / width).min(WAKES_AT_LIFT)).max(held);
         // About as far from its centre as its matter is.
         let arm = (inertia.max_element() / mass).sqrt();
         // One that is almost under, or stands out of the water with a thin end
         // only, gains hardly any lift as the water rises, and yet goes up with
         // it. What lies deep under water sleeps on.
-        let risen = (self.depth - other.depth).abs() > WAKES_AT_RISE
+        let risen = pressed < weight * WAKES_AT_LIFT
+            && (self.depth - other.depth).abs() > WAKES_AT_RISE
             && (self.fraction - other.fraction).abs() > 1.0e-6;
         risen
             || (self.buoyancy - other.buoyancy).length() > least
             || (self.torque - other.torque).length() > least * arm
-            || (self.drag - other.drag).length() > weight * WAKES_AT_DRAG
+            || (self.drag - other.drag).length() > (weight * WAKES_AT_DRAG).max(held)
     }
 }
 
