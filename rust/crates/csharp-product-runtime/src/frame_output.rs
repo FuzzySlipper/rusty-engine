@@ -135,8 +135,12 @@ pub struct WindowFrame {
     /// The presentation time it drew at.
     pub presentation_seconds: f64,
     pub presented_at: SystemTime,
+    /// From the frame before to asking for this one's image.
+    pub wait: Duration,
     /// Waiting for the swapchain image.
     pub acquire: Duration,
+    /// The UI's own work before drawing.
+    pub ui: Duration,
     /// Waiting for the scene.
     pub lock: Duration,
     /// Encoding and submitting the frame.
@@ -249,7 +253,9 @@ impl WindowTiming {
                 0.0
             },
             median_ms: ProductHostWindowStages {
+                wait: median(|frame| frame.wait),
                 acquire: median(|frame| frame.acquire),
+                ui: median(|frame| frame.ui),
                 lock: median(|frame| frame.lock),
                 draw: median(|frame| frame.draw),
                 present: median(|frame| frame.present),
@@ -261,7 +267,9 @@ impl WindowTiming {
                     step: frame.step,
                     presentation_seconds: frame.presentation_seconds,
                     stages_ms: ProductHostWindowStages {
+                        wait: ms(frame.wait),
                         acquire: ms(frame.acquire),
+                        ui: ms(frame.ui),
                         lock: ms(frame.lock),
                         draw: ms(frame.draw),
                         present: ms(frame.present),

@@ -128,11 +128,17 @@ pub trait DesktopScene: Send + Sync {
 pub struct PresentedFrame {
     pub step: u64,
     pub presented_at: SystemTime,
+    /// From the frame before to asking for this one's image: until the next
+    /// refresh is near, with the UI's own work.
+    pub wait: Duration,
     /// Waiting for the swapchain image.
     pub acquire: Duration,
+    /// From asking for the image to drawing in it, without the wait for it:
+    /// the UI's own work, and taking over its picture.
+    pub ui: Duration,
     /// Waiting for the scene.
     pub lock: Duration,
-    /// Encoding and submitting the frame.
+    /// Encoding and submitting the frame, and the scene's own work after it.
     pub draw: Duration,
     pub present: Duration,
 }
@@ -317,6 +323,10 @@ struct Open {
     refresh: Duration,
     /// When to ask for the next frame's image.
     next_frame: Instant,
+    /// When the last frame was presented, and when the next one's image was
+    /// asked for.
+    presented: Instant,
+    asked: Instant,
     /// A size the window took while an acquired image was outstanding: the
     /// swapchain is not reconfigured under one, so it applies before the
     /// next acquire.
@@ -507,6 +517,8 @@ impl Shell {
             windowed_position,
             refresh,
             next_frame: Instant::now(),
+            presented: Instant::now(),
+            asked: Instant::now(),
             resized: None,
             #[cfg(feature = "ui-overlay")]
             ui,
@@ -571,6 +583,7 @@ impl Shell {
                 surface.resize(&self.gpu, size.width, size.height);
             }
         }
+        open.asked = Instant::now();
         open.presenter.ask();
     }
 
@@ -602,12 +615,12 @@ impl Shell {
         #[cfg(feature = "ui-overlay")]
         let mut ui = open.ui.as_mut();
         let locking = Instant::now();
-        let mut drawn = (locking, locking);
+        let mut drawing = locking;
         let shown = open.shown;
         let adopt = open.follow.adopts(shown);
         let mut requested = shown;
         let step = self.scene.draw(&mut |renderer, now| {
-            drawn.0 = Instant::now();
+            drawing = Instant::now();
             if adopt {
                 renderer.adopt_window_mode(shown);
             }
@@ -621,15 +634,15 @@ impl Shell {
                     now,
                     ui.page(),
                 );
-                drawn.1 = Instant::now();
                 return;
             }
             renderer.render_view_composition_to_frame(surface, &frame, now);
-            drawn.1 = Instant::now();
         });
         let presenting = Instant::now();
         surface.present(&self.gpu, frame);
-        let presented = Instant::now();
+        let (presented, presented_at) = (Instant::now(), SystemTime::now());
+        let wait = open.asked - open.presented;
+        open.presented = presented;
         if let Some(mode) = open.follow.drawn(shown, requested) {
             if shown == render_model::WindowMode::Windowed {
                 open.windowed_position = open.window.inner_position().ok();
@@ -639,10 +652,12 @@ impl Shell {
         self.report.frames_presented += 1;
         self.scene.presented(PresentedFrame {
             step,
-            presented_at: SystemTime::now(),
+            presented_at,
+            wait,
             acquire: acquired.waited,
-            lock: drawn.0 - locking,
-            draw: drawn.1 - drawn.0,
+            ui: (locking - open.asked).saturating_sub(acquired.waited),
+            lock: drawing - locking,
+            draw: presenting - drawing,
             present: presented - presenting,
         });
         #[cfg(feature = "ui-overlay")]

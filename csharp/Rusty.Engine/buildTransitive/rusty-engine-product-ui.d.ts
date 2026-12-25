@@ -1482,12 +1482,16 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
         frozen: number;
     };
     /**
-     * Milliseconds of each stage of presenting a frame: waiting
-     * for the swapchain image, waiting for the scene, encoding and submitting
-     * the frame, and presenting it.
+     * Milliseconds of each stage of presenting a frame: waiting after the frame
+     * before until the next refresh is near (the window's UI works meanwhile),
+     * waiting for the swapchain image, the UI's own work before drawing,
+     * waiting for the scene, encoding and submitting the frame, and presenting
+     * it. They add up to the time since the frame before.
      */
     export type ProductHostWindowStages = {
+        wait: number;
         acquire: number;
+        ui: number;
         lock: number;
         draw: number;
         present: number;

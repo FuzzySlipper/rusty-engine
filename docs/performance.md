@@ -59,12 +59,16 @@ runtime renderer's adapter and output (`stream` or `window`), retained
 operations skipped by kind, and, for streamed frames, the recent frame rate,
 median render, readback and encode milliseconds, and bytes per frame and per
 second. For the desktop window, `window` gives the recent presented frame
-rate, the median milliseconds spent acquiring, waiting for the scene, drawing
-and presenting, and `shown`: each recent frame's presentation time (Unix
-milliseconds), the step it showed, the `presentationSeconds` it drew at
+rate, the median milliseconds of each stage, and `shown`: each recent frame's
+presentation time (Unix milliseconds), the step it showed, the
+`presentationSeconds` it drew at
 ([presentation time](csharp-lifecycle.md#presentation-time)) and `stagesMs`,
-what those four stages took in it, which says where a single long frame spent
-its time. While the world
+what its stages took, which says where a single long frame spent its time.
+They add up to the time since the frame before. `wait` runs from that one to
+asking for this one's image: the window waits there until the next refresh is
+near, and its UI works. `acquire` waits for the image, `ui` is the UI's own
+work after that and taking over its picture, `lock` waits for the scene,
+`draw` encodes and submits, and `present` hands the frame over. While the world
 runs, `presentationSeconds` should advance every frame, even across frames
 that show the same step. `window.uiRepaints` counts the UI page's repaints
 the window imported and the imports that failed, gives the median

@@ -816,13 +816,17 @@ pub struct ProductHostUiRepaints {
     pub shown_at_unix_ms: Vec<f64>,
 }
 
-/// Milliseconds of each stage of presenting a frame: waiting
-/// for the swapchain image, waiting for the scene, encoding and submitting
-/// the frame, and presenting it.
+/// Milliseconds of each stage of presenting a frame: waiting after the frame
+/// before until the next refresh is near (the window's UI works meanwhile),
+/// waiting for the swapchain image, the UI's own work before drawing,
+/// waiting for the scene, encoding and submitting the frame, and presenting
+/// it. They add up to the time since the frame before.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostWindowStages {
+    pub wait: f64,
     pub acquire: f64,
+    pub ui: f64,
     pub lock: f64,
     pub draw: f64,
     pub present: f64,

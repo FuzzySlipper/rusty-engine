@@ -138,7 +138,7 @@ function renderSummary(root: HTMLElement, summary: ProductHostRendererStatus): v
   const window = renderer.window;
   if (window !== undefined) {
     lines.push(
-      `Frames: ${window.framesPerSecond.toFixed(1)} per second | acquire ${milliseconds(window.medianMs.acquire)} | lock ${milliseconds(window.medianMs.lock)} | draw ${milliseconds(window.medianMs.draw)} | present ${milliseconds(window.medianMs.present)}`,
+      `Frames: ${window.framesPerSecond.toFixed(1)} per second | wait ${milliseconds(window.medianMs.wait)} | acquire ${milliseconds(window.medianMs.acquire)} | ui ${milliseconds(window.medianMs.ui)} | lock ${milliseconds(window.medianMs.lock)} | draw ${milliseconds(window.medianMs.draw)} | present ${milliseconds(window.medianMs.present)}`,
     );
   }
   const gpu = renderer.gpu;
