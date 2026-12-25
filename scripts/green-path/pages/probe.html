@@ -14,7 +14,7 @@ document.addEventListener('pointerlockchange', () => {
   mx = my = moves = 0;
 });
 document.addEventListener('pointermove', (e) => { if (document.pointerLockElement) { mx += e.movementX; my += e.movementY; moves++; } });
-addEventListener('keydown', (e) => report('keydown', { key: e.key, code: e.code, location: e.location, repeat: e.repeat, shift: e.shiftKey, ctrl: e.ctrlKey }));
+addEventListener('keydown', (e) => { window.lastKey = e.code; report('keydown', { key: e.key, code: e.code, location: e.location, repeat: e.repeat, shift: e.shiftKey, ctrl: e.ctrlKey }); });
 addEventListener('blur', () => report('blur', { hasFocus: document.hasFocus() }));
 addEventListener('focus', () => report('focus', { hasFocus: document.hasFocus() }));
 let last = '';

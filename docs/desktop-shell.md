@@ -60,6 +60,11 @@ TypeScript UI is composited over it.
   still receives every event for its UI, so a UI hotkey (an inventory key,
   chat Enter) also reaches gameplay as a press, then the clear when the UI
   ends the lock: a product keeps such keys out of its gameplay mappings.
+  The game and the page each get the key and neither waits for the other. The
+  page usually has it before the game's answer, in both UI engines, but not
+  always on a busy machine, so a text field that the answer focuses can get
+  the key typed into it. A game that opens a text line by a key does so as the
+  key is released, which types nothing.
   Escape ends the lock and is never a gameplay key. A harness's input claim
   holds input from the window too. Confined and unlocked cursors, interface
   mode and stream output keep the page's path, where the page samples the

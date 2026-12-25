@@ -382,8 +382,9 @@ python3 scripts/green-path/check.py --route x11 --window-ui servo \
   - `audit`: the [browser features](desktop-shell.md#browser-features-in-the-window),
     each followed by a click and a key that must still reach the page;
   - `probe`: pointer lock and its relative motion, confinement, key codes and
-    locations, modifiers, repeat, wheel, focus loss and its return (the
-    window minimized and restored through KWin scripting or user32);
+    locations, modifiers, repeat, a key before a message sent after it, wheel,
+    focus loss and its return (the window minimized and restored through KWin
+    scripting or user32);
   - `drag`: pointer capture and a drop;
   - `review`: `<select>` lists in the middle of a window made 400 pixels
     high, where a long list fits on neither side, and at its edge (inside the

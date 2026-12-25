@@ -45,7 +45,7 @@ use devtools_traits::{
 use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScript};
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
-    InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, MediaSessionActionType,
+    InputEvent, InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, MediaSessionActionType,
     ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
@@ -1871,7 +1871,7 @@ impl ScriptThread {
                 self.handle_media_session_action(cx, pipeline_id, action)
             },
             ScriptThreadMessage::SendInputEvent(webview_id, id, event) => {
-                self.handle_input_event(webview_id, id, event)
+                self.handle_input_event(cx, webview_id, id, event)
             },
             #[cfg(feature = "webgpu")]
             ScriptThreadMessage::SetWebGPUPort(port) => {
@@ -3854,8 +3854,12 @@ impl ScriptThread {
     }
 
     /// Queue input events for later dispatching as part of a `update_the_rendering` task.
+    /// A key does not wait for it: it is handled now, after the events queued before it, so
+    /// that the page has it before any task the key causes elsewhere, such as a network
+    /// message it brings about.
     fn handle_input_event(
         &self,
+        cx: &mut js::context::JSContext,
         webview_id: WebViewId,
         pipeline_id: PipelineId,
         event: ConstellationInputEvent,
@@ -3874,7 +3878,11 @@ impl ScriptThread {
                 ));
             return;
         };
+        let is_key = matches!(event.event.event, InputEvent::Keyboard(..));
         document.event_handler().note_pending_input_event(event);
+        if is_key && document.is_fully_active() && !document.is_render_blocked() {
+            self.process_pending_input_events(cx, pipeline_id);
+        }
     }
 
     /// See the docs for [`ScriptThreadMessage::SetAccessibilityActive`].

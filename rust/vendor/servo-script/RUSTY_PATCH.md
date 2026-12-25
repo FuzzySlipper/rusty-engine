@@ -29,6 +29,13 @@ press had already brought about (in the desktop window, the UI projection of
 the panel the press opened), and the page then took the held button as a new
 press.
 
+Engine #12704 changes `event_loop/script_thread.rs`: a key is handled when it
+arrives, after the input events queued before it. 0.7.0 held it until the next
+"update the rendering", 20 to 30 ms later or more, so a page could have the
+game's answer to a key before the key: a text field focused by the answer got
+the key typed into it. `scripts/green-path/check.py --only probe` ("key before
+a message") shows it.
+
 Engine #10661 changes `dom/clipboard/clipboard.rs`: `navigator.clipboard.readText()`
 rejects with `NotAllowedError`, as a browser does when its read prompt is
 denied. Servo asks the embedder for the clipboard's text the same way for a

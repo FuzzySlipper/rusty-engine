@@ -83,6 +83,9 @@ KEYS = {
 # 30), and the runtime's answer to the press could arrive first; Chromium
 # polls the pad itself (6 ms, up to 19).
 PAD_SHOWN_MS = 10
+# Keys sent just before a message to the page, of which the page must have had
+# nearly all before the message: the two race where the machine is busy.
+KEYS_BEFORE_MESSAGES = 30
 # How long the check waits for other programs to let go of its pad, in seconds.
 PAD_WAIT_S = 600
 # The timers page's rounds, and how long they may take while the window is
@@ -731,6 +734,15 @@ class Check:
                           'document.body.append(press); press.focus(); null')
         self.key('Return', 0.3)
         entered = self.runtime.eval('const press = document.getElementById("press"); const by = press.dataset.pressed; press.remove(); by ?? "no"').get('value')
+        # A message sent after a key, as a game's answer to it is, must find
+        # that the page has had the key (Servo held keys until its next
+        # rendering update).
+        self.mark('key before a message'); before = 0
+        for i in range(KEYS_BEFORE_MESSAGES):
+            self.runtime.eval('window.lastKey = null; null'); time.sleep(0.05 + 0.003 * i)
+            self.input.key('b', True); time.sleep(0.01)
+            before += self.runtime.eval('window.lastKey').get('value') == 'KeyB'
+            self.input.key('b', False)
         # The same letters from a keyboard device: one in the private KWin,
         # which hands them on as it does a real keyboard's keys, or a kernel
         # one the desktop session reads. The KWin device goes once typed:
@@ -773,6 +785,8 @@ class Check:
                               if e.get('event') == 'keydown' and e.get('code', '').startswith('Key'))
         self.record('probe', 'typed letters', typed == 'abcdefghijklmnopqrstuvwxyz',
                     f'field {typed!r}; keydowns {typed_codes!r}')
+        self.record('probe', 'key before a message', before >= KEYS_BEFORE_MESSAGES * 0.8,
+                    f'{before} of {KEYS_BEFORE_MESSAGES} keys seen by the page before a message sent 10 ms later')
         self.record('probe', 'Enter presses a button', entered == 'yes', f'clicked: {entered}')
         for name, typed in device_typed.items():
             self.record('probe', f'typed letters through {name}', typed == 'abcdefghijklmnopqrstuvwxyz', f'field {typed!r}')
