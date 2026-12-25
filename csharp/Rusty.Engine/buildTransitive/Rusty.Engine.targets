@@ -81,7 +81,8 @@
        Rusty.Engine.Testing.EngineTestHost, whose library is the runtime
        pack's. A test records its path in the runtimeconfig; a tool copies it
        beside its build and publish output and records the file name, so the
-       published tool carries it. -->
+       published tool carries it. The copy goes by difference, not by age: a
+       pin may go back to a pair that was unpacked earlier. -->
   <PropertyGroup Condition="('$(IsTestProject)' == 'true' or '$(RustyEngineToolHost)' == 'true') and '$(RustyEngineTestHostLibrary)' == ''">
     <_RustyEngineTestHostFile>librusty_engine_test_host.so</_RustyEngineTestHostFile>
     <_RustyEngineTestHostFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">rusty_engine_test_host.dll</_RustyEngineTestHostFile>
@@ -95,8 +96,8 @@
     <RuntimeHostConfigurationOption Include="Rusty.Engine.TestHostLibrary" Value="$([System.IO.Path]::GetFileName('$(RustyEngineTestHostLibrary)'))" />
     <None Include="$(RustyEngineTestHostLibrary)"
           Link="$([System.IO.Path]::GetFileName('$(RustyEngineTestHostLibrary)'))"
-          CopyToOutputDirectory="PreserveNewest"
-          CopyToPublishDirectory="PreserveNewest"
+          CopyToOutputDirectory="IfDifferent"
+          CopyToPublishDirectory="IfDifferent"
           Visible="false" />
   </ItemGroup>
 

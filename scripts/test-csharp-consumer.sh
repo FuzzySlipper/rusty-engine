@@ -252,11 +252,19 @@ cp "$repo_root/scripts/fixtures/ToolHostRandomChecks.cs" "$tool/ToolHostRandomCh
 cp "$repo_root/scripts/fixtures/ContentContainerChecks.cs" "$tool/ContentContainerChecks.cs"
 # The tool opens content modules packed by the pair's own `rusty`.
 "$repo_root/scripts/fixtures/make-content-modules.sh" "$work/module-library" "$runtime/bin/rusty"
-(
-    cd "$tool"
-    DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
-        dotnet publish ConsumerTool.csproj -p:RustyEngineCache="$work/cache" --output "$work/consumer-tool-published"
-)
+publish_tool() {
+    (
+        cd "$tool"
+        DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
+            dotnet publish ConsumerTool.csproj -p:RustyEngineCache="$work/cache" --output "$work/consumer-tool-published"
+    )
+}
+publish_tool
+# A pin that goes back to a pair unpacked earlier leaves a newer library of
+# another pair in both outputs: the pinned pair's takes its place (#12624).
+find "$tool/bin" "$work/consumer-tool-published" -name 'librusty_engine_test_host.so' \
+    -exec sh -c 'echo "of another pair" > "$1"' _ {} \;
+publish_tool
 (cd "$work" && dotnet consumer-tool-published/ConsumerTool.dll "$work/module-library") | tee "$work/tool-host.log"
 grep -Fx 'engine tool host checks passed' "$work/tool-host.log" >/dev/null || {
     echo "RUSTY_ENGINE_PAIR_TEST_TOOL_HOST: the published consumer tool did not complete the Engine tool host checks" >&2
