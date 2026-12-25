@@ -88,7 +88,7 @@ impl PhysicsPipeline {
             // queue behind the `recv` waiting for it: deadlock. Hand those to the join
             // point instead, which runs them inline.
             #[cfg(feature = "parallel")]
-            if rayon::current_num_threads() > 1 {
+            if crate::utils::threads() > 1 {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let mut task = task;
                 rayon::spawn(move || {
@@ -269,6 +269,7 @@ impl PhysicsPipeline {
             let chunk_results: Vec<BodyUpdateChunkResult> = self
                 .active_body_handles
                 .par_chunks(256)
+                .with_min_len(crate::utils::min_len(1))
                 .map(|chunk| {
                     // SAFETY: every body handle is distinct, so the mutated bodies are disjoint.
                     let bodies =
@@ -379,7 +380,7 @@ impl PhysicsPipeline {
         // `num_threads` = 1 and it runs inline, skipping all cross-worker coordination.
         if let Some(island_id) = islands.awake_island {
             #[cfg(feature = "parallel")]
-            let num_threads = rayon::current_num_threads();
+            let num_threads = crate::utils::threads();
             #[cfg(not(feature = "parallel"))]
             let num_threads = 1;
 

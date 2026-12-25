@@ -168,7 +168,9 @@ pub fn contact_manifolds_composite_shape_shape<ManifoldData, ContactData>(
     #[cfg(feature = "parallel")]
     {
         let leaves: Vec<u32> = composite1.bvh().intersect_aabb(&ls_aabb2_1).collect();
-        if leaves.len() >= PARALLEL_LEAVES {
+        // Rusty (#12668): only among the threads of the pool the caller is in, if any.
+        let pooled = rayon::current_thread_index().is_some();
+        if pooled && leaves.len() >= PARALLEL_LEAVES {
             use rayon::prelude::*;
             let fresh: Vec<bool> = leaves
                 .iter()

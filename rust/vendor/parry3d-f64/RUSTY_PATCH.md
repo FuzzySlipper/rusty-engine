@@ -246,11 +246,20 @@ a wall went through it in the next step
 (`ordinary_bodies_thrown_at_voxels_stop_at_them`). `Voxels::compute_aabb` in
 `src/shape/shape.rs` has 20 mm of room for it, as far as Rapier solves contacts.
 
+## One body on many boxes (Engine #12668)
+
+In `src/query/contact_manifolds/contact_manifolds_composite_shape_shape.rs`. A shape
+that reaches 256 parts of another had their contacts found on many threads, and those
+were all of Rayon's own when the caller was in no pool. Now they are the caller's
+pool's, or the caller's thread. Four boards on 280 boxes each take as long on one
+thread as on 32, and beside other busy programs 0.8 ms instead of 10.
+
 ## When the copy goes
 
 When a `parry3d-f64` release finds predicted contacts here, slides over the
 seams of a compound, does not scan the whole shape, gets balls right, passes
-`voxel_casts.rs` and is as fast between two voxel shapes.
+`voxel_casts.rs`, is as fast between two voxel shapes and shares its work only in
+the caller's pool.
 Upstream's `master` did none of the first three on 2026-12-23; the ball was
 only read in 0.31.1. Offering
 the changes upstream is Patch's call, and has not been done. Keep the version

@@ -182,6 +182,23 @@ where
     return map.remove(key);
 }
 
+/// Rusty (#12668): how many threads the step in progress may share its work with, itself
+/// counted. Upstream asks Rayon, which outside any pool answers for its global one.
+#[cfg(feature = "parallel")]
+pub(crate) fn threads() -> usize {
+    match rayon::current_thread_index() {
+        Some(_) => rayon::current_num_threads(),
+        None => 1,
+    }
+}
+
+/// Rusty (#12668): the fewest items of a loop a thread takes at once: `least`, or all of them
+/// where the step has only the caller's. Rayon hands a loop over when it splits it.
+#[cfg(feature = "parallel")]
+pub(crate) fn min_len(least: usize) -> usize {
+    if threads() > 1 { least } else { usize::MAX }
+}
+
 /// A raw pointer to an array of `T` that can be shared across threads.
 ///
 /// Safety: this is only sound if each element is accessed by at most one

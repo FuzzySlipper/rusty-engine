@@ -243,8 +243,9 @@ impl NarrowPhase {
             // Rusty (#12289): 64 upstream, where a pair costs little. One of large voxel bodies can
             // take milliseconds, and up to 64 of them all went to one thread.
             const BLOCK: usize = 4;
+            let shared = update_candidates.len() > BLOCK && crate::utils::threads() > 1;
             #[allow(unused_mut)]
-            let (mut dirty, mut force_full_rebuild) = if update_candidates.len() > BLOCK {
+            let (mut dirty, mut force_full_rebuild) = if shared {
                 let cursor = core::sync::atomic::AtomicUsize::new(0);
                 let candidates = &update_candidates[..];
                 let per_thread = rayon::broadcast(|_| {

@@ -129,7 +129,11 @@ pub(crate) fn run_bvh_optimize(tree: &mut Bvh, workspace: &mut BvhWorkspace) {
     // the partial refit that ran before this step's pair traversal, and the next
     // step's traversal must see them untouched.
     #[cfg(feature = "parallel")]
-    tree.refit_without_resolve_parallel(workspace);
+    if crate::utils::threads() > 1 {
+        tree.refit_without_resolve_parallel(workspace);
+    } else {
+        tree.refit_without_resolve(workspace);
+    }
     #[cfg(not(feature = "parallel"))]
     tree.refit_without_resolve(workspace);
 }
