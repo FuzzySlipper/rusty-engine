@@ -2,7 +2,7 @@
 //!
 //! `world` owns the canonical retained graphics graph: projectors apply typed
 //! render changes to it and the renderer reads its deltas. The effect
-//! projectors (audio, billboard, particle, ghost plate and video) validate
+//! projectors (audio, billboard, particle and video) validate
 //! typed presentation intent, retain only the state realization needs, and
 //! emit `PresentationFrameDiff` (`frame`); `asset_view` resolves the assets
 //! they name. `animation` is the controller state machine that decides which
@@ -18,7 +18,6 @@ mod audio;
 mod audio_player;
 mod billboard;
 mod frame;
-mod ghost_plate;
 mod motion;
 mod particle;
 mod scene_call;
@@ -31,7 +30,6 @@ pub use audio::*;
 pub use audio_player::*;
 pub use billboard::*;
 pub use frame::*;
-pub use ghost_plate::*;
 pub use motion::*;
 pub use particle::*;
 pub use scene_call::*;

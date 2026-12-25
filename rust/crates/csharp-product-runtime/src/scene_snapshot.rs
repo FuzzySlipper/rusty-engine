@@ -14,15 +14,13 @@
 //! binary and the descriptors are ones the renderer already accepts.
 //! `rusty-scene-render` draws a snapshot on a fresh renderer.
 
-use std::{borrow::Cow, collections::BTreeMap, path::Path, sync::Arc, time::Instant};
+use std::{borrow::Cow, collections::BTreeMap, path::Path, time::Instant};
 
 use product_container::{Body, Container, NewEntry};
 use render_model::{
     pack_mesh_resources, MeshPayloadSource, RenderFrameDiff, MAX_MESH_RESOURCE_BYTES,
 };
-use render_presentation::{
-    GhostPlateProjectionOp, PresentationFrameDiff, PresentationOp, SceneCall, SceneChange,
-};
+use render_presentation::{SceneCall, SceneChange};
 use render_wgpu::ResourceSource;
 use serde::Serialize;
 
@@ -77,8 +75,7 @@ pub fn write_scene_snapshot<'a>(
     for change in &mut scene.changes {
         match change {
             SceneChange::Frame(frame) => pack_meshes(frame, &mut packed)?,
-            SceneChange::Presentation(frame) => pack_ghost_captures(frame, &mut packed)?,
-            SceneChange::ViewComposition(_) => {}
+            SceneChange::Presentation(_) | SceneChange::ViewComposition(_) => {}
         }
     }
     let metadata_json = serde_json::to_vec_pretty(metadata).map_err(|error| error.to_string())?;
@@ -164,29 +161,6 @@ fn pack_meshes(
         *payload = set.payloads.remove(0);
         for resource in set.resources {
             packed.insert(resource.resource, resource.bytes);
-        }
-    }
-    Ok(())
-}
-
-/// Ghost plates carry the world capture their bank was drawn from.
-fn pack_ghost_captures(
-    frame: &mut PresentationFrameDiff,
-    packed: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), String> {
-    for op in &mut frame.ops {
-        let PresentationOp::GhostPlate { op, .. } = op else {
-            continue;
-        };
-        let scene = match op {
-            GhostPlateProjectionOp::Create { descriptor, .. } => &mut descriptor.captured_scene,
-            GhostPlateProjectionOp::Recapture { captured_scene, .. } => captured_scene,
-            GhostPlateProjectionOp::Update { .. } | GhostPlateProjectionOp::Destroy { .. } => {
-                continue
-            }
-        };
-        if let Some(scene) = scene {
-            pack_meshes(Arc::make_mut(scene), packed)?;
         }
     }
     Ok(())

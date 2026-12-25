@@ -21,9 +21,9 @@ runtime is paused ([actions while paused](#actions-while-paused)).
   and runtime binding, including host-only fault and control transitions, and
   the facts of the last delivered update.
 - A shut-down product shows nothing: before calling `Shutdown` the Engine
-  retires the published appearance set, with its ghost plates, and the sky,
+  retires the published appearance set, and the sky,
   star field and decal atlas. `Shutdown` and `Dispose` may then release
-  ghost plates, appearances and renderer resources in any order, however the run ended
+  appearances and renderer resources in any order, however the run ended
   (window closed, `rusty dev stop`, product exit). Ownership order between
   the product's own handles still applies, such as an animation instance
   before its appearance.
@@ -697,7 +697,7 @@ cleanup.
 Every colour the Engine draws in the world is **linear**, drawn as given:
 material `Color`, `TextureTint` and `EmissionColor`, primitive and static mesh
 colours and `MeshMaterialFactors`, mesh and heightfield vertex colours, sprite
-and sprite batch tints, light and hemisphere colours, ghost plate lighting, the
+and sprite batch tints, light and hemisphere colours, the
 background colour, fog, haze, clouds, volumetric fog and fog volumes,
 precipitation, water, scatter tints, particle colour keys, tween tints and
 offline capture backgrounds. A gradient between linear colours (a particle's
@@ -1088,26 +1088,6 @@ else. A resource is identified by its content's SHA-256, so reopening the same
 content hashes and reads nothing again; any path the content holds opens,
 whatever characters it uses.
 
-### Ghost plates
-
-`IEngineContext.Presentation` provides the retained ghost-plate path. Create a
-plate from the stable object ID of a retained Engine `Appearance`, then let the
-product choose its placement, capture/framing/lighting settings, plate
-mapping, depth/shell settings, and directional profile. The profile supports
-1, 4, 8, or 16 captures with hysteresis; sector changes are Engine-owned hard
-snaps. `UpdateGhostPlate` changes placement/configuration and
-`RecaptureGhostPlate` replaces capture settings. Dispose the returned
-`GhostPlatePresentation` before its source Appearance is released.
-
-The Engine retains the cloned capture bank, textures, renderer realization,
-and disposal. `ReadGhostPlate` returns copied facts rather than renderer
-objects: source presence and match, whether a renderer observation exists,
-fallback/limitation facts, current sector and offset, the effective
-capture/configuration, and retained resource counts/timing when the renderer
-reports them. The capture freezes the source Appearance pose, so this is a
-bounded presentation mechanism rather than live animation or a second
-renderer.
-
 ### Voxel scene presentation
 
 `VoxelScenePresentation` projects the canonical `Spatial` session voxel scene
@@ -1269,6 +1249,15 @@ so a product that needs a path later keeps the one it was given.
 step without `Path` and `Edges`, only how many cells the path has (`PathCells`).
 It allocates nothing whatever the route's length, so prefer it for movers that
 ask every step and only follow `NextWaypoint`.
+
+Volumetric navigation is keyed by voxel coordinates and the resident voxel
+source, not by planar `NavProjection` membership. Its overlay takes
+allowed/cost records, a zero cost included; omitted cells remain allowed at
+unit cost, while the volumetric query still owns occupancy, agent-volume,
+neighbors, budget, and deterministic ordering. Replacement and weighted-query
+receipts expose the volumetric source hash (the voxel scene's maintained
+solid-voxel identity) so callers can identify the facts used without treating
+a surface projection hash as authoritative.
 
 `Spatial.ReplaceCollisionNavigation` derives and retains a planar projection
 from the session's current Engine collision scene. The request supplies a

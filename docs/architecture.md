@@ -144,14 +144,6 @@ Add runtime verification only for a concrete identified requirement.
    state. DOM UI observes Engine-supported UI/projection paths and emits
    semantic input; it does not become a second game implementation.
 
-Ghost plates illustrate this boundary. C# selects a retained `Graphics`
-appearance source, placement, capture/configuration, and ordinary material
-bindings. The Engine performs the retained capture, owns renderer resources and
-cleanup, and returns copied observation/readout facts. Ghost direction uses an
-Engine-selected hard snap among 1/4/8/16 captured sectors with optional
-hysteresis; a plate is a frozen source pose. The product supplies no shader,
-browser renderer, or TypeScript game implementation.
-
 The Engine fixtures exercise provider generation, ABI, lifecycle, and both
 loaders. They are not downstream product architecture or launch templates.
 
@@ -191,11 +183,7 @@ required.
 Continuous emitters restart their cosmetic simulation from their retained
 descriptor. What an animated instance plays, its controller and its pose
 controls stay with the services; the world and its baselines carry its
-evaluated pose. A ghost plate retains its capture-time graphics subtree, resource definitions, lights, and
-evaluated animation pose (the poses the capturing call evaluated, so a source
-published in that call is captured as it draws after it); the renderer
-rebuilds its capture bank from that
-immutable input, and only explicit recapture replaces the source pose.
+evaluated pose.
 
 ### Runtime outputs to the browser shell
 
@@ -253,7 +241,7 @@ renderer, shell and CLI crates beyond the platform's own (`PATH`, `HOME`,
   order, so a frame never shows a call's changes under the previous step and
   the update never waits on a frame. The renderer's readouts and facts are
   read beside the scene, as whoever last held it left them. Animation
-  bounds, video and ghost plate facts reach the Engine through the ordinary
+  bounds and video facts reach the Engine through the ordinary
   realization feedback; animation completions come from the pose evaluation
   itself. In stream output the renderer draws when a change is
   applied and a viewer watches: every step while the simulation runs, once

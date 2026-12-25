@@ -126,7 +126,8 @@ export the skeleton's nodes and its skin (joint names and inverse binds)
 with the clips, and leave out meshes and materials. Its skeleton matches
 the character's: the same joint names, parents and rest pose (a pack whose
 rig differs still binds, with one `CSHARP_ANIMATION_CLIP_PACK_RIG`
-warning). A pack on a
+warning). The rig is the named joints of its skins and their rest pose; what
+its clips move does not matter. A pack on a
 skeleton with the same joint names and rest rotations but other bone
 lengths, or wrapped in nodes of its own, binds by joint names instead
 ([splat characters](splat-characters.md#posing)).

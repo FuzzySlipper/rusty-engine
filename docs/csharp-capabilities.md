@@ -59,7 +59,7 @@ to force a rerun.
 | `ContentSource` | Under `rusty dev`, read the product's source content and save format-preserving JSON pointer edits into it ([content source](csharp-product-project.md#content-source)). |
 | `AuthoredContent` | Admit asset catalogs, as documents or typed rows, and resolve their entries, materials and voxel surfaces. |
 | `Graphics` | Create and update renderer-owned materials, meshes (inline meshes and their partitions created and cut off the update with `Deferred`, readable through `ReadResourcePreparation`, one mesh of a box of cubes for trees that stand many times ([trees of cubes](vegetation-fields.md#trees-of-cubes)), and carrying `ProductData`, four values per vertex a [product shader](materials-and-shaders.md#product-shaders) reads as `Surface.product_data`), atlas sprites, sprite batches, synchronized sprite playback, lights, and retained appearance state. Water materials (`MaterialRequest.Water`) tint by depth, foam at the shore, ripple by `NormalScale` with or without a normal map, and absorb and refract what shows through them (`AbsorptionColor`, `AbsorptionDistance`, `Refraction`; [water](materials-and-shaders.md#water)). |
-| `Presentation` | Publish presentation effects and diagnostic facts without creating another renderer, including retained ghost-plate captures. |
+| `Presentation` | Publish presentation effects and diagnostic facts without creating another renderer. |
 | `PartsRigs` | Play rig-c 2D parts rigs read from product content and draw them as upright pieces in the world: views seen from headings (each reading draws the one its camera sees, mirrored where asked) on one clip time, clips on layered tracks with alpha, additive layers, crossfades and speed, skins, driven bone values, events and bone positions, one synthetic lighting dome across the figure, a screen-pixel grid with a palette, a pose rate, and placement in a viewport rectangle for live portraits ([parts rigs](parts-rigs.md)). |
 | `Tween` | Play eased presentation offsets (timelines of hops, squash and stretch, punches, shakes, splines and tints) over published appearance objects, started part way, sought, and sampled or eased without an object, with completion and marker events ([appearance tweens](appearance-tweens.md)). |
 | `RenderOutput` | Capture offline images and export GLB from the retained appearance snapshot ([offline images](csharp-offline-images.md)). |
@@ -302,45 +302,6 @@ Cost and limits:
 
 [Projected decals](materials-and-shaders.md#projected-decals) covers decals as a
 whole, and [decal images](materials-and-shaders.md#decal-images) the packing.
-
-### Ghost-plate presentation
-
-The generated `Presentation` service exposes `CreateGhostPlate`,
-`UpdateGhostPlate`, `RecaptureGhostPlate`, `ReadGhostPlate`, and disposal for a
-retained ghost plate. C# selects the live `Appearance` object by its stable
-Engine object ID and owns placement, tuning, and recapture policy. Capture
-settings cover resolution, framing, near/far range, field of view, and scene
-or isolated lighting. Plate mapping, depth retention, source-shell mode and
-epsilon, plus directional sector counts of 1, 4, 8, or 16 and hysteresis, are
-explicit configuration. Each sector is a capture of resolution² texels, so
-a resolution of 0 or over 4096 and another sector count are refused, as are
-a value that is not finite, a near plane at or below 0, a far plane at or
-below the near one, a field of view of 0 and a capture light with a zero
-direction. Finite values outside the other ranges (a resolution under 8, a
-field of view outside 10 to 120) are drawn as given with one
-`CSHARP_GHOST_PLATE` warning.
-
-The Engine owns the copied capture, renderer resources, directional bank, and
-cleanup. Direction changes are hard snaps selected by the Engine; there is no
-downstream transition renderer. `GhostPlatePresentationReadout` is copied
-back to C# and reports source presence, renderer observation/source match,
-fallback and limitation facts, selected sector/offset, capture/configuration,
-and retained resource counts and timing where available. A plate is a frozen
-capture of a currently retained Appearance hierarchy: it is not a live
-animated source, a general mesh renderer, or an arbitrary browser surface.
-
-Volumetric navigation is keyed by voxel coordinates and the resident voxel
-source, not by planar `NavProjection` membership. Its overlay takes
-allowed/cost records, a zero cost included; omitted cells remain allowed at
-unit cost, while the volumetric query still owns occupancy, agent-volume,
-neighbors, budget, and deterministic ordering. Replacement and weighted-query receipts expose the
-volumetric source hash (the voxel scene's maintained solid-voxel identity) so
-callers can identify the facts used without treating a surface projection hash
-as authoritative.
-
-An animated GLB's rig is the named joints of its skins and their rest pose. A
-clip pack bound by rig warns when its joints or rest differ from the mesh's;
-what its clips move does not matter.
 
 ## Managed helpers in the default assembly
 

@@ -2728,23 +2728,6 @@ impl Renderer {
         })
     }
 
-    /// Posed positions of a part's mesh as drawn, for a reading on the CPU: a
-    /// mesh skinned on the GPU is skinned again here, positions only;
-    /// any other mesh's are its own.
-    pub(crate) fn posed_geometry(
-        &self,
-        part: &crate::tables::Part,
-    ) -> Option<std::sync::Arc<crate::tables::CpuGeometry>> {
-        let mesh = self.part_mesh(part)?;
-        let Some(pose) = self.skinned_pose(&part.mesh) else {
-            return Some(mesh.cpu.clone());
-        };
-        Some(std::sync::Arc::new(crate::tables::CpuGeometry::new(
-            pose.positions(),
-            mesh.cpu.indices().into_owned(),
-        )))
-    }
-
     /// The pose a mesh skinned on the GPU is drawn in, for whoever wants its
     /// positions, on whatever thread; `None` for any other mesh.
     pub(crate) fn skinned_pose(&self, mesh_ref: &crate::tables::MeshRef) -> Option<SkinnedPose> {

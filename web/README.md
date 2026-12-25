@@ -190,7 +190,7 @@ renderer its messages and draws. Four rules keep a page honest:
 `node --test host/driver.test.mjs` checks the rules on stand-ins for the
 modules and the GPU.
 
-Not carried yet: landmarks, video playback facts, ghost plates, the
+Not carried yet: landmarks, video playback facts, the
 renderer's statistics and presentation readouts, and captures.
 
 ## From the product's calls to the speakers

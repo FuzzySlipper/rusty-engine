@@ -303,112 +303,6 @@ fn a_portrait_blinks_and_talks_while_gameplay_time_is_held() {
     assert!(high - low > 0.3, "its mouth moves held: {low}..{high}");
 }
 
-/// A ghost plate created in the call that publishes its animated source
-/// captures the source in the pose that call evaluated, as the live
-/// source draws it after the call, not at rest (R10222-2).
-#[test]
-fn a_ghost_plate_of_a_source_published_in_its_call_takes_the_calls_pose() {
-    let mut content = BTreeMap::new();
-    content.insert(
-        "body.glb".to_owned(),
-        crate::ContentBytes::from(
-            &include_bytes!("../../../../../../fixtures/csharp-joint-attachments/content/body.glb")
-                [..],
-        ),
-    );
-    let mut services = EngineServiceSet::new(
-        parse_runtime_appearance_catalog(None).unwrap(),
-        content,
-        None,
-        RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
-    )
-    .unwrap();
-    services.begin_update_call(
-        binding(),
-        NativeProductUpdateFacts {
-            lifecycle_state: NativeProductLifecycleState::Running,
-            generation: 1,
-            control_revision: 1,
-            observed_host_time_nanoseconds: 0,
-            simulation_step: 1,
-            fixed_step_hz: 60,
-            admitted_step_count: 6,
-            dropped_step_count: 0,
-            fixed_delta_seconds: 1.0 / 60.0,
-            gameplay_time_selected: true,
-            gameplay_rate: 1.0,
-            gameplay_advance_remaining_steps: 0,
-            host_elapsed_seconds: 0.1,
-        },
-    );
-    let (instance, _) = crate::appearance::character_for_test(&mut services.appearance);
-    let api = services.api();
-    let clip = b"run";
-    let mut error: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
-    let status = unsafe {
-        (api.animation.set_playback)(
-            api.animation.context,
-            &NativeAnimationPlaybackRequest {
-                instance,
-                kind: NativeAnimationPlaybackKind::Sample,
-                clip: NativeUtf8Slice {
-                    bytes: clip.as_ptr(),
-                    len: clip.len(),
-                },
-                loop_mode: NativeAnimationLoopMode::Repeat,
-                speed: 1.0,
-                weight: 1.0,
-                restart: true,
-                fade_seconds: 0.0,
-                has_fade: false,
-                normalized_time: 0.5,
-            },
-            &mut error,
-        )
-    };
-    assert_eq!(status, ABI_OK);
-    services
-        .appearance
-        .presentation_create_ghost_plate(crate::appearance::tests::ghost_plate_request(7))
-        .expect("a ghost plate of the character");
-    let mut call = services.finish_call().unwrap();
-    let output = call.take_output();
-    let posed = |ops: &[render_model::RenderDiff]| {
-        ops.iter()
-            .filter_map(|op| match op {
-                render_model::RenderDiff::SetEvaluatedPose { handle, pose } => {
-                    Some((*handle, pose.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let drawn = posed(output.frames.last().map_or(&[], |frame| &frame.ops));
-    assert_eq!(drawn.len(), 1, "the character is posed");
-    let captured_of =
-        |frames: &mut dyn Iterator<Item = &render_presentation::PresentationFrameDiff>| {
-            frames
-                .flat_map(|frame| &frame.ops)
-                .find_map(|op| match op {
-                    render_presentation::PresentationOp::GhostPlate {
-                        op: render_presentation::GhostPlateProjectionOp::Create { descriptor, .. },
-                        ..
-                    } => descriptor.captured_scene.clone(),
-                    _ => None,
-                })
-                .expect("a captured scene")
-        };
-    let sent = captured_of(&mut output.appearance.iter().filter_map(|item| match item {
-        CsharpAppearanceCallOutput::Presentation(frame) => Some(frame),
-        CsharpAppearanceCallOutput::Frame(_) => None,
-    }));
-    assert_eq!(posed(&sent.ops), drawn, "the plate takes the call's pose");
-    // A renderer built anew takes the same capture.
-    let baseline = services.snapshot_outputs(binding());
-    let retained = captured_of(&mut baseline.presentation.iter());
-    assert_eq!(posed(&retained.ops), drawn);
-}
-
 /// A call's playback takes effect at the call's start, and its poses are
 /// evaluated once at its end, retained with the world and handed to
 /// realizers with the call's changes.
@@ -1046,12 +940,6 @@ fn shutdown_disposes_what_the_product_still_shows() {
             ABI_OK
         );
     }
-    let ghost = services
-        .appearance
-        .presentation_create_ghost_plate(crate::appearance::tests::ghost_plate_request(
-            crate::appearance::tests::appearance_fact(appearance).object_id,
-        ))
-        .expect("a ghost plate of the shown object");
     services.finish_call().expect("published");
     // A refusal is borrowed until the next call, so each is read at once.
     let codes = |status, refusal: &NativeOperationErrorReceipt| {
@@ -1084,10 +972,6 @@ fn shutdown_disposes_what_the_product_still_shows() {
     services.finish_call().expect("released call");
 
     services.begin_shutdown_call(binding());
-    services
-        .appearance
-        .presentation_destroy_ghost_plate(ghost)
-        .expect("the retired ghost plate is still the product's to dispose");
     assert_eq!(dispose(&services.api()), Vec::<String>::new());
     services.finish_call().expect("shutdown call");
 }

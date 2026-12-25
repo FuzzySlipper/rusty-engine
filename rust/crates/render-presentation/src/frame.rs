@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    AudioProjectionOp, BillboardProjectionOp, GhostPlateProjectionOp, ParticleProjectionOp,
-    VideoProjectionOp,
-};
+use crate::{AudioProjectionOp, BillboardProjectionOp, ParticleProjectionOp, VideoProjectionOp};
 
 pub const PRESENTATION_FRAME_SCHEMA_VERSION: u32 = 1;
 
@@ -21,10 +18,8 @@ impl PresentationOpMeta {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-// Written as `{"audio": {..}}`, with no serde `tag`: a ghost plate's op holds
-// a captured scene, and what a tagged enum holds is read through a buffer, so
-// a tag here would compile a second reader of every `RenderDiff` into the
-// browser's modules.
+// Written as `{"audio": {..}}`, with no serde `tag`: what a tagged enum holds
+// is read into a buffer first, which costs a browser's modules code and time.
 pub enum PresentationOp {
     Audio {
         meta: PresentationOpMeta,
@@ -38,10 +33,6 @@ pub enum PresentationOp {
         meta: PresentationOpMeta,
         op: ParticleProjectionOp,
     },
-    GhostPlate {
-        meta: PresentationOpMeta,
-        op: GhostPlateProjectionOp,
-    },
     Video {
         meta: PresentationOpMeta,
         op: VideoProjectionOp,
@@ -54,7 +45,6 @@ impl PresentationOp {
             Self::Audio { meta, .. }
             | Self::Billboard { meta, .. }
             | Self::Particle { meta, .. }
-            | Self::GhostPlate { meta, .. }
             | Self::Video { meta, .. } => *meta,
         }
     }

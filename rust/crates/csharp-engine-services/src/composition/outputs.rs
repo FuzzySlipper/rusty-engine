@@ -179,9 +179,7 @@ impl EngineServiceSet {
         let snapshot = self.presentation_world.snapshot();
         // Retained effect and media baselines are built from committed state
         // only here, for the fresh renderer that needs them.
-        let mut presentation = self
-            .presentation_world
-            .with_retained_captures(self.appearance.snapshot_presentation());
+        let mut presentation = self.appearance.snapshot_presentation();
         let audio = self.audio.snapshot_frame();
         if !audio.ops.is_empty() {
             presentation.push(audio);

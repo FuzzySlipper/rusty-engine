@@ -28,8 +28,8 @@ use render_host_contracts::{RendererCameraPose, RendererViewComposition, Rendere
 pub use render_presentation::{SceneCall, SceneChange, SceneState};
 
 use crate::{
-    AnimationFact, ApplyIssue, DrawnCamera, EntityPositions, GhostPlateReadout, Gpu, GpuReadout,
-    OffscreenTarget, Renderer, RendererOptions, ResourceSource, VideoFact,
+    AnimationFact, ApplyIssue, DrawnCamera, EntityPositions, Gpu, GpuReadout, OffscreenTarget,
+    Renderer, RendererOptions, ResourceSource, VideoFact,
 };
 
 /// Size a capture draws at when neither the caller nor a window states one.
@@ -162,7 +162,6 @@ struct Readings {
     skipped_ops: BTreeMap<&'static str, u64>,
     last_skip: Option<String>,
     landmarks: (u64, Vec<crate::LandmarkSetReadout>),
-    ghost_plates: Vec<GhostPlateReadout>,
     shadows: crate::ShadowReport,
     collision: Option<crate::CollisionShown>,
     held: bool,
@@ -226,7 +225,6 @@ impl SceneDriver {
             skipped_ops: BTreeMap::new(),
             last_skip: None,
             landmarks: (0, renderer.landmark_sets()),
-            ghost_plates: renderer.ghost_plate_readouts(),
             shadows: renderer.shadow_report(),
             collision: None,
             held: true,
@@ -613,11 +611,6 @@ impl SceneDriver {
         self.beside().readings.shadows.clone()
     }
 
-    /// Every realized ghost plate as the last drawn view left it.
-    pub fn ghost_plate_readouts(&self) -> Vec<GhostPlateReadout> {
-        self.beside().readings.ghost_plates.clone()
-    }
-
     /// Draw the committed scene: `draw` renders with the renderer at the
     /// presentation time the running world has reached (see
     /// [`PresentationLead`]), to its own target, given the camera clock. Facts the frame
@@ -968,7 +961,6 @@ impl Drop for HeldScene<'_> {
             skipped_ops: scene.skipped_ops.clone(),
             last_skip: scene.last_skip.clone(),
             landmarks: (scene.step, scene.renderer.landmark_sets()),
-            ghost_plates: scene.renderer.ghost_plate_readouts(),
             shadows: scene.renderer.shadow_report(),
             collision: scene.overlay_shown.collision,
             held: scene.held,

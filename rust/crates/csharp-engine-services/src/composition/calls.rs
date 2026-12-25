@@ -354,9 +354,8 @@ impl EngineServiceSet {
                         .map_err(presentation_world_error)?;
                 }
                 CsharpAppearanceCallOutput::Presentation(frame) => {
-                    *frame = self
-                        .presentation_world
-                        .apply_presentation(std::mem::take(frame))
+                    self.presentation_world
+                        .apply_presentation(frame)
                         .map_err(presentation_world_error)?;
                 }
             }
@@ -369,10 +368,9 @@ impl EngineServiceSet {
         }
         self.camera_view
             .warn_past_limits(self.presentation_world.environment());
-        for frame in &mut output.presentation {
-            *frame = self
-                .presentation_world
-                .apply_presentation(std::mem::take(frame))
+        for frame in &output.presentation {
+            self.presentation_world
+                .apply_presentation(frame)
                 .map_err(presentation_world_error)?;
         }
         // A call's outputs take effect at the time the call starts and its
@@ -381,8 +379,7 @@ impl EngineServiceSet {
         self.presentation_world
             .advance_elapsed(self.call_elapsed_seconds);
         // Every realizer draws the poses evaluated here, once, after the
-        // call's other changes; output jobs below take them, and the ghost
-        // plates this call captured take them too.
+        // call's other changes; output jobs below take them.
         let settled =
             crate::appearance::evaluate_poses(&mut self.appearance.call, &self.presentation_world);
         if !settled.poses.is_empty() {
@@ -391,17 +388,6 @@ impl EngineServiceSet {
                 .apply(settled.poses)
                 .map_err(presentation_world_error)?;
             output.frames.push(poses);
-        }
-        let presentation = output
-            .appearance
-            .iter_mut()
-            .filter_map(|item| match item {
-                CsharpAppearanceCallOutput::Presentation(frame) => Some(frame),
-                CsharpAppearanceCallOutput::Frame(_) => None,
-            })
-            .chain(&mut output.presentation);
-        for frame in presentation {
-            self.presentation_world.pose_captures(frame);
         }
         self.appearance.ingest_animation_realization_feedback(
             false,

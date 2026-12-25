@@ -72,10 +72,9 @@
 //!   DLSS finds that itself, from the depth.
 //! - **No motion of their own:** a viewport's clear writes
 //!   `rusty::types::NO_MOTION` before anything draws, which a temporal
-//!   stage takes as still and leans on the current frame for. Sprites and
-//!   ghost plates show the motion of what lies under them. A product
-//!   shader's displacement keeps its offset, so it moves with its part but
-//!   not on its own.
+//!   stage takes as still and leans on the current frame for. Sprites show
+//!   the motion of what lies under them. A product shader's displacement
+//!   keeps its offset, so it moves with its part but not on its own.
 //! - **History reset.** The history no longer holds on the first frame with
 //!   motion (a new renderer: a world replacement or baseline), and when a
 //!   primary camera cuts or first draws, the observer comes or goes, the

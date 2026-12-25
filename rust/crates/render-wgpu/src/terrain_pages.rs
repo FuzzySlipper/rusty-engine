@@ -10,10 +10,9 @@
 //! (`cube_pages.rs`). A page is written once: a tile sampled again is another
 //! page, and its texels are free when nothing draws the one before.
 //!
-//! What reads triangles (the indirect light's bake, a wireframe, a ghost
-//! plate) has the tile expanded on the CPU when it first asks
-//! (`TerrainPage::triangles`, `CpuGeometry::page`). So is the whole tile
-//! where no page can hold it: a device without the kernel, no room for more
+//! What reads triangles (the indirect light's bake, a wireframe) has the
+//! tile expanded on the CPU when it first asks (`TerrainPage::triangles`,
+//! `CpuGeometry::page`). So is the whole tile where no page can hold it: a device without the kernel, no room for more
 //! texels, or `RendererOptions::heightfield_triangles`.
 
 use std::collections::HashMap;

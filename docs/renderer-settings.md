@@ -128,7 +128,7 @@ line marks it takes the picture as it stands, so they neither smear nor
 shimmer. DLSS takes the mask as its bias toward the current colour, and
 where a label or line marks it the frame takes the picture as it stands
 over DLSS's output, as TAAU does.
-Sprites and ghost plates show the motion of what lies under them.
+Sprites show the motion of what lies under them.
 
 The stage is told its history no longer holds on the first frame with
 motion, which a new renderer (a world replacement or rebaseline) starts

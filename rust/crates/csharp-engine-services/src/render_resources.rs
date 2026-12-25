@@ -2534,9 +2534,9 @@ fn import_trusted_glb_closure(
 /// stale value written by a tool cannot name another mesh's resource.
 /// Admission checks only what reading the streams needs: that the descriptor
 /// and resource lie inside the file, that the descriptor's streams lie inside
-/// the resource, and that every index names a vertex, since CPU users of the
-/// streams (ghost bounds, probe voxelization) index positions by them. The
-/// other streams are not read.
+/// the resource, and that every index names a vertex, since a CPU user of the
+/// streams (probe voxelization) indexes positions by them. The other
+/// streams are not read.
 type DecodedStaticMesh = (StaticMeshAsset, MeshPayloadDescriptor, CsharpRenderResource);
 
 /// `file_hash` is the content identity of the whole file (`sha256:<hex>`).
@@ -2600,8 +2600,8 @@ fn decode_static_mesh(
 
 /// The first index in a packed mesh resource's u32 index stream that names no
 /// vertex. Payload validation keeps a resource source's index stream inside
-/// the resource bytes but does not read index values, and CPU users of the
-/// streams (ghost bounds, probe voxelization) index positions by them, so each
+/// the resource bytes but does not read index values, and a CPU user of the
+/// streams (probe voxelization) indexes positions by them, so each
 /// admission that first pairs a product's resource bytes with a descriptor
 /// reads the index stream once. The caller has validated the descriptor
 /// against `resource`.

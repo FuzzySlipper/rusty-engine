@@ -241,7 +241,6 @@ pub fn write_reference(
             "lightThroughLeafParts": gaps.leaf_parts,
             "spreadNormalsOfCards": gaps.card_parts,
             "precipitation": gaps.precipitation,
-            "ghostPlates": gaps.ghost_plates,
             "viewmodelParts": gaps.viewmodel_parts,
             "backdropParts": gaps.backdrop_parts,
             "fog": gaps.fog,

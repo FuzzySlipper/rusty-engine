@@ -876,15 +876,6 @@ impl Renderer {
         if volume_faces {
             (self.volume_faces).prepare(&self.gpu, size, hdr_format.samples > 1);
         }
-        if world && !reference {
-            // Ghost plates snap per view; a view is known by its viewport.
-            let area = view.viewport;
-            let key = (u64::from(area.x) << 48)
-                ^ (u64::from(area.y) << 32)
-                ^ (u64::from(area.width) << 16)
-                ^ u64::from(area.height);
-            self.select_ghost_sectors(eye, key, hdr_format);
-        }
 
         let batches = &self.view_cache(view.layer).list.batches;
         let blend_start = batches
@@ -2099,8 +2090,7 @@ impl Renderer {
     }
 
     /// The opaque parts but the reflecting ones, the selected copies, the
-    /// ghost plates, the sky's motion and the solid sprites. Leaves the
-    /// occlusion off.
+    /// sky's motion and the solid sprites. Leaves the occlusion off.
     fn draw_opaque(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -2174,10 +2164,6 @@ impl Renderer {
             let light = |pass, features| Some(pipeline(pass, features));
             drawn.encoded += self.draw_selected(pass, None, view.layer, depth);
             drawn.encoded += self.draw_selected(pass, None, view.layer, light);
-        }
-        if plan.world && !plan.hdr_format.reference {
-            drawn.encoded.draws += self.draw_ghost_plates(pass, plan.hdr_format);
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
         }
         // The sky's motion at the far plane, after the opaque world and
         // before what blends over it.

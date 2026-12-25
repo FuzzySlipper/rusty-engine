@@ -285,7 +285,7 @@ ragdoll layers and cuts), which the services tell it directly, and evaluates
 each pose once as a call settles, at the time the call reached, with the
 instance placed as `PresentationWorld` has it. The changed poses go to every
 realizer as retained `SetEvaluatedPose` changes, so a rebuilt renderer, a
-snapshot, an offline render and a ghost plate draw them too; what an instance
+snapshot and an offline render draw them too; what an instance
 plays stays in the services. `ReadJointPose`, ragdolls, severed parts, `once` completions and
 `SampleJointPose` of the current playback read the same evaluation, with no
 renderer.

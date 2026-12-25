@@ -142,13 +142,13 @@ pub enum SceneObjectDescription<'a> {
 pub struct SceneResource<'a> {
     pub id: &'a str,
     pub kind: &'static str,
-    /// Nodes, resources and captures that name it.
+    /// Nodes and resources that name it, and the environment.
     pub users: u32,
 }
 
 impl RetainedGraphics {
-    /// How many retained nodes, resources, the environment and ghost
-    /// captures name each resource, by `Resource` kind.
+    /// How many retained nodes, resources and the environment name each
+    /// resource, by `Resource` kind.
     fn users(&self) -> [BTreeMap<&str, u32>; Resource::KINDS] {
         let mut users: [BTreeMap<&str, u32>; Resource::KINDS] = Default::default();
         {
@@ -177,9 +177,6 @@ impl RetainedGraphics {
             }
             for asset in self.animated_meshes.values() {
                 slot_uses(&asset.material_slots, &mut use_);
-            }
-            for capture in self.ghost_captures.values() {
-                capture_uses(capture, &mut use_);
             }
             for texture in self.environment.textures() {
                 use_(Resource::Texture, texture);
@@ -885,19 +882,6 @@ fn slot_uses<'a>(slots: &'a [MeshMaterialSlot], use_: &mut dyn FnMut(Resource, &
     }
 }
 
-/// The resources a ghost plate's capture still reads bytes of whenever the
-/// plate is built again. Its other definitions (materials, atlases) are
-/// carried whole in the capture, so their release does not reach it.
-fn capture_uses<'a>(capture: &'a RenderFrameDiff, use_: &mut dyn FnMut(Resource, &'a str)) {
-    for op in &capture.ops {
-        match op {
-            RenderDiff::DefineTexture { texture } => use_(Resource::Texture, &texture.id),
-            RenderDiff::DefineAnimatedMesh { asset } => use_(Resource::AnimatedMesh, &asset.asset),
-            _ => {}
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,7 +1101,7 @@ mod tests {
                 },
                 RenderDiff::DefineMaterial {
                     material: material(
-                        "material/ghost",
+                        "material/shaded",
                         serde_json::json!({
                             "unlit": true,
                             "alphaMode": { "kind": "blend" },
@@ -1135,7 +1119,7 @@ mod tests {
                         visible: true,
                         material_overrides: vec![MeshMaterialSlot {
                             slot: 1,
-                            material: "material/ghost".to_owned(),
+                            material: "material/shaded".to_owned(),
                         }],
                         metadata: RenderMetadata::default(),
                         layer: RenderLayer::Scene,
@@ -1145,7 +1129,7 @@ mod tests {
             ]))
             .unwrap();
         let detail = world.scene_object_detail(RenderHandle::new(1)).unwrap();
-        let [plain, ghost] = detail.materials.as_slice() else {
+        let [plain, shaded] = detail.materials.as_slice() else {
             panic!("{:?}", detail.materials)
         };
         assert_eq!(
@@ -1158,11 +1142,11 @@ mod tests {
             (0, "material/plain", false, 0)
         );
         assert_eq!(
-            (ghost.slot, &*ghost.material, ghost.overridden),
-            (1, "material/ghost", true)
+            (shaded.slot, &*shaded.material, shaded.overridden),
+            (1, "material/shaded", true)
         );
-        assert_eq!(ghost.features, ["UNLIT", "ALPHA", "PRODUCT_SHADER"]);
-        let shader = ghost.shader.as_ref().unwrap();
+        assert_eq!(shaded.features, ["UNLIT", "ALPHA", "PRODUCT_SHADER"]);
+        let shader = shaded.shader.as_ref().unwrap();
         assert_eq!(
             (shader.id, shader.keywords, shader.missing),
             ("shader/dissolve", &["DISSOLVE".to_owned()][..], false)

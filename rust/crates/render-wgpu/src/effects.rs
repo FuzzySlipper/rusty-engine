@@ -2483,8 +2483,8 @@ impl Renderer {
             .collect();
     }
 
-    /// Apply the renderer ops of one presentation delta: particles, ghost
-    /// plates, animation controllers and video. `entities` resolves entity-attached
+    /// Apply the renderer ops of one presentation delta: particles, labels
+    /// and video. `entities` resolves entity-attached
     /// anchors (the runtime passes `PresentationWorld::entity_world_position`).
     /// Billboard labels are drawn by the primary views; telemetry overlays
     /// (DOM UI) and audio are not renderer ops. Video playbacks end in facts
@@ -2554,10 +2554,6 @@ impl Renderer {
                     .apply(op, resources, entities)
                     .err()
                     .map(|detail| ("billboard", detail)),
-                PresentationOp::GhostPlate { op, .. } => self
-                    .apply_ghost_op(op, resources)
-                    .err()
-                    .map(|detail| ("ghostPlate", detail)),
                 PresentationOp::Video { op, .. } => {
                     self.apply_video_op(op, resources);
                     None

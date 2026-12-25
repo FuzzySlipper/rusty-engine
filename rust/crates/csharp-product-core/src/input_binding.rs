@@ -116,7 +116,6 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         self.rebaseline_frames();
         self.follow_world_time();
         self.services.reset_animation_realization_owner();
-        self.services.reset_ghost_plate_realization_owner();
         Ok(())
     }
 

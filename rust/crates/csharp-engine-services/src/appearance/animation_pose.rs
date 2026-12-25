@@ -1110,7 +1110,7 @@ pub(crate) fn settle_call_posed(
             }
             RuntimeAppearanceCallOutput::Presentation(frame) => {
                 world
-                    .apply_presentation(frame)
+                    .apply_presentation(&frame)
                     .expect("the world admits the call");
             }
         }

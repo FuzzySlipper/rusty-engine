@@ -312,13 +312,12 @@ impl Harness {
 
     /// Apply a presentation frame through the retained model, as `apply`.
     pub fn apply_presentation(&mut self, frame: PresentationFrameDiff) -> Vec<ApplyIssue> {
-        let delta = self
-            .world
-            .apply_presentation(frame)
+        self.world
+            .apply_presentation(&frame)
             .expect("retained model admits the fixture");
         let mut issues = self
             .renderer
-            .apply_presentation(&delta, &self.resources, &|_| None);
+            .apply_presentation(&frame, &self.resources, &|_| None);
         if self.settle {
             issues.extend(self.renderer.settle_prepared());
         }

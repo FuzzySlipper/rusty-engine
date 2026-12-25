@@ -1,6 +1,6 @@
 #define_import_path rusty::view
 
-// Group 0 of the world, sprite and ghost passes (`Layouts::frame`); the
+// Group 0 of the world and sprite passes (`Layouts::frame`); the
 // shadow caster pass binds `parts`, `instances`, `shadow_views` and `copies`
 // at the same numbers (`Layouts::casters`).
 

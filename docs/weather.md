@@ -227,7 +227,7 @@ engine.CameraView.RemoveFogVolume(new(1));
   light, exposed and tone mapped as the picture is. A label meant to be read
   through smoke is `AlwaysOnTop`, which takes none; nor does one that its
   layout holds at the view's edge for an anchor outside it. The overlay's
-  lines and ghost plates take no fog either.
+  lines take no fog either.
 - **Temporal filtering.** Each world view (by camera and viewport) keeps the
   last frame's grid. Every frame each cell is sampled at a jittered point
   within it (a 16-point Halton cycle) and blended with its centre

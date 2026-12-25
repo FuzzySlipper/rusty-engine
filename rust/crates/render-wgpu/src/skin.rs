@@ -31,8 +31,8 @@
 //! **What stays on the CPU.** Per pose: each joint's palette matrix, the
 //! posed bounds from each joint's box at rest (`SkinSource::joints`), and
 //! a job in the table. Posed positions on the CPU are made only when a reading
-//! asks for them (`Renderer::posed_geometry`): a probe bake, a ghost plate's
-//! bounds, a product's bounds request. A device without compute shaders,
+//! asks for them (`Renderer::skinned_pose`): a probe bake, a product's
+//! bounds request. A device without compute shaders,
 //! or `RendererOptions::cpu_skinning`, skins on the CPU as before.
 
 use std::sync::Arc;

@@ -50,7 +50,6 @@ mod finish;
 mod fog_regions;
 mod frame;
 mod garments;
-mod ghost;
 mod glb;
 mod gpu;
 mod ground_marks;
@@ -207,7 +206,6 @@ pub struct ScatterUploadReadout {
 }
 pub use fog_regions::{FogField, FogFieldRegion};
 pub use garments::{GarmentReadout, GarmentsDrawn};
-pub use ghost::GhostPlateReadout;
 pub use gpu::{
     AdapterSummary, ComputeLimits, Gpu, GpuError, GpuMemory, GpuMemoryBlock, GpuMemoryLabel,
 };
@@ -613,8 +611,6 @@ pub struct Renderer {
     /// last frame with motion drew, and the motion frame each new shape was
     /// written for (`apply.rs` `deformed_history`).
     deformed_settling: HashMap<render_model::RenderHandle, u64>,
-    ghosts: HashMap<render_presentation::GhostPlateHandle, ghost::GhostPlate>,
-    ghost_pipelines: ghost::GhostPipelines,
     /// Overlay sets and what inspection shows (`overlays.rs`).
     overlays: overlays::Overlays,
     /// Engine-owned cameras drawn beside the product's (`inspection.rs`).
@@ -963,11 +959,6 @@ impl Renderer {
             &layouts.frame,
             effects.scene_depth_layouts(),
         );
-        let ghost_shader = pipelines::standard(layouts.shaders.module(
-            device,
-            Entry::Ghost,
-            Features::default(),
-        ));
         let compose_shader = pipelines::standard(layouts.shaders.module(
             device,
             Entry::Compose,
@@ -1086,8 +1077,6 @@ impl Renderer {
             skinning,
             garments: garments::Garments::default(),
             deformed_settling: HashMap::new(),
-            ghosts: HashMap::new(),
-            ghost_pipelines: ghost::GhostPipelines::new(device, ghost_shader),
             overlays: overlays::Overlays::new(),
             inspection_views: Vec::new(),
             drawn_inspection: Vec::new(),
@@ -1319,8 +1308,8 @@ impl Renderer {
     /// What draws an output calls this around each call it applies
     /// (`SceneDriver`), so a setting the call changes names its targets
     /// before the call's parts are taken in; a renderer that only reads (a
-    /// capture's, a ghost plate's) names none, and its targets make theirs
-    /// as they first draw. A target named after its layers' variants are
+    /// capture's) names none, and its targets make theirs as they first
+    /// draw. A target named after its layers' variants are
     /// known (a world sun published after the level) is filled by the
     /// workers (`fill_named_targets`); options that would draw into one wait
     /// for it (`realize_options`).

@@ -1,17 +1,12 @@
-//! Captures: a frozen retained frame rendered off the live view.
-//!
-//! The capture interface, shared by output images (`RenderOutput.CaptureImage`)
-//! and ghost plate captures (#8788):
+//! Captures: a frozen retained frame rendered off the live view, for output
+//! images (`RenderOutput.CaptureImage`):
 //! - [`Renderer::isolated`] builds a renderer over its own tables from a
 //!   complete frozen frame, sharing the device and host options. The live
 //!   tables, composition and GPU rows are untouched.
 //! - [`Renderer::capture`] renders that renderer's tables from one camera into
-//!   new colour and depth textures of any size and colour format. Both are
-//!   sampleable, so a family pass (a linear-depth resolve, coverage, a
-//!   normal pass) can read them after.
+//!   a new linear half float texture of any size.
 //!
-//! [`Renderer::capture_image`] is the output job: capture into linear half
-//! float, then resolve, un-premultiply, expose or tone map, encode sRGB, read
+//! [`Renderer::capture_image`] is the output job: capture, then resolve, un-premultiply, expose or tone map, encode sRGB, read
 //! back and write PNG. GLB export lives in the `export` module.
 
 use render_host_contracts::{RenderOutputJob, RenderOutputOperation, RendererCameraProjection};
@@ -41,16 +36,9 @@ pub(crate) struct CaptureRequest {
     pub projection: RendererCameraProjection,
     pub width: u32,
     pub height: u32,
-    pub format: wgpu::TextureFormat,
     pub background: CaptureBackground,
     /// Draw the viewmodel layer after a depth break, as a primary view does.
     pub viewmodel: bool,
-}
-
-pub(crate) struct Capture {
-    pub color: wgpu::Texture,
-    /// The view's depth, as `depth.rs` has it: `depth::FAR` where nothing drew.
-    pub depth: wgpu::Texture,
 }
 
 impl Renderer {
@@ -69,8 +57,8 @@ impl Renderer {
         (isolated, issues)
     }
 
-    /// Render the tables from the request's camera into new textures.
-    pub(crate) fn capture(&mut self, request: &CaptureRequest) -> Capture {
+    /// Render the tables from the request's camera into a new texture.
+    pub(crate) fn capture(&mut self, request: &CaptureRequest) -> wgpu::Texture {
         let texture = |label, format, usage| {
             self.gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -87,7 +75,7 @@ impl Renderer {
         };
         let color = texture(
             "render-wgpu capture colour",
-            request.format,
+            LINEAR_CAPTURE_FORMAT,
             wgpu::TextureUsages::COPY_SRC,
         );
         let depth = texture(
@@ -102,7 +90,7 @@ impl Renderer {
         let target = TargetView {
             color: &color_view,
             depth: &depth_view,
-            format: request.format,
+            format: LINEAR_CAPTURE_FORMAT,
             samples: 1,
             width: request.width,
             height: request.height,
@@ -151,7 +139,7 @@ impl Renderer {
                 render_scale: 1.0,
             });
         }
-        Capture { color, depth }
+        color
     }
 
     /// Execute an image output job: a top-to-bottom, straight-alpha sRGB RGBA8
@@ -220,7 +208,6 @@ impl Renderer {
             projection: camera.projection,
             width: capture_width,
             height: capture_height,
-            format: LINEAR_CAPTURE_FORMAT,
             background: if use_environment {
                 CaptureBackground::Environment
             } else {
@@ -229,7 +216,7 @@ impl Renderer {
             viewmodel: true,
         });
         let output = OffscreenTarget::new(&self.gpu, *width, *height, 1);
-        let source = capture.color.create_view(&Default::default());
+        let source = capture.create_view(&Default::default());
         isolated.compose.convert(
             &self.gpu,
             &source,

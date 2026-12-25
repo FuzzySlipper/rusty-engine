@@ -212,7 +212,6 @@ pub struct ReferenceGaps {
     /// The camera may be in the sea, which rays meet from above alone.
     pub sea_from_below: bool,
     pub precipitation: bool,
-    pub ghost_plates: u32,
     pub viewmodel_parts: u32,
     pub backdrop_parts: u32,
     /// Analytic fog, which the finish pass and the blended surfaces take
@@ -1131,7 +1130,6 @@ impl Renderer {
         gaps.splats = self.has_splats();
         gaps.sea_from_below = self.ocean.as_ref().is_some_and(|sea| sea.below());
         gaps.precipitation = environment.precipitation.is_some();
-        gaps.ghost_plates = self.ghosts.len() as u32;
         gaps.fog = environment.fog != Default::default();
         gaps.volumetric_fog = environment.volumetric_fog.density > 0.0;
         let maps = [

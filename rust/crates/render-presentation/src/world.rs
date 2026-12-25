@@ -111,8 +111,6 @@ pub struct PresentationWorld {
 /// Shared graphics collections; cloned only when a call first mutates them.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RetainedGraphics {
-    ghost_captures: BTreeMap<crate::GhostPlateHandle, Arc<RenderFrameDiff>>,
-    ghost_sources: BTreeMap<crate::GhostPlateHandle, RenderHandle>,
     nodes: BTreeMap<RenderHandle, Arc<PresentationNode>>,
     /// Nodes by `RenderMetadata::source_entity`, kept with `nodes`, so an
     /// entity's node is found without scanning every node.
@@ -253,8 +251,6 @@ pub enum PresentationWorldError {
     WrongNodeKind(RenderHandle),
     /// A pose for a view the parts rig does not have.
     UnknownPartsRigView(RenderHandle),
-    /// A recapture of a ghost plate the world does not hold.
-    UnknownGhostPlate(crate::GhostPlateHandle),
     UndefinedStaticMesh(String),
     UndefinedResource(String),
 }
@@ -383,160 +379,20 @@ impl PresentationWorld {
         Ok(frame)
     }
 
-    /// Complete a baseline that named mechanisms built from their current
-    /// retained state (never historical signals) with the scene each retained
-    /// ghost plate captured. Baselines are assembled only when a fresh
-    /// attachment needs them, not at every settlement.
-    pub fn with_retained_captures(
-        &self,
-        mut frames: Vec<PresentationFrameDiff>,
-    ) -> Vec<PresentationFrameDiff> {
-        for frame in &mut frames {
-            for op in &mut frame.ops {
-                if let crate::PresentationOp::GhostPlate {
-                    op: crate::GhostPlateProjectionOp::Create { handle, descriptor },
-                    ..
-                } = op
-                {
-                    descriptor.captured_scene = self.retained.ghost_captures.get(handle).cloned();
-                }
-            }
-        }
-        frames
-    }
-
+    /// Counts a frame of effects, which the world does not retain, as a change
+    /// of what is shown.
     pub fn apply_presentation(
         &mut self,
-        frame: PresentationFrameDiff,
-    ) -> Result<PresentationFrameDiff, PresentationWorldError> {
+        frame: &PresentationFrameDiff,
+    ) -> Result<(), PresentationWorldError> {
         if frame.ops.is_empty() {
-            return Ok(frame);
+            return Ok(());
         }
-        let revision = self
+        self.revision = self
             .revision
             .checked_add(1)
             .ok_or(PresentationWorldError::RevisionExhausted)?;
-        let mut output = frame;
-        for operation in &mut output.ops {
-            if let crate::PresentationOp::GhostPlate { op, .. } = operation {
-                match op {
-                    crate::GhostPlateProjectionOp::Create { handle, descriptor } => {
-                        let capture = Arc::new(self.capture_scene(descriptor.source)?);
-                        descriptor.captured_scene = Some(capture.clone());
-                        self.retained
-                            .ghost_sources
-                            .insert(*handle, descriptor.source);
-                        self.retained.ghost_captures.insert(*handle, capture);
-                    }
-                    crate::GhostPlateProjectionOp::Recapture {
-                        handle,
-                        captured_scene,
-                        ..
-                    } => {
-                        let source = *self
-                            .retained
-                            .ghost_sources
-                            .get(handle)
-                            .ok_or(PresentationWorldError::UnknownGhostPlate(*handle))?;
-                        let capture = Arc::new(self.capture_scene(source)?);
-                        *captured_scene = Some(capture.clone());
-                        self.retained.ghost_captures.insert(*handle, capture);
-                    }
-                    crate::GhostPlateProjectionOp::Destroy { handle } => {
-                        self.retained.ghost_captures.remove(handle);
-                        self.retained.ghost_sources.remove(handle);
-                    }
-                    crate::GhostPlateProjectionOp::Update { .. } => {}
-                }
-            }
-        }
-        self.revision = revision;
-        Ok(output)
-    }
-
-    /// Gives the ghost plates `frame` captured the poses retained now. A
-    /// capture is taken as its op applies, before the call that applies it
-    /// has its poses evaluated; settling it here, after, draws each animated
-    /// node of the plate in the pose its source draws in after that call, a
-    /// source published in the same call included. Only a plate's current
-    /// capture changes: a later op of the call that replaced it keeps its own.
-    pub fn pose_captures(&mut self, frame: &mut PresentationFrameDiff) {
-        for operation in &mut frame.ops {
-            let (handle, captured) = match operation {
-                crate::PresentationOp::GhostPlate {
-                    op: crate::GhostPlateProjectionOp::Create { handle, descriptor },
-                    ..
-                } => (*handle, &mut descriptor.captured_scene),
-                crate::PresentationOp::GhostPlate {
-                    op:
-                        crate::GhostPlateProjectionOp::Recapture {
-                            handle,
-                            captured_scene,
-                            ..
-                        },
-                    ..
-                } => (*handle, captured_scene),
-                _ => continue,
-            };
-            let Some(capture) = captured.as_ref() else {
-                continue;
-            };
-            let current = self
-                .retained
-                .ghost_captures
-                .get(&handle)
-                .is_some_and(|retained| Arc::ptr_eq(retained, capture));
-            if !current {
-                continue;
-            }
-            if let Some(posed) = self.posed_capture(capture) {
-                let posed = Arc::new(posed);
-                *captured = Some(posed.clone());
-                self.retained.ghost_captures.insert(handle, posed);
-            }
-        }
-    }
-
-    /// `capture` with each animated node in the pose retained for it now;
-    /// `None` when it holds no animated node.
-    fn posed_capture(&self, capture: &RenderFrameDiff) -> Option<RenderFrameDiff> {
-        let animated: Vec<RenderHandle> = capture
-            .ops
-            .iter()
-            .filter_map(|op| match op {
-                RenderDiff::CreateAnimatedMeshInstance { handle, .. } => Some(*handle),
-                _ => None,
-            })
-            .collect();
-        if animated.is_empty() {
-            return None;
-        }
-        let mut ops: Vec<RenderDiff> = capture
-            .ops
-            .iter()
-            .filter(|op| !matches!(op, RenderDiff::SetEvaluatedPose { .. }))
-            .cloned()
-            .collect();
-        for handle in animated {
-            if let Some(pose) = self
-                .retained
-                .nodes
-                .get(&handle)
-                .and_then(|node| node.evaluated.clone())
-            {
-                ops.push(RenderDiff::SetEvaluatedPose { handle, pose });
-            }
-        }
-        Some(RenderFrameDiff { ops })
-    }
-
-    /// Capture only the retained source hierarchy and scene lights. Resource
-    /// definitions are immutable and shared by the stored capture frame.
-    fn capture_scene(
-        &self,
-        source: RenderHandle,
-    ) -> Result<RenderFrameDiff, PresentationWorldError> {
-        self.capture_output_scene(source, false)
+        Ok(())
     }
 
     /// Capture `source`'s subtree and the scene lights, with the ancestors
@@ -549,8 +405,6 @@ impl PresentationWorld {
     ) -> Result<RenderFrameDiff, PresentationWorldError> {
         // Every field is named so a new one is placed in or out of captures.
         let RetainedGraphics {
-            ghost_captures: _,
-            ghost_sources: _,
             nodes: live_nodes,
             entity_nodes: _,
             children,
@@ -597,7 +451,8 @@ impl PresentationWorld {
             }
         }
 
-        // One small plate must not copy or realize every unrelated resource.
+        // A capture of one small object must not copy or realize every
+        // unrelated resource.
         let mut meshes = BTreeSet::new();
         let mut animated = BTreeSet::new();
         let mut atlases = BTreeSet::new();
@@ -1811,7 +1666,7 @@ mod tests {
                 },
             ]))
             .unwrap();
-        let frozen_capture = world.capture_scene(handle).unwrap();
+        let frozen_capture = world.capture_output_scene(handle, false).unwrap();
         assert!(frozen_capture
             .ops
             .iter()
@@ -2096,89 +1951,6 @@ mod tests {
         assert!(world.retained.nodes.is_empty());
         assert_indexes_match_nodes(&world);
         assert!(world.retained.entity_nodes.is_empty());
-    }
-
-    #[test]
-    fn a_ghost_capture_keeps_the_texture_bytes_it_rebuilds_from_until_it_goes() {
-        use crate::{GhostPlateHandle, GhostPlateProjectionOp, PresentationOp, PresentationOpMeta};
-        let mut world = PresentationWorld::default();
-        world
-            .apply(frame(vec![
-                RenderDiff::DefineTexture {
-                    texture: texture("texture/a"),
-                },
-                RenderDiff::DefineMaterial {
-                    material: material("material/plain", "texture/a"),
-                },
-                RenderDiff::DefineStaticMesh {
-                    asset: static_mesh("mesh/one"),
-                },
-                mesh_instance(7, None, "mesh/one", &[]),
-            ]))
-            .unwrap();
-        let ghost = |op| {
-            PresentationFrameDiff::from_ops(vec![PresentationOp::GhostPlate {
-                meta: PresentationOpMeta::new(0),
-                op,
-            }])
-        };
-        let handle = GhostPlateHandle::new(3);
-        let descriptor = crate::GhostPlateDescriptor {
-            captured_scene: None,
-            source: RenderHandle::new(7),
-            placement: crate::GhostPlatePlacement {
-                transform: Transform::IDENTITY,
-                width: 2.0,
-                height: 3.0,
-            },
-            capture: crate::GhostPlateCaptureSettings {
-                resolution: 128,
-                azimuth_degrees: 0.0,
-                elevation_degrees: 12.0,
-                near: 0.1,
-                far: 20.0,
-                field_of_view_degrees: 35.0,
-                lighting: crate::GhostPlateCaptureLighting {
-                    mode: crate::GhostPlateCaptureLightingMode::Isolated,
-                    ambient_color: [1.0; 3],
-                    ambient_intensity: 1.0,
-                    key_direction: [1.0; 3],
-                    key_color: [1.0; 3],
-                    key_intensity: 1.0,
-                    fill_direction: [-1.0, 1.0, 1.0],
-                    fill_color: [1.0; 3],
-                    fill_intensity: 1.0,
-                },
-            },
-            config: crate::GhostPlateConfig {
-                depth_retention: 0.15,
-                anchor_policy: crate::GhostPlateAnchorPolicy::BoundsCenter,
-                anchor_value: 0.5,
-                plate_mapping: crate::GhostPlateMapping::PlateLocked,
-                shell_mode: crate::GhostPlateShellMode::WholeMesh,
-                shell_depth_epsilon: 0.12,
-                sector_count: 8,
-                sector_hysteresis_degrees: 3.0,
-            },
-        };
-        world
-            .apply_presentation(ghost(GhostPlateProjectionOp::Create { handle, descriptor }))
-            .unwrap();
-        // The captured source goes; its mesh and material are no longer used
-        // live, and the capture carries their definitions whole.
-        try_apply(&mut world, destroy(7)).unwrap();
-        try_apply(&mut world, release_mesh("mesh/one")).unwrap();
-        try_apply(&mut world, release_material("material/plain")).unwrap();
-        // Building the plate again reads the texture's bytes, so it counts.
-        assert!(world
-            .scene_resources()
-            .iter()
-            .any(|resource| resource.id == "texture/a" && resource.users > 0));
-        world
-            .apply_presentation(ghost(GhostPlateProjectionOp::Destroy { handle }))
-            .unwrap();
-        try_apply(&mut world, release_texture("texture/a")).unwrap();
-        assert!(world.scene_resources().is_empty());
     }
 
     fn light(handle: u64, parent: Option<u64>, intensity: f32) -> RenderDiff {
@@ -2657,19 +2429,15 @@ mod tests {
             }]))
             .unwrap();
         assert_eq!(world.revision(), 1);
-        let retained = PresentationFrameDiff::from_ops(vec![PresentationOp::Audio {
+        let muted = PresentationFrameDiff::from_ops(vec![PresentationOp::Audio {
             meta: PresentationOpMeta::new(0),
             op: AudioProjectionOp::BusControl {
                 bus: AudioBus::Sfx,
                 control: AudioBusControl::SetMuted { muted: true },
             },
         }]);
-        world.apply_presentation(retained.clone()).unwrap();
+        world.apply_presentation(&muted).unwrap();
         assert_eq!(world.revision(), 2);
-        assert_eq!(
-            world.with_retained_captures(vec![retained.clone()]),
-            vec![retained]
-        );
         assert_eq!(world.snapshot().revision, 2);
         world
             .apply(frame(vec![RenderDiff::Destroy {

@@ -1,8 +1,6 @@
 use super::*;
 use crate::{
-    appearance::{AnimationRealizationFact, GhostPlateRealizationFact},
-    audio::AudioRealizationFact,
-    video::VideoRealizationFact,
+    appearance::AnimationRealizationFact, audio::AudioRealizationFact, video::VideoRealizationFact,
 };
 
 impl EngineServiceSet {
@@ -137,20 +135,6 @@ impl EngineServiceSet {
         }
     }
 
-    /// Replaces the renderer's latest ghost-plate realization
-    /// snapshot. Generated C# reads it during the next ordinary product call.
-    pub fn ingest_ghost_plate_realization_feedback(
-        &mut self,
-        replace_owner: bool,
-        facts: impl IntoIterator<Item = crate::appearance::GhostPlateRealizationFact>,
-    ) {
-        let report = (replace_owner, facts.into_iter().collect::<Vec<_>>());
-        if runtime_replay::report_state("ghost plates", &report) {
-            self.appearance
-                .ingest_ghost_plate_realization(report.0, report.1);
-        }
-    }
-
     /// In a replay, takes in what the renderer and the sound device reported
     /// before the recorded call, in place of what they report now.
     pub fn take_in_recorded_reports(&mut self) {
@@ -180,12 +164,6 @@ impl EngineServiceSet {
         {
             let _ = (self.video).ingest_realized_feedback(replace, evicted, facts);
         }
-        for (replace, facts) in
-            runtime_replay::reported::<(bool, Vec<GhostPlateRealizationFact>)>("ghost plates")
-        {
-            self.appearance
-                .ingest_ghost_plate_realization(replace, facts);
-        }
     }
 
     /// Clears realization observations when the exact runtime binding changes.
@@ -200,9 +178,5 @@ impl EngineServiceSet {
     pub fn reset_animation_realization_owner(&mut self) {
         self.appearance
             .ingest_animation_realization_feedback(true, 0, []);
-    }
-
-    pub fn reset_ghost_plate_realization_owner(&mut self) {
-        self.appearance.ingest_ghost_plate_realization(true, []);
     }
 }

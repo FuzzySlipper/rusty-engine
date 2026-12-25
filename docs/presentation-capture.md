@@ -119,7 +119,7 @@ capture says otherwise; `engine.renderer.hide` hides only the Engine metrics.
 
 `engine.renderer.snapshot <path>` writes the committed scene to one file: the
 baseline a fresh renderer is built from (the retained world frame, the
-presentation frames with ghost-plate captures, and the view composition), the
+presentation frames, and the view composition), the
 Engine state it reaches (presentation time, world revision, step, held), the
 product and host identity, the manifest's renderer options, and every renderer
 resource the Engine holds. A relative path resolves against the host's working
@@ -136,8 +136,8 @@ the call as its faces.
 N] [--walk M] [--turn D]` (in the runtime pack's `bin/`) applies the snapshot to a fresh renderer on
 a headless device and writes a PNG, drawn as a tool capture is. Effects run on
 the renderer's own clock, so particles and other time-driven presentation can
-differ from a live capture of the same held step; retained geometry, lights and
-ghost plates match on the same adapter.
+differ from a live capture of the same held step; retained geometry and
+lights match on the same adapter.
 
 With `--reference` it renders a converged picture of the view's light instead,
 and with `--linear` and `--compare-reference` it measures the frames it draws

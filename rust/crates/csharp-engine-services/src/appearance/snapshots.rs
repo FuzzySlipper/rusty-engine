@@ -3,16 +3,8 @@ use render_projection::RuntimeAppearanceFact;
 
 impl RuntimeAppearanceBridge {
     /// Empties the retained object set, as an empty snapshot does, so that
-    /// product shutdown may dispose what it showed in any order. Ghost plates
-    /// go first, as their sources must outlive them.
+    /// product shutdown may dispose what it showed in any order.
     pub(crate) fn retire_snapshot(&mut self) -> Result<(), CsharpEngineServicesError> {
-        let ghosts: Vec<u64> = self.call.state.ghost_plates.keys().copied().collect();
-        for handle in ghosts {
-            self.presentation_destroy_ghost_plate(NativeGhostPlatePresentationHandle {
-                value: handle,
-            })?;
-            self.call.state.retired_ghost_plates.insert(handle);
-        }
         self.stage_changes(&[], None, &BTreeMap::new())
     }
 
@@ -71,7 +63,7 @@ impl RuntimeAppearanceBridge {
                 object_id: fact.object_id,
                 parent_object_id: fact.has_parent_object.then_some(fact.parent_object_id),
                 appearance,
-                transform: product_transform(fact.transform, "CSHARP_APPEARANCE_TRANSFORM")?,
+                transform: product_transform(fact.transform)?,
                 visible: fact.visible,
                 layer: native_render_layer(fact.layer)?,
                 shadow_casting: match fact.shadow_casting {
@@ -97,21 +89,6 @@ impl RuntimeAppearanceBridge {
                 return Err(CsharpEngineServicesError::new(
                     "CSHARP_JOINT_ATTACHMENT",
                     format!("attachment child object {child} is not among the changed objects"),
-                ));
-            }
-        }
-
-        // A ghost plate's source must stay: its presentation is captured and
-        // recaptured from the source node.
-        for ghost in state.ghost_plates.values() {
-            let source = ghost.source_object_id;
-            let kept = named(&source)
-                || removals.is_some_and(|removals| !removals.contains(&source))
-                    && state.projector.object_appearance(source).is_some();
-            if !kept {
-                return Err(CsharpEngineServicesError::new(
-                    "CSHARP_GHOST_PLATE_SNAPSHOT_ORDER",
-                    "dispose ghost plate presentations before removing their source object",
                 ));
             }
         }
@@ -195,10 +172,7 @@ impl RuntimeAppearanceBridge {
 /// culling bounds, the indirect light bricks it marks), not only its own
 /// object. Any finite value is admitted; a zero rotation draws as the
 /// identity (render-wgpu `convert::rotation`).
-pub(crate) fn product_transform(
-    value: NativeTransform,
-    code: &'static str,
-) -> Result<Transform, CsharpEngineServicesError> {
+fn product_transform(value: NativeTransform) -> Result<Transform, CsharpEngineServicesError> {
     let transform = Transform {
         translation: [
             value.translation.x,
@@ -221,7 +195,7 @@ pub(crate) fn product_transform(
         .all(|value| value.is_finite())
     {
         return Err(CsharpEngineServicesError::new(
-            code,
+            "CSHARP_APPEARANCE_TRANSFORM",
             "a transform's translation, rotation and scale must be finite",
         ));
     }

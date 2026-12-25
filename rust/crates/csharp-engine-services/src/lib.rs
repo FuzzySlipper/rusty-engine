@@ -64,8 +64,7 @@ mod worker_priority;
 mod world_origin;
 
 pub use appearance::{
-    AnimationRealizationFact, GhostPlateRealizationFact, LandmarkPairDrawn, LandmarkPairReport,
-    LandmarkSetReport,
+    AnimationRealizationFact, LandmarkPairDrawn, LandmarkPairReport, LandmarkSetReport,
 };
 pub use audio::AudioRealizationFact;
 

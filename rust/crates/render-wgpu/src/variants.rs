@@ -1324,9 +1324,8 @@ mod tests {
         assert_eq!(changed.pipelines_created, 0);
     }
 
-    /// A renderer whose targets nobody named (a capture's, a ghost
-    /// plate's) draws a level as it is applied, making its pipelines in
-    /// its first frame, and a setting changed after it drew takes effect at
+    /// A renderer whose targets nobody named (a capture's) draws a level as
+    /// it is applied, making its pipelines in its first frame, and a setting changed after it drew takes effect at
     /// once and makes the new target's as that first draws.
     #[test]
     fn a_target_not_named_makes_its_pipelines_as_it_first_draws() {

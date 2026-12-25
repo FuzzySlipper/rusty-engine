@@ -4,7 +4,7 @@
 //!
 //! `depth`, `types`, `srgb`, `random`, `view`, `motion`, `material`, `surface`, `lighting`, `decals`, `tonemap`, `finish`,
 //! `shade`, `volume` and `volume_material` are importable modules (`#import rusty::lighting::standard_radiance`);
-//! `world`, `volume_world`, `sky`, `shadow`, `volume_shadow`, `effects`, `ghost`, `compose`,
+//! `world`, `volume_world`, `sky`, `shadow`, `volume_shadow`, `effects`, `compose`,
 //! `ambient_occlusion`, `finish_pass`, `post`, `sky_light`, `light_clusters`,
 //! `cull`, `distance_field`, `volumetric_fog`, `fog_region` and `upscale` are the entry shaders built
 //! from them.
@@ -931,7 +931,6 @@ pub enum Entry {
     Stars,
     Shadow,
     Effects,
-    Ghost,
     Compose,
     /// Screen-space ambient occlusion over a view's depth: compute and
     /// raster paths, and the blur.
@@ -1109,7 +1108,6 @@ impl Entry {
             Self::Stars => ("shaders/stars.wgsl", include_str!("shaders/stars.wgsl")),
             Self::Shadow => ("shaders/shadow.wgsl", include_str!("shaders/shadow.wgsl")),
             Self::Effects => ("shaders/effects.wgsl", include_str!("shaders/effects.wgsl")),
-            Self::Ghost => ("shaders/ghost.wgsl", include_str!("shaders/ghost.wgsl")),
             Self::Compose => ("shaders/compose.wgsl", include_str!("shaders/compose.wgsl")),
             Self::AmbientOcclusion => (
                 "shaders/ambient_occlusion.wgsl",
@@ -2004,7 +2002,6 @@ mod tests {
             Entry::CloudWeather,
             Entry::Stars,
             Entry::Effects,
-            Entry::Ghost,
             Entry::Compose,
             Entry::AmbientOcclusion,
             Entry::Finish,
@@ -2091,12 +2088,7 @@ mod tests {
         }
         compose_case(&mut shaders, Entry::Labels, Features::ONE_SAMPLE);
         // The passes that draw into a world target with its motion target.
-        for entry in [
-            Entry::Effects,
-            Entry::Ghost,
-            Entry::Precipitation,
-            Entry::PowderView,
-        ] {
+        for entry in [Entry::Effects, Entry::Precipitation, Entry::PowderView] {
             compose_case(&mut shaders, entry, Features::MOTION);
         }
         // What leaves the finish what it is fogged by, beside those or not.

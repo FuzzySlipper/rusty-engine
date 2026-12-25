@@ -2038,11 +2038,6 @@ pub struct NativePresentationApi {
     /// each. An empty list takes it away. What lives goes on as it was born.
     pub set_particle_places: NativeSetPresentationParticlePlaces,
     pub read: NativeReadPresentationFacts,
-    pub create_ghost_plate: NativeCreateGhostPlatePresentation,
-    pub update_ghost_plate: NativeUpdateGhostPlatePresentation,
-    pub recapture_ghost_plate: NativeRecaptureGhostPlatePresentation,
-    pub read_ghost_plate: NativeReadGhostPlatePresentation,
-    pub destroy_ghost_plate: NativeDestroyGhostPlatePresentation,
 }
 
 #[repr(C)]

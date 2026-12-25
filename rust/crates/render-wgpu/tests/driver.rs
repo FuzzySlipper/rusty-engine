@@ -312,7 +312,6 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
             );
             driver.settings_readout();
             driver.collision_shown();
-            driver.ghost_plate_readouts();
             driver.gpu_readout();
             driver.scatter_upload_readout();
             driver.skipped_ops();

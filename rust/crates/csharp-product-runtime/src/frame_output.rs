@@ -12,7 +12,7 @@
 //! receives them: it shows the frames, or lets the window show through, under
 //! the product UI. Video plays in these frames, above the UI.
 //!
-//! Animation bounds, video and ghost plate facts reach the Engine from this
+//! Animation bounds and video facts reach the Engine from this
 //! renderer, drawn or not: an unwatched stream advances video on Engine time
 //! without drawing (#8871). Poses are evaluated by the Engine, not here.
 //!
@@ -29,12 +29,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use csharp_engine_abi::{
-    NativeGhostPlateLimitationMask, NativeRendererSettingsReadout, NativeVideoFailureCode,
-};
+use csharp_engine_abi::{NativeRendererSettingsReadout, NativeVideoFailureCode};
 use csharp_engine_services::{
-    AnimationRealizationFact, EngineServiceSet, GhostPlateRealizationFact, HeldRendererResources,
-    VideoRealizationFact,
+    AnimationRealizationFact, EngineServiceSet, HeldRendererResources, VideoRealizationFact,
 };
 use product_host::ProductHostFrameStream;
 use product_host_contracts::{
@@ -497,10 +494,6 @@ impl FrameOutput {
             // would be the Engine's defect, not the product's.
             let _ = services.ingest_video_realization_feedback(false, 0, facts);
         }
-        // A complete latest snapshot; it replaces the Engine's observation.
-        let plates = self.driver.ghost_plate_readouts();
-        services
-            .ingest_ghost_plate_realization_feedback(false, plates.iter().map(ghost_plate_fact));
         if self
             .statistics_reported
             .is_none_or(|reported| reported.elapsed() >= STATISTICS_INTERVAL)
@@ -1282,34 +1275,6 @@ fn primary_camera_pose(composition: &RendererViewComposition) -> Option<Renderer
         .map(|camera| camera.pose)
 }
 
-/// One realized ghost plate as the Engine's realization fact. The limitation
-/// profile follows the plate's capture bank: a single capture view with one
-/// sector, otherwise a directional capture bank. The plate is built from
-/// its own descriptor's captured source, so the source always matches. A plate
-/// whose capture failed is not realized and has no fact. The whole CPU build
-/// (the plate's isolated renderer and every sector's capture) is its capture
-/// submission time. Its meshes and materials are the frozen source's parts and
-/// materials; it borrows no textures.
-fn ghost_plate_fact(plate: &render_wgpu::GhostPlateReadout) -> GhostPlateRealizationFact {
-    GhostPlateRealizationFact {
-        handle: plate.handle.raw(),
-        source_matches: true,
-        current_sector: plate.current_sector,
-        local_angular_offset_degrees: Some(plate.local_azimuth_degrees),
-        limitation_mask: if plate.sector_count == 1 {
-            NativeGhostPlateLimitationMask::SingleCaptureViewProfile
-        } else {
-            NativeGhostPlateLimitationMask::DirectionalCaptureBankProfile
-        },
-        preparation_cpu_milliseconds: None,
-        capture_cpu_submission_milliseconds: Some(plate.capture_milliseconds),
-        retained_sector_count: plate.sector_count,
-        retained_mesh_count: plate.parts,
-        retained_material_count: plate.materials,
-        retained_borrowed_texture_count: 0,
-    }
-}
-
 /// The submitted cameras: each composition camera with the pose and basis it
 /// drew from in this frame (motion sampled, or the observer's where the
 /// observer replaced it in primary views). `observer` marks the latter, and
@@ -1443,44 +1408,6 @@ mod tests {
             "the frame draws after: {drawn_before:?} then {drawn}"
         );
         assert!(answer.held && answer.observer);
-    }
-
-    #[test]
-    fn a_drawn_ghost_plate_reports_its_sector_and_bank_profile() {
-        let readout = |sector_count: u32| render_wgpu::GhostPlateReadout {
-            handle: render_presentation::GhostPlateHandle::new(7),
-            source: render_model::RenderHandle::new(41),
-            sector_count,
-            current_sector: sector_count - 1,
-            local_azimuth_degrees: 271.5,
-            capture_milliseconds: 3.25,
-            parts: 2,
-            materials: 1,
-        };
-        let fact = ghost_plate_fact(&readout(4));
-        assert_eq!(fact.handle, 7);
-        assert!(fact.source_matches);
-        assert_eq!(fact.current_sector, 3, "the sector the last view drew");
-        assert_eq!(fact.local_angular_offset_degrees, Some(271.5));
-        assert_eq!(
-            fact.limitation_mask,
-            NativeGhostPlateLimitationMask::DirectionalCaptureBankProfile
-        );
-        assert_eq!(fact.preparation_cpu_milliseconds, None);
-        assert_eq!(fact.capture_cpu_submission_milliseconds, Some(3.25));
-        assert_eq!(
-            (
-                fact.retained_sector_count,
-                fact.retained_mesh_count,
-                fact.retained_material_count,
-                fact.retained_borrowed_texture_count
-            ),
-            (4, 2, 1, 0)
-        );
-        assert_eq!(
-            ghost_plate_fact(&readout(1)).limitation_mask,
-            NativeGhostPlateLimitationMask::SingleCaptureViewProfile
-        );
     }
 
     #[test]

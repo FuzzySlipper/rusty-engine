@@ -2,7 +2,6 @@ mod animated_meshes;
 mod animation_controllers;
 mod animation_instances;
 mod billboards;
-mod ghost_plates;
 mod holds;
 mod lights;
 mod materials;
@@ -264,85 +263,6 @@ fn material_of(
             foliage: Default::default(),
         })
         .unwrap()
-}
-
-pub(crate) fn ghost_plate_request(
-    source_object_id: u64,
-) -> NativeCreateGhostPlatePresentationRequest {
-    NativeCreateGhostPlatePresentationRequest {
-        source_object_id,
-        placement: NativeGhostPlatePlacement {
-            transform: NativeTransform {
-                translation: NativeVec3 {
-                    x: 0.0,
-                    y: 1.0,
-                    z: 0.0,
-                },
-                rotation: NativeQuat {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                    w: 1.0,
-                },
-                scale: NativeVec3 {
-                    x: 1.0,
-                    y: 1.0,
-                    z: 1.0,
-                },
-            },
-            width: 1.0,
-            height: 1.0,
-        },
-        capture: NativeGhostPlateCaptureSettings {
-            resolution: 64,
-            azimuth_degrees: 0.0,
-            elevation_degrees: 10.0,
-            near: 0.1,
-            far: 20.0,
-            field_of_view_degrees: 55.0,
-            lighting: NativeGhostPlateCaptureLighting {
-                mode: NativeGhostPlateCaptureLightingMode::Isolated,
-                ambient_color: NativeVec3 {
-                    x: 0.25,
-                    y: 0.25,
-                    z: 0.25,
-                },
-                ambient_intensity: 0.5,
-                key_direction: NativeVec3 {
-                    x: 0.5,
-                    y: 1.0,
-                    z: 0.25,
-                },
-                key_color: NativeVec3 {
-                    x: 1.0,
-                    y: 1.0,
-                    z: 1.0,
-                },
-                key_intensity: 1.0,
-                fill_direction: NativeVec3 {
-                    x: -0.5,
-                    y: 0.25,
-                    z: -1.0,
-                },
-                fill_color: NativeVec3 {
-                    x: 0.5,
-                    y: 0.5,
-                    z: 0.5,
-                },
-                fill_intensity: 0.25,
-            },
-        },
-        config: NativeGhostPlateConfig {
-            depth_retention: 0.5,
-            anchor_policy: NativeGhostPlateAnchorPolicy::BoundsCenter,
-            anchor_value: 0.5,
-            plate_mapping: NativeGhostPlateMapping::PlateLocked,
-            shell_mode: NativeGhostPlateShellMode::WholeMesh,
-            shell_depth_epsilon: 0.01,
-            sector_count: 4,
-            sector_hysteresis_degrees: 5.0,
-        },
-    }
 }
 
 fn triangle_mesh_document() -> StaticMeshAsset {

@@ -5,7 +5,6 @@ mod animation_pose;
 mod billboards;
 mod characters;
 mod deformed;
-mod ghost_plates;
 mod holds;
 mod lights;
 mod materials;
@@ -45,7 +44,6 @@ pub(crate) use parts_rigs::api as parts_rigs_api;
 
 pub(crate) use animation_instances::destroy_animation_instance;
 pub use animation_instances::AnimationRealizationFact;
-pub use ghost_plates::GhostPlateRealizationFact;
 pub(crate) use holds::{destroy_appearance, warn_released_in_use};
 pub(crate) use lights::{
     create_light, destroy_light, native_light_descriptor, read_light, replace_light, update_light,
@@ -91,9 +89,9 @@ use crate::render_resources::{
 use csharp_engine_abi::*;
 use render_model::*;
 use render_presentation::{
-    BillboardHandle, BillboardProjectionOp, BillboardProjector, GhostPlateProjectionOp,
-    GhostPlateProjector, ParticleEmitterHandle, ParticleProjectionOp, ParticleProjector,
-    PresentationFrameDiff, PresentationOp, PresentationOpMeta,
+    BillboardHandle, BillboardProjectionOp, BillboardProjector, ParticleEmitterHandle,
+    ParticleProjectionOp, ParticleProjector, PresentationFrameDiff, PresentationOp,
+    PresentationOpMeta,
 };
 use render_projection::{
     Appearance, MissingReference, RuntimeAppearanceCatalog, RuntimeAppearanceProjector,
@@ -128,7 +126,6 @@ use animation_instances::{
     set_instance_parameter, set_mesh_inspection, set_splat_appearance, set_splat_color_set,
     set_splat_group_tint, AnimationInstance, AnimationInstances,
 };
-use ghost_plates::RuntimeGhostPlatePresentation;
 use holds::{
     appearance_identity, count_user, release_unshown_appearances, resource_live_owner,
     HeldResources, Holder,
@@ -139,7 +136,7 @@ use materials::{
 };
 use presentation_diagnostics::{DiagnosticDomain, StoredPresentationDiagnostic};
 use resources::{release_unowned_internal_resources, resource_set};
-use snapshots::{instance_target, product_transform};
+use snapshots::instance_target;
 use sprite_playback::RuntimeSpritePlayback;
 use sprites::{
     native_vec2, sprite_instance_descriptor, sprite_texture_descriptor, RuntimeSpriteAtlas,
@@ -262,11 +259,6 @@ pub(crate) struct RuntimeAppearanceState {
     particle_projector: ParticleProjector,
     billboards: BTreeMap<u64, BillboardHandle>,
     emitters: BTreeMap<u64, ParticleEmitterHandle>,
-    ghost_plate_projector: GhostPlateProjector,
-    ghost_plates: BTreeMap<u64, RuntimeGhostPlatePresentation>,
-    /// Ghost plates shutdown retired; the product's destroy still succeeds.
-    retired_ghost_plates: BTreeSet<u64>,
-    next_ghost_plate: u64,
     pub(crate) tweens: crate::tween::RuntimeTweens,
 }
 
@@ -344,7 +336,6 @@ pub(crate) struct RuntimeAppearanceBridge {
     content: Option<*const crate::content::RuntimeContentBridge>,
     camera_view: Option<*mut crate::camera_view::RuntimeCameraViewBridge>,
     presentation_diagnostics: Vec<StoredPresentationDiagnostic>,
-    ghost_plate_realization: BTreeMap<u64, GhostPlateRealizationFact>,
     /// Each fact with the id it was given when it arrived.
     animation_realization_facts: VecDeque<(u64, AnimationRealizationFact)>,
     next_animation_fact_id: u64,
@@ -448,10 +439,6 @@ impl RuntimeAppearanceBridge {
             particle_projector: ParticleProjector::default(),
             billboards: BTreeMap::new(),
             emitters: BTreeMap::new(),
-            ghost_plate_projector: GhostPlateProjector::default(),
-            ghost_plates: BTreeMap::new(),
-            retired_ghost_plates: BTreeSet::new(),
-            next_ghost_plate: 1,
             tweens: Default::default(),
         };
         Self {
@@ -462,7 +449,6 @@ impl RuntimeAppearanceBridge {
             content: None,
             camera_view: None,
             presentation_diagnostics: Vec::new(),
-            ghost_plate_realization: BTreeMap::new(),
             animation_realization_facts: VecDeque::new(),
             next_animation_fact_id: 1,
             animation_realization_evicted: 0,
@@ -715,15 +701,6 @@ impl RuntimeAppearanceBridge {
                         retained.burst_count = 0;
                         retained
                     },
-                },
-            });
-        }
-        for (handle, descriptor) in state.ghost_plate_projector.active_plates() {
-            ops.push(PresentationOp::GhostPlate {
-                meta: PresentationOpMeta::new(ops.len() as u32),
-                op: GhostPlateProjectionOp::Create {
-                    handle,
-                    descriptor: descriptor.clone(),
                 },
             });
         }
