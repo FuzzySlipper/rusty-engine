@@ -2675,6 +2675,12 @@ impl Renderer {
     /// compile it. Its error, if it does not compose, names its file and
     /// line; those materials draw with the standard shade stage.
     fn define_shader(&mut self, shader: &render_model::ShaderDescriptor) -> Result<(), String> {
+        // A new material of a voxel scene brings its shader along, held
+        // already or not: as it is, nothing that draws with it changes.
+        let held = self.tables.shaders.get(&shader.id);
+        if held.is_some_and(|(held, _)| held == shader) {
+            return Ok(());
+        }
         let product = self.layouts.shaders.product(crate::shaders::ProductShader {
             path: shader.path.clone(),
             source: shader.source.clone(),
@@ -5163,6 +5169,45 @@ fn shade(surface: Surface) -> vec4<f32> {
         assert!(renderer.materials_realized.get() > realized);
         let [r, _, b] = mean(&renderer);
         assert!(b > r, "blue once placed: {:?}", mean(&renderer));
+    }
+
+    /// Another material of a voxel scene brings the shader it shares along.
+    #[test]
+    fn a_shader_sent_again_unchanged_makes_no_material_anew() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let shader = |source: &str| RenderDiff::DefineShader {
+            shader: render_model::ShaderDescriptor {
+                id: "shader/flat".to_owned(),
+                path: "shaders/flat.wgsl".to_owned(),
+                source: source.to_owned(),
+                keywords: Vec::new(),
+            },
+        };
+        let shaded = |id: &str| RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                shader: Some(render_model::MaterialShaderDescriptor {
+                    shader: "shader/flat".to_owned(),
+                    parameters: Default::default(),
+                    textures: [None, None],
+                    displacement_bound: 0.0,
+                    skinned: false,
+                }),
+                ..material(id, 0.0)
+            },
+        };
+        let apply = |renderer: &mut Renderer, ops| {
+            let diff = RenderFrameDiff { ops };
+            assert!(renderer.apply(&diff, &Pngs::default()).is_empty());
+            assert!(renderer.settle_prepared().is_empty());
+            renderer.materials_realized.get()
+        };
+        let one = apply(&mut renderer, vec![shader(FLAT), shaded("material/one")]);
+        let two = apply(&mut renderer, vec![shader(FLAT), shaded("material/two")]);
+        assert_eq!(two, one + 1, "only the new one");
+        let changed = FLAT.replace("parameters[0]", "parameters[1]");
+        let both = apply(&mut renderer, vec![shader(&changed)]);
+        assert_eq!(both, two + 2, "both draw with the changed one");
     }
 
     /// A card of three triangles, one a slot.
