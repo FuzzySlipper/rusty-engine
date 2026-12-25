@@ -131,7 +131,9 @@ cubes, and 0.1 to 0.3 ms in the cave, of 45 million: the size of a level does no
 count. Its meshes take 2 to 3 MB in the hall and 6 to 21 MB in the other two. The
 update of a shot takes 7 ms instead of 3 to 4 on a Ryzen AI Max+ 395, since it waits
 for the relief of the new hole, which was ready within 4 ms after each of 96 shots;
-the frames after it take no longer.
+the frames after it take no longer. On a Ryzen 7 3700X with time running a round takes
+5.6 ms instead of 1.7, and none of 72 more than 10; a blast over three times as wide
+takes 9.0 ms instead of 3.1, and 7 of 24 more than 10, the longest 19.
 
 Tracing the level instead, as `Volume` does a [voxel body](voxel-bodies.md#on-the-screen),
 costs the GPU about twice as much at each of these sizes and at 1.6 cm, and in halls
