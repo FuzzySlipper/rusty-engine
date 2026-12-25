@@ -185,7 +185,7 @@ impl Struck {
         open
     }
 
-    /// What the product does in every call.
+    /// What the product does in every call but step the bodies.
     fn follow(&mut self) -> NativeBlastReadout {
         let api = self.house.services.api();
         let mut broken = NativeBlastBreaksResult {
@@ -222,6 +222,15 @@ impl Struck {
             let came = self.came.get_or_insert(sample);
             came.peak = came.peak.max(sample.peak);
         }
+        let mut readout = NativeBlastReadout::default();
+        ask!(api.blast, read, self.blast, &mut readout);
+        readout
+    }
+
+    /// The bodies' part of an update.
+    fn step(&mut self) {
+        self.house.services.begin_call(binding());
+        let api = self.house.services.api();
         let step = NativeDynamicsStepRequest {
             world: self.world,
             step_seconds: 1.0 / 60.0,
@@ -231,13 +240,12 @@ impl Struck {
         };
         let mut receipt = NativeDynamicsStepReceipt::default();
         ask!(api.dynamics, step, &step, &mut receipt);
-        let mut readout = NativeBlastReadout::default();
-        ask!(api.blast, read, self.blast, &mut readout);
-        readout
+        self.house.finish();
     }
 
     /// Runs time an update at a time, waiting for the workers after each, up
-    /// to when all is at rest.
+    /// to when all is at rest. The bodies step once in each, after that: how
+    /// far they fall does not go by how long it waited.
     fn run(&mut self, seconds: f64) -> NativeBlastReadout {
         let mut readout = NativeBlastReadout::default();
         for _ in 0..(seconds * 60.0).round() as u32 {
@@ -259,6 +267,7 @@ impl Struck {
                 std::thread::sleep(Duration::from_millis(1));
                 waited += 1;
             }
+            self.step();
             if readout.at_rest {
                 break;
             }

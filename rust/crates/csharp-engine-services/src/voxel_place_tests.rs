@@ -143,25 +143,36 @@ impl House {
     }
 
     /// Admits a second at a time, waiting for the worker after each, and gives
-    /// what is there at the end.
+    /// what is there at the end. What a busy machine drops of a second is
+    /// admitted again.
     fn burn(&mut self, seconds: u64) -> NativeSmokeReadout {
         let mut readout = self.smoke();
         for _ in 0..seconds {
             let due = readout.time + 1.0;
-            self.step += 60;
-            let facts = crate::ocean::tests::update(self.step, 60);
-            self.services.begin_update_call(binding(), facts);
-            self.finish();
             let mut waited = 0;
-            readout = self.smoke();
-            while !readout.at_rest && readout.time < due - 1e-6 {
-                assert!(waited < PATIENCE, "the smoke never ran");
-                std::thread::sleep(Duration::from_millis(2));
-                waited += 1;
+            loop {
+                self.admit(((due - readout.time) * 60.0 - 1e-6).ceil() as u32);
                 readout = self.smoke();
+                while readout.pending_seconds > 0.0 {
+                    assert!(waited < PATIENCE, "the smoke never ran");
+                    std::thread::sleep(Duration::from_millis(2));
+                    waited += 1;
+                    readout = self.smoke();
+                }
+                if readout.at_rest || readout.time > due - 1e-6 {
+                    break;
+                }
             }
         }
         readout
+    }
+
+    /// Admits steps and does not wait for the workers.
+    fn admit(&mut self, steps: u32) {
+        self.step += u64::from(steps);
+        let facts = crate::ocean::tests::update(self.step, steps);
+        self.services.begin_update_call(binding(), facts);
+        self.finish();
     }
 
     fn smoke(&mut self) -> NativeSmokeReadout {

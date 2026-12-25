@@ -18,6 +18,7 @@ use flow_fire::{Cell, Origin, Stance, Torch, What, SIDE};
 use svc_volume::VoxelChunk;
 
 use crate::{
+    admitted_work::still_pending,
     composition::borrowed_slice,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
@@ -550,7 +551,7 @@ impl Burns {
             chunks: latest.chunks,
             awake: latest.awake(),
             time: latest.ran,
-            pending_seconds: (self.admitted - latest.ran - dropped).max(0.0),
+            pending_seconds: still_pending(self.admitted - latest.ran - dropped),
             dropped_seconds: dropped,
             step_microseconds: runtime_replay::value("fire step", latest.step.as_micros() as u64),
             load: runtime_replay::value("fire load shown", latest.load),

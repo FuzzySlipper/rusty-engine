@@ -36,6 +36,20 @@ pub(crate) const MAX_PENDING_SEGMENTS: usize = 16;
 /// step lands on the admitted boundary to within this.
 pub(crate) const TIME_EPSILON: f64 = 1.0e-9;
 
+/// Seconds that a call's sums may miss the worker's by, which ran the same time
+/// cut into batches.
+const SUMS_MISS: f64 = 1.0e-6;
+
+/// Admitted seconds that wait for a worker or are being run, of those neither
+/// run nor dropped by both sums: 0 once it has all.
+pub(crate) fn still_pending(seconds: f64) -> f64 {
+    if seconds > SUMS_MISS {
+        seconds
+    } else {
+        0.0
+    }
+}
+
 /// Worker seconds of a batch, at the measured cost of a simulated second. Less
 /// would have a worker that just keeps up fall behind over what it publishes.
 const BATCH_WORK: f64 = 0.1;

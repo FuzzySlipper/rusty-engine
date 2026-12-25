@@ -469,7 +469,7 @@ fn flow<F: Flows>(registry: &Registry, bell: &Bell, of: fn(&Shared) -> &Stream<F
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::line::Line, *};
     use voxel_pockets::{Voxels as Fine, AIR};
 
     /// The bodies of air in the place at each second it ran.
@@ -589,5 +589,33 @@ mod tests {
         assert_eq!((moment.revision, moment.ran), (4, 4.0));
         assert_eq!(moment.reading.number, 4);
         assert_eq!(*moment.of.expect("it began"), [0, 1, 2, 3]);
+    }
+
+    /// A worker at twice the time it has gets it cut into batches. Once it ran
+    /// them all nothing is pending, though their sum is not quite what was
+    /// admitted.
+    #[test]
+    fn nothing_is_pending_once_time_cut_into_batches_ran() {
+        const LOAD: f64 = 2.0;
+        let stream: Arc<Stream<Seen>> = Arc::new(Stream::new(&Arc::default()));
+        let mut line = Line::new(stream.clone());
+        let mut held: Held<Seen> = Held::new();
+        line.change(|changes| changes.of.0 = true);
+        stream.go_over_to(&readings(1)[0]);
+        let mut cut = 0;
+        for _ in 0..100 {
+            line.settle(Some(5.0 / 60.0), LOAD);
+            assert!(line.owes().0 > 0.08);
+            let mut batches = 0;
+            while let Some(batch) = stream.lane.take() {
+                let moment = held.run(batch, 1.0, &stream).expect("the reading is there");
+                stream.lane.publish(Arc::new(moment));
+                batches += 1;
+            }
+            cut += batches - 1;
+            line.read(|_| {});
+            assert_eq!(line.owes(), (0.0, 0.0));
+        }
+        assert!(cut >= 100, "{cut}");
     }
 }

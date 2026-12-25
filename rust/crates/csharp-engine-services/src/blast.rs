@@ -18,6 +18,7 @@ use svc_impact::{bang_loudness, SOUND_SPEED};
 
 use crate::{
     acoustics,
+    admitted_work::still_pending,
     audio::{audio_bus, RuntimeAudioBridge},
     composition::borrowed_slice,
     fire::RuntimeFireBridge,
@@ -174,7 +175,7 @@ impl Blasts {
             joules: latest.account.joules,
             joules_left: latest.account.joules_left + latest.account.joules_cooled,
             time: latest.ran,
-            pending_seconds: (self.admitted - latest.ran - dropped).max(0.0),
+            pending_seconds: still_pending(self.admitted - latest.ran - dropped),
             dropped_seconds: dropped,
             work_microseconds: runtime_replay::value("blast work", work),
             bytes: latest.bytes,

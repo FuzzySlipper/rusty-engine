@@ -25,6 +25,7 @@ use render_projection::{
 use svc_water::{Boundary, FlowParams, Side, WaterGrid};
 
 use crate::{
+    admitted_work::still_pending,
     appearance::RuntimeAppearanceBridge,
     composition::borrowed_slice,
     operation_diagnostics::{serve, BorrowedResult},
@@ -190,7 +191,7 @@ impl Field {
             admitted_time: self.admitted,
             age,
             dropped_seconds: dropped,
-            pending_seconds: (age - dropped).max(0.0),
+            pending_seconds: still_pending(age - dropped),
             coalesced_changes: pending.coalesced,
             volume: latest.volume,
             boundary_inflow: latest.totals.inflow,

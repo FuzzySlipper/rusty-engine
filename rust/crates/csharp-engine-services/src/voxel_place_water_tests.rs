@@ -56,22 +56,30 @@ impl House {
     }
 
     /// Admits so many steps with each of so many calls, waiting for the
-    /// worker after each, or until nothing moves.
+    /// worker after each, or until nothing moves. What a busy machine drops of
+    /// them is admitted again.
     fn run_calls(&mut self, calls: u32, steps: u32) -> NativePlaceWaterReadout {
         self.read();
+        let mut readout = self.water();
         for _ in 0..calls {
-            self.admit(steps);
-            let mut waited = 0;
-            while self.water().pending_seconds > 0.0 || self.read().pending {
-                assert!(waited < PATIENCE, "the water never ran");
-                std::thread::sleep(Duration::from_millis(2));
-                waited += 1;
-            }
-            if self.water().at_rest {
-                break;
+            let mut due = steps;
+            while due > 0 {
+                let dropped = readout.dropped_seconds;
+                self.admit(due);
+                let mut waited = 0;
+                while self.water().pending_seconds > 0.0 || self.read().pending {
+                    assert!(waited < PATIENCE, "the water never ran");
+                    std::thread::sleep(Duration::from_millis(2));
+                    waited += 1;
+                }
+                readout = self.water();
+                if readout.at_rest {
+                    return readout;
+                }
+                due = ((readout.dropped_seconds - dropped) * 60.0).round() as u32;
             }
         }
-        self.water()
+        readout
     }
 
     fn under(&mut self, point: NativeVec3) -> NativePlaceWaterSample {
@@ -527,14 +535,6 @@ impl House {
         });
         self.admit(1);
         saved
-    }
-
-    /// Admits steps and does not wait for the workers.
-    fn admit(&mut self, steps: u32) {
-        self.step += u64::from(steps);
-        let facts = crate::ocean::tests::update(self.step, steps);
-        self.services.begin_update_call(binding(), facts);
-        self.finish();
     }
 }
 

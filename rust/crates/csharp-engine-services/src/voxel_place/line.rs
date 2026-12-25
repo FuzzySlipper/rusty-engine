@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use voxel_pockets::Pockets;
 
 use super::worker::{Changes, Flows, Moment, Stream};
-use crate::admitted_work::Absorb;
+use crate::admitted_work::{still_pending, Absorb};
 
 /// Worker seconds a place's smoke may owe, or its water, before admitted time
 /// is dropped.
@@ -129,6 +129,6 @@ impl<F: Flows> Line<F> {
     pub(super) fn owes(&self) -> (f64, f64) {
         let dropped = self.stream.lane.queue().dropped;
         let ran = self.latest.as_ref().map_or(0.0, |latest| latest.ran);
-        ((self.admitted - ran - dropped).max(0.0), dropped)
+        (still_pending(self.admitted - ran - dropped), dropped)
     }
 }
