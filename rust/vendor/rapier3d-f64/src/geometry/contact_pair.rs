@@ -357,13 +357,34 @@ pub(crate) struct ContactRecycleState {
     pub rot1: crate::math::Rotation,
     /// World rotation of the second collider at the last full update.
     pub rot2: crate::math::Rotation,
-    /// Conservative bound on the distance of any point of either shape from its
+    /// Conservative bound on the distance of any point of each shape from its
     /// collider origin, used to convert a relative rotation into a point-drift bound.
-    pub max_extent: Real,
+    pub extents: [Real; 2],
     /// The maximum relative-pose drift below which this pair can be recycled,
     /// precomputed at the last full update (it depends on whether the pair had
     /// active contacts, which recycling doesn't change).
     pub max_drift: Real,
+    /// Whether the pair had no active contacts.
+    pub apart: bool,
+}
+
+impl ContactRecycleState {
+    /// How far any contact point moved at most since the last full update, with the second
+    /// collider at `pos12` from the first now.
+    ///
+    /// Rusty (#12541): of two that do not touch, how far the smaller moved as seen from the
+    /// larger. Upstream turns the larger one's whole extent with it, and a chip above a floor
+    /// ten metres wide was looked at in full in nearly every step.
+    pub fn drift(&self, pos12: &Pose) -> Real {
+        let [first, second] = self.extents;
+        if !self.apart {
+            relative_pose_drift(&self.pos12, pos12, first.max(second))
+        } else if first < second {
+            relative_pose_drift(&self.pos12.inverse(), &pos12.inverse(), first)
+        } else {
+            relative_pose_drift(&self.pos12, pos12, second)
+        }
+    }
 }
 
 /// `cos Δθ` between two world rotations (in 3D, computed from the quaternion dot

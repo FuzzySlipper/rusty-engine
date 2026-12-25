@@ -128,11 +128,7 @@ pub(super) fn process_pair(
                 // Conservative bound on how far any contact point moved in
                 // the pair's local space since the last full update (chord
                 // form, no `atan2`; see `relative_pose_drift`).
-                let drift = crate::geometry::contact_pair::relative_pose_drift(
-                    &state.pos12,
-                    &pos12,
-                    state.max_extent,
-                );
+                let drift = state.drift(&pos12);
                 // The solver arms and normal are frozen in world space while
                 // recycled, so each body's *absolute* rotation since the
                 // freeze must stay small too (bound: cos Δθ > 0.98).
@@ -721,15 +717,12 @@ pub(super) fn process_pair(
             // shape does, so reuse the previous full update's value.
             let shapes_changed =
                 (co1.changes | co2.changes).contains(crate::geometry::ColliderChanges::SHAPE);
-            let max_extent = match &rigid.recycle_state {
-                Some(state) if !shapes_changed => state.max_extent,
-                _ => {
-                    let origin_radius = |co: &crate::geometry::Collider| {
-                        let aabb = co.shape.compute_local_aabb();
-                        aabb.mins.length().max(aabb.maxs.length())
-                    };
-                    origin_radius(co1).max(origin_radius(co2))
-                }
+            let extents = match &rigid.recycle_state {
+                Some(state) if !shapes_changed => state.extents,
+                _ => [co1, co2].map(|co| {
+                    let aabb = co.shape.compute_local_aabb();
+                    aabb.mins.length().max(aabb.maxs.length())
+                }),
             };
             // A pair without contacts has an (unknown) separation larger than
             // the prediction distance. Cap its recycle window by the
@@ -743,7 +736,8 @@ pub(super) fn process_pair(
                 pos12,
                 rot1: co1.pos.rotation,
                 rot2: co2.pos.rotation,
-                max_extent,
+                extents,
+                apart: !rigid.has_any_active_contact(),
                 max_drift,
             });
         }
