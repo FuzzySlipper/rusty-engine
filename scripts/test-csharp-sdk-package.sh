@@ -391,7 +391,7 @@ mkdir -p "$consumer_home" "$consumer_packages"
     DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
         dotnet build Library.csproj --no-restore
     DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
-        dotnet build Consumer.csproj --no-restore
+        dotnet build Consumer.csproj --no-restore | tee "$work_dir/coreclr-build.log"
     DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
         dotnet msbuild Consumer.csproj -t:StageRustyEngineCoreClrProduct \
             -p:RustyEngineProductBindHost=127.0.0.1 \
@@ -701,9 +701,9 @@ if [[ "$run_aot" == true ]]; then
                 -p:RustyEngineProductLiveDebug=true \
                 > "$work_dir/nativeaot-staging.log" 2>&1
     )
-    if grep -Eiq 'warning (CS|RS)[0-9]+:' "$work_dir/coreclr-staging.log" "$work_dir/nativeaot-staging.log"; then
+    if grep -Eiq 'warning (CS|RS)[0-9]+:' "$work_dir/coreclr-build.log" "$work_dir/coreclr-staging.log" "$work_dir/nativeaot-staging.log"; then
         echo "test-csharp-sdk-package: CoreCLR/NativeAOT product build emitted compiler or analyzer warnings." >&2
-        cat "$work_dir/coreclr-staging.log" "$work_dir/nativeaot-staging.log" >&2
+        cat "$work_dir/coreclr-build.log" "$work_dir/coreclr-staging.log" "$work_dir/nativeaot-staging.log" >&2
         exit 1
     fi
     aot_staged="$aot_dir/obj/Rusty.Engine/Product"
@@ -744,9 +744,10 @@ if [[ "$run_aot" == true ]]; then
         echo "test-csharp-sdk-package: combined staging did not list both loaders." >&2
         exit 1
     }
-elif grep -Eiq 'warning (CS|RS)[0-9]+:' "$work_dir/coreclr-staging.log"; then
+# The build compiles the product; staging finds it compiled and warns of nothing.
+elif grep -Eiq 'warning (CS|RS)[0-9]+:' "$work_dir/coreclr-build.log" "$work_dir/coreclr-staging.log"; then
     echo "test-csharp-sdk-package: CoreCLR product build emitted compiler or analyzer warnings." >&2
-    cat "$work_dir/coreclr-staging.log" >&2
+    cat "$work_dir/coreclr-build.log" "$work_dir/coreclr-staging.log" >&2
     exit 1
 fi
 
