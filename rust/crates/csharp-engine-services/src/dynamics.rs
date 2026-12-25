@@ -10,7 +10,7 @@ mod voxel_body;
 mod water;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::c_void,
 };
 
@@ -144,7 +144,7 @@ struct DynamicsWorld {
     /// The bodies that are voxel bodies; the solver knows how they behave, and
     /// the VoxelBodies bridge what they are made of.
     voxel_bodies: BTreeMap<u64, voxel_body::BoundVoxelBody>,
-    contacts: BTreeMap<u64, BodyContactSummary>,
+    contacts: HashMap<u64, BodyContactSummary>,
     invalidated_tethers: BTreeSet<u64>,
     chains: BTreeMap<u64, chain::DynamicsChain>,
     invalidated_chains: BTreeSet<u64>,
@@ -390,7 +390,7 @@ impl RuntimeDynamicsBridge {
                 bound_scene: None,
                 bodies: BTreeMap::new(),
                 voxel_bodies: BTreeMap::new(),
-                contacts: BTreeMap::new(),
+                contacts: HashMap::new(),
                 invalidated_tethers: BTreeSet::new(),
                 chains: BTreeMap::new(),
                 invalidated_chains: BTreeSet::new(),
@@ -1237,8 +1237,8 @@ fn body_with_properties(
 
 fn contacts_by_body(
     contacts: &[engine_spatial::DynamicsContact],
-) -> BTreeMap<u64, BodyContactSummary> {
-    let mut summary = BTreeMap::new();
+) -> HashMap<u64, BodyContactSummary> {
+    let mut summary = HashMap::with_capacity(contacts.len());
     for contact in contacts {
         let impulse = vec3_f32(contact.impulse);
         let magnitude = contact.impulse_magnitude as f32;
@@ -1263,7 +1263,7 @@ fn contacts_by_body(
 }
 
 fn record_contact(
-    contacts: &mut BTreeMap<u64, BodyContactSummary>,
+    contacts: &mut HashMap<u64, BodyContactSummary>,
     body: u64,
     environment: bool,
     impulse: Vec3,

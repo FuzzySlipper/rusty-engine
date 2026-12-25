@@ -27,6 +27,10 @@ pub(crate) struct StillContacts {
     placed: Vec<ColliderHandle>,
     /// Whether `contacts` are all there are.
     known: bool,
+    /// What was reshaped apart from what sleeps on it. Rapier has forgotten how
+    /// hard that presses, and what is kept has not.
+    #[cfg(test)]
+    reshaped: Vec<ColliderHandle>,
 }
 
 impl StillContacts {
@@ -38,6 +42,13 @@ impl StillContacts {
     /// A part of the environment is new.
     pub(crate) fn place(&mut self, collider: ColliderHandle) {
         self.placed.push(collider);
+    }
+
+    /// A part of the environment has another shape, but not where anything that
+    /// sleeps on lies: that presses on it as before.
+    pub(crate) fn reshape(&mut self, _collider: ColliderHandle) {
+        #[cfg(test)]
+        self.reshaped.push(_collider);
     }
 
     pub(crate) fn remove(&mut self, body: RigidBodyHandle) {
@@ -325,17 +336,27 @@ mod tests {
         /// this crate's unit tests.
         pub(super) fn check_contacts(&self) {
             let all = self.read_pairs(self.world.contact_pairs().collect());
+            let reshaped = |contact: &Contact| {
+                let (index, generation) = contact.other;
+                let other = ColliderHandle::from_raw_parts(index, generation);
+                self.still.reshaped.contains(&other)
+            };
+            let forgotten: Vec<_> = all.iter().map(reshaped).collect();
             let all: Vec<_> = all.iter().map(|contact| contact.said).collect();
             let near = |one: [f64; 3], two: [f64; 3]| {
                 (one.iter().zip(two)).all(|(one, two)| (one - two).abs() < 1.0e-9)
             };
-            let same = all.len() == self.contacts.len()
-                && all.iter().zip(&self.contacts).all(|(one, two)| {
-                    (one.first, one.second) == (two.first, two.second)
-                        && near(one.impulse, two.impulse)
-                        && near(one.point, two.point)
-                        && near(one.slip, two.slip)
-                });
+            let same =
+                all.len() == self.contacts.len()
+                    && all.iter().zip(&self.contacts).zip(forgotten).all(
+                        |((one, two), forgotten)| {
+                            (one.first, one.second) == (two.first, two.second)
+                                && (forgotten && two.still
+                                    || near(one.impulse, two.impulse)
+                                        && near(one.point, two.point)
+                                        && near(one.slip, two.slip))
+                        },
+                    );
             assert!(same, "kept {:?}, there are {all:?}", self.contacts);
         }
     }

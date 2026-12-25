@@ -102,6 +102,11 @@ impl DynamicsWaves for StepWaves {
         })
     }
 
+    fn plane_span(&self, index: usize) -> f64 {
+        let place = self.places.get(index).and_then(Option::as_ref);
+        place.map_or(0.0, PlaceMoment::plane_span)
+    }
+
     fn decides(&self, index: usize, place: [f64; 3]) -> bool {
         match self.places.get(index) {
             Some(held) => held.as_ref().is_some_and(|held| held.holds(place)),

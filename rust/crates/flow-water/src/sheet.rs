@@ -301,6 +301,7 @@ impl Sheet {
         let readings = Readings {
             edge: space.edge(),
             cell: space.cell(),
+            nodes: wet.iter().map(|wet| wet.node).collect(),
             wet,
             streams,
         };

@@ -583,6 +583,13 @@ impl Collider {
         self.shape = shape;
     }
 
+    /// Rusty (#12541): sets the shape of this collider without waking what sleeps on it. The
+    /// caller wakes what lies where the shape differs.
+    pub fn set_shape_apart(&mut self, shape: SharedShape) {
+        self.set_shape(shape);
+        self.changes.insert(ColliderChanges::SHAPE_APART);
+    }
+
     /// Returns the shape as a `SharedShape` (reference-counted shape).
     ///
     /// Use `shape()` for the trait object, this for the concrete type.

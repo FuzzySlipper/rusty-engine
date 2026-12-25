@@ -57,12 +57,19 @@ pub struct Readings {
     pub(crate) cell: f32,
     /// By their nodes.
     pub(crate) wet: Vec<Wet>,
+    /// The nodes alone, to look one up in: hundreds of bodies do each step.
+    pub(crate) nodes: Vec<Node>,
     pub streams: Vec<Stream>,
 }
 
 impl Readings {
     pub fn wet(&self) -> &[Wet] {
         &self.wet
+    }
+
+    /// How wide a cell of the water is, m.
+    pub fn cell(&self) -> f32 {
+        self.cell
     }
 
     /// What to keep of the water while its place is not there: for each node
@@ -97,7 +104,7 @@ impl Readings {
             return None;
         }
         let node = pockets.pocket_at(at.map(|along| along as usize))?;
-        let Ok(found) = self.wet.binary_search_by_key(&node, |wet| wet.node) else {
+        let Ok(found) = self.nodes.binary_search(&node) else {
             return Some(Sample::default());
         };
         let wet = &self.wet[found];

@@ -532,7 +532,9 @@ heap that is there from the start is best created asleep: it costs nothing and
 does not settle until it is hit, and carries its weight from the step it wakes in.
 That also holds for one placed a little into the ground or into another, which is
 pushed out when it wakes. An awake body that touches it wakes it, and so does ground
-that comes or goes under it. `Reset` is another matter: a body it moves asleep wakes
+that comes or goes under it: where a scene of cubes is edited, what lies within half
+a voxel of a changed cell, and of a smooth scene what touches the part made anew.
+`Reset` is another matter: a body it moves asleep wakes
 when it touches something new there.
 
 Touching bodies sleep together, once every one of them is ready, so an item

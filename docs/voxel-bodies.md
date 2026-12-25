@@ -351,8 +351,8 @@ The product shows a structure once and the Engine does the rest:
   most to gain go first: those that cover the most of the primary view. A small or
   distant piece stays a volume, which is cheaper there.
 - **One that is hit is a volume again** in that frame, and so is one that leaves the
-  place where it lay, unless many do at once. A shot at the floor or a wall wakes all
-  that rests on it and changes nothing.
+  place where it lay, unless many do at once. A shot at the floor or a wall wakes
+  what rests there and changes nothing.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
   cell of a material that is water, sways in the wind or has
   [a shader for meshes alone](#cells-with-a-products-shader), or a

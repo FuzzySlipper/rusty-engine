@@ -239,10 +239,13 @@ impl NarrowPhase {
                     // it could be a fixed or kinematic body which don't propagate the wake-up state.
                     // A pure in-place deformation (soft-body surface) is simulation-driven, not a
                     // user change: it must not keep its island awake.
-                    let deformed_only = (co.changes
-                        & !(ColliderChanges::IN_MODIFIED_SET | ColliderChanges::DEFORMED))
-                        .is_empty();
-                    if let Some(islands) = islands.as_deref_mut().filter(|_| !deformed_only) {
+                    // Rusty (#12541): nor must a shape that changed apart from what lies on it.
+                    let mut quiet = ColliderChanges::IN_MODIFIED_SET | ColliderChanges::DEFORMED;
+                    if co.changes.contains(ColliderChanges::SHAPE_APART) {
+                        quiet |= ColliderChanges::SHAPE_APART | ColliderChanges::SHAPE;
+                    }
+                    let quiet_only = (co.changes & !quiet).is_empty();
+                    if let Some(islands) = islands.as_deref_mut().filter(|_| !quiet_only) {
                         if let Some(co_parent) = &co.parent {
                             islands.wake_up(bodies, co_parent.handle, true);
                         }

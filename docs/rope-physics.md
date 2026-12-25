@@ -227,7 +227,11 @@ density give, whatever the drag, and with no drag it bobs on as it began.
   step's substeps.
 - The coupling is one way: the water does not feel the body, and the body does
   not displace it.
-- A floating body stays awake while in the water.
+- A floating body that keeps to its place, within 2 mm and a quarter of a degree,
+  falls asleep there, and wakes when the water about it rises or falls by about
+  2 cm, flows otherwise, or goes. What sleeps in or over water is looked at in every
+  eighth call of the step, so it may answer that much later. What floats by a
+  [hull](#hulls) of its own never sleeps.
 
 `fixtures/csharp-floating-bodies` floats a raft, a ball, a lying capsule, a punt
 (one convex hull) and a catamaran (a body of several shapes) at their Archimedes

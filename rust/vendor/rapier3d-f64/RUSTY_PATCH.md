@@ -90,12 +90,24 @@ two threads. The thread now runs what is queued for it, which is the tidying
 itself if nobody has begun it
 (`as_many_worlds_step_at_once_as_there_are_threads` in `svc-collision`).
 
+## A shape that changes apart from what sleeps on it (Engine #12541)
+
+In `src/geometry/collider.rs` (`set_shape_apart`), `collider_components.rs` and
+`narrow_phase/pair_management.rs`. A changed shape woke all that touched it. A chunk of
+a voxel scene is one shape, metres wide, and an edit of one cell kept every piece of
+rubble on it awake. The caller now says that it wakes what lies where the shape
+changed, and the rest sleeps on. Its contacts are still found anew, so what lost its
+hold altogether wakes by itself.
+
+`an_edit_wakes_only_what_lies_at_the_cells_it_changed` in `svc-collision` fails without.
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all six: picks from the contacts a step
+When a `rapier3d-f64` release does all seven: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
 take, orders pairs by nothing that comes from elsewhere, describes a sweep only
-when it is needed, leaves asleep what was put there asleep and holds what wakes, and
-never only waits on a thread of the pool. Offering the change
+when it is needed, leaves asleep what was put there asleep and holds what wakes,
+never only waits on a thread of the pool, and lets a shape change without waking all
+that lies on it. Offering the change
 upstream is Patch's call, and has not been done. Keep the version at the one
 `Cargo.lock` names.

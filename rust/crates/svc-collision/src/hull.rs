@@ -96,10 +96,15 @@ pub(crate) struct WaterLoad {
     pub(crate) torque: Vector,
 }
 
-/// A sleeping body wakes as the water's load on it changes by this share of its
-/// weight: one that floats has then sunk in or come up by this share of its
-/// draught.
-const WAKES_AT: f64 = 0.02;
+/// A sleeping body wakes as the water's drag on it changes by this share of its
+/// weight, or as the water about it has risen or fallen by about so many
+/// metres. A ripple would wake small things: they and all that touches them
+/// then stay awake for seconds.
+const WAKES_AT_DRAG: f64 = 0.02;
+const WAKES_AT_RISE: f64 = 0.02;
+/// But at the latest as its lift has changed by this share of its weight, which
+/// for one that floats is a share of its draught.
+const WAKES_AT_LIFT: f64 = 0.1;
 
 impl WaterLoad {
     /// Put the load on `body` as a force, or with a `sign` of -1 take it back.
@@ -120,12 +125,18 @@ impl WaterLoad {
 
     /// Whether `other` moves a body that this one lets lie.
     pub(crate) fn differs(&self, other: &Self, body: &RigidBody, gravity: Vector) -> bool {
+        const WATER_DENSITY: f64 = 1000.0;
         let inertia = body.mass_properties().local_mprops.principal_inertia();
-        let least = body.mass() * gravity.length() * WAKES_AT;
+        let mass = body.mass();
+        let weight = mass * gravity.length();
+        // As wide as the water that weighs what it does.
+        let width = (mass / WATER_DENSITY).cbrt();
+        let least = weight * (WAKES_AT_RISE / width).min(WAKES_AT_LIFT);
         // About as far from its centre as its matter is.
-        let arm = (inertia.max_element() / body.mass()).sqrt();
-        let force = (self.buoyancy + self.drag) - (other.buoyancy + other.drag);
-        force.length() > least || (self.torque - other.torque).length() > least * arm
+        let arm = (inertia.max_element() / mass).sqrt();
+        (self.buoyancy - other.buoyancy).length() > least
+            || (self.torque - other.torque).length() > least * arm
+            || (self.drag - other.drag).length() > weight * WAKES_AT_DRAG
     }
 }
 

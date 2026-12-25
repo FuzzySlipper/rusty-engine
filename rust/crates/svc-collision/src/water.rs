@@ -235,6 +235,14 @@ pub trait DynamicsWaves {
         rest: &mut Option<[f64; 2]>,
     ) -> Option<DynamicsWave>;
 
+    /// What spans no more than this floats on one plane of the moving water
+    /// `index`, the one its normal gives: metres. 0 where the normal does not
+    /// say how the surface slopes.
+    fn plane_span(&self, index: usize) -> f64 {
+        let _ = index;
+        0.0
+    }
+
     /// Whether the moving water `index` decides what a body at `place` floats
     /// in: wherever it has water, unless it also says where there is none.
     fn decides(&self, index: usize, place: [f64; 3]) -> bool {

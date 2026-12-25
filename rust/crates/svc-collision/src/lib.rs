@@ -1985,6 +1985,50 @@ impl CellRows {
         self.words[row + x / 64] |= 1 << (x % 64);
     }
 
+    /// The cells of a chunk at `origin` that are in one of `before` and `after`
+    /// and not in the other. In neither does a box overlap another.
+    fn differing(
+        grid: &VoxelGridSpec,
+        origin: VoxelCoord,
+        before: &[VoxelBox],
+        after: &[VoxelBox],
+    ) -> Self {
+        let mut cells = Self::new(grid);
+        for VoxelBox { min, max } in before.iter().chain(after) {
+            let local = |cell: &VoxelCoord| {
+                [cell.x - origin.x, cell.y - origin.y, cell.z - origin.z].map(|at| at as usize)
+            };
+            let (min, max) = (local(min), local(max));
+            for z in min[2]..=max[2] {
+                for y in min[1]..=max[1] {
+                    let row = (z * cells.size[1] + y) * cells.row_words;
+                    // A box stays within a word along X.
+                    let run = (u64::MAX >> (63 - (max[0] - min[0]))) << (min[0] % 64);
+                    cells.words[row + min[0] / 64] ^= run;
+                }
+            }
+        }
+        cells
+    }
+
+    /// Whether any cell of the chunk at `origin` from `min` to `max` is set.
+    fn any_within(&self, origin: VoxelCoord, min: VoxelCoord, max: VoxelCoord) -> bool {
+        let span = |min: i64, max: i64, origin: i64, size: usize| {
+            (min - origin).max(0) as usize..(max - origin + 1).clamp(0, size as i64) as usize
+        };
+        let [x, y, z] = [
+            span(min.x, max.x, origin.x, self.size[0]),
+            span(min.y, max.y, origin.y, self.size[1]),
+            span(min.z, max.z, origin.z, self.size[2]),
+        ];
+        z.into_iter().any(|z| {
+            y.clone().any(|y| {
+                let row = (z * self.size[1] + y) * self.row_words;
+                (x.clone()).any(|x| self.words[row + x / 64] >> (x % 64) & 1 != 0)
+            })
+        })
+    }
+
     fn put_chunk(&mut self, chunk: &VoxelChunk, collides: impl Fn(VoxelValue) -> bool) {
         for z in 0..self.size[2] {
             for y in 0..self.size[1] {

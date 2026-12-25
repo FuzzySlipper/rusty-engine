@@ -31,7 +31,7 @@ use crate::water::{
     DynamicsWave, DynamicsWaves, LocalWater, Submerged, Substep, WaterSurface,
 };
 use crate::wind::{DynamicsWind, Face};
-use crate::{ChunkCollider, CollisionProjection};
+use crate::{CellRows, ChunkCollider, CollisionProjection};
 
 const MASS_PROPERTIES_FRAME_NORMALIZATION_TOLERANCE: f64 = 1.0e-3;
 /// Rolling resistance as a share of gravity (`DynamicsSolver::resist_rolling`):
@@ -354,6 +354,7 @@ impl DynamicsSolver {
 
     /// Make `projection` the static environment. Colliders whose shape is
     /// unchanged stay in the world; bodies touching a removed collider wake.
+    /// Where a chunk's cubes changed, only what lies at cells that did wakes.
     pub fn bind_environment(
         &mut self,
         projection: &CollisionProjection,
@@ -385,7 +386,10 @@ impl DynamicsSolver {
                 continue;
             }
             changed.push(*chunk);
-            let previous = self.environment.chunks.remove(chunk);
+            let mut previous = self.environment.chunks.remove(chunk);
+            let reshaped = previous
+                .as_mut()
+                .is_some_and(|bound| self.reshape_cubes(projection, *chunk, bound, collider));
             let shapes = bind_shapes(
                 &mut self.world,
                 previous.map_or_else(Vec::new, |bound| bound.shapes),
@@ -395,6 +399,11 @@ impl DynamicsSolver {
                 &mut receipt,
                 &mut removed,
             );
+            if reshaped {
+                receipt.retained -= 1;
+                receipt.inserted += 1;
+                receipt.removed += 1;
+            }
             self.environment.chunks.insert(
                 *chunk,
                 BoundChunk {
@@ -432,6 +441,60 @@ impl DynamicsSolver {
             self.world.remove_collider(collider);
         }
         receipt
+    }
+
+    /// Give the collider of a chunk's cubes those `after` has, where both have
+    /// some and they differ. A chunk is metres wide and hundreds of pieces may
+    /// sleep on it, so an edit wakes only those that lie at a cell it changed.
+    /// Returns whether it did.
+    fn reshape_cubes(
+        &mut self,
+        projection: &CollisionProjection,
+        chunk: ChunkCoord,
+        bound: &mut BoundChunk,
+        after: &ChunkCollider,
+    ) -> bool {
+        /// How far from a body a cell still counts as where it lies, in cells.
+        const NEAR: f64 = 0.5;
+        let (Some(old), Some(new)) = (&bound.collider.cubes, &after.cubes) else {
+            return false;
+        };
+        let (old, new) = (SharedShape(old.clone()), SharedShape(new.clone()));
+        if shape_key(&old) == shape_key(&new) {
+            return false;
+        }
+        let part = (bound.shapes.iter_mut()).find(|(shape, _)| shape_key(shape) == shape_key(&old));
+        let Some((shape, handle)) = part else {
+            return false;
+        };
+        let handle = *handle;
+        let grid = &projection.grid;
+        let origin = grid.chunk_origin_voxel(chunk);
+        let changed = CellRows::differing(grid, origin, &bound.collider.boxes, &after.boxes);
+        let near = Vector::splat(NEAR * grid.voxel_size());
+        let cell = |point: Vector| {
+            let point = WorldPos::new(point.x, point.y, point.z);
+            grid.world_to_voxel(point - projection.world_offset)
+        };
+        let lies_there = (self.world.contact_pairs_with(handle))
+            .flat_map(|pair| [pair.collider1, pair.collider2])
+            .filter_map(|side| {
+                let side = &self.world.colliders[side];
+                let bounds = side.compute_aabb();
+                let (min, max) = (cell(bounds.mins - near), cell(bounds.maxs + near));
+                let body = side.parent()?;
+                changed.any_within(origin, min, max).then_some(body)
+            })
+            .collect::<Vec<_>>();
+        for body in lies_there {
+            self.world.wake_up(body, true);
+        }
+        *shape = new.clone();
+        if let Some(collider) = self.world.colliders.get_mut(handle) {
+            collider.set_shape_apart(new);
+        }
+        self.still.reshape(handle);
+        true
     }
 
     /// Insert a body under an identity its caller allocated. Returns the
@@ -1112,27 +1175,29 @@ impl DynamicsSolver {
     /// the step begins. Both are forces for this substep, left in `forces` to
     /// take back after it. The solver spreads them over its small steps as it
     /// does gravity, so a body at rest is carried throughout and floats at its
-    /// true draft. Adds to `sums`, one entry per floating body in order.
+    /// true draft. Adds to `sums`, one entry per floating body in order. Of
+    /// those that sleep the ones whose `turn` it is are looked at.
     fn apply_water(
         &mut self,
         substep: Substep,
+        turn: Option<u64>,
         waves: Option<&dyn DynamicsWaves>,
         sums: &mut [DynamicsWaterReadout],
         forces: &mut Vec<(DynamicsBodyId, RigidBodyHandle, WaterLoad)>,
     ) {
         let gravity = self.world.gravity;
         let Substep { dt, since, .. } = substep;
-        let turn = self.generation % LOOK_AGAIN_STEPS;
+        // Both are in the order of their ids.
+        let mut bodies = self.bodies.iter();
         for (index, ((id, floating), sum)) in
             (self.floating.iter_mut().zip(sums.iter_mut())).enumerate()
         {
-            let Some(&handle) = self.bodies.get(id) else {
-                continue;
+            let Some((_, &handle)) = bodies.find(|(body, _)| *body == id) else {
+                break;
             };
-            let shape = self.shapes.get(id);
             let asleep = self.world.bodies[handle].is_sleeping();
             if let (true, Some(held)) = (asleep, &floating.held) {
-                if since > 0.0 || index as u64 % LOOK_AGAIN_STEPS != turn {
+                if turn != Some(index as u64 % LOOK_AGAIN_STEPS) {
                     held.add_to(sum);
                     continue;
                 }
@@ -1141,6 +1206,7 @@ impl DynamicsSolver {
             if let Some(held) = &held {
                 held.push(&mut self.world.bodies[handle], -1.0, false);
             }
+            let shape = self.shapes.get(id);
             let body = &self.world.bodies[handle];
             if !body.is_enabled() || (self.all_float && !body.is_dynamic()) {
                 continue;
@@ -1211,10 +1277,18 @@ impl DynamicsSolver {
                                 .reduce(|all, part| BoundingVolume::merged(&all, &part));
                             let reach = bounds.map_or(Vector::ZERO, |all| all.half_extents());
                             let rests = &mut floating.rests;
-                            floating.over =
+                            let span = 2.0 * reach.x.max(reach.z);
+                            // Most of what drifts is chips, for which one place
+                            // does. It may be in the ground, with water beside.
+                            let plane = (span <= waves.plane_span(index))
+                                .then(|| waves.water(index, centre.to_array(), span, &mut rests[0]))
+                                .flatten()
+                                .map(|wave| LocalWater::of(&wave, centre));
+                            floating.over = plane.or_else(|| {
                                 footing(centre, [reach.x, reach.z], |place, span, corner| {
                                     waves.water(index, place, span, &mut rests[corner])
-                                });
+                                })
+                            });
                         }
                         let Some(over) = floating.over else {
                             break 'load WaterLoad::default();
@@ -1412,7 +1486,8 @@ impl DynamicsSolver {
                 if let Some(waves) = waves.as_mut().filter(|_| since == 0.0) {
                     waves.advance(substep as f64 * dt + reading.ahead(0));
                 }
-                self.apply_water(reading, waves.as_deref(), &mut water, &mut wet);
+                let turn = (substep == 0).then_some(self.generation % LOOK_AGAIN_STEPS);
+                self.apply_water(reading, turn, waves.as_deref(), &mut water, &mut wet);
             }
             if !self.blown.is_empty() {
                 self.apply_wind(dt);
@@ -1866,7 +1941,7 @@ impl Floating {
 const STAYS_WITHIN: f64 = 0.002;
 const STAYS_TURNED_WITHIN: f64 = 0.004;
 
-/// Every how many steps the water of a body that sleeps is looked at.
+/// In every which call to step the water of a body that sleeps is looked at.
 const LOOK_AGAIN_STEPS: u64 = 8;
 
 /// The water a body is in.
@@ -3032,6 +3107,63 @@ mod tests {
         settle(&mut solver, 30);
         assert!(output(&solver, 1).sleeping);
         assert!(output(&solver, 2).translation[1] < -0.5);
+    }
+
+    #[test]
+    fn an_edit_wakes_only_what_lies_at_the_cells_it_changed() {
+        let mut world = floor_world(&[0]);
+        let mut projection = CollisionProjection::build(&world);
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        solver.bind_environment(&projection);
+        // Crates on four cells each, about the corners of the chunk.
+        let places = [[2.0, 2.0], [6.0, 2.0], [2.0, 6.0]];
+        for (id, [x, z]) in (1..).zip(places) {
+            let mut lies = body();
+            lies.id = DynamicsBodyId(id);
+            lies.shape = DynamicsShape::Cuboid {
+                half_extents: [0.4; 3],
+            };
+            lies.translation = [x, 0.41, z];
+            lies.gravity_scale = 1.0;
+            solver.insert_body(lies).unwrap();
+        }
+        settle(&mut solver, 240);
+        let sleeping = |solver: &DynamicsSolver| [1, 2, 3].map(|id| output(solver, id).sleeping);
+        assert_eq!(sleeping(&solver), [true; 3]);
+        let before = solver.contacts().to_vec();
+        assert_eq!(before.len(), 3);
+
+        let coord = ChunkCoord::new(0, -1, 0);
+        let mut edit = |solver: &mut DynamicsSolver, cells: &[[u32; 3]], value| {
+            let mut chunk = world.get(coord).unwrap().clone();
+            for &[x, y, z] in cells {
+                chunk.set(LocalVoxelCoord::new(x, y, z), value).unwrap();
+            }
+            world.insert(coord, chunk);
+            projection.reconcile(&world, &[coord]);
+            let receipt = solver.bind_environment(&projection);
+            assert_eq!(
+                (receipt.retained, receipt.inserted, receipt.removed),
+                (0, 1, 1)
+            );
+        };
+        // Dug where nothing lies: all sleep on, and press on it as they did.
+        edit(&mut solver, &[[6, 7, 6]], VoxelValue::EMPTY);
+        settle(&mut solver, 30);
+        assert_eq!(sleeping(&solver), [true; 3]);
+        assert_eq!(solver.contacts(), before);
+
+        // Dug away under a side of one: that tips in, the others sleep on.
+        edit(&mut solver, &[[1, 7, 1], [1, 7, 2]], VoxelValue::EMPTY);
+        settle(&mut solver, 2);
+        assert_eq!(sleeping(&solver), [false, true, true]);
+
+        // Dug away under all of another.
+        let under = [[5, 7, 1], [5, 7, 2], [6, 7, 1], [6, 7, 2]];
+        edit(&mut solver, &under, VoxelValue::EMPTY);
+        settle(&mut solver, 20);
+        assert!(output(&solver, 2).translation[1] < 0.2);
+        assert!(output(&solver, 3).sleeping);
     }
 
     #[test]

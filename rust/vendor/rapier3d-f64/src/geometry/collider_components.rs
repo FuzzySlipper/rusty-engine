@@ -35,6 +35,9 @@ bitflags::bitflags! {
         /// following its particles): BF & NF updates, no NF pair workspace invalidation, never
         /// recycled.
         const DEFORMED = 1 << 9;
+        /// Rusty (#12541): the shape changed, but not where what sleeps on the collider lies: BF &
+        /// NF updates as for `SHAPE`, which goes with it, and no wake-up.
+        const SHAPE_APART = 1 << 10;
     }
 }
 
