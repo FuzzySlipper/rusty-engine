@@ -3,7 +3,7 @@
 use kira::backend::Backend;
 use render_presentation::{
     AcousticKey, AcousticPlayer, AcousticSource, AudioClipSource, AudioEntityPositions,
-    AudioPlayer, PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
+    AudioPlayer, PresentationOp, RealizedAudioFact, SoundLevels, SpaceReverb, VoiceAcoustics,
 };
 
 use crate::AudioRealizer;
@@ -28,6 +28,7 @@ impl<B: Backend> AudioPlayer for AudioRealizer<B> {
         fn set_suspended(&mut self, suspended: bool, clips: &impl AudioClipSource, entities: &impl AudioEntityPositions);
         fn set_world_held(&mut self, held: bool, clips: &impl AudioClipSource, entities: &impl AudioEntityPositions);
         fn set_world_rate(&mut self, rate: f64);
+        fn set_levels(&mut self, levels: SoundLevels);
         fn advance_held(&mut self, world_seconds: f64);
         fn take_facts(&mut self) -> Vec<RealizedAudioFact>;
         fn retain_clips(&mut self, admitted: impl Fn(&str) -> bool);

@@ -54,6 +54,7 @@ pub(super) fn engine_api(
     implicit_bridge: &mut crate::implicit_surfaces::RuntimeImplicitBridge,
     rng_bridge: &mut RuntimeRngBridge,
     persistence_bridge: &mut RuntimePersistenceBridge,
+    player_options_bridge: &mut crate::player_options::RuntimePlayerOptionsBridge,
     http_bridge: &mut crate::http::RuntimeHttpBridge,
     session_bridge: &mut crate::session::RuntimeSessionBridge,
     ui_bridge: &mut RuntimeUiBridge,
@@ -259,6 +260,7 @@ pub(super) fn engine_api(
         http: crate::http::api(http_bridge),
         session: crate::session::api(session_bridge),
         ui: crate::ui::api(ui_bridge),
+        player_options: crate::player_options::api(player_options_bridge),
         host: crate::host::api(host_bridge),
     }
 }

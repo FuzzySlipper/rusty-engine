@@ -389,7 +389,7 @@ pub struct NativeOutputs {
     host_exit: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The player's video options: the renderer settings they chose, served
     /// to the Engine's options panel and stored for the install.
-    video_options: Arc<product_host::ProductHostVideoOptions>,
+    video_options: Arc<product_host::ProductHostOptions>,
     /// Runs the product's RenderOutput jobs.
     render_outputs: render_output::OutputExecutor,
     /// What a scene snapshot records about the renderer and the Product.
@@ -400,7 +400,7 @@ pub struct NativeOutputs {
 /// Serves the video options panel from the renderer behind `frames`, with
 /// the player's choices stored under `persistence_root`, applying them now.
 fn serve_video_options(
-    host: &product_host::ProductHostVideoOptions,
+    host: &product_host::ProductHostOptions,
     frames: &frame_output::FrameOutput,
     persistence_root: Option<&Path>,
 ) {
@@ -411,7 +411,7 @@ fn serve_video_options(
         driver.set_player_settings(choices);
     }
     host.set_handler(move |request| {
-        if let product_host::ProductHostVideoOptionsRequest::Change(change) = request {
+        if let product_host::ProductHostOptionsRequest::Change(change) = request {
             options.follow_window(&driver.settings_readout().player);
             driver.set_player_settings(options.change(&change)?);
         }
@@ -446,7 +446,7 @@ impl NativeOutputs {
                 driver.set_viewport_anchors(anchors.clone());
             });
         }
-        let video_options = product_host::ProductHostVideoOptions::new();
+        let video_options = product_host::ProductHostOptions::new();
         if let Some(frames) = &frame_output {
             serve_video_options(&video_options, frames, persistence_root);
         }
@@ -483,7 +483,7 @@ impl NativeOutputs {
 
     /// Where the Engine's video options panel reads and changes the
     /// player's renderer settings.
-    pub fn video_options(&self) -> Arc<product_host::ProductHostVideoOptions> {
+    pub fn video_options(&self) -> Arc<product_host::ProductHostOptions> {
         Arc::clone(&self.video_options)
     }
 

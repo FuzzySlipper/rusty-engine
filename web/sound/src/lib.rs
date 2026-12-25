@@ -151,6 +151,7 @@ impl Mixer {
             Sound::WorldHeld(held) => {
                 self.realizer.set_world_held(held, &clips, &self.entities);
             }
+            Sound::Levels(levels) => self.realizer.set_levels(levels),
             Sound::WorldRate(rate) => self.realizer.set_world_rate(rate),
             Sound::AdvanceHeld(seconds) => self.realizer.advance_held(seconds),
             // The runtime does not hear why a clip's sound could not play.

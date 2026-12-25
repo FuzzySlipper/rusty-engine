@@ -8,7 +8,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AudioHandle, AudioProjectionDiagnostic, AudioRolloff, AudioSignalHandle, PresentationOp,
+    AudioBus, AudioHandle, AudioProjectionDiagnostic, AudioRolloff, AudioSignalHandle,
+    PresentationOp,
 };
 
 /// Encoded clip bytes by identity. The Engine owns the bytes; a player
@@ -106,6 +107,41 @@ pub struct AcousticSource {
     pub fresh: bool,
 }
 
+/// How loud the player wants it, over whatever the game sets: 1 is as the
+/// game made it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SoundLevels {
+    /// Everything, a video's own sound too.
+    pub overall: f32,
+    pub sfx: f32,
+    pub ambient: f32,
+    pub ui: f32,
+    pub music: f32,
+}
+
+impl Default for SoundLevels {
+    fn default() -> Self {
+        Self {
+            overall: 1.0,
+            sfx: 1.0,
+            ambient: 1.0,
+            ui: 1.0,
+            music: 1.0,
+        }
+    }
+}
+
+impl SoundLevels {
+    pub fn bus(&self, bus: AudioBus) -> f32 {
+        match bus {
+            AudioBus::Sfx => self.sfx,
+            AudioBus::Ambient => self.ambient,
+            AudioBus::Ui => self.ui,
+            AudioBus::Music => self.music,
+        }
+    }
+}
+
 /// Plays the committed audio projection.
 pub trait AudioPlayer {
     /// Plays committed audio ops in order; other domains are ignored. A
@@ -153,6 +189,10 @@ pub trait AudioPlayer {
 
     /// Plays sounds on `World` buses at `rate` times their own rate.
     fn set_world_rate(&mut self, rate: f64);
+
+    /// Plays everything at the player's levels, over the buses' own volumes.
+    /// They outlive a reset.
+    fn set_levels(&mut self, levels: SoundLevels);
 
     /// Moves held `World` sounds on by world time that passed while they
     /// held.

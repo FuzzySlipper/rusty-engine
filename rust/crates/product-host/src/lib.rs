@@ -41,9 +41,9 @@ mod audio;
 mod bundle;
 mod frames;
 mod host;
+mod options;
 #[cfg(test)]
 mod typescript;
-mod video_options;
 mod window_page;
 
 pub use activity::ProductHostActivity;
@@ -67,8 +67,9 @@ pub use host::{
     ProductHost, ProductHostAssetReload, ProductHostConfig, ProductHostWindowInput,
     RunningProductHost, PRODUCT_HOST_PRESENTATION_PATH, PRODUCT_HOST_RUNTIME_BASE_PATH,
 };
-pub use video_options::{
-    ProductHostVideoOptions, ProductHostVideoOptionsRequest, PRODUCT_HOST_VIDEO_OPTIONS_PATH,
+pub use options::{
+    ProductHostOptions, ProductHostOptionsRequest, PRODUCT_HOST_PLAYER_OPTIONS_PATH,
+    PRODUCT_HOST_VIDEO_OPTIONS_PATH,
 };
 pub use window_page::ProductHostWindowPage;
 

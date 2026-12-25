@@ -148,6 +148,8 @@ impl EngineServiceSet {
         self.render_output.begin_call();
         self.http.begin_call();
         self.host.begin_call();
+        self.player_options.heard(self.audio.take_heard());
+        self.player_options.begin_call();
         self.session.begin_call();
         self.camera_view.begin_call();
         self.renderer_settings.begin_call();

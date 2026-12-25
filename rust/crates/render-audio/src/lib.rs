@@ -50,7 +50,7 @@ use render_presentation::{
 };
 pub use render_presentation::{
     AcousticKey, AcousticSource, AudioClipSource, AudioEntityPositions, AudioPlayer,
-    NoEntityPositions, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
+    NoEntityPositions, RealizedAudioFact, SoundLevels, SpaceReverb, VoiceAcoustics,
 };
 
 pub use kira::backend::mock::{MockBackend, MockBackendSettings};
@@ -382,6 +382,8 @@ pub struct AudioRealizer<B: Backend = DefaultBackend> {
     /// The listener's space, while one is set.
     space: Option<SpaceReverb>,
     bus_states: [BusState; BUSES.len()],
+    /// The player's own levels, over the buses' volumes.
+    levels: SoundLevels,
     clips: HashMap<String, ClipData>,
     voices: BTreeMap<AudioHandle, Voice>,
     one_shots: Vec<OneShot>,
@@ -486,6 +488,7 @@ impl<B: Backend> AudioRealizer<B> {
             reverbs,
             space: None,
             bus_states: BUSES.map(BusState::new),
+            levels: SoundLevels::default(),
             clips: HashMap::new(),
             voices: BTreeMap::new(),
             one_shots: Vec::new(),
@@ -641,6 +644,17 @@ impl<B: Backend> AudioRealizer<B> {
         let before = self.timing();
         self.world_rate = rate;
         self.follow_timing(before, &|_: &str| None, &NoEntityPositions);
+    }
+
+    /// Plays everything at the player's levels, over the buses' own volumes.
+    pub fn set_levels(&mut self, levels: SoundLevels) {
+        self.levels = levels;
+        for bus in BUSES {
+            self.apply_bus_gain(bus);
+        }
+        self.manager
+            .main_track()
+            .set_volume(amplitude_to_decibels(levels.overall), IMMEDIATE);
     }
 
     /// The clock a bus follows.
@@ -1486,7 +1500,8 @@ impl<B: Backend> AudioRealizer<B> {
     }
 
     fn apply_bus_gain(&mut self, bus: AudioBus) {
-        let gain = amplitude_to_decibels(self.bus_states[bus_index(bus)].gain());
+        let gain = self.bus_states[bus_index(bus)].gain() * self.levels.bus(bus);
+        let gain = amplitude_to_decibels(gain);
         self.buses[bus_index(bus)].set_volume(gain, IMMEDIATE);
         // The reverb a bus feeds is the bus's sound too.
         self.reverbs[bus_index(bus)].0.set_volume(gain, IMMEDIATE);

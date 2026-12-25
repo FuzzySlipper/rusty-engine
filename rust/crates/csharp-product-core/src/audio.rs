@@ -18,8 +18,8 @@ use product_host_contracts::RuntimePublication;
 use render_host_contracts::{RendererViewComposition, RendererViewTarget};
 use render_presentation::{
     AcousticKey, AcousticPlayer, AcousticSource, AudioEntityPositions, AudioPlayer,
-    PresentationFrameDiff, PresentationOp, RealizedAudioFact, SpaceReverb, VideoProjectionOp,
-    VoiceAcoustics,
+    PresentationFrameDiff, PresentationOp, RealizedAudioFact, SoundLevels, SpaceReverb,
+    VideoProjectionOp, VoiceAcoustics,
 };
 
 use crate::{CsharpProductRuntimeError, WorldTime};
@@ -31,6 +31,8 @@ pub struct AudioOutput<P> {
     /// Whether every sound holds, whether the world holds, and how fast it
     /// runs, as last followed.
     world: Option<WorldTime>,
+    /// The player's sound levels as last followed.
+    levels: SoundLevels,
     /// The Engine world time the device last caught up with.
     world_seconds: f64,
     /// Where the listener is, as the primary view's camera last put it.
@@ -186,6 +188,7 @@ impl<P: AudioPlayer> AudioOutput<P> {
             player,
             next_fact_id: 1,
             world: None,
+            levels: SoundLevels::default(),
             world_seconds: 0.0,
             listener: None,
             acoustics: Acoustics::new(),
@@ -204,6 +207,7 @@ impl<P: AudioPlayer> AudioOutput<P> {
         services: &mut EngineServiceSet,
     ) -> Result<(), CsharpProductRuntimeError> {
         self.player.refresh(&EngineEntities(services));
+        self.follow_levels(services);
         self.player
             .retain_clips(|hash| services.has_audio_clip(hash));
         let facts = self.player.take_facts();
@@ -213,6 +217,14 @@ impl<P: AudioPlayer> AudioOutput<P> {
             facts.into_iter().map(|fact| self.engine_fact(fact)),
         )?;
         Ok(())
+    }
+
+    fn follow_levels(&mut self, services: &EngineServiceSet) {
+        let levels = services.sound_levels();
+        if self.levels != levels {
+            self.levels = levels;
+            self.player.set_levels(levels);
+        }
     }
 
     /// Starts or ends the playing clip's sound with its video ops.
@@ -315,6 +327,7 @@ impl<P: AcousticPlayer> AudioOutput<P> {
         if advanced > 0.0 && self.world.is_some_and(|time| time.suspended || time.held) {
             self.player.advance_held(advanced);
         }
+        self.follow_levels(services);
         for output in outputs.iter() {
             if let RuntimePublication::ViewComposition(composition) = output {
                 self.follow_camera(composition);

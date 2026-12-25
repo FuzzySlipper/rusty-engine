@@ -13,7 +13,7 @@ use render_presentation::{
     bang_reach, AcousticKey, AcousticPlayer, AcousticSource, AudioAcoustics, AudioClipSource,
     AudioEmitter, AudioEntityPositions, AudioHandle, AudioPlayer, AudioProjectionOp, AudioRolloff,
     AudioSignalHandle, AudioSourceDescriptor, AudioVoiceControl, AudioVoiceDesiredState, Bang,
-    ImpactPlace, PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
+    ImpactPlace, PresentationOp, RealizedAudioFact, SoundLevels, SpaceReverb, VoiceAcoustics,
 };
 use rusty_web_wire::{self as wire, Sound};
 
@@ -564,6 +564,10 @@ impl AudioPlayer for SoundModule {
     ) {
         self.place_all([], entities);
         send(Sound::WorldHeld(held));
+    }
+
+    fn set_levels(&mut self, levels: SoundLevels) {
+        send(Sound::Levels(levels));
     }
 
     fn set_world_rate(&mut self, rate: f64) {

@@ -17,7 +17,7 @@ use csharp_product_runtime::{
 };
 use product_host::{
     ProductHost, ProductHostAssetReload, ProductHostBundle, ProductHostBundleEntry,
-    ProductHostConfig, RunningProductHost,
+    ProductHostConfig, ProductHostOptions, ProductHostOptionsRequest, RunningProductHost,
 };
 use product_host_contracts::ProductHostRuntime;
 use product_host_contracts::{ProductHostLog, ProductHostLogConfig};
@@ -223,6 +223,7 @@ fn main() -> Result<std::process::ExitCode, String> {
         .with_diagnostics(diagnostics.clone())
         .with_ui_files(runtime.ui_files());
     config = config.with_presentation(runtime.presentation());
+    config = config.with_player_options(player_options(runtime.services().player_options()));
     config = config.with_video_options(runtime.outputs().video_options());
     if let Some(audio) = runtime.outputs().audio_stream() {
         config = config.with_audio_stream(audio);
@@ -415,6 +416,18 @@ fn main() -> Result<std::process::ExitCode, String> {
 struct WindowEnd {
     closed: Arc<AtomicBool>,
     exit: Option<Arc<AtomicBool>>,
+}
+
+/// Answers the options menu from the player's choices.
+fn player_options(options: Arc<csharp_engine_services::PlayerOptions>) -> Arc<ProductHostOptions> {
+    let answers = ProductHostOptions::new();
+    answers.set_handler(move |request| {
+        if let ProductHostOptionsRequest::Change(change) = request {
+            options.change(&change)?;
+        }
+        Ok(options.catalogue())
+    });
+    answers
 }
 
 /// A supervised host that the player or product ended reports it with

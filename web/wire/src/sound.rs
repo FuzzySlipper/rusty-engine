@@ -3,7 +3,7 @@
 //! (`render_presentation::AudioPlayer`) one way, what was played the other.
 
 use render_presentation::{
-    AcousticKey, PresentationOp, RealizedAudioFact, SpaceReverb, VoiceAcoustics,
+    AcousticKey, PresentationOp, RealizedAudioFact, SoundLevels, SpaceReverb, VoiceAcoustics,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,7 @@ pub enum Sound {
     Suspended(bool),
     WorldHeld(bool),
     WorldRate(f64),
+    Levels(SoundLevels),
     AdvanceHeld(f64),
     /// A video clip's own sound plays from its start, in place of any other
     /// clip's: from these bytes, which the player keeps, or with none from

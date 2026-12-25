@@ -93,6 +93,8 @@ The root [README](../README.md) is the repository landing page and
   volumetric fog and the wind.
 - [Materials and shaders](materials-and-shaders.md): the standard shader,
   product shaders, water, screen reflections and decals.
+- [Player options](player-options.md): a game's own options, typed in C#, and
+  the Engine's sound levels, kept for the install.
 - [Renderer and video settings](renderer-settings.md): render scale, temporal
   upscaling (TAAU and DLSS), the player's video options, exposure, tone
   mapping, fog and image effects.

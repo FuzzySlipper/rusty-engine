@@ -1288,6 +1288,38 @@ fn spatial_voices_fall_off_to_silence_at_their_maximum_distance() {
 }
 
 #[test]
+fn the_players_levels_lie_over_a_buss_volume_and_outlive_a_reset() {
+    let music = AudioSourceDescriptor {
+        bus: AudioBus::Music,
+        ..descriptor("sha256:wav", true)
+    };
+    let mut realizer = capture_realizer();
+    let play = |realizer: &mut AudioRealizer<CaptureBackend>| {
+        let playing = AudioVoiceDesiredState::Playing;
+        let start = [restore(1, music.clone(), playing, 0.0)];
+        realizer.apply(&start, &Clips::fixtures(), &NoEntityPositions);
+    };
+    let peak = |realizer: &mut AudioRealizer<CaptureBackend>| {
+        let [left, right] = settled_peaks(realizer);
+        left.max(right)
+    };
+    play(&mut realizer);
+    let full = peak(&mut realizer);
+    assert!(full > 0.05, "music plays: {full}");
+    realizer.set_levels(SoundLevels {
+        overall: 0.5,
+        music: 0.5,
+        ..SoundLevels::default()
+    });
+    let quarter = peak(&mut realizer);
+    assert!((quarter / full - 0.25).abs() < 0.05, "{quarter} of {full}");
+    realizer.reset();
+    play(&mut realizer);
+    let again = peak(&mut realizer);
+    assert!((again / full - 0.25).abs() < 0.05, "{again} of {full}");
+}
+
+#[test]
 fn the_music_bus_silences_music_and_leaves_ambience_playing() {
     let on = |bus| AudioSourceDescriptor {
         bus,

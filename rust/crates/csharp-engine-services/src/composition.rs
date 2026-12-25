@@ -85,6 +85,7 @@ pub struct EngineServiceSet {
     implicit: crate::implicit_surfaces::RuntimeImplicitBridge,
     rng: RuntimeRngBridge,
     persistence: RuntimePersistenceBridge,
+    player_options: crate::player_options::RuntimePlayerOptionsBridge,
     http: crate::http::RuntimeHttpBridge,
     session: crate::session::RuntimeSessionBridge,
     ui: RuntimeUiBridge,
@@ -239,6 +240,10 @@ impl EngineServiceSet {
             content_source: crate::content_source::RuntimeContentSourceBridge::new(Some(
                 diagnostics_sink.clone(),
             )),
+            player_options: crate::player_options::RuntimePlayerOptionsBridge::new(
+                persistence_root.as_deref(),
+                diagnostics_sink.clone(),
+            ),
             diagnostics: crate::diagnostics::RuntimeDiagnosticsBridge::new(diagnostics_sink),
             appearance,
             content,
@@ -298,6 +303,16 @@ impl EngineServiceSet {
         inspection
     }
 
+    /// The player's choices, for the host to answer the options menu from.
+    pub fn player_options(&self) -> Arc<crate::PlayerOptions> {
+        self.player_options.options()
+    }
+
+    /// The player's sound levels, over what the game sets, as of this call.
+    pub fn sound_levels(&self) -> render_presentation::SoundLevels {
+        self.player_options.sound_levels()
+    }
+
     pub fn ui_files(&self) -> Arc<crate::UiFiles> {
         self.ui.files()
     }
@@ -337,6 +352,7 @@ impl EngineServiceSet {
             &mut self.implicit,
             &mut self.rng,
             &mut self.persistence,
+            &mut self.player_options,
             &mut self.http,
             &mut self.session,
             &mut self.ui,

@@ -110,8 +110,11 @@ An entity with no published node reports `HostFailure`.
 
 Every voice and one-shot plays on one of four buses, `Sfx`, `Ambient`, `Ui`
 and `Music`, each with its own volume, mute and clock (`Audio.SetBusVolume`,
-`SetBusMuted`, `SetBusClock`, and `ReadBus` for all three), so a product can
-give players separate music, ambience, effects and interface levels.
+`SetBusMuted`, `SetBusClock`, and `ReadBus` for all three), which are the
+product's own mix. The player's levels, one overall and one for each bus, lie
+over it: the Engine keeps them ([player options](player-options.md)) and
+multiplies them in, also over a video's sound, so a product neither stores nor
+applies them.
 
 A bus's clock (`AudioClock`) says which time its sounds follow. `Sfx` follows
 `World` and `Ambient`, `Ui` and `Music` follow `Host`, so a menu, inventory or

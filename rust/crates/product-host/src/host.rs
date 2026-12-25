@@ -31,7 +31,10 @@ use product_host_contracts::{
 
 use crate::audio::ProductHostAudioStream;
 use crate::frames::ProductHostFrameStream;
-use crate::video_options::{ProductHostVideoOptions, ProductHostVideoOptionsRequest};
+use crate::options::{
+    ProductHostOptions, ProductHostOptionsRequest, PRODUCT_HOST_PLAYER_OPTIONS_PATH,
+    PRODUCT_HOST_VIDEO_OPTIONS_PATH,
+};
 use product_host_contracts::ProductHostOperationOwner;
 use product_host_contracts::{ProductHostPresentation, ProductHostPresentationReport};
 
@@ -63,7 +66,8 @@ pub struct ProductHostConfig {
     frames: Option<Arc<ProductHostFrameStream>>,
     audio: Option<Arc<ProductHostAudioStream>>,
     presentation: Option<Arc<ProductHostPresentation>>,
-    video_options: Option<Arc<ProductHostVideoOptions>>,
+    video_options: Option<Arc<ProductHostOptions>>,
+    player_options: Option<Arc<ProductHostOptions>>,
     capture: Option<crate::ProductHostFrameCapture>,
     ui_files: Option<ProductHostUiFiles>,
     activity: Option<Arc<crate::ProductHostActivity>>,
@@ -92,6 +96,7 @@ impl ProductHostConfig {
             audio: None,
             presentation: None,
             video_options: None,
+            player_options: None,
             capture: None,
             ui_files: None,
             activity: None,
@@ -151,7 +156,12 @@ impl ProductHostConfig {
 
     /// Answer the video options panel at
     /// `/__rusty/product/runtime/video-options`.
-    pub fn with_video_options(mut self, video_options: Arc<ProductHostVideoOptions>) -> Self {
+    pub fn with_player_options(mut self, player_options: Arc<ProductHostOptions>) -> Self {
+        self.player_options = Some(player_options);
+        self
+    }
+
+    pub fn with_video_options(mut self, video_options: Arc<ProductHostOptions>) -> Self {
         self.video_options = Some(video_options);
         self
     }
@@ -235,6 +245,7 @@ impl ProductHost {
             audio_listeners: AtomicUsize::new(0),
             presentation: config.presentation,
             video_options: config.video_options,
+            player_options: config.player_options,
             capture: config.capture,
             ui_files: config.ui_files,
             activity: config.activity,
@@ -490,7 +501,8 @@ struct HostState<R> {
     audio: Option<Arc<ProductHostAudioStream>>,
     audio_listeners: AtomicUsize,
     presentation: Option<Arc<ProductHostPresentation>>,
-    video_options: Option<Arc<ProductHostVideoOptions>>,
+    video_options: Option<Arc<ProductHostOptions>>,
+    player_options: Option<Arc<ProductHostOptions>>,
     capture: Option<crate::ProductHostFrameCapture>,
     ui_files: Option<ProductHostUiFiles>,
     activity: Option<Arc<crate::ProductHostActivity>>,
@@ -1392,7 +1404,12 @@ fn dispatch_request<R: ProductHostRuntime>(
             }
             return invoke_debug_catalog(state);
         }
-        if request.path == crate::video_options::PRODUCT_HOST_VIDEO_OPTIONS_PATH {
+        if [
+            PRODUCT_HOST_PLAYER_OPTIONS_PATH,
+            PRODUCT_HOST_VIDEO_OPTIONS_PATH,
+        ]
+        .contains(&request.path.as_str())
+        {
             if !request.body.is_empty() {
                 return HttpResponse::error(
                     400,
@@ -1400,7 +1417,7 @@ fn dispatch_request<R: ProductHostRuntime>(
                     "GET requests cannot carry a body",
                 );
             }
-            return invoke_video_options(state, ProductHostVideoOptionsRequest::Read);
+            return invoke_options(state, &request.path, ProductHostOptionsRequest::Read);
         }
         if let Some(id) = request
             .path
@@ -1505,14 +1522,16 @@ fn dispatch_request<R: ProductHostRuntime>(
             invoke_browser_diagnostics(state, &request.body)
         }
         PRODUCT_HOST_PRESENTATION_PATH => invoke_presentation(state, &request.body),
-        crate::video_options::PRODUCT_HOST_VIDEO_OPTIONS_PATH => {
+        PRODUCT_HOST_PLAYER_OPTIONS_PATH | PRODUCT_HOST_VIDEO_OPTIONS_PATH => {
             match serde_json::from_slice::<serde_json::Value>(&request.body) {
-                Ok(change) => {
-                    invoke_video_options(state, ProductHostVideoOptionsRequest::Change(change))
-                }
+                Ok(change) => invoke_options(
+                    state,
+                    &request.path,
+                    ProductHostOptionsRequest::Change(change),
+                ),
                 Err(error) => HttpResponse::error(
                     400,
-                    "PRODUCT_HOST_VIDEO_OPTIONS",
+                    "PRODUCT_HOST_OPTIONS",
                     &format!("the change is not JSON: {error}"),
                 ),
             }
@@ -1818,22 +1837,23 @@ fn telemetry_snapshot<R: ProductHostRuntime>(
         .unwrap_or_else(|_| HostTelemetry::default().snapshot(now_ns, input, transport))
 }
 
-fn invoke_video_options<R: ProductHostRuntime>(
+fn invoke_options<R: ProductHostRuntime>(
     state: &HostState<R>,
-    request: ProductHostVideoOptionsRequest,
+    path: &str,
+    request: ProductHostOptionsRequest,
 ) -> HttpResponse {
-    let answer = state
-        .video_options
-        .as_ref()
-        .and_then(|options| options.answer(request));
-    match answer {
-        None => HttpResponse::error(
-            404,
-            "PRODUCT_HOST_VIDEO_OPTIONS",
+    let (options, absent) = if path == PRODUCT_HOST_PLAYER_OPTIONS_PATH {
+        (&state.player_options, "this runtime keeps no options")
+    } else {
+        (
+            &state.video_options,
             "this runtime draws nothing, so it has no video options",
-        ),
+        )
+    };
+    match options.as_ref().and_then(|options| options.answer(request)) {
+        None => HttpResponse::error(404, "PRODUCT_HOST_OPTIONS", absent),
         Some(Ok(value)) => json_response(200, &value),
-        Some(Err(detail)) => HttpResponse::error(400, "PRODUCT_HOST_VIDEO_OPTIONS", &detail),
+        Some(Err(detail)) => HttpResponse::error(400, "PRODUCT_HOST_OPTIONS", &detail),
     }
 }
 
@@ -4126,6 +4146,7 @@ mod tests {
             audio_listeners: AtomicUsize::new(0),
             presentation: None,
             video_options: None,
+            player_options: None,
             capture: None,
             ui_files: None,
             activity: None,

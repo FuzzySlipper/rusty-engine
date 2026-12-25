@@ -38,6 +38,7 @@ mod ocean;
 mod operation_diagnostics;
 mod perception;
 mod persistence;
+mod player_options;
 mod powder_smoke;
 mod presentation;
 mod render_output;
@@ -82,6 +83,7 @@ pub use composition::{
 };
 pub use gameplay_time::{rate_value as gameplay_rate_value, GameplayTimeRequest};
 pub use input_controls::NativeControl;
+pub use player_options::PlayerOptions;
 pub use render_output::RenderOutputWork;
 pub use render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, HeldRendererResources, RenderOutputResources,

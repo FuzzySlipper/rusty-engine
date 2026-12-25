@@ -215,6 +215,10 @@ pub(crate) struct RuntimeAudioBridge {
     content: Option<*const RuntimeContentBridge>,
     /// The spatial sessions' collision, which acoustics read.
     collision: Option<crate::spatial::SpatialCollisionSource>,
+    /// The buses the product has played a sound on, and those of them not
+    /// yet told ([`Self::take_heard`]).
+    heard: BTreeSet<AudioBus>,
+    newly_heard: Vec<AudioBus>,
     /// Backing of the latest borrowed Audio result.
     borrowed: crate::operation_diagnostics::BorrowedResult,
 }
@@ -256,6 +260,8 @@ impl RuntimeAudioBridge {
             reported_recoverable_codes: BTreeSet::new(),
             content: None,
             collision: None,
+            heard: BTreeSet::new(),
+            newly_heard: Vec::new(),
             borrowed: Default::default(),
         }
     }
@@ -334,6 +340,11 @@ impl RuntimeAudioBridge {
 
     pub(crate) fn begin_call(&mut self) {
         self.frame = None;
+    }
+
+    /// The buses that have had their first sound since the last call.
+    pub(crate) fn take_heard(&mut self) -> Vec<AudioBus> {
+        std::mem::take(&mut self.newly_heard)
     }
 
     /// Advances retained playback by the update interval the runtime
@@ -679,6 +690,13 @@ impl RuntimeAudioBridge {
         &mut self,
         op: AudioProjectionOp,
     ) -> Result<(), CsharpEngineServicesError> {
+        let bus = match &op {
+            AudioProjectionOp::Emit { descriptor, .. }
+            | AudioProjectionOp::Create { descriptor, .. } => Some(descriptor.bus),
+            AudioProjectionOp::SetImpacts { sounds } => sounds.as_ref().map(|sounds| sounds.bus),
+            AudioProjectionOp::Bangs { bus, .. } => Some(*bus),
+            _ => None,
+        };
         let sequence = self.frame.as_ref().map_or(0, |frame| frame.ops.len());
         let projected = self
             .state
@@ -689,6 +707,9 @@ impl RuntimeAudioBridge {
                 op,
             )
             .map_err(audio_error)?;
+        if let Some(bus) = bus.filter(|bus| self.heard.insert(*bus)) {
+            self.newly_heard.push(bus);
+        }
         self.frame
             .get_or_insert_with(render_presentation::PresentationFrameDiff::new)
             .ops

@@ -2373,6 +2373,7 @@ pub struct NativeEngineApi {
     pub renderer_settings: NativeRendererSettingsApi,
     pub rng: NativeRngApi,
     pub persistence: NativePersistenceApi,
+    pub player_options: NativePlayerOptionsApi,
     pub http: NativeHttpApi,
     pub session: NativeSessionApi,
     pub ui: NativeUiApi,
