@@ -460,7 +460,8 @@ engine.CameraView.SetSunShafts(new(Intensity: 0.8f, Length: 0));
   bright ones far off can darken a near one under a tone mapping curve or where
   the picture is overexposed. This takes three
   targets of the picture's size, 33 MB at 1920 × 1080 and 133 MB with 4x MSAA,
-  which only a view with this fog and something that blends has.
+  which only a view with this fog and something that blends has. The time it
+  costs is that of the pixels something blended covers.
 - **Atmosphere** makes the fog read as air, and puts the sun in the sky.
   The sky's sun is the brightest enabled directional world light, unless
   `SkySunDirection` places it. All zero (`default(AtmosphereRequest)`)

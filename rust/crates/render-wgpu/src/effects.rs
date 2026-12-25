@@ -399,6 +399,11 @@ impl EffectsPass {
         !self.particles.is_empty() || !self.soft_sprites.is_empty()
     }
 
+    /// Whether some of its particles draw with the world (`draw_particles`).
+    pub fn hard(&self) -> bool {
+        (self.particles.0.iter()).any(|run| run.look.part() == Part::Hard)
+    }
+
     /// Whether the `index`th blended sprite may lie under the sea.
     pub fn sprite_submerged(&self, index: usize) -> bool {
         self.blended

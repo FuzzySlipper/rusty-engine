@@ -16,6 +16,8 @@
 
 use render_model::{AutoExposureDescriptor, BloomDescriptor};
 
+use std::cell::Cell;
+
 use crate::frame::ViewLayer;
 use crate::gpu::Gpu;
 use crate::motion::MotionWrite;
@@ -82,7 +84,14 @@ pub(crate) struct HdrViews {
     pub color: wgpu::TextureView,
     pub resolve: Option<wgpu::TextureView>,
     /// What draws into `ColorTarget::fog_apart` draws into beside them.
-    pub apart: Option<[wgpu::TextureView; 3]>,
+    pub apart: Option<ApartViews>,
+}
+
+/// Those targets, and whether a pass of the view has drawn into them: the
+/// first clears them, and the finish reads them only after one.
+pub(crate) struct ApartViews {
+    pub views: [wgpu::TextureView; 3],
+    pub drawn: Cell<bool>,
 }
 
 /// What a view's blended draws left the finish of its distance fog: the size
@@ -447,7 +456,10 @@ impl Finish {
             color: target.color.clone(),
             apart: (target.apart.as_ref())
                 .filter(|_| apart)
-                .map(|(made, _)| made.clone()),
+                .map(|(made, _)| ApartViews {
+                    views: made.clone(),
+                    drawn: Cell::new(false),
+                }),
             resolve: if resolved && samples > 1 {
                 target.resolve.clone()
             } else {

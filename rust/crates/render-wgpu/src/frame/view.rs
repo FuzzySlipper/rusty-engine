@@ -154,7 +154,13 @@ impl ViewPlan<'_> {
             || self.reflecting.is_some()
             || self.fog
             || self.eye_water.is_some()
-            || self.over_format.fog_apart
+            || (self.over_format.fog_apart && self.draws_over())
+    }
+
+    /// The world's own pass of what blends has something to draw
+    /// (`draw_over`).
+    fn draws_over(&self) -> bool {
+        !self.blended.order.is_empty() || self.effects.hard() || self.overlay_lines > 0
     }
 
     /// A stage reads the camera's row of the shadow matrices: the depth-only
@@ -446,7 +452,8 @@ impl Renderer {
             }
         }
         self.encode_view_post(&mut encoder, view, &plan);
-        self.encode_finish(&mut encoder, view, &plan);
+        let apart = (hdr.apart.as_ref()).is_some_and(|apart| apart.drawn.get());
+        self.encode_finish(&mut encoder, view, &plan, apart);
         self.encode_clouds_before(&mut encoder, view, &plan);
         self.encode_finished_rigs(&mut encoder, &plan);
 
@@ -1856,7 +1863,13 @@ impl Renderer {
             }
             self.lay_volumetric_fog(encoder, view, plan, hdr);
             self.lay_eye_water(encoder, view, plan, hdr);
-            let mut pass = over_pass(
+            // With nothing to draw, only the end of the layer's timing.
+            let begin = if plan.draws_over() {
+                over_pass
+            } else {
+                later_pass
+            };
+            let mut pass = begin(
                 encoder,
                 "render-wgpu world blended",
                 view,
@@ -1864,7 +1877,6 @@ impl Renderer {
                 hdr,
                 Some(view.target.depth),
                 self.finish.layer_writes_between(view.layer, false, true),
-                true,
             );
             self.bind_parts(
                 &mut pass,
@@ -2561,7 +2573,6 @@ impl Renderer {
             hdr,
             None,
             powder.last_writes(),
-            false,
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &depth, &[]);
@@ -2613,7 +2624,6 @@ impl Renderer {
             hdr,
             None,
             (self.finish).particles_writes(plan.world, broad.is_none(), true),
-            false,
         );
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &scene, &[]);
@@ -2675,7 +2685,6 @@ impl Renderer {
             hdr,
             None,
             self.finish.precipitation_writes(),
-            false,
         );
         self.bind_scene_depth(&mut pass, view);
         self.precipitation
@@ -3086,12 +3095,14 @@ impl Renderer {
         }
     }
 
-    /// The finished world into the view's image, over its background.
+    /// The finished world into the view's image, over its background; `apart`
+    /// when what blends has left what fogs it.
     fn encode_finish(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         view: &ViewPass<'_>,
         plan: &ViewPlan<'_>,
+        apart: bool,
     ) {
         let (post, output) = (&plan.post, &plan.output);
         let finish = FinishPost {
@@ -3111,13 +3122,10 @@ impl Renderer {
             },
         };
         // What the view's blended draws left, at the size they drew at.
-        let apart = plan
-            .over_format
-            .fog_apart
-            .then(|| crate::finish::DrawnApart {
-                size: plan.size,
-                scale: view.viewport.width as f32 / output.area.width.max(1) as f32,
-            });
+        let apart = apart.then(|| crate::finish::DrawnApart {
+            size: plan.size,
+            scale: view.viewport.width as f32 / output.area.width.max(1) as f32,
+        });
         self.finish.encode(
             &self.gpu,
             encoder,
@@ -3384,10 +3392,9 @@ fn later_pass_beside<'e>(
     pass
 }
 
-/// Begin a pass of what blends over the view, `first` of them or a later one:
-/// beside the colour and the motion it leaves the finish what distance fog
-/// takes apart, where the view has that (`ColorTarget::fog_apart`).
-#[allow(clippy::too_many_arguments, reason = "one pass's description")]
+/// Begin a pass of what blends over the view: beside the colour and the motion
+/// it leaves the finish what distance fog takes apart, where the view has that
+/// (`ColorTarget::fog_apart`).
 fn over_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     label: &str,
@@ -3396,11 +3403,12 @@ fn over_pass<'e>(
     hdr: &HdrViews,
     depth: Option<&wgpu::TextureView>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-    first: bool,
 ) -> wgpu::RenderPass<'e> {
-    let Some([light, hidden, more]) = &hdr.apart else {
+    let Some(apart) = &hdr.apart else {
         return later_pass(encoder, label, view, plan, hdr, depth, timestamp_writes);
     };
+    let [light, hidden, more] = &apart.views;
+    let first = !apart.drawn.replace(true);
     let left = |view| {
         let mut attachment = kept_color(view, None);
         if first {
