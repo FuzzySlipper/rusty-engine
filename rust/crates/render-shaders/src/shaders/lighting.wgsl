@@ -474,33 +474,44 @@ fn probe_sh(texel: vec3<f32>, size: vec3<f32>, d: vec3<f32>, compact: bool) -> v
     return max(vec3<f32>(dot(r, basis), dot(g, basis), dot(b, basis)), vec3<f32>(0.0));
 }
 
+// Along one axis of a probe cell: where a sample `within` it reads, on its own
+// side of the wall across the cell, given where it reads along the next axis
+// and the one after it. `walls` packs the wall's place on each of the four
+// edges along the axis (render-wgpu `probes` `cell_walls`), three bits each:
+// sevenths of the cell, 7 where no wall crosses the edge. Between the edges
+// the wall lies as their places do. `ahead` is the place compared with it:
+// farther off the surface than the sample, as the surface's own wall is behind
+// both. The sample moves to its side by the share of the face that the edges
+// with a wall have, so light through an opening still reaches it.
+fn beside_wall(within: f32, ahead: f32, next: vec2<f32>, walls: u32) -> f32 {
+    let place = (vec4<u32>(walls) >> vec4<u32>(0u, 3u, 6u, 9u)) & vec4<u32>(7u);
+    let near = 1.0 - next;
+    let weight = vec4<f32>(near.x * near.y, next.x * near.y, near.x * next.y, next.x * next.y);
+    let walled = select(weight, vec4<f32>(0.0), place == vec4<u32>(7u));
+    let share = dot(walled, vec4<f32>(1.0));
+    let side = select(0.0, 1.0, (ahead * 7.0 - 0.5) * share > dot(walled, vec4<f32>(place)));
+    return mix(within, side, share);
+}
+
 // The sample `local` (in probe cells from the brick's first probe, whose
-// texel is `first`) kept on its side of the walls across its cell. The slab
-// after the irradiance slabs (render-wgpu `probes` `Field::walls`) holds, per
-// axis, which probes of the cell's low face meet a wall along it (the whole
-// part, a bit per corner) and where (the fraction). On that axis the sample
-// moves to its own side of the wall by the share those probes have of it
-// across the face, so light beyond a wall thinner than the spacing does not
-// reach it, light through an opening still does, and the sample changes
-// continuously from cell to cell. One unfiltered read; hardware adapters
-// only.
-fn probe_cell_side(local: vec3<f32>, first: vec3<i32>) -> vec3<f32> {
+// texel is `first`) of a surface facing `normal`, kept on its side of the
+// walls across its cell, which the slab after the irradiance slabs holds: so
+// light beyond a wall thinner than the spacing does not reach it, and it
+// changes continuously from cell to cell. In a corner each axis hangs on the
+// others: the second time round they are in place. One unfiltered read;
+// hardware adapters only.
+fn probe_cell_side(local: vec3<f32>, normal: vec3<f32>, first: vec3<i32>) -> vec3<f32> {
     let low = floor(local);
     let within = local - low;
-    let packed = textureLoad(probes, first + vec3<i32>(low) + vec3<i32>(0, 0, 3 * PROBE_SLOT), 0).xyz;
-    let mask = vec3<u32>(floor(packed));
-    let wall = packed - floor(packed);
-    let side = select(vec3<f32>(0.0), vec3<f32>(1.0), within > wall);
-    // Across each axis, the face's corners vary along the next axis (u)
-    // and the one after it (v).
-    let u = within.yzx;
-    let v = within.zxy;
-    let zero = vec3<f32>(0.0);
-    let share = select(zero, (1.0 - u) * (1.0 - v), (mask & vec3<u32>(1u)) != vec3<u32>(0u))
-        + select(zero, u * (1.0 - v), (mask & vec3<u32>(2u)) != vec3<u32>(0u))
-        + select(zero, (1.0 - u) * v, (mask & vec3<u32>(4u)) != vec3<u32>(0u))
-        + select(zero, u * v, (mask & vec3<u32>(8u)) != vec3<u32>(0u));
-    let kept = mix(within, side, share);
+    let ahead = within + normal * PROBE_NORMAL_OFFSET;
+    let texel = textureLoad(probes, first + vec3<i32>(low) + vec3<i32>(0, 0, 3 * PROBE_SLOT), 0);
+    let walls = vec3<u32>(vec3<i32>(texel.xyz) + 2048);
+    var kept = within;
+    for (var time = 0; time < 2; time++) {
+        kept.x = beside_wall(within.x, ahead.x, kept.yz, walls.x);
+        kept.y = beside_wall(within.y, ahead.y, kept.zx, walls.y);
+        kept.z = beside_wall(within.z, ahead.z, kept.xy, walls.z);
+    }
     return low + kept;
 }
 
@@ -540,7 +551,7 @@ fn probe_light(position: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>, wan
         }
     }
     if !compact {
-        local = probe_cell_side(local, first);
+        local = probe_cell_side(local, normal, first);
     }
     let floor_ambient = mode == 2.0 || mode == 4.0;
     result.diffuse = probe_sh(texel + local, size, normal, compact);

@@ -105,10 +105,13 @@ pub(super) struct Brick {
     /// Which of its neighbours a probe inside geometry is filled from, a bit
     /// for each of [`BESIDE`]; none: any.
     ways: [u8; PROBES],
-    /// How far the probe's rays along +x, +y and +z travel before they meet
-    /// a surface, in 255ths of the spacing; 255 when none does within it.
-    reach: [[u8; 3]; PROBES],
+    reach: [Reach; PROBES],
 }
+
+/// For each axis, what stands between a probe and the next one along it: how
+/// far a ray from the first gets, and one back from the next, in 255ths of the
+/// spacing; [`CLEAR`] where nothing does.
+type Reach = [[u8; 2]; 3];
 
 /// The neighbours of a probe.
 const BESIDE: [IVec3; 6] = [
@@ -145,7 +148,7 @@ impl Brick {
             before: vec![[[Vec3::ZERO; 4]; PROBES]; bounces.max(1) as usize - 1],
             ring: [UNFILLED; PROBES],
             ways: [0; PROBES],
-            reach: [[CLEAR; 3]; PROBES],
+            reach: [[[CLEAR; 2]; 3]; PROBES],
         }
     }
 
@@ -179,7 +182,7 @@ impl Source<'_> {
         let outside = |sh| Corner {
             sh,
             inside: false,
-            reach: [CLEAR; 3],
+            reach: [[CLEAR; 2]; 3],
         };
         match self {
             Self::Here(corners) => corners[index],
@@ -366,7 +369,7 @@ impl Field {
         let wall = |place: IVec3, axis: usize| {
             let (brick, index) = within(place);
             let held = self.bricks.get(&brick);
-            held.is_none_or(|held| held.reach[index][axis] != CLEAR || !held.is_open(index))
+            held.is_none_or(|held| held.reach[index][axis][0] != CLEAR || !held.is_open(index))
         };
         (0..3)
             .map(|axis| {
@@ -487,18 +490,11 @@ impl<'a> Around<'a> {
     }
 
     /// Where walls cross the cell whose lowest probe is at `low` of the brick,
-    /// along each axis: which of the four probes of the cell's low face meet
-    /// a surface along the axis within the cell (bits 1, 2, 4 and 8 for the
-    /// face's corners, the next axis then the one after it varying; a probe
-    /// inside geometry counts as one meeting it at the face), as the value's
-    /// whole part, and the farthest of those hits as a fraction of the
-    /// spacing, below 1, as its fractional part; 0 for none. `lighting.wgsl`
-    /// keeps a sample on its own side of the wall by as much of the face as
-    /// the hitting probes weigh at the sample, so a wall thinner than the
-    /// spacing does not pass the light beyond it, and a wall with an opening
-    /// keeps its light through the opening; a face's probes are shared with
-    /// the neighbouring cell, so the sample stays continuous between cells. A
-    /// cell with every probe inside geometry has no walls.
+    /// along each axis ([`cell_walls`]). `lighting.wgsl` keeps a sample on its
+    /// own side of them, so a wall thinner than the spacing does not pass the
+    /// light beyond it, and one with an opening passes it through the opening;
+    /// a face's edges are shared with the neighbouring cell, so the sample
+    /// stays continuous between cells.
     fn walls(&self, low: IVec3) -> [f32; 3] {
         if low.max_element() == SIDE {
             // The next brick's cell.
@@ -517,55 +513,82 @@ fn corner_of(number: usize) -> IVec3 {
     IVec3::new(bit(0), bit(1), bit(2))
 }
 
+/// The steps of a cell that the place of a wall across it is kept in: also
+/// the step that says there is none.
+const STEPS: u32 = 7;
+
+/// Half of the numbers that four edges make, three bits each: half floats hold
+/// the whole numbers up to it either side of zero.
+const MIDDLE: f32 = 2048.0;
+
+/// No wall across a cell's axis: [`STEPS`] on every edge.
+const NO_WALL: f32 = 4095.0 - MIDDLE;
+
 /// [`Around::walls`] from whether each of the cell's corners ([`corner_of`])
-/// is inside geometry, and its reach.
-fn cell_walls(corners: &[(bool, [u8; 3]); 8]) -> [f32; 3] {
+/// is inside geometry, and its reach: for each axis the wall's step on each of
+/// the four edges along it, three bits each, the next axis then the one after
+/// it varying. A wall is seen from both ends of an edge, as one end alone does
+/// not tell where its other face is: it lies halfway between the faces, or
+/// between one and the end that stands in it. An edge with both ends in
+/// geometry takes the mean of the others, and a cell with every probe there
+/// has no walls.
+fn cell_walls(corners: &[(bool, Reach); 8]) -> [f32; 3] {
     if corners.iter().all(|(inside, _)| *inside) {
         // Passages narrower than the spacing: no side of such a cell is
         // the better one, and a corner of it may have no light.
         return [NO_WALL; 3];
     }
     std::array::from_fn(|axis| {
-        let mut farthest = 0.0_f32;
-        let mut mask = 0;
-        for bit in 0..4 {
-            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-            let (inside, reach) = corners[(bit & 1) << u | (bit >> 1) << v];
-            if inside {
-                // Inside geometry, its rays may cross no surface, and its
-                // value is a fill: it counts as a wall at the face.
-                mask |= 1 << bit;
-            } else if reach[axis] != CLEAR {
-                mask |= 1 << bit;
-                farthest = farthest.max(f32::from(reach[axis]) / 255.0);
-            }
-        }
-        if mask == 0 {
-            NO_WALL
-        } else {
-            // Half floats keep 1/128 between 8 and 16: under 2 cm at 2 m.
-            mask as f32 + farthest.min(0.99)
-        }
+        // How far each end of an edge is from the wall.
+        let edges: [[u8; 2]; 4] = std::array::from_fn(|edge| {
+            let first = (edge & 1) << ((axis + 1) % 3) | (edge >> 1) << ((axis + 2) % 3);
+            let inside = [corners[first].0, corners[first | 1 << axis].0];
+            let reach = corners[first].1[axis];
+            std::array::from_fn(|end| if inside[end] { 0 } else { reach[end] })
+        });
+        // In 510ths of the edge; an end that sees no wall counts as in it.
+        let halfway = |ends: [u8; 2]| {
+            let [first, last] = ends.map(|reach| u32::from(reach % CLEAR));
+            255 + first - last
+        };
+        let told = (edges.iter()).filter(|ends| !matches!(ends, [0, 0] | [CLEAR, CLEAR]));
+        let places = told.map(|ends| halfway(*ends));
+        let mean = places.clone().sum::<u32>() / (places.count() as u32).max(1);
+        let packed = (0..).zip(edges).fold(0, |packed, (edge, ends)| {
+            let place = match ends {
+                [CLEAR, CLEAR] => 511,
+                [0, 0] if mean > 0 => mean,
+                _ => halfway(ends),
+            };
+            packed | (place * STEPS / 511) << (3 * edge)
+        });
+        packed as f32 - MIDDLE
     })
 }
 
-/// Where in its cell a sample at `within` reads, kept on its side of the
-/// cell's walls: `probe_cell_side` in `lighting.wgsl`.
-fn beside_walls(within: Vec3, walls: [f32; 3]) -> Vec3 {
-    let kept = std::array::from_fn(|axis| {
-        let (u, v) = (within[(axis + 1) % 3], within[(axis + 2) % 3]);
-        let mask = walls[axis] as u32;
-        let side = f32::from(u8::from(within[axis] > walls[axis].fract()));
-        let share: f32 = (0..4)
-            .filter(|bit| mask & (1 << bit) != 0)
-            .map(|bit| {
-                let along = |high: bool, at: f32| if high { at } else { 1.0 - at };
-                along(bit & 1 != 0, u) * along(bit & 2 != 0, v)
-            })
-            .sum();
-        within[axis] + (side - within[axis]) * share
-    });
-    Vec3::from_array(kept)
+/// Where in its cell a sample at `within` of a surface facing `normal` reads,
+/// kept on its side of the cell's walls: `probe_cell_side` in `lighting.wgsl`.
+fn beside_walls(within: Vec3, normal: Vec3, walls: [f32; 3]) -> Vec3 {
+    let ahead = within + normal * NORMAL_OFFSET;
+    let mut kept = within;
+    for axis in [0, 1, 2, 0, 1, 2] {
+        let next = [kept[(axis + 1) % 3], kept[(axis + 2) % 3]];
+        let packed = (walls[axis] + MIDDLE) as u32;
+        let (mut share, mut wall) = (0.0, 0.0);
+        for edge in 0..4 {
+            let step = packed >> (3 * edge) & STEPS;
+            if step != STEPS {
+                let along = |bit: u32, at: f32| if edge & bit != 0 { at } else { 1.0 - at };
+                let weight = along(1, next[0]) * along(2, next[1]);
+                share += weight;
+                wall += weight * step as f32;
+            }
+        }
+        let beyond = (ahead[axis] * STEPS as f32 - 0.5) * share > wall;
+        let side = f32::from(u8::from(beyond));
+        kept[axis] = within[axis] + (side - within[axis]) * share;
+    }
+    kept
 }
 
 /// What a surface reads at a corner of its cell.
@@ -574,7 +597,7 @@ pub(super) struct Corner {
     /// None for a probe without light.
     sh: Option<Sh>,
     inside: bool,
-    reach: [u8; 3],
+    reach: Reach,
 }
 
 /// Trilinear irradiance at a surface from the probes with light around it, on
@@ -607,7 +630,7 @@ fn irradiance_with(
         (total > 1e-4).then(|| irradiance_along(&sum.map(|c| c / total), normal))
     };
     // Only probes in geometry on its side: what there is, as they are filled.
-    at(beside_walls(t, walls)).or_else(|| at(t))
+    at(beside_walls(t, normal, walls)).or_else(|| at(t))
 }
 
 /// Irradiance along `normal` from a probe's coefficients.
@@ -721,7 +744,7 @@ pub(super) struct Probe {
     pub sh: Sh,
     pub valid: bool,
     ways: u8,
-    reach: [u8; 3],
+    reach: Reach,
     unlit: u32,
 }
 
@@ -732,7 +755,7 @@ impl Probe {
             sh: [Vec3::ZERO; 4],
             valid: true,
             ways: 0,
-            reach: [CLEAR; 3],
+            reach: [[CLEAR; 2]; 3],
             unlit: 0,
         }
     }
@@ -778,11 +801,15 @@ impl<'a> Baking<'a> {
     pub fn look(&self, probe: &mut Probe, rays: &mut [Ray]) {
         let (scene, lattice) = (self.scene, self.light.lattice);
         let origin = lattice.position(probe.place);
-        // Walls within a spacing along each axis, either face.
-        for (axis, direction) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
-            if let Some(hit) = scene.trace(origin, direction, lattice.spacing, false) {
-                let share = hit.distance / lattice.spacing;
-                probe.reach[axis] = (share * 255.0).min(254.0) as u8;
+        // What stands between it and the next probes, either face.
+        for (reach, toward) in probe.reach.iter_mut().zip(Vec3::AXES) {
+            let next = origin + toward * lattice.spacing;
+            for (reach, (from, toward)) in reach.iter_mut().zip([(origin, toward), (next, -toward)])
+            {
+                let Some(hit) = scene.trace(from, toward, lattice.spacing, false) else {
+                    break;
+                };
+                *reach = (hit.distance / lattice.spacing * 255.0).min(254.0) as u8;
             }
         }
         let mut backs = 0;
@@ -1035,9 +1062,6 @@ fn fill(field: &mut Field, places: impl Iterator<Item = IVec3>) {
     }
 }
 
-/// No wall across a cell's axis ([`Around::walls`]).
-pub(super) const NO_WALL: f32 = 0.0;
-
 /// Rec. 709 luminance.
 pub(crate) fn luminance_of(colour: Vec3) -> f32 {
     colour.dot(Vec3::new(0.2126, 0.7152, 0.0722))
@@ -1185,7 +1209,8 @@ pub(super) mod tests {
         let mut bricks: Vec<_> = (field.bricks.iter())
             .map(|(brick, held)| {
                 let sh = held.sh.iter().flatten().flat_map(|c| c.to_array());
-                let rest = held.ring.iter().chain(held.reach.as_flattened());
+                let reach = held.reach.as_flattened().as_flattened();
+                let rest = held.ring.iter().chain(reach);
                 let rest = rest.map(|number| f32::from(*number));
                 (brick.to_array(), sh.chain(rest).collect())
             })
@@ -1288,34 +1313,69 @@ pub(super) mod tests {
         assert_eq!(ring(&rock, IVec3::new(1, 4, 4)), Some(UNFILLED));
     }
 
+    /// A cell's corners in the open, but for what stands on some of the edges
+    /// from them ([`corner_of`]), along an axis.
+    fn cell(edges: &[(usize, usize, [u8; 2])]) -> [(bool, Reach); 8] {
+        let mut corners = [(false, [[CLEAR; 2]; 3]); 8];
+        for (corner, axis, reach) in edges {
+            corners[*corner].1[*axis] = *reach;
+        }
+        corners
+    }
+
+    /// The steps packed for an axis ([`cell_walls`]).
+    fn steps(walls: f32) -> [u32; 4] {
+        let packed = (walls + MIDDLE) as u32;
+        std::array::from_fn(|edge| packed >> (3 * edge) & STEPS)
+    }
+
     #[test]
-    fn a_cells_walls_name_the_face_probes_that_meet_them_and_the_farthest_hit() {
-        let mut room = field([(ORIGIN, even(1.0))]);
-        let near = |walls: [f32; 3], wanted: [f32; 3]| {
-            for (wall, wanted) in walls.into_iter().zip(wanted) {
-                assert!((wall - wanted).abs() < 5e-3, "{walls:?}");
-            }
-        };
-        // A wall across x at 0.4 from every probe of the low face of the
-        // cell at (0, 0, 0).
-        for (y, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            let (brick, index) = at(&mut room, [0, y, z]);
-            brick.reach[index] = [102, CLEAR, CLEAR];
-        }
-        near(room.around(ORIGIN).walls(IVec3::ZERO), [15.4, 0.0, 0.0]);
-        // A door: the probes at y = 1 see through it; one hit farther.
-        for (place, reach) in [([0, 1, 0], CLEAR), ([0, 1, 1], CLEAR), ([0, 0, 1], 153)] {
-            let (brick, index) = at(&mut room, place);
-            brick.reach[index][0] = reach;
-        }
-        // Bits: (y, z) = (0, 0) is 1 and (0, 1) is 4 (y is the next axis).
-        near(room.around(ORIGIN).walls(IVec3::ZERO), [5.6, 0.0, 0.0]);
-        // A probe inside geometry is a wall at the face on every axis. It is
-        // not on the low face across y; across z it is the face's (x, y) =
-        // (0, 1) corner.
-        let (brick, index) = at(&mut room, [0, 1, 0]);
-        brick.ring[index] = 1;
-        near(room.around(ORIGIN).walls(IVec3::ZERO), [7.6, 0.0, 4.0]);
+    fn a_cells_walls_say_where_they_cross_its_edges() {
+        const OPEN: [u32; 4] = [STEPS; 4];
+        // Across x from 0.4 to 0.8 between the first two and the last two
+        // corners: at 0.6. The two edges between them pass it by.
+        let mut corners = cell(&[(0, 0, [102, 51]), (6, 0, [102, 51])]);
+        let crossed = [4, STEPS, STEPS, 4];
+        assert_eq!(cell_walls(&corners).map(steps), [crossed, OPEN, OPEN]);
+        // The first corner stands in the wall, which ends at 0.8 then.
+        corners[0].0 = true;
+        let [x, y, z] = cell_walls(&corners).map(steps);
+        assert_eq!(x, [2, STEPS, STEPS, 4]);
+        // The other edges from there run in the wall as far as is known.
+        assert_eq!([y, z], [[3, STEPS, STEPS, STEPS]; 2]);
+        // Both ends of an edge in it do not tell where it ends beside them.
+        corners[1].0 = true;
+        assert_eq!(cell_walls(&corners).map(steps)[0], crossed);
+    }
+
+    /// The wall of a round tower under a roof that stands out over it.
+    #[test]
+    fn a_wall_lies_where_the_edges_nearest_to_the_sample_cross_it() {
+        // Between 0.1 and 0.4 along the lower edges, from 0.8 on along one of
+        // the upper two.
+        let wall = [25, 153];
+        let mut corners = cell(&[(0, 0, wall), (4, 0, wall), (2, 0, [204, CLEAR])]);
+        corners[3].0 = true;
+        let walls = cell_walls(&corners);
+        let kept = |x, y, z| beside_walls(Vec3::new(x, y, z), Vec3::ZERO, walls).x;
+        // Beyond the wall below, and before the roof above.
+        assert_eq!([kept(0.6, 0.0, 0.0), kept(0.1, 0.0, 0.0)], [1.0, 0.0]);
+        assert_eq!(kept(0.6, 1.0, 0.0), 0.0);
+        // Halfway up it is halfway out, and along the open edge there is none.
+        assert_eq!([kept(0.7, 0.5, 0.0), kept(0.5, 0.5, 0.0)], [1.0, 0.0]);
+        assert_eq!(kept(0.6, 1.0, 1.0), 0.6);
+        // A surface has its own wall behind it.
+        let facing = beside_walls(Vec3::new(0.5, 0.5, 0.0), Vec3::X, walls);
+        assert_eq!(facing.x, 1.0);
+    }
+
+    /// The corner of a room between thin walls, the probes at the other three
+    /// corners outside: neither wall goes on past the other.
+    #[test]
+    fn a_sample_in_a_corner_keeps_out_of_both_walls() {
+        let corners = cell(&[(0, 0, [204, 25]), (0, 2, [204, 25])]);
+        let kept = beside_walls(Vec3::new(0.6, 0.0, 0.6), Vec3::ZERO, cell_walls(&corners));
+        assert!(kept.x < 0.15 && kept.z < 0.1, "{kept}");
     }
 
     /// A passage between the probes: a surface in it reads all eight, not the
@@ -1324,11 +1384,13 @@ pub(super) mod tests {
     fn a_cell_with_every_probe_in_geometry_has_no_walls() {
         let mut rock = field([(ORIGIN, even(1.0))]);
         at(&mut rock, [0; 3]).0.ring = [UNFILLED; PROBES];
-        assert_eq!(rock.around(ORIGIN).walls(IVec3::ZERO), [NO_WALL; 3]);
+        let walls = |rock: &Field| rock.around(ORIGIN).walls(IVec3::ZERO);
+        assert_eq!(walls(&rock), [NO_WALL; 3]);
+        assert_eq!(steps(NO_WALL), [STEPS; 4]);
         // One open probe, and the cell is read from its side.
         let (brick, index) = at(&mut rock, [1, 1, 1]);
         brick.ring[index] = 0;
-        assert_eq!(rock.around(ORIGIN).walls(IVec3::ZERO), [15.0; 3]);
+        assert_eq!(walls(&rock).map(steps), [[3; 4]; 3]);
     }
 
     #[test]

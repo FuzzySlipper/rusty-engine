@@ -791,6 +791,69 @@ fn a_wall_thinner_than_the_spacing_keeps_the_sky_beyond_it_out_of_a_closed_room(
     }
 }
 
+/// The wall of a hollow tower whose roof stands out over it: the probes inside
+/// under the roof meet a wall farther out than those below them do. What is
+/// outside of the tower's own wall is still not behind the roof's.
+#[test]
+fn a_wall_under_eaves_does_not_take_the_dark_behind_it() {
+    let mut harness = own_lights();
+    // Four walls around the middle between two heights.
+    let shell = |half: f32, thick: f32, low: f32, high: f32| {
+        let inner = half - thick;
+        [
+            ([-half, low, -half], [-inner, high, half]),
+            ([inner, low, -half], [half, high, half]),
+            ([-inner, low, -half], [inner, high, -inner]),
+            ([-inner, low, inner], [inner, high, half]),
+        ]
+    };
+    let slabs = [
+        shell(2.1, 0.4, 0.0, 3.0),
+        shell(2.85, 1.15, 3.0, 3.2),
+        shell(2.85, 0.4, 3.2, 5.0),
+    ];
+    let ends = [
+        ([-2.1, -0.4, -2.1], [2.1, 0.0, 2.1]),
+        ([-2.85, 5.0, -2.85], [2.85, 5.4, 2.85]),
+    ];
+    let mut stone = material("material/stone", [0.7, 0.7, 0.7, 1.0], None);
+    stone.roughness = 1.0;
+    let mut ops = vec![
+        RenderDiff::DefineMaterial { material: stone },
+        ambient(0.6),
+        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [0.0, 2.5, 0.0],
+                extent: [4.5, 4.0, 4.5],
+                spacing: 1.0,
+                bounces: 1,
+                ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
+            }),
+        }),
+    ];
+    for (index, (min, max)) in slabs.iter().flatten().chain(&ends).enumerate() {
+        let asset = format!("mesh/tower{index}");
+        let mesh = box_mesh(*min, *max, |_| 0);
+        ops.push(static_mesh(&asset, mesh, "material/stone"));
+        let at = transform([0.0; 3], 0.0, [1.0; 3]);
+        ops.push(instance(10 + index as u64, None, &asset, at));
+    }
+    harness.apply(ops);
+    if !bake(&mut harness).walls {
+        not_run::not_run("the grid of this adapter samples across walls");
+        return;
+    }
+    let (_, frame) = harness.render(&camera([9.0, 2.0, 0.0], -90.0, 0.0));
+    // Down the wall from the roof to its foot.
+    let wall = (66..140).map(|y| rgb(&frame, (WIDTH / 2, y))[0]);
+    let (darkest, brightest) = (wall.clone().min().unwrap(), wall.max().unwrap());
+    assert!(
+        darkest * 3 > brightest * 2,
+        "the light on the wall goes from {darkest} to {brightest}"
+    );
+}
+
 #[test]
 fn a_torch_bounces_off_the_room_onto_a_face_it_cannot_reach() {
     let mut harness = own_lights();

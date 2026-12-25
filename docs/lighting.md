@@ -555,12 +555,12 @@ draws exactly as before.
   when the light first takes in clouds or a backdrop, or loses them.
 - How true the light is, against the [reference](#a-reference-to-judge-by) in a
   roofed hall of `valley_light` by day without its fill: at 2 m spacing two
-  bounces give 0.6 to 1.0 of the true light on walls and 0.8 to 1.3 on floors,
+  bounces give 0.6 to 1.0 of the true light on walls and 0.8 to 1.1 on floors,
   four about a quarter more on the walls. Where the lattice falls against the
-  walls is part of that: two like rooms can differ by 1.4 to 1.7 times on a
-  wall at 2 m and by 1.2 to 1.6 on a floor, most at an edge in the light from
-  outside; at 1 m and eight bounces by 1.1 on a wall and 1.1 to 1.2 on a
-  floor. A room first baked from afar reads the ground before its door as open
+  walls is part of that: two like rooms can differ by 1.2 to 1.4 times on a
+  wall at 2 m and by 1.1 to 1.4 on a floor; at 1 m by up to 1.2 on a wall and
+  1.1 on a floor, but by 1.5 at an edge in the light from outside. A room
+  first baked from afar reads the ground before its door as open
   to the sky until something there changes: up to 5 % brighter than one baked
   from nearby.
 - The light inside geometry is filled from the probes outside within three
@@ -572,10 +572,14 @@ draws exactly as before.
   started in, to within a few percent: from the second bounce on they read the
   bricks beside them that did not bake as those are after one bounce less.
 - Walls thinner than the spacing keep the light beyond them out. Each
-  probe's bake also casts a ray along each axis to see whether a wall lies
-  within the next spacing, and the shader moves its trilinear sample to its
-  own side of a wall across its cell, by as much of the cell's face as the
-  probes that met the wall cover there. A sample reads only probes on its
+  probe's bake also casts a ray to the next probe along each axis, and where
+  that meets a wall one back from there: so each edge of a cell knows where a
+  wall crosses it. The shader moves its trilinear sample to its own side of the
+  wall, by as much of the cell's face as such edges have where the sample lies.
+  So eaves do not darken the wall under them, and the corner of a room keeps out
+  what is beyond either of its walls. Shade narrower than the spacing is not in
+  the volume: right under eaves a wall is about 1.7 times as bright as the
+  reference has it, with probes 1 m apart. A sample reads only probes on its
   side of a closed wall, still reads through an opening such as a door, and
   changes smoothly from cell to cell: a closed room with 1 m walls under
   2 m probes stays dark in daylight, and away from walls the volume reads as
@@ -591,11 +595,12 @@ draws exactly as before.
   texture (RGBA16F, 46 bytes a probe with its cell's walls and the edges the
   bricks share), six for metals and under the sky's light, plus an unfiltered
   read of the brick's place and one of the cell's walls, all part of the
-  `world` pass. The walls cost each probe three short rays
-  in the bake. On a software adapter filtered reads are expensive, so there
-  the Engine uploads a one-texel encoding instead, the ambient coefficient
-  in colour and the vertical coefficient's luminance (sky above, torch-lit
-  floor below; no horizontal direction), and the shader reads it once.
+  `world` pass. The walls cost each probe three short rays in the bake, and one
+  more for each that meets a wall. On a software adapter filtered reads are
+  expensive, so there the Engine uploads a one-texel encoding instead, the
+  ambient coefficient in colour and the vertical coefficient's luminance (sky
+  above, torch-lit floor below; no horizontal direction), and the shader reads
+  it once.
   `rusty-scene-render
   --indirect-light cx,cy,cz,ex,ey,ez,spacing,bounces[,floor]` bakes a volume
   before its frames and reports it under `gpu.indirectLight`.
