@@ -161,11 +161,24 @@ impl Land {
 
     /// The slot of the voxel at a cell, if there is one.
     pub(super) fn voxel(&self, cell: Cell) -> Option<u16> {
-        let at = cell.map(i64::from);
-        let lowest = at.map(|along| along.div_euclid(self.chunk) * self.chunk);
-        let chunk = self.chunks.get(&lowest)?.as_deref()?;
-        let [x, y, z] = [0, 1, 2].map(|axis| (at[axis] - lowest[axis]) as u32);
-        Some(chunk.row(y, z).at(x as usize).material()?.raw())
+        self.voxels()(cell)
+    }
+
+    /// The same for one cell after another: most are in the chunk of the one
+    /// before.
+    pub(super) fn voxels(&self) -> impl FnMut(Cell) -> Option<u16> + '_ {
+        let mut last: Option<([i64; 3], Option<&VoxelChunk>)> = None;
+        move |cell| {
+            let at = cell.map(i64::from);
+            let lowest = at.map(|along| along.div_euclid(self.chunk) * self.chunk);
+            let chunk = match last {
+                Some((at, chunk)) if at == lowest => chunk,
+                _ => (self.chunks.get(&lowest)).and_then(|chunk| chunk.as_deref()),
+            };
+            last = Some((lowest, chunk));
+            let [x, y, z] = [0, 1, 2].map(|axis| (at[axis] - lowest[axis]) as u32);
+            Some(chunk?.row(y, z).at(x as usize).material()?.raw())
+        }
     }
 
     /// How high open ground is in a column, in cells.
@@ -182,20 +195,21 @@ impl Land {
         let mut ground = Ground::air();
         let mut covers = Ground::air().kinds;
         let tile = self.tiles.get(&[at[0], at[2]]);
+        let mut voxels = self.voxels();
         // The last material looked up: they come in runs.
         let mut last = (None, 0);
         for index in 0..CELLS {
             let cell = cell_of(at, index);
             let column = index % SIDE + SIDE * (index / (SIDE * SIDE));
             let top = tile.map(|tile| top_of(tile.heights[column]));
-            let voxel = self.voxel(cell);
+            let voxel = voxels(cell);
             let slot =
                 voxel.or_else(|| tile.filter(|_| Some(cell[1]) <= top)?.slots[column].into());
             if slot != last.0 {
                 last = (slot, slot.map_or(0, |slot| kinds.known(slot)));
             }
             ground.kinds[index] = last.1;
-            let bare = || self.voxel([cell[0], cell[1] + 1, cell[2]]).is_none();
+            let mut bare = || voxels([cell[0], cell[1] + 1, cell[2]]).is_none();
             if let (Some(tile), None, true) = (tile, voxel, Some(cell[1]) == top) {
                 if let Some(cover) = tile.covers[column].filter(|_| bare()) {
                     covers[index] = kinds.known(cover);

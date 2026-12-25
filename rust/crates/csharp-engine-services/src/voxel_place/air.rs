@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use csharp_engine_abi::NativeSpatialSessionHandle;
 use flow_smoke::{Puff, Reading};
+use voxel_pockets::{Label, Node, Pockets};
 
 use super::{
     smoke::SmokeSnapshot,
@@ -79,16 +80,6 @@ impl PlaceAir {
         [0, 1, 2].map(|axis| area.min[axis] + (voxel[axis] / area.subdivide) as i64)
     }
 
-    /// The air at a voxel of the session's; none outside the place.
-    pub(crate) fn at(&self, address: [i64; 3]) -> Option<Reading> {
-        let voxel = self.voxel(address)?;
-        let air = |moment: &Arc<Moment<SmokeSnapshot>>| {
-            let smoke = moment.of.as_ref()?;
-            Some(smoke.air(&moment.reading.pockets, voxel))
-        };
-        Some(self.smoke.as_ref().and_then(air).unwrap_or_default())
-    }
-
     /// Whether a point is under water: in the session's voxels, from the
     /// corner of the first.
     pub(crate) fn drowns(&self, point: [f32; 3]) -> bool {
@@ -103,10 +94,58 @@ impl PlaceAir {
         sample.is_some_and(|sample| sample.wet)
     }
 
+    /// The cells of the place that water stands in.
+    pub(crate) fn wet_cells(&self) -> Wet {
+        let water = self.water.as_ref();
+        let both = water.and_then(|moment| Some((&moment.reading.pockets, moment.of.as_ref()?)));
+        let mut cells = Vec::new();
+        if let Some((pockets, water)) = both {
+            cells.resize(pockets.cell_count(), false);
+            for wet in water
+                .readings
+                .wet()
+                .iter()
+                .filter(|wet| wet.surface.is_some())
+            {
+                cells[wet.node.cell as usize] = true;
+            }
+        }
+        Wet(cells)
+    }
+
+    /// Whether water stands in the cells that a box of the session's voxels,
+    /// both corners in it, lies in.
+    pub(crate) fn is_wet(&self, Wet(cells): &Wet, min: [i64; 3], max: [i64; 3]) -> bool {
+        let size = self.area.size.map(|along| along as i64);
+        let within = |axis: usize| {
+            let along = |of: [i64; 3]| of[axis] - self.area.min[axis];
+            (along(min).max(0), along(max).min(size[axis] - 1))
+        };
+        let spans = [within(0), within(1), within(2)];
+        if cells.is_empty() || spans.iter().any(|(first, last)| first > last) {
+            return false;
+        }
+        let Area {
+            subdivide, side, ..
+        } = self.area;
+        let [xs, ys, zs] = spans.map(|(first, last)| {
+            first as usize * subdivide / side..=(last as usize * subdivide + subdivide - 1) / side
+        });
+        let [wide, high, _] = self.area.cells();
+        zs.into_iter().any(|z| {
+            let mut rows = ys.clone().map(|y| wide * (y + high * z));
+            rows.any(|row| cells[row + xs.start()..=row + xs.end()].contains(&true))
+        })
+    }
+
     /// Whether water stands on a voxel of the session's or against it.
-    pub(crate) fn soaks(&self, voxel: [i64; 3]) -> bool {
+    pub(crate) fn soaks(&self, wet: &Wet, voxel: [i64; 3]) -> bool {
         // Voxels past its faces, which a film of water does not come to.
         const PAST: f32 = 0.08;
+        let [min, max] = [-1, 1].map(|by| voxel.map(|along| along + by));
+        if !self.is_wet(wet, min, max) {
+            return false;
+        }
         let middle = voxel.map(|along| along as f32 + 0.5);
         (0..6).any(|face| {
             let mut point = middle;
@@ -115,21 +154,92 @@ impl PlaceAir {
         })
     }
 
-    /// The body of air or the part of a wall a voxel of the session's is of, as
-    /// a number no other has; none outside the place.
-    pub(crate) fn part(&self, address: [i64; 3]) -> Option<(bool, u32, u16)> {
-        let voxel = self.voxel(address)?;
-        let pockets = self.pockets()?;
-        let node = |node: voxel_pockets::Node| (node.cell, node.index);
-        let (cell, index, air) = match pockets.pocket_at(voxel).map(node) {
-            Some((cell, index)) => (cell, index, true),
-            None => {
-                let (cell, index) = pockets.part_at(voxel).map(node)?;
-                (cell, index, false)
-            }
-        };
-        Some((air, cell, index))
+    /// The pockets that the air of the place is of.
+    fn airy(&self) -> Option<&Arc<Pockets>> {
+        let smoke = self.smoke.as_ref();
+        smoke.map_or(self.pockets(), |moment| Some(&moment.reading.pockets))
     }
+
+    /// Numbers the voxels of a cube of the session's by what of the place they
+    /// are of, x first, then y, then z. `number` gives the number of each body
+    /// of air and part of a wall that is there; what is out of the place, or
+    /// has a number, is left as it is.
+    pub(crate) fn number(
+        &self,
+        corner: [i64; 3],
+        side: usize,
+        numbers: &mut [Option<u16>],
+        mut number: impl FnMut(Part) -> u16,
+    ) {
+        let Some(pockets) = self.airy() else { return };
+        let mut last = None;
+        let mut known: Vec<((u32, Label), u16)> = Vec::new();
+        for (index, has) in numbers.iter_mut().enumerate() {
+            let within = [index % side, index / side % side, index / (side * side)];
+            let at = [0, 1, 2].map(|axis| corner[axis] + within[axis] as i64);
+            let Some(voxel) = self.voxel(at).filter(|_| has.is_none()) else {
+                continue;
+            };
+            let (cell, label) = pockets.label_at(voxel);
+            // Most are of the same as the one before.
+            let of = |known: &&((u32, Label), u16)| known.0 == (cell, label);
+            let (_, is) = *last.insert(
+                (last.as_ref().filter(of).copied())
+                    .or_else(|| known.iter().rev().find(of).copied())
+                    .unwrap_or_else(|| {
+                        known.push(((cell, label), number(Part { cell, label, at })));
+                        known[known.len() - 1]
+                    }),
+            );
+            *has = Some(is);
+        }
+    }
+
+    /// The air of a part of the place; still and clean in a wall.
+    pub(crate) fn air_of(&self, part: &Part) -> Reading {
+        let smoke = self.smoke.as_ref().and_then(|moment| moment.of.as_ref());
+        match (smoke, part.label) {
+            (Some(smoke), Label::Pocket(index)) => smoke.air_in(Node {
+                cell: part.cell,
+                index,
+            }),
+            _ => Reading::default(),
+        }
+    }
+
+    /// Whether the parts of the place are those they were; if they may be
+    /// others, the corners of the session's voxels in which.
+    pub(crate) fn parted_since(&self, was: &Self) -> Option<Vec<[[i64; 3]; 2]>> {
+        let (Some(is), Some(before)) = (self.airy(), was.airy()) else {
+            return (self.airy().is_none() && was.airy().is_none()).then(Vec::new);
+        };
+        if self.area != was.area {
+            return None;
+        }
+        if Arc::ptr_eq(is, before) {
+            return Some(Vec::new());
+        }
+        let side = self.area.side;
+        let cells = is.read_since(before).map(|cell| {
+            let low = is.cell_place(cell).map(|along| along * side);
+            [low, low.map(|along| along + side - 1)].map(|voxel| self.address(voxel))
+        });
+        Some(cells.collect())
+    }
+}
+
+/// The cells of a place that water stands in, by number; none in one without
+/// any.
+#[derive(Debug, Default)]
+pub(crate) struct Wet(Vec<bool>);
+
+/// A body of air of a place or a part of its walls, with a voxel of the
+/// session's in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Part {
+    cell: u32,
+    label: Label,
+    pub(crate) at: [i64; 3],
 }
 
 impl RuntimeVoxelPlaceBridge {

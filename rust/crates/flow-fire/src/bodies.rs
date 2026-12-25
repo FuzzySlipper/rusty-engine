@@ -173,8 +173,8 @@ impl Plot {
         self.wet[index] = skin.wet;
         if let Some(hot) = &mut self.hot {
             hot.warm[index] = skin.warm;
-            hot.fire[index] = skin.fire;
             hot.creep[index] = skin.creep;
+            hot.catches(index, skin.fire);
         }
     }
 }

@@ -10,24 +10,20 @@ use std::{
 
 use csharp_engine_abi::NativeFireMatter;
 use flow_fire::{
-    chunk_of, index_of, Air, Burning, Cell, Fire, Origin, Stance, Torch, What, CELLS, SIDE, STEP,
+    cell_of, chunk_of, index_of, Cell, Fire, Look, Origin, Stance, Torch, What, SIDE, STEP,
 };
-use flow_smoke::BREATH;
 use svc_volume::VoxelChunk;
 
 use super::{
     ground::{self, Kinds, Land, Tile},
     refused,
+    skies::Skies,
 };
 use crate::{
     admitted_work::{self, Absorb, Bell},
-    voxel_place::{Gift, PlaceAir},
+    voxel_place::{Gift, PlaceAir, Wet},
     CsharpEngineServicesError,
 };
-
-/// The shares of the air's oxygen used up at which fire begins to choke and
-/// goes out.
-const CHOKES: [f32; 2] = [0.15, 0.4];
 
 /// Millimetres that stay on what stood in water: as much as anything holds.
 const SOAKS: f32 = 1_000.0;
@@ -181,7 +177,7 @@ pub(super) struct Event {
 #[derive(Debug, Default)]
 pub(super) struct Done {
     pub(super) events: Vec<Event>,
-    /// For places, each body of air and part of a wall once.
+    /// For places.
     pub(super) gifts: BTreeMap<u64, Vec<Gift>>,
     /// Chunks it let go of, and asks for again when it needs them.
     pub(super) forgot: BTreeSet<Cell>,
@@ -207,13 +203,52 @@ pub(super) struct Cluster {
     pub(super) watts: f32,
 }
 
-/// Cells of a chunk something happens in: kelvin of skin, how far they are in
-/// fire, and watts of flame.
+/// What the cells of a chunk look like: those that have something to show,
+/// one after another, and where each row of them starts.
 #[derive(Debug)]
-pub(super) struct Seen {
-    warm: [f32; CELLS],
-    fire: [f32; CELLS],
-    flame: [f32; CELLS],
+struct Seen {
+    rows: [(u16, u16); SIDE * SIDE],
+    /// Kelvin of the skin over the outside, how far it is in fire and watts of
+    /// flame through it.
+    cells: Vec<[f32; 3]>,
+}
+
+impl Seen {
+    fn new(look: &Look) -> Self {
+        let mut rows = [(0, 0); SIDE * SIDE];
+        let cells = look.cells().enumerate().map(|(number, index)| {
+            let (bits, start) = &mut rows[index / SIDE];
+            if *bits == 0 {
+                *start = number as u16;
+            }
+            *bits |= 1 << (index % SIDE);
+            let [warm, fire, joules] = look.at(index);
+            [warm, fire, joules / STEP as f32]
+        });
+        Self {
+            cells: cells.collect(),
+            rows,
+        }
+    }
+
+    fn at(&self, index: usize) -> [f32; 3] {
+        let ((bits, start), along) = (self.rows[index / SIDE], index % SIDE);
+        if bits >> along & 1 == 0 {
+            return [0.0; 3];
+        }
+        let before = (bits & ((1 << along) - 1)).count_ones();
+        self.cells[usize::from(start) + before as usize]
+    }
+}
+
+/// What a fire looks like after a step.
+#[derive(Debug, Default)]
+pub(super) struct Picture {
+    pub(super) spots: Vec<Spot>,
+    pub(super) clusters: Vec<Cluster>,
+    /// Where water dries, and grams a second.
+    pub(super) steams: Vec<(Cell, f32)>,
+    seen: BTreeMap<Cell, Seen>,
 }
 
 /// A fire as its worker last left it, never changed after.
@@ -224,11 +259,7 @@ pub(super) struct Snapshot {
     pub(super) rests: bool,
     /// Whether rain falls or dries, which goes on without a fire.
     pub(super) weathers: bool,
-    pub(super) spots: Vec<Spot>,
-    pub(super) clusters: Vec<Cluster>,
-    /// Where water dries, and grams a second.
-    pub(super) steams: Vec<(Cell, f32)>,
-    seen: BTreeMap<Cell, Box<Seen>>,
+    pub(super) picture: Arc<Picture>,
     pub(super) wants: BTreeSet<Cell>,
     pub(super) account: flow_fire::Account,
     pub(super) caught: u64,
@@ -242,13 +273,14 @@ impl Snapshot {
     /// Kelvin of skin, whether it burns, and watts of flame of a cell.
     pub(super) fn at(&self, cell: Cell) -> (f32, bool, f32) {
         let index = index_of(cell);
-        (self.seen.get(&chunk_of(cell))).map_or((0.0, false, 0.0), |seen| {
-            (seen.warm[index], seen.fire[index] > 0.0, seen.flame[index])
+        (self.picture.seen.get(&chunk_of(cell))).map_or((0.0, false, 0.0), |seen| {
+            let [warm, fire, flame] = seen.at(index);
+            (warm, fire > 0.0, flame)
         })
     }
 
     pub(super) fn awake(&self) -> u32 {
-        self.seen.len() as u32
+        self.picture.seen.len() as u32
     }
 }
 
@@ -305,13 +337,17 @@ struct Held {
     /// Those under water.
     drowned: BTreeSet<u64>,
     weather: Weather,
-    airs: Vec<(u64, PlaceAir)>,
+    skies: Skies,
+    /// None once it is no longer what the fire looks like.
+    picture: Option<Arc<Picture>>,
     done: Done,
     revision: u64,
     ran: f64,
     caught: u64,
     burnt: u64,
     step: Duration,
+    /// All it worked since the last step.
+    spent: Duration,
     load: f64,
 }
 
@@ -327,13 +363,15 @@ impl Held {
             torches: BTreeMap::new(),
             drowned: BTreeSet::new(),
             weather: Weather::default(),
-            airs: Vec::new(),
+            skies: Skies::default(),
+            picture: None,
             done: Done::default(),
             revision: 0,
             ran: 0.0,
             caught: 0,
             burnt: 0,
             step: Duration::ZERO,
+            spent: Duration::ZERO,
             load: 0.0,
         }
     }
@@ -351,23 +389,34 @@ impl Held {
 
     /// Runs what waited.
     fn run(&mut self, segments: VecDeque<Segment>) {
+        let started = Instant::now();
+        let (mut steps, mut stepped) = (0, Duration::ZERO);
         for segment in segments {
             if !segment.changes.is_empty() {
                 self.change(segment.changes);
             }
             self.ran += segment.seconds;
             let started = Instant::now();
-            let steps = self.burn(segment.seconds);
-            if steps > 0 {
-                self.step = started.elapsed() / steps;
-                self.load = self.step.as_secs_f64() / STEP;
-            }
+            steps += self.burn(segment.seconds);
+            stepped += started.elapsed();
+        }
+        if self.picture.is_none() {
+            self.picture = Some(Arc::new(self.look()));
+        }
+        self.spent += started.elapsed();
+        if steps > 0 {
+            self.step = stepped / steps;
+            let spent = std::mem::take(&mut self.spent);
+            self.load = spent.as_secs_f64() / (f64::from(steps) * STEP);
         }
     }
 
     fn change(&mut self, changes: Changes) {
         self.revision = changes.revision.unwrap_or(self.revision);
         let told_apart = self.kinds.len();
+        if !(changes.matters.is_empty() && changes.bodies.is_empty() && changes.left.is_empty()) {
+            self.picture = None;
+        }
         for (slot, matter) in changes.matters {
             let kind = self.kinds.of(slot);
             let matter = matter.map(|matter| self.kinds.matter(&matter));
@@ -377,7 +426,9 @@ impl Held {
             self.weather = weather;
             self.fire.set_rain(weather.rain);
         }
-        self.airs = changes.airs.unwrap_or(std::mem::take(&mut self.airs));
+        if let Some(airs) = changes.airs {
+            self.skies.change(airs);
+        }
 
         // Bodies take over what the ground they are of was like before it is
         // told that they are gone from it.
@@ -404,6 +455,9 @@ impl Held {
         read.extend(self.known.iter().filter(|chunk| all || touched(chunk)));
         self.land.tiles.extend(changes.tiles);
         let other_tops = self.land.take(changes.chunks);
+        if !read.is_empty() {
+            self.picture = None;
+        }
         for chunk in &read {
             (self.fire).ground(*chunk, self.land.ground(*chunk, &self.kinds));
         }
@@ -502,51 +556,50 @@ impl Held {
 
     /// Puts out what the water of places has come to, torches too.
     fn drown(&mut self) {
-        let floods: Vec<&PlaceAir> = (self.airs.iter())
-            .map(|(_, air)| air)
-            .filter(|air| air.floods())
+        let floods: Vec<(&PlaceAir, Wet)> = (self.skies.places.iter())
+            .filter(|(_, air)| air.floods())
+            .map(|(_, air)| (air, air.wet_cells()))
             .collect();
         if floods.is_empty() && self.drowned.is_empty() {
             return;
         }
         for (id, torch) in &self.torches {
-            let under = floods.iter().any(|air| air.drowns(torch.at));
+            let under = floods.iter().any(|(air, _)| air.drowns(torch.at));
             if under && self.drowned.insert(*id) {
                 self.fire.set_torch(*id, None);
             } else if !under && self.drowned.remove(id) {
                 self.fire.set_torch(*id, Some(*torch));
             }
         }
-        for Burning { cell, .. } in self.fire.all_burning() {
-            if (floods.iter()).any(|air| air.soaks(cell.map(i64::from))) {
-                self.fire.wet(cell, cell.map(|along| along + 1), SOAKS);
+        let mut soaked = Vec::new();
+        for look in self.fire.looks() {
+            let min = look.chunk.map(|along| i64::from(along) * SIDE as i64);
+            let [low, high] = [-1, SIDE as i64].map(|by| min.map(|along| along + by));
+            for (air, wet) in &floods {
+                if !air.is_wet(wet, low, high) {
+                    continue;
+                }
+                let cells = look.on_fire().map(|index| cell_of(look.chunk, index));
+                soaked.extend(cells.filter(|cell| air.soaks(wet, cell.map(i64::from))));
             }
+        }
+        for cell in soaked {
+            self.fire.wet(cell, cell.map(|along| along + 1), SOAKS);
         }
     }
 
     /// Runs time, and says how many steps of it were due.
     fn burn(&mut self, seconds: f64) -> u32 {
         self.drown();
-        let outside = Air {
-            wind: self.weather.wind,
-            ..Air::OUTSIDE
-        };
-        let airs = &self.airs;
-        let air = |cell: Cell| {
-            let at = cell.map(i64::from);
-            let Some(air) = airs.iter().find_map(|(_, air)| air.at(at)) else {
-                return outside;
-            };
-            let spent = air.burnt / BREATH as f32;
-            Air {
-                warmth: air.warmth,
-                smoke: air.smoke,
-                fresh: ((CHOKES[1] - spent) / (CHOKES[1] - CHOKES[0])).clamp(0.0, 1.0),
-                wind: air.flow,
+        let (skies, wind) = (&self.skies, self.weather.wind);
+        let steps = (self.fire).run(seconds, &mut |chunk| skies.airs(chunk, wind));
+        if steps > 0 {
+            self.picture = None;
+            let given = self.fire.take_given();
+            for (place, gifts) in self.skies.gifts(&given) {
+                self.done.gifts.entry(place).or_default().extend(gifts);
             }
-        };
-        let steps = self.fire.run(seconds, &air);
-        self.give();
+        }
         let [caught, burnt] = self.tell();
         self.caught += caught;
         self.burnt += burnt;
@@ -568,46 +621,15 @@ impl Held {
         steps
     }
 
-    /// Adds up what the fire gave the air and the solids of places, for each
-    /// body of air and part of a wall.
-    fn give(&mut self) {
-        let given = self.fire.take_given();
-        let airs = given.airs.into_iter();
-        let solids =
-            (given.solids.into_iter()).map(|(cell, joules)| (cell, [joules, 0.0, 0.0, 0.0]));
-        let mut sums = BTreeMap::new();
-        for (cell, [joules, grams, burnt, steam]) in airs.chain(solids) {
-            let at = cell.map(i64::from);
-            let Some((place, part)) =
-                (self.airs.iter()).find_map(|(place, air)| Some((*place, air.part(at)?)))
-            else {
-                continue;
-            };
-            let sum = sums.entry((place, part)).or_insert(Gift {
-                at,
-                joules: 0.0,
-                smoke: 0.0,
-                burnt: 0.0,
-                steam: 0.0,
-            });
-            sum.joules += f64::from(joules);
-            sum.smoke += f64::from(grams);
-            sum.burnt += f64::from(burnt);
-            sum.steam += f64::from(steam);
-        }
-        for ((place, _), gift) in sums {
-            self.done.gifts.entry(place).or_default().push(gift);
-        }
-    }
-
-    fn snapshot(&self) -> Snapshot {
+    fn look(&self) -> Picture {
         let mut spots: Vec<Spot> = Vec::new();
         let mut clusters: Vec<Cluster> = Vec::new();
         let mut last = None;
+        let mut voxels = self.land.voxels();
         for burning in self.fire.all_burning() {
             let [x, y, z] = burning.cell;
             let height = || self.land.height(x, z);
-            let is_voxel = || self.land.voxel(burning.cell).is_some();
+            let mut is_voxel = || voxels(burning.cell).is_some();
             let top = if burning.body.is_some() || is_voxel() {
                 y as f32 + 0.5
             } else {
@@ -640,23 +662,22 @@ impl Held {
             let watts = cluster.watts.max(f32::MIN_POSITIVE);
             cluster.at = cluster.at.map(|along| along / watts);
         }
-        let seen = self.fire.looks().map(|look| {
-            let seen = Seen {
-                warm: *look.warm,
-                fire: *look.fire,
-                flame: look.flame.map(|joules| joules / STEP as f32),
-            };
-            (look.chunk, Box::new(seen))
-        });
+        let seen = (self.fire.looks()).map(|look| (look.chunk, Seen::new(&look)));
+        Picture {
+            spots,
+            clusters,
+            seen: seen.collect(),
+            steams: self.fire.steaming().collect(),
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
         Snapshot {
             revision: self.revision,
             ran: self.ran,
             rests: self.fire.rests(),
             weathers: self.fire.weathers(),
-            spots,
-            clusters,
-            seen: seen.collect(),
-            steams: self.fire.steaming().collect(),
+            picture: self.picture.clone().unwrap_or_default(),
             wants: self.fire.wants().collect(),
             account: self.fire.account(),
             caught: self.caught,
@@ -670,3 +691,58 @@ impl Held {
 
 /// The cells of a tile's columns.
 pub(super) const COLUMNS: usize = SIDE * SIDE;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flow_fire::{Air, Airs, Ground, Matter, Remains, CELLS};
+
+    #[test]
+    fn a_picture_has_what_every_cell_of_the_fire_has() {
+        let mut fire = Fire::new(0.25, 7);
+        let timber = Matter {
+            ignites: 330.0,
+            skin: 2_500.0,
+            sheds: 10.0,
+            power: 200_000.0,
+            seconds: 240.0,
+            grows: 8.0,
+            sustains: 0.6,
+            creeps: 0.004,
+            smoke: 1.5e-6,
+            holds: 1.0,
+            chars: None,
+            remains: Remains::Air,
+            breaks: false,
+        };
+        fire.set_matter(1, Some(timber));
+        let torch = Torch {
+            at: [7.5, 2.5, 7.5],
+            watts: 90_000.0,
+        };
+        fire.set_torch(1, Some(torch));
+        let mut shown = 0;
+        for _ in 0..200 {
+            for chunk in fire.wants().collect::<Vec<_>>() {
+                let mut ground = Ground::air();
+                for index in 0..CELLS {
+                    let [x, y, _] = cell_of(chunk, index);
+                    ground.kinds[index] = u8::from(y < 1 || (8..10).contains(&x) && y < 9);
+                }
+                fire.ground(chunk, ground);
+            }
+            fire.run(STEP, &mut |_| Airs::same(Air::OUTSIDE));
+            for look in fire.looks() {
+                let seen = Seen::new(&look);
+                for index in 0..CELLS {
+                    let [warm, fire, joules] = look.at(index);
+                    let is = [warm, fire, joules / STEP as f32];
+                    assert_eq!(seen.at(index), is, "{:?} {index}", look.chunk);
+                    shown += usize::from(warm != 0.0 || fire > 0.0 || joules > 0.0);
+                }
+                assert!(seen.cells.len() < CELLS);
+            }
+        }
+        assert!(shown > 10_000, "{shown}");
+    }
+}

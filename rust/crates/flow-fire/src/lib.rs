@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod airs;
 mod bodies;
 mod cells;
 mod matter;
@@ -21,8 +22,10 @@ mod step;
 #[cfg(test)]
 mod tests;
 
+use airs::Sky;
+pub use airs::{Airs, Gift, Given};
 pub use bodies::{Origin, Stance};
-use cells::{beside, Chunks, Spot, UP};
+use cells::{across, beside, numbers, rows, Chunks, Rows, Spot, FACES, UP};
 pub use cells::{cell_of, chunk_of, index_of, Cell, CELLS, SIDE};
 pub use matter::{Air, Matter, Remains, AMBIENT};
 
@@ -90,16 +93,6 @@ pub struct Change {
     pub kind: u8,
 }
 
-/// Heat and smoke for the air of cells, and heat for solid ones. A cell may be
-/// named more than once.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Given {
-    /// Joules, grams of smoke, joules burnt there, which use the air up, and
-    /// grams of steam.
-    pub airs: Vec<(Cell, [f32; 4])>,
-    pub solids: Vec<(Cell, f32)>,
-}
-
 /// Joules since the fire was made. What was released, lit torches included,
 /// is what went to the rest and what is still in flames.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -135,16 +128,38 @@ pub struct Burning {
 #[derive(Debug, Clone, Copy)]
 pub struct Look<'a> {
     pub chunk: Cell,
-    /// Kelvin over the outside of their skins, how far they are in fire, and
-    /// joules of flame that go through them in a step.
-    pub warm: &'a [f32; CELLS],
-    pub fire: &'a [f32; CELLS],
-    pub flame: &'a [f32; CELLS],
+    hot: &'a Hot,
 }
 
-/// What moves or cools, there only near a fire.
+impl Look<'_> {
+    /// The cells that may be warm, on fire or have flame in them, by index from
+    /// the lowest up.
+    pub fn cells(&self) -> impl Iterator<Item = usize> {
+        let [stirred, flaming] = [&self.hot.stirred, &self.hot.flaming];
+        let some: Rows = std::array::from_fn(|row| stirred[row] | flaming[row]);
+        numbers(&some).collect::<Vec<_>>().into_iter()
+    }
+
+    pub fn on_fire(&self) -> impl Iterator<Item = usize> + '_ {
+        self.hot.on_fire()
+    }
+
+    /// Kelvin over the outside of a cell's skin, how far it is in fire, and
+    /// joules of flame that go through it in a step.
+    pub fn at(&self, index: usize) -> [f32; 3] {
+        [&self.hot.warm, &self.hot.fire, &self.hot.flame].map(|all| all[index])
+    }
+}
+
+/// What moves or cools, there only near a fire. Few cells of a chunk have any
+/// of it: the rows say where some may be, and nothing is anywhere else.
 #[derive(Debug, Clone)]
 struct Hot {
+    /// Cells that have warmth, fire, a gain or a creep; those on fire; and
+    /// those with flame in them.
+    stirred: Rows,
+    burning: Rows,
+    flaming: Rows,
     /// Of the skin.
     warm: [f32; CELLS],
     /// How far a cell is in fire, up to 1.
@@ -160,6 +175,11 @@ struct Hot {
     reach: [f32; CELLS],
     /// Joules of it that came in this step.
     came: [f32; CELLS],
+    /// What of the flames of the step before stays where it is, how far that
+    /// reaches, and in which cells.
+    stays: [f32; CELLS],
+    holds: [f32; CELLS],
+    held: Rows,
 }
 
 /// A chunk's cells.
@@ -168,6 +188,8 @@ struct Plot {
     /// As last given, and as the fire has them.
     given: Ground,
     kinds: Kinds,
+    /// Those that are something.
+    solid: Rows,
     covers: Kinds,
     /// Shares of the cell and of what covers it that are left.
     left: Box<[f32; CELLS]>,
@@ -191,6 +213,7 @@ impl Plot {
     fn new(given: Ground) -> Self {
         let covers = given.covers.clone().unwrap_or_else(|| Box::new([0; CELLS]));
         Self {
+            solid: rows(&given.kinds, |kind| kind != 0),
             kinds: given.kinds.clone(),
             covers,
             given,
@@ -209,6 +232,9 @@ impl Plot {
     fn hot(&mut self) -> &mut Hot {
         self.hot.get_or_insert_with(|| {
             Box::new(Hot {
+                stirred: [0; SIDE * SIDE],
+                burning: [0; SIDE * SIDE],
+                flaming: [0; SIDE * SIDE],
                 warm: [0.0; CELLS],
                 fire: [0.0; CELLS],
                 gain: [0.0; CELLS],
@@ -216,6 +242,9 @@ impl Plot {
                 flame: [0.0; CELLS],
                 reach: [0.0; CELLS],
                 came: [0.0; CELLS],
+                stays: [0.0; CELLS],
+                holds: [0.0; CELLS],
+                held: [0; SIDE * SIDE],
             })
         })
     }
@@ -228,9 +257,19 @@ impl Plot {
         }
     }
 
+    fn becomes(&mut self, index: usize, kind: u8) {
+        self.kinds[index] = kind;
+        let (row, bit) = (&mut self.solid[index / SIDE], 1 << (index % SIDE));
+        *row = if kind == 0 { *row & !bit } else { *row | bit };
+    }
+
+    fn is_solid(&self, index: usize) -> bool {
+        self.solid[index / SIDE] >> (index % SIDE) & 1 != 0
+    }
+
     /// Puts another kind in a cell, new and dry.
     fn renew(&mut self, index: usize, kind: u8, cover: u8) {
-        self.kinds[index] = kind;
+        self.becomes(index, kind);
         self.covers[index] = cover;
         self.left[index] = 1.0;
         self.coat[index] = 1.0;
@@ -441,8 +480,10 @@ impl Fire {
     }
 
     /// Runs time, in whole steps, and says how many; what is less than one
-    /// waits for the next. `air` gives the air of a cell.
-    pub fn run(&mut self, seconds: f64, air: &impl Fn(Cell) -> Air) -> u32 {
+    /// waits for the next. `airs` gives the airs of a chunk, that it knows or
+    /// not, and is asked for each at most once.
+    pub fn run(&mut self, seconds: f64, airs: &mut dyn FnMut(Cell) -> Airs) -> u32 {
+        let mut sky = Sky::new(airs);
         self.owed += seconds;
         let mut steps = 0;
         while self.owed >= STEP - 1e-9 {
@@ -452,8 +493,15 @@ impl Fire {
                 self.steams.clear();
                 continue;
             }
-            self.step(air);
+            self.step(&mut sky);
             steps += 1;
+        }
+        for (chunk, gifts) in sky.into_given().0 {
+            let given = self.given.0.entry(chunk).or_default();
+            given.resize(given.len().max(gifts.len()), [0.0; 4]);
+            for (all, more) in given.iter_mut().flatten().zip(gifts.iter().flatten()) {
+                *all += more;
+            }
         }
         steps
     }
@@ -471,7 +519,8 @@ impl Fire {
         self.rain > 0.0 || self.damp > 0.0
     }
 
-    /// What the air and the solids got since this was last asked.
+    /// What the air and the solids got since this was last asked: to be asked
+    /// before their numbers are others.
     pub fn take_given(&mut self) -> Given {
         std::mem::take(&mut self.given)
     }
@@ -494,8 +543,7 @@ impl Fire {
     pub fn in_flames(&self) -> f64 {
         let hot = self.chunks.slots().into_iter();
         hot.filter_map(|slot| self.chunks.get(slot).hot.as_ref())
-            .flat_map(|hot| hot.flame.iter())
-            .map(|joules| f64::from(*joules))
+            .flat_map(|hot| numbers(&hot.flaming).map(|index| f64::from(hot.flame[index])))
             .sum()
     }
 
@@ -542,30 +590,29 @@ impl Fire {
     }
 
     /// Every cell on fire, by chunk.
-    pub fn all_burning(&self) -> Vec<Burning> {
-        let mut burning = Vec::new();
-        for slot in self.chunks.slots() {
+    pub fn all_burning(&self) -> impl Iterator<Item = Burning> + '_ {
+        let slots = self.chunks.slots().into_iter();
+        let hot = slots.filter_map(|slot| {
             let plot = self.chunks.get(slot);
-            let Some(hot) = &plot.hot else { continue };
-            for index in (0..CELLS).filter(|index| hot.fire[*index] > 0.0) {
+            Some((slot, plot, plot.hot.as_deref()?))
+        });
+        hot.flat_map(move |(slot, plot, hot)| {
+            hot.on_fire().filter_map(move |index| {
                 let kind = plot.burns(index);
-                let Some(matter) = self.matter[usize::from(kind)] else {
-                    continue;
-                };
+                let matter = self.matter[usize::from(kind)]?;
                 let spot = Spot {
                     slot,
                     index: index as u16,
                 };
-                burning.push(Burning {
+                Some(Burning {
                     cell: self.chunks.cell(spot),
                     body: self.body_at(spot),
                     watts: matter.power * hot.fire[index] * self.edge * self.edge,
                     warmth: hot.warm[index],
                     kind,
-                });
-            }
-        }
-        burning
+                })
+            })
+        })
     }
 
     /// The chunks something happens in, with what their cells look like.
@@ -574,9 +621,7 @@ impl Fire {
             let hot = self.chunks.get(slot).hot.as_deref()?;
             Some(Look {
                 chunk: self.chunks.at(slot),
-                warm: &hot.warm,
-                fire: &hot.fire,
-                flame: &hot.flame,
+                hot,
             })
         })
     }
@@ -590,7 +635,17 @@ impl Fire {
     }
 
     fn solid(&self, spot: Spot) -> bool {
-        self.chunks.get(spot.slot).kinds[usize::from(spot.index)] != 0
+        self.chunks.get(spot.slot).is_solid(usize::from(spot.index))
+    }
+
+    /// For each face, the cells of a chunk that are open there.
+    fn open(&self, slot: u32) -> [Rows; FACES] {
+        let own = &self.chunks.get(slot).solid;
+        let around = self.chunks.around(slot);
+        [0, 1, 2, 3, 4, 5].map(|face| {
+            let next = around[face].map_or(&[0; SIDE * SIDE], |next| &self.chunks.get(next).solid);
+            across(own, next, face).map(|row| !row)
+        })
     }
 }
 

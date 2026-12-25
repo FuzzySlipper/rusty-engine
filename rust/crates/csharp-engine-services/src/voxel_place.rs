@@ -45,7 +45,7 @@ mod stands;
 mod water;
 mod water_calls;
 mod worker;
-pub(crate) use air::{Gift, PlaceAir, Standing};
+pub(crate) use air::{Gift, Part, PlaceAir, Standing, Wet};
 use ground::Surfaces;
 use line::Line;
 pub(crate) use smoke::smoke_api;

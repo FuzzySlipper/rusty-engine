@@ -28,9 +28,12 @@ use crate::{
 };
 
 mod ground;
+mod skies;
 mod worker;
 use ground::{Tile, Under};
-use worker::{Cells, Changes, Event, Put, Snapshot, Spot, Weather, Worker, COLUMNS, SOLID};
+use worker::{
+    Cells, Changes, Event, Picture, Put, Snapshot, Spot, Weather, Worker, COLUMNS, SOLID,
+};
 
 /// Worker seconds a fire may owe before admitted time is dropped.
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
@@ -146,7 +149,7 @@ fn on_body(body: &VoxelBody, own: [u32; 3]) -> NativeVec3 {
     }
 }
 
-impl Snapshot {
+impl Picture {
     /// Watts of light on a square metre at a point, in cells: a cluster far off
     /// is one light.
     fn glare(&self, at: [f64; 3], edge: f64) -> f32 {
@@ -187,11 +190,11 @@ impl Blaze {
 
     /// Watts of light and heat on a square metre at a point of the session's.
     pub(crate) fn glare(&self, at: [f64; 3]) -> f32 {
-        if self.latest.clusters.is_empty() {
+        if self.latest.picture.clusters.is_empty() {
             return 0.0;
         }
         let at = [0, 1, 2].map(|axis| (at[axis] - self.frame.corner[axis]) / self.frame.edge);
-        self.latest.glare(at, self.frame.edge)
+        self.latest.picture.glare(at, self.frame.edge)
     }
 }
 
@@ -536,8 +539,8 @@ impl Burns {
         let account = &latest.account;
         NativeFireReadout {
             at_rest: self.rests(),
-            burning: latest.spots.len() as u32,
-            watts: (latest.clusters.iter()).fold(0.0, |all, of| all + f64::from(of.watts)),
+            burning: latest.picture.spots.len() as u32,
+            watts: (latest.picture.clusters.iter()).fold(0.0, |all, of| all + f64::from(of.watts)),
             caught: latest.caught,
             burnt: latest.burnt,
             released: account.released,
@@ -659,7 +662,7 @@ impl RuntimeFireBridge {
                 [0, -1, 0],
                 [0, 0, 0],
             ];
-            let gusts: Vec<(Cell, f32)> = (fire.latest.spots.iter())
+            let gusts: Vec<(Cell, f32)> = (fire.latest.picture.spots.iter())
                 .filter_map(|spot| {
                     let cell = [spot.at[0], spot.at[1] - 1.0e-3, spot.at[2]];
                     let cell = cell.map(|along| along.floor() as i32);
@@ -1048,8 +1051,8 @@ impl RuntimeFireBridge {
                 material_slot: spot.slot.into(),
             })
         };
-        let mut spots = Vec::with_capacity(fire.latest.spots.len());
-        spots.extend(fire.latest.spots.iter().filter_map(&mut read));
+        let mut spots = Vec::with_capacity(fire.latest.picture.spots.len());
+        spots.extend(fire.latest.picture.spots.iter().filter_map(&mut read));
         let result = NativeFireSpotsResult {
             spots: spots.as_ptr(),
             spots_len: spots.len(),
@@ -1064,7 +1067,7 @@ impl RuntimeFireBridge {
     ) -> Result<NativeFireSteamsResult, CsharpEngineServicesError> {
         let fire = self.fire(fire)?;
         let frame = self.frame(fire)?;
-        let steams: Vec<_> = (fire.latest.steams.iter())
+        let steams: Vec<_> = (fire.latest.picture.steams.iter())
             .map(|(cell, steam)| NativeFireSteam {
                 position: frame.point(cell.map(|along| along as f32 + 0.5)),
                 steam: *steam,
@@ -1093,7 +1096,7 @@ impl RuntimeFireBridge {
                     burning,
                     warmth,
                     flames: flame / (frame.edge * frame.edge) as f32,
-                    glare: fire.latest.glare(frame.cells(*point), frame.edge),
+                    glare: fire.latest.picture.glare(frame.cells(*point), frame.edge),
                 }
             })
             .collect();

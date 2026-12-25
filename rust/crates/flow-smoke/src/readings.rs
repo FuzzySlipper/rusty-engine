@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use voxel_pockets::{Pocket, Pockets};
+use voxel_pockets::{Node, Pocket, Pockets};
 
 use crate::{network::Index, transport::Accounts, Thermal};
 
@@ -95,12 +95,16 @@ impl Readings {
     /// The air a voxel is part of, be the voxel itself over the water in it or
     /// under; still and clean where it is solid.
     pub fn air(&self, pockets: &Pockets, voxel: [usize; 3]) -> Reading {
+        (pockets.pocket_at(voxel)).map_or(Reading::default(), |pocket| self.air_in(pocket))
+    }
+
+    /// The air of a pocket of the space that this is a reading of.
+    pub fn air_in(&self, pocket: Node) -> Reading {
         if self.air_of.is_empty() {
             return Reading::default();
         }
-        (pockets.pocket_at(voxel))
-            .and_then(|pocket| self.air_of.slot(pocket))
-            .map_or(Reading::default(), |slot| self.airs[slot])
+        let slot = self.air_of.slot(pocket);
+        slot.map_or(Reading::default(), |slot| self.airs[slot])
     }
 
     /// The air a voxel is part of and how much of the voxel is over the water

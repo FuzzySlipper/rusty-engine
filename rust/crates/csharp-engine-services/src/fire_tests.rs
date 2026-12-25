@@ -1,5 +1,7 @@
-use super::*;
+use super::{skies::Skies, *};
 use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet, ABI_OK};
+use crate::voxel_place::RuntimeVoxelPlaceBridge;
+use flow_fire::CELLS;
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -394,6 +396,14 @@ impl World {
         });
     }
 
+    fn air(&mut self, place: NativeVoxelPlaceHandle) -> PlaceAir {
+        self.call(|_, api| {
+            // SAFETY: the bridge outlives the call.
+            let places = unsafe { &*api.voxel_place.context.cast::<RuntimeVoxelPlaceBridge>() };
+            places.air(place.value).expect("the place")
+        })
+    }
+
     fn torch(&mut self, position: NativeVec3, watts: Option<f32>) {
         self.call(|world, api| {
             let torch = NativeFireTorch {
@@ -566,6 +576,8 @@ fn a_wall_burns_through_and_its_smoke_fills_the_place() {
     let lit = world.run(60.0);
     world.torch(at(0.0, 0.0, 0.0), None);
     let after = world.run(130.0);
+    // What the last step did is told in the next call.
+    world.call(|world, api| world.follow(api));
     let smoke = smoke(&mut world, place);
     println!("{lit:?}\n{after:?}\n{smoke:?}");
     assert!(lit.burning > 4, "{lit:?}");
@@ -1240,6 +1252,128 @@ fn water_puts_out_what_it_reaches() {
     // The torch is still held where it was, and has nothing to light.
     world.run(5.0);
     assert!(!world.burning().iter().any(low));
+}
+
+/// Only cells by the water are asked whether it stands on them.
+#[test]
+fn a_cell_soaks_where_water_stands_against_it() {
+    // Voxels from its middle to where water that wets it would be.
+    const AGAINST: f32 = 0.58;
+    let (mut world, place) = house(true);
+    world.set_solid(place, door(STONE, 0.0), true);
+    world.call(|_, api| {
+        let tank = NativePlaceWaterBox {
+            center: at(2.0, 0.7, 2.25),
+            half_extents: at(1.0, 0.5, 2.0),
+        };
+        let request = NativePlaceWaterFillRequest {
+            place,
+            boxes: &tank,
+            boxes_len: 1,
+        };
+        ask!(api.place_water, fill, &request);
+    });
+    let mut soaked = 0;
+    for _ in 0..40 {
+        world.run(0.1);
+        std::thread::sleep(Duration::from_millis(5));
+        let air = world.air(place);
+        let wet = air.wet_cells();
+        soaked = 0;
+        for (x, y, z) in
+            (-3..27).flat_map(|x| (-1..17).flat_map(move |y| (-3..23).map(move |z| (x, y, z))))
+        {
+            let by_water = (0..6).any(|face| {
+                let mut point = [x, y, z].map(|along| along as f32 + 0.5);
+                point[face / 2] += if face % 2 == 0 { AGAINST } else { -AGAINST };
+                air.drowns(point)
+            });
+            assert_eq!(air.soaks(&wet, [x, y, z]), by_water, "{x} {y} {z}");
+            soaked += usize::from(by_water);
+        }
+    }
+    println!("{soaked} soak");
+    assert!(soaked > 100, "{soaked}");
+}
+
+/// What a fire keeps of which air its cells are of is what it would find if it
+/// looked again, whatever changed in the place.
+#[test]
+fn a_fire_knows_the_air_of_its_cells_as_the_place_changes() {
+    const WIND: [f32; 3] = [3.0, 0.0, 1.0];
+    let (mut world, place) = house(true);
+    let mut kept = Skies::default();
+    let (mut held, mut warm) = (0, 0);
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    for turn in 0..24 {
+        match turn {
+            3 => world.set_solid(place, door(STONE, 0.0), true),
+            6 => world.set_solid(place, door(STONE, 35.0), true),
+            9 => world.set_solid(place, door(STONE, 0.0), false),
+            // A wall across the room, and out again.
+            12 | 15 => world.call(|world, api| {
+                let wall = (1..13).flat_map(|y| (1..17).map(move |z| (y, z)));
+                let slot = (turn == 12).then_some(STONE);
+                let wall = wall.map(|(y, z)| (NativeVoxelAddress { x: 11, y, z }, slot));
+                world.edit(api, &wall.collect::<Vec<_>>());
+            }),
+            _ => {}
+        }
+        world.run(6.0);
+        std::thread::sleep(Duration::from_millis(20));
+        let air = world.air(place);
+        let mut found = Skies::default();
+        found.change(vec![(place.value, air.clone())]);
+        kept.change(vec![(place.value, air)]);
+        held += kept.known_chunks();
+        for chunk in
+            (-1..2).flat_map(|x| (-1..2).flat_map(move |y| (-1..3).map(move |z| [x, y, z])))
+        {
+            let [kept, found] = [&kept, &found].map(|skies| skies.airs(chunk, WIND));
+            for index in 0..CELLS {
+                let [is, looked] =
+                    [&kept, &found].map(|airs| &airs.airs[usize::from(airs.of[index])]);
+                assert_eq!(is, looked, "turn {turn}, {chunk:?} {index}");
+                warm += usize::from(is.warmth > 1.0);
+            }
+        }
+    }
+    println!("{held} chunks held, {warm} warm");
+    assert!(held > 0 && warm > 1000);
+}
+
+/// What a fire looks like is not copied again until it burnt on.
+#[test]
+fn a_fire_looks_the_same_between_its_steps() {
+    let (mut world, _) = house(true);
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    world.run(5.0);
+    let picture = |world: &mut World| {
+        world.call(|world, api| {
+            // SAFETY: the bridge outlives the call.
+            let fires = unsafe { &*api.fire.context.cast::<RuntimeFireBridge>() };
+            let latest = &fires.fires[&world.fire.value].latest;
+            (latest.ran, latest.picture.clone())
+        })
+    };
+    let (mut kept, mut copied) = (0, 0);
+    let mut was = picture(&mut world);
+    for _ in 0..60 {
+        world.step += 1;
+        let facts = crate::ocean::tests::update(world.step, 1);
+        world.services.begin_update_call(binding(), facts);
+        world.services.finish_call().expect("a call");
+        while world.read().pending_seconds > 1e-6 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let is = picture(&mut world);
+        assert!(is.0 > was.0);
+        let same = Arc::ptr_eq(&is.1, &was.1);
+        *(if same { &mut kept } else { &mut copied }) += 1;
+        was = is;
+    }
+    println!("{kept} kept, {copied} copied");
+    assert!(kept > 45 && copied >= 9, "{kept} {copied}");
 }
 
 /// The leaf of the house's doorway, shut, or turned out of it by some degrees.

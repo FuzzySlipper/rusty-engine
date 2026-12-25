@@ -231,6 +231,14 @@ impl Pockets {
         (0..self.side.pow(3)).map(|voxel| cell.label(voxel))
     }
 
+    /// The cell a fine voxel is in, and what of the cell.
+    pub fn label_at(&self, voxel: [usize; 3]) -> (u32, Label) {
+        let cell = self.cell_at(voxel.map(|along| along / self.side));
+        let [x, y, z] = voxel.map(|along| along % self.side);
+        let label = self.cells[cell as usize].label(x + self.side * (y + self.side * z));
+        (cell, label)
+    }
+
     /// The material of each of a cell's fine voxels, in the same order.
     pub fn materials_in(&self, cell: u32) -> impl Iterator<Item = u8> + '_ {
         self.labels(cell).map(move |label| match label {
@@ -245,9 +253,7 @@ impl Pockets {
     }
 
     fn node_at(&self, voxel: [usize; 3], pocket: bool) -> Option<Node> {
-        let cell = self.cell_at(voxel.map(|along| along / self.side));
-        let [x, y, z] = voxel.map(|along| along % self.side);
-        let label = self.cells[cell as usize].label(x + self.side * (y + self.side * z));
+        let (cell, label) = self.label_at(voxel);
         match (label, pocket) {
             (Label::Pocket(index), true) | (Label::Part(index), false) => {
                 Some(Node { cell, index })

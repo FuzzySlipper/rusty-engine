@@ -49,6 +49,84 @@ pub(crate) fn beside(cell: Cell, face: usize) -> Cell {
     beside
 }
 
+/// The number of the cell across a face, and whether it is one of the next
+/// chunk.
+pub(crate) fn beyond(index: usize, face: usize) -> (usize, bool) {
+    let step = [1, SIDE, SIDE * SIDE][face / 2];
+    let along = index / step % SIDE;
+    match (face % 2 == 1, along) {
+        (true, LAST) => (index - step * LAST, true),
+        (true, _) => (index + step, false),
+        (false, 0) => (index + step * LAST, true),
+        (false, _) => (index - step, false),
+    }
+}
+
+pub(crate) const LAST: usize = SIDE - 1;
+
+/// A bit for each cell of a chunk: a row for each y and z, with x from the
+/// lowest bit up.
+pub(crate) type Rows = [u16; SIDE * SIDE];
+
+/// The cells of a chunk that something is so of.
+pub(crate) fn rows<T: Copy>(all: &[T; CELLS], is: impl Fn(T) -> bool) -> Rows {
+    std::array::from_fn(|row| which(row_of(all, row), &is))
+}
+
+pub(crate) fn row_of<T>(all: &[T; CELLS], row: usize) -> &[T; SIDE] {
+    all[row * SIDE..][..SIDE].try_into().expect("a row")
+}
+
+/// The cells of a row that something is so of.
+pub(crate) fn which<T: Copy>(row: &[T; SIDE], is: impl Fn(T) -> bool) -> u16 {
+    (0..SIDE).fold(0, |bits, x| bits | u16::from(is(row[x])) << x)
+}
+
+/// What a row has in some of its cells, and nothing in the others.
+pub(crate) fn only(row: &[f32; SIDE], cells: u16) -> [f32; SIDE] {
+    std::array::from_fn(|x| if cells & 1 << x != 0 { row[x] } else { 0.0 })
+}
+
+/// The numbers of the cells that rows have, from the lowest up.
+pub(crate) fn numbers(rows: &Rows) -> impl Iterator<Item = usize> + '_ {
+    rows.iter().enumerate().flat_map(|(row, bits)| {
+        let mut bits = *bits;
+        std::iter::from_fn(move || {
+            (bits != 0).then(|| {
+                let x = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                row * SIDE + x
+            })
+        })
+    })
+}
+
+/// For each cell of a chunk whether the one across a face is among these: of
+/// its own rows, and those of the chunk across it.
+pub(crate) fn across(own: &Rows, next: &Rows, face: usize) -> Rows {
+    // Rows that lie one after another, and how many of them are a step on.
+    let shift = |all: usize, step: usize| {
+        let mut across = [0; SIDE * SIDE];
+        let of = own.chunks_exact(all).zip(next.chunks_exact(all));
+        for ((own, next), to) in of.zip(across.chunks_exact_mut(all)) {
+            if face % 2 == 1 {
+                to[..all - step].copy_from_slice(&own[step..]);
+                to[all - step..].copy_from_slice(&next[..step]);
+            } else {
+                to[..step].copy_from_slice(&next[all - step..]);
+                to[step..].copy_from_slice(&own[..all - step]);
+            }
+        }
+        across
+    };
+    match face {
+        0 => std::array::from_fn(|row| own[row] << 1 | next[row] >> LAST),
+        1 => std::array::from_fn(|row| own[row] >> 1 | next[row] << LAST),
+        2 | 3 => shift(SIDE, 1),
+        _ => shift(SIDE * SIDE, SIDE),
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Chunk<T> {
     at: Cell,
@@ -181,33 +259,21 @@ impl<T> Chunks<T> {
 
     /// The cell across a face; none in a chunk that is not there.
     pub fn beside(&self, spot: Spot, face: usize) -> Option<Spot> {
-        let index = usize::from(spot.index);
-        let step = [1, SIDE, SIDE * SIDE][face / 2];
-        let along = index / step % SIDE;
-        let (edge, inner, beyond) = if face % 2 == 1 {
-            (
-                along == SIDE - 1,
-                index + step,
-                index.wrapping_sub(step * (SIDE - 1)),
-            )
+        let (index, leaves) = beyond(usize::from(spot.index), face);
+        let slot = if leaves {
+            self.chunk(spot.slot).around[face]
         } else {
-            (
-                along == 0,
-                index.wrapping_sub(step),
-                index + step * (SIDE - 1),
-            )
+            spot.slot
         };
-        if !edge {
-            return Some(Spot {
-                slot: spot.slot,
-                index: inner as u16,
-            });
-        }
-        let slot = self.chunk(spot.slot).around[face];
         (slot != NONE).then_some(Spot {
             slot,
-            index: beyond as u16,
+            index: index as u16,
         })
+    }
+
+    /// The chunks across a chunk's faces.
+    pub fn around(&self, slot: u32) -> [Option<u32>; FACES] {
+        (self.chunk(slot).around).map(|slot| (slot != NONE).then_some(slot))
     }
 }
 

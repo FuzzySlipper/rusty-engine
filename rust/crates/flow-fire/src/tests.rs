@@ -1,6 +1,8 @@
 //! What a fire does, on small ground. Each stands for a case of the chemistry
 //! kernel this was ported from, or for a number the books give.
 
+use std::sync::Arc;
+
 use super::*;
 
 const STONE: u8 = 1;
@@ -78,6 +80,46 @@ fn glass() -> Matter {
     }
 }
 
+/// The airs of a chunk by those of its cells.
+fn airs(air: &impl Fn(Cell) -> Air, chunk: Cell) -> Airs {
+    let mut airs: Vec<Air> = Vec::new();
+    let of = std::array::from_fn(|index| {
+        let air = air(cell_of(chunk, index));
+        let known = airs.iter().position(|known| *known == air);
+        known.unwrap_or_else(|| {
+            airs.push(air);
+            airs.len() - 1
+        }) as u16
+    });
+    Airs {
+        of: Arc::new(of),
+        airs,
+    }
+}
+
+/// A step looks only where the rows of a chunk say something may be.
+fn nothing_is_where_no_row_says(fire: &Fire) {
+    for slot in fire.chunks.slots() {
+        let plot = fire.chunks.get(slot);
+        assert_eq!(plot.solid, rows(&plot.kinds, |kind| kind != 0));
+        let Some(hot) = &plot.hot else { continue };
+        let Hot {
+            warm, gain, creep, ..
+        } = &**hot;
+        let of = [
+            (&hot.stirred, vec![warm, gain, creep, &hot.fire]),
+            (&hot.burning, vec![&hot.fire]),
+            (&hot.flaming, vec![&hot.flame, &hot.came]),
+        ];
+        for (says, all) in of {
+            for some in all {
+                let some = rows(some, |some| some != 0.0);
+                assert!((0..some.len()).all(|row| some[row] & !says[row] == 0));
+            }
+        }
+    }
+}
+
 /// A fire with its ground: cells by a rule, handed over as it asks.
 struct World<G: Fn(Cell) -> u8> {
     fire: Fire,
@@ -126,7 +168,10 @@ impl<G: Fn(Cell) -> u8> World<G> {
                 }
                 self.fire.ground(chunk, ground);
             }
-            self.fire.run(STEP, air);
+            self.fire.run(STEP, &mut |chunk| airs(air, chunk));
+            if self.fire.steps.is_multiple_of(16) {
+                nothing_is_where_no_row_says(&self.fire);
+            }
             if self.fire.rests() {
                 break;
             }
@@ -213,7 +258,7 @@ fn front(wind: f32, wet: f32, rows: [i32; 2]) -> f32 {
     world.wind = [wind, 0.0, 0.0];
     if wet > 0.0 {
         world.fire.set_rain(wet / STEP as f32);
-        world.fire.run(STEP, &|_| Air::OUTSIDE);
+        world.fire.run(STEP, &mut |_| Airs::same(Air::OUTSIDE));
         world.fire.set_rain(0.0);
     }
     let line: Vec<Cell> = (-6..=6).map(|z| [0, 1, z]).collect();
@@ -347,7 +392,7 @@ fn a_log_alone_goes_out_and_a_stack_burns_on() {
         }
         world.light(&[[5, 0, 2], [6, 0, 2], [7, 0, 2]], 12_000.0, 40.0);
         world.run(150.0);
-        let burning = world.fire.all_burning().len();
+        let burning = world.fire.all_burning().count();
         (burning, world.count(What::Burnt), world.count(What::Caught))
     };
     let (alone, stack) = std::thread::scope(|scope| {
@@ -367,10 +412,10 @@ fn a_splash_puts_a_fire_out_and_wet_ground_does_not_catch() {
         meadow(|x, z| (x.abs() > 6 || z.abs() > 6).then_some(STONE)),
     );
     world.light(&[[0, 1, 0]], 400_000.0, 8.0);
-    assert!(!world.fire.all_burning().is_empty());
+    assert!(!world.fire.all_burning().next().is_none());
     world.fire.wet([-7, 0, -7], [8, 3, 8], 0.5);
     world.run(5.0);
-    assert_eq!(world.fire.all_burning(), []);
+    assert_eq!(world.fire.all_burning().count(), 0);
     let green = |world: &World<_>| {
         (-6..=6)
             .filter(|x| world.fire.kind([*x, 0, 6]) == Some([GRASS, 0]))
@@ -379,7 +424,7 @@ fn a_splash_puts_a_fire_out_and_wet_ground_does_not_catch() {
     assert_eq!(green(&world), 13);
     world.light(&[[5, 1, 5]], 400_000.0, 5.0);
     world.run(5.0);
-    assert_eq!(world.fire.all_burning(), []);
+    assert_eq!(world.fire.all_burning().count(), 0);
 }
 
 #[test]
@@ -417,7 +462,7 @@ fn hot_smoke_sets_a_whole_ceiling_alight() {
         }),
     );
     world.run_in(30.0, &layer);
-    let burning = world.fire.all_burning();
+    let burning: Vec<Burning> = world.fire.all_burning().collect();
     let roof = burning.iter().filter(|fire| fire.cell[1] == 18).count();
     let low = burning.iter().filter(|fire| fire.cell[1] < 8).count();
     println!("{roof} of 576 of the roof, {low} low");
@@ -486,13 +531,13 @@ fn a_torch_lights_dry_grass_and_not_wet() {
 fn a_fire_with_no_air_goes_out() {
     let mut world = World::new(0.125, 2, shed);
     world.light(&[[1, 0, 1]], 20_000.0, 30.0);
-    assert!(world.fire.all_burning().len() > 5);
+    assert!(world.fire.all_burning().count() > 5);
     let used = Air {
         fresh: 0.0,
         ..Air::OUTSIDE
     };
     world.run_in(25.0, &|_| used);
-    assert_eq!(world.fire.all_burning(), []);
+    assert_eq!(world.fire.all_burning().count(), 0);
 }
 
 /// What burning released is in what it went to, water that was thrown on it
@@ -556,7 +601,7 @@ fn a_corner_burns_to_the_top_in_coarse_cells_and_fine() {
         });
         let watts = 90_000.0 * (edge / 0.25).powi(2) as f32;
         world.light(&[[0, 0, 0]], watts, 60.0);
-        let burning = world.fire.all_burning();
+        let burning: Vec<Burning> = world.fire.all_burning().collect();
         let highest = burning.iter().map(|fire| fire.cell[1]).max();
         highest.map_or(0.0, |cell| (cell + 1) as f64 * edge)
     };
@@ -621,7 +666,7 @@ fn rain_falls_past_a_roof_only_while_it_is_not_there() {
                 if awake {
                     world.fire.set_torch(1, Some(torch));
                 }
-                world.fire.run(STEP, &|_| Air::OUTSIDE);
+                world.fire.run(STEP, &mut |_| Airs::same(Air::OUTSIDE));
             }
         }
         let slot = world.fire.chunks.slot([0, 0, 0]).expect("known");
@@ -751,7 +796,7 @@ fn a_burning_body_takes_its_fire_with_it() {
     world.fire.stand(1, upright([0.0, 0.0, 0.0]));
     world.light(&[[2, 0, 1], [2, 0, 3], [2, 0, 5]], 60_000.0, 25.0);
     let burns = |fire: &Fire| {
-        let burning = fire.all_burning();
+        let burning: Vec<Burning> = fire.all_burning().collect();
         burning.iter().filter(|cell| cell.body.is_some()).count()
     };
     let lit = burns(&world.fire);
@@ -864,7 +909,7 @@ fn what_breaks_off_goes_on_burning_as_it_was() {
         [charred, burnt]
     );
     assert!(told(2, What::Charred) <= charred);
-    let burning = world.fire.all_burning();
+    let burning: Vec<Burning> = world.fire.all_burning().collect();
     assert!(burning
         .iter()
         .any(|cell| cell.body.is_some_and(|(id, _)| id == 1)));
@@ -895,7 +940,7 @@ fn a_body_put_back_into_the_ground_stays_as_burnt_as_it_was() {
     world.fire.ground([0, 0, 0], ground);
     world.fire.remove_body(1);
     assert_eq!(state(&world.fire), before);
-    let burning = world.fire.all_burning();
+    let burning: Vec<Burning> = world.fire.all_burning().collect();
     assert!(!burning.is_empty() && burning.iter().all(|cell| cell.body.is_none()));
 }
 
@@ -907,7 +952,7 @@ fn a_body_that_nothing_happens_to_costs_nothing() {
         .set_body(1, [4, 4, 4], vec![TIMBER; 64], Origin::New);
     for far in 0..10 {
         world.fire.stand(1, upright([f64::from(far), 0.0, 4.0]));
-        assert_eq!(world.fire.run(STEP, &|_| Air::OUTSIDE), 0);
+        assert_eq!(world.fire.run(STEP, &mut |_| Airs::same(Air::OUTSIDE)), 0);
     }
     assert!(world.fire.rests() && world.fire.known() == 0);
 }
@@ -933,4 +978,25 @@ fn a_burning_cell_closed_in_on_every_side_goes_out() {
     assert!(!world.fire.burning([4, 4, 4]));
     assert_eq!(world.count(What::Out), 1);
     assert_eq!(world.fire.kind([4, 4, 4]), Some([GRASS, 0]));
+}
+
+#[test]
+fn rows_know_what_is_across_each_face() {
+    let some = |seed: usize| {
+        let mut row = seed;
+        std::array::from_fn::<u16, { SIDE * SIDE }, _>(|_| {
+            row = row.wrapping_mul(25_173).wrapping_add(13_849);
+            (row >> 5) as u16
+        })
+    };
+    let (own, next) = (some(3), some(8));
+    let has = |rows: &Rows, index: usize| rows[index / SIDE] >> (index % SIDE) & 1;
+    for face in 0..FACES {
+        let across = cells::across(&own, &next, face);
+        for index in 0..CELLS {
+            let (at, leaves) = cells::beyond(index, face);
+            let is = has(if leaves { &next } else { &own }, at);
+            assert_eq!(has(&across, index), is, "face {face}, cell {index}");
+        }
+    }
 }

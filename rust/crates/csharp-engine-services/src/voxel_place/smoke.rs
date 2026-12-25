@@ -11,7 +11,7 @@ use std::{
 
 use csharp_engine_abi::*;
 use flow_smoke::{Blow, Leaving, Puff, Reading, Readings, Shaft, Smoke, Source, Thermal};
-use voxel_pockets::{Change, Pockets};
+use voxel_pockets::{Change, Node, Pockets};
 
 use super::{
     metres, refused, smoke_show,
@@ -108,6 +108,10 @@ pub(super) struct SmokeSnapshot {
 impl SmokeSnapshot {
     pub(super) fn air(&self, pockets: &Pockets, voxel: [usize; 3]) -> Reading {
         self.readings.air(pockets, voxel)
+    }
+
+    pub(super) fn air_in(&self, pocket: Node) -> Reading {
+        self.readings.air_in(pocket)
     }
 }
 
