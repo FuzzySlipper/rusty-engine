@@ -282,14 +282,18 @@ impl Features {
     /// depth of the step it meets, losing the early depth test. Only with
     /// GROUND_PATCH.
     pub const GROUND_STEPS: Self = Self::bit(1 << 50);
+    /// What is lit is held: it draws in a viewmodel pass, and takes the
+    /// indirect light of the camera's place (`rusty::lighting`
+    /// `standard_radiance`). No other pass asks.
+    pub const HELD: Self = Self::bit(1 << 51);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
     /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS,
-    /// BLENDED_GROUND and FOG_APART.
+    /// BLENDED_GROUND, FOG_APART and HELD.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 51] = [
+    const DEFS: [(Self, &'static str); 52] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -341,6 +345,7 @@ impl Features {
         (Self::GROUND_STEPS, "GROUND_STEPS"),
         (Self::FOG_APART, "FOG_APART"),
         (Self::CUBE_FACES, "CUBE_FACES"),
+        (Self::HELD, "HELD"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -1924,6 +1929,13 @@ mod tests {
             compose_case(&mut shaders, Entry::World, features);
             compose_case(&mut shaders, Entry::World, features | Features::MOTION);
             compose_case(&mut shaders, Entry::World, features | Features::FOG_APART);
+            for held in [
+                Features::HELD,
+                Features::HELD | Features::MOTION,
+                Features::HELD | Features::MOTION | Features::GUIDES,
+            ] {
+                compose_case(&mut shaders, Entry::World, features | held);
+            }
             compose_case(
                 &mut shaders,
                 Entry::World,
@@ -2063,6 +2075,14 @@ mod tests {
             (Entry::SplatLight, Features::FOG_APART),
         ] {
             compose_case(&mut shaders, entry, features | Features::OWN_SUN);
+        }
+        // What is lit in a viewmodel.
+        for (entry, features) in [
+            (Entry::Effects, Features::default()),
+            (Entry::Effects, Features::MOTION),
+            (Entry::SplatLight, Features::default()),
+        ] {
+            compose_case(&mut shaders, entry, features | Features::HELD);
         }
         compose_case(&mut shaders, Entry::VolumeRays, Features::MASK);
         for seen_through in [false, true] {

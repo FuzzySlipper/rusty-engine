@@ -277,7 +277,10 @@ fn shade(surface: Surface) -> vec4<f32> {
   sets `MaterialShader.Skinned`, and its call makes those (with and without
   vertex tangents) in the same batch, so once the batch is done a character
   shown with it draws in its first frame. Without it, a skinned part waits
-  for them at its first draw. A shader that does not
+  for them at its first draw. What is held (`RenderLayer.Viewmodel`) draws
+  with variants of its own as well: a `Skinned` material's call makes those
+  too, and anything else waits for them when it is first held. A shader that
+  does not
   compose counts as failed there, its materials draw with the standard shade
   stage, and the renderer's skipped ops name its file, line and column. A
   product shader draws in blended passes too, and on

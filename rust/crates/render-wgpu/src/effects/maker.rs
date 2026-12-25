@@ -131,6 +131,20 @@ impl Maker {
         }
     }
 
+    /// The one that makes the lit sprites and rigs of a viewmodel.
+    pub fn held(&self, device: &wgpu::Device, shaders: &mut crate::shaders::Shaders) -> Self {
+        use crate::shaders::{Entry, Features};
+        let features = Features::HELD;
+        Self {
+            features,
+            shader: crate::pipelines::standard(shaders.module(device, Entry::Effects, features)),
+            motion_shader: None,
+            submerged_shader: None,
+            fog_shaders: [None, None],
+            ..self.clone()
+        }
+    }
+
     /// Makes the shaders of its own that `format` takes.
     pub fn ready_shaders(
         &mut self,

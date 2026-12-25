@@ -7,6 +7,7 @@ mod support;
 use render_model::RendererSettingsDescriptor;
 use render_model::*;
 use render_wgpu::{OffscreenTarget, RendererOptions};
+use support::splat_glb::{splat_glb, Gaussian};
 use support::*;
 
 /// The scene's own lights only.
@@ -2731,74 +2732,94 @@ fn glowing_cells_that_go_rebake_as_far_as_they_lit() {
     assert_eq!(bricks_of(fill(&mut wall, [76, 0, 0], [80, 4, 4], 1)), 8);
 }
 
+/// Where the camera stands in what a held thing is lit in.
+const HELD_PLACE: glam::Vec3 = glam::Vec3::new(60.0, 0.0, -44.0);
+
+/// A sky blue above and grey below, over a floor at `HELD_PLACE` with a
+/// glowing red wall along its +x side, and a crate's mesh.
+fn beside_a_red_wall(harness: &mut Harness) {
+    let (width, height) = (64, 32);
+    let sky: Vec<u8> = (0..width * height)
+        .flat_map(|texel| match texel / width < height / 2 {
+            true => [90, 140, 220, 255],
+            false => [40, 40, 40, 255],
+        })
+        .collect();
+    let texture =
+        (harness.resources).texture("texture/sky", width, height, &sky, TextureWrap::Clamp);
+    let mut stone = material("material/stone", [0.7, 0.7, 0.7, 1.0], None);
+    stone.roughness = 1.0;
+    let mut red = material("material/red", [0.5, 0.5, 0.5, 1.0], None);
+    red.emission_color = [1.0, 0.1, 0.1];
+    red.emission_intensity = 2.0;
+    let mut ops = vec![
+        RenderDiff::DefineTexture { texture },
+        RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
+            background: Some(SkyBackgroundDescriptor {
+                texture: "texture/sky".to_owned(),
+                blend: None,
+            }),
+        }),
+        RenderDiff::Environment(EnvironmentOp::SetSkyLight {
+            sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+        }),
+        RenderDiff::DefineMaterial { material: stone },
+        RenderDiff::DefineMaterial { material: red },
+        static_mesh(
+            "mesh/crate",
+            box_mesh([-0.2; 3], [0.2; 3], |_| 0),
+            "material/stone",
+        ),
+    ];
+    for (handle, asset, min, max, material) in [
+        (
+            10,
+            "mesh/floor",
+            [-5.0, -1.0, -5.0],
+            [5.0, 0.0, 5.0],
+            "material/stone",
+        ),
+        (
+            11,
+            "mesh/wall",
+            [2.0, 0.0, -4.0],
+            [2.5, 3.0, 4.0],
+            "material/red",
+        ),
+    ] {
+        ops.push(static_mesh(asset, box_mesh(min, max, |_| 0), material));
+        let stands = transform(HELD_PLACE.to_array(), 0.0, [1.0; 3]);
+        ops.push(instance(handle, None, asset, stands));
+    }
+    harness.apply(ops);
+}
+
+/// An indirect light volume over that place.
+fn volume_at_the_wall(harness: &mut Harness) {
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [HELD_PLACE.x, 2.0, HELD_PLACE.z],
+                extent: [3.5, 1.5, 3.5],
+                spacing: 1.0,
+                bounces: 1,
+                ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
+            }),
+        },
+    )]);
+    bake(harness);
+}
+
 /// What the player holds takes the light of the place where the camera stands,
 /// turned as the camera is: a crate in the hands has the colours it has
 /// standing there in the world. All of it takes the camera's own place: what
 /// reaches into a wall is not lit from inside the wall.
 #[test]
 fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
-    const PLACE: glam::Vec3 = glam::Vec3::new(60.0, 0.0, -44.0);
     const EYE: glam::Vec3 = glam::Vec3::new(60.0, 1.6, -44.0);
     // As near the red wall as a body gets.
     const AT_WALL: glam::Vec3 = glam::Vec3::new(61.66, 1.6, -44.0);
-    // A sky blue above and grey below, over a floor with a glowing red wall
-    // along one side.
-    let scene = |harness: &mut Harness| {
-        let (width, height) = (64, 32);
-        let sky: Vec<u8> = (0..width * height)
-            .flat_map(|texel| match texel / width < height / 2 {
-                true => [90, 140, 220, 255],
-                false => [40, 40, 40, 255],
-            })
-            .collect();
-        let texture =
-            (harness.resources).texture("texture/sky", width, height, &sky, TextureWrap::Clamp);
-        let mut stone = material("material/stone", [0.7, 0.7, 0.7, 1.0], None);
-        stone.roughness = 1.0;
-        let mut red = material("material/red", [0.5, 0.5, 0.5, 1.0], None);
-        red.emission_color = [1.0, 0.1, 0.1];
-        red.emission_intensity = 2.0;
-        let mut ops = vec![
-            RenderDiff::DefineTexture { texture },
-            RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
-                background: Some(SkyBackgroundDescriptor {
-                    texture: "texture/sky".to_owned(),
-                    blend: None,
-                }),
-            }),
-            RenderDiff::Environment(EnvironmentOp::SetSkyLight {
-                sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
-            }),
-            RenderDiff::DefineMaterial { material: stone },
-            RenderDiff::DefineMaterial { material: red },
-            static_mesh(
-                "mesh/crate",
-                box_mesh([-0.2; 3], [0.2; 3], |_| 0),
-                "material/stone",
-            ),
-        ];
-        for (handle, asset, min, max, material) in [
-            (
-                10,
-                "mesh/floor",
-                [-5.0, -1.0, -5.0],
-                [5.0, 0.0, 5.0],
-                "material/stone",
-            ),
-            (
-                11,
-                "mesh/wall",
-                [2.0, 0.0, -4.0],
-                [2.5, 3.0, 4.0],
-                "material/red",
-            ),
-        ] {
-            ops.push(static_mesh(asset, box_mesh(min, max, |_| 0), material));
-            let stands = transform(PLACE.to_array(), 0.0, [1.0; 3]);
-            ops.push(instance(handle, None, asset, stands));
-        }
-        harness.apply(ops);
-    };
     // The crate, seen by a corner: the left face, the right one and the top.
     // Brought nearer and made smaller by `scale`, it covers the same pixels.
     let lit = |volume: bool, layer: RenderLayer, eye: glam::Vec3, yaw: f32, scale: f32| {
@@ -2808,26 +2829,14 @@ fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
             default_viewmodel_lights: false,
             ..RendererOptions::default()
         });
-        scene(&mut harness);
+        beside_a_red_wall(&mut harness);
         let view = camera(eye.as_dvec3().to_array(), f64::from(yaw), f64::from(PITCH));
         // The sky's light is built over some frames.
         for _ in 0..10 {
             harness.render(&view);
         }
         if volume {
-            harness.apply(vec![RenderDiff::Environment(
-                EnvironmentOp::SetIndirectLight {
-                    indirect_light: Some(IndirectLightDescriptor {
-                        center: [PLACE.x, 2.0, PLACE.z],
-                        extent: [3.5, 1.5, 3.5],
-                        spacing: 1.0,
-                        bounces: 1,
-                        ambient: IndirectAmbient::Sky,
-                        origin: [0; 3],
-                    }),
-                },
-            )]);
-            bake(&mut harness);
+            volume_at_the_wall(&mut harness);
         }
         let mut at = glam::Vec3::new(0.0, 0.0, -1.2 * scale);
         let mut turn = glam::Quat::from_rotation_x(0.4) * glam::Quat::from_rotation_y(0.8);
@@ -2879,4 +2888,126 @@ fn what_the_player_holds_is_lit_as_the_place_where_the_camera_stands() {
     let in_wall = lit(true, RenderLayer::Viewmodel, AT_WALL, 90.0, 0.5);
     println!("before the wall {near:?}, in it {in_wall:?}");
     assert_eq!(near, in_wall);
+}
+
+/// So do a lit sprite and a lit splat figure in the hands: before the red
+/// wall, turned to it, they are as red as those that stand there.
+#[test]
+fn a_held_sprite_and_a_held_figure_are_lit_as_the_place_where_the_camera_stands() {
+    const PLACE: glam::Vec3 = glam::Vec3::new(60.0, 1.6, -44.0);
+    // They face the camera, which looks away from the wall.
+    const YAW: f32 = 270.0;
+    let lit = |figure: bool, layer: RenderLayer| {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: false,
+            default_viewmodel_lights: false,
+            ..RendererOptions::default()
+        });
+        beside_a_red_wall(&mut harness);
+        // The held one has the light of the camera's place: the other stands
+        // in that place, and its camera behind it.
+        let at = glam::Vec3::new(0.0, 0.0, -0.3);
+        let turn = glam::Quat::from_rotation_y(-YAW.to_radians());
+        let (eye, placed) = match layer {
+            RenderLayer::Scene => {
+                let stands = Transform {
+                    translation: PLACE.to_array(),
+                    rotation: turn.to_array(),
+                    scale: [1.0; 3],
+                };
+                (PLACE - turn * at, stands)
+            }
+            _ => (PLACE, transform(at.to_array(), 0.0, [1.0; 3])),
+        };
+        let view = camera(eye.as_dvec3().to_array(), f64::from(YAW), 0.0);
+        for _ in 0..10 {
+            harness.render(&view);
+        }
+        volume_at_the_wall(&mut harness);
+        // A crate at the picture's edge: a viewmodel of splats alone is not
+        // drawn.
+        let mut crate_beside = instance(
+            41,
+            None,
+            "mesh/crate",
+            transform([0.5, 0.3, -1.0], 0.0, [0.1; 3]),
+        );
+        if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut crate_beside {
+            instance.layer = RenderLayer::Viewmodel;
+        }
+        let mut ops = vec![crate_beside];
+        if figure {
+            let disc = Gaussian {
+                scale: [0.05, 0.05, 0.001],
+                ..Gaussian::round([0.0; 3], 0.05, [200, 200, 200, 255])
+            };
+            let asset = admit_bytes(&mut harness, splat_glb(&[disc], [0.0; 3]));
+            let mut figure = animated(40, None, &asset, placed);
+            if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut figure {
+                instance.layer = layer;
+                instance.splat.lighting = SplatLighting::Lit;
+                instance.splat.light_floor = 0.0;
+            }
+            ops.extend([RenderDiff::DefineAnimatedMesh { asset }, figure]);
+        } else {
+            let (texture, _) = harness.resources.define_texture(
+                "texture/grey",
+                1,
+                1,
+                &[200, 200, 200, 255],
+                TextureFilter::Nearest,
+            );
+            ops.push(texture);
+            ops.push(RenderDiff::DefineSpriteAtlas {
+                atlas: SpriteAtlasDescriptor {
+                    id: "sprite/grey".to_owned(),
+                    texture: "texture/grey".to_owned(),
+                    frames: vec![SpriteFrameRect {
+                        frame: 0,
+                        uv_min: [0.0; 2],
+                        uv_max: [1.0; 2],
+                        size: None,
+                    }],
+                },
+            });
+            ops.push(RenderDiff::CreateSprite {
+                handle: RenderHandle::new(40),
+                parent: None,
+                sprite: SpriteInstanceDescriptor {
+                    asset: "sprite/grey".to_owned(),
+                    frame: 0,
+                    pivot: [0.5; 2],
+                    size: [0.1; 2],
+                    size_mode: SpriteSizeMode::World,
+                    billboard: BillboardMode::Spherical,
+                    tint: [1.0; 4],
+                    render_order: 0,
+                    depth: SpriteDepthPolicy::Default,
+                    layer,
+                    viewport_placement: None,
+                    shading: SpriteShading::Unlit,
+                    material: SpriteMaterialDescriptor {
+                        lighting: SpriteLightingMode::DerivedGradient,
+                        ..SpriteMaterialDescriptor::default()
+                    },
+                    visible: true,
+                    transform: placed,
+                    attachment: SpriteAttachment::default(),
+                    metadata: RenderMetadata::default(),
+                },
+            });
+        }
+        harness.apply(ops);
+        rgb(&harness.render(&view).1, (WIDTH / 2, HEIGHT / 2))
+    };
+    for figure in [false, true] {
+        let standing = lit(figure, RenderLayer::Scene);
+        let held = lit(figure, RenderLayer::Viewmodel);
+        println!("figure {figure}: standing {standing:?}, held {held:?}");
+        // The sky is blue.
+        assert!(standing[0] > standing[2], "{standing:?}");
+        for (standing, held) in standing.iter().zip(held) {
+            assert!((standing - held).abs() <= 2, "{standing} beside {held}");
+        }
+    }
 }

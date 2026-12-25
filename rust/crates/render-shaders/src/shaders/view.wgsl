@@ -241,11 +241,6 @@ fn seen_in_world(v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(turn.xyz, cross(turn.xyz, v) + turn.w * v);
 }
 
-// Whether the pass is a viewmodel's.
-fn is_held() -> bool {
-    return any(frame.held_turn != vec4<f32>(0.0));
-}
-
 // A part's distance fade (`Part::fade`): its vertex drawn toward the part's
 // origin as the camera nears the fade's end (x to y), so a scattered copy
 // sinks into its spot rather than popping out, and grown out of it from the

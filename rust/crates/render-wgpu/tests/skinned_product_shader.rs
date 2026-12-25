@@ -264,7 +264,18 @@ fn prepared(skinned: bool) -> (Harness, AnimatedMeshAsset) {
         },
     ]);
     assert!(harness.renderer.settle_prepared().is_empty());
-    // A target to draw into: what a variant is made for.
+    // A target to draw into, in the world and in the hands: what a variant is
+    // made for.
+    harness.apply(vec![RenderDiff::Create {
+        handle: RenderHandle::new(9),
+        parent: None,
+        node: RenderNode {
+            layer: RenderLayer::Viewmodel,
+            transform: transform([0.0, 0.5, -1.0], 0.0, [0.01; 3]),
+            ..RenderNode::new(Geometry::Cube)
+        },
+    }]);
+    assert!(harness.renderer.settle_prepared().is_empty());
     harness.render(&view());
     harness.renderer.set_preparation_batch(1);
     harness.apply(vec![RenderDiff::DefineMaterial {
@@ -328,6 +339,24 @@ fn a_skinned_product_shader_draws_in_its_first_frame_with_each_instance_value() 
     assert!(cyan.iter().all(|(x, _)| *x < WIDTH / 2) && cyan.len() > 100);
     assert!(magenta.iter().all(|(x, _)| *x >= WIDTH / 2) && magenta.len() > 100);
     assert_eq!(harness.render_fresh(&view()).1, second);
+}
+
+/// Held, too, it draws in its first frame: what is held draws with variants
+/// of its own, which its material asks for with the others.
+#[test]
+fn a_skinned_product_shader_draws_in_the_hands_in_its_first_frame() {
+    let (mut harness, asset) = prepared(true);
+    let mut held = chain(LEFT, &asset, 0.0, "material/chain");
+    if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut held {
+        instance.layer = RenderLayer::Viewmodel;
+        instance.transform = transform([0.0, -0.8, -3.0], 0.0, [1.0; 3]);
+    }
+    harness.apply(vec![held, parameter(LEFT, 1.0, 0.0)]);
+    harness.play(LEFT, reach());
+    assert_eq!(harness.renderer.preparation_readout().pending, 0);
+    let (stats, first) = harness.render(&view());
+    assert_eq!(stats.pipelines_created, 0);
+    assert!(drawn(&first, [255, 0, 255]).len() > 100);
 }
 
 #[test]

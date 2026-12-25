@@ -2076,6 +2076,17 @@ fn shade(surface: Surface) -> vec4<f32> {
             // The same mesh in the world brings the depth pipeline.
             apply(&mut renderer, carded(3, RenderLayer::Scene).into());
             assert_eq!(occluded(&renderer), (true, true), "{case}");
+            // Lit, it asks for the held light in the viewmodel and nowhere
+            // else.
+            for ((features, _), layers) in &renderer.layouts.variants.known {
+                if features.contains(Features::VERTEX_OCCLUSION) {
+                    assert_eq!(
+                        features.contains(Features::HELD),
+                        layers & ViewLayer::Viewmodel.bit() != 0,
+                        "{case}: {features:?}"
+                    );
+                }
+            }
 
             // The pre-pass first draws later: it makes the depth pipelines
             // of what the world draws, and the world part that comes after

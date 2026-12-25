@@ -35,7 +35,7 @@
 #ifdef SOFT_GROUND
 #import rusty::ground_marks::marks_light
 #endif
-#import rusty::view::{frame, world_equivalent, seen_in_world, is_held, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
+#import rusty::view::{frame, world_equivalent, seen_in_world, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
 
 // The shadow atlas page's side in texels (`shadows.rs` PAGE_SIZE).
 const SHADOW_PAGE_SIZE: f32 = 2048.0;
@@ -1127,11 +1127,11 @@ fn standard_radiance(
     var place = world_position;
     var facing = normal;
     var along = reflected;
-    if is_held() {
-        place = vec3<f32>(0.0);
-        facing = seen_in_world(facing);
-        along = seen_in_world(along);
-    }
+#ifdef HELD
+    place = vec3<f32>(0.0);
+    facing = seen_in_world(facing);
+    along = seen_in_world(along);
+#endif
     // Inside the indirect light volume its probes stand in for the ambient
     // and hemisphere rows and the sky's light.
 #ifdef RAY_GI
@@ -1523,14 +1523,9 @@ fn through_seen_fog(light: vec3<f32>, position: vec3<f32>, direction: vec3<f32>,
 // The light on what has no side to face it with, a particle at `position`:
 // the mean over every way a surface there may face of what the pass's lights
 // and the indirect light volume give it, the ambient and sky light in the
-// volume's place where it does not reach. What is held takes that of the
-// camera's place, as in `standard_radiance`.
+// volume's place where it does not reach. No particle is held.
 fn irradiance_round(position: vec3<f32>) -> vec3<f32> {
-    var place = position;
-    if is_held() {
-        place = vec3<f32>(0.0);
-    }
-    let probe = probe_light(place, vec3<f32>(0.0), vec3<f32>(0.0), false);
+    let probe = probe_light(position, vec3<f32>(0.0), vec3<f32>(0.0), false);
     var irradiance = probe.diffuse * probe.coverage + sky_reaching(probe);
     // As `standard_radiance` finds them: the global list, then the cluster's.
     let clustered = frame.cluster_grid.w == 1u;

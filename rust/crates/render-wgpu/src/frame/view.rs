@@ -927,11 +927,17 @@ impl Renderer {
             {
                 self.splats.ready_traced(device, &self.layouts.frame, rays);
             }
-            self.splats
-                .prepare_target((device, shaders), over_format, lit, under.is_some());
+            let held = view.held.is_some();
+            (self.splats).prepare_target(
+                (device, shaders),
+                over_format,
+                lit,
+                under.is_some(),
+                held,
+            );
             if let Some(under) = under {
                 self.splats
-                    .prepare_target((device, shaders), under.format, lit, false);
+                    .prepare_target((device, shaders), under.format, lit, false, held);
             }
         }
         if let Some(submerged) = &submerged {

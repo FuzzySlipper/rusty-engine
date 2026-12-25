@@ -1882,6 +1882,7 @@ impl Renderer {
                 .with(Features::SCATTER, scattered.is_some())
                 .with(Features::IMPOSTOR, impostor)
                 .with(Features::BILLBOARD, billboard);
+            features = features.with(Features::HELD, held_light(features, layer));
             // Only a product shader reads product data, and only water reads
             // a channel's bed.
             if features.product() == 0 || impostor {
@@ -2030,7 +2031,8 @@ impl Renderer {
                     double_sided: true,
                     lines: false,
                     shadow: true,
-                    features: draw.features(),
+                    features: (draw.features())
+                        .with(Features::HELD, held_light(draw.features(), layer)),
                 };
                 let view_layer = ViewLayer::of(layer);
                 let may_cast = crate::batch::may_cast(class, casts, layer);
@@ -2862,19 +2864,20 @@ impl Renderer {
             Features::SKINNED,
             Features::SKINNED | Features::VERTEX_TANGENTS,
         ] {
+            let mut class = PartClass {
+                blend: blends(descriptor),
+                shadow: false,
+                double_sided: descriptor.double_sided,
+                lines: false,
+                features: features | streams,
+            };
             // Whatever layer and node the mesh turns out to be on: its
             // casters too.
-            self.part_variant_ready(
-                PartClass {
-                    blend: blends(descriptor),
-                    shadow: false,
-                    double_sided: descriptor.double_sided,
-                    lines: false,
-                    features: features | streams,
-                },
-                None,
-                true,
-            );
+            self.part_variant_ready(class, None, true);
+            if held_light(features, RenderLayer::Viewmodel) {
+                class.features = class.features | Features::HELD;
+                self.part_variant_ready(class, Some(ViewLayer::Viewmodel), false);
+            }
         }
     }
 
@@ -3679,6 +3682,12 @@ pub(crate) fn texture_sampler(
         anisotropy_clamp,
         ..Default::default()
     })
+}
+
+/// Whether a part of `features` on `layer` is lit as what is held
+/// (`Features::HELD`).
+fn held_light(features: Features, layer: RenderLayer) -> bool {
+    ViewLayer::of(layer) == ViewLayer::Viewmodel && !features.contains(Features::UNLIT)
 }
 
 /// Whether a material waits: a texture it samples, or its product shader's

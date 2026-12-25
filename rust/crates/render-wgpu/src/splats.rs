@@ -1108,9 +1108,15 @@ pub(crate) struct Splats {
     /// `splat_light.wgsl` where rays trace the sun, without FOG_APART and
     /// with it.
     traced_modules: [Option<wgpu::ShaderModule>; 2],
-    /// The same: a lit run's colour composite, its pixel grid's and its
-    /// see-through pixel grid's (`splat_light.wgsl`).
-    lit_composites: HashMap<(ColorTarget, bool), [wgpu::RenderPipeline; 3]>,
+    /// `splat_light.wgsl` for a viewmodel (HELD), whose sun no rays trace and
+    /// over which no distance fog lies.
+    held_module: Option<wgpu::ShaderModule>,
+    /// Whether the view its layers were drawn for is a viewmodel's.
+    held: bool,
+    /// By target, and whether the layers are `before_sea` and `held`: a lit
+    /// run's colour composite, its pixel grid's and its see-through pixel
+    /// grid's (`splat_light.wgsl`).
+    lit_composites: HashMap<(ColorTarget, bool, bool), [wgpu::RenderPipeline; 3]>,
     /// Each drawn set's placing, while frames draw motion.
     history: HashMap<(render_model::RenderHandle, usize), History>,
     /// Counts the run buffers made: the casters' bind groups name one.
@@ -1195,6 +1201,8 @@ impl Splats {
             composites: HashMap::new(),
             fog_modules: [None, None],
             traced_modules: [None, None],
+            held_module: None,
+            held: false,
             lit_composites: HashMap::new(),
             history: HashMap::new(),
             run_generation: 0,
@@ -1802,13 +1810,14 @@ impl Splats {
     /// Make the composite's pipelines for a pass drawing into `format`
     /// before the pass borrows the renderer, a lit run's too when `lit`;
     /// those of layers `tested` as they are composited
-    /// ([`SplatTarget::before_sea`]).
+    /// ([`SplatTarget::before_sea`]), and of a viewmodel's when `held`.
     pub fn prepare_target(
         &mut self,
         (device, shaders): (&wgpu::Device, &mut crate::shaders::Shaders),
         format: ColorTarget,
         lit: bool,
         tested: bool,
+        held: bool,
     ) {
         use render_shaders::{Entry, Features};
         let Some(pipelines) = &self.pipelines else {
@@ -1832,6 +1841,16 @@ impl Splats {
                 crate::pipelines::standard(shaders.module(device, Entry::SplatLight, features))
             });
         }
+        self.held = held;
+        if lit && held {
+            self.held_module.get_or_insert_with(|| {
+                crate::pipelines::standard(shaders.module(
+                    device,
+                    Entry::SplatLight,
+                    Features::HELD,
+                ))
+            });
+        }
         let [module, light_module] = [&pipelines.module, &pipelines.light_module];
         let [fog_module, fog_light_module] = &self.fog_modules;
         let module_of = |own: &Option<wgpu::ShaderModule>, plain: &wgpu::ShaderModule| {
@@ -1842,6 +1861,7 @@ impl Splats {
         let shown = module_of(fog_module, module);
         let shown_lit = (self.traced_modules[usize::from(apart)].clone())
             .filter(|_| traced.is_some())
+            .or_else(|| self.held_module.clone().filter(|_| held))
             .unwrap_or_else(|| module_of(fog_light_module, light_module));
         let motion = format.motion;
         let blended = wgpu::ColorTargetState {
@@ -1956,7 +1976,7 @@ impl Splats {
             [colour, surface, grid, grid_through]
         });
         if lit {
-            let key = (format, tested);
+            let key = (format, tested, held);
             let layout = traced.unwrap_or(plain);
             self.lit_composites.entry(key).or_insert_with(|| {
                 let colour = composite_pipeline(
@@ -2712,8 +2732,8 @@ impl Splats {
         let lit = finish
             .lit()
             .then(|| {
-                self.lit_composites
-                    .get(&(format, self.before_sea && !format.submerged))
+                let tested = self.before_sea && !format.submerged;
+                self.lit_composites.get(&(format, tested, self.held))
             })
             .flatten();
         if finish.lit() && lit.is_none() {

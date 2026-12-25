@@ -87,6 +87,8 @@ struct SpriteState {
     batch: bool,
     /// Lit in a view whose sun rays trace: its fragments send theirs.
     traced: bool,
+    /// Lit in a viewmodel (`Features::HELD`), whose sun no rays trace.
+    held: bool,
 }
 
 /// Pipeline state of one run of a parts rig's pieces.
@@ -117,6 +119,8 @@ struct RigState {
     late: bool,
     /// See [`SpriteState::traced`].
     traced: bool,
+    /// See [`SpriteState::held`].
+    held: bool,
 }
 
 /// Where a rig's pieces draw.
@@ -536,6 +540,8 @@ pub(crate) struct Effects {
     maker: Maker,
     /// See [`Maker::traced`]; made when a lit sprite first draws so.
     traced: Option<Maker>,
+    /// See [`Maker::held`]; made when a lit sprite first draws so.
+    held: Option<Maker>,
     sprite_layout: wgpu::BindGroupLayout,
     particle_layout: wgpu::BindGroupLayout,
     soft_layouts: [SoftLayouts; 2],
@@ -733,6 +739,7 @@ impl Effects {
         Self {
             maker,
             traced: None,
+            held: None,
             broad,
             broad_place: SeenSmoke::viewport(device),
             soft_layouts,
@@ -1134,8 +1141,24 @@ impl Effects {
         })
     }
 
-    fn maker_of(&self, traced: bool) -> &Maker {
-        (self.traced.as_ref().filter(|_| traced)).unwrap_or(&self.maker)
+    fn maker_of(&self, traced: bool, held: bool) -> &Maker {
+        let traced = self.traced.as_ref().filter(|_| traced);
+        let held = self.held.as_ref().filter(|_| held);
+        traced.or(held).unwrap_or(&self.maker)
+    }
+
+    /// Ready what the lit sprites and rigs of a viewmodel are made with, and
+    /// those `finished` that draw into a finished image.
+    fn ready_held(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &mut crate::shaders::Shaders,
+        finished: Option<ColorTarget>,
+    ) {
+        let maker = (self.held).get_or_insert_with(|| self.maker.held(device, shaders));
+        if let Some(format) = finished {
+            maker.ready_shaders(device, shaders, format);
+        }
     }
 
     /// Ready what the lit sprites and rigs of views into `formats` are made
@@ -1211,7 +1234,7 @@ impl Effects {
             ]
         };
         let [first, second] = buffers;
-        let maker = self.maker_of(state.traced);
+        let maker = self.maker_of(state.traced, state.held);
         // Solid sprites cover their pixel (`finish.rs`); soft ones test the
         // world's depth themselves in the particle pass.
         let (layout, fragment, depth) = if state.soft {
@@ -1281,7 +1304,7 @@ impl Effects {
             5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
             9 => Float32x4, 10 => Float32x4
         ];
-        let maker = self.maker_of(state.traced);
+        let maker = self.maker_of(state.traced, state.held);
         let opaque = state.solid && state.blend == PartsRigBlend::Normal;
         if state.finished {
             let pipeline = maker.pipeline(
@@ -1896,6 +1919,7 @@ fn rig_state(state: SpriteState, blend: PartsRigBlend, place: RigPlace) -> RigSt
         late: place == RigPlace::Late,
         // The finish has no rays.
         traced: state.traced && place != RigPlace::Finished,
+        held: state.held,
     }
 }
 
@@ -1910,6 +1934,7 @@ fn rig_depth_state(state: SpriteState, place: RigPlace) -> Option<RigState> {
         scratch: place == RigPlace::Scratch,
         late: place == RigPlace::Late,
         traced: false,
+        held: false,
     })
 }
 
@@ -1939,6 +1964,7 @@ fn parts_rig_state(rig: &PartsRigInstanceDescriptor) -> (SpriteState, f32) {
             soft: false,
             batch: false,
             traced: false,
+            held: false,
         },
         cutoff,
     )
@@ -1968,6 +1994,7 @@ fn sprite_state(sprite: &SpriteInstanceDescriptor) -> (SpriteState, f32) {
                 && sprite.depth != SpriteDepthPolicy::DepthTestOff,
             batch: false,
             traced: false,
+            held: false,
         },
         cutoff,
     )
@@ -3278,6 +3305,7 @@ impl Renderer {
                 }
                 pass.batch_instances += buffers.count;
                 state.traced = format.ray_shadows && mode > 0.0;
+                state.held = view.held.is_some() && mode > 0.0;
                 if mode > 0.0 {
                     let centre = node.world.transform_point3(rows.center);
                     let reach =
@@ -3343,6 +3371,7 @@ impl Renderer {
         }
         for draw in draws.iter_mut().filter(|draw| draw.batch.is_none()) {
             draw.state.traced = format.ray_shadows && draw.row[28] > 0.0;
+            draw.state.held = view.held.is_some() && draw.row[28] > 0.0;
         }
         // Solid front to back, blended back to front, each by render order.
         draws.sort_by(|a, b| {
@@ -3361,6 +3390,12 @@ impl Renderer {
             let formats = std::iter::once(over).chain(sea.map(|sea| sea.layer));
             let (device, shaders) = (&self.gpu.device, &mut self.layouts.shaders);
             (self.effects).ready_traced(device, shaders, &self.layouts.frame, rays, formats);
+        }
+        let mut held = draws.iter().filter(|draw| draw.state.held).peekable();
+        if held.peek().is_some() {
+            let finished = held.any(|draw| draw.finished).then_some(finished);
+            let (device, shaders) = (&self.gpu.device, &mut self.layouts.shaders);
+            self.effects.ready_held(device, shaders, finished);
         }
         let mut rows = std::mem::take(&mut self.effects.row_scratch);
         rows.clear();
