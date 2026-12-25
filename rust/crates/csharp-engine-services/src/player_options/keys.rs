@@ -571,8 +571,10 @@ impl<'a> Keys<'a> {
         }
     }
 
-    /// A control that one of `back`, or an action that follows one, does not
-    /// have to itself because the player gave it to another, and which.
+    /// A control that stands in the way of `back` and of the actions that
+    /// follow one of them, and the player's choice it is from: another's that
+    /// has what they are due, or that of the action they follow, where it
+    /// would take a third one's own.
     fn withheld(&self, back: &[usize]) -> Option<(Control, usize)> {
         [false, true].into_iter().find_map(|buttons| {
             let mut moving = back.iter().flat_map(|at| self.followers(*at, buttons));
@@ -585,6 +587,9 @@ impl<'a> Keys<'a> {
                 };
                 let mut due = due.all().filter(|control| control.is_button() == buttons);
                 due.find_map(|control| {
+                    if self.given(source, buttons) && self.displaces(place, control, buttons) {
+                        return Some((control, source));
+                    }
                     let holders = self.holders(control, &[place]);
                     let mut sources = holders.iter().map(|at| self.source(*at, buttons));
                     sources
@@ -592,6 +597,18 @@ impl<'a> Keys<'a> {
                         .map(|holder| (control, holder))
                 })
             })
+        })
+    }
+
+    /// Whether an action that is as the game starts it lacks `control`
+    /// because `place` has it.
+    fn displaces(&self, place: usize, control: Control, buttons: bool) -> bool {
+        (0..self.actions.len()).any(|other| {
+            let source = self.source(other, buttons);
+            other != place
+                && self.share_a_set(place, other)
+                && !self.given(source, buttons)
+                && self.actions[source].starts.has(control)
         })
     }
 

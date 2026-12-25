@@ -202,6 +202,21 @@ fn an_action_goes_back_only_with_those_that_have_its_keys_by_now() {
 }
 
 #[test]
+fn an_action_that_follows_again_takes_no_key_from_a_third() {
+    let mut player = Player::new();
+    player.ask("dive", "key-v", OnClash::Ask).unwrap();
+    // Floating is in the water only, where diving has its own key now.
+    player.ask("crouch", "key-f", OnClash::Ask).unwrap();
+    let before = player.kept.clone();
+    assert_eq!(player.reset(&["dive"]).unwrap_err(), ["dive", "crouch"]);
+    assert_eq!(player.kept, before);
+    assert_eq!(player.of("float"), "key-f");
+    player.reset(&["dive", "crouch"]).unwrap();
+    assert_eq!(player.of("dive"), "key-c control-left button-1");
+    assert_eq!(player.of("float"), "key-f");
+}
+
+#[test]
 fn whatever_the_player_does_no_key_does_two_things_at_once() {
     let mut player = Player::new();
     let names = ["look", "kick", "crouch", "dive", "row", "float"];
@@ -216,10 +231,14 @@ fn whatever_the_player_does_no_key_does_two_things_at_once() {
     for _ in 0..4000 {
         let name = names[next(names.len())];
         let control = key(controls[next(controls.len())]);
+        let before = player.keys().now;
+        // Whose keys may change: those asked about, and those that follow one.
+        let mut concerned = vec![name.to_owned()];
         if next(3) == 0 {
             if let Err(together) = player.reset(&[name]) {
-                let together: Vec<_> = together.iter().map(String::as_str).collect();
-                player.reset(&together).unwrap();
+                let names: Vec<_> = together.iter().map(String::as_str).collect();
+                player.reset(&names).unwrap();
+                concerned = together;
             }
             let keys = player.keys();
             let place = keys.place(name).unwrap();
@@ -237,13 +256,26 @@ fn whatever_the_player_does_no_key_does_two_things_at_once() {
         } else {
             let how = [OnClash::Take, OnClash::Swap][next(2)];
             let slot = if control.is_button() { 0 } else { next(2) };
+            if let Ok(Err(asked)) = player.keys().bind(name, slot, control, OnClash::Ask) {
+                let holders = asked["holders"].as_array().unwrap().iter();
+                concerned.extend(holders.map(|holder| holder["id"].as_str().unwrap().to_owned()));
+            }
             if let Ok(kept) = player.keys().bind(name, slot, control, how) {
                 player.kept = kept.unwrap();
                 assert!(player.keys().of(name).has(control));
             }
         }
         let keys = player.keys();
-        for place in 0..player.actions.len() {
+        for (place, action) in player.actions.iter().enumerate() {
+            if !concerned.contains(&action.name) && !concerned.contains(&action.follows) {
+                for control in before[place].all() {
+                    assert!(
+                        keys.now[place].has(control),
+                        "{} lost {control:?}",
+                        action.name
+                    );
+                }
+            }
             for control in keys.now[place].all() {
                 let holders = keys.holders(control, &[place]);
                 assert!(holders.is_empty(), "{control:?}: {}", keys.labels(&holders));
