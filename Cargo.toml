@@ -196,6 +196,17 @@ opt-level = 3
 [profile.dev.package.svc-ocean]
 opt-level = 3
 
+# The air graph that sound goes by reads every cell round the listener: five
+# sound tests took two minutes of a processor without optimization, 30 s with.
+[profile.dev.package.engine-spatial]
+opt-level = 3
+
+[profile.dev.package.svc-collision]
+opt-level = 3
+
+[profile.dev.package.core-space]
+opt-level = 3
+
 # Every cell of a footprint passes through it, and tiles of them as they fill.
 [profile.dev.package.svc-ground-marks]
 opt-level = 3

@@ -31,6 +31,7 @@ import tempfile
 import time
 
 THREADS = 4
+WORKERS_NICE = 10
 # A program that hangs is stopped after this many seconds: the longest take twenty minutes.
 LIMIT = 1800
 # The library and binary tests of every crate stay together, with the
@@ -193,6 +194,9 @@ def main() -> None:
 
     found = programs(selection)
     print(f"{len(found)} test programs, {at_once} at once", flush=True)
+    # As low as the Engine lowers its workers (`worker_priority.rs`): beside
+    # tests at 0 on every processor, a worker that a test waits for gets a tenth.
+    os.nice(max(0, WORKERS_NICE - os.nice(0)))
     failed = []
     outputs = {}
     with ThreadPoolExecutor(at_once) as pool:
