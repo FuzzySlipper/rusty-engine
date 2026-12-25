@@ -371,8 +371,6 @@ class UinputPad:
     window's DISPLAY or WAYLAND_DISPLAY) has it open: it is unplugged and
     PadShared says who that is. `idle` are the processes that may feel it."""
     BTN_SOUTH, ABS_X = 0x130, 0
-    # How long a look at who has the pad open holds, in seconds.
-    LOOK_AGAIN_S = 1.0
 
     def __init__(self, display, idle=(), name=b'Green-path check pad'):
         import fcntl
@@ -398,7 +396,7 @@ class UinputPad:
     def alone(self):
         """Looks who has the pad open, and unplugs it if another display's
         program does. A program opens a pad as it is plugged in, or later as
-        its page asks for one, so this is asked again as the check goes on."""
+        its page asks for one, so this is asked before every press."""
         others = []
         for pid in filter(str.isdigit, os.listdir('/proc')):
             if int(pid) in self.idle:
@@ -417,14 +415,16 @@ class UinputPad:
         if others:
             self.close()
             raise PadShared(f'other programs have the pad open too: {", ".join(others)}')
-        self.looked = time.monotonic()
 
     def emit(self, kind, code, value):
-        if time.monotonic() - self.looked > self.LOOK_AGAIN_S:
+        """Sends a change of the pad and returns when, in ms since 1970."""
+        if value:  # Letting go needs no look.
             self.alone()
+        at = time.time() * 1e3
         os.write(self.fd, struct.pack('<qqHHi', 0, 0, kind, code, value) + struct.pack('<qqHHi', 0, 0, 0, 0, 0))
+        return at
 
-    def press(self, down): self.emit(0x01, self.BTN_SOUTH, int(down))
+    def press(self, down): return self.emit(0x01, self.BTN_SOUTH, int(down))
 
     def stick(self, value): self.emit(0x03, self.ABS_X, value)
 
@@ -927,8 +927,7 @@ class Check:
         # (Servo held pad updates until its next rendering update).
         self.mark('press timing'); sent = []
         for _ in range(10):
-            pad.alone()
-            sent.append(time.time() * 1e3); pad.press(True); time.sleep(0.12); pad.press(False); time.sleep(0.4)
+            sent.append(pad.press(True)); time.sleep(0.12); pad.press(False); time.sleep(0.4)
         pad.close(); time.sleep(1.5)
         seen = [e['at'] for e in self.step_events('press timing') if e.get('event') == 'pad press seen']
         delays = sorted(min((at - t for at in seen if at >= t - 2), default=float('inf')) for t in sent)
