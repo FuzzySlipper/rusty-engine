@@ -365,7 +365,9 @@ ground.Update();
   moved or tiles have become `Ready` in it: only the columns new to the box and
   those by the tiles that came or went are derived, and the grid is the one a
   whole derivation gives (`spatial/tests/heightfield_collider.rs`). Where no
-  ground stands yet the grid has no cells.
+  ground stands yet the grid has no cells. A box of 64 by 64 units moved on by
+  2 costs about 3 ms of one core with cells of 1 unit and 9 ms with cells of a
+  half, spread over the cores: 1.1 ms and 2.7 ms on 16 cores.
 - **Off the update.** The product samples on its workers. Committed tiles leave
   together as a [deferred collision batch](csharp-lifecycle.md#deferred-collision-residency)
   as the next call begins, and are live in a call after that.

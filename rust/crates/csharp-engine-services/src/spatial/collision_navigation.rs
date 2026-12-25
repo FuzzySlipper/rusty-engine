@@ -611,6 +611,17 @@ impl<'a> Previous<'a> {
         let edges = self.navigation.edge_admission.as_ref();
         edges.is_some_and(|edges| edges.allows(was(from), was(to)))
     }
+
+    /// The edge between two supports it still has, if it admitted one.
+    fn edge(self, from: VoxelCoord, to: VoxelCoord) -> Option<EdgeTarget> {
+        let by = self.cache.moved.cells;
+        let was = |cell: VoxelCoord| VoxelCoord::new(cell.x - by.x, cell.y - by.y, cell.z - by.z);
+        let kinds = self.navigation.edge_kinds.as_ref();
+        self.admits(from, to).then(|| EdgeTarget {
+            to,
+            jump: kinds.is_some_and(|kinds| kinds.is_jump(was(from), was(to))),
+        })
+    }
 }
 
 /// What one publication derives: the columns new to the box or near a
@@ -742,13 +753,16 @@ pub(super) fn derive_collision_navigation(
         derived.push((column, supports?));
     }
     let all = derived.len() as u64 == bounds.len();
-    let supports_of = |column: Column| {
-        let inside = bounds.contains(column);
-        let at = if all {
+    let fresh_at = |column: Column| {
+        if all {
             Ok(bounds.index(column))
         } else {
             derived.binary_search_by_key(&column, |&(column, _)| column)
-        };
+        }
+    };
+    let supports_of = |column: Column| {
+        let inside = bounds.contains(column);
+        let at = fresh_at(column);
         let fresh = at.ok().filter(|_| inside);
         let kept = previous.filter(|_| inside && fresh.is_none());
         let fresh = fresh.map(|at| derived[at].1.iter().copied());
@@ -781,8 +795,10 @@ pub(super) fn derive_collision_navigation(
         .filter(|&&column| bounds.contains(column))
         .flat_map(|&column| supports_of(column))
         .collect();
+    let kept =
+        |column: Column| previous.filter(|_| bounds.contains(column) && fresh_at(column).is_err());
     let Some(targets) = in_parallel(&sources, lane, |&from| {
-        derive_edges(scene.into(), grid, policy, &supports_of, from)
+        derive_edges(scene.into(), grid, policy, &supports_of, &kept, from)
     }) else {
         return Ok(None);
     };
@@ -1100,7 +1116,7 @@ fn place(
     let step = f64::from(standing.surface.maximum_step_height);
     let standing_y = standing_on(standing, support_y, normal_y);
     // Nearly all that is asked is where a standing body may be in the cell.
-    let near = standing_room(ground, center, standing_y, cell_size * 0.5, standing);
+    let near = standing_room(center, standing_y, cell_size * 0.5, standing);
     let ground = ground.knowing(&near);
     let overlaps = |at: core_space::WorldPos, standing_y: f64| {
         ground.intersects(collision_navigation_capsule(at, standing_y, standing))
@@ -1148,21 +1164,20 @@ fn place(
     Ok(None)
 }
 
-/// What the scene has where a body standing at `standing_y` is, up to `across`
-/// from `center` along X and Z, without the floor under it.
+/// Where a body standing at `standing_y` is, up to `across` from `center` along
+/// X and Z, without the floor under it.
 fn standing_room(
-    ground: CharacterGround<'_>,
     center: core_space::WorldPos,
     standing_y: f64,
     across: f64,
     config: &CharacterControllerConfig,
-) -> NearCollision {
+) -> Surroundings {
     let slack = f64::from(config.shape.contact_skin) * 0.5;
     let across = across + f64::from(config.shape.radius) + slack;
     let feet = standing_y + slack;
     let height = f64::from(config.shape.standing_height.max(config.shape.radius * 2.0));
     let head = feet + height + 2.0 * slack;
-    ground.scene.near_collision(
+    Surroundings::new(
         core_space::WorldPos::new(center.x - across, feet, center.z - across),
         core_space::WorldPos::new(center.x + across, head, center.z + across),
     )
@@ -1372,17 +1387,20 @@ fn placement(
 /// across a gap, along X or Z or with diagonal neighbours also diagonally,
 /// whose columns have no support within the vertical reach of the start. Drops
 /// and ledge jumps reach across such columns too, as far as the body has to
-/// stand from the ledge's side. Also how many edges were tested.
-fn derive_edges<S: Iterator<Item = Support>>(
+/// stand from the ledge's side. Between columns that `kept` has the last
+/// publication for, and over no others, an edge is as it was there. Also how
+/// many edges were tested.
+fn derive_edges<'a, S: Iterator<Item = Support>>(
     ground: CharacterGround<'_>,
     grid: VoxelGridSpec,
     policy: &CollisionNavigationPolicy,
     supports_of: &(impl Fn(Column) -> S + Sync),
+    kept: &(impl Fn(Column) -> Option<Previous<'a>> + Sync),
     from_support: Support,
 ) -> Result<(Vec<EdgeTarget>, u64), CharacterControllerError> {
     let from = from_support.cell;
     let start = from_support.position(grid);
-    let near = standing_room(ground, start, start.y, grid.voxel_size(), &policy.character);
+    let near = standing_room(start, start.y, grid.voxel_size(), &policy.character);
     let around = stepping_room(start, grid.voxel_size(), &policy.character);
     let ground = ground.knowing(&near).amid(&around);
     let mut targets = Vec::new();
@@ -1411,8 +1429,15 @@ fn derive_edges<S: Iterator<Item = Support>>(
         supports_of(column).filter(within)
     };
     let step = f64::from(policy.character.surface.maximum_step_height);
+    let stays = kept((from.x, from.z));
     for (dx, dz) in planar_nav_offsets(policy.diagonal) {
-        for to in near((from.x + dx, from.z + dz)) {
+        let beside = (from.x + dx, from.z + dz);
+        let mut was = stays.and_then(|_| kept(beside));
+        for to in near(beside) {
+            if let Some(was) = was {
+                targets.extend(was.edge(from, to.cell));
+                continue;
+            }
             let jumps = match walk(to, &mut tested)? {
                 CharacterEdgeOutcome::Traversable => false,
                 CharacterEdgeOutcome::RiseOverStep
@@ -1432,7 +1457,13 @@ fn derive_edges<S: Iterator<Item = Support>>(
             if near(crossed).next().is_some() {
                 break;
             }
-            for to in near((from.x + dx * distance, from.z + dz * distance)) {
+            let beyond = (from.x + dx * distance, from.z + dz * distance);
+            was = was.and_then(|_| kept(beyond));
+            for to in near(beyond) {
+                if let Some(was) = was {
+                    targets.extend(was.edge(from, to.cell));
+                    continue;
+                }
                 let rise = to.height - from_support.height;
                 let by_ledge = distance <= policy.ledge_cells();
                 let across_gap = distance <= i64::from(policy.jump.gap_cells) + 1;

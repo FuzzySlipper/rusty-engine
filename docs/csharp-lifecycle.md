@@ -1442,7 +1442,7 @@ neighbours, not the box: one that derives nothing costs microseconds, or, just
 after the world's origin moved, about 0.1 µs a cell.
 
 The receipt also reports the cost: `EdgeTestCount` is the support-to-support
-edges tested with capsule casts, and `DerivationMicroseconds` the time the
+edges tested with capsule casts (edges between kept columns are kept), and `DerivationMicroseconds` the time the
 publication took. Columns and edges are derived across the machine's cores.
 `ComponentCount` is how many connected components the cells form (see the
 `NoPath` step result above); a high count on rough terrain means a fragmented

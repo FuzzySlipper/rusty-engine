@@ -775,13 +775,13 @@ fn hills(x: f64, z: f64) -> f32 {
 }
 
 /// A walker's grid over the ground about (x, 0), `half` to every side.
-fn walking_grid(
-    walk: &mut Walk,
+fn walking_request(
+    session: NativeSpatialSessionHandle,
     x: f64,
     half: f64,
     cell: f64,
-) -> NativeCollisionNavigationReplaceReceipt {
-    let mut request = collision_navigation_request(walk.session);
+) -> NativeCollisionNavigationReplaceRequest {
+    let mut request = collision_navigation_request(session);
     let corner = |side: f64, y: f64| NativeVec3 {
         x: (x + side) as f32,
         y: y as f32,
@@ -792,6 +792,16 @@ fn walking_grid(
     request.config.character.surface.maximum_step_height = 0.35;
     request.config.maximum_drop = 0.35;
     request.config.maximum_cells = 1 << 16;
+    request
+}
+
+fn walking_grid(
+    walk: &mut Walk,
+    x: f64,
+    half: f64,
+    cell: f64,
+) -> NativeCollisionNavigationReplaceReceipt {
+    let request = walking_request(walk.session, x, half, cell);
     walk.bridge.replace_collision_navigation(&request).unwrap()
 }
 
@@ -861,6 +871,62 @@ fn a_grid_follows_a_walker_over_ground_that_comes_and_goes() {
         tiles.resident_tiles < 40,
         "the ground behind left: {tiles:?}"
     );
+}
+
+/// Ledges a little too high to step onto, and grooves across them.
+fn broken(x: f64, z: f64) -> f32 {
+    let ledge = 1.2 * (x / 5.0).floor().rem_euclid(2.0);
+    let groove = if z.rem_euclid(7.0) < 1.0 { -4.0 } else { 0.0 };
+    (0.4 * (x / 11.0).sin() + ledge + groove) as f32
+}
+
+/// For a body that jumps up ledges and over gaps and goes diagonally the edges
+/// between the columns that stay are kept, jumps told from walks.
+#[test]
+fn a_grid_that_moves_keeps_its_jumps() {
+    let grid = |walk: &mut Walk, x: f64| {
+        let mut request = walking_request(walk.session, x, 11.0, 0.5);
+        let mut character = character_config(request.config.character).unwrap();
+        character.vertical.jump_speed = 8.5;
+        character.vertical.gravity = 24.0;
+        character.ground.forward_speed = 7.0;
+        character.air.maximum_speed = 7.0;
+        character.air.wish_speed_cap = 7.0;
+        character.air.acceleration = 10.0;
+        request.config.character = native_character_config(character);
+        request.config.maximum_drop = 2.0;
+        request.config.jump_ledges = true;
+        request.config.jump_gap_cells = 4;
+        request.config.diagonal_neighbors = true;
+        let receipt = walk.bridge.replace_collision_navigation(&request).unwrap();
+        let grid = walk.bridge.sessions[&walk.session.value].grid(navigation_boxes::GRID);
+        let grid = grid.unwrap();
+        let (admission, kinds) = (&grid.edge_admission, &grid.edge_kinds);
+        let (admission, kinds) = (admission.as_ref().unwrap(), kinds.as_ref().unwrap());
+        let cells = grid.projection.walkable_cells();
+        let edges = cells.flat_map(|from| admission.from(from).map(move |to| (from, to)));
+        let edges: Vec<_> = edges
+            .map(|(from, to)| (from, to, kinds.is_jump(from, to)))
+            .collect();
+        (receipt, edges, grid.projection_hash())
+    };
+    let mut walk = Walk::new(broken, origin_anchor());
+    walk.arrive(0.0, 0.0);
+    grid(&mut walk, 0.0);
+    for step in 1..=8 {
+        let x = f64::from(step) * 1.5;
+        walk.arrive(x, 0.0);
+        let (receipt, edges, hash) = grid(&mut walk, x);
+        assert!(receipt.derived_column_count < receipt.reused_column_count);
+        let mut other = Walk::new(broken, origin_anchor());
+        other.arrive(x, 0.0);
+        let (whole, its_edges, its_hash) = grid(&mut other, x);
+        assert_eq!((edges.len(), hash), (its_edges.len(), its_hash), "{x}");
+        assert!(edges == its_edges, "{x}");
+        assert!(receipt.edge_test_count * 2 < whole.edge_test_count);
+        let jumps = edges.iter().filter(|(_, _, jump)| *jump).count();
+        assert!(jumps > 100, "{jumps} jumps");
+    }
 }
 
 /// What a grid that goes with a walker costs over such ground:

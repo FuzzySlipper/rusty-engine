@@ -9,8 +9,8 @@ use svc_collision::{
     character_capsule_overlap_bodies, character_capsule_overlap_obstacles_with_stats,
     CharacterBody, CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
     CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
-    CharacterObstacle, CollisionProjection, DynamicsBodyId, NearCollision, SolidBox,
-    StaticMeshInstanceId, Surroundings,
+    CharacterObstacle, CollisionProjection, DynamicsBodyId, SolidBox, StaticMeshInstanceId,
+    Surroundings,
 };
 
 use crate::character_bodies::{body_of, note_passed, stands_still, Touches};
@@ -902,7 +902,7 @@ pub struct CharacterGround<'a> {
     pub scene: &'a VoxelCollisionScene,
     pub boxes: &'a [SolidBox],
     bodies: &'a [&'a CharacterBody<'a>],
-    near: Option<&'a NearCollision>,
+    near: Option<&'a Surroundings>,
     around: Option<&'a Surroundings>,
 }
 
@@ -937,7 +937,7 @@ impl<'a> CharacterGround<'a> {
     }
 
     /// The same, where what the scene has near is known already.
-    pub fn knowing<'b>(self, near: &'b NearCollision) -> CharacterGround<'b>
+    pub fn knowing<'b>(self, near: &'b Surroundings) -> CharacterGround<'b>
     where
         'a: 'b,
     {
@@ -978,10 +978,10 @@ impl<'a> CharacterGround<'a> {
         let bodies = self.bodies.iter().copied();
         Ok(!self.bodies.is_empty()
             && character_capsule_overlap_bodies(capsule, bodies, &mut stats)?.is_some()
-            || match self
-                .near
-                .and_then(|near| near.meets(capsule, WorldVec::ZERO))
-            {
+            || match self.near.and_then(|near| {
+                near.collision(&self.scene.projection)
+                    .meets(capsule, WorldVec::ZERO)
+            }) {
                 Some(meets) => meets,
                 None => self.scene.character_capsule_intersects(capsule)?,
             })
@@ -1226,6 +1226,7 @@ fn edge_outcome(
     // What is in the way of all that the step and the slope would have in
     // common, however high they get, is a wall to them.
     if let (true, Some(near)) = (level_or_down, surfaces.near) {
+        let near = near.collision(surfaces.projection);
         let (segments, allowance) = slope_segments(run, config);
         let skin = f64::from(config.shape.contact_skin);
         let step = f64::from(config.surface.maximum_step_height) + skin;
@@ -3302,7 +3303,7 @@ struct Surfaces<'a> {
     obstacles: &'a [CharacterObstacle],
     bodies: &'a [&'a CharacterBody<'a>],
     /// What the scene has where most is asked, if that is known.
-    near: Option<&'a NearCollision>,
+    near: Option<&'a Surroundings>,
     /// What it has in a wider room, where the steps lead.
     around: Option<&'a Surroundings>,
 }
@@ -3327,9 +3328,10 @@ fn is_met(
     translation: WorldVec,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<bool, CharacterControllerError> {
-    let near = surfaces
-        .near
-        .and_then(|near| near.meets(capsule, translation));
+    let near = surfaces.near.and_then(|near| {
+        near.collision(surfaces.projection)
+            .meets(capsule, translation)
+    });
     let scene = match near {
         Some(meets) => Some(meets),
         None => (surfaces.projection).character_capsule_meets(capsule, translation)?,

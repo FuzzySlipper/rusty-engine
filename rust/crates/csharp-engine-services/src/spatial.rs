@@ -43,10 +43,10 @@ use engine_spatial::{
     CharacterCapsule, CharacterCollisionQueryStats, CharacterCollisionSource,
     CharacterControllerConfig, CharacterControllerError, CharacterControllerReceipt,
     CharacterControllerService, CharacterEdgeOutcome, CharacterGround, CharacterJumpOutcome,
-    CharacterJumpPlan, CharacterObstacle, CharacterStance, MaterialVoxel, NearCollision,
-    ShapeContact, SolidBox, StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset,
-    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform,
-    SurfaceMeshOptions, SurfaceMode, Surroundings, TriggerVolumeSystem, VoxelCollisionScene,
+    CharacterJumpPlan, CharacterObstacle, CharacterStance, MaterialVoxel, ShapeContact, SolidBox,
+    StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance,
+    StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform, SurfaceMeshOptions,
+    SurfaceMode, Surroundings, TriggerVolumeSystem, VoxelCollisionScene,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
