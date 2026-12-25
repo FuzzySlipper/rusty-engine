@@ -1070,7 +1070,8 @@ Without --project, it builds the repository's <RustyEngineProject> default, as `
 In a pinned product the pair's own `rusty` does all of this with the arguments as given, unless
 --runtime or --engine-source chooses something else; `rusty build --help` there shows its help.
 --pack, --release and --web build the product's C# in Release; staging alone uses the project's own
-Configuration, Debug by default, as `rusty dev` does.
+Configuration, Debug by default, as `rusty dev` does. --pack and --release also precompile it for
+this machine's platform, except with --aot; that needs a NuGet package of .NET's the first time.
 
 --pack then writes the staged Product as a release: <release-dir>/product.rpak holds product.json,
 the UI and the content; the CoreCLR assemblies or NativeAOT module are copied loose beside it.

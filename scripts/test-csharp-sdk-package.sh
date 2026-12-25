@@ -532,6 +532,20 @@ cmp "$consumer_packages/rusty.engine/$package_version/buildTransitive/coreclr/li
     -p:RustyEngineCoreClrRuntimeIdentifier=win-x64 -p:RustyEngineStagedProductDirectory="$work_dir/for-windows")
 cmp "$consumer_packages/rusty.engine/$package_version/buildTransitive/coreclr/win-x64/Rusty.Engine.dll" \
     "$work_dir/for-windows/coreclr/Rusty.Engine.dll"
+# A release's own assemblies, and the libraries they reference, are
+# precompiled too, each from the one built here; the SDK's stays as it is.
+(cd "$consumer_dir" && DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
+    dotnet msbuild Consumer.csproj -nologo -verbosity:minimal -t:StageRustyEngineCoreClrProduct \
+    -p:RustyEnginePrecompile=true -p:RustyEngineStagedProductDirectory="$work_dir/release/Product")
+for assembly in Consumer Library; do
+    plain=$("$repo_root/scripts/managed-image.py" "$consumer_dir/bin/Debug/net10.0/$assembly.dll")
+    precompiled=$("$repo_root/scripts/managed-image.py" "$work_dir/release/Product/coreclr/$assembly.dll")
+    [[ "$plain" == *" plain" && "$precompiled" == "${plain% plain} precompiled" ]] || {
+        echo "test-csharp-sdk-package: $assembly.dll is not precompiled in a release: $plain, $precompiled" >&2
+        exit 1
+    }
+done
+cmp "$staged_product_directory/coreclr/Rusty.Engine.dll" "$work_dir/release/Product/coreclr/Rusty.Engine.dll"
 [[ -f "$staged_product_directory/ui/main.js" && -f "$staged_product_directory/content/trial.txt" && -f "$staged_product_directory/content/mixed/texture.png" && -f "$staged_product_directory/content/mixed/character.glb" && -f "$staged_product_directory/content/mixed/clip-pack.glb" && -f "$staged_product_directory/content/mixed/NotoSans-Regular.woff2" && -f "$staged_product_directory/content/mixed/tone.wav" ]] || {
     echo "test-csharp-sdk-package: Product UI/content were not staged." >&2
     exit 1

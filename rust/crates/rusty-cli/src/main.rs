@@ -1084,6 +1084,10 @@ fn build(options: &BuildOptions) -> Result<ExitCode, String> {
     // What a player gets is optimized; a project's own default is Debug.
     if options.release.is_some() || options.pack.is_some() || options.web.is_some() {
         arguments.push("-p:Configuration=Release".to_owned());
+        // NativeAOT and a page compile ahead of time by themselves.
+        if stage == STAGE_TARGET {
+            arguments.push("-p:RustyEnginePrecompile=true".to_owned());
+        }
     }
     if let Some((_, pack)) = &web_pair {
         arguments.push(format!(

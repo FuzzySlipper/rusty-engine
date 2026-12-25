@@ -1,0 +1,35 @@
+<Project>
+  <!-- Precompiles a release's staged assemblies in place of the platform
+       independent ones (RustyEnginePrecompile in Rusty.Engine.targets), through
+       .NET's own ReadyToRun targets. A project of its own, under the
+       product's obj/: the platform it names then changes nothing about the
+       product's own restore, output and references. The product repository's
+       Directory.Build files are the product project's, not this one's. -->
+  <PropertyGroup>
+    <ImportDirectoryBuildProps>false</ImportDirectoryBuildProps>
+    <ImportDirectoryBuildTargets>false</ImportDirectoryBuildTargets>
+    <ImportDirectoryPackagesProps>false</ImportDirectoryPackagesProps>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+  <PropertyGroup>
+    <TargetFramework>$(RustyEnginePrecompileFramework)</TargetFramework>
+    <SelfContained>false</SelfContained>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunEmitSymbols>false</PublishReadyToRunEmitSymbols>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <!-- What is not managed, or is precompiled already as the SDK's own
+       assembly is, .NET leaves out by itself. -->
+  <Target Name="_RustyEngineStagedAssemblies" BeforeTargets="_PrepareForReadyToRunCompilation">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" />
+      <_RustyEngineStagedAssembly Include="$(RustyEnginePrecompileDirectory)/*.dll" />
+      <ResolvedFileToPublish Include="@(_RustyEngineStagedAssembly)" RelativePath="%(Filename)%(Extension)" PostprocessAssembly="true" />
+    </ItemGroup>
+  </Target>
+  <Target Name="RustyEnginePrecompile" DependsOnTargets="ResolveFrameworkReferences;ResolveRuntimePackAssets;CreateReadyToRunImages">
+    <Copy SourceFiles="@(_ReadyToRunCompileList->'%(OutputR2RImage)')" DestinationFolder="$(RustyEnginePrecompileDirectory)" />
+    <Message Importance="High" Text="Rusty Engine precompiled @(_ReadyToRunCompileList->'%(Filename)', ', ') for $(RuntimeIdentifier)" />
+  </Target>
+</Project>

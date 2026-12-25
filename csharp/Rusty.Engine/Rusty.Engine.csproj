@@ -41,6 +41,7 @@
          assembly for compilers, NativeAOT and the browser build. -->
     <None Condition="'$(RustyEnginePrecompiledDir)' != ''" Include="$(RustyEnginePrecompiledDir)/**/Rusty.Engine.dll" Pack="true" PackagePath="buildTransitive/coreclr" Visible="false" />
     <None Include="buildTransitive/Rusty.Engine.targets" Pack="true" PackagePath="buildTransitive" />
+    <None Include="buildTransitive/RustyEngine.Precompile.csproj" Pack="true" PackagePath="buildTransitive" />
     <None Include="buildTransitive/Rusty.Engine.NativeAotRestore.props" Pack="true" PackagePath="buildTransitive" />
     <None Include="buildTransitive/rusty-engine-product-ui.d.ts" Pack="true" PackagePath="buildTransitive" />
     <None Include="buildTransitive/Tasks/RustyEngineContentIndexTask.cs" Pack="true" PackagePath="buildTransitive/Tasks" />

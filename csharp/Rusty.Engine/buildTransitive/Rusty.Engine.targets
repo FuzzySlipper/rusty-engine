@@ -294,6 +294,19 @@
     <Copy Condition="'$(RustyEngineUseSourceDevelopment)' != 'true' and Exists('$(_RustyEnginePrecompiledAssembly)')"
           SourceFiles="$(_RustyEnginePrecompiledAssembly)"
           DestinationFolder="$(RustyEngineStagedProductDirectory)/coreclr" />
+    <!-- A release's own assemblies, and those they bring, the same way: a
+         player's game starts sooner. `rusty build` asks for it; it takes
+         longer than a build, so staging alone does without. -->
+    <PropertyGroup Condition="'$(RustyEnginePrecompile)' == 'true' and '$(RustyEngineCoreClrRuntimeIdentifier)' != 'any'">
+      <_RustyEnginePrecompileProject>$([System.IO.Path]::GetFullPath('$(RustyEngineStagedProductDirectory)/../Precompile/RustyEngine.Precompile.csproj'))</_RustyEnginePrecompileProject>
+    </PropertyGroup>
+    <RemoveDir Condition="'$(_RustyEnginePrecompileProject)' != ''"
+               Directories="$([System.IO.Path]::GetDirectoryName('$(_RustyEnginePrecompileProject)'))" />
+    <Copy Condition="'$(_RustyEnginePrecompileProject)' != ''"
+          SourceFiles="$(MSBuildThisFileDirectory)RustyEngine.Precompile.csproj"
+          DestinationFiles="$(_RustyEnginePrecompileProject)" />
+    <Exec Condition="'$(_RustyEnginePrecompileProject)' != ''"
+          Command="dotnet msbuild &quot;$(_RustyEnginePrecompileProject)&quot; -restore -nologo -verbosity:minimal -t:RustyEnginePrecompile -p:Configuration=Release &quot;-p:RuntimeIdentifier=$(RustyEngineCoreClrRuntimeIdentifier)&quot; &quot;-p:RustyEnginePrecompileFramework=$(TargetFramework)&quot; &quot;-p:RustyEnginePrecompileDirectory=$(RustyEngineStagedProductDirectory)/coreclr&quot;" />
     <PropertyGroup>
       <_RustyEngineManifestCoreClr>,&quot;coreclr&quot;:{&quot;assembly&quot;:&quot;coreclr/$(TargetFileName)&quot;,&quot;runtimeconfig&quot;:&quot;coreclr/$(TargetName).runtimeconfig.json&quot;}</_RustyEngineManifestCoreClr>
     </PropertyGroup>

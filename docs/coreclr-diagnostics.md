@@ -40,10 +40,12 @@ or diagnostics were disabled with `DOTNET_EnableDiagnostics=0`.
 Under CoreCLR a method is compiled when it is first called, within the update
 that calls it. `Rusty.Engine.dll` is staged precompiled for Linux and Windows on
 x64, so the first use of an Engine service costs little of that; methods called
-often are still compiled again, better, on a thread of their own. The product's
-own methods, and .NET's generic types over its value types or the Engine's, are
-compiled at first use: a system that first runs in the middle of a fight can run
-once, on nothing, while the level loads. To list what was compiled, and when:
+often are still compiled again, better, on a thread of their own. A
+[release](desktop-shell.md)'s own assemblies are precompiled too. Under
+`rusty dev` the product's own methods are compiled at first use, and .NET's
+generic types over its value types or the Engine's can be in a release as well:
+a system that first runs in the middle of a fight can run once, on nothing,
+while the level loads. To list what was compiled, and when:
 
 ```bash
 DOTNET_JitStdOutFile=/tmp/compiled.txt DOTNET_JitDisasmSummary=1 rusty dev
@@ -52,7 +54,7 @@ DOTNET_JitStdOutFile=/tmp/compiled.txt DOTNET_JitDisasmSummary=1 rusty dev
 NativeAOT compiles nothing while it runs.
 
 The staged file is the one for the machine that builds, and another platform
-refuses it with `BadImageFormatException`. To stage a bundle on Linux that is
+refuses it with `BadImageFormatException`, as it does a release's assemblies. To stage a bundle on Linux that is
 copied to Windows, name the platform; `any` stages the plain assembly, which
 runs on both and is compiled at first use:
 

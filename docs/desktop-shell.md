@@ -375,6 +375,12 @@ browser downloaded). The release runs where no `rusty`,
   the projects it references with `-p:Configuration=Release`; `rusty dev`
   uses their default, Debug. Release leaves out what stands under `#if DEBUG`,
   the refusal of Engine calls made off the Engine's call lane included.
+- **Precompiled C#.** With `--release` and `--pack` the product's assemblies
+  and the libraries they bring are compiled for this machine's platform, which
+  takes some seconds more, makes them two to three times as large, and lets
+  the game start and first use its systems sooner. The first release on a
+  machine downloads .NET's compiler for it (12 MB) from NuGet. `--aot` and
+  `--web` compile everything anyway.
 - **The launcher** is the executable a player starts. It is named by
   `RustyEngineProductLauncherName`, which defaults to the assembly name, with
   `.exe` on Windows. It runs `bin/rusty-product-host --product

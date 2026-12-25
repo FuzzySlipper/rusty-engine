@@ -105,8 +105,11 @@ EOF
 # manifest, in the same staged directory.
 DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
     "$runtime/bin/rusty" build --project "$installed/InstalledConsumer.csproj" --pack "$work/installed-release"
-# What ships is the optimized build; `rusty dev` and staging alone use Debug.
-cmp "$installed/bin/Release/net10.0/InstalledConsumer.dll" "$work/installed-release/coreclr/InstalledConsumer.dll"
+# What ships is the optimized build, precompiled; `rusty dev` and staging
+# alone use Debug, plain.
+optimized=$("$repo_root/scripts/managed-image.py" "$installed/bin/Release/net10.0/InstalledConsumer.dll")
+shipped=$("$repo_root/scripts/managed-image.py" "$work/installed-release/coreclr/InstalledConsumer.dll")
+[[ "$shipped" == "${optimized% plain} precompiled" ]]
 cp "$work/module-library/srd.rpak" "$work/installed-release/srd.rpak"
 cp "$work/module-library/srd.rpak" "$installed/local/srd.rpak"
 (cd "$installed" && DOTNET_CLI_HOME="$consumer_home" NUGET_PACKAGES="$consumer_packages" \
