@@ -97,6 +97,26 @@ Rooms with no smoke, no fire and nothing odd in them stay at rest in any wind,
 and what blows through them is still known: `Sample` gives the draught in a
 doorway only where the air is stepped, and out of doors the wind.
 
+## Where water stands
+
+[Water](place-water.md) in the place takes the room of the air there, with nothing to
+set. A cellar that floods pushes its smoke and warm air out by the stair, the doors
+and the windows.
+
+- Nothing is under water: a point there reads no smoke, no warmth and no draught, and
+  a room's are those of its air over the water. A picture shows none there.
+- An opening counts for as much of it as is dry. One that is all under water, or leads
+  to a room that is, lets nothing through, and a shaft with an end in water is shut.
+- **What finds no way out stays.** The smoke of a sealed room that floods is out of
+  sight and there again as the water falls. Air pressed together there gives way
+  within a second, and its heat with it (`HeatRemoved`): no room bursts.
+- What a source or a puff would give to where water stands to the ceiling is not taken,
+  nor counted as given.
+- Falling water takes no room, and water neither cools the air nor washes smoke out.
+
+The smoke hears of the water ten times a simulated second while there is any smoke, and
+fills or clears a cell over two seconds at the fastest.
+
 ## Past the edge
 
 Smoke that leaves the box is out of the Engine's hands, and so is what the wind
@@ -172,6 +192,12 @@ A step is a tenth of a second, so the last is more than the worker has: it drops
 time. The first `SetWeather` of a place reads its sky and the way round its
 walls, 1 ms for the house and 30 ms for the 16; a gust costs a fifth of a
 millisecond and 2 to 3 ms.
+
+Water that stands still in the place adds nothing. While it rises or falls, each cell
+it moves in costs up to four times as much. With 1.2 m of it going up and down in all
+the rooms of those 16 houses at once, a step on cells of a metre took 8.5 ms in place of
+2.3 (6,600 cells, the same Ryzen). In the [quarter](../fixtures/csharp-quarter/README.md),
+as two cellars flood under 10,000 cells of smoke, it is 8.7 ms in place of 6.7.
 
 ## How near it is
 

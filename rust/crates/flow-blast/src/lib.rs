@@ -125,6 +125,8 @@ pub(crate) enum Way {
     Breaks(Holds),
     /// All of its voxels are one piece.
     Goes,
+    /// Throws the front back, but holds up no wall before it.
+    Yields,
 }
 
 impl Way {
@@ -322,6 +324,12 @@ impl Blast {
             true => Way::Breaks(holds),
             false => Way::Stays,
         };
+    }
+
+    /// Says that a kind is a liquid: a front does not go into it, and a wall
+    /// that stands before it breaks as one before air does.
+    pub fn set_liquid(&mut self, kind: u8) {
+        self.ways[usize::from(kind)] = Way::Yields;
     }
 
     /// Says that all voxels of a kind are one piece, or are none.

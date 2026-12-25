@@ -211,7 +211,8 @@ pub struct NativeBlastReadout {
     pub at_rest: bool,
     /// Whether the place was read and a charge starts at once.
     pub ready: bool,
-    /// Charges that went off, and those that were in solid or outside.
+    /// Charges that went off, and those that were in solid, outside, or in a
+    /// room full of water.
     pub charges: u64,
     pub duds: u64,
     /// Since it was made: voxels, solids and pieces of bodies that broke.

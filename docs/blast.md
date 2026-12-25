@@ -37,7 +37,8 @@ A **charge** is a point, joules, grams of smoke and joules of flame. A kilogram 
 a keg of black powder ten times. Any number go off at once, in one place or
 another, and their fronts add up. One a little inside a floor or a wall goes off in
 the air beside it. One in solid or outside the place does nothing and is counted
-(`Duds`).
+(`Duds`). One under water goes off with all its strength at the surface over it, and in
+a room that water fills to the ceiling it is a dud.
 
 Its **flame** is for the [fires](fire.md) of the place, and there is none unless it is
 given one. A tenth of a second on, once the front has let go of it, it burns for a second
@@ -121,7 +122,11 @@ if (heard[guard].Loudness > .25f) Alarm(guard, heard[guard].Seconds, heard[guard
   out what has just caught, and lays the flames of what burns high. A charge's own
   flame comes after that.
 - **Water** ([`engine.PlaceWater`](place-water.md)): a blast over it drives it to the
-  far end. Water is not in a blast's own way.
+  far end. The front does not go into it: it comes back from the surface, and through
+  a doorway or a cellar that is full of water none comes. A wall with water behind it
+  breaks like any other. The water stands in its way as it did when the last charge
+  went off in air at rest. Nothing is felt under water: ask
+  [`TraceShock`](voxel-places.md#what-a-shock-reaches) how far a point there is through it.
 
 A character is not a body of that world. `BlastExposure` keeps count for one:
 

@@ -334,6 +334,43 @@ fn smoke_puffed_where_a_wall_just_went_is_not_lost() {
     assert!(close(smoke.smoke_added as f32, GRAMS, 0.01), "{smoke:?}");
 }
 
+/// Smoke in a room that floods goes by the hole under its ceiling into the next:
+/// none is under water, and what the water pushed out is there.
+#[test]
+fn a_room_that_floods_gives_its_smoke_to_the_next() {
+    let mut house = House::new();
+    house.call(|house, api| {
+        let hole: Vec<_> = (8..10)
+            .flat_map(|y| (-2..2).map(move |z| address(0, y, z)))
+            .collect();
+        house.edit(api, &hole, 0);
+    });
+    house.read();
+    house.set_fire(2_000.0, 1.0);
+    house.burn(20);
+    house.set_fire(0.0, 0.0);
+    let before = house.burn(1);
+    let next = |house: &mut House| house.room(at(0.3, 0.3, -1.7), at(2.7, 2.7, 1.7)).0.smoke;
+    let was = next(&mut house);
+    let mut tank = TANK;
+    (tank.center.y, tank.half_extents.y) = (1.0, 1.0);
+    house.fill(tank);
+    house.burn(5);
+    assert!(house.under(at(-1.5, 1.0, 0.0)).wet);
+    let under = house.sample(&[at(-1.5, 0.5, 0.0), at(-1.5, 1.6, 0.0)]);
+    assert!(
+        under.iter().all(|air| air.inside && air.smoke == 0.0),
+        "{under:?}"
+    );
+    let (room, _) = house.room(at(-2.7, 0.3, -1.7), at(-0.1, 1.7, 1.7));
+    assert_eq!(room.smoke, 0.0);
+    let (after, is) = (house.smoke(), next(&mut house));
+    println!("{was} g next door, {is} g after, of {before:?}");
+    assert!(is > was + 0.3 * (before.smoke as f32 - was), "{after:?}");
+    let held = after.smoke + after.smoke_vented + after.smoke_removed;
+    assert!((held - after.smoke_added).abs() < 1e-6, "{after:?}");
+}
+
 /// A house by the water: a hole in the wall of its second room, and past it
 /// ground up to the place's edge, walled in on both sides.
 fn house_on_the_shore() -> House {

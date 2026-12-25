@@ -118,6 +118,8 @@ struct Place {
     kept: Option<water_calls::Kept>,
     smoke: Line<SmokeHeld>,
     water: Line<WaterHeld>,
+    /// The water its smoke was last told of, and the simulated seconds since.
+    flooded: (Option<Weak<WaterSnapshot>>, f64),
 }
 
 /// Worker seconds that the readings of a place take for a simulated one.
@@ -421,6 +423,7 @@ impl RuntimeVoxelPlaceBridge {
         self.settle_water(fields, oceans);
         for place in self.places.values_mut() {
             let ran = (seconds > 0.0).then_some(seconds);
+            place.flood_smoke(seconds);
             let load = place.smoke.of().map_or(0.0, |smoke| smoke.load);
             let load = runtime_replay::value("smoke admits", load);
             let smoked = ran.filter(|_| place.smokes());
@@ -517,6 +520,7 @@ impl RuntimeVoxelPlaceBridge {
                 surfaces: Surfaces::default(),
                 bodies: BTreeMap::new(),
                 bathed: None,
+                flooded: (None, 0.0),
                 weather: None,
                 smokes: false,
                 solids: BTreeMap::new(),

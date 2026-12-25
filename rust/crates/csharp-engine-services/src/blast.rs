@@ -129,7 +129,9 @@ impl Blasts {
         // Nothing goes off in what nobody set a charge in: what changes there
         // waits until one is.
         let given = (self.given.as_ref()).is_some_and(|given| {
-            given.pockets().is_some() && (self.rests() || given.stands_as(&self.stands))
+            given.pockets().is_some()
+                && (self.rests() || given.stands_as(&self.stands))
+                && (self.charges.is_empty() || given.floods_as(&self.stands))
         });
         if !given && self.stands.pockets().is_some() {
             let place = self.stands.clone();

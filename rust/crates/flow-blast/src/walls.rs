@@ -153,6 +153,10 @@ impl Wall {
                 (free, behind) = (true, pockets.pocket_at(at));
                 break;
             }
+            if ways[usize::from(voxels.get(at))] == Way::Yields {
+                free = true;
+                break;
+            }
         }
         if free {
             // As a beam: twice as thick is four times as strong.

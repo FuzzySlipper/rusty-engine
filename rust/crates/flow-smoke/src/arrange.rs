@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use voxel_pockets::{Change, Node, Pockets};
+use voxel_pockets::{Change, Node, Pocket, Pockets};
 
 use crate::{
     asleep::{ways, Body, Front, Joining},
@@ -147,16 +147,9 @@ impl Smoke {
         }
         for cell in touched.iter().filter(|cell| awake.has(*cell)) {
             for (index, pocket) in is.pockets(cell).iter().enumerate() {
-                let volume = f64::from(pocket.voxels) * self.edge.powi(3);
-                let slot = self.put_air(
-                    Air {
-                        volume,
-                        middle: pocket.middle.map(|along| f64::from(along) * self.edge),
-                        state: State::Awake,
-                    },
-                    first,
-                );
-                air_of.cell_mut(cell)[index] = slot;
+                let index = index as u16;
+                let slot = self.put_air(self.air_in(pocket, Node { cell, index }), first);
+                air_of.cell_mut(cell)[usize::from(index)] = slot;
             }
         }
         let parted = self.join(is, &touched, &awake, &mut air_of, &mut held);
@@ -223,11 +216,21 @@ impl Smoke {
                         (false, true) => link.nodes[0]?,
                         _ => return None,
                     };
-                    Some((air_of.slot(now(to)?)?, link.area))
+                    // One under water is no way.
+                    (link.area > 0.0).then_some((air_of.slot(now(to)?)?, link.area))
                 })
                 .collect()
         });
         self.measure_asleep(first);
+        for cell in touched.iter().filter(|cell| awake.has(*cell)) {
+            // It was handed on as if there were no water.
+            for slot in air_of.cell(cell) {
+                let Air { volume, room, .. } = self.network.air[*slot as usize];
+                if room != volume {
+                    self.transport.air[*slot as usize] *= room / volume;
+                }
+            }
+        }
 
         self.lay_solid(was, is, change, &touched, &awake, heats, &mut solid_of);
         if again == Again::Awake {
@@ -424,6 +427,7 @@ impl Smoke {
             let volume = body.voxels as f64 * self.edge.powi(3);
             self.network.air[*slot as usize] = Air {
                 volume,
+                room: volume,
                 state: if open { State::Open } else { State::Asleep },
                 ..Air::IDLE
             };
@@ -508,15 +512,38 @@ impl Smoke {
     fn holds(&self, slot: u32) -> Held {
         let index = slot as usize;
         let transport = &self.transport;
+        let Air { volume, room, .. } = self.network.air[index];
+        let air = transport.air[index];
         Held {
-            volume: self.network.air[index].volume,
-            air: transport.air[index],
+            volume,
+            // As much as it would be without water.
+            air: if room == volume {
+                air
+            } else {
+                air * volume / room
+            },
             smoke: transport.smoke[index],
             heat: transport.heat[index],
             burnt: transport.burnt[index],
             pressure: transport.pressure[index],
             stays: true,
         }
+    }
+
+    /// The air of a pocket that is awake.
+    pub(crate) fn air_in(&self, pocket: &Pocket, node: Node) -> Air {
+        let volume = f64::from(pocket.voxels) * self.edge.powi(3);
+        let mut air = Air {
+            volume,
+            room: volume,
+            middle: pocket.middle.map(|along| f64::from(along) * self.edge),
+            state: State::Awake,
+        };
+        if let Some(dry) = self.network.flood.dry(pocket, node) {
+            air.room = volume * dry.share;
+            air.middle[1] = dry.middle * self.edge;
+        }
+        air
     }
 
     fn take_air(&mut self, slot: u32) -> Held {

@@ -84,7 +84,8 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges` 
 | What | On what | How |
 | --- | --- | --- |
 | Water in a place | fire | Itself: puts out what it stands on or against, and wets it. |
-| Water in a place | smoke and heat | Itself: it takes the room's air. It does not cool it. |
+| Water in a place | smoke and heat | Itself: it pushes them out by the stair and the doors, and shuts the ways it fills. It does not cool them. |
+| Water in a place | a blast | Itself: the front comes back from it, and does not go through what is full of it. |
 | Water in a place | bodies | Itself, after one `Dynamics.SetWater`: floats and carries whatever is loose, pieces that break off too. |
 | Water in a place | doors, windows, walls | Nothing: its weight breaks and pushes nothing that is not a body. |
 | Water in a place | spray where it falls | `WaterPresentation`, once an update. |

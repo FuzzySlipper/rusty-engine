@@ -222,7 +222,9 @@ impl Readings {
                         .map(|slot| {
                             let air = &self.airs[*slot as usize];
                             let [x, y, z] = air.flow;
-                            [x, y, z, air.smoke]
+                            // None is under water, nor spreads there.
+                            let dry = 1.0 - air.water;
+                            (dry > 0.0).then_some([x, y, z, air.smoke * dry])
                         })
                         .collect();
                     let mut found = pockets.pockets_in(cell);
@@ -231,11 +233,12 @@ impl Readings {
                         for along in 0..side {
                             let row = of(y, along) * strides[1] + of(z, up) * strides[2];
                             for (across, pocket) in found.by_ref().take(side).enumerate() {
-                                let Some(pocket) = pocket else { continue };
+                                let Some(value) = pocket.and_then(|at| values[at]) else {
+                                    continue;
+                                };
                                 let at = row + of(x, across);
                                 airs[at] += 1;
-                                for (sum, value) in drawn.values[at].iter_mut().zip(values[pocket])
-                                {
+                                for (sum, value) in drawn.values[at].iter_mut().zip(value) {
                                     *sum += value;
                                 }
                             }

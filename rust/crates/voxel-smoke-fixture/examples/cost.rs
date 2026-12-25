@@ -3,16 +3,18 @@
 //! burning among many at rest, and each of the scene's edits.
 //!
 //! ```text
-//! cargo run --release -p voxel-smoke-fixture --example cost -- [--places 1,4,16] [--wind 5]
+//! cargo run --release -p voxel-smoke-fixture --example cost -- [--places 1,4,16] [--sides 8,4] [--wind 5] [--water 1.2]
 //! ```
 //!
 //! With `--wind` it blows along x at so many metres a second, and the first
-//! and the next setting of it are timed.
+//! and the next setting of it are timed. With `--water` it stands so many
+//! metres high in every room, and rises and falls there by a few centimetres
+//! with every step.
 
 use std::time::Instant;
 
 use flow_smoke::{Smoke, Source, Weather, STEP};
-use voxel_pockets::{Pockets, Voxels, AIR};
+use voxel_pockets::{Node, Pockets, Voxels, AIR};
 use voxel_smoke_fixture::run::Coarse;
 use voxel_smoke_fixture::scene::{Act, Scene, Span, Variant, BOX, FIRE_SMOKE, FIRE_WATTS, VOXEL};
 
@@ -20,26 +22,32 @@ const TIMED: usize = 101;
 
 fn main() {
     let mut places = "1,4,16".to_owned();
-    let mut wind = None;
+    let mut sides = vec![8, 4];
+    let (mut wind, mut water) = (None, None);
     let mut arguments = std::env::args().skip(1);
     while let Some(flag) = arguments.next() {
         match (flag.as_str(), arguments.next()) {
             ("--places", Some(value)) => places = value,
+            ("--sides", Some(value)) => {
+                let side = |side: &str| side.parse().expect("voxels");
+                sides = value.split(',').map(side).collect();
+            }
             ("--wind", Some(value)) => wind = Some(value.parse().expect("a speed")),
+            ("--water", Some(value)) => water = Some(value.parse().expect("a height")),
             _ => panic!("unknown {flag}"),
         }
     }
     println!("side places lit cells | read ms, first step ms | awake cells, bodies of air | ms a step, worst | ms to read out | ms a picture on cells of 1, 2 and 4 voxels");
     for count in places.split(',') {
         let count: usize = count.parse().expect("places");
-        for side in [8, 4] {
-            tiled(count, count, side, wind);
+        for &side in &sides {
+            tiled(count, count, side, wind, water);
             if count > 1 {
-                tiled(count, 1, side, wind);
+                tiled(count, 1, side, wind, water);
             }
         }
     }
-    for side in [8, 4] {
+    for side in sides {
         edits(side, wind);
     }
 }
@@ -51,8 +59,27 @@ fn blowing(speed: f64) -> Weather {
     }
 }
 
+/// The share of each body of air that is under a height in voxels.
+fn flooded(pockets: &Pockets, top: f64) -> Vec<(Node, f64)> {
+    let mut wet = Vec::new();
+    for cell in 0..pockets.cell_count() as u32 {
+        let above = top - (pockets.cell_place(cell)[1] * pockets.side()) as f64;
+        for (index, pocket) in pockets.pockets(cell).iter().enumerate() {
+            let layers = pocket.by_layer.iter().enumerate();
+            let under = layers
+                .map(|(layer, voxels)| (above - layer as f64).clamp(0.0, 1.0) * f64::from(*voxels));
+            let share = under.sum::<f64>() / f64::from(pocket.voxels);
+            if share > 0.0 {
+                let index = index as u16;
+                wet.push((Node { cell, index }, share));
+            }
+        }
+    }
+    wet
+}
+
 /// The place many times over along x, a fire in the first few of them.
-fn tiled(count: usize, lit: usize, side: usize, wind: Option<f64>) {
+fn tiled(count: usize, lit: usize, side: usize, wind: Option<f64>, water: Option<f64>) {
     let mut one = Coarse::new(Scene::still(Variant::default()), side);
     one.act(Act::Door(8));
     let scene = &one.scene;
@@ -111,8 +138,15 @@ fn tiled(count: usize, lit: usize, side: usize, wind: Option<f64>) {
     // Two minutes in, the smoke is everywhere it will soon get to.
     smoke.run(&pockets, 125.0);
     let mut steps = Vec::new();
-    for _ in 0..TIMED {
+    for turn in 0..TIMED {
+        let wet = water.map(|metres| {
+            let wave = 0.4 * (turn % 2) as f64;
+            flooded(&pockets, metres / VOXEL + wave)
+        });
         let started = Instant::now();
+        if let Some(wet) = wet {
+            smoke.set_water(&pockets, wet.into_iter(), &[]);
+        }
         smoke.run(&pockets, STEP);
         steps.push(started.elapsed());
     }

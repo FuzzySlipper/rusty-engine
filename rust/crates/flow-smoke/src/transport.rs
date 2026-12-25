@@ -53,6 +53,11 @@ pub fn lift(warmth: f64) -> f64 {
     GRAVITY * warmth / absolute
 }
 
+/// The part of its room by which air that water shuts in stays pressed or
+/// thinned, and the part of the rest that gives way in a step.
+const PRESSED: f64 = 0.01;
+const GIVES: f64 = 0.3;
+
 /// What entered and left, for each amount.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Account {
@@ -184,6 +189,12 @@ impl Transport {
         }
         work.gain.clear();
         for (link, speed) in network.links.iter().zip(&mut self.speed) {
+            if link.area == 0.0 {
+                // Under water, or not in use.
+                *speed = 0.0;
+                work.gain.push(0.0);
+                continue;
+            }
             let axis = usize::from(link.axis);
             let warmth = |end: u32| match end {
                 OUTSIDE => 0.0,
@@ -250,9 +261,9 @@ impl Transport {
             work.diagonal.push(if air.state == State::Open {
                 BOUNDLESS
             } else {
-                air.volume / (STIFFNESS * seconds)
+                air.room / (STIFFNESS * seconds)
             });
-            work.wanted.push((held - air.volume) / seconds);
+            work.wanted.push((held - air.room) / seconds);
         }
         for ((link, speed), gain) in network.links.iter().zip(&self.speed).zip(&work.gain) {
             for (end, sign) in [(link.low, -1.0), (link.high, 1.0)] {
@@ -450,6 +461,32 @@ impl Transport {
                     self.smoke[end as usize] += sign * carried[0];
                     self.heat[end as usize] += sign * carried[1];
                     self.burnt[end as usize] += sign * carried[2];
+                }
+            }
+        }
+    }
+
+    /// Lets air that water has shut in give way: what of it is too much, with
+    /// its heat, and what is missing as the water falls.
+    pub fn ease(&mut self, network: &Network) {
+        for (slot, air) in network.air.iter().enumerate() {
+            let held = self.air[slot];
+            let slack = PRESSED * air.room;
+            let more = (held - air.room).clamp(-slack, slack) + air.room;
+            if air.state == State::Open || held == more {
+                continue;
+            }
+            let goes = GIVES * (held - more);
+            self.air[slot] = held - goes;
+            if goes > 0.0 {
+                let share = goes / held;
+                for (all, account) in [
+                    (&mut self.heat[slot], &mut self.accounts.heat),
+                    (&mut self.burnt[slot], &mut self.accounts.burnt),
+                ] {
+                    let gone = *all * share;
+                    *all -= gone;
+                    account.removed += gone;
                 }
             }
         }

@@ -5,6 +5,7 @@
 use std::{
     collections::BTreeMap,
     ffi::c_void,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -15,11 +16,14 @@ use voxel_pockets::{Change, Pockets};
 use super::{
     metres, refused, smoke_show,
     space::Area,
-    worker::{self, Flows},
+    water::WaterSnapshot,
+    worker::{self, Flows, Moment},
     Place, RuntimeVoxelPlaceBridge,
 };
 use crate::{
-    admitted_work::Absorb, composition::borrowed_slice, operation_diagnostics::serve,
+    admitted_work::{Absorb, TIME_EPSILON},
+    composition::borrowed_slice,
+    operation_diagnostics::serve,
     CsharpEngineServicesError,
 };
 
@@ -28,6 +32,9 @@ use crate::{
 const DEFAULT_HALF_LIFE: f32 = 1200.0;
 /// Square metres of what a gram of smoke from flames hides.
 const HIDES: f64 = 8.7;
+
+/// Simulated seconds between two times that smoke is told where water stands.
+const TELLS: f64 = 0.1;
 
 /// What a product changed since the worker last looked.
 #[derive(Debug, Default)]
@@ -38,6 +45,8 @@ pub(super) struct SmokeChanges {
     shafts: BTreeMap<u64, Option<Shaft>>,
     puffs: Vec<Puff>,
     blows: Vec<Blow>,
+    /// Where the place's water stands.
+    water: Option<Arc<Moment<WaterSnapshot>>>,
     /// The voxels along a side of the cells it is drawn on; none hides it.
     pub(super) drawn_on: Option<Option<usize>>,
 }
@@ -50,6 +59,7 @@ impl Absorb for SmokeChanges {
         self.shafts.extend(later.shafts);
         self.puffs.extend(later.puffs);
         self.blows.extend(later.blows);
+        self.water = later.water.or(self.water.take());
         self.drawn_on = later.drawn_on.or(self.drawn_on);
     }
 
@@ -60,6 +70,7 @@ impl Absorb for SmokeChanges {
             && self.shafts.is_empty()
             && self.puffs.is_empty()
             && self.blows.is_empty()
+            && self.water.is_none()
             && self.drawn_on.is_none()
     }
 }
@@ -71,6 +82,10 @@ impl SmokeChanges {
 
     pub(super) fn blow(&mut self, blows: Vec<Blow>) {
         self.blows.extend(blows);
+    }
+
+    pub(super) fn flood(&mut self, water: &Arc<Moment<WaterSnapshot>>) {
+        self.water = Some(water.clone());
     }
 }
 
@@ -158,6 +173,16 @@ impl Flows for SmokeHeld {
         if let Some(seconds) = changes.half_life {
             self.smoke.set_half_life(half_life(seconds));
         }
+        if let Some(water) = changes.water {
+            // The water may go by an earlier reading, whose pockets are others
+            // where a cell was read since.
+            let since: Vec<u32> = pockets.read_since(&water.reading.pockets).collect();
+            let wet = water.of.iter().flat_map(|water| water.readings.wet());
+            // What falls through a pocket fills none of it.
+            let stands = wet.filter(|wet| wet.falling <= 0.5);
+            let shares = stands.map(|wet| (wet.node, f64::from(wet.share)));
+            self.smoke.set_water(pockets, shares, &since);
+        }
         for (id, source) in changes.sources {
             self.smoke.set_source(pockets, id, source);
         }
@@ -244,6 +269,30 @@ impl Place {
         self.smokes && (waits || self.smoke.of().is_some_and(|smoke| !smoke.rests))
     }
 
+    /// Tells its smoke where the water stands, while there is smoke to be told.
+    pub(super) fn flood_smoke(&mut self, seconds: f64) {
+        self.flooded.1 += seconds;
+        let Some(moment) = self.water.latest.clone() else {
+            return;
+        };
+        let Some(water) = &moment.of else { return };
+        let known = self.flooded.0.as_ref();
+        let same = known.is_some_and(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(water)));
+        let soon = known.is_some() && self.flooded.1 < TELLS - TIME_EPSILON;
+        if same || soon || !self.smokes() {
+            return;
+        }
+        self.flooded = (Some(Arc::downgrade(water)), 0.0);
+        self.smoke.change(|pending| pending.of.flood(&moment));
+    }
+
+    /// Whether water stands over a point, in metres from the place's corner.
+    fn is_under_water(&self, point: [f32; 3]) -> bool {
+        let water = self.water.both();
+        let found = water.and_then(|(pockets, water)| water.readings.sample(pockets, point));
+        found.is_some_and(|found| found.wet)
+    }
+
     fn sample(&self, corner: [f64; 3], point: NativeVec3) -> NativeSmokeSample {
         let point = metres(point);
         let fine = self.area.fine();
@@ -270,6 +319,10 @@ impl Place {
         };
         if sample.solid {
             sample.warmth = smoke.readings.solid(pockets, voxel).unwrap_or_default();
+            return sample;
+        }
+        let inside = [0, 1, 2].map(|axis| (point[axis] - corner[axis]) as f32);
+        if self.is_under_water(inside) {
             return sample;
         }
         let air = smoke.readings.air(pockets, voxel);

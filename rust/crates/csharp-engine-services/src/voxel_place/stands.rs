@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flow_smoke::{Blow, Puff};
-use voxel_pockets::{Pockets, AIR};
+use voxel_pockets::{Label, Pockets, AIR};
 
 use super::{
     air::PlaceAir,
@@ -62,9 +62,47 @@ impl PlaceAir {
         }
     }
 
+    /// Whether the same water is in it.
+    pub(crate) fn floods_as(&self, other: &Self) -> bool {
+        let water = |place: &Self| {
+            let water = place.water.as_ref()?.of.as_ref()?;
+            Some(Arc::as_ptr(water))
+        };
+        water(self) == water(other)
+    }
+
     /// Whether there was ever water in it.
     pub(crate) fn floods(&self) -> bool {
         (self.water.as_ref()).is_some_and(|water| water.of.is_some())
+    }
+
+    /// The fine voxels that stand under water, in order.
+    pub(crate) fn under_water(&self) -> Vec<[usize; 3]> {
+        let water = self.water.as_ref();
+        let Some((pockets, water)) =
+            water.and_then(|moment| Some((&moment.reading.pockets, moment.of.as_ref()?)))
+        else {
+            return Vec::new();
+        };
+        let (side, fine) = (pockets.side(), self.area.fine() as f32);
+        let mut under = Vec::new();
+        for wet in water.readings.wet() {
+            let Some(surface) = wet.surface else { continue };
+            let corner = pockets.cell_place(wet.node.cell).map(|along| along * side);
+            for (voxel, label) in pockets.labels(wet.node.cell).enumerate() {
+                if label != Label::Pocket(wet.node.index) {
+                    continue;
+                }
+                let past = [voxel % side, voxel / side % side, voxel / (side * side)];
+                let [x, _, z] = past.map(|along| (along as f32 + 0.5) / side as f32);
+                let at = [0, 1, 2].map(|axis| corner[axis] + past[axis]);
+                if (at[1] as f32 + 0.5) * fine < surface.at(x, z).0 {
+                    under.push(at);
+                }
+            }
+        }
+        under.sort_unstable();
+        under
     }
 
     /// None until it has been read.

@@ -113,6 +113,21 @@ impl Struck {
         body
     }
 
+    /// Fills the house between two walls, up to a height.
+    fn fill(&mut self, [west, east]: [f32; 2], top: f32) {
+        self.house.call(|house, api| {
+            let request = NativePlaceWaterFillRequest {
+                place: house.place,
+                boxes: &NativePlaceWaterBox {
+                    center: at(0.5 * (west + east), 0.5 * top, 0.0),
+                    half_extents: at(0.5 * (east - west), 0.5 * top, 1.9),
+                },
+                boxes_len: 1,
+            };
+            ask!(api.place_water, fill, &request);
+        });
+    }
+
     fn velocity(&mut self, body: NativeDynamicsBodyHandle) -> NativeVec3 {
         let mut readout = NativeDynamicsReadout::default();
         let request = NativeDynamicsReadRequest { body };
@@ -457,17 +472,7 @@ const FLOOR: f32 = 0.25;
 #[test]
 fn a_blast_shoves_the_water_it_is_over() {
     let mut struck = Struck::new(at(1.5, 1.0, 0.0));
-    struck.house.call(|house, api| {
-        let request = NativePlaceWaterFillRequest {
-            place: house.place,
-            boxes: &NativePlaceWaterBox {
-                center: at(-1.375, 0.5, 0.0),
-                half_extents: at(1.5, 0.5, 1.9),
-            },
-            boxes_len: 1,
-        };
-        ask!(api.place_water, fill, &request);
-    });
+    struck.fill([-2.875, 0.125], 1.0);
     struck.run(1.0 / 60.0);
     struck.charge(at(-2.6, 1.5, 0.0), 0.5 * flow_blast::TNT);
     struck.run(0.5);
@@ -476,4 +481,45 @@ fn a_blast_shoves_the_water_it_is_over() {
         .house
         .call(|house, api| ask!(api.place_water, read, house.place, &mut readout));
     assert!(!readout.at_rest, "{readout:?}");
+}
+
+/// With water over the top of the doorway there is no way for a front from room
+/// to room, nor to the window; with less there is.
+#[test]
+fn a_blast_does_not_come_through_a_flooded_doorway() {
+    let under_the_ceiling = at(1.5, 2.65, 0.0);
+    for (top, comes) in [(1.0, true), (2.5, false)] {
+        let mut struck = Struck::new(under_the_ceiling);
+        struck.house.set_solids(&[], &[DOOR]);
+        struck.house.read();
+        struck.fill([-2.875, 2.875], top);
+        struck.run(1.0 / 60.0);
+        // One under water goes off at its surface.
+        for y in [0.6, 2.65] {
+            struck.came = None;
+            struck.charge(at(-1.5, y, 0.0), 0.05 * flow_blast::TNT);
+            let after = struck.run(0.3);
+            assert_eq!(after.duds, 0, "{after:?}");
+            assert_eq!(
+                struck.came.is_some(),
+                comes,
+                "{top} m of water: {:?}",
+                struck.came
+            );
+            let panes = struck.broke(NativeBlastBreakKind::Voxel).len();
+            assert_eq!(panes > 0, comes, "{top} m of water: {panes} panes");
+        }
+    }
+}
+
+/// There is no air for a front to run in.
+#[test]
+fn a_charge_in_a_house_full_of_water_does_nothing() {
+    let mut struck = Struck::new(at(-2.0, 1.0, 0.0));
+    struck.fill([-2.875, 2.875], 2.875);
+    struck.run(1.0 / 60.0);
+    struck.charge(at(-1.5, 1.0, 0.0), 0.2 * flow_blast::TNT);
+    let after = struck.run(0.3);
+    assert_eq!((after.charges, after.duds), (0, 1), "{after:?}");
+    assert!(struck.came.is_none() && struck.breaks.is_empty());
 }

@@ -18,12 +18,15 @@ pub struct Reading {
     pub burnt: f32,
     /// Metres a second.
     pub flow: [f32; 3],
+    /// The share of the air's room that is under water. What there is of the
+    /// rest is over it.
+    pub water: f32,
 }
 
 /// The air of a box of voxels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Room {
-    /// Voxels of air in it.
+    /// Voxels of air in it that are not under water.
     pub voxels: f64,
     /// Grams of smoke.
     pub smoke: f64,
@@ -94,6 +97,10 @@ impl Readings {
         let mut heat = 0.0;
         let mut carried = [0.0; 3];
         let mut add = |reading: Reading, voxels: f64| {
+            let voxels = voxels * (1.0 - f64::from(reading.water));
+            if voxels == 0.0 {
+                return;
+            }
             let volume = voxels * voxel;
             // Air may be colder than the outside, all of it too.
             room.warmest = match room.voxels > 0.0 {

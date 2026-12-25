@@ -7,6 +7,7 @@ use voxel_pockets::{Contact, Node, Opening, Pockets};
 
 use crate::{
     cells::Cells,
+    flood::Flood,
     wind::{apart, Outdoors},
     Thermal,
 };
@@ -23,7 +24,9 @@ pub(crate) const DUCT: u8 = 3;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Air {
     pub volume: f64,
-    /// Its middle, in metres from the place's corner.
+    /// What of it is not under water, and the middle of that, in metres from
+    /// the place's corner.
+    pub room: f64,
     pub middle: [f64; 3],
     pub state: State,
 }
@@ -82,6 +85,8 @@ pub(crate) struct Skin {
     pub air: u32,
     pub solid: u32,
     pub pocket: Node,
+    /// All of the surface they share, and what of it is not under water.
+    pub whole: f64,
     pub area: f64,
     /// Square metres and kelvin per watt, from the surface to the solid's
     /// middle.
@@ -120,6 +125,7 @@ pub(crate) trait Idle {
 impl Idle for Air {
     const IDLE: Self = Self {
         volume: 1.0,
+        room: 1.0,
         middle: [0.0; 3],
         state: State::Awake,
     };
@@ -153,6 +159,7 @@ impl Idle for Skin {
         air: 0,
         solid: 0,
         pocket: Node { cell: 0, index: 0 },
+        whole: 0.0,
         area: 0.0,
         resistance: 1.0,
     };
@@ -287,6 +294,7 @@ pub(crate) struct Network {
     pub bridges: Slots<Bridge>,
     pub air_of: Arc<Index>,
     pub solid_of: Arc<Index>,
+    pub flood: Flood,
     wired: HashMap<u32, Wired>,
     /// Links that were put in since it was last settled, and the ends of those
     /// that were taken out.
@@ -355,17 +363,8 @@ impl Network {
         outdoors: Option<&Outdoors>,
     ) {
         let mut wired = Wired::default();
-        let wakes = |node: Option<Node>| node.is_some_and(|node| awake.has(node.cell));
-        for opening in pockets.openings_in(seam) {
-            let leads_out = || {
-                outdoors.is_some_and(|outdoors| {
-                    let [low, high] = outdoors.sides(pockets, [opening.low, opening.high]);
-                    low != high
-                })
-            };
-            if wakes(opening.low) || wakes(opening.high) || leads_out() {
-                self.open(pockets, opening, edge, awake, &mut wired.links);
-            }
+        for link in self.ways(pockets, seam, edge, awake, outdoors) {
+            wired.links.push(self.join(link));
         }
         for contact in pockets.contacts_in(seam) {
             self.touch(pockets, contact, materials, edge, &mut wired);
@@ -375,18 +374,71 @@ impl Network {
         }
     }
 
+    /// The links of a seam as they are now.
+    fn ways(
+        &self,
+        pockets: &Pockets,
+        seam: u32,
+        edge: f64,
+        awake: &Cells,
+        outdoors: Option<&Outdoors>,
+    ) -> Vec<Link> {
+        let mut links = Vec::new();
+        let wakes = |node: Option<Node>| node.is_some_and(|node| awake.has(node.cell));
+        for opening in pockets.openings_in(seam) {
+            let leads_out = || {
+                outdoors.is_some_and(|outdoors| {
+                    let [low, high] = outdoors.sides(pockets, [opening.low, opening.high]);
+                    low != high
+                })
+            };
+            if wakes(opening.low) || wakes(opening.high) || leads_out() {
+                self.open(pockets, opening, edge, awake, &mut links);
+            }
+        }
+        links
+    }
+
+    /// Measures again what a seam was wired with, after water rose or fell in
+    /// a cell beside it.
+    pub fn measure(
+        &mut self,
+        pockets: &Pockets,
+        seam: u32,
+        edge: f64,
+        awake: &Cells,
+        outdoors: Option<&Outdoors>,
+    ) {
+        if !self.wired.contains_key(&seam) {
+            return;
+        }
+        let ways = self.ways(pockets, seam, edge, awake, outdoors);
+        let wired = &self.wired[&seam];
+        for (slot, way) in wired.links.iter().zip(ways) {
+            let link = &mut self.links.items[*slot as usize];
+            (link.area, link.length, link.heights) = (way.area, way.length, way.heights);
+            (link.own, link.sections) = (way.own, way.sections);
+            self.fresh.push(*slot);
+        }
+        for skin in &wired.skins {
+            let skin = &mut self.skins.items[*skin as usize];
+            skin.area = skin.whole * (1.0 - self.flood.share(skin.pocket));
+        }
+    }
+
     /// The slots of a seam's links.
     pub fn links_in(&self, seam: u32) -> &[u32] {
         self.wired.get(&seam).map_or(&[], |wired| &wired.links)
     }
 
+    /// The links of an opening. One under water is none, but it is there.
     fn open(
-        &mut self,
+        &self,
         pockets: &Pockets,
         opening: &Opening,
         edge: f64,
         awake: &Cells,
-        wired: &mut Vec<u32>,
+        links: &mut Vec<Link>,
     ) {
         let axis = usize::from(opening.axis);
         let cell_edge = pockets.side() as f64 * edge;
@@ -406,12 +458,12 @@ impl Network {
         let mut join = |area: f64, height: f64| {
             let sections = [0, 1].map(|side| match near[side] {
                 Some(_) => {
-                    let volume = self.air[ends[side] as usize].volume;
-                    (volume / (2.0 * reaches[side])).max(area)
+                    let room = self.air[ends[side] as usize].room;
+                    (room / (2.0 * reaches[side])).max(area)
                 }
                 None => f64::INFINITY,
             });
-            wired.push(self.join(Link {
+            links.push(Link {
                 low: ends[0],
                 high: ends[1],
                 nodes,
@@ -426,11 +478,32 @@ impl Network {
                 apart: between,
                 push: 0.0,
                 drift: None,
-            }));
+            });
         };
         let face = edge * edge;
+        // How high water stands on either side, from the cell's floor.
+        let levels = nodes.map(|node| {
+            let node = node?;
+            let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
+            Some(self.flood.dry(pocket, node)?.level)
+        });
+        let full = || {
+            let mut nodes = nodes.into_iter().flatten();
+            nodes.any(|node| self.flood.is_full(node))
+        };
+        let wet = levels != [None; 2];
         if axis == 1 {
-            join(f64::from(opening.area) * face, plane);
+            // Water that stands on the plane from above falls through.
+            let below = levels[0].zip(opening.low).is_some_and(|(level, low)| {
+                let floor = (pockets.cell_place(low.cell)[1] * pockets.side()) as f64;
+                floor + level >= f64::from(opening.plane)
+            });
+            let area = if wet && (below || full()) {
+                0.0
+            } else {
+                f64::from(opening.area) * face
+            };
+            join(area, plane);
             return;
         }
         // The lower and the upper half of a side opening are two links, so
@@ -438,7 +511,24 @@ impl Network {
         let inner = opening.low.or(opening.high).expect("a pocket");
         let floor = pockets.cell_place(inner.cell)[1] as f64 * cell_edge;
         let square = f64::from(opening.area) / f64::from(opening.faces);
-        for (faces, middle) in halves(&opening.by_layer[..pockets.side()]) {
+        let layers = &opening.by_layer[..pockets.side()];
+        let dry = halves(layers, 0.0);
+        if !wet {
+            for (faces, middle) in dry {
+                join(faces * square * face, floor + middle * edge);
+            }
+            return;
+        }
+        let level = levels.into_iter().flatten().fold(0.0, f64::max);
+        // Its topmost layer is open until that is covered: what is pressed out
+        // from under a ceiling goes by more than a slit.
+        let top = layers.iter().rposition(|faces| *faces > 0).unwrap_or(0) as f64;
+        let over = match full() || level >= top + 1.0 {
+            true => Vec::new(),
+            false => halves(layers, level.min(top)),
+        };
+        for (half, (_, middle)) in dry.into_iter().enumerate() {
+            let (faces, middle) = over.get(half).copied().unwrap_or((0.0, middle));
             join(faces * square * face, floor + middle * edge);
         }
     }
@@ -466,7 +556,8 @@ impl Network {
                 air: self.end(Some(contact.other)),
                 solid: solid as u32,
                 pocket: contact.other,
-                area,
+                whole: area,
+                area: area * (1.0 - self.flood.share(contact.other)),
                 resistance: into,
             }));
             return;
@@ -594,7 +685,7 @@ impl Network {
             }
         }
         for index in 0..self.skins.items.len() {
-            if self.skins.items[index].area > 0.0 {
+            if self.skins.items[index].whole > 0.0 {
                 self.skins.items[index].air = self.end(Some(self.skins.items[index].pocket));
             }
         }
@@ -632,16 +723,20 @@ impl Network {
 }
 
 /// A side opening's lower and upper half by area: the faces and the middle
-/// height of each in voxels, or one when it is a single layer.
-fn halves(by_layer: &[u16]) -> Vec<(f64, f64)> {
-    let faces: u32 = by_layer.iter().map(|layer| u32::from(*layer)).sum();
-    let half = f64::from(faces) * 0.5;
+/// height of each in voxels, or one when it is a single layer. What is not
+/// `over` a height is left out.
+fn halves(by_layer: &[u16], over: f64) -> Vec<(f64, f64)> {
+    // How much of each layer is.
+    let part = |layer: usize| (layer as f64 + 1.0 - over).clamp(0.0, 1.0);
+    let areas = (by_layer.iter().enumerate()).map(|(at, layer)| f64::from(*layer) * part(at));
+    let half = areas.fold(0.0, |sum, area| sum + area) * 0.5;
     let layers = by_layer.iter().filter(|layer| **layer > 0).count();
     let mut found = [[0.0_f64; 2]; 2];
     let mut below = 0.0;
     for (layer, area) in by_layer.iter().enumerate() {
-        let area = f64::from(*area);
-        let height = layer as f64;
+        let part = part(layer);
+        let area = f64::from(*area) * part;
+        let height = (layer as f64).max(over);
         let lower = if layers < 2 {
             area
         } else {
@@ -649,9 +744,9 @@ fn halves(by_layer: &[u16]) -> Vec<(f64, f64)> {
         };
         let split = if area > 0.0 { lower / area } else { 0.0 };
         found[0][0] += lower;
-        found[0][1] += lower * (height + split * 0.5);
+        found[0][1] += lower * (height + split * 0.5 * part);
         found[1][0] += area - lower;
-        found[1][1] += (area - lower) * (height + split + (1.0 - split) * 0.5);
+        found[1][1] += (area - lower) * (height + split * part + (1.0 - split) * 0.5 * part);
         below += area;
     }
     found

@@ -8,7 +8,7 @@ use crate::{
     asleep::Body,
     network::{State, DUCT, OUTSIDE},
     wind::Outdoors,
-    Smoke, Weather,
+    Smoke, Weather, STEP,
 };
 
 const SIZE: [usize; 3] = [80, 48, 80];
@@ -172,11 +172,9 @@ fn check(smoke: &Smoke, pockets: &Pockets, seen: &str) {
     }
     for (air, links) in lists.iter_mut().filter(|(air, _)| **air != OUTSIDE) {
         links.dedup();
-        assert_eq!(
-            network.around[network.at(*air as usize)],
-            links[..],
-            "{seen}"
-        );
+        let around = network.around[network.at(*air as usize)].iter().copied();
+        let open = around.filter(|link| network.links[*link as usize].area > 0.0);
+        assert_eq!(open.collect::<Vec<_>>(), links[..], "{seen}");
     }
     for link in network.links.iter().filter(|link| link.area > 0.0) {
         for (side, end) in [link.low, link.high].into_iter().enumerate() {
@@ -201,10 +199,29 @@ fn check(smoke: &Smoke, pockets: &Pockets, seen: &str) {
             low != high
         });
         let has = linked.contains_key(&(ends, opening.axis));
-        assert_eq!(has, wakes || leads_out, "{seen}: {opening:?}");
+        // One under water is not open.
+        let wet = (ends.into_iter().flatten()).any(|node| network.flood.share(node) > 0.0);
+        assert!(
+            has == (wakes || leads_out) || wet && !has,
+            "{seen}: {opening:?}"
+        );
     }
     for skin in network.skins.iter().filter(|skin| skin.area > 0.0) {
         assert_eq!(skin.air, slot(skin.pocket), "{seen}");
+    }
+    // Nothing goes by a way that stands full of water, and what is left of its
+    // room is as much as is dry.
+    for link in network.links.iter().filter(|link| link.axis != DUCT) {
+        let mut ends = link.nodes.into_iter().flatten();
+        let full = ends.any(|node| network.flood.is_full(node));
+        assert!(!full || link.area == 0.0, "{seen}");
+    }
+    for (node, _) in network.flood.shares() {
+        if smoke.awake.has(node.cell) {
+            let air = &network.air[slot(node) as usize];
+            let dry = (1.0 - network.flood.share(node)).max(0.02);
+            assert!(near(air.room, air.volume * dry), "{seen}: {node:?}");
+        }
     }
 
     // Nothing of what was given is lost, and there is no less than nothing.
@@ -235,7 +252,7 @@ fn check(smoke: &Smoke, pockets: &Pockets, seen: &str) {
 
 /// Digs, builds and burns at random, and holds the smoke against the place
 /// after each.
-fn edit_at_random(weather: Option<Weather>, seed: u32, widest: usize) {
+fn edit_at_random(weather: Option<Weather>, seed: u32, widest: usize, floods: bool) {
     let mut voxels = houses();
     let mut pockets = Pockets::read(&voxels, 8);
     let mut smoke = Smoke::new(EDGE);
@@ -263,6 +280,12 @@ fn edit_at_random(weather: Option<Weather>, seed: u32, widest: usize) {
         }
         let change = pockets.edit(&voxels, touched);
         smoke.edit(&was, &pockets, &change);
+        if floods && turn % 3 == 0 {
+            // Up to some height here and another there, as if it had come in.
+            let tops = [dice.below(40) as f64, dice.below(40) as f64];
+            let water = flooded(&pockets, |[x, ..]| tops[usize::from(x > 40)]);
+            smoke.set_water(&pockets, water.into_iter(), &change.cells);
+        }
         check(&smoke, &pockets, &format!("edit {turn}"));
         smoke.run(&pockets, 0.1 * (1 + dice.below(6)) as f64);
         check(&smoke, &pockets, &format!("after edit {turn}"));
@@ -273,7 +296,7 @@ fn edit_at_random(weather: Option<Weather>, seed: u32, widest: usize) {
 #[test]
 fn a_place_edited_at_random_is_the_place_found_anew() {
     for (seed, widest) in [(12528, 4), (7, 12)] {
-        edit_at_random(None, seed, widest);
+        edit_at_random(None, seed, widest, false);
     }
 }
 
@@ -284,8 +307,132 @@ fn so_is_one_with_weather_about_it() {
         warmth: 8.0,
     };
     for (seed, widest) in [(12528, 4), (7, 12)] {
-        edit_at_random(Some(weather), seed, widest);
+        edit_at_random(Some(weather), seed, widest, false);
+        edit_at_random(Some(weather), seed, widest, true);
     }
+}
+
+#[test]
+fn so_is_one_that_floods_and_drains() {
+    for (seed, widest) in [(12562, 4), (7, 12)] {
+        edit_at_random(None, seed, widest, true);
+    }
+}
+
+/// The share of each pocket that is under a height, by the voxel its cell
+/// begins at.
+fn flooded(pockets: &Pockets, top: impl Fn([usize; 3]) -> f64) -> Vec<(Node, f64)> {
+    let side = pockets.side();
+    let wet = nodes(pockets).filter_map(|node| {
+        let corner = pockets.cell_place(node.cell).map(|along| along * side);
+        let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
+        let height = top(corner) - corner[1] as f64;
+        let layers = pocket.by_layer[..side].iter().enumerate();
+        let under = layers
+            .map(|(layer, voxels)| (height - layer as f64).clamp(0.0, 1.0) * f64::from(*voxels));
+        let under: f64 = under.sum();
+        (under > 0.0).then(|| (node, under / f64::from(pocket.voxels)))
+    });
+    wet.collect()
+}
+
+/// A cellar 5 m by 3 m by 4 m under the ground, full of smoke, with a hole in
+/// its ceiling or none, and a room over it, with a window if there is a hole.
+fn cellar(hole: bool) -> (Smoke, Pockets) {
+    let mut voxels = Voxels::filled([48, 64, 40], 1);
+    voxels.fill([4, 4, 4], [44, 28, 36], AIR);
+    voxels.fill([4, 32, 4], [44, 60, 36], AIR);
+    if hole {
+        voxels.fill([34, 28, 14], [42, 32, 22], AIR);
+        voxels.fill([0, 40, 14], [4, 52, 26], AIR);
+    }
+    let pockets = Pockets::read(&voxels, 8);
+    let mut smoke = Smoke::new(EDGE);
+    let below = nodes(&pockets).filter(|node| {
+        let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
+        pocket.middle[1] < 28.0
+    });
+    let gives = below.map(|node| (node, [500.0, 1.0, 0.0])).collect();
+    smoke.give(&pockets, gives, Vec::new());
+    (smoke, pockets)
+}
+
+/// Grams between two heights, by the readings.
+fn between(smoke: &Smoke, pockets: &Pockets, low: usize, high: usize) -> f64 {
+    smoke
+        .readings()
+        .room(pockets, [0, low, 0], [48, high, 40])
+        .smoke
+}
+
+fn fastest(smoke: &Smoke) -> f64 {
+    let speeds = smoke.transport.speed.iter();
+    speeds.fold(0.0, |most, speed| most.max(speed.abs()))
+}
+
+/// Water comes up in it by a centimetre and a half in a tenth of a second, and
+/// goes down again.
+#[test]
+fn a_cellar_that_floods_gives_up_its_smoke_by_the_hole_in_its_ceiling() {
+    let (mut smoke, pockets) = cellar(true);
+    let given = smoke.readings().smoke;
+    let below = |smoke: &Smoke| between(smoke, &pockets, 0, 28);
+    let mut most = 0.0_f64;
+    let mut water = |smoke: &mut Smoke, turn: u32| {
+        let top = 4.0 + 0.12 * f64::from(turn);
+        smoke.set_water(&pockets, flooded(&pockets, |_| top).into_iter(), &[]);
+        smoke.run(&pockets, STEP);
+        most = most.max(fastest(smoke));
+    };
+    for turn in 0..260 {
+        water(&mut smoke, turn);
+    }
+    check(&smoke, &pockets, "flooded");
+    let over = between(&smoke, &pockets, 32, 64) + smoke.readings().accounts.smoke.vented;
+    println!("{given:.1} g given, {over:.1} g over it or out");
+    assert_eq!(below(&smoke), 0.0);
+    assert!(over > 0.95 * given);
+    // It is no way for what is over it, however long.
+    smoke.run(&pockets, 20.0);
+    assert_eq!(below(&smoke), 0.0);
+    let over = between(&smoke, &pockets, 32, 64);
+    for turn in (0..260).rev() {
+        water(&mut smoke, turn);
+    }
+    check(&smoke, &pockets, "drained");
+    println!("{:.1} g below of {over:.1} g, {most:.1} m/s", below(&smoke));
+    assert!(below(&smoke) > 0.2 * over);
+    assert!(most < 8.0);
+}
+
+/// It has nowhere to go, and is there again when the water went.
+#[test]
+fn a_sealed_room_that_floods_and_drains_has_the_smoke_it_had() {
+    let (mut smoke, pockets) = cellar(false);
+    let given = smoke.readings().smoke;
+    let mut most = 0.0_f64;
+    let mut hottest = 0.0_f32;
+    for turn in 0..700 {
+        let turn = if turn < 350 { turn } else { 699 - turn };
+        let top = 4.0 + 0.12 * f64::from(turn);
+        smoke.set_water(&pockets, flooded(&pockets, |_| top).into_iter(), &[]);
+        smoke.run(&pockets, STEP);
+        most = most.max(fastest(&smoke));
+        let room = smoke.readings().room(&pockets, [0; 3], [48, 28, 40]);
+        hottest = hottest.max(room.warmest);
+        if turn == 349 {
+            assert_eq!(room.smoke, 0.0);
+        }
+    }
+    check(&smoke, &pockets, "drained");
+    let below = between(&smoke, &pockets, 0, 28);
+    println!("{given:.2} g given, {below:.2} g after, {most:.1} m/s, {hottest:.1} K");
+    assert!((below - given).abs() < 1e-3 * given);
+    assert!(most < 8.0);
+    assert!(hottest < 10.0);
+    smoke.set_half_life(Some(5.0));
+    smoke.run(&pockets, 200.0);
+    assert!(smoke.rests(&pockets));
 }
 
 /// Single voxels burn out of the walls of a hot room: small pockets that open

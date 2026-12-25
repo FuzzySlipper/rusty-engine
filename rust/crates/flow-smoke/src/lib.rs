@@ -19,6 +19,7 @@ mod arrange;
 mod asleep;
 mod cells;
 mod drawn;
+mod flood;
 mod network;
 mod readings;
 mod sources;
@@ -31,6 +32,7 @@ use arrange::Again;
 use asleep::Body;
 use cells::Cells;
 pub use drawn::Drawn;
+use flood::Flood;
 use network::{Link, Network, DUCT, OUTSIDE};
 pub use readings::{Reading, Readings, Room};
 use sources::Reach;
@@ -333,19 +335,21 @@ impl Smoke {
             ..
         } = &mut self.transport;
         let slot = |node: Option<Node>| node.and_then(|node| self.network.air_of.slot(node));
+        let full = |node: &Option<Node>| node.is_some_and(|node| self.network.flood.is_full(node));
         let ways: Vec<(usize, Option<usize>, f64)> = (ways.into_iter())
+            .filter(|(ends, _)| !ends.iter().any(full))
             .filter_map(|([from, to], room)| Some((slot(from)?, slot(to), room)))
             .collect();
         let mut goes = vec![0.0; smoke.len()];
         for (from, _, room) in &ways {
-            goes[*from] += room / self.network.air[*from].volume;
+            goes[*from] += room / self.network.air[*from].room;
         }
         let most = goes.iter().fold(0.0_f64, |most, share| most.max(*share));
         let steps = (most / GOES).ceil().clamp(1.0, BLOWS);
         for _ in 0..steps as usize {
             let had = [smoke.clone(), heat.clone(), burnt.clone()];
             for (from, to, room) in &ways {
-                let share = room / self.network.air[*from].volume / goes[*from].max(steps);
+                let share = room / self.network.air[*from].room / goes[*from].max(steps);
                 let takes = had.each_ref().map(|had| had[*from] * share);
                 for (amounts, takes) in [&mut *smoke, heat, burnt].into_iter().zip(takes) {
                     amounts[*from] -= takes;
@@ -378,6 +382,7 @@ impl Smoke {
                 fire.reach = fire.source.reach(is);
             }
         }
+        self.network.flood.edit(is, change);
         // Shelter comes and goes elsewhere than in the cells edited too, as
         // where a roof goes and the room under it is one no more.
         let outdoors = self.outdoors.as_mut();
@@ -386,6 +391,106 @@ impl Smoke {
             return;
         }
         self.arrange(was, is, change, self.awake.clone(), Again::Also(&moved));
+    }
+
+    /// Takes in where water stands: by the pockets' nodes, in order, the share
+    /// of each that it fills. None stands in others, but in the cells `but`, in
+    /// order, which are left as they are. It rises and falls there as time runs,
+    /// and pushes out what is in the air by the ways that are open. What is
+    /// given to a pocket full of water is not taken.
+    pub fn set_water(
+        &mut self,
+        pockets: &Pockets,
+        water: impl Iterator<Item = (Node, f64)>,
+        but: &[u32],
+    ) {
+        self.network.flood.set(water, but);
+        // Nothing is there to be pushed out where the air sleeps.
+        let awake = &self.awake;
+        let moved = (self.network.flood).leap(|node| !awake.has(node.cell));
+        if self.make_room(pockets, &moved) {
+            self.connect(pockets);
+        }
+    }
+
+    /// Has the air go by the water that rose or fell in some pockets. Says
+    /// whether there is any to.
+    fn make_room(&mut self, pockets: &Pockets, moved: &[Node]) -> bool {
+        if moved.is_empty() || self.network.air_of.is_empty() {
+            return false;
+        }
+        let filled = |flood: &Flood, node: &Node| flood.is_full(*node);
+        let awake = &self.awake;
+        // From below, so that what goes up is not lost on the way.
+        let mut fills: Vec<Node> = (moved.iter())
+            .filter(|node| awake.has(node.cell) && filled(&self.network.flood, node))
+            .copied()
+            .collect();
+        fills.sort_by_key(|node| (pockets.cell_place(node.cell)[1], *node));
+        for node in fills {
+            self.let_out(node);
+        }
+        for node in moved.iter().filter(|node| self.awake.has(node.cell)) {
+            let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
+            let slot = self.network.air_of.slot(*node).expect("all air has a slot");
+            self.network.air[slot] = self.air_in(pocket, *node);
+        }
+        let mut seams: Vec<u32> = (moved.iter())
+            .flat_map(|node| pockets.seams_of(node.cell))
+            .collect();
+        seams.sort_unstable();
+        seams.dedup();
+        for seam in seams {
+            (self.network).measure(
+                pockets,
+                seam,
+                self.edge,
+                &self.awake,
+                self.outdoors.as_ref(),
+            );
+        }
+        true
+    }
+
+    /// Hands on what is left in a pocket that filled up, by the ways that were
+    /// open until now.
+    fn let_out(&mut self, node: Node) {
+        let (network, transport) = (&self.network, &mut self.transport);
+        let slot = network.air_of.slot(node).expect("all air has a slot");
+        let mut ways: Vec<(u32, f64)> = Vec::new();
+        for link in &network.around[network.at(slot)] {
+            let link = &network.links[*link as usize];
+            let far = usize::from(link.low == slot as u32);
+            let shut = link.nodes[far].is_some_and(|node| network.flood.is_full(node));
+            if link.area > 0.0 && !shut {
+                ways.push(([link.low, link.high][far], link.area));
+            }
+        }
+        transport.pressure[slot] = 0.0;
+        let open: f64 = ways.iter().map(|(_, area)| area).sum();
+        if ways.is_empty() {
+            return;
+        }
+        let accounts = &mut transport.accounts;
+        for (held, vented) in [
+            (&mut transport.air, None),
+            (&mut transport.smoke, Some(&mut accounts.smoke.vented)),
+            (&mut transport.heat, Some(&mut accounts.heat.vented)),
+            (&mut transport.burnt, Some(&mut accounts.burnt.vented)),
+        ] {
+            let all = std::mem::take(&mut held[slot]);
+            let mut out = 0.0;
+            for (to, area) in &ways {
+                let part = all * area / open;
+                match *to {
+                    OUTSIDE => out += part,
+                    to => held[to as usize] += part,
+                }
+            }
+            if let Some(vented) = vented {
+                *vented += out;
+            }
+        }
     }
 
     /// Runs time, in whole steps, and says how many; what is less than one
@@ -410,13 +515,17 @@ impl Smoke {
         if self.moved || self.steps.is_multiple_of(LOOK) {
             self.stir(pockets);
         }
-        if self.moved {
+        let risen = self.network.flood.rise();
+        if self.make_room(pockets, &risen) | self.moved {
             self.connect(pockets);
         }
         self.transport.step(&self.network, &self.feeds, STEP);
         if self.outdoors.is_some() {
             self.transport
                 .blow_away(&self.network, self.asleep.keys().copied());
+        }
+        if !self.network.flood.is_empty() {
+            self.transport.ease(&self.network);
         }
         if let Some(half_life) = self.half_life {
             self.transport.thin(STEP, half_life);
@@ -472,6 +581,8 @@ impl Smoke {
         }
         busy.spread(pockets);
         stays.spread(pockets);
+        // Smoke that water has shut in stays there, and wakes nothing.
+        stays.extend(self.shut_in());
         if self.steps.is_multiple_of(DOZE) && !self.awake.within(&stays) {
             stays.extend(busy.iter());
             self.arrange(
@@ -487,11 +598,27 @@ impl Smoke {
         }
     }
 
+    /// The awake cells with a pocket full of water that has smoke in it.
+    fn shut_in(&self) -> Vec<u32> {
+        let full = (self.network.flood.shares()).map(|(node, _)| node);
+        full.filter(|node| self.awake.has(node.cell) && self.network.flood.is_full(*node))
+            .filter(|node| {
+                let slot = self.network.air_of.slot(*node).expect("all air has a slot");
+                self.transport.smoke[slot] / self.network.air[slot].volume >= 0.5 * SEEN
+            })
+            .map(|node| node.cell)
+            .collect()
+    }
+
     /// How much happens in an awake cell, as a share of what wakes one.
     fn happens(&self, cell: u32) -> f64 {
         let mut most = 0.0_f64;
-        for &slot in self.network.air_of.cell(cell) {
+        for (index, &slot) in self.network.air_of.cell(cell).iter().enumerate() {
             let slot = slot as usize;
+            let index = index as u16;
+            if self.network.flood.is_full(Node { cell, index }) {
+                continue;
+            }
             let density = self.transport.smoke[slot] / self.network.air[slot].volume;
             most = most
                 .max(density / SEEN)
@@ -539,8 +666,9 @@ impl Smoke {
     }
 
     fn feed(&self, reach: &Reach) -> Feed {
+        let flood = &self.network.flood;
         reach.feed(
-            |node| self.network.air_of.slot(node),
+            |node| (!flood.is_full(node)).then(|| self.network.air_of.slot(node))?,
             |node| self.network.solid_of.slot(node),
         )
     }
@@ -565,8 +693,16 @@ impl Smoke {
             });
             let nodes = self.ends(pockets, &shaft);
             let outside = [shaft.from, shaft.to].map(|at| inside(pockets, at).is_none());
-            // An end in solid is shut.
-            let shut = (0..2).any(|end| nodes[end].is_none() && !outside[end]);
+            // An end in solid or under water is shut.
+            let under = |node: Node, at: [f64; 3]| {
+                let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
+                let floor = pockets.cell_place(node.cell)[1] * pockets.side();
+                (self.network.flood).covers(pocket, node, at[1] - floor as f64)
+            };
+            let shut = (0..2).any(|end| match nodes[end] {
+                Some(node) => under(node, [shaft.from, shaft.to][end]),
+                None => !outside[end],
+            });
             let wakes = |node: &Option<Node>| node.is_some_and(|node| self.awake.has(node.cell));
             let outdoors = self.outdoors.as_ref();
             let out = outdoors.map_or([false; 2], |outdoors| outdoors.sides(pockets, nodes));
@@ -634,7 +770,7 @@ impl Smoke {
             if speed == 0.0 || link.area == 0.0 || gone(from) || !gone(to) {
                 continue;
             }
-            let density = transport.smoke[from as usize] / network.air[from as usize].volume;
+            let density = transport.smoke[from as usize] / network.air[from as usize].room;
             if density < SEEN {
                 continue;
             }
@@ -682,8 +818,19 @@ impl Smoke {
     /// What is there now, for others to read.
     pub fn readings(&self) -> Readings {
         let (network, transport) = (&self.network, &self.transport);
+        let mut water = vec![0.0; network.air.len()];
+        let wet = network.flood.shares();
+        for (node, share) in wet.filter(|(node, _)| self.awake.has(node.cell)) {
+            water[network.air_of.slot(node).expect("all air has a slot")] = share as f32;
+        }
         let airs = (0..network.air.len()).map(|slot| {
-            let volume = network.air[slot].volume;
+            if water[slot] == 1.0 {
+                return Reading {
+                    water: 1.0,
+                    ..Reading::default()
+                };
+            }
+            let room = network.air[slot].room;
             let mut through = [[0.0; 2]; 3];
             for link in &network.around[network.at(slot)] {
                 let (link, speed) = (
@@ -711,10 +858,11 @@ impl Smoke {
                 (network::State::Open, Some([x, z])) => [x as f32, 0.0, z as f32],
             };
             Reading {
-                smoke: (transport.smoke[slot] / volume) as f32,
+                smoke: (transport.smoke[slot] / room) as f32,
                 warmth: transport.warmth(slot) as f32,
-                burnt: (transport.burnt[slot] / volume) as f32,
+                burnt: (transport.burnt[slot] / room) as f32,
                 flow,
+                water: water[slot],
             }
         });
         let solids = transport.solid_heat.iter().zip(network.solid.iter());
