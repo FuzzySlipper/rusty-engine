@@ -96,7 +96,7 @@ impl VoxelMaterialSlotMapping {
         self.mapped_slot(slot, state, direction).unwrap_or(slot)
     }
 
-    /// The source slots of which any group draws with another renderer slot
+    /// The source slots of which a group may draw with another renderer slot
     /// than under `before`, or with one of `renewed`.
     fn changed_since(&self, before: &Self, renewed: &BTreeSet<u16>) -> BTreeSet<u16> {
         fn changed<'a, K: Ord>(
@@ -111,11 +111,13 @@ impl VoxelMaterialSlotMapping {
                 .chain(gone)
         }
         // A slot without a mapping draws as its own.
-        let mut slots = renewed.clone();
-        slots.extend(changed(&before.base, &self.base, renewed));
+        let own = renewed.iter().filter(|slot| !self.base.contains_key(slot));
         let faces = changed(&before.directional, &self.directional, renewed);
-        slots.extend(faces.map(|(slot, ..)| slot));
-        slots
+        changed(&before.base, &self.base, renewed)
+            .chain(own)
+            .chain(faces.map(|(slot, ..)| slot))
+            .copied()
+            .collect()
     }
 }
 
@@ -205,28 +207,63 @@ struct InstancePlan<'a> {
     slots: &'a VoxelMaterialSlotMapping,
     mapped: bool,
     /// What the slot mapping draws otherwise than when the chunks were sent.
-    remapped: Remapped,
+    remapped: Remapped<'a>,
     visit: ChunkVisit,
     coarse: CoarsePlan,
 }
 
 /// Which chunks are sent again though their meshes are the ones sent.
-enum Remapped {
+enum Remapped<'a> {
     None,
-    /// Those with a group of these source slots.
-    Slots(BTreeSet<u16>),
+    /// Those with a group that draws with another renderer slot than under
+    /// the mapping `before`, or with one of `renewed`.
+    Groups {
+        before: VoxelMaterialSlotMapping,
+        now: &'a VoxelMaterialSlotMapping,
+        renewed: &'a BTreeSet<u16>,
+        /// The source slots of such groups: few, where a scene has many
+        /// groups to ask about.
+        slots: BTreeSet<u16>,
+    },
     All,
 }
 
-impl Remapped {
-    fn redraws(&self, chunk: &VoxelMeshChunk) -> bool {
-        match self {
-            Self::None => false,
-            Self::Slots(slots) => {
-                (chunk.groups.iter()).any(|group| slots.contains(&group.material_slot))
-            }
-            Self::All => true,
+impl<'a> Remapped<'a> {
+    fn of(
+        before: &VoxelMaterialSlotMapping,
+        now: &'a VoxelMaterialSlotMapping,
+        renewed: &'a BTreeSet<u16>,
+    ) -> Self {
+        let slots = now.changed_since(before, renewed);
+        if slots.is_empty() {
+            return Self::None;
         }
+        Self::Groups {
+            before: before.clone(),
+            now,
+            renewed,
+            slots,
+        }
+    }
+
+    fn redraws(&self, chunk: &VoxelMeshChunk) -> bool {
+        let Self::Groups {
+            before,
+            now,
+            renewed,
+            slots,
+        } = self
+        else {
+            return matches!(self, Self::All);
+        };
+        chunk.groups.iter().any(|group| {
+            let own = group.material_slot;
+            slots.contains(&own) && {
+                let slot = now.mapped_slot(own, group.state, group.direction);
+                slot != before.mapped_slot(own, group.state, group.direction)
+                    || renewed.contains(&slot.unwrap_or(own))
+            }
+        })
     }
 }
 
@@ -494,7 +531,7 @@ impl VoxelRenderProjector {
             let remapped = match previous {
                 Some(previous) if previous.mapped != mapped => Remapped::All,
                 Some(previous) if previous.material_slots != *slots || !renewed.is_empty() => {
-                    Remapped::Slots(slots.changed_since(&previous.material_slots, &renewed))
+                    Remapped::of(&previous.material_slots, slots, &renewed)
                 }
                 _ => Remapped::None,
             };
@@ -875,7 +912,7 @@ struct ChunkProjection<'a> {
     slots: &'a VoxelMaterialSlotMapping,
     /// Each renderer slot's tile repeat (`voxel_tile_period`).
     periods: &'a BTreeMap<u16, f64>,
-    remapped: &'a Remapped,
+    remapped: &'a Remapped<'a>,
     /// Whether the instance is mapped: only a mapped instance's slots can
     /// be unbound.
     mapped: bool,
@@ -2338,8 +2375,8 @@ mod tests {
         let scene = VoxelCollisionScene::from_material_voxels(
             1.0,
             4,
-            [(0, 1), (4, 2)].map(|(x, material_slot)| MaterialVoxel {
-                state: 0,
+            [(0, 1, 0), (4, 2, 0), (8, 2, 4)].map(|(x, material_slot, state)| MaterialVoxel {
+                state,
                 address: [x, 0, 0],
                 material_slot,
             }),
@@ -2384,19 +2421,70 @@ mod tests {
                 })
                 .collect::<Vec<BTreeSet<_>>>()
         };
-        let up = (2, 0, Direction6::PosY);
+        let up = |variant| (2, variant, Direction6::PosY);
         let slots = |slots: &[u16]| slots.iter().copied().collect::<BTreeSet<_>>();
         let worn = [(1, 4), (2, 5)];
-        assert_eq!(sent(&worn, &[], None), [slots(&[4]), slots(&[5])]);
+        let all = [slots(&[4]), slots(&[5]), slots(&[5])];
+        assert_eq!(sent(&worn, &[], None), all);
         // A slot no chunk wears comes, and goes.
         assert!(sent(&[(1, 4), (2, 5), (3, 6)], &[], None).is_empty());
         assert!(sent(&worn, &[], None).is_empty());
-        // One face of the second cube is another material's, then none is.
-        assert_eq!(sent(&worn, &[(up, 6)], None), [slots(&[5, 6])]);
-        assert_eq!(sent(&worn, &[], None), [slots(&[5])]);
+        // One face of the second slot's variant is another material's, then
+        // of all its cubes, then of none.
+        let two = [slots(&[5, 6])];
+        assert_eq!(sent(&worn, &[(up(1), 6)], None), two);
+        assert_eq!(sent(&worn, &[(up(0), 6)], None), two);
+        assert_eq!(sent(&worn, &[], None), all[1..]);
         // Its material's tiles repeat, and are placed by that.
-        assert_eq!(sent(&worn, &[], Some(5)), [slots(&[5])]);
+        assert_eq!(sent(&worn, &[], Some(5)), all[1..]);
         assert!(sent(&worn, &[], Some(5)).is_empty());
+    }
+
+    /// Two scenes number their slots alike, and one draws with the renderer
+    /// slot of the other's number: what changes of one sends nothing of the
+    /// other. A slot that is no longer mapped is reported, though it draws
+    /// with its own number as before.
+    #[test]
+    fn a_changed_mapping_sends_nothing_of_a_scene_that_draws_as_before() {
+        let scene = VoxelCollisionScene::from_material_voxels(
+            1.0,
+            4,
+            [MaterialVoxel {
+                state: 0,
+                address: [0, 0, 0],
+                material_slot: 1,
+            }],
+        )
+        .unwrap();
+        let instances = ["a", "b"].map(|room| VoxelProjectionInstance {
+            instance_id: room.to_string(),
+            asset_id: "voxel-object/room".to_string(),
+            transform: Transform::IDENTITY,
+            scene: &scene,
+        });
+        let mut projector = VoxelRenderProjector::new();
+        // The rooms sent, and those with an unbound slot.
+        let mut sent = |a: &[(u16, u16)], repeats: f32| {
+            let materials = BTreeMap::from([(0, material(0)), (1, tiled(1, [repeats; 2]))]);
+            let rooms = [("a", a), ("b", &[(1, 0)])];
+            let mapping =
+                rooms.map(|(room, slots)| (room.to_string(), slots.iter().copied().collect()));
+            let result = projector.project_mapped(&instances, &materials, &mapping.into());
+            let sent = ["a", "b"].map(|room| {
+                let chunk = projector.chunk_handle(room, [0; 3]).unwrap();
+                result.frame.ops.iter().any(|operation| {
+                    matches!(operation, RenderDiff::ReplaceMeshPayload { handle, .. } if *handle == chunk)
+                })
+            });
+            (
+                sent,
+                result.readout.unbound_slots.into_keys().collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(sent(&[(1, 1)], 2.0), ([true; 2], vec![]));
+        assert_eq!(sent(&[(1, 1)], 4.0), ([true, false], vec![]));
+        assert_eq!(sent(&[], 4.0), ([true, false], vec!["a".to_string()]));
+        assert_eq!(sent(&[], 4.0), ([false; 2], vec![]));
     }
 
     #[test]
