@@ -228,3 +228,30 @@ fn a_door_goes_whole_by_all_that_presses_on_it() {
         }
     }
 }
+
+#[test]
+fn a_door_that_went_goes_again_only_when_another_is_set() {
+    let within = CellBox::new([17, 1, 4], [18, 17, 12]);
+    let water = CellBox::new([1, 1, 1], [17, 16, 15]);
+    let mut run = rooms(ROCK, Some((within, DOOR)), Some(water));
+    let voxels = (4..12).flat_map(|z| (1..17).map(move |y| [17, y, z]));
+    let door = |stands: f32| Piece {
+        normal: [1.0, 0.0, 0.0],
+        area: 2.0,
+        stands,
+        voxels: voxels.clone().collect(),
+    };
+    run.walls.set_piece(&run.pockets, 7, Some(door(8_000.0)));
+    assert!(run.walls.goes(7));
+    // Of a matter that stands less, and after its matter was not known.
+    for rated in [Some(door(4_000.0)), None] {
+        run.walls.rate_piece(&run.pockets, 7, rated);
+        run.walls.rate_piece(&run.pockets, 7, Some(door(4_000.0)));
+        run.advance(run.time() + 1.0);
+        assert!(run.given.is_empty(), "{:?}", run.given);
+    }
+    run.walls.set_piece(&run.pockets, 7, Some(door(8_000.0)));
+    run.advance(run.time() + 1.0);
+    assert_eq!(run.given.len(), 1);
+    assert_eq!(run.given[0].1.pieces[0].piece, 7);
+}

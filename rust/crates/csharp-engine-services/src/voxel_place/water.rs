@@ -293,8 +293,10 @@ impl WaterHeld {
             for id in ids {
                 let [before, is] =
                     [&was, &self.pieces].map(|stands| stands.solids.get(&id).copied());
-                if before != is || is.is_some_and(|solid| mattered.contains(&solid.material)) {
+                if before != is {
                     self.walls.set_piece(pockets, id, self.piece(reading, id));
+                } else if is.is_some_and(|solid| mattered.contains(&solid.material)) {
+                    self.walls.rate_piece(pockets, id, self.piece(reading, id));
                 }
             }
         }

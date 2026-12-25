@@ -1158,10 +1158,27 @@ fn a_door_goes_whole_under_the_water_against_it() {
     house.fill(TANK);
     let still = house.run(40);
     assert!(still.at_rest && still.broken == 0, "{still:?}");
+    // Too weak for a moment only: two looks a tenth of a second apart decide,
+    // also where the water rests.
     house.stands(GLASS, 3_000.0);
-    house.run(40);
+    house.run_calls(8, 1);
+    house.stands(GLASS, 4_500.0);
+    let still = house.run(40);
+    assert!(still.at_rest && still.broken == 0, "{still:?}");
+    // To say the same again in every step takes nothing back.
+    for _ in 0..20 {
+        house.stands(GLASS, 3_000.0);
+        house.run_calls(1, 1);
+    }
     let breaks = house.breaks();
     assert_eq!(breaks.len(), 1, "{breaks:?}");
+    // It went, whatever is said of its matter until another stands there.
+    for stands in [3_000.0, 2_000.0, 3_000.0] {
+        house.stands(GLASS, stands);
+        house.run(40);
+    }
+    assert!(house.breaks().is_empty());
+    assert_eq!(house.water().broken, 1);
     let NativeBlastBreak {
         kind,
         id,

@@ -126,7 +126,9 @@ pub struct Walls {
     gone: BTreeSet<u64>,
     /// Solid voxels beside what gave way.
     torn: HashSet<[usize; 3]>,
+    /// Seconds since the last look, and whether any passed that it is to see.
     since: f64,
+    due: bool,
 }
 
 impl Walls {
@@ -147,6 +149,7 @@ impl Walls {
             gone: BTreeSet::new(),
             torn: HashSet::new(),
             since: 0.0,
+            due: false,
         }
     }
 
@@ -161,10 +164,23 @@ impl Walls {
         }
     }
 
-    /// Sets a solid that goes as a whole, or none in its place.
+    /// Sets a solid that goes as a whole, or none in its place. If another of
+    /// its id went, this one can go again.
     pub fn set_piece(&mut self, pockets: &Pockets, id: u64, piece: Option<Piece>) {
         self.gone.remove(&id);
         self.bent.remove(&id);
+        self.put_piece(pockets, id, piece);
+    }
+
+    /// Says anew what a solid is as it is pressed on, where only its matter
+    /// stands more or less than before: one that went stays gone.
+    pub fn rate_piece(&mut self, pockets: &Pockets, id: u64, piece: Option<Piece>) {
+        if self.pieces.get(&id) != piece.as_ref() {
+            self.put_piece(pockets, id, piece);
+        }
+    }
+
+    fn put_piece(&mut self, pockets: &Pockets, id: u64, piece: Option<Piece>) {
         if let Some(was) = self.pieces.remove(&id) {
             self.owner.retain(|_, of| *of != id);
             self.look_about(pockets, &was);
@@ -237,14 +253,16 @@ impl Walls {
 
     /// Whether anything is to be looked at though no water moves.
     pub fn waits(&self) -> bool {
-        self.weakest.is_finite() && !self.again.is_empty()
+        self.weakest.is_finite() && (self.due || !self.again.is_empty())
     }
 
     /// Lets time pass, and says what gave way in it.
     pub fn run(&mut self, pockets: &Pockets, water: &Water, seconds: f64) -> Given {
         self.since += seconds;
-        // Water that has come to rest is not waited for.
-        if self.since < LOOKS && !water.rests() {
+        // Also water that came to rest is looked at only then: what it presses
+        // on may have less on it again by the second look.
+        self.due = self.since < LOOKS;
+        if self.due {
             return Given::default();
         }
         self.since = 0.0;
