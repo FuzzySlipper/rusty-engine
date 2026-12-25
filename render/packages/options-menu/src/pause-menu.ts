@@ -45,6 +45,8 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
   root.append(overlay);
   let menu: OptionsMenu | null = null;
   let paused = false;
+  // The last answer still says that the game stands while it is let go on.
+  let resuming = false;
   // A page that was reloaded with the menu open finds the game standing, and
   // nothing else is left to let it go on. One that saw it running knows that
   // a later pause is somebody else's.
@@ -60,14 +62,15 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
     overlay.hidden = true;
     if (paused) {
       paused = false;
-      context.lifecycle?.resume().catch(() => undefined);
+      resuming = true;
+      context.lifecycle?.resume().catch(() => undefined).finally(() => { resuming = false; });
     }
     options.onClose?.();
   };
   const open = (tab?: string): void => {
     if (menu === null) {
       overlay.hidden = false;
-      const state = pauses ? context.lifecycle?.state() : null;
+      const state = pauses ? (resuming ? 'running' : context.lifecycle?.state()) : null;
       if (state === 'running') context.lifecycle?.pause().catch(() => undefined);
       paused = state === 'running' || (state === 'paused' && !sawRunning);
       menu = mountOptionsMenu(overlay, { ...options, navigation, options: page, onClose: close });

@@ -76,7 +76,7 @@ window.state = window.stands ? 'paused' : 'running';
 const context = {
   ui: { active: () => true, interactionMode: () => mode, setInteractionMode: (next) => { mode = next; }, focusGameplay() {}, cursorMode: () => 'pointer-lock',
     scale: () => scale, setScale: (next) => { scale = next; document.documentElement.style.fontSize = 16 * next + 'px'; } },
-  lifecycle: { state: () => state, subscribe: () => () => {}, pause: async () => { state = 'paused'; return {}; }, resume: async () => { state = 'running'; return {}; } },
+  lifecycle: { state: () => state, subscribe: () => () => {}, pause: async () => { await window.answered; state = 'paused'; return {}; }, resume: async () => { await window.answered; state = 'running'; return {}; } },
   input: { subscribe: (observer) => { observers.add(observer); return () => observers.delete(observer); }, onMenuButton: (listener) => { menuButton.add(listener); return () => menuButton.delete(listener); } },
 };
 window.press = (button) => {
@@ -145,6 +145,14 @@ test('it opens and closes with the menu key and button, and the game stands mean
   await page.evaluate(`press('button-9')`);
   assert.equal(await page.evaluate('menu.isOpen()'), false);
   assert.deepEqual(await sent(page), []);
+}));
+
+test('a menu opened again before the game went on still has the game stand', () => onPage(async (page) => {
+  await page.evaluate('menu.open()');
+  await page.waitForFunction(`state === 'paused'`);
+  await page.evaluate('window.answered = new Promise((resolve) => { window.answerNow = resolve; }), menu.close(), menu.open(), answerNow()');
+  await page.waitForTimeout(100);
+  assert.deepEqual(await page.evaluate('[state, menu.isOpen()]'), ['paused', true]);
 }));
 
 test('a page that starts anew over a standing game lets it go on when the menu closes', () => onPage(async (page) => {

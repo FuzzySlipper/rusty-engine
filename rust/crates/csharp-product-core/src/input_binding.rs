@@ -41,6 +41,18 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         {
             return Ok(());
         }
+        // Pausing sends no input. Whoever took or gave back input meanwhile,
+        // as the desktop window does when Escape ends a pointer lock and
+        // opens a menu at once, moved the control revision and not the game.
+        if matches!(
+            operation,
+            ProductHostLifecycleOperation::Pause | ProductHostLifecycleOperation::Resume
+        ) && binding.is_some_and(|value| {
+            let now = self.binding();
+            value.instance_id == now.instance_id && value.generation == now.generation
+        }) {
+            return Ok(());
+        }
         self.require_current_control_binding(binding)
     }
 

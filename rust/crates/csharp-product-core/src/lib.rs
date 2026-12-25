@@ -756,6 +756,27 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         ))
     }
 
+    /// Two pages, a page and a tool or a quick player can ask for the same
+    /// pause twice. That is an answer for the asker, no fault of the runtime,
+    /// and the product's own callback does not run for it.
+    fn require_state(
+        &self,
+        operation: ProductHostOperationKind,
+        admitted: &[RuntimeState],
+    ) -> Result<(), ProductHostRuntimeError> {
+        let state = self.lifecycle.state();
+        if admitted.contains(&state) {
+            return Ok(());
+        }
+        Err(ProductHostRuntimeError::new_not_applied(
+            "CSHARP_LIFECYCLE_WRONG_STATE",
+            format!(
+                "{} is not admitted from lifecycle state {state:?}",
+                operation_name(operation)
+            ),
+        ))
+    }
+
     /// The images and fonts the product granted its UI, which the host serves to the page.
     pub fn ui_files(&self) -> product_host_contracts::ProductHostUiFiles {
         let files = self.services.ui_files();
@@ -904,6 +925,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
                 )
             }
             ProductHostLifecycleOperation::Pause => {
+                self.require_state(ProductHostOperationKind::Pause, &[RuntimeState::Running])?;
                 let outputs = self
                     .action(
                         self.api.pause,
@@ -919,6 +941,10 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
                 )
             }
             ProductHostLifecycleOperation::Resume => {
+                self.require_state(
+                    ProductHostOperationKind::Resume,
+                    &[RuntimeState::Paused, RuntimeState::Faulted],
+                )?;
                 let outputs = self
                     .action(
                         self.api.resume,

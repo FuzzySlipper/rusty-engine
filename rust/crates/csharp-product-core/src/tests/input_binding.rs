@@ -91,7 +91,7 @@ fn control_and_lifecycle_refuse_a_binding_that_was_replaced() {
         )
         .is_err());
     assert!(runtime
-        .lifecycle_with_binding(ProductHostLifecycleOperation::Pause, Some(old_binding))
+        .lifecycle_with_binding(ProductHostLifecycleOperation::Restart, Some(old_binding))
         .is_err());
     runtime
         .control(
@@ -99,6 +99,52 @@ fn control_and_lifecycle_refuse_a_binding_that_was_replaced() {
             binding,
         )
         .unwrap();
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_menu_pauses_and_resumes_whoever_holds_input_and_twice_is_no_fault() {
+    let _guard = DROP_FIXTURE_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (mut runtime, root) = drop_fixture_runtime("menu-pause");
+    runtime
+        .lifecycle(ProductHostLifecycleOperation::Start)
+        .unwrap();
+    // The window took input back after the page last read its binding.
+    let page = runtime.binding();
+    runtime
+        .control(
+            product_host_contracts::ProductHostControlOperation::Replace,
+            page,
+        )
+        .unwrap();
+    for (operation, state) in [
+        (ProductHostLifecycleOperation::Pause, RuntimeState::Paused),
+        (ProductHostLifecycleOperation::Resume, RuntimeState::Running),
+    ] {
+        runtime
+            .lifecycle_with_binding(operation, Some(page))
+            .unwrap();
+        assert_eq!(runtime.lifecycle.state(), state);
+        let Err(again) = runtime.lifecycle_with_binding(operation, Some(page)) else {
+            panic!("the state was reached already");
+        };
+        assert_eq!(
+            again.disposition(),
+            product_host_contracts::ProductHostFaultDisposition::RejectedRecoverable
+        );
+        assert_eq!(runtime.lifecycle.state(), state);
+    }
+    // A page from before a restart does not reach the new game.
+    let restarted = runtime.binding();
+    runtime
+        .lifecycle_with_binding(ProductHostLifecycleOperation::Restart, Some(restarted))
+        .unwrap();
+    assert!(runtime
+        .lifecycle_with_binding(ProductHostLifecycleOperation::Pause, Some(page))
+        .is_err());
     drop(runtime);
     fs::remove_dir_all(root).unwrap();
 }
