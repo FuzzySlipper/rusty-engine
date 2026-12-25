@@ -70,6 +70,18 @@ impl SolidBox {
         [bounds.mins, bounds.maxs].map(|at| WorldPos::new(at.x, at.y, at.z))
     }
 
+    /// Its sides from one height to another, seen from above.
+    pub fn walls(&self, [low, high]: [f64; 2]) -> Option<[[[f64; 2]; 2]; 4]> {
+        let half = self.shape.half_extents;
+        let up = self.pose.translation.y;
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[x, z]| {
+            let corner = self.pose * Vector::new(x * half.x, 0.0, z * half.z);
+            [corner.x, corner.z]
+        });
+        (up + half.y > low && up - half.y < high)
+            .then(|| [0, 1, 2, 3].map(|at| [corners[at], corners[(at + 1) % 4]]))
+    }
+
     /// Seen from above, how far it is from the straight way between two places,
     /// where they are not in it.
     pub fn across(&self, [from, to]: [WorldPos; 2]) -> f64 {

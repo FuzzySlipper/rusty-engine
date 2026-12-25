@@ -100,9 +100,15 @@ pub trait Collision {
     /// than `reach` metres away.
     fn side(&mut self, ground: u64, at: [f32; 3], reach: f32) -> Side;
 
-    /// The walls within a cell towards those of its sides, in the order of
-    /// [`WAYS`], that are `shut`.
-    fn faces(&mut self, ground: u64, cell: [i32; 3], shut: [bool; 4], faces: &mut Vec<Face>);
+    /// The walls in and by a cell from which steps lead to those in `open`.
+    /// Returns where the ground's own body stands in it, from its middle.
+    fn faces(
+        &mut self,
+        ground: u64,
+        cell: [i32; 3],
+        open: &[[i32; 3]],
+        faces: &mut Vec<Face>,
+    ) -> [f32; 2];
 }
 
 impl Crowd {

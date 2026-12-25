@@ -780,6 +780,92 @@ fn who_is_pressed_against_a_thin_wall_stays_out_of_it() {
 }
 
 #[test]
+fn who_is_pressed_against_the_end_of_a_wall_stays_out_of_it() {
+    // A wall that ends in the open, at every place in a cell.
+    for cell in [1.0, 0.5, 0.25] {
+        for step in (0..100).step_by(7) {
+            let z = 4.02 + (step % 10) as f32 * 0.1;
+            let end = 2.0 + (step / 10) as f32 * 0.1 + 0.05;
+            let mut faces = block([0.0, -0.5, 0.0], [5.0, 0.0, 9.0]).to_vec();
+            faces.extend(block([0.0, 0.0, z - THIN], [end, 2.5, z + THIN]));
+            let (mut place, _) = laid(&faces, [5.0, 9.0], |config| {
+                config.cell_size = cell;
+                config.character.shape.radius = SLIM;
+            });
+            let off = THIN + SLIM + 0.05;
+            let beside = [-0.3, -0.1, -0.04, 0.06].map(|by| end + by);
+            let cases = (beside.into_iter())
+                .flat_map(|x| [-1.0, 1.0].map(|side| [[x, z + side * off], [x, z]]))
+                .chain([[[end + SLIM + 0.05, z], [end, z]]]);
+            for case in cases {
+                let (least, whose) = pressed(&mut place, case, |[x, at]| {
+                    (x - end).max(0.0).hypot(((at - z).abs() - THIN).max(0.0))
+                });
+                assert!(
+                    least > SIDEWAYS,
+                    "{cell} {z} {end} {case:?} {least} {whose:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stair_or_a_ramp_is_no_wall_for_who_climbs_it() {
+    // Up 2.4 m between two walls, by steps of 12 by 40 cm or by a slope.
+    const STEPS: usize = 20;
+    let (rise, run) = (0.12, 0.4);
+    let far = 3.0 + STEPS as f32 * run;
+    for (stair, cell) in [(true, 1.0), (true, 0.5), (false, 1.0), (false, 0.5)] {
+        let mut faces = block([0.0, -0.5, 0.0], [4.0, 0.0, 15.0]).to_vec();
+        let top = STEPS as f32 * rise;
+        if stair {
+            for step in 0..STEPS {
+                let (z, y) = (3.0 + step as f32 * run, (step + 1) as f32 * rise);
+                faces.extend(block([1.0, 0.0, z], [3.0, y, far]));
+            }
+        } else {
+            let corner = |x, y, z| [x, y, z];
+            faces.push([
+                corner(1.0, 0.0, 3.0),
+                corner(1.0, top, far),
+                corner(3.0, top, far),
+                corner(3.0, 0.0, 3.0),
+            ]);
+        }
+        faces.extend(block([1.0, 0.0, far], [3.0, top, 15.0]));
+        for x in [0.9, 3.0] {
+            faces.extend(block([x, 0.0, 3.0], [x + 0.1, 5.0, 15.0]));
+        }
+        let (mut place, _) = laid(&faces, [4.0, 15.0], |config| {
+            config.cell_size = cell;
+            config.character.shape.radius = SLIM;
+        });
+        let bodies: Vec<_> = (0..12)
+            .map(|id| {
+                slim(
+                    id + 1,
+                    [1.3 + (id % 4) as f32 * 0.45, 0.6 + (id / 4) as f32 * 0.5],
+                )
+            })
+            .collect();
+        let goals: Vec<_> = (0..12)
+            .map(|id| {
+                let [x, z] = [1.3 + (id % 4) as f32 * 0.45, 12.0 + (id / 4) as f32 * 0.7];
+                let mut goal = go(id + 1, x, z);
+                goal.point.y = top;
+                goal
+            })
+            .collect();
+        place.set(&bodies, &goals);
+        let walkers = place.run(25.0);
+        let up = |walker: &&NativeCrowdWalker| walker.position.y > top - 0.1;
+        let count = walkers.iter().filter(up).count();
+        assert_eq!(count, 12, "{stair} {cell} {walkers:#?}");
+    }
+}
+
+#[test]
 fn who_is_pressed_against_a_shut_leaf_stays_out_of_it() {
     // A leaf of 2 m in the middle of the floor, at any angle.
     let (middle, half) = ([3.6f32, 4.3f32], [1.0f32, 0.03f32]);
@@ -814,14 +900,19 @@ fn who_is_pressed_against_a_shut_leaf_stays_out_of_it() {
                 let [x, z] = [x - middle[0], z - middle[1]];
                 [x * cos - z * sin, x * sin + z * cos]
             };
-            for side in [-1.0, 1.0] {
+            let ends = [0.0, -0.95, 0.95, 1.05].map(|along| [-1.0, 1.0].map(|side| (along, side)));
+            for (along, side) in ends.into_iter().flatten() {
                 let far = side * (half[1] + SLIM + 0.05);
+                let middle = [middle[0] + along * cos, middle[1] - along * sin];
                 let from = [middle[0] + far * sin, middle[1] + far * cos];
                 let (least, whose) = pressed(&mut place, [from, middle], |point| {
                     let [along, off] = of(point).map(f32::abs);
                     (along - half[0]).max(0.0).hypot((off - half[1]).max(0.0))
                 });
-                assert!(least > SIDEWAYS, "{cell} {turn} {side} {least} {whose:?}");
+                assert!(
+                    least > SIDEWAYS,
+                    "{cell} {turn} {along} {side} {least} {whose:?}"
+                );
             }
         }
     }
@@ -1052,4 +1143,41 @@ fn who_leaps_drops_off_a_ledge_and_who_does_not_has_no_way() {
     assert_eq!(all[0].state, NativeCrowdState::Stands, "{:?}", all[0]);
     assert!((all[0].position.y - 0.5).abs() < 0.01, "{:?}", all[0]);
     assert!(falls < -4.0, "{falls}");
+}
+
+/// Microseconds the walls of a cell by a statue of many triangles take.
+#[test]
+#[ignore = "a measurement"]
+fn measure_walls_by_a_statue() {
+    for sides in [16, 64, 256] {
+        let mut faces = block([0.0, -0.5, 0.0], [6.0, 0.0, 6.0]).to_vec();
+        let corner = |turn: usize, up: usize| {
+            let (sin, cos) = (turn as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
+            let wide = 0.4 + 0.1 * (up as f32 * 1.7).sin();
+            [3.0 + wide * sin, up as f32 * 2.0 / 16.0, 3.0 + wide * cos]
+        };
+        for (turn, up) in (0..sides).flat_map(|turn| (0..16).map(move |up| (turn, up))) {
+            faces.push([
+                corner(turn, up),
+                corner(turn + 1, up),
+                corner(turn + 1, up + 1),
+                corner(turn, up + 1),
+            ]);
+        }
+        let (mut place, _) = laid(&faces, [6.0, 6.0], |config| {
+            config.cell_size = 0.5;
+            config.character.shape.radius = SLIM;
+        });
+        for id in 1..=12u64 {
+            let (sin, cos) = (id as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
+            place.set(&[slim(id, [3.0 + 0.8 * sin, 3.0 + 0.8 * cos])], &[]);
+        }
+        let before = std::time::Instant::now();
+        place.run(1.0 / 60.0);
+        let first = before.elapsed().as_micros();
+        let before = std::time::Instant::now();
+        place.run(1.0 / 60.0);
+        let then = before.elapsed().as_micros();
+        eprintln!("STATUE {} triangles: {first} us, then {then}", sides * 32);
+    }
 }

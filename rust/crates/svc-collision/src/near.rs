@@ -166,6 +166,51 @@ impl CollisionProjection {
 }
 
 impl NearCollision {
+    /// The walls from one height to another as they are seen from above, each
+    /// stretch from one point to another. A wall that is not upright is where
+    /// it is widest; what is flatter than it is steep is a floor or a ceiling.
+    pub fn walls(&self, [low, high]: [f64; 2], mut visit: impl FnMut([[f64; 2]; 2])) {
+        for piece in &self.boxes {
+            if piece.maxs.y > low && piece.mins.y < high {
+                let ([ax, az], [bx, bz]) =
+                    ([piece.mins.x, piece.mins.z], [piece.maxs.x, piece.maxs.z]);
+                let corners = [[ax, az], [bx, az], [bx, bz], [ax, bz]];
+                (0..4).for_each(|at| visit([corners[at], corners[(at + 1) % 4]]));
+            }
+        }
+        for (around, Triangle { a, b, c }, _) in &self.triangles {
+            let normal = (*b - *a).cross(*c - *a);
+            if around.maxs.y <= low
+                || around.mins.y >= high
+                || normal.y * normal.y * 2.0 > normal.length_squared()
+            {
+                continue;
+            }
+            // Its corners between the heights, and where its sides cross them.
+            let mut points = [[0.0; 2]; 9];
+            let mut count = 0;
+            for [from, to] in edges([*a, *b, *c]) {
+                if (low..=high).contains(&from.y) {
+                    points[count] = [from.x, from.z];
+                    count += 1;
+                }
+                for height in [low, high] {
+                    if (from.y < height) != (to.y < height) {
+                        let at = from + (to - from) * ((height - from.y) / (to.y - from.y));
+                        points[count] = [at.x, at.z];
+                        count += 1;
+                    }
+                }
+            }
+            let points = &points[..count];
+            let long = |[a, b]: [[f64; 2]; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+            let pairs = points.iter().flat_map(|a| points.iter().map(|b| [*a, *b]));
+            if let Some(widest) = pairs.max_by(|a, b| long(*a).total_cmp(&long(*b))) {
+                visit(widest);
+            }
+        }
+    }
+
     /// Whether an upright capsule meets anything as it moves by `translation`,
     /// or where it is. None if that is not told here: it leaves the box, or
     /// moves aslant among boxes.

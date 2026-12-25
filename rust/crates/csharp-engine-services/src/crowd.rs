@@ -211,11 +211,11 @@ impl svc_crowd::Collision for Standing<'_> {
         &mut self,
         ground: u64,
         cell: [i32; 3],
-        shut: [bool; 4],
+        open: &[[i32; 3]],
         faces: &mut Vec<svc_crowd::Face>,
-    ) {
+    ) -> [f32; 2] {
         self.spatial
-            .crowd_faces(self.session, ground, cell, shut, faces);
+            .crowd_faces(self.session, ground, cell, open, faces)
     }
 }
 

@@ -1,7 +1,7 @@
 //! The cells a route between two positions begins and ends in (#12650).
 
 use super::*;
-use engine_spatial::{CharacterControllerConfig, Surroundings};
+use engine_spatial::CharacterControllerConfig;
 
 /// How thick the post is that is moved to find a wall between two places:
 /// thin, as a goal may lie closer to a wall than a body stands.
@@ -99,130 +99,131 @@ impl RuntimeSpatialBridge {
     }
 }
 
-/// Metres by which a wall may be off a straight line and still go on.
-const SAME_WALL: f64 = 0.03;
+/// Metres by which pieces of one wall may be off a straight line, and apart.
+const SAME_WALL: f64 = 0.01;
+/// Metres from another at which a piece of a wall is left out for it.
+const COVERS: f64 = 0.02;
+/// Walls kept for a cell, the nearest first: what is by a statue is many.
+const CELL_WALLS: usize = 24;
+
+type Stretch = [[f64; 2]; 2];
 
 impl RuntimeSpatialBridge {
-    /// The walls in one of a crowd's cells towards its `shut` sides, as far as
-    /// they are in the way of the grid's own body there.
+    /// The walls in and by one of a crowd's cells, from which steps lead to
+    /// those in `open`. Returns where a body stands in it, from its middle.
     pub(crate) fn crowd_faces(
         &self,
         session: NativeSpatialSessionHandle,
         grid_id: u64,
         cell: [i32; 3],
-        shut: [bool; 4],
+        open: &[[i32; 3]],
         faces: &mut Vec<svc_crowd::Face>,
-    ) {
+    ) -> [f32; 2] {
         let session = self.sessions.get(&session.value);
         let grid = session.and_then(|session| Some((session, session.grid(grid_id)?)));
         let Some((session, navigation)) = grid else {
-            return;
+            return [0.0; 2];
         };
-        let [x, y, z] = cell.map(i64::from);
-        let cell = VoxelCoord::new(x, y, z);
+        let voxel = |cell: [i32; 3]| {
+            let [x, y, z] = cell.map(i64::from);
+            VoxelCoord::new(x, y, z)
+        };
+        let cell = voxel(cell);
         let Some(walls) = Walls::of(session, navigation, grid_id) else {
-            return;
+            return [0.0; 2];
         };
         if !navigation.is_open(cell) {
+            return [0.0; 2];
+        }
+        let grid = navigation.projection.grid();
+        let [ox, _, oz] = navigation.grid_origin;
+        let middle = grid.voxel_center_world(cell);
+        let middle = [middle.x + ox, middle.z + oz];
+        let from_middle =
+            |at: core_space::WorldPos| [(at.x - middle[0]) as f32, (at.z - middle[1]) as f32];
+        let stand = navigation.standing_place(cell);
+        let stand_at = from_middle(stand);
+        // What it steps onto from here is no wall: that is looked for over the
+        // highest floor a step leads to.
+        let mut feet = stand;
+        let mut ways = vec![[stand_at; 2]];
+        for to in open {
+            let to = navigation.standing_place(voxel(*to));
+            feet.y = feet.y.max(to.y);
+            ways.push([stand_at, from_middle(to)]);
+        }
+        let reach = 0.5 * grid.voxel_size() + f64::from(walls.body.shape.radius);
+        let feet = Vec3::new(middle[0] as f32, feet.y as f32, middle[1] as f32);
+        let post = walls.post([feet; 2]);
+        let tall = post.half_height + post.radius;
+        let heights = [post.center.y - tall, post.center.y + tall];
+        let mut found: Vec<Stretch> = Vec::new();
+        let mut add = |wall: Stretch| {
+            let wall = wall.map(|[x, z]| [x - middle[0], z - middle[1]]);
+            let by = |axis: usize| {
+                wall[0][axis].min(wall[1][axis]) < reach
+                    && wall[0][axis].max(wall[1][axis]) > -reach
+            };
+            if by(0) && by(1) {
+                join(&mut found, wall);
+            }
+        };
+        let [min, max] = [(-reach, heights[0]), (reach, heights[1])]
+            .map(|(by, y)| core_space::WorldPos::new(middle[0] + by, y, middle[1] + by));
+        (walls.scene.near_collision(min, max)).walls(heights, &mut add);
+        let around = [feet; 2];
+        for area in navigation.solid_boxes(around, reach) {
+            area.walls(heights).into_iter().flatten().for_each(&mut add);
+        }
+        // Pieces that others came between are joined now.
+        let mut joined = Vec::with_capacity(found.len());
+        found.into_iter().for_each(|wall| join(&mut joined, wall));
+        faces.extend(joined.into_iter().map(|wall| {
+            let ends = wall.map(|at| at.map(|at| at as f32));
+            svc_crowd::Face::new(ends, &ways)
+        }));
+        if faces.len() > CELL_WALLS {
+            faces.sort_by(|one, other| one.most().total_cmp(&other.most()));
+            faces.truncate(CELL_WALLS);
+        }
+        stand_at
+    }
+}
+
+/// Adds a stretch of a wall to others, to the one it goes on with if there is
+/// one.
+fn join(walls: &mut Vec<Stretch>, wall: Stretch) {
+    let long = |[a, b]: Stretch| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let new = long(wall);
+    for other in walls.iter_mut() {
+        let old = long(*other);
+        let (line, short, length) = match old < new {
+            true => (wall, *other, new),
+            false => (*other, wall, old),
+        };
+        if length < SAME_WALL {
             return;
         }
-        let size = navigation.projection.grid().voxel_size();
-        let radius = f64::from(walls.body.shape.radius);
-        let stand = navigation.standing_place(cell);
-        let [ox, _, oz] = navigation.grid_origin;
-        let middle = navigation.projection.grid().voxel_center_world(cell);
-        let middle = [middle.x + ox, middle.z + oz];
-        // Seen from the middle of the cell.
-        let stand_at = [stand.x - middle[0], stand.z - middle[1]];
-        let feet = Vec3::new(stand.x as f32, stand.y as f32, stand.z as f32);
-        let reach = radius + 1.5 * size;
-        let ends = [-reach, reach].map(|by| feet + Vec3::splat(by as f32));
-        let areas = navigation.solid_boxes(ends, 0.0);
-        let post = walls.post([feet; 2]);
-        // All it may meet, gathered once.
-        let tall = post.half_height + post.radius;
-        let corner = |by: f64, up: f64| {
-            core_space::WorldPos::new(middle[0] + by, post.center.y + up, middle[1] + by)
+        let way = [0, 1].map(|axis| (line[1][axis] - line[0][axis]) / length);
+        let on = |at: [f64; 2]| {
+            let [x, z] = [at[0] - line[0][0], at[1] - line[0][1]];
+            (x * way[0] + z * way[1], (z * way[0] - x * way[1]).abs())
         };
-        let near = Surroundings::new(corner(-reach, -tall), corner(reach, tall));
-        CharacterGround::with_boxes(walls.scene, &areas, |ground| {
-            let ground = ground.knowing(&near);
-            // Where the post meets something on its way from one point to
-            // another, if it is free at first.
-            let meets = |from: [f64; 2], way: [f64; 2]| {
-                let mut post = post;
-                post.center.x = middle[0] + from[0];
-                post.center.z = middle[1] + from[1];
-                let way = core_space::WorldVec::new(way[0], 0.0, way[1]);
-                let hit = ground.cast(post, way, 0.0).ok().flatten()?;
-                (!hit.start_solid).then(|| [hit.point.x - middle[0], hit.point.z - middle[1]])
-            };
-            for (way, _) in shut.iter().enumerate().filter(|(_, shut)| **shut) {
-                let (dx, dz) = svc_crowd::WAYS[way];
-                let way = [f64::from(dx), f64::from(dz)];
-                let side = [-way[1], way[0]];
-                let along = |at: [f64; 2], way: [f64; 2]| at[0] * way[0] + at[1] * way[1];
-                let to = |at: [f64; 2], far: f64, way: [f64; 2]| {
-                    [at[0] + way[0] * far, at[1] + way[1] * far]
-                };
-                // From within the body, which is clear of everything, on past
-                // the cell: a slanted wall is nearer elsewhere in it.
-                let far = size + radius - along(stand_at, way);
-                let within = radius - POST_RADIUS;
-                let met = [-within, 0.0, within].map(|aside| {
-                    let from = to(stand_at, aside, side);
-                    meets(from, [way[0] * far, way[1] * far])
-                });
-                let mut met: Vec<[f64; 2]> = met.into_iter().flatten().collect();
-                let (Some(&first), Some(&last)) = (met.first(), met.last()) else {
-                    continue;
-                };
-                // The same wall on to the cell's sides, where it goes on.
-                let long = along(last, side) - along(first, side);
-                let slope = if long > SAME_WALL {
-                    (along(last, way) - along(first, way)) / long
-                } else {
-                    0.0
-                };
-                for (end, edge) in [(first, -0.5 * size), (last, 0.5 * size)] {
-                    let more = edge - along(end, side);
-                    if more * edge <= 0.0 {
-                        continue;
-                    }
-                    let there = to(to(end, more, side), more * slope, way);
-                    let back = (radius * 0.5).min(0.1);
-                    let from = to(there, -back, way);
-                    let goes_on = meets(from, [way[0] * 2.0 * back, way[1] * 2.0 * back])
-                        .filter(|at| (along(*at, way) - along(there, way)).abs() < SAME_WALL);
-                    if let Some(at) = goes_on {
-                        let place = if edge < 0.0 { 0 } else { met.len() };
-                        met.insert(place, at);
-                    }
-                }
-                let single = |at: [f64; 2]| at.map(|at| at as f32);
-                let face =
-                    |ends: [[f64; 2]; 2]| svc_crowd::Face::new(ends.map(single), single(stand_at));
-                if let [only] = met[..] {
-                    faces.push(face([only; 2]));
-                }
-                // Points of one wall are one stretch.
-                let mut from = 0;
-                for next in 1..met.len() {
-                    let straight = met.get(next + 1).is_some_and(|after| {
-                        let [a, b] = [met[from], *after];
-                        let long = along(b, side) - along(a, side);
-                        let share = (along(met[next], side) - along(a, side)) / long.max(1e-6);
-                        let on = along(a, way) + (along(b, way) - along(a, way)) * share;
-                        (on - along(met[next], way)).abs() < 0.01
-                    });
-                    if !straight {
-                        faces.push(face([met[from], met[next]]));
-                        from = next;
-                    }
-                }
-            }
-        });
+        let [(a, a_off), (b, b_off)] = short.map(on);
+        let (low, high) = (a.min(b), a.max(b));
+        let covered = a_off.max(b_off) < COVERS && low > -COVERS && high < length + COVERS;
+        if covered && a_off.max(b_off) > SAME_WALL {
+            *other = line;
+            return;
+        }
+        if a_off.max(b_off) > SAME_WALL || low > length + SAME_WALL || high < -SAME_WALL {
+            continue;
+        }
+        *other = [low.min(0.0), high.max(length)]
+            .map(|far| [0, 1].map(|axis| line[0][axis] + way[axis] * far));
+        return;
     }
+    walls.push(wall);
 }
 
 /// What can stand between two places of a grid: its session's collision, and
