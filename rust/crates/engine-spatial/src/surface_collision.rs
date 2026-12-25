@@ -20,9 +20,9 @@ use svc_volume::CellRow;
 
 use crate::{build_mesh_chunk, CollisionSceneError, VoxelMeshChunk};
 
-/// Below this many chunks per thread, a rebuild stays on the calling thread.
-/// The mesh and collider of a chunk of cubes together take a few hundred
-/// microseconds, so two of them outweigh starting a thread.
+/// A rebuild asks for one thread for every so many chunks. The mesh and
+/// collider of a chunk of cubes together take a few hundred microseconds, so
+/// two of them outweigh waking a thread.
 pub(crate) const CHUNKS_PER_THREAD: usize = 2;
 
 /// Mesh `coordinates` (all resident and non-empty), in parallel when there
@@ -48,8 +48,8 @@ pub(crate) fn mesh_chunks(
     Ok((meshes, microseconds))
 }
 
-/// `build` for each coordinate, in input order, on scoped threads when there
-/// are enough coordinates.
+/// `build` for each coordinate, in input order, with the help of other threads
+/// when there are enough coordinates (`core_threads::share`).
 pub(crate) fn in_parallel<T: Send>(
     coordinates: &[ChunkCoord],
     build: impl Fn(ChunkCoord) -> T + Sync,
@@ -64,25 +64,8 @@ pub(crate) fn in_parallel_by<I: Copy + Sync, T: Send>(
     items: &[I],
     build: impl Fn(I) -> T + Sync,
 ) -> Vec<T> {
-    let build_slice = |slice: &[I]| slice.iter().map(|item| build(*item)).collect::<Vec<_>>();
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |threads| threads.get())
-        .min(items.len() / per_thread);
-    if threads <= 1 {
-        return build_slice(items);
-    }
-    let (first, rest) = items.split_at(items.len().div_ceil(threads));
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = rest
-            .chunks(first.len())
-            .map(|slice| scope.spawn(|| build_slice(slice)))
-            .collect();
-        let mut built = build_slice(first);
-        for handle in handles {
-            built.extend(handle.join().expect("meshing does not panic"));
-        }
-        built
-    })
+    let helpers = (items.len() / per_thread).saturating_sub(1);
+    core_threads::share(helpers, items, |item| build(*item))
 }
 
 /// The cuboid voxels of one chunk of a session with reconstructed materials:

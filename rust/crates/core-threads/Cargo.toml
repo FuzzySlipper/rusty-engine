@@ -1,0 +1,12 @@
+[package]
+name    = "core-threads"
+version.workspace = true
+edition.workspace = true
+
+# Denied rather than forbidden: helpers work on what the thread they help has on
+# its stack, and Windows sets a thread's priority through its API (src/lib.rs).
+[lints.rust]
+unsafe_code = "deny"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

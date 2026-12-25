@@ -1750,6 +1750,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-threads"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "core-time"
 version = "0.1.0"
 
@@ -1980,6 +1987,7 @@ dependencies = [
  "core-ids",
  "core-math",
  "core-space",
+ "core-threads",
  "core-time",
  "core-voxel",
  "crc32fast",
@@ -2859,6 +2867,7 @@ dependencies = [
  "core-ids",
  "core-math",
  "core-space",
+ "core-threads",
  "core-time",
  "core-voxel",
  "runtime-replay",
@@ -11615,6 +11624,7 @@ name = "svc-collision"
 version = "0.1.0"
 dependencies = [
  "core-space",
+ "core-threads",
  "core-voxel",
  "parry3d-f64",
  "rapier3d-f64",
@@ -11623,7 +11633,6 @@ dependencies = [
  "svc-spatial",
  "svc-volume",
  "voxel-bodies-fixture",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -841,12 +841,12 @@ fn lane_threads(lane: Lane, cores: usize) -> usize {
     }
 }
 
-/// `work` over every item, in order, spread across the machine's cores in
-/// small runs taken as each thread frees up (columns of rock cost less than
-/// columns of rough floor). Each item reads the published scene only, so the
-/// result does not depend on the split. On a worker lane it uses
-/// [`lane_threads`], runs below normal priority, and stops between
-/// runs once cancelled, returning `None`.
+/// `work` over every item, in order, by the calling thread with the help of
+/// others (`core_threads::share`), [`lane_threads`] in all, in small runs taken
+/// as each frees up (columns of rock cost less than columns of rough floor).
+/// Each item reads the published scene only, so the result does not depend on
+/// the split. A worker lane stops between runs once cancelled, returning
+/// `None`.
 pub(super) fn in_parallel<T: Sync, R: Send>(
     items: &[T],
     lane: Lane,
@@ -860,50 +860,11 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
         lane_threads(lane, cores())
     };
     let runs: Vec<&[T]> = items.chunks(PARALLEL_MINIMUM / 4).collect();
-    if threads <= 1 {
-        let mut done = Vec::with_capacity(items.len());
-        for run in runs {
-            if lane.cancelled() {
-                return None;
-            }
-            done.extend(run.iter().map(&work));
-        }
-        return Some(done);
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let (work, runs, next) = (&work, &runs, &next);
-    let mut done: Vec<(usize, Vec<R>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads.min(runs.len()))
-            .map(|_| {
-                scope.spawn(move || {
-                    let mut done = Vec::new();
-                    loop {
-                        if lane.cancelled() {
-                            return done;
-                        }
-                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(run) = runs.get(index) else {
-                            return done;
-                        };
-                        done.push((index, run.iter().map(work).collect::<Vec<_>>()));
-                    }
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
+    let done = core_threads::share(threads - 1, &runs, |run| {
+        (!lane.cancelled()).then(|| run.iter().map(&work).collect::<Vec<_>>())
     });
-    if lane.cancelled() {
-        return None;
-    }
-    done.sort_unstable_by_key(|(index, _)| *index);
-    Some(done.into_iter().flat_map(|(_, results)| results).collect())
+    let done: Vec<_> = done.into_iter().collect::<Option<_>>()?;
+    Some(done.into_iter().flatten().collect())
 }
 
 /// The columns of `bounds` within one cell of a changed world region.
@@ -2093,16 +2054,18 @@ mod tests {
 
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let items: Vec<u32> = (0..4096).collect();
-        let threads = in_parallel(&items, worker, |_| {
+        let working = std::sync::atomic::AtomicUsize::new(0);
+        let at_once = in_parallel(&items, worker, |_| {
+            let others = working.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_micros(20));
-            std::thread::current().id()
+            working.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            others + 1
         })
         .unwrap();
-        let used: std::collections::HashSet<_> = threads.into_iter().collect();
+        let most = at_once.into_iter().max().unwrap();
         assert!(
-            used.len() <= lane_threads(worker, cores),
-            "{} threads on {cores} cores",
-            used.len()
+            most <= lane_threads(worker, cores),
+            "{most} threads on {cores} cores"
         );
     }
 

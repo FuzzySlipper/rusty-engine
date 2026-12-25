@@ -11,6 +11,7 @@ runtime-replay.workspace = true
 core-ids.workspace = true
 core-math.workspace = true
 core-space.workspace = true
+core-threads.workspace = true
 core-time.workspace = true
 core-voxel.workspace = true
 svc-collision.workspace = true

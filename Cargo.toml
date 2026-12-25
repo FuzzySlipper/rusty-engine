@@ -52,6 +52,7 @@ members = [
     "rust/crates/core-ids",
     "rust/crates/core-math",
     "rust/crates/core-space",
+    "rust/crates/core-threads",
     "rust/crates/core-time",
     "rust/crates/core-voxel",
     "rust/crates/svc-collision",
@@ -117,6 +118,7 @@ core-assets = { path = "rust/crates/core-assets" }
 core-ids = { path = "rust/crates/core-ids" }
 core-math = { path = "rust/crates/core-math" }
 core-space = { path = "rust/crates/core-space" }
+core-threads = { path = "rust/crates/core-threads" }
 core-time = { path = "rust/crates/core-time" }
 core-voxel = { path = "rust/crates/core-voxel" }
 svc-collision = { path = "rust/crates/svc-collision" }

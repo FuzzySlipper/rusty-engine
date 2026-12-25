@@ -30,28 +30,11 @@ fn threads(count: usize) -> Arc<ThreadPool> {
     let pool = ThreadPoolBuilder::new()
         .num_threads(count)
         .thread_name(|index| format!("dynamics-{index}"))
-        .start_handler(|_| run_above_normal())
+        .start_handler(|_| core_threads::run_above_normal())
         .build()
         .expect("threads to step on");
     Arc::new(pool)
 }
-
-/// Windows runs the update above normal (`product-host`), and an update that
-/// waits for threads below it waits for all that keeps the processors busy.
-/// Linux does not let a product raise a thread.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-fn run_above_normal() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
-    };
-    // SAFETY: the current thread's pseudo-handle is always valid and is not
-    // closed. A refusal leaves the thread at normal priority.
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
-}
-
-#[cfg(not(windows))]
-fn run_above_normal() {}
 
 /// The threads for a world where bodies of so many voxels each, or of none, are
 /// `awake`, if not the caller's. Cloth and other soft bodies do not count: they

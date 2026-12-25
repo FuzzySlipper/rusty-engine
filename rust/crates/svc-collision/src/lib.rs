@@ -32,7 +32,7 @@
 //! camera movement). There is no separate renderer-owned authoritative raycast;
 //! renderer picks are hints revalidated here (#2259).
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod blast;
 mod cell_mass;

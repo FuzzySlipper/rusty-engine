@@ -271,7 +271,8 @@ impl StaticMeshFootprints {
     }
 }
 
-/// Bake each instance, in parallel when there are several, in input order.
+/// Bake each instance, with the help of other threads when there are several,
+/// in input order.
 fn bake_all(
     bakes: &[(StaticMeshInstanceId, PlannedAsset, StaticMeshTransform)],
     shift: Vector,
@@ -283,37 +284,9 @@ fn bake_all(
             progress.fetch_add(1, Ordering::Relaxed);
             baked.map(|baked| (*id, baked))
         };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |threads| threads.get())
-        .min(bakes.len());
-    if threads <= 1 {
-        return bakes.iter().map(bake).collect();
-    }
-    // Instances differ widely in size: threads take the next one as they
-    // finish rather than a fixed share.
-    let next = AtomicUsize::new(0);
-    let mut results: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = bakes.get(index) else {
-                            break done;
-                        };
-                        done.push((index, bake(item)));
-                    }
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("baking does not panic"))
-            .collect()
-    });
-    results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, baked)| baked).collect()
+    core_threads::share(bakes.len().saturating_sub(1), bakes, bake)
+        .into_iter()
+        .collect()
 }
 
 #[derive(Clone)]
