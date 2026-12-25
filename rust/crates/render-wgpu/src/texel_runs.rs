@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -52,17 +53,62 @@ struct Coming {
     lines: u32,
     /// Which they are, and each one's own lines.
     made: Vec<(usize, u32)>,
-    thread: Option<std::thread::JoinHandle<Option<Vec<wgpu::Texture>>>>,
+    thread: Option<Making>,
 }
 
+/// A thread that makes textures, and what tells it, once for each, that a
+/// frame waits for it.
+type Making = (
+    std::thread::JoinHandle<Option<Vec<wgpu::Texture>>>,
+    Sender<()>,
+);
+
 impl Coming {
+    /// Have a thread make them, and clear each only `apart` later, unless a
+    /// frame needs it before.
+    fn on_a_thread(
+        gpu: &Gpu,
+        label: &'static str,
+        lines: u32,
+        made: Vec<(usize, u32)>,
+        apart: Duration,
+    ) -> Self {
+        let (gpu, all) = (gpu.clone(), made.clone());
+        let (needed, wait) = channel();
+        let thread = std::thread::Builder::new()
+            .name("rusty-render-texels".to_owned())
+            .spawn(move || {
+                (all.into_iter())
+                    .map(|(_, lines)| {
+                        let texture = allocated(&gpu, label, lines)?;
+                        if wait.recv_timeout(apart) == Err(RecvTimeoutError::Disconnected) {
+                            // Nobody wants it any more.
+                            return None;
+                        }
+                        touch(&gpu, &texture);
+                        Some(texture)
+                    })
+                    .collect()
+            })
+            .ok();
+        Self {
+            lines,
+            made,
+            thread: thread.map(|thread| (thread, needed)),
+        }
+    }
+
     fn is_made(&self) -> bool {
-        (self.thread.as_ref()).is_none_or(|thread| thread.is_finished())
+        (self.thread.as_ref()).is_none_or(|(thread, _)| thread.is_finished())
     }
 
     /// None where the device has no memory for them.
     fn textures(self, gpu: &Gpu, label: &'static str) -> Option<Vec<wgpu::Texture>> {
-        if let Some(thread) = self.thread {
+        if let Some((thread, needed)) = self.thread {
+            for _ in &self.made {
+                // An error says that it is through already.
+                let _ = needed.send(());
+            }
             return thread.join().ok()?;
         }
         (self.made.iter())
@@ -321,25 +367,7 @@ impl TexelRuns {
     /// Have a thread make what `lines` lines are in.
     fn come(&mut self, gpu: &Gpu, lines: u32) {
         let made = self.differing(lines);
-        let (gpu, label, all) = (gpu.clone(), self.label, made.clone());
-        let thread = std::thread::Builder::new()
-            .name("rusty-render-texels".to_owned())
-            .spawn(move || {
-                (all.into_iter())
-                    .map(|(_, lines)| {
-                        let texture = allocated(&gpu, label, lines)?;
-                        std::thread::sleep(APART);
-                        touch(&gpu, &texture);
-                        Some(texture)
-                    })
-                    .collect()
-            })
-            .ok();
-        self.coming = Some(Coming {
-            lines,
-            made,
-            thread,
-        });
+        self.coming = Some(Coming::on_a_thread(gpu, self.label, lines, made, APART));
     }
 
     /// Have `coming`'s textures in their places, with what is in those they
@@ -751,6 +779,30 @@ mod tests {
         // One that no gap holds stays where it is.
         let large = room(&[1000, 1000, 5000], |_| 4000, 6);
         assert_eq!(moved(large, 6, 12_000), (0, 19_001));
+    }
+
+    #[test]
+    fn a_frame_that_needs_a_texture_does_not_wait_for_the_time_between() {
+        const APART: Duration = Duration::from_secs(20);
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut runs = TexelRuns::new(&gpu, "needed", 8, 64);
+        let most = 63 * TEXELS_ACROSS;
+        let first = runs.take(&gpu, most).unwrap();
+        // What `prepare` begins once the first is nearly full.
+        let made = runs.differing(128);
+        assert_eq!((runs.lines, &made[..]), (64, &[(1, 64)][..]));
+        runs.coming = Some(Coming::on_a_thread(&gpu, "needed", 128, made, APART));
+        let started = crate::Instant::now();
+        let second = runs.take(&gpu, most).unwrap();
+        assert!(started.elapsed() < APART / 2);
+        assert_eq!((runs.lines, runs.grown), (128, 2));
+        assert!(runs.coming.is_none() && first.first() < second.first());
+        // One nobody wants any more goes at once, too.
+        let mut unwanted = Coming::on_a_thread(&gpu, "unwanted", 192, vec![(2, 64)], APART);
+        let (thread, needed) = unwanted.thread.take().unwrap();
+        drop(needed);
+        assert!(thread.join().unwrap().is_none());
+        assert!(started.elapsed() < APART / 2);
     }
 
     #[test]
