@@ -206,26 +206,32 @@ first second. What has charred looks as the material of its slot does. The [demo
 
 ## What it costs
 
-Only chunks of 16 by 16 by 16 cells where something happens are stepped, ten times
-a simulated second. A fire at rest (`AtRest`) takes no time. `Read` gives the
-worker's time for a step and its load, seconds of work per simulated second. A
-worker that cannot keep up drops time and counts it. It runs below the game's
-priority, so where processors are short the fire gives way first. It then burns
-more slowly, but still step by step: with 16,000 cells on fire, an i7-7700HQ gives
-something new every 0.15 to 0.2 seconds.
+A step, ten times a simulated second, costs by the cells that are warm, burn or have
+flames in them, not by how large the place is. A fire at rest (`AtRest`) takes no time.
+`Read` gives the worker's time for a step and its load: all that it works, seconds per
+simulated second. A worker that cannot keep up drops time and counts it
+(`DroppedSeconds`). It runs below the game's priority, so where processors are short
+the fire gives way first. It then burns more slowly, but still step by step.
+
+One worker carries a large house: up to 34,000 voxels of the
+[quarter](../fixtures/csharp-quarter/README.md)'s warehouse burn at once, a load of
+65 % on a Ryzen 7 3700X and of 45 % on a Ryzen AI Max+ 395. With the storm at the end
+the first comes to 84 %, so about 40,000 are the most for such a PC. Beyond that only
+the fire is slower. Fewer cells burn at once if the voxels are coarser, or if what
+burns is gone sooner (`FireMatter.Seconds`).
 
 The demo at 1920 by 1080. The steps are a Ryzen AI Max+ 395's:
 
 | | On fire | A step | Load | GPU, whole frame: Radeon 8060S | RTX 3080 |
 | --- | --- | --- | --- | --- | --- |
 | The house, 12.5 cm voxels, at rest | nothing | 0 | 0 | 1.2 ms | 0.4 ms |
-| a bookcase burns | 200 voxels | 1.4 ms | 1 % | 2.1 ms | 1.6 ms |
-| both floors burn | 2,000 voxels | 4.3 ms | 4 % | 1.8 ms | 1.4 ms |
-| the floor has come down | 1,200 voxels | 3.9 ms | 4 % | 2.4 ms | 1.8 ms |
+| a bookcase burns | 200 voxels | 1.4 ms | 2 % | 2.1 ms | 1.6 ms |
+| both floors burn | 2,000 voxels | 3.5 ms | 4 % | 1.8 ms | 1.4 ms |
+| the floor has come down | 1,300 voxels | 3.5 ms | 6 % | 2.4 ms | 1.8 ms |
 | The field, half-metre columns, at rest | nothing | 0 | 0 | 5.6 ms | 4.0 ms |
-| a patch | 140 columns | 2.2 ms | 2 % | 7.0 ms | 5.9 ms |
-| a wide front | 1,200 columns | 6.7 ms | 7 % | 7.9 ms | 8.4 ms |
-| a front all round and the trees | 13,100 cells | 36 ms | 36 % | 9.0 ms | 9.8 ms |
+| a patch | 140 columns | 1.3 ms | 1 % | 7.0 ms | 5.9 ms |
+| a wide front | 1,200 columns | 3.1 ms | 4 % | 7.9 ms | 8.4 ms |
+| a front all round and the trees | 13,100 cells | 25 ms | 35 % | 9.0 ms | 9.8 ms |
 
 The frame's part is the demo's own look: its particles, lamps and fog, and the
 ground that is drawn again where it burnt. The table counts a frame that draws
