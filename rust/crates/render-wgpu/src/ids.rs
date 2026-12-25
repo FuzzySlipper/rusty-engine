@@ -78,6 +78,10 @@ impl PartSet {
         (self.words.get(*id as usize / 64)).is_some_and(|bits| bits >> (id % 64) & 1 == 1)
     }
 
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }

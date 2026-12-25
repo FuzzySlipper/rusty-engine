@@ -113,6 +113,7 @@ impl DrawList {
     /// `come` inside `frustum` in their places (`Casters::edited`). It asks
     /// the parts beside those alone, and copies whole what lies between: with
     /// a mesh a part, a look at each that stays takes longer than all else.
+    /// Only where one place of thousands takes another's is it sorted anew.
     fn edited(
         &self,
         parts: &Parts,
@@ -123,6 +124,12 @@ impl DrawList {
         base: u32,
     ) -> Self {
         let mut come = caster_entries(parts, come, frustum, near);
+        let listed = self.ids.len() + self.runs.len();
+        if come.len() as u64 * gone.len() as u64 > PASSED * listed as u64 {
+            let stay = (self.ids.iter().chain(&self.runs)).filter(|id| !gone.contains(id));
+            come.extend(stay.map(|&id| caster_entry(parts, id, frustum, near)));
+            return group(parts, come, base);
+        }
         come.sort_unstable();
         let before = |id: PartId, entry: &Entry| caster_entry(parts, id, frustum, near) < *entry;
         let runs = self.run_batches();
@@ -639,6 +646,10 @@ pub(crate) struct Casters {
     set: Option<PartSet>,
 }
 
+/// One that comes looks past those that go about its place, which are up to all
+/// that go: past so many for each one listed, sorting them anew takes less.
+const PASSED: u64 = 32;
+
 /// A list this long or shorter is searched.
 const SEARCHED: usize = 16;
 
@@ -1064,10 +1075,15 @@ mod tests {
                 let mut before = list(&parts, near, 0);
                 assert!(before.batches.len() > 10 && !before.runs.is_empty());
                 for step in 0..200u32 {
-                    // Those that go leave their id to another, or to none.
-                    let changed: Vec<PartId> = (0..step % 23 * (step % 7))
-                        .map(|at| (step * 31 + at * at * 7 + at) % 400)
-                        .collect();
+                    // Those that go leave their id to another, or to none. Now
+                    // and then they are nearly all, or all.
+                    let changed: Vec<PartId> = if step % 25 == 24 {
+                        (step % 2..400).collect()
+                    } else {
+                        (0..step % 23 * (step % 7))
+                            .map(|at| (step * 31 + at * at * 7 + at) % 400)
+                            .collect()
+                    };
                     for &id in &changed {
                         parts.state[id as usize] = made();
                         parts.state[id as usize].shown = (id + step) % 3 > 0;
