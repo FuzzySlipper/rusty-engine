@@ -1393,7 +1393,7 @@ impl Renderer {
             (backdrop, frame::ViewLayer::Backdrop.bit()),
         ];
         named.extend(submerged);
-        if self.tables.environment.has_distance_fog() {
+        if self.fogs_apart() {
             named.push((world.fog_apart(), frame::ViewLayer::World.bit()));
         }
         if self
@@ -1405,6 +1405,14 @@ impl Renderer {
             named.push((self.sky_capture_target(), frame::ViewLayer::Backdrop.bit()));
         }
         named
+    }
+
+    /// Whether what blends into the world leaves the finish its share of the
+    /// distance fog (`ColorTarget::fog_apart`): the scene has such a fog, and
+    /// the device draws those targets. If not, what blends is fogged as what
+    /// is behind it.
+    pub(crate) fn fogs_apart(&self) -> bool {
+        self.tables.environment.has_distance_fog() && self.gpu.fogs_apart()
     }
 
     /// The target the sky light's capture draws the backdrop into.

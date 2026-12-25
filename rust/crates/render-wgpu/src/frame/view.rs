@@ -761,9 +761,7 @@ impl Renderer {
         });
         // Distance fog takes what blends apart from what it blends over, once
         // there is something to draw it with: an output's workers make that.
-        let distance_fog =
-            world && !reference && !wet && self.tables.environment.has_distance_fog();
-        let distance_fog = distance_fog && self.gpu.fogs_apart();
+        let distance_fog = world && !reference && !wet && self.fogs_apart();
         let mut over_format = hdr_format;
         if distance_fog {
             let apart = hdr_format.fog_apart();
