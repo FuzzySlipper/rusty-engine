@@ -242,7 +242,9 @@ impl NarrowPhase {
                     // Rusty (#12541): nor must a shape that changed apart from what lies on it.
                     let mut quiet = ColliderChanges::IN_MODIFIED_SET | ColliderChanges::DEFORMED;
                     if co.changes.contains(ColliderChanges::SHAPE_APART) {
-                        quiet |= ColliderChanges::SHAPE_APART | ColliderChanges::SHAPE;
+                        quiet |= ColliderChanges::SHAPE_APART
+                            | ColliderChanges::SHAPE
+                            | ColliderChanges::LOCAL_MASS_PROPERTIES;
                     }
                     let quiet_only = (co.changes & !quiet).is_empty();
                     if let Some(islands) = islands.as_deref_mut().filter(|_| !quiet_only) {

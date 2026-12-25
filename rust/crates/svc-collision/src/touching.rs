@@ -30,7 +30,7 @@ pub(crate) struct StillContacts {
     /// What was reshaped apart from what sleeps on it. Rapier has forgotten how
     /// hard that presses, and what is kept has not.
     #[cfg(test)]
-    reshaped: Vec<ColliderHandle>,
+    reshaped: Vec<(u32, u32)>,
 }
 
 impl StillContacts {
@@ -44,11 +44,11 @@ impl StillContacts {
         self.placed.push(collider);
     }
 
-    /// A part of the environment has another shape, but not where anything that
-    /// sleeps on lies: that presses on it as before.
+    /// A part of the environment or of a body has another shape, but not where
+    /// it touches anything that sleeps: that presses on it as before.
     pub(crate) fn reshape(&mut self, _collider: ColliderHandle) {
         #[cfg(test)]
-        self.reshaped.push(_collider);
+        self.reshaped.push(_collider.into_raw_parts());
     }
 
     pub(crate) fn remove(&mut self, body: RigidBodyHandle) {
@@ -337,9 +337,10 @@ mod tests {
         pub(super) fn check_contacts(&self) {
             let all = self.read_pairs(self.world.contact_pairs().collect());
             let reshaped = |contact: &Contact| {
-                let (index, generation) = contact.other;
-                let other = ColliderHandle::from_raw_parts(index, generation);
-                self.still.reshaped.contains(&other)
+                let bodies = contact.bodies.iter().flatten();
+                let mut parts = bodies.flat_map(|body| self.world.bodies[*body].colliders());
+                self.still.reshaped.contains(&contact.other)
+                    || parts.any(|part| self.still.reshaped.contains(&part.into_raw_parts()))
             };
             let forgotten: Vec<_> = all.iter().map(reshaped).collect();
             let all: Vec<_> = all.iter().map(|contact| contact.said).collect();

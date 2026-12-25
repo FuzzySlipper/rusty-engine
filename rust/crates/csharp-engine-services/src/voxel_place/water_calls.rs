@@ -430,13 +430,10 @@ impl PlaceMoment {
     }
 
     /// The surface bends from one cell of the water to the next, and hardly
-    /// within a part of one, in metres.
+    /// within one: how wide that is, in metres.
     pub(crate) fn plane_span(&self) -> f64 {
-        const PART_OF_A_CELL: f64 = 0.5;
         let water = self.water.as_ref().and_then(|moment| moment.of.as_ref());
-        water.map_or(0.0, |water| {
-            PART_OF_A_CELL * f64::from(water.readings.cell())
-        })
+        water.map_or(0.0, |water| f64::from(water.readings.cell()))
     }
 
     /// The water at a point or under it, none over dry ground.

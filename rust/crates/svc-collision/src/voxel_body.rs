@@ -34,7 +34,9 @@ use rapier3d_f64::prelude::{
     ColliderBuilder, InteractionGroups, MassProperties, PhysicsWorld, Pose, RigidBody,
     RigidBodyHandle, RigidBodyType, SharedShape, Vector,
 };
-use svc_volume::{VacatedTo, VoxelBody, VoxelBodyEdit, VoxelBodyMotion, VoxelBodyPose};
+use svc_volume::{
+    VacatedCell, VacatedTo, VoxelBody, VoxelBodyEdit, VoxelBodyMotion, VoxelBodyPose,
+};
 
 use crate::cell_mass::{CellMass, DynamicsVoxelWeight};
 use crate::dynamics::{
@@ -177,7 +179,17 @@ pub(crate) struct SolverVoxelBody {
     blocks: Option<Vec<CellBlock>>,
     /// What it collides as in its cells' place.
     pub(crate) surface: Option<BodySurface>,
+    /// What it weighed when an edit last woke it.
+    woke_at: f64,
 }
+
+/// An edit wakes a body that has come to weigh this share more or less since
+/// one last did. Embers eat a cell of a beam at a time.
+const WAKES_AT_WEIGHT: f64 = 0.02;
+/// Up to so many cells taken from a body are looked for where it touches others.
+const FEW_CELLS: usize = 64;
+/// So near a cell a contact is on it, in cells from the cell's middle.
+const AT_CELL: f64 = 1.0;
 
 /// Cells along a [`CellBlock`]'s edge.
 const BLOCK: i64 = 8;
@@ -459,7 +471,7 @@ impl DynamicsSolver {
                 key(cell)
             })
             .collect();
-        let voxels = SolverVoxelBody {
+        let mut voxels = SolverVoxelBody {
             input,
             cell_size,
             mass,
@@ -467,7 +479,9 @@ impl DynamicsSolver {
             silhouette: None,
             blocks: None,
             surface: None,
+            woke_at: 0.0,
         };
+        voxels.woke_at = voxels.mass_properties().mass();
         let mut builder = rigid_builder(settings);
         builder.body_type = voxels.body_type();
         if motion == VoxelBodyMotion::Fixed {
@@ -575,14 +589,47 @@ impl DynamicsSolver {
         })
     }
 
+    /// Whether a body touches anything at one of the cells an edit takes from
+    /// it, as far as is worth looking.
+    fn touches_at(&self, id: DynamicsBodyId, vacated: &[VacatedCell]) -> bool {
+        let (Some(&handle), Some(voxels)) = (self.bodies.get(&id), self.voxels.get(&id)) else {
+            return false;
+        };
+        if vacated.len() > FEW_CELLS {
+            return true;
+        }
+        let rigid = &self.world.bodies[handle];
+        let at_one = |point: Vector| {
+            let point = rigid.position().inverse_transform_point(point) / voxels.cell_size;
+            (vacated.iter()).any(|vacated| {
+                let middle = vector(vacated.cell.to_array().map(|at| f64::from(at) + 0.5));
+                (point - middle).abs().max_element() <= AT_CELL
+            })
+        };
+        let mut manifolds = (self.world.contact_pairs_with(rigid.colliders()[0]))
+            .flat_map(|pair| pair.solver_manifolds());
+        manifolds.any(|manifold| {
+            let data = &manifold.data;
+            data.solver_contacts.iter().any(|contact| {
+                let (first, second) = data.solver_contact_world_points(contact, &self.world.bodies);
+                at_one(if data.rigid_body1 == Some(handle) {
+                    first
+                } else {
+                    second
+                })
+            })
+        })
+    }
+
     /// Carry out one committed edit of a voxel body: clear the cells that
     /// left, give the survivor the mass and balance of the cells that stayed,
     /// free it when its support went, and insert each piece that came loose
     /// under the identity `children` has for it, in the record's order.
     ///
     /// Each piece takes over the parent's behaviour and, at its own centre of
-    /// mass, the velocity the parent's matter had there before the edit. What
-    /// touched the body wakes. An impulse from the same blast follows with
+    /// mass, the velocity the parent's matter had there before the edit. The
+    /// body and what touched it wake, unless all it lost was a few cells that
+    /// touched nothing and weigh next to nothing. An impulse from the same blast follows with
     /// [`apply_impulse_at_point`](Self::apply_impulse_at_point), which needs
     /// no step in between.
     ///
@@ -598,6 +645,7 @@ impl DynamicsSolver {
         children: &[DynamicsBodyId],
     ) -> Result<Vec<u64>, DynamicsError> {
         let handle = self.handle(id)?;
+        let touched = self.touches_at(id, &edit.vacated);
         let Some(voxels) = self
             .voxels
             .get_mut(&id)
@@ -636,10 +684,23 @@ impl DynamicsSolver {
                 voxels.silhouette = None;
                 voxels.blocks = None;
             }
-            voxels.motion = edit.after.map_or(voxels.motion, |after| after.motion());
-            self.still.change(handle);
+            let motion = edit.after.map_or(voxels.motion, |after| after.motion());
+            let freed = std::mem::replace(&mut voxels.motion, motion) != motion;
+            let properties = voxels.mass_properties();
+            // It may stand no more as it stood.
+            let otherwise = (properties.mass() - voxels.woke_at).abs()
+                > WAKES_AT_WEIGHT * voxels.woke_at
+                || freed;
+            let wakes = touched || otherwise || !children.is_empty() || voxels.surface.is_some();
             let body = &mut self.world.bodies[handle];
-            let collider = &mut self.world.colliders[body.colliders()[0]];
+            let part = body.colliders()[0];
+            if wakes {
+                voxels.woke_at = properties.mass();
+                self.still.change(handle);
+            } else {
+                self.still.reshape(part);
+            }
+            let collider = &mut self.world.colliders[part];
             if let Some(surface) = &mut voxels.surface {
                 for vacated in &edit.vacated {
                     surface.clear(vacated.cell);
@@ -653,7 +714,10 @@ impl DynamicsSolver {
                     shape.set_voxel(key(vacated.cell), false);
                 }
             }
-            collider.set_mass_properties(voxels.mass_properties());
+            collider.set_mass_properties(properties);
+            if !wakes {
+                collider.change_apart();
+            }
             body.recompute_mass_properties_from_colliders(&self.world.colliders);
             if !body.is_kinematic() {
                 body.set_body_type(voxels.body_type(), true);
@@ -661,10 +725,9 @@ impl DynamicsSolver {
             let velocity = before.at(body.center_of_mass());
             body.set_linvel(
                 mask_locked_axes(velocity.to_array(), input.locked_translation_axes),
-                true,
+                wakes,
             );
-            if reweighed {
-                // It may stand no more as it stood.
+            if otherwise {
                 self.world.wake_up(handle, true);
             }
             Vec::new()

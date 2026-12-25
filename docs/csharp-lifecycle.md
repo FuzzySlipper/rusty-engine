@@ -533,7 +533,9 @@ does not settle until it is hit, and carries its weight from the step it wakes i
 That also holds for one placed a little into the ground or into another, which is
 pushed out when it wakes. An awake body that touches it wakes it, and so does ground
 that comes or goes under it: where a scene of cubes is edited, what lies within half
-a voxel of a changed cell, and of a smooth scene what touches the part made anew.
+a voxel of a changed cell, and of a smooth scene what touches the part made anew. A voxel body that loses a few cells wakes when it, or
+what lies on it, touched something with one of them, or when it has come to weigh 2 %
+less since an edit last woke it.
 `Reset` is another matter: a body it moves asleep wakes
 when it touches something new there.
 

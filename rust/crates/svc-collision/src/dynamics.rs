@@ -1196,8 +1196,9 @@ impl DynamicsSolver {
                 break;
             };
             let asleep = self.world.bodies[handle].is_sleeping();
+            let turns = turn == Some(index as u64 % LOOK_AGAIN_STEPS);
             if let (true, Some(held)) = (asleep, &floating.held) {
-                if turn != Some(index as u64 % LOOK_AGAIN_STEPS) {
+                if !turns {
                     held.add_to(sum);
                     continue;
                 }
@@ -1271,7 +1272,10 @@ impl DynamicsSolver {
                         let Some(waves) = waves else {
                             break 'load WaterLoad::default();
                         };
-                        if since == 0.0 {
+                        // What keeps to its place keeps to the water it found.
+                        let plane_span = waves.plane_span(index);
+                        let known = floating.stays && !turns && plane_span > 0.0;
+                        if since == 0.0 && !(known && floating.over.is_some()) {
                             let bounds = (body.colliders().iter())
                                 .map(|&part| self.world.colliders[part].compute_aabb())
                                 .reduce(|all, part| BoundingVolume::merged(&all, &part));
@@ -1280,7 +1284,7 @@ impl DynamicsSolver {
                             let span = 2.0 * reach.x.max(reach.z);
                             // Most of what drifts is chips, for which one place
                             // does. It may be in the ground, with water beside.
-                            let plane = (span <= waves.plane_span(index))
+                            let plane = (span <= plane_span)
                                 .then(|| waves.water(index, centre.to_array(), span, &mut rests[0]))
                                 .flatten()
                                 .map(|wave| LocalWater::of(&wave, centre));
@@ -1916,8 +1920,9 @@ struct Floating {
     over: Option<LocalWater>,
     /// While it sleeps, what the water carries it with. It stays on the body.
     held: Option<WaterLoad>,
-    /// Where it was as it last moved.
+    /// Where it was as it last moved, and whether it has kept to that.
     place: Option<Pose>,
+    stays: bool,
 }
 
 impl Floating {
@@ -1931,6 +1936,7 @@ impl Floating {
         if !stays {
             self.place = Some(*pose);
         }
+        self.stays = stays;
         !stays
     }
 }
@@ -1941,7 +1947,8 @@ impl Floating {
 const STAYS_WITHIN: f64 = 0.002;
 const STAYS_TURNED_WITHIN: f64 = 0.004;
 
-/// In every which call to step the water of a body that sleeps is looked at.
+/// In every which call to step the water of a body that sleeps is looked at,
+/// and where it says how it slopes that of one that keeps to its place.
 const LOOK_AGAIN_STEPS: u64 = 8;
 
 /// The water a body is in.

@@ -505,6 +505,49 @@ fn a_sleeper_falls_when_the_cells_under_it_go() {
 }
 
 #[test]
+fn a_beam_that_embers_eat_sleeps_on_until_it_loses_a_hold_or_some_weight() {
+    // Asleep on the floor, with a box asleep on its first four cells.
+    let asleep = || {
+        let mut solver = world();
+        let beam = block([16, 4, 4], at(0.0, 0.0, 0.0));
+        let input = DynamicsVoxelBodyInput::new(BODY, 1000.0);
+        let beam = Edited::insert(&mut solver, input, beam);
+        let box_of = DynamicsShape::Cuboid {
+            half_extents: [2.0 * VOXEL_SIZE; 3],
+        };
+        let on = [2.0, 6.0, 2.0].map(|cells| cells * VOXEL_SIZE);
+        solver.insert_body(solid_body(OTHER, box_of, on)).unwrap();
+        step(&mut solver, 180);
+        (solver, beam)
+    };
+    let sleeping =
+        |solver: &DynamicsSolver| [BODY, OTHER].map(|id| solver.body(id).unwrap().sleeping);
+
+    // Cells on top, away from the box, one after another.
+    let (mut solver, mut beam) = asleep();
+    assert_eq!(sleeping(&solver), [true; 2]);
+    let contacts = solver.contacts().to_vec();
+    for x in 8..13 {
+        beam.cut(&mut solver, |cell| cell == [x, 3, 1]);
+        step(&mut solver, 10);
+        assert_eq!(sleeping(&solver), [true; 2]);
+        assert_eq!(solver.contacts(), contacts);
+    }
+    // The sixth of its 256 cells makes it 2 % lighter.
+    beam.cut(&mut solver, |cell| cell == [13, 3, 1]);
+    step(&mut solver, 1);
+    assert!(!sleeping(&solver)[0]);
+
+    // One it lies on, and one the box lies on.
+    for lost in [[15, 0, 0], [3, 3, 3]] {
+        let (mut solver, mut beam) = asleep();
+        beam.cut(&mut solver, |cell| cell == lost);
+        step(&mut solver, 1);
+        assert_eq!(sleeping(&solver), [false; 2], "without {lost:?}");
+    }
+}
+
+#[test]
 fn a_piece_rests_on_another_voxel_body_and_wakes_when_it_is_shot() {
     let mut solver = world();
     let table = block([24, 4, 24], at(0.0, 0.0, 0.0)).with_support([l(0, 0, 0)]);

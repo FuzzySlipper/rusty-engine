@@ -587,6 +587,12 @@ impl Collider {
     /// caller wakes what lies where the shape differs.
     pub fn set_shape_apart(&mut self, shape: SharedShape) {
         self.set_shape(shape);
+        self.change_apart();
+    }
+
+    /// Rusty (#12541): what was and is changed of this collider's shape and mass before the next
+    /// step wakes nothing, neither its body nor what sleeps on it.
+    pub fn change_apart(&mut self) {
         self.changes.insert(ColliderChanges::SHAPE_APART);
     }
 

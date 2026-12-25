@@ -92,14 +92,17 @@ itself if nobody has begun it
 
 ## A shape that changes apart from what sleeps on it (Engine #12541)
 
-In `src/geometry/collider.rs` (`set_shape_apart`), `collider_components.rs` and
+In `src/geometry/collider.rs` (`set_shape_apart`, `change_apart`), `collider_components.rs` and
 `narrow_phase/pair_management.rs`. A changed shape woke all that touched it. A chunk of
 a voxel scene is one shape, metres wide, and an edit of one cell kept every piece of
-rubble on it awake. The caller now says that it wakes what lies where the shape
+rubble on it awake, as embers that ate a beam cell by cell did the beam and its heap. The
+caller now says that it wakes what lies where the shape
 changed, and the rest sleeps on. Its contacts are still found anew, so what lost its
 hold altogether wakes by itself.
 
-`an_edit_wakes_only_what_lies_at_the_cells_it_changed` in `svc-collision` fails without.
+`an_edit_wakes_only_what_lies_at_the_cells_it_changed` and
+`a_beam_that_embers_eat_sleeps_on_until_it_loses_a_hold_or_some_weight` in
+`svc-collision` fail without.
 
 ## When the copy goes
 
