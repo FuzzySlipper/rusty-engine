@@ -34,12 +34,12 @@ internal sealed class Crowd : IDisposable
     private readonly AnimationInstance?[] here = new AnimationInstance?[Most];
     private Finish finish = new(2, true, SplatShadowCaster.None);
 
-    public Crowd(IEngineContext engine)
+    public Crowd(IEngineContext engine, bool deferred)
     {
         this.engine = engine;
         // From a reference, which opens at any time: the town is left and entered again.
         clips = Open("clips.glb", file => engine.Animation.OpenAnimationClipPackFromContent(new(file)));
-        bodies = Array.ConvertAll(Names, name => Open(name + ".glb", file => engine.Animation.OpenAnimatedMeshFromContent(new(file))));
+        bodies = Array.ConvertAll(Names, name => Open(name + ".glb", file => engine.Animation.OpenAnimatedMeshFromContent(new(file, deferred))));
         looks = Array.ConvertAll(bodies, body =>
         {
             engine.Animation.AssociateAnimationClipPackByJointNames(new(body, clips, Producer, Licence));

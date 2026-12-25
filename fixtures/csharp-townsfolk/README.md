@@ -34,7 +34,10 @@ What costs what:
   `townsfolk/six` on a pair older than that.
 - **Coming and going** (`Crowd.Follow`). Only people within 120 m exist, so a
   walk makes and drops their instances.
-- **Leaving and entering** lets everything go and opens it again. The play
+- **Leaving and entering** lets everything go and opens it again. Entering
+  opens it [deferred](../../docs/csharp-product-project.md#deferred-textures-and-meshes)
+  (`Product.Enter`) and shows the town in the first update in which all of it
+  is ready (`Product.Show`). The play
   `townsfolk/trips` does it for sixteen visits, and its
   [report](../../docs/demos.md#comparing-two-engine-versions) gives the memory
   held at each. It grows over the first ten or so and should then stay: a town

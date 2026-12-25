@@ -38,14 +38,17 @@ internal sealed class Town : IDisposable
     private readonly List<(Light Light, LightRequest Request)> lamps = [];
     private readonly List<(Vector3 At, Quaternion Turn)> signs = [];
     private readonly Look sign;
+    private readonly bool deferred;
     private bool lit;
 
     /// <summary>A mesh ready to be placed, and how many parts each placement draws.</summary>
     private readonly record struct Look(Appearance Appearance, int Parts);
 
-    public Town(IGraphicsService graphics)
+    /// <param name="deferred">Its meshes are uploaded off the update, in the calling update's preparation batch.</param>
+    public Town(IGraphicsService graphics, bool deferred = false)
     {
         this.graphics = graphics;
+        this.deferred = deferred;
         palette = new(graphics);
         Look[] houses = [.. Enumerable.Range(0, HouseMeshes).Select(_ => Make(Buildings.House(random)))];
         Look[] props = [.. Enumerable.Range(0, PropMeshes).Select(kind => Make(Buildings.Prop(kind, random)))];
@@ -174,7 +177,7 @@ internal sealed class Town : IDisposable
     private Look Make(Shapes shapes)
     {
         (MeshResourceCreateRequest request, int parts) = shapes.Mesh(palette.Choose(random));
-        return new(Keep(graphics.CreateMeshAppearance(Keep(graphics.CreateMeshResource(request)))), parts);
+        return new(Keep(graphics.CreateMeshAppearance(Keep(graphics.CreateMeshResource(request with { Deferred = deferred })))), parts);
     }
 
     private T Keep<T>(T resource) where T : IDisposable

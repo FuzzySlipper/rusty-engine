@@ -899,6 +899,16 @@ pipelines its objects draw with. A product that shows a location in the
 update that publishes it sees its objects appear as their pipelines are
 made, a few frames on, in short frames.
 
+A place entered again, whose pipelines are there from the last visit, needs no
+second wait. In one update, open all it shows with `Deferred` and note
+`LastBatch`; in the first update whose `CompletedBatch` reaches it, publish
+its objects, all of them at once. That includes what is easily left out:
+meshes the product makes itself (`CreateMeshResource`) and the characters'
+GLBs. The frame that shows the place then only puts its objects in the scene,
+some microseconds for each, and opens nothing. The
+[townsfolk demo](../fixtures/csharp-townsfolk/README.md) enters its town so
+(`Product.Enter`, `Product.Show`).
+
 Read `LastBatch` once, when the wait starts, after everything the location
 shows has been published and its terrain and vegetation report nothing
 pending. A game that creates something every update raises `LastBatch`
