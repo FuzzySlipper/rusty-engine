@@ -19,15 +19,18 @@ use glam::{IVec2, IVec3, Mat4, Vec3};
 use render_model::{VolumeBox, VolumeTile};
 use svc_cube_faces::{CubeShape, PackedFace};
 
-use crate::tables::{CellLook, Look};
+use crate::tables::{Aabb, CellLook, Look};
 use crate::Instant;
 
 use super::bake::{ms, Field, Lattice, Report, Settled};
 use super::cells::{Cells, Head};
+use super::mend::Changes;
+use super::places::Place;
 use super::trace::{Mesh, MeshTrees, Placed, Scene, Sky, Solid};
 use super::volume::Work;
 use super::{
     gathered, Answer, Batch, BatchEnd, BrickResult, Form, MeshRange, MeshSource, Run, Source,
+    LIGHT_ROW,
 };
 
 /// How long a frame hands a batch's meshes over for; the next frame goes on.
@@ -59,6 +62,7 @@ const TILES_TOGETHER: usize = 32;
 // What an answer from it starts with.
 const BAKED: u32 = 0;
 const SURVEYED: u32 = 1;
+const TOO_MUCH: u32 = 2;
 
 /// The renderer's side: the worker, and the batch it was last given.
 pub(super) struct Away {
@@ -111,7 +115,7 @@ impl Away {
 
     /// Gives the worker `batch` in place of the one it has, over the next
     /// calls of [`Self::take`].
-    pub fn start(&mut self, batch: Batch) {
+    pub fn start(&mut self, mut batch: Batch) {
         self.number = self.number.wrapping_add(1);
         let mut words = Words::default();
         words.u32s(&[BATCH, self.number, batch.volume]);
@@ -119,6 +123,8 @@ impl Away {
         words.u32s(&batch.lattice.from.to_array().map(|part| part as u32));
         words.0.push(batch.bounces);
         words.flags(&[batch.compact]);
+        // Where parts differ is found here: the worker has none that went.
+        batch.work.mend.iter_mut().for_each(Changes::place);
         words.work(&batch.work);
         words.list(&batch.rows);
         words.sky(&batch.sky);
@@ -256,6 +262,7 @@ impl Away {
         });
         let answer = match read.u32() {
             BAKED => Answer::Baked(read.settled()),
+            TOO_MUCH => Answer::TooMuch,
             _ => Answer::Surveyed {
                 ms: f64::from(read.f32()),
                 found: (0..read.u32())
@@ -415,6 +422,7 @@ impl Baker {
                 words.0.push(BAKED);
                 words.settled(&settled);
             }
+            Answer::TooMuch => words.0.push(TOO_MUCH),
             Answer::Surveyed { found, ms } => {
                 words.u32s(&[SURVEYED, (ms as f32).to_bits(), found.len() as u32]);
                 for (column, bricks) in &found {
@@ -466,6 +474,16 @@ impl Words {
     fn work(&mut self, work: &Work) {
         self.0.push(work.survey.len() as u32);
         self.i32s(bytemuck::cast_slice(&work.survey));
+        self.flags(&[work.mend.is_some()]);
+        if let Some(changes) = &work.mend {
+            self.0.push(changes.places.len() as u32);
+            for Place { at, glow } in &changes.places {
+                self.floats(&at.min.to_array());
+                self.floats(&at.max.to_array());
+                self.floats(&[*glow]);
+            }
+            self.list(changes.lamps.as_flattened());
+        }
         self.places(&work.bake);
         self.0.push(work.kept.len() as u32);
         for (brick, sheltered) in &work.kept {
@@ -479,7 +497,7 @@ impl Words {
     }
 
     fn settled(&mut self, settled: &Settled) {
-        self.0.push(settled.bricks.len() as u32);
+        self.u32s(&[settled.probes, settled.bricks.len() as u32]);
         for (brick, Report { invalid, unlit, ms }) in &settled.bricks {
             self.i32s(&brick.to_array());
             self.u32s(&[*invalid, *unlit, (*ms as f32).to_bits()]);
@@ -598,6 +616,7 @@ impl<'a> Read<'a> {
     fn work(&mut self) -> Work {
         Work {
             survey: (0..self.u32()).map(|_| self.column()).collect(),
+            mend: self.flag().then(|| self.changes()),
             bake: self.places(),
             // The worker has one thread.
             opens: false,
@@ -608,8 +627,27 @@ impl<'a> Read<'a> {
         }
     }
 
+    fn changes(&mut self) -> Changes {
+        let place = |read: &mut Self| Place {
+            at: Aabb {
+                min: read.vec3(),
+                max: read.vec3(),
+            },
+            glow: read.f32(),
+        };
+        Changes {
+            places: (0..self.u32()).map(|_| place(self)).collect(),
+            lamps: {
+                let rows = self.u32() as usize / LIGHT_ROW;
+                self.values(rows)
+            },
+            ..Changes::default()
+        }
+    }
+
     fn settled(&mut self) -> Settled {
         Settled {
+            probes: self.u32(),
             bricks: (0..self.u32())
                 .map(|_| {
                     let report = |read: &mut Self| Report {
@@ -794,7 +832,7 @@ mod tests {
             origin: [0; 3],
         });
         let work = loop {
-            let work = volume.take_work(1).expect("a new volume");
+            let work = volume.take_work(1, None).expect("a new volume");
             if !work.bake.is_empty() {
                 break Work {
                     survey: vec![IVec2::ZERO, IVec2::new(0, -1)],
@@ -848,6 +886,7 @@ mod tests {
                     light.extend(settled.texels);
                     bricks.extend(settled.bricks.iter().map(|(brick, _)| *brick));
                 }
+                Answer::TooMuch => panic!("bricks are never too much"),
             }
             ended = end.map(|end| {
                 assert!(end.bytes > 0);

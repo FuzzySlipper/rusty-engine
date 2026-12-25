@@ -734,6 +734,40 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// What of a directional, point or spot row's light arrives somewhere: the
+/// direction it is from, how far off its lamp is, and the irradiance of a
+/// surface there that faces it. `None` out of its reach.
+pub(super) fn arriving(
+    row: &[f32; LIGHT_ROW],
+    horizon: f32,
+    position: Vec3,
+) -> Option<(Vec3, f32, Vec3)> {
+    let kind = row[3] as u32;
+    let color = Vec3::new(row[0], row[1], row[2]);
+    match kind {
+        2 => {
+            let direction = -Vec3::new(row[8], row[9], row[10]).normalize_or_zero();
+            Some((direction, horizon, color))
+        }
+        3 | 4 => {
+            let to_light = Vec3::new(row[4], row[5], row[6]) - position;
+            let distance = to_light.length();
+            let range = row[7];
+            if range > 0.0 && distance >= range {
+                return None;
+            }
+            let direction = to_light / distance.max(1e-6);
+            let mut attenuation = distance_attenuation(distance, range, row[11]);
+            if kind == 4 {
+                let axis = Vec3::new(row[8], row[9], row[10]).normalize_or_zero();
+                attenuation *= smoothstep(row[12], row[13], (-direction).dot(axis));
+            }
+            (attenuation > 0.0).then_some((direction, distance, color * attenuation))
+        }
+        _ => None,
+    }
+}
+
 /// Direct irradiance at a surface from the directional, point and spot rows,
 /// each through a shadow ray.
 pub(super) fn direct(
@@ -746,39 +780,17 @@ pub(super) fn direct(
     let origin = position + normal * SURFACE_OFFSET;
     let mut sum = Vec3::ZERO;
     for row in rows.as_chunks::<LIGHT_ROW>().0 {
-        let kind = row[3] as u32;
-        let color = Vec3::new(row[0], row[1], row[2]);
-        let (direction, attenuation, distance) = match kind {
-            2 => (
-                -Vec3::new(row[8], row[9], row[10]).normalize_or_zero(),
-                1.0,
-                horizon,
-            ),
-            3 | 4 => {
-                let to_light = Vec3::new(row[4], row[5], row[6]) - position;
-                let distance = to_light.length();
-                let range = row[7];
-                if range > 0.0 && distance >= range {
-                    continue;
-                }
-                let direction = to_light / distance.max(1e-6);
-                let mut attenuation = distance_attenuation(distance, range, row[11]);
-                if kind == 4 {
-                    let axis = Vec3::new(row[8], row[9], row[10]).normalize_or_zero();
-                    attenuation *= smoothstep(row[12], row[13], (-direction).dot(axis));
-                }
-                (direction, attenuation, distance - SURFACE_OFFSET)
-            }
-            _ => continue,
+        let Some((direction, distance, light)) = arriving(row, horizon, position) else {
+            continue;
         };
-        let facing = normal.dot(direction).max(0.0);
-        if facing * attenuation <= 0.0 {
+        let facing = normal.dot(direction);
+        if facing <= 0.0 {
             continue;
         }
-        if scene.trace(origin, direction, distance, true).is_some() {
-            continue;
+        let between = distance - SURFACE_OFFSET;
+        if scene.trace(origin, direction, between, true).is_none() {
+            sum += light * facing;
         }
-        sum += color * attenuation * facing;
     }
     sum
 }

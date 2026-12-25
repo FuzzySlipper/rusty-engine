@@ -1104,6 +1104,7 @@ fn gpu_statistics(readout: GpuReadout) -> ProductHostGpuStatistics {
             brick_ms_max: readout.indirect_light.brick_ms_max,
             upload_bytes: readout.indirect_light.upload_bytes,
             last_batch_bricks: readout.indirect_light.last_batch_bricks,
+            last_batch_probes: readout.indirect_light.last_batch_probes,
         },
         decals: ProductHostDecalStatistics {
             decals: readout.decals.decals,

@@ -520,10 +520,10 @@ fn a_new_picture_in_the_sky_rebakes_only_while_its_light_is_on() {
     assert!(rebakes_after(&mut harness, vec![green]));
 }
 
-/// What rebakes some bricks while the sky changes slowly lights them by the
+/// What rebakes some probes while the sky changes slowly lights them by the
 /// sky the others have, or the edge between them would show.
 #[test]
-fn bricks_that_rebake_while_the_sky_changes_slowly_keep_the_light_of_the_others() {
+fn probes_that_rebake_while_the_sky_changes_slowly_keep_the_light_of_the_others() {
     let rebaked_under = |level: f32| {
         let mut harness = own_lights();
         ground_with_bricks(&mut harness);
@@ -537,11 +537,11 @@ fn bricks_that_rebake_while_the_sky_changes_slowly_keep_the_light_of_the_others(
         harness.apply(vec![torch_burning(3, [-19.0, 2.0, -20.0], 1.0)]);
         let started = std::time::Instant::now();
         while harness.renderer.indirect_light_readout().bakes == first.bakes {
-            assert!(started.elapsed().as_secs() < 60, "the bricks bake");
+            assert!(started.elapsed().as_secs() < 60, "the probes bake");
             harness.render(&over_the_ground());
         }
         let after = harness.renderer.indirect_light_readout();
-        assert_eq!(after.last_batch_bricks, 18, "{after:?}");
+        assert_few(&after);
         harness.apply(lit_sky(0.5));
         for _ in 0..10 {
             harness.render(&over_the_ground());
@@ -966,6 +966,15 @@ fn ground_with_bricks(harness: &mut Harness) -> IndirectLightDescriptor {
     descriptor
 }
 
+/// A small change baked the probes that see it alone.
+fn assert_few(baked: &render_wgpu::IndirectLightReadout) {
+    let probes = baked.last_batch_probes;
+    assert!(
+        baked.last_batch_bricks == 0 && (1..baked.probes / 8).contains(&probes),
+        "{baked:?}"
+    );
+}
+
 /// Looking down at the ground a few metres ahead from the volume's middle.
 fn over_the_ground() -> render_host_contracts::RendererCompositionCamera {
     camera([0.0, 2.0, 2.0], 0.0, -40.0)
@@ -1322,6 +1331,51 @@ fn drawn_until_rested(harness: &mut Harness) -> render_wgpu::IndirectLightReadou
     }
 }
 
+/// A crate set down bakes the probes that see it, and leaves the light that a
+/// bake of all with it has. One asked for meanwhile bakes the bricks around it.
+#[test]
+fn a_part_that_comes_bakes_the_probes_that_see_it() {
+    let red = [0.8, 0.1, 0.1, 1.0];
+    let mut whole = own_lights();
+    ground_with_bricks(&mut whole);
+    let (_, bare) = whole.render(&beside_the_crate());
+    crate_of(&mut whole, red);
+    bake(&mut whole);
+    let (_, wanted) = whole.render(&beside_the_crate());
+    let apart = |frame: &[u8], other: &[u8]| {
+        let channels = frame.iter().zip(other);
+        channels.map(|(a, b)| a.abs_diff(*b)).max()
+    };
+    for asked in [false, true] {
+        let mut harness = own_lights();
+        ground_with_bricks(&mut harness);
+        bake(&mut harness);
+        harness.render(&beside_the_crate());
+        crate_of(&mut harness, red);
+        harness.render(&beside_the_crate());
+        if asked {
+            // A frame has started its own.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            harness.render(&beside_the_crate());
+            let baked = bake(&mut harness);
+            assert_eq!(
+                (baked.last_batch_bricks, baked.pending),
+                (8, false),
+                "{baked:?}"
+            );
+        } else {
+            assert_few(&drawn_until_rested(&mut harness));
+        }
+        let (_, frame) = harness.render(&beside_the_crate());
+        assert!(
+            apart(&frame, &wanted) <= Some(1),
+            "{asked}: {:?}",
+            apart(&frame, &wanted)
+        );
+    }
+    assert!(apart(&bare, &wanted) > Some(1));
+}
+
 /// A shot comes, is elsewhere in every frame after and goes where it hits: no
 /// brick bakes for it.
 #[test]
@@ -1384,8 +1438,8 @@ fn a_flash_bakes_nothing_and_a_lamp_that_stays_on_does() {
     draw(&mut harness, torch_at(3, None, CORNER));
     let lit = drawn_until_rested(&mut harness);
     assert!(on.elapsed().as_millis() >= 250, "{:?}", on.elapsed());
-    let now = (lit.bakes, lit.last_batch_bricks);
-    assert_eq!(now, (baked.bakes + 1, 18), "{lit:?}");
+    assert_eq!(lit.bakes, baked.bakes + 1, "{lit:?}");
+    assert_few(&lit);
     draw(&mut harness, out());
     let unlit = drawn_until_rested(&mut harness);
     assert_eq!(unlit.bakes, baked.bakes + 2, "{unlit:?}");

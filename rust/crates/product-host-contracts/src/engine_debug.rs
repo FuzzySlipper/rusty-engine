@@ -421,8 +421,11 @@ pub struct ProductHostIndirectLightStatistics {
     pub brick_ms_max: f64,
     /// Bytes the last frame that uploaded bricks wrote to the texture.
     pub upload_bytes: u64,
-    /// Bricks the last bake baked.
+    /// Bricks the last bake baked whole.
     pub last_batch_bricks: u32,
+    /// Probes the last bake baked: those of its bricks, or for a small change
+    /// those alone that see it.
+    pub last_batch_probes: u32,
 }
 
 /// The chunk distance field atlas the `distanceField` ambient occlusion

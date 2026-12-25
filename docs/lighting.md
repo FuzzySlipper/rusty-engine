@@ -420,8 +420,9 @@ draws exactly as before.
   stopped), four of the 64 at least, with two probes around. Under a wood's
   crowns or an awning more is seen, so beyond the box the ground there is lit
   as open. The
-  nearest have the room, up to 2,048 bricks (each 23 KB of texture and 27 KB
-  beside it for the bake, at most 48 and 56 MB); farther ones draw as open ground, counted as
+  nearest have the room, up to 2,048 bricks (each 23 KB of texture, 48 MB at
+  most, and beside it for the bake 27 KB and 25 KB more for each bounce after
+  the first: 106 MB at most at two); farther ones draw as open ground, counted as
   `bricksRefused`. A brick stays while its place is sheltered and in reach,
   and bakes again only when something in reach of it changes.
 - A world that moves its [origin](csharp-helpers.md) names its spatial
@@ -442,16 +443,28 @@ draws exactly as before.
   a pose's. Cubes need no tree: of a mesh of cube faces, such as a chunk, rays
   walk the cells, whose faces are a few bits each, all of the chunk's
   materials at once. Nor does a voxel body shown as a volume: rays walk its
-  cells, and an edit of it brings the worker the 16-cell tiles it touched and rebakes
-  the bricks around those it changed. In a browser the skinned meshes are posed on the thread that draws
+  cells, and an edit of it brings the worker the 16-cell tiles it touched. In a browser the skinned meshes are posed on the thread that draws
   and that worker is [a module of its own](../web/README.md#the-renderer-module),
-  on one core. A retained change rebakes only what it reaches: a part's move,
-  mesh, visibility or material rebakes its cells and the ones around them, and
-  so does a material or texture definition for the parts drawing it (one
+  on one core.
+- A change rebakes only the probes whose light it changes. For a part's move,
+  mesh, visibility or material, or an edit of a voxel body, they are those
+  within 16 m with a ray to a place that is other than it was, or to one where
+  the light of a lamp or the sun lands that goes past there, or did. Of a mesh
+  of cubes that comes anew only the cells count that differ: a wall with a
+  hole shot into it is the same wall around the hole. For a point or spot
+  light they are those that have a fiftieth of their light or more from what
+  it lights. With each bounce follow the probes around whose light that
+  changes by as much. So a hole in a wall bakes some dozens of probes in a few
+  milliseconds, where the bricks around it hold 30,000 at a spacing of 1 m, and
+  after any number of such changes the light is as a bake of everything leaves
+  it, to within a few percent of a probe's. What more than 16,384 probes see,
+  or any beside a sheltered place that has no light yet,
+  bakes in whole bricks: a part's own and the ones around them, or those within a
+  light's range and one more. The sun, the sky, an ambient or hemisphere
+  light, or a texture the sky shows rebake every brick.
+- A material or texture definition is a change of the parts drawing it; one
   nothing draws yet, such as a streamed chunk's new terrain palette variant,
-  rebakes nothing); a point or spot light the cells within its range plus one;
-  the sun, the sky, an ambient or hemisphere light, or a texture the sky shows
-  every brick. A sky whose light is off rebakes nothing, and neither does what
+  rebakes nothing. Neither does a sky whose light is off, or what
   changes more than 16 m from the bricks: the next bake sees it as it is by
   then. A part that glows reaches farther, to the cells its glow still
   lights by an irradiance of 0.01 or more (its emission's luminance times the
@@ -459,7 +472,7 @@ draws exactly as before.
   4 m at a luminance of 4 about 70 m, a core of 0.4 m at 2 no farther than
   any part. Of a voxel volume the open faces of its glowing cells count.
   Beyond that, a probe one of whose rays happens to meet it keeps
-  that ray's light until its brick rebakes.
+  that ray's light until it rebakes.
 - Of a [vegetation field](vegetation-fields.md) the volume sees the copies whose
   longest side is 1.5 m or more, in layers that cast shadows. Grass, flowers and
   layers that draw cards or sprites alone shade nothing in it. A copy counts as long
@@ -485,7 +498,7 @@ draws exactly as before.
   through a flipbook, a body at rest and the viewmodel rebake nothing.
 - What moves is left out. A part that comes, is placed elsewhere or is given
   another shape once is a change like any other. Changed again within half a
-  second it moves: its bricks bake once more, as if it had gone, and then not
+  second it moves: what sees it bakes once more, as if it had gone, and then not
   until it has stood for half a second, with it where it stands. So a door lets
   the light through as it starts to open and shuts it out half a second after
   it has closed, while shots, flying debris, cloth and a turning fan rebake
@@ -494,7 +507,7 @@ draws exactly as before.
   from the start: creatures that walk, fight and stand about in between rebake
   nothing either. A part at least 2 m wide, high and deep stays in, a skinned
   one too, because somebody can be inside of it: around a ship, a lift's cabin
-  or a tent that moves the bricks rebake every two seconds. A still
+  or a tent that moves the light rebakes every two seconds. A still
   ([held or unwatched](presentation-capture.md)) and an offline render take
   everything in where it is.
 - The viewmodel takes the light of the place where its camera stands, all of it:
@@ -509,7 +522,7 @@ draws exactly as before.
   stands ten seconds later. Until then the bounced light stays as baked while
   the direct light follows.
 - A change after a quiet quarter of a second bakes 50 ms later, with what else
-  has changed by then: a breach shows as soon as its bricks are done, from any
+  has changed by then: a breach shows as soon as its probes are done, from any
   distance. What came and left again in the meantime, as a shot in flight does,
   is no change. A scene that keeps changing bakes once it has been still for a
   quarter of a second, or every two seconds. A new volume's box bakes from the
@@ -529,7 +542,7 @@ draws exactly as before.
   those sheltered places keep, the most there can be and those refused, bricks
   pending, those of the box without light yet, the last look for sheltered
   places in milliseconds, the last brick's and the slowest brick's, the last
-  bake's milliseconds and brick count, the bakes so far, the last frame's
+  bake's milliseconds, whole bricks and probes, the bakes so far, the last frame's
   upload bytes, and the volume's bytes on the GPU and beside it. A brick's bake
   grows with its probes (halving the spacing gives a brick eight times the
   probes), its rays' bounces and, more slowly, what its rays pass, and a
@@ -557,7 +570,7 @@ draws exactly as before.
   passages a smaller spacing. Bricks that bake together (up to 32,768 probes)
   bounce light between them, so a room is as bright walked into as it is
   started in, to within a few percent: from the second bounce on they read the
-  bricks beside them that did not bake as those are.
+  bricks beside them that did not bake as those are after one bounce less.
 - Walls thinner than the spacing keep the light beyond them out. Each
   probe's bake also casts a ray along each axis to see whether a wall lies
   within the next spacing, and the shader moves its trilinear sample to its

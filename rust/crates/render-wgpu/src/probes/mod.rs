@@ -25,9 +25,10 @@
 //! (`cubes.rs`), kept as long as a part draws the mesh, or a voxel volume's
 //! cells (`cells.rs`), of which an edit replaces the tiles it touched, under a tree over the parts that each batch of a
 //! changed scene makes (`trace.rs`): a part that moves and a volume that does
-//! rebuild neither. A change re-traces the probes of the bricks it can reach
-//! (its own and one around, or a light's range). Those baked
-//! together bounce light between them, and off what the bricks beside them
+//! rebuild neither. A small change bakes the probes again that see it
+//! (`mend.rs`, `places.rs`), a large one the bricks it can reach (its own and
+//! one around, or a light's range). Those baked
+//! together bounce light between them, and off what the others
 //! hold, and a few upload at a time while the old probes keep drawing. The
 //! bricks are slots of one RGBA16F 3D texture (`pool.rs`), the three colour
 //! channels stacked along its depth (on a software adapter one
@@ -42,6 +43,8 @@ mod away;
 mod bake;
 mod cells;
 mod cubes;
+mod mend;
+mod places;
 mod pool;
 mod survey;
 pub(crate) mod thumb;
@@ -71,6 +74,8 @@ use away::Away;
 pub use away::{bake_indirect_light_in, BakeWorker, Baker};
 use bake::{bake_bricks, ms, Field, Lattice, Light, Settled};
 use cells::Cells;
+use mend::{mend, Changes};
+use places::Place;
 use pool::Pool;
 pub(crate) use thumb::{emission_mean, material_mean, MaterialMean, Thumb};
 use trace::{Mesh, MeshTrees, Placed, Scene, Sky, Solid};
@@ -204,8 +209,10 @@ pub struct IndirectLightReadout {
     pub brick_ms: f64,
     /// The slowest brick since the renderer was made.
     pub brick_ms_max: f64,
-    /// Bricks the last bake baked.
+    /// Bricks the last bake baked whole, and the probes it baked in all: of a
+    /// small change those alone that see it.
     pub last_batch_bricks: u32,
+    pub last_batch_probes: u32,
     /// Bytes the last frame that uploaded bricks wrote to the texture.
     pub upload_bytes: u64,
     /// Samples keep to their side of the walls across their cells
@@ -567,6 +574,8 @@ enum Answer {
         ms: f64,
     },
     Baked(Settled),
+    /// What was to mend is too much for that: its bricks are to bake whole.
+    TooMuch,
 }
 
 struct BatchEnd {
@@ -580,8 +589,9 @@ struct BatchEnd {
 /// A batch on its way, on the threads or in the host's worker.
 struct Run {
     batch: Batch,
-    /// The bricks baked and not sent yet.
+    /// The bricks baked and not sent yet, and where single probes were.
     baked: VecDeque<(IVec3, bake::BrickBaked)>,
+    mended: VecDeque<[IVec3; 2]>,
     /// `next` gave the batch's last answer.
     over: bool,
 }
@@ -596,6 +606,7 @@ impl Run {
         Self {
             batch,
             baked: VecDeque::new(),
+            mended: VecDeque::new(),
             over: false,
         }
     }
@@ -617,24 +628,37 @@ impl Run {
             });
             field.shelter(&found);
             let ms = ms(started);
-            self.over = batch.work.bake.is_empty() && !field.frayed();
+            let baked = batch.work.bake.is_empty() && batch.work.mend.is_none();
+            self.over = baked && !field.frayed();
             return Some(Answer::Surveyed { found, ms });
+        }
+        let light = Light {
+            lattice: batch.lattice,
+            bounces: batch.bounces,
+            rows: &batch.rows,
+            sky: &batch.sky,
+            opens: batch.work.opens,
+        };
+        let mut probes = 0;
+        if let Some(changes) = batch.work.mend.take() {
+            let Some(mended) = mend(scene, &light, field, changes) else {
+                self.over = true;
+                return Some(Answer::TooMuch);
+            };
+            probes = mended.probes;
+            self.mended.extend(mended.changed);
         }
         let bricks = std::mem::take(&mut batch.work.bake);
         if !bricks.is_empty() {
-            let light = Light {
-                lattice: batch.lattice,
-                bounces: batch.bounces,
-                rows: &batch.rows,
-                sky: &batch.sky,
-                opens: batch.work.opens,
-            };
             let baked = bake_bricks(scene, &light, field, &bricks);
             self.baked.extend(bricks.into_iter().zip(baked));
         }
         let some = self.baked.drain(..self.baked.len().min(TOGETHER)).collect();
-        self.over = self.baked.is_empty();
-        Some(Answer::Baked(field.settle(some, batch.compact)))
+        let mended = self.mended.drain(..self.mended.len().min(TOGETHER));
+        let mut settled = field.settle(some, mended.collect(), batch.compact);
+        settled.probes += probes;
+        self.over = self.baked.is_empty() && self.mended.is_empty();
+        Some(Answer::Baked(settled))
     }
 }
 
@@ -749,8 +773,10 @@ pub(crate) struct ProbeVolume {
     away: Option<Away>,
     /// The last batch baked here, not in the host's worker.
     here: bool,
-    /// Bricks the running bake has baked so far, and its milliseconds.
+    /// Bricks and probes the running bake has baked so far, and its
+    /// milliseconds.
     bake_bricks: u32,
+    bake_probes: u32,
     bake_ms: f64,
     /// The row each retained world light's bricks were last baked from, or
     /// are marked to bake from, and the neutral rig's rows: a change marks the
@@ -763,6 +789,12 @@ pub(crate) struct ProbeVolume {
     /// the next one will. One that came and left again in between, as a shot
     /// in flight does, is no change: it is not among them.
     changed: HashSet<Reading>,
+    /// What else did since then.
+    changes: Changes,
+    /// A frame bakes next: single probes, where few see what changed.
+    mends: bool,
+    /// What the running batch mends.
+    mending: Option<Changes>,
     /// The sky the volume follows, as `light_rows` keeps the lights.
     followed_sky: Option<BakedSky>,
     /// The sky light's intensity and irradiance the last batch of every brick
@@ -801,11 +833,15 @@ impl ProbeVolume {
             away: None,
             here: true,
             bake_bricks: 0,
+            bake_probes: 0,
             bake_ms: 0.0,
             light_rows: HashMap::new(),
             rig_rows: Vec::new(),
             unsteady: HashMap::new(),
             changed: HashSet::new(),
+            changes: Changes::default(),
+            mends: false,
+            mending: None,
             followed_sky: None,
             sky_light: None,
             readout: IndirectLightReadout::default(),
@@ -906,18 +942,28 @@ impl ProbeVolume {
         opens || self.schedule.due(now)
     }
 
-    /// The bricks around the parts that changed are marked, and what is marked
-    /// is to bake, `at_once` if nothing had changed for a while before it.
-    pub fn release(&mut self, at_once: bool) {
+    /// What changed is to bake, `at_once` if nothing had for a while before it:
+    /// the bricks around it, or in a frame's own batch the probes that see it,
+    /// which this answers.
+    pub fn release(&mut self, at_once: bool) -> Option<Changes> {
         self.open = true;
-        let marked = self.volume.as_mut().is_some_and(|volume| {
-            for part in self.changed.drain() {
-                let glow = glow_reach(glow_of(&part));
-                volume.mark_bounds(part.reach.min, part.reach.max, glow);
-            }
-            volume.release(at_once)
-        });
-        self.schedule.release(marked);
+        let mut changes = std::mem::take(&mut self.changes);
+        changes.parts.extend(self.changed.drain());
+        changes.at_once = at_once;
+        let Some(volume) = &mut self.volume else {
+            self.schedule.release(false);
+            return None;
+        };
+        let mends = self.mends && !changes.is_empty() && volume.is_lit();
+        if mends {
+            volume.look_again(&changes);
+        } else {
+            volume.mark_changes(&changes);
+        }
+        let marked = volume.release(at_once);
+        self.schedule.release(marked || mends);
+        // With every brick all of it bakes.
+        (mends && !volume.all_due()).then_some(changes)
     }
 
     /// The frame began: the frame before is the last one, uploads or none.
@@ -955,7 +1001,7 @@ impl ProbeVolume {
                 self.schedule.dirty = None;
                 self.schedule.changed = None;
                 self.schedule.touch(now);
-                self.changed.clear();
+                self.forget_changes();
                 self.number = self.number.wrapping_add(1);
                 self.volume = Some(Volume::new(descriptor));
                 rebind = self.pool.clear(gpu);
@@ -976,11 +1022,21 @@ impl ProbeVolume {
         rebind
     }
 
-    /// A retained change within `min..=max` whose light reaches `beyond`.
-    fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
-        self.volume
-            .as_mut()
-            .is_some_and(|volume| volume.mark_bounds(min, max, beyond))
+    fn forget_changes(&mut self) {
+        self.changed.clear();
+        self.changes = Changes::default();
+        self.mending = None;
+    }
+
+    /// Rays meet something else in a place now. Returns whether that is a
+    /// change to any brick.
+    fn note_place(&mut self, at: Aabb, glow: f32) -> bool {
+        let reached = |volume: &Volume| volume.is_reached(at.min, at.max, glow_reach(glow));
+        let reached = self.volume.as_ref().is_some_and(reached);
+        if reached {
+            self.changes.places.push(Place { at, glow });
+        }
+        reached
     }
 
     fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64, rough: bool) -> bool {
@@ -1016,6 +1072,8 @@ impl ProbeVolume {
                 part
             })
             .collect();
+        let changes = self.mending.iter_mut().chain([&mut self.changes]);
+        changes.for_each(|changes| changes.shift(by));
         let unsteady = self.unsteady.values_mut().map(|lamp| &mut lamp.row);
         let rows = self.light_rows.values_mut().chain(unsteady);
         for row in rows.filter(|row| is_lamp(row)) {
@@ -1090,8 +1148,22 @@ impl ProbeVolume {
             Some(row) => self.light_rows.insert(handle, row),
             None => self.light_rows.remove(&handle),
         };
-        for row in old.iter().chain(&row) {
-            volume.mark_light(row);
+        let mut rows = [old, row];
+        if let [Some(old), Some(row)] = &mut rows {
+            if old[3..] == row[3..] {
+                // What it changed by, once.
+                for (row, old) in row[..3].iter_mut().zip(&old[..3]) {
+                    *row = (*row - old).abs();
+                }
+                rows[0] = None;
+            }
+        }
+        for row in rows.iter().flatten() {
+            if !is_lamp(row) {
+                volume.mark_light(row);
+            } else if !volume.lit_by(row).is_empty() {
+                self.changes.lamps.push(*row);
+            }
         }
         true
     }
@@ -1158,10 +1230,11 @@ impl ProbeVolume {
         }
     }
 
-    /// The next batches bake here, or where a frame's do: in the host's
-    /// worker, if there is one. Each place keeps the probes it baked, so in
-    /// another the volume starts anew.
+    /// The next batches bake here and whole bricks, or where and what a frame's
+    /// do: in the host's worker, if there is one. Each place keeps the probes
+    /// it baked, so in another the volume starts anew.
     pub fn bakes_here(&mut self, here: bool) {
+        self.mends = !here;
         if !here {
             self.away = self.away.take().or_else(Away::new);
         }
@@ -1178,6 +1251,7 @@ impl ProbeVolume {
     /// Take `batch` as the one that runs.
     fn begin(&mut self, batch: &Batch) {
         self.surveying.clone_from(&batch.work.survey);
+        self.mending.clone_from(&batch.work.mend);
         self.rests = batch.work.rest;
     }
 
@@ -1246,6 +1320,16 @@ impl ProbeVolume {
         if let Some(volume) = &mut self.volume {
             volume.recall(&std::mem::take(&mut self.surveying));
         }
+        self.bake_whole();
+    }
+
+    /// What was to be mended bakes in whole bricks.
+    fn bake_whole(&mut self) {
+        let volume = self.volume.as_mut();
+        if let Some((volume, changes)) = volume.zip(self.mending.take()) {
+            volume.mark_changes(&changes);
+            volume.release(changes.at_once);
+        }
     }
 
     /// Run `batch` inline, on this thread's workers, and upload it: for
@@ -1274,7 +1358,9 @@ impl ProbeVolume {
                 self.readout.survey_ms = ms;
                 volume.surveyed(found);
             }
+            Answer::TooMuch => self.bake_whole(),
             Answer::Baked(settled) => {
+                self.bake_probes += settled.probes;
                 let slots = (settled.blocks.iter()).map(|brick| Some(volume.brick(*brick)?.slot));
                 self.frame_upload += self.pool.upload(gpu, &settled.texels, slots);
                 for (brick, report) in &settled.bricks {
@@ -1298,15 +1384,19 @@ impl ProbeVolume {
         self.readout.triangles = triangles;
         self.readout.kept_bytes = bytes;
         self.bake_ms += ms;
-        let rest = Duration::from_secs_f64(ms * self.rests / 1000.0);
-        self.rest = Some(Instant::now() + rest);
-        if !volume.waiting() {
+        if self.mending.take().is_none() {
+            let rest = Duration::from_secs_f64(ms * self.rests / 1000.0);
+            self.rest = Some(Instant::now() + rest);
+        }
+        if !self.volume.as_ref().is_some_and(Volume::waiting) {
             let ms = std::mem::take(&mut self.bake_ms);
             let bricks = std::mem::take(&mut self.bake_bricks);
-            if bricks > 0 {
+            let probes = std::mem::take(&mut self.bake_probes);
+            if probes > 0 {
                 self.readout.bake_ms = ms;
                 self.readout.bakes += 1;
                 self.readout.last_batch_bricks = bricks;
+                self.readout.last_batch_probes = probes;
             }
         }
     }
@@ -1324,7 +1414,7 @@ impl ProbeVolume {
         self.light_rows.clear();
         self.rig_rows.clear();
         self.unsteady.clear();
-        self.changed.clear();
+        self.forget_changes();
         self.readout = IndirectLightReadout {
             bakes: self.readout.bakes,
             brick_ms_max: self.readout.brick_ms_max,
@@ -1339,8 +1429,9 @@ impl Renderer {
     /// the parts, the light rows and the sky; `None` when nothing is to do.
     /// Pending while the sky's light is read back, with nothing taken yet.
     pub(crate) fn probe_batch(&mut self, now: Instant) -> Poll<Option<Batch>> {
+        let mut mend = None;
         if self.probes.releases(now) {
-            self.probes.release(self.probes.schedule.at_once);
+            mend = self.probes.release(self.probes.schedule.at_once);
         }
         // A batch of some bricks lights them by the sky the others have.
         if (self.probes.volume.as_ref()).is_some_and(Volume::all_due) {
@@ -1369,7 +1460,7 @@ impl Renderer {
             *drifted =
                 (self.probes.followed_sky != wanted).then(|| drifted.unwrap_or_else(Instant::now));
         }
-        Poll::Ready(self.probe_batch_under(self.probes.sky_light))
+        Poll::Ready(self.probe_batch_under(self.probes.sky_light, mend))
     }
 
     /// The sky the bake reads now, while its light is on.
@@ -1442,11 +1533,15 @@ impl Renderer {
     }
 
     /// The batch under a sky light of this intensity and these irradiance
-    /// coefficients, if one is lit.
-    fn probe_batch_under(&mut self, sky_light: Option<(f32, [[f32; 4]; 9])>) -> Option<Batch> {
+    /// coefficients, if one is lit: what changed that is to `mend`, or bricks.
+    fn probe_batch_under(
+        &mut self,
+        sky_light: Option<(f32, [[f32; 4]; 9])>,
+        mend: Option<Changes>,
+    ) -> Option<Batch> {
         let descriptor = self.tables.environment.indirect_light?;
         let started = Instant::now();
-        if !self.probes.volume.as_ref()?.waiting() {
+        if !self.probes.volume.as_ref()?.waiting() && mend.is_none() {
             return None;
         }
         let sources = self.probe_sources();
@@ -1507,7 +1602,7 @@ impl Renderer {
             bounces: descriptor.bounces.max(1),
             sources,
             volumes: self.volumes.held(),
-            work: volume.take_work(self.tables.parts.readings)?,
+            work: volume.take_work(self.tables.parts.readings, mend)?,
             rows,
             sky,
             compact: self.probes.compact,
@@ -1631,8 +1726,7 @@ impl Renderer {
             marked |= self.probes.note_change(reading);
         }
         for now in posed.iter().filter_map(|id| parts.reading(id)) {
-            let reach = glow_reach(glow_of(&now));
-            marked |= (self.probes).mark_bounds(now.bounds.min, now.bounds.max, reach);
+            marked |= self.probes.note_place(now.bounds, glow_of(&now));
         }
         let spacing = (self.tables.environment.indirect_light).map_or(0.0, |light| light.spacing);
         for (at, since, wide) in refined {
@@ -1642,7 +1736,7 @@ impl Renderer {
             }
         }
         for (at, glow) in carved.into_iter().chain(around.into_values()) {
-            marked |= self.probes.mark_bounds(at.min, at.max, glow_reach(glow));
+            marked |= self.probes.note_place(at, glow);
         }
         marked
     }

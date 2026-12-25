@@ -10,7 +10,7 @@ use glam::{IVec2, IVec3, UVec3, Vec3};
 
 use super::pool::{texel, Texel, SLOT};
 use super::trace::{direct, fibonacci, Scene, Sky};
-use super::{BACKFACE_LIMIT, NORMAL_OFFSET, OPEN_SHARE, OPEN_SIDE, RAYS};
+use super::{BACKFACE_LIMIT, FAINTEST, NORMAL_OFFSET, OPEN_SHARE, OPEN_SIDE, RAYS};
 
 pub(super) const SH_Y0: f32 = 0.282_095;
 pub(super) const SH_Y1: f32 = 0.488_603;
@@ -36,7 +36,7 @@ pub(crate) struct Lattice {
 impl Lattice {
     /// The lattice's offset from the world origin: half a spacing up to half
     /// a metre, so probes of common spacings sit clear of 1 m voxel faces.
-    fn offset(&self) -> f32 {
+    pub fn offset(&self) -> f32 {
         0.5 * self.spacing.min(1.0)
     }
 
@@ -68,7 +68,7 @@ impl Lattice {
 }
 
 /// The brick a probe is of, and which of its probes it is (x fastest).
-fn within(place: IVec3) -> (IVec3, usize) {
+pub(super) fn within(place: IVec3) -> (IVec3, usize) {
     let local = place & (SIDE - 1);
     (
         place.div_euclid(IVec3::splat(SIDE)),
@@ -93,6 +93,10 @@ pub(super) fn cells([lo, hi]: [IVec3; 2]) -> impl Iterator<Item = IVec3> {
 pub(super) struct Brick {
     /// Each probe's coefficients: its own, or what `ring` says.
     sh: [Sh; PROBES],
+    /// The same after each bounce but the last, of a probe with light of its
+    /// own: a surface gives on what it has after one bounce less, so that
+    /// what bakes again, alone or beside others, ends at the same light.
+    before: Vec<[Sh; PROBES]>,
     /// How many steps from probes with light of their own the probe's was
     /// filled over: 0 for such a probe, whose rays mostly left geometry, up
     /// to [`RINGS`], or [`UNFILLED`].
@@ -118,6 +122,10 @@ const BESIDE: [IVec3; 6] = [
 /// No surface within a spacing ([`Brick::reach`]).
 const CLEAR: u8 = 255;
 
+/// The share of a probe's light, or of the faintest that counts, by which it
+/// may change and is still the same.
+const SAME: f32 = 1.0 / 256.0;
+
 /// The baked bricks, kept by the bake from one batch to the next.
 #[derive(Default)]
 pub(super) struct Field {
@@ -129,22 +137,59 @@ pub(super) struct Field {
 }
 
 impl Brick {
-    /// A probe's light; none deep in geometry.
-    fn light(&self, index: usize) -> Option<Sh> {
-        (self.ring[index] != UNFILLED).then(|| self.sh[index])
+    fn new(bounces: u32) -> Self {
+        Self {
+            sh: [[Vec3::ZERO; 4]; PROBES],
+            before: vec![[[Vec3::ZERO; 4]; PROBES]; bounces.max(1) as usize - 1],
+            ring: [UNFILLED; PROBES],
+            ways: [0; PROBES],
+            reach: [[CLEAR; 3]; PROBES],
+        }
+    }
+
+    /// Whether a probe has light of its own.
+    pub fn is_open(&self, index: usize) -> bool {
+        self.ring[index] == 0
+    }
+
+    /// The luminance of a probe's irradiance, whichever way a surface faces.
+    pub fn level(&self, index: usize) -> f32 {
+        luminance_of(self.sh[index][0]) * SH_Y0
     }
 }
 
 /// Where a bounce finds the light in a brick.
 #[derive(Clone, Copy)]
-enum Source<'a> {
-    /// Among those of its batch, by its number there.
-    Here(usize),
+pub(super) enum Source<'a> {
+    /// Among those of its batch.
+    Here(&'a [Corner]),
     Held(&'a Brick),
     /// The place is sheltered and its brick has not been baked.
     Unbaked,
     /// No probes, and the sky over it.
     Open,
+}
+
+impl Source<'_> {
+    /// What a surface reads there of a probe's light after a `bounce`, the
+    /// first of them 0, given the light of a place in the `open`.
+    fn corner(&self, index: usize, bounce: usize, open: Sh) -> Corner {
+        let outside = |sh| Corner {
+            sh,
+            inside: false,
+            reach: [CLEAR; 3],
+        };
+        match self {
+            Self::Here(corners) => corners[index],
+            Self::Held(held) => Corner {
+                sh: held.is_open(index).then(|| held.before[bounce][index]),
+                inside: !held.is_open(index),
+                reach: held.reach[index],
+            },
+            Self::Unbaked => outside(None),
+            Self::Open => outside(Some(open)),
+        }
+    }
 }
 
 impl Field {
@@ -170,7 +215,7 @@ impl Field {
         self.beside.retain(|brick| all.contains(brick));
     }
 
-    fn source(&self, brick: IVec3) -> Source<'_> {
+    pub fn source(&self, brick: IVec3) -> Source<'_> {
         match self.bricks.get(&brick) {
             Some(held) => Source::Held(held),
             None if self.sheltered.contains(&brick) => Source::Unbaked,
@@ -178,56 +223,110 @@ impl Field {
         }
     }
 
-    /// Take `baked` bricks and fill what lies inside geometry in and around
-    /// them, once for all; answers what of each brick that touched changed.
-    pub fn settle(&mut self, baked: Vec<(IVec3, BrickBaked)>, compact: bool) -> Settled {
-        let mut reports = Vec::with_capacity(baked.len());
+    /// Take `baked` bricks, and that of others the places from the first to the
+    /// last of `mended` have other light, and fill what lies inside geometry in
+    /// and around them, once for all; answers what of each brick that touched
+    /// changed.
+    pub fn settle(
+        &mut self,
+        baked: Vec<(IVec3, BrickBaked)>,
+        mended: Vec<[IVec3; 2]>,
+        compact: bool,
+    ) -> Settled {
+        let mut changed = mended;
+        let mut bricks = Vec::with_capacity(baked.len());
         for (brick, baked) in baked {
-            reports.push((brick, baked.report));
+            changed.push([brick * SIDE, brick * SIDE + SIDE - 1]);
+            bricks.push((brick, baked.report));
             self.bricks.insert(brick, baked.probes);
         }
-        let reached = |brick: IVec3, rings: i32| {
-            let low = brick * SIDE;
-            [low - rings, low + SIDE - 1 + rings]
-        };
         let rings = i32::from(RINGS);
-        fill(
-            self,
-            (reports.iter()).flat_map(|(brick, _)| cells(reached(*brick, rings))),
-        );
+        let filled = |[low, high]: &[IVec3; 2]| [low - rings, high + rings];
+        fill(self, changed.iter().map(filled).flat_map(cells));
         // What each brick holds of the places that changed, and of the cells
         // over them, whose walls read them.
-        let mut changed: HashMap<IVec3, [IVec3; 2]> = HashMap::new();
+        let mut shown: HashMap<IVec3, [IVec3; 2]> = HashMap::new();
         for brick in self.beside.drain() {
-            changed.insert(brick, [IVec3::ZERO, IVec3::splat(SIDE)]);
+            shown.insert(brick, [IVec3::ZERO, IVec3::splat(SIDE)]);
         }
-        for (brick, _) in &reports {
-            let [mut low, high] = reached(*brick, rings);
-            low -= 1;
-            for beside in cells([*brick - 1, *brick + 1]) {
-                if !self.bricks.contains_key(&beside) {
+        for [low, high] in changed.iter().map(filled) {
+            let low = low - 1;
+            // One that shows the next brick's first probes too.
+            let first = (low - 1).div_euclid(IVec3::splat(SIDE));
+            for brick in cells([first, high.div_euclid(IVec3::splat(SIDE))]) {
+                if !self.bricks.contains_key(&brick) {
                     continue;
                 }
-                let first = beside * SIDE;
+                let first = brick * SIDE;
                 let own = [
                     (low - first).max(IVec3::ZERO),
                     (high - first).min(IVec3::splat(SIDE)),
                 ];
-                let whole = changed.entry(beside).or_insert(own);
+                let whole = shown.entry(brick).or_insert(own);
                 *whole = [whole[0].min(own[0]), whole[1].max(own[1])];
             }
         }
-        let mut blocks: Vec<IVec3> = changed.keys().copied().collect();
+        let mut blocks: Vec<IVec3> = shown.keys().copied().collect();
         blocks.sort_unstable_by_key(IVec3::to_array);
         let mut texels = Vec::new();
         for (block, brick) in (0..).zip(&blocks) {
-            self.pack(block, *brick, changed[brick], compact, &mut texels);
+            self.pack(block, *brick, shown[brick], compact, &mut texels);
         }
         Settled {
-            bricks: reports,
+            probes: (bricks.len() * PROBES) as u32,
+            bricks,
             blocks,
             texels,
         }
+    }
+
+    /// A probe's rays looked anew. Answers whether it is in geometry now where
+    /// it was not, or the other way round, or finds other walls beside it.
+    pub fn look_at(&mut self, probe: &Probe) -> bool {
+        let (brick, index) = within(probe.place);
+        let Some(held) = self.bricks.get_mut(&brick) else {
+            return false;
+        };
+        let (open, ways) = (held.is_open(index), held.ways[index]);
+        let walls = std::mem::replace(&mut held.reach[index], probe.reach);
+        held.ways[index] = probe.ways;
+        if open != probe.valid {
+            held.ring[index] = if probe.valid { 0 } else { UNFILLED };
+            let lights = held.before.iter_mut().chain([&mut held.sh]);
+            lights.for_each(|light| light[index] = [Vec3::ZERO; 4]);
+            return true;
+        }
+        walls != probe.reach || (!open && ways != probe.ways)
+    }
+
+    /// Gives a probe its light after a `bounce`, the first of them 0. Answers
+    /// the most by which the luminance of its irradiance changed: 0 where that
+    /// is so little that it keeps what it had.
+    pub fn put(&mut self, place: IVec3, bounce: usize, sh: Sh) -> f32 {
+        let (brick, index) = within(place);
+        let Some(held) = self.bricks.get_mut(&brick) else {
+            return 0.0;
+        };
+        let light = match held.before.get_mut(bounce) {
+            Some(before) => &mut before[index],
+            None => &mut held.sh[index],
+        };
+        let most = |sh: &Sh| {
+            let [even, y, z, x] = sh.map(|c| luminance_of(c.abs()));
+            even * SH_Y0 + Vec3::new(x, y, z).length() * SH_Y1
+        };
+        let moved = most(&std::array::from_fn(|c| sh[c] - light[c]));
+        if moved <= SAME * most(&sh).max(most(light)).max(FAINTEST) {
+            return 0.0;
+        }
+        *light = sh;
+        moved
+    }
+
+    /// The sheltered bricks that have no light yet.
+    pub fn unbaked(&self) -> HashSet<IVec3> {
+        let unbaked = |brick: &&IVec3| !self.bricks.contains_key(*brick);
+        self.sheltered.iter().filter(unbaked).copied().collect()
     }
 
     /// These sheltered places were found just now: what bakes next knows that
@@ -244,7 +343,34 @@ impl Field {
 
     /// The bytes of the bricks.
     pub fn bytes(&self) -> u64 {
-        (self.bricks.len() * size_of::<Brick>()) as u64
+        let before = |brick: &Brick| size_of_val(&brick.before[..]);
+        let bricks = self.bricks.values();
+        bricks
+            .map(|brick| (size_of::<Brick>() + before(brick)) as u64)
+            .sum()
+    }
+
+    pub fn bricks(&self) -> impl Iterator<Item = (IVec3, &Brick)> {
+        self.bricks.iter().map(|(place, brick)| (*place, &**brick))
+    }
+
+    pub fn brick(&self, brick: IVec3) -> Option<&Brick> {
+        self.bricks.get(&brick).map(|held| &**held)
+    }
+
+    /// How many of a probe's six sides have a wall within a spacing.
+    pub fn walls_beside(&self, place: IVec3) -> u32 {
+        let wall = |place: IVec3, axis: usize| {
+            let (brick, index) = within(place);
+            let held = self.bricks.get(&brick);
+            held.is_some_and(|held| held.reach[index][axis] != CLEAR || !held.is_open(index))
+        };
+        (0..3)
+            .map(|axis| {
+                let before = place - IVec3::AXES[axis];
+                u32::from(wall(place, axis)) + u32::from(wall(before, axis))
+            })
+            .sum()
     }
 
     fn set(&mut self, brick: IVec3, local: IVec3, sh: Sh, ring: u8) {
@@ -437,7 +563,7 @@ fn beside_walls(within: Vec3, walls: [f32; 3]) -> Vec3 {
 
 /// What a surface reads at a corner of its cell.
 #[derive(Clone, Copy)]
-struct Corner {
+pub(super) struct Corner {
     /// None for a probe without light.
     sh: Option<Sh>,
     inside: bool,
@@ -508,7 +634,7 @@ pub(super) fn project(directions: &[Vec3], radiance: impl Iterator<Item = Vec3>)
 
 /// What a probe ray found, kept across passes.
 #[derive(Clone, Copy)]
-struct RayRecord {
+pub(super) struct Ray {
     /// Radiance that does not change between passes: the sky on a miss, or
     /// a hit's emission plus its albedo times the direct light.
     fixed: Vec3,
@@ -517,6 +643,32 @@ struct RayRecord {
     normal: Vec3,
     reflectance: Vec3,
     kind: RayKind,
+}
+
+impl Ray {
+    /// Nothing, and no light from there.
+    pub const NONE: Self = Self {
+        fixed: Vec3::ZERO,
+        position: Vec3::ZERO,
+        normal: Vec3::ZERO,
+        reflectance: Vec3::ZERO,
+        kind: RayKind::Miss,
+    };
+
+    /// Where it met a surface that gives light on.
+    pub fn met(&self) -> Option<Vec3> {
+        (self.kind == RayKind::Front).then_some(self.position)
+    }
+
+    /// How much of the light on them the surfaces that some rays met give on
+    /// every way: the mean of their albedos' luminance over π.
+    pub fn reflectance(rays: &[Self]) -> f32 {
+        let met = rays.iter().filter(|ray| ray.kind == RayKind::Front);
+        let (all, sum) = met.fold((0, 0.0), |(all, sum), ray| {
+            (all + 1, sum + luminance_of(ray.reflectance))
+        });
+        sum / all.max(1) as f32
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -547,6 +699,8 @@ pub(super) struct Report {
 /// Bricks as they go to the volume that is drawn.
 pub(super) struct Settled {
     pub bricks: Vec<(IVec3, Report)>,
+    /// Probes baked, those of the bricks and others.
+    pub probes: u32,
     /// The bricks that hold something else now, these and some around them:
     /// each a block of `texels`, by its number here.
     pub blocks: Vec<IVec3>,
@@ -555,13 +709,26 @@ pub(super) struct Settled {
 }
 
 /// A probe being baked.
-struct Probe {
-    place: IVec3,
-    sh: Sh,
-    valid: bool,
+pub(super) struct Probe {
+    pub place: IVec3,
+    pub sh: Sh,
+    pub valid: bool,
     ways: u8,
     reach: [u8; 3],
     unlit: u32,
+}
+
+impl Probe {
+    pub fn at(place: IVec3) -> Self {
+        Self {
+            place,
+            sh: [Vec3::ZERO; 4],
+            valid: true,
+            ways: 0,
+            reach: [CLEAR; 3],
+            unlit: 0,
+        }
+    }
 }
 
 /// What a batch bakes by.
@@ -572,6 +739,142 @@ pub(super) struct Light<'a> {
     pub sky: &'a Sky,
     /// The box has no light yet: more of the machine's threads bake.
     pub opens: bool,
+}
+
+/// How the probes of a batch bake.
+pub(super) struct Baking<'a> {
+    pub scene: &'a Scene,
+    pub light: &'a Light<'a>,
+    /// Those of a probe's rays.
+    pub directions: Vec<Vec3>,
+    pub horizon: f32,
+    /// The light of a place in the open that has no probes: as off a surface
+    /// under the whole sky.
+    open: Sh,
+}
+
+impl<'a> Baking<'a> {
+    pub fn new(scene: &'a Scene, light: &'a Light<'a>) -> Self {
+        let directions = fibonacci(RAYS);
+        let sky = |direction: &Vec3| light.sky.radiance(*direction);
+        Self {
+            scene,
+            light,
+            horizon: scene.horizon(),
+            open: project(&directions, directions.iter().map(sky)),
+            directions,
+        }
+    }
+
+    /// Finds what the probe's rays meet, and whether it is in the open, and so
+    /// its light after one bounce.
+    pub fn look(&self, probe: &mut Probe, rays: &mut [Ray]) {
+        let (scene, lattice) = (self.scene, self.light.lattice);
+        let origin = lattice.position(probe.place);
+        // Walls within a spacing along each axis, either face.
+        for (axis, direction) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            if let Some(hit) = scene.trace(origin, direction, lattice.spacing, false) {
+                let share = hit.distance / lattice.spacing;
+                probe.reach[axis] = (share * 255.0).min(254.0) as u8;
+            }
+        }
+        let mut backs = 0;
+        let mut open_sum = Vec3::ZERO;
+        let mut nearest_back = f32::MAX;
+        let mut exit = Vec3::ZERO;
+        for (ray, direction) in rays.iter_mut().zip(&self.directions) {
+            *ray = match scene.trace(origin, *direction, f32::MAX, false) {
+                None => {
+                    open_sum += *direction;
+                    Ray {
+                        fixed: self.light.sky.radiance(*direction),
+                        ..Ray::NONE
+                    }
+                }
+                Some(t) => {
+                    let distance = t.distance;
+                    let facing = direction.dot(t.normal) < 0.0;
+                    if !facing && !t.two_sided {
+                        backs += 1;
+                        if distance < nearest_back {
+                            nearest_back = distance;
+                            exit = *direction;
+                        }
+                        Ray {
+                            kind: RayKind::Back,
+                            ..Ray::NONE
+                        }
+                    } else {
+                        open_sum += *direction;
+                        let normal = if facing { t.normal } else { -t.normal };
+                        let position = origin + *direction * distance;
+                        let reflectance = t.albedo / std::f32::consts::PI;
+                        let lit = direct(scene, self.light.rows, self.horizon, position, normal);
+                        Ray {
+                            fixed: t.emission + reflectance * lit,
+                            position,
+                            normal,
+                            reflectance,
+                            kind: RayKind::Front,
+                        }
+                    }
+                }
+            };
+        }
+        probe.valid = (backs as f32) <= BACKFACE_LIMIT * RAYS as f32;
+        let ahead = (RAYS - backs) as f32;
+        let open = open_sum / ahead.max(1.0);
+        // A probe on a surface is open to one side; the way out of
+        // the wall that one inside it is in is the nearest back face.
+        let on_surface = ahead >= OPEN_SHARE * RAYS as f32 && open.length() > OPEN_SIDE;
+        let side = if on_surface { open } else { exit };
+        probe.ways = (BESIDE.iter().zip(0..))
+            .filter(|(toward, _)| toward.as_vec3().dot(side) > 0.0)
+            .map(|(_, bit)| 1 << bit)
+            .sum();
+        probe.sh = project(&self.directions, rays.iter().map(|ray| ray.fixed));
+    }
+
+    /// The probe's light after the `bounce`, the first of them 0, by what the
+    /// probes of each brick had before it, which `source` finds.
+    pub fn bounce<'b>(
+        &self,
+        probe: &mut Probe,
+        rays: &[Ray],
+        bounce: usize,
+        source: impl Fn(IVec3) -> Source<'b>,
+    ) {
+        probe.unlit = 0;
+        // Most corners of a cell are in one brick, whose place in the
+        // tables is looked up once.
+        let mut last = None;
+        let mut source = |brick: IVec3| match last {
+            Some((at, source)) if at == brick => source,
+            _ => {
+                let source = source(brick);
+                last = Some((brick, source));
+                source
+            }
+        };
+        let radiance = rays.iter().map(|ray| match ray.kind {
+            RayKind::Miss | RayKind::Back => ray.fixed,
+            RayKind::Front => {
+                let mut missed = false;
+                let lookup = |place: IVec3| {
+                    let (brick, index) = within(place);
+                    let source = source(brick);
+                    missed |= matches!(source, Source::Unbaked);
+                    source.corner(index, bounce - 1, self.open)
+                };
+                let lattice = self.light.lattice;
+                let irradiance = irradiance_with(lattice, ray.position, ray.normal, lookup)
+                    .unwrap_or(Vec3::ZERO);
+                probe.unlit += u32::from(missed);
+                ray.fixed + ray.reflectance * irradiance
+            }
+        });
+        probe.sh = project(&self.directions, radiance);
+    }
 }
 
 /// Bake `bricks`: trace every probe in them, relax the bounces against the
@@ -586,179 +889,48 @@ pub(super) fn bake_bricks(
     bricks: &[IVec3],
 ) -> Vec<BrickBaked> {
     let started = Instant::now();
-    let Light {
-        lattice,
-        bounces,
-        rows,
-        sky,
-        opens,
-    } = *light;
-    let horizon = scene.horizon();
-    let directions = fibonacci(RAYS);
-    let open = project(&directions, directions.iter().map(|d| sky.radiance(*d)));
-    let pi = std::f32::consts::PI;
-    let miss = RayRecord {
-        fixed: Vec3::ZERO,
-        position: Vec3::ZERO,
-        normal: Vec3::ZERO,
-        reflectance: Vec3::ZERO,
-        kind: RayKind::Miss,
-    };
+    let baking = Baking::new(scene, light);
     // Where each of the bricks baked here is among them.
     let here: HashMap<IVec3, usize> = (bricks.iter().copied()).zip(0..).collect();
     let mut probes: Vec<Probe> = (bricks.iter())
         .flat_map(|brick| places(*brick))
-        .map(|place| Probe {
-            place,
-            sh: [Vec3::ZERO; 4],
-            valid: true,
-            ways: 0,
-            reach: [CLEAR; 3],
-            unlit: 0,
-        })
+        .map(Probe::at)
         .collect();
-    let mut records = vec![miss; probes.len() * RAYS as usize];
-    for pass in 0..bounces.max(1) {
-        let previous: Vec<Corner> = (probes.iter())
-            .map(|probe| Corner {
+    let mut rays = vec![Ray::NONE; probes.len() * RAYS as usize];
+    // What the probes had after each bounce but the last.
+    let mut before: Vec<Vec<Corner>> = Vec::new();
+    for bounce in 0..light.bounces.max(1) as usize {
+        if bounce > 0 {
+            let had = probes.iter().map(|probe| Corner {
                 sh: probe.valid.then_some(probe.sh),
                 inside: !probe.valid,
                 reach: probe.reach,
-            })
-            .collect();
-        let mut items: Vec<_> = (probes.iter_mut())
-            .zip(records.chunks_mut(RAYS as usize))
-            .collect();
-        parallel_on(threads(opens), &mut items, |(probe, records)| {
-            let origin = lattice.position(probe.place);
-            if pass == 0 {
-                // Walls within a spacing along each axis, either face.
-                for (axis, direction) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
-                    if let Some(hit) = scene.trace(origin, direction, lattice.spacing, false) {
-                        let share = hit.distance / lattice.spacing;
-                        probe.reach[axis] = (share * 255.0).min(254.0) as u8;
-                    }
-                }
-                let mut backs = 0;
-                let mut open_sum = Vec3::ZERO;
-                let mut nearest_back = f32::MAX;
-                let mut exit = Vec3::ZERO;
-                for (record, direction) in records.iter_mut().zip(&directions) {
-                    *record = match scene.trace(origin, *direction, f32::MAX, false) {
-                        None => {
-                            open_sum += *direction;
-                            RayRecord {
-                                fixed: sky.radiance(*direction),
-                                ..miss
-                            }
-                        }
-                        Some(t) => {
-                            let distance = t.distance;
-                            let facing = direction.dot(t.normal) < 0.0;
-                            if !facing && !t.two_sided {
-                                backs += 1;
-                                if distance < nearest_back {
-                                    nearest_back = distance;
-                                    exit = *direction;
-                                }
-                                RayRecord {
-                                    kind: RayKind::Back,
-                                    ..miss
-                                }
-                            } else {
-                                open_sum += *direction;
-                                let normal = if facing { t.normal } else { -t.normal };
-                                let position = origin + *direction * distance;
-                                let reflectance = t.albedo / pi;
-                                RayRecord {
-                                    fixed: t.emission
-                                        + reflectance
-                                            * direct(scene, rows, horizon, position, normal),
-                                    position,
-                                    normal,
-                                    reflectance,
-                                    kind: RayKind::Front,
-                                }
-                            }
-                        }
-                    };
-                }
-                probe.valid = (backs as f32) <= BACKFACE_LIMIT * RAYS as f32;
-                let ahead = (RAYS - backs) as f32;
-                let open = open_sum / ahead.max(1.0);
-                // A probe on a surface is open to one side; the way out of
-                // the wall that one inside it is in is the nearest back face.
-                let on_surface = ahead >= OPEN_SHARE * RAYS as f32 && open.length() > OPEN_SIDE;
-                let side = if on_surface { open } else { exit };
-                probe.ways = (BESIDE.iter().zip(0..))
-                    .filter(|(toward, _)| toward.as_vec3().dot(side) > 0.0)
-                    .map(|(_, bit)| 1 << bit)
-                    .sum();
-            }
-            let settled = pass + 1 == bounces.max(1);
-            let unlit = &mut probe.unlit;
-            // Most corners of a cell are in one brick, whose place in the
-            // tables is looked up once.
-            let mut last = None;
-            let mut source = |brick: IVec3| match last {
-                Some((at, source)) if at == brick => source,
-                _ => {
-                    let source = (here.get(&brick))
-                        .map_or_else(|| field.source(brick), |at| Source::Here(*at));
-                    last = Some((brick, source));
-                    source
-                }
-            };
-            let radiance = records.iter().map(|record| match record.kind {
-                RayKind::Miss => record.fixed,
-                RayKind::Back => Vec3::ZERO,
-                RayKind::Front if pass == 0 => record.fixed,
-                RayKind::Front => {
-                    let mut missed = false;
-                    let lookup = |place: IVec3| {
-                        let (brick, index) = within(place);
-                        let outside = |sh| Corner {
-                            sh,
-                            inside: false,
-                            reach: [CLEAR; 3],
-                        };
-                        match source(brick) {
-                            Source::Here(at) => previous[at * PROBES + index],
-                            Source::Held(held) => Corner {
-                                sh: held.light(index),
-                                inside: held.ring[index] != 0,
-                                reach: held.reach[index],
-                            },
-                            Source::Unbaked => {
-                                missed = true;
-                                outside(None)
-                            }
-                            Source::Open => outside(Some(open)),
-                        }
-                    };
-                    let irradiance =
-                        irradiance_with(lattice, record.position, record.normal, lookup)
-                            .unwrap_or(Vec3::ZERO);
-                    *unlit += u32::from(missed && settled);
-                    record.fixed + record.reflectance * irradiance
-                }
             });
-            probe.sh = project(&directions, radiance);
+            before.push(had.collect());
+        }
+        let previous = before.last().map_or(&[][..], Vec::as_slice);
+        let mut items: Vec<_> = (probes.iter_mut())
+            .zip(rays.chunks_mut(RAYS as usize))
+            .collect();
+        parallel_on(threads(light.opens), &mut items, |(probe, rays)| {
+            if bounce == 0 {
+                baking.look(probe, rays);
+                return;
+            }
+            baking.bounce(probe, rays, bounce, |brick| match here.get(&brick) {
+                Some(at) => Source::Here(&previous[at * PROBES..][..PROBES]),
+                None => field.source(brick),
+            });
         });
     }
     let each = ms(started) / bricks.len().max(1) as f64;
-    (probes.chunks(PROBES))
-        .map(|probes| {
+    (probes.chunks(PROBES).enumerate())
+        .map(|(number, probes)| {
             let mut report = Report {
                 ms: each,
                 ..Report::default()
             };
-            let mut brick = Box::new(Brick {
-                sh: [[Vec3::ZERO; 4]; PROBES],
-                ring: [UNFILLED; PROBES],
-                ways: [0; PROBES],
-                reach: [[CLEAR; 3]; PROBES],
-            });
+            let mut brick = Box::new(Brick::new(light.bounces));
             for (index, probe) in probes.iter().enumerate() {
                 if probe.valid {
                     (brick.sh[index], brick.ring[index]) = (probe.sh, 0);
@@ -768,6 +940,11 @@ pub(super) fn bake_bricks(
                 }
                 brick.ways[index] = probe.ways;
                 brick.reach[index] = probe.reach;
+            }
+            for (held, before) in brick.before.iter_mut().zip(&before) {
+                for (held, had) in held.iter_mut().zip(&before[number * PROBES..]) {
+                    *held = had.sh.unwrap_or_default();
+                }
             }
             BrickBaked {
                 probes: brick,
@@ -955,8 +1132,7 @@ pub(super) mod tests {
         Box::new(Brick {
             sh: [sh; PROBES],
             ring: [0; PROBES],
-            ways: [0; PROBES],
-            reach: [[CLEAR; 3]; PROBES],
+            ..Brick::new(1)
         })
     }
 
@@ -975,7 +1151,9 @@ pub(super) mod tests {
 
     fn light(field: &Field, place: [i32; 3]) -> Sh {
         let (brick, index) = within(IVec3::from_array(place));
-        (field.bricks[&brick].light(index)).unwrap_or_else(|| panic!("no light at {place:?}"))
+        let held = &field.bricks[&brick];
+        assert_ne!(held.ring[index], UNFILLED, "no light at {place:?}");
+        held.sh[index]
     }
 
     fn ring(field: &Field, place: IVec3) -> Option<u8> {
@@ -1171,7 +1349,7 @@ pub(super) mod tests {
         // The neighbour goes: what showed it is to pack again.
         pair.keep(&[(ORIGIN, false)]);
         assert!(pair.frayed());
-        let settled = pair.settle(Vec::new(), false);
+        let settled = pair.settle(Vec::new(), Vec::new(), false);
         assert!(!pair.frayed() && settled.bricks.is_empty());
         assert_eq!(settled.blocks, [ORIGIN]);
         assert_eq!(settled.texels.len(), 729 * 4);
@@ -1234,7 +1412,7 @@ pub(super) mod tests {
         let arrive = |field: &mut Field, drawn: &mut Drawn, order: &[IVec3], at_a_time: usize| {
             for some in order.chunks(at_a_time) {
                 let baked = some.iter().map(|brick| (*brick, baked_by_place(*brick)));
-                let settled = field.settle(baked.collect(), false);
+                let settled = field.settle(baked.collect(), Vec::new(), false);
                 for texel in settled.texels {
                     let (block, place) = (texel[0] >> 14, texel[0] & 0x3fff);
                     let brick = settled.blocks[block as usize].to_array();

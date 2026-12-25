@@ -12,7 +12,9 @@ use glam::{IVec2, IVec3, Vec3, Vec3Swizzles as _};
 use render_model::IndirectLightDescriptor;
 
 use super::bake::{cells, Lattice, Report, PROBES};
+use super::mend::Changes;
 use super::{is_lamp, BRICK, LIGHT_ROW, RAYS};
+use crate::tables::Aabb;
 
 /// The most bricks the volume keeps: 48 MB of texture. A town of Dagger's
 /// needs some 1,300.
@@ -33,7 +35,7 @@ const OPENED_TOGETHER: usize = 256;
 const SURVEYED_TOGETHER: usize = 1024;
 /// A brick bakes once more if this share of its rays met a sheltered place
 /// whose bounced light was not known yet: with fewer it is a few percent off.
-const UNLIT: f32 = 0.1;
+pub(super) const UNLIT: f32 = 0.1;
 
 /// How many times as long as it took the worker rests after a batch without a
 /// brick of the box: one that has no light yet, or one that has. A town that
@@ -88,10 +90,12 @@ enum Change {
 }
 
 /// What a batch is to do.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(super) struct Work {
     /// Columns of bricks to look for sheltered places in.
     pub survey: Vec<IVec2>,
+    /// What changed that single probes bake again for, and then no bricks.
+    pub mend: Option<Changes>,
     pub bake: Vec<IVec3>,
     /// Bricks of the box that have no light yet are among them.
     pub opens: bool,
@@ -317,13 +321,41 @@ impl Volume {
     }
 
     /// Such a change was: the bricks rebake, and the columns are looked at
-    /// again. Answers whether it touched any.
-    pub fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) -> bool {
+    /// again.
+    pub fn mark_bounds(&mut self, min: Vec3, max: Vec3, beyond: f32) {
         let (bricks, columns) = self.within(min, max, beyond);
-        let any = !bricks.is_empty() || !columns.is_empty();
         self.mark(bricks, Change::Here);
         self.changed.extend(columns);
-        any
+    }
+
+    /// `changes` were: the bricks they reach rebake.
+    pub fn mark_changes(&mut self, changes: &Changes) {
+        for (at, beyond) in changes.reaches() {
+            self.mark_bounds(at.min, at.max, beyond);
+        }
+        for row in &changes.lamps {
+            self.mark_light(row);
+        }
+    }
+
+    /// `changes` were, and single probes rebake for them: only the columns are
+    /// looked at again.
+    pub fn look_again(&mut self, changes: &Changes) {
+        for (at, _) in changes.reaches() {
+            let (_, columns) = self.within(at.min, at.max, 0.0);
+            self.changed.extend(columns);
+        }
+    }
+
+    /// The bricks that `changes` reach have probes that baked from `reading`.
+    fn mended(&mut self, changes: &Changes, reading: u64) {
+        let around = |(at, beyond): (Aabb, f32)| self.within(at.min, at.max, beyond).0;
+        let bricks = changes.reaches().flat_map(around);
+        let lit = changes.lamps.iter().flat_map(|row| self.lit_by(row));
+        let bricks: HashSet<IVec3> = bricks.chain(lit).collect();
+        for brick in bricks {
+            self.bricks.get_mut(&brick).expect("a kept brick").read = reading;
+        }
     }
 
     /// What stood within `min..=max` since the reading `since` is drawn finer:
@@ -344,7 +376,7 @@ impl Volume {
 
     /// The bricks a light row reaches: those within its range and one
     /// around, or every brick for an unbounded or global light.
-    fn lit_by(&self, row: &[f32; LIGHT_ROW]) -> Vec<IVec3> {
+    pub fn lit_by(&self, row: &[f32; LIGHT_ROW]) -> Vec<IVec3> {
         let range = row[7];
         if is_lamp(row) && range > 0.0 {
             let position = Vec3::new(row[4], row[5], row[6]);
@@ -413,6 +445,11 @@ impl Volume {
         !self.unsurveyed.is_empty() || self.bricks.values().any(pressing)
     }
 
+    /// Whether there are bricks with light that may be mended.
+    pub fn is_lit(&self) -> bool {
+        self.bricks.values().any(|kept| kept.baked)
+    }
+
     /// Whether anything is to do.
     pub fn waiting(&self) -> bool {
         !self.unsurveyed.is_empty() || self.bricks.values().any(|kept| kept.due.is_some())
@@ -429,14 +466,30 @@ impl Volume {
         (self.bricks.values()).filter(|kept| kept.dark()).count() as u32
     }
 
-    /// The next batch's work; `None` without any.
-    pub fn take_work(&mut self, reading: u64) -> Option<Work> {
+    /// The next batch's work, from a `reading` of the scene; `None` without
+    /// any. What changed that is to `mend` comes before any brick.
+    pub fn take_work(&mut self, reading: u64, mend: Option<Changes>) -> Option<Work> {
         let middle = self.window + WINDOW / 2;
         let mut survey: Vec<IVec2> = self.unsurveyed.iter().copied().collect();
         survey.sort_unstable_by_key(|at| ((*at - middle.xz()).length_squared(), at.to_array()));
         survey.truncate(SURVEYED_TOGETHER);
         for column in &survey {
             self.unsurveyed.remove(column);
+        }
+        let kept = |volume: &Self| {
+            let bricks = volume.bricks.iter();
+            bricks
+                .map(|(brick, kept)| (*brick, kept.sheltered))
+                .collect()
+        };
+        if let Some(changes) = &mend {
+            self.mended(changes, reading);
+            return Some(Work {
+                survey,
+                kept: kept(self),
+                mend,
+                ..Work::default()
+            });
         }
         // Which bricks there are, and what is a sheltered place, is known
         // once each column has been looked at.
@@ -481,11 +534,10 @@ impl Volume {
         };
         (!survey.is_empty() || !bake.is_empty()).then(|| Work {
             survey,
+            mend: None,
             bake,
             opens,
-            kept: (self.bricks.iter())
-                .map(|(brick, kept)| (*brick, kept.sheltered))
-                .collect(),
+            kept: kept(self),
             rest,
         })
     }
@@ -566,7 +618,7 @@ pub(super) mod tests {
     /// every column surveyed finds what `sheltered` says.
     fn finish(volume: &mut Volume, sheltered: impl Fn(IVec2) -> Vec<IVec3>) -> Vec<Work> {
         let mut done = Vec::new();
-        while let Some(work) = volume.take_work(1) {
+        while let Some(work) = volume.take_work(1, None) {
             let found = work.survey.iter().map(|at| (*at, sheltered(*at)));
             volume.surveyed(found.collect());
             for brick in &work.bake {
@@ -609,23 +661,24 @@ pub(super) mod tests {
     fn a_change_marks_the_bricks_it_reaches_and_a_light_those_in_its_range() {
         let mut volume = ground();
         let at = Vec3::new(19.0, 1.0, 19.0);
-        assert!(volume.mark_bounds(at, at + 2.0, 0.0));
+        volume.mark_bounds(at, at + 2.0, 0.0);
         assert_eq!(released(&mut volume), 8);
         // One beyond the bricks marks those within a brick of it.
         volume.mark_bounds(Vec3::new(40.0, 0.0, 1.0), Vec3::new(41.0, 1.0, 2.0), 0.0);
         assert_eq!(released(&mut volume), 2 * 3);
         // One farther out none, but what it shelters is looked at.
         let far = Vec3::new(300.0, 0.0, 1.0);
-        assert!(volume.mark_bounds(far, far + 1.0, 0.0));
+        assert!(volume.is_reached(far, far + 1.0, 0.0));
+        volume.mark_bounds(far, far + 1.0, 0.0);
         volume.release(true);
-        let work = volume.take_work(1).expect("a column to survey");
+        let work = volume.take_work(1, None).expect("a column to survey");
         assert_eq!(
             (&work.survey[..], work.bake.len()),
             (&[IVec2::new(18, 0)][..], 0)
         );
         volume.surveyed(vec![(IVec2::new(18, 0), Vec::new())]);
         // Past the window there is nothing to do.
-        assert!(!volume.mark_bounds(Vec3::splat(9000.0), Vec3::splat(9001.0), 0.0));
+        assert!(!volume.is_reached(Vec3::splat(9000.0), Vec3::splat(9001.0), 0.0));
         volume.mark_light(&torch([-20.0, 2.0, -20.0], 6.0));
         assert_eq!(released(&mut volume), 3 * 2 * 3);
         // An ambient row marks every brick.
@@ -677,7 +730,7 @@ pub(super) mod tests {
             };
             assert!(volume.same_light(&moved));
             volume.place(moved);
-            assert!(volume.take_work(1).is_none(), "nothing to bake");
+            assert!(volume.take_work(1, None).is_none(), "nothing to bake");
             assert_eq!(volume.window, window);
             let by = Vec3::from(by.map(|cell| cell as f32));
             assert_eq!(volume.lattice.position(place), before - by);
@@ -752,7 +805,7 @@ pub(super) mod tests {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [60.0, 4.0, 8.0]));
         let mut baked = Vec::new();
         while volume.busy() {
-            let work = volume.take_work(1).expect("work");
+            let work = volume.take_work(1, None).expect("work");
             let found = (work.survey.iter()).map(|at| (*at, vec![at.extend(1).xzy()]));
             volume.surveyed(found.collect());
             for brick in &work.bake {
@@ -781,10 +834,10 @@ pub(super) mod tests {
         // The sun moved: the box's bricks, and then the far one.
         volume.mark_all();
         volume.release(true);
-        let work = volume.take_work(1).expect("work");
+        let work = volume.take_work(1, None).expect("work");
         assert_eq!((work.bake.len(), work.rest), (32, 0.0));
         assert!(!volume.busy() && volume.waiting());
-        let work = volume.take_work(1).expect("work");
+        let work = volume.take_work(1, None).expect("work");
         assert_eq!((&work.bake[..], work.rest), (&[far][..], REST_LATER));
         for brick in work.bake.iter().copied().chain(cells(volume.boxed)) {
             volume.arrived(brick, &Report::default());
@@ -794,16 +847,16 @@ pub(super) mod tests {
         volume.mark_bounds(there, there, 0.0);
         volume.release(true);
         assert!(volume.busy());
-        assert_eq!(volume.take_work(1).expect("work").bake, [far]);
+        assert_eq!(volume.take_work(1, None).expect("work").bake, [far]);
         // Given up, it is still to do.
         volume.recall(&[]);
-        assert_eq!(volume.take_work(1).expect("work").bake, [far]);
+        assert_eq!(volume.take_work(1, None).expect("work").bake, [far]);
         volume.arrived(far, &Report::default());
         // Something that keeps moving there does.
         finish(&mut volume, sheltered);
         volume.mark_bounds(there, there, 0.0);
         volume.release(false);
-        let work = volume.take_work(1).expect("the column");
+        let work = volume.take_work(1, None).expect("the column");
         assert_eq!(work.survey.len(), 1);
         assert_eq!(
             (&work.bake[..], volume.brick(far).is_some()),
@@ -817,7 +870,7 @@ pub(super) mod tests {
         let brick = IVec3::ZERO;
         volume.mark_light(&torch([8.0, 2.0, 8.0], 0.1));
         volume.release(true);
-        let work = volume.take_work(1).expect("work");
+        let work = volume.take_work(1, None).expect("work");
         assert!(work.bake.contains(&brick));
         for baked in work.bake {
             let unlit = if baked == brick { 4000 } else { 3000 };
@@ -827,6 +880,6 @@ pub(super) mod tests {
             };
             assert!(volume.arrived(baked, &report));
         }
-        assert_eq!(volume.take_work(1).expect("work").bake, [brick]);
+        assert_eq!(volume.take_work(1, None).expect("work").bake, [brick]);
     }
 }

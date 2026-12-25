@@ -366,9 +366,14 @@ brickMsMax: number,
  */
 uploadBytes: bigint, 
 /**
- * Bricks the last bake baked.
+ * Bricks the last bake baked whole.
  */
-lastBatchBricks: number, };
+lastBatchBricks: number, 
+/**
+ * Probes the last bake baked: those of its bricks, or for a small change
+ * those alone that see it.
+ */
+lastBatchProbes: number, };
 
 /**
  * The light clustering of the last world view.
