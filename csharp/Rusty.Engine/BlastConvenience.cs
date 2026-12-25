@@ -148,13 +148,24 @@ public sealed class BlastExposure
     /// <summary>Seconds a front is felt before it is told of: its peak is over, and most of its push.</summary>
     public const float Settles = 0.03f;
 
-    private readonly Vector3[] _points = new Vector3[2];
+    /// <summary>
+    /// Seconds between a front's coming to two places side by side, at most: fronts of one charge that are closer
+    /// than this in time are the same one. Two at one place are farther apart.
+    /// </summary>
+    private const float Same = 0.008f;
+
+    private readonly Vector3[] _points = new Vector3[3];
     private readonly Queue<BlastHit> _passed = new();
     private BlastSample _was;
     private Vector3 _heave;
     private Vector3 _drag;
     private bool _known;
+
+    // The front that waits, as it is where it was met, how many had come there with it, and in which round.
     private bool _waits;
+    private BlastFront _front;
+    private uint _fronts;
+    private uint _round;
 
     /// <summary>What there is where it is now.</summary>
     public BlastSample Here => _was;
@@ -163,29 +174,45 @@ public sealed class BlastExposure
     public void Step(IBlastService blasts, Blast blast, Vector3 point)
     {
         // Pushes add up at a place, so what it got is what was added where it was.
-        _points[0] = _known ? _points[1] : point;
-        _points[1] = point;
+        Vector3 left = _known ? _points[1] : point;
+        if (!_waits) _points[2] = left;
+        (_points[0], _points[1]) = (left, point);
         ReadOnlySpan<BlastSample> samples = blasts.Sample(new BlastSampleRequest(blast, _points)).Span;
-        BlastSample there = samples[0];
+        (BlastSample there, BlastSample here) = (samples[0], samples[1]);
         bool forgotten = there.Round != _was.Round;
         (_heave, _drag) = !_known ? (Vector3.Zero, Vector3.Zero)
             : forgotten ? (there.Heave, there.Drag)
             : (there.Heave - _was.Heave, there.Drag - _was.Drag);
-        if (forgotten)
-        {
-            if (_waits) _passed.Enqueue(Told(_was.Front));
-            _waits = false;
-        }
+        if (_waits) Follow(samples[2]);
         long came = !_known ? 0 : forgotten ? there.Fronts : (long)there.Fronts - _was.Fronts;
-        if (came > 0)
-        {
-            // Another front ends the one that waits. Of more than two at once the first are as they were last seen.
-            if (_waits && came > 1) _passed.Enqueue(Told(_was.Front));
-            if (_waits || came > 1) _passed.Enqueue(Told(there.Before));
-            _waits = true;
-        }
-        _was = samples[1];
+        // Of more than two at once the first are lost.
+        if (came > 1) Meet(there.Before, there.Fronts - 1, there.Round, left);
+        if (came > 0) Meet(there.Front, there.Fronts, there.Round, left);
+        // One that runs the other way is already here, and not yet where it was.
+        if (_known && here.Fronts > 0 && here.Front.Since < Same) Meet(here.Front, here.Fronts, here.Round, point);
+        _was = here;
         _known = true;
+    }
+
+    /// <summary>Reads the front that waits again, where it was met.</summary>
+    private void Follow(BlastSample met)
+    {
+        if (met.Round != _round || met.Fronts > _fronts + 1) End();
+        else _front = met.Fronts == _fronts ? met.Front : met.Before;
+    }
+
+    /// <summary>Another front came, unless it is the one that waits, come to the next place.</summary>
+    private void Meet(BlastFront front, uint fronts, uint round, Vector3 point)
+    {
+        if (_waits && front.Charge == _front.Charge && MathF.Abs(front.Since - _front.Since) < Same) return;
+        if (_waits) End();
+        (_waits, _front, _fronts, _round, _points[2]) = (true, front, fronts, round, point);
+    }
+
+    private void End()
+    {
+        _passed.Enqueue(Told(_front));
+        _waits = false;
     }
 
     /// <summary>
@@ -198,8 +225,8 @@ public sealed class BlastExposure
     public bool TryTake(out BlastHit hit)
     {
         if (_passed.TryDequeue(out hit)) return true;
-        if (!_waits || _was.Front.Since < Settles) return false;
-        hit = Told(_was.Front);
+        if (!_waits || _front.Since < Settles) return false;
+        hit = Told(_front);
         _waits = false;
         return true;
     }

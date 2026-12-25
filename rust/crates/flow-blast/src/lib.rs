@@ -267,11 +267,12 @@ impl Felt {
         pressed: 0.0,
     };
 
-    /// Has it look out for charges that came to a cell beside it.
-    fn await_from(&mut self, charges: u64, gas: &Gas, now: f32) {
+    /// Has it look out for charges that came to a cell beside it. One that came
+    /// more than `follows` seconds ago and was too weak has no part in them.
+    fn await_from(&mut self, charges: u64, gas: &Gas, now: f32, follows: f32) {
         let new = charges & !(self.had | self.awaits);
         if new != 0 {
-            if self.awaits | self.owes == 0 {
+            if self.awaits == 0 && (self.owes == 0 || now - self.carried >= follows) {
                 (self.least, self.slack) = (gas.over(), gas.speed);
             }
             self.awaits |= new;
@@ -308,6 +309,9 @@ impl Felt {
                 }
                 if self.awaits != 0 && over > self.least + CARRIES {
                     (came, self.awaits) = (self.awaits, 0);
+                    if now - self.carried >= follows {
+                        self.owes = 0;
+                    }
                     self.owes |= came;
                     self.carried = now;
                 } else if self.had != 0 && now - self.since > follows {
@@ -644,9 +648,10 @@ impl Blast {
                 *known &= !which;
             }
         }
+        let follows = self.follows();
         for &slot in &slots {
             let slot = slot as usize;
-            self.net.felt[slot].await_from(which, &self.net.gas[slot], self.now as f32);
+            self.net.felt[slot].await_from(which, &self.net.gas[slot], self.now as f32, follows);
             self.net.gas[slot] = Gas::of(&self.net.airs[slot].amounts);
         }
         if self.awake.len() == slots.len() {
@@ -894,6 +899,7 @@ impl Blast {
                     came,
                     &self.net.gas[beside as usize],
                     self.now as f32,
+                    follows,
                 );
             }
         }
@@ -1049,12 +1055,18 @@ impl Blast {
             }
         }
         // Through what has opened come the charges of the other side.
+        let follows = self.follows();
         for slot in wakes.into_iter().chain(beside) {
             for beside in self.net.beside(slot) {
                 for (from, to) in [(slot, beside), (beside, slot)] {
                     let (from, to) = (from as usize, to as usize);
                     let latest = self.net.felt[from].latest();
-                    self.net.felt[to].await_from(latest, &self.net.gas[to], self.now as f32);
+                    self.net.felt[to].await_from(
+                        latest,
+                        &self.net.gas[to],
+                        self.now as f32,
+                        follows,
+                    );
                 }
             }
         }

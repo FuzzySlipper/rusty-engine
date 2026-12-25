@@ -43,7 +43,7 @@ fn ball(joules: f64, metres: &[f64], seconds: f64) -> Vec<Felt> {
     let mut charges = Blast::new(shut([8; 3]), 4, 0.125).charges;
     charges.known[0] = (1, joules);
     for felt in &mut felt {
-        felt.await_from(1, &gas[shells - 1], 0.0);
+        felt.await_from(1, &gas[shells - 1], 0.0, 0.0);
     }
     let mut now = 0.0;
     while now < seconds {
@@ -696,6 +696,57 @@ fn a_front_is_of_a_charge_that_reaches_there() {
     let came = fronts_at(&mut blast, ears, &charges, 1.0);
     let numbers: Vec<_> = came.iter().map(|front| front.charge).collect();
     assert_eq!(numbers, [2, 5], "{came:?}");
+}
+
+/// A charge that came too weakly to be told of has no part in the front of one
+/// that comes later, however strong it was where it went off. With one that comes
+/// as it does it has.
+#[test]
+fn a_weak_charge_has_no_part_in_a_later_front() {
+    const STEP: f32 = 0.001;
+    const FOLLOWS: f32 = 0.01;
+    let mut charges = Blast::new(shut([8; 3]), 4, 0.125).charges;
+    (charges.known[0], charges.known[1]) = ((1, 100.0 * TNT), (2, TNT));
+    // When the second is awaited, and the pressure after so many milliseconds.
+    let told = |second: usize, over: &dyn Fn(usize) -> f32| {
+        let mut felt = Felt::NOTHING;
+        let mut came = [None; 2];
+        for step in 0..200 {
+            let gas = Gas {
+                pressure: OUTSIDE.pressure + over(step),
+                ..OUTSIDE
+            };
+            let now = step as f32 * STEP;
+            for (charge, when) in [(1, 0), (2, second)] {
+                if step == when {
+                    felt.await_from(charge, &gas, now, FOLLOWS);
+                }
+            }
+            let new = felt.feel(&gas, now, STEP, FOLLOWS, &charges);
+            for (which, came) in came.iter_mut().enumerate() {
+                if new >> which & 1 != 0 {
+                    *came = Some(step);
+                }
+            }
+        }
+        (felt.fronts, felt.front.charge, came)
+    };
+    let weak = |step| if (2..12).contains(&step) { 200.0 } else { 0.0 };
+    let later = |step| if step >= 102 { 1_000.0 } else { weak(step) };
+    assert_eq!(told(100, &later), (1, 2, [Some(2), Some(102)]));
+    // In a room that keeps the pressure of the first, too.
+    let shut = |step| {
+        if step >= 102 {
+            1_000.0
+        } else if step >= 2 {
+            200.0
+        } else {
+            0.0
+        }
+    };
+    assert_eq!(told(100, &shut), (1, 2, [Some(2), Some(102)]));
+    let both = |step| if step >= 2 { 1_000.0 } else { 0.0 };
+    assert_eq!(told(0, &both), (1, 1, [Some(2), Some(2)]));
 }
 
 /// Through a wall that has gone comes the charge from behind it, for whoever
