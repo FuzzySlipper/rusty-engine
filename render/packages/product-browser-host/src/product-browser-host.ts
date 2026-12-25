@@ -46,6 +46,7 @@ export const PRODUCT_BROWSER_HOST_ARTIFACT = 'rusty.product.browser-host' as con
 export type ProductBrowserLifecycleOperation =
   | { readonly kind: 'start' }
   | { readonly kind: 'pause'; readonly runtime: RustyApplicationRuntimeIdentity }
+  | { readonly kind: 'pause-for-menu'; readonly runtime: RustyApplicationRuntimeIdentity }
   | { readonly kind: 'resume'; readonly runtime: RustyApplicationRuntimeIdentity }
   | { readonly kind: 'restart' }
   | { readonly kind: 'shutdown' }
@@ -867,7 +868,9 @@ export async function mountProductBrowserHostWithApplication(
 
   // Pause and resume name the binding this page holds, so a request made
   // against a runtime that was since restarted or replaced is rejected.
-  const requestLifecycle = (kind: 'pause' | 'resume'): Promise<RustyApplicationUiLifecycleResult> => {
+  const requestLifecycle = (
+    kind: 'pause' | 'pause-for-menu' | 'resume',
+  ): Promise<RustyApplicationUiLifecycleResult> => {
     try { requireReady(); } catch (cause) { return Promise.reject(cause); }
     return queue.enqueue(async () => {
       requireReady();
@@ -890,12 +893,14 @@ export async function mountProductBrowserHostWithApplication(
   };
   const lifecycle: RustyApplicationUiLifecyclePort = Object.freeze({
     state: () => runtimeReadout?.state ?? null,
+    pausedForMenu: () => runtimeReadout?.pausedForMenu ?? false,
     subscribe: (listener: (state: RustyApplicationRuntimeState | null) => void) => {
       if (state === 'disposed') return () => undefined;
       lifecycleListeners.add(listener);
       return () => { lifecycleListeners.delete(listener); };
     },
     pause: () => requestLifecycle('pause'),
+    pauseForMenu: () => requestLifecycle('pause-for-menu'),
     resume: () => requestLifecycle('resume'),
   });
 

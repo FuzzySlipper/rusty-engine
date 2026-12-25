@@ -21,8 +21,8 @@ export function mountProductUi(root, context) {
 
 The page's import map has the package; nothing is installed or copied. Escape
 and a controller's Menu button open and close it. The game stands while it is
-open (`pauses: false` leaves it running), and a page that is loaded again
-meanwhile has it open again. `menu.open('controls')` opens it at a tab, for a
+open (`pauses: false` leaves it running), and a page opened meanwhile, in
+whichever tab or browser, has it open too. `menu.open('controls')` opens it at a tab, for a
 title screen's button.
 
 A tab, a heading and an option are there when the game has them: no Controls

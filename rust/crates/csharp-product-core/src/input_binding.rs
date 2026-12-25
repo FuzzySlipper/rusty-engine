@@ -46,7 +46,9 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         // opens a menu at once, moved the control revision and not the game.
         if matches!(
             operation,
-            ProductHostLifecycleOperation::Pause | ProductHostLifecycleOperation::Resume
+            ProductHostLifecycleOperation::Pause
+                | ProductHostLifecycleOperation::PauseForMenu
+                | ProductHostLifecycleOperation::Resume
         ) && binding.is_some_and(|value| {
             let now = self.binding();
             value.instance_id == now.instance_id && value.generation == now.generation

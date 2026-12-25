@@ -1491,6 +1491,11 @@ fn dispatch_request<R: ProductHostRuntime>(
         "/__rusty/product/runtime/lifecycle/pause" => {
             invoke_lifecycle(state, &request.body, ProductHostLifecycleOperation::Pause)
         }
+        "/__rusty/product/runtime/lifecycle/pause-for-menu" => invoke_lifecycle(
+            state,
+            &request.body,
+            ProductHostLifecycleOperation::PauseForMenu,
+        ),
         "/__rusty/product/runtime/lifecycle/resume" => {
             invoke_lifecycle(state, &request.body, ProductHostLifecycleOperation::Resume)
         }
@@ -3292,6 +3297,7 @@ mod tests {
         "frames/capture",
         "input",
         "lifecycle/pause",
+        "lifecycle/pause-for-menu",
         "lifecycle/report-fault",
         "lifecycle/restart",
         "lifecycle/resume",

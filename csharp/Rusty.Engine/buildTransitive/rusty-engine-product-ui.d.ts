@@ -303,6 +303,11 @@ declare module "@rusty-engine/product-ui" {
     export interface RustyApplicationUiLifecyclePort {
         /** The last reported runtime state, or null before the first report. */
         readonly state: () => RustyApplicationRuntimeState | null;
+        /**
+         * The game is paused because its menu is open (`pauseForMenu`), in this
+         * page or in one that is gone. A page that finds the game so shows the menu.
+         */
+        readonly pausedForMenu: () => boolean;
         /** Subscribe to state changes; returns an unsubscribe function. */
         readonly subscribe: (listener: (state: RustyApplicationRuntimeState | null) => void) => () => void;
         /**
@@ -310,6 +315,8 @@ declare module "@rusty-engine/product-ui" {
          * or is disposed, or the request's outcome is unknown.
          */
         readonly pause: () => Promise<RustyApplicationUiLifecycleResult>;
+        /** As `pause`, for a menu that is open while the game is paused. */
+        readonly pauseForMenu: () => Promise<RustyApplicationUiLifecycleResult>;
         /** Request a resume of the current runtime; rejects as `pause` does. */
         readonly resume: () => Promise<RustyApplicationUiLifecycleResult>;
     }
@@ -2579,6 +2586,11 @@ declare module "@rusty-engine/screen-navigation/internal/application-host/src/pr
     export interface RustyApplicationUiLifecyclePort {
         /** The last reported runtime state, or null before the first report. */
         readonly state: () => RustyApplicationRuntimeState | null;
+        /**
+         * The game is paused because its menu is open (`pauseForMenu`), in this
+         * page or in one that is gone. A page that finds the game so shows the menu.
+         */
+        readonly pausedForMenu: () => boolean;
         /** Subscribe to state changes; returns an unsubscribe function. */
         readonly subscribe: (listener: (state: RustyApplicationRuntimeState | null) => void) => () => void;
         /**
@@ -2586,6 +2598,8 @@ declare module "@rusty-engine/screen-navigation/internal/application-host/src/pr
          * or is disposed, or the request's outcome is unknown.
          */
         readonly pause: () => Promise<RustyApplicationUiLifecycleResult>;
+        /** As `pause`, for a menu that is open while the game is paused. */
+        readonly pauseForMenu: () => Promise<RustyApplicationUiLifecycleResult>;
         /** Request a resume of the current runtime; rejects as `pause` does. */
         readonly resume: () => Promise<RustyApplicationUiLifecycleResult>;
     }
@@ -3040,6 +3054,11 @@ declare module "@rusty-engine/options-menu/internal/application-host/src/product
     export interface RustyApplicationUiLifecyclePort {
         /** The last reported runtime state, or null before the first report. */
         readonly state: () => RustyApplicationRuntimeState | null;
+        /**
+         * The game is paused because its menu is open (`pauseForMenu`), in this
+         * page or in one that is gone. A page that finds the game so shows the menu.
+         */
+        readonly pausedForMenu: () => boolean;
         /** Subscribe to state changes; returns an unsubscribe function. */
         readonly subscribe: (listener: (state: RustyApplicationRuntimeState | null) => void) => () => void;
         /**
@@ -3047,6 +3066,8 @@ declare module "@rusty-engine/options-menu/internal/application-host/src/product
          * or is disposed, or the request's outcome is unknown.
          */
         readonly pause: () => Promise<RustyApplicationUiLifecycleResult>;
+        /** As `pause`, for a menu that is open while the game is paused. */
+        readonly pauseForMenu: () => Promise<RustyApplicationUiLifecycleResult>;
         /** Request a resume of the current runtime; rejects as `pause` does. */
         readonly resume: () => Promise<RustyApplicationUiLifecycleResult>;
     }

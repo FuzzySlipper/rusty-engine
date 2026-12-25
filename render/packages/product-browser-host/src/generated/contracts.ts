@@ -269,7 +269,11 @@ windowInput?: boolean, } | { "kind": "ui-projection", envelope: RuntimeUiProject
 /**
  * Minimal local readout passed through from the generated runtime owner.
  */
-export type ProductHostRuntimeReadout = { runtime: ProductHostRuntimeBinding, state: ProductHostRuntimeState, admittedSimulationSteps: CanonicalU64, droppedRealtimeSteps: CanonicalU64, clockRegressions: CanonicalU64, scaledRemainder: number, lastObservedTimeNs: CanonicalU64 | null, fault: ProductHostRuntimeFault | null, };
+export type ProductHostRuntimeReadout = { runtime: ProductHostRuntimeBinding, state: ProductHostRuntimeState, 
+/**
+ * The game is paused because its menu is open, in whichever page.
+ */
+pausedForMenu: boolean, admittedSimulationSteps: CanonicalU64, droppedRealtimeSteps: CanonicalU64, clockRegressions: CanonicalU64, scaledRemainder: number, lastObservedTimeNs: CanonicalU64 | null, fault: ProductHostRuntimeFault | null, };
 
 export type ProductHostRuntimeState = "created" | "running" | "paused" | "faulted" | "shutdown";
 

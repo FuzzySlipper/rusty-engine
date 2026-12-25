@@ -41,6 +41,9 @@ impl From<RuntimeDiagnosticRuntimeBinding> for ProductHostRuntimeBinding {
 pub enum ProductHostLifecycleOperation {
     Start,
     Pause,
+    /// A pause while the game's menu is open. The readout says so, and a page
+    /// that finds the game so shows the menu.
+    PauseForMenu,
     Resume,
     Restart,
     Shutdown,
@@ -77,6 +80,7 @@ impl ProductHostLifecycleOperation {
         match self {
             Self::Start => "start",
             Self::Pause => "pause",
+            Self::PauseForMenu => "pause-for-menu",
             Self::Resume => "resume",
             Self::Restart => "restart",
             Self::Shutdown => "shutdown",
@@ -87,7 +91,7 @@ impl ProductHostLifecycleOperation {
     pub const fn operation_kind(self) -> ProductHostOperationKind {
         match self {
             Self::Start => ProductHostOperationKind::Start,
-            Self::Pause => ProductHostOperationKind::Pause,
+            Self::Pause | Self::PauseForMenu => ProductHostOperationKind::Pause,
             Self::Resume => ProductHostOperationKind::Resume,
             Self::Restart => ProductHostOperationKind::Restart,
             Self::Shutdown => ProductHostOperationKind::Shutdown,
@@ -363,6 +367,8 @@ pub struct ProductHostUpdateAttributionSnapshot {
 pub struct ProductHostRuntimeReadout {
     runtime: ProductHostRuntimeBinding,
     state: ProductHostRuntimeState,
+    /// The game is paused because its menu is open, in whichever page.
+    paused_for_menu: bool,
     admitted_simulation_steps: CanonicalU64,
     dropped_realtime_steps: CanonicalU64,
     clock_regressions: CanonicalU64,
@@ -376,6 +382,7 @@ impl ProductHostRuntimeReadout {
         Self {
             runtime,
             state,
+            paused_for_menu: false,
             admitted_simulation_steps: CanonicalU64::new(0),
             dropped_realtime_steps: CanonicalU64::new(0),
             clock_regressions: CanonicalU64::new(0),
@@ -400,6 +407,11 @@ impl ProductHostRuntimeReadout {
     pub fn with_clock(mut self, scaled_remainder: u32, last_observed_time_ns: Option<u64>) -> Self {
         self.scaled_remainder = scaled_remainder;
         self.last_observed_time_ns = last_observed_time_ns.map(CanonicalU64::new);
+        self
+    }
+
+    pub fn with_paused_for_menu(mut self, paused_for_menu: bool) -> Self {
+        self.paused_for_menu = paused_for_menu;
         self
     }
 

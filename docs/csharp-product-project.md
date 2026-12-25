@@ -1313,7 +1313,11 @@ gameplay input is cleared and is not replayed on resume, and paused time does
 not catch up. A `context.intents.claim` made while paused reaches the
 product's `HandlePausedIntents` once
 ([actions while paused](csharp-lifecycle.md#actions-while-paused)), so a pause
-or inventory menu can act and show the product's answer. To return to play after `resume()`, call
+or inventory menu can act and show the product's answer. A menu that has the
+game stand calls `pauseForMenu()`; `pausedForMenu()` is then true in every page
+until the game goes on, so a page that finds it true as it starts shows the
+menu, in whichever tab or browser that was open before. The Engine's options
+menu does both. To return to play after `resume()`, call
 `context.ui.setInteractionMode('gameplay')` and `context.ui.focusGameplay()`.
 `fixtures/csharp-controller-interaction` has a minimal Pause/Resume control.
 

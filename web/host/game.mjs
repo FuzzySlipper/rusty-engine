@@ -6,7 +6,7 @@ import { dotnet } from './_framework/dotnet.js';
 import { containerLocation, driver, install, link, linkSound, run } from './driver.mjs';
 import { mountSaves, openSaves } from './saves.mjs';
 
-const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2 };
+const LIFECYCLE = { pause: 0, resume: 1, shutdown: 2, 'pause-for-menu': 3 };
 // The desktop host's answer to input it queued for its loop
 // (`ProductHostInputResult::queued`): the update that takes it answers in
 // the page's outputs.

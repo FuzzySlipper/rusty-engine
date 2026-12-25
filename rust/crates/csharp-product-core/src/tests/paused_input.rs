@@ -238,3 +238,22 @@ fn paused_mapped_input_is_consumed_without_accumulating() {
     drop(runtime);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn the_readout_says_whether_a_pause_is_for_the_menu() {
+    let _guard = DROP_FIXTURE_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (mut runtime, root) = drop_fixture_runtime("paused-for-menu");
+    let mut after = |operation| {
+        runtime.lifecycle(operation).unwrap();
+        serde_json::to_value(runtime.readout()).unwrap()["pausedForMenu"] == true
+    };
+    assert!(!after(ProductHostLifecycleOperation::Start));
+    assert!(after(ProductHostLifecycleOperation::PauseForMenu));
+    assert!(!after(ProductHostLifecycleOperation::Resume));
+    // Somebody else's pause after the menu's.
+    assert!(!after(ProductHostLifecycleOperation::Pause));
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ProductHostRuntimeOutput, RuntimeInputWireEvent } from './generated/contracts.js';
+import type { ProductHostOperationKind, ProductHostRuntimeOutput, RuntimeInputWireEvent } from './generated/contracts.js';
 import {
   bufferProductBrowserPreMountOutput,
   mountProductBrowserHostWithApplication,
   syncProductBrowserHealthDatasets,
+  type ProductBrowserLifecycleOperation,
   type ProductBrowserRuntimeAdapter,
   type ProductBrowserRuntimeOutputBatchListener,
   type ProductBrowserRuntimeTerminalFailureListener,
@@ -15,11 +16,15 @@ import type { RustyApplicationUiLifecyclePort } from '@rusty-engine/application-
 const ACCEPTED_FAULT = { code: 'PRODUCT_HOST_ACCEPTED', disposition: 'accepted' } as const;
 const RUNNING = { instanceId: '7', generation: '1', controlRevision: '2' } as const;
 
+// The host answers a pause for the menu as a pause.
+const answered = (kind: ProductBrowserLifecycleOperation['kind']): ProductHostOperationKind =>
+  kind === 'pause-for-menu' ? 'pause' : kind;
+
 const adapter: ProductBrowserRuntimeAdapter = {
   lifecycle: async (operation) => ({
     accepted: true,
     ...ACCEPTED_FAULT,
-    operation: operation.kind,
+    operation: answered(operation.kind),
   }),
   input: async (batch: readonly RuntimeInputWireEvent[]) => ({
     accepted: true,
@@ -88,6 +93,7 @@ test('pre-mount buffering keeps the newest readout and the newest projection per
   const readout = {
     runtime: { instanceId: '1', generation: '1', controlRevision: '1' },
     state: 'running' as const,
+    pausedForMenu: false,
     admittedSimulationSteps: '1',
     droppedRealtimeSteps: '0',
     clockRegressions: '0',
@@ -173,7 +179,7 @@ test('mounted UI pauses and resumes the runtime it is bound to and follows its r
     const PAUSED = { ...RUNNING, controlRevision: '3' } as const;
     const readout = (runtime: typeof RUNNING | typeof PAUSED, state: 'running' | 'paused') => ({
       runtime, state,
-      admittedSimulationSteps: '1', droppedRealtimeSteps: '0',
+      pausedForMenu: false, admittedSimulationSteps: '1', droppedRealtimeSteps: '0',
       clockRegressions: '0', scaledRemainder: 0, lastObservedTimeNs: null, fault: null,
     });
     const requests: unknown[] = [];
@@ -194,7 +200,7 @@ test('mounted UI pauses and resumes the runtime it is bound to and follows its r
           // A resume naming a binding that no longer holds the runtime.
           return {
             accepted: false, code: 'CSHARP_CONTROL_BINDING', disposition: 'rejected-recoverable' as const,
-            operation: operation.kind, diagnostic: 'lifecycle control does not name the current runtime binding',
+            operation: answered(operation.kind), diagnostic: 'lifecycle control does not name the current runtime binding',
           };
         },
         subscribeOutputBatches: (listener) => {
@@ -233,6 +239,15 @@ test('mounted UI pauses and resumes the runtime it is bound to and follows its r
       epoch: 1, baseline: false, recovery: 'none',
     });
     assert.deepEqual(observed, ['running', 'paused', 'running']);
+
+    // A page finds the game paused for a menu that was open in another one.
+    assert.equal(lifecycle.pausedForMenu(), false);
+    publish([{ kind: 'runtime-readout', readout: { ...readout(PAUSED, 'paused'), pausedForMenu: true } }], {
+      epoch: 1, baseline: false, recovery: 'none',
+    });
+    assert.equal(lifecycle.pausedForMenu(), true);
+    await lifecycle.pauseForMenu();
+    assert.deepEqual(requests[2], { kind: 'pause-for-menu', runtime: PAUSED });
     assert.equal(host.readout().state, 'ready');
 
     await host.dispose();
@@ -246,7 +261,7 @@ test('a lifecycle response that settles after a newer published change does not 
     const RESUMED = { ...RUNNING, controlRevision: '4' } as const;
     const readout = (runtime: typeof RUNNING | typeof PAUSED | typeof RESUMED, state: 'running' | 'paused') => ({
       runtime, state,
-      admittedSimulationSteps: '1', droppedRealtimeSteps: '0',
+      pausedForMenu: false, admittedSimulationSteps: '1', droppedRealtimeSteps: '0',
       clockRegressions: '0', scaledRemainder: 0, lastObservedTimeNs: null, fault: null,
     });
     const requests: unknown[] = [];
@@ -280,7 +295,7 @@ test('a lifecycle response that settles after a newer published change does not 
             };
           }
           return {
-            accepted: true, ...ACCEPTED_FAULT, operation: operation.kind,
+            accepted: true, ...ACCEPTED_FAULT, operation: answered(operation.kind),
             binding: RESUMED, nextInputSequence: '6', readout: readout(RESUMED, 'running'),
           };
         },

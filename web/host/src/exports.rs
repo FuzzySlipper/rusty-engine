@@ -285,7 +285,8 @@ pub unsafe extern "C" fn rusty_web_debug(command: *const u8, command_len: usize)
     })
 }
 
-/// Pauses (0), resumes (1) or shuts down (2) the product.
+/// Pauses (0), resumes (1) or shuts down (2) the product, or pauses it for its
+/// menu (3).
 #[no_mangle]
 pub extern "C" fn rusty_web_lifecycle(operation: i32) -> i32 {
     with_host(|host| {
@@ -293,6 +294,7 @@ pub extern "C" fn rusty_web_lifecycle(operation: i32) -> i32 {
             0 => ProductHostLifecycleOperation::Pause,
             1 => ProductHostLifecycleOperation::Resume,
             2 => ProductHostLifecycleOperation::Shutdown,
+            3 => ProductHostLifecycleOperation::PauseForMenu,
             other => return Err(format!("no lifecycle operation {other}")),
         };
         host.lifecycle(operation)

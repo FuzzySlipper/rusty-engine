@@ -23,9 +23,6 @@ export interface PauseMenu {
   dispose(): void;
 }
 
-/** Kept for the tab while its menu has the game stand. */
-const STANDS = 'rusty-options-stands';
-
 /**
  * The options menu as a whole: over the game, opened and closed with Escape
  * or a controller's Menu button, with the game standing meanwhile. A game's
@@ -53,8 +50,9 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
   // A page that saw the game running knows that a later pause is somebody
   // else's. Before that nothing else may be left to let it go on.
   let sawRunning = false;
-  // The page was loaded again with the menu open.
-  let stoodBefore = sessionStorage.getItem(STANDS) !== null;
+  // The first answer says whether the game stands for a menu that was open in
+  // a page before this one.
+  let answered = false;
 
   const close = (): void => {
     if (menu === null) return;
@@ -63,7 +61,6 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
     overlay.hidden = true;
     if (paused) {
       paused = false;
-      sessionStorage.removeItem(STANDS);
       resuming = true;
       context.lifecycle?.resume().catch(() => undefined).finally(() => { resuming = false; });
     }
@@ -73,9 +70,9 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
     if (menu === null) {
       overlay.hidden = false;
       const state = pauses ? (resuming ? 'running' : context.lifecycle?.state()) : null;
-      if (state === 'running') context.lifecycle?.pause().catch(() => undefined);
-      paused = state === 'running' || (state === 'paused' && !sawRunning);
-      if (paused) sessionStorage.setItem(STANDS, '');
+      if (state === 'running') context.lifecycle?.pauseForMenu().catch(() => undefined);
+      paused = state === 'running'
+        || (state === 'paused' && (!sawRunning || context.lifecycle?.pausedForMenu() === true));
       menu = mountOptionsMenu(overlay, { ...options, navigation, options: page, onClose: close });
       options.onOpen?.();
     }
@@ -84,12 +81,12 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
 
   const onState = (state: ReturnType<NonNullable<typeof context.lifecycle>['state']>): void => {
     sawRunning ||= state === 'running';
-    if (state === null || !stoodBefore) return;
-    stoodBefore = false;
-    if (state === 'paused' && pauses) {
+    if (state === null || answered) return;
+    answered = true;
+    if (pauses && state === 'paused' && context.lifecycle?.pausedForMenu()) {
       open();
       paused = true;
-    } else if (!paused) sessionStorage.removeItem(STANDS);
+    }
   };
   const endState = context.lifecycle?.subscribe(onState);
   onState(context.lifecycle?.state() ?? null);

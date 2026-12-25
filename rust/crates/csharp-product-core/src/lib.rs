@@ -162,6 +162,8 @@ pub struct CsharpProductRuntime<O: RuntimeOutputs = ()> {
     /// A harness holding input (`control/claim`), until it releases or its
     /// lease passes without input.
     input_claim: Option<InputClaim>,
+    /// The last pause was for the game's menu.
+    paused_for_menu: bool,
     /// The desktop window delivers gameplay input instead of the page
     /// (`route_window_input`).
     window_input: bool,
@@ -405,6 +407,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             outputs,
             presentation,
             input_claim: None,
+            paused_for_menu: false,
             window_input: false,
             window_controller: false,
             carried_page_claims: None,
@@ -682,7 +685,9 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     }
 
     fn readout(&self) -> ProductHostRuntimeReadout {
-        dev_readout(self.lifecycle.readout())
+        dev_readout(self.lifecycle.readout()).with_paused_for_menu(
+            self.paused_for_menu && self.lifecycle.state() == RuntimeState::Paused,
+        )
     }
 
     fn runtime_error(&self, error: CsharpProductRuntimeError) -> ProductHostRuntimeError {
@@ -928,8 +933,9 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
                     self.tag_complete_baseline(outputs)?,
                 )
             }
-            ProductHostLifecycleOperation::Pause => {
+            ProductHostLifecycleOperation::Pause | ProductHostLifecycleOperation::PauseForMenu => {
                 self.require_state(ProductHostOperationKind::Pause, &[RuntimeState::Running])?;
+                self.paused_for_menu = operation == ProductHostLifecycleOperation::PauseForMenu;
                 let outputs = self
                     .action(
                         self.api.pause,

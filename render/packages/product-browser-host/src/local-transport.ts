@@ -35,6 +35,7 @@ const ROUTES = Object.freeze({
   lifecycle: Object.freeze({
     start: 'lifecycle/start',
     pause: 'lifecycle/pause',
+    'pause-for-menu': 'lifecycle/pause-for-menu',
     resume: 'lifecycle/resume',
     restart: 'lifecycle/restart',
     shutdown: 'lifecycle/shutdown',

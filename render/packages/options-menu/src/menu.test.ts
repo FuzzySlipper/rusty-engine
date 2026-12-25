@@ -78,13 +78,14 @@ const observers = new Set();
 const menuButton = new Set();
 let mode = 'gameplay', scale = 1;
 window.state = window.stands ? 'paused' : 'running';
+let forMenu = window.stands === 'menu';
 let attached = !window.stands;
 const states = new Set();
 window.attach = () => { attached = true; for (const listener of states) listener(state); };
 const context = {
   ui: { active: () => true, interactionMode: () => mode, setInteractionMode: (next) => { mode = next; }, focusGameplay() {}, cursorMode: () => 'pointer-lock',
     scale: () => scale, setScale: (next) => { scale = next; document.documentElement.style.fontSize = 16 * next + 'px'; } },
-  lifecycle: { state: () => attached ? state : null, subscribe: (listener) => { states.add(listener); return () => states.delete(listener); }, pause: async () => { await window.answered; state = 'paused'; return {}; }, resume: async () => { await window.answered; state = 'running'; return {}; } },
+  lifecycle: { state: () => attached ? state : null, subscribe: (listener) => { states.add(listener); return () => states.delete(listener); }, pausedForMenu: () => state === 'paused' && forMenu, pauseForMenu: async () => { await window.answered; state = 'paused'; forMenu = true; return {}; }, resume: async () => { await window.answered; state = 'running'; return {}; } },
   input: { subscribe: (observer) => { observers.add(observer); return () => observers.delete(observer); }, onMenuButton: (listener) => { menuButton.add(listener); return () => menuButton.delete(listener); } },
 };
 window.press = (button) => {
@@ -175,15 +176,14 @@ test('a page that starts anew over a standing game lets it go on when the menu c
   assert.equal(await page.evaluate('state'), 'running');
 }));
 
-test('a page loaded again with the menu open has it open again, and only then', () => onPage(async (page) => {
-  const again = async (): Promise<void> => {
+test('a page that finds the game paused for its menu opens the menu, and only then', () => onPage(async (page) => {
+  const again = async (stands: string): Promise<void> => {
+    await page.addInitScript(`window.stands = ${stands}`);
     await page.reload();
     await page.waitForFunction('window.ready');
   };
-  await page.evaluate('menu.open()');
-  await page.waitForFunction(`state === 'paused'`);
-  await page.addInitScript('window.stands = true');
-  await again();
+  // Nothing is left in this page of the one that had the menu open.
+  await again(`'menu'`);
   assert.equal(await page.evaluate('menu.isOpen()'), false, 'the page does not know yet whether the game stands');
   await page.evaluate('attach()');
   await page.waitForSelector('[role=tab]');
@@ -191,7 +191,7 @@ test('a page loaded again with the menu open has it open again, and only then', 
   await page.waitForFunction(`state === 'running'`);
   assert.equal(await page.evaluate('menu.isOpen()'), false);
   // A tool has the game stand.
-  await again();
+  await again('true');
   await page.evaluate('attach()');
   assert.equal(await page.evaluate('menu.isOpen()'), false);
 }));
