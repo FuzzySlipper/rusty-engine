@@ -282,3 +282,7 @@ measurements and campaign history do not stay in the repo: delete a page once
 it only records history, and move anything worth keeping to a Den document or
 board post. Pair migration notes go in the commit message
 ([how](docs/csharp-distribution.md)).
+
+Patch reads what the Engine can do in den-wiki, under `wiki/rusty-engine`. When
+a change a game's author would notice is on main, add its line to `changes.md`
+there and update its feature's page, as part of finishing the task.
