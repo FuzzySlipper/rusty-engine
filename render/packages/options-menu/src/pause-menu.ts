@@ -23,6 +23,9 @@ export interface PauseMenu {
   dispose(): void;
 }
 
+/** Kept for the tab while its menu has the game stand. */
+const STANDS = 'rusty-options-stands';
+
 /**
  * The options menu as a whole: over the game, opened and closed with Escape
  * or a controller's Menu button, with the game standing meanwhile. A game's
@@ -47,13 +50,11 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
   let paused = false;
   // The last answer still says that the game stands while it is let go on.
   let resuming = false;
-  // A page that was reloaded with the menu open finds the game standing, and
-  // nothing else is left to let it go on. One that saw it running knows that
-  // a later pause is somebody else's.
-  let sawRunning = context.lifecycle?.state() === 'running';
-  const endState = context.lifecycle?.subscribe((state) => {
-    sawRunning ||= state === 'running';
-  });
+  // A page that saw the game running knows that a later pause is somebody
+  // else's. Before that nothing else may be left to let it go on.
+  let sawRunning = false;
+  // The page was loaded again with the menu open.
+  let stoodBefore = sessionStorage.getItem(STANDS) !== null;
 
   const close = (): void => {
     if (menu === null) return;
@@ -62,6 +63,7 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
     overlay.hidden = true;
     if (paused) {
       paused = false;
+      sessionStorage.removeItem(STANDS);
       resuming = true;
       context.lifecycle?.resume().catch(() => undefined).finally(() => { resuming = false; });
     }
@@ -73,11 +75,24 @@ export function addOptionsMenu(root: HTMLElement, options: PauseMenuOptions): Pa
       const state = pauses ? (resuming ? 'running' : context.lifecycle?.state()) : null;
       if (state === 'running') context.lifecycle?.pause().catch(() => undefined);
       paused = state === 'running' || (state === 'paused' && !sawRunning);
+      if (paused) sessionStorage.setItem(STANDS, '');
       menu = mountOptionsMenu(overlay, { ...options, navigation, options: page, onClose: close });
       options.onOpen?.();
     }
     if (tab !== undefined) menu.show(tab);
   };
+
+  const onState = (state: ReturnType<NonNullable<typeof context.lifecycle>['state']>): void => {
+    sawRunning ||= state === 'running';
+    if (state === null || !stoodBefore) return;
+    stoodBefore = false;
+    if (state === 'paused' && pauses) {
+      open();
+      paused = true;
+    } else if (!paused) sessionStorage.removeItem(STANDS);
+  };
+  const endState = context.lifecycle?.subscribe(onState);
+  onState(context.lifecycle?.state() ?? null);
 
   const onEscape = (event: KeyboardEvent): void => {
     if (event.code !== 'Escape' || event.repeat || event.defaultPrevented || navigation.top() !== null) return;

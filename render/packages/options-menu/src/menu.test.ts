@@ -78,10 +78,13 @@ const observers = new Set();
 const menuButton = new Set();
 let mode = 'gameplay', scale = 1;
 window.state = window.stands ? 'paused' : 'running';
+let attached = !window.stands;
+const states = new Set();
+window.attach = () => { attached = true; for (const listener of states) listener(state); };
 const context = {
   ui: { active: () => true, interactionMode: () => mode, setInteractionMode: (next) => { mode = next; }, focusGameplay() {}, cursorMode: () => 'pointer-lock',
     scale: () => scale, setScale: (next) => { scale = next; document.documentElement.style.fontSize = 16 * next + 'px'; } },
-  lifecycle: { state: () => state, subscribe: () => () => {}, pause: async () => { await window.answered; state = 'paused'; return {}; }, resume: async () => { await window.answered; state = 'running'; return {}; } },
+  lifecycle: { state: () => attached ? state : null, subscribe: (listener) => { states.add(listener); return () => states.delete(listener); }, pause: async () => { await window.answered; state = 'paused'; return {}; }, resume: async () => { await window.answered; state = 'running'; return {}; } },
   input: { subscribe: (observer) => { observers.add(observer); return () => observers.delete(observer); }, onMenuButton: (listener) => { menuButton.add(listener); return () => menuButton.delete(listener); } },
 };
 window.press = (button) => {
@@ -164,11 +167,33 @@ test('a page that starts anew over a standing game lets it go on when the menu c
   await page.addInitScript('window.stands = true');
   await page.reload();
   await page.waitForFunction('window.ready');
+  await page.evaluate('attach()');
   await page.keyboard.press('Escape');
   await page.waitForSelector('[role=tab]');
   assert.equal(await page.evaluate('state'), 'paused');
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate('state'), 'running');
+}));
+
+test('a page loaded again with the menu open has it open again, and only then', () => onPage(async (page) => {
+  const again = async (): Promise<void> => {
+    await page.reload();
+    await page.waitForFunction('window.ready');
+  };
+  await page.evaluate('menu.open()');
+  await page.waitForFunction(`state === 'paused'`);
+  await page.addInitScript('window.stands = true');
+  await again();
+  assert.equal(await page.evaluate('menu.isOpen()'), false, 'the page does not know yet whether the game stands');
+  await page.evaluate('attach()');
+  await page.waitForSelector('[role=tab]');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(`state === 'running'`);
+  assert.equal(await page.evaluate('menu.isOpen()'), false);
+  // A tool has the game stand.
+  await again();
+  await page.evaluate('attach()');
+  assert.equal(await page.evaluate('menu.isOpen()'), false);
 }));
 
 test('a game played with keys alone has no column for a controller', () => onPage(async (page) => {
