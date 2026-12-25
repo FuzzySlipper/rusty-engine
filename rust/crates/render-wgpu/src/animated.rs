@@ -23,7 +23,7 @@
 //! their previous models (`motion.rs`) are the previous pose's; a ragdoll is
 //! a pose like any other.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use glam::{Mat4, Vec3};
 use render_model::{
@@ -461,7 +461,7 @@ impl Renderer {
     pub(crate) fn install_animated_mesh(
         &mut self,
         asset: &AnimatedMeshAsset,
-        model: GlbModel,
+        mut model: GlbModel,
     ) -> Result<(), String> {
         // Decoding is done and nothing below fails: retire the previous
         // definition now, before its asset-derived texture and material ids
@@ -474,7 +474,19 @@ impl Renderer {
         let textures: Vec<String> = (0..model.textures.len())
             .map(|index| format!("{label}#texture/{index}"))
             .collect();
+        // Only what a material draws as colour is uploaded as colour: normal
+        // and occlusion maps read linear copies, cards their own atlas.
+        let colour: HashSet<usize> = model
+            .materials
+            .iter()
+            .flat_map(|material| [material.base_color_texture, material.emissive_texture])
+            .flatten()
+            .map(|slot| slot.texture)
+            .collect();
         for (index, (id, texture)) in textures.iter().zip(&model.textures).enumerate() {
+            if !colour.contains(&index) {
+                continue;
+            }
             let white = || {
                 crate::apply::upload_rgba_texture(
                     &self.gpu, id, 1, 1, &[255; 4], true, true, false, false,
@@ -532,7 +544,7 @@ impl Renderer {
                     continue;
                 };
                 let id = format!("{label}#texture/{}#linear", slot.texture);
-                let Ok(uploaded) = crate::apply::upload_rgba_texture(
+                let uploaded = match crate::apply::upload_rgba_texture(
                     &self.gpu,
                     &id,
                     image.width,
@@ -542,12 +554,15 @@ impl Renderer {
                     texture.nearest,
                     texture.repeat,
                     texture.mipmaps,
-                ) else {
-                    repairs.push(format!(
-                        "{label}: texture {}'s linear copy could not be uploaded and is left out",
-                        slot.texture
-                    ));
-                    continue;
+                ) {
+                    Ok(uploaded) => uploaded,
+                    Err(error) => {
+                        repairs.push(format!(
+                            "{label}: texture {}'s linear copy is left out: {error}",
+                            slot.texture
+                        ));
+                        continue;
+                    }
                 };
                 self.tables.textures.insert(id.clone(), uploaded);
                 linear_textures.insert(slot.texture, id);
@@ -829,6 +844,8 @@ impl Renderer {
             node.mesh.is_some() && node.skin.is_some()
         };
         let skinned_nodes = model.order.iter().copied().filter(skinned).collect();
+        // Uploaded: the model is kept for its nodes, meshes and clips.
+        model.textures = Vec::new();
         let slot = self.tables.names.id(&asset.asset);
         self.tables.animated_assets.insert(
             slot,

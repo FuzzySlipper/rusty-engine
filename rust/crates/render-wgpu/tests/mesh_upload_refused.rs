@@ -194,7 +194,7 @@ fn animated(harness: &mut Harness, name: &str, body: Vec<u8>) -> RenderDiff {
 }
 
 /// #11549: a GLB whose node tree is cyclic, and one whose embedded image (a
-/// normal map) is wider than any device's textures, are defined (the cycle
+/// base colour and a normal map) is wider than any device's textures, are defined (the cycle
 /// cut, the image drawn white and its linear copy left out) and each repair
 /// is reported for its own asset, while a texture defined beside them is
 /// not.
@@ -208,7 +208,7 @@ fn a_repaired_animated_mesh_is_reported_for_its_asset() {
     let png = render_wgpu::encode_png(65_536, 1, &vec![255; 65_536 * 4]).expect("a wide PNG");
     let wide = glb(
         &format!(
-            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[]}}],"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteLength":{}}}],"images":[{{"bufferView":0,"mimeType":"image/png"}}],"textures":[{{"source":0}}],"materials":[{{"normalTexture":{{"index":0}}}}]}}"#,
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[]}}],"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteLength":{}}}],"images":[{{"bufferView":0,"mimeType":"image/png"}}],"textures":[{{"source":0}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}},"normalTexture":{{"index":0}}}}]}}"#,
             png.len().next_multiple_of(4),
             png.len()
         ),
@@ -243,8 +243,8 @@ fn a_repaired_animated_mesh_is_reported_for_its_asset() {
     );
     // Its linear copy, for the normal map, is left out.
     assert!(
-        details[1].1.ends_with(
-            "animated/wide: texture 0's linear copy could not be uploaded and is left out"
+        details[1].1.contains(
+            "animated/wide: texture 0's linear copy is left out: animated/wide#texture/0#linear (65536x1)"
         ),
         "{details:?}"
     );

@@ -391,6 +391,41 @@ fn the_normal_map_turns_each_half_toward_its_normal_as_the_light_moves() {
 }
 
 #[test]
+fn a_map_takes_memory_once_as_what_reads_it() {
+    let glb = plane_glb(
+        json!({
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+            "normalTexture": {"index": 1},
+            "occlusionTexture": {"index": 2},
+        }),
+        // The last picture is no material's.
+        &[[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]
+            .map(|[r, g, b]| pair([r, g, b, 255], [b, g, r, 255])),
+    );
+    let mut harness = Harness::new(RendererOptions::default());
+    let ops = admitted(&mut harness, glb, Transform::IDENTITY);
+    let RenderDiff::DefineAnimatedMesh { asset } = &ops[0] else {
+        panic!("the plane is defined first");
+    };
+    let asset = asset.asset.clone();
+    harness.apply(ops);
+    let memory = harness.gpu.memory().expect("the backend keeps count");
+    let mut held: Vec<_> = (memory.labels.iter())
+        .filter_map(|label| Some((label.label.strip_prefix(&asset)?, label.count)))
+        .filter(|(label, _)| label.starts_with("#texture/"))
+        .collect();
+    held.sort_unstable();
+    assert_eq!(
+        held,
+        [
+            ("#texture/0", 1),
+            ("#texture/1#linear", 1),
+            ("#texture/2#linear", 1)
+        ]
+    );
+}
+
+#[test]
 fn the_occlusion_map_darkens_ambient_light_by_its_strength() {
     let occluded = |strength: f32| {
         plane_glb(
