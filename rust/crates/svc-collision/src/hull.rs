@@ -140,8 +140,10 @@ impl WaterLoad {
         // As wide as the water that weighs what it does.
         let width = (mass / WATER_DENSITY).cbrt();
         let pressed = (mass * gravity + other.buoyancy).length();
-        let held = pressed * WAKES_AT_PRESS;
-        let least = (weight * (WAKES_AT_RISE / width).min(WAKES_AT_LIFT)).max(held);
+        let least =
+            (weight * (WAKES_AT_RISE / width).min(WAKES_AT_LIFT)).max(pressed * WAKES_AT_PRESS);
+        // A current presses it too, on what is in its way.
+        let jammed = (mass * gravity + self.buoyancy + self.drag).length();
         // About as far from its centre as its matter is.
         let arm = (inertia.max_element() / mass).sqrt();
         // One that is almost under, or stands out of the water with a thin end
@@ -153,7 +155,8 @@ impl WaterLoad {
         risen
             || (self.buoyancy - other.buoyancy).length() > least
             || (self.torque - other.torque).length() > least * arm
-            || (self.drag - other.drag).length() > (weight * WAKES_AT_DRAG).max(held)
+            || (self.drag - other.drag).length()
+                > (weight * WAKES_AT_DRAG).max(jammed * WAKES_AT_PRESS)
     }
 }
 

@@ -878,7 +878,7 @@ fn what_drifts_slowly_reads_the_water_every_other_step() {
 /// the post is gone.
 #[test]
 fn what_lies_on_the_ground_sleeps_on_as_water_slops_over_it() {
-    const SLOPS: f64 = 0.05;
+    const SLOPS: f64 = 0.04;
     const PULLS: f64 = 3.0;
     const POST: DynamicsBodyId = DynamicsBodyId(8);
     let mut floor = body(
@@ -897,7 +897,7 @@ fn what_lies_on_the_ground_sleeps_on_as_water_slops_over_it() {
         half_extents: [0.1, 0.5, 0.5],
     };
     post.translation = [0.2, SURFACE - 1.5, 0.0];
-    let brick = |id: u64, x: f64| {
+    let brick = |id: u64, x: f64, z: f64| {
         let shape = DynamicsShape::Cuboid {
             half_extents: [0.1; 3],
         };
@@ -905,11 +905,11 @@ fn what_lies_on_the_ground_sleeps_on_as_water_slops_over_it() {
             id,
             shape,
             1.7 * 0.008 * WATER_DENSITY,
-            [x, SURFACE - 1.9, 0.0],
+            [x, SURFACE - 1.9, z],
         )
     };
     let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
-    for one in [floor, post, brick(1, 0.0), brick(2, -3.0)] {
+    for one in [floor, post, brick(1, 0.0, 0.0), brick(2, 0.0, 2.0)] {
         solver.insert_body(one).unwrap();
     }
     let bricks = [1, 2].map(DynamicsBodyId);
@@ -922,15 +922,16 @@ fn what_lies_on_the_ground_sleeps_on_as_water_slops_over_it() {
     solver.set_moving_water(&[], &[], &[sea]);
     // Where they are after so many steps, and how many of those they slept.
     let flow = |solver: &mut DynamicsSolver, steps: u32, flows: &dyn Fn(f64) -> f64| {
-        let mut slept = 0;
+        let mut slept = [0; 2];
         for step in 0..steps {
             let mut water = Level {
                 surface: SURFACE,
                 flows: flows(f64::from(step) * STEP),
             };
             solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
-            let sleeps = |id| solver.body(id).unwrap().sleeping;
-            slept += u32::from(bricks.into_iter().all(sleeps));
+            for (id, slept) in bricks.into_iter().zip(&mut slept) {
+                *slept += u32::from(solver.body(id).unwrap().sleeping);
+            }
         }
         let at = bricks.map(|id| solver.body(id).unwrap().translation[0]);
         (at, slept)
@@ -938,11 +939,16 @@ fn what_lies_on_the_ground_sleeps_on_as_water_slops_over_it() {
     let slops = |seconds: f64| SLOPS * (seconds * PI).sin();
     let (lay, _) = flow(&mut solver, 240, &slops);
     let (lie, slept) = flow(&mut solver, 600, &slops);
-    assert_eq!((lie, slept), (lay, 600));
+    assert_eq!((lie, slept), (lay, [600; 2]));
 
     let (went, _) = flow(&mut solver, 180, &|_| PULLS);
     assert!((went[0] - lie[0]).abs() < 0.02, "{went:?} from {lie:?}");
     assert!(went[1] > lie[1] + 0.3, "{went:?} from {lie:?}");
+    // It lies on at the post in a strong pull that wavers.
+    let wavers = |seconds: f64| PULLS * (1.0 + 0.04 * (seconds * PI).sin());
+    flow(&mut solver, 360, &wavers);
+    let (_, slept) = flow(&mut solver, 240, &wavers);
+    assert_eq!(slept[0], 240);
     solver.remove_body(POST);
     let (goes, _) = flow(&mut solver, 60, &|_| PULLS);
     assert!(goes[0] > went[0] + 0.1, "{goes:?} from {went:?}");

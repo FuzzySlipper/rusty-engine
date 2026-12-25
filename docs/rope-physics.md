@@ -230,7 +230,8 @@ density give, whatever the drag, and with no drag it bobs on as it began.
 - A floating body that keeps to its place, within 2 mm and a quarter of a degree,
   falls asleep there, and wakes when the water about it rises or falls by about
   2 cm, flows otherwise, or goes. What lies on the ground under water sleeps on
-  until the water's load on it changes by a fifth of what presses it down. What
+  until the water's load on it changes by a fifth of what presses it down, and
+  what a current jams against something counts that pull as well. What
   sleeps in or over water is looked at in every eighth call of the step, so it may
   answer that much later. What floats by a [hull](#hulls) of its own never sleeps.
 
