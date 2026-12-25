@@ -89,6 +89,9 @@ fn voxel_room() -> VoxelCollisionScene {
     .expect("voxel room")
 }
 
+/// A page of the shadow atlas, 2048 texels square at four bytes.
+const PAGE_BYTES: u64 = 2048 * 2048 * 4;
+
 #[test]
 fn voxel_scene_chunks_sample_repeat_and_atlas_surfaces_and_replace_only_changed_chunks() {
     let mut harness = Harness::new(RendererOptions::default());
@@ -3723,7 +3726,6 @@ fn a_moving_caster_redraws_only_itself_over_its_layers_cached_static_casters() {
 /// would without one.
 #[test]
 fn the_static_cache_comes_a_page_a_frame_where_casters_move() {
-    const PAGE_BYTES: u64 = 2048 * 2048 * 4;
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
         settings: RendererSettingsDescriptor {
@@ -3815,6 +3817,16 @@ fn many_shadowed_lamps_share_atlas_pages_by_resolution() {
         })
         .count();
     assert!(darker > 200, "{darker} shadowed pixels");
+    // Their pages go with them: the next place holds what its own lamp needs.
+    assert_eq!(report.atlas_bytes, 32 * PAGE_BYTES);
+    harness.clear();
+    let eye = camera([3.0, 3.0, 6.0], 0.0, -25.0);
+    harness.render(&eye);
+    assert!(harness.renderer.shadow_report().atlas_bytes <= PAGE_BYTES);
+    lamp_row(&mut harness, 1, 0);
+    let picture = harness.render(&eye).1;
+    assert_eq!(harness.renderer.shadow_report().atlas_bytes, PAGE_BYTES);
+    assert_eq!(picture, harness.render_fresh(&eye).1);
     // A 2048 lamp takes a page of its own; a 256 one a sixty-fourth.
     let mut sized = Harness::new(RendererOptions {
         default_world_lights: false,

@@ -1261,7 +1261,17 @@ impl ShadowMaps {
         let placed = place_within(&mut layers, &mut page_sizes, most);
         self.page_sizes = page_sizes;
         self.layers = layers;
-        let replaced = self.hold(device, layer_layout, 0);
+        // Lights of another place, and fewer: no layer has a map to lose, so
+        // the pages of the last place go.
+        let used = self.page_sizes.iter().rposition(|&size| size > 0);
+        let used = used.map_or(0, |last| last + 1);
+        let undrawn = |layer: &ShadowLayer| layer.stale == Stale::Whole && layer.cached.is_none();
+        let spare =
+            self.page_views.len() > used.next_power_of_two() && self.layers.iter().all(undrawn);
+        if spare {
+            self.make_atlas(device, 0);
+        }
+        let replaced = self.hold(device, layer_layout, 0) || spare;
         if changed || placed || replaced {
             self.write_views(queue);
         }
@@ -1317,9 +1327,7 @@ impl ShadowMaps {
             // Rounded up within the device's array layers.
             let most = device.limits().max_texture_array_layers;
             let pages = pages.next_power_of_two().min(most.max(pages));
-            (self.array_view, self.page_views, self.side) = Self::atlas(device, pages);
-            self.cache = (0..pages).map(|_| None).collect();
-            (self.timed, self.time) = ([false; 2], [0.0; 2]);
+            self.make_atlas(device, pages);
             // A new texture holds nothing.
             for layer in &mut self.layers {
                 layer.stale = Stale::Whole;
@@ -1327,6 +1335,13 @@ impl ShadowMaps {
             }
         }
         more_pages || more_layers
+    }
+
+    /// An atlas of `pages` in place of the one there is, with nothing drawn.
+    fn make_atlas(&mut self, device: &wgpu::Device, pages: u32) {
+        (self.array_view, self.page_views, self.side) = Self::atlas(device, pages);
+        self.cache = (0..pages).map(|_| None).collect();
+        (self.timed, self.time) = ([false; 2], [0.0; 2]);
     }
 
     /// Write every layer's view.
