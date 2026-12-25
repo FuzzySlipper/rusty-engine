@@ -1441,6 +1441,12 @@ impl Renderer {
             };
             added |= layers & !self.pipelines[index].layers;
             self.pipelines[index].layers |= layers;
+            // Its occluders draw at its samples: what may occlude has their
+            // pipeline made with its others, not in the frame it first draws
+            // in, which may be long after the first.
+            if layers & frame::ViewLayer::World.bit() != 0 && self.draws_occluders() {
+                self.layouts.variants.occluder_samples.insert(key.samples);
+            }
         }
         self.layouts
             .variants

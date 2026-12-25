@@ -144,7 +144,6 @@ impl Layouts {
             needs.push(Need::Module(features));
         }
         let casters = casts && (shadows || self.variants.casters);
-        let prepass = !self.variants.prepass_samples.is_empty() && wanted.in_world();
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
                 if wanted.on(pipelines.layers)
@@ -182,17 +181,9 @@ impl Layouts {
                     });
                 }
             }
-            if prepass && pass < Pass::Lines && !features.is_material_cells() {
+            if wanted.in_world() && pass < Pass::Lines && !features.is_material_cells() {
                 let caster = features.caster();
-                // A pre-pass draws every opaque part but a volume's draws of
-                // its product shaders' cells, whose depth its own part has;
-                // the occluder depth only what occludes. Each at the sample counts views have drawn
-                // it with.
-                let mut counts = self.variants.prepass_samples.clone();
-                if crate::frame::occludes(features) {
-                    counts.extend(&self.variants.occluder_samples);
-                }
-                for samples in counts {
+                for samples in self.variants.depth_samples(features) {
                     if !self
                         .prepass
                         .pipelines
@@ -1555,6 +1546,85 @@ mod tests {
         }
     }
 
+    /// With occlusion culling on, a level's occluder pipelines are made with
+    /// its others, before anything has drawn: its first frame makes none, and
+    /// what is known and first draws later has its own by then: a creature that
+    /// waits out of the picture, the pieces that may break off a voxel volume.
+    #[test]
+    fn what_may_occlude_has_its_occluder_pipeline_before_it_draws() {
+        use crate::batch::Pass;
+        use crate::shaders::Features;
+        use core_space::ChunkDims;
+        use core_voxel::VoxelValue;
+        use engine_spatial::{SurfaceMeshOptions, VoxelBodies, VoxelBody};
+        use render_projection::{VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook};
+
+        const SIDE: u32 = 12;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut settings = RendererSettingsDescriptor::DEFAULT;
+        settings.occlusion_culling = true;
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings,
+                ..RendererOptions::default()
+            },
+        );
+        if !renderer.draws_occluders() {
+            return;
+        }
+        renderer.name_world_targets();
+
+        let mut bodies = VoxelBodies::default();
+        let values: Vec<_> = (0..SIDE * SIDE * SIDE)
+            .map(|at| VoxelValue::solid_raw(1 + (at % 2) as u16))
+            .collect();
+        let body = VoxelBody::new(ChunkDims::cubic(SIDE).unwrap(), 0.1, &values);
+        let id = bodies.insert(body.unwrap());
+        let look = VoxelBodyLook {
+            materials: [(1, "material".to_owned()), (2, "glass".to_owned())].into(),
+            ..VoxelBodyLook::default()
+        };
+        let mut drawings = VoxelBodyDrawings::new("test", 4, SurfaceMeshOptions::default());
+        let mut ops = level().ops;
+        ops.push(RenderDiff::DefineMaterial {
+            material: material(render_model::MaterialAlphaModeDescriptor::Opaque),
+        });
+        ops.push(RenderDiff::DefineMaterial {
+            material: render_model::RenderMaterialDescriptor {
+                id: "glass".to_owned(),
+                ..material(render_model::MaterialAlphaModeDescriptor::Blend)
+            },
+        });
+        let (body, way) = (bodies.get(id).unwrap(), VoxelBodyDrawing::Volume);
+        ops.extend(drawings.show(id, body, look, way, None, |_| true));
+        assert!(renderer
+            .apply(&RenderFrameDiff { ops }, &NoResources)
+            .is_empty());
+        assert!(renderer.settle_prepared().is_empty());
+
+        let samples = renderer.samples();
+        let occluding: Vec<_> = (renderer.layouts.variants.known.iter())
+            .filter(|((features, pass), noted)| {
+                *pass < Pass::Lines
+                    && **noted & ViewLayer::World.bit() != 0
+                    && crate::frame::occludes(*features)
+            })
+            .map(|((features, pass), _)| (features.caster(), *pass, samples))
+            .collect();
+        let volumes = |(features, ..): &&(Features, Pass, u32)| features.contains(Features::VOLUME);
+        let known = occluding.iter().filter(volumes).count();
+        assert!(known > 1, "the volume's, and of its pieces with no glass");
+        for pipeline in &occluding {
+            let made = &renderer.layouts.prepass.pipelines;
+            assert!(made.contains_key(pipeline), "{pipeline:?}");
+        }
+        let target = OffscreenTarget::new(&gpu, 128, 72, samples);
+        let first = renderer.render_offscreen(&camera(), &target);
+        assert!(first.instances > 0);
+        assert_eq!(first.pipelines_created, 0);
+    }
+
     /// The meshes made for a volume at rest come a block a frame, out of sight:
     /// the volume draws until the last, and then they do, with no frame of
     /// neither though no variant of theirs was made before.
@@ -2054,8 +2124,8 @@ fn shade(surface: Surface) -> vec4<f32> {
     fn a_part_that_cannot_occlude_has_no_occluder_pipeline_made() {
         use crate::shaders::Features;
         use render_model::{
-            MaterialAlphaModeDescriptor, MeshCollisionPolicy, MeshMaterialSlot, StaticMeshAsset,
-            StaticMeshInstanceDescriptor, Transform,
+            MaterialAlphaModeDescriptor, MeshCollisionPolicy, MeshMaterialSlot,
+            RenderMaterialDescriptor, StaticMeshAsset, StaticMeshInstanceDescriptor, Transform,
         };
         const SAMPLES: u32 = 4;
         const MIRRORED: crate::batch::Pass = crate::batch::Pass::OpaqueMirrored;
@@ -2117,11 +2187,14 @@ fn shade(surface: Surface) -> vec4<f32> {
                 SAMPLES,
             ))
         };
-        // A card with the material, in the world.
+        // A card with a material of its own, in the world.
         let carded = |handle, asset: &str, alpha_mode| {
             vec![
                 RenderDiff::DefineMaterial {
-                    material: material(alpha_mode),
+                    material: RenderMaterialDescriptor {
+                        id: asset.to_owned(),
+                        ..material(alpha_mode)
+                    },
                 },
                 RenderDiff::DefineStaticMesh {
                     asset: StaticMeshAsset {
@@ -2129,7 +2202,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                         payload: card(false),
                         material_slots: vec![MeshMaterialSlot {
                             slot: 0,
-                            material: "material".to_owned(),
+                            material: asset.to_owned(),
                         }],
                         collision: MeshCollisionPolicy::VisualOnly,
                         deferred: false,

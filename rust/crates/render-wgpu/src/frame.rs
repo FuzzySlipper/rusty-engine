@@ -2055,9 +2055,13 @@ impl Renderer {
     /// The world layer's opaque parts are GPU-cull candidates tested against
     /// the occlusion pyramid (`occlusion.rs`).
     pub(crate) fn occludes_parts(&self) -> bool {
-        self.options.settings.occlusion_culling
-            && self.occlusion.available()
-            && self.culling.available()
+        self.draws_occluders() && self.culling.available()
+    }
+
+    /// World views draw an occluder depth, for the opaque parts it hides or
+    /// for scatter copies alone (`plan_occluders`).
+    pub(crate) fn draws_occluders(&self) -> bool {
+        self.options.settings.occlusion_culling && self.occlusion.available()
     }
 
     /// The layer's draw list for this camera, rebuilt when the camera or any

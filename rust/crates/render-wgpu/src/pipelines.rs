@@ -256,7 +256,8 @@ pub(crate) struct Variants {
     /// (`Layouts::start_prepass`): the ambient occlusion's and the traced sun
     /// shadows' at one, the traced direct light's as its view does.
     pub prepass_samples: BTreeSet<u32>,
-    /// Samples per pixel the views' occluder depth has drawn at
+    /// Samples per pixel the views' occluder depth draws at: the named
+    /// targets' (`Renderer::name_targets`), and what a reading's has drawn at
     /// (`Layouts::prepare_occluder`).
     pub occluder_samples: BTreeSet<u32>,
 }
@@ -266,6 +267,18 @@ impl Variants {
     /// (its node casts, its material does, and its layer has a shadow
     /// pass), so the pair has a caster pipeline once casters draw.
     pub(crate) const CASTS: u8 = 1 << 7;
+
+    /// Samples per pixel the depth of an opaque world part of `features` is
+    /// drawn at: every such part's in the pre-passes, but for a volume's
+    /// draws of its product shaders' cells, whose depth its own part has;
+    /// what occludes in the occluder depth too.
+    pub(crate) fn depth_samples(&self, features: Features) -> BTreeSet<u32> {
+        let mut samples = self.prepass_samples.clone();
+        if crate::frame::occludes(features) {
+            samples.extend(&self.occluder_samples);
+        }
+        samples
+    }
 }
 
 /// One target format's pipelines: the sky, the sun and moon added over the
@@ -1452,7 +1465,7 @@ impl Layouts {
         }
         let world = ViewLayer::World.bit();
         if noting & !before & world != 0 && pass < Pass::Lines {
-            for samples in self.variants.prepass_samples.clone() {
+            for samples in self.variants.depth_samples(features) {
                 made += u32::from(self.prepare_depth_only(device, features, pass, samples));
             }
         }

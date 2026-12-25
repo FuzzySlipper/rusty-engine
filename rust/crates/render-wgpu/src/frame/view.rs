@@ -1212,8 +1212,7 @@ impl Renderer {
                 .map(|run| candidates.list.batches[run.start])
                 .collect();
             Occluding::Parts
-        } else if selected && self.options.settings.occlusion_culling && self.occlusion.available()
-        {
+        } else if selected && self.draws_occluders() {
             occluders = self.opaque_batches(view.layer);
             occluders.retain(|draw| occludes(features(self, draw.part)));
             Occluding::Copies(occluders.clone())
