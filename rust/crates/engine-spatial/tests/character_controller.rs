@@ -2267,3 +2267,99 @@ fn a_thin_strip_at_riser_height_is_a_rim_not_a_tread() {
         );
     }
 }
+
+/// A level floor with its top at 0, and across it from `x` on a wall `deep`
+/// thick, or a sheet, that is open from `sill` up to `lintel`.
+fn sill_scene(x: f64, deep: f64, sill: f64, lintel: f64) -> VoxelCollisionScene {
+    let floor = (-4..5).flat_map(|x| (-2..2).map(move |z| [x, -1, z]));
+    let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, floor).unwrap();
+    let mut positions: Vec<[f64; 3]> = Vec::new();
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut quad = |corners: [[f64; 3]; 4]| {
+        let first = positions.len() as u32;
+        positions.extend(corners);
+        for [a, b, c] in [[0, 1, 2], [0, 2, 3], [2, 1, 0], [3, 2, 0]] {
+            triangles.push([first + a, first + b, first + c]);
+        }
+    };
+    for (low, high) in [(0.0, sill), (lintel, 3.0)] {
+        if high <= low {
+            continue;
+        }
+        for face in [x, x + deep] {
+            quad([
+                [face, low, -2.0],
+                [face, high, -2.0],
+                [face, high, 2.0],
+                [face, low, 2.0],
+            ]);
+        }
+        if deep > 0.0 {
+            for y in [low, high] {
+                quad([
+                    [x, y, -2.0],
+                    [x, y, 2.0],
+                    [x + deep, y, 2.0],
+                    [x + deep, y, -2.0],
+                ]);
+            }
+        }
+    }
+    scene
+        .replace_static_mesh_colliders(
+            [StaticMeshColliderAsset::new(StaticMeshAssetId(1), positions, triangles).unwrap()],
+            [StaticMeshColliderInstance {
+                id: StaticMeshInstanceId(1),
+                asset: StaticMeshAssetId(1),
+                transform: StaticMeshTransform::IDENTITY,
+            }],
+        )
+        .unwrap();
+    scene
+}
+
+/// Two places on a level floor with a sill and a lintel between them are an
+/// edge where the controller walks a body from one to the other, and only
+/// there: not into a lintel with no room under it, nor over a thin sill too
+/// high for its rounded foot.
+#[test]
+fn a_sill_under_a_lintel_is_an_edge_where_the_controller_walks_over_it() {
+    const BODY: (f32, f32) = (0.25, 1.8);
+    let mut config = CharacterControllerConfig::default();
+    (config.shape.radius, config.shape.standing_height) = BODY;
+    let at = |x: f64| WorldPos::new(x, 0.0, 0.0);
+    let (mut open, mut shut) = (0, 0);
+    for step in [0.3, 0.75] {
+        config.surface.maximum_step_height = step;
+        for (deep, sill) in [0.0, 0.1, 0.3]
+            .into_iter()
+            .flat_map(|deep| [0.05, 0.1, 0.2, 0.28].map(|sill| (deep, sill)))
+        {
+            for room in [0.0, 0.1, 0.2, 0.4, 0.8] {
+                for place in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let lintel = f64::from(BODY.1) + sill + room;
+                    // Clear of the body at either end.
+                    let x = 0.26 + place * (0.48 - deep);
+                    let scene = sill_scene(x, deep, sill, lintel);
+                    let mut service = CharacterControllerService::default();
+                    let mut walker = Walker::at(Vec3::new(0.0, BODY.1 * 0.5 + 0.02, 0.0));
+                    for sequence in 1..=60 {
+                        let ahead = command(sequence, Vec2::new(1.0, 0.0));
+                        walker.step(&mut service, &scene, &config, ahead).unwrap();
+                    }
+                    let walks = walker.position.x > 1.0;
+                    for (from, to) in [(at(0.0), at(1.0)), (at(1.0), at(0.0))] {
+                        assert_eq!(
+                            character_edge_is_traversable(&scene, &config, from, to).unwrap(),
+                            walks,
+                            "a sill of {sill} by {deep} at {x}, a lintel at {lintel}, a step of \
+                             {step}, from {from:?}"
+                        );
+                    }
+                    *(if walks { &mut open } else { &mut shut }) += 1;
+                }
+            }
+        }
+    }
+    assert!(open > 200 && shut > 200, "{open} open, {shut} shut");
+}

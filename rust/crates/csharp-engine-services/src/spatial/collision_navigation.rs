@@ -4221,6 +4221,32 @@ mod tests {
         }
     }
 
+    /// A wall with a doorway over a sill a voxel high: the floor is level on
+    /// both sides, and the route goes over the sill under any lintel that the
+    /// controller gets under.
+    #[test]
+    fn a_low_sill_is_crossed_under_an_ordinary_lintel() {
+        for cell_voxels in [4, 5, 6] {
+            for (thick, lintel) in [2, 5]
+                .into_iter()
+                .flat_map(|thick| [26, 29, 31, 34, 40].map(|lintel| (thick, lintel)))
+            {
+                let scene = || {
+                    small_room(48, |x, y, _| {
+                        (30..30 + thick).contains(&x) && (y < 1 || y >= lintel)
+                    })
+                };
+                let walks = walks_small_room(&scene());
+                assert_eq!(walks, lintel > 26, "{lintel}");
+                assert_eq!(
+                    crosses_small_room(scene(), cell_voxels, 0.125),
+                    walks,
+                    "a wall {thick} thick, a lintel at {lintel}, cells of {cell_voxels}"
+                );
+            }
+        }
+    }
+
     /// A wall with a hole through it. Where a cell's middle lies in the
     /// plane of the wall's side, the probe finds the floor in the hole and
     /// not the side over it.

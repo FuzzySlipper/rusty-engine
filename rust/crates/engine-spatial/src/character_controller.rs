@@ -1151,7 +1151,15 @@ fn edge_outcome(
     // Farther down than a drop, only a walkable slope gets there.
     if over_drop {
         return Ok(
-            if walk_slope(surfaces, &capsule, start, end, config, &mut stats)? {
+            if follow_ground(
+                surfaces,
+                &capsule,
+                start,
+                end,
+                config,
+                maximum_drop,
+                &mut stats,
+            )? {
                 CharacterEdgeOutcome::Traversable
             } else {
                 CharacterEdgeOutcome::DropOverMaximum
@@ -1202,16 +1210,15 @@ fn edge_outcome(
         });
     }
 
-    // What is in the way of all that the step and the slope would have in
-    // common, however high they get, is a wall to them.
+    // What is in the way of all that the step and the walk would have in
+    // common, however high or low the ground leads, is a wall to them.
     if let (true, Some(near)) = (level_or_down, surfaces.near) {
         let near = near.collision(surfaces.projection);
-        let (segments, allowance) = slope_segments(run, config);
         let skin = f64::from(config.shape.contact_skin);
-        let step = f64::from(config.surface.maximum_step_height) + skin;
-        let climb = step.max(segments * (allowance + skin));
+        let slope = run * f64::from(config.surface.maximum_slope_radians).tan();
+        let climb = slope.max(f64::from(config.surface.maximum_step_height)) + 2.0 * skin;
         let body = capsule(start);
-        let left = 2.0 * body.half_height - climb - (segments - 1.0) * allowance;
+        let left = 2.0 * body.half_height - climb - slope;
         let across = WorldVec::new(translation.x, 0.0, translation.z);
         let common = CharacterCapsule {
             center: WorldPos::new(
@@ -1247,7 +1254,17 @@ fn edge_outcome(
     }
     // A bump on a rough floor blocks the straight sweep of a level move as a
     // riser would, yet the controller walks over it as it walks a slope.
-    if slope_grade && walk_slope(surfaces, &capsule, start, end, config, &mut stats)? {
+    if slope_grade
+        && follow_ground(
+            surfaces,
+            &capsule,
+            start,
+            end,
+            config,
+            maximum_drop,
+            &mut stats,
+        )?
+    {
         return Ok(CharacterEdgeOutcome::Traversable);
     }
     Ok(if over_step {
@@ -1606,72 +1623,92 @@ enum Flight {
     Blocked,
 }
 
-/// In how many segments [`walk_slope`] walks over a run, and how high each may
-/// rise.
-fn slope_segments(run: f64, config: &CharacterControllerConfig) -> (f64, f64) {
-    const MAXIMUM_SEGMENTS: f64 = 64.0;
-    let slope = f64::from(config.surface.maximum_slope_radians);
-    // Each rising sweep follows the steepest walkable grade, so a riser
-    // steeper than that blocks it at any segment length; a segment as long
-    // as the capsule is wide still lands on every tread it could stand on.
-    let segment = 2.0 * f64::from(config.shape.radius);
-    let segments = (run / segment).ceil().clamp(1.0, MAXIMUM_SEGMENTS);
-    // What a slope at the maximum rises or falls over a segment, plus the
-    // capsule's skin measured vertically on such a slope.
-    let skin = f64::from(config.shape.contact_skin);
-    (segments, run / segments * slope.tan() + skin / slope.cos())
-}
-
-/// Walk a capsule from `start` to `end` (centres) over ground the way the
-/// controller slides along a walkable slope: in segments up to the capsule's
-/// width long, each sweeping forward while rising what a slope at the maximum
-/// rises over it, or as far as the ceiling lets it, then landing on standable
-/// ground no farther down than such a slope falls. A riser higher than that
-/// blocks the sweep, and a cliff or gap leaves nothing to land on.
-fn walk_slope(
+/// Follow the ground from `start` to `end` (centres) as the controller does:
+/// level where nothing is in the way, up what it meets where that is no
+/// steeper than the maximum slope there, and else by the step manoeuvre. It
+/// goes as far as the capsule is wide at a time, and where something is in the
+/// way of that a short way, no higher than that takes. So a body gets over a
+/// sill under a lintel, and over nothing that the controller stops at.
+fn follow_ground(
     surfaces: Surfaces<'_>,
     capsule: &impl Fn(WorldPos) -> CharacterCapsule,
     start: WorldPos,
     end: WorldPos,
     config: &CharacterControllerConfig,
+    maximum_drop: f64,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<bool, CharacterControllerError> {
+    const MAXIMUM_MOVES: f64 = 64.0;
     let skin = f64::from(config.shape.contact_skin);
+    let radius = f64::from(config.shape.radius);
+    let slope = f64::from(config.surface.maximum_slope_radians).tan();
+    let fall = maximum_drop.min(f64::from(config.surface.maximum_step_height)) + skin;
     let run = (end.x - start.x).hypot(end.z - start.z);
-    let (segments, allowance) = slope_segments(run, config);
-    let advance = WorldVec::new(
-        (end.x - start.x) / segments,
-        0.0,
-        (end.z - start.z) / segments,
-    );
-    let up = WorldVec::new(0.0, allowance, 0.0);
+    let short = (radius * 0.5).max(run / MAXIMUM_MOVES);
+    let along = |way: f64, rise: f64| {
+        let part = way / run;
+        WorldVec::new((end.x - start.x) * part, rise, (end.z - start.z) * part)
+    };
+    let climb = |way: f64| way * slope + skin;
     let mut center = start;
-    // Each segment rises and moves forward in one sweep, as along a slope at
-    // the maximum grade, then lands.
-    for _ in 0..segments as u32 {
-        let rise = match cast_world(surfaces, capsule(center), up, 0.0, stats)? {
-            Some(ceiling) => (allowance * ceiling.time_of_impact - skin).max(0.0),
-            None => allowance,
+    let mut left = run;
+    while left > skin {
+        let (long, short) = (left.min(4.0 * short), left.min(short));
+        let met = cast_world(surfaces, capsule(center), along(long, 0.0), 0.0, stats)?;
+        let near = met.is_some_and(|met| met.time_of_impact * long < short);
+        // How far and how high it may go, the first that is clear.
+        let moves = match met {
+            None => [(long, 0.0), (short, climb(short)), (short, climb(short))],
+            Some(met) if standable(vec3_from_world(met.normal)?, config) => {
+                let grade = met.normal.x.hypot(met.normal.z) / met.normal.y;
+                let needed = if near { short * grade + skin } else { 0.0 };
+                [(long, climb(long)), (short, needed), (short, climb(short))]
+            }
+            Some(_) if !near => [(short, 0.0), (short, climb(short)), (short, climb(short))],
+            Some(_) => {
+                let across = along(short, 0.0);
+                let across = Vec3::new(across.x as f32, 0.0, across.z as f32);
+                match try_step(surfaces, center, capsule, across, config, stats)?.0 {
+                    Some(landing) => center = landing.center,
+                    None => return Ok(false),
+                }
+                left -= short;
+                continue;
+            }
         };
-        let rise_ahead = WorldVec::new(advance.x, rise, advance.z);
-        let down = WorldVec::new(0.0, -rise - allowance, 0.0);
-        if cast_world(surfaces, capsule(center), rise_ahead, 0.0, stats)?.is_some() {
+        let mut landed = false;
+        for (way, rise) in moves {
+            let onward = along(way, rise);
+            if rise > 0.0 && is_met(surfaces, capsule(center), onward, stats)? {
+                continue;
+            }
+            let over = add_world(center, onward);
+            let down = WorldVec::new(0.0, -rise - climb(way) - fall, 0.0);
+            let Some(ground) = cast_world(surfaces, capsule(over), down, 0.0, stats)? else {
+                return Ok(false);
+            };
+            // A level move may graze the ground it goes along.
+            if ground.start_solid {
+                continue;
+            }
+            // What it went up onto holds it, unless it slides on down as it
+            // leaves. What is steep below a level move is met by the next.
+            let normal = ground.normal;
+            let leaves = normal.x * onward.x + normal.z * onward.z > 0.0;
+            if rise > 0.0 && !leaves && !standable(vec3_from_world(normal)?, config) {
+                continue;
+            }
+            let down = WorldVec::new(0.0, down.y * ground.time_of_impact + skin, 0.0);
+            center = add_world(over, down);
+            left -= way;
+            landed = true;
+            break;
+        }
+        if !landed {
             return Ok(false);
         }
-        let ahead = add_world(center, rise_ahead);
-        let Some(ground) = cast_world(surfaces, capsule(ahead), down, 0.0, stats)? else {
-            return Ok(false);
-        };
-        if ground.start_solid || !standable(vec3_from_world(ground.normal)?, config) {
-            return Ok(false);
-        }
-        center = WorldPos::new(
-            ahead.x,
-            ahead.y + down.y * ground.time_of_impact + skin,
-            ahead.z,
-        );
     }
-    Ok((center.y - end.y).abs() <= allowance)
+    Ok((center.y - end.y).abs() <= climb(short) + skin)
 }
 
 impl CharacterControllerService {
