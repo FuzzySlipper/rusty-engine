@@ -1198,13 +1198,13 @@ impl DynamicsSolver {
             };
             let asleep = self.world.bodies[handle].is_sleeping();
             let turns = turn == Some(index as u64 % LOOK_AGAIN_STEPS);
-            if let (true, Some(held)) = (asleep, &floating.held) {
-                if !turns {
+            if asleep && !turns {
+                if let Some(held) = &floating.held {
                     held.add_to(sum);
-                    // It reads the water anew once it wakes.
-                    floating.over = None;
-                    continue;
                 }
+                // It reads the water anew once it wakes.
+                floating.over = None;
+                continue;
             }
             let held = floating.held.take();
             if let Some(held) = &held {
@@ -1298,13 +1298,13 @@ impl DynamicsSolver {
                                 .then(|| waves.water(index, centre.to_array(), span, &mut rests[0]))
                                 .flatten()
                                 .map(|wave| LocalWater::of(&wave, centre));
-                            floating.over = plane.or_else(|| {
+                            floating.over = Some(plane.or_else(|| {
                                 footing(centre, [reach.x, reach.z], |place, span, corner| {
                                     waves.water(index, place, span, &mut rests[corner])
                                 })
-                            });
+                            }));
                         }
-                        let Some(over) = floating.over else {
+                        let Some(over) = floating.over.flatten() else {
                             break 'load WaterLoad::default();
                         };
                         let surface = over.after(into_call - floating.read_at);
@@ -1376,6 +1376,8 @@ impl DynamicsSolver {
             }
             floating.readout.submerged_fraction = load.fraction;
             if load.fraction <= 0.0 {
+                // What lies in the dry keeps to that there is no water.
+                floating.strays(body.position());
                 if asleep {
                     self.world.wake_up(handle, true);
                 }
@@ -1927,9 +1929,9 @@ struct Floating {
     /// Where the moving water at its footing was last found at rest.
     rests: [Option<[f64; 2]>; 4],
     /// What it floats in through this step, and the moving water at its
-    /// footing as the step began.
+    /// footing as the step began, where that is known: none over dry ground.
     water: Option<Water>,
-    over: Option<LocalWater>,
+    over: Option<Option<LocalWater>>,
     /// Seconds into the call to step at which that was.
     read_at: f64,
     /// While it sleeps, what the water carries it with. It stays on the body.

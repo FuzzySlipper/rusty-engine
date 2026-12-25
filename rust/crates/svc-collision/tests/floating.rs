@@ -860,3 +860,92 @@ fn what_drifts_slowly_reads_the_water_every_other_step() {
     }
     assert_eq!(ride(2, 6.0).1, 240);
 }
+
+/// Water that is not there yet. It counts how often it is asked for.
+struct Dry {
+    comes: bool,
+    read: std::cell::Cell<u32>,
+}
+
+impl DynamicsWaves for Dry {
+    fn advance(&mut self, _seconds: f64) {}
+
+    fn plane_span(&self, _index: usize) -> f64 {
+        0.5
+    }
+
+    fn decides(&self, _index: usize, _place: [f64; 3]) -> bool {
+        true
+    }
+
+    fn water(
+        &self,
+        _index: usize,
+        _place: [f64; 3],
+        _span: f64,
+        _rest: &mut Option<[f64; 2]>,
+    ) -> Option<DynamicsWave> {
+        self.read.set(self.read.get() + 1);
+        self.comes.then_some(DynamicsWave {
+            surface: SURFACE,
+            normal: [0.0, 1.0, 0.0],
+            velocity: [0.0; 3],
+            surface_speed: 0.0,
+        })
+    }
+}
+
+/// Rubble on a dry street asks for the water now and then, awake or asleep,
+/// and floats once it is there.
+#[test]
+fn what_lies_in_the_dry_seldom_asks_for_water() {
+    let floor_top = SURFACE - 1.0;
+    let mut floor = body(
+        9,
+        DynamicsShape::Cuboid {
+            half_extents: [5.0, 0.5, 5.0],
+        },
+        1.0e6,
+        [0.0, floor_top - 0.5, 0.0],
+    );
+    floor.locked_translation_axes = [true; 3];
+    floor.locked_rotation_axes = [true; 3];
+    for asleep in [true, false] {
+        let mut lies = raft(1, [0.0, floor_top + 0.15, 0.0]);
+        if !asleep {
+            lies.sleep.seconds = 1.0e6;
+        }
+        let mut solver = DynamicsSolver::new([0.0, -GRAVITY, 0.0]);
+        solver.insert_body(lies).unwrap();
+        solver.insert_body(floor.clone()).unwrap();
+        solver
+            .set_water(Vec::new(), Some(&[DynamicsBodyId(1)]))
+            .unwrap();
+        let sea = DynamicsFluid {
+            density: WATER_DENSITY,
+            linear_drag: DRAG,
+            angular_drag: DRAG,
+        };
+        solver.set_moving_water(&[], &[], &[sea]);
+        let mut water = Dry {
+            comes: false,
+            read: Default::default(),
+        };
+        for _ in 0..300 {
+            solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
+        }
+        assert_eq!(solver.body(DynamicsBodyId(1)).unwrap().sleeping, asleep);
+        water.read.set(0);
+        for _ in 0..80 {
+            solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
+        }
+        // At four places each time.
+        assert_eq!(water.read.get(), 40, "asleep: {asleep}");
+        water.comes = true;
+        for _ in 0..120 {
+            solver.step_on(STEP, 1, &[], Some(&mut water)).unwrap();
+        }
+        let height = solver.body(DynamicsBodyId(1)).unwrap().translation[1];
+        assert!(height > SURFACE - 0.2, "asleep: {asleep}, at {height}");
+    }
+}
