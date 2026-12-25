@@ -743,7 +743,9 @@ fn assert_keeps_its_cell(walls: &[Leaf], cell: f64, place: Vec3) {
 #[test]
 fn a_place_walls_part_from_every_cell_keeps_its_own() {
     // Between two walls half a metre apart nobody stands in a cell's middle,
-    // and the cell they cut is open beyond one of them.
+    // and the cell they cut is open beyond one of them. A route begins there
+    // all the same: to refuse it would also refuse who is inside a wall, as
+    // neither touches anything (#12693).
     let walls = [3.7, 4.3].map(|z| Leaf {
         middle: [3.0, 1.0, z],
         half: [3.0, 1.0, 0.05],

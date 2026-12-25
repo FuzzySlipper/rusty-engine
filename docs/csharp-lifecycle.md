@@ -1611,8 +1611,10 @@ A wall or a solid area can run through a cell in which a body still fits on one
 side. On a grid derived from collision, a position on the other side of it
 takes the nearest open support that nothing separates from it, up to a cell
 away whatever `SnapAcross` says, so the route begins and ends on the side its
-positions are on. Where there is none, as inside a wall, the position keeps the
-containing cell.
+positions are on. Where there is none, the position keeps the containing cell. So
+a body that got into a wall has a route out of it. A route from or to a gap
+between two walls in which no cell is open begins or ends beyond one of them;
+smaller cells avoid that.
 
 A mover that needs only the next waypoint asks `Spatial.EvaluateNavigationWaypoint`
 with the same request, which copies no route.
