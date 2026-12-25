@@ -140,6 +140,9 @@ public sealed record BobLanding(float MetresPerSpeed, float Softest, float Deepe
 /// </summary>
 public sealed class HeadBob(HeadBobTuning tuning)
 {
+    /// <summary>How much of the bob is shown, from 0 to 1, as the player chose (<see cref="Input.FpsInput.CameraMotion"/>).</summary>
+    public float Amount { get; set; } = 1;
+
     private float phase;
     private (float Walk, float Sprint) weight;
     private double sinceLanding = double.MaxValue;
@@ -179,7 +182,7 @@ public sealed class HeadBob(HeadBobTuning tuning)
             up -= landingDepth * (t < landing.Down
                 ? MathF.Sin(t / landing.Down * MathF.PI / 2)
                 : 0.5f + 0.5f * MathF.Cos((t - landing.Down) / (1 - landing.Down) * MathF.PI));
-        return (side * Blend(g => g.Sway, weight), up, side * Blend(g => g.RollDegrees, weight));
+        return (side * Blend(g => g.Sway, weight) * Amount, up * Amount, side * Blend(g => g.RollDegrees, weight) * Amount);
     }
 
     /// <summary>

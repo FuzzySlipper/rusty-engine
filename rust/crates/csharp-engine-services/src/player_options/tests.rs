@@ -213,6 +213,7 @@ fn the_menu_has_the_engines_options_where_the_game_uses_their_part() {
     let part = NativePlayerOptionPartRequest {
         set: other.set,
         part: NativePlayerOptionPart::Effects,
+        start: 0.0,
     };
     other.bridge.use_part(&part).unwrap();
     assert_eq!(other.menu()[3..], ["soundVolume", "effectsVolume"]);
@@ -269,4 +270,71 @@ fn every_option_can_be_listed_by_name() {
     assert_eq!(read(difficulty.start), "normal");
     assert_eq!(read(difficulty.choices), "easy\nnormal\nhard");
     assert!(difficulty.chosen && !entries[0].chosen);
+}
+
+#[test]
+fn the_menu_changes_a_key_and_asks_first_about_one_in_use() {
+    let root = tempfile::tempdir().unwrap();
+    let mut game = Game::start(Some(root.path()));
+    let mut declare = |name: &str, key: NativeKeyboardControl| {
+        let none = native_control(Control::WheelUp);
+        let none = NativeActionControl {
+            wheel: NativeWheelDirection::None,
+            ..none
+        };
+        let request = NativePlayerActionRequest {
+            set: game.set,
+            name: slice(name),
+            label: slice(name),
+            group: slice(""),
+            sets: slice(""),
+            follows: slice(""),
+            fixed_because: slice(""),
+            switching: NativePlayerActionSwitching::None,
+            first: NativeActionControl {
+                keyboard: key,
+                ..none
+            },
+            second: none,
+            button: NativeControllerButton::None,
+        };
+        game.bridge.declare_action(&request).unwrap();
+    };
+    declare("kick", NativeKeyboardControl::KeyG);
+    declare("jump", NativeKeyboardControl::Space);
+    let options = game.bridge.options();
+    let mut bind = json!({"bind": {"action": "kick", "slot": 0, "control": "space"}});
+    let asked = options.change(&bind).unwrap().unwrap();
+    assert_eq!(asked["holders"][0]["id"], "jump");
+    bind["bind"]["clash"] = json!("swap");
+    assert_eq!(options.change(&bind).unwrap(), None);
+    options.change(&json!({"forget": null})).unwrap();
+    game.bridge.begin_call();
+    let request = NativePlayerActionsReadRequest { set: game.set };
+    let result = game.bridge.read_bindings(&request).unwrap();
+    let bindings = unsafe { std::slice::from_raw_parts(result.bindings, result.bindings_len) };
+    let read: Vec<_> = bindings
+        .iter()
+        .map(|binding| (binding.action, text(binding.label).unwrap()))
+        .collect();
+    // Putting the options back has left the keys as they are.
+    assert_eq!(read, [(0, "Space".to_owned()), (1, "G".to_owned())]);
+    let stored = std::fs::read_to_string(root.path().join(kept::FILE)).unwrap();
+    assert_eq!(
+        kept::read(&root.path().join(kept::FILE)).0,
+        game.bridge.kept,
+        "{stored}"
+    );
+    options.change(&json!({"forgetKeys": null})).unwrap();
+    assert!(options.shared().kept.actions.is_empty());
+}
+
+#[test]
+fn a_set_made_anew_holds_before_the_old_one_is_let_go() {
+    let mut game = Game::start(None);
+    game.set = game.bridge.create_set();
+    let range = NativePlayerOptionKind::Range;
+    game.declare("viewDistance", range, [100.0, 4000.0, 100.0], 1000.0);
+    assert_eq!(game.type_in("viewDistance", "3000"), Ok(()));
+    assert_eq!(game.value(DISTANCE), 3000.0);
 }

@@ -44,16 +44,18 @@ public sealed class PlayerOptions : IDisposable
     public ReadOnlyMemory<PlayerOptionEntry> All => service.ReadEntries();
 
     /// <summary>
-    /// Shows the Engine's options for these parts from the start. Sounds show themselves
-    /// once the game has played one, and at every later start.
+    /// Shows the Engine's options for a part of it that the game uses.
+    /// <paramref name="start"/> is the game's own value where the part has one, such as its
+    /// field of view. Sounds show themselves once the game has played one, and at every later
+    /// start; <see cref="Input.FpsInput"/> shows its own.
     /// </summary>
-    public void Use(params ReadOnlySpan<PlayerOptionPart> parts)
-    {
-        foreach (PlayerOptionPart part in parts)
-        {
-            service.UsePart(new PlayerOptionPartRequest(set, part));
-        }
-    }
+    public void Use(PlayerOptionPart part, double start = 0) => service.UsePart(new PlayerOptionPartRequest(set, part, start));
+
+    /// <summary>
+    /// What the player chose about looking, for a game that does not look through
+    /// <see cref="Input.FpsInput"/>.
+    /// </summary>
+    public PlayerLookReadout Look => service.ReadLook();
 
     public float Get(RangeOption option) => (float)Read(option).Value;
 

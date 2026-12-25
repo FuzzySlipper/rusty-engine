@@ -422,10 +422,11 @@ struct WindowEnd {
 fn player_options(options: Arc<csharp_engine_services::PlayerOptions>) -> Arc<ProductHostOptions> {
     let answers = ProductHostOptions::new();
     answers.set_handler(move |request| {
-        if let ProductHostOptionsRequest::Change(change) = request {
-            options.change(&change)?;
-        }
-        Ok(options.catalogue())
+        let asked = match request {
+            ProductHostOptionsRequest::Change(change) => options.change(&change)?,
+            ProductHostOptionsRequest::Read => None,
+        };
+        Ok(options.answer(asked))
     });
     answers
 }

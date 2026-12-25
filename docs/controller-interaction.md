@@ -177,7 +177,10 @@ Disabling tracking or shot correction with zero tuning is supported independentl
 `Rusty.Engine.Input.FpsInput` composes persistent `PhysicalInputState`, radial
 deadzones, pointer/stick look and configurable bindings. `Standard` provides
 WASD/left-stick movement, mouse/right-stick look, Space/A jump, Control/B crouch,
-Shift/left-stick-click sprint and E/X use. Products select fire/cycling bindings.
+Shift/left-stick-click sprint and E/X use. Made with the engine
+(`new FpsInput(engine, config, actions)`), its keys and look speeds and the
+game's own actions are the player's to change
+([keys](player-options.md#keys-the-player-can-change)).
 
 Call `Consume(update.Input, seconds)` every update, including empty batches,
 with the update's simulation seconds (`FixedDeltaSeconds * AdmittedStepCount`),

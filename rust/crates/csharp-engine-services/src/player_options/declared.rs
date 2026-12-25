@@ -66,7 +66,7 @@ impl Declared {
     }
 
     /// A value from the menu or the store.
-    pub fn from_json(&self, value: &Value) -> Option<f64> {
+    pub fn read_json(&self, value: &Value) -> Option<f64> {
         match &self.kind {
             Kind::Range { .. } => self.fit(value.as_f64()?),
             Kind::Toggle => value.as_bool().map(f64::from),
@@ -83,7 +83,7 @@ impl Declared {
     }
 
     /// A value as somebody types it.
-    pub fn from_text(&self, text: &str) -> Option<f64> {
+    pub fn read_text(&self, text: &str) -> Option<f64> {
         match &self.kind {
             Kind::Range { .. } => self.fit(text.parse().ok()?),
             Kind::Toggle => match text {

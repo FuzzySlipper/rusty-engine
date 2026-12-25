@@ -14,6 +14,12 @@ pub(crate) enum Part {
     Ambience,
     InterfaceSounds,
     Music,
+    MouseLook,
+    StickLook,
+    StickDeadZone,
+    FieldOfView,
+    CameraMotion,
+    InterfaceSize,
 }
 
 impl From<NativePlayerOptionPart> for Part {
@@ -23,6 +29,12 @@ impl From<NativePlayerOptionPart> for Part {
             NativePlayerOptionPart::Ambience => Self::Ambience,
             NativePlayerOptionPart::InterfaceSounds => Self::InterfaceSounds,
             NativePlayerOptionPart::Music => Self::Music,
+            NativePlayerOptionPart::MouseLook => Self::MouseLook,
+            NativePlayerOptionPart::StickLook => Self::StickLook,
+            NativePlayerOptionPart::StickDeadZone => Self::StickDeadZone,
+            NativePlayerOptionPart::FieldOfView => Self::FieldOfView,
+            NativePlayerOptionPart::CameraMotion => Self::CameraMotion,
+            NativePlayerOptionPart::InterfaceSize => Self::InterfaceSize,
         }
     }
 }
@@ -32,6 +44,15 @@ pub(super) const MUSIC_VOLUME: &str = "musicVolume";
 pub(super) const EFFECTS_VOLUME: &str = "effectsVolume";
 pub(super) const AMBIENCE_VOLUME: &str = "ambienceVolume";
 pub(super) const INTERFACE_VOLUME: &str = "interfaceVolume";
+pub(super) const MOUSE_SPEED: &str = "mouseSpeed";
+pub(super) const MOUSE_INVERTED: &str = "mouseInverted";
+pub(super) const STICK_SPEED: &str = "stickSpeed";
+pub(super) const STICK_INVERTED: &str = "stickInverted";
+pub(super) const STICK_DEAD_ZONE: &str = "stickDeadZone";
+pub(super) const STICKS_SWAPPED: &str = "sticksSwapped";
+pub(super) const FIELD_OF_VIEW: &str = "fieldOfView";
+pub(super) const CAMERA_MOTION: &str = "cameraMotion";
+pub(super) const INTERFACE_SIZE: &str = "interfaceSize";
 
 const SOUNDS: &[Part] = &[
     Part::Effects,
@@ -65,23 +86,114 @@ pub(super) static ENGINE_OPTIONS: LazyLock<Vec<(&[Part], Declared)>> = LazyLock:
             &[Part::InterfaceSounds],
             volume(INTERFACE_VOLUME, "Interface", "Menus and messages."),
         ),
+        (
+            &[Part::FieldOfView],
+            Declared {
+                description: "How much of the world is in view. A wider view makes far \
+                              things smaller."
+                    .to_owned(),
+                tab: "video".to_owned(),
+                group: "View".to_owned(),
+                start: 70.0,
+                ..range(FIELD_OF_VIEW, "Field of view", [50.0, 120.0, 1.0], "°")
+            },
+        ),
+        (
+            &[Part::CameraMotion],
+            Declared {
+                description: "How much the view bobs and shakes. Turn it down if it makes \
+                              you unwell."
+                    .to_owned(),
+                tab: "video".to_owned(),
+                group: "View".to_owned(),
+                ..range(CAMERA_MOTION, "Camera motion", [0.0, 100.0, 5.0], "%")
+            },
+        ),
+        (
+            &[Part::InterfaceSize],
+            Declared {
+                tab: "video".to_owned(),
+                group: "Interface".to_owned(),
+                ..range(INTERFACE_SIZE, "Interface size", [70.0, 160.0, 5.0], "%")
+            },
+        ),
+        (
+            &[Part::MouseLook],
+            looking(MOUSE_SPEED, "Mouse speed", "Mouse"),
+        ),
+        (
+            &[Part::MouseLook],
+            inverted(MOUSE_INVERTED, "Invert mouse up and down", "Mouse"),
+        ),
+        (
+            &[Part::StickLook],
+            looking(STICK_SPEED, "Stick speed", "Controller"),
+        ),
+        (
+            &[Part::StickLook],
+            inverted(STICK_INVERTED, "Invert stick up and down", "Controller"),
+        ),
+        (
+            &[Part::StickLook],
+            Declared {
+                description: "The left stick looks and the right one moves.".to_owned(),
+                ..inverted(STICKS_SWAPPED, "Swap sticks", "Controller")
+            },
+        ),
+        (
+            &[Part::StickDeadZone],
+            Declared {
+                description: "How far a stick moves before it counts. Raise it if the view \
+                              drifts by itself."
+                    .to_owned(),
+                tab: "controls".to_owned(),
+                group: "Controller".to_owned(),
+                start: 15.0,
+                ..range(STICK_DEAD_ZONE, "Dead zone", [0.0, 50.0, 1.0], "%")
+            },
+        ),
     ]
 });
 
-fn volume(name: &str, label: &str, description: &str) -> Declared {
+/// A range that starts at 100.
+fn range(name: &str, label: &str, [minimum, maximum, step]: [f64; 3], unit: &str) -> Declared {
     Declared {
         name: name.to_owned(),
         label: label.to_owned(),
-        description: description.to_owned(),
-        tab: "sound".to_owned(),
+        description: String::new(),
+        tab: String::new(),
         group: String::new(),
         kind: Kind::Range {
-            minimum: 0.0,
-            maximum: 100.0,
-            step: 5.0,
-            unit: "%".to_owned(),
+            minimum,
+            maximum,
+            step,
+            unit: unit.to_owned(),
         },
         start: 100.0,
+    }
+}
+
+fn volume(name: &str, label: &str, description: &str) -> Declared {
+    Declared {
+        description: description.to_owned(),
+        tab: "sound".to_owned(),
+        ..range(name, label, [0.0, 100.0, 5.0], "%")
+    }
+}
+
+fn looking(name: &str, label: &str, group: &str) -> Declared {
+    Declared {
+        tab: "controls".to_owned(),
+        group: group.to_owned(),
+        ..range(name, label, [10.0, 400.0, 5.0], "%")
+    }
+}
+
+fn inverted(name: &str, label: &str, group: &str) -> Declared {
+    Declared {
+        kind: Kind::Toggle,
+        start: 0.0,
+        ..looking(name, label, group)
     }
 }
 

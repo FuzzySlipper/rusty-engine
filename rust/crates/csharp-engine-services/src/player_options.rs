@@ -8,6 +8,7 @@
 
 mod declared;
 mod kept;
+mod keys;
 mod parts;
 #[cfg(test)]
 mod tests;
@@ -21,21 +22,26 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use csharp_engine_abi::*;
 use render_presentation::{AudioBus, SoundLevels};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
+use runtime_input::{ControllerButton, KeyboardControl, PointerButton};
 use serde_json::{json, Value};
 
 use crate::composition::borrowed_utf8;
 use crate::diagnostics::{warn_on_admission, RequestWarnings};
 use crate::operation_diagnostics::{serve, BorrowedResult};
-use crate::CsharpEngineServicesError;
+use crate::{CsharpEngineServicesError, NativeControl};
 use declared::{Choice, Declared, Kind};
 use kept::Kept;
+use keys::{Action, Control, Keys, OnClash, Slots, Switching};
 use parts::{engine_option, Part, ENGINE_OPTIONS};
 
 /// Options the game declared together and lets go of together.
 #[derive(Default)]
 struct Set {
     options: Vec<Declared>,
-    parts: Vec<Part>,
+    /// The parts the game says it uses, each with its own start if it has
+    /// one.
+    parts: Vec<(Part, Option<f64>)>,
+    actions: Vec<Action>,
 }
 
 struct Shared {
@@ -48,58 +54,95 @@ struct Shared {
 impl Shared {
     /// The option `name` names: the game's latest, or the Engine's.
     fn option(&self, name: &str) -> Option<&Declared> {
-        let own = self.sets.values().rev().flat_map(|set| &set.options);
-        own.filter(|option| option.name == name)
-            .last()
+        let mut own = self.sets.values().rev().flat_map(|set| &set.options);
+        own.find(|option| option.name == name)
             .or_else(|| engine_option(name))
     }
 
+    /// Whether a set uses `part`, and the game's own start for it.
+    fn declared(&self, part: Part) -> Option<Option<f64>> {
+        let parts = self.sets.values().rev().flat_map(|set| &set.parts);
+        parts
+            .filter(|(used, _)| *used == part)
+            .map(|(_, start)| *start)
+            .next()
+    }
+
+    /// The game's actions, in the order it declared them, a set made anew in
+    /// place of the old one.
+    fn actions(&self) -> Vec<&Action> {
+        let mut actions: Vec<&Action> = Vec::new();
+        for action in self.sets.values().flat_map(|set| &set.actions) {
+            actions.retain(|earlier| earlier.name != action.name);
+            actions.push(action);
+        }
+        actions
+    }
+
     fn uses(&self, parts: &[Part]) -> bool {
-        parts.iter().any(|part| {
-            self.kept.used.contains(part) || self.sets.values().any(|set| set.parts.contains(part))
-        })
+        parts
+            .iter()
+            .any(|part| self.kept.used.contains(part) || self.declared(*part).is_some())
     }
 
     /// What the menu shows, in its order: the game's own options as it
     /// declared them, then the Engine's.
-    fn shown(&self) -> Vec<&Declared> {
-        let mut shown: Vec<&Declared> = Vec::new();
+    fn shown(&self) -> Vec<Declared> {
+        let mut shown: Vec<Declared> = Vec::new();
         for option in self.sets.values().flat_map(|set| &set.options) {
             // A set made anew before the old one is let go has it twice.
             shown.retain(|earlier| earlier.name != option.name);
-            shown.push(option);
+            shown.push(option.clone());
         }
-        let engine = ENGINE_OPTIONS.iter().filter(|(parts, _)| self.uses(parts));
-        shown.extend(engine.map(|(_, option)| option));
+        for (parts, option) in ENGINE_OPTIONS.iter().filter(|(parts, _)| self.uses(parts)) {
+            let start = parts.iter().find_map(|part| self.declared(*part).flatten());
+            shown.push(Declared {
+                start: start.unwrap_or(option.start),
+                ..option.clone()
+            });
+        }
         shown
     }
 
     fn catalogue(&self) -> Value {
         let entries: Vec<Value> = self
             .shown()
-            .into_iter()
+            .iter()
             .map(|option| {
                 let chosen = chosen(&self.kept, option);
                 option.entry(chosen.unwrap_or(option.start), chosen.is_some())
             })
             .collect();
-        json!({ "stored": self.file.is_some(), "options": entries })
+        json!({
+            "stored": self.file.is_some(),
+            "options": entries,
+            "actions": self.keys().entries(),
+        })
     }
 
     /// `{"choose": {"id", "value"}}`, or `{"forget": id}`, a list of ids, or
-    /// null for every option.
-    fn change(&mut self, change: &Value) -> Result<(), String> {
+    /// null for every option. For an action, `{"bind": {"action", "slot",
+    /// "control", "clash"}}`, `{"unbind": {"action", "control"}}`,
+    /// `{"switch": {"action", "switched"}}` or `{"forgetKeys": action}`, null
+    /// for every action. The answer is who has the control a bind asks for,
+    /// where that is to be asked and nothing has changed.
+    fn change(&mut self, change: &Value) -> Result<Option<Value>, String> {
         let (verb, argument) = change
             .as_object()
             .filter(|object| object.len() == 1)
             .and_then(|object| object.iter().next())
-            .ok_or("a change is {choose} or {forget}")?;
+            .ok_or("a change has one verb, such as choose or bind")?;
+        let word = |field: &str| {
+            argument[field]
+                .as_str()
+                .ok_or_else(|| format!("{verb} needs {field}"))
+        };
         match verb.as_str() {
             "choose" => {
-                let name = argument["id"].as_str().ok_or("choose needs an id")?;
+                let name = word("id")?;
                 let option = self.option(name).ok_or_else(|| unknown(name))?;
                 let value = option
-                    .from_json(&argument["value"])
+                    .read_json(&argument["value"])
                     .ok_or_else(|| format!("{name} takes {}", option.takes()))?;
                 let value = option.to_json(value);
                 self.kept.options.insert(name.to_owned(), value);
@@ -117,9 +160,41 @@ impl Shared {
                 }
                 _ => return Err("forget takes an id, a list of ids, or null".to_owned()),
             },
+            "bind" => {
+                let control = control(word("control")?)?;
+                let slot = argument["slot"].as_u64().unwrap_or_default() as usize;
+                let on_clash = match &argument["clash"] {
+                    Value::Null => OnClash::Ask,
+                    clash => serde_json::from_value(clash.clone())
+                        .map_err(|_| "clash takes ask, take or swap")?,
+                };
+                match self.keys().bind(word("action")?, slot, control, on_clash)? {
+                    Ok(actions) => self.kept.actions = actions,
+                    Err(holders) => return Ok(Some(holders)),
+                }
+            }
+            "unbind" => {
+                let control = control(word("control")?)?;
+                self.kept.actions = self.keys().unbind(word("action")?, control)?;
+            }
+            "switch" => {
+                let switched = argument["switched"].as_bool();
+                let switched = switched.ok_or("switch needs switched")?;
+                self.kept.actions = self.keys().switch(word("action")?, switched)?;
+            }
+            "forgetKeys" => match argument.as_str() {
+                None => self.kept.actions.clear(),
+                Some(name) => {
+                    self.kept.actions.remove(name);
+                }
+            },
             other => return Err(format!("no change {other}")),
         }
-        Ok(())
+        Ok(None)
+    }
+
+    fn keys(&self) -> Keys<'_> {
+        Keys::new(self.actions(), &self.kept.actions)
     }
 
     fn write(&self) -> Result<(), String> {
@@ -130,13 +205,17 @@ impl Shared {
     }
 }
 
+fn control(name: &str) -> Result<Control, String> {
+    Control::parse(name).ok_or_else(|| format!("there is no key or button {name}"))
+}
+
 fn unknown(name: &str) -> String {
     format!("there is no option {name}")
 }
 
 /// What the player chose for `option`, where it is a value it can have.
 fn chosen(kept: &Kept, option: &Declared) -> Option<f64> {
-    option.from_json(kept.options.get(&option.name)?)
+    option.read_json(kept.options.get(&option.name)?)
 }
 
 /// The player's choices, which the host's page and the product share.
@@ -185,15 +264,29 @@ impl PlayerOptions {
         self.shared().catalogue()
     }
 
-    /// Takes the menu's change and keeps it, or says why not.
-    pub fn change(&self, change: &Value) -> Result<(), String> {
+    /// What a page gets: the catalogue, with who has a control that the
+    /// player asked for (`clash`), if that is to be asked.
+    pub fn answer(&self, asked: Option<Value>) -> Value {
+        let mut answer = self.catalogue();
+        answer["clash"] = asked.unwrap_or_default();
+        answer
+    }
+
+    /// Takes the menu's change and keeps it, or says why not. The answer is
+    /// who has a control that was asked for, where nothing has changed yet.
+    pub fn change(&self, change: &Value) -> Result<Option<Value>, String> {
         let mut shared = self.shared();
         let before = shared.kept.clone();
-        let changed = shared.change(change).and_then(|()| shared.write());
-        if changed.is_err() {
-            shared.kept = before;
-        } else {
-            self.revision.fetch_add(1, Ordering::Release);
+        let changed = shared.change(change).and_then(|asked| {
+            shared.write()?;
+            Ok(asked)
+        });
+        match changed {
+            Ok(None) => {
+                self.revision.fetch_add(1, Ordering::Release);
+            }
+            Ok(Some(_)) => {}
+            Err(_) => shared.kept = before,
         }
         changed
     }
@@ -207,6 +300,7 @@ pub(crate) struct RuntimePlayerOptionsBridge {
     revision: u64,
     next: u64,
     levels: SoundLevels,
+    look: NativePlayerLookReadout,
     warnings: RequestWarnings,
     borrowed: BorrowedResult,
 }
@@ -229,6 +323,7 @@ impl RuntimePlayerOptionsBridge {
             revision: 0,
             next: 0,
             levels: SoundLevels::default(),
+            look: look(&Kept::default()),
             warnings,
             borrowed: BorrowedResult::default(),
         }
@@ -254,6 +349,7 @@ impl RuntimePlayerOptionsBridge {
         };
         (self.revision, self.kept) = runtime_replay::value("player options", live);
         self.levels = levels(&self.kept);
+        self.look = look(&self.kept);
     }
 
     /// The player's sound levels, over what the game sets.
@@ -365,9 +461,11 @@ impl RuntimePlayerOptionsBridge {
         request: &NativePlayerOptionPartRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let mut shared = self.options.shared();
+        let start = (request.start != 0.0).then_some(request.start);
         set(&mut shared, request.set)?
             .parts
-            .push(request.part.into());
+            .push((request.part.into(), start));
+        self.options.revision.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
@@ -402,7 +500,7 @@ impl RuntimePlayerOptionsBridge {
 
     fn read_entries(&mut self) -> NativePlayerOptionEntriesResult {
         let shared = self.options.shared();
-        let mut texts: Vec<String> = Vec::new();
+        let mut texts: Vec<[String; 9]> = Vec::new();
         let shown = shared.shown();
         for option in &shown {
             let value = chosen(&self.kept, option).unwrap_or(option.start);
@@ -417,7 +515,7 @@ impl RuntimePlayerOptionsBridge {
                 Kind::Range { unit, .. } => unit.clone(),
                 _ => String::new(),
             };
-            texts.extend([
+            texts.push([
                 option.name.clone(),
                 option.label.clone(),
                 option.description.clone(),
@@ -431,7 +529,7 @@ impl RuntimePlayerOptionsBridge {
         }
         let entries: Vec<_> = shown
             .iter()
-            .zip(texts.chunks_exact(9))
+            .zip(&texts)
             .map(|(option, texts)| {
                 let (kind, minimum, maximum, step) = match &option.kind {
                     Kind::Range {
@@ -475,6 +573,158 @@ impl RuntimePlayerOptionsBridge {
         result
     }
 
+    fn declare_action(
+        &mut self,
+        request: &NativePlayerActionRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let action = Action {
+            name: text(request.name)?,
+            label: text(request.label)?,
+            group: text(request.group)?,
+            sets: text(request.sets)?.lines().map(str::to_owned).collect(),
+            follows: text(request.follows)?,
+            fixed: text(request.fixed_because)?,
+            switching: match request.switching {
+                NativePlayerActionSwitching::None => Switching::No,
+                NativePlayerActionSwitching::Hold => Switching::Starts { switched: false },
+                NativePlayerActionSwitching::Switch => Switching::Starts { switched: true },
+            },
+            starts: Slots {
+                keys: [request.first, request.second].map(from_native_control),
+                button: ControllerButton::from_native(request.button).map(Control::Button),
+            },
+        };
+        let mut shared = self.options.shared();
+        set(&mut shared, request.set)?.actions.push(action);
+        self.options.revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    fn read_bindings(
+        &mut self,
+        request: &NativePlayerActionsReadRequest,
+    ) -> Result<NativePlayerBindingsResult, CsharpEngineServicesError> {
+        let shared = self.options.shared();
+        let own = shared
+            .sets
+            .get(&request.set.value)
+            .ok_or_else(|| error("ENGINE_PLAYER_OPTION_SET", "unknown option set"))?;
+        let keys = Keys::new(shared.actions(), &self.kept.actions);
+        let bound: Vec<(u32, Control, String)> = own
+            .actions
+            .iter()
+            .zip(0..)
+            .flat_map(|(action, place)| {
+                let slots = keys.of(&action.name);
+                let controls: Vec<_> = slots.all().collect();
+                controls
+                    .into_iter()
+                    .map(move |control| (place, control, control.label()))
+            })
+            .collect();
+        let bindings: Vec<_> = bound
+            .iter()
+            .map(|(action, control, label)| NativePlayerBinding {
+                action: *action,
+                control: native_control(*control),
+                label: slice(label),
+            })
+            .collect();
+        let result = NativePlayerBindingsResult {
+            bindings: bindings.as_ptr(),
+            bindings_len: bindings.len(),
+        };
+        self.borrowed.hold((bound, bindings));
+        Ok(result)
+    }
+
+    fn read_actions(&mut self) -> NativePlayerActionEntriesResult {
+        let shared = self.options.shared();
+        let actions = shared.actions();
+        let keys = Keys::new(actions.clone(), &self.kept.actions);
+        let texts: Vec<[String; 5]> = actions
+            .iter()
+            .map(|action| {
+                let controls: Vec<_> = keys.of(&action.name).all().map(Control::name).collect();
+                [
+                    action.name.clone(),
+                    action.label.clone(),
+                    action.group.clone(),
+                    controls.join("\n"),
+                    action.fixed.clone(),
+                ]
+            })
+            .collect();
+        let entries: Vec<_> = actions
+            .iter()
+            .zip(&texts)
+            .map(|(action, texts)| NativePlayerActionEntry {
+                name: slice(&texts[0]),
+                label: slice(&texts[1]),
+                group: slice(&texts[2]),
+                controls: slice(&texts[3]),
+                fixed_because: slice(&texts[4]),
+                switching: match action.switching {
+                    Switching::No => NativePlayerActionSwitching::None,
+                    Switching::Starts { .. } if keys.switched(action) => {
+                        NativePlayerActionSwitching::Switch
+                    }
+                    Switching::Starts { .. } => NativePlayerActionSwitching::Hold,
+                },
+                chosen: self.kept.actions.contains_key(&action.name),
+            })
+            .collect();
+        let result = NativePlayerActionEntriesResult {
+            entries: entries.as_ptr(),
+            entries_len: entries.len(),
+        };
+        self.borrowed.hold((texts, entries));
+        result
+    }
+
+    fn bind(&mut self, request: &NativePlayerBindRequest) -> Result<(), CsharpEngineServicesError> {
+        let clash = match request.clash {
+            NativePlayerBindingClash::Refuse => "ask",
+            NativePlayerBindingClash::Take => "take",
+            NativePlayerBindingClash::Swap => "swap",
+        };
+        self.apply(&json!({ "bind": {
+            "action": text(request.action)?,
+            "control": text(request.control)?,
+            "slot": request.slot,
+            "clash": clash,
+        } }))
+    }
+
+    fn unbind(
+        &mut self,
+        request: &NativePlayerUnbindRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.apply(&json!({ "unbind": {
+            "action": text(request.action)?,
+            "control": text(request.control)?,
+        } }))
+    }
+
+    fn switch_action(
+        &mut self,
+        request: &NativePlayerActionSwitchRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.apply(&json!({ "switch": {
+            "action": text(request.action)?,
+            "switched": request.switched,
+        } }))
+    }
+
+    fn forget_action(
+        &mut self,
+        request: &NativePlayerActionForgetRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let action = text(request.action)?;
+        let action = (!action.is_empty()).then_some(action);
+        self.apply(&json!({ "forgetKeys": action }))
+    }
+
     fn change(
         &mut self,
         request: &NativePlayerOptionChangeRequest,
@@ -487,7 +737,7 @@ impl RuntimePlayerOptionsBridge {
                 .option(&name)
                 .ok_or_else(|| refused(unknown(&name)))?;
             let value = option
-                .from_text(&value)
+                .read_text(&value)
                 .ok_or_else(|| refused(format!("{name} takes {}", option.takes())))?;
             json!({ "choose": { "id": name, "value": option.to_json(value) } })
         };
@@ -505,7 +755,15 @@ impl RuntimePlayerOptionsBridge {
 
     /// The product reads its own change in the same call.
     fn apply(&mut self, change: &Value) -> Result<(), CsharpEngineServicesError> {
-        self.options.change(change).map_err(refused)?;
+        let asked = self.options.change(change).map_err(refused)?;
+        if let Some(asked) = asked {
+            let holders = asked["holders"].as_array().into_iter().flatten();
+            let labels: Vec<_> = holders
+                .filter_map(|holder| holder["label"].as_str())
+                .collect();
+            let control = asked["label"].as_str().unwrap_or_default();
+            return Err(refused(format!("{control} is {}", labels.join(" and "))));
+        }
         self.take_in();
         Ok(())
     }
@@ -543,6 +801,52 @@ fn levels(kept: &Kept) -> SoundLevels {
     }
 }
 
+fn look(kept: &Kept) -> NativePlayerLookReadout {
+    let value = |name: &str| chosen(kept, engine_option(name)?);
+    let times = |name| value(name).map_or(1.0, |share| (share / 100.0) as f32);
+    let on = |name| value(name) == Some(1.0);
+    NativePlayerLookReadout {
+        mouse_speed: times(parts::MOUSE_SPEED),
+        mouse_inverted: on(parts::MOUSE_INVERTED),
+        stick_speed: times(parts::STICK_SPEED),
+        stick_inverted: on(parts::STICK_INVERTED),
+        sticks_swapped: on(parts::STICKS_SWAPPED),
+        stick_dead_zone: value(parts::STICK_DEAD_ZONE).map_or(-1.0, |zone| (zone / 100.0) as f32),
+        field_of_view_degrees: value(parts::FIELD_OF_VIEW).unwrap_or_default() as f32,
+        camera_motion: times(parts::CAMERA_MOTION),
+    }
+}
+
+fn native_control(control: Control) -> NativeActionControl {
+    let mut native = NativeActionControl {
+        keyboard: NativeKeyboardControl::None,
+        pointer_button: NativePointerButton::None,
+        wheel: NativeWheelDirection::None,
+        controller_button: NativeControllerButton::None,
+    };
+    match control {
+        Control::Key(key) => native.keyboard = key.native(),
+        Control::Mouse(button) => native.pointer_button = button.native(),
+        Control::WheelUp => native.wheel = NativeWheelDirection::Up,
+        Control::WheelDown => native.wheel = NativeWheelDirection::Down,
+        Control::Button(button) => native.controller_button = button.native(),
+    }
+    native
+}
+
+fn from_native_control(native: NativeActionControl) -> Option<Control> {
+    let wheel = match native.wheel {
+        NativeWheelDirection::None => None,
+        NativeWheelDirection::Up => Some(Control::WheelUp),
+        NativeWheelDirection::Down => Some(Control::WheelDown),
+    };
+    KeyboardControl::from_native(native.keyboard)
+        .map(Control::Key)
+        .or_else(|| PointerButton::from_native(native.pointer_button).map(Control::Mouse))
+        .or(wheel)
+        .or_else(|| ControllerButton::from_native(native.controller_button).map(Control::Button))
+}
+
 fn text(value: NativeUtf8Slice) -> Result<String, CsharpEngineServicesError> {
     unsafe { borrowed_utf8(value.bytes, value.len, "player option") }.map(str::to_owned)
 }
@@ -564,9 +868,17 @@ pub(crate) fn api(bridge: &mut RuntimePlayerOptionsBridge) -> NativePlayerOption
         use_part,
         read_option,
         read,
+        read_look,
         read_entries,
         change,
         forget,
+        declare_action,
+        read_bindings,
+        read_actions,
+        bind,
+        unbind,
+        switch_action,
+        forget_action,
     }
 }
 
@@ -638,36 +950,34 @@ served! {
     read_option(NativePlayerOptionReadRequest) -> NativePlayerOptionReadout;
     change(NativePlayerOptionChangeRequest);
     forget(NativePlayerOptionForgetRequest);
+    declare_action(NativePlayerActionRequest);
+    read_bindings(NativePlayerActionsReadRequest) -> NativePlayerBindingsResult;
+    bind(NativePlayerBindRequest);
+    unbind(NativePlayerUnbindRequest);
+    switch_action(NativePlayerActionSwitchRequest);
+    forget_action(NativePlayerActionForgetRequest);
 }
 
-unsafe extern "C" fn read(
-    context: *mut c_void,
-    result: *mut NativePlayerOptionsReadout,
-    receipt: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        receipt,
-        |bridge: &mut RuntimePlayerOptionsBridge| {
-            Ok::<_, CsharpEngineServicesError>(NativePlayerOptionsReadout {
-                revision: bridge.revision,
+macro_rules! read_whole {
+    ($($name:ident -> $result:ty = $read:expr;)*) => {
+        $(unsafe extern "C" fn $name(
+            context: *mut c_void,
+            result: *mut $result,
+            receipt: *mut NativeOperationErrorReceipt,
+        ) -> i32 {
+            serve(context, result, receipt, |bridge: &mut RuntimePlayerOptionsBridge| {
+                let read: fn(&mut RuntimePlayerOptionsBridge) -> $result = $read;
+                Ok::<_, CsharpEngineServicesError>(read(bridge))
             })
-        },
-    )
+        })*
+    };
 }
 
-unsafe extern "C" fn read_entries(
-    context: *mut c_void,
-    result: *mut NativePlayerOptionEntriesResult,
-    receipt: *mut NativeOperationErrorReceipt,
-) -> i32 {
-    serve(
-        context,
-        result,
-        receipt,
-        |bridge: &mut RuntimePlayerOptionsBridge| {
-            Ok::<_, CsharpEngineServicesError>(bridge.read_entries())
-        },
-    )
+read_whole! {
+    read -> NativePlayerOptionsReadout = |bridge| NativePlayerOptionsReadout {
+        revision: bridge.revision,
+    };
+    read_look -> NativePlayerLookReadout = |bridge| bridge.look;
+    read_entries -> NativePlayerOptionEntriesResult = |bridge| bridge.read_entries();
+    read_actions -> NativePlayerActionEntriesResult = |bridge| bridge.read_actions();
 }

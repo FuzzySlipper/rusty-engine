@@ -3,6 +3,7 @@
 //! what the player changed. A name nobody declares now stays in it: the next
 //! game started here, or the next version, may.
 
+use super::keys::{KeptAction, KeptActions};
 use super::parts::Part;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,6 +18,8 @@ const VERSION: u64 = 1;
 pub(super) struct Kept {
     /// Each option the player chose, by its name.
     pub options: BTreeMap<String, Value>,
+    /// What the player gave each action, by its name.
+    pub actions: KeptActions,
     /// The parts of the Engine the game has used by itself, so that their
     /// options are there on the title screen from the second start.
     pub used: BTreeSet<Part>,
@@ -54,6 +57,16 @@ pub(super) fn read(path: &Path) -> (Kept, Option<String>) {
         Value::Object(options) => options.into_iter().collect(),
         _ => BTreeMap::new(),
     };
+    let actions = match stored["actions"].take() {
+        Value::Object(actions) => actions
+            .into_iter()
+            .filter_map(|(name, kept)| {
+                let kept: KeptAction = serde_json::from_value(kept).ok()?;
+                Some((name, kept))
+            })
+            .collect(),
+        _ => KeptActions::new(),
+    };
     let used = match stored["used"].take() {
         Value::Array(parts) => parts
             .into_iter()
@@ -61,7 +74,12 @@ pub(super) fn read(path: &Path) -> (Kept, Option<String>) {
             .collect(),
         _ => BTreeSet::new(),
     };
-    (Kept { options, used }, None)
+    let kept = Kept {
+        options,
+        actions,
+        used,
+    };
+    (kept, None)
 }
 
 /// Written beside and renamed over, so a crash never leaves half a file.
