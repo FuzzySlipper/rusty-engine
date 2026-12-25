@@ -58,7 +58,7 @@ leaves what was there. A solid shuts what it stands in however thin it is. Set
 a swinging door each time it moves; only its latest place is read.
 
 [Voxel bodies](voxel-bodies.md) need no call either: a wall that can be shot to
-pieces, a door made of cells, the rubble of both. A body is solid in the places
+pieces, a door made of voxels, the rubble of both. A body is solid in the places
 it stands in while it is still, that is while a support cell holds it, the
 solver has it asleep, or it has no Dynamics body. Cutting it is read as an edit
 of the voxels is. A body on the move is not there, and a loose one that water

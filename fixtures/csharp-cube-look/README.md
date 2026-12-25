@@ -55,7 +55,7 @@ Live debug commands:
   the middle, only trees can be shot at.
 - `Round.cs` walks the legs each scene lists in `Stage.cs`.
 
-What it costs to draw stands in the [voxel budgets](../../docs/voxel-budgets.md#smaller-cells).
+What it costs to draw stands in the [voxel budgets](../../docs/voxel-budgets.md#small-cubes).
 
 `content/textures` and `content/skies` are written by a script. Run it again after a change:
 

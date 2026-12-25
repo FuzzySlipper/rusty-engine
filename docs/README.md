@@ -52,7 +52,7 @@ The root [README](../README.md) is the repository landing page and
   shocks and sound work on one world of voxels together, who acts on whom, a whole
   example, and what to turn. Begin here for voxel bodies, voxel places and what
   burns, flows and blows up in them, each of which has its page below.
-- [Voxel bodies](voxel-bodies.md): destructible objects made of cells, cut by
+- [Voxel bodies](voxel-bodies.md): destructible objects made of voxels, cut by
   batches of hits and split into the pieces that come loose.
 - [Heightfield terrain](heightfield-terrain.md): product-sampled ground in
   geomorphing clipmap rings about a focus, drawn and picked by the Engine.

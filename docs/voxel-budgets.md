@@ -81,9 +81,9 @@ product trusts its content and decodes them without checking it again.
 
 Edit, residency, scene-building and primitive calls have no count caps.
 
-## Smaller cells
+## Small cubes
 
-A scene's own voxels are drawn as meshes, however small they are. Smaller cells
+A scene's own voxels are drawn as meshes, however small they are. Small cubes
 cost little to draw: a flat wall merges into as few faces as before, and only what
 is shot up has more. The chunks of one material share buffers and
 [draw as one call](performance.md#renderer-statistics), so the CPU's time does not
