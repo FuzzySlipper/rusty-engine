@@ -246,9 +246,28 @@ impl Fire {
         }
     }
 
-    /// How many of a body's cells found a place where it last came to stand.
-    pub fn stands(&self, id: u64) -> usize {
-        self.bodies.get(&id).map_or(0, |body| body.stand.len())
+    /// How many cells a body fills where it stands, with those that went from
+    /// it and those in ground that is not known, and without what is in ground
+    /// that is solid.
+    pub fn fills(&self, id: u64) -> usize {
+        let Some((body, stance)) =
+            (self.bodies.get(&id)).and_then(|body| body.stance.map(|stance| (body, stance)))
+        else {
+            return 0;
+        };
+        let mut cells: Vec<Cell> = (0..body.skins.len() as u32)
+            .map(|index| stance.cell(own_of(body.size, index)))
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        cells.retain(|cell| {
+            self.chunks.spot(*cell).is_none_or(|spot| {
+                let plot = self.chunks.get(spot.slot);
+                let own = plot.bodies.get(&spot.index);
+                own.map_or(plot.is_free(usize::from(spot.index)), |(of, _)| *of == id)
+            })
+        });
+        cells.len()
     }
 
     pub fn remove_body(&mut self, id: u64) {

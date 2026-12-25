@@ -682,6 +682,40 @@ fn a_leaning_body_chars_and_burns_away() {
         .all(|cell| world.fire.kind(cell) == Some([0, 0])));
 }
 
+/// A long pane over a fire at its one end is as large as it is, whether the
+/// fire knows the ground all along it or not, and less what is in a wall.
+#[test]
+fn a_pane_is_as_large_as_it_is_however_much_the_fire_knows() {
+    const SIZE: [u32; 3] = [160, 8, 1];
+    let mut world = World::new(0.25, 6, |[x, y, _]| match y {
+        ..0 if x < 14 => OIL,
+        ..0 => STONE,
+        _ if x >= 156 => STONE,
+        _ => 0,
+    });
+    let cells = SIZE.iter().product::<u32>() as usize;
+    world
+        .fire
+        .set_body(1, SIZE, vec![GLASS; cells], Origin::New);
+    world.fire.stand(1, upright([0.0, 0.0, 4.0]));
+    assert_eq!(world.fire.fills(1), cells);
+    world.light(&[[2, 0, 3], [6, 0, 3]], 30_000.0, 5.0);
+    world.run(20.0);
+    let known = world.fire.kind([158, 1, 4]).is_some();
+    let broke = of_body(&world.log, 1, What::Broke).len();
+    println!("{broke} of {cells} broke, the far end known: {known}");
+    assert!(broke > 0 && !known);
+    assert_eq!(world.fire.fills(1), cells);
+    // All of it known.
+    world.light(
+        &[[40, 0, 3], [75, 0, 3], [110, 0, 3], [150, 0, 3]],
+        30_000.0,
+        5.0,
+    );
+    assert!(world.fire.kind([158, 1, 4]).is_some());
+    assert_eq!(world.fire.fills(1), cells - 4 * 8);
+}
+
 /// A burning log that rolls away goes on burning where it is, leaves the ground
 /// where it was as it lay, and lights the grass it comes to.
 #[test]

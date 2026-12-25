@@ -62,8 +62,6 @@ pub(super) const SOLID: u64 = 1 << 63;
 /// What the fire did to a solid of a place, by its cells.
 #[derive(Debug, Clone, Copy, Default)]
 struct Harm {
-    /// The most of them that stood anywhere.
-    all: usize,
     burning: usize,
     charred: usize,
     gone: usize,
@@ -72,9 +70,9 @@ struct Harm {
 }
 
 impl Harm {
-    /// What happened to all of it, now that this did to a cell.
-    fn tell(&mut self, what: What, stand: usize) -> Option<What> {
-        self.all = self.all.max(stand);
+    /// What happened to all of it, now that this did to one of the cells that
+    /// it `fills`.
+    fn tell(&mut self, what: What, fills: usize) -> Option<What> {
         let was = self.burning;
         match what {
             What::Caught => self.burning += 1,
@@ -89,7 +87,7 @@ impl Harm {
         if self.ended {
             return None;
         }
-        let half = |cells: usize| 2 * cells >= self.all;
+        let half = |cells: usize| 2 * cells >= fills;
         match what {
             What::Burnt | What::Broke if half(self.gone) => {
                 self.ended = true;
@@ -467,12 +465,14 @@ impl Held {
     /// Passes on what happened. Returns how much of it caught and burnt out.
     fn tell(&mut self) -> [u64; 2] {
         let (mut caught, mut burnt) = (0, 0);
+        let mut fills: BTreeMap<u64, usize> = BTreeMap::new();
         for mut change in self.fire.take_changes() {
             caught += u64::from(change.what == What::Caught);
             burnt += u64::from(matches!(change.what, What::Burnt | What::Bared));
             if let Some((id, own)) = change.body.as_mut().filter(|body| body.0 & SOLID != 0) {
                 let harm = self.harms.entry(*id).or_default();
-                let Some(what) = harm.tell(change.what, self.fire.stands(*id)) else {
+                let fills = *(fills.entry(*id)).or_insert_with(|| self.fire.fills(*id));
+                let Some(what) = harm.tell(change.what, fills) else {
                     continue;
                 };
                 change.what = what;
