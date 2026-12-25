@@ -4,7 +4,7 @@ import { mountScreenNavigation, reachable, type ScreenNavigation } from '@rusty-
 import { arrange, CONTROLS_TAB, type Arrangement, type MenuGroup, type MenuRow } from './arrange.js';
 import {
   keyControl, mouseControl,
-  type Catalogue, type ControlClash, type OptionsChange, type OptionsTransport, type PlayerAction, type PlayerOption,
+  type Catalogue, type ControlClash, type OptionsChange, type OptionsTransport, type PlayerAction, type PlayerOption, type ResetClash,
 } from './catalogue.js';
 import { button, element } from './dom.js';
 import { largestInterfaceSize, readPlayerOptions, type PageOptions } from './page-options.js';
@@ -183,15 +183,23 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
     const close = openOver('over over--question', box, () => close(), buttons[0] ?? null);
   };
 
-  const askAboutClash = ({ action, slot, control, label, holders }: ControlClash): void => {
+  const askAboutClash = (clash: ControlClash | ResetClash): void => {
     const labelOf = (id: string, fallback: string): string => options.labels?.[id] ?? fallback;
+    const { label, holders } = clash;
     const names = holders.map((holder) => labelOf(holder.id, holder.label)).join(' and ');
-    const asker = page.catalogue()?.actions.find(({ id }) => id === action);
-    const name = labelOf(action, asker?.label ?? action);
-    const had = control.startsWith('button-') ? asker?.now.button : asker?.now.keys[slot];
-    const bind = (clash: 'take' | 'swap'): void => send({ bind: { action, slot, control, clash } });
-    ask(`${label} is already used for ${names}.`, [
-      ...(had ? [{ label: `Swap: ${names} gets ${had.label}`, press: () => bind('swap') }] : []),
+    const inUse = `${label} is already used for ${names}.`;
+    if ('reset' in clash) {
+      ask(inUse, [
+        { label: `Put ${names} back too`, press: () => send({ forgetKeys: clash.reset }) },
+        { label: 'Leave it' },
+      ]);
+      return;
+    }
+    const { action, slot, control, swap } = clash;
+    const name = labelOf(action, page.catalogue()?.actions.find(({ id }) => id === action)?.label ?? action);
+    const bind = (how: 'take' | 'swap'): void => send({ bind: { action, slot, control, clash: how } });
+    ask(inUse, [
+      ...(swap !== null ? [{ label: `Swap: ${names} ${holders.length > 1 ? 'get' : 'gets'} ${swap}`, press: () => bind('swap') }] : []),
       { label: `Use it for ${name} only`, press: () => bind('take') },
       { label: 'Leave it' },
     ]);
@@ -456,8 +464,8 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
         label: 'Put it back',
         press() {
           if (chosen.length > 0) send({ forget: chosen });
-          // Every key together, or one would refuse another's.
-          if (keys.length > 0) send({ forgetKeys: null });
+          // Together, or one would refuse another's.
+          if (keys.length > 0) send({ forgetKeys: keys });
         },
       },
       { label: 'Leave it' },

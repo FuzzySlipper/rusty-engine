@@ -193,7 +193,7 @@ internal static class Changing
     public static void ToAKeyInUse(IEngineContext engine)
     {
         using PlayerControls controls = Do.Declare(engine);
-        Check.That(!controls.TryBind("kick", "key-l", PlayerBindingClash.Refuse, out string refusal) && refusal == "L is Lamp");
+        Check.That(!controls.TryBind("kick", "key-l", PlayerBindingClash.Refuse, out string refusal) && refusal == "L is already used for Lamp");
         Check.That(!controls.TryBind("kick", "escape", PlayerBindingClash.Take, out _));
         Check.That(!controls.TryBind("kick", "hyper", PlayerBindingClash.Take, out refusal) && refusal == "there is no key or button hyper");
         Check.That(controls.TryBind("kick", "key-c", PlayerBindingClash.Swap, out _));
@@ -203,8 +203,14 @@ internal static class Changing
         controls.Consume([]);
         Check.That(controls.Dropped(Do.Crouch) && controls.Label(Do.Crouch) == "");
         controls.ResetAllKeys();
-        // The lamp is lit everywhere, and rowing has G too, so nothing is left for it in exchange.
-        Check.That(controls.TryBind("kick", "key-l", PlayerBindingClash.Swap, out _));
+        Check.That(controls.TryBind("kick", "key-c", PlayerBindingClash.Swap, out _));
+        Check.That(!controls.TryResetKeys("kick", out refusal) && refusal == "G is already used for Crouch");
+        Check.That(controls.TryResetKeys("kick", out _, others: true));
+        controls.Consume([]);
+        Check.That(controls.Label(Do.Kick) == "G" && controls.Label(Do.Crouch) == "C");
+        // The lamp is lit everywhere, and rowing has G too, so the lamp cannot have it in exchange.
+        Check.That(!controls.TryBind("kick", "key-l", PlayerBindingClash.Swap, out refusal) && refusal == "Lamp cannot have G instead");
+        Check.That(controls.TryBind("kick", "key-l", PlayerBindingClash.Take, out _));
         controls.Consume([]);
         Check.That(controls.Label(Do.Lamp, onController: false) == "" && controls.Label(Do.Kick) == "L");
         controls.ResetAllKeys();

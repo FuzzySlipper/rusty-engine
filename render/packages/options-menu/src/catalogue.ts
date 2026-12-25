@@ -69,7 +69,22 @@ export interface ControlClash {
   readonly slot: number;
   readonly control: string;
   readonly label: string;
-  readonly holders: readonly { readonly id: string; readonly label: string }[];
+  readonly holders: readonly ControlHolder[];
+  /** What the holders would get for it; null where one of them cannot have it. */
+  readonly swap: string | null;
+}
+
+export interface ControlHolder {
+  readonly id: string;
+  readonly label: string;
+}
+
+/** Actions that cannot go back to the game's keys while others have those. */
+export interface ResetClash {
+  /** The actions asked for, and the holders. */
+  readonly reset: readonly string[];
+  readonly label: string;
+  readonly holders: readonly ControlHolder[];
 }
 
 export interface Catalogue {
@@ -78,7 +93,7 @@ export interface Catalogue {
   readonly presets: readonly { readonly id: string; readonly label: string }[] | null;
   readonly options: readonly PlayerOption[];
   readonly actions: readonly PlayerAction[];
-  readonly clash?: ControlClash | null;
+  readonly clash?: ControlClash | ResetClash | null;
 }
 
 export type OptionsChange =
@@ -88,7 +103,7 @@ export type OptionsChange =
   | { readonly bind: { readonly action: string; readonly slot: number; readonly control: string; readonly clash?: 'ask' | 'take' | 'swap' } }
   | { readonly unbind: { readonly action: string; readonly control: string } }
   | { readonly switch: { readonly action: string; readonly switched: boolean } }
-  | { readonly forgetKeys: string | null };
+  | { readonly forgetKeys: string | readonly string[] | null };
 
 /** Reads the catalogue, after `change` where there is one. */
 export type OptionsTransport = (change?: OptionsChange) => Promise<Catalogue>;

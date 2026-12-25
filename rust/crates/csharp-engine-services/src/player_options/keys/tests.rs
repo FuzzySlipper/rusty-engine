@@ -86,6 +86,18 @@ impl Player {
             }
         }
     }
+
+    /// Puts actions back, or says what would have to go back together.
+    fn reset(&mut self, names: &[&str]) -> Result<(), Vec<String>> {
+        let back = self.keys().reset(names).unwrap();
+        self.kept = back.map_err(|asked| {
+            let together = asked["reset"].as_array().unwrap().iter();
+            together
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })?;
+        Ok(())
+    }
 }
 
 #[test]
@@ -134,6 +146,110 @@ fn a_taken_key_is_named_and_changes_hands_only_when_the_player_says_so() {
     player.ask("kick", "key-c", OnClash::Swap).unwrap();
     assert_eq!(player.of("kick"), "key-c button-3");
     assert_eq!(player.of("crouch"), "key-g control-left button-1");
+}
+
+#[test]
+fn a_swap_is_offered_only_where_every_holder_can_have_the_other_key() {
+    let mut player = Player::new();
+    let swap = |player: &Player, name: &str, control: &str| {
+        let bound = player.keys().bind(name, 0, key(control), OnClash::Ask);
+        bound.unwrap().unwrap_err()["swap"].clone()
+    };
+    assert_eq!(swap(&player, "kick", "key-c"), "G");
+    // Looking is always live, and rowing has G as well.
+    assert_eq!(swap(&player, "kick", "key-l"), Value::Null);
+    let refusal = player.ask("kick", "key-l", OnClash::Swap).unwrap_err();
+    assert_eq!(refusal, "look cannot have G instead");
+    assert!(player.kept.is_empty());
+    // Crouching and diving, which follows it, both get it.
+    assert_eq!(swap(&player, "look", "key-c"), "L");
+    player.ask("look", "key-c", OnClash::Swap).unwrap();
+    assert_eq!(player.of("look"), "key-c");
+    assert_eq!(player.of("crouch"), "key-l control-left button-1");
+    assert_eq!(player.of("dive"), "key-l control-left button-1");
+    // Two that each have G in a set of their own.
+    let mut player = Player::new();
+    player.ask("look", "key-g", OnClash::Swap).unwrap();
+    assert_eq!(player.of("kick"), "key-l button-3");
+    assert_eq!(player.of("row"), "key-l button-3");
+}
+
+#[test]
+fn an_action_goes_back_only_with_those_that_have_its_keys_by_now() {
+    let mut player = Player::new();
+    player.ask("kick", "key-c", OnClash::Swap).unwrap();
+    let swapped = player.kept.clone();
+    let asked = player.reset(&["kick"]).unwrap_err();
+    assert_eq!(asked, ["kick", "crouch"]);
+    assert_eq!(player.kept, swapped);
+    player.reset(&["kick", "crouch"]).unwrap();
+    assert!(player.kept.is_empty());
+
+    // One that nobody stands in the way of goes back alone.
+    player.ask("kick", "key-t", OnClash::Ask).unwrap();
+    player.ask("row", "key-y", OnClash::Ask).unwrap();
+    player.reset(&["kick"]).unwrap();
+    assert_eq!(player.of("kick"), "key-g button-3");
+    assert_eq!(player.of("row"), "key-y button-3");
+
+    // Diving would have crouching's key again, which floating has in the water.
+    let mut player = Player::new();
+    player.ask("dive", "key-v", OnClash::Ask).unwrap();
+    player.ask("crouch", "key-x", OnClash::Ask).unwrap();
+    player.ask("float", "key-x", OnClash::Ask).unwrap();
+    assert_eq!(player.reset(&["dive"]).unwrap_err(), ["dive", "float"]);
+    assert!(player.keys().reset(&["hop"]).is_err());
+}
+
+#[test]
+fn whatever_the_player_does_no_key_does_two_things_at_once() {
+    let mut player = Player::new();
+    let names = ["look", "kick", "crouch", "dive", "row", "float"];
+    let controls = [
+        "key-l", "key-g", "key-c", "key-f", "key-x", "button-1", "button-3", "button-2",
+    ];
+    let mut random = 1_u32;
+    let mut next = |below: usize| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 16) as usize % below
+    };
+    for _ in 0..4000 {
+        let name = names[next(names.len())];
+        let control = key(controls[next(controls.len())]);
+        if next(3) == 0 {
+            if let Err(together) = player.reset(&[name]) {
+                let together: Vec<_> = together.iter().map(String::as_str).collect();
+                player.reset(&together).unwrap();
+            }
+            let keys = player.keys();
+            let place = keys.place(name).unwrap();
+            let [own, button] = [false, true].map(|buttons| keys.source(place, buttons));
+            if !keys.given(own, false) {
+                assert_eq!(
+                    keys.of(name).keys,
+                    player.actions[own].starts.keys,
+                    "{name}"
+                );
+            }
+            if !keys.given(button, true) {
+                assert_eq!(keys.of(name).button, player.actions[button].starts.button);
+            }
+        } else {
+            let how = [OnClash::Take, OnClash::Swap][next(2)];
+            let slot = if control.is_button() { 0 } else { next(2) };
+            if let Ok(kept) = player.keys().bind(name, slot, control, how) {
+                player.kept = kept.unwrap();
+                assert!(player.keys().of(name).has(control));
+            }
+        }
+        let keys = player.keys();
+        for place in 0..player.actions.len() {
+            for control in keys.now[place].all() {
+                let holders = keys.holders(control, &[place]);
+                assert!(holders.is_empty(), "{control:?}: {}", keys.labels(&holders));
+            }
+        }
+    }
 }
 
 #[test]

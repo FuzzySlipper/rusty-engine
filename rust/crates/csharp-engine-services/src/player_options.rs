@@ -135,9 +135,10 @@ impl Shared {
     /// `{"choose": {"id", "value"}}`, or `{"forget": id}`, a list of ids, or
     /// null for every option. For an action, `{"bind": {"action", "slot",
     /// "control", "clash"}}`, `{"unbind": {"action", "control"}}`,
-    /// `{"switch": {"action", "switched"}}` or `{"forgetKeys": action}`, null
-    /// for every action. The answer is who has the control a bind asks for,
-    /// where that is to be asked and nothing has changed.
+    /// `{"switch": {"action", "switched"}}` or `{"forgetKeys": action}`, a
+    /// list of actions, or null for every one. The answer is who has the
+    /// control a bind or an action put back asks for, where that is to be
+    /// asked and nothing has changed.
     fn change(&mut self, change: &Value) -> Result<Option<Value>, String> {
         let (verb, argument) = change
             .as_object()
@@ -194,12 +195,21 @@ impl Shared {
                 let switched = switched.ok_or("switch needs switched")?;
                 self.kept.actions = self.keys().switch(word("action")?, switched)?;
             }
-            "forgetKeys" => match argument.as_str() {
-                None => self.kept.actions.clear(),
-                Some(name) => {
-                    self.kept.actions.remove(name);
+            "forgetKeys" => {
+                let names: Vec<&str> = match argument {
+                    Value::Null => {
+                        self.kept.actions.clear();
+                        return Ok(None);
+                    }
+                    Value::String(name) => vec![name],
+                    Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+                    _ => return Err("forgetKeys takes an action, a list, or null".to_owned()),
+                };
+                match self.keys().reset(&names)? {
+                    Ok(actions) => self.kept.actions = actions,
+                    Err(holders) => return Ok(Some(holders)),
                 }
-            },
+            }
             other => return Err(format!("no change {other}")),
         }
         Ok(None)
@@ -813,7 +823,14 @@ impl RuntimePlayerOptionsBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let action = text(request.action)?;
         let action = (!action.is_empty()).then_some(action);
-        self.apply(&json!({ "forgetKeys": action }))
+        let change = json!({ "forgetKeys": action });
+        if request.others {
+            let asked = self.options.change(&change).map_err(refused)?;
+            if let Some(asked) = asked {
+                return self.apply(&json!({ "forgetKeys": asked["reset"] }));
+            }
+        }
+        self.apply(&change)
     }
 
     fn change(
@@ -856,7 +873,10 @@ impl RuntimePlayerOptionsBridge {
                 .filter_map(|holder| holder["label"].as_str())
                 .collect();
             let control = asked["label"].as_str().unwrap_or_default();
-            return Err(refused(format!("{control} is {}", labels.join(" and "))));
+            return Err(refused(format!(
+                "{control} is already used for {}",
+                labels.join(" and ")
+            )));
         }
         self.take_in();
         Ok(())

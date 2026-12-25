@@ -179,11 +179,15 @@ public sealed class PlayerControls : IDisposable
     /// <summary>Every action the menu has with its keys, for a list or a command.</summary>
     public ReadOnlyMemory<PlayerActionEntry> All => service.ReadActions();
 
-    /// <summary>Puts an action's keys back to the game's own.</summary>
-    public void ResetKeys(InputAction action) => service.ForgetAction(new PlayerActionForgetRequest(action.Name));
+    /// <summary>
+    /// Puts an action's keys back to the game's own. Where the player has given one of them to
+    /// another action, the refusal says to which; with <paramref name="others"/> that one goes back too.
+    /// </summary>
+    public bool TryResetKeys(string action, out string refusal, bool others = false) =>
+        Try(service => service.ForgetAction(new PlayerActionForgetRequest(action, others)), out refusal);
 
     /// <summary>Puts every key back to the game's own, and leaves the options as they are.</summary>
-    public void ResetAllKeys() => service.ForgetAction(new PlayerActionForgetRequest(""));
+    public void ResetAllKeys() => service.ForgetAction(new PlayerActionForgetRequest("", false));
 
     /// <summary>Takes the actions off the menu. The keys the player chose stay kept.</summary>
     public void Dispose() => set.Dispose();

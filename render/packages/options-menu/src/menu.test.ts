@@ -53,7 +53,7 @@ const answer = (change) => {
     const { action: id, slot, control, clash: how } = change.bind;
     const holder = engine.actions.find((other) => other.id !== id && [...other.now.keys, other.now.button].some((held) => held?.control === control));
     const label = control.replace('key-', '').toUpperCase();
-    if (holder && !how) clash = { action: id, slot, control, label, holders: [{ id: holder.id, label: holder.label }] };
+    if (holder && !how) clash = { action: id, slot, control, label, holders: [{ id: holder.id, label: holder.label }], swap: window.noSwap ? null : engine.actions.find((other) => other.id === id).now.keys[slot]?.label ?? null };
     else {
       const own = engine.actions.find((other) => other.id === id);
       if (holder) { holder.now = { ...holder.now, keys: holder.now.keys.map((held) => held?.control === control ? null : held) }; holder.missing = true; }
@@ -62,6 +62,11 @@ const answer = (change) => {
     }
   }
   if (change?.unbind) for (const own of engine.actions) if (own.id === change.unbind.action) own.now = { button: own.now.button?.control === change.unbind.control ? null : own.now.button, keys: own.now.keys.map((held) => held?.control === change.unbind.control ? null : held) };
+  if (change?.forgetKeys) {
+    const back = [change.forgetKeys].flat();
+    if (window.together && back.length < window.together.length) clash = { reset: window.together, label: 'G', holders: engine.actions.filter(({ id }) => window.together.includes(id) && !back.includes(id)) };
+    else for (const own of engine.actions) if (back.includes(own.id)) Object.assign(own, { now: own.gameDefault, chosen: false, missing: false });
+  }
   return { ...structuredClone(engine), clash };
 };
 const transport = async (change) => {
@@ -305,6 +310,32 @@ test('a tab goes back to what the game starts with, after a question', () => onP
   await page.keyboard.press('Enter');
   await page.waitForFunction('sent.length === 1');
   assert.deepEqual(await sent(page), [{ forget: ['musicVolume'] }]);
+}));
+
+test('only the keys of the tab go back, and those that others have by now are asked about', () => onPage(async (page) => {
+  await page.evaluate(`menu.dispose(), engine.actions.forEach((one) => { one.chosen = one.fixed === null; }),
+    window.mine = own({ place: { kick: 'game' }, labels: { use: 'Take' } })`);
+  await page.waitForSelector('[role=tab]');
+  await page.evaluate(`mine.show('game'), window.together = ['kick', 'use']`);
+  await page.click('.rusty-options__reset-tab');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('text=G is already used for Take.');
+  assert.deepEqual(await sent(page), [{ forgetKeys: ['kick'] }]);
+  assert.deepEqual(await page.locator('[role=alertdialog] button').allTextContents(), ['Put Take back too', 'Leave it']);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction('sent.length === 1');
+  assert.deepEqual(await sent(page), [{ forgetKeys: ['kick', 'use'] }]);
+  await page.waitForFunction('!engine.actions[2].chosen');
+  assert.deepEqual(await page.evaluate('engine.actions.map((one) => one.chosen)'), [true, false, false, false]);
+}));
+
+test('a swap is not offered where the other cannot have the key', () => onPage(async (page) => {
+  await open(page, 'controls');
+  await page.evaluate('window.noSwap = true');
+  await page.click('[data-rusty-key="action-kick-0"]');
+  await page.keyboard.press('KeyE');
+  await page.waitForSelector('[role=alertdialog]');
+  assert.deepEqual(await page.locator('[role=alertdialog] button').allTextContents(), ['Use it for Kick only', 'Leave it']);
 }));
 
 test('the interface has the size the player chose, as far as the window has room', () => onPage(async (page) => {

@@ -14,6 +14,8 @@ export {
   type ActionSlots,
   type Catalogue,
   type ControlClash,
+  type ControlHolder,
+  type ResetClash,
   type OptionAbout,
   type OptionChoice,
   type OptionsChange,

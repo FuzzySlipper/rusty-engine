@@ -356,8 +356,23 @@ fn the_menu_changes_a_key_and_asks_first_about_one_in_use() {
         game.bridge.kept,
         "{stored}"
     );
-    options.change(&json!({"forgetKeys": null})).unwrap();
+    // After a swap neither goes back alone, for the menu or for the game.
+    let asked = options.change(&json!({"forgetKeys": ["kick"]})).unwrap();
+    assert_eq!(asked.unwrap()["reset"], json!(["kick", "jump"]));
+    let mut forget = NativePlayerActionForgetRequest {
+        action: slice("kick"),
+        others: false,
+    };
+    let refused = game.bridge.forget_action(&forget).unwrap_err();
+    assert!(refused.to_string().contains("G is already used for jump"));
+    assert_eq!(options.shared().kept.actions.len(), 2);
+    forget.others = true;
+    game.bridge.forget_action(&forget).unwrap();
     assert!(options.shared().kept.actions.is_empty());
+    options
+        .change(&json!({"switch": {"action": "kick", "switched": true}}))
+        .unwrap_err();
+    options.change(&json!({"forgetKeys": null})).unwrap();
 }
 
 #[test]

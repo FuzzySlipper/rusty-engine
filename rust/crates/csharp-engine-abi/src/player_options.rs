@@ -317,7 +317,7 @@ pub enum NativePlayerBindingClash {
     Refuse = 0,
     /// The others lose it.
     Take = 1,
-    /// The other gets what this action had.
+    /// The others get what this action had; refused where one of them cannot.
     Swap = 2,
 }
 
@@ -354,6 +354,9 @@ pub struct NativePlayerActionSwitchRequest {
 #[derive(Debug, Clone, Copy)]
 pub struct NativePlayerActionForgetRequest {
     pub action: NativeUtf8Slice,
+    /// Puts the actions that have one of its controls by now back too, rather
+    /// than refuse.
+    pub others: bool,
 }
 
 pub type NativeCreatePlayerOptionSet = unsafe extern "C" fn(

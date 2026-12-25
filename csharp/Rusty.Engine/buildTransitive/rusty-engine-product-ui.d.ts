@@ -3271,10 +3271,20 @@ declare module "@rusty-engine/options-menu/internal/options-menu/src/catalogue" 
         readonly slot: number;
         readonly control: string;
         readonly label: string;
-        readonly holders: readonly {
-            readonly id: string;
-            readonly label: string;
-        }[];
+        readonly holders: readonly ControlHolder[];
+        /** What the holders would get for it; null where one of them cannot have it. */
+        readonly swap: string | null;
+    }
+    export interface ControlHolder {
+        readonly id: string;
+        readonly label: string;
+    }
+    /** Actions that cannot go back to the game's keys while others have those. */
+    export interface ResetClash {
+        /** The actions asked for, and the holders. */
+        readonly reset: readonly string[];
+        readonly label: string;
+        readonly holders: readonly ControlHolder[];
     }
     export interface Catalogue {
         /** Whether choices are kept for the next start. */
@@ -3285,7 +3295,7 @@ declare module "@rusty-engine/options-menu/internal/options-menu/src/catalogue" 
         }[] | null;
         readonly options: readonly PlayerOption[];
         readonly actions: readonly PlayerAction[];
-        readonly clash?: ControlClash | null;
+        readonly clash?: ControlClash | ResetClash | null;
     }
     export type OptionsChange = {
         readonly choose: {
@@ -3314,7 +3324,7 @@ declare module "@rusty-engine/options-menu/internal/options-menu/src/catalogue" 
             readonly switched: boolean;
         };
     } | {
-        readonly forgetKeys: string | null;
+        readonly forgetKeys: string | readonly string[] | null;
     };
     /** Reads the catalogue, after `change` where there is one. */
     export type OptionsTransport = (change?: OptionsChange) => Promise<Catalogue>;
@@ -3531,7 +3541,7 @@ declare module "@rusty-engine/options-menu" {
     export { mountOptionsMenu, type MenuButton, type OptionsMenu, type OptionsMenuOptions, type OwnTab, } from "@rusty-engine/options-menu/internal/options-menu/src/menu";
     export { readPlayerOptions, type PageOptions } from "@rusty-engine/options-menu/internal/options-menu/src/page-options";
     export type { Arrangement } from "@rusty-engine/options-menu/internal/options-menu/src/arrange";
-    export { PLAYER_OPTIONS_PATH, type ActionControl, type ActionSlots, type Catalogue, type ControlClash, type OptionAbout, type OptionChoice, type OptionsChange, type OptionsTransport, type OptionValue, type PlayerAction, type PlayerOption, } from "@rusty-engine/options-menu/internal/options-menu/src/catalogue";
+    export { PLAYER_OPTIONS_PATH, type ActionControl, type ActionSlots, type Catalogue, type ControlClash, type ControlHolder, type ResetClash, type OptionAbout, type OptionChoice, type OptionsChange, type OptionsTransport, type OptionValue, type PlayerAction, type PlayerOption, } from "@rusty-engine/options-menu/internal/options-menu/src/catalogue";
 }
 declare module "@rusty-engine/video-options/internal/video-options/src/video-options-model" {
     /**

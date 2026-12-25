@@ -241,7 +241,7 @@ pub(super) enum OnClash {
     Ask,
     /// The others lose it.
     Take,
-    /// The other gets what this action had.
+    /// The others get what this action had, or nothing changes.
     Swap,
 }
 
@@ -268,7 +268,6 @@ impl<'a> Keys<'a> {
     /// takes nothing away.
     fn settle(&mut self) {
         let count = self.actions.len();
-        let mut given = vec![[false; 2]; count];
         for (place, action) in self.actions.iter().enumerate() {
             let Some(kept) = self.kept_of(action) else {
                 continue;
@@ -277,29 +276,13 @@ impl<'a> Keys<'a> {
                 for (slot, name) in self.now[place].keys.iter_mut().zip(names) {
                     *slot = Control::parse(name).filter(|key| !key.is_button());
                 }
-                given[place][0] = true;
             }
             if let Some(name) = &kept.button {
                 self.now[place].button = Control::parse(name).filter(|key| key.is_button());
-                given[place][1] = true;
             }
         }
-        // Where the player chose nothing, a follower has what its leader has.
-        let leader = |place: usize, buttons: usize, given: &[[bool; 2]]| {
-            let mut at = place;
-            for _ in 0..count {
-                if given[at][buttons] {
-                    break;
-                }
-                match self.place(&self.actions[at].follows) {
-                    Some(next) => at = next,
-                    None => break,
-                }
-            }
-            at
-        };
         let leaders: Vec<[usize; 2]> = (0..count)
-            .map(|place| [leader(place, 0, &given), leader(place, 1, &given)])
+            .map(|place| [self.source(place, false), self.source(place, true)])
             .collect();
         let chosen: Vec<Slots> = (0..count)
             .map(|place| {
@@ -318,10 +301,10 @@ impl<'a> Keys<'a> {
                 })
             };
             let mut slots = chosen[place];
-            if !given[keys][0] {
+            if !self.given(keys, false) {
                 slots.keys = self.actions[keys].starts.keys.map(|key| key.filter(free));
             }
-            if !given[button][1] {
+            if !self.given(button, true) {
                 slots.button = self.actions[button].starts.button.filter(free);
             }
             self.now[place] = slots;
@@ -333,6 +316,33 @@ impl<'a> Keys<'a> {
             return None;
         }
         self.kept.get(&action.name)
+    }
+
+    /// Whether the player chose the action's own keys, or its button.
+    fn given(&self, place: usize, buttons: bool) -> bool {
+        self.kept_of(self.actions[place]).is_some_and(|kept| {
+            if buttons {
+                kept.button.is_some()
+            } else {
+                kept.keys.is_some()
+            }
+        })
+    }
+
+    /// The action `place` has its controls from: itself, or where the player
+    /// chose nothing for it, the one it follows.
+    fn source(&self, place: usize, buttons: bool) -> usize {
+        let mut at = place;
+        for _ in 0..self.actions.len() {
+            if self.given(at, buttons) {
+                break;
+            }
+            match self.place(&self.actions[at].follows) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        at
     }
 
     fn place(&self, name: &str) -> Option<usize> {
@@ -366,18 +376,10 @@ impl<'a> Keys<'a> {
         let mut moving = vec![place];
         loop {
             let next = (0..self.actions.len()).find(|other| {
-                let action = self.actions[*other];
-                let own = self.kept_of(action).is_some_and(|kept| {
-                    if buttons {
-                        kept.button.is_some()
-                    } else {
-                        kept.keys.is_some()
-                    }
-                });
                 !moving.contains(other)
-                    && !own
+                    && !self.given(*other, buttons)
                     && self
-                        .place(&action.follows)
+                        .place(&self.actions[*other].follows)
                         .is_some_and(|leader| moving.contains(&leader))
             });
             match next {
@@ -395,6 +397,38 @@ impl<'a> Keys<'a> {
                     && self.now[*place].has(control)
                     && moving.iter().any(|moved| self.share_a_set(*moved, *place))
             })
+            .collect()
+    }
+
+    /// What `holders` get for a control they lose to an action that `had`
+    /// this one in its place, where each of them can have it.
+    fn exchange(
+        &self,
+        had: Option<Control>,
+        holders: &[usize],
+        moving: &[usize],
+    ) -> Option<Control> {
+        let had = had?;
+        let getting: Vec<usize> = holders
+            .iter()
+            .flat_map(|holder| self.followers(*holder, had.is_button()))
+            .filter(|place| !moving.contains(place))
+            .collect();
+        let others = self.holders(had, &getting);
+        let free = getting.iter().all(|place| !self.now[*place].has(had))
+            && others.iter().all(|other| moving.contains(other));
+        free.then_some(had)
+    }
+
+    fn labels(&self, places: &[usize]) -> String {
+        let labels = places.iter().map(|place| &*self.actions[*place].label);
+        labels.collect::<Vec<_>>().join(" and ")
+    }
+
+    fn named(&self, places: &[usize]) -> Vec<Value> {
+        let actions = places.iter().map(|place| self.actions[*place]);
+        actions
+            .map(|action| json!({ "id": action.name, "label": action.label }))
             .collect()
     }
 
@@ -440,33 +474,30 @@ impl<'a> Keys<'a> {
                 fixed.fixed
             ));
         }
+        let instead = self.exchange(had, &holders, &moving);
         if !holders.is_empty() && on_clash == OnClash::Ask {
-            let holders: Vec<_> = holders
-                .iter()
-                .map(|holder| {
-                    json!({ "id": self.actions[*holder].name, "label": self.actions[*holder].label })
-                })
-                .collect();
             return Ok(Err(json!({
                 "action": name,
                 "slot": slot,
                 "control": control.name(),
                 "label": control.label(),
-                "holders": holders,
+                "holders": self.named(&holders),
+                "swap": instead.map(Control::label),
             })));
         }
-        let mut next = self.kept.clone();
-        let swapped = had.filter(|had| on_clash == OnClash::Swap && *had != control);
-        for (order, holder) in holders.iter().enumerate() {
-            // Only one can get what this action had, and only where nobody
-            // else in its sets has it.
-            let instead = swapped.filter(|had| {
-                order == 0
-                    && self
-                        .holders(*had, &[*holder])
-                        .iter()
-                        .all(|other| moving.contains(other))
+        if !holders.is_empty() && on_clash == OnClash::Swap && instead.is_none() {
+            let holders = self.labels(&holders);
+            return Err(match had {
+                Some(had) => format!("{holders} cannot have {} instead", had.label()),
+                None => format!(
+                    "{} has nothing there to give {holders}",
+                    self.actions[place].label
+                ),
             });
+        }
+        let instead = instead.filter(|_| on_clash == OnClash::Swap);
+        let mut next = self.kept.clone();
+        for holder in &holders {
             let mut slots = self.now[*holder];
             for own in slots.slots().filter(|own| **own == Some(control)) {
                 *own = instead;
@@ -503,6 +534,65 @@ impl<'a> Keys<'a> {
             .or_default()
             .keep(&slots, control.is_button());
         Ok(next)
+    }
+
+    /// Puts actions back to what the game starts them with. The choices as
+    /// they are then, or what the menu asks about: the others that the player
+    /// gave one of those controls, and that would have to go back as well.
+    pub fn reset(&self, names: &[&str]) -> Result<Result<KeptActions, Value>, String> {
+        let mut back = Vec::new();
+        for name in names {
+            back.push(self.place(name).ok_or_else(|| unknown(name))?);
+        }
+        let asked = back.len();
+        let mut controls: Vec<String> = Vec::new();
+        loop {
+            let mut next = self.kept.clone();
+            for place in &back {
+                next.remove(&self.actions[*place].name);
+            }
+            let then = Keys::new(self.actions.clone(), &next);
+            if let Some((control, holder)) = then.withheld(&back) {
+                back.push(holder);
+                if !controls.contains(&control.label()) {
+                    controls.push(control.label());
+                }
+                continue;
+            }
+            if back.len() == asked {
+                return Ok(Ok(next));
+            }
+            let names: Vec<_> = back.iter().map(|at| &self.actions[*at].name).collect();
+            return Ok(Err(json!({
+                "reset": names,
+                "label": controls.join(" and "),
+                "holders": self.named(&back[asked..]),
+            })));
+        }
+    }
+
+    /// A control that one of `back`, or an action that follows one, does not
+    /// have to itself because the player gave it to another, and which.
+    fn withheld(&self, back: &[usize]) -> Option<(Control, usize)> {
+        [false, true].into_iter().find_map(|buttons| {
+            let mut moving = back.iter().flat_map(|at| self.followers(*at, buttons));
+            moving.find_map(|place| {
+                let source = self.source(place, buttons);
+                let due = if self.given(source, buttons) {
+                    self.now[source]
+                } else {
+                    self.actions[source].starts
+                };
+                let mut due = due.all().filter(|control| control.is_button() == buttons);
+                due.find_map(|control| {
+                    let holders = self.holders(control, &[place]);
+                    let mut sources = holders.iter().map(|at| self.source(*at, buttons));
+                    sources
+                        .find(|at| *at != source && self.given(*at, buttons))
+                        .map(|holder| (control, holder))
+                })
+            })
+        })
     }
 
     /// Whether `name` is held or switched.

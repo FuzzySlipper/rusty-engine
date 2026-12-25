@@ -182,10 +182,13 @@ each update.
   player used last.
 - **Typed play and tests.** `Controls.Press(Do.Kick)` and `Release` do what the
   key would. `TryBind("kick", "key-t", PlayerBindingClash.Refuse, out refusal)`
-  changes a key by name, and the refusal says who has it.
+  changes a key by name, and the refusal says who has it. `TryResetKeys("kick",
+  out refusal)` puts an action back, `ResetAllKeys` every one.
 
 A key in use is not taken silently: the menu names who has it and offers to
-take it or to swap. An action new in the game takes no key the player has given
+take it, or to swap where the other can have the key given up for it. An action
+put back whose key another has by now asks to put that one back too; until then
+nothing changes. An action new in the game takes no key the player has given
 to another.
 
 `Controls` reads physical input, so it needs no binding in the project file.
@@ -251,8 +254,10 @@ The page reads and changes options at
 `{"choose": {"id", "value"}}` or `{"forget": id}`, a list of ids, or null for
 every option). For keys it takes `{"bind": {"action", "slot", "control",
 "clash"}}`, `{"unbind": {"action", "control"}}`, `{"switch": {"action",
-"switched"}}` and `{"forgetKeys": action}`, null for every action. A `bind`
+"switched"}}` and `{"forgetKeys": action}`, a list, or null for every action. A `bind`
 without `"clash": "take"` or `"swap"` changes nothing where another action has
-the control; `clash` in the answer then says who. `{"preset": id}` lays one of
+the control; `clash` in the answer then says who, and in `swap` what they would
+get, null where one of them cannot have it. `forgetKeys` answers so too, with
+all that would have to go back together in `reset`. `{"preset": id}` lays one of
 the picture's presets over the choices. The Engine answers without a product
 call, so the menu works while the game is paused.
