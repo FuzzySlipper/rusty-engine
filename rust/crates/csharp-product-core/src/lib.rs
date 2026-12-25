@@ -17,6 +17,7 @@ mod exercise;
 mod input_binding;
 pub mod manifest;
 mod native_input;
+mod options_debug;
 mod outputs;
 mod playtest;
 mod product_calls;
@@ -1222,6 +1223,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
         let catalog = catalog
             .with_renderer_diagnostics()
             .with_content_source()
+            .with_player_options()
             .with_ui_page()
             .with_scene_readouts();
         let catalog = if self.outputs.draws() {

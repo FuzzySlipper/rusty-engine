@@ -691,6 +691,22 @@ impl ProductHostDebugCatalog {
         ])
     }
 
+    /// Adds the player's options, as the options menu reads and changes them.
+    pub fn with_player_options(self) -> Self {
+        self.with_commands(&[
+            (
+                "engine.options",
+                "Read the player's options and actions as the options menu shows them: each with its range or choices, its value, the game's own value and whether the player chose it",
+                &[],
+            ),
+            (
+                "engine.options.change",
+                "Change the player's options as the options menu does, by a JSON object such as {\"choose\": {\"id\": \"fieldOfView\", \"value\": 90}}, {\"forget\": \"fieldOfView\"} or {\"bind\": {\"action\": \"jump\", \"slot\": 0, \"control\": \"key-j\", \"clash\": \"take\"}}; answers what engine.options does",
+                &["change"],
+            ),
+        ])
+    }
+
     /// Adds the desktop window's UI page commands. A runtime that streams
     /// its frames refuses them: its page runs in the viewer's browser.
     pub fn with_ui_page(self) -> Self {

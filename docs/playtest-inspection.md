@@ -20,6 +20,10 @@ Native live-debug commands (require the ordinary live-debug opt-in):
 - `engine.content.source.read PATH` and `engine.content.source.edit PATH
   SHA256 EDITS`: read a source content file and save JSON pointer edits into
   it under `rusty dev` ([content source](csharp-product-project.md#content-source)).
+- `engine.options` and `engine.options.change CHANGE`: the player's options as
+  the options menu shows them, and a change as it makes one, such as
+  `{"choose": {"id": "fieldOfView", "value": 90}}`
+  ([by name](player-options.md#by-name)).
 - `engine.scene.objects`, `engine.scene.object`, `engine.scene.composition`
   and `engine.scene.resources`: readings of the committed scene
   ([scene readouts](#scene-readouts)).

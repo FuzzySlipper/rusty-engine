@@ -87,6 +87,30 @@ fn renderer_debug_commands_publish_widget_state_without_a_product_debug_callback
     fs::remove_dir_all(root).expect("remove renderer debug fixture content");
 }
 
+#[test]
+fn the_players_options_are_read_and_changed_by_command() {
+    let _guard = DROP_FIXTURE_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (mut runtime, root) = drop_fixture_runtime("options-debug-commands");
+    let mut ask = |command: &str| {
+        let (answer, _) = runtime.execute_debug(command).unwrap().into_parts();
+        (answer.succeeded(), answer.message().to_owned())
+    };
+    let (read, menu) = ask("engine.options");
+    let menu: serde_json::Value = serde_json::from_str(&menu).unwrap();
+    assert!(read && menu["options"].is_array() && menu["actions"].is_array());
+    let (changed, _) = ask(r#"engine.options.change {"forget": null}"#);
+    assert!(changed);
+    let (changed, refusal) =
+        ask(r#"engine.options.change {"choose": {"id": "fog of war", "value": true}}"#);
+    assert!(!changed && refusal.contains("fog of war"), "{refusal}");
+    let (changed, usage) = ask("engine.options.change fog");
+    assert!(!changed && usage.starts_with("Usage"), "{usage}");
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
 unsafe extern "C" fn debug_success(
     _handle: *mut c_void,
     _command: *const NativeUtf8Slice,
