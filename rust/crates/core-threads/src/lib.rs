@@ -9,6 +9,8 @@
 
 #![deny(unsafe_code)]
 
+pub mod crew;
+
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};

@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use core_threads::crew::Crew;
 use flow_blast::{Blast, Holds, TNT};
 use voxel_pockets::{Voxels, AIR};
 
@@ -43,7 +44,12 @@ fn sector(cut: usize) -> Voxels {
     voxels
 }
 
+/// On as many threads as the Engine steps a blast on where it has 16 or more.
 fn main() {
+    Crew::start("blast", 3).lead(measure);
+}
+
+fn measure() {
     let cut = std::env::args()
         .nth(1)
         .map_or(4, |cut| cut.parse().expect("a number of voxels"));

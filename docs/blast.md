@@ -235,7 +235,10 @@ The worker's time on a Ryzen AI Max+ 395 with four threads, in voxels of 12.5 cm
 | 0.2 kg on open ground | 0.25 m | 26,900 | 0.3 s | 78 ms |
 
 The worker shares a step with up to three more threads, together at most a quarter of
-what the processor runs at once. They are busy all the time while many cells stir.
+what the processor runs at once. They are busy while it runs and a millisecond longer,
+and on Windows they go before what other programs do at normal priority: beside sixteen
+that keep a Ryzen 7 3700X busy, a step of the air takes a quarter longer, and the front
+of 0.4 kg is told 10 m away after 0.27 s, not 0.17 s.
 
 A cell that has gone calm rests while others go on, so a blast is heaviest in its
 first tenth of a second and light after. In that tenth it can take longer than the

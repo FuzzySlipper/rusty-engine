@@ -7,7 +7,7 @@ use std::{
     hash::{BuildHasherDefault, Hasher},
 };
 
-use rayon::prelude::*;
+use core_threads::crew;
 use voxel_pockets::{Label, Node, Opening, Pockets, Voxels, AIR};
 
 use crate::{
@@ -697,7 +697,7 @@ impl Net {
             let node = |slot: &u32| self.airs[*slot as usize].node.expect("air in the place");
             self.order
                 .extend(self.reached.iter().map(|slot| (node(slot), *slot)));
-            self.order.par_sort_unstable();
+            crew::sort(&mut self.order);
             self.ordered = true;
         }
     }
@@ -725,9 +725,9 @@ impl Net {
     pub fn wire(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &Ways, slots: &[u32]) {
         let (airs, strains, known, edge) = (&self.airs, &self.strains, &self.slots, self.edge);
         let node = |slot: u32| airs[slot as usize].node.expect("air in the place");
-        let about: Vec<About> = (slots.par_iter().with_min_len(WIRED))
-            .map(|slot| About::of(pockets, voxels, ways, strains, known, edge, node(*slot)))
-            .collect();
+        let about = crew::build(slots, WIRED, |slot| {
+            About::of(pockets, voxels, ways, strains, known, edge, node(*slot))
+        });
         for (&slot, about) in slots.iter().zip(about) {
             let air = &mut self.airs[slot as usize];
             for wall in &about.walls {

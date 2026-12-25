@@ -13,10 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use core_threads::crew;
 use csharp_engine_abi::NativeBlastMatter;
 use flow_blast::{Blast, Holds, Piece, Readings};
 use flow_smoke::{Blow, Puff};
-use rayon::prelude::*;
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
 
 use super::{refused, threads};
@@ -152,7 +152,7 @@ impl Default for Snapshot {
 /// Batches whose drafts are told of at once.
 const TOGETHER: u32 = 3;
 
-/// Cells of air that stir from which it is worth keeping the threads awake.
+/// Cells of air that stir from which it is worth waking the threads.
 const FEW: usize = 256;
 
 /// The worker thread. Dropping it stops the thread without waiting: a batch it
@@ -265,9 +265,11 @@ impl Held {
             let Some(segments) = lane.take() else {
                 continue;
             };
-            let charges = |segment: &Segment| !segment.changes.charges.is_empty();
+            let changes = |segment: &Segment| {
+                !segment.changes.charges.is_empty() || segment.changes.place.is_some()
+            };
             let stirs = self.air.as_ref().is_some_and(|air| air.cells()[0] > FEW);
-            let wide = stirs || segments.iter().any(charges);
+            let wide = stirs || segments.iter().any(changes);
             let batch = || {
                 self.run(segments);
                 (Arc::new(self.snapshot()), std::mem::take(&mut self.done))
@@ -655,26 +657,25 @@ impl Held {
         }
         self.untold = 0;
         let crossed = air.take_crossed();
-        let mut wafts: Vec<([Option<Node>; 2], Blow)> = (crossed.par_iter().with_min_len(CROSSED))
-            .filter_map(|crossed| {
-                let mut blow = Blow {
-                    from: crossed.from,
-                    to: crossed.to,
-                    room: crossed.room,
-                };
-                let ends = [blow.from, blow.to].map(|end| end.map(|at| pockets.pocket_at(at)));
-                // A wall that is broken here still stands there.
-                if ends.contains(&Some(None)) {
-                    return None;
-                }
-                let mut ends = ends.map(Option::flatten);
-                if ends[0] > ends[1] {
-                    ends.reverse();
-                    (blow.from, blow.to, blow.room) = (blow.to, blow.from, -blow.room);
-                }
-                (ends[0] != ends[1]).then_some((ends, blow))
-            })
-            .collect();
+        let wafts = crew::build(&crossed, CROSSED, |crossed| {
+            let mut blow = Blow {
+                from: crossed.from,
+                to: crossed.to,
+                room: crossed.room,
+            };
+            let ends = [blow.from, blow.to].map(|end| end.map(|at| pockets.pocket_at(at)));
+            // A wall that is broken here still stands there.
+            if ends.contains(&Some(None)) {
+                return None;
+            }
+            let mut ends = ends.map(Option::flatten);
+            if ends[0] > ends[1] {
+                ends.reverse();
+                (blow.from, blow.to, blow.room) = (blow.to, blow.from, -blow.room);
+            }
+            (ends[0] != ends[1]).then_some((ends, blow))
+        });
+        let mut wafts: Vec<([Option<Node>; 2], Blow)> = wafts.into_iter().flatten().collect();
         wafts.sort_by_key(|(ends, _)| *ends);
         wafts.dedup_by(|(next, blow), (ends, waft)| {
             let same = next == ends;

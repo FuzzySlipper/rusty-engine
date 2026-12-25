@@ -1477,7 +1477,7 @@ dependencies = [
 name = "flow-blast"
 version = "0.1.0"
 dependencies = [
- "rayon",
+ "core-threads",
  "voxel-pockets",
 ]
 

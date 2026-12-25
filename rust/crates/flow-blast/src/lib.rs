@@ -42,10 +42,10 @@ use std::{
     sync::Arc,
 };
 
+use core_threads::crew;
 use gas::{cross, Amounts, Flux, Gas, Rows, GAMMA, OUTSIDE};
 use lanes::{Lanes, LANES};
 use net::{side, Net, Shape, Span, Spans, BEYOND};
-use rayon::prelude::*;
 pub use readings::{Crossed, Reading, Readings};
 use shares::on_busy;
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
@@ -637,8 +637,9 @@ impl Blast {
             let mut parts = self.pockets.parts(*cell).iter();
             parts.any(|part| kinds.contains(&part.material))
         };
-        let cells = (0..self.pockets.cell_count() as u32).into_par_iter();
-        cells.with_min_len(4 * TOGETHER).filter(has).collect()
+        let cells: Vec<u32> = (0..self.pockets.cell_count() as u32).collect();
+        let found = crew::build(&cells, 4 * TOGETHER, |cell| has(cell).then_some(*cell));
+        found.into_iter().flatten().collect()
     }
 
     /// The solid voxels of a kind.
@@ -697,16 +698,19 @@ impl Blast {
     /// solid. A front does not go into it, and a wall that stands before it
     /// breaks as one before air does.
     pub fn set_water(&mut self, under: &[[usize; 3]]) {
-        let mut now: Vec<usize> = (under.par_iter())
-            .filter(|at| self.voxels.is_air(**at) || self.is_water(**at))
-            .map(|at| self.voxels.index(*at))
-            .collect();
-        now.par_sort_unstable();
+        let stands = |at: &[usize; 3]| self.voxels.is_air(*at) || self.is_water(*at);
+        let under = crew::build(under, TOGETHER, |at| {
+            stands(at).then(|| self.voxels.index(*at))
+        });
+        let mut now: Vec<usize> = under.into_iter().flatten().collect();
+        crew::sort(&mut now);
         now.dedup();
         let was = std::mem::take(&mut self.ways.water);
         let without = |some: &[usize], others: &[usize], kind: u8| {
-            let only = (some.par_iter()).filter(|at| others.binary_search(at).is_err());
-            only.map(|at| (*at, kind)).collect::<Vec<_>>()
+            let only = crew::build(some, TOGETHER, |at| {
+                others.binary_search(at).is_err().then_some((*at, kind))
+            });
+            only.into_iter().flatten().collect::<Vec<_>>()
         };
         let changed = [without(&was, &now, AIR), without(&now, &was, WATER)].concat();
         self.ways.water = now;
@@ -1295,12 +1299,10 @@ impl Blast {
         // Copies the list of cells if a reader still has the last one.
         let pockets = Arc::make_mut(&mut self.pockets);
         let cells = pockets.to_read_again(touched, about);
-        let read = (cells.par_iter()).map(|cell| pockets.read_again(&self.voxels, *cell));
-        let read = read.collect();
+        let read = crew::build(&cells, 1, |cell| pockets.read_again(&self.voxels, *cell));
         let change = pockets.put(read);
         let faces = pockets.faces_of(&change);
-        let faces = (faces.par_iter()).map(|face| pockets.read_face_again(*face));
-        let faces = faces.collect();
+        let faces = crew::build(&faces, 1, |face| pockets.read_face_again(*face));
         pockets.put_faces(faces);
         let near = change.cells.iter().flat_map(|cell| self.about(*cell));
         let near: BTreeSet<u32> = near.chain(change.cells.iter().copied()).collect();

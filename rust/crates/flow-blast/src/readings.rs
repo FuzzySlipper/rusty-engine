@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rayon::prelude::*;
+use core_threads::crew;
 use voxel_pockets::{Node, Pockets};
 
 use crate::{gas::OUTSIDE, Blast, Felt, TOGETHER};
@@ -142,19 +142,17 @@ impl Blast {
     pub fn readings(&mut self) -> Readings {
         self.net.put_in_order();
         let net = &self.net;
-        let cells = (net.order.par_iter().with_min_len(TOGETHER))
-            .map(|(node, slot)| {
-                let gas = &net.gas[*slot as usize];
-                let felt = net.felt(*slot);
-                let reading = Reading {
-                    felt,
-                    pressure: gas.over(),
-                    speed: gas.speed,
-                    fastest: felt.fastest,
-                };
-                (*node, net.airs[*slot as usize].first, reading)
-            })
-            .collect::<Vec<_>>();
+        let cells = crew::build(&net.order, TOGETHER, |(node, slot)| {
+            let gas = &net.gas[*slot as usize];
+            let felt = net.felt(*slot);
+            let reading = Reading {
+                felt,
+                pressure: gas.over(),
+                speed: gas.speed,
+                fastest: felt.fastest,
+            };
+            (*node, net.airs[*slot as usize].first, reading)
+        });
         let nodes = net.order.iter().map(|(node, _)| *node).collect();
         for slot in &self.net.reached {
             self.net.felt[*slot as usize].fastest = 0.0;

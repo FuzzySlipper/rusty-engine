@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use core_threads::crew::Crew;
 use flow_blast::{Blast, Holds, TNT};
 use voxel_pockets::{Voxels, AIR};
 
@@ -73,7 +74,12 @@ fn yard() -> Voxels {
     voxels
 }
 
+/// On as many threads as the Engine steps a blast on where it has 16 or more.
 fn main() {
+    Crew::start("blast", 3).lead(measure);
+}
+
+fn measure() {
     let two = [30.0, 14.0, 30.0];
     let about = [94.0, 14.0, 94.0];
     for (name, voxels, at, kilos, side) in [
