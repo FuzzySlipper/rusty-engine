@@ -64,8 +64,9 @@ internal static class Firelight
 
         protected override object? Invoke(MethodInfo? called, object?[]? with)
         {
-            if (called!.ReturnType == typeof(IFireService)) return Part<IFireService>((_, _) =>
+            if (called!.ReturnType == typeof(IFireService)) return Part<IFireService>((method, _) =>
             {
+                if (method.Name != nameof(IFireService.ReadBurning)) return ReadOnlyMemory<FireSteam>.Empty;
                 Reads++;
                 return (ReadOnlyMemory<FireSpot>)Burns;
             });

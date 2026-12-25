@@ -1,5 +1,7 @@
 //! One step of a fire.
 
+use std::collections::BTreeSet;
+
 use crate::{
     beside,
     cells::{chunk_of, piece, Draws, Walk, DOWN, FACES, SIDES, UP},
@@ -51,6 +53,13 @@ const HOLDS_ON: f32 = 0.9;
 const STILL: f32 = 8.0;
 const LAYS: f32 = 60.0;
 const COOLED: f32 = 0.6;
+/// Joules a cubic metre of air takes to warm by a kelvin.
+const AIR: f32 = 1_200.0;
+/// The share of water thrown through a cell of air that can dry on the way, and
+/// how much of what that air is over boiling it takes in a step: less than all,
+/// for a place hears of it only a few steps later.
+const SPRAY: f32 = 0.1;
+const COOLS: f32 = 0.3;
 /// Seconds in which a flame dies down for want of air.
 const CHOKES: f32 = 2.0;
 /// How far the warmths that cells of one kind catch at lie apart.
@@ -116,8 +125,9 @@ impl Fire {
     }
 
     pub(crate) fn step(&mut self, air: &impl Fn(Cell) -> Air) {
+        self.steams.clear();
         self.stand_bodies();
-        self.settle_puts();
+        self.settle_puts(air);
         self.move_flames(air);
         self.light_torches();
         self.lick(air);
@@ -176,7 +186,8 @@ impl Fire {
         }
     }
 
-    fn settle_puts(&mut self) {
+    fn settle_puts(&mut self, air: &impl Fn(Cell) -> Air) {
+        let mut sprayed = BTreeSet::new();
         for (cell, put) in std::mem::take(&mut self.waits) {
             let Some(spot) = self.chunks.spot(cell) else {
                 // Nothing burns yet where it does not know what is there.
@@ -197,10 +208,17 @@ impl Fire {
                         self.waits.push((cell, Put::Flame(joules - now, steps - 1)));
                     }
                 }
-                Put::Water(_) if !solid => {
+                Put::Water(water) if !solid => {
                     let hot = self.chunks.get_mut(spot.slot).hot.as_mut();
                     let joules = hot.map_or(0.0, |hot| std::mem::take(&mut hot.flame[index]));
-                    self.warm_air(cell, joules);
+                    let over = (air(cell).warmth - BOILS).max(0.0) * AIR * self.edge.powi(3);
+                    // However often it is sprayed in a step.
+                    let cools = f32::from(u8::from(sprayed.insert(cell))) * COOLS * over;
+                    let dries = water * self.edge * self.edge * SPRAY * EVAPORATION;
+                    let takes = dries.min(joules + cools);
+                    self.account.to_water += f64::from(takes);
+                    self.warm_air(cell, joules - takes);
+                    self.steam(cell, takes / EVAPORATION);
                 }
                 Put::Gust(speed) if speed < STILL => {}
                 Put::Gust(_) if !solid => {
@@ -323,7 +341,17 @@ impl Fire {
     fn warm_air(&mut self, cell: Cell, joules: f32) {
         if joules != 0.0 {
             self.account.to_air += f64::from(joules);
-            self.given.airs.push((cell, [joules, 0.0, 0.0]));
+            self.given.airs.push((cell, [joules, 0.0, 0.0, 0.0]));
+        }
+    }
+
+    /// Water that dried goes into the air of a cell.
+    fn steam(&mut self, cell: Cell, kilograms: f32) {
+        let grams = 1e3 * kilograms;
+        if grams > 0.0 {
+            self.account.steam += f64::from(grams);
+            self.given.airs.push((cell, [0.0, 0.0, 0.0, grams]));
+            self.steams.push((cell, grams));
         }
     }
 
@@ -552,7 +580,7 @@ impl Fire {
             self.account.released += f64::from(joules);
             let grams = joules * matter.smoke;
             self.account.smoke += f64::from(grams);
-            self.given.airs.push((over, [0.0, grams, joules]));
+            self.given.airs.push((over, [0.0, grams, joules, 0.0]));
 
             for (face, to) in &faces {
                 let share = match (faces[0].0 == UP, all > 0.0) {
@@ -700,6 +728,7 @@ impl Fire {
     fn skins(&mut self, air: &impl Fn(Cell) -> Air) {
         let area = self.edge * self.edge;
         let mut cracked = Vec::new();
+        let mut steams = Vec::new();
         for slot in self.chunks.slots() {
             if self.chunks.get(slot).hot.is_none() {
                 continue;
@@ -730,13 +759,20 @@ impl Fire {
                 // a pane has a cool side too: the warmest warms it, and the
                 // freshest lets it burn.
                 let mut over: Option<Air> = None;
+                let mut beyond = self.chunks.cell(spot);
                 for face in 0..FACES {
                     if (self.chunks.beside(spot, face)).is_some_and(|to| self.solid(to)) {
                         continue;
                     }
-                    let by = air(beside(self.chunks.cell(spot), face));
+                    let to = beside(self.chunks.cell(spot), face);
+                    let by = air(to);
                     let fresh = over.map_or(by.fresh, |over| over.fresh.max(by.fresh));
-                    let warmest = over.filter(|over| over.warmth >= by.warmth).unwrap_or(by);
+                    let warmest =
+                        over.filter(|over| over.warmth >= by.warmth)
+                            .unwrap_or_else(|| {
+                                beyond = to;
+                                by
+                            });
                     over = Some(Air { fresh, ..warmest });
                 }
                 let by = over.unwrap_or(Air::OUTSIDE);
@@ -784,6 +820,9 @@ impl Fire {
                 let kind = plot.kinds[index];
                 let plot = self.chunks.get_mut(slot);
                 plot.wet[index] = wet - dries;
+                if over.is_some() {
+                    steams.push((beyond, dries * area));
+                }
                 let hot = plot.hot();
                 hot.gain[index] = 0.0;
                 if burning || wet > WET || by.fresh < 0.2 {
@@ -803,6 +842,9 @@ impl Fire {
                     self.happens(cell, What::Caught, kind);
                 }
             }
+        }
+        for (cell, kilograms) in steams {
+            self.steam(cell, kilograms);
         }
         self.crack(cracked);
     }

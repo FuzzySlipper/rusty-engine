@@ -226,6 +226,8 @@ pub(super) struct Snapshot {
     pub(super) weathers: bool,
     pub(super) spots: Vec<Spot>,
     pub(super) clusters: Vec<Cluster>,
+    /// Where water dries, and grams a second.
+    pub(super) steams: Vec<(Cell, f32)>,
     seen: BTreeMap<Cell, Box<Seen>>,
     pub(super) wants: BTreeSet<Cell>,
     pub(super) account: flow_fire::Account,
@@ -571,9 +573,10 @@ impl Held {
     fn give(&mut self) {
         let given = self.fire.take_given();
         let airs = given.airs.into_iter();
-        let solids = (given.solids.into_iter()).map(|(cell, joules)| (cell, [joules, 0.0, 0.0]));
+        let solids =
+            (given.solids.into_iter()).map(|(cell, joules)| (cell, [joules, 0.0, 0.0, 0.0]));
         let mut sums = BTreeMap::new();
-        for (cell, [joules, grams, burnt]) in airs.chain(solids) {
+        for (cell, [joules, grams, burnt, steam]) in airs.chain(solids) {
             let at = cell.map(i64::from);
             let Some((place, part)) =
                 (self.airs.iter()).find_map(|(place, air)| Some((*place, air.part(at)?)))
@@ -585,10 +588,12 @@ impl Held {
                 joules: 0.0,
                 smoke: 0.0,
                 burnt: 0.0,
+                steam: 0.0,
             });
             sum.joules += f64::from(joules);
             sum.smoke += f64::from(grams);
             sum.burnt += f64::from(burnt);
+            sum.steam += f64::from(steam);
         }
         for ((place, _), gift) in sums {
             self.done.gifts.entry(place).or_default().push(gift);
@@ -651,6 +656,7 @@ impl Held {
             spots,
             clusters,
             seen: seen.collect(),
+            steams: self.fire.steaming().collect(),
             wants: self.fire.wants().collect(),
             account: self.fire.account(),
             caught: self.caught,

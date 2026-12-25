@@ -317,6 +317,24 @@ pub struct NativeFireSpotsResult {
     pub spots_len: usize,
 }
 
+/// Water that dries on something hot, or in flames and hot air.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireSteam {
+    /// Where the steam comes to the air, in the session's frame.
+    pub position: NativeVec3,
+    /// Grams a second.
+    pub steam: f32,
+}
+
+/// Where water dries now; borrowed until the next Fire call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireSteamsResult {
+    pub steams: *const NativeFireSteam,
+    pub steams_len: usize,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeFireSampleRequest {
@@ -374,6 +392,10 @@ pub struct NativeFireReadout {
     pub away: f64,
     /// Grams of smoke it has given.
     pub smoke: f64,
+    /// Joules that water thrown through flames and hot air took out of them,
+    /// and grams of steam that this and what is hot made of water.
+    pub to_water: f64,
+    pub steam: f64,
     /// Chunks of 16 voxels a side it keeps, and those something happens in.
     pub chunks: u32,
     pub awake: u32,
@@ -476,6 +498,13 @@ pub type NativeReadFireBurning = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeReadFireSteaming = unsafe extern "C" fn(
+    context: *mut c_void,
+    fire: NativeFireHandle,
+    result: *mut NativeFireSteamsResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeSampleFire = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeFireSampleRequest,
@@ -514,6 +543,7 @@ pub struct NativeFireApi {
     pub set_ground: NativeSetFireGround,
     pub read_changes: NativeReadFireChanges,
     pub read_burning: NativeReadFireBurning,
+    pub read_steaming: NativeReadFireSteaming,
     /// Fire at points: how hot it is to stand there.
     pub sample: NativeSampleFire,
     pub read: NativeReadFire,

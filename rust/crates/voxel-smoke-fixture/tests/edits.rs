@@ -1,7 +1,7 @@
 //! What becomes of smoke and heat when the voxels around them change, where
 //! they may not go, and what the cells that sleep keep of them.
 
-use flow_smoke::{Blow, Shaft, AIR_CAPACITY, STEP};
+use flow_smoke::{Blow, Shaft, Shows, AIR_CAPACITY, STEP};
 use voxel_pockets::{Node, Voxels, AIR};
 use voxel_smoke_fixture::run::Coarse;
 use voxel_smoke_fixture::scene::{
@@ -16,13 +16,23 @@ const FIRE: Act = Act::Fire {
 /// What is held is what the accounts say was put in and has not left.
 fn balanced(coarse: &Coarse, when: &str) {
     let readings = &coarse.readings;
-    let held = [readings.smoke, readings.heat, readings.burnt];
+    let held = [
+        readings.smoke,
+        readings.heat,
+        readings.burnt,
+        readings.steam,
+    ];
     let accounts = &readings.accounts;
-    let accounts = [accounts.smoke, accounts.heat, accounts.burnt];
-    for kind in 0..3 {
+    let accounts = [
+        accounts.smoke,
+        accounts.heat,
+        accounts.burnt,
+        accounts.steam,
+    ];
+    for kind in 0..4 {
         let account = accounts[kind];
         let owed = account.added - account.vented - account.removed;
-        let whole = [FIRE_SMOKE, FIRE_WATTS, FIRE_WATTS][kind] * 60.0;
+        let whole = [FIRE_SMOKE, FIRE_WATTS, FIRE_WATTS, 0.01 * FIRE_SMOKE][kind] * 60.0;
         let off = (held[kind] - owed).abs();
         assert!(off < 1e-9 * whole, "{when}: held {held:?}, {accounts:?}");
     }
@@ -30,7 +40,7 @@ fn balanced(coarse: &Coarse, when: &str) {
 
 fn put(coarse: &mut Coarse, voxel: [usize; 3], joules: f64, grams: f64) {
     let air = coarse.pockets.pocket_at(voxel).expect("air");
-    let airs = vec![(air, [joules, grams, 0.0])];
+    let airs = vec![(air, [joules, grams, 0.0, 0.0])];
     coarse.smoke.give(&coarse.pockets, airs, Vec::new());
     coarse.readings = coarse.smoke.readings();
 }
@@ -402,7 +412,10 @@ fn a_shaft_draws_warm_air_up_and_one_that_is_shut_draws_none() {
 /// Grams on a drawing's grid whose cells are `per` voxels a side, and the
 /// lowest and highest of them that hold any.
 fn drawn(coarse: &Coarse, per: usize) -> (f64, [usize; 3], [usize; 3]) {
-    let drawn = coarse.readings.drawn(&coarse.pockets, per).expect("smoke");
+    let drawn = coarse
+        .readings
+        .drawn(&coarse.pockets, per, Shows::Smoke)
+        .expect("smoke");
     let volume = (per as f64 * VOXEL).powi(3);
     let (mut grams, mut low, mut high) = (0.0, drawn.cells, [0; 3]);
     for (index, value) in drawn.values.iter().enumerate() {
@@ -427,7 +440,10 @@ fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
     // drawn cell that is partly wall.
     assert_eq!((low, high), ([1, 3, 3], [3, 4, 4]));
     // Along the way from one cell to the next it thins evenly.
-    let fine = coarse.readings.drawn(&coarse.pockets, 1).expect("smoke");
+    let fine = coarse
+        .readings
+        .drawn(&coarse.pockets, 1, Shows::Smoke)
+        .expect("smoke");
     let row: Vec<_> = (5..13)
         .map(|x| fine.values[x + 32 * (12 + 32 * 12)][3])
         .collect();
@@ -446,7 +462,10 @@ fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
     // In a niche with its open side on the place's, it thins to nothing there
     // and nowhere else.
     let niche = sealed(Span([24, 9, 9], [32, 15, 15]));
-    let open = niche.readings.drawn(&niche.pockets, 1).expect("smoke");
+    let open = niche
+        .readings
+        .drawn(&niche.pockets, 1, Shows::Smoke)
+        .expect("smoke");
     let row: Vec<_> = (24..32)
         .map(|x| open.values[x + 32 * (12 + 32 * 12)][3])
         .collect();
@@ -455,7 +474,10 @@ fn a_drawing_holds_the_smoke_there_is_and_none_of_it_in_or_past_walls() {
     // A burning building: nearly all of it, less what hardly shows and what
     // thins out where it is open.
     let mut coarse = Coarse::new(Scene::still(Variant::default()), 8);
-    assert!(coarse.readings.drawn(&coarse.pockets, 2).is_none());
+    assert!(coarse
+        .readings
+        .drawn(&coarse.pockets, 2, Shows::Smoke)
+        .is_none());
     coarse.act(FIRE);
     for _ in 0..60 {
         coarse.step(1.0);

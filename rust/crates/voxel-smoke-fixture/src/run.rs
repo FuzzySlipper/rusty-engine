@@ -67,6 +67,8 @@ impl Coarse {
                 smoke,
                 radiant: self.scene.variant.radiant,
                 burnt: watts,
+                // Too little to lift the air.
+                steam: 0.01 * smoke,
             };
             self.smoke.set_source(&self.pockets, 0, Some(source));
             return;

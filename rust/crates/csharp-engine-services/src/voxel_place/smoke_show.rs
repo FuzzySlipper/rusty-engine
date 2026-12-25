@@ -1,7 +1,8 @@
 //! A place's smoke in the picture: a fog region over the place whose cells
-//! rest at what the worker measured. The worker spreads the smoke over the
-//! region's cells a few times a second, the bridge sends what is new, and the
-//! renderer eases from one to the next.
+//! rest at what the worker measured, and another for its steam while there is
+//! any, which is white. The worker spreads them over the regions' cells a few
+//! times a second, the bridge sends what is new, and the renderer eases from
+//! one to the next.
 
 use std::{
     ffi::c_void,
@@ -10,11 +11,11 @@ use std::{
 };
 
 use csharp_engine_abi::*;
-use flow_smoke::{Drawn, Readings};
+use flow_smoke::{Drawn, Readings, Shows};
 use render_model::{EnvironmentOp, FogCells, FogFieldDescriptor, FogRegionDescriptor, RenderDiff};
 use voxel_pockets::Pockets;
 
-use super::{space::Area, RuntimeVoxelPlaceBridge};
+use super::{smoke::MIST_HIDES, space::Area, RuntimeVoxelPlaceBridge};
 use crate::{operation_diagnostics::serve, CsharpEngineServicesError};
 
 /// Simulated seconds from one picture to the next.
@@ -29,20 +30,35 @@ const GREY: f32 = 0.6;
 const NOISE_SCALE: f32 = 1.5;
 const NOISE_STRENGTH: f32 = 0.4;
 const SETTLE_SECONDS: f32 = 3.0;
+/// Steam is white, in smaller billows than smoke.
+const WHITE: f32 = 0.95;
+const STEAM_NOISE_SCALE: f32 = 0.4;
+const STEAM_NOISE_STRENGTH: f32 = 0.9;
+/// Grams of it in a cubic metre that a picture never quite comes to: a wall of
+/// white has no billows and hides the puffs in it.
+const STEAM_THICKEST: f32 = 4.0;
+/// What the id of the region for steam has over that for smoke, which puts it
+/// past all the product's: where there are more than are drawn, it goes first.
+const STEAM_REGION: u32 = 1 << 31;
+
+/// What a place shows, each with a region of its own.
+const SHOWN: [Shows; 2] = [Shows::Smoke, Shows::Mist];
+
+/// The voxels along a cell's side, the cells, and what is in them.
+type Cells = (usize, [u32; 3], Arc<FogCells>);
 
 /// What the worker last drew.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Picture {
-    /// The voxels along a cell's side, and the cells; none while there is no
-    /// smoke to see.
-    drawn: Option<(usize, [u32; 3], Arc<FogCells>)>,
+    /// By [`SHOWN`]; none while there is nothing to see of it.
+    drawn: [Option<Cells>; 2],
     pub(super) spent: Duration,
 }
 
 impl Picture {
     pub(super) fn cells(&self) -> u32 {
-        let cells = self.drawn.as_ref().map(|(_, cells, _)| cells);
-        cells.map_or(0, |cells| cells.iter().product())
+        let drawn = self.drawn.iter().flatten();
+        (drawn.map(|(_, cells, _)| cells.iter().product::<u32>())).sum()
     }
 }
 
@@ -79,12 +95,18 @@ impl Drawing {
     ) -> Picture {
         if let (Some(per), true) = (self.per, rests || time >= self.due) {
             let started = Instant::now();
-            let drawn = readings.drawn(pockets, per);
+            let drawn = |shows| {
+                let Drawn { cells, mut values } = readings.drawn(pockets, per, shows)?;
+                if shows == Shows::Mist {
+                    for [.., grams] in &mut values {
+                        *grams = STEAM_THICKEST * (1.0 - (-*grams / STEAM_THICKEST).exp());
+                    }
+                }
+                let cells = cells.map(|along| along as u32);
+                Some((per, cells, Arc::new(FogCells(values))))
+            };
             self.last = Picture {
-                drawn: drawn.map(|Drawn { cells, values }| {
-                    let cells = cells.map(|along| along as u32);
-                    (per, cells, Arc::new(FogCells(values)))
-                }),
+                drawn: SHOWN.map(drawn),
                 spent: started.elapsed(),
             };
             self.due = time + APART;
@@ -97,22 +119,38 @@ impl Drawing {
 pub(super) struct Shown {
     fog_region: u32,
     look: NativeSmokeLook,
-    sent: Option<(FogRegionDescriptor, Arc<FogCells>)>,
+    /// By [`SHOWN`].
+    sent: [Option<(FogRegionDescriptor, Arc<FogCells>)>; 2],
 }
 
 impl Shown {
-    /// The fog region it leaves in the scene.
-    pub(super) fn taken(&self) -> Option<u32> {
-        self.sent.is_some().then_some(self.fog_region)
+    /// The fog regions it leaves in the scene.
+    pub(super) fn taken(&self) -> impl Iterator<Item = u32> + '_ {
+        let sent = SHOWN.into_iter().zip(&self.sent);
+        sent.filter(|(_, sent)| sent.is_some())
+            .map(|(shows, _)| self.id(shows))
+    }
+
+    fn id(&self, shows: Shows) -> u32 {
+        match shows {
+            Shows::Smoke => self.fog_region,
+            Shows::Mist => self.fog_region | STEAM_REGION,
+        }
     }
 
     /// The region over a place whose cells are `side` metres.
-    fn region(&self, corner: [f64; 3], side: f64, cells: [u32; 3]) -> FogRegionDescriptor {
+    fn region(
+        &self,
+        shows: Shows,
+        corner: [f64; 3],
+        side: f64,
+        cells: [u32; 3],
+    ) -> FogRegionDescriptor {
         let look = &self.look;
         let or = |given: f32, usual: f32| if given == 0.0 { usual } else { given };
         let vec3 = |value: NativeVec3| [value.x, value.y, value.z];
         let half = cells.map(|along| f64::from(along) * side * 0.5);
-        FogRegionDescriptor {
+        let smoke = FogRegionDescriptor {
             center: [0, 1, 2].map(|axis| (corner[axis] + half[axis]) as f32),
             half_extents: half.map(|half| half as f32),
             yaw_degrees: 0.0,
@@ -129,6 +167,17 @@ impl Shown {
             noise_strength: or(look.noise_strength, NOISE_STRENGTH).clamp(0.0, 1.0),
             current: [0.0; 3],
             settle_seconds: or(look.settle_seconds, SETTLE_SECONDS),
+        };
+        match shows {
+            Shows::Smoke => smoke,
+            Shows::Mist => FogRegionDescriptor {
+                density: MIST_HIDES as f32,
+                albedo: [WHITE; 3],
+                emission: [0.0; 3],
+                noise_scale: STEAM_NOISE_SCALE,
+                noise_strength: STEAM_NOISE_STRENGTH,
+                ..smoke
+            },
         }
     }
 }
@@ -169,13 +218,13 @@ impl RuntimeVoxelPlaceBridge {
             .expect("found above");
         let was = place.shown.take();
         let same = |was: &Shown| was.fog_region == request.fog_region;
-        if let Some(gone) = was.as_ref().filter(|was| !same(was)).and_then(Shown::taken) {
-            self.gone.push(gone);
+        if let Some(was) = was.as_ref().filter(|was| !same(was)) {
+            self.gone.extend(was.taken());
         }
         place.shown = Some(Shown {
             fog_region: request.fog_region,
             look: request.look,
-            sent: was.filter(same).and_then(|was| was.sent),
+            sent: was.filter(same).map(|was| was.sent).unwrap_or_default(),
         });
         Ok(())
     }
@@ -207,27 +256,30 @@ impl RuntimeVoxelPlaceBridge {
             let (Some(shown), Some(corner)) = (&mut place.shown, corner) else {
                 continue;
             };
-            let id = shown.fog_region;
             let picture = place.smoke.of().map(|smoke| &smoke.picture);
-            let drawn = picture.and_then(|picture| picture.drawn.as_ref());
-            let Some((per, cells, rest)) = drawn else {
-                gone.extend(shown.taken());
-                shown.sent = None;
-                continue;
-            };
-            let region = shown.region(corner, *per as f64 * place.area.fine(), *cells);
-            if (shown.sent.as_ref()).is_none_or(|(sent, _)| *sent != region) {
-                ops.push(EnvironmentOp::SetFogRegion { id, region });
-            }
-            if (shown.sent.as_ref()).is_none_or(|(_, sent)| !Arc::ptr_eq(sent, rest)) {
-                let field = FogFieldDescriptor {
-                    cells: *cells,
-                    ease_seconds: EASE,
-                    rest: rest.clone(),
+            for (at, shows) in SHOWN.into_iter().enumerate() {
+                let id = shown.id(shows);
+                let drawn = picture.and_then(|picture| picture.drawn[at].as_ref());
+                let Some((per, cells, rest)) = drawn else {
+                    gone.extend(shown.sent[at].take().map(|_| id));
+                    continue;
                 };
-                ops.push(EnvironmentOp::SetFogField { id, field });
+                let side = *per as f64 * place.area.fine();
+                let region = shown.region(shows, corner, side, *cells);
+                let sent = shown.sent[at].as_ref();
+                if sent.is_none_or(|(sent, _)| *sent != region) {
+                    ops.push(EnvironmentOp::SetFogRegion { id, region });
+                }
+                if sent.is_none_or(|(_, sent)| !Arc::ptr_eq(sent, rest)) {
+                    let field = FogFieldDescriptor {
+                        cells: *cells,
+                        ease_seconds: EASE,
+                        rest: rest.clone(),
+                    };
+                    ops.push(EnvironmentOp::SetFogField { id, field });
+                }
+                shown.sent[at] = Some((region, rest.clone()));
             }
-            shown.sent = Some((region, rest.clone()));
         }
         let gone = gone.into_iter().flat_map(|id| {
             [

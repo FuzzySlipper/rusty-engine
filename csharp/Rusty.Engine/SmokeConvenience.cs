@@ -21,7 +21,7 @@ public static class SmokeConvenience
     public static void RemoveShaft(this ISmokeService smoke, VoxelPlace place, ulong id) =>
         smoke.SetShafts(new SmokeShaftsRequest(place, default, new[] { id }));
 
-    /// <summary>Puts smoke and heat into a box of air at once.</summary>
+    /// <summary>Puts smoke, heat and steam into a box of air at once.</summary>
     public static void Puff(this ISmokeService smoke, VoxelPlace place, SmokePuff puff) =>
         smoke.Puff(new SmokePuffsRequest(place, new[] { puff }));
 
@@ -34,5 +34,23 @@ public static class SmokeConvenience
     {
         ReadOnlyMemory<Vector3> points = new[] { point };
         return smoke.Sample(new SmokeSampleRequest(place, points)).Span[0];
+    }
+}
+
+public readonly partial record struct SmokePuff
+{
+    /// <summary>Smoke and heat without steam.</summary>
+    public SmokePuff(Vector3 Center, Vector3 HalfExtents, float Smoke, float Joules)
+        : this(Center, HalfExtents, Smoke, Joules, 0)
+    {
+    }
+}
+
+public readonly partial record struct SmokeSource
+{
+    /// <summary>A source without steam.</summary>
+    public SmokeSource(ulong Id, Vector3 Center, Vector3 HalfExtents, float Watts, float Smoke, float Radiant)
+        : this(Id, Center, HalfExtents, Watts, Smoke, Radiant, 0)
+    {
     }
 }

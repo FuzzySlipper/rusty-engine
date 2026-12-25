@@ -759,6 +759,63 @@ fn a_charge_with_a_flame_lights_the_straw_on_its_side_of_a_wall() {
     assert_eq!((without.0, without.1), (0, 0));
 }
 
+/// Water thrown on a burning wall goes off as steam into the room, which shows
+/// and is gone again, and leaves the room cooler than one whose wall burns on.
+#[test]
+fn water_thrown_on_a_burning_wall_steams_and_cools_the_room() {
+    let after = |water: f32| {
+        let (mut world, place) = house(true);
+        world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+        world.run(30.0);
+        world.torch(at(0.4, 0.4, 0.4), None);
+        world.run(1.0);
+        world.call(|world, api| {
+            let splash = NativeFireSplash {
+                center: at(0.8, 1.6, 0.8),
+                half_extents: at(0.8, 1.6, 0.8),
+                water,
+            };
+            let request = NativeFireSplashesRequest {
+                fire: world.fire,
+                splashes: &splash,
+                splashes_len: 1,
+            };
+            ask!(api.fire, wet, &request);
+        });
+        let mut told = Vec::new();
+        for seconds in [0.5, 1.5, 3.0, 5.0, 20.0] {
+            let fire = world.run(seconds);
+            let room = world.call(|_, api| {
+                let request = NativeSmokeRoomRequest {
+                    place,
+                    min: at(0.25, 0.25, 0.25),
+                    max: at(5.25, 3.25, 4.25),
+                };
+                let mut room = NativeSmokeRoom::default();
+                ask!(api.smoke, read_room, &request, &mut room);
+                room
+            });
+            told.push((room, fire));
+        }
+        told
+    };
+    let (wet, dry) = (after(0.5), after(0.0));
+    for told in [&wet, &dry] {
+        for (room, fire) in told {
+            let NativeSmokeRoom { warmth, steam, .. } = room;
+            println!("{warmth:.1} K, {steam:.0} g show, {} burn", fire.burning);
+        }
+        println!("steam {:.0} g", told[4].1.steam);
+    }
+    let (first, last) = (wet[0], wet[4]);
+    assert!(first.1.steam > 300.0 && first.1.to_water > 3e4 && first.1.burning == 0);
+    assert!(first.0.steam > 100.0 && wet[3].0.steam < first.0.steam / 10.0);
+    assert!(last.0.steam < 1.0 && last.0.warmth < dry[4].0.warmth - 10.0);
+    assert!(dry
+        .iter()
+        .all(|(room, fire)| room.steam == 0.0 && fire.steam == 0.0));
+}
+
 /// Calls that only look come between the worker's news and the product's
 /// update, and an update may take several steps: the product hears of each
 /// change, and hears of it once.

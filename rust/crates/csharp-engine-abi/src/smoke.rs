@@ -43,6 +43,9 @@ pub struct NativeSmokeSource {
     /// The share of its heat, 0 to 1, that leaves it as light: it warms the
     /// solid it shines on, not the air. A third for an open fire.
     pub radiant: f32,
+    /// Grams of steam a second: a kettle 0.7, a burst boiler 1000. It brings
+    /// no heat but `watts`.
+    pub steam: f32,
 }
 
 /// Sets sources by their ids and takes others away; the rest stay.
@@ -82,7 +85,8 @@ pub struct NativeSmokeShaftsRequest {
     pub removed_len: usize,
 }
 
-/// Smoke and heat put into the air of a box at once: a grenade, a burst pipe.
+/// Smoke, heat and steam put into the air of a box at once: a grenade, a burst
+/// pipe.
 /// Less than nothing takes away, and never more smoke than there is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -92,6 +96,8 @@ pub struct NativeSmokePuff {
     /// Grams.
     pub smoke: f32,
     pub joules: f32,
+    /// Grams.
+    pub steam: f32,
 }
 
 #[repr(C)]
@@ -134,6 +140,9 @@ pub struct NativeSmokeSample {
     pub warmth: f32,
     /// The draught, in metres a second.
     pub flow: NativeVec3,
+    /// Grams of steam a cubic metre that show: a wall is seen 4 m off in one.
+    /// What air as warm can take in does not, 4 g outside and 40 at 40 degrees.
+    pub steam: f32,
 }
 
 /// One sample per point, in order; borrowed until the next Smoke call.
@@ -171,6 +180,8 @@ pub struct NativeSmokeRoom {
     /// little where it only goes round, and where it is fastest.
     pub flow: NativeVec3,
     pub fastest: f32,
+    /// Grams of the steam that shows, in all of it.
+    pub steam: f32,
 }
 
 /// A line in the session's frame.
@@ -182,7 +193,7 @@ pub struct NativeSmokeLineRequest {
     pub to: NativeVec3,
 }
 
-/// The smoke on the way from one point to another.
+/// The smoke and steam on the way from one point to another.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NativeSmokeLine {
@@ -192,6 +203,8 @@ pub struct NativeSmokeLine {
     /// made out down to 0.0003, a thing it shines on down to 0.05. Solid on
     /// the way is not looked at.
     pub seen: f32,
+    /// Grams of steam that shows in a square metre of the way.
+    pub steam: f32,
 }
 
 /// The smoke of one of the place's cells, by the air in it.
@@ -239,6 +252,7 @@ pub struct NativeSmokeLeavingResult {
 }
 
 /// How a place's smoke looks. Zeros give plain grey smoke, lit by the scene.
+/// Its steam is white, whatever the smoke is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeSmokeLook {
@@ -258,8 +272,9 @@ pub struct NativeSmokeLook {
 
 /// Shows a place's smoke in fog region `fog_region`, which the Engine places
 /// over the place and fills four times a second while there is smoke to see:
-/// an id no `CameraView.SetFogRegion` uses, and drawn like those, by the
-/// volumetric fog. Its cells are `cell_size` metres (0: the finest that fits
+/// an id below 2,147,483,648 that no `CameraView.SetFogRegion` uses, and drawn
+/// like those, by the volumetric fog. While there is steam to see that has a
+/// region of its own, with 2,147,483,648 more for its id. Its cells are `cell_size` metres (0: the finest that fits
 /// one region, from 10 cm), of whole voxels.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -287,6 +302,12 @@ pub struct NativeSmokeReadout {
     pub heat_added: f64,
     pub heat_vented: f64,
     pub heat_removed: f64,
+    /// Grams of steam in the air, what does not show too, and the same of it:
+    /// it settles within seconds where there is more than the air takes in.
+    pub steam: f64,
+    pub steam_added: f64,
+    pub steam_vented: f64,
+    pub steam_removed: f64,
     /// Cells something happens in or beside; the rest take no time.
     pub cells: u32,
     /// Simulated seconds run, those waiting, and those dropped because the

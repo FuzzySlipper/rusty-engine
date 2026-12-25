@@ -545,6 +545,8 @@ impl Burns {
             to_skins: account.to_skins,
             away: account.away,
             smoke: account.smoke,
+            to_water: account.to_water,
+            steam: account.steam,
             chunks: latest.chunks,
             awake: latest.awake(),
             time: latest.ran,
@@ -1055,6 +1057,26 @@ impl RuntimeFireBridge {
         Ok(result)
     }
 
+    fn read_steaming(
+        &mut self,
+        fire: NativeFireHandle,
+    ) -> Result<NativeFireSteamsResult, CsharpEngineServicesError> {
+        let fire = self.fire(fire)?;
+        let frame = self.frame(fire)?;
+        let steams: Vec<_> = (fire.latest.steams.iter())
+            .map(|(cell, steam)| NativeFireSteam {
+                position: frame.point(cell.map(|along| along as f32 + 0.5)),
+                steam: *steam,
+            })
+            .collect();
+        let result = NativeFireSteamsResult {
+            steams: steams.as_ptr(),
+            steams_len: steams.len(),
+        };
+        self.borrowed.hold(steams);
+        Ok(result)
+    }
+
     fn sample(
         &mut self,
         request: &NativeFireSampleRequest,
@@ -1100,6 +1122,7 @@ pub(crate) fn api(bridge: &mut RuntimeFireBridge) -> NativeFireApi {
         set_ground,
         read_changes,
         read_burning,
+        read_steaming,
         sample,
         read,
     }
@@ -1179,6 +1202,17 @@ unsafe extern "C" fn read_burning(
 ) -> i32 {
     serve(context, result, error, |bridge: &mut RuntimeFireBridge| {
         bridge.read_burning(fire)
+    })
+}
+
+unsafe extern "C" fn read_steaming(
+    context: *mut c_void,
+    fire: NativeFireHandle,
+    result: *mut NativeFireSteamsResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, result, error, |bridge: &mut RuntimeFireBridge| {
+        bridge.read_steaming(fire)
     })
 }
 

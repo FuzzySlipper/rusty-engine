@@ -36,6 +36,18 @@ const STIFFNESS: f64 = 1000.0 / AIR_DENSITY;
 const BOUNDLESS: f64 = 1e12;
 /// Square metres a second: what still air mixes by its own small motions.
 const MIXING: f64 = 0.004;
+/// Seconds in which half the steam settles that air has too much of: droplets
+/// run together, and wet what they touch.
+const SETTLES: f64 = 3.0;
+/// Air is not all alike within a pocket: how warm its colder parts are, where
+/// steam shows first, as a share of the mean.
+const COLDER: f64 = 0.5;
+/// The share of the water it can hold that the air outside has in it already.
+const DAMP: f64 = 0.7;
+/// Kelvin that lift air as much as a gram of steam in a cubic metre does,
+/// which is lighter than it; and the grams at which it is nothing else.
+const LIFTS: f64 = 0.15;
+const MOST_STEAM: f64 = 600.0;
 /// How soon a fan has the air at its speed, per second. Where no air can come
 /// from it gets it no further than a push of this times its speed and length.
 const FAN: f64 = 10.0;
@@ -58,6 +70,19 @@ pub fn lift(warmth: f64) -> f64 {
 const PRESSED: f64 = 0.01;
 const GIVES: f64 = 0.3;
 
+/// Grams of water a cubic metre of air can take in before it shows, over what
+/// outside air has in it: 4 as cold as that, 40 when it is 25 K warmer, and
+/// 590 where water boils.
+pub fn holds(warmth: f64) -> f64 {
+    const VAPOUR: f64 = 461.5;
+    let most = |celsius: f64| {
+        let pressure = 610.94 * (17.625 * celsius / (celsius + 243.04)).exp();
+        1e3 * pressure / (VAPOUR * (celsius + 273.15))
+    };
+    let celsius = (AMBIENT + warmth).clamp(-100.0, 100.0);
+    (most(celsius) - DAMP * most(AMBIENT)).max(0.0)
+}
+
 /// What entered and left, for each amount.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Account {
@@ -78,13 +103,15 @@ pub struct Accounts {
     pub heat: Account,
     /// Joules burnt in the air.
     pub burnt: Account,
+    /// Grams.
+    pub steam: Account,
 }
 
-/// What a source gives each second, by slot: watts, grams and watts burnt to
-/// an air, and watts to a solid.
+/// What a source gives each second, by slot: watts, grams of smoke, watts
+/// burnt and grams of steam to an air, and watts to a solid.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Feed {
-    pub airs: Vec<(u32, [f64; 3])>,
+    pub airs: Vec<(u32, [f64; 4])>,
     pub solids: Vec<(u32, f64)>,
 }
 
@@ -100,6 +127,9 @@ pub(crate) struct Transport {
     pub solid_heat: Vec<f64>,
     /// Joules burnt in each node's air.
     pub burnt: Vec<f64>,
+    /// Grams of water in each node's air, over what the outside has: what of
+    /// it does not show, too.
+    pub steam: Vec<f64>,
     pub pressure: Vec<f64>,
     /// Metres a second along each link.
     pub speed: Vec<f64>,
@@ -119,7 +149,7 @@ struct Work {
     search: Vec<f64>,
     image: Vec<f64>,
     stream: Vec<[[f64; 2]; 3]>,
-    level: Vec<[f64; 3]>,
+    level: Vec<[f64; 4]>,
     /// For each of [`Network::around`]: the air on its other side, and how
     /// much comes from there.
     comes: Vec<(u32, f64)>,
@@ -136,6 +166,7 @@ impl Transport {
         self.smoke.resize(network.air.len(), 0.0);
         self.heat.resize(network.air.len(), 0.0);
         self.burnt.resize(network.air.len(), 0.0);
+        self.steam.resize(network.air.len(), 0.0);
         self.pressure.resize(network.air.len(), 0.0);
         self.solid_heat.resize(network.solid.len(), 0.0);
         self.speed.resize(network.links.len(), 0.0);
@@ -148,13 +179,15 @@ impl Transport {
 
     pub fn step(&mut self, network: &Network, feeds: &[Feed], seconds: f64) {
         for feed in feeds {
-            for &(air, [watts, smoke, burnt]) in &feed.airs {
+            for &(air, [watts, smoke, burnt, steam]) in &feed.airs {
                 self.heat[air as usize] += watts * seconds;
                 self.smoke[air as usize] += smoke * seconds;
                 self.accounts.heat.added += watts * seconds;
                 self.burnt[air as usize] += burnt * seconds;
                 self.accounts.smoke.added += smoke * seconds;
                 self.accounts.burnt.added += burnt * seconds;
+                self.steam[air as usize] += steam * seconds;
+                self.accounts.steam.added += steam * seconds;
             }
             for &(solid, watts) in &feed.solids {
                 self.solid_heat[solid as usize] += watts * seconds;
@@ -201,7 +234,9 @@ impl Transport {
                 end if network.air[end as usize].state != State::Awake => 0.0,
                 end => {
                     let end = end as usize;
-                    self.heat[end] / (AIR_CAPACITY * self.air[end].max(1e-9))
+                    let air = self.air[end].max(1e-9);
+                    let steam = (self.steam[end] / air).clamp(0.0, MOST_STEAM);
+                    self.heat[end] / (AIR_CAPACITY * air) + LIFTS * steam
                 }
             };
             let raised = |end: u32, height: f64| match end {
@@ -367,9 +402,12 @@ impl Transport {
         }
         work.level.clear();
         work.level.extend(
-            (self.smoke.iter().zip(&self.heat).zip(&self.burnt))
+            (self.smoke.iter().zip(&self.heat))
+                .zip(self.burnt.iter().zip(&self.steam))
                 .zip(&work.diagonal)
-                .map(|(((smoke, heat), burnt), held)| [smoke, heat, burnt].map(|all| all / held)),
+                .map(|(((smoke, heat), (burnt, steam)), held)| {
+                    [smoke, heat, burnt, steam].map(|all| all / held)
+                }),
         );
         work.comes.resize(network.around.len(), (0, 0.0));
         for node in 0..count {
@@ -391,7 +429,7 @@ impl Transport {
         }
         work.due.clear();
         work.due.resize(count, true);
-        let mut most = [1e-12_f64; 3];
+        let mut most = [1e-12_f64; 4];
         for pass in 0..60 {
             let mut goes_on = false;
             for turn in 0..count {
@@ -404,14 +442,19 @@ impl Transport {
                     continue;
                 }
                 let comes = &work.comes[network.at(node)];
-                let mut sum = [self.smoke[node], self.heat[node], self.burnt[node]];
+                let mut sum = [
+                    self.smoke[node],
+                    self.heat[node],
+                    self.burnt[node],
+                    self.steam[node],
+                ];
                 for &(other, share) in comes {
                     for (sum, level) in sum.iter_mut().zip(work.level[other as usize]) {
                         *sum += share * level;
                     }
                 }
                 let mut other = false;
-                for kind in 0..3 {
+                for kind in 0..4 {
                     let level = sum[kind] / work.diagonal[node];
                     most[kind] = most[kind].max(level.abs());
                     other |= (level - work.level[node][kind]).abs() > 1e-6 * most[kind];
@@ -440,13 +483,13 @@ impl Transport {
             let moved = flow(index, &self.speed);
             let level = |end: u32| {
                 if end == OUTSIDE {
-                    [0.0; 3]
+                    [0.0; 4]
                 } else {
                     work.level[end as usize]
                 }
             };
             let (low, high) = (level(link.low), level(link.high));
-            let carried = [0, 1, 2].map(|kind| {
+            let carried = [0, 1, 2, 3].map(|kind| {
                 moved.max(0.0) * low[kind]
                     + moved.min(0.0) * high[kind]
                     + mixed(index) * (low[kind] - high[kind])
@@ -457,10 +500,12 @@ impl Transport {
                     account.smoke.vented += sign * carried[0];
                     account.heat.vented += sign * carried[1];
                     account.burnt.vented += sign * carried[2];
+                    account.steam.vented += sign * carried[3];
                 } else {
                     self.smoke[end as usize] += sign * carried[0];
                     self.heat[end as usize] += sign * carried[1];
                     self.burnt[end as usize] += sign * carried[2];
+                    self.steam[end as usize] += sign * carried[3];
                 }
             }
         }
@@ -500,6 +545,7 @@ impl Transport {
                 accounts.smoke.vented += std::mem::take(&mut self.smoke[slot]);
                 accounts.heat.vented += std::mem::take(&mut self.heat[slot]);
                 accounts.burnt.vented += std::mem::take(&mut self.burnt[slot]);
+                accounts.steam.vented += std::mem::take(&mut self.steam[slot]);
             }
         }
     }
@@ -512,6 +558,25 @@ impl Transport {
             let gone = *smoke * settles;
             *smoke -= gone;
             self.accounts.smoke.removed += gone;
+        }
+    }
+
+    /// Grams of steam that show in a node: what its colder air cannot hold.
+    pub fn mist(&self, air: usize) -> f64 {
+        if self.steam[air] <= 0.0 {
+            return 0.0;
+        }
+        let holds = holds(COLDER * self.warmth(air).max(0.0));
+        (self.steam[air] - holds * self.air[air].max(0.0)).max(0.0)
+    }
+
+    /// What shows of the steam settles.
+    pub fn settle_steam(&mut self, seconds: f64) {
+        let settles = 1.0 - (-seconds / SETTLES).exp2();
+        for air in 0..self.steam.len() {
+            let gone = self.mist(air) * settles;
+            self.steam[air] -= gone;
+            self.accounts.steam.removed += gone;
         }
     }
 

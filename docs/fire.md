@@ -62,7 +62,10 @@ A **cover** lies on what is solid and burns before it: oil, straw, a carpet
 - **Flares** (`Flare`) fill a box with flames at once: a bottle that breaks, a bolt of
   lightning. A [charge](blast.md#what-goes-off) with a `Flame` brings its own fireball.
 - **Splashes** (`Wet`) put out the flames in a box and leave millimetres of water
-  on what is there, up to what it holds. That has to dry before it catches.
+  on what is there, up to what it holds. That has to dry before it catches. What dries
+  takes 2.6 megajoules a kilogram out of what is hot, flames and hot air on its way too,
+  and goes off as [steam](smoke.md#steam). `ReadSteaming` says where and how much, for a
+  hiss.
 - **[Water](place-water.md) in a voxel place** does the same to whatever burns that it
   stands on or against, and a torch under it lights nothing.
 - **Weather**: wind in the open, and rain on what lies open to the sky, however high
@@ -172,7 +175,7 @@ Outside of them it burns in the open air and its smoke is not kept.
 ## How it looks
 
 A `FirePresentation` draws it, and needs nothing from the game's content: flames,
-sparks, coals, the smoke of a fire in the open and firelight.
+sparks, coals, steam as it goes off, the smoke of a fire in the open and firelight.
 
 ```csharp
 var flames = new FirePresentation(engine, fire, new FireLook { Session = session, VoxelSize = 0.125f });
@@ -196,8 +199,8 @@ the open at most 8,192 of them are places at once, and more take turns. A look o
 own wants the same: every living burst costs the renderer's thread time at each step,
 and thousands of single sprites took a wide front to 20 frames a second.
 
-The smoke in places is `engine.Smoke`'s. What has charred looks as the material of
-its slot does. The [demo](demos.md) `fire`
+The smoke in places is `engine.Smoke`'s, and so is the steam that hangs there after the
+first second. What has charred looks as the material of its slot does. The [demo](demos.md) `fire`
 ([csharp-fire](../fixtures/csharp-fire/README.md)) has a house and a field.
 
 ## What it costs

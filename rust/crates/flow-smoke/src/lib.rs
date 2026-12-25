@@ -31,13 +31,13 @@ mod wind;
 use arrange::Again;
 use asleep::Body;
 use cells::Cells;
-pub use drawn::Drawn;
+pub use drawn::{Drawn, Shows};
 use flood::Flood;
 use network::{Link, Network, DUCT, OUTSIDE};
 pub use readings::{Reading, Readings, Room};
 use sources::Reach;
 pub use sources::{Shaft, Source};
-pub use transport::{lift, Account, Accounts, AIR_CAPACITY, AMBIENT, BREATH, SURFACE};
+pub use transport::{holds, lift, Account, Accounts, AIR_CAPACITY, AMBIENT, BREATH, SURFACE};
 use transport::{Feed, Transport};
 use wind::Outdoors;
 pub use wind::Weather;
@@ -52,6 +52,8 @@ const DOZE: u32 = 8 * LOOK;
 /// light, and warmth over the outside in air and in solid. It sleeps again
 /// below half of each.
 const SEEN: f64 = 2e-4;
+/// The same of steam that shows, which hides far less.
+const SEEN_MIST: f64 = 3e-3;
 const FELT: f64 = 0.1;
 const HOT: f64 = 5.0;
 
@@ -88,6 +90,8 @@ pub struct Puff {
     pub smoke: f64,
     /// Joules burnt in that air, which uses it up.
     pub burnt: f64,
+    /// Grams.
+    pub steam: f64,
 }
 
 /// Air that something else drives from one voxel to another, as a blast does.
@@ -257,6 +261,7 @@ impl Smoke {
                 smoke: puff.smoke,
                 radiant: 0.0,
                 burnt: puff.burnt,
+                steam: puff.steam,
             }
             .reach(pockets);
             into.airs.extend(reach.airs);
@@ -265,12 +270,12 @@ impl Smoke {
         self.put(pockets, &into);
     }
 
-    /// Puts joules, grams and joules burnt into bodies of air, and joules into
-    /// solids, at once.
+    /// Puts joules, grams of smoke, joules burnt and grams of steam into bodies
+    /// of air, and joules into solids, at once.
     pub fn give(
         &mut self,
         pockets: &Pockets,
-        airs: Vec<(Node, [f64; 3])>,
+        airs: Vec<(Node, [f64; 4])>,
         solids: Vec<(Node, f64)>,
     ) {
         self.put(pockets, &Reach { airs, solids });
@@ -331,6 +336,7 @@ impl Smoke {
             smoke,
             heat,
             burnt,
+            steam,
             accounts,
             ..
         } = &mut self.transport;
@@ -347,11 +353,11 @@ impl Smoke {
         let most = goes.iter().fold(0.0_f64, |most, share| most.max(*share));
         let steps = (most / GOES).ceil().clamp(1.0, BLOWS);
         for _ in 0..steps as usize {
-            let had = [smoke.clone(), heat.clone(), burnt.clone()];
+            let had = [smoke.clone(), heat.clone(), burnt.clone(), steam.clone()];
             for (from, to, room) in &ways {
                 let share = room / self.network.air[*from].room / goes[*from].max(steps);
                 let takes = had.each_ref().map(|had| had[*from] * share);
-                for (amounts, takes) in [&mut *smoke, heat, burnt].into_iter().zip(takes) {
+                for (amounts, takes) in [&mut *smoke, heat, burnt, steam].into_iter().zip(takes) {
                     amounts[*from] -= takes;
                     if let Some(to) = to {
                         amounts[*to] += takes;
@@ -361,6 +367,7 @@ impl Smoke {
                     accounts.smoke.vented += takes[0];
                     accounts.heat.vented += takes[1];
                     accounts.burnt.vented += takes[2];
+                    accounts.steam.vented += takes[3];
                 }
             }
         }
@@ -530,6 +537,7 @@ impl Smoke {
         if let Some(half_life) = self.half_life {
             self.transport.thin(STEP, half_life);
         }
+        self.transport.settle_steam(STEP);
         self.steps += 1;
     }
 
@@ -620,8 +628,10 @@ impl Smoke {
                 continue;
             }
             let density = self.transport.smoke[slot] / self.network.air[slot].volume;
+            let mist = self.transport.mist(slot) / self.network.air[slot].volume;
             most = most
                 .max(density / SEEN)
+                .max(mist / SEEN_MIST)
                 .max(self.transport.warmth(slot).abs() / FELT);
         }
         for &slot in self.network.solid_of.cell(cell) {
@@ -649,15 +659,17 @@ impl Smoke {
         }
         let feed = self.feed(into);
         let accounts = &mut self.transport.accounts;
-        for (air, [joules, grams, burnt]) in feed.airs {
+        for (air, [joules, grams, burnt, steam]) in feed.airs {
             let smoke = &mut self.transport.smoke[air as usize];
             let grams = grams.max(-*smoke);
             *smoke += grams;
             self.transport.heat[air as usize] += joules;
             self.transport.burnt[air as usize] += burnt;
+            self.transport.steam[air as usize] += steam;
             accounts.smoke.added += grams;
             accounts.heat.added += joules;
             accounts.burnt.added += burnt;
+            accounts.steam.added += steam;
         }
         for (solid, joules) in feed.solids {
             self.transport.solid_heat[solid as usize] += joules;
@@ -861,6 +873,7 @@ impl Smoke {
                 smoke: (transport.smoke[slot] / room) as f32,
                 warmth: transport.warmth(slot) as f32,
                 burnt: (transport.burnt[slot] / room) as f32,
+                mist: (transport.mist(slot) / room) as f32,
                 flow,
                 water: water[slot],
             }
@@ -879,6 +892,7 @@ impl Smoke {
             accounts: transport.accounts,
             smoke: total(&transport.smoke),
             burnt: total(&transport.burnt),
+            steam: total(&transport.steam),
             heat: total(
                 (transport.heat.iter())
                     .chain(&transport.solid_heat)

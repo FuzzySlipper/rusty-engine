@@ -320,6 +320,7 @@ fn smoke_puffed_where_a_wall_just_went_is_not_lost() {
             half_extents,
             smoke: GRAMS,
             joules: 0.0,
+            steam: 0.0,
         };
         let request = NativeSmokePuffsRequest {
             place,

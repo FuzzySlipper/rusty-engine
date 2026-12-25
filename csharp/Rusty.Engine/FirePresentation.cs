@@ -15,6 +15,8 @@ public enum FirePart
     Coals,
     /// <summary>The smoke over a fire in the open.</summary>
     Smoke,
+    /// <summary>What water on a fire goes off as. In a room the place's own steam (<c>engine.Smoke</c>) hangs on after it.</summary>
+    Steam,
 }
 
 /// <summary>
@@ -24,8 +26,9 @@ public enum FirePart
 public sealed record FireLook
 {
     /// <summary>
-    /// Whether it burns under the sky: flames of a front lean on each other and stay by the ground, and its smoke is drawn.
-    /// Else its smoke is the place's (<c>engine.Smoke</c>), and it burns in single flames.
+    /// Whether it burns under the sky: flames of a front lean on each other and stay by the ground, and its smoke is drawn,
+    /// and its steam for as long as it is to be seen. Else those are the place's (<c>engine.Smoke</c>), and it burns in
+    /// single flames.
     /// </summary>
     public bool Open { get; init; }
 
@@ -44,11 +47,16 @@ public sealed record FireLook
     public PresentationParticleColorKey[] Smoke { get; init; } =
         [new(0, new(0.2f, 0.18f, 0.17f, 0)), new(0.25f, new(0.17f, 0.16f, 0.15f, 0.26f)), new(0.5f, new(0.24f, 0.23f, 0.23f, 0.18f)), new(1, new(0.34f, 0.33f, 0.33f, 0))];
 
-    /// <summary>How high flames stand and how many there are, against a wood or grass fire's; the same for sparks and smoke.</summary>
+    /// <summary>Steam as it goes off, lit by the scene.</summary>
+    public PresentationParticleColorKey[] Steam { get; init; } =
+        [new(0, new(0.9f, 0.9f, 0.9f, 0)), new(0.12f, new(0.9f, 0.9f, 0.9f, 0.4f)), new(0.5f, new(0.92f, 0.92f, 0.92f, 0.16f)), new(1, new(0.95f, 0.95f, 0.95f, 0))];
+
+    /// <summary>How high flames stand and how many there are, against a wood or grass fire's; the same for sparks, smoke and steam.</summary>
     public float Height { get; init; } = 1;
     public float FlameAmount { get; init; } = 1;
     public float SparkAmount { get; init; } = 1;
     public float SmokeAmount { get; init; } = 1;
+    public float SteamAmount { get; init; } = 1;
 
     /// <summary>
     /// Has the last word on all that is given off: a sprite of the game's own in place of the Engine's flame, another size,
@@ -103,7 +111,8 @@ public sealed class FirePresentation : IDisposable
     private const int MostPlaces = 8_192;
     private const float Fades = 5, FadesForAnother = 20, Keeps = 1.25f, LampWatts = 60_000, LeastLamp = 200, FlamesPerSecond = 14;
     // In the open, by two lists of places: one that gives everything as many flames, and one that goes by the watts.
-    private const ulong ByCount = 0, ByWatts = 1, JustBurnt = 2, FirstOwn = 3;
+    private const ulong ByCount = 0, ByWatts = 1, JustBurnt = 2, ByGrams = 3, FirstOwn = 4;
+    private const float GramsAPuff = 4, GramsAPuffInside = 2, GlowsInside = 2.5f, HidesInside = 1.8f, MostSteamASecond = 3_600;
     private const uint MostFlames = 60_000, MostSparks = 8_000, MostPuffs = 16_000, CoalsEach = 2;
     private const float OpenFlames = 2.5f, FewestFlames = 120, SmallFireFlames = 30, MostSmallFireFlames = 2_400;
     private const float SparksAWatt = 1 / 5_000f, MostSparksASecond = 2_400, PuffsAWatt = 1 / 420_000f, MostPuffsASecond = 1_800;
@@ -113,7 +122,7 @@ public sealed class FirePresentation : IDisposable
     private readonly Dictionary<(int, int, int), Lamp> lamps = [];
     private readonly Dictionary<(int, int, int), Heat> hearths = [];
     private readonly HashSet<(int, int, int)> lit = [];
-    private readonly List<PresentationParticlePlace> ashes = [];
+    private readonly List<PresentationParticlePlace> ashes = [], damp = [];
     private readonly FollowingEmitter flames, sparks, puffs;
     private readonly ulong firstId;
     private readonly Random chance;
@@ -125,8 +134,8 @@ public sealed class FirePresentation : IDisposable
     private PresentationParticlePlace[] byCount = [], byWatts = [];
     private bool spread;
     private FireLook? readFor;
-    private float sparksOwed, coalsOwed, waits;
-    private int step, readAt, turn;
+    private float sparksOwed, coalsOwed, steamOwed, waits;
+    private int step, readAt, readLast, turn;
     private ulong seed, own = FirstOwn;
     private double time;
 
@@ -169,7 +178,7 @@ public sealed class FirePresentation : IDisposable
     public void Dispose()
     {
         foreach (FollowingEmitter emitter in (FollowingEmitter[])[flames, sparks, puffs]) emitter.Dispose();
-        foreach (ulong list in (ulong[])[ByCount, ByWatts, JustBurnt]) engine.Presentation.SetParticlePlaces(new(firstId + list, default));
+        foreach (ulong list in (ulong[])[ByCount, ByWatts, JustBurnt, ByGrams]) engine.Presentation.SetParticlePlaces(new(firstId + list, default));
         foreach (Lamp light in lamps.Values) light.Light.Dispose();
         lamps.Clear();
     }
@@ -179,6 +188,8 @@ public sealed class FirePresentation : IDisposable
     {
         ReadOnlySpan<FireSpot> fires = engine.Fire.ReadBurning(Fire).Span;
         burning = fires.Length;
+        float since = (step - readLast) * Step;
+        readLast = step;
         readFor = Look;
         readAt = step + Math.Max(Look.Open ? PlaceSteps : 1, burning / ReadAStep);
         if (!Look.Open) (spots, upTo) = (Room(spots), Room(upTo));
@@ -206,10 +217,29 @@ public sealed class FirePresentation : IDisposable
         lit.Clear();
         lit.UnionWith(hearths.OrderByDescending(one => one.Value.Watts * (lamps.ContainsKey(one.Key) ? Keeps : 1)).Take(Math.Max(0, Look.Lamps)).Select(one => one.Key));
         Spread(Look.Open ? fires : default);
+        Steam(since);
     }
 
     /// <summary>An array for all that burns: the one there is, if it is large enough.</summary>
     private T[] Room<T>(T[] had) => had.Length >= burning ? had : new T[burning + burning / 2];
+
+    /// <summary>Water that dried since the last reading gives puffs by the gram, in one burst for all of it.</summary>
+    private void Steam(float seconds)
+    {
+        ReadOnlySpan<FireSteam> steams = engine.Fire.ReadSteaming(Fire).Span;
+        if (steams.IsEmpty) return;
+        damp.Clear();
+        foreach (FireSteam steam in steams)
+        {
+            damp.Add(new() { Position = steam.Position, HalfWidth = Look.Open ? 0.4f : 0.15f, Weight = steam.Steam });
+            steamOwed += Look.SteamAmount * steam.Steam * seconds / (Look.Open ? GramsAPuff : GramsAPuffInside);
+        }
+        if (steamOwed < 1) return;
+        engine.Presentation.SetParticlePlaces(new(firstId + ByGrams, damp.ToArray()));
+        uint count = (uint)Math.Min(steamOwed, 1 + MostSteamASecond * seconds);
+        Emit(FirePart.Steam, (Look.Open ? Wisps(count) : Hisses(count)) with { Places = firstId + ByGrams });
+        steamOwed %= 1;
+    }
 
     private void Burn()
     {
@@ -403,6 +433,44 @@ public sealed class FirePresentation : IDisposable
         {
             SpawnHalfExtents = new(0.8f, 0.3f, 0.8f), Drag = 0.8f, Wind = 1, Turbulence = 0.9f, TurbulenceMetres = 4, Turned = true,
             SpinMinDegreesPerSecond = -14, SpinMaxDegreesPerSecond = 14, SizeSpread = 0.4f, ShadeSpread = 0.4f,
+        },
+    };
+
+    private PresentationParticleDescriptor Wisps(uint count) => Burst("engine.fire.steam", default, PresentationParticleVisual.Puff, count) with
+    {
+        Blend = PresentationParticleBlendMode.Alpha,
+        Lit = true,
+        LifetimeMinSeconds = 1.2f,
+        LifetimeMaxSeconds = 3.5f,
+        VelocityMin = new(-0.5f, 0.8f, -0.5f),
+        VelocityMax = new(0.5f, 2.2f, 0.5f),
+        Acceleration = new(0, 0.6f, 0),
+        SoftnessMetres = 0.5f,
+        SizeCurve = new PresentationParticleScalarKey[] { new(0, 0.4f), new(0.3f, 1.3f), new(1, 2.8f) },
+        ColorCurve = Look.Steam,
+        Motion = new()
+        {
+            SpawnHalfExtents = new(0.3f, 0.1f, 0.3f), Drag = 0.8f, Wind = 1, Turbulence = 0.8f, TurbulenceMetres = 1.5f, Turned = true,
+            SpinMinDegreesPerSecond = -25, SpinMaxDegreesPerSecond = 25, SizeSpread = 0.4f, ShadeSpread = 0.1f,
+        },
+    };
+
+    /// <summary>In a room they shoot off what is hot, and are gone within seconds: from there on it is the place's.</summary>
+    private PresentationParticleDescriptor Hisses(uint count) => Wisps(count) with
+    {
+        // Firelight goes back and forth in it: as thin and dim as in the open, nobody would see it.
+        ColorCurve = Look.Steam.Select(key => key with { Color = new(key.Color.R * GlowsInside, key.Color.G * GlowsInside, key.Color.B * GlowsInside, Math.Min(1, key.Color.A * HidesInside)) }).ToArray(),
+        LifetimeMinSeconds = 0.7f,
+        LifetimeMaxSeconds = 1.8f,
+        VelocityMin = new(-3, 0.2f, -3),
+        VelocityMax = new(3, 1.8f, 3),
+        Acceleration = new(0, 0.8f, 0),
+        SoftnessMetres = 0.2f,
+        SizeCurve = new PresentationParticleScalarKey[] { new(0, 0.15f), new(0.3f, 0.6f), new(1, 1.3f) },
+        Motion = new()
+        {
+            SpawnHalfExtents = new(0.05f), Drag = 2.5f, Turbulence = 0.9f, TurbulenceMetres = 0.6f, Turned = true,
+            SpinMinDegreesPerSecond = -60, SpinMaxDegreesPerSecond = 60, SizeSpread = 0.5f, ShadeSpread = 0.15f,
         },
     };
 

@@ -110,6 +110,7 @@ fn tiled(count: usize, lit: usize, side: usize, wind: Option<f64>, water: Option
             smoke: FIRE_SMOKE,
             radiant: 0.0,
             burnt: FIRE_WATTS,
+            steam: 0.0,
         };
         smoke.set_source(&pockets, place as u64, Some(source));
     }
@@ -158,7 +159,9 @@ fn tiled(count: usize, lit: usize, side: usize, wind: Option<f64>, water: Option
     let pictures = [1, 2, 4].map(|per| {
         let mut taken = [0; 5].map(|_| {
             let started = Instant::now();
-            readings.drawn(&pockets, per).expect("smoke to draw");
+            readings
+                .drawn(&pockets, per, flow_smoke::Shows::Smoke)
+                .expect("smoke to draw");
             started.elapsed()
         });
         taken.sort_unstable();

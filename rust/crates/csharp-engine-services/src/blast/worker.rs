@@ -495,6 +495,7 @@ impl Held {
             joules: WARMS * charge.joules,
             smoke: charge.smoke,
             burnt: 0.0,
+            steam: 0.0,
         });
     }
 
@@ -560,6 +561,7 @@ impl Held {
                 joules: 0.0,
                 smoke: 0.0,
                 burnt: 0.0,
+                steam: 0.0,
             });
             puff.smoke += grams;
         };

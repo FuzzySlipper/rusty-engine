@@ -32,6 +32,9 @@ use crate::{
 const DEFAULT_HALF_LIFE: f32 = 1200.0;
 /// Square metres of what a gram of smoke from flames hides.
 const HIDES: f64 = 8.7;
+/// The same of steam, in fresh droplets some three thousandths of a millimetre
+/// across.
+pub(super) const MIST_HIDES: f64 = 1.0;
 
 /// Simulated seconds between two times that smoke is told where water stands.
 const TELLS: f64 = 0.1;
@@ -331,6 +334,7 @@ impl Place {
         let [x, y, z] = air.flow;
         NativeSmokeSample {
             smoke: air.smoke,
+            steam: air.mist,
             warmth: air.warmth,
             flow: NativeVec3 { x, y, z },
             ..sample
@@ -359,6 +363,10 @@ impl Place {
             heat_added: accounts.heat.added,
             heat_vented: accounts.heat.vented,
             heat_removed: accounts.heat.removed,
+            steam: readings.steam,
+            steam_added: accounts.steam.added,
+            steam_vented: accounts.steam.vented,
+            steam_removed: accounts.steam.removed,
             cells: readings.cells,
             time: smoke.time,
             step_microseconds: runtime_replay::value("smoke step", smoke.step.as_micros() as u64),
@@ -442,7 +450,7 @@ impl RuntimeVoxelPlaceBridge {
         self.smoke(request.place, |area, corner, changes| {
             changes.sources.extend(removed.iter().map(|id| (*id, None)));
             for source in sources {
-                let given = [source.watts, source.smoke, source.radiant];
+                let given = [source.watts, source.smoke, source.radiant, source.steam];
                 finite(
                     "source",
                     source.id,
@@ -460,6 +468,7 @@ impl RuntimeVoxelPlaceBridge {
                         smoke: source.smoke.max(0.0).into(),
                         radiant: source.radiant.clamp(0.0, 1.0).into(),
                         burnt: 0.0,
+                        steam: source.steam.max(0.0).into(),
                     }),
                 );
                 changes.sources.extend([source]);
@@ -511,7 +520,7 @@ impl RuntimeVoxelPlaceBridge {
         let puffs = unsafe { borrowed_slice(request.puffs, request.puffs_len, "smoke puffs")? };
         self.smoke(request.place, |area, corner, changes| {
             for (index, puff) in puffs.iter().enumerate() {
-                let given = [puff.smoke, puff.joules];
+                let given = [puff.smoke, puff.joules, puff.steam];
                 finite("puff", index as u64, puff.center, puff.half_extents, &given)?;
                 let [min, max] = voxels(area, corner, puff.center, puff.half_extents);
                 changes.puffs.push(Puff {
@@ -520,6 +529,7 @@ impl RuntimeVoxelPlaceBridge {
                     joules: puff.joules.into(),
                     smoke: puff.smoke.into(),
                     burnt: 0.0,
+                    steam: puff.steam.max(0.0).into(),
                 });
             }
             Ok(())
@@ -576,6 +586,7 @@ impl RuntimeVoxelPlaceBridge {
         Ok(NativeSmokeRoom {
             volume: (room.voxels * place.area.fine().powi(3)) as f32,
             smoke: room.smoke as f32,
+            steam: room.mist as f32,
             densest: room.densest,
             warmth: room.warmth as f32,
             warmest: room.warmest,
@@ -599,13 +610,14 @@ impl RuntimeVoxelPlaceBridge {
             let at = metres(at);
             [0, 1, 2].map(|axis| (at[axis] - corner[axis]) / fine)
         };
-        let smoke = place.smoke.both().map_or(0.0, |(pockets, smoke)| {
+        let [smoke, steam] = place.smoke.both().map_or([0.0; 2], |(pockets, smoke)| {
             let readings = &smoke.readings;
             readings.along(pockets, end(request.from), end(request.to))
         });
         Ok(NativeSmokeLine {
             smoke: smoke as f32,
-            seen: (-HIDES * smoke).exp() as f32,
+            steam: steam as f32,
+            seen: (-HIDES * smoke - MIST_HIDES * steam).exp() as f32,
         })
     }
 

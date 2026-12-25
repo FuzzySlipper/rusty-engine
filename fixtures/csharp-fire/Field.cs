@@ -137,7 +137,7 @@ internal sealed class Field : Play
         return null;
     }
 
-    public override void Splash(Vector3 at) => engine.Fire.Wet(Fire, at, new(1.5f, 1, 1.5f), 2);
+    public override void Splash(Vector3 at) => engine.Fire.Wet(Fire, Land.On(at.X, at.Z), new(1.5f, 1, 1.5f), 2);
 
     public override void Pour(Vector3 at)
     {

@@ -43,6 +43,8 @@ a call reads what the worker last finished.
   point to another however solid what is between is. Warm air draws itself up
   one. An end past the place's edge leads outside.
 - **Puffs** (`Puff`): grams and joules put into a box at once.
+- **Steam**, from a source or in a puff, in grams: a kettle, a burst pipe
+  ([below](#steam)).
 - **Materials** (`SetMaterials`, by slot): how well a material passes heat and
   how much it holds. Slots never set are stone.
 - **`SetPolicy`**: the seconds in which half the smoke settles, 1200 unless set.
@@ -59,7 +61,7 @@ nothing is.
 ## What comes out
 
 `Sample` reads points, `ReadRoom` the air in a box, `ReadAlong` the smoke
-between two points and the share of light that gets through it, and `ReadCells`
+and steam between two points and the share of light that gets through them, and `ReadCells`
 all the place's cells. Warmth is in kelvin over the outside, whose own
 temperature is the product's to add. A room's `Flow` is the draught of all its
 air taken together: air that goes in at one side and out at the other shows in
@@ -76,6 +78,28 @@ and puts them in again as puffs.
 `ReadLeaving` says where smoke goes out of the place now: at each spot the grams
 a second, their warmth, where it is and how fast it goes
 ([past the edge](#past-the-edge)).
+
+## Steam
+
+Water that dries on something hot in a [fire](fire.md#what-lights-it-and-puts-it-out)
+comes in here as steam by itself. A `SmokeSource` or a `SmokePuff` with `Steam` puts in
+more: a kettle gives 0.7 g a second.
+
+Air takes water in and shows none of it until it has too much. Over what the outside air
+has in it that is 4 g in a cubic metre as cold as outside, 42 at 40 degrees and 595 where
+water boils. It shows in the colder parts of the air first, which are taken for half as
+warm as all of it. So a splash on a burning wall makes a white cloud at the wall, which rises,
+spreads and is gone within seconds, sooner in a warm room. Half of what shows settles
+every three seconds.
+
+`Steam` in a sample, a room and a line is what shows, `Read` has all of it, and
+`ReadAlong` counts it in `Seen`: a gram hides a square metre, a ninth of what smoke
+does. It is shown with the smoke, white, in a fog region of its own while there is
+any, on the same cells, and never as thick as all of it would be, or nothing in it would
+be seen.
+
+Steam brings no heat of its own. A fire takes what makes it from what the water fell on,
+and what droplets give back as they form is left out.
 
 ## Wind and cold
 
@@ -113,7 +137,8 @@ and the windows.
   within a second, and its heat with it (`HeatRemoved`): no room bursts.
 - What a source or a puff would give to where water stands to the ceiling is not taken,
   nor counted as given.
-- Falling water takes no room, and water neither cools the air nor washes smoke out.
+- Falling water takes no room, and no water washes smoke out or cools the air, but what
+  [boils off a fire](#steam).
 
 The smoke hears of the water ten times a simulated second while there is any smoke, and
 fills or clears a cell over two seconds at the fastest.
@@ -178,6 +203,9 @@ worker for a step and 1 to 1.4 ms for a picture on a Ryzen AI Max+ 395, a
 hundredth of its time. Its smoke adds 0.2 to 0.35 ms to a frame at 1920 by 1080
 on that machine's Radeon 8060S, nearly all of it in the volumetric fog at `high`,
 and 0.2 ms on an RTX 3080, which so light a scene leaves below its full clock.
+
+Steam is a twentieth to a tenth of a step, whether there is any or not. While some shows it
+has a picture of its own, which costs what the smoke's does.
 
 Wind wakes more cells, as it carries smoke past what stands downwind, and each
 costs up to twice as much. On the same Ryzen, for burning houses of 520 cells in

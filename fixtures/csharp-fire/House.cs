@@ -99,7 +99,7 @@ internal sealed class House : Play
         SmokeRoom bedroom = engine.Smoke.ReadRoom(new(place, Plan.Bedroom.Low, Plan.Bedroom.High));
         return string.Join('\n',
             $"house: {charred} charred, {gone} gone, {kept.Bodies.Count} bodies",
-            $"library: {library.Smoke:F1} g, {library.Warmth:F0} K at the mean, {library.Warmest:F0} at most",
+            $"library: {library.Smoke:F1} g, {library.Warmth:F0} K at the mean, {library.Warmest:F0} at most, {library.Steam:F0} g of steam to see",
             $"bedroom: {bedroom.Smoke:F1} g, {bedroom.Warmth:F0} K at the mean, {bedroom.Warmest:F0} at most",
             $"smoke: load {engine.Smoke.Read(place).Load:P2}");
     }

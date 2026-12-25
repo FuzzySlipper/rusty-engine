@@ -265,7 +265,7 @@ fn edit_at_random(weather: Option<Weather>, seed: u32, widest: usize, floods: bo
         for _ in 0..6 {
             let at = [dice.below(12) + 8, dice.below(30) + 4, dice.below(40) + 14];
             if let Some(node) = pockets.pocket_at(at) {
-                fires.push((node, [4.0e3, 0.4, 4.0e3]));
+                fires.push((node, [4.0e3, 0.4, 4.0e3, 0.2]));
             }
         }
         smoke.give(&pockets, fires, Vec::new());
@@ -352,7 +352,7 @@ fn cellar(hole: bool) -> (Smoke, Pockets) {
         let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
         pocket.middle[1] < 28.0
     });
-    let gives = below.map(|node| (node, [500.0, 1.0, 0.0])).collect();
+    let gives = below.map(|node| (node, [500.0, 1.0, 0.0, 0.0])).collect();
     smoke.give(&pockets, gives, Vec::new());
     (smoke, pockets)
 }
@@ -422,10 +422,12 @@ fn a_cell_half_under_water_has_its_smoke_over_it() {
     assert!(over.smoke > 0.0 && over.warmth > 0.0 && over.voxels == 40.0 * 4.0 * 32.0);
     assert!((over.smoke - both.smoke).abs() < 1e-9 * both.smoke);
     let along = |y| readings.along(&pockets, [8.0, y, 20.0], [40.0, y, 20.0]);
-    assert!(along(11.5) == 0.0 && along(12.5) > 0.0);
+    assert!(along(11.5)[0] == 0.0 && along(12.5)[0] > 0.0);
     // The hole and the window leave the cellar's cells of whole air.
     for per in [1, 2, 4] {
-        let drawn = readings.drawn(&pockets, per).expect("smoke");
+        let drawn = readings
+            .drawn(&pockets, per, crate::Shows::Smoke)
+            .expect("smoke");
         let [wide, high, _] = drawn.cells;
         let mut sum = 0.0;
         for (at, value) in drawn.values.iter().enumerate() {
@@ -450,12 +452,12 @@ fn a_line_is_over_the_water_in_a_voxel_or_under_it() {
         smoke.run(&pockets, STEP);
     }
     let readings = smoke.readings();
-    let along = |y| readings.along(&pockets, [8.0, y, 20.0], [40.0, y, 20.0]);
+    let along = |y| readings.along(&pockets, [8.0, y, 20.0], [40.0, y, 20.0])[0];
     assert_eq!(along(12.25), 0.0);
     assert!(along(12.75) > 0.0);
     assert_eq!(along(12.75), along(14.0));
     // Straight up through the surface: what is over it alone.
-    let up = |from, to| readings.along(&pockets, [20.0, from, 20.0], [20.0, to, 20.0]);
+    let up = |from, to| readings.along(&pockets, [20.0, from, 20.0], [20.0, to, 20.0])[0];
     assert_eq!(up(9.0, 12.5), 0.0);
     assert!((up(10.0, 15.0) - up(12.5, 15.0)).abs() < 1e-9);
 }
@@ -509,7 +511,7 @@ fn small_pockets_by_a_fire_hold_no_less_than_nothing() {
         for _ in 0..30 {
             let at = [dice.below(30) + 5, dice.below(18) + 3, dice.below(28) + 10];
             if let Some(node) = pockets.pocket_at(at) {
-                fires.push((node, [1.0e4, 0.4, 1.0e4]));
+                fires.push((node, [1.0e4, 0.4, 1.0e4, 50.0]));
             }
         }
         smoke.give(&pockets, fires, Vec::new());

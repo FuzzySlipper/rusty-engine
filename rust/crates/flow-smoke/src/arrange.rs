@@ -37,6 +37,7 @@ struct Held {
     smoke: f64,
     heat: f64,
     burnt: f64,
+    steam: f64,
     pressure: f64,
     /// It is still there, and has what it does not give away.
     stays: bool,
@@ -382,13 +383,14 @@ impl Smoke {
             if held.stays && to == Some(from) {
                 continue;
             }
-            let [air, smoke, heat, burnt] =
-                [held.air, held.smoke, held.heat, held.burnt].map(|all| all * part);
+            let [air, smoke, heat, burnt, steam] =
+                [held.air, held.smoke, held.heat, held.burnt, held.steam].map(|all| all * part);
             let mut add = |to: usize, share: f64| {
                 transport.air[to] += air * share;
                 transport.smoke[to] += smoke * share;
                 transport.heat[to] += heat * share;
                 transport.burnt[to] += burnt * share;
+                transport.steam[to] += steam * share;
             };
             if held.stays {
                 add(from as usize, -1.0);
@@ -409,6 +411,7 @@ impl Smoke {
                 transport.accounts.smoke.removed += smoke;
                 transport.accounts.heat.removed += heat;
                 transport.accounts.burnt.removed += burnt;
+                transport.accounts.steam.removed += steam;
             }
         }
     }
@@ -525,6 +528,7 @@ impl Smoke {
             smoke: transport.smoke[index],
             heat: transport.heat[index],
             burnt: transport.burnt[index],
+            steam: transport.steam[index],
             pressure: transport.pressure[index],
             stays: true,
         }
@@ -556,6 +560,7 @@ impl Smoke {
             &mut transport.smoke,
             &mut transport.heat,
             &mut transport.burnt,
+            &mut transport.steam,
             &mut transport.pressure,
         ] {
             all[index] = 0.0;

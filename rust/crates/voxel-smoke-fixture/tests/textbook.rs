@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use flow_smoke::{Readings, Smoke, Thermal, AIR_CAPACITY, AMBIENT, STEP, SURFACE};
+use flow_smoke::{holds, Readings, Smoke, Thermal, AIR_CAPACITY, AMBIENT, STEP, SURFACE};
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
 use voxel_smoke_fixture::scene::{Span, VOXEL};
 
@@ -61,13 +61,51 @@ impl Place {
                 let pocket = &self.pockets.pockets(node.cell)[usize::from(node.index)];
                 let volume = f64::from(pocket.voxels) * VOXEL.powi(3);
                 let is = f64::from(self.readings.air(&self.pockets, voxel).warmth);
-                (node, [(warmth - is) * AIR_CAPACITY * volume, 0.0, 0.0])
+                (node, [(warmth - is) * AIR_CAPACITY * volume, 0.0, 0.0, 0.0])
             })
             .collect();
         let given = gives.iter().map(|(_, [joules, ..])| joules).sum();
         self.smoke.give(&self.pockets, gives, Vec::new());
         given
     }
+}
+
+/// What a cubic metre of air can hold of water, by a steam table, less the 9 g
+/// that are in it outside.
+#[test]
+fn air_holds_the_water_that_it_does() {
+    for (celsius, grams) in [(15.0, 12.8), (40.0, 51.1), (60.0, 130.0), (100.0, 598.0)] {
+        let holds = holds(celsius - AMBIENT);
+        println!("{celsius} degrees: {holds:.1} g and 9");
+        assert!((holds - grams + 9.0).abs() < 0.02 * grams, "{holds}");
+    }
+}
+
+/// Half a kilogram of steam in a corner of a room 4 by 3 by 4 m: a cloud, which
+/// is gone within half a minute, and sooner in a warm room.
+#[test]
+fn steam_clears_and_sooner_in_warm_air() {
+    let mut voxels = Voxels::filled([48, 32, 48], AIR);
+    voxels.fill([0; 3], [48, 32, 48], WALL);
+    voxels.fill([8, 4, 8], [40, 28, 40], AIR);
+    let shows = |warmth: f64, seconds: f64| {
+        let mut place = Place::new(&voxels, 4, COLD_BLOODED);
+        let (min, max) = ([8, 4, 8], [40, 28, 40]);
+        place.hold(min, max, warmth);
+        let corner = place.airs(Span([8; 3], [12; 3]).voxels());
+        let (node, _) = corner.into_iter().next().expect("air");
+        let steam = vec![(node, [0.0, 0.0, 0.0, 500.0])];
+        place.smoke.give(&place.pockets, steam, Vec::new());
+        for _ in 0..(seconds / STEP) as u32 {
+            place.step();
+        }
+        place.readings.room(&place.pockets, min, max).mist
+    };
+    let grams = [0.0, 25.0].map(|warm| [1.0, 2.0, 4.0, 8.0, 16.0, 30.0].map(|s| shows(warm, s)));
+    println!("{grams:.0?}");
+    let [cold, warm] = grams;
+    assert!(cold[2] > 100.0 && cold[5] < 2.0);
+    assert!(warm[0] > 250.0 && warm[3] < 0.7 * cold[3] && warm[4] < 1.0);
 }
 
 /// Two rooms 6 by 3 by 6 m, one 10 K warmer, and a doorway 1 by 2 m between.

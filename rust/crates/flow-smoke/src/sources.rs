@@ -21,6 +21,8 @@ pub struct Source {
     pub radiant: f64,
     /// Watts burnt in the air it fills, which uses that up.
     pub burnt: f64,
+    /// Grams a second.
+    pub steam: f64,
 }
 
 /// A shaft or a pipe that is not in the voxels: air goes from one end to the
@@ -40,17 +42,17 @@ pub struct Shaft {
 /// the sphere, a patch 13 cm wide from 2 m.
 const RAYS: usize = 4096;
 
-/// What a source reaches, by node, with the watts, grams and watts burnt each
-/// second.
+/// What a source reaches, by node, with the watts, grams of smoke, watts burnt
+/// and grams of steam each second.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Reach {
-    pub airs: Vec<(Node, [f64; 3])>,
+    pub airs: Vec<(Node, [f64; 4])>,
     pub solids: Vec<(Node, f64)>,
 }
 
 impl Source {
     pub(crate) fn gives(&self) -> bool {
-        self.watts != 0.0 || self.smoke != 0.0 || self.burnt != 0.0
+        [self.watts, self.smoke, self.burnt, self.steam] != [0.0; 4]
     }
 
     /// The air its voxels are part of gets its smoke and heat. One with no air
@@ -93,7 +95,7 @@ impl Source {
         Reach {
             airs: (airs.into_iter())
                 .map(|(pocket, count)| {
-                    let gives = [warm, self.smoke, self.burnt];
+                    let gives = [warm, self.smoke, self.burnt, self.steam];
                     (pocket, gives.map(|all| all * count / air))
                 })
                 .collect(),
@@ -175,6 +177,7 @@ mod tests {
             smoke: 1.0,
             radiant: 1.0,
             burnt: 0.0,
+            steam: 0.0,
         };
         let reach = fire.reach(&pockets);
         let lit: f64 = reach.solids.iter().map(|(_, watts)| watts).sum();

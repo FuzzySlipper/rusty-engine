@@ -67,7 +67,8 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges`,
 | Fire | doors and crates that are solids of the place | Itself: they stop its flames, catch and burn. `Follow` takes out one that has burnt through and names it. |
 | Fire | other bodies | Nothing: only voxels, voxel bodies, solids of places and open ground burn. |
 | Fire | glass | Itself: it cracks and falls out piece by piece, which lets air in. `Follow` clears the voxels; `BlastPresentation.Crack` and `MatterTable.Crack` show and sound it. |
-| Fire | standing water | Nothing: none boils off. |
+| Fire | water on it, thrown, standing or rain | Itself: it dries off as white [steam](smoke.md#steam), which takes heat from what is hot and clears within seconds. |
+| Fire | the rest of what stands | Nothing: no pool boils off. |
 | Fire | light and flames | `FirePresentation`, once an update. |
 | Blast | air, smoke, dust, water | Itself: it drives them. |
 | Blast | fire | Itself: the wind of it blows out what has just caught. |
@@ -84,7 +85,7 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges`,
 | What | On what | How |
 | --- | --- | --- |
 | Water in a place | fire | Itself: puts out what it stands on or against, and wets it. |
-| Water in a place | smoke and heat | Itself: it pushes them out by the stair and the doors, and shuts the ways it fills. It does not cool them. |
+| Water in a place | smoke and heat | Itself: it pushes them out by the stair and the doors, and shuts the ways it fills. It cools only what is on fire. |
 | Water in a place | a blast | Itself: the front comes back from it, and does not go through what is full of it. |
 | Water in a place | bodies | Itself, after one `Dynamics.SetWater`: floats and carries whatever is loose, pieces that break off too. |
 | Water in a place | windows, boards, doors that are solids of the place | Itself: [its weight breaks them](place-water.md#what-gives-way), by the pressure a blast needs. `Follow` takes them away, and `MatterTable.Crack` sounds what was `Pressed` out. A door is not pushed open. |

@@ -14,7 +14,7 @@ use super::{
     RuntimeVoxelPlaceBridge,
 };
 
-/// Heat and smoke for what is at a voxel of the session's: the body of air, or
+/// Heat, smoke and steam for what is at a voxel of the session's: the body of air, or
 /// the wall.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Gift {
@@ -23,6 +23,8 @@ pub(crate) struct Gift {
     pub(crate) smoke: f64,
     /// Joules burnt there, which use the air up.
     pub(crate) burnt: f64,
+    /// Grams.
+    pub(crate) steam: f64,
 }
 
 /// A solid as it stands among the session's voxels, in those.
@@ -194,6 +196,7 @@ impl RuntimeVoxelPlaceBridge {
                 joules: gift.joules,
                 smoke: gift.smoke,
                 burnt: gift.burnt,
+                steam: gift.steam,
             }
         });
         place.smokes = true;

@@ -16,6 +16,9 @@ pub struct Reading {
     /// Joules burnt in a cubic metre of it, of the [`crate::BREATH`] that
     /// fresh air has in it.
     pub burnt: f32,
+    /// Grams of steam a cubic metre that show: droplets, over what air as warm
+    /// takes in.
+    pub mist: f32,
     /// Metres a second.
     pub flow: [f32; 3],
     /// The share of the air's room that is under water. What there is of the
@@ -51,8 +54,9 @@ pub(crate) fn dry(pocket: &Pocket, water: f32, layer: usize) -> f64 {
 pub struct Room {
     /// Voxels of air in it that are not under water.
     pub voxels: f64,
-    /// Grams of smoke.
+    /// Grams of smoke, and of the steam that shows.
     pub smoke: f64,
+    pub mist: f64,
     /// Kelvin over the outside, over all its air.
     pub warmth: f64,
     /// The most of any of its air.
@@ -76,10 +80,12 @@ pub struct Readings {
     pub(crate) edge: f64,
     pub accounts: Accounts,
     /// Grams of smoke in the air, joules over the outside in air and solid,
-    /// and joules burnt in the air that is still there.
+    /// joules burnt in the air that is still there, and grams of steam in it,
+    /// what does not show too.
     pub smoke: f64,
     pub heat: f64,
     pub burnt: f64,
+    pub steam: f64,
     /// Cells something happens in, and the bodies of air among them.
     pub cells: u32,
     pub nodes: u32,
@@ -143,6 +149,7 @@ impl Readings {
             };
             room.voxels += voxels;
             room.smoke += f64::from(reading.smoke) * volume;
+            room.mist += f64::from(reading.mist) * volume;
             heat += f64::from(reading.warmth) * volume;
             room.densest = room.densest.max(reading.smoke);
             let flow = reading.flow.map(f64::from);
@@ -190,26 +197,29 @@ impl Readings {
         self.room(pockets, low, low.map(|along| along + side))
     }
 
-    /// Grams of smoke in a square metre of the way from one point to another,
-    /// both in voxels from the place's corner. Solid and water on the way hold
-    /// none.
-    pub fn along(&self, pockets: &Pockets, from: [f64; 3], to: [f64; 3]) -> f64 {
+    /// Grams of smoke, and of steam that shows, in a square metre of the way
+    /// from one point to another, both in voxels from the place's corner. Solid
+    /// and water on the way hold none.
+    pub fn along(&self, pockets: &Pockets, from: [f64; 3], to: [f64; 3]) -> [f64; 2] {
         let size = pockets.dims().map(|cells| cells * pockets.side());
         let way = [0, 1, 2].map(|axis| to[axis] - from[axis]);
         let length = way.iter().map(|along| along * along).sum::<f64>().sqrt();
         // Twice in a voxel of the longest way: smoke has no finer edges.
         let steps = (length * 2.0).ceil().max(1.0);
-        let mut sum = 0.0;
+        let mut sum = [0.0; 2];
         for step in 0..steps as usize {
             let share = (step as f64 + 0.5) / steps;
             let at = [0, 1, 2].map(|axis| from[axis] + way[axis] * share);
             if (0..3).all(|axis| at[axis] >= 0.0 && at[axis] < size[axis] as f64) {
                 let over = self.over(pockets, at.map(|along| along as usize));
                 // A point of the line is over the water in its voxel or under.
-                let over = over.filter(|(_, dry)| at[1].fract() >= 1.0 - dry);
-                sum += over.map_or(0.0, |(air, _)| f64::from(air.smoke));
+                if let Some((air, _)) = over.filter(|(_, dry)| at[1].fract() >= 1.0 - dry) {
+                    for (sum, grams) in sum.iter_mut().zip([air.smoke, air.mist]) {
+                        *sum += f64::from(grams);
+                    }
+                }
             }
         }
-        sum * length * self.edge / steps
+        sum.map(|sum| sum * length * self.edge / steps)
     }
 }

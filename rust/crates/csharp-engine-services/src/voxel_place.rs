@@ -544,7 +544,7 @@ impl RuntimeVoxelPlaceBridge {
     fn destroy(&mut self, handle: NativeVoxelPlaceHandle) -> Result<(), CsharpEngineServicesError> {
         if let Some(place) = self.places.remove(&handle.value) {
             self.gone
-                .extend(place.shown.and_then(|shown| shown.taken()));
+                .extend(place.shown.iter().flat_map(|shown| shown.taken()));
             if let Some(mut kept) = place.kept {
                 let look = kept.look.take();
                 let water = place.water.of().map(|water| &**water);

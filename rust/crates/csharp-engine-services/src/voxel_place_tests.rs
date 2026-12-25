@@ -184,6 +184,7 @@ impl House {
                 watts,
                 smoke,
                 radiant: 0.0,
+                steam: 0.0,
             };
             let request = NativeSmokeSourcesRequest {
                 place: house.place,

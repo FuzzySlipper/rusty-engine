@@ -152,6 +152,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         FireReadout fire = engine.Fire.Read(play.Fire);
         return string.Join('\n',
             $"fire: {fire.Burning} burning, {fire.Watts / 1e6:F2} MW, {fire.Released / 1e6:F2} MJ so far; caught {fire.Caught}, burnt {fire.Burnt}",
+            $"water: {fire.Steam:F0} g gone off as steam, which took {fire.ToWater / 1e6:F2} MJ",
             play.Inspect(),
             $"cost: {fire.StepMicroseconds} us a step, load {fire.Load:P2}, {fire.Awake} of {fire.Chunks} chunks awake; {fire.PendingSeconds:F1} s behind, {fire.DroppedSeconds:F1} s dropped; at rest {fire.AtRest}");
     }

@@ -6,11 +6,33 @@ use std::ops::Range;
 
 use voxel_pockets::Pockets;
 
-use crate::{readings::dry, Readings};
+use crate::{readings::dry, Reading, Readings};
 
-/// Grams a cubic metre: ten metres of thinner smoke hide less than a
-/// thirtieth of what is behind.
-const SHOWS: f32 = 3e-4;
+/// What a picture is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    Smoke,
+    /// The steam that shows.
+    Mist,
+}
+
+impl Shows {
+    fn of(self, air: &Reading) -> f32 {
+        match self {
+            Self::Smoke => air.smoke,
+            Self::Mist => air.mist,
+        }
+    }
+
+    /// Grams a cubic metre: ten metres of thinner smoke or steam hide less
+    /// than a thirtieth of what is behind.
+    fn least(self) -> f32 {
+        match self {
+            Self::Smoke => 3e-4,
+            Self::Mist => 5e-3,
+        }
+    }
+}
 /// Turns of the spreading. Each reaches half a cell, and two of them make a
 /// step from cell to cell an even slope.
 const TURNS: usize = 2;
@@ -136,9 +158,9 @@ impl Work {
 }
 
 impl Readings {
-    /// The place's smoke on a grid whose cells are `per` voxels a side; none
-    /// while there is none to see.
-    pub fn drawn(&self, pockets: &Pockets, per: usize) -> Option<Drawn> {
+    /// The place's smoke or steam on a grid whose cells are `per` voxels a
+    /// side; none while there is none to see.
+    pub fn drawn(&self, pockets: &Pockets, per: usize, shows: Shows) -> Option<Drawn> {
         if self.air_of.is_empty() {
             return None;
         }
@@ -148,7 +170,7 @@ impl Readings {
             let slots = self.air_of.cell(cell);
             if slots
                 .iter()
-                .any(|slot| self.airs[*slot as usize].smoke >= SHOWS)
+                .any(|slot| shows.of(&self.airs[*slot as usize]) >= shows.least())
             {
                 let place = pockets.cell_place(cell);
                 for axis in 0..3 {
@@ -167,7 +189,7 @@ impl Readings {
             cells,
             values: vec![[0.0; 4]; cells.iter().product()],
         };
-        let airs = self.gather(pockets, [low, high], per, &mut drawn);
+        let airs = self.gather(pockets, [low, high], (per, shows), &mut drawn);
         // A cell with solid in it keeps what it has: a wall may run through
         // the middle of it.
         let strides = drawn.strides();
@@ -209,7 +231,7 @@ impl Readings {
         &self,
         pockets: &Pockets,
         [low, high]: [[usize; 3]; 2],
-        per: usize,
+        (per, shows): (usize, Shows),
         drawn: &mut Drawn,
     ) -> Vec<u32> {
         let (side, strides) = (pockets.side(), drawn.strides());
@@ -227,12 +249,12 @@ impl Readings {
                         values.extend(airs.map(|(slot, pocket)| {
                             let air = &self.airs[*slot as usize];
                             let [x, y, z] = air.flow;
-                            // No smoke is under water, nor spreads there.
+                            // None is under water, nor spreads there.
                             let dry = match pocket.by_layer[layer] {
                                 0 => 0.0,
                                 _ => dry(pocket, air.water, layer) as f32,
                             };
-                            (dry > 0.0).then_some([x, y, z, air.smoke * dry])
+                            (dry > 0.0).then_some([x, y, z, shows.of(air) * dry])
                         }));
                     }
                     let mut found = pockets.pockets_in(cell);

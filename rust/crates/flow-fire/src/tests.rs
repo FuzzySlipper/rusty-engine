@@ -495,19 +495,33 @@ fn a_fire_with_no_air_goes_out() {
     assert_eq!(world.fire.all_burning(), []);
 }
 
-/// What burning released is in what it went to.
+/// What burning released is in what it went to, water that was thrown on it
+/// among that, and that goes off as steam.
 #[test]
 fn the_heat_adds_up() {
     let mut world = World::new(0.125, 2, shed);
+    let adds_up = |world: &World<_>| {
+        let all = world.fire.account();
+        let went = [all.to_air, all.to_solids, all.to_skins, all.away];
+        let went = went.iter().sum::<f64>() + all.to_water + world.fire.in_flames();
+        println!("{all:?}");
+        let released = all.released;
+        assert!((went / released - 1.0).abs() < 1e-3, "{went} of {released}");
+        all
+    };
     world.light(&[[1, 0, 1]], 20_000.0, 40.0);
-    let all = world.fire.account();
-    let went = all.to_air + all.to_solids + all.to_skins + all.away + world.fire.in_flames();
-    println!("{all:?}");
-    assert!(
-        (went / all.released - 1.0).abs() < 1e-3,
-        "{went} of {}",
-        all.released
-    );
+    assert_eq!(adds_up(&world).steam, 0.0);
+    let hot = Air {
+        warmth: 300.0,
+        ..Air::OUTSIDE
+    };
+    world.fire.wet([0, 0, 0], [8, 4, 8], 0.4);
+    world.run_in(STEP, &|_| hot);
+    assert!(world.fire.steaming().count() > 0);
+    world.run_in(2.0, &|_| hot);
+    let all = adds_up(&world);
+    // As much as can dry of 0.4 kg on each square metre there is.
+    assert!(all.to_water > 1e4 && all.steam > 20.0 && all.steam < 400.0 * 6.0);
 }
 
 /// Ground that has not heard of a burnt cell yet does not bring it back, and

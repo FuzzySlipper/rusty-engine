@@ -94,8 +94,9 @@ pub struct Change {
 /// named more than once.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Given {
-    /// Joules, grams of smoke and joules burnt there, which use the air up.
-    pub airs: Vec<(Cell, [f32; 3])>,
+    /// Joules, grams of smoke, joules burnt there, which use the air up, and
+    /// grams of steam.
+    pub airs: Vec<(Cell, [f32; 4])>,
     pub solids: Vec<(Cell, f32)>,
 }
 
@@ -110,8 +111,11 @@ pub struct Account {
     pub to_skins: f64,
     /// Light and flames that left the ground known.
     pub away: f64,
+    /// Out of flames and hot air into the water thrown through them.
+    pub to_water: f64,
     /// Grams.
     pub smoke: f64,
+    pub steam: f64,
 }
 
 /// A cell on fire.
@@ -257,6 +261,8 @@ pub struct Fire {
     bodies: BTreeMap<u64, bodies::Body>,
     wants: BTreeSet<Cell>,
     given: Given,
+    /// Grams of water that dried in the last step, by the air it went to.
+    steams: Vec<(Cell, f32)>,
     changes: Vec<Change>,
     account: Account,
     owed: f64,
@@ -290,6 +296,7 @@ impl Fire {
             bodies: BTreeMap::new(),
             wants: BTreeSet::new(),
             given: Given::default(),
+            steams: Vec::new(),
             changes: Vec::new(),
             account: Account::default(),
             owed: 0.0,
@@ -329,7 +336,8 @@ impl Fire {
         }
     }
 
-    /// Wets the solid cells of a box and puts out the flames in it.
+    /// Wets the solid cells of a box, puts out the flames in it and cools its
+    /// hot air.
     pub fn wet(&mut self, min: Cell, max: Cell, water: f32) {
         self.put(boxed(min, max), Put::Water(water));
     }
@@ -441,6 +449,7 @@ impl Fire {
             self.owed -= STEP;
             self.weather();
             if self.rests() {
+                self.steams.clear();
                 continue;
             }
             self.step(air);
@@ -470,6 +479,11 @@ impl Fire {
     /// What happened since this was last asked, in order.
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
+    }
+
+    /// Where water dries now, by cell of air, in grams a second.
+    pub fn steaming(&self) -> impl Iterator<Item = (Cell, f32)> + '_ {
+        (self.steams.iter()).map(|(cell, grams)| (*cell, grams / STEP as f32))
     }
 
     pub fn account(&self) -> Account {
