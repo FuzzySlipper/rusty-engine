@@ -407,13 +407,17 @@ impl PlaceMoment {
             && self.corner == other.corner
     }
 
-    /// Grams of smoke in a cubic metre at a point; none outside the place.
+    /// Grams of smoke in a cubic metre at a point; none outside the place, nor
+    /// under water.
     pub(crate) fn smoke(&self, at: [f64; 3]) -> f32 {
         let moment = self.smoke.as_ref().filter(|_| self.holds(at));
         let both = moment.and_then(|moment| Some((&moment.reading.pockets, moment.of.as_ref()?)));
         let Some((pockets, smoke)) = both else {
             return 0.0;
         };
+        if self.deep(at).is_some() {
+            return 0.0;
+        }
         let voxel =
             [0, 1, 2].map(|axis| ((at[axis] - self.corner[axis]) / self.area.fine()) as usize);
         smoke.air(pockets, voxel).smoke

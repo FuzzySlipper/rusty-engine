@@ -9,7 +9,7 @@ use voxel_pockets::{Label, Node, Opening, Pockets, Voxels, AIR};
 use crate::{
     gas::{Amounts, Gas, OUTSIDE},
     readings::Crossed,
-    walls::{Strains, Wall},
+    walls::{Strains, Wall, Ways},
     Felt, Way,
 };
 
@@ -237,7 +237,7 @@ impl Net {
     }
 
     /// Gives a cell all of its links and walls.
-    pub fn wire(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &[Way], slot: u32) {
+    pub fn wire(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &Ways, slot: u32) {
         let node = self.airs[slot as usize].node.expect("air in the place");
         for opening in pockets.openings_of(node.cell) {
             if opening.low == Some(node) || opening.high == Some(node) {
@@ -347,7 +347,7 @@ impl Net {
     }
 
     /// Finds the solid faces about a cell's air.
-    fn wall_in(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &[Way], slot: u32, node: Node) {
+    fn wall_in(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &Ways, slot: u32, node: Node) {
         let cells = pockets.side();
         let corner = pockets.cell_place(node.cell).map(|along| along * cells);
         let size = voxels.size();
@@ -383,7 +383,7 @@ impl Net {
                     continue;
                 }
                 *wall += face;
-                if ways[usize::from(kind)] == Way::Goes {
+                if ways.at(voxels, next) == Way::Goes {
                     let known = |leans: &&mut Leans| (leans.kind, leans.side) == (kind, which);
                     match leans.iter_mut().find(known) {
                         Some(leans) => leans.area += face,
@@ -455,7 +455,7 @@ impl Net {
     }
 
     /// Finds the links and walls of a cell of air again.
-    pub fn rewire(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &[Way], slot: u32) {
+    pub fn rewire(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &Ways, slot: u32) {
         self.unwire(voxels, slot);
         self.wire(pockets, voxels, ways, slot);
     }

@@ -8,7 +8,7 @@ use crate::{
     asleep::Body,
     network::{State, DUCT, OUTSIDE},
     wind::Outdoors,
-    Smoke, Weather, STEP,
+    Room, Smoke, Weather, STEP,
 };
 
 const SIZE: [usize; 3] = [80, 48, 80];
@@ -403,6 +403,41 @@ fn a_cellar_that_floods_gives_up_its_smoke_by_the_hole_in_its_ceiling() {
     println!("{:.1} g below of {over:.1} g, {most:.1} m/s", below(&smoke));
     assert!(below(&smoke) > 0.2 * over);
     assert!(most < 8.0);
+}
+
+/// Water stands half as high as a cell. What is under it holds no smoke, no
+/// warmth and no draught, in a box, on a line and in a picture; what is over it
+/// holds all there is.
+#[test]
+fn a_cell_half_under_water_has_its_smoke_over_it() {
+    let (mut smoke, pockets) = cellar(true);
+    for _ in 0..30 {
+        smoke.set_water(&pockets, flooded(&pockets, |_| 12.0).into_iter(), &[]);
+        smoke.run(&pockets, STEP);
+    }
+    let readings = smoke.readings();
+    let room = |low, high| readings.room(&pockets, [4, low, 4], [44, high, 36]);
+    assert_eq!(room(8, 12), Room::default());
+    let (over, both) = (room(12, 16), room(8, 16));
+    assert!(over.smoke > 0.0 && over.warmth > 0.0 && over.voxels == 40.0 * 4.0 * 32.0);
+    assert!((over.smoke - both.smoke).abs() < 1e-9 * both.smoke);
+    let along = |y| readings.along(&pockets, [8.0, y, 20.0], [40.0, y, 20.0]);
+    assert!(along(11.5) == 0.0 && along(12.5) > 0.0);
+    // The hole and the window leave the cellar's cells of whole air.
+    for per in [1, 2, 4] {
+        let drawn = readings.drawn(&pockets, per).expect("smoke");
+        let [wide, high, _] = drawn.cells;
+        let mut sum = 0.0;
+        for (at, value) in drawn.values.iter().enumerate() {
+            let y = at / wide % high * per;
+            assert!(y >= 12 || *value == [0.0; 4], "{per}, {y}: {value:?}");
+            sum += f64::from(value[3]) * (per as f64 * EDGE).powi(3);
+        }
+        assert!(
+            (sum - readings.smoke).abs() < 1e-3 * readings.smoke,
+            "{sum}"
+        );
+    }
 }
 
 /// It has nowhere to go, and is there again when the water went.

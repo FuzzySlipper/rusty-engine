@@ -488,9 +488,16 @@ fn a_blast_shoves_the_water_it_is_over() {
 #[test]
 fn a_blast_does_not_come_through_a_flooded_doorway() {
     let under_the_ceiling = at(1.5, 2.65, 0.0);
-    for (top, comes) in [(1.0, true), (2.5, false)] {
+    // However many kinds of voxel the house has.
+    for (top, comes, kinds) in [(1.0, true, 0), (2.5, false, 0), (2.5, false, 255)] {
         let mut struck = Struck::new(under_the_ceiling);
         struck.house.set_solids(&[], &[DOOR]);
+        struck.house.call(|house, api| {
+            for kind in 0..kinds {
+                let tile = address(kind % 22 - 11, 0, kind / 22 - 7);
+                house.edit(api, &[tile], 100 + kind as u32);
+            }
+        });
         struck.house.read();
         struck.fill([-2.875, 2.875], top);
         struck.run(1.0 / 60.0);
@@ -503,7 +510,7 @@ fn a_blast_does_not_come_through_a_flooded_doorway() {
             assert_eq!(
                 struck.came.is_some(),
                 comes,
-                "{top} m of water: {:?}",
+                "{top} m of water, {kinds} kinds: {:?}",
                 struck.came
             );
             let panes = struck.broke(NativeBlastBreakKind::Voxel).len();

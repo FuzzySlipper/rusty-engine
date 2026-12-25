@@ -37,7 +37,7 @@ mod tests;
 mod walls;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -46,7 +46,7 @@ use lanes::LANES;
 use net::{side, Link, Net, BEYOND};
 pub use readings::{Crossed, Reading, Readings};
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
-use walls::{Stands, Strains};
+use walls::{Stands, Strains, Ways, WATER};
 
 /// Joules in a kilogram of TNT.
 pub const TNT: f64 = 4.2e6;
@@ -258,7 +258,7 @@ pub struct Account {
 pub struct Blast {
     voxels: Voxels,
     pockets: Arc<Pockets>,
-    ways: Vec<Way>,
+    ways: Ways,
     /// The kinds that are one piece each.
     pieces: BTreeMap<u8, Stands>,
     net: Net,
@@ -295,7 +295,7 @@ impl Blast {
         Self {
             pockets: Arc::new(Pockets::read(&voxels, side)),
             voxels,
-            ways: vec![Way::Stays; 256],
+            ways: Ways::new(),
             pieces: BTreeMap::new(),
             net: Net::new(edge),
             awake: Vec::new(),
@@ -320,24 +320,49 @@ impl Blast {
 
     /// Says what a kind of voxel stands, for walls the blast comes to from now.
     pub fn set_holds(&mut self, kind: u8, holds: Holds) {
-        self.ways[usize::from(kind)] = match holds.breaks() {
+        self.ways.kinds[usize::from(kind)] = match holds.breaks() {
             true => Way::Breaks(holds),
             false => Way::Stays,
         };
     }
 
-    /// Says that a kind is a liquid: a front does not go into it, and a wall
-    /// that stands before it breaks as one before air does.
-    pub fn set_liquid(&mut self, kind: u8) {
-        self.ways[usize::from(kind)] = Way::Yields;
+    /// Has water stand in these voxels and in no others, where there is no
+    /// solid. A front does not go into it, and a wall that stands before it
+    /// breaks as one before air does.
+    pub fn set_water(&mut self, under: &[[usize; 3]]) {
+        let wet: HashSet<usize> = (under.iter())
+            .filter(|at| self.voxels.is_air(**at) || self.is_water(**at))
+            .map(|at| self.voxels.index(*at))
+            .collect();
+        let was = std::mem::replace(&mut self.ways.water, wet);
+        let now = &self.ways.water;
+        let changed: Vec<_> = (was.difference(now).map(|at| (*at, AIR)))
+            .chain(now.difference(&was).map(|at| (*at, WATER)))
+            .collect();
+        let mut touched = Vec::new();
+        for (index, kind) in changed {
+            touched.push(self.write(self.voxels.place(index), kind));
+        }
+        self.read(touched, true);
+    }
+
+    pub fn is_water(&self, at: [usize; 3]) -> bool {
+        self.ways.is_water(&self.voxels, at)
+    }
+
+    /// Writes a voxel and says which cell it is in.
+    fn write(&mut self, at: [usize; 3], kind: u8) -> u32 {
+        self.voxels.set(at, kind);
+        let cell = at.map(|along| along / self.pockets.side());
+        self.pockets.cell_at(cell)
     }
 
     /// Says that all voxels of a kind are one piece, or are none.
     pub fn set_piece(&mut self, kind: u8, piece: Option<Piece>) {
-        self.ways[usize::from(kind)] = Way::Stays;
+        self.ways.kinds[usize::from(kind)] = Way::Stays;
         match piece {
             Some(piece) => {
-                self.ways[usize::from(kind)] = Way::Goes;
+                self.ways.kinds[usize::from(kind)] = Way::Goes;
                 (self.pieces.entry(kind))
                     .and_modify(|stands| stands.piece = piece)
                     .or_insert(Stands::new(piece));
@@ -721,16 +746,12 @@ impl Blast {
                 speed,
                 at: self.now,
             });
-            let [wide, high, _] = self.voxels.size();
             let all = self.voxels.materials().iter().enumerate();
             let own: Vec<_> = (all.filter(|(_, is)| **is == kind))
-                .map(|(at, _)| [at % wide, at / wide % high, at / (wide * high)])
+                .filter(|(at, _)| !self.ways.water.contains(at))
+                .map(|(at, _)| self.voxels.place(at))
                 .collect();
-            for at in own {
-                self.voxels.set(at, AIR);
-                let cell = at.map(|along| along / self.pockets.side());
-                touched.push(self.pockets.cell_at(cell));
-            }
+            touched.extend(own.into_iter().map(|at| self.write(at, AIR)));
         }
         self.read(touched, false);
     }
@@ -739,9 +760,9 @@ impl Blast {
     pub fn change(&mut self, voxels: impl IntoIterator<Item = ([usize; 3], u8)>) {
         let mut touched = Vec::new();
         for (at, kind) in voxels {
-            if self.voxels.set(at, kind) {
-                let cell = at.map(|along| along / self.pockets.side());
-                touched.push(self.pockets.cell_at(cell));
+            let dries = self.ways.water.remove(&self.voxels.index(at));
+            if dries || self.voxels.get(at) != kind {
+                touched.push(self.write(at, kind));
             }
         }
         self.read(touched, true);

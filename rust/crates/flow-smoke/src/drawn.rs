@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use voxel_pockets::Pockets;
 
-use crate::Readings;
+use crate::{readings::dry, Readings};
 
 /// Grams a cubic metre: ten metres of thinner smoke hide less than a
 /// thirtieth of what is behind.
@@ -203,7 +203,7 @@ impl Readings {
     }
 
     /// Adds up, in each cell of the grid, the draught and smoke of the voxels
-    /// of air in it, from the place's cells `low` up to but not with `high`,
+    /// of air in it that water does not cover, from the place's cells `low` up to but not with `high`,
     /// and says how many there are.
     fn gather(
         &self,
@@ -214,26 +214,36 @@ impl Readings {
     ) -> Vec<u32> {
         let (side, strides) = (pockets.side(), drawn.strides());
         let mut airs = vec![0; drawn.values.len()];
+        let mut values: Vec<Option<[f32; 4]>> = Vec::new();
         for z in low[2]..high[2] {
             for y in low[1]..high[1] {
                 for x in low[0]..high[0] {
                     let cell = pockets.cell_at([x, y, z]);
-                    let values: Vec<_> = (self.air_of.cell(cell).iter())
-                        .map(|slot| {
+                    let own = pockets.pockets(cell);
+                    // By pocket, those of one layer after those of another.
+                    values.clear();
+                    for layer in 0..side {
+                        let airs = self.air_of.cell(cell).iter().zip(own);
+                        values.extend(airs.map(|(slot, pocket)| {
                             let air = &self.airs[*slot as usize];
                             let [x, y, z] = air.flow;
-                            // None is under water, nor spreads there.
-                            let dry = 1.0 - air.water;
+                            // No smoke is under water, nor spreads there.
+                            let dry = match pocket.by_layer[layer] {
+                                0 => 0.0,
+                                _ => dry(pocket, air.water, layer) as f32,
+                            };
                             (dry > 0.0).then_some([x, y, z, air.smoke * dry])
-                        })
-                        .collect();
+                        }));
+                    }
                     let mut found = pockets.pockets_in(cell);
                     let of = |cell: usize, voxel: usize| (cell * side + voxel) / per;
                     for up in 0..side {
                         for along in 0..side {
                             let row = of(y, along) * strides[1] + of(z, up) * strides[2];
                             for (across, pocket) in found.by_ref().take(side).enumerate() {
-                                let Some(value) = pocket.and_then(|at| values[at]) else {
+                                let Some(value) =
+                                    pocket.and_then(|at| values[along * own.len() + at])
+                                else {
                                     continue;
                                 };
                                 let at = row + of(x, across);

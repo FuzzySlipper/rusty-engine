@@ -31,9 +31,7 @@ const WARMS: f64 = 0.3;
 /// The least a wall weighs, kg/m²: one of nothing would go at any speed.
 const LIGHTEST: f64 = 1.0;
 /// The kinds of voxel that are one solid each. The place's own begin at 1.
-const PIECES: std::ops::RangeInclusive<u8> = 130..=u8::MAX;
-/// That of water, in a place with room for them.
-const WATER: u8 = 129;
+const PIECES: std::ops::RangeInclusive<u8> = 129..=u8::MAX;
 /// Simulated seconds after which it tells what came of them: half a second of
 /// work at once would stand still in sight where a machine is slow.
 const TELLS: f64 = 1.0 / 120.0;
@@ -207,8 +205,6 @@ struct Held {
     flames: Vec<Flame>,
     /// What each cell of air had been pushed by at the last snapshot.
     heaved: Option<Readings>,
-    /// The voxels that were under water as the last blast began, in order.
-    wet: Vec<[usize; 3]>,
     done: Done,
     revision: u64,
     ran: f64,
@@ -235,7 +231,6 @@ impl Held {
             waits: Vec::new(),
             flames: Vec::new(),
             heaved: None,
-            wet: Vec::new(),
             done: Done::default(),
             revision: 0,
             ran: 0.0,
@@ -394,7 +389,7 @@ impl Held {
             if let Some(own) = self.pieces.remove(&id) {
                 air.set_piece(own.kind, None);
                 let left: Vec<_> = (own.voxels.into_iter())
-                    .filter(|at| air.voxels().get(*at) == own.kind)
+                    .filter(|at| air.voxels().get(*at) == own.kind && !air.is_water(*at))
                     .map(|at| (at, of_place(at).unwrap_or(AIR)))
                     .collect();
                 air.change(left);
@@ -406,7 +401,7 @@ impl Held {
                 continue;
             };
             let taken = |kind: &u8| self.pieces.values().any(|own| own.kind == *kind);
-            let spare = place.slots().len() < usize::from(WATER);
+            let spare = place.slots().len() < usize::from(*PIECES.start());
             // The rest go voxel by voxel.
             let Some(kind) = PIECES.rev().find(|kind| spare && !taken(kind)) else {
                 continue;
@@ -455,25 +450,7 @@ impl Held {
         let (Some(air), Some(place)) = (&mut self.air, &self.place) else {
             return;
         };
-        let Some(pockets) = place.pockets() else {
-            return;
-        };
-        let under = match place.slots().len() < usize::from(WATER) {
-            true => place.under_water(),
-            false => Vec::new(),
-        };
-        let was = std::mem::take(&mut self.wet);
-        let dry: Vec<_> = (was.into_iter())
-            .filter(|at| under.binary_search(at).is_err() && air.voxels().get(*at) == WATER)
-            .collect();
-        // It may go by an earlier reading of the place, where a wall was not yet.
-        let wet: Vec<_> = (under.iter().copied())
-            .filter(|at| air.voxels().is_air(*at) && pockets.pocket_at(*at).is_some())
-            .collect();
-        air.set_liquid(WATER);
-        let dry = dry.into_iter().map(|at| (at, AIR));
-        air.change(dry.chain(wet.into_iter().map(|at| (at, WATER))));
-        self.wet = under;
+        air.set_water(&place.under_water());
     }
 
     fn set_off(&mut self, mut charge: Charge) {
@@ -486,7 +463,7 @@ impl Held {
         };
         // One under water throws it up: it goes off over the surface.
         let mut reach = place.subdivide() as i64 + 1;
-        while water_at(air.voxels(), charge.at) {
+        while water_at(air, charge.at) {
             charge.at[1] = charge.at[1].floor() + 1.5;
             // What is past the ceiling is no way for it.
             reach = 0;
@@ -667,7 +644,7 @@ impl Held {
         if let (Some(readings), Some(place)) = (&readings, &self.place) {
             if place.floods() {
                 let before = self.heaved.as_ref();
-                let voxels = self.air.as_ref().map(Blast::voxels);
+                let air = self.air.as_ref();
                 for (voxel, reading) in readings.cells() {
                     let was = before.and_then(|before| before.at(voxel));
                     let was = was.map_or([0.0; 3], |was| was.felt.heave);
@@ -675,8 +652,7 @@ impl Held {
                     let push = [0, 1, 2].map(|axis| (heave[axis] - was[axis]) as f32);
                     if push[0].abs() + push[2].abs() > LAPS {
                         // What presses on water presses on all of it below.
-                        let under =
-                            |at: &[usize; 3]| voxels.is_some_and(|all| all.get(*at) == WATER);
+                        let under = |at: &[usize; 3]| air.is_some_and(|air| air.is_water(*at));
                         let down = |at: [usize; 3]| Some([at[0], at[1].checked_sub(1)?, at[2]]);
                         let mut column = std::iter::successors(Some(voxel), |at| down(*at));
                         let top = column.by_ref().take(place.side()).find(under);
@@ -734,10 +710,10 @@ fn cell_side(side: usize, fine: f64, metres: f64) -> usize {
         .unwrap_or(side)
 }
 
-fn water_at(voxels: &Voxels, at: [f64; 3]) -> bool {
-    let size = voxels.size();
+fn water_at(air: &Blast, at: [f64; 3]) -> bool {
+    let size = air.voxels().size();
     let inside = (0..3).all(|axis| (0.0..size[axis] as f64).contains(&at[axis]));
-    inside && voxels.get(at.map(|along| along as usize)) == WATER
+    inside && air.is_water(at.map(|along| along as usize))
 }
 
 /// The nearest voxel of air to a point, some voxels away at most: a charge that

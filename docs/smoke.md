@@ -104,7 +104,8 @@ set. A cellar that floods pushes its smoke and warm air out by the stair, the do
 and the windows.
 
 - Nothing is under water: a point there reads no smoke, no warmth and no draught, and
-  a room's are those of its air over the water. A picture shows none there.
+  a room's are those of its air over the water. A line of sight meets none there, and
+  a picture shows none.
 - An opening counts for as much of it as is dry. One that is all under water, or leads
   to a room that is, lets nothing through, and a shaft with an end in water is shut.
 - **What finds no way out stays.** The smoke of a sealed room that floods is out of

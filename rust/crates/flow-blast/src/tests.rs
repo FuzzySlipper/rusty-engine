@@ -534,3 +534,44 @@ fn each_charge_knows_its_own_fireball() {
         assert!(theirs.iter().all(|(at, _)| at[0] >= 50));
     }
 }
+
+/// A pane over the water in the first room breaks as it does without any, of
+/// whatever kind it is, and nothing comes through the doorway under it.
+#[test]
+fn water_is_no_kind_of_solid() {
+    let under: Vec<_> = (10..50)
+        .flat_map(|z| (8..25).flat_map(move |y| (18..100).map(move |x| [x, y, z])))
+        .collect();
+    for kind in [GLASS, 129, u8::MAX] {
+        let mut voxels = house();
+        voxels.fill([16, 15, 26], [18, 25, 34], STONE);
+        voxels.fill([16, 26, 26], [17, 31, 34], AIR);
+        voxels.fill([17, 26, 26], [18, 31, 34], kind);
+        voxels.fill([58, 8, 26], [60, 25, 34], AIR);
+        let mut blast = Blast::new(voxels.clone(), SIDE, EDGE);
+        house_holds(&mut blast);
+        blast.set_holds(
+            kind,
+            Holds {
+                pressure: 2_000.0,
+                weight: 12.0,
+            },
+        );
+        for floods in [true, false] {
+            blast.set_water(if floods { &under } else { &[] });
+            assert_eq!(blast.is_water([30, 10, 20]), floods);
+            assert!(!blast.is_water([17, 28, 30]));
+            assert!(blast.charge([32.0, 28.5, 30.0], TNT));
+            blast.run(0.1);
+            let broken = blast.take_broken();
+            let panes = broken.iter().filter(|broken| broken.kind == kind).count();
+            assert_eq!(panes, 40, "{kind}, water: {floods}");
+            let peak = blast.at([80, 28, 30]).unwrap().felt.peak;
+            assert_eq!(peak > 0.0, !floods, "{kind}: {peak} Pa");
+            while !blast.rests() {
+                blast.run(0.1);
+            }
+            blast.change(broken.iter().map(|broken| (broken.voxel, broken.kind)));
+        }
+    }
+}

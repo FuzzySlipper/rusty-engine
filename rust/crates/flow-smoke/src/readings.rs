@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use voxel_pockets::Pockets;
+use voxel_pockets::{Pocket, Pockets};
 
 use crate::{network::Index, transport::Accounts, Thermal};
 
@@ -21,6 +21,29 @@ pub struct Reading {
     /// The share of the air's room that is under water. What there is of the
     /// rest is over it.
     pub water: f32,
+}
+
+/// Less than this of a layer over the water is none.
+const FILM: f64 = 1e-4;
+
+/// How much of a pocket's layer of voxels is over the water in it, which fills
+/// so much of the pocket from its floor up.
+pub(crate) fn dry(pocket: &Pocket, water: f32, layer: usize) -> f64 {
+    if water == 0.0 {
+        return 1.0;
+    }
+    let own = f64::from(pocket.by_layer[layer]);
+    let below: f64 = (pocket.by_layer[..layer].iter())
+        .copied()
+        .map(f64::from)
+        .sum();
+    let under = f64::from(water) * f64::from(pocket.voxels) - below;
+    let dry = 1.0 - (under / own).clamp(0.0, 1.0);
+    if dry < FILM {
+        0.0
+    } else {
+        dry
+    }
 }
 
 /// The air of a box of voxels.
@@ -63,7 +86,8 @@ pub struct Readings {
 }
 
 impl Readings {
-    /// The air a voxel is part of; still and clean where it is solid.
+    /// The air a voxel is part of, be the voxel itself over the water in it or
+    /// under; still and clean where it is solid.
     pub fn air(&self, pockets: &Pockets, voxel: [usize; 3]) -> Reading {
         if self.air_of.is_empty() {
             return Reading::default();
@@ -71,6 +95,16 @@ impl Readings {
         (pockets.pocket_at(voxel))
             .and_then(|pocket| self.air_of.slot(pocket))
             .map_or(Reading::default(), |slot| self.airs[slot])
+    }
+
+    /// The air a voxel is part of and how much of the voxel is over the water
+    /// there; none where it is solid.
+    fn over(&self, pockets: &Pockets, voxel: [usize; 3]) -> Option<(Reading, f64)> {
+        let node = pockets.pocket_at(voxel)?;
+        let reading = self.air(pockets, voxel);
+        let pocket = &pockets.pockets(node.cell)[usize::from(node.index)];
+        let dry = dry(pocket, reading.water, voxel[1] % pockets.side());
+        Some((reading, dry))
     }
 
     /// How far the solid a voxel is part of is over the outside, in kelvin.
@@ -90,14 +124,14 @@ impl Readings {
     }
 
     /// The air of the voxels from `min` up to but not with `max`. A cell that
-    /// is in it whole counts by its pockets, another voxel by voxel.
+    /// is in it whole counts by its pockets, another voxel by voxel; what is
+    /// under water does not count.
     pub fn room(&self, pockets: &Pockets, min: [usize; 3], max: [usize; 3]) -> Room {
         let mut room = Room::default();
         let voxel = self.edge.powi(3);
         let mut heat = 0.0;
         let mut carried = [0.0; 3];
         let mut add = |reading: Reading, voxels: f64| {
-            let voxels = voxels * (1.0 - f64::from(reading.water));
             if voxels == 0.0 {
                 return;
             }
@@ -127,15 +161,16 @@ impl Readings {
                 for (index, pocket) in pockets.pockets(cell).iter().enumerate() {
                     let slot = (!self.air_of.is_empty()).then(|| self.air_of.cell(cell)[index]);
                     let reading = slot.map_or(Reading::default(), |at| self.airs[at as usize]);
-                    add(reading, f64::from(pocket.voxels));
+                    let dry = 1.0 - f64::from(reading.water);
+                    add(reading, f64::from(pocket.voxels) * dry);
                 }
                 continue;
             }
             for z in from[2]..to[2] {
                 for y in from[1]..to[1] {
                     for x in from[0]..to[0] {
-                        if pockets.pocket_at([x, y, z]).is_some() {
-                            add(self.air(pockets, [x, y, z]), 1.0);
+                        if let Some((reading, dry)) = self.over(pockets, [x, y, z]) {
+                            add(reading, dry);
                         }
                     }
                 }
@@ -156,7 +191,8 @@ impl Readings {
     }
 
     /// Grams of smoke in a square metre of the way from one point to another,
-    /// both in voxels from the place's corner. Solid on the way holds none.
+    /// both in voxels from the place's corner. Solid and water on the way hold
+    /// none.
     pub fn along(&self, pockets: &Pockets, from: [f64; 3], to: [f64; 3]) -> f64 {
         let size = pockets.dims().map(|cells| cells * pockets.side());
         let way = [0, 1, 2].map(|axis| to[axis] - from[axis]);
@@ -168,7 +204,8 @@ impl Readings {
             let share = (step as f64 + 0.5) / steps;
             let at = [0, 1, 2].map(|axis| from[axis] + way[axis] * share);
             if (0..3).all(|axis| at[axis] >= 0.0 && at[axis] < size[axis] as f64) {
-                sum += f64::from(self.air(pockets, at.map(|along| along as usize)).smoke);
+                let over = self.over(pockets, at.map(|along| along as usize));
+                sum += over.map_or(0.0, |(air, dry)| f64::from(air.smoke) * dry);
             }
         }
         sum * length * self.edge / steps

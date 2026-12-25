@@ -28,6 +28,12 @@ impl Voxels {
         at[0] + self.size[0] * (at[1] + self.size[1] * at[2])
     }
 
+    /// The voxel of an index.
+    pub fn place(&self, index: usize) -> [usize; 3] {
+        let [wide, high, _] = self.size;
+        [index % wide, index / wide % high, index / (wide * high)]
+    }
+
     pub fn get(&self, at: [usize; 3]) -> u8 {
         self.materials[self.index(at)]
     }

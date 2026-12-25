@@ -113,7 +113,7 @@ impl PlaceAir {
         (self.water.as_ref()).is_some_and(|water| water.of.is_some())
     }
 
-    /// The fine voxels that stand under water, in order.
+    /// The fine voxels that stand under water.
     pub(crate) fn under_water(&self) -> Vec<[usize; 3]> {
         let water = self.water.as_ref();
         let Some((pockets, water)) =
@@ -138,7 +138,6 @@ impl PlaceAir {
                 }
             }
         }
-        under.sort_unstable();
         under
     }
 

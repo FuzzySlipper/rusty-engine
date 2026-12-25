@@ -1,6 +1,6 @@
 //! What a pressure does to the walls about it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use voxel_pockets::{uneven, Node, Pockets, Voxels, AIR};
 
@@ -22,6 +22,39 @@ const HEEDS: f64 = 0.25;
 const UNEVEN: f64 = 0.3;
 /// The fastest that a piece of it flies, m/s.
 const FASTEST: f64 = 60.0;
+
+/// The kind that voxels of water have among the others, as no air is in them.
+/// Which of those that have it are water is known apart: it may be a solid's too.
+pub(crate) const WATER: u8 = u8::MAX;
+
+/// What the voxels of a place do as they are pressed on.
+#[derive(Debug, Clone)]
+pub(crate) struct Ways {
+    /// By the kind of a solid.
+    pub kinds: Vec<Way>,
+    /// The voxels that are water.
+    pub water: HashSet<usize>,
+}
+
+impl Ways {
+    pub fn new() -> Self {
+        Self {
+            kinds: vec![Way::Stays; 256],
+            water: HashSet::new(),
+        }
+    }
+
+    pub fn is_water(&self, voxels: &Voxels, at: Face) -> bool {
+        voxels.get(at) == WATER && self.water.contains(&voxels.index(at))
+    }
+
+    pub fn at(&self, voxels: &Voxels, at: Face) -> Way {
+        match self.is_water(voxels, at) {
+            true => Way::Yields,
+            false => self.kinds[usize::from(voxels.get(at))],
+        }
+    }
+}
 
 /// The faces of a wall on one side of a cell of air that are alike.
 #[derive(Debug, Clone)]
@@ -125,12 +158,12 @@ impl Wall {
         walls: &mut Vec<Self>,
         pockets: &Pockets,
         voxels: &Voxels,
-        ways: &[Way],
+        ways: &Ways,
         side: usize,
         voxel: Face,
         bent: Bent,
     ) {
-        let holds = |at: Face| ways[usize::from(voxels.get(at))].holds();
+        let holds = |at: Face| ways.at(voxels, at).holds();
         let Some(own) = holds(voxel) else {
             return;
         };
@@ -153,7 +186,7 @@ impl Wall {
                 (free, behind) = (true, pockets.pocket_at(at));
                 break;
             }
-            if ways[usize::from(voxels.get(at))] == Way::Yields {
+            if ways.is_water(voxels, at) {
                 free = true;
                 break;
             }
