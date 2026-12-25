@@ -184,4 +184,7 @@ test('the page says which device is in use, so that one line is lit', () => onPa
   await page.mouse.move(50, 50);
   await page.mouse.move(60, 60);
   assert.equal(await device(), 'pointer');
+  await page.focus('#a');
+  await page.keyboard.press('Enter');
+  assert.equal(await device(), 'keys');
 }));

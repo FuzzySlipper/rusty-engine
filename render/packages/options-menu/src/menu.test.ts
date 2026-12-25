@@ -354,6 +354,14 @@ test('only the keys of the tab go back, and those that others have by now are as
   assert.deepEqual(await page.evaluate('engine.actions.map((one) => one.chosen)'), [true, false, false, false]);
 }));
 
+test('a key chosen with the mouse in hand marks the answer that Enter gives', () => onPage(async (page) => {
+  await open(page, 'controls');
+  await page.click('[data-rusty-key="action-kick-0"]');
+  await page.keyboard.press('KeyE');
+  await page.waitForSelector('[role=alertdialog]');
+  assert.equal(await page.evaluate('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+}));
+
 test('a swap is not offered where the other cannot have the key', () => onPage(async (page) => {
   await open(page, 'controls');
   await page.evaluate('window.noSwap = true');

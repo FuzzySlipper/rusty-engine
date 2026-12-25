@@ -313,6 +313,7 @@ export function mountScreenNavigation(
     if (event.defaultPrevented) return;
     const screen = top();
     if (captured(event)) {
+      useDevice('keys');
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -354,6 +355,9 @@ export function mountScreenNavigation(
       event.preventDefault();
       useDevice('keys');
       screen.tab(event.code === 'BracketLeft' ? -1 : 1);
+    } else if (!inText && (event.code === 'Enter' || event.code === 'NumpadEnter' || event.code === 'Space')) {
+      // The browser presses the button; what comes up shows where the player is.
+      useDevice('keys');
     }
   };
 
