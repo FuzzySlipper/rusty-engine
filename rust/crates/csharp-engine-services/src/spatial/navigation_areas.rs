@@ -23,14 +23,30 @@ pub(crate) struct NavigationArea {
 }
 
 impl NavigationArea {
+    pub(super) fn moved(mut self, by: [f64; 3]) -> Self {
+        for (axis, by) in by.into_iter().enumerate() {
+            self.min[axis] += by;
+            self.max[axis] += by;
+        }
+        self
+    }
+
     /// The first and the last column it reaches into of a grid whose corner
     /// lies at `corner`.
     pub(super) fn columns(&self, corner: [f64; 3], size: f64) -> [[i64; 2]; 2] {
         let along = |axis: usize, at: f64| (at - corner[axis]) / size;
         let low = [0, 2].map(|axis| along(axis, self.min[axis] + TOUCHES).floor() as i64);
         let high = [0, 2].map(|axis| along(axis, self.max[axis] - TOUCHES).ceil() as i64 - 1);
-        // One that lies between two columns still takes one of them.
-        [low, [high[0].max(low[0]), high[1].max(low[1])]]
+        // A thin one on the edge between two columns still takes the one that
+        // has its middle.
+        let mut columns = [low, high];
+        for (side, axis) in [0, 2].into_iter().enumerate() {
+            if high[side] < low[side] {
+                let middle = along(axis, (self.min[axis] + self.max[axis]) * 0.5).floor() as i64;
+                (columns[0][side], columns[1][side]) = (middle, middle);
+            }
+        }
+        columns
     }
 
     /// Whether feet at a height stand in it.
@@ -76,10 +92,7 @@ impl NavigationAreas {
     /// Goes with the world when its origin moves.
     fn shift(&mut self, by: [f64; 3]) {
         for area in self.by_id.values_mut() {
-            for (axis, by) in by.into_iter().enumerate() {
-                area.min[axis] += by;
-                area.max[axis] += by;
-            }
+            *area = area.moved(by);
         }
         self.listed = self.by_id.values().copied().collect();
     }
@@ -261,6 +274,9 @@ mod tests {
                 assert!(low == high && (at - 1..=at).contains(&low), "{low} {high}");
                 let [low, high] = columns(edge(at) + 0.12, edge(at) + 0.125);
                 assert_eq!([low, high], [at, at]);
+                // One that ends on an edge, or begins there.
+                assert_eq!(columns(edge(at) - 0.005, edge(at)), [at - 1, at - 1]);
+                assert_eq!(columns(edge(at), edge(at) + 0.005), [at, at]);
             }
         }
     }

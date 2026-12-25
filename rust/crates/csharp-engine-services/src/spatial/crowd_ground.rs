@@ -27,13 +27,14 @@ impl GroundMark {
 pub(crate) struct CellCosts {
     /// By cell, infinite for a closed one.
     rows: Vec<([i32; 3], f32)>,
-    areas: Arc<[NavigationArea]>,
+    /// From the grid's corner, so that they stay with it as the world's origin
+    /// moves.
+    areas: Vec<NavigationArea>,
 }
 
 impl CellCosts {
-    /// What a metre over each cell of a ground costs, whose corner lies at
-    /// `corner`.
-    pub(crate) fn price(&self, ground: &Ground, corner: [f64; 3]) -> Vec<f32> {
+    /// What a metre over each cell of a ground costs.
+    pub(crate) fn price(&self, ground: &Ground) -> Vec<f32> {
         let mut cost = vec![1.0f32; ground.len()];
         let mut put = |cell: u32, dear: f32| {
             let cost = &mut cost[cell as usize];
@@ -46,9 +47,9 @@ impl CellCosts {
             }
         }
         for area in self.areas.iter() {
-            let [low, high] = area.columns(corner, f64::from(ground.size()));
+            let [low, high] = area.columns([0.0; 3], f64::from(ground.size()));
             for cell in ground.within_columns(low, high) {
-                if area.holds(f64::from(ground.middle(cell)[1])) {
+                if area.holds(f64::from(ground.middle(cell)[1] - ground.origin()[1])) {
                     put(cell, area.dear());
                 }
             }
@@ -115,9 +116,14 @@ impl RuntimeSpatialBridge {
             };
             (index(cell.coord), cost)
         });
+        let areas = grid.into_iter().flat_map(|grid| {
+            let out = grid.grid_origin.map(|along| -along);
+            let areas = grid.traversal.areas().iter();
+            areas.map(move |area| area.moved(out))
+        });
         CellCosts {
             rows: rows.collect(),
-            areas: rules.map_or_else(Default::default, |rules| rules.areas().clone()),
+            areas: areas.collect(),
         }
     }
 

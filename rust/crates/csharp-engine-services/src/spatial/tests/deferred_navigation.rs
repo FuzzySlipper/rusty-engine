@@ -531,14 +531,16 @@ fn set_areas(
     assert_eq!(set, ABI_OK);
 }
 
-/// The columns of the grid that are closed, and those that cost more.
+/// The columns of the grid that are closed, and those that cost nine.
 fn ruled(
     bridge: &RuntimeSpatialBridge,
     session: NativeSpatialSessionHandle,
 ) -> (Vec<[i64; 2]>, Vec<[i64; 2]>) {
     let rules = bridge.sessions[&session.value].grid(GRID).unwrap();
     let cells = rules.traversal().cells();
-    let (closed, dear): (Vec<_>, Vec<_>) = cells.partition(|cell| !cell.allowed);
+    let (closed, dear): (Vec<&svc_pathfinding::NavTraversalCell>, Vec<_>) =
+        cells.partition(|cell| !cell.allowed);
+    assert!(dear.iter().all(|cell| cell.cost == 9), "{dear:?}");
     let columns = |cells: Vec<&svc_pathfinding::NavTraversalCell>| {
         (cells.iter())
             .map(|cell| [cell.coord.x, cell.coord.z])

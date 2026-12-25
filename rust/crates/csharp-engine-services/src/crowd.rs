@@ -174,7 +174,7 @@ impl Making {
             ground.set_origin(origin);
             Arc::new(ground)
         };
-        let mut cost = costs.price(&ground, corner);
+        let mut cost = costs.price(&ground);
         let started = Instant::now();
         let mut dearer = 0;
         if let Some(dangers) = &dangers {

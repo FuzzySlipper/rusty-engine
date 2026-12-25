@@ -156,6 +156,26 @@ impl Place {
         })
     }
 
+    /// Measures from so many units further on.
+    fn move_origin(&mut self, [x, y, z]: [i64; 3]) {
+        self.call(|place, api| {
+            let request = NativeWorldOriginPrepareRequest {
+                session: place.session,
+                target_cell_x: x,
+                target_cell_y: y,
+                target_cell_z: z,
+                entities: std::ptr::null(),
+                entities_len: 0,
+                exclude_outside_envelope: false,
+            };
+            let mut prepared = NativeWorldOriginPreparedHandle::default();
+            ask!(api.world_origin, prepare, &request, &mut prepared);
+            let request = NativeWorldOriginCommitRequest { prepared };
+            let mut receipt = NativeWorldOriginCommitReceipt::default();
+            ask!(api.world_origin, commit, request, &mut receipt);
+        });
+    }
+
     fn shut(&mut self, shut: bool) {
         self.call(|place, api| {
             let cells: Vec<_> = DOOR
@@ -218,6 +238,55 @@ fn a_shut_door_stops_them_and_opens_again() {
 }
 
 #[test]
+fn a_shut_area_stays_shut_as_the_world_origin_moves() {
+    let mut place = Place::new();
+    place.call(|place, api| {
+        // A leaf of half a centimetre, flush with the far side of the wall.
+        let (x, z) = ((WALL + 1) as f32 * 0.5, [DOOR.start, DOOR.end]);
+        let door = NativeNavigationArea {
+            id: 1,
+            min: at(x - 0.005, z[0] as f32 * 0.5),
+            max: NativeVec3 {
+                y: 2.0,
+                ..at(x, z[1] as f32 * 0.5)
+            },
+            allowed: false,
+            traversal_cost: 1,
+        };
+        let request = NativeNavigationAreasRequest {
+            session: place.session,
+            areas: &door,
+            areas_len: 1,
+            removed: std::ptr::null(),
+            removed_len: 0,
+            grid_id: 1,
+        };
+        ask!(api.spatial, set_navigation_areas, &request);
+    });
+    place.set(&[body(1, 4.0, 5.0)], &[go(1, 20.0, 5.0)]);
+    assert_eq!(place.run(1.0)[0].state, NativeCrowdState::NoWay);
+    place.move_origin([30, 0, -7]);
+    // What is dangerous there is looked at, and with it all is priced anew.
+    place.call(|place, api| {
+        let request = NativeCrowdDangersRequest {
+            crowd: place.crowd,
+            places: std::ptr::null(),
+            places_len: 0,
+            fires: std::ptr::null(),
+            fires_len: 0,
+            smoke_metres: 1.0,
+            glare_metres: 1.0,
+            water_metres: 1.0,
+            wades_metres: 0.0,
+        };
+        ask!(api.crowd, set_dangers, &request);
+    });
+    let there = place.run(6.0)[0];
+    assert_eq!(there.state, NativeCrowdState::NoWay, "{there:?}");
+    assert!(there.position.x < 5.0 - 30.0, "{there:?}");
+}
+
+#[test]
 fn one_the_product_moves_is_gone_round_and_a_steered_one_only_wants() {
     let mut place = Place::new();
     let player = NativeCrowdBody {
@@ -250,22 +319,7 @@ fn everybody_walks_on_when_the_world_origin_moves() {
     place.set(&[body(1, 4.0, 5.0), body(2, 4.0, 7.0)], &[go(1, 20.0, 5.0)]);
     place.run(4.0);
     let before = place.read();
-    place.call(|place, api| {
-        let request = NativeWorldOriginPrepareRequest {
-            session: place.session,
-            target_cell_x: 100,
-            target_cell_y: 3,
-            target_cell_z: -40,
-            entities: std::ptr::null(),
-            entities_len: 0,
-            exclude_outside_envelope: false,
-        };
-        let mut prepared = NativeWorldOriginPreparedHandle::default();
-        ask!(api.world_origin, prepare, &request, &mut prepared);
-        let request = NativeWorldOriginCommitRequest { prepared };
-        let mut receipt = NativeWorldOriginCommitReceipt::default();
-        ask!(api.world_origin, commit, request, &mut receipt);
-    });
+    place.move_origin([100, 3, -40]);
     let after = place.read();
     for (before, after) in before.iter().zip(&after) {
         let moved = [
