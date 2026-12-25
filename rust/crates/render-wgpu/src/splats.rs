@@ -169,9 +169,15 @@ const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A layer's run parameters (`splat_layer.wgsl` `Grid`): eight rows of
 /// four words, then each palette colour's linear and sRGB values.
 const GRID_HEADER_BYTES: u64 = 128;
-/// A gridded page's layer is made in steps of this many pixels a side, so
-/// a page whose blocks move a little keeps its layer.
-const PAGE_STEP: u32 = 64;
+/// A gridded page's layer is made in steps of this many pixels across and
+/// down, so that it holds the page while its blocks move a little, and
+/// other pages after it.
+const PAGE_STEPS: (u32, u32) = (128, 64);
+/// A page's layer that no page takes is kept for this many frames, while
+/// such layers together have at most half the pixels of those drawn to:
+/// making one can hold a frame up for many milliseconds
+/// (docs/splat-characters.md).
+const SPARE_FRAMES: u64 = 120;
 const GRID_BYTES: u64 = GRID_HEADER_BYTES + render_model::PARTS_RIG_PALETTE_MAX as u64 * 2 * 16;
 /// Bounds reaching this close to the eye's plane (clip w) draw smooth.
 const GRID_NEAREST_W: f32 = 1e-4;
@@ -381,9 +387,12 @@ pub struct SplatReadout {
     /// binding's), or whose run the device had no memory for, and drew
     /// nothing.
     pub refused_instances: u32,
-    /// Bytes of the layers the runs drew into: a smooth run's covers the
-    /// target, a gridded page's only its runs' blocks.
+    /// Bytes of the layers held: a smooth run's covers the target, a
+    /// gridded page's only its runs' blocks, and some that pages drew into
+    /// before are kept for others.
     pub layer_bytes: u64,
+    /// Layers made: each up to nine textures.
+    pub layers_made: u32,
     /// Why splats draw nothing on this device, if they do not.
     pub refused: Option<String>,
     /// Why figures that cast as their Gaussians cast as ellipsoids, if
@@ -729,6 +738,66 @@ fn pages(
     groups
 }
 
+/// The size a gridded page's layer is made: its extent in `PAGE_STEPS`, at
+/// most the target.
+fn page_size(extent: (u32, u32), target: (u32, u32)) -> (u32, u32) {
+    let stepped =
+        |side: u32, step: u32, limit: u32| side.next_multiple_of(step).min(limit).max(side);
+    (
+        stepped(extent.0, PAGE_STEPS.0, target.0),
+        stepped(extent.1, PAGE_STEPS.1, target.1),
+    )
+}
+
+/// Which of the free layers a group takes, of its samples and targets
+/// (`kind`): for a gridded page the smallest that holds its `extent` in at
+/// most four times the area it would be `made`, for any other one of its
+/// size, as the target's depth it is drawn with.
+fn fitting(
+    free: &[Layer],
+    page: bool,
+    extent: (u32, u32),
+    made: (u32, u32),
+    kind: (u32, bool, bool),
+) -> Option<usize> {
+    let most = 4 * u64::from(made.0) * u64::from(made.1);
+    (0..free.len())
+        .filter(|&index| {
+            let layer = &free[index];
+            let (width, height, samples, wide, normal) = layer.size;
+            (samples, wide, normal) == kind
+                && layer.page == page
+                && if page {
+                    width >= extent.0 && height >= extent.1 && layer.pixels() <= most
+                } else {
+                    (width, height) == extent
+                }
+        })
+        .min_by_key(|&index| free[index].pixels())
+}
+
+/// Drop the layers not drawn to in `frame`, but for the pages' drawn to
+/// last that `SPARE_FRAMES` allows.
+fn keep_spares(layers: &mut Vec<Layer>, frame: u64) {
+    layers.sort_by_key(|layer| std::cmp::Reverse(layer.drawn));
+    let mut room = layers
+        .iter()
+        .filter(|layer| layer.drawn == frame)
+        .map(Layer::pixels)
+        .sum::<u64>()
+        / 2;
+    layers.retain(|layer| {
+        if layer.drawn == frame {
+            return true;
+        }
+        let kept = layer.page && layer.drawn + SPARE_FRAMES >= frame && layer.pixels() <= room;
+        if kept {
+            room -= layer.pixels();
+        }
+        kept
+    });
+}
+
 /// The view a run is drawn for.
 pub(crate) struct SplatTarget<'a> {
     pub depth: &'a wgpu::TextureView,
@@ -990,6 +1059,16 @@ struct Layer {
     base_depth: Option<wgpu::TextureView>,
     /// Which layer it is among those made ([`Splats::layer_serial`]).
     serial: u64,
+    /// Made for a gridded page: another page may take it.
+    page: bool,
+    /// The frame it was last drawn to ([`Splats::frame`]).
+    drawn: u64,
+}
+
+impl Layer {
+    fn pixels(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1)
+    }
 }
 
 /// A run's composite: its parameters (`splat_layer.wgsl` `Grid`) and the
@@ -1067,11 +1146,11 @@ pub(crate) struct Splats {
     palettes: wgpu::Buffer,
     palette_bytes: u64,
     /// Each view's runs draw into the first of these; a view submits its
-    /// work before the next view reuses them.
+    /// work before the next view reuses them. After those stand pages'
+    /// layers that none took ([`SPARE_FRAMES`]).
     layers: Vec<Layer>,
-    /// The most layers a view drew into this frame; the rest are dropped at
-    /// the next.
-    layers_used: usize,
+    /// Counts the frames begun.
+    frame: u64,
     /// By samples, whether the layer is tested against the world's depth,
     /// when it keeps its surface whether that holds motion, whether the run
     /// is lit, and whether it is cards.
@@ -1186,7 +1265,7 @@ impl Splats {
             palettes: palette_buffer(device, 4096),
             palette_bytes: 4096,
             layers: Vec::new(),
-            layers_used: 0,
+            frame: 0,
             draws: HashMap::new(),
             bases: HashMap::new(),
             base_uniforms: base_buffer(device, 4),
@@ -1359,7 +1438,7 @@ impl Splats {
     }
 
     /// At the start of a frame: take the last frame's counts and timing,
-    /// and drop the layers the last frame did not draw into.
+    /// and drop the layers it did not draw into, but for some of the pages'.
     pub fn begin_frame(&mut self, gpu: &Gpu) {
         for timer in [&mut self.timer, &mut self.pyramid_timer]
             .into_iter()
@@ -1370,7 +1449,8 @@ impl Splats {
         self.timed = false;
         self.last = std::mem::take(&mut self.counts);
         self.tally.collect(gpu);
-        self.layers.truncate(std::mem::take(&mut self.layers_used));
+        keep_spares(&mut self.layers, self.frame);
+        self.frame += 1;
         self.bindings
             .truncate(std::mem::take(&mut self.bindings_used));
     }
@@ -2230,18 +2310,7 @@ impl Splats {
                     .unwrap_or([0, 0, target.width, target.height])
             })
             .collect();
-        for (index, (finish, extent)) in group_finishes.iter().zip(&extents).enumerate() {
-            let lit = finish.lit();
-            self.layer(
-                &gpu.device,
-                index,
-                matches!(finish, Finish::Grid { .. }),
-                (extent[2], extent[3]),
-                target,
-                motion || lit,
-                lit,
-            );
-        }
+        self.ready_layers(&gpu.device, &group_finishes, &extents, target, motion);
         let base_groups = self.prepare_bases(gpu, splat_runs, target, motion);
         // The view's rotation, for a lit run's normals (view space to world).
         let view_to_world = [
@@ -2313,7 +2382,6 @@ impl Splats {
             }
             gpu.queue.write_buffer(&binding.grid, 0, &bytes);
         }
-        self.layers_used = self.layers_used.max(groups.len());
         self.counts.layer_bytes = self.layers.iter().map(|layer| layer.bytes).sum();
         self.bindings_used = self.bindings_used.max(runs.len());
 
@@ -3305,49 +3373,55 @@ impl Splats {
             });
     }
 
-    /// Layer `index`, made or remade, its surface RGBA16F when `wide`
-    /// (motion or a lit run's normal) and with a normal target when `normal`
-    /// (a lit run under motion). A gridded page's (`page`) is at least
-    /// `extent` (width, height) and at most the target: one that holds
-    /// `extent` is kept unless it is more than four times its area, and a
-    /// new one is made in `PAGE_STEP`s. Any other is the target's size, as
-    /// the target's depth it is drawn with.
-    #[allow(clippy::too_many_arguments, reason = "one layer's shape")]
-    fn layer(
+    /// A layer for each group, `layers[i]` for group `i`: the smallest one
+    /// that will do ([`fitting`]), the larger groups choosing first, or a
+    /// new one. The rest stand behind them.
+    fn ready_layers(
         &mut self,
         device: &wgpu::Device,
-        index: usize,
-        page: bool,
-        extent: (u32, u32),
+        finishes: &[Finish],
+        extents: &[[u32; 4]],
         target: &SplatTarget<'_>,
-        wide: bool,
-        normal: bool,
+        motion: bool,
     ) {
-        let samples = target.samples;
-        let stepped = |side: u32, limit: u32| side.next_multiple_of(PAGE_STEP).min(limit).max(side);
-        let made = if page {
-            (
-                stepped(extent.0, target.width),
-                stepped(extent.1, target.height),
-            )
-        } else {
-            (target.width, target.height)
-        };
-        let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
-        if self.layers.get(index).is_some_and(|layer| {
-            let (width, height, ..) = layer.size;
-            (layer.size.2, layer.size.3, layer.size.4) == (samples, wide, normal)
-                && if page {
-                    width >= extent.0
-                        && height >= extent.1
-                        && area((width, height)) <= 4 * area(made)
-                } else {
-                    (width, height) == made
+        let mut free = std::mem::take(&mut self.layers);
+        let mut order: Vec<usize> = (0..finishes.len()).collect();
+        order.sort_by_key(|&group| std::cmp::Reverse(extents[group][2] * extents[group][3]));
+        let mut taken: Vec<Option<Layer>> = finishes.iter().map(|_| None).collect();
+        for group in order {
+            let finish = finishes[group];
+            let page = matches!(finish, Finish::Grid { .. });
+            let extent = (extents[group][2], extents[group][3]);
+            // Its surface is RGBA16F with motion or a lit run's normal.
+            let kind = (target.samples, motion || finish.lit(), finish.lit());
+            let made = if page {
+                page_size(extent, (target.width, target.height))
+            } else {
+                extent
+            };
+            let mut layer = match fitting(&free, page, extent, made, kind) {
+                Some(found) => free.swap_remove(found),
+                None => {
+                    // One of the view's size that this frame has not drawn
+                    // to gives way to it: they are the largest.
+                    free.retain(|layer| layer.page || layer.drawn == self.frame);
+                    self.make_layer(device, page, (made.0, made.1, kind.0, kind.1, kind.2))
                 }
-        }) {
-            return;
+            };
+            layer.drawn = self.frame;
+            taken[group] = Some(layer);
         }
-        let size = (made.0, made.1, samples, wide, normal);
+        self.layers = taken.into_iter().flatten().chain(free).collect();
+    }
+
+    /// A layer of `size`: width, height, samples, whether its surface is
+    /// RGBA16F, and whether it has a normal and a material target.
+    fn make_layer(
+        &mut self,
+        device: &wgpu::Device,
+        page: bool,
+        size: (u32, u32, u32, bool, bool),
+    ) -> Layer {
         let texture = |samples: u32, format: wgpu::TextureFormat, label: &str| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -3405,7 +3479,9 @@ impl Splats {
             } else {
                 0
             };
-        let layer = Layer {
+        self.layer_serial += 1;
+        self.counts.layers_made += 1;
+        Layer {
             size,
             bytes,
             color,
@@ -3416,12 +3492,8 @@ impl Splats {
             material,
             base_depth: None,
             serial: self.layer_serial,
-        };
-        self.layer_serial += 1;
-        if index < self.layers.len() {
-            self.layers[index] = layer;
-        } else {
-            self.layers.push(layer);
+            page,
+            drawn: self.frame,
         }
     }
 }

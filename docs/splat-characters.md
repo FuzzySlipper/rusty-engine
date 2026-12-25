@@ -541,6 +541,11 @@ least one render pixel under a render scale):
   one layer per stack of figures overlapping on screen rather than one per
   figure, and its layers' memory and clearing go with the blocks' area
   rather than the view's (the renderer readout's `splats.layer_bytes`).
+  Figures that move change that area all the time, and making a layer can
+  hold a frame up, so each group of figures takes the smallest layer that
+  fits it, and one that no group takes is kept for up to 120 frames, while
+  such layers have at most half the pixels of those in use
+  (`splats.layers_made` counts the ones made).
 - **Temporal stages.** Under TAAU or DLSS the blocks mark the reactive
   mask, so the stage keeps no history over them.
 - **Pose rate.** `PoseRate` poses the instance's clips that many times a

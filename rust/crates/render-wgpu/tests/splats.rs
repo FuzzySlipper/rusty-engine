@@ -3126,6 +3126,112 @@ fn a_kept_page_draws_a_grid_without_base_meshes_after_one_with_them() {
     assert_ne!(at(&rgba, CENTRE), background, "the plain figure draws");
 }
 
+/// Two gridded figures one before the other, by turns near and far: each
+/// page takes the layer that fits it, so none is made after the first two.
+/// One that no page takes is kept while it is small beside those in use,
+/// and not for good.
+#[test]
+fn pages_take_the_layers_that_fit_them() {
+    let figure = [
+        Gaussian::round([-0.6, -0.6, 0.0], 0.1, [200, 100, 50, 255]),
+        Gaussian::round([0.6, 0.6, 0.0], 0.1, [200, 100, 50, 255]),
+    ];
+    let (near, far) = ([0.0, 0.0, -2.5], [0.0, 0.0, -9.0]);
+    let mut harness = Harness::new(RendererOptions::default());
+    let asset = admit(&mut harness, splat_glb(&figure, [0.0; 3]));
+    harness.apply(vec![RenderDiff::DefineAnimatedMesh {
+        asset: asset.clone(),
+    }]);
+    let place = |harness: &mut Harness, handle: u64, at: Option<[f32; 3]>, there: bool| {
+        let handle_of = RenderHandle::new(handle);
+        let mut ops = Vec::new();
+        if there {
+            ops.push(RenderDiff::Destroy { handle: handle_of });
+        }
+        if let Some(at) = at {
+            ops.push(splat_instance(handle, &asset, at));
+            ops.push(RenderDiff::SetSplatAppearance {
+                handle: handle_of,
+                appearance: gridded(),
+            });
+        }
+        harness.apply(ops);
+    };
+    // The layers made and the bytes held in a frame: the readout counts the
+    // frame before.
+    let drawn = |harness: &mut Harness| {
+        harness.render(&front());
+        let made = harness.renderer.gpu_readout().splats.layers_made;
+        harness.render(&front());
+        let now = harness.renderer.gpu_readout().splats;
+        (now.runs, made + now.layers_made, now.layer_bytes)
+    };
+    place(&mut harness, 1, Some(near), false);
+    place(&mut harness, 2, Some(far), false);
+    let (runs, _, both) = drawn(&mut harness);
+    assert_eq!(runs, 2, "a page each");
+    for turn in 0..6 {
+        let (first, second) = if turn % 2 == 0 {
+            (far, near)
+        } else {
+            (near, far)
+        };
+        place(&mut harness, 1, Some(first), true);
+        place(&mut harness, 2, Some(second), true);
+        assert_eq!(drawn(&mut harness), (2, 0, both), "turn {turn}");
+    }
+    // The far one leaves: its layer waits, though not for good.
+    place(&mut harness, 2, None, true);
+    assert_eq!(drawn(&mut harness), (1, 0, both), "a small layer waits");
+    for _ in 0..130 {
+        harness.render(&front());
+    }
+    let (_, made, one) = drawn(&mut harness);
+    assert_eq!(made, 0);
+    assert!(one < both, "the layer nobody took is gone: {one} of {both}");
+    // The near one goes far: the large layer is more than half of what is
+    // then in use, and goes at once.
+    place(&mut harness, 1, Some(far), true);
+    drawn(&mut harness);
+    assert_eq!(drawn(&mut harness).2, both - one, "only the small layer");
+}
+
+/// A page draws in a layer larger than it needs as in one made for it.
+#[test]
+fn a_page_looks_the_same_in_a_larger_layer() {
+    let figure = [
+        Gaussian::round([-0.4, -0.3, 0.0], 0.15, [200, 100, 50, 255]),
+        Gaussian::round([0.4, 0.3, 0.0], 0.15, [50, 100, 200, 255]),
+    ];
+    let draw = |distances: &[f32]| {
+        let mut harness = Harness::new(RendererOptions::default());
+        let asset = admit(&mut harness, splat_glb(&figure, [0.0; 3]));
+        harness.apply(vec![RenderDiff::DefineAnimatedMesh {
+            asset: asset.clone(),
+        }]);
+        for (index, distance) in distances.iter().enumerate() {
+            let handle = RenderHandle::new(1);
+            let mut ops = Vec::new();
+            if index > 0 {
+                ops.push(RenderDiff::Destroy { handle });
+            }
+            ops.push(splat_instance(1, &asset, [0.0, 0.0, -distance]));
+            ops.push(RenderDiff::SetSplatAppearance {
+                handle,
+                appearance: gridded(),
+            });
+            harness.apply(ops);
+            harness.render(&front());
+        }
+        let rgba = harness.render(&front()).1;
+        (rgba, harness.renderer.gpu_readout().splats.layer_bytes)
+    };
+    let (alone, small) = draw(&[4.0]);
+    let (after, large) = draw(&[2.0, 4.0]);
+    assert!(large > small, "its layer is the near figure's: {large}");
+    assert!(after == alone, "the same picture");
+}
+
 /// A smooth run's layer goes with the target: drawn into a smaller target
 /// after a larger one, it is made at the smaller one's size, which the
 /// target's depth has.
