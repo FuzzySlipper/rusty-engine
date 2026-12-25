@@ -42,7 +42,7 @@ pub(crate) fn evaluate_poses(
         world.elapsed_seconds(),
         world,
         &|asset| decoded_model(resources, asset),
-        posers(),
+        POSERS,
     );
     settled
         .poses
@@ -51,23 +51,8 @@ pub(crate) fn evaluate_poses(
     settled
 }
 
-/// The threads that pose many instances beside the settling one, which waits
-/// for them. Where threads cannot be started, that one poses them all.
-fn posers() -> Option<&'static rayon::ThreadPool> {
-    static POOL: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        rayon::ThreadPoolBuilder::new()
-            .num_threads((cores / 2).clamp(1, MOST_POSERS))
-            .thread_name(|index| format!("pose-{index}"))
-            .build()
-            .ok()
-    });
-    POOL.as_ref()
-}
-
-/// More threads than this gain little: what is left is done by the settling
-/// thread alone.
-const MOST_POSERS: usize = 6;
+/// How many help the settling thread to pose many instances: more gain little.
+const POSERS: usize = 5;
 
 /// The decoded mesh of an animated mesh asset a renderer change defines.
 fn decoded_model(

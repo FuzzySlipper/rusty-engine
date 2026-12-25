@@ -85,9 +85,9 @@ dependencies = [
 name = "animation-pose"
 version = "0.1.0"
 dependencies = [
+ "core-threads",
  "glam 0.33.12",
  "gltf",
- "rayon",
  "render-model",
  "render-presentation",
 ]

@@ -45,8 +45,8 @@ struct Scene {
     /// The poses each settle sent, by instance.
     sent: Vec<(u64, EvaluatedPose)>,
     completions: Vec<Completion>,
-    /// The threads that pose many instances.
-    pool: Option<rayon::ThreadPool>,
+    /// How many threads help to pose many instances.
+    helpers: usize,
 }
 
 impl Scene {
@@ -57,7 +57,7 @@ impl Scene {
             resources: HashMap::new(),
             sent: Vec::new(),
             completions: Vec::new(),
-            pool: None,
+            helpers: 0,
         }
     }
 
@@ -107,7 +107,7 @@ impl Scene {
             self.world.elapsed_seconds(),
             &self.world,
             &|asset| decoded(resources, asset),
-            self.pool.as_ref(),
+            self.helpers,
         );
         self.completions.extend(settled.completions);
         for op in &settled.poses.ops {
@@ -543,9 +543,9 @@ fn a_once_clip_completes_once_then_holds() {
 #[test]
 fn threads_pose_many_as_one_does() {
     const MANY: u64 = 300;
-    let settled = |pool| {
+    let settled = |helpers| {
         let mut scene = Scene::new();
-        scene.pool = pool;
+        scene.helpers = helpers;
         let body = scene.admit(BODY_GLB);
         let mut ops = vec![RenderDiff::DefineAnimatedMesh {
             asset: body.clone(),
@@ -571,10 +571,9 @@ fn threads_pose_many_as_one_does() {
         scene.call(vec![move_to(7, 2.0)], 0.1);
         (scene.sent, scene.completions)
     };
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build();
-    let (sent, completions) = settled(Some(pool.unwrap()));
+    let (sent, completions) = settled(3);
     assert!(sent.len() > 2 * MANY as usize && completions.len() > 10);
-    assert_eq!((sent, completions), settled(None));
+    assert_eq!((sent, completions), settled(0));
 }
 
 /// A held pose is evaluated once and not sent again; a moved instance reads

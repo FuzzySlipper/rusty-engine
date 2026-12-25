@@ -365,7 +365,7 @@ impl Harness {
             self.world.elapsed_seconds(),
             &self.world,
             &|asset| decoded(resources, asset),
-            None,
+            0,
         );
         self.completions.extend(settled.completions);
         if settled.poses.is_empty() {

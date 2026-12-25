@@ -3,18 +3,17 @@
 //! to be stepped by the time the call admitted, and the next call takes it back,
 //! waiting for what is left of the step. So nothing of it is ever behind by
 //! more than an update, and what it does never depends on how fast a thread is.
-//! As a call may wait for them, its threads run at normal priority.
+//! As a call may wait for it, the worker runs as high as the update on Windows.
 
 use std::{
     collections::BTreeMap,
     ffi::c_void,
-    sync::{mpsc, Arc, LazyLock},
+    sync::{mpsc, Arc},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 use csharp_engine_abi::*;
-use rayon::prelude::*;
 use svc_crowd::{Alone, Body, Danger, Focus, Goal, Mover, Plan, State, Threads};
 
 use crate::{
@@ -39,41 +38,28 @@ const LONGEST: f64 = 0.25;
 const COARSEST: f32 = 1.0 / 30.0;
 /// Fewer bodies are stepped on one thread: handing work out takes longer.
 const MANY: usize = 150;
-/// The most threads that step a crowd.
-const MOST_THREADS: usize = 4;
+/// How many help the thread that steps it: more gain little.
+const HELPERS: usize = 3;
 
 fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new("CSHARP_CROWD", message)
 }
 
-/// Half of the machine's threads, up to [`MOST_THREADS`].
-fn threads() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    (cores / 2).clamp(1, MOST_THREADS)
-}
+/// The calling thread with others that help it.
+struct Helped;
 
-static POOL: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads())
-        .thread_name(|index| format!("crowd-{index}"))
-        .build()
-        .ok()
-});
-
-struct Pool(&'static rayon::ThreadPool);
-
-impl Threads for Pool {
+impl Threads for Helped {
     fn each(&self, count: usize, work: &(dyn Fn(usize) + Sync)) {
-        self.0
-            .install(|| (0..count).into_par_iter().with_max_len(1).for_each(work));
+        core_threads::each(HELPERS, count, work);
     }
 }
 
 /// The threads for so many bodies or cells.
-fn threads_for(many: bool) -> Box<dyn Threads> {
-    match (many && threads() > 1).then(|| POOL.as_ref()).flatten() {
-        Some(pool) => Box::new(Pool(pool)),
-        None => Box::new(Alone),
+fn threads_for(many: bool) -> &'static dyn Threads {
+    if many {
+        &Helped
+    } else {
+        &Alone
     }
 }
 
@@ -100,11 +86,11 @@ impl Job {
         let threads = threads_for(crowd.len() >= MANY);
         if let Some(dangers) = dangers {
             let feel = |at: [f32; 3], tall: f32| dangers.feel(at, tall);
-            crowd.feel(dangers.wades(), &*threads, &feel);
+            crowd.feel(dangers.wades(), threads, &feel);
         }
         let steps = (seconds / COARSEST - 0.01).ceil().max(1.0);
         for _ in 0..steps as u32 {
-            crowd.step(seconds / steps, &*threads);
+            crowd.step(seconds / steps, threads);
         }
         crowd
     }
@@ -125,6 +111,8 @@ impl Worker {
         std::thread::Builder::new()
             .name("rusty-crowd".to_owned())
             .spawn(move || {
+                // The next update waits for the step.
+                core_threads::run_above_normal();
                 while let Ok(job) = work.recv() {
                     let started = Instant::now();
                     let crowd = job.run();
@@ -178,7 +166,7 @@ impl Making {
         let started = Instant::now();
         let mut dearer = 0;
         if let Some(dangers) = &dangers {
-            (cost, dearer) = dangers.price(&ground, cost, &*threads_for(true));
+            (cost, dearer) = dangers.price(&ground, cost, threads_for(true));
         }
         let took = started.elapsed();
         let shut = costs.shut(&ground);

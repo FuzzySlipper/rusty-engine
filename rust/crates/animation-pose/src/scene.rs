@@ -32,10 +32,9 @@
 //! it, so parents are evaluated before their children.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use glam::{Mat4, Vec3};
-use rayon::prelude::*;
 use render_model::{
     AnimatedMeshAsset, AnimatedMeshPlaybackCommand, AnimatedMeshPlaybackTimeline, AnimatedMeshPose,
     AnimationLoopMode, ClipAction, EvaluatedIkChain, EvaluatedPiece, EvaluatedPose, IkChainReach,
@@ -285,13 +284,13 @@ impl AnimatedScene {
     /// the settled call reached, with each instance placed in `world` (the
     /// committed world with the call's changes). `model` decodes an asset's
     /// mesh; an instance whose mesh it cannot decode is not posed. Many are
-    /// posed on the threads of `pool`, when there is one.
+    /// posed with the help of so many other threads.
     pub fn settle(
         &mut self,
         now: f64,
         world: &PresentationWorld,
         model: &dyn Fn(&AnimatedMeshAsset) -> Option<Arc<PoseModel>>,
-        pool: Option<&rayon::ThreadPool>,
+        helpers: usize,
     ) -> Settled {
         let mut settled = Settled::default();
         if self.instances.is_empty() {
@@ -320,7 +319,7 @@ impl AnimatedScene {
             true
         });
         let mut ops = Vec::with_capacity(placed.len());
-        self.pose(now, placed, pool, &mut ops, &mut settled.completions);
+        self.pose(now, placed, helpers, &mut ops, &mut settled.completions);
         // Parents before children, so a child hanging from a parent's joint
         // is placed by the parent's new pose.
         for handles in below.into_values() {
@@ -328,7 +327,7 @@ impl AnimatedScene {
                 .into_iter()
                 .map(|handle| (handle, self.placement(world, handle).unwrap_or_default()))
                 .collect();
-            self.pose(now, placed, pool, &mut ops, &mut settled.completions);
+            self.pose(now, placed, helpers, &mut ops, &mut settled.completions);
         }
         settled.poses = RenderFrameDiff::from_ops(ops);
         settled
@@ -340,7 +339,7 @@ impl AnimatedScene {
         &mut self,
         now: f64,
         placed: Vec<(RenderHandle, Mat4)>,
-        pool: Option<&rayon::ThreadPool>,
+        helpers: usize,
         ops: &mut Vec<RenderDiff>,
         completions: &mut Vec<Completion>,
     ) {
@@ -360,13 +359,14 @@ impl AnimatedScene {
         let evaluate = |posing: &mut Posing<'_>| {
             posing.pose = (posing.instance).evaluate(now, posing.world, &mut posing.completion);
         };
-        match pool.filter(|_| posing.len() >= MANY) {
-            Some(pool) => pool.install(|| {
-                (posing.par_iter_mut())
-                    .with_min_len(MANY / 4)
-                    .for_each(evaluate);
-            }),
-            None => posing.iter_mut().for_each(evaluate),
+        if posing.len() < MANY {
+            posing.iter_mut().for_each(evaluate);
+        } else {
+            let parts: Vec<_> = posing.chunks_mut(MANY / 4).map(Mutex::new).collect();
+            core_threads::each(helpers, parts.len(), |at| {
+                let mut part = parts[at].lock().unwrap_or_else(|bad| bad.into_inner());
+                part.iter_mut().for_each(evaluate);
+            });
         }
         for Posing {
             handle,

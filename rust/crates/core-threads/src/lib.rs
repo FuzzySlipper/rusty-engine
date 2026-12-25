@@ -2,10 +2,10 @@
 //!
 //! Beside programs that keep every processor busy, a thread that is woken or
 //! started waits for its turn: on Linux for milliseconds, on Windows for tens of
-//! them, and a new one for up to seconds. So [`share`] never waits for that. The
-//! thread that calls it goes through the work itself, piece after piece, and
-//! whoever of the helpers gets a turn takes pieces too. In the end it waits only
-//! for pieces that a helper is in the middle of.
+//! them, and a new one for up to seconds. So [`each`] and [`share`] never wait
+//! for that. The thread that calls them goes through the work itself, piece after
+//! piece, and whoever of the helpers gets a turn takes pieces too. In the end it
+//! waits only for pieces that a helper is in the middle of.
 
 #![deny(unsafe_code)]
 
@@ -15,27 +15,39 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 
-/// `build` for each of `items`, in their order, by the calling thread and at
-/// most so many `helpers`.
+/// `work` for each number below `count`, by the calling thread and at most so
+/// many `helpers`.
 ///
-/// What it returns does not depend on who built what. The helpers are the same
-/// for everybody: one that helps with much work turns to other work between two
-/// pieces, so a long job does not keep them from a short one. On Windows they
-/// work at the priority of the thread they help.
+/// The helpers are the same for everybody: one that helps with much work turns
+/// to other work between two pieces, so a long job does not keep them from a
+/// short one. On Windows they work at the priority of the thread they help.
+pub fn each(helpers: usize, count: usize, work: impl Fn(usize) + Sync) {
+    if helpers == 0 || count < 2 {
+        (0..count).for_each(work);
+    } else {
+        HELPERS.each(helpers, count, work);
+    }
+}
+
+/// `build` for each of `items`, shared out like [`each`]. What it built comes in
+/// the order of the items, whoever built what.
 pub fn share<I: Sync, T: Send>(
     helpers: usize,
     items: &[I],
     build: impl Fn(&I) -> T + Sync,
 ) -> Vec<T> {
-    static HELPERS: LazyLock<Helpers> = LazyLock::new(|| {
-        let processors = std::thread::available_parallelism().map_or(1, usize::from);
-        Helpers::start(processors - 1)
-    });
     if helpers == 0 || items.len() < 2 {
-        return items.iter().map(build).collect();
+        items.iter().map(build).collect()
+    } else {
+        HELPERS.share(helpers, items, build)
     }
-    HELPERS.share(helpers, items, build)
 }
+
+/// One for each processor but the caller's.
+static HELPERS: LazyLock<Helpers> = LazyLock::new(|| {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    Helpers::start(processors - 1)
+});
 
 /// Raises the calling thread above others on Windows, as the update is
 /// (`product-host`): an update that waits for threads below it waits for all
@@ -109,23 +121,28 @@ impl Helpers {
         items: &[I],
         build: impl Fn(&I) -> T + Sync,
     ) -> Vec<T> {
-        let next = AtomicUsize::new(0);
         let built: Vec<_> = items.iter().map(|_| Mutex::new(None)).collect();
-        let piece = || {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(at) else {
-                return false;
-            };
-            let value = build(item);
+        self.each(helpers, items.len(), |at| {
+            let value = build(&items[at]);
             *lock(&built[at]) = Some(value);
-            true
-        };
-        self.work(helpers.min(self.count).min(items.len() - 1), &piece);
+        });
         let built = built.into_iter().map(Mutex::into_inner);
         built
             .map(|built| built.unwrap_or_else(PoisonError::into_inner))
             .map(|built| built.expect("every piece is built"))
             .collect()
+    }
+
+    fn each(&self, helpers: usize, count: usize, work: impl Fn(usize) + Sync) {
+        let next = AtomicUsize::new(0);
+        let piece = || {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            if at < count {
+                work(at);
+            }
+            at < count
+        };
+        self.work(helpers.min(self.count).min(count - 1), &piece);
     }
 
     /// Calls `piece` until there are no more, with the help of so many.
@@ -314,6 +331,13 @@ mod tests {
         }
         assert_eq!(super::share(4, &[1, 2, 3], |item| item * 2), [2, 4, 6]);
         assert!(super::share(4, &[], |item: &u8| *item).is_empty());
+        for count in [0, 1, 50] {
+            let sum = AtomicUsize::new(0);
+            super::each(3, count, |at| {
+                sum.fetch_add(at + 1, Ordering::Relaxed);
+            });
+            assert_eq!(sum.into_inner(), count * (count + 1) / 2);
+        }
     }
 
     /// A machine that gives the helpers no turn is one whose helpers are all
