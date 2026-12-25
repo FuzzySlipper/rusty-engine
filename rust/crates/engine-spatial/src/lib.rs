@@ -133,8 +133,9 @@ pub use svc_collision::{
     InspectedColliderSource, ModelSurface, ModelSurfaceHit, ModelSurfacePoint, NearCollision,
     PlacedModelSurface, ShapeContact, SolidBox, StaticMeshAssetId, StaticMeshBaked,
     StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshCollisionError,
-    StaticMeshCollisionProjection, StaticMeshCollisionReceipt, StaticMeshHit, StaticMeshInstanceId,
-    StaticMeshResidencyPlan, StaticMeshTransform, Surroundings, CUBOID_LINES, TRIANGLE_LINES,
+    StaticMeshCollisionProjection, StaticMeshCollisionReceipt, StaticMeshFootprints, StaticMeshHit,
+    StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform, Surroundings, CUBOID_LINES,
+    TRIANGLE_LINES,
 };
 pub use svc_mesh::distance_field;
 pub use svc_mesh::{

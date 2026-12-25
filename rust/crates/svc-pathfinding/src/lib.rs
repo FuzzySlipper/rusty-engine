@@ -572,18 +572,174 @@ fn remove_reach(reaches: &mut BTreeMap<FarReach, usize>, reach: FarReach) {
 /// time and take no part in the labels: while one closes cells, a query past
 /// it searches for the cell nearest its goal.
 ///
-/// The labels describe the projection and admission they were made from;
-/// the owner labels again when either changes.
+/// The labels describe the projection and admission they were made from; the
+/// owner labels again when either changes, or follows a small change
+/// ([`Self::changing`]).
 #[derive(Debug, Clone)]
 pub struct NavComponents {
     projection_hash: u64,
     admission_hash: u64,
     /// Per projection position, its component.
     labels: Vec<u32>,
-    /// The positions of each component in turn: component `c` holds
-    /// `members[starts[c]..starts[c + 1]]`.
-    members: Vec<usize>,
-    starts: Vec<usize>,
+    /// Per projection position, where its component's `members` have it.
+    places: Vec<u32>,
+    /// The positions of each component.
+    members: Vec<Vec<u32>>,
+    /// The components without a member.
+    unused: Vec<u32>,
+}
+
+/// [`NavComponents`] while the columns [`NavComponents::changing`] was given
+/// change.
+#[derive(Debug)]
+pub struct ChangingNavComponents<'a> {
+    /// Without the cells of the columns.
+    components: NavComponents,
+    columns: &'a [(i64, i64)],
+    /// The cells of the columns, in order, and the component each had.
+    had: Vec<(VoxelCoord, u32)>,
+    /// The edges from those cells.
+    led: Vec<(VoxelCoord, VoxelCoord)>,
+    layouts: u64,
+}
+
+/// The edges a search under a policy would take.
+#[derive(Clone, Copy)]
+struct TakenEdges<'a> {
+    table: &'a ColumnTable<()>,
+    edges: &'a NavEdgeAdmission,
+    offsets: &'static [(i64, i64)],
+    max_step: u64,
+}
+
+impl<'a> TakenEdges<'a> {
+    fn new(
+        projection: &'a NavProjection,
+        edges: &'a NavEdgeAdmission,
+        policy: PlanarNavNeighborPolicy,
+    ) -> Self {
+        Self {
+            table: &projection.walkable,
+            edges,
+            offsets: planar_nav_offsets(policy.diagonal),
+            max_step: u64::from(policy.max_step_cells),
+        }
+    }
+
+    /// Whether a search takes an edge that is not held inline.
+    fn takes(self, from: VoxelCoord, to: VoxelCoord) -> bool {
+        let stepped = || {
+            planar_direction(from, to).is_some_and(|way| way < self.offsets.len())
+                && from.y.abs_diff(to.y) <= self.max_step
+        };
+        is_far(from, to) || stepped()
+    }
+
+    /// The positions that edges lead to from a cell.
+    fn from(self, cell: VoxelCoord, mut lead: impl FnMut(usize)) {
+        let Some(record) = self.edges.origins.get(cell) else {
+            return;
+        };
+        for (&(dx, dz), rise) in self.offsets.iter().zip(record.rise) {
+            if rise != NO_EDGE && u64::from(rise.unsigned_abs()) <= self.max_step {
+                let to = VoxelCoord::new(cell.x + dx, cell.y + i64::from(rise), cell.z + dz);
+                if let Some(to) = self.table.position(to) {
+                    lead(to);
+                }
+            }
+        }
+        if record.others {
+            let others = self.edges.others.get(&cell).into_iter().flatten();
+            let taken = others.filter(|&&to| self.takes(cell, to));
+            for to in taken.filter_map(|&to| self.table.position(to)) {
+                lead(to);
+            }
+        }
+    }
+
+    /// The positions that edges held inline lead to a cell from, of those that
+    /// are `asked` about.
+    fn to(self, cell: VoxelCoord, asked: impl Fn(usize) -> bool, mut lead: impl FnMut(usize)) {
+        for (way, &(dx, dz)) in self.offsets.iter().enumerate() {
+            let back = opposite(way);
+            let (start, cells) = self.table.column(cell.x + dx, cell.z + dz);
+            for (at, &from) in cells.iter().enumerate() {
+                if !asked(start + at) {
+                    continue;
+                }
+                let rise = self.edges.origins.get(from).map(|from| from.rise[back]);
+                if rise.is_some_and(|rise| {
+                    rise != NO_EDGE
+                        && from.y + i64::from(rise) == cell.y
+                        && u64::from(rise.unsigned_abs()) <= self.max_step
+                }) {
+                    lead(start + at);
+                }
+            }
+        }
+    }
+
+    /// The edges that are not held inline, by where they lead.
+    fn others_to(self) -> BTreeMap<VoxelCoord, Vec<usize>> {
+        let mut leading: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (&from, targets) in &self.edges.others {
+            let Some(position) = self.table.position(from) else {
+                continue;
+            };
+            for &to in targets.iter().filter(|&&to| self.takes(from, to)) {
+                leading.entry(to).or_default().push(position);
+            }
+        }
+        leading
+    }
+}
+
+/// The direction of [`planar_nav_offsets`] that leads back.
+const fn opposite(way: usize) -> usize {
+    way ^ 2
+}
+
+/// The first of the ones joined with `of`.
+fn root(joined: &mut [u32], of: usize) -> usize {
+    let mut of = as_u32(of);
+    loop {
+        let next = joined[of as usize];
+        if next == of {
+            return of as usize;
+        }
+        let after = joined[next as usize];
+        joined[of as usize] = after;
+        of = after;
+    }
+}
+
+/// Joins two.
+fn join(joined: &mut [u32], a: usize, b: usize) {
+    if joined[a] == joined[b] {
+        return;
+    }
+    let (a, b) = (root(joined, a), root(joined, b));
+    joined[a.max(b)] = as_u32(a.min(b));
+}
+
+/// A part of what changed, spreading over the cells it is joined with until
+/// it meets another part or has all of them.
+#[derive(Default)]
+struct Spread {
+    reached: Vec<usize>,
+    /// Those of `reached` whose edges were not followed yet.
+    open: VecDeque<usize>,
+}
+
+const NO_COMPONENT: u32 = u32::MAX;
+
+/// A change is followed while it leads to no more than one in this many of
+/// the cells; past that they are all labelled again, which costs about a
+/// quarter as much a cell.
+const FOLLOWED_SHARE: usize = 16;
+
+fn as_u32(value: usize) -> u32 {
+    u32::try_from(value).expect("fewer than 2^32 cells")
 }
 
 impl NavComponents {
@@ -594,76 +750,99 @@ impl NavComponents {
         edges: &NavEdgeAdmission,
         policy: PlanarNavNeighborPolicy,
     ) -> Self {
-        let table = &projection.walkable;
+        let taken = TakenEdges::new(projection, edges, policy);
+        let table = taken.table;
         let positions = table.positions();
-        let mut parent: Vec<usize> = (0..positions).collect();
-        fn root(parent: &mut [usize], mut position: usize) -> usize {
-            while parent[position] != position {
-                parent[position] = parent[parent[position]];
-                position = parent[position];
-            }
-            position
-        }
-        let offsets = planar_nav_offsets(policy.diagonal);
-        let max_step = u64::from(policy.max_step_cells);
+        let mut joined: Vec<u32> = (0..as_u32(positions)).collect();
         for (position, cell) in table.held() {
-            let Some(record) = edges.origins.get(cell) else {
-                continue;
-            };
-            let mut join = |to: VoxelCoord| {
-                if let Some(next) = table.position(to) {
-                    let (a, b) = (root(&mut parent, position), root(&mut parent, next));
-                    parent[a.max(b)] = a.min(b);
-                }
-            };
-            for (&(dx, dz), rise) in offsets.iter().zip(record.rise) {
-                if rise != NO_EDGE && u64::from(rise.unsigned_abs()) <= max_step {
-                    let level = cell.y + i64::from(rise);
-                    join(VoxelCoord::new(cell.x + dx, level, cell.z + dz));
-                }
-            }
-            if record.others {
-                for &to in edges.others.get(&cell).into_iter().flatten() {
-                    let stepped = || {
-                        planar_direction(cell, to).is_some_and(|way| way < offsets.len())
-                            && cell.y.abs_diff(to.y) <= max_step
-                    };
-                    if is_far(cell, to) || stepped() {
-                        join(to);
-                    }
-                }
-            }
+            taken.from(cell, |to| {
+                join(&mut joined, position, to);
+            });
         }
-        // Components are numbered as their first position comes.
-        let mut labels = vec![u32::MAX; positions];
-        let mut of_root = vec![u32::MAX; positions];
-        let mut starts = vec![0; 1];
-        for (position, _) in table.held() {
-            let root = root(&mut parent, position);
-            if of_root[root] == u32::MAX {
-                of_root[root] = u32::try_from(starts.len() - 1).expect("fewer than 2^32 cells");
-                starts.push(0);
-            }
-            labels[position] = of_root[root];
-            starts[of_root[root] as usize + 1] += 1;
-        }
-        for component in 1..starts.len() {
-            starts[component] += starts[component - 1];
-        }
-        let mut members = vec![0; table.len()];
-        let mut next = starts.clone();
-        for (position, _) in table.held() {
-            let label = labels[position] as usize;
-            members[next[label]] = position;
-            next[label] += 1;
-        }
-        Self {
+        let mut components = Self {
             projection_hash: projection.projection_hash(),
             admission_hash: edges.admission_hash(),
-            labels,
-            members,
-            starts,
+            labels: vec![NO_COMPONENT; positions],
+            places: vec![0; positions],
+            members: Vec::new(),
+            unused: Vec::new(),
+        };
+        let mut of_root = vec![NO_COMPONENT; positions];
+        for (position, _) in table.held() {
+            let label = &mut of_root[root(&mut joined, position)];
+            if *label == NO_COMPONENT {
+                *label = components.unused_label();
+            }
+            components.put(position, *label);
         }
+        components
+    }
+
+    /// Before the cells of `columns`, which are in order, or the edges from
+    /// them change; [`ChangingNavComponents::changed`] follows the change. An
+    /// edge from any other column stays, and so do its ends.
+    pub fn changing<'a>(
+        mut self,
+        projection: &NavProjection,
+        edges: &NavEdgeAdmission,
+        columns: &'a [(i64, i64)],
+    ) -> ChangingNavComponents<'a> {
+        let table = &projection.walkable;
+        let mut had = Vec::new();
+        let mut led = Vec::new();
+        for &(x, z) in columns {
+            let (start, cells) = table.column(x, z);
+            for (at, &cell) in cells.iter().enumerate() {
+                had.push((cell, self.take(start + at)));
+                led.extend(edges.from(cell).map(|to| (cell, to)));
+            }
+        }
+        had.sort_unstable();
+        ChangingNavComponents {
+            components: self,
+            columns,
+            had,
+            led,
+            layouts: table.layouts(),
+        }
+    }
+
+    fn unused_label(&mut self) -> u32 {
+        self.unused.pop().unwrap_or_else(|| {
+            self.members.push(Vec::new());
+            as_u32(self.members.len() - 1)
+        })
+    }
+
+    /// Puts a cell that has none in a component.
+    fn put(&mut self, position: usize, label: u32) {
+        let members = &mut self.members[label as usize];
+        self.labels[position] = label;
+        self.places[position] = as_u32(members.len());
+        members.push(as_u32(position));
+    }
+
+    /// Takes a cell out of its component, which it returns.
+    fn take(&mut self, position: usize) -> u32 {
+        let label = std::mem::replace(&mut self.labels[position], NO_COMPONENT);
+        let members = &mut self.members[label as usize];
+        let place = self.places[position];
+        members.swap_remove(place as usize);
+        if let Some(&last) = members.get(place as usize) {
+            self.places[last as usize] = place;
+        }
+        label
+    }
+
+    /// Puts all that are in one of two components in the larger, which it
+    /// returns.
+    fn merge(&mut self, a: u32, b: u32) -> u32 {
+        let of = |label: u32| self.members[label as usize].len();
+        let (large, small) = if of(a) < of(b) { (b, a) } else { (a, b) };
+        for position in std::mem::take(&mut self.members[small as usize]) {
+            self.put(position as usize, large);
+        }
+        large
     }
 
     /// Follows the projection and the edges it was labelled over as both are
@@ -675,7 +854,7 @@ impl NavComponents {
 
     /// How many components the cells form.
     pub fn len(&self) -> usize {
-        self.starts.len() - 1
+        self.members.len() - self.unused.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -708,14 +887,204 @@ impl NavComponents {
         }
         let open = |cell| overlay.is_none_or(|overlay| overlay.is_allowed(cell));
         let mut nearest = None;
-        for &position in &self.members[self.starts[label]..self.starts[label + 1]] {
-            let cell = table.cell(position);
+        for &position in &self.members[label] {
+            let cell = table.cell(position as usize);
             let near = (squared_distance(cell, goal), cell);
             if nearest.is_none_or(|nearest| near < nearest) && open(cell) {
                 nearest = Some(near);
             }
         }
         nearest.map(|(_, cell)| cell)
+    }
+}
+
+impl ChangingNavComponents<'_> {
+    /// The components after the change: those [`NavComponents::label`] finds.
+    /// The cost follows the columns, the smaller side of what the change
+    /// joins or splits, and how long the way round it is between cells that
+    /// stay joined.
+    pub fn changed(
+        self,
+        projection: &NavProjection,
+        edges: &NavEdgeAdmission,
+        policy: PlanarNavNeighborPolicy,
+    ) -> NavComponents {
+        let same_layout = projection.walkable.layouts() == self.layouts;
+        let taken = TakenEdges::new(projection, edges, policy);
+        let most = taken.table.len() / FOLLOWED_SHARE;
+        let followed = same_layout.then(|| self.follow(taken, most)).flatten();
+        match followed {
+            Some(mut components) => {
+                components.translated(projection, edges);
+                components
+            }
+            None => NavComponents::label(projection, edges, policy),
+        }
+    }
+
+    /// `None` once it leads to more than `most` cells.
+    fn follow(self, taken: TakenEdges<'_>, mut most: usize) -> Option<NavComponents> {
+        let Self {
+            mut components,
+            columns,
+            had,
+            led,
+            ..
+        } = self;
+        let table = taken.table;
+        components.labels.resize(table.positions(), NO_COMPONENT);
+        components.places.resize(table.positions(), 0);
+
+        let columns = columns.iter().map(|&(x, z)| table.column(x, z));
+        let within: Vec<_> = columns
+            .flat_map(|(start, cells)| (start..).zip(cells.iter().copied()))
+            .collect();
+        let mut seeds: Vec<usize> = within.iter().map(|&(position, _)| position).collect();
+        // Per position, one more than the seed that it is or was reached from.
+        let mut seed_of = vec![0_u32; table.positions()];
+        for (seed, &position) in seeds.iter().enumerate() {
+            seed_of[position] = as_u32(seed + 1);
+        }
+        let mut seed_at = |position: usize| {
+            if seed_of[position] == 0 {
+                seeds.push(position);
+                seed_of[position] = as_u32(seeds.len());
+            }
+            seed_of[position] as usize - 1
+        };
+        // The ends of the edges that went: whatever a component comes apart
+        // into has one of them.
+        let mut parted = Vec::new();
+        for (from, to) in led {
+            if !taken.edges.allows(from, to) {
+                let ends = [from, to].into_iter().filter_map(|end| table.position(end));
+                parted.extend(ends.map(&mut seed_at));
+            }
+        }
+        let mut joins = Vec::new();
+        for (seed, &(_, cell)) in within.iter().enumerate() {
+            taken.from(cell, |to| joins.push((seed, seed_at(to))));
+        }
+        let mut joined: Vec<u32> = (0..as_u32(seeds.len())).collect();
+        for (a, b) in joins {
+            join(&mut joined, a, b);
+        }
+
+        // The components that a part of the seeds had are one now.
+        let mut now: BTreeMap<u32, u32> = had.iter().map(|&(_, label)| (label, label)).collect();
+        let mut label_of: Vec<Option<u32>> = vec![None; seeds.len()];
+        for seed in 0..seeds.len() {
+            let had = match within.get(seed) {
+                Some((_, cell)) => {
+                    let found = had.binary_search_by_key(cell, |&(cell, _)| cell);
+                    found.ok().map(|at| had[at].1)
+                }
+                None => Some(components.labels[seeds[seed]]),
+            };
+            let Some(had) = had else {
+                continue;
+            };
+            let had = *now.entry(had).or_insert(had);
+            let label = &mut label_of[root(&mut joined, seed)];
+            match *label {
+                Some(other) if now[&other] != had => {
+                    let (a, b) = (now[&other], had);
+                    let one = components.merge(a, b);
+                    for label in now.values_mut().filter(|label| [a, b].contains(*label)) {
+                        *label = one;
+                    }
+                }
+                Some(_) => {}
+                None => *label = Some(had),
+            }
+        }
+
+        let mut label_at = |joined: &mut [u32], seed: usize| {
+            let label = label_of[root(joined, seed)].get_or_insert_with(|| {
+                let label = components.unused_label();
+                now.insert(label, label);
+                label
+            });
+            now[label]
+        };
+        let labels: Vec<_> = (0..within.len())
+            .map(|seed| label_at(&mut joined, seed))
+            .collect();
+
+        // Those of each component that may have come apart, until they meet.
+        let mut parts: BTreeMap<u32, BTreeMap<usize, Spread>> = BTreeMap::new();
+        for seed in parted {
+            let label = label_at(&mut joined, seed);
+            let part = root(&mut joined, seed);
+            parts.entry(label).or_default().entry(part).or_default();
+        }
+        for (seed, &position) in seeds.iter().enumerate() {
+            let part = root(&mut joined, seed);
+            let label = label_at(&mut joined, seed);
+            match parts.get_mut(&label).and_then(|parts| parts.get_mut(&part)) {
+                Some(part) => {
+                    part.reached.push(position);
+                    part.open.push_back(position);
+                }
+                None => seed_of[position] = 0,
+            }
+        }
+        let mut others_to = None;
+        let mut found = Vec::new();
+        for parts in parts.values_mut() {
+            while parts.len() > 1 {
+                let least = parts.iter().min_by_key(|(_, part)| part.reached.len());
+                let part = *least.expect("more than one").0;
+                let Some(from) = parts.get_mut(&part).and_then(|part| part.open.pop_front()) else {
+                    // It met no other and has all it is joined with.
+                    let part = parts.remove(&part).expect("just found");
+                    let own = components.unused_label();
+                    now.insert(own, own);
+                    for position in part.reached {
+                        if components.labels[position] != NO_COMPONENT {
+                            components.take(position);
+                        }
+                        components.put(position, own);
+                    }
+                    continue;
+                };
+                most = most.checked_sub(1)?;
+                let cell = table.cell(from);
+                let here = seed_of[from];
+                found.clear();
+                taken.from(cell, |to| found.push(to));
+                taken.to(cell, |to| seed_of[to] != here, |to| found.push(to));
+                let others = others_to.get_or_insert_with(|| taken.others_to());
+                found.extend(others.get(&cell).into_iter().flatten());
+                for &to in &found {
+                    let here = root(&mut joined, here as usize - 1);
+                    if seed_of[to] == 0 {
+                        seed_of[to] = as_u32(here + 1);
+                        let part = parts.get_mut(&here).expect("a part not joined away");
+                        part.reached.push(to);
+                        part.open.push_back(to);
+                        continue;
+                    }
+                    let there = root(&mut joined, seed_of[to] as usize - 1);
+                    if here != there {
+                        join(&mut joined, here, there);
+                        let gone = parts.remove(&here.max(there)).expect("a part");
+                        let part = parts.get_mut(&here.min(there)).expect("a part");
+                        part.reached.extend(gone.reached);
+                        part.open.extend(gone.open);
+                    }
+                }
+            }
+        }
+        for ((position, _), label) in within.into_iter().zip(labels) {
+            if components.labels[position] == NO_COMPONENT {
+                components.put(position, label);
+            }
+        }
+        let without = |label: &u32| components.members[*label as usize].is_empty();
+        let unused: Vec<_> = now.into_keys().filter(without).collect();
+        components.unused.extend(unused);
+        Some(components)
     }
 }
 
@@ -2611,6 +2980,162 @@ mod tests {
                 components.len()
             );
         }
+    }
+
+    /// Over many changes in turn, small ones and larger, of cells and of
+    /// edges, the components followed are those labelled anew: the same cells
+    /// share one, there are as many, and each lists its cells.
+    #[test]
+    fn components_that_follow_a_change_are_those_labelled_anew() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |below: i64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            ((state >> 33) % below as u64) as i64
+        };
+        const WIDE: i64 = 40;
+        let (mut followed, mut split, mut merged) = (0, 0, 0);
+        for round in 0..24 {
+            let policy = PlanarNavNeighborPolicy {
+                max_step_cells: 1 + (round % 2) as u8,
+                diagonal: round % 3 == 0,
+            };
+            // How many of a hundred cells are there, and edges between them.
+            let (cells, open) = [(100, 97), (80, 90), (62, 95), (95, 60)][round % 4];
+            let reach = if round % 5 == 0 { 3 } else { 1 };
+            let target = |random: &mut dyn FnMut(i64) -> i64, from: VoxelCoord| {
+                let far = if random(12) == 0 { reach } else { 1 };
+                let (dx, dz) = planar_nav_offsets(true)[random(8) as usize];
+                VoxelCoord::new(from.x + dx * far, from.y + random(3) - 1, from.z + dz * far)
+            };
+            let level = |x: i64, z: i64| (x * 3 + z) / 17;
+            let mut held = BTreeSet::new();
+            for (x, z) in (0..WIDE).flat_map(|x| (0..WIDE).map(move |z| (x, z))) {
+                for y in [level(x, z), level(x, z) + 4] {
+                    if random(100) < if y < 4 { cells } else { 30 } {
+                        held.insert(VoxelCoord::new(x, y, z));
+                    }
+                }
+            }
+            let mut projection =
+                NavProjection::from_walkable_cells(test_grid(), held.iter().copied());
+            let every = |random: &mut dyn FnMut(i64) -> i64, from: VoxelCoord| {
+                let mut targets: Vec<_> = planar_nav_offsets(true)
+                    .iter()
+                    .filter(|_| random(100) < open)
+                    .flat_map(|&(dx, dz)| {
+                        (-1..2)
+                            .map(move |up| VoxelCoord::new(from.x + dx, from.y + up, from.z + dz))
+                    })
+                    .collect();
+                if random(4) == 0 {
+                    targets.push(target(random, from));
+                }
+                targets
+            };
+            let mut edges = NavEdgeAdmission::from_allowed_edges(held.iter().flat_map(|&from| {
+                let targets = every(&mut random, from);
+                let targets = targets.into_iter().filter(|to| held.contains(to));
+                targets.map(|to| (from, to)).collect::<Vec<_>>()
+            }));
+            let mut components = NavComponents::label(&projection, &edges, policy);
+            for step in 0..80 {
+                // A wall across, a block, or a cell, put up or taken away,
+                // and at times another somewhere else.
+                let sites: Vec<_> = (0..1 + step % 3 / 2)
+                    .map(|site| {
+                        let size = [(1, 1), (WIDE, 1), (3, 5), (1, WIDE), (2, 2)];
+                        let (wide, deep) = size[(step + site) % 5];
+                        (random(WIDE), random(WIDE), wide, deep, random(100) < 50)
+                    })
+                    .collect();
+                let within = |by: i64, (x, z): (i64, i64)| {
+                    let mut at = sites.iter().filter(move |&&(from, along, wide, deep, _)| {
+                        (from - by..from + wide + by).contains(&x)
+                            && (along - by..along + deep + by).contains(&z)
+                    });
+                    at.next().map(|&(.., there)| there)
+                };
+                let columns: Vec<_> = (-reach..WIDE + reach)
+                    .flat_map(|x| (-reach..WIDE + reach).map(move |z| (x, z)))
+                    .filter(|&column| within(reach, column).is_some())
+                    .collect();
+                let before = components.len();
+                let changing = components.changing(&projection, &edges, &columns);
+                let mut changes = Vec::new();
+                for &(x, z) in &columns {
+                    let inside = (0..WIDE).contains(&x) && (0..WIDE).contains(&z);
+                    if let Some(there) = within(0, (x, z)).filter(|_| inside && random(10) > 0) {
+                        changes.push((VoxelCoord::new(x, level(x, z), z), there));
+                    }
+                }
+                let was: Vec<_> = held
+                    .iter()
+                    .copied()
+                    .filter(|cell| columns.binary_search(&(cell.x, cell.z)).is_ok())
+                    .collect();
+                for (cell, there) in &changes {
+                    if *there {
+                        held.insert(*cell);
+                    } else {
+                        held.remove(cell);
+                    }
+                }
+                projection.set_walkable_cells(changes);
+                let withdrawn: Vec<_> = was
+                    .iter()
+                    .flat_map(|&from| edges.from(from).map(move |to| (from, to, false)))
+                    .collect();
+                edges.set_allowed_edges(withdrawn);
+                let from: Vec<_> = held
+                    .iter()
+                    .copied()
+                    .filter(|cell| columns.binary_search(&(cell.x, cell.z)).is_ok())
+                    .collect();
+                let admitted: Vec<_> = from
+                    .into_iter()
+                    .flat_map(|from| {
+                        let targets = every(&mut random, from);
+                        targets.into_iter().map(move |to| (from, to, true))
+                    })
+                    .filter(|(_, to, _)| held.contains(to))
+                    .collect();
+                edges.set_allowed_edges(admitted);
+
+                components = if changing.layouts == projection.walkable.layouts() {
+                    let taken = TakenEdges::new(&projection, &edges, policy);
+                    let mut found = changing.follow(taken, usize::MAX).unwrap();
+                    found.translated(&projection, &edges);
+                    followed += 1;
+                    split += usize::from(found.len() > before);
+                    merged += usize::from(found.len() < before);
+                    found
+                } else {
+                    changing.changed(&projection, &edges, policy)
+                };
+                let anew = NavComponents::label(&projection, &edges, policy);
+                let table = &projection.walkable;
+                let pairs: BTreeSet<_> = table
+                    .held()
+                    .map(|(at, _)| (components.labels[at], anew.labels[at]))
+                    .collect();
+                assert_eq!(components.len(), anew.len(), "round {round}, step {step}");
+                assert_eq!(pairs.len(), anew.len(), "round {round}, step {step}");
+                let listed: usize = components.members.iter().map(Vec::len).sum();
+                assert_eq!(listed, table.len());
+                for (label, members) in components.members.iter().enumerate() {
+                    for (place, &at) in members.iter().enumerate() {
+                        assert_eq!(components.labels[at as usize] as usize, label);
+                        assert_eq!(components.places[at as usize] as usize, place);
+                    }
+                }
+            }
+        }
+        assert!(
+            followed > 1_500 && split > 300 && merged > 300,
+            "{followed} {split} {merged}"
+        );
     }
 
     /// The columns of a box come in order with what they hold, whether the

@@ -118,8 +118,8 @@ pub use soft_body_skin::DynamicsSoftBodySkin;
 pub use static_mesh::{
     StaticMeshAssetId, StaticMeshBaked, StaticMeshBounds, StaticMeshColliderAsset,
     StaticMeshColliderInstance, StaticMeshCollisionError, StaticMeshCollisionProjection,
-    StaticMeshCollisionReceipt, StaticMeshHit, StaticMeshInstanceId, StaticMeshResidencyPlan,
-    StaticMeshTransform,
+    StaticMeshCollisionReceipt, StaticMeshFootprints, StaticMeshHit, StaticMeshInstanceId,
+    StaticMeshResidencyPlan, StaticMeshTransform,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

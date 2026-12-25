@@ -34,6 +34,9 @@ pub struct ColumnTable<T> {
     cells: Vec<VoxelCoord>,
     values: Vec<T>,
     len: usize,
+    /// How often it was laid out afresh, which gives every cell a new
+    /// position.
+    layouts: u64,
 }
 
 /// One column's positions: `count` cells from `start`, room for `capacity`.
@@ -167,7 +170,22 @@ impl<T: Copy> ColumnTable<T> {
             cells,
             values,
             len,
+            layouts: 0,
         }
+    }
+
+    /// Lays `entries` out in place of what it holds.
+    fn lay_out_afresh(&mut self, entries: Vec<(VoxelCoord, T)>) {
+        *self = Self {
+            layouts: self.layouts + 1,
+            ..Self::laid_out(entries)
+        };
+    }
+
+    /// How often every cell was given a new position. Between two such times
+    /// only cells of columns that others were added to or taken from move.
+    pub(crate) fn layouts(&self) -> u64 {
+        self.layouts
     }
 
     pub fn len(&self) -> usize {
@@ -326,7 +344,7 @@ impl<T: Copy> ColumnTable<T> {
         if entries.len() >= self.len.max(1) {
             entries.extend(self.iter().map(|(cell, value)| (cell, *value)));
             entries.sort_by_key(|(cell, _)| (cell.x, cell.z, cell.y));
-            *self = Self::laid_out(entries);
+            self.lay_out_afresh(entries);
             return;
         }
         entries.sort_by_key(|(cell, _)| (cell.x, cell.z, cell.y));
@@ -348,7 +366,7 @@ impl<T: Copy> ColumnTable<T> {
             self.len += run.len();
         }
         if self.cells.len() - self.len > self.len.max(COMPACT_MINIMUM) {
-            *self = Self::laid_out(self.iter().map(|(cell, value)| (cell, *value)).collect());
+            self.lay_out_afresh(self.iter().map(|(cell, value)| (cell, *value)).collect());
         }
     }
 

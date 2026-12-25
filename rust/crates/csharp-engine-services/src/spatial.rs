@@ -46,8 +46,8 @@ use engine_spatial::{
     CharacterControllerService, CharacterEdgeOutcome, CharacterGround, CharacterJumpOutcome,
     CharacterJumpPlan, CharacterObstacle, CharacterStance, MaterialVoxel, ShapeContact, SolidBox,
     StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance,
-    StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform, SurfaceMeshOptions,
-    SurfaceMode, Surroundings, TriggerVolumeSystem, VoxelCollisionScene,
+    StaticMeshFootprints, StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform,
+    SurfaceMeshOptions, SurfaceMode, Surroundings, TriggerVolumeSystem, VoxelCollisionScene,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
@@ -75,7 +75,7 @@ use character::{
     validate_character_controller_config,
 };
 use collision_navigation::{
-    derive_collision_navigation, ChangesSince, CollisionNavigationCache, CollisionNavigationDelta,
+    derive_collision_navigation, CollisionNavigationCache, CollisionNavigationDelta,
     CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, DerivationKey, Lane,
     Previous, SceneRevisions, SupportSnap,
 };

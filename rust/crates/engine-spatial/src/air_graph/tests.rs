@@ -1,5 +1,6 @@
 use super::*;
 use crate::{StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance};
+use svc_collision::StaticMeshInstanceId;
 
 /// Rock filling 0..20 × 0..6 × 0..20 but where `open`.
 fn rock(open: impl Fn(i64, i64, i64) -> bool) -> VoxelCollisionScene {

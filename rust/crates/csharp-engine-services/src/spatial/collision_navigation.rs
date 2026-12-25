@@ -5,6 +5,7 @@
 //! scene changed there, and derives the rest.
 
 use super::*;
+use svc_pathfinding::NavComponents;
 
 /// How far a scene change reaches: a support stands at most three eighths of
 /// a cell from its column's centre and its placement looks no farther than
@@ -19,8 +20,6 @@ fn dirty_margin(cell_size: f64, radius: f64) -> f64 {
 /// middle can lie in the plane of a voxel's side, where the ray would run down
 /// the side and meet it again and again before the floor.
 const PROBE_ASIDE: f64 = 1.0e-4;
-/// Beyond this many recorded changes the next publication derives everything.
-const MAX_DIRTY_REGIONS: usize = 256;
 
 /// A validated collision-navigation policy: everything besides the scene
 /// and the vertical range that a derived column or edge depends on.
@@ -252,21 +251,64 @@ impl ColumnBounds {
     pub(super) fn len(self) -> u64 {
         (self.max_x - self.min_x + 1) as u64 * (self.max_z - self.min_z + 1) as u64
     }
+
+    /// Those of [`Self::columns`] that `other` has not.
+    fn beyond(self, other: Self) -> impl Iterator<Item = Column> {
+        (self.min_x..=self.max_x).flat_map(move |x| {
+            let below = if (other.min_x..=other.max_x).contains(&x) {
+                self.max_z.min(other.min_z - 1)
+            } else {
+                self.max_z
+            };
+            let above = self.min_z.max(other.max_z + 1).max(below + 1);
+            let along = (self.min_z..=below).chain(above..=self.max_z);
+            along.map(move |z| (x, z))
+        })
+    }
 }
 
-/// What the last collision-derived publication was derived from, and the
-/// world regions whose collision changed since. Its columns and edges are
-/// those of the navigation installed beside it.
+/// Some of a box's columns, a bit each in the order of
+/// [`ColumnBounds::columns`].
+#[derive(Debug, Clone)]
+struct ColumnSet(Vec<u64>);
+
+impl ColumnSet {
+    fn none_of(bounds: ColumnBounds) -> Self {
+        Self(vec![0; bounds.len().div_ceil(64) as usize])
+    }
+
+    fn insert(&mut self, index: usize) {
+        self.0[index / 64] |= 1 << (index % 64);
+    }
+
+    /// Those in the set, which is one of `bounds`.
+    fn of(&self, bounds: ColumnBounds) -> impl Iterator<Item = Column> + '_ {
+        let deep = (bounds.max_z - bounds.min_z + 1) as usize;
+        let words = self.0.iter().enumerate().filter(|(_, &word)| word != 0);
+        words.flat_map(move |(at, &word)| {
+            let set = (0..64).filter(move |bit| word >> bit & 1 == 1);
+            set.map(move |bit| {
+                let index = at * 64 + bit;
+                let (across, along) = (index / deep, index % deep);
+                (bounds.min_x + across as i64, bounds.min_z + along as i64)
+            })
+        })
+    }
+}
+
+/// What a collision-derived publication is derived from, and the columns that
+/// the collision changed near since. Its columns and edges are those of the
+/// navigation installed beside it.
 #[derive(Debug, Clone)]
 pub(super) struct CollisionNavigationCache {
+    grid: VoxelGridSpec,
     key: DerivationKey,
     /// The scene the columns plus `dirty` describe. A publication against any
     /// other scene derives everything.
     scene: SceneRevisions,
     bounds: ColumnBounds,
-    /// World-space `[min_x, min_z, max_x, max_z]` of changes since; `None`
-    /// once too many were recorded.
-    dirty: Option<Vec<[f64; 4]>>,
+    /// The columns of `bounds` near changes since.
+    dirty: ColumnSet,
     /// How far the world's origin has moved the ground since the navigation
     /// beside it was numbered.
     moved: Moved,
@@ -292,58 +334,6 @@ impl Moved {
     fn cell(self, cell: VoxelCoord) -> VoxelCoord {
         let by = self.cells;
         VoxelCoord::new(cell.x + by.x, cell.y + by.y, cell.z + by.z)
-    }
-}
-
-/// Records changed world boxes, or nothing once too many were recorded.
-fn extend_dirty(
-    dirty: &mut Option<Vec<[f64; 4]>>,
-    regions: impl IntoIterator<Item = ([f64; 3], [f64; 3])>,
-) {
-    let Some(recorded) = dirty else {
-        return;
-    };
-    recorded.extend(
-        regions
-            .into_iter()
-            .map(|(min, max)| [min[0], min[2], max[0], max[2]]),
-    );
-    if recorded.len() > MAX_DIRTY_REGIONS {
-        *dirty = None;
-    }
-}
-
-/// The collision changes made since a deferred derivation took its scene.
-pub(super) struct ChangesSince {
-    scene: SceneRevisions,
-    /// `None` when too many were recorded or one was not seen coming.
-    dirty: Option<Vec<([f64; 3], [f64; 3])>>,
-}
-
-impl ChangesSince {
-    pub(super) fn new(scene: SceneRevisions) -> Self {
-        Self {
-            scene,
-            dirty: Some(Vec::new()),
-        }
-    }
-
-    pub(super) fn record_change(
-        &mut self,
-        before: SceneRevisions,
-        after: SceneRevisions,
-        regions: impl IntoIterator<Item = ([f64; 3], [f64; 3])>,
-    ) {
-        if self.scene != before {
-            self.dirty = None;
-        }
-        self.scene = after;
-        if let Some(dirty) = &mut self.dirty {
-            dirty.extend(regions);
-            if dirty.len() > MAX_DIRTY_REGIONS {
-                self.dirty = None;
-            }
-        }
     }
 }
 
@@ -432,12 +422,18 @@ impl CollisionNavigationGraph {
 }
 
 impl CollisionNavigationCache {
-    pub(super) fn new(key: DerivationKey, scene: SceneRevisions, bounds: ColumnBounds) -> Self {
+    pub(super) fn new(
+        grid: VoxelGridSpec,
+        key: DerivationKey,
+        scene: SceneRevisions,
+        bounds: ColumnBounds,
+    ) -> Self {
         Self {
+            grid,
             key,
             scene,
             bounds,
-            dirty: Some(Vec::new()),
+            dirty: ColumnSet::none_of(bounds),
             moved: Moved::NOT,
         }
     }
@@ -449,25 +445,18 @@ impl CollisionNavigationCache {
         &mut self,
         before: SceneRevisions,
         after: SceneRevisions,
-        regions: impl IntoIterator<Item = ([f64; 3], [f64; 3])>,
+        regions: &[([f64; 3], [f64; 3])],
     ) {
         if self.scene != before {
             return;
         }
         self.scene = after;
-        extend_dirty(&mut self.dirty, regions);
-    }
-
-    /// Follows the collision changes made while a deferred derivation of
-    /// this cache ran, so the next publication re-derives near them.
-    pub(super) fn follow(&mut self, changes: ChangesSince) {
-        if changes.scene == self.scene {
-            return;
-        }
-        self.scene = changes.scene;
-        match changes.dirty {
-            Some(regions) => extend_dirty(&mut self.dirty, regions),
-            None => self.dirty = None,
+        let radius = f64::from(self.key.policy.character.shape.radius);
+        for (min, max) in regions {
+            let region = [min[0], min[2], max[0], max[2]];
+            for column in columns_near(self.grid, self.bounds, region, radius) {
+                self.dirty.insert(self.bounds.index(column));
+            }
         }
     }
 
@@ -498,16 +487,6 @@ impl CollisionNavigationCache {
             cells: self.moved.cell(VoxelCoord::new(dx, dy, dz)),
             up: self.moved.up + shift[1],
         };
-        if let Some(dirty) = &mut self.dirty {
-            for region in dirty {
-                *region = [
-                    region[0] + shift[0],
-                    region[1] + shift[2],
-                    region[2] + shift[0],
-                    region[3] + shift[2],
-                ];
-            }
-        }
         self.bounds = ColumnBounds {
             min_x: self.bounds.min_x + dx,
             max_x: self.bounds.max_x + dx,
@@ -563,26 +542,20 @@ impl Stale {
 
 impl<'a> Previous<'a> {
     /// What a publication over `bounds` cannot keep.
-    pub(super) fn stale(self, grid: VoxelGridSpec, bounds: ColumnBounds) -> Stale {
+    pub(super) fn stale(self, bounds: ColumnBounds) -> Stale {
         let Self { cache, .. } = self;
-        let radius = f64::from(cache.key.policy.character.shape.radius);
-        let beyond = |of: ColumnBounds, other: ColumnBounds| {
-            of.columns().filter(move |&column| !other.contains(column))
-        };
-        let mut columns: Vec<_> = beyond(bounds, cache.bounds).collect();
-        for region in cache.dirty.iter().flatten() {
-            columns.extend(columns_near(grid, bounds, *region, radius));
-        }
+        let changed = cache.dirty.of(cache.bounds);
+        let mut columns: Vec<_> = changed.filter(|&column| bounds.contains(column)).collect();
+        columns.extend(bounds.beyond(cache.bounds));
         columns.sort_unstable();
-        columns.dedup();
-        let removed = beyond(cache.bounds, bounds).collect();
+        let removed = cache.bounds.beyond(bounds).collect();
         Stale { columns, removed }
     }
 
     /// Whether it still holds for `key` but for the changes it recorded.
     pub(super) fn describes(&self, key: &DerivationKey, scene: SceneRevisions) -> bool {
         let Self { cache, .. } = self;
-        cache.key == *key && cache.scene == scene && cache.dirty.is_some()
+        cache.key == *key && cache.scene == scene
     }
 
     /// The supports a column has now.
@@ -668,32 +641,46 @@ impl CollisionNavigationDelta {
         !self.incremental
     }
 
-    /// Whether what it was derived from is the grid it describes.
-    pub(super) fn changes_nothing(&self) -> bool {
-        self.incremental && self.derived.is_empty() && self.removed.is_empty()
-    }
-
     pub(super) fn reused_columns(&self) -> u64 {
         self.bounds.len() - self.derived_columns()
     }
 
-    /// The graph the delta describes: `installed`, which it was derived from,
-    /// changed in place, or one laid whole. The cost of a change follows the
-    /// derived columns; an origin moved since adds a pass over the box.
+    /// The graph the delta describes and its components: `previous`, which it
+    /// was derived from, changed in place, or laid whole. The cost of a change
+    /// follows the derived columns and what
+    /// [`svc_pathfinding::ChangingNavComponents::changed`] says; an origin moved
+    /// since adds a pass over the box.
     pub(super) fn apply(
         self,
         grid: VoxelGridSpec,
-        previous: Option<(CollisionNavigationCache, CollisionNavigationGraph)>,
-    ) -> (CollisionNavigationCache, CollisionNavigationGraph) {
+        policy: PlanarNavNeighborPolicy,
+        previous: Option<(
+            CollisionNavigationCache,
+            CollisionNavigationGraph,
+            NavComponents,
+        )>,
+    ) -> (
+        CollisionNavigationCache,
+        CollisionNavigationGraph,
+        NavComponents,
+    ) {
         let jump_cost = self.key.policy.jump.cost;
-        let cache = CollisionNavigationCache::new(self.key, self.scene, self.bounds);
-        let Some((previous, mut graph)) = previous.filter(|_| self.incremental) else {
+        let cache = CollisionNavigationCache::new(grid, self.key, self.scene, self.bounds);
+        let Some((previous, mut graph, mut components)) = previous.filter(|_| self.incremental)
+        else {
             let graph = CollisionNavigationGraph::new(grid, &self.derived, self.edges, jump_cost);
-            return (cache, graph);
+            let components = NavComponents::label(&graph.projection, &graph.edge_admission, policy);
+            return (cache, graph, components);
         };
         if !previous.moved.is_none() {
             graph.translate(previous.moved);
+            components.translated(&graph.projection, &graph.edge_admission);
         }
+        if self.derived.is_empty() && self.removed.is_empty() {
+            return (cache, graph, components);
+        }
+        let components =
+            components.changing(&graph.projection, &graph.edge_admission, &self.edge_columns);
         let mut withdrawn = Vec::new();
         for &(x, z) in &self.edge_columns {
             for &from in graph.stands.column(x, z).1 {
@@ -723,7 +710,8 @@ impl CollisionNavigationDelta {
             .insert_new(supports().map(Support::stand).collect());
         graph.projection.set_walkable_cells(walkable);
         graph.replace_edges(withdrawn, self.edges, jump_cost);
-        (cache, graph)
+        let components = components.changed(&graph.projection, &graph.edge_admission, policy);
+        (cache, graph, components)
     }
 }
 

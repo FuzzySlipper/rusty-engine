@@ -206,6 +206,71 @@ impl StaticMeshResidencyPlan {
 /// The instances a plan baked, for [`StaticMeshCollisionProjection::install_residency`].
 pub struct StaticMeshBaked(Vec<(StaticMeshInstanceId, PreparedInstance)>);
 
+/// The instances of a projection and where they stand, by id.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StaticMeshFootprints(Vec<Footprint>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Footprint {
+    id: StaticMeshInstanceId,
+    asset: StaticMeshAssetId,
+    geometry: u64,
+    transform: StaticMeshTransform,
+    /// `None` where they could not be computed.
+    bounds: Option<StaticMeshBounds>,
+}
+
+impl Footprint {
+    /// All but the id.
+    fn standing(&self) -> (StaticMeshAssetId, u64, [u64; 10]) {
+        let StaticMeshTransform {
+            translation: [x, y, z],
+            rotation: [i, j, k, w],
+            scale: [across, up, along],
+        } = self.transform;
+        let transform = [x, y, z, i, j, k, w, across, up, along].map(f64::to_bits);
+        (self.asset, self.geometry, transform)
+    }
+}
+
+impl StaticMeshFootprints {
+    /// The bounds of what stands otherwise than `before`, as it stood and as
+    /// it stands. An instance that took another's id and place is no change:
+    /// a product that lists its instances anew may number them anew.
+    pub fn changed_since(&self, before: &Self) -> Vec<Option<StaticMeshBounds>> {
+        let (mut gone, mut come) = (Vec::new(), Vec::new());
+        let mut stood = before.0.iter().peekable();
+        for now in &self.0 {
+            while let Some(was) = stood.next_if(|was| was.id < now.id) {
+                gone.push(was);
+            }
+            let was = stood.next_if(|was| was.id == now.id);
+            if was.is_none_or(|was| was.standing() != now.standing()) {
+                gone.extend(was);
+                come.push(now);
+            }
+        }
+        gone.extend(stood);
+        gone.sort_by_cached_key(|was| was.standing());
+        come.sort_by_cached_key(|now| now.standing());
+        let mut changed = Vec::new();
+        let mut gone = gone.into_iter().peekable();
+        for now in come {
+            while let Some(was) = gone.next_if(|was| was.standing() < now.standing()) {
+                changed.push(was.bounds);
+            }
+            if gone
+                .next_if(|was| was.standing() == now.standing())
+                .is_none()
+            {
+                changed.push(now.bounds);
+            }
+        }
+        changed.extend(gone.map(|was| was.bounds));
+        changed
+    }
+}
+
 /// Bake each instance, in parallel when there are several, in input order.
 fn bake_all(
     bakes: &[(StaticMeshInstanceId, PlannedAsset, StaticMeshTransform)],
@@ -453,23 +518,20 @@ impl StaticMeshCollisionProjection {
         self.revision
     }
 
-    /// Each instance's identity as placed (its asset, geometry and pose
-    /// together) and its world bounds, `None` where the bounds could not be
-    /// computed: what a reader keeps to learn which instances a later
-    /// revision placed, moved or removed, and where.
-    pub fn instance_footprints(
-        &self,
-    ) -> impl Iterator<Item = (StaticMeshInstanceId, u64, Option<StaticMeshBounds>)> + '_ {
-        self.instances.iter().map(|(id, instance)| {
-            (
-                *id,
-                instance.posed_topology,
-                self.frame_bounds(instance).map(|bounds| {
-                    let (min, max) = bounds.corners();
-                    ([min.x, min.y, min.z], [max.x, max.y, max.z])
-                }),
-            )
-        })
+    /// What stands where: what a reader keeps to learn where a later revision
+    /// changed.
+    pub fn footprints(&self) -> StaticMeshFootprints {
+        let instances = self.instances.iter().map(|(id, instance)| Footprint {
+            id: *id,
+            asset: instance.asset,
+            geometry: instance.geometry,
+            transform: instance.transform,
+            bounds: self.frame_bounds(instance).map(|bounds| {
+                let (min, max) = bounds.corners();
+                ([min.x, min.y, min.z], [max.x, max.y, max.z])
+            }),
+        });
+        StaticMeshFootprints(instances.collect())
     }
 
     /// Move every instance by `delta`, as a world-origin rebase moves the
@@ -1277,6 +1339,65 @@ mod tests {
         assert_eq!(hit.instance, StaticMeshInstanceId(12));
     }
 
+    /// A ramp numbered anew where it stood is no change; one that turned where
+    /// it stands, moved, came or went is, once for each place.
+    #[test]
+    fn footprints_change_where_what_stands_changes() {
+        let ramp_at = |id: u64, x: f64, turn: f64| StaticMeshColliderInstance {
+            id: StaticMeshInstanceId(id),
+            asset: StaticMeshAssetId(7),
+            transform: StaticMeshTransform {
+                translation: [x, 0.0, 0.0],
+                rotation: [0.0, (turn * 0.5).sin(), 0.0, (turn * 0.5).cos()],
+                ..StaticMeshTransform::IDENTITY
+            },
+        };
+        let mut projection = StaticMeshCollisionProjection::default();
+        let mut put = |cubes: &[StaticMeshColliderInstance]| {
+            projection.replace_all([ramp()], cubes.to_vec()).unwrap();
+            projection.footprints()
+        };
+        let wests = |changed: Vec<Option<StaticMeshBounds>>| {
+            let west = |(low, _): StaticMeshBounds| low[0].round();
+            let mut wests: Vec<_> = changed.into_iter().flatten().map(west).collect();
+            wests.sort_by(f64::total_cmp);
+            wests
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let stood = put(&[
+            ramp_at(1, 0.0, 0.0),
+            ramp_at(2, 5.0, 0.0),
+            ramp_at(3, 9.0, 0.0),
+        ]);
+        let numbered = put(&[
+            ramp_at(2, 0.0, 0.0),
+            ramp_at(3, 5.0, 0.0),
+            ramp_at(8, 9.0, 0.0),
+        ]);
+        assert_eq!(wests(numbered.changed_since(&stood)), []);
+        let turned = put(&[
+            ramp_at(2, 0.0, quarter),
+            ramp_at(3, 5.0, 0.0),
+            ramp_at(8, 9.0, 0.0),
+        ]);
+        assert_eq!(wests(turned.changed_since(&stood)).len(), 2);
+        let moved = put(&[
+            ramp_at(1, 0.0, 0.0),
+            ramp_at(2, 7.0, 0.0),
+            ramp_at(9, 12.0, 0.0),
+        ]);
+        assert_eq!(wests(moved.changed_since(&stood)), [5.0, 7.0, 9.0, 12.0]);
+        assert_eq!(wests(put(&[]).changed_since(&stood)), [0.0, 5.0, 9.0]);
+        // Two in one place are two.
+        let twice = put(&[
+            ramp_at(1, 0.0, 0.0),
+            ramp_at(2, 5.0, 0.0),
+            ramp_at(3, 9.0, 0.0),
+            ramp_at(4, 9.0, 0.0),
+        ]);
+        assert_eq!(wests(twice.changed_since(&stood)), [9.0]);
+    }
+
     #[test]
     fn a_rebase_moves_instances_without_rebaking_them() {
         let instance = |id, x| StaticMeshColliderInstance {
@@ -1332,8 +1453,8 @@ mod tests {
             assert_eq!(found(&projection), found(&built), "ray down at {x}");
         }
         assert_eq!(
-            projection.instance_footprints().collect::<Vec<_>>(),
-            built.instance_footprints().collect::<Vec<_>>()
+            projection.footprints().changed_since(&built.footprints()),
+            []
         );
         assert_eq!(
             projection.aabb_overlaps(

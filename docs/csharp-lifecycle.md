@@ -1428,16 +1428,21 @@ Republishing is incremental. The session keeps the previous collision-derived
 publication's columns and connections, and a new one derives only the X/Z
 columns that are new to the box or lie within one cell of collision that
 changed since: voxel edits, voxel chunk residency and static meshes that come,
-move or go record where they changed, and a world-origin rebase by a whole
-number of cells moves the kept columns with the grid. Any other collision
+move or go record where they changed, however many they are, and a world-origin
+rebase by a whole number of cells moves the kept columns with the grid. A static
+mesh that stands where it stood under another instance id is no change. Any other
+collision
 change (such as collidable materials), a different policy, or a different
 `WorldMin.Y`/`WorldMax.Y` derives the whole box. So keep the vertical range
 fixed, or snap it to a coarse step, when the box follows a moving point. The
 receipt's `DerivedColumnCount` and `ReusedColumnCount` show which path ran;
 the result is the same as a full derivation. A republish updates the installed
 navigation in place, so its cost follows the derived columns and their
-neighbours, not the box: one that derives nothing costs microseconds, or, just
-after the world's origin moved, about 0.1 µs a cell.
+neighbours, not the box: a door that shuts costs as much in a box of 74,000
+columns as in one of 400, about 0.15 ms, and a publication that derives nothing
+costs microseconds, or, just after the world's origin moved, about 0.1 µs a cell.
+One change does cost by the box, about 0.03 µs a cell: closing the only way
+between two large parts, or one with a long way round.
 
 The receipt also reports the cost: `EdgeTestCount` is the support-to-support
 edges tested with capsule casts (edges between kept columns are kept), and `DerivationMicroseconds` the time the

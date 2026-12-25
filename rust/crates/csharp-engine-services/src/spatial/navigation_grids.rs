@@ -36,8 +36,8 @@ struct GridFinish {
 
 impl GridFinish {
     /// The grid `delta` describes: `installed`, which it was derived from,
-    /// changed in place, or one laid whole. Its components are labelled anew
-    /// unless nothing changed. Its receipt's time runs from `started`.
+    /// changed in place, or one laid whole. Its receipt's time runs from
+    /// `started`.
     fn build(
         self,
         delta: CollisionNavigationDelta,
@@ -50,22 +50,12 @@ impl GridFinish {
             reused_columns: delta.reused_columns(),
             edge_tests: delta.edge_tests(),
         };
-        let (same, whole) = (delta.changes_nothing(), delta.is_whole());
-        let (previous, components) = installed
-            .and_then(|(cache, navigation)| {
-                let (graph, components) = navigation.into_graph()?;
-                Some(((cache, graph), components))
-            })
-            .unzip();
-        let (cache, graph) = delta.apply(self.grid, previous);
-        let (projection, edges) = (&graph.projection, &graph.edge_admission);
-        let components = match components.filter(|_| same) {
-            Some(mut components) => {
-                components.translated(projection, edges);
-                components
-            }
-            None => NavComponents::label(projection, edges, self.policy),
-        };
+        let whole = delta.is_whole();
+        let previous = installed.and_then(|(cache, navigation)| {
+            let (graph, components) = navigation.into_graph()?;
+            Some((cache, graph, components))
+        });
+        let (cache, graph, components) = delta.apply(self.grid, self.policy, previous);
         if let Some((shared, scene)) = shared.filter(|_| whole) {
             shared.keep(&cache, Arc::clone(scene), &graph, &components);
         }
@@ -154,7 +144,7 @@ impl WholeGrid {
             edge_tests: 0,
         };
         let (key, scene) = (self.key.clone(), SceneRevisions::of(scene));
-        let cache = CollisionNavigationCache::new(key, scene, self.bounds);
+        let cache = CollisionNavigationCache::new(self.finish.grid, key, scene, self.bounds);
         let finish = self.finish;
         Some(finish.put_together(cache, graph, components, work, started))
     }
@@ -189,12 +179,13 @@ type ReplacedGrid = (Option<NavigationGrid>, SpatialContentComposition);
 type DerivationOutcome = Result<Option<DerivedGrid>, String>;
 
 /// A collision-derived grid deriving on a worker from the scene as it was at
-/// the call, and the collision changes made since.
+/// the call.
 pub(super) struct PendingDerivation {
     /// Held for its drop.
     pub(super) _cancel: CancelOnDrop,
     pub(super) worker: std::thread::JoinHandle<DerivationOutcome>,
-    pub(super) changes: ChangesSince,
+    /// What it is derived from, and the collision changes made since.
+    pub(super) cache: CollisionNavigationCache,
 }
 
 /// Cancels a deferred derivation when its pending entry is dropped: the
@@ -363,14 +354,14 @@ impl SpatialSession {
             let PendingDerivation {
                 _cancel,
                 worker,
-                changes,
+                cache,
             } = self.derivations.remove(&grid_id).expect("listed above");
             let outcome = worker
                 .join()
                 .unwrap_or_else(|_| Err("the worker panicked".to_owned()));
             match outcome {
                 Ok(Some(mut derived)) => {
-                    derived.cache.follow(changes);
+                    derived.cache = cache;
                     let (_, replaced) = self.install_collision_grid(grid_id, derived);
                     // Freeing a large grid takes an update milliseconds; when
                     // no thread can be spawned, it drops here.
@@ -1116,7 +1107,7 @@ impl RuntimeSpatialBridge {
         let previous = session.collision_grid(grid_id);
         let previous = previous
             .filter(|previous| previous.describes(&whole.key, revisions))
-            .map(|previous| (previous, previous.stale(grid, bounds)));
+            .map(|previous| (previous, previous.stale(bounds)));
         let unchanged = (previous.as_ref()).is_some_and(|(_, stale)| stale.is_nothing());
         let found = (!unchanged).then(|| whole.find(&scene, started)).flatten();
         let derived = if let Some(found) = found {
@@ -1161,7 +1152,12 @@ impl RuntimeSpatialBridge {
         let scene = Arc::clone(&session.scene);
         let areas = session.areas_of(grid_id);
         let solid = areas.iter().any(NavigationArea::is_solid);
-        let changes = ChangesSince::new(SceneRevisions::of(&scene));
+        let cache = CollisionNavigationCache::new(
+            whole.finish.grid,
+            whole.key.clone(),
+            SceneRevisions::of(&scene),
+            whole.bounds,
+        );
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = {
             let cancel = Arc::clone(&cancel);
@@ -1199,7 +1195,7 @@ impl RuntimeSpatialBridge {
             PendingDerivation {
                 _cancel: CancelOnDrop(cancel),
                 worker,
-                changes,
+                cache,
             },
         );
         Ok(NativeCollisionNavigationReplaceReceipt {

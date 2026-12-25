@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use std::sync::{Arc, LazyLock};
 
 use core_space::{VoxelCoord, WorldOrigin};
-use svc_collision::{StaticMeshBounds, StaticMeshInstanceId};
+use svc_collision::StaticMeshFootprints;
 
 use crate::VoxelCollisionScene;
 
@@ -1574,7 +1574,7 @@ pub struct AirSceneWatch {
 struct Seen {
     mesh_state: u64,
     static_revision: u64,
-    footprints: HashMap<StaticMeshInstanceId, (u64, Option<StaticMeshBounds>)>,
+    footprints: StaticMeshFootprints,
     noncollidable: BTreeSet<u16>,
     origin: WorldOrigin,
     grid: core_space::VoxelGridSpec,
@@ -1620,7 +1620,7 @@ impl AirSceneWatch {
             self.seen = Some(Seen {
                 mesh_state: scene.mesh_state(),
                 static_revision,
-                footprints: footprints(scene),
+                footprints: scene.static_mesh_projection().footprints(),
                 noncollidable: scene.noncollidable_materials().clone(),
                 origin,
                 grid,
@@ -1631,7 +1631,7 @@ impl AirSceneWatch {
             *seen = Seen {
                 mesh_state: scene.mesh_state(),
                 static_revision,
-                footprints: footprints(scene),
+                footprints: scene.static_mesh_projection().footprints(),
                 noncollidable: scene.noncollidable_materials().clone(),
                 origin,
                 grid,
@@ -1668,26 +1668,10 @@ impl AirSceneWatch {
         seen.mesh_state = scene.mesh_state();
         if seen.static_revision != static_revision {
             seen.static_revision = static_revision;
-            let now = footprints(scene);
-            for (id, (identity, bounds)) in &now {
-                match seen.footprints.get(id) {
-                    Some((held, _)) if held == identity => {}
-                    Some((_, before)) => {
-                        everything |= before.is_none() || bounds.is_none();
-                        regions.extend(*before);
-                        regions.extend(*bounds);
-                    }
-                    None => {
-                        everything |= bounds.is_none();
-                        regions.extend(*bounds);
-                    }
-                }
-            }
-            for (id, (_, before)) in &seen.footprints {
-                if !now.contains_key(id) {
-                    everything |= before.is_none();
-                    regions.extend(*before);
-                }
+            let now = scene.static_mesh_projection().footprints();
+            for bounds in now.changed_since(&seen.footprints) {
+                everything |= bounds.is_none();
+                regions.extend(bounds);
             }
             seen.footprints = now;
         }
@@ -1699,16 +1683,6 @@ impl AirSceneWatch {
             AirSceneChange::Regions(regions)
         }
     }
-}
-
-fn footprints(
-    scene: &VoxelCollisionScene,
-) -> HashMap<StaticMeshInstanceId, (u64, Option<StaticMeshBounds>)> {
-    scene
-        .static_mesh_projection()
-        .instance_footprints()
-        .map(|(id, identity, bounds)| (id, (identity, bounds)))
-        .collect()
 }
 
 /// The chunks whose boxes come within `radius` of `point`, nearest first.

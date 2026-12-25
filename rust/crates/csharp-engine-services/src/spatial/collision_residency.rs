@@ -1,8 +1,5 @@
 use super::*;
 
-/// What a static mesh collider is, and the world box it fills where known.
-type MeshFootprint = (u64, Option<([f64; 3], [f64; 3])>);
-
 impl SpatialSession {
     /// Install the deferred static collision and content batches, with the
     /// heightfield tiles sampled so far, waiting for those still baking.
@@ -118,17 +115,9 @@ impl SpatialSession {
     /// after it.
     pub(super) fn change_static_meshes<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
         let before = SceneRevisions::of(&self.scene);
-        let mut stood = self.mesh_footprints();
+        let stood = self.mesh_footprints();
         let result = change(self);
-        let mut regions = Vec::new();
-        for (id, (identity, bounds)) in self.mesh_footprints() {
-            match stood.remove(&id) {
-                Some((same, _)) if same == identity => {}
-                Some((_, former)) => regions.extend([former, bounds]),
-                None => regions.push(bounds),
-            }
-        }
-        regions.extend(stood.into_values().map(|(_, former)| former));
+        let regions = self.mesh_footprints().changed_since(&stood);
         // A mesh whose bounds are unknown may have changed anything, which
         // unrecorded makes the next publication derive everything.
         if let Some(regions) = regions.into_iter().collect() {
@@ -139,15 +128,11 @@ impl SpatialSession {
 
     /// The static mesh colliders as [`Self::change_static_meshes`] compares
     /// them, or none while no navigation is derived from them.
-    fn mesh_footprints(&self) -> BTreeMap<StaticMeshInstanceId, MeshFootprint> {
+    fn mesh_footprints(&self) -> StaticMeshFootprints {
         if self.derivations.is_empty() && self.grids.values().all(|grid| grid.cache.is_none()) {
-            return BTreeMap::new();
+            return StaticMeshFootprints::default();
         }
-        self.scene
-            .static_mesh_projection()
-            .instance_footprints()
-            .map(|(id, identity, bounds)| (id, (identity, bounds)))
-            .collect()
+        self.scene.static_mesh_projection().footprints()
     }
 
     fn record_change(&mut self, before: SceneRevisions, regions: Vec<([f64; 3], [f64; 3])>) {
@@ -157,12 +142,10 @@ impl SpatialSession {
             .values_mut()
             .filter_map(|grid| grid.cache.as_mut())
         {
-            cache.record_change(before, after, regions.clone());
+            cache.record_change(before, after, &regions);
         }
         for pending in self.derivations.values_mut() {
-            pending
-                .changes
-                .record_change(before, after, regions.clone());
+            pending.cache.record_change(before, after, &regions);
         }
     }
 }

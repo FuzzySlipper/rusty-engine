@@ -86,17 +86,7 @@ fn streets(count: usize) -> Arc<VoxelCollisionScene> {
             .into_iter()
             .map(move |corners| corners.map(|[x, y, z]| [x + at as f64 * STREET, y, z]))
     });
-    let instances = boxes
-        .zip(1..)
-        .map(|([min, max], id)| StaticMeshColliderInstance {
-            id: StaticMeshInstanceId(id),
-            asset: StaticMeshAssetId(1),
-            transform: StaticMeshTransform {
-                translation: [0, 1, 2].map(|axis| (min[axis] + max[axis]) * 0.5),
-                scale: [0, 1, 2].map(|axis| max[axis] - min[axis]),
-                ..StaticMeshTransform::IDENTITY
-            },
-        });
+    let instances = boxes.zip(1..).map(|(corners, id)| placed(id, corners));
     let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, []).unwrap();
     scene
         .replace_static_mesh_colliders([cube()], instances.collect::<Vec<_>>())
@@ -514,6 +504,217 @@ fn measure_streets() {
             moved[times / 2],
             fingerprint(&bridge, session),
         );
+    }
+}
+
+/// The cube of [`cube`] as the box between two corners.
+fn placed(id: u64, [min, max]: [[f64; 3]; 2]) -> StaticMeshColliderInstance {
+    StaticMeshColliderInstance {
+        id: StaticMeshInstanceId(id),
+        asset: StaticMeshAssetId(1),
+        transform: StaticMeshTransform {
+            translation: [0, 1, 2].map(|axis| (min[axis] + max[axis]) * 0.5),
+            scale: [0, 1, 2].map(|axis| max[axis] - min[axis]),
+            ..StaticMeshTransform::IDENTITY
+        },
+    }
+}
+
+/// A session over a floor of 140 m with `others` crates on it, and what
+/// publishes a grid over the middle `wide` metres of it. A wall across it at
+/// the leaf of [`turn_leaf`] ends at each of `gaps` along X.
+fn yard(
+    others: usize,
+    wide: f64,
+    gaps: &[[f64; 2]],
+) -> (
+    RuntimeSpatialBridge,
+    NativeCollisionNavigationReplaceRequest,
+) {
+    let floor = placed(1, [[-70.0, -1.0, -70.0], [70.0, 0.0, 70.0]]);
+    let crates = (0..others).map(|at| {
+        let (x, z) = ((at % 50) as f64 * 2.7 - 67.0, (at / 50) as f64 * 3.3 - 66.0);
+        placed(1000 + at as u64, [[x, 0.0, z], [x + 0.4, 1.0, z + 0.4]])
+    });
+    let mut west = -70.0;
+    let ends = gaps
+        .iter()
+        .copied()
+        .chain((!gaps.is_empty()).then_some([70.0; 2]));
+    let walls = ends.zip(10..).map(|([low, high], id)| {
+        let wall = placed(id, [[west, 0.0, 1.0], [low, 2.5, 1.1]]);
+        west = high;
+        wall
+    });
+    let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, []).unwrap();
+    scene
+        .replace_static_mesh_colliders(
+            [cube()],
+            [floor]
+                .into_iter()
+                .chain(crates)
+                .chain(walls)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    let (bridge, mut request) = over(&Arc::new(scene), 1, 0.5, false);
+    let half = (wide * 0.5) as f32;
+    (request.world_min.x, request.world_min.z) = (-half, -half);
+    (request.world_max.x, request.world_max.z) = (half, half);
+    (bridge, request)
+}
+
+/// Lays a leaf of 1.4 by 0.1 m at (1, 1), or takes it away.
+fn turn_leaf(bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle, there: bool) {
+    let one = |x, y, z| NativeVec3 { x, y, z };
+    let leaf = NativeStaticMeshInstance {
+        id: 100,
+        asset: 1,
+        transform: NativeTransform {
+            translation: one(1.7, 1.25, 1.05),
+            rotation: NativeQuat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            },
+            scale: one(1.4, 2.5, 0.1),
+        },
+    };
+    let removed = 100;
+    let request = NativeCollisionResidencyRequest {
+        session,
+        assets: std::ptr::null(),
+        assets_len: 0,
+        vertices: std::ptr::null(),
+        vertices_len: 0,
+        triangles: std::ptr::null(),
+        triangles_len: 0,
+        instances: &leaf,
+        instances_len: usize::from(there),
+        removed_assets: std::ptr::null(),
+        removed_assets_len: 0,
+        removed_instances: &removed,
+        removed_instances_len: usize::from(!there),
+        deferred: false,
+    };
+    bridge.apply_collision_residency(&request).unwrap();
+}
+
+/// The components of a grid, as the cells each of them has.
+fn components(
+    bridge: &RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+) -> (usize, String) {
+    let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+    let components = grid.components.as_ref().unwrap();
+    (components.len(), fingerprint(bridge, session))
+}
+
+/// Many crates set down at once, more than are worth a box each, change the
+/// columns near them only, and the grid is the one derived whole.
+#[test]
+fn a_grid_among_many_changes_derives_the_columns_near_them() {
+    let (mut bridge, request) = yard(0, 100.0, &[]);
+    let session = request.session;
+    bridge.replace_collision_navigation(&request).unwrap();
+    let place = |at: usize| {
+        let (x, z) = ((at % 30) as f64 * 0.7 - 30.0, (at / 30) as f64 * 0.9 - 30.0);
+        placed(5000 + at as u64, [[x, 0.0, z], [x + 0.4, 1.0, z + 0.4]])
+    };
+    let crates: Vec<_> = (0..600).map(place).collect();
+    let set = |bridge: &mut RuntimeSpatialBridge, crates: Vec<StaticMeshColliderInstance>, gone| {
+        let state = bridge.sessions.get_mut(&session.value).unwrap();
+        state.change_static_meshes(|state| {
+            let scene = Arc::make_mut(&mut state.scene);
+            scene
+                .apply_static_mesh_residency([], crates, [], gone)
+                .unwrap();
+        });
+    };
+    set(&mut bridge, crates.clone(), Vec::new());
+    let receipt = bridge.replace_collision_navigation(&request).unwrap();
+    assert!(receipt.derived_column_count > 1000);
+    assert!(receipt.derived_column_count * 10 < receipt.reused_column_count);
+
+    let state = bridge.sessions[&session.value].scene.clone();
+    let (mut other, mut alone) = over(&state, 1, 0.5, false);
+    (alone.world_min, alone.world_max) = (request.world_min, request.world_max);
+    other.replace_collision_navigation(&alone).unwrap();
+    assert_eq!(
+        components(&bridge, session),
+        components(&other, alone.session)
+    );
+
+    // The same crates under other numbers are the same ground.
+    let gone = crates.iter().map(|instance| instance.id).collect();
+    let numbered = crates
+        .into_iter()
+        .map(|instance| StaticMeshColliderInstance {
+            id: StaticMeshInstanceId(instance.id.0 + 7),
+            ..instance
+        });
+    let (first, rest): (Vec<_>, Vec<_>) = numbered.partition(|instance| instance.id.0 < 5300);
+    set(&mut bridge, first.into_iter().chain(rest).collect(), gone);
+    let receipt = bridge.replace_collision_navigation(&request).unwrap();
+    assert_eq!(receipt.derived_column_count, 0);
+}
+
+/// What a small change of the collision costs, by how large the grid is and
+/// how many other colliders there are:
+/// `cargo test --release -p csharp-engine-services --lib measure_small_changes -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing measurement"]
+fn measure_small_changes() {
+    const ROUNDS: usize = 200;
+    /// Where the leaf turns.
+    const GATE: [f64; 2] = [1.0, 2.4];
+    let open: &[[f64; 2]] = &[];
+    for (name, others, gaps) in [
+        ("open", 0, open),
+        ("open", 2000, open),
+        ("two gates", 0, &[GATE, [5.0, 6.4]]),
+        ("a far gate", 0, &[GATE, [32.0, 33.4]]),
+        ("one gate", 0, &[GATE]),
+    ] {
+        for wide in [10.0, 34.0, 68.0, 136.0] {
+            let (mut bridge, request) = yard(others, wide, gaps);
+            let session = request.session;
+            bridge.replace_collision_navigation(&request).unwrap();
+            let [mut leaf, mut shut, mut opened, mut same] =
+                [(); 4].map(|()| Vec::with_capacity(ROUNDS));
+            let mut receipt = None;
+            for round in 0..ROUNDS {
+                let started = std::time::Instant::now();
+                turn_leaf(&mut bridge, session, round % 2 == 0);
+                leaf.push(started.elapsed());
+                let started = std::time::Instant::now();
+                receipt = Some(bridge.replace_collision_navigation(&request).unwrap());
+                let change = if round % 2 == 0 {
+                    &mut shut
+                } else {
+                    &mut opened
+                };
+                change.push(started.elapsed());
+                let started = std::time::Instant::now();
+                bridge.replace_collision_navigation(&request).unwrap();
+                same.push(started.elapsed());
+            }
+            let receipt = receipt.unwrap();
+            let of = |took: &mut Vec<std::time::Duration>| {
+                took.sort_unstable();
+                [0, took.len() / 2].map(|at| took[at].as_micros())
+            };
+            println!(
+                "SMALL {name}, others={others} wide={wide} derived={} reused={} shut_us={:?} opened_us={:?} same_us={:?} leaf_us={:?}",
+                receipt.derived_column_count,
+                receipt.reused_column_count,
+                of(&mut shut),
+                of(&mut opened),
+                of(&mut same),
+                of(&mut leaf),
+            );
+        }
     }
 }
 
