@@ -267,10 +267,15 @@ impl Felt {
         pressed: 0.0,
     };
 
-    /// Has it look out for charges that came to a cell beside it. One that came
-    /// more than `follows` seconds ago and was too weak has no part in them.
+    /// Has it look out for charges that came to a cell beside it. One that was
+    /// awaited or came more than `follows` seconds ago, and was too weak to come
+    /// or to be told of, has no part in what they do.
     fn await_from(&mut self, charges: u64, gas: &Gas, now: f32, follows: f32) {
-        let new = charges & !(self.had | self.awaits);
+        let charges = charges & !self.had;
+        if charges != 0 && now - self.since > follows {
+            self.awaits = 0;
+        }
+        let new = charges & !self.awaits;
         if new != 0 {
             if self.awaits == 0 && (self.owes == 0 || now - self.carried >= follows) {
                 (self.least, self.slack) = (gas.over(), gas.speed);
@@ -347,7 +352,8 @@ impl Felt {
     /// Begins the front of what has come, once it is worth telling of.
     fn come(&mut self, over: f32, now: f32, follows: f32, charges: &Charges) {
         let found = if self.least > COMES { self.least } else { 0.0 };
-        let soon = now - self.carried < follows || now - self.last > APART;
+        // While another is awaited, a rise is not of one that came long ago.
+        let soon = now - self.carried < follows || self.awaits == 0 && now - self.last > APART;
         if self.owes == 0 || !soon || over <= found + COMES {
             return;
         }

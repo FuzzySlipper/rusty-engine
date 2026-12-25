@@ -698,9 +698,9 @@ fn a_front_is_of_a_charge_that_reaches_there() {
     assert_eq!(numbers, [2, 5], "{came:?}");
 }
 
-/// A charge that came too weakly to be told of has no part in the front of one
-/// that comes later, however strong it was where it went off. With one that comes
-/// as it does it has.
+/// A charge that came too weakly to be told of, or to come at all, has no part
+/// in the front of one that comes later, however strong it was where it went
+/// off. With one that comes as it does it has.
 #[test]
 fn a_weak_charge_has_no_part_in_a_later_front() {
     const STEP: f32 = 0.001;
@@ -745,6 +745,33 @@ fn a_weak_charge_has_no_part_in_a_later_front() {
         }
     };
     assert_eq!(told(100, &shut), (1, 2, [Some(2), Some(102)]));
+    // One that is too weak to come, as past the end of its way.
+    let faint = |step| {
+        if step >= 102 {
+            1_000.0
+        } else {
+            0.4 * weak(step)
+        }
+    };
+    assert_eq!(told(100, &faint), (1, 2, [None, Some(102)]));
+    let faint_shut = |step| {
+        if step >= 102 {
+            1_000.0
+        } else {
+            0.4 * shut(step)
+        }
+    };
+    assert_eq!(told(100, &faint_shut), (1, 2, [None, Some(102)]));
+    // A rise that takes its time, over what the first left.
+    let slow = |step| match step {
+        0..2 => 0.0,
+        2..102 => 250.0,
+        _ => 250.0 + 30.0 * (step - 101) as f32,
+    };
+    assert_eq!(told(100, &slow), (1, 2, [Some(2), Some(105)]));
+    // Alone, one may take as long as it likes.
+    let late = |step| if step >= 150 { 1_000.0 } else { 0.0 };
+    assert_eq!(told(1_000, &late), (1, 1, [Some(150), None]));
     let both = |step| if step >= 2 { 1_000.0 } else { 0.0 };
     assert_eq!(told(0, &both), (1, 1, [Some(2), Some(2)]));
 }
