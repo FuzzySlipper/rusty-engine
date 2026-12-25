@@ -815,6 +815,11 @@ impl NavigationState {
             .collect()
     }
 
+    /// Whether a body may be in a cell.
+    pub(super) fn is_open(&self, cell: VoxelCoord) -> bool {
+        self.projection.is_walkable(cell) && self.traversal().is_allowed(cell)
+    }
+
     pub(super) fn cell_center(&self, cell: VoxelCoord) -> Vec3 {
         let at = self.standing_place(cell);
         Vec3::new(at.x as f32, at.y as f32, at.z as f32)

@@ -54,6 +54,13 @@ Setting a body again changes it where it stands. A new one is put on the grid
 where it is nearest. Positions and goals are where feet stand, in the session's frame;
 floors over one another are told apart by height.
 
+A thin wall, or a shut leaf, can run through a cell of the grid in which a body fits on one
+side of it alone. On a grid derived from collision the crowd keeps to the side a position is
+on: a body put down behind such a wall takes the nearest cell on its own side, up to 3 m
+away, and one that goes to a point behind it goes round by the door, however near it was to
+begin with. Where walls part a body or its goal from every cell, it has `NoWay`. The walls
+are looked for in the update after a body, a goal or a point was set.
+
 A **goal** stays until another is set:
 
 | `CrowdGoal` | |

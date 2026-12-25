@@ -133,6 +133,36 @@ impl Place {
         });
     }
 
+    fn remove(&mut self, removed: &[u64]) {
+        self.call(|place, api| {
+            let request = NativeCrowdBodiesRequest {
+                crowd: place.crowd,
+                bodies: std::ptr::null(),
+                bodies_len: 0,
+                removed: removed.as_ptr(),
+                removed_len: removed.len(),
+            };
+            ask!(api.crowd, set_bodies, &request);
+        });
+    }
+
+    fn put(&mut self, id: u64, [x, z]: [f32; 2]) {
+        let to = NativeCrowdPlace {
+            id,
+            position: at(x, z),
+            velocity: NativeVec3::default(),
+            yaw_radians: 0.0,
+        };
+        self.call(|place, api| {
+            let request = NativeCrowdPlacesRequest {
+                crowd: place.crowd,
+                places: &to,
+                places_len: 1,
+            };
+            ask!(api.crowd, place, &request);
+        });
+    }
+
     fn run(&mut self, seconds: f32) -> Vec<NativeCrowdWalker> {
         for _ in 0..(seconds * 60.0) as u32 {
             self.step += 1;
@@ -348,10 +378,15 @@ fn everybody_walks_on_when_the_world_origin_moves() {
     assert!((there.position.x + 80.0).abs() < 0.8, "{there:?}");
 }
 
-/// A place with grid 2: floor `before` metres high to x = 6, then `after`,
-/// and no stairs.
-/// Gives the gravity of the grid's character too.
-fn ledge(before: f32, after: f32) -> (Place, f32) {
+type Face = [[f32; 3]; 4];
+
+/// A place with grid 2 over faces, up to so many metres along x and z. Gives
+/// the gravity of the grid's character too.
+fn laid(
+    faces: &[Face],
+    [wide, deep]: [f32; 2],
+    set: impl FnOnce(&mut NativeCollisionNavigationConfig),
+) -> (Place, f32) {
     let mut place = Place::new();
     let mut config = std::mem::MaybeUninit::<NativeCollisionNavigationConfig>::uninit();
     place.call(|place, api| {
@@ -365,17 +400,7 @@ fn ledge(before: f32, after: f32) -> (Place, f32) {
                 c: first + c,
             }));
         };
-        let floor = |y: f32, from: f32, to: f32| {
-            [[from, y, 0.0], [from, y, 6.0], [to, y, 6.0], [to, y, 0.0]]
-        };
-        face(floor(before, 0.0, 6.0));
-        face(floor(after, 6.0, 12.0));
-        face([
-            [6.0, after, 0.0],
-            [6.0, before, 0.0],
-            [6.0, before, 6.0],
-            [6.0, after, 6.0],
-        ]);
+        faces.iter().copied().for_each(&mut face);
         let asset = NativeStaticMeshAsset {
             id: 1,
             mesh_resource: unsafe { std::mem::zeroed() },
@@ -420,23 +445,16 @@ fn ledge(before: f32, after: f32) -> (Place, f32) {
         let default = api.spatial.default_collision_navigation_config;
         assert_eq!(unsafe { default(context, config.as_mut_ptr()) }, ABI_OK);
     });
-    let config = NativeCollisionNavigationConfig {
-        grid_id: 2,
-        cell_size: 0.25,
-        maximum_drop: 1.6,
-        vertical_search_cells: 7,
-        diagonal_neighbors: true,
-        jump_ledges: true,
-        ..unsafe { config.assume_init() }
-    };
+    let mut config = unsafe { config.assume_init() };
+    config.grid_id = 2;
+    set(&mut config);
     place.call(|place, api| {
         let request = NativeCollisionNavigationReplaceRequest {
             session: place.session,
             world_min: at(0.0, 0.0),
             world_max: NativeVec3 {
-                x: 12.0,
                 y: 5.0,
-                z: 6.0,
+                ..at(wide, deep)
             },
             config,
             deferred: false,
@@ -450,6 +468,232 @@ fn ledge(before: f32, after: f32) -> (Place, f32) {
         );
     });
     (place, config.character.vertical.gravity)
+}
+
+/// A place with grid 2: floor `before` metres high to x = 6, then `after`,
+/// and no stairs.
+fn ledge(before: f32, after: f32) -> (Place, f32) {
+    let floor =
+        |y: f32, from: f32, to: f32| [[from, y, 0.0], [from, y, 6.0], [to, y, 6.0], [to, y, 0.0]];
+    let faces = [
+        floor(before, 0.0, 6.0),
+        floor(after, 6.0, 12.0),
+        [
+            [6.0, after, 0.0],
+            [6.0, before, 0.0],
+            [6.0, before, 6.0],
+            [6.0, after, 6.0],
+        ],
+    ];
+    laid(&faces, [12.0, 6.0], |config| {
+        config.cell_size = 0.25;
+        config.maximum_drop = 1.6;
+        config.vertical_search_cells = 7;
+        config.diagonal_neighbors = true;
+        config.jump_ledges = true;
+    })
+}
+
+/// How wide the walkers of [`walled`] are, half of it.
+const SLIM: f32 = 0.2;
+/// Half of its walls.
+const THIN: f32 = 0.05;
+
+/// A box as faces that look outward.
+fn block(low: [f32; 3], high: [f32; 3]) -> [Face; 6] {
+    let corner = |bits: usize| {
+        [0, 1, 2].map(|axis| {
+            if bits >> axis & 1 == 1 {
+                high[axis]
+            } else {
+                low[axis]
+            }
+        })
+    };
+    [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ]
+    .map(|side| side.map(corner))
+}
+
+/// A place with grid 2 in cells of a metre: a floor and walls 10 cm thick
+/// across it, each with a doorway from x = 4 to 5.4.
+fn walled(walls: &[f32], [wide, deep]: [f32; 2]) -> Place {
+    let mut faces = block([0.0, -0.5, 0.0], [wide, 0.0, deep]).to_vec();
+    for z in walls {
+        for [low, high] in [[0.0, 4.0], [5.4, wide]] {
+            faces.extend(block([low, 0.0, z - THIN], [high, 2.5, z + THIN]));
+        }
+    }
+    let (place, _) = laid(&faces, [wide, deep], |config| {
+        config.cell_size = 1.0;
+        config.character.shape.radius = SLIM;
+    });
+    place
+}
+
+fn slim(id: u64, [x, z]: [f32; 2]) -> NativeCrowdBody {
+    NativeCrowdBody {
+        grid_id: 2,
+        radius: SLIM,
+        ..body(id, x, z)
+    }
+}
+
+/// Runs `case` with a wall at each place along a cell and a side of it: the
+/// place, the wall's z, the side, and a point close by the wall there.
+fn beside_a_wall(mut case: impl FnMut(&mut Place, f32, f32, [f32; 2])) {
+    for step in 0..10 {
+        let wall = 4.0 + step as f32 * 0.1;
+        for side in [-1.0, 1.0] {
+            let mut place = walled(&[wall], [7.0, 9.0]);
+            let near = [0.8, wall + side * (THIN + SLIM + 0.02)];
+            case(&mut place, wall, side, near);
+        }
+    }
+}
+
+#[test]
+fn a_body_put_beside_a_thin_wall_stays_on_its_side() {
+    beside_a_wall(|place, wall, side, near| {
+        let standing = |walker: NativeCrowdWalker| {
+            let clear = (walker.position.z - wall) * side - THIN;
+            assert!(clear > SLIM * 0.5, "{wall} {side} {walker:?}");
+            assert_eq!(walker.state, NativeCrowdState::Stands, "{wall} {side}");
+        };
+        place.set(&[slim(1, near)], &[]);
+        standing(place.run(1.0)[0]);
+        // Two metres on, and not round by the door.
+        place.set(&[], &[go(1, near[0], near[1] + side * 2.0)]);
+        let there = place.run(3.0)[0];
+        standing(there);
+        let away = (there.position.z - near[1]) * side;
+        assert!(away > 1.4, "{wall} {side} {there:?}");
+        // The same for one that comes there later, through the air.
+        place.remove(&[1]);
+        place.set(&[slim(2, [5.0, wall + side * 2.5])], &[]);
+        place.run(0.2);
+        place.put(2, near);
+        place.run(1.0).into_iter().for_each(standing);
+        // And when everything is measured from elsewhere before it is found.
+        place.remove(&[2]);
+        place.set(&[slim(3, near)], &[]);
+        place.move_origin([0, 0, 3]);
+        for walker in place.run(1.0) {
+            let z = walker.position.z + 3.0;
+            let clear = (z - wall) * side - THIN;
+            assert!(clear > SLIM * 0.5, "{wall} {side} {walker:?}");
+        }
+    });
+}
+
+#[test]
+fn a_goal_behind_a_thin_wall_is_reached_round_by_the_door() {
+    beside_a_wall(|place, wall, side, near| {
+        let from = [0.8, wall - side * (THIN + SLIM + 0.02)];
+        let points = [NativeVec3 {
+            x: near[0],
+            y: 0.0,
+            z: near[1],
+        }];
+        place.call(|place, api| {
+            let request = NativeCrowdPointsRequest {
+                crowd: place.crowd,
+                id: 7,
+                points: points.as_ptr(),
+                points_len: 1,
+            };
+            ask!(api.crowd, set_points, &request);
+        });
+        let nearest = NativeCrowdGoal {
+            aim: NativeCrowdAim::Nearest,
+            whom: 7,
+            ..go(2, 0.0, 0.0)
+        };
+        let goal = go(1, near[0], near[1]);
+        // One it is near enough to from the start, but for the wall.
+        let close = NativeCrowdGoal {
+            distance: 1.0,
+            ..goal
+        };
+        for goal in [goal, close, nearest] {
+            place.remove(&[1, 2]);
+            place.set(&[slim(goal.id, from)], &[goal]);
+            let walker = place.run(20.0)[0];
+            let case = (wall, side, walker);
+            assert_eq!(walker.state, NativeCrowdState::Stands, "{case:?}");
+            assert!((walker.position.z - wall) * side > 0.0, "{case:?}");
+            let away = (walker.position.x - near[0]).hypot(walker.position.z - near[1]);
+            assert!(away < 1.6, "{away} {case:?}");
+        }
+    });
+}
+
+#[test]
+fn between_two_thin_walls_where_no_cell_is_there_is_no_way() {
+    let mut place = walled(&[3.7, 4.3], [7.0, 9.0]);
+    place.set(
+        &[slim(1, [1.3, 4.02]), slim(2, [1.3, 6.5])],
+        &[go(1, 1.3, 6.5), go(2, 1.3, 4.02)],
+    );
+    let there = place.run(3.0);
+    assert_eq!(there[0].state, NativeCrowdState::NoWay, "{:?}", there[0]);
+    assert_eq!((there[0].position.x, there[0].position.z), (1.3, 4.02));
+    assert_eq!(there[1].state, NativeCrowdState::NoWay, "{:?}", there[1]);
+}
+
+/// Microseconds the call and the step after it take in which a thousand
+/// bodies are put down, each with its own goal: in the open, and each beside a
+/// thin wall that cuts its cell.
+#[test]
+#[ignore = "a measurement"]
+fn measure_putting_a_thousand_down() {
+    const ROWS: usize = 25;
+    let walls: Vec<f32> = (0..ROWS).map(|row| row as f32 * 2.0 + 0.7).collect();
+    for (name, off) in [("open", 1.5), ("beside walls", 0.97)] {
+        let mut place = walled(&walls, [60.0, 50.0]);
+        let spot = |id: usize| {
+            let id = id % 1000;
+            let (column, row) = (id / ROWS, id % ROWS);
+            [6.0 + column as f32 * 1.3, row as f32 * 2.0 + off]
+        };
+        let ids: Vec<u64> = (1..=1000).collect();
+        let bodies: Vec<_> = (0..1000)
+            .map(|index| slim(ids[index], spot(index)))
+            .collect();
+        let goals: Vec<_> = (0..1000)
+            .map(|index| {
+                let [x, z] = spot(index + 501);
+                go(ids[index], x, z)
+            })
+            .collect();
+        place.set(&bodies[..1], &[]);
+        place.run(0.5);
+        let mut times: Vec<[u128; 3]> = (0..101)
+            .map(|_| {
+                place.remove(&ids);
+                place.run(0.1);
+                let mut last = std::time::Instant::now();
+                let mut lap = || std::mem::replace(&mut last, std::time::Instant::now());
+                let mut lap = || lap().elapsed().as_micros();
+                place.set(&bodies, &goals);
+                let set = lap();
+                place.run(1.0 / 60.0);
+                let first = lap();
+                place.run(1.0 / 60.0);
+                [set, first, lap()]
+            })
+            .collect();
+        for (part, step) in ["set", "first step", "second step"].iter().enumerate() {
+            times.sort_by_key(|time| time[part]);
+            println!("PUT {name}, {step}: {} us", times[times.len() / 2][part]);
+        }
+    }
 }
 
 /// A character controller that goes as the crowd says and knows only its own

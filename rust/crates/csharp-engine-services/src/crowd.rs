@@ -309,6 +309,7 @@ impl Walkers {
         let Some(crowd) = &mut self.crowd else {
             return grounds;
         };
+        let mut changed = Vec::new();
         self.updates += 1;
         let mut settled = Vec::new();
         for (id, grid) in &mut self.grids {
@@ -357,6 +358,9 @@ impl Walkers {
                 if known.mark == mark && !looks {
                     continue;
                 }
+            }
+            if known.is_some_and(|known| known.mark != mark) {
+                changed.push(id);
             }
             let costs = match known.filter(|known| known.mark == mark) {
                 Some(known) => known.costs.clone(),
@@ -410,6 +414,11 @@ impl Walkers {
             };
             self.grids.insert(id, known);
         }
+        // Its own thread does not have the walls.
+        let session = self.session;
+        crowd.mind_walls(&changed, &mut |ground, at, reach| {
+            spatial.crowd_side(session, ground, at, reach)
+        });
         grounds
     }
 

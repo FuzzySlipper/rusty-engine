@@ -13,6 +13,7 @@ mod steer;
 mod tests;
 
 pub use crowd::{
-    Alone, Body, Crowd, Danger, Feeling, Focus, Goal, Mover, Plan, Reading, State, Tally, Threads,
+    Alone, Body, Crowd, Danger, Feeling, Focus, Goal, Mover, Plan, Reading, Side, State, Tally,
+    Threads,
 };
 pub use ground::{Air, CellIn, Ground, LeapIn, Shut, NONE, WAYS};

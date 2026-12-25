@@ -718,6 +718,22 @@ impl Ground {
         Some(cell)
     }
 
+    /// Whether a wall thinner than a cell stands between a point in a cell and
+    /// another: there is floor all along and yet no way straight on.
+    pub fn parted(&self, cell: u32, from: [f32; 2], to: [f32; 3]) -> bool {
+        if self.line(cell, from, [to[0], to[2]], |_| true).is_some() {
+            return false;
+        }
+        let from = [from[0], self.middle(cell)[1], from[1]];
+        let far = (to[0] - from[0]).hypot(to[2] - from[2]);
+        let steps = (far / (self.size * 0.5)).ceil().max(1.0);
+        (0..=steps as u32).all(|step| {
+            let share = step as f32 / steps;
+            let at = [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * share);
+            self.nearest(at, 0.0, 0.5).is_some()
+        })
+    }
+
     /// The floor under a point in a cell: even between the middles of cells
     /// that steps join.
     pub fn floor(&self, cell: u32, at: [f32; 2]) -> f32 {

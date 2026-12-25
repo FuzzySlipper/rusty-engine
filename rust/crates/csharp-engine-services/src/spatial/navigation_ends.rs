@@ -18,13 +18,25 @@ pub(super) fn route_end(
     position: Vec3,
 ) -> VoxelCoord {
     let cell = navigation.world_cell(position);
-    let rules = navigation.traversal();
-    let is_open = |cell| navigation.projection.is_walkable(cell) && rules.is_allowed(cell);
-    // Only a derived grid has a body and the collision it goes by.
-    let Some(cache) = session.grid_cache(grid_id).filter(|_| is_open(cell)) else {
+    if !navigation.is_open(cell) {
         return cell;
-    };
-    let policy = &cache.key().policy;
+    }
+    beside_walls(session, navigation, grid_id, position, cell, None).unwrap_or(cell)
+}
+
+/// The nearest open cell that nothing parts from `position`, up to `reach` or
+/// a cell away, if something parts it from the open `cell`: one that no grid
+/// holds if there is none.
+fn beside_walls(
+    session: &SpatialSession,
+    navigation: &NavigationState,
+    grid_id: u64,
+    position: Vec3,
+    cell: VoxelCoord,
+    reach: Option<f64>,
+) -> Option<VoxelCoord> {
+    // Only a derived grid has a body and the collision it goes by.
+    let policy = &session.grid_cache(grid_id)?.key().policy;
     let walls = Walls {
         scene: &session.scene,
         navigation,
@@ -33,11 +45,52 @@ pub(super) fn route_end(
     let is_parted = |cell| walls.part(position, navigation.cell_center(cell));
     // What touches a wall already is on neither side of it.
     if !is_parted(cell) || walls.touch(position) {
-        return cell;
+        return None;
     }
-    navigation.nearest_support(position, Some(policy.cell_size), |cell| {
-        is_open(cell) && !is_parted(cell)
-    })
+    let nearest = |reach| {
+        navigation.nearest_support(position, Some(reach), |cell| {
+            navigation.is_open(cell) && !is_parted(cell)
+        })
+    };
+    // Each cell on the way to the nearest costs a sweep: as a rule one close
+    // by is found with few.
+    let near = nearest(policy.cell_size);
+    let further = reach.filter(|reach| *reach > policy.cell_size && !navigation.is_open(near));
+    Some(further.map_or(near, nearest))
+}
+
+impl RuntimeSpatialBridge {
+    /// From where a crowd looks for the cell of what comes in at a point of one
+    /// of its grids, no more than `reach` metres away.
+    pub(crate) fn crowd_side(
+        &self,
+        session: NativeSpatialSessionHandle,
+        grid_id: u64,
+        at: [f32; 3],
+        reach: f32,
+    ) -> svc_crowd::Side {
+        let session = self.sessions.get(&session.value);
+        let grid = session.and_then(|session| Some((session, session.grid(grid_id)?)));
+        let Some((session, navigation)) = grid else {
+            return svc_crowd::Side::Here;
+        };
+        let (position, reach) = (Vec3::new(at[0], at[1], at[2]), f64::from(reach));
+        let mut cell = navigation.world_cell(position);
+        if !navigation.is_open(cell) {
+            let is_open = |cell| navigation.is_open(cell);
+            cell = navigation.nearest_support(position, Some(reach), is_open);
+            if !navigation.is_open(cell) {
+                return svc_crowd::Side::Here;
+            }
+        }
+        match beside_walls(session, navigation, grid_id, position, cell, Some(reach)) {
+            None => svc_crowd::Side::Here,
+            Some(cell) if navigation.is_open(cell) => {
+                svc_crowd::Side::There(navigation.cell_center(cell).to_array())
+            }
+            Some(_) => svc_crowd::Side::Nowhere,
+        }
+    }
 }
 
 /// What can stand between two places of a grid: its session's collision, and
