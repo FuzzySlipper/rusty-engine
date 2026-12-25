@@ -171,6 +171,7 @@ impl Worker {
         std::thread::Builder::new()
             .name("rusty-blast".to_owned())
             .spawn(move || {
+                core_threads::run_above_normal();
                 Held::new(cell).work(&own.0, &own.1);
             })
             .map_err(|error| refused(format!("the blast worker did not start: {error}")))?;

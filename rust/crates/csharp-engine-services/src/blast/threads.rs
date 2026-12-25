@@ -24,6 +24,8 @@ static THREADS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
     rayon::ThreadPoolBuilder::new()
         .num_threads((cores / OF_THREADS).clamp(1, MOST_THREADS))
         .thread_name(|index| format!("blast-{index}"))
+        // The game waits for the front, whatever else keeps the machine busy.
+        .start_handler(|_| core_threads::run_above_normal())
         .build()
         .ok()
 });
