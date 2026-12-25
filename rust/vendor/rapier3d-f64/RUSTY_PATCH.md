@@ -118,17 +118,18 @@ may take everything (`a_small_world_is_stepped_while_every_shared_thread_is_busy
 `cloth_is_stepped_while_every_shared_thread_is_busy` in `svc-collision`).
 `parry3d-f64` is changed in the same way.
 
-## What does not touch moves by its own size (Engine #12541)
+## A small thing moves by its own size (Engine #12541)
 
 In `src/geometry/contact_pair.rs` (`ContactRecycleState`) and
 `narrow_phase/pair_update.rs`. A pair keeps what was found of it until one collider
 may have moved 5 cm as seen from the other, or 2 cm if they do not touch. A turn counted
 with the reach of the larger of the two: for a chip that bobs above a canal bed metres
 wide, a thousandth of a turn was centimetres, and the pair was looked at in full in most
-steps though it touched nothing. How far the points of the smaller one move as seen from
-the larger bounds it as well, so that is what counts for a pair that does not touch. In
-a flooded street full of rubble, 100 of 340 pieces awake, full looks fell from 36 to 15
-a step. A pair that touches is judged as before.
+steps. How far the points of the smaller one moved as seen from the larger bounds it as
+well. That is what counts for a pair that does not touch. One that touches is also kept
+while the smaller moved less than 1 cm: at 2 cm, pieces of a cracked column settled
+further than before. In a flooded street full of rubble, 100 of 340 pieces awake, full
+looks fell from 44 to 20 a step, and with those that touch to 9.
 
 ## When the copy goes
 

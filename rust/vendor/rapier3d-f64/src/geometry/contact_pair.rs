@@ -372,17 +372,22 @@ impl ContactRecycleState {
     /// How far any contact point moved at most since the last full update, with the second
     /// collider at `pos12` from the first now.
     ///
-    /// Rusty (#12541): of two that do not touch, how far the smaller moved as seen from the
-    /// larger. Upstream turns the larger one's whole extent with it, and a chip above a floor
-    /// ten metres wide was looked at in full in nearly every step.
+    /// Rusty (#12541): how far the smaller moved as seen from the larger, for two that touch
+    /// five times that, or upstream's way if it says less. Upstream turns the larger one's
+    /// whole extent with it, and a chip on or above a floor ten metres wide was looked at in
+    /// full in nearly every step.
     pub fn drift(&self, pos12: &Pose) -> Real {
+        const TOUCHING: Real = 5.0;
         let [first, second] = self.extents;
-        if !self.apart {
-            relative_pose_drift(&self.pos12, pos12, first.max(second))
-        } else if first < second {
+        let smaller = if first < second {
             relative_pose_drift(&self.pos12.inverse(), &pos12.inverse(), first)
         } else {
             relative_pose_drift(&self.pos12, pos12, second)
+        };
+        if self.apart {
+            smaller
+        } else {
+            relative_pose_drift(&self.pos12, pos12, first.max(second)).min(TOUCHING * smaller)
         }
     }
 }
