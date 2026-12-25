@@ -2,10 +2,12 @@
 //! tipping under an offset load and righting, and a current carrying a raft.
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 use svc_collision::{
-    DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsFluid, DynamicsHull,
-    DynamicsHullCell, DynamicsHullDrag, DynamicsShape, DynamicsSolver, DynamicsTether,
-    DynamicsTetherEndpoint, DynamicsWaterPlane, DynamicsWave, DynamicsWaves,
+    DynamicsAction, DynamicsBodyId, DynamicsBodyInput, DynamicsCompound, DynamicsFluid,
+    DynamicsHull, DynamicsHullCell, DynamicsHullDrag, DynamicsMassProperties, DynamicsPart,
+    DynamicsShape, DynamicsSolver, DynamicsTether, DynamicsTetherEndpoint, DynamicsWaterPlane,
+    DynamicsWave, DynamicsWaves,
 };
 
 const GRAVITY: f64 = 9.81;
@@ -610,6 +612,85 @@ fn what_floats_still_sleeps_until_its_water_moves() {
         (falls + GRAVITY * 0.5).abs() < 0.15 * GRAVITY,
         "it falls at {falls}"
     );
+}
+
+/// A cube whose top is a centimetre over the water, and a raft with a mast
+/// that alone stands out of it, gain hardly any lift as the water rises.
+#[test]
+fn what_is_almost_under_wakes_as_its_water_rises() {
+    let part = |half_extents: [f64; 3], up: f64| DynamicsPart {
+        shape: DynamicsShape::Cuboid { half_extents },
+        translation: [0.0, up, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let cube = |id: u64, mass: f64, at: [f64; 3]| {
+        let half_extents = [0.1; 3];
+        body(id, DynamicsShape::Cuboid { half_extents }, mass, at)
+    };
+    let mut masted = body(
+        3,
+        DynamicsShape::Compound(Arc::new(DynamicsCompound::new(vec![
+            part([0.5, 0.05, 0.5], 0.0),
+            part([0.04, 0.5, 0.04], 0.55),
+        ]))),
+        // The raft's own water, and that of 30 cm of the mast.
+        100.0 + 1.92,
+        [6.0, SURFACE - 0.35, 0.0],
+    );
+    // Its weight hangs low, so that it stands upright.
+    masted.mass_properties = Some(DynamicsMassProperties {
+        center_of_mass: [0.0, -0.5, 0.0],
+        principal_inertia: [10.0; 3],
+        principal_inertia_local_frame: [0.0, 0.0, 0.0, 1.0],
+    });
+    for rise in [0.5, 0.01 * STEP] {
+        // The second is heavier than its water and lies deep down.
+        let mut solver = world(
+            &[
+                cube(1, 7.6, [0.0, SURFACE, 0.0]),
+                cube(2, 9.0, [3.0, SURFACE - 1.0, 0.0]),
+                masted.clone(),
+            ],
+            [0.0; 2],
+        );
+        let mut floor = body(
+            9,
+            DynamicsShape::Cuboid {
+                half_extents: [10.0, 0.5, 10.0],
+            },
+            1.0e6,
+            [0.0, SURFACE - 2.5, 0.0],
+        );
+        floor.locked_translation_axes = [true; 3];
+        floor.locked_rotation_axes = [true; 3];
+        solver.insert_body(floor).unwrap();
+        let height =
+            |solver: &DynamicsSolver, id| solver.body(DynamicsBodyId(id)).unwrap().translation[1];
+        let floats = [1, 2, 3].map(DynamicsBodyId);
+        for id in 1..4 {
+            until(&mut solver, id, true, 60.0);
+        }
+        let rest = [1, 2, 3].map(|id| height(&solver, id));
+        let mut surface = SURFACE;
+        while surface < SURFACE + 0.5 {
+            surface += rise;
+            let water = DynamicsWaterPlane {
+                surface,
+                ..lake([0.0; 2])
+            };
+            solver.set_water(vec![water], Some(&floats)).unwrap();
+            solver.step(STEP, 1, &[]).unwrap();
+            let deep = solver.body(DynamicsBodyId(2)).unwrap();
+            assert!(deep.sleeping && deep.translation[1] == rest[1], "{deep:?}");
+        }
+        run(&mut solver, 60.0, &[]);
+        for (id, rest) in [(1, rest[0]), (3, rest[2])] {
+            // It sleeps on for the water's last 2 cm, and falls asleep a little
+            // before it has come to its draught.
+            let off = height(&solver, id) - rest - (surface - SURFACE);
+            assert!(off.abs() < 0.04, "{id}: {off} from where the level has it");
+        }
+    }
 }
 
 #[test]

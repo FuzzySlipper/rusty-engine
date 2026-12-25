@@ -2009,6 +2009,7 @@ fn afloat(
     let moment = (part.centroid - com).cross(buoyancy);
     WaterLoad {
         fraction,
+        depth: surface.offset - surface.normal.dot(com),
         buoyancy,
         drag: past * (lost(fluid.linear_drag) * body.mass() / dt),
         torque: moment + turning_torque(body, body.angvel() * lost(fluid.angular_drag), dt),

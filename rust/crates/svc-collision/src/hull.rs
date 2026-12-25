@@ -90,6 +90,9 @@ impl DynamicsHull {
 pub(crate) struct WaterLoad {
     /// The part of the body under water, 0 to 1.
     pub(crate) fraction: f64,
+    /// How far under the surface its centre of mass is, in metres. Of a hull,
+    /// which never sleeps, it is not kept.
+    pub(crate) depth: f64,
     pub(crate) buoyancy: Vector,
     pub(crate) drag: Vector,
     /// About the centre of mass.
@@ -134,7 +137,13 @@ impl WaterLoad {
         let least = weight * (WAKES_AT_RISE / width).min(WAKES_AT_LIFT);
         // About as far from its centre as its matter is.
         let arm = (inertia.max_element() / mass).sqrt();
-        (self.buoyancy - other.buoyancy).length() > least
+        // One that is almost under, or stands out of the water with a thin end
+        // only, gains hardly any lift as the water rises, and yet goes up with
+        // it. What lies deep under water sleeps on.
+        let risen = (self.depth - other.depth).abs() > WAKES_AT_RISE
+            && (self.fraction - other.fraction).abs() > 1.0e-6;
+        risen
+            || (self.buoyancy - other.buoyancy).length() > least
             || (self.torque - other.torque).length() > least * arm
             || (self.drag - other.drag).length() > weight * WAKES_AT_DRAG
     }
@@ -276,6 +285,7 @@ impl SolverHull {
             } else {
                 0.0
             },
+            depth: 0.0,
             buoyancy,
             drag: Vector::ZERO,
             torque: moment,
