@@ -1257,17 +1257,18 @@ impl ShadowMaps {
     ) -> (bool, bool) {
         let (mut layers, changed) = keep_layers(std::mem::take(&mut self.layers), sources);
         let mut page_sizes = std::mem::take(&mut self.page_sizes);
+        // Lights of another place: no layer has a map to lose, so they are
+        // placed from the first page on, and the pages past theirs go.
+        let undrawn = |layer: &ShadowLayer| layer.stale == Stale::Whole && layer.cached.is_none();
+        let anew = layers.iter().all(undrawn);
+        if anew {
+            unplace(&mut layers, &mut page_sizes);
+        }
         let most = device.limits().max_texture_array_layers;
         let placed = place_within(&mut layers, &mut page_sizes, most);
         self.page_sizes = page_sizes;
         self.layers = layers;
-        // Lights of another place, and fewer: no layer has a map to lose, so
-        // the pages of the last place go.
-        let used = self.page_sizes.iter().rposition(|&size| size > 0);
-        let used = used.map_or(0, |last| last + 1);
-        let undrawn = |layer: &ShadowLayer| layer.stale == Stale::Whole && layer.cached.is_none();
-        let spare =
-            self.page_views.len() > used.next_power_of_two() && self.layers.iter().all(undrawn);
+        let spare = anew && self.page_views.len() > self.page_sizes.len().next_power_of_two();
         if spare {
             self.make_atlas(device, 0);
         }
@@ -1600,12 +1601,16 @@ fn place_within(layers: &mut [ShadowLayer], page_sizes: &mut Vec<u32>, most: u32
     if page_sizes.len() as u32 <= most {
         return placed;
     }
+    unplace(layers, page_sizes);
+    place(layers, page_sizes)
+}
+
+/// Every page is free, and no layer keeps its tile, which another may take.
+fn unplace(layers: &mut [ShadowLayer], page_sizes: &mut Vec<u32>) {
     page_sizes.clear();
-    // No layer keeps its old tile, which another may now hold.
-    for layer in layers.iter_mut() {
+    for layer in layers {
         layer.tile = Tile::default();
     }
-    place(layers, page_sizes)
 }
 
 /// Give every layer without a tile of its size one, keeping the others'

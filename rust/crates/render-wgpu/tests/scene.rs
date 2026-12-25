@@ -3315,6 +3315,27 @@ fn a_sun_shadows_the_view_from_near_to_its_range_wherever_its_node_is() {
     }
 }
 
+/// The lamp at `x` in a [`lamp_row`].
+fn lamp(handle: u64, x: f32, resolution: u32) -> RenderDiff {
+    RenderDiff::CreateLight {
+        handle: RenderHandle::new(handle),
+        parent: None,
+        light: LightDescriptor::Point {
+            color: [1.0, 0.85, 0.6],
+            intensity: 6.0,
+            enabled: true,
+            position: [x, 1.6, 0.0],
+            range: Some(4.0),
+            decay: 2.0,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: LightShadowSettings {
+                resolution,
+                ..Default::default()
+            },
+        },
+    }
+}
+
 /// Lamps over a floor, each with a crate beside it: `count` along X, 6 m
 /// apart, each requesting a shadow at `resolution` (0 for the default).
 fn lamp_row(harness: &mut Harness, count: u64, resolution: u32) {
@@ -3342,23 +3363,7 @@ fn lamp_row(harness: &mut Harness, count: u64, resolution: u32) {
             "mesh/crate",
             transform([x + 0.8, 0.0, 0.0], 0.0, [1.0; 3]),
         ));
-        ops.push(RenderDiff::CreateLight {
-            handle: RenderHandle::new(1000 + index),
-            parent: None,
-            light: LightDescriptor::Point {
-                color: [1.0, 0.85, 0.6],
-                intensity: 6.0,
-                enabled: true,
-                position: [x, 1.6, 0.0],
-                range: Some(4.0),
-                decay: 2.0,
-                shadow_intent: LightShadowIntent::Requested,
-                shadow: LightShadowSettings {
-                    resolution,
-                    ..Default::default()
-                },
-            },
-        });
+        ops.push(lamp(1000 + index, x, resolution));
     }
     harness.apply(ops);
 }
@@ -3824,6 +3829,18 @@ fn many_shadowed_lamps_share_atlas_pages_by_resolution() {
     harness.render(&eye);
     assert!(harness.renderer.shadow_report().atlas_bytes <= PAGE_BYTES);
     lamp_row(&mut harness, 1, 0);
+    let picture = harness.render(&eye).1;
+    assert_eq!(harness.renderer.shadow_report().atlas_bytes, PAGE_BYTES);
+    assert_eq!(picture, harness.render_fresh(&eye).1);
+    // Nor does it take the page of its size behind others, when it comes in
+    // the very frame the last place's lamps go.
+    harness.clear();
+    lamp_row(&mut harness, 1, 2048);
+    harness.apply(vec![lamp(2000, 6.0, 512)]);
+    harness.render(&eye);
+    assert_eq!(harness.renderer.shadow_report().atlas_bytes, 8 * PAGE_BYTES);
+    harness.clear();
+    lamp_row(&mut harness, 1, 512);
     let picture = harness.render(&eye).1;
     assert_eq!(harness.renderer.shadow_report().atlas_bytes, PAGE_BYTES);
     assert_eq!(picture, harness.render_fresh(&eye).1);
