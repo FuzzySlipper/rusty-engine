@@ -457,11 +457,11 @@ draws exactly as before.
   changes by as much. So a hole in a wall bakes some dozens of probes in a few
   milliseconds, where the bricks around it hold 30,000 at a spacing of 1 m, and
   after any number of such changes the light is as a bake of everything leaves
-  it, to within a few percent of a probe's. What more than 16,384 probes see,
-  or any beside a sheltered place that has no light yet,
-  bakes in whole bricks: a part's own and the ones around them, or those within a
-  light's range and one more. The sun, the sky, an ambient or hemisphere
-  light, or a texture the sky shows rebake every brick.
+  it, to within a few percent of a probe's. What changes the light of more than
+  16,384 probes, its bounces included, or of any beside a sheltered place that
+  has no light yet, bakes in whole bricks: a part's own and the ones around
+  them, or those within a light's range and one more. The sun, the sky, an
+  ambient or hemisphere light, or a texture the sky shows rebake every brick.
 - A material or texture definition is a change of the parts drawing it; one
   nothing draws yet, such as a streamed chunk's new terrain palette variant,
   rebakes nothing. Neither does a sky whose light is off, or what

@@ -25,8 +25,8 @@ use super::volume::UNLIT;
 use super::{glow_of, glow_reach, BRICK, FAINTEST, LIGHT_ROW, RAYS, SURFACE_OFFSET};
 use crate::tables::{Aabb, Reading};
 
-/// More rays through what changed than this, or more probes that see it, and
-/// the bricks bake whole.
+/// More rays through what changed than this, or more probes whose light it
+/// changes, and the bricks bake whole.
 const CROSSINGS: usize = 1 << 19;
 const MOST: usize = 1 << 14;
 /// The irradiance that a ray's radiance gives a surface facing it.
@@ -115,7 +115,8 @@ pub(super) struct Mended {
 
 /// Bakes the probes of `field` again that see some of `changes`, if they are
 /// not so many that whole bricks take no longer, and see no place whose light
-/// is not known yet: a brick bakes once more when it is.
+/// is not known yet: a brick bakes once more when it is. Otherwise `field`
+/// stays as it is.
 pub(super) fn mend(
     scene: &Scene,
     light: &Light,
@@ -148,11 +149,8 @@ pub(super) fn mend(
         lights.extend(all);
     }
     let mut seen = Seen::default();
-    let mut mending = seen.take(through.seeing(&baking, field));
-    mending.extend(seen.take(lit_by(&baking, field, &lights, &seen)));
-    if mending.len() > MOST {
-        return None;
-    }
+    let mut mending = seen.take(through.seeing(&baking, field))?;
+    mending.extend(seen.take(lit_by(&baking, field, &lights, &seen))?);
     let look = |probe: &mut Mending| baking.look(&mut probe.probe, &mut probe.rays);
     parallel(&mut mending, look);
     let unbaked = field.unbaked();
@@ -166,6 +164,7 @@ pub(super) fn mend(
             return None;
         }
     }
+    let before = field.clone();
     for probe in &mut mending {
         probe.changed = field.look_at(&probe.probe);
     }
@@ -173,7 +172,10 @@ pub(super) fn mend(
     for bounce in 0..=last {
         if bounce > 0 {
             let lights = moved(&baking.light.lattice, field, &mending);
-            let mut more = seen.take(lit_by(&baking, field, &lights, &seen));
+            let Some(mut more) = seen.take(lit_by(&baking, field, &lights, &seen)) else {
+                *field = before;
+                return None;
+            };
             parallel(&mut more, look);
             mending.append(&mut more);
             let field = &*field;
@@ -226,25 +228,31 @@ impl Mending {
     }
 }
 
-/// The probes that bake again: a bit for each of a brick's.
+/// The probes that bake again.
 #[derive(Default)]
-struct Seen(HashMap<IVec3, [u64; PROBES / 64]>);
+struct Seen {
+    /// A bit for each of a brick's.
+    bricks: HashMap<IVec3, [u64; PROBES / 64]>,
+    count: usize,
+}
 
 impl Seen {
-    /// Those of `places` that were not among them, and are now.
-    fn take(&mut self, places: Vec<IVec3>) -> Vec<Mending> {
-        let new = places.into_iter().filter(|place| {
+    /// Those of `places` that were not among them, and are now; `None` if that
+    /// makes more than [`MOST`], before any has its rays.
+    fn take(&mut self, mut places: Vec<IVec3>) -> Option<Vec<Mending>> {
+        places.retain(|place| {
             let (brick, index) = within(*place);
-            let word = &mut self.0.entry(brick).or_default()[index / 64];
+            let word = &mut self.bricks.entry(brick).or_default()[index / 64];
             let had = *word;
             *word |= 1 << (index % 64);
             *word != had
         });
-        new.map(Mending::at).collect()
+        self.count += places.len();
+        (self.count <= MOST).then(|| places.into_iter().map(Mending::at).collect())
     }
 
     fn of(&self, brick: IVec3) -> [u64; PROBES / 64] {
-        self.0.get(&brick).copied().unwrap_or_default()
+        self.bricks.get(&brick).copied().unwrap_or_default()
     }
 }
 
@@ -780,9 +788,7 @@ mod tests {
         from: IVec3::ZERO,
     };
 
-    /// Two rooms, 6.6 by 3 by 5.6 metres each, side by side along x, with
-    /// walls half a metre thick: blocks of stone from a corner to the one
-    /// across.
+    /// Blocks of stone, from a corner to the one across.
     #[derive(Clone)]
     struct House(Vec<[Vec3; 2]>);
 
@@ -790,6 +796,8 @@ mod tests {
     const HIGH: Vec3 = Vec3::new(7.4, 4.7, 7.3);
 
     impl House {
+        /// Two rooms, 6.6 by 3 by 5.6 metres each, side by side along x, with
+        /// walls half a metre thick.
         fn new() -> Self {
             let slab = |axis: usize, from: f32| {
                 let (mut min, mut max) = (LOW, HIGH);
@@ -829,6 +837,11 @@ mod tests {
         }
 
         fn scene(&self) -> Scene {
+            Scene::new([self.solid(0.0)].into_iter())
+        }
+
+        /// All of it, if it glows.
+        fn solid(&self, glow: f32) -> (Solid, Placed) {
             let faces = self.0.iter().flat_map(|[low, high]| {
                 (0..6).flat_map(move |face| {
                     let (axis, far) = (face / 2, face % 2 == 1);
@@ -850,14 +863,14 @@ mod tests {
             });
             let look = Look {
                 albedo: Vec3::new(0.7, 0.6, 0.5),
-                emission: Vec3::ZERO,
+                emission: Vec3::splat(glow),
             };
             let placed = Placed {
                 model: Mat4::IDENTITY,
                 two_sided: false,
             };
             let tree = Arc::new(MeshTree::over(faces).expect("faces"));
-            Scene::new([(Solid::Mesh(tree, look), placed)].into_iter())
+            (Solid::Mesh(tree, look), placed)
         }
     }
 
@@ -895,10 +908,11 @@ mod tests {
         }
     }
 
-    fn baked(scene: &Scene, light: &Light) -> Field {
+    fn baked(scene: &Scene, light: &Light, bricks: [IVec3; 2]) -> Field {
         let mut field = Field::default();
-        let bricks = [IVec3::NEG_X, IVec3::ZERO];
-        field.keep(&bricks.map(|brick| (brick, false)));
+        let bricks: Vec<IVec3> = cells(bricks).collect();
+        let kept: Vec<_> = bricks.iter().map(|brick| (*brick, false)).collect();
+        field.keep(&kept);
         let baked = bake_bricks(scene, light, &field, &bricks);
         field.settle(bricks.into_iter().zip(baked).collect(), Vec::new(), false);
         field
@@ -959,7 +973,8 @@ mod tests {
                 lamp(Vec3::new(-3.0, 3.2, 3.0), 6.0, 14.0),
             ];
             let mut house = House::new();
-            let mut field = baked(&house.scene(), &light(rows.as_flattened(), bounces));
+            let rooms = [IVec3::NEG_X, IVec3::ZERO];
+            let mut field = baked(&house.scene(), &light(rows.as_flattened(), bounces), rooms);
             for (number, event) in events().into_iter().enumerate() {
                 let mut changes = Changes::default();
                 match event {
@@ -986,7 +1001,7 @@ mod tests {
                 let small = matches!(number, 0 | 7);
                 let scene = house.scene();
                 let light = light(rows.as_flattened(), bounces);
-                let anew = baked(&scene, &light);
+                let anew = baked(&scene, &light, rooms);
                 let (before, _) = apart(&field, &anew);
                 let mended = mend(&scene, &light, &mut field, changes).expect("few");
                 let probes = mended.probes;
@@ -1027,6 +1042,35 @@ mod tests {
             });
             let mended = mend(&house.scene(), &light, &mut field, changes);
             assert_eq!(mended.is_some(), outside, "at {x}");
+        }
+    }
+
+    /// Few probes see a plate that begins to glow on the floor of a dark hall,
+    /// where the bricks end, and all of its 24,576 what that lights: with a
+    /// bounce it is left to whole bricks, and no probe has any of it.
+    #[test]
+    fn a_bounce_that_reaches_too_many_leaves_the_light_as_it_was() {
+        let block = |low: [f32; 3], high: [f32; 3]| House(vec![[low.into(), high.into()]]);
+        let floor = block([-16.0, -0.5, -16.0], [16.0, 0.0, 16.0]);
+        let plate = block([0.0, 0.0, 0.0], [1.0, 0.1, 1.0]);
+        let [min, max] = plate.0[0];
+        let at = Aabb { min, max };
+        let glows = Scene::new([floor.solid(0.0), plate.solid(64.0)].into_iter());
+        let hall = [IVec3::new(-2, 0, -2), IVec3::new(1, 2, 1)];
+        for (bounces, few) in [(1, true), (2, false)] {
+            let light = light(&[], bounces);
+            let mut field = baked(&floor.scene(), &light, hall);
+            let before = field.clone();
+            let changes = Changes {
+                places: vec![Place { at, glow: 64.0 }],
+                ..Changes::default()
+            };
+            let mended = mend(&glows, &light, &mut field, changes);
+            let probes = mended.map(|mended| mended.probes);
+            assert_eq!(probes.is_some(), few, "{bounces} bounces: {probes:?}");
+            assert!(probes.is_none_or(|probes| probes < 2000), "{probes:?}");
+            let same = |(place, held)| before.brick(place) == Some(held);
+            assert_eq!(field.bricks().all(same), !few, "{bounces} bounces");
         }
     }
 

@@ -3,6 +3,7 @@
 //! their neighbours, and what changed is packed for upload.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::Instant;
 
@@ -126,10 +127,11 @@ const CLEAR: u8 = 255;
 /// may change and is still the same.
 const SAME: f32 = 1.0 / 256.0;
 
-/// The baked bricks, kept by the bake from one batch to the next.
-#[derive(Default)]
+/// The baked bricks, kept by the bake from one batch to the next. One like it
+/// has the same bricks, and copies those that change.
+#[derive(Clone, Default)]
 pub(super) struct Field {
-    bricks: HashMap<IVec3, Box<Brick>>,
+    bricks: HashMap<IVec3, Arc<Brick>>,
     /// The sheltered bricks the volume keeps, baked or not.
     sheltered: HashSet<IVec3>,
     /// Bricks beside one that went, to pack again.
@@ -238,7 +240,7 @@ impl Field {
         for (brick, baked) in baked {
             changed.push([brick * SIDE, brick * SIDE + SIDE - 1]);
             bricks.push((brick, baked.report));
-            self.bricks.insert(brick, baked.probes);
+            self.bricks.insert(brick, baked.probes.into());
         }
         let rings = i32::from(RINGS);
         let filled = |[low, high]: &[IVec3; 2]| [low - rings, high + rings];
@@ -284,7 +286,7 @@ impl Field {
     /// it was not, or the other way round, or finds other walls beside it.
     pub fn look_at(&mut self, probe: &Probe) -> bool {
         let (brick, index) = within(probe.place);
-        let Some(held) = self.bricks.get_mut(&brick) else {
+        let Some(held) = self.edit(brick) else {
             return false;
         };
         let (open, ways) = (held.is_open(index), held.ways[index]);
@@ -304,7 +306,7 @@ impl Field {
     /// is so little that it keeps what it had.
     pub fn put(&mut self, place: IVec3, bounce: usize, sh: Sh) -> f32 {
         let (brick, index) = within(place);
-        let Some(held) = self.bricks.get_mut(&brick) else {
+        let Some(held) = self.edit(brick) else {
             return 0.0;
         };
         let light = match held.before.get_mut(bounce) {
@@ -358,12 +360,13 @@ impl Field {
         self.bricks.get(&brick).map(|held| &**held)
     }
 
-    /// How many of a probe's six sides have a wall within a spacing.
+    /// How many of a probe's six sides have a wall within a spacing, or may:
+    /// a floor often lies where the bricks end.
     pub fn walls_beside(&self, place: IVec3) -> u32 {
         let wall = |place: IVec3, axis: usize| {
             let (brick, index) = within(place);
             let held = self.bricks.get(&brick);
-            held.is_some_and(|held| held.reach[index][axis] != CLEAR || !held.is_open(index))
+            held.is_none_or(|held| held.reach[index][axis] != CLEAR || !held.is_open(index))
         };
         (0..3)
             .map(|axis| {
@@ -373,8 +376,12 @@ impl Field {
             .sum()
     }
 
+    fn edit(&mut self, brick: IVec3) -> Option<&mut Brick> {
+        self.bricks.get_mut(&brick).map(Arc::make_mut)
+    }
+
     fn set(&mut self, brick: IVec3, local: IVec3, sh: Sh, ring: u8) {
-        if let Some(held) = self.bricks.get_mut(&brick) {
+        if let Some(held) = self.edit(brick) {
             let (_, index) = within(local);
             (held.sh[index], held.ring[index]) = (sh, ring);
         }
@@ -979,7 +986,7 @@ fn fill(field: &mut Field, places: impl Iterator<Item = IVec3>) {
     let mut pending: HashMap<IVec3, Vec<(IVec3, u8)>> = HashMap::new();
     for place in places {
         let (brick, index) = within(place);
-        if let Some(held) = field.bricks.get_mut(&brick) {
+        if let Some(held) = field.edit(brick) {
             if !matches!(held.ring[index], 0 | PENDING) {
                 held.ring[index] = PENDING;
                 let local = place & (SIDE - 1);
@@ -1139,14 +1146,14 @@ pub(super) mod tests {
     fn field(bricks: impl IntoIterator<Item = (IVec3, Sh)>) -> Field {
         let mut field = Field::default();
         for (brick, sh) in bricks {
-            field.bricks.insert(brick, open_brick(sh));
+            field.bricks.insert(brick, open_brick(sh).into());
         }
         field
     }
 
     fn at(field: &mut Field, place: [i32; 3]) -> (&mut Brick, usize) {
         let (brick, index) = within(IVec3::from_array(place));
-        (field.bricks.get_mut(&brick).expect("a brick"), index)
+        (field.edit(brick).expect("a brick"), index)
     }
 
     fn light(field: &Field, place: [i32; 3]) -> Sh {
