@@ -144,36 +144,32 @@ struct WholeGrid {
 }
 
 impl WholeGrid {
-    /// Derives the grid, or takes the one another session derived. `None`
-    /// once its lane is cancelled.
+    /// The grid as another session derived it.
+    fn find(&self, scene: &Arc<VoxelCollisionScene>, started: Instant) -> Option<DerivedGrid> {
+        let shared = self.shared.as_ref()?;
+        let (graph, components) = shared.find(&self.key, self.bounds, scene)?;
+        let work = DerivationWork {
+            derived_columns: 0,
+            reused_columns: self.bounds.len(),
+            edge_tests: 0,
+        };
+        let (key, scene) = (self.key.clone(), SceneRevisions::of(scene));
+        let cache = CollisionNavigationCache::new(key, scene, self.bounds);
+        let finish = self.finish;
+        Some(finish.put_together(cache, graph, components, work, started))
+    }
+
+    /// Derives the grid and leaves it for other sessions. `None` once its
+    /// lane is cancelled.
     fn derive(
         self,
         scene: &Arc<VoxelCollisionScene>,
         lane: Lane,
         started: Instant,
     ) -> Result<Option<DerivedGrid>, CharacterControllerError> {
-        let Self {
-            key,
-            bounds,
-            finish,
-            shared,
-        } = self;
-        let found = shared
-            .as_ref()
-            .and_then(|shared| shared.find(&key, bounds, scene));
-        if let Some((graph, components)) = found {
-            let work = DerivationWork {
-                derived_columns: 0,
-                reused_columns: bounds.len(),
-                edge_tests: 0,
-            };
-            let cache = CollisionNavigationCache::new(key, SceneRevisions::of(scene), bounds);
-            return Ok(Some(
-                finish.put_together(cache, graph, components, work, started),
-            ));
-        }
-        let delta = derive_collision_navigation(scene, finish.grid, key, bounds, None, lane)?;
-        let shared = shared.as_deref().map(|shared| (shared, scene));
+        let (finish, bounds) = (self.finish, self.bounds);
+        let delta = derive_collision_navigation(scene, finish.grid, self.key, bounds, None, lane)?;
+        let shared = self.shared.as_deref().map(|shared| (shared, scene));
         Ok(delta.map(|delta| finish.build(delta, None, shared, started)))
     }
 }
@@ -1095,9 +1091,15 @@ impl RuntimeSpatialBridge {
         let scene = Arc::clone(&session.scene);
         let revisions = SceneRevisions::of(&scene);
         let previous = session.collision_grid(grid_id);
-        let previous = previous.filter(|previous| previous.describes(&whole.key, revisions));
-        let derived = if previous.is_some() {
-            let key = whole.key;
+        let previous = previous
+            .filter(|previous| previous.describes(&whole.key, revisions))
+            .map(|previous| (previous, previous.stale(grid, bounds)));
+        let unchanged = (previous.as_ref()).is_some_and(|(_, stale)| stale.is_nothing());
+        let found = (!unchanged).then(|| whole.find(&scene, started)).flatten();
+        let derived = if let Some(found) = found {
+            Ok(Some(found))
+        } else if let Some(previous) = previous.filter(|(_, stale)| !stale.is_all(bounds)) {
+            let (key, previous) = (whole.key, Some(previous));
             derive_collision_navigation(&scene, grid, key, bounds, previous, Lane::Call).map(
                 |delta| {
                     // The installed navigation is updated in place.
@@ -1145,9 +1147,12 @@ impl RuntimeSpatialBridge {
                 .spawn(move || -> DerivationOutcome {
                     crate::worker_priority::below_normal();
                     let started = std::time::Instant::now();
-                    let derived = whole
-                        .derive(&scene, Lane::Worker(&cancel), started)
-                        .map_err(|error| error.code().to_owned())?;
+                    let derived = match whole.find(&scene, started) {
+                        Some(found) => Some(found),
+                        None => whole
+                            .derive(&scene, Lane::Worker(&cancel), started)
+                            .map_err(|error| error.code().to_owned())?,
+                    };
                     // Collision edits stop copying the scene once it is let go.
                     let scene = solid.then_some(scene);
                     Ok(derived.map(|mut derived| {

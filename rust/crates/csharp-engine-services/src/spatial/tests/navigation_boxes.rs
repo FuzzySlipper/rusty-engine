@@ -312,6 +312,40 @@ fn a_grid_taken_from_another_session_changes_alone() {
     assert_eq!(receipt.reused_column_count, 0);
 }
 
+/// A session that had another box takes the grid all the same, whether it
+/// keeps none or some of what it had; and what it derives anew whole there,
+/// others take.
+#[test]
+fn a_session_that_had_another_box_takes_a_grid_and_leaves_one() {
+    type Move = fn(&mut NativeCollisionNavigationReplaceRequest);
+    let west: Move = |request| request.world_max.x = 0.0;
+    let east: Move = |request| request.world_min.x = 0.0;
+    let most: Move = |request| request.world_min.x = -6.0;
+    let publish = |bridge: &mut RuntimeSpatialBridge, session, at: Move| {
+        let (_, mut request) = over(&streets(1), 1, 0.5, false);
+        request.session = session;
+        at(&mut request);
+        bridge.replace_collision_navigation(&request).unwrap()
+    };
+    for (first, then) in [(west, east), (most, east), (west, most)] {
+        let grids = Arc::default();
+        let (known, session, derived) = beside(&grids, &streets(1), then);
+        let (mut bridge, other, _) = beside(&grids, &streets(1), first);
+        let taken = publish(&mut bridge, other, then);
+        assert_eq!(taken.derived_column_count, 0);
+        assert_eq!(taken.reused_column_count, derived.derived_column_count);
+        assert_eq!(fingerprint(&bridge, other), fingerprint(&known, session));
+    }
+
+    let grids = Arc::default();
+    let (mut bridge, session, _) = beside(&grids, &streets(1), west);
+    let derived = publish(&mut bridge, session, east);
+    assert_eq!(derived.reused_column_count, 0);
+    let (fresh, other, taken) = beside(&grids, &streets(1), east);
+    assert_eq!(taken.derived_column_count, 0);
+    assert_eq!(fingerprint(&fresh, other), fingerprint(&bridge, session));
+}
+
 fn instance(scene: &VoxelCollisionScene, id: u64) -> Option<StaticMeshColliderInstance> {
     let id = StaticMeshInstanceId(id);
     let (asset, transform) = scene.static_mesh_instance(id)?;

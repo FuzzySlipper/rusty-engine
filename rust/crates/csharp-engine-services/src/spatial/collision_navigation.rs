@@ -535,7 +535,50 @@ pub(super) struct Previous<'a> {
     pub(super) navigation: &'a NavigationState,
 }
 
+/// What of a box is to be derived.
+pub(super) struct Stale {
+    /// The columns to derive, in order.
+    columns: Vec<Column>,
+    /// The columns the previous box had and this one has not.
+    removed: Vec<Column>,
+}
+
+impl Stale {
+    /// All of a box.
+    fn all(bounds: ColumnBounds) -> Self {
+        Self {
+            columns: bounds.columns().collect(),
+            removed: Vec::new(),
+        }
+    }
+
+    pub(super) fn is_nothing(&self) -> bool {
+        self.columns.is_empty() && self.removed.is_empty()
+    }
+
+    pub(super) fn is_all(&self, bounds: ColumnBounds) -> bool {
+        self.columns.len() as u64 == bounds.len()
+    }
+}
+
 impl<'a> Previous<'a> {
+    /// What a publication over `bounds` cannot keep.
+    pub(super) fn stale(self, grid: VoxelGridSpec, bounds: ColumnBounds) -> Stale {
+        let Self { cache, .. } = self;
+        let radius = f64::from(cache.key.policy.character.shape.radius);
+        let beyond = |of: ColumnBounds, other: ColumnBounds| {
+            of.columns().filter(move |&column| !other.contains(column))
+        };
+        let mut columns: Vec<_> = beyond(bounds, cache.bounds).collect();
+        for region in cache.dirty.iter().flatten() {
+            columns.extend(columns_near(grid, bounds, *region, radius));
+        }
+        columns.sort_unstable();
+        columns.dedup();
+        let removed = beyond(cache.bounds, bounds).collect();
+        Stale { columns, removed }
+    }
+
     /// Whether it still holds for `key` but for the changes it recorded.
     pub(super) fn describes(&self, key: &DerivationKey, scene: SceneRevisions) -> bool {
         let Self { cache, .. } = self;
@@ -667,44 +710,28 @@ impl CollisionNavigationDelta {
 /// ordinary spatial queries. Cells prove only that a capsule can stand on
 /// their support; directed edges then use the character step solver to prove a
 /// wall cannot be crossed and a bounded step can be climbed. Columns and edges
-/// of `previous`, which describes the scene, are kept. This
-/// reads only; [`CollisionNavigationDelta::apply`] installs the result. On a
+/// of `previous`, which describes the scene, are kept but for what is stale.
+/// This reads only; [`CollisionNavigationDelta::apply`] installs the result. On a
 /// worker lane it is `None` once cancelled.
 pub(super) fn derive_collision_navigation(
     scene: &VoxelCollisionScene,
     grid: VoxelGridSpec,
     key: DerivationKey,
     bounds: ColumnBounds,
-    previous: Option<Previous<'_>>,
+    previous: Option<(Previous<'_>, Stale)>,
     lane: Lane,
 ) -> Result<Option<CollisionNavigationDelta>, CharacterControllerError> {
     let DerivationKey { policy, .. } = &key;
     let world_y = [key.world_min_y, key.world_max_y];
     let revisions = SceneRevisions::of(scene);
-    let radius = f64::from(policy.character.shape.radius);
-    let mut to_derive = Vec::new();
-    let mut removed = Vec::new();
-    match previous {
-        Some(Previous { cache, .. }) => {
-            to_derive.extend(
-                bounds
-                    .columns()
-                    .filter(|&column| !cache.bounds.contains(column)),
-            );
-            removed.extend(
-                cache
-                    .bounds
-                    .columns()
-                    .filter(|&column| !bounds.contains(column)),
-            );
-            for region in cache.dirty.iter().flatten() {
-                to_derive.extend(columns_near(grid, bounds, *region, radius));
-            }
-        }
-        None => to_derive.extend(bounds.columns()),
-    }
-    to_derive.sort_unstable();
-    to_derive.dedup();
+    let (previous, stale) = match previous {
+        Some((previous, stale)) => (Some(previous), stale),
+        None => (None, Stale::all(bounds)),
+    };
+    let Stale {
+        columns: to_derive,
+        removed,
+    } = stale;
     let Some(samples) = in_parallel(&to_derive, lane, |&(x, z)| {
         sample_column(scene.into(), grid, world_y, policy, x, z, None).map(|(supports, _)| supports)
     }) else {
