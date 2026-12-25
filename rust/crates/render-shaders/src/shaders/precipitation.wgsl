@@ -69,6 +69,8 @@ const NEAR_FULL_METRES: f32 = 3.0;
 // a drop stays a few blocks.
 const FLAKE_BLOCKS: f32 = 3.0;
 const STREAK_BLOCKS: f32 = 10.0;
+// Bright ground, as light that the exposure is applied to (`over`).
+const BRIGHT_GROUND: f32 = 0.7;
 // How far in front of the eye a block drop's ends must stand to be placed.
 const BLOCK_NEAREST_W: f32 = 0.05;
 
@@ -322,8 +324,13 @@ struct Look {
     hidden: f32,
 };
 
+// `light` toned, past the largest value the target holds where it is.
 fn shown(light: vec3<f32>) -> vec3<f32> {
-    return min(toned(light * frame.volumetric_fog.z), vec3<f32>(precipitation.params.y));
+    return toned(light * frame.volumetric_fog.z);
+}
+
+fn held(color: vec3<f32>) -> vec3<f32> {
+    return min(color, vec3<f32>(precipitation.params.y));
 }
 
 fn look_of(in: DropOut) -> Look {
@@ -340,6 +347,15 @@ fn look_of(in: DropOut) -> Look {
     return look;
 }
 
+// The light that the exposure brings to `BRIGHT_GROUND`.
+fn bright_ground() -> vec3<f32> {
+    return vec3<f32>(BRIGHT_GROUND / max(frame.finish.x, 1e-6));
+}
+
+fn sum_of(color: vec3<f32>) -> f32 {
+    return color.r + color.g + color.b;
+}
+
 fn adds() -> bool {
     return precipitation.params.x > 0.5;
 }
@@ -348,25 +364,26 @@ fn adds() -> bool {
 // depth is `depth`, and how much it takes of what is there (a).
 //
 // The tone mapping would have seen the drop's light and what is left of the
-// light behind it as one. Over black that shows `shown(light * alpha)`, over
-// light as bright as its own `whole`: so it takes as much of the light behind
-// as leads from the one to the other. Of the background, which is not toned,
-// and of the fog behind it, it takes its opacity.
+// light behind it as one, but what is behind is toned already. So a drop takes
+// as much of that as gives the same over black and over bright ground: with no
+// operator that is its opacity. Of the background, which is not toned, and of
+// the fog behind it, it takes its opacity.
 fn over(in: DropOut, look: Look, alpha: f32, depth: f32) -> vec4<f32> {
     if alpha <= 0.0 {
         return vec4<f32>(0.0);
     }
     let own = shown(look.light * alpha);
     if adds() {
-        return vec4<f32>(own * (1.0 - look.hidden), alpha);
+        return vec4<f32>(held(own) * (1.0 - look.hidden), alpha);
     }
     if depth_empty(depth) {
-        return vec4<f32>(mix(look.whole, look.fog, look.hidden), 1.0) * alpha;
+        return vec4<f32>(mix(held(look.whole), look.fog, look.hidden), 1.0) * alpha;
     }
-    let brightest = max(look.whole.r, max(look.whole.g, look.whole.b));
-    let share = clamp(max(own.r, max(own.g, own.b)) / max(brightest, 1e-6), 0.0, 1.0);
+    let ground = bright_ground();
+    let before_ground = toned(look.light * alpha * frame.volumetric_fog.z + ground * (1.0 - alpha));
+    let share = saturate(1.0 - sum_of(before_ground - own) / max(sum_of(toned(ground)), 1e-6));
     let takes = mix(share, alpha, hidden_at(vec3<f32>(view_pixel(in), depth)));
-    return vec4<f32>(own * (1.0 - look.hidden) + look.fog * look.hidden * takes, takes);
+    return vec4<f32>(held(own) * (1.0 - look.hidden) + look.fog * look.hidden * takes, takes);
 }
 
 // Under cover (an ambient light's sky layer closed overhead) no drop falls,

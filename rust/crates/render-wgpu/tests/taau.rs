@@ -1226,10 +1226,19 @@ fn a_capture_between_output_frames_preserves_temporal_history() {
 }
 
 /// How much light faint, thin rain falling at 9 m/s before the floor adds to
-/// the picture, against the same view when it is dry, 30 frames in.
+/// the picture, against the same view when it is dry, 30 frames in. At half
+/// the exposure: the floor is near white, and hardly takes any more.
 fn light_of_rain(antialiasing: Antialiasing, render_scale: f32) -> f64 {
     let picture = |drops: u32| {
         let mut harness = scene();
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetToneMapping {
+                tone_mapping: ToneMappingDescriptor {
+                    operator: ToneMappingOperator::None,
+                    exposure: 0.5,
+                },
+            },
+        )]);
         harness.apply(vec![RenderDiff::Environment(
             EnvironmentOp::SetPrecipitation {
                 precipitation: Some(PrecipitationDescriptor {

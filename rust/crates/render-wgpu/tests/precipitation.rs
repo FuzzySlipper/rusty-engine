@@ -8,7 +8,7 @@ mod support;
 
 use render_host_contracts::*;
 use render_model::*;
-use render_wgpu::{InspectionView, RendererOptions};
+use render_wgpu::{InspectionView, OffscreenTarget, RendererOptions};
 use support::*;
 
 /// A dark ground lit by a hemisphere fill, so pale drops stand out, with
@@ -728,6 +728,66 @@ fn rain_alone_takes_no_textures_for_its_fog() {
         look(&mut harness, 3.0);
         assert_eq!(fogged_apart(&harness), Some(true), "a pane of glass does");
     }
+}
+
+/// A drop brighter than white hides as much of the ground behind it as its
+/// opacity says, though it draws over the finished picture.
+#[test]
+fn bright_drops_hide_the_ground_by_their_opacity() {
+    const LIGHT: f32 = 2.0;
+    const GROUNDS: [f32; 2] = [0.1, 0.4];
+    let [dark, pale] = GROUNDS.map(|ground| {
+        let mut options = RendererOptions::default();
+        options.settings.antialiasing = Antialiasing::Off;
+        let mut harness = Harness::new(options);
+        harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 1);
+        harness.apply(vec![
+            RenderDiff::DefineMaterial {
+                material: RenderMaterialDescriptor {
+                    unlit: true,
+                    ..material("material/ground", [ground, ground, ground, 1.0], None)
+                },
+            },
+            static_mesh(
+                "mesh/ground",
+                box_mesh([-90.0, -90.0, -21.0], [90.0, 90.0, -20.0], |_| 0),
+                "material/ground",
+            ),
+            instance(1, None, "mesh/ground", transform([0.0; 3], 0.0, [1.0; 3])),
+            RenderDiff::Environment(EnvironmentOp::SetPrecipitation {
+                precipitation: Some(PrecipitationDescriptor {
+                    drops: 1_000,
+                    shape: PrecipitationShape::Flake,
+                    velocity: [0.0, -1.0, 0.0],
+                    size: 0.12,
+                    streak_seconds: 0.0,
+                    color: [LIGHT, LIGHT, LIGHT, 0.4],
+                    additive: false,
+                    radius: 8.0,
+                    height: 8.0,
+                    pixel_size: 0.0,
+                }),
+            }),
+        ]);
+        harness.renderer.set_animation_time(3.0);
+        harness.render(&camera([0.0; 3], 0.0, 0.0)).1
+    });
+    let linear = |value: u8| (f32::from(value) / 255.0 + 0.055).powf(2.4) / 1.055_f32.powf(2.4);
+    let mut met = 0;
+    for (dark, pale) in dark.as_chunks::<4>().0.iter().zip(pale.as_chunks::<4>().0) {
+        let (dark, pale) = (linear(dark[0]), linear(pale[0]));
+        let hidden = 1.0 - (pale - dark) / (GROUNDS[1] - GROUNDS[0]);
+        // Drops, and none that the picture shows as white.
+        if hidden > 0.1 && pale < 0.95 {
+            let light = dark - (1.0 - hidden) * GROUNDS[0];
+            assert!(
+                (light - LIGHT * hidden).abs() < 0.06,
+                "a drop that hides {hidden:.2} adds {light:.2}"
+            );
+            met += 1;
+        }
+    }
+    assert!(met > 500, "{met} pixels of drops");
 }
 
 /// Bloom takes of drops as bright as it asks for, though they come after it.
