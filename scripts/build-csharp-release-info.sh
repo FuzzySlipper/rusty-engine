@@ -8,8 +8,8 @@ set -euo pipefail
 #   release-info.json the fields publish-csharp-release-pair.sh adds to
 #                     pair-release.json
 # Authored notes are the "Migration:" sections of the commit messages between
-# the previous pair's revision and this one: everything after a line that is
-# exactly "Migration:" to the end of the message.
+# the previous pair's revision and this one: everything after a "Migration:"
+# that begins a line, to the end of the message. One that says "none" is left out.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/.." && pwd)
@@ -94,8 +94,8 @@ fi
                 commit=${entry%%$'\x1f'*}
                 entry=${entry#*$'\x1f'}
                 subject=${entry%%$'\x1f'*}
-                note=$(awk '/^Migration:[[:space:]]*$/{p=1;next} p' <<<"${entry#*$'\x1f'}")
-                [[ -n "${note//[[:space:]]/}" ]] || continue
+                note=$(awk '!p && sub(/^Migration:[[:space:]]*/, "") {p=1; if ($0 == "") next} p' <<<"${entry#*$'\x1f'}")
+                [[ ! "${note,,}" =~ ^[[:space:]]*(none\.?)?[[:space:]]*$ ]] || continue
                 found=1
                 printf '### %s\n\nFrom [`%s`](https://github.com/FuzzySlipper/rusty-engine/commit/%s).\n\n%s\n\n' \
                     "$subject" "${commit:0:12}" "$commit" "$note"
