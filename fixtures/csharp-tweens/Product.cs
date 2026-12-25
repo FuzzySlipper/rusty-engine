@@ -2,6 +2,8 @@ using System.Numerics;
 using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Debugging;
+using Rusty.Engine.Input;
+using Rusty.Engine.Options;
 
 namespace CsharpTweens;
 
@@ -9,7 +11,8 @@ namespace CsharpTweens;
 /// Engine-played tweens on a small board. The product moves a piece one cell
 /// at a time and publishes it once per move; the Engine plays the hop, the
 /// landing squash, the other piece's breath and the marker's flash. The
-/// product sequences the next move from the hop's completion.
+/// product sequences the next move from the hop's completion. How long the
+/// piece rests, and whether it waits for a key, are the player's to choose.
 /// </summary>
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
@@ -29,7 +32,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const float HopSeconds = 0.45f;
     private const float HopHeight = 0.8f;
     private const float LandingSquash = 0.25f;
-    private const double RestSeconds = 0.35;
+    private static readonly RangeOption Rest = new("rest", "Rest between moves", minimum: 0, maximum: 2, step: 0.05f, start: 0.35f) { Unit = "s" };
+    private static readonly ToggleOption Waits = new("waits", "Wait for my key", start: false)
+    {
+        Description = "The piece moves only when you press the key for it.",
+    };
+    private static readonly InputAction Move = new("move", "Move the piece", KeyboardControl.Space, ControllerButton.Button0);
     private const float BreathAmount = 0.06f;
     private const float BreathPeriodSeconds = 1.6f;
     private const float PunchAmount = 0.3f;
@@ -41,19 +49,24 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const ulong HopperId = 1, BreatherId = 2, BeaconId = 3, FloorId = 4;
 
     private readonly IEngineContext engine;
+    private readonly PlayerOptions options;
+    private readonly PlayerControls controls;
     private readonly SpriteAtlas atlas;
     private readonly Appearance hopperLook, breatherLook, beaconLook, floorLook;
     private readonly Camera camera;
     private TweenHandle hop;
     private TweenHandle breath;
     private int cell;
-    private double restRemaining = RestSeconds;
+    private double restRemaining;
     private bool hopping;
     private int hops, hopsCompleted, apexes, skipped, retargeted, publishes, flashes;
 
     public Product(ProductCreateContext context)
     {
         engine = context.Engine;
+        options = new(engine, Rest, Waits);
+        controls = new(engine, Move);
+        restRemaining = options.Get(Rest);
         RenderResourceInfo texture = engine.Graphics.OpenResource(new RenderResourceRequest("piece.png"));
         atlas = engine.Graphics.CreateSpriteAtlas(new SpriteAtlasCreateRequest(
             texture.Handle,
@@ -97,13 +110,18 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                 // Sequenced from the hop's completion: the beacon answers.
                 hopsCompleted++;
                 hopping = false;
-                restRemaining = RestSeconds;
+                restRemaining = options.Get(Rest);
                 engine.Tween.Start(Tweens.PunchScale(BeaconId, PunchAmount, PunchSeconds));
                 engine.Tween.Start(Tweens.Flash(BeaconId, FlashColor, FlashSeconds));
                 flashes++;
             }
         }
-        if (!hopping)
+        controls.Consume(update.Input);
+        if (!hopping && options.Get(Waits))
+        {
+            if (controls.Pressed(Move)) Hop();
+        }
+        else if (!hopping)
         {
             restRemaining -= update.Facts.FixedDeltaSeconds * update.Facts.AdmittedStepCount;
             if (restRemaining <= 0) Hop();
@@ -119,6 +137,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Dispose()
     {
         engine.Graphics.PublishSnapshot([]);
+        controls.Dispose();
+        options.Dispose();
         camera.Dispose();
         hopperLook.Dispose();
         breatherLook.Dispose();

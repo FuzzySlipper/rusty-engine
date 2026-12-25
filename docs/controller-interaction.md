@@ -6,6 +6,9 @@ without an agent or debug connection. Product code supplies current targets and
 ordinary gameplay actions; Engine supplies selection, hysteresis, fresh use
 checks, visibility composition, aiming math and discoverable debug commands.
 
+For menus and screens see
+[screen navigation](player-options.md#moving-round-a-games-own-screens).
+
 ## Agent green path: stop hunting for a tiny click target
 
 When testing an object that opens a container/UI, first inspect the product's

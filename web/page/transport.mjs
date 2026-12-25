@@ -104,6 +104,9 @@ export function gameWorker(worker, surface) {
         /// The video options catalogue, after `change` (a panel's request
         /// body) when there is one (`files.sw.js`).
         videoOptions: (change) => rendererCall({ videoOptions: { change } }),
+        /// What the options menu shows, in the same way, once the product
+        /// has started.
+        playerOptions: (change) => call({ playerOptions: { change } }),
         /// An image or font the product granted its UI (`files.sw.js`).
         uiFile: (id) => call({ uiFile: id }),
         /// Fetches a container from the page's site and installs it where

@@ -39,6 +39,11 @@ pub(super) struct Declared {
 /// of a tenth read as tenths.
 const PLACES: f64 = 1e6;
 
+/// A number as it was written: a game's 0.05 comes as the nearest `float`.
+pub(super) fn written(value: f64) -> f64 {
+    (value * PLACES).round() / PLACES
+}
+
 impl Declared {
     /// The nearest value the option can have; none where there is none.
     pub fn fit(&self, value: f64) -> Option<f64> {
@@ -55,7 +60,7 @@ impl Declared {
                     value
                 };
                 let held = stepped.max(*minimum).min(*maximum);
-                (held * PLACES).round() / PLACES
+                written(held)
             }),
             Kind::Toggle => (value == 0.0 || value == 1.0).then_some(value),
             Kind::Choice(choices) => {

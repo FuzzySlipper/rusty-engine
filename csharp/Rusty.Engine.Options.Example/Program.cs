@@ -63,7 +63,7 @@ internal static class Choosing
         using PlayerOptions options = My.Declare(engine);
         options.Use(PlayerOptionPart.Music);
         string[] names = [.. options.All.ToArray().Select(entry => entry.Name)];
-        Check.That(names.SequenceEqual(["viewDistance", "subtitles", "difficulty", "soundVolume", "musicVolume"]));
+        Check.That(names.SequenceEqual(["soundVolume", "musicVolume", "viewDistance", "subtitles", "difficulty"]));
 
         Check.That(options.TryChange("subtitles", "off", out _) && !options.Get(My.Subtitles));
         Check.That(options.TryChange("musicVolume", "40", out _));

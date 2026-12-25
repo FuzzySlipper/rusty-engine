@@ -14,7 +14,8 @@
     <div id="application"></div>
     <!--
       The runtime pack owns these optional UI-only modules: the diagnostics
-      panel and the video options panel. Products can import the stable names
+      panel, the options menu, moving round screens with keys and a
+      controller, and the video options panel. Products can import the stable names
       without staging Engine browser artifacts or discovering an Engine
       checkout. Mounting remains product opt-in.
     -->
@@ -22,6 +23,8 @@
       {
         "imports": {
           "@rusty-engine/live-debug": "./engine/live-debug-panel/index.js",
+          "@rusty-engine/options-menu": "./engine/options-menu/index.js",
+          "@rusty-engine/screen-navigation": "./engine/screen-navigation/index.js",
           "@rusty-engine/video-options": "./engine/video-options/index.js"
         }
       }

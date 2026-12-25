@@ -202,11 +202,11 @@ fn the_menu_has_the_engines_options_where_the_game_uses_their_part() {
     assert_eq!(game.menu(), ["viewDistance", "subtitles", "difficulty"]);
     game.bridge.heard([AudioBus::Music]);
     let own = ["viewDistance", "subtitles", "difficulty"];
-    assert_eq!(game.menu()[..3], own);
-    assert_eq!(game.menu()[3..], ["soundVolume", "musicVolume"]);
+    assert_eq!(game.menu()[..2], ["soundVolume", "musicVolume"]);
+    assert_eq!(game.menu()[2..], own);
     // From the second start it is there before the first sound.
     let again = Game::start(Some(root.path()));
-    assert_eq!(again.menu()[3..], ["soundVolume", "musicVolume"]);
+    assert_eq!(again.menu()[..2], ["soundVolume", "musicVolume"]);
 
     // What a game says it uses is there while its set is.
     let mut other = Game::start(None);
@@ -216,7 +216,7 @@ fn the_menu_has_the_engines_options_where_the_game_uses_their_part() {
         start: 0.0,
     };
     other.bridge.use_part(&part).unwrap();
-    assert_eq!(other.menu()[3..], ["soundVolume", "effectsVolume"]);
+    assert_eq!(other.menu()[..2], ["soundVolume", "effectsVolume"]);
     let api = api(&mut other.bridge);
     unsafe { (api.destroy_set)(api.context, other.set, &mut empty_receipt()) };
     assert!(other.menu().is_empty());
@@ -254,6 +254,37 @@ fn a_name_the_engine_has_is_refused() {
     let status = unsafe { (api.declare)(api.context, &request, &mut receipt) };
     assert_eq!(status, 0);
     assert_eq!(receipt_codes(&receipt), ["ENGINE_PLAYER_OPTION_NAME"]);
+}
+
+#[test]
+fn a_range_reads_as_the_game_wrote_it() {
+    let mut game = Game::start(None);
+    let mut receipt = empty_receipt();
+    let request = NativePlayerOptionRequest {
+        set: game.set,
+        kind: NativePlayerOptionKind::Range,
+        name: slice("rest"),
+        label: slice("Rest"),
+        description: slice(""),
+        tab: slice(""),
+        group: slice(""),
+        unit: slice("s"),
+        minimum: f64::from(0.1_f32),
+        maximum: 2.0,
+        step: f64::from(0.05_f32),
+        start: f64::from(0.35_f32),
+    };
+    let api = api(&mut game.bridge);
+    let status = unsafe { (api.declare)(api.context, &request, &mut receipt) };
+    assert_eq!(status, 1);
+    let menu = game.bridge.options.catalogue();
+    let options = menu["options"].as_array().unwrap();
+    let rest = options
+        .iter()
+        .find(|option| option["id"] == "rest")
+        .unwrap();
+    let numbers = ["min", "step", "value"].map(|field| rest[field].as_f64().unwrap());
+    assert_eq!(numbers, [0.1, 0.05, 0.35]);
 }
 
 #[test]
@@ -337,4 +368,76 @@ fn a_set_made_anew_holds_before_the_old_one_is_let_go() {
     game.declare("viewDistance", range, [100.0, 4000.0, 100.0], 1000.0);
     assert_eq!(game.type_in("viewDistance", "3000"), Ok(()));
     assert_eq!(game.value(DISTANCE), 3000.0);
+}
+
+/// A renderer with one setting it draws and one its device refuses.
+fn renderer() -> Picture {
+    let chosen = Mutex::new(None::<Value>);
+    Arc::new(move |change| {
+        let mut chosen = chosen.lock().unwrap();
+        match change {
+            Some(change) if change["choose"]["value"] == "blurred" => {
+                return Err("shadows takes one of off, sharp".to_owned())
+            }
+            Some(change) => *chosen = change.pointer("/choose/value").cloned(),
+            None => {}
+        }
+        let asked = chosen.clone().unwrap_or(json!("sharp"));
+        Ok(json!({
+            "presets": [{ "id": "low", "label": "Low" }],
+            "options": [
+                { "id": "shadows", "label": "Shadows", "group": "Quality", "description": "",
+                  "kind": "choice", "choices": [{ "value": "off", "label": "Off" },
+                                                { "value": "sharp", "label": "Sharp" }],
+                  "value": "sharp", "requested": asked, "gameDefault": "sharp",
+                  "chosen": chosen.is_some(), "refused": null, "pending": null },
+                { "id": "rays", "label": "Rays", "group": "Display", "description": "",
+                  "kind": "toggle", "value": false, "requested": true, "gameDefault": true,
+                  "chosen": false, "refused": "It cannot.", "pending": null },
+            ],
+        }))
+    })
+}
+
+#[test]
+fn the_picture_is_on_the_same_menu_and_in_the_same_list() {
+    let mut game = Game::start(None);
+    let options = game.bridge.options();
+    options.show_picture(renderer());
+    let ids = |options: &PlayerOptions| -> Vec<String> {
+        let catalogue = options.catalogue();
+        let entries = catalogue["options"].as_array().unwrap().iter();
+        entries
+            .map(|entry| entry["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = ["rays", "shadows", "viewDistance", "subtitles", "difficulty"];
+    assert_eq!(ids(&options), all);
+    assert_eq!(options.catalogue()["options"][1]["tab"], "video");
+    assert_eq!(options.catalogue()["presets"][0]["id"], "low");
+
+    assert_eq!(game.type_in("shadows", "off"), Ok(()));
+    let refusal = game.type_in("shadows", "blurred").unwrap_err();
+    assert_eq!(refusal, "shadows takes one of off, sharp");
+    let result = game.bridge.read_entries();
+    let entries = unsafe { std::slice::from_raw_parts(result.entries, result.entries_len) };
+    let read: Vec<_> = entries
+        .iter()
+        .map(|entry| text(entry.name).unwrap() + " " + &text(entry.value).unwrap())
+        .collect();
+    let expected = ["rays on", "shadows off", "viewDistance 1536"];
+    assert_eq!(read[..3], expected);
+    assert_eq!(text(entries[0].note).unwrap(), "It cannot.");
+    assert!(entries[1].chosen);
+
+    // A tab put back, or everything, reaches the renderer too.
+    options
+        .change(&json!({"choose": {"id": "subtitles", "value": false}}))
+        .unwrap();
+    options
+        .change(&json!({"forget": ["shadows", "subtitles"]}))
+        .unwrap();
+    let catalogue = options.catalogue();
+    assert_eq!(catalogue["options"][1]["chosen"], false);
+    assert_eq!(catalogue["options"][3]["chosen"], false);
 }

@@ -85,6 +85,8 @@ export interface RustyApplicationInputPort {
   readonly sampleController: () => number;
 }
 
+const MENU_BUTTON: ControllerButton = 'button-9';
+
 interface RustyApplicationInputIngressEnvironment {
   readonly canvas: () => HTMLCanvasElement;
   /** Stable application frame that receives pointer/button/wheel bubbling above the canvas. */
@@ -106,6 +108,8 @@ interface RustyApplicationInputIngressEnvironment {
   readonly gamepads: () => readonly (Gamepad | null)[];
   /** Exclusive interface delivery; these observations never enter the gameplay queue. */
   readonly observeInterfaceInput?: (observation: RustyApplicationInterfaceInputObservation) => void;
+  /** The Menu button was pressed for gameplay, which has it too. */
+  readonly observeMenuButton?: () => void;
 }
 
 export interface RustyApplicationInputQueue {
@@ -386,6 +390,11 @@ export function createRustyApplicationInputIngress(
         kind: 'controller-button', button, edge: pressed ? 'pressed' : 'released',
       }))) return observed;
       observed += 1;
+      if (pressed && button === MENU_BUTTON && mode === 'gameplay') {
+        environment.observeMenuButton?.();
+        // A menu that opened has the rest of this sample.
+        if (disposed || controllerEpoch !== epoch || environment.interactionMode() !== mode) return observed;
+      }
     }
     return observed;
   };

@@ -141,6 +141,12 @@ export interface RustyApplicationUiContext {
 export interface RustyApplicationUiInputPort {
   /** Synchronous observation on the host cadence; returns an unsubscribe function. */
   readonly subscribe: (observer: (input: RustyApplicationInterfaceInputObservation) => void) => () => void;
+  /**
+   * Tells `listener` when the controller's Menu button is pressed in gameplay
+   * mode, for the UI to open its menu; the product gets the press as well.
+   * Returns an unsubscribe function.
+   */
+  readonly onMenuButton: (listener: () => void) => () => void;
 }
 
 export interface RustyApplicationUiOwner {

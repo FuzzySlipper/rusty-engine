@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use csharp_engine_services::PlayerOptions;
 use csharp_product_core::manifest::{
     ProductRendererSettings, ProductRuntimeSettings, RuntimeManifest, PRODUCT_MANIFEST_NAME,
 };
@@ -88,6 +89,8 @@ impl Receipt {
 /// its calls have answered since the page last took it.
 pub struct WebHost {
     owner: ProductHostOperationOwner<CsharpProductRuntime<WebOutputs>>,
+    /// The player's options, for the page's menu.
+    pub player_options: Arc<PlayerOptions>,
     /// Where the page reports how it presents the product.
     presentation: Arc<ProductHostPresentation>,
     /// The images and fonts the product granted its UI.
@@ -222,7 +225,13 @@ impl WebHost {
         let presentation = runtime.presentation();
         presentation.set_anchor_listener(renderer::follow_anchors);
         let ui_files = runtime.ui_files();
+        let player_options = runtime.services().player_options();
+        player_options.show_picture(Arc::new(video_options::answer));
+        if !product.persistence_lasts {
+            player_options.for_session();
+        }
         Ok(Self {
+            player_options,
             owner: ProductHostOperationOwner::new(runtime),
             presentation,
             ui_files,

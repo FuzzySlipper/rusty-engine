@@ -10,6 +10,7 @@ mod declared;
 mod kept;
 mod keys;
 mod parts;
+mod picture;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +18,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use csharp_engine_abi::*;
 use render_presentation::{AudioBus, SoundLevels};
@@ -29,10 +30,12 @@ use crate::composition::borrowed_utf8;
 use crate::diagnostics::{warn_on_admission, RequestWarnings};
 use crate::operation_diagnostics::{serve, BorrowedResult};
 use crate::{CsharpEngineServicesError, NativeControl};
-use declared::{Choice, Declared, Kind};
+use declared::{written, Choice, Declared, Kind};
 use kept::Kept;
 use keys::{Action, Control, Keys, OnClash, Slots, Switching};
 use parts::{engine_option, Part, ENGINE_OPTIONS};
+pub use picture::Picture;
+use picture::{Entries, Listed};
 
 /// Options the game declared together and lets go of together.
 #[derive(Default)]
@@ -85,37 +88,46 @@ impl Shared {
             .any(|part| self.kept.used.contains(part) || self.declared(*part).is_some())
     }
 
-    /// What the menu shows, in its order: the game's own options as it
-    /// declared them, then the Engine's.
-    fn shown(&self) -> Vec<Declared> {
-        let mut shown: Vec<Declared> = Vec::new();
-        for option in self.sets.values().flat_map(|set| &set.options) {
-            // A set made anew before the old one is let go has it twice.
-            shown.retain(|earlier| earlier.name != option.name);
-            shown.push(option.clone());
-        }
-        for (parts, option) in ENGINE_OPTIONS.iter().filter(|(parts, _)| self.uses(parts)) {
+    /// The Engine's options that the game has a use for, with its own start
+    /// for each.
+    fn engine_options(&self) -> Vec<Declared> {
+        let used = ENGINE_OPTIONS.iter().filter(|(parts, _)| self.uses(parts));
+        used.map(|(parts, option)| {
             let start = parts.iter().find_map(|part| self.declared(*part).flatten());
-            shown.push(Declared {
+            Declared {
                 start: start.unwrap_or(option.start),
                 ..option.clone()
-            });
-        }
-        shown
+            }
+        })
+        .collect()
     }
 
-    fn catalogue(&self) -> Value {
-        let entries: Vec<Value> = self
-            .shown()
-            .iter()
-            .map(|option| {
-                let chosen = chosen(&self.kept, option);
-                option.entry(chosen.unwrap_or(option.start), chosen.is_some())
-            })
-            .collect();
+    /// The game's own options, as it declared them.
+    fn own_options(&self) -> Vec<Declared> {
+        let mut own: Vec<Declared> = Vec::new();
+        for option in self.sets.values().flat_map(|set| &set.options) {
+            // A set made anew before the old one is let go has it twice.
+            own.retain(|earlier| earlier.name != option.name);
+            own.push(option.clone());
+        }
+        own
+    }
+
+    /// In the menu's order: the display, what else is the Engine's, the rest
+    /// of the picture, and the game's own.
+    fn catalogue(&self, picture: Entries) -> Value {
+        let entry = |option: &Declared| {
+            let chosen = chosen(&self.kept, option);
+            option.entry(chosen.unwrap_or(option.start), chosen.is_some())
+        };
+        let mut options = picture.display;
+        options.extend(self.engine_options().iter().map(entry));
+        options.extend(picture.others);
+        options.extend(self.own_options().iter().map(entry));
         json!({
             "stored": self.file.is_some(),
-            "options": entries,
+            "presets": picture.presets,
+            "options": options,
             "actions": self.keys().entries(),
         })
     }
@@ -221,6 +233,8 @@ fn chosen(kept: &Kept, option: &Declared) -> Option<f64> {
 /// The player's choices, which the host's page and the product share.
 pub struct PlayerOptions {
     shared: Mutex<Shared>,
+    /// The renderer's answer; none in a runtime that draws nothing.
+    picture: OnceLock<Picture>,
     /// Grows with every change of any choice, for a reader to notice without
     /// the lock.
     revision: AtomicU64,
@@ -243,6 +257,7 @@ impl PlayerOptions {
                 sets: BTreeMap::new(),
                 kept,
             }),
+            picture: OnceLock::new(),
             revision: AtomicU64::new(1),
         }
     }
@@ -261,7 +276,19 @@ impl PlayerOptions {
 
     /// Every option the menu shows with its value, as JSON.
     pub fn catalogue(&self) -> Value {
-        self.shared().catalogue()
+        let picture = self.picture_entries();
+        self.shared().catalogue(picture)
+    }
+
+    /// Has the renderer's settings on the menu too, as `picture` answers for
+    /// them.
+    pub fn show_picture(&self, picture: Picture) {
+        // One renderer draws for as long as the runtime lives.
+        let _ = self.picture.set(picture);
+    }
+
+    fn picture_entries(&self) -> Entries {
+        Entries::of(self.picture.get())
     }
 
     /// What a page gets: the catalogue, with who has a control that the
@@ -275,18 +302,51 @@ impl PlayerOptions {
     /// Takes the menu's change and keeps it, or says why not. The answer is
     /// who has a control that was asked for, where nothing has changed yet.
     pub fn change(&self, change: &Value) -> Result<Option<Value>, String> {
+        let own = match self.picture.get() {
+            Some(picture) => self.change_picture(picture, change)?,
+            None => true,
+        };
+        let asked = if own { self.change_own(change)? } else { None };
+        if asked.is_none() {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+        Ok(asked)
+    }
+
+    /// Gives the renderer its part of a change. Whether any is left.
+    fn change_picture(&self, picture: &Picture, change: &Value) -> Result<bool, String> {
+        let entries = self.picture_entries();
+        let has = |name: &Value| name.as_str().is_some_and(|name| entries.has(name));
+        let verb = change.as_object().and_then(|object| object.iter().next());
+        match verb.map(|(verb, argument)| (verb.as_str(), argument)) {
+            Some(("preset", _)) => {}
+            Some(("choose", choice)) if has(&choice["id"]) => {}
+            Some(("forget", name)) if has(name) => {}
+            Some(("forget", Value::Null)) => {
+                picture(Some(change))?;
+                return Ok(true);
+            }
+            Some(("forget", Value::Array(names))) => {
+                for name in names.iter().filter(|name| has(name)) {
+                    picture(Some(&json!({ "forget": name })))?;
+                }
+                return Ok(true);
+            }
+            _ => return Ok(true),
+        }
+        picture(Some(change))?;
+        Ok(false)
+    }
+
+    fn change_own(&self, change: &Value) -> Result<Option<Value>, String> {
         let mut shared = self.shared();
         let before = shared.kept.clone();
         let changed = shared.change(change).and_then(|asked| {
             shared.write()?;
             Ok(asked)
         });
-        match changed {
-            Ok(None) => {
-                self.revision.fetch_add(1, Ordering::Release);
-            }
-            Ok(Some(_)) => {}
-            Err(_) => shared.kept = before,
+        if changed.is_err() {
+            shared.kept = before;
         }
         changed
     }
@@ -414,9 +474,9 @@ impl RuntimePlayerOptionsBridge {
             group: text(request.group)?,
             kind: match request.kind {
                 NativePlayerOptionKind::Range => Kind::Range {
-                    minimum: request.minimum,
-                    maximum: request.maximum,
-                    step: request.step,
+                    minimum: written(request.minimum),
+                    maximum: written(request.maximum),
+                    step: written(request.step),
                     unit: text(request.unit)?,
                 },
                 NativePlayerOptionKind::Toggle => Kind::Toggle,
@@ -498,12 +558,41 @@ impl RuntimePlayerOptionsBridge {
         })
     }
 
+    /// The picture's options as the renderer has them now, each with its
+    /// value, whether the player chose it and what is to be said about it. A
+    /// replay gets the recorded ones.
+    fn picture(&self) -> (Vec<Listed>, Vec<Listed>) {
+        let live = self.options.picture_entries();
+        let (display, others) =
+            runtime_replay::value("picture options", (live.display, live.others));
+        let listed = |entries: Vec<Value>| entries.iter().filter_map(Listed::of).collect();
+        (listed(display), listed(others))
+    }
+
     fn read_entries(&mut self) -> NativePlayerOptionEntriesResult {
+        let (mut shown, others) = self.picture();
         let shared = self.options.shared();
-        let mut texts: Vec<[String; 9]> = Vec::new();
-        let shown = shared.shown();
-        for option in &shown {
-            let value = chosen(&self.kept, option).unwrap_or(option.start);
+        let listed = |option: Declared| {
+            let chosen = chosen(&self.kept, &option);
+            Listed {
+                value: chosen.unwrap_or(option.start),
+                chosen: chosen.is_some(),
+                note: String::new(),
+                option,
+            }
+        };
+        shown.extend(shared.engine_options().into_iter().map(listed));
+        shown.extend(others);
+        shown.extend(shared.own_options().into_iter().map(listed));
+        drop(shared);
+        let mut texts: Vec<[String; 10]> = Vec::new();
+        for Listed {
+            option,
+            value,
+            note,
+            ..
+        } in &shown
+        {
             let choices = match &option.kind {
                 Kind::Choice(choices) => {
                     let names: Vec<_> = choices.iter().map(|choice| choice.name.as_str()).collect();
@@ -522,15 +611,16 @@ impl RuntimePlayerOptionsBridge {
                 option.tab.clone(),
                 option.group.clone(),
                 unit,
-                option.to_text(value),
+                option.to_text(*value),
                 option.to_text(option.start),
                 choices,
+                note.clone(),
             ]);
         }
         let entries: Vec<_> = shown
             .iter()
             .zip(&texts)
-            .map(|(option, texts)| {
+            .map(|(Listed { option, chosen, .. }, texts)| {
                 let (kind, minimum, maximum, step) = match &option.kind {
                     Kind::Range {
                         minimum,
@@ -560,7 +650,8 @@ impl RuntimePlayerOptionsBridge {
                     value: slice(&texts[6]),
                     start: slice(&texts[7]),
                     choices: slice(&texts[8]),
-                    chosen: chosen(&self.kept, option).is_some(),
+                    note: slice(&texts[9]),
+                    chosen: *chosen,
                 }
             })
             .collect();
@@ -732,10 +823,13 @@ impl RuntimePlayerOptionsBridge {
         let name = text(request.name)?;
         let value = text(request.value)?;
         let change = {
-            let shared = self.options.shared();
-            let option = shared
-                .option(&name)
-                .ok_or_else(|| refused(unknown(&name)))?;
+            let own = self.options.shared().option(&name).cloned();
+            let option = own.or_else(|| {
+                let (display, others) = self.picture();
+                let mut listed = display.into_iter().chain(others);
+                Some(listed.find(|listed| listed.option.name == name)?.option)
+            });
+            let option = option.ok_or_else(|| refused(unknown(&name)))?;
             let value = option
                 .read_text(&value)
                 .ok_or_else(|| refused(format!("{name} takes {}", option.takes())))?;

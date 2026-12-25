@@ -63,6 +63,10 @@ let sound;
 let starting;
 // The frame loop, once there is a product to run.
 let loop;
+// Resolved when there is one; rejected with why there will be none.
+let running, stopped;
+const product = new Promise((resolve, reject) => { [running, stopped] = [resolve, reject]; });
+product.catch(() => {});
 // The canvas's size in device pixels.
 let drawn = [0, 0];
 
@@ -162,21 +166,35 @@ async function connect(size) {
         unopened(new Error(failure));
         postMessage({ failure });
     });
+    running();
     return loop.take().receipts.find((receipt) => receipt.kind === 'operation').result;
 }
 
 // What the video options panel reads: the catalogue, after `change` (its
 // request's body) when there is one. It needs the renderer, not the product.
-async function videoOptions(change) {
+function videoOptions(change) {
+    return changing(change, host.changeVideoOptions, host.videoOptions);
+}
+
+// What the options menu reads, in the same way. The options are the
+// product's, so a page that asks before it connected is answered then.
+async function playerOptions(change) {
+    await product;
+    return changing(change, host.changePlayerOptions, host.playerOptions);
+}
+
+async function changing(change, take, read) {
     const renderer = await starting;
     if (change !== undefined) {
-        if (!host.changeVideoOptions(change)) throw refusal();
+        if (!take(change)) throw refusal();
         renderer.deliver();
         // A product that stands is drawn with the change.
         loop?.wake();
     }
     renderer.report();
-    return host.videoOptions();
+    const answer = read();
+    if (answer === undefined) throw refusal();
+    return answer;
 }
 
 // Why a driver call answered 0. What it published all the same reaches the
@@ -193,9 +211,15 @@ function call(data) {
         starting = startRenderer(data.canvas);
         // A page whose renderer cannot start shows no opening frame.
         starting.catch(unopened);
+        starting.catch(stopped);
     }
-    if (data.connect) return connect(data.connect);
+    if (data.connect) {
+        const connected = connect(data.connect);
+        connected.catch(stopped);
+        return connected;
+    }
     if (data.videoOptions) return videoOptions(data.videoOptions.change);
+    if (data.playerOptions) return playerOptions(data.playerOptions.change);
     if (data.saves) {
         saves = openSaves(data.saves);
         return undefined;

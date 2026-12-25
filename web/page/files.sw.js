@@ -1,12 +1,16 @@
 // The page's service worker. A product's UI names the images and fonts the
 // product granted it by URL (`/__rusty/product/runtime/ui-images/<id>` and
-// `ui-fonts/<id>`), and the Engine's video options panel reads and changes
-// its catalogue at one, which a desktop page's local host serves. Here no
+// `ui-fonts/<id>`), and the Engine's options menu and video options panel
+// each read and change theirs at one, which a desktop page's local host serves. Here no
 // server has them: this answers those requests from the page's game worker,
 // asked through the page. Every other request goes to the network as it
 // would.
 const GRANTED = ['/__rusty/product/runtime/ui-images/', '/__rusty/product/runtime/ui-fonts/'];
-const VIDEO_OPTIONS = '/__rusty/product/runtime/video-options';
+// Each with the page's call that answers it (`transport.mjs`).
+const OPTIONS = {
+    '/__rusty/product/runtime/player-options': 'playerOptions',
+    '/__rusty/product/runtime/video-options': 'videoOptions',
+};
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
@@ -15,7 +19,7 @@ self.addEventListener('message', (event) => event.waitUntil(self.clients.claim()
 self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
     if (url.origin !== self.location.origin) return;
-    if (url.pathname === VIDEO_OPTIONS) return event.respondWith(videoOptions(event));
+    if (url.pathname in OPTIONS) return event.respondWith(options(event, OPTIONS[url.pathname]));
     const route = GRANTED.find((path) => url.pathname.startsWith(path));
     if (route) event.respondWith(granted(event.clientId, url.pathname.slice(route.length)));
 });
@@ -32,12 +36,12 @@ async function ask(page, message) {
 
 // As the desktop host's route answers: the catalogue for a `GET`, and for
 // a `POST` the catalogue after its change, or why that was not taken.
-async function videoOptions({ clientId, request }) {
+async function options({ clientId, request }, route) {
     const change = request.method === 'POST' ? await request.text() : undefined;
-    const answer = await ask(clientId, { rustyVideoOptions: { change } });
+    const answer = await ask(clientId, { rustyOptions: { route, change } });
     const json = { 'content-type': 'application/json' };
     if (answer?.catalogue) return new Response(answer.catalogue, { headers: json });
-    const error = { code: 'PRODUCT_HOST_VIDEO_OPTIONS', diagnostic: answer?.diagnostic ?? 'the page is gone' };
+    const error = { code: 'PRODUCT_HOST_OPTIONS', diagnostic: answer?.diagnostic ?? 'the page is gone' };
     return new Response(JSON.stringify({ accepted: false, error }), { status: 400, headers: json });
 }
 

@@ -188,6 +188,7 @@ export async function mountRustyApplication(
   let gameplayCursorMode: ProductHostCursorMode = options.gameplayCursorMode ?? 'pointer-lock';
   let intents: RustyApplicationUiIntentsPort | null = null;
   const interfaceInputObservers = new Set<(input: RustyApplicationInterfaceInputObservation) => void>();
+  const menuButtonListeners = new Set<() => void>();
   const removePresentationResizeListener = installPresentationFrameSizing(
     root,
     layout.host,
@@ -297,6 +298,9 @@ export async function mountRustyApplication(
             if (interfaceInputObservers.has(observer)) observer(observation);
           }
         },
+        observeMenuButton: () => {
+          for (const listener of [...menuButtonListeners]) listener();
+        },
       });
       intents = Object.freeze({
         claim: (intent: string, value: RustyApplicationUiIntentValue): void => {
@@ -336,6 +340,11 @@ export async function mountRustyApplication(
           interfaceInputObservers.add(observer);
           return () => { interfaceInputObservers.delete(observer); };
         },
+        onMenuButton: (listener: () => void) => {
+          if (closing || disposed) return () => undefined;
+          menuButtonListeners.add(listener);
+          return () => { menuButtonListeners.delete(listener); };
+        },
       }) }),
     });
     const mounted = await options.mountUi(layout.ui, uiContext);
@@ -346,6 +355,7 @@ export async function mountRustyApplication(
   } catch (cause) {
     disposed = true;
     interfaceInputObservers.clear();
+    menuButtonListeners.clear();
     presentation.dispose();
     const cleanupFailures = await cleanupApplicationOwners(
       uiOwner,
@@ -393,6 +403,7 @@ export async function mountRustyApplication(
       disposal = (async () => {
         disposed = true;
         interfaceInputObservers.clear();
+    menuButtonListeners.clear();
         presentation.dispose();
         const cleanupFailures = await cleanupApplicationOwners(
           uiOwner,

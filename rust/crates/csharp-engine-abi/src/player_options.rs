@@ -189,6 +189,9 @@ pub struct NativePlayerOptionEntry {
     pub start: NativeUtf8Slice,
     /// The names of its choices, one on each line.
     pub choices: NativeUtf8Slice,
+    /// Why the picture is not drawn as asked, or that it will be after a
+    /// restart; mostly empty.
+    pub note: NativeUtf8Slice,
     pub chosen: bool,
 }
 

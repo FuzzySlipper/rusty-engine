@@ -1094,3 +1094,44 @@ void test('a held controller button stays one press when the binding changes as 
   ]);
   ingress.dispose();
 });
+
+test('the Menu button in play is told to the UI and still reaches the product', () => {
+  const windowTarget = createListenerTarget() as unknown as Window;
+  const buttons = Array.from({ length: 16 }, () => ({ value: 0, pressed: false }));
+  const gamepad = { index: 0, connected: true, axes: [0, 0, 0, 0], buttons } as unknown as Gamepad;
+  const document = {
+    ...createListenerTarget(),
+    activeElement: null,
+    pointerLockElement: null,
+    defaultView: windowTarget,
+    hasFocus: () => true,
+  } as unknown as Document;
+  let mode: 'gameplay' | 'interface' = 'gameplay';
+  let menu = 0;
+  const ingress = createRustyApplicationInputIngress({ binding: INITIAL, selectedController: { index: 0 } }, {
+    canvas: () => null as unknown as HTMLCanvasElement,
+    eventTarget: createListenerTarget() as unknown as HTMLElement,
+    document,
+    allowsGameplayInput: () => mode === 'gameplay',
+    interactionMode: () => mode,
+    active: () => true,
+    focusGameplay: () => undefined,
+    gamepads: () => [gamepad],
+    observeMenuButton: () => {
+      menu += 1;
+      mode = 'interface';
+      ingress.interactionModeChanged();
+    },
+  });
+  buttons[9] = { value: 1, pressed: true };
+  buttons[10] = { value: 1, pressed: true };
+  ingress.sampleController();
+  assert.equal(menu, 1);
+  // Held on, it does not open the menu again, nor in the menu.
+  ingress.sampleController();
+  mode = 'gameplay';
+  ingress.interactionModeChanged();
+  ingress.sampleController();
+  assert.equal(menu, 1);
+  ingress.dispose();
+});

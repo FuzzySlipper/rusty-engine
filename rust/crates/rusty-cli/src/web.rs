@@ -38,9 +38,11 @@ pub struct Inputs<'a> {
 }
 
 /// The browser host's own files the page takes from the runtime pack.
-const BROWSER_HOST: [&str; 3] = [
+const BROWSER_HOST: [&str; 5] = [
     "product-browser-host.js",
     "live-debug-panel",
+    "options-menu",
+    "screen-navigation",
     "video-options",
 ];
 /// What the page writes beside the web pack's files; each is replaced.

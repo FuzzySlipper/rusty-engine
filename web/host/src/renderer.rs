@@ -274,6 +274,7 @@ fn report(services: &mut EngineServiceSet) {
     let reports = std::mem::take(&mut link().reports);
     for report in reports {
         if let Some(settings) = report.settings {
+            crate::video_options::follow_scene(settings.drawn);
             services.ingest_renderer_settings(native_settings_readout(&settings, Display::Page));
         }
         if let Some(preparation) = report.preparation {

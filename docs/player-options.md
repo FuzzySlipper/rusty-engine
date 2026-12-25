@@ -2,7 +2,79 @@
 
 A game's options menu is the Engine's: it holds the choices, keeps them for the
 install, and shows its own options beside the game's. A game declares its
-options and its [keys](#keys-the-player-can-change), and reads them.
+options and its [keys](#keys-the-player-can-change), reads them, and puts
+[the menu](#the-menu) on its page with one call.
+
+`rusty demo impacts` has every part of it, and `rusty demo board` a game's own
+look without the parts that game does not have. **Esc** opens it in both.
+
+## The menu
+
+```js
+import { addOptionsMenu } from '@rusty-engine/options-menu';
+
+export function mountProductUi(root, context) {
+  const menu = addOptionsMenu(root, { context });
+  return { dispose: () => menu.dispose() };
+}
+```
+
+The page's import map has the package; nothing is installed or copied. Escape
+and a controller's Menu button open and close it, and the game stands while it
+is open (`pauses: false` leaves it running). `menu.open('controls')` opens it at
+a tab, for a title screen's button.
+
+A tab, a heading and an option are there when the game has them: no Controls
+tab without a key to change, no Controller column where no action starts with a
+controller button, no Sound tab without a sound, no clouds under Video in a
+game that never drew one. So a game leaves nothing out by hand
+that it does not have.
+
+What a game changes, each by the name of an option, an action, a heading or a
+tab:
+
+| Option of `addOptionsMenu` | Does |
+| --- | --- |
+| `hide: ['Shadows', 'interfaceVolume']` | leaves out options, keys and whole headings |
+| `labels: { game: 'Play', soundVolume: 'Loudness' }` | other words |
+| `place: { fieldOfView: 'game' }` | another tab, for an option or a heading |
+| `order: ['Display', 'vsync']` | what comes first |
+| `tabs: ['sound', 'video', own]` | which tabs, in which order |
+| `title`, `buttons: [{ label, press }]` | the heading, and buttons at the foot, such as Save and Leave |
+| `onOpen`, `onClose` | called as it opens and closes, for a game that holds its own world (`pauses: false`) |
+
+A tab of the game's own is drawn by the game:
+
+```js
+const about = {
+  id: 'about',
+  label: 'How to play',
+  when: () => playing, // left out while false, as the menu opens; always there without it
+  mount(host) {
+    host.append(drawHelp());
+    return () => { /* the player left the tab */ };
+  },
+};
+addOptionsMenu(root, { context, tabs: ['game', 'video', 'sound', 'controls', about] });
+```
+
+**Look.** CSS properties on the page's root colour and shape it:
+`--rusty-options-background`, `-raised` (rows and buttons), `-lit` (the one the
+player is at), `-text`, `-muted`, `-accent`, `-on-accent`, `-border`,
+`-warning`, `-radius`, `-font`, `-heading-font`, `-backdrop` and `-layer`.
+Classes under `rusty-options` take what is left.
+
+**In a menu of the game's own.** `mountOptionsMenu(host, { context, onClose })`
+draws the same tabs into an element, for a game with its own pause screen.
+
+**Without a mouse.** Arrows, Tab, a stick or the pad go from row to row; `[`
+and `]` or the shoulder buttons change the tab. The line at the foot names the
+keys of the device the player used last. A game's own screens get the same from
+[`@rusty-engine/screen-navigation`](#moving-round-a-games-own-screens).
+
+**Prompts.** `readPlayerOptions(context)` has the page follow the options:
+`label('kick')` is the name of the key a prompt shows, and `subscribe` tells
+of changes. Pass it to `addOptionsMenu` as `options` to share it.
 
 ## A game's own options
 
@@ -48,9 +120,10 @@ float distance = options.Get(My.ViewDistance);
 | Field of view | `fieldOfView` | `FpsInputConfig.FieldOfViewDegrees` is set |
 | Camera motion | `cameraMotion` | `FpsInputConfig.MovesCamera` is set |
 | Interface size | `interfaceSize` | the game says so with `Use` |
+| The renderer's settings and presets, under Video | [by their own names](renderer-settings.md#video-options) | always; one about fog, clouds, voxel volumes, garments, scenes of cubes, height fields, a backdrop or splat characters once the game has drawn it |
 
-The Engine notices which sounds a game uses and remembers it, so their levels
-are on the title screen from the second start. `options.Use(PlayerOptionPart.Music)`
+The Engine notices which sounds a game uses and what it draws, and remembers it,
+so their options are on the title screen from the second start. `options.Use(PlayerOptionPart.Music)`
 has one there from the first. A game with its own way of looking shows those
 options with `options.Use(PlayerOptionPart.MouseLook)` and reads them from
 `options.Look`.
@@ -139,6 +212,33 @@ Engine's too. `options.TryChange("musicVolume", "40", out string refusal)`
 changes one as the menu does; the refusal says what it takes. That serves
 commands, scripts and a game played by typing.
 
+`engine.options` and `engine.options.change CHANGE` do so in
+[live debug](playtest-inspection.md), with the menu's own changes
+([below](#where-choices-are-kept)).
+
+## Moving round a game's own screens
+
+```js
+import { mountScreenNavigation } from '@rusty-engine/screen-navigation';
+
+const navigation = mountScreenNavigation(context, { switchesMode: true });
+navigation.register({ name: 'bag', root: bag, isOpen: () => !bag.hidden, back: closeBag });
+addOptionsMenu(root, { context, navigation });
+```
+
+The topmost open screen has every key. A direction goes to the nearest button,
+link, field or `tabindex` that way; Enter or the controller's A presses it;
+Escape or B calls `back`. `tab` and `page` take the shoulder buttons and
+triggers, `button` any other, and `hints` is where the line that names the keys
+is drawn. Call `refresh` when a screen has opened or closed. `switchesMode`
+gives the page the keys while a screen is open, for a game that does not
+[switch the mode](csharp-product-style.md#game-ui-and-diagnostic-ui) itself.
+
+A slider or a map that uses a direction itself cancels the `rusty-direction`
+event it gets first, and one that has something to leave before its screen
+closes cancels `rusty-back`. `html[data-rusty-input]` is `pointer`, `keys` or
+`controller`, for a style that shows where the player is.
+
 ## Where choices are kept
 
 `engine-player-options.json` under the persistence root holds only what the
@@ -153,5 +253,6 @@ every option). For keys it takes `{"bind": {"action", "slot", "control",
 "clash"}}`, `{"unbind": {"action", "control"}}`, `{"switch": {"action",
 "switched"}}` and `{"forgetKeys": action}`, null for every action. A `bind`
 without `"clash": "take"` or `"swap"` changes nothing where another action has
-the control; `clash` in the answer then says who. The Engine answers without a product call, so the menu works
-while the game is paused.
+the control; `clash` in the answer then says who. `{"preset": id}` lays one of
+the picture's presets over the choices. The Engine answers without a product
+call, so the menu works while the game is paused.

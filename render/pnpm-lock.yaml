@@ -20,9 +20,15 @@ importers:
       '@rusty-engine/live-debug-panel':
         specifier: workspace:*
         version: link:packages/live-debug-panel
+      '@rusty-engine/options-menu':
+        specifier: workspace:*
+        version: link:packages/options-menu
       '@rusty-engine/product-browser-host':
         specifier: workspace:*
         version: link:packages/product-browser-host
+      '@rusty-engine/screen-navigation':
+        specifier: workspace:*
+        version: link:packages/screen-navigation
       '@rusty-engine/video-options':
         specifier: workspace:*
         version: link:packages/video-options
@@ -66,8 +72,35 @@ importers:
         specifier: ^24.0.0
         version: 24.13.3
 
+  packages/options-menu:
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.61.1
+        version: 1.61.1
+      '@rusty-engine/application-host':
+        specifier: workspace:*
+        version: link:../application-host
+      '@rusty-engine/screen-navigation':
+        specifier: workspace:*
+        version: link:../screen-navigation
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+
   packages/product-browser-host:
     devDependencies:
+      '@rusty-engine/application-host':
+        specifier: workspace:*
+        version: link:../application-host
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+
+  packages/screen-navigation:
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.61.1
+        version: 1.61.1
       '@rusty-engine/application-host':
         specifier: workspace:*
         version: link:../application-host

@@ -13,7 +13,8 @@ internal sealed class Walker : IDisposable
     private const float EyeAboveCenter = 0.68f;
     /// <summary>What a boot comes down with, and how far apart they do.</summary>
     private const float StepMass = 2.2f, StepSpeed = 1.1f, RunningStepSpeed = 1.9f, Stride = 0.75f, RunningStride = 1.15f;
-    private const float WalkSpeed = 2.6f, RunSpeed = 4.6f, JumpSpeed = 3.4f, GroundReach = 0.12f, LowestHeight = -4;
+    public const float WalkSpeed = 2.6f, RunSpeed = 4.6f;
+    private const float JumpSpeed = 3.4f, GroundReach = 0.12f, LowestHeight = -4;
     private static readonly AxisLocks Upright = new(false, false, false, true, true, true);
 
     private readonly IDynamicsService dynamics;

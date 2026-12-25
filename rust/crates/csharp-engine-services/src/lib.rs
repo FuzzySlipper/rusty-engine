@@ -83,7 +83,7 @@ pub use composition::{
 };
 pub use gameplay_time::{rate_value as gameplay_rate_value, GameplayTimeRequest};
 pub use input_controls::NativeControl;
-pub use player_options::PlayerOptions;
+pub use player_options::{Picture, PlayerOptions};
 pub use render_output::RenderOutputWork;
 pub use render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, HeldRendererResources, RenderOutputResources,

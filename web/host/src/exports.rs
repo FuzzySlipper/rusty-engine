@@ -24,6 +24,10 @@ struct Session {
     readout: Option<ProductHostRuntimeReadout>,
     /// The latest `rusty_web_ui_file` answer, borrowed until the next.
     ui_file: Option<Arc<[u8]>>,
+    /// The latest `rusty_web_player_options` answer, borrowed until the next.
+    player_options: Vec<u8>,
+    /// Who has a control the latest change asked for, for that answer.
+    clash: Option<serde_json::Value>,
 }
 
 static SESSION: Mutex<Session> = Mutex::new(Session {
@@ -33,6 +37,8 @@ static SESSION: Mutex<Session> = Mutex::new(Session {
     taken: Vec::new(),
     readout: None,
     ui_file: None,
+    player_options: Vec::new(),
+    clash: None,
 });
 
 fn with_host(call: impl FnOnce(&mut WebHost) -> Result<(), String>) -> i32 {
@@ -451,4 +457,56 @@ pub unsafe extern "C" fn rusty_web_signature(
         *second = 0;
     }
     value as i32
+}
+
+/// Takes the options menu's change, the JSON the desktop host's route takes.
+/// What of it is the renderer's is queued for it.
+///
+/// # Safety
+/// `json` is `json_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_player_options_change(json: *const u8, json_len: usize) -> i32 {
+    let json = unsafe { std::slice::from_raw_parts(json, json_len) };
+    let changed = player_options().and_then(|options| {
+        let change = serde_json::from_slice(json)
+            .map_err(|error| format!("the change is not JSON: {error}"))?;
+        options.change(&change)
+    });
+    answer(changed.map(|clash| {
+        SESSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clash = clash;
+    }))
+}
+
+/// What the options menu shows, as JSON, with the picture's values as the
+/// renderer last reported them; readable until the next call here.
+///
+/// # Safety
+/// `bytes` and `len` are writable.
+#[no_mangle]
+pub unsafe extern "C" fn rusty_web_player_options(bytes: *mut *const u8, len: *mut usize) -> i32 {
+    let options = player_options();
+    answer(options.map(|options| {
+        let mut session = SESSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let answered = options.answer(session.clash.take());
+        session.player_options = serde_json::to_vec(&answered).unwrap_or_default();
+        unsafe {
+            *bytes = session.player_options.as_ptr();
+            *len = session.player_options.len();
+        }
+    }))
+}
+
+/// The started product's. They answer without its host, so a choice's own
+/// refusal can be kept for the page.
+fn player_options() -> Result<Arc<csharp_engine_services::PlayerOptions>, String> {
+    let session = SESSION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let host = session.host.as_ref().ok_or("no product is started")?;
+    Ok(Arc::clone(&host.player_options))
 }

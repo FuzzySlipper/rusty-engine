@@ -63,8 +63,9 @@ async function offerPlaytest(game) {
 // product host (`files.sw.js`) and waits until it controls this page.
 async function serveUiRequests(game) {
     navigator.serviceWorker.addEventListener('message', ({ data, ports }) => {
-        if (data.rustyVideoOptions) {
-            game.videoOptions(data.rustyVideoOptions.change).then(
+        if (data.rustyOptions) {
+            const { route, change } = data.rustyOptions;
+            game[route](change).then(
                 (catalogue) => ports[0].postMessage({ catalogue }),
                 (error) => ports[0].postMessage({ diagnostic: error.message }),
             );

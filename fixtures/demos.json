@@ -668,6 +668,32 @@
       ]
     },
     {
+      "name": "board",
+      "shows": "pieces that hop on a board, moved by the Engine's tweens, and an options menu in the game's own look with nothing on it the game does not have",
+      "project": "fixtures/csharp-tweens/CsharpTweens.csproj",
+      "plays": [
+        {
+          "name": "hops",
+          "setup": [],
+          "frameMs": 50,
+          "moments": [
+            {
+              "name": "resting",
+              "at": 0.2
+            },
+            {
+              "name": "hopping",
+              "at": 0.6
+            },
+            {
+              "name": "further",
+              "at": 2.2
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "smoke",
       "shows": "smoke and heat in a house: a fire fills a room, a door, shot walls and a vent let it out",
       "project": "fixtures/csharp-smoke-house/CsharpSmokeHouse.csproj",

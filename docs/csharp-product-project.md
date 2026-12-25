@@ -1073,7 +1073,8 @@ export const mountProductUi: RustyApplicationUiMount = (root, context) => { /* .
 `@rusty-engine/product-ui` holds the mount signature, the context ports
 (`RustyApplicationUiContext`: `ui`, `projection`, `intents`, `input`) and the
 projection envelope. A claim's product payload takes the product's own typed
-data. `@rusty-engine/live-debug` and `@rusty-engine/video-options` are
+data. `@rusty-engine/live-debug`, `@rusty-engine/options-menu`,
+`@rusty-engine/screen-navigation` and `@rusty-engine/video-options` are
 resolved at run time by the shell's import map. Add the file to
 `RustyEngineProductUiInput` so a pair move rebuilds the UI.
 
@@ -1082,10 +1083,16 @@ resolved at run time by the shell's import map. Add the file to
 `TunablesDebugModule`: live sliders, toggles and choices, with Save and Reset
 for values bound to source content.
 
+### Options menu
+
+`addOptionsMenu(root, { context })` from `@rusty-engine/options-menu` is the
+game's whole options menu, with the renderer's settings, the sound levels, the
+keys and the game's own options ([player options](player-options.md)).
+
 ### Video options
 
-`@rusty-engine/video-options` is the Engine's video options panel, for a
-game's settings menu. `mountVideoOptions(element, options)` draws every
+`@rusty-engine/video-options` is the renderer's settings alone, for a game
+that has a settings menu of its own and none of the Engine's. `mountVideoOptions(element, options)` draws every
 renderer setting the pair has
 ([video options](renderer-settings.md#video-options)), with presets, applies a
 player's change at once and keeps it for the install. A game opts in by

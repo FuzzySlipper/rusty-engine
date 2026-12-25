@@ -56,6 +56,15 @@ export function driver(runtime) {
         /// How the page presents the product (`ProductHostPresentationReport`).
         presentation: (report) => passing(encoder.encode(JSON.stringify(report)), (at, length) => module._rusty_web_presentation(at, length)),
         input: (events) => passing(encoder.encode(JSON.stringify(events)), (at, length) => module._rusty_web_input(at, length)),
+        /// The options menu's change, as its request's body. What of it is
+        /// the renderer's has it once the next `deliver` hands it over.
+        changePlayerOptions: (change) => passing(encoder.encode(change), (at, length) => module._rusty_web_player_options_change(at, length)),
+        /// What the options menu shows, as JSON, as of the last report.
+        playerOptions() {
+            if (!module._rusty_web_player_options(out, out + 4)) return undefined;
+            const [at, length] = answer();
+            return text.decode(heap().slice(at, at + length));
+        },
         /// The player's change of a video option, as the panel's request
         /// body. The renderer has it once the next `deliver` hands it over.
         changeVideoOptions: (change) => passing(encoder.encode(change), (at, length) => module._rusty_web_video_options_change(at, length)),

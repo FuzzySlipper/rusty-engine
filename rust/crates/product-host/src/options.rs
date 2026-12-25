@@ -54,7 +54,7 @@ impl ProductHostOptions {
     }
 
     /// `None` when no runtime answers (one that draws nothing).
-    pub(crate) fn answer(
+    pub fn answer(
         &self,
         request: ProductHostOptionsRequest,
     ) -> Option<Result<serde_json::Value, String>> {

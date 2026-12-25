@@ -85,6 +85,8 @@ calls:
 | `rusty_web_ui_file(id, len, ...)` | An image or font the product granted its UI, by the ID its URL ends with: what it is served as, and its bytes. |
 | `rusty_web_video_options(&bytes, &len)` | The video options catalogue the desktop host's route answers, with the values the renderer last reported. It needs the renderer, not the product. |
 | `rusty_web_video_options_change(json, len)` | Takes a change of them, the body that route takes: the choice is kept and queued for the renderer. |
+| `rusty_web_player_options(&bytes, &len)` | What the desktop host's player-options route answers, for the options menu, with the picture's values as the renderer last reported them. It needs the product. |
+| `rusty_web_player_options_change(json, len)` | Takes the menu's change, the body that route takes: it is kept, and what of it is the renderer's queued for it. |
 | `rusty_web_stop()` | Destroys the product. |
 
 A receipt is the answer the desktop host gives a page's request. An input or
@@ -293,7 +295,7 @@ names the features the module uses instead, so the workload's own
 | `sound.mjs`, `sound/` | [`sound`](sound) and the sound module, in the web pack |
 | `renderer/` | the renderer module and its `snippets/` folder, which holds the script of the indirect light's worker, in the web pack |
 | `_framework/` | the product's browser module |
-| `engine/product-browser-host.js`, `engine/live-debug-panel/`, `engine/video-options/` | the pair's runtime pack (`share/browser/engine`) |
+| `engine/product-browser-host.js`, `engine/live-debug-panel/`, `engine/options-menu/`, `engine/screen-navigation/`, `engine/video-options/` | the pair's runtime pack (`share/browser/engine`) |
 | `product.rpak` | the staged Product (its manifest, UI and content) in one container, as a release's `product.rpak`; the game worker puts it in the module's file system before the product is named |
 | `product-ui/` | the staged Product's `ui` folder, which the page mounts |
 | `product-content/` | the content subtrees the product opened to its UI (`RustyEngineProductUiContent`, `content.ui` in its manifest), at the paths a desktop host serves them; their files are also in `product.rpak`, so the page carries them twice |
@@ -338,6 +340,11 @@ code as on a desktop page. The adapter carries and decides nothing:
   `files.sw.js`, the page's service worker, answers those from the game
   worker, asked through the page. The page waits until it is controlled
   before it mounts the UI.
+- **The player's options.** The same service worker answers the route of the
+  Engine's options menu (`@rusty-engine/options-menu`) from the product
+  module, whose choices and store are the desktop host's
+  (`csharp_engine_services::PlayerOptions`). The menu asks before the
+  product has started and is answered when it has.
 - **Video options.** The same service worker answers the route of the
   Engine's panel (`@rusty-engine/video-options`), as the desktop host does:
   its catalogue, its choices and their store are the desktop host's

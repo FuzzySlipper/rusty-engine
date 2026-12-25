@@ -1,0 +1,340 @@
+// The mounted menu in a real browser against an Engine that is played by the
+// page: it answers a change with the catalogue that change makes.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { chromium, type Browser, type Page } from '@playwright/test';
+
+const dist = fileURLToPath(new URL('.', import.meta.url));
+const navigation = fileURLToPath(new URL('../../screen-navigation/dist/', import.meta.url));
+
+const PAGE = `<!doctype html><html><head>
+<script type="importmap">{"imports":{"@rusty-engine/screen-navigation":"/navigation/index.js"}}</script>
+<style>body { margin: 0 } #game { position: absolute; inset: 0 }</style></head><body><div id="game"></div>
+<script type="module">
+import { addOptionsMenu, mountOptionsMenu } from '/index.js';
+const about = (id, label, tab, group, value) => ({ id, label, description: 'About ' + label + '.', tab, group, value, gameDefault: value, chosen: false });
+const range = (id, label, tab, group, value, min, max, step, unit) => ({ ...about(id, label, tab, group, value), kind: 'range', min, max, step, unit });
+const picture = { requested: 'sharp', refused: null, pending: null, cost: 'It costs a little.' };
+const key = (control, label) => ({ control, label });
+const action = (id, label, group, keys, button, more = {}) => {
+  const slots = { keys: [keys[0] ?? null, keys[1] ?? null], button };
+  return { id, label, group, sets: [], now: slots, gameDefault: slots, chosen: false, missing: false, fixed: null, switched: null, ...more };
+};
+window.engine = {
+  stored: true,
+  presets: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }],
+  options: [
+    { ...about('shadows', 'Shadows', 'video', 'Quality', 'sharp'), ...picture, kind: 'choice',
+      choices: [['off', 'Off'], ['sharp', 'Sharp'], ['soft', 'Soft']].map(([value, label]) => ({ value, label })) },
+    { ...about('rays', 'Traced light', 'video', 'Lighting', false), ...picture, requested: true, kind: 'toggle', refused: 'This device traces no rays.' },
+    range('interfaceSize', 'Interface size', 'video', 'Interface', 100, 70, 160, 5, '%'),
+    range('musicVolume', 'Music', 'sound', '', 100, 0, 100, 5, '%'),
+    { ...about('subtitles', 'Subtitles', 'game', '', true), kind: 'toggle' },
+    range('viewDistance', 'View distance', 'video', 'World', 1536, 768, 2000, 128, 'm'),
+  ],
+  actions: [
+    action('forward', 'Walk forward', 'Walking', [key('key-w', 'W'), key('arrow-up', 'Up')], null),
+    action('use', 'Use', 'Walking', [key('key-e', 'E')], key('button-2', 'X')),
+    action('kick', 'Kick', 'Fighting', [key('key-g', 'G')], key('button-3', 'Y'), { switched: false }),
+    action('look', 'Look round', 'Walking', [key('mouse-primary', 'Left mouse')], null, { fixed: 'The mouse looks.' }),
+  ],
+};
+window.sent = [];
+const answer = (change) => {
+  let clash = null;
+  if (change?.choose) for (const option of engine.options) if (option.id === change.choose.id) Object.assign(option, { value: change.choose.value, chosen: true }, option.requested === undefined ? {} : { requested: change.choose.value });
+  if (change && 'forget' in change) for (const option of engine.options) if (change.forget === null || [change.forget].flat().includes(option.id)) Object.assign(option, { value: option.gameDefault, chosen: false });
+  if (change?.bind) {
+    const { action: id, slot, control, clash: how } = change.bind;
+    const holder = engine.actions.find((other) => other.id !== id && [...other.now.keys, other.now.button].some((held) => held?.control === control));
+    const label = control.replace('key-', '').toUpperCase();
+    if (holder && !how) clash = { action: id, slot, control, label, holders: [{ id: holder.id, label: holder.label }] };
+    else {
+      const own = engine.actions.find((other) => other.id === id);
+      if (holder) { holder.now = { ...holder.now, keys: holder.now.keys.map((held) => held?.control === control ? null : held) }; holder.missing = true; }
+      own.now = control.startsWith('button-') ? { ...own.now, button: key(control, label) } : { ...own.now, keys: own.now.keys.map((held, at) => at === slot ? key(control, label) : held) };
+      own.chosen = true;
+    }
+  }
+  if (change?.unbind) for (const own of engine.actions) if (own.id === change.unbind.action) own.now = { button: own.now.button?.control === change.unbind.control ? null : own.now.button, keys: own.now.keys.map((held) => held?.control === change.unbind.control ? null : held) };
+  return { ...structuredClone(engine), clash };
+};
+const transport = async (change) => {
+  if (change) sent.push(change);
+  if (change?.choose?.value === 'soft') throw new Error('Not on this device.');
+  return answer(change);
+};
+const observers = new Set();
+const menuButton = new Set();
+let mode = 'gameplay', scale = 1;
+window.state = window.stands ? 'paused' : 'running';
+const context = {
+  ui: { active: () => true, interactionMode: () => mode, setInteractionMode: (next) => { mode = next; }, focusGameplay() {}, cursorMode: () => 'pointer-lock',
+    scale: () => scale, setScale: (next) => { scale = next; document.documentElement.style.fontSize = 16 * next + 'px'; } },
+  lifecycle: { state: () => state, subscribe: () => () => {}, pause: async () => { state = 'paused'; return {}; }, resume: async () => { state = 'running'; return {}; } },
+  input: { subscribe: (observer) => { observers.add(observer); return () => observers.delete(observer); }, onMenuButton: (listener) => { menuButton.add(listener); return () => menuButton.delete(listener); } },
+};
+window.press = (button) => {
+  if (mode === 'gameplay') { if (button === 'button-9') for (const listener of [...menuButton]) listener(); return; }
+  for (const edge of ['pressed', 'released']) for (const observer of [...observers]) observer({ context: 'interface', fact: { kind: 'controller-button', button, edge } });
+};
+window.mode = () => mode;
+window.scale = () => scale;
+window.menu = addOptionsMenu(document.getElementById('game'), { context, transport, ...(window.more?.() ?? {}) });
+window.own = (more) => mountOptionsMenu(document.getElementById('game'), { context, transport, ...more });
+window.ready = true;
+</script></body></html>`;
+
+let server: Server;
+let origin: string;
+let browser: Browser;
+
+before(async () => {
+  server = createServer(async (request, response) => {
+    if (request.url === '/') return void response.setHeader('content-type', 'text/html').end(PAGE);
+    response.setHeader('content-type', 'text/javascript');
+    const from = request.url!.startsWith('/navigation/') ? navigation : dist;
+    response.end(await readFile(`${from}${request.url!.replace(/^\/(navigation\/)?/u, '')}`));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  browser = await chromium.launch();
+});
+after(async () => {
+  await browser.close();
+  server.close();
+});
+
+async function onPage(run: (page: Page) => Promise<void>, size = { width: 1280, height: 720 }): Promise<void> {
+  const page = await browser.newPage({ viewport: size });
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  try {
+    await page.goto(origin);
+    await page.waitForFunction('window.ready');
+    await run(page);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+const sent = (page: Page): Promise<unknown> => page.evaluate('sent.splice(0)');
+const at = (page: Page): Promise<unknown> => page.evaluate('document.activeElement?.dataset.rustyKey');
+const row = (id: string): string => `.rusty-options__row:has([data-rusty-key^="option-${id}"])`;
+async function open(page: Page, tab: string): Promise<void> {
+  await page.evaluate(`menu.open()`);
+  await page.waitForSelector('[role=tab]');
+  await page.evaluate(`menu.open('${tab}')`);
+}
+
+test('it opens and closes with the menu key and button, and the game stands meanwhile', () => onPage(async (page) => {
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[role=tab]');
+  assert.deepEqual(await page.evaluate('[state, mode(), menu.isOpen()]'), ['paused', 'interface', true]);
+  assert.deepEqual(await page.locator('[role=tab]').allTextContents(), ['Game', 'Video', 'Sound', 'Controls']);
+  assert.equal(await at(page), 'option-subtitles');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.evaluate('[state, mode(), menu.isOpen()]'), ['running', 'gameplay', false]);
+  await page.evaluate(`press('button-9')`);
+  assert.equal(await page.evaluate('menu.isOpen()'), true);
+  await page.evaluate(`press('button-9')`);
+  assert.equal(await page.evaluate('menu.isOpen()'), false);
+  assert.deepEqual(await sent(page), []);
+}));
+
+test('a page that starts anew over a standing game lets it go on when the menu closes', () => onPage(async (page) => {
+  await page.addInitScript('window.stands = true');
+  await page.reload();
+  await page.waitForFunction('window.ready');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[role=tab]');
+  assert.equal(await page.evaluate('state'), 'paused');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate('state'), 'running');
+}));
+
+test('a game played with keys alone has no column for a controller', () => onPage(async (page) => {
+  const column = () => page.locator('[data-rusty-key="action-kick-2"]').isVisible();
+  await open(page, 'controls');
+  assert.equal(await column(), true);
+  await page.evaluate('menu.close(), engine.actions.forEach((one) => { one.gameDefault = { ...one.gameDefault, button: null }; })');
+  await open(page, 'controls');
+  await page.waitForSelector('.rusty-options--keys-only');
+  assert.equal(await column(), false);
+  assert.equal(await page.locator('[data-rusty-key="action-kick-1"]').isVisible(), true);
+}));
+
+test('a slider follows the hand to both ends, steps by key and takes a typed number', () => onPage(async (page) => {
+  await open(page, 'video');
+  const slider = page.locator('[data-rusty-key="option-viewDistance"]');
+  const box = (await slider.locator('.rusty-options__track').boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 5, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width + 80, y + 40, { steps: 4 });
+  assert.equal(await slider.getAttribute('aria-valuenow'), '2000', 'the greatest value, though no step meets it');
+  await page.mouse.move(box.x - 60, y, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await slider.getAttribute('aria-valuenow'), '768');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await slider.getAttribute('aria-valuenow'), '896');
+  await page.evaluate(`press('button-14')`);
+  assert.equal(await slider.getAttribute('aria-valuenow'), '768');
+  await page.keyboard.type('1500');
+  await page.keyboard.press('Enter');
+  assert.equal(await slider.getAttribute('aria-valuenow'), '1536', 'the nearest step');
+  await page.keyboard.type('99');
+  await page.keyboard.press('Escape');
+  assert.equal(await slider.getAttribute('aria-valuenow'), '1536');
+  assert.equal(await page.evaluate('menu.isOpen()'), true, 'Escape left the number only');
+  assert.equal(await at(page), 'option-viewDistance');
+  await page.waitForFunction(`engine.options.find((option) => option.id === 'viewDistance').value === 1536`);
+  const values = (await sent(page)) as { choose: { value: number } }[];
+  assert.ok(values.every((change) => change.choose.value >= 768 && change.choose.value <= 2000));
+}));
+
+test('going over a list chooses nothing, and a refusal leaves what held', () => onPage(async (page) => {
+  await open(page, 'video');
+  const list = page.locator('[data-rusty-key="option-shadows"]');
+  await list.click();
+  await page.waitForSelector('[role=option]');
+  assert.equal(await page.evaluate('document.activeElement.textContent'), 'Sharp');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await sent(page), []);
+  assert.equal(await at(page), 'option-shadows');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await sent(page), [{ choose: { id: 'shadows', value: 'off' } }]);
+  await page.waitForFunction(`document.activeElement.textContent === 'Off'`);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(`document.querySelector('.rusty-options__status').textContent === 'Not on this device.'`);
+  assert.equal(await list.textContent(), 'Off');
+}));
+
+test('what the device cannot do is there with its reason, and cannot be pressed', () => onPage(async (page) => {
+  await open(page, 'video');
+  assert.match((await page.locator(row('rays')).textContent())!, /This device traces no rays\./u);
+  await page.focus('[data-rusty-key="option-rays"]');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await sent(page), []);
+  assert.match((await page.locator('.rusty-options__about').textContent())!, /Traced light.*traces no rays/u);
+}));
+
+test('one line is lit, and its words are beside the list', () => onPage(async (page) => {
+  await open(page, 'video');
+  await page.hover(row('viewDistance'));
+  await page.hover(row('shadows'));
+  assert.equal(await page.locator('[data-lit]').count(), 1);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.locator('[data-lit]').count(), 1);
+  const lit = await page.locator('[data-lit] .rusty-options__label').textContent();
+  assert.equal(await page.locator('.rusty-options__about h3').textContent(), lit);
+}));
+
+test('a key is chosen by pressing it, and one in use is asked about', () => onPage(async (page) => {
+  await open(page, 'controls');
+  const slot = (id: string, place: number) => page.locator(`[data-rusty-key="action-${id}-${place}"]`);
+  await slot('kick', 0).click();
+  assert.equal(await slot('kick', 0).textContent(), 'Press a key');
+  await page.keyboard.press('Escape');
+  assert.equal(await slot('kick', 0).textContent(), 'G');
+  assert.equal(await page.evaluate('menu.isOpen()'), true, 'Escape ended the choosing only');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('KeyR');
+  await page.waitForFunction(`engine.actions[2].now.keys[0].control === 'key-r'`);
+  assert.deepEqual(await sent(page), [{ bind: { action: 'kick', slot: 0, control: 'key-r' } }]);
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('KeyE');
+  await page.waitForSelector('[role=alertdialog]');
+  assert.match((await page.locator('[role=alertdialog]').textContent())!, /E is already used for Use/u);
+  assert.deepEqual(await page.locator('[role=alertdialog] button').allTextContents(), ['Swap: Use gets R', 'Use it for Kick only', 'Leave it']);
+  await page.keyboard.press('ArrowDown');
+  await page.locator('text=Use it for Kick only').click();
+  await page.waitForFunction(`engine.actions[1].missing`);
+  await page.waitForFunction(`document.querySelector('[data-rusty-key="action-use-0"]').textContent === 'No key'`);
+  assert.equal(await at(page), 'action-kick-0');
+
+  // The mouse, the wheel and the controller.
+  await sent(page);
+  await slot('forward', 1).click();
+  await slot('use', 1).click({ button: 'right' });
+  await slot('forward', 1).click();
+  await page.mouse.wheel(0, 100);
+  await slot('forward', 2).focus();
+  await page.evaluate(`press('button-0'); press('button-1')`);
+  await page.waitForFunction('sent.length === 3');
+  assert.deepEqual(await sent(page), [
+    { bind: { action: 'forward', slot: 1, control: 'mouse-secondary' } },
+    { bind: { action: 'forward', slot: 1, control: 'wheel-down' } },
+    { bind: { action: 'forward', slot: 0, control: 'button-1' } },
+  ]);
+  await page.keyboard.press('Delete');
+  assert.deepEqual(await sent(page), [{ unbind: { action: 'forward', control: 'button-1' } }]);
+  await slot('look', 0).focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await slot('look', 0).textContent(), 'Left mouse');
+}));
+
+test('a tab goes back to what the game starts with, after a question', () => onPage(async (page) => {
+  await open(page, 'sound');
+  await page.focus('[data-rusty-key="option-musicVolume"]');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForSelector('.rusty-options__reset-tab:not([hidden])');
+  await sent(page);
+  await page.click('.rusty-options__reset-tab');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction('sent.length === 1');
+  assert.deepEqual(await sent(page), [{ forget: ['musicVolume'] }]);
+}));
+
+test('the interface has the size the player chose, as far as the window has room', () => onPage(async (page) => {
+  await open(page, 'video');
+  const slider = page.locator('[data-rusty-key="option-interfaceSize"]');
+  assert.equal(await slider.getAttribute('aria-valuemax'), '130', 'no more than fits');
+  await slider.focus();
+  await page.keyboard.press('End');
+  await page.waitForFunction('scale() === 1.3');
+  for (const button of await page.locator('.rusty-options__foot button:visible, [role=tab]').all()) {
+    const box = (await button.boundingBox())!;
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 860 && box.y + box.height <= 510, JSON.stringify(box));
+  }
+  await page.setViewportSize({ width: 700, height: 500 });
+  await page.waitForFunction('scale() < 1.1');
+}, { width: 860, height: 510 }));
+
+test('a game leaves things out, names them its own way, puts them elsewhere and has tabs of its own', () => onPage(async (page) => {
+  await page.evaluate(`window.mods = [];
+    window.mine = own({
+      tabs: ['sound', { id: 'mods', label: 'Mods', mount(host) { host.innerHTML = '<button data-rusty-key="mod">A mod</button>'; mods.push('in'); return () => mods.push('out'); } }, 'video', 'nothing', { id: 'later', label: 'Later', when: () => false, mount() {} }],
+      hide: ['shadows', 'Lighting'], labels: { musicVolume: 'Songs', World: 'The land' },
+      place: { subtitles: 'sound' }, order: ['viewDistance', 'World'],
+      buttons: [{ label: 'Save', press: () => mods.push('saved') }],
+    })`);
+  await page.waitForSelector('[role=tab]');
+  assert.deepEqual(await page.locator('[role=tab]').allTextContents(), ['Sound', 'Mods', 'Video']);
+  assert.deepEqual(await page.locator('.rusty-options__label').allTextContents(), ['Songs', 'Subtitles']);
+  await page.keyboard.press(']');
+  assert.equal(await at(page), 'mod');
+  await page.keyboard.press(']');
+  assert.deepEqual(await page.locator('.rusty-options__group > h3').allTextContents(), ['The land', 'Interface']);
+  await page.click('text=Save');
+  assert.deepEqual(await page.evaluate('mods'), ['in', 'out', 'saved']);
+}));
+
+test('a game without sounds, keys or a picture has none of their tabs', () => onPage(async (page) => {
+  await page.evaluate(`engine.options = engine.options.filter(({ id }) => id === 'subtitles'); engine.actions = []; engine.presets = null; menu.open()`);
+  await page.waitForFunction(`document.querySelectorAll('[role=tab]').length === 1`);
+  assert.deepEqual(await page.locator('[role=tab]').allTextContents(), ['Game']);
+}));

@@ -221,13 +221,15 @@ for binary in "${BINARIES[@]}"; do
 done
 if [[ -z $RUNTIME_PACK ]]; then
   install -d "$STAGE/share/browser/engine/live-debug-panel" "$STAGE/share/browser/engine/video-options" \
+    "$STAGE/share/browser/engine/options-menu" "$STAGE/share/browser/engine/screen-navigation" \
     "$STAGE/share/live-debug-client" "$STAGE/share/live-debug-panel"
   install -m 644 render/artifacts/product-browser-host/product-browser-host.js \
     "$STAGE/share/browser/engine/product-browser-host.js"
   install -m 644 render/artifacts/live-debug-panel/index.js \
     "$STAGE/share/browser/engine/live-debug-panel/index.js"
-  install -m 644 render/artifacts/video-options/index.js \
-    "$STAGE/share/browser/engine/video-options/index.js"
+  for module in video-options options-menu screen-navigation; do
+    install -m 644 "render/artifacts/$module/index.js" "$STAGE/share/browser/engine/$module/index.js"
+  done
   install -m 644 render/packages/product-browser-host/runtime-pack-shell/index.html \
     "$STAGE/share/browser/index.html"
   install -m 644 render/packages/product-browser-host/runtime-pack-shell/main.js \

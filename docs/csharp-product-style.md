@@ -165,6 +165,10 @@ The green path:
   inside it. A shape a keyboard or pad steps onto may be a
   `<g tabindex="0">`: `focus()` and Tab reach it under both engines, and a
   `focusin` listener sets the attribute that draws its ring.
+- **Options and moving round.** The Engine's
+  [options menu](player-options.md#the-menu) is a game's, and
+  [screen navigation](player-options.md#moving-round-a-games-own-screens) has
+  the keyboard and a controller reach a game's own screens.
 - **Pickers.** Draw file and colour choices in the page. No native file or
   colour picker opens in the window.
 - **One page.** Game UI stays in the one page. Navigating replaces the UI, and

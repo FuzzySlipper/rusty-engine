@@ -13,13 +13,13 @@ rusty demo impacts
 | Key | Does |
 | --- | --- |
 | WASD, Shift, Space, mouse | walk, run, jump, look |
-| 1 to 0, C | choose a crate, barrel, pebble, boulder, brick, drum, pipe, bottle, bone, clod or crystal |
+| wheel | choose a crate, barrel, pebble, boulder, brick, drum, pipe, bottle, bone, clod or crystal |
 | left button | throw it |
 | right button | push what is near |
 | F | hit what is near with a hammer |
-| E | throw a row of iron balls at the foot of the brick wall |
-| M | hear nothing, or everything again |
+| B | throw a row of iron balls at the foot of the brick wall |
 | R | the wall whole again |
+| Escape | the [options menu](../../docs/player-options.md): every key above, sound, picture, and what `Player.cs` declares |
 | F3 | the [tunables panel](../../docs/playtest-inspection.md#tunables-panel): how each material sounds |
 
 What meets something fast enough breaks, a bottle sooner than a boulder, and so does

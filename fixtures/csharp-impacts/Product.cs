@@ -3,7 +3,9 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.Application;
 using Rusty.Engine.Debugging;
+using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
+using Rusty.Engine.Options;
 
 namespace CsharpImpacts;
 
@@ -14,20 +16,15 @@ namespace CsharpImpacts;
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
     private const string Stream = "impacts", Contract = "impacts.hud.v1";
-    private const double FieldOfView = 70, Near = 0.05, Far = 120;
-    private const float ThrowSpeed = 9, RamSpeed = 14, RamRise = 2.4f, RamApart = 1, PushSpeed = 4, MostPush = 900, PushReach = 3;
+    private const double Near = 0.05, Far = 120;
+    private const float FieldOfView = 70;
+    private const float RamSpeed = 14, RamRise = 2.4f, RamApart = 1, PushSpeed = 4, MostPush = 900, PushReach = 3;
     private const int ThrowEverySteps = 12, SampleAfterSteps = 24, StepsASecond = 60;
     /// <summary>A hammer, and how fast it comes down; and what lets one hear a material that was tuned.</summary>
     private const float HammerMass = 1.5f, HammerSpeed = 7, SampleMass = 12, SampleSpeed = 4, SampleAhead = 2;
     private static readonly Vector3 Gravity = new(0, -9.81f, 0), Spawn = new(0, 1.7f, 4), RamFrom = new(0, 0.8f, -1);
     private const int Rams = 5;
     private const ulong SunId = 1, SkyId = 2;
-    private static readonly KeyboardControl[] ThingKeys =
-    [
-        KeyboardControl.Digit1, KeyboardControl.Digit2, KeyboardControl.Digit3, KeyboardControl.Digit4, KeyboardControl.Digit5,
-        KeyboardControl.Digit6, KeyboardControl.Digit7, KeyboardControl.Digit8, KeyboardControl.Digit9, KeyboardControl.Digit0,
-        KeyboardControl.KeyC,
-    ];
 
     private readonly IEngineContext engine;
     private readonly Yard yard;
@@ -40,7 +37,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly UiStream hud;
     private readonly UiProjectionPublisher hudPublisher;
     private readonly UiValueBuilder hudValue = new();
-    private readonly FpsInput input = new(FpsInputConfig.Standard);
+    private readonly FpsInput input;
+    private readonly PlayerOptions options;
+    private readonly HeadBob bob = new(Player.Bob);
 
     private LookState aim;
     private int chosen;
@@ -56,6 +55,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public Product(ProductCreateContext context)
     {
         engine = context.Engine;
+        input = new(engine, FpsInputConfig.Standard with { FieldOfViewDegrees = FieldOfView, MovesCamera = true }, Player.Actions);
+        options = new(engine, Player.ThrowSpeed, Player.Breaks);
+        options.Use(PlayerOptionPart.InterfaceSize);
         yard = new(engine);
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(Gravity));
         engine.Dynamics.BindWorldCollision(new(world, yard.Session));
@@ -81,22 +83,23 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             if (change.Path == Sounds.TuningPath) sounds.Read();
         FpsInputFrame frame = input.Consume(update.Input, (float)update.Facts.HostElapsedSeconds);
         aim = input.IntegrateLook(aim, frame).After;
-        PhysicalInputState keys = input.Physical;
-        for (int index = 0; index < ThingKeys.Length; index++)
-            if (keys.Pressed(ThingKeys[index])) chosen = index;
-        if (keys.Pressed(KeyboardControl.KeyR)) Reset();
-        if (keys.Pressed(KeyboardControl.KeyE)) Ram();
-        if (keys.Pressed(KeyboardControl.KeyM)) Hear(!heard);
-        if (keys.Pressed(PointerButton.Secondary)) Push();
-        if (keys.Pressed(KeyboardControl.KeyF)) Hammer();
+        PlayerControls keys = input.Controls;
+        if (keys.Pressed(Player.Next)) chosen = (chosen + 1) % Thing.All.Length;
+        if (keys.Pressed(Player.Previous)) chosen = (chosen + Thing.All.Length - 1) % Thing.All.Length;
+        if (keys.Pressed(Player.WallWhole)) Reset();
+        if (keys.Pressed(Player.IronBalls)) Ram();
+        if (keys.Pressed(Player.Push)) Push();
+        if (keys.Pressed(Player.Hammer)) Hammer();
+        Vector3 from = walker.Center;
         for (uint index = 0; index < update.Facts.AdmittedStepCount; index++)
             Step((float)update.Facts.FixedDeltaSeconds, frame, index == 0);
+        Bob(update.Facts.HostElapsedSeconds, walker.Center - from);
         Publish();
         return ProductUpdateResult.None;
     }
 
     public void Start() { }
-    public void Pause() => input.Physical.Clear();
+    public void Pause() => input.Controls.DropAll();
     public void Resume() { }
     public void Restart() { }
     public void Shutdown() { }
@@ -192,6 +195,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public void Dispose()
     {
         engine.Graphics.PublishSnapshot([]);
+        options.Dispose();
+        input.Dispose();
         hud.Dispose();
         sky.Dispose();
         sun.Dispose();
@@ -208,10 +213,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         step++;
         LookReceipt facing = Facing();
         Vector3 ahead = Vector3.Cross(Vector3.UnitY, facing.Right), from = walker.Center;
-        if (input.Physical.Held(PointerButton.Primary) && step - thrown >= ThrowEverySteps)
+        if (input.Controls.Held(Player.Throw) && step - thrown >= ThrowEverySteps)
         {
             thrown = step;
-            Throw(Thing.All[chosen], facing, ThrowSpeed);
+            Throw(Thing.All[chosen], facing, options.Get(Player.ThrowSpeed));
         }
         walker.Walk(ahead * (step < walksUntil ? 1 : frame.Movement.Y) + facing.Right * frame.Movement.X, frame.SprintHeld, first && frame.JumpPressed, true);
         long began = Stopwatch.GetTimestamp();
@@ -256,7 +261,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         }
     }
 
-    private float Breaks(DynamicsBodyReference body) => things.Find(body).Thing?.Breaks ?? float.PositiveInfinity;
+    private float Breaks(DynamicsBodyReference body) => !options.Get(Player.Breaks) ? float.PositiveInfinity : things.Find(body).Thing?.Breaks ?? float.PositiveInfinity;
 
     private DynamicsRayHit Reach(LookReceipt facing) => engine.Dynamics.CastRay(
         new DynamicsRayCastRequest(world, walker.Eye, facing.Forward, PushReach) with { Ignore = walker.Body });
@@ -286,7 +291,19 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         hudPublisher.Publish(hudValue, root);
     }
 
-    private CameraDescriptor CameraDescriptor() => new(
-        new(walker.Eye, float.RadiansToDegrees(aim.PitchRadians), float.RadiansToDegrees(aim.YawRadians)), CameraBasisMode.Derived, default,
-        new(CameraProjectionKind.Perspective, FieldOfView, 0, Near, Far), CameraViewports.Full);
+    /// <summary>The eye bobs as it walks, as much as the player wants; what it aims at does not.</summary>
+    private void Bob(double seconds, Vector3 moved)
+    {
+        float walked = new Vector2(moved.X, moved.Z).Length();
+        float speed = seconds > 0 ? walked / (float)seconds : 0;
+        bob.Advance(seconds, walked, speed, true, Walker.WalkSpeed, Walker.RunSpeed, null);
+        bob.Amount = input.CameraMotion;
+    }
+
+    private CameraDescriptor CameraDescriptor()
+    {
+        (Vector3 eye, CameraBasis basis) = bob.Apply(walker.Eye, Facing().Forward);
+        return new(new(eye, float.RadiansToDegrees(aim.PitchRadians), float.RadiansToDegrees(aim.YawRadians)), CameraBasisMode.Explicit, basis,
+            new(CameraProjectionKind.Perspective, input.FieldOfView(FieldOfView), 0, Near, Far), CameraViewports.Full);
+    }
 }
