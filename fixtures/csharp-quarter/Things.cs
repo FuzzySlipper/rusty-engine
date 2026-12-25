@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Rusty.Engine;
 
@@ -36,6 +37,7 @@ internal sealed class Things : IDisposable
 
     private readonly IEngineContext engine;
     private readonly Quarter quarter;
+    private readonly Clock clock;
     private readonly Random chance = new(12502);
     private readonly List<Thing> loose = [];
     private readonly Queue<Thing> pieces = [];
@@ -49,9 +51,9 @@ internal sealed class Things : IDisposable
     private float sinceKegs;
     private bool drowned;
 
-    public Things(IEngineContext engine, Quarter quarter)
+    public Things(IEngineContext engine, Quarter quarter, Clock clock)
     {
-        (this.engine, this.quarter) = (engine, quarter);
+        (this.engine, this.quarter, this.clock) = (engine, quarter, clock);
         // Everything loose floats, and what breaks off or falls later too.
         engine.Dynamics.SetWater(new DynamicsWaterRequest(quarter.World, quarter.Place));
         VoxelPlaceSolid leaf = quarter.Gate;
@@ -81,7 +83,10 @@ internal sealed class Things : IDisposable
         VoxelPlaceSolid leaf = quarter.Gate;
         engine.Dynamics.MoveBodyKinematic(new(gate, new(leaf.Center, leaf.Rotation, Vector3.One)));
         Thing[] all = [.. All];
-        ReadOnlySpan<DynamicsBodyFact> read = engine.Dynamics.StepAndRead(new(quarter.World, seconds, steps, default, all.Select(thing => thing.Body).ToArray())).Bodies.Span;
+        DynamicsStepAndReadRequest request = new(quarter.World, seconds, steps, default, all.Select(thing => thing.Body).ToArray());
+        long began = Stopwatch.GetTimestamp();
+        ReadOnlySpan<DynamicsBodyFact> read = engine.Dynamics.StepAndRead(request).Bodies.Span;
+        clock.Add("- step", Stopwatch.GetElapsedTime(began).TotalMilliseconds);
         for (int at = 0; at < read.Length; at++) all[at].At = read[at].Readout.Transform with { Scale = all[at].Size };
         for (int at = grenades.Count - 1; at >= 0; at--)
         {

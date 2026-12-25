@@ -389,7 +389,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private (Quarter, Things, Folk, Visitor) Build()
     {
         Quarter built = new(engine, look, clock, without) { Wind = Breezy * Breeze };
-        Things lying = new(engine, built);
+        Things lying = new(engine, built, clock);
         return (built, lying, new(engine, built, shown, clock, without.HasFlag(Without.People) ? 0 : Population), new(engine, Entrance));
     }
 
