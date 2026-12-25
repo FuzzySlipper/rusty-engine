@@ -9,7 +9,8 @@ use svc_collision::{
     character_capsule_overlap_bodies, character_capsule_overlap_obstacles_with_stats,
     CharacterBody, CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
     CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
-    CharacterObstacle, CollisionProjection, DynamicsBodyId, SolidBox, StaticMeshInstanceId,
+    CharacterObstacle, CollisionProjection, DynamicsBodyId, NearCollision, SolidBox,
+    StaticMeshInstanceId,
 };
 
 use crate::character_bodies::{body_of, note_passed, stands_still, Touches};
@@ -901,6 +902,7 @@ pub struct CharacterGround<'a> {
     pub scene: &'a VoxelCollisionScene,
     pub boxes: &'a [SolidBox],
     bodies: &'a [&'a CharacterBody<'a>],
+    near: Option<&'a NearCollision>,
 }
 
 impl<'a> From<&'a VoxelCollisionScene> for CharacterGround<'a> {
@@ -909,6 +911,7 @@ impl<'a> From<&'a VoxelCollisionScene> for CharacterGround<'a> {
             scene,
             boxes: &[],
             bodies: &[],
+            near: None,
         }
     }
 }
@@ -926,7 +929,19 @@ impl<'a> CharacterGround<'a> {
             scene,
             boxes,
             bodies: &bodies,
+            near: None,
         })
+    }
+
+    /// The same, where what the scene has near is known already.
+    pub fn knowing<'b>(self, near: &'b NearCollision) -> CharacterGround<'b>
+    where
+        'a: 'b,
+    {
+        CharacterGround {
+            near: Some(near),
+            ..self
+        }
     }
 
     fn surfaces(self) -> Surfaces<'a> {
@@ -934,6 +949,7 @@ impl<'a> CharacterGround<'a> {
             projection: &self.scene.projection,
             obstacles: &[],
             bodies: self.bodies,
+            near: self.near,
         }
     }
 
@@ -947,7 +963,23 @@ impl<'a> CharacterGround<'a> {
         let bodies = self.bodies.iter().copied();
         Ok(!self.bodies.is_empty()
             && character_capsule_overlap_bodies(capsule, bodies, &mut stats)?.is_some()
-            || self.scene.character_capsule_intersects(capsule)?)
+            || match self
+                .near
+                .and_then(|near| near.meets(capsule, WorldVec::ZERO))
+            {
+                Some(meets) => meets,
+                None => self.scene.character_capsule_intersects(capsule)?,
+            })
+    }
+
+    /// Whether a capsule meets anything on its way.
+    pub fn stops(
+        self,
+        capsule: CharacterCapsule,
+        translation: WorldVec,
+    ) -> Result<bool, CharacterControllerError> {
+        let mut stats = CharacterCollisionQueryStats::default();
+        is_met(self.surfaces(), capsule, translation, &mut stats)
     }
 
     /// Whether one of the boxes overlaps all of some capsules that differ only
@@ -1149,14 +1181,12 @@ fn edge_outcome(
     let level_or_down =
         end_support.y <= start_support.y + tolerance + f64::from(config.shape.contact_skin);
     if level_or_down
-        && cast_world(
+        && !is_met(
             surfaces,
             capsule(start),
             WorldVec::new(translation.x, translation.y.max(0.0), translation.z),
-            0.0,
             &mut stats,
         )?
-        .is_none()
     {
         let descent = WorldVec::new(0.0, translation.y, 0.0);
         if descent.y >= 0.0 {
@@ -1176,6 +1206,30 @@ fn edge_outcome(
         } else {
             CharacterEdgeOutcome::DescentBlocked
         });
+    }
+
+    // What is in the way of all that the step and the slope would have in
+    // common, however high they get, is a wall to them.
+    if let (true, Some(near)) = (level_or_down, surfaces.near) {
+        let (segments, allowance) = slope_segments(run, config);
+        let skin = f64::from(config.shape.contact_skin);
+        let step = f64::from(config.surface.maximum_step_height) + skin;
+        let climb = step.max(segments * (allowance + skin));
+        let body = capsule(start);
+        let left = 2.0 * body.half_height - climb - (segments - 1.0) * allowance;
+        let across = WorldVec::new(translation.x, 0.0, translation.z);
+        let common = CharacterCapsule {
+            center: WorldPos::new(
+                start.x,
+                start.y - body.half_height + climb + left * 0.5,
+                start.z,
+            ),
+            half_height: left * 0.5,
+            radius: body.radius,
+        };
+        if left >= 0.0 && near.meets(common, across) == Some(true) {
+            return Ok(CharacterEdgeOutcome::HorizontalSweepBlocked);
+        }
     }
 
     // A direct capsule sweep correctly rejects a wall, but an ordinary
@@ -1557,6 +1611,22 @@ enum Flight {
     Blocked,
 }
 
+/// In how many segments [`walk_slope`] walks over a run, and how high each may
+/// rise.
+fn slope_segments(run: f64, config: &CharacterControllerConfig) -> (f64, f64) {
+    const MAXIMUM_SEGMENTS: f64 = 64.0;
+    let slope = f64::from(config.surface.maximum_slope_radians);
+    // Each rising sweep follows the steepest walkable grade, so a riser
+    // steeper than that blocks it at any segment length; a segment as long
+    // as the capsule is wide still lands on every tread it could stand on.
+    let segment = 2.0 * f64::from(config.shape.radius);
+    let segments = (run / segment).ceil().clamp(1.0, MAXIMUM_SEGMENTS);
+    // What a slope at the maximum rises or falls over a segment, plus the
+    // capsule's skin measured vertically on such a slope.
+    let skin = f64::from(config.shape.contact_skin);
+    (segments, run / segments * slope.tan() + skin / slope.cos())
+}
+
 /// Walk a capsule from `start` to `end` (centres) over ground the way the
 /// controller slides along a walkable slope: in segments up to the capsule's
 /// width long, each sweeping forward while rising what a slope at the maximum
@@ -1571,24 +1641,14 @@ fn walk_slope(
     config: &CharacterControllerConfig,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<bool, CharacterControllerError> {
-    const MAXIMUM_SEGMENTS: f64 = 64.0;
     let skin = f64::from(config.shape.contact_skin);
-    let grade = f64::from(config.surface.maximum_slope_radians).tan();
     let run = (end.x - start.x).hypot(end.z - start.z);
-    // Each rising sweep follows the steepest walkable grade, so a riser
-    // steeper than that blocks it at any segment length; a segment as long
-    // as the capsule is wide still lands on every tread it could stand on.
-    let segment = 2.0 * f64::from(config.shape.radius);
-    let segments = (run / segment).ceil().clamp(1.0, MAXIMUM_SEGMENTS);
+    let (segments, allowance) = slope_segments(run, config);
     let advance = WorldVec::new(
         (end.x - start.x) / segments,
         0.0,
         (end.z - start.z) / segments,
     );
-    // What a slope at the maximum rises or falls over a segment, plus the
-    // capsule's skin measured vertically on such a slope.
-    let allowance =
-        run / segments * grade + skin / f64::from(config.surface.maximum_slope_radians).cos();
     let up = WorldVec::new(0.0, allowance, 0.0);
     let mut center = start;
     // Each segment rises and moves forward in one sweep, as along a slope at
@@ -3226,6 +3286,8 @@ struct Surfaces<'a> {
     projection: &'a CollisionProjection,
     obstacles: &'a [CharacterObstacle],
     bodies: &'a [&'a CharacterBody<'a>],
+    /// What the scene has where most is asked, if that is known.
+    near: Option<&'a NearCollision>,
 }
 
 impl<'a> Surfaces<'a> {
@@ -3235,8 +3297,34 @@ impl<'a> Surfaces<'a> {
             projection,
             obstacles: &[],
             bodies: &[],
+            near: None,
         }
     }
+}
+
+/// Whether a capsule meets anything on its way.
+fn is_met(
+    surfaces: Surfaces<'_>,
+    capsule: CharacterCapsule,
+    translation: WorldVec,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<bool, CharacterControllerError> {
+    let near = surfaces
+        .near
+        .and_then(|near| near.meets(capsule, translation));
+    let scene = match near {
+        Some(meets) => Some(meets),
+        None => (surfaces.projection).character_capsule_meets(capsule, translation)?,
+    };
+    Ok(match scene.filter(|_| surfaces.obstacles.is_empty()) {
+        Some(true) => true,
+        Some(false) => {
+            let bodies = surfaces.bodies.iter().copied();
+            cast_character_capsule_against_bodies(capsule, translation, 0.0, bodies, stats)?
+                .is_some()
+        }
+        None => cast_world(surfaces, capsule, translation, 0.0, stats)?.is_some(),
+    })
 }
 
 fn cast_world(

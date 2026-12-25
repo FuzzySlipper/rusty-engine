@@ -44,6 +44,7 @@ mod hull;
 mod inspection;
 mod joint;
 mod model_surface;
+mod near;
 mod nested;
 mod overlap;
 mod ragdoll;
@@ -76,6 +77,7 @@ pub use inspection::{
     CollisionBox, CollisionParts, CollisionTriangle, InspectedCollider, InspectedColliderSource,
     CUBOID_LINES, TRIANGLE_LINES,
 };
+pub use near::NearCollision;
 pub use voxel_body::{DynamicsRayFilter, DynamicsRayHit, DynamicsVoxelBodyInput, DynamicsVoxelHit};
 pub use voxel_surface::{VoxelBodyBlock, VOXEL_BODY_BLOCK};
 pub use water::{
@@ -972,33 +974,8 @@ impl CollisionProjection {
         &self,
         capsule: CharacterCapsule,
     ) -> Result<bool, CharacterCollisionQueryError> {
-        let (capsule, _) = admit_character_query(capsule, WorldVec::ZERO, 0.0)?;
-        let capsule_pose = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
-        let capsule_shape = Capsule::new_y(capsule.half_height, capsule.radius);
-        let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
-        let query_bounds = swept_capsule_bounds(capsule, WorldVec::ZERO, 0.0);
-        let built_bounds = self.where_built(query_bounds);
-        let intersects = |pose: &Pose, shape: &dyn Shape| {
-            intersection_test(&capsule_pose, &capsule_shape, pose, shape)
-                .map(|hit| hit.intersecting)
-                .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)
-        };
-        for (_, collider) in self.character_candidates(query_bounds) {
-            if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
-                continue;
-            }
-            for shape in collider.shapes_within(built_bounds) {
-                if intersects(&obstacle_pose, shape)? {
-                    return Ok(true);
-                }
-            }
-        }
-        for (_, _, shape) in self.static_meshes.near(query_bounds) {
-            if intersects(&static_pose, shape.as_ref())? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let meets = self.character_capsule_meets(capsule, WorldVec::ZERO)?;
+        Ok(meets == Some(true))
     }
 
     pub fn character_capsule_overlap_with_stats(

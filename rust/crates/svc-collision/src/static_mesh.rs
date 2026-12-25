@@ -351,6 +351,22 @@ impl StaticMeshCollisionProjection {
             .map(|(id, instance)| (id, instance.asset, &instance.shape))
     }
 
+    /// The shapes of the instances whose bounds may meet `query`, as [`Self::near`]
+    /// finds them but in no order.
+    pub(crate) fn shapes_near(
+        &self,
+        query: Option<WorldAabb>,
+    ) -> impl Iterator<Item = &SharedShape> {
+        let built = query.map(|query| {
+            let (min, max) = query.corners();
+            let [min, max] = [min, max].map(|corner| world_to_point(corner) - self.shift);
+            BvhNode::leaf(Aabb::new(min, max), 0)
+        });
+        let meets = move |node: &BvhNode| built.is_none_or(|query| node.intersects(&query));
+        let leaves = self.places.tree.leaves(meets);
+        leaves.map(|leaf| &self.instances[&self.places.leaves[leaf as usize]].shape)
+    }
+
     /// The instances of the leaves that `meets` leads to in the tree over the
     /// bounds as baked, by id.
     fn leaves(
@@ -719,9 +735,10 @@ impl StaticMeshCollisionProjection {
         let pose = self.shape_pose();
         let built = ParryRay::new(parry_ray.origin - self.shift, parry_ray.dir);
         let mut best = None;
-        for (instance_id, instance) in
-            self.leaves(|node| node.cast_ray(&built, max_distance) <= max_distance)
-        {
+        let meets = |node: &BvhNode| node.cast_ray(&built, max_distance) <= max_distance;
+        for leaf in self.places.tree.leaves(meets) {
+            let instance_id = self.places.leaves[leaf as usize];
+            let instance = &self.instances[&instance_id];
             // An instance whose bounds the segment misses has no triangle it
             // meets, so its mesh is not descended.
             if self
@@ -737,7 +754,10 @@ impl StaticMeshCollisionProjection {
             {
                 if best
                     .as_ref()
-                    .is_none_or(|current: &StaticMeshHit| hit.time_of_impact < current.distance)
+                    // Of two as near, that of the first by id.
+                    .is_none_or(|current: &StaticMeshHit| {
+                        (hit.time_of_impact, instance_id) < (current.distance, current.instance)
+                    })
                 {
                     best = Some(StaticMeshHit {
                         instance: instance_id,

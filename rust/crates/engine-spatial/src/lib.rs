@@ -130,11 +130,11 @@ pub use svc_collision::{
     CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
     CharacterObstacle, CharacterSurfaceContact, CollisionBox, CollisionParts, CollisionTriangle,
     ContactPose, ContactQueryError, ContactShape, ContactSource, ContactTarget, InspectedCollider,
-    InspectedColliderSource, ModelSurface, ModelSurfaceHit, ModelSurfacePoint, PlacedModelSurface,
-    ShapeContact, SolidBox, StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset,
-    StaticMeshColliderInstance, StaticMeshCollisionError, StaticMeshCollisionProjection,
-    StaticMeshCollisionReceipt, StaticMeshHit, StaticMeshInstanceId, StaticMeshResidencyPlan,
-    StaticMeshTransform, CUBOID_LINES, TRIANGLE_LINES,
+    InspectedColliderSource, ModelSurface, ModelSurfaceHit, ModelSurfacePoint, NearCollision,
+    PlacedModelSurface, ShapeContact, SolidBox, StaticMeshAssetId, StaticMeshBaked,
+    StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshCollisionError,
+    StaticMeshCollisionProjection, StaticMeshCollisionReceipt, StaticMeshHit, StaticMeshInstanceId,
+    StaticMeshResidencyPlan, StaticMeshTransform, CUBOID_LINES, TRIANGLE_LINES,
 };
 pub use svc_mesh::distance_field;
 pub use svc_mesh::{
@@ -2069,6 +2069,11 @@ impl VoxelCollisionScene {
         capsule: CharacterCapsule,
     ) -> Result<bool, CharacterCollisionQueryError> {
         self.projection.character_capsule_intersects(capsule)
+    }
+
+    /// The collision between two corners, to ask many questions of.
+    pub fn near_collision(&self, min: WorldPos, max: WorldPos) -> NearCollision {
+        self.projection.near_collision(min, max)
     }
 
     /// Every caller-posed target, and the voxel/static-mesh world, that a

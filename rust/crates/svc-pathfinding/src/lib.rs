@@ -308,18 +308,23 @@ impl NavEdgeAdmission {
         &mut self,
         changes: impl IntoIterator<Item = (VoxelCoord, VoxelCoord, bool)>,
     ) {
-        // Origins new to the table, added together at the end, and origins
-        // left without edges, dropped at the end unless admitted again.
-        let mut added: BTreeMap<VoxelCoord, OriginEdges> = BTreeMap::new();
+        let changes: Vec<_> = changes.into_iter().collect();
+        // Origins new to the table, added together, and origins left without
+        // edges, dropped at the end unless admitted again.
+        let mut added: Vec<VoxelCoord> = Vec::new();
+        for &(from, _, allowed) in &changes {
+            if allowed && added.last() != Some(&from) && self.origins.get(from).is_none() {
+                added.push(from);
+            }
+        }
+        added.sort_unstable();
+        added.dedup();
+        let added = added.into_iter().map(|from| (from, OriginEdges::default()));
+        self.origins.insert_new(added.collect());
         let mut emptied = Vec::new();
         for (from, to, allowed) in changes {
-            let record = match self.origins.get_mut(from) {
-                Some(record) => record,
-                None if allowed => added.entry(from).or_default(),
-                None => match added.get_mut(&from) {
-                    Some(record) => record,
-                    None => continue,
-                },
+            let Some(record) = self.origins.get_mut(from) else {
+                continue;
             };
             let inline = OriginEdges::inline_direction(from, to);
             let held = inline.is_some_and(|(direction, rise)| record.rise[direction] == rise)
@@ -375,8 +380,6 @@ impl NavEdgeAdmission {
                 self.origins.remove(from);
             }
         }
-        added.retain(|_, record| !record.is_empty());
-        self.origins.insert_new(added.into_iter().collect());
     }
 
     /// Sets the extra cost the weighted search pays for one admitted edge;

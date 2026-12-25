@@ -244,6 +244,11 @@ impl ColumnBounds {
         (self.min_x..=self.max_x).flat_map(move |x| (self.min_z..=self.max_z).map(move |z| (x, z)))
     }
 
+    /// Which of [`Self::columns`] one is.
+    fn index(self, (x, z): Column) -> usize {
+        ((x - self.min_x) * (self.max_z - self.min_z + 1) + (z - self.min_z)) as usize
+    }
+
     fn len(self) -> u64 {
         (self.max_x - self.min_x + 1) as u64 * (self.max_z - self.min_z + 1) as u64
     }
@@ -551,9 +556,10 @@ pub(super) struct CollisionNavigationDelta {
     bounds: ColumnBounds,
     /// Derived against the last publication rather than from nothing.
     incremental: bool,
-    derived: BTreeMap<Column, Vec<Support>>,
+    /// In the order of the columns.
+    derived: Vec<(Column, Vec<Support>)>,
     removed: Vec<Column>,
-    edge_columns: BTreeSet<Column>,
+    edge_columns: Vec<Column>,
     edges: Vec<(VoxelCoord, Vec<EdgeTarget>)>,
     edge_tests: u64,
 }
@@ -581,27 +587,20 @@ impl CollisionNavigationDelta {
         previous: Option<CollisionNavigationCache>,
         installed: Option<CollisionNavigationGraph>,
     ) -> (CollisionNavigationCache, CollisionNavigationGraph) {
-        let (mut cache, mut graph) = match previous.filter(|_| self.incremental) {
-            Some(cache) => (cache, installed),
-            None => (
-                CollisionNavigationCache {
-                    key: self.key.clone(),
-                    scene: self.scene,
-                    bounds: self.bounds,
-                    columns: BTreeMap::new(),
-                    edges: BTreeMap::new(),
-                    dirty: None,
-                    installed: None,
-                },
-                Some(CollisionNavigationGraph {
-                    projection: NavProjection::from_walkable_cells(grid, std::iter::empty()),
-                    supports: BTreeMap::new(),
-                    centers: BTreeMap::new(),
-                    edge_admission: NavEdgeAdmission::from_allowed_edges(std::iter::empty()),
-                    jumps: BTreeSet::new(),
-                }),
-            ),
+        let Some(mut cache) = previous.filter(|_| self.incremental) else {
+            let cache = CollisionNavigationCache {
+                key: self.key,
+                scene: self.scene,
+                bounds: self.bounds,
+                columns: self.derived.into_iter().collect(),
+                edges: self.edges.into_iter().collect(),
+                dirty: Some(Vec::new()),
+                installed: None,
+            };
+            let graph = CollisionNavigationGraph::from_cache(grid, &cache);
+            return (cache, graph);
         };
+        let mut graph = installed;
         let mut withdrawn = Vec::new();
         for column in &self.edge_columns {
             let Some(supports) = cache.columns.get(column) else {
@@ -615,7 +614,11 @@ impl CollisionNavigationDelta {
             }
         }
         let mut walkable = Vec::new();
-        for column in self.removed.iter().chain(self.derived.keys()) {
+        for column in self
+            .removed
+            .iter()
+            .chain(self.derived.iter().map(|(column, _)| column))
+        {
             for support in cache.columns.remove(column).unwrap_or_default() {
                 walkable.push((support.cell, false));
                 if let Some(graph) = &mut graph {
@@ -681,7 +684,7 @@ pub(super) fn derive_collision_navigation(
     let revisions = SceneRevisions::of(scene);
     let previous = previous.filter(|cache| cache.key == key && cache.scene == revisions);
     let radius = f64::from(policy.character.shape.radius);
-    let mut to_derive = BTreeSet::new();
+    let mut to_derive = Vec::new();
     let mut removed = Vec::new();
     match previous {
         Some(cache) => {
@@ -707,38 +710,50 @@ pub(super) fn derive_collision_navigation(
         }
         None => to_derive.extend(bounds.columns()),
     }
-    let to_derive: Vec<Column> = to_derive.into_iter().collect();
+    to_derive.sort_unstable();
+    to_derive.dedup();
     let Some(samples) = in_parallel(&to_derive, lane, |&(x, z)| {
         sample_column(scene.into(), grid, world_y, &policy, x, z, None)
             .map(|(supports, _)| supports)
     }) else {
         return Ok(None);
     };
-    let mut derived = BTreeMap::new();
+    let mut derived = Vec::with_capacity(to_derive.len());
     for (column, supports) in to_derive.into_iter().zip(samples) {
-        derived.insert(column, supports?);
+        derived.push((column, supports?));
     }
+    let all = derived.len() as u64 == bounds.len();
     let supports_of = |column: Column| -> &[Support] {
-        match derived.get(&column) {
-            Some(supports) => supports,
-            None if bounds.contains(column) => previous.map_or(&[], |cache| cache.supports(column)),
-            None => &[],
+        if !bounds.contains(column) {
+            return &[];
+        }
+        let at = if all {
+            Ok(bounds.index(column))
+        } else {
+            derived.binary_search_by_key(&column, |&(column, _)| column)
+        };
+        match at {
+            Ok(at) => &derived[at].1,
+            Err(_) => previous.map_or(&[], |cache| cache.supports(column)),
         }
     };
     // An edge depends on the columns it joins, and one that reaches further
     // also on the columns it crosses, so a changed column changes the edges of
     // every support that far from it.
-    let mut edge_columns = BTreeSet::new();
-    for &(x, z) in derived.keys().chain(&removed) {
-        edge_columns.insert((x, z));
-        for (dx, dz) in planar_nav_offsets(policy.diagonal) {
-            edge_columns.insert((x + dx, z + dz));
-        }
-        for reach in 2..=policy.edge_cells() {
-            for (dx, dz) in planar_nav_offsets(policy.diagonal) {
-                edge_columns.insert((x + dx * reach, z + dz * reach));
+    let mut edge_columns: Vec<Column> = Vec::new();
+    if all && removed.is_empty() {
+        edge_columns.extend(bounds.columns());
+    } else {
+        let changed = derived.iter().map(|&(column, _)| column);
+        for (x, z) in changed.chain(removed.iter().copied()) {
+            edge_columns.push((x, z));
+            for reach in 1..=policy.edge_cells().max(1) {
+                let offsets = planar_nav_offsets(policy.diagonal).iter();
+                edge_columns.extend(offsets.map(|(dx, dz)| (x + dx * reach, z + dz * reach)));
             }
         }
+        edge_columns.sort_unstable();
+        edge_columns.dedup();
     }
     let sources: Vec<Support> = edge_columns
         .iter()
@@ -1055,6 +1070,9 @@ fn place(
     let minimum_upward_normal = f64::from(standing.surface.maximum_slope_radians).cos();
     let step = f64::from(standing.surface.maximum_step_height);
     let standing_y = standing_on(standing, support_y, normal_y);
+    // Nearly all that is asked is where a standing body may be in the cell.
+    let near = standing_room(ground, center, standing_y, cell_size * 0.5, standing);
+    let ground = ground.knowing(&near);
     let overlaps = |at: core_space::WorldPos, standing_y: f64| {
         ground.intersects(collision_navigation_capsule(at, standing_y, standing))
     };
@@ -1077,10 +1095,12 @@ fn place(
         }
     };
     let offset = placement(ground, center, standing_y, policy, cell_size)?;
-    let mut candidates = vec![offset, [offset[0], 0.0], [0.0, offset[1]], [0.0, 0.0]];
-    candidates.dedup();
+    let candidates = [offset, [offset[0], 0.0], [0.0, offset[1]], [0.0, 0.0]];
     // Off the centre the floor may lie a little higher or lower.
-    for offset in candidates {
+    for (index, &offset) in candidates.iter().enumerate() {
+        if index > 0 && candidates[index - 1] == offset {
+            continue;
+        }
         let at = core_space::WorldPos::new(center.x + offset[0], standing_y, center.z + offset[1]);
         let floor = if offset == [0.0, 0.0] {
             Some((support_y, normal_y))
@@ -1097,6 +1117,26 @@ fn place(
         }
     }
     Ok(None)
+}
+
+/// What the scene has where a body standing at `standing_y` is, up to `across`
+/// from `center` along X and Z, without the floor under it.
+fn standing_room(
+    ground: CharacterGround<'_>,
+    center: core_space::WorldPos,
+    standing_y: f64,
+    across: f64,
+    config: &CharacterControllerConfig,
+) -> NearCollision {
+    let slack = f64::from(config.shape.contact_skin) * 0.5;
+    let across = across + f64::from(config.shape.radius) + slack;
+    let feet = standing_y + slack;
+    let height = f64::from(config.shape.standing_height.max(config.shape.radius * 2.0));
+    let head = feet + height + 2.0 * slack;
+    ground.scene.near_collision(
+        core_space::WorldPos::new(center.x - across, feet, center.z - across),
+        core_space::WorldPos::new(center.x + across, head, center.z + across),
+    )
 }
 
 /// Where the body of a support stands in the same cell once boxes stand in the
@@ -1211,6 +1251,15 @@ fn placement(
     if !ground.intersects(probe(center.x, center.z, radius + cell_size * 0.5))? {
         return Ok([0.0, 0.0]);
     }
+    // And each of them passes all round the middle: something in it blocks
+    // them all, as inside a wall.
+    let middle = CharacterCapsule {
+        radius: radius - f64::from(PLACEMENT_EIGHTHS) / 8.0 * cell_size,
+        ..probe(center.x, center.z, radius)
+    };
+    if middle.radius > 0.0 && ground.intersects(middle)? {
+        return Ok([0.0, 0.0]);
+    }
     let crossing = |along_x: bool, across: f64| {
         let half = cell_size * 0.5;
         let at = |along: f64| {
@@ -1225,20 +1274,7 @@ fn placement(
         } else {
             core_space::WorldVec::new(0.0, 0.0, cell_size)
         };
-        let start = at(-half);
-        if !ground.boxes.is_empty() && ground.boxes_stop(start, translation)? {
-            return Ok(false);
-        }
-        // Overlap tests are far cheaper than a sweep and settle most
-        // blocked crossings: inside rock, or against a wall across the cell.
-        for along in [-half, 0.0, half] {
-            if ground.intersects(at(along))? {
-                return Ok(false);
-            }
-        }
-        ground
-            .cast(start, translation, 0.0)
-            .map(|hit| hit.is_none())
+        ground.stops(at(-half), translation).map(|stops| !stops)
     };
     let mut offset = [0.0, 0.0];
     // A crossing along Z places the support across X, and one along X
@@ -1291,6 +1327,9 @@ fn derive_edges<'a>(
     from_support: Support,
 ) -> Result<(Vec<EdgeTarget>, u64), CharacterControllerError> {
     let from = from_support.cell;
+    let start = from_support.position(grid);
+    let near = standing_room(ground, start, start.y, grid.voxel_size(), &policy.character);
+    let ground = ground.knowing(&near);
     let mut targets = Vec::new();
     let mut tested = 0;
     let jump = |to: Support, tested: &mut u64| {

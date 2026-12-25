@@ -1445,9 +1445,9 @@ publication took. Columns and edges are derived across the machine's cores.
 `ComponentCount` is how many connected components the cells form (see the
 `NoPath` step result above); a high count on rough terrain means a fragmented
 box, where many goals are unreachable.
-Reconstructed surfaces cost more than cubes because each capsule cast meets
-triangles rather than boxes, and rough facets send more level edges through the
-step solver.
+A first derivation of a street of walls and houses took 4 to 6 µs of one core
+for each column. Reconstructed surfaces cost more, up to ten times that where
+they are rough: their bumps send level edges through the step solver.
 
 #### Doors
 

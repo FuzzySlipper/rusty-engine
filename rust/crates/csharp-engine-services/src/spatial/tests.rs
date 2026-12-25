@@ -5,6 +5,7 @@ mod content_artifacts;
 mod content_residency;
 mod deferred_navigation;
 mod heightfield_collider;
+mod navigation_boxes;
 mod navigation_grids;
 mod navigation_paths;
 mod navigation_solids;
