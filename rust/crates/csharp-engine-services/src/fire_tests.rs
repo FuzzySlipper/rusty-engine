@@ -188,6 +188,17 @@ impl World {
         readout
     }
 
+    /// The same in a place, whose smoke has moved after each tenth of a second
+    /// too: only then has the air what the fire gave it and used up.
+    fn run_in(&mut self, place: NativeVoxelPlaceHandle, seconds: f64) -> NativeFireReadout {
+        let mut readout = self.read();
+        for _ in 0..(seconds * 10.0).round() as u32 {
+            readout = self.run(0.1);
+            moved_smoke(self, place);
+        }
+        readout
+    }
+
     /// Lets weather go on over a fire that may be at rest, ten seconds a call.
     fn wait(&mut self, seconds: u64) {
         for _ in 0..seconds / 10 {
@@ -569,6 +580,18 @@ fn smoke(world: &mut World, place: NativeVoxelPlaceHandle) -> NativeSmokeReadout
     })
 }
 
+/// The same once its worker is through.
+fn moved_smoke(world: &mut World, place: NativeVoxelPlaceHandle) -> NativeSmokeReadout {
+    for _ in 0..PATIENCE {
+        let readout = smoke(world, place);
+        if readout.pending_seconds <= 1e-6 {
+            return readout;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("the smoke never ran")
+}
+
 #[test]
 fn a_wall_burns_through_and_its_smoke_fills_the_place() {
     let (mut world, place) = house(true);
@@ -578,7 +601,7 @@ fn a_wall_burns_through_and_its_smoke_fills_the_place() {
     let after = world.run(130.0);
     // What the last step did is told in the next call.
     world.call(|world, api| world.follow(api));
-    let smoke = smoke(&mut world, place);
+    let smoke = moved_smoke(&mut world, place);
     println!("{lit:?}\n{after:?}\n{smoke:?}");
     assert!(lit.burning > 4, "{lit:?}");
     let [charred, burnt] =
@@ -597,12 +620,12 @@ fn a_wall_burns_through_and_its_smoke_fills_the_place() {
 #[test]
 fn oil_in_a_shut_room_uses_up_its_air() {
     let burnt = |open: bool| {
-        let (mut world, _) = house(open);
+        let (mut world, place) = house(open);
         world.spill();
         world.torch(at(2.75, 0.4, 2.25), Some(3_000.0));
-        world.run(5.0);
+        world.run_in(place, 5.0);
         world.torch(at(0.0, 0.0, 0.0), None);
-        let after = world.run(60.0);
+        let after = world.run_in(place, 60.0);
         println!("{after:?}");
         (after.released, world.count(NativeFireEvent::Bared))
     };
@@ -796,18 +819,8 @@ fn water_thrown_on_a_burning_wall_steams_and_cools_the_room() {
             ask!(api.fire, wet, &request);
         });
         let mut told = Vec::new();
-        for tenths in [5, 15, 30, 50, 200] {
-            let mut fire = world.read();
-            for _ in 0..tenths {
-                fire = world.run(0.1);
-                // What the fire gave the room is in it once its smoke moved.
-                let mut waited = 0;
-                while smoke(&mut world, place).pending_seconds > 1e-6 {
-                    assert!(waited < PATIENCE, "the smoke never ran");
-                    std::thread::sleep(Duration::from_millis(1));
-                    waited += 1;
-                }
-            }
+        for seconds in [0.5, 1.5, 3.0, 5.0, 20.0] {
+            let fire = world.run_in(place, seconds);
             let room = world.call(|_, api| {
                 let request = NativeSmokeRoomRequest {
                     place,
