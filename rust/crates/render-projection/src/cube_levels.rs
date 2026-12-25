@@ -443,6 +443,8 @@ struct Choice<'a> {
     /// of the distance it is finer to that it is at.
     splits: Vec<(f64, Piece)>,
     joins: usize,
+    /// The sections over the held pieces, once it is asked for one.
+    over_held: Option<BTreeSet<Piece>>,
     unfinished: bool,
 }
 
@@ -470,6 +472,7 @@ impl<'a> Choice<'a> {
             some,
             splits: Vec::new(),
             joins: 0,
+            over_held: None,
             unfinished: false,
         };
         let widest = scene.cube_levels().into_iter();
@@ -528,7 +531,8 @@ impl<'a> Choice<'a> {
         let nearness = self.nearness(piece);
         if nearness > 1.0 {
             // Enough others turn wider: this one's pieces stay.
-            if !(self.some && !held && !ahead && self.joins == JOINS) {
+            let full = self.some && !held && !ahead && self.joins >= JOINS;
+            if !(full && self.is_drawn_finer(piece)) {
                 self.joins += usize::from(!held);
                 self.pieces.extend(built.map(|mesh| (piece, mesh)));
                 return;
@@ -542,6 +546,21 @@ impl<'a> Choice<'a> {
         for child in children(coord) {
             self.choose((level - 1, child));
         }
+    }
+
+    /// Whether a section that is not held itself has finer pieces that are.
+    fn is_drawn_finer(&mut self, piece: Piece) -> bool {
+        let held = self.held;
+        let over = self.over_held.get_or_insert_with(|| {
+            let mut over = BTreeSet::new();
+            for (level, coord) in held.keys() {
+                // Those over one that is there already are there too.
+                let _ = ((level + 1)..=CUBE_LEVELS)
+                    .all(|wide| over.insert((wide, coord.map(|edge| edge >> (wide - level)))));
+            }
+            over
+        });
+        over.contains(&piece)
     }
 
     /// How far a section is, in the distance from which it is drawn. Each
@@ -661,6 +680,30 @@ mod tests {
         }
         assert!(!seams.is_empty());
         assert!(drawn.seams == seams);
+    }
+
+    /// Land that arrives far away comes in its wide pieces: none are drawn
+    /// there that turn wider a few at a time.
+    #[test]
+    fn what_arrives_far_away_is_not_drawn_finer_first() {
+        let near = (0..EDGE as i64).map(|x| MaterialVoxel {
+            state: 0,
+            address: [x, 0, 0],
+            material_slot: 1,
+        });
+        let mut scene = VoxelCollisionScene::from_material_voxels(0.5, EDGE, near).unwrap();
+        scene.set_coarse_meshes(true);
+        let mut level = at(1.0, 1.0);
+        level.coarse_distance = 3.0;
+        let mut drawn = DrawnPieces::default();
+        drawn.update(&scene, &level);
+        let scene = hills();
+        drawn.update(&scene, &level);
+        assert_whole(&drawn, &scene);
+        let mut fresh = DrawnPieces::default();
+        fresh.update(&scene, &level);
+        assert!(fresh.section_count() > JOINS, "{}", fresh.section_count());
+        assert!(drawn.pieces.keys().eq(fresh.pieces.keys()));
     }
 
     #[test]
