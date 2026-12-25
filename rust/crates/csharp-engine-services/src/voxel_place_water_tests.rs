@@ -58,7 +58,7 @@ impl House {
     /// Admits so many steps with each of so many calls, waiting for the
     /// worker after each, or until nothing moves. What a busy machine drops of
     /// them is admitted again.
-    fn run_calls(&mut self, calls: u32, steps: u32) -> NativePlaceWaterReadout {
+    pub(super) fn run_calls(&mut self, calls: u32, steps: u32) -> NativePlaceWaterReadout {
         self.read();
         let mut readout = self.water();
         for _ in 0..calls {

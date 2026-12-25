@@ -854,8 +854,8 @@ fn the_weather_outside_airs_a_house_and_rains_through_its_roof() {
         .flat_map(|x| (-2..2).map(move |z| address(x, 11, z)))
         .collect();
     house.call(|house, api| house.edit(api, &roof, 0));
-    house.burn(60);
-    let given = water(&mut house).given;
+    house.run_calls(1, 1);
+    let given = house.run_calls(60, 60).given;
     // 10 g a square metre each second.
     assert!((0.5e-3..0.65e-3).contains(&given), "{given} m³");
 }

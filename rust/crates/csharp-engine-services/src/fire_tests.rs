@@ -784,8 +784,18 @@ fn water_thrown_on_a_burning_wall_steams_and_cools_the_room() {
             ask!(api.fire, wet, &request);
         });
         let mut told = Vec::new();
-        for seconds in [0.5, 1.5, 3.0, 5.0, 20.0] {
-            let fire = world.run(seconds);
+        for tenths in [5, 15, 30, 50, 200] {
+            let mut fire = world.read();
+            for _ in 0..tenths {
+                fire = world.run(0.1);
+                // What the fire gave the room is in it once its smoke moved.
+                let mut waited = 0;
+                while smoke(&mut world, place).pending_seconds > 1e-6 {
+                    assert!(waited < PATIENCE, "the smoke never ran");
+                    std::thread::sleep(Duration::from_millis(1));
+                    waited += 1;
+                }
+            }
             let room = world.call(|_, api| {
                 let request = NativeSmokeRoomRequest {
                     place,
