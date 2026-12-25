@@ -211,6 +211,75 @@ fn configured_runtime_incarnation_reaches_readout_and_binding() {
     fs::remove_dir_all(root).expect("remove fixture content");
 }
 
+/// What a host's renderer and its sound are handed, in order, and whether the
+/// renderer was last told that time is held.
+#[derive(Default)]
+struct Handed {
+    order: Vec<&'static str>,
+    held: std::cell::Cell<bool>,
+}
+
+impl RuntimeOutputs for Handed {
+    fn draws(&self) -> bool {
+        true
+    }
+
+    fn realize_frames(&mut self, _services: &EngineServiceSet, call: SceneCall) {
+        self.order.push("call");
+        self.held.set(call.state.held);
+    }
+
+    fn rebaseline_frames(&mut self, _services: &EngineServiceSet, baseline: SceneCall) {
+        self.order.push("world");
+        self.held.set(baseline.state.held);
+    }
+
+    fn rebaseline_audio(&mut self, _services: &EngineServiceSet) {
+        self.order.push("sound");
+    }
+
+    fn follow_simulation(&self, simulation: Simulation) {
+        self.held.set(simulation.held);
+    }
+}
+
+/// A renderer that replaced the first as the product starts would make every
+/// pipeline of its own again, and drop those its workers make for what Create
+/// published.
+#[test]
+fn one_renderer_goes_from_create_into_start() {
+    let _guard = DROP_FIXTURE_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let root = content_fixture_root("one-renderer-from-create");
+    fs::create_dir_all(&root).expect("create fixture content root");
+    let mut runtime = crate::CsharpProductRuntime::<Handed>::load_admitted_with(
+        staged_content(&root).expect("admit fixture content"),
+        CsharpProductRuntimeConfig::new(
+            RuntimeInstanceId::new(1),
+            CsharpProductRuntime::standard_realtime_config(),
+            Vec::new(),
+        ),
+        || Ok(drop_fixture_api()),
+    )
+    .expect("load a runtime that draws");
+    assert_eq!(runtime.outputs().order, ["call"]);
+    assert!(runtime.outputs().held.get(), "nothing runs before Start");
+
+    runtime
+        .lifecycle(ProductHostLifecycleOperation::Start)
+        .unwrap();
+    assert_eq!(runtime.outputs().order, ["call", "call", "sound"]);
+    assert!(!runtime.outputs().held.get(), "and time runs from Start on");
+
+    runtime
+        .lifecycle(ProductHostLifecycleOperation::Restart)
+        .unwrap();
+    assert_eq!(runtime.outputs().order[3..], ["call", "sound", "world"]);
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn lifecycle_baseline_reconstructs_effects_without_replaying_their_delta_revision() {
     let _guard = DIRECT_INPUT_FIXTURE_GATE

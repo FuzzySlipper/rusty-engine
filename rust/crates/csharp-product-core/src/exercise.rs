@@ -557,7 +557,7 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
             |lifecycle| lifecycle.start(),
         )?;
         assert_ui_projection_binding(&outputs, input_binding(&self.lifecycle))?;
-        self.rebind_input(InputClearReason::Restart)
+        self.rebind_input_at_start()
     }
 }
 

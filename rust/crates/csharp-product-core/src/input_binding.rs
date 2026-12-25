@@ -111,12 +111,27 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         reason: InputClearReason,
     ) -> Result<(), CsharpProductRuntimeError> {
         self.rebind_input_in_place(reason)?;
-        self.services.reset_audio_realization_owner();
-        self.outputs.rebaseline_audio(&self.services);
+        self.rebaseline_audio();
         self.rebaseline_frames();
         self.follow_world_time();
         self.services.reset_animation_realization_owner();
         Ok(())
+    }
+
+    /// Rebind input as the product starts. The renderer goes on with what
+    /// Create and Start handed it: another one would only make the same
+    /// pipelines and take the same world in again. Sound begins here, with
+    /// what Create left playing.
+    pub(crate) fn rebind_input_at_start(&mut self) -> Result<(), CsharpProductRuntimeError> {
+        self.rebind_input_in_place(InputClearReason::Restart)?;
+        self.rebaseline_audio();
+        self.follow_world_time();
+        Ok(())
+    }
+
+    fn rebaseline_audio(&mut self) {
+        self.services.reset_audio_realization_owner();
+        self.outputs.rebaseline_audio(&self.services);
     }
 
     /// Rebind input for a same-incarnation control fence. The browser keeps

@@ -271,12 +271,11 @@ if (!stale || stale.result.accepted !== false) problems.push(`stale input: ${JSO
 errors.forEach((error) => problems.push(`console: ${error.slice(0, 300)}`));
 if (renderer) {
     if (!observations.every((observation) => observation.drawn?.draws > 0)) problems.push('an observation drew nothing');
-    // Attaching hands the renderer the committed world complete, and a
-    // resynchronized binding leaves the picture as it was.
-    if (report.attached?.renderer?.rebaselines !== 1) problems.push(`attach: ${JSON.stringify(report.attached?.renderer)}`);
+    // The renderer goes on from Create into Start with what each handed it,
+    // and a resynchronized binding leaves the picture as it was.
+    if (report.attached?.renderer?.rebaselines !== 0) problems.push(`attach: ${JSON.stringify(report.attached?.renderer)}`);
     if (!report.same?.[expected.length]) problems.push('the picture changed after a stale input');
-    // The runner's body crosses from the product module once, though the
-    // first call and the baseline that follows it at start both name it.
+    // The runner's body crosses from the product module once.
     if (report.link?.resources !== 1) problems.push(`the renderer read ${report.link?.resources} resource bodies (${report.link?.resourceBytes} bytes) for one runner`);
     const late = report.late ?? {};
     if (!late.same || late.pulled?.resources !== report.link?.resources || Object.keys(late.readout?.skippedOps ?? { none: 1 }).length) {

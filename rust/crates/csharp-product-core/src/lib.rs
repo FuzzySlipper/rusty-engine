@@ -921,7 +921,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
                         |lifecycle| lifecycle.start(),
                     )
                     .map_err(|error| self.runtime_error(error))?;
-                self.rebind_input(InputClearReason::Restart)
+                self.rebind_input_at_start()
                     .map_err(|error| self.runtime_error(error))?;
                 self.receipt(
                     ProductHostOperationKind::Start,
