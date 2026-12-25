@@ -1635,8 +1635,10 @@ mover happens to be: beside the end of a wall that can lead into the wall. `Star
 is where the mover's own cell is stood in, on its side of a thin wall. Where the
 straight way to `NextWaypoint` is not clear, go to `Start` first, and from there
 along the line between the two: a mover a few millimetres off that line goes on, though
-a cast of its full width can call it blocked. `Start` is given for `NoPath` too, and
-zero where the mover is in no open cell. For an intermediate path cell, its
+a cast of its full width can call it blocked. The last stretch, to a target anywhere in
+its cell, is not checked either: where it is not clear, go by where the target's cell is
+stood in, which is the `Start` of a route from the target to itself. `Start` is given for
+`NoPath` too, and zero where the mover is in no open cell. For an intermediate path cell, its
 X/Z center is `((X + 0.5) * s, (Z + 0.5) * s)`, but its level only identifies a
 height interval: the retained support can be sloped or fractional. The Engine
 uses that support height when constructing its proposal.
