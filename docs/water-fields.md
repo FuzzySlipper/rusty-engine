@@ -174,6 +174,8 @@ the water's colour, and the surface, if its material is two-sided, is a window
 overhead and a mirror past that. The water is where the drawn surface is, so a
 field that is not presented, or that a product draws itself, has none of it, nor
 has one in the backdrop.
+A frame from inside a river takes 0.3 ms more of a Radeon 8060S at 1920 by 1080,
+0.6 with four samples a pixel, and nothing with no eye in the water.
 
 ## Limits
 
