@@ -19,8 +19,13 @@ Routes:
 A uinput pad (Linux) or `--vigem-pad <vpad-win.exe>` (Windows, ViGEmBus)
 drives the gamepad items; without one they are not run. Differences
 docs/desktop-shell.md documents between the engines are results, not
-failures: the table shows them as "differs". The svg and mask pages' paint items
-are judged from screenshots of the private KWin, so they are not run on Windows. It needs a GPU and a desktop or compositor, so it is no CI gate.
+failures: the table shows them as "differs". The uinput pad is every program's:
+while a program on another display has it open, such as another session's game
+window or browser, it gets no button: the check waits up to ten minutes for it,
+and then names it and leaves the gamepad items not run. `--pad-idle <pid,...>`
+goes on beside those nobody uses. The svg and mask pages' paint items are
+judged from screenshots of the private KWin, so they are not run on Windows. It
+needs a GPU and a desktop or compositor, so it is no CI gate.
 
 The probe page also types its letters through a keyboard device: on the x11
 route through one in the private KWin, and with `--uinput-keyboard` through a
@@ -32,7 +37,7 @@ typing item there is a result. A key some other virtual keyboard holds down
 
 usage: check.py --route x11|wayland|windows --window-ui servo|chromium --out <new dir>
          (--runtime <desktop pack> [--sdk-version <v> --sdk-feed <dir>] | --origin <url> --title <window title>)
-         [--vigem-pad <vpad-win.exe>] [--uinput-keyboard] [--only page,...]
+         [--vigem-pad <vpad-win.exe>] [--pad-idle <pid,...>] [--uinput-keyboard] [--only page,...]
 """
 import argparse
 import ctypes
@@ -78,6 +83,8 @@ KEYS = {
 # 30), and the runtime's answer to the press could arrive first; Chromium
 # polls the pad itself (6 ms, up to 19).
 PAD_SHOWN_MS = 10
+# How long the check waits for other programs to let go of its pad, in seconds.
+PAD_WAIT_S = 600
 # The timers page's rounds, and how long they may take while the window is
 # minimized and restored over and over.
 TIMER_ROUNDS = 200
@@ -351,12 +358,25 @@ class Win32Window:
 
 # ---------------------------------------------------------------- gamepads
 
-class UinputPad:
-    """An Xbox-style pad through /dev/uinput (linux/uinput.h ioctls)."""
-    BTN_SOUTH, ABS_X = 0x130, 0
+class PadShared(Exception):
+    """Other programs have the pad open, and would feel its buttons."""
 
-    def __init__(self, name=b'Green-path check pad'):
+
+class UinputPad:
+    """An Xbox-style pad through /dev/uinput (linux/uinput.h ioctls).
+
+    The kernel gives a pad to every program on the machine, and a window under
+    another compositor has the focus there and heeds it. So the pad presses
+    nothing while a program on another display than `display` (the check
+    window's DISPLAY or WAYLAND_DISPLAY) has it open: it is unplugged and
+    PadShared says who that is. `idle` are the processes that may feel it."""
+    BTN_SOUTH, ABS_X = 0x130, 0
+    # How long a look at who has the pad open holds, in seconds.
+    LOOK_AGAIN_S = 1.0
+
+    def __init__(self, display, idle=(), name=b'Green-path check pad'):
         import fcntl
+        self.display, self.idle = display, set(idle)
         self.fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
         fcntl.ioctl(self.fd, 0x40045564, 0x01)  # UI_SET_EVBIT EV_KEY
         fcntl.ioctl(self.fd, 0x40045564, 0x03)  # EV_ABS
@@ -369,9 +389,39 @@ class UinputPad:
         setup = struct.pack('<HHHH80sI', 0x03, 0x045e, 0x028e, 0x110, name, 0)
         fcntl.ioctl(self.fd, 0x405c5503, setup)
         fcntl.ioctl(self.fd, 0x5501)
+        sysname = fcntl.ioctl(self.fd, 0x8040552c, bytes(64)).rstrip(b'\0').decode()  # UI_GET_SYSNAME
         time.sleep(2.0)
+        self.nodes = {f'/dev/input/{node}' for node in os.listdir(f'/sys/class/input/{sysname}')
+                      if node.startswith(('event', 'js'))}
+        self.alone()
+
+    def alone(self):
+        """Looks who has the pad open, and unplugs it if another display's
+        program does. A program opens a pad as it is plugged in, or later as
+        its page asks for one, so this is asked again as the check goes on."""
+        others = []
+        for pid in filter(str.isdigit, os.listdir('/proc')):
+            if int(pid) in self.idle:
+                continue
+            try:
+                if not any(os.readlink(f'/proc/{pid}/fd/{fd}') in self.nodes for fd in os.listdir(f'/proc/{pid}/fd')):
+                    continue
+                with open(f'/proc/{pid}/environ', 'rb') as file:
+                    environment = file.read().split(b'\0')
+                with open(f'/proc/{pid}/cmdline', 'rb') as file:
+                    command = file.read().replace(b'\0', b' ').decode(errors='replace')
+            except OSError:
+                continue  # Gone since, or another user's.
+            if not {f'DISPLAY={self.display}'.encode(), f'WAYLAND_DISPLAY={self.display}'.encode()} & set(environment):
+                others.append(f'{pid} ({command[:80].strip()})')
+        if others:
+            self.close()
+            raise PadShared(f'other programs have the pad open too: {", ".join(others)}')
+        self.looked = time.monotonic()
 
     def emit(self, kind, code, value):
+        if time.monotonic() - self.looked > self.LOOK_AGAIN_S:
+            self.alone()
         os.write(self.fd, struct.pack('<qqHHi', 0, 0, kind, code, value) + struct.pack('<qqHHi', 0, 0, 0, 0, 0))
 
     def press(self, down): self.emit(0x01, self.BTN_SOUTH, int(down))
@@ -831,31 +881,10 @@ class Check:
         state = lambda step: [e.get('state') for e in self.step_events(step) if e.get('event') == 'gamepad']
         kinds = lambda step: [e.get('event') for e in self.step_events(step)]
         if self.pad_kind == 'uinput':
-            self.mark('pad plugged'); pad = UinputPad()
-            pad.press(True); time.sleep(0.5); pad.press(False); time.sleep(0.5)
-            self.mark('pad unplugged'); pad.close(); time.sleep(2.0)
-            self.mark('pad replugged'); pad = UinputPad(); pad.stick(32767); time.sleep(0.5)
-            self.mark('reload with the stick held'); self.at(535, 50); self.at(540, 55); self.click(pause=3.0)
-            self.mark('after reload'); pad.stick(0); time.sleep(0.4); pad.press(True); time.sleep(0.5); pad.press(False); time.sleep(0.5)
-            # A press must show in getGamepads() before anything it brings
-            # about elsewhere, such as the runtime's answer opening a panel
-            # (Servo held pad updates until its next rendering update).
-            self.mark('press timing'); sent = []
-            for _ in range(10):
-                sent.append(time.time() * 1e3); pad.press(True); time.sleep(0.12); pad.press(False); time.sleep(0.4)
-            pad.close(); time.sleep(1.5)
-            seen = [e['at'] for e in self.step_events('press timing') if e.get('event') == 'pad press seen']
-            delays = sorted(min((at - t for at in seen if at >= t - 2), default=float('inf')) for t in sent)
-            self.record('review', 'gamepad press shown at once', len(seen) == 10 and delays[5] <= PAD_SHOWN_MS,
-                        f'{len(seen)} of 10 presses seen; device to getGamepads() median {delays[5]:.0f} ms, '
-                        f'max {delays[-1]:.0f} ms (median at most {PAD_SHOWN_MS})')
-            self.record('review', 'gamepad connects and reads',
-                        'gamepadconnected' in kinds('pad plugged') and any('"a":true' in (s or '') for s in state('pad plugged')), 'press and release')
-            self.record('review', 'gamepad unplugs', 'gamepaddisconnected' in kinds('pad unplugged'), 'gamepaddisconnected; getGamepads()[0] null')
-            self.record('review', 'gamepad replugs', 'gamepadconnected' in kinds('pad replugged'), 'connected again')
-            self.record('review', 'gamepad across a reload',
-                        any('"x":1' in (s or '') for s in state('reload with the stick held'))
-                        and any('"a":true' in (s or '') for s in state('after reload')), 'the new document has the pad and its held stick')
+            try:
+                self.uinput_gamepad(kinds, state)
+            except PadShared as shared:
+                self.record('review', 'gamepad', None, f'{shared}. Run --only review once they are closed, or with --pad-idle <pid,...> for those nobody uses')
         elif self.pad_kind == 'vigem':
             self.mark('pad plugged')
             pad = subprocess.Popen([self.args.vigem_pad, str(urllib.parse.urlparse(self.runtime.origin).port), '12', '3000',
@@ -871,6 +900,48 @@ class Check:
             self.record('review', 'gamepad unplugs', 'gamepaddisconnected' in kinds('reload with the pad plugged'), 'gamepaddisconnected when the pad goes')
         else:
             self.record('review', 'gamepad', None, 'no pad on this route (uinput on Linux, --vigem-pad on Windows)')
+
+    def lone_pad(self):
+        """A pad only the check's window reads. Another session's playtest
+        ends in minutes, so the check waits that long for it."""
+        until, told = time.monotonic() + PAD_WAIT_S, None
+        while True:
+            try:
+                return UinputPad(self.args.display, self.args.pad_idle)
+            except PadShared as shared:
+                if time.monotonic() > until:
+                    raise
+                if str(shared) != told:
+                    told = str(shared); print(f'  waiting: {told}', flush=True)
+                time.sleep(20)
+
+    def uinput_gamepad(self, kinds, state):
+        self.mark('pad plugged'); pad = self.lone_pad()
+        pad.press(True); time.sleep(0.5); pad.press(False); time.sleep(0.5)
+        self.mark('pad unplugged'); pad.close(); time.sleep(2.0)
+        self.mark('pad replugged'); pad = UinputPad(self.args.display, self.args.pad_idle); pad.stick(32767); time.sleep(0.5)
+        self.mark('reload with the stick held'); self.at(535, 50); self.at(540, 55); self.click(pause=3.0)
+        self.mark('after reload'); pad.stick(0); time.sleep(0.4); pad.press(True); time.sleep(0.5); pad.press(False); time.sleep(0.5)
+        # A press must show in getGamepads() before anything it brings
+        # about elsewhere, such as the runtime's answer opening a panel
+        # (Servo held pad updates until its next rendering update).
+        self.mark('press timing'); sent = []
+        for _ in range(10):
+            pad.alone()
+            sent.append(time.time() * 1e3); pad.press(True); time.sleep(0.12); pad.press(False); time.sleep(0.4)
+        pad.close(); time.sleep(1.5)
+        seen = [e['at'] for e in self.step_events('press timing') if e.get('event') == 'pad press seen']
+        delays = sorted(min((at - t for at in seen if at >= t - 2), default=float('inf')) for t in sent)
+        self.record('review', 'gamepad press shown at once', len(seen) == 10 and delays[5] <= PAD_SHOWN_MS,
+                    f'{len(seen)} of 10 presses seen; device to getGamepads() median {delays[5]:.0f} ms, '
+                    f'max {delays[-1]:.0f} ms (median at most {PAD_SHOWN_MS})')
+        self.record('review', 'gamepad connects and reads',
+                    'gamepadconnected' in kinds('pad plugged') and any('"a":true' in (s or '') for s in state('pad plugged')), 'press and release')
+        self.record('review', 'gamepad unplugs', 'gamepaddisconnected' in kinds('pad unplugged'), 'gamepaddisconnected; getGamepads()[0] null')
+        self.record('review', 'gamepad replugs', 'gamepadconnected' in kinds('pad replugged'), 'connected again')
+        self.record('review', 'gamepad across a reload',
+                    any('"x":1' in (s or '') for s in state('reload with the stick held'))
+                    and any('"a":true' in (s or '') for s in state('after reload')), 'the new document has the pad and its held stick')
 
     def pickers(self):
         width, height = self.input_geometry()
@@ -1202,6 +1273,7 @@ def main():
     parser.add_argument('--origin')
     parser.add_argument('--title')
     parser.add_argument('--vigem-pad')
+    parser.add_argument('--pad-idle', default=[], type=lambda pids: [int(pid) for pid in pids.split(',')])
     parser.add_argument('--uinput-keyboard', action='store_true')
     parser.add_argument('--only', default=','.join(PAGES))
     args = parser.parse_args()
@@ -1230,6 +1302,8 @@ def main():
         else:
             env['WAYLAND_DISPLAY'] = socket_name
             env.pop('DISPLAY', None)
+    # Names the check window's display among the programs that read the pad.
+    args.display = display if args.route == 'x11' else socket_name
     server = subprocess.Popen(['node', os.path.join(HERE, 'server.mjs'), log], stdout=subprocess.PIPE, text=True)
     port = int(server.stdout.readline())
     runtime = Runtime(args, env)

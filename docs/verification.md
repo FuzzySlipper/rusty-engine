@@ -389,7 +389,13 @@ python3 scripts/green-path/check.py --route x11 --window-ui servo \
     high, where a long list fits on neither side, and at its edge (inside the
     view under Servo, the last option reachable by keys under both),
     `multiple`, a click on a row, and the gamepad across unplug, replug and a
-    reload (a uinput pad on Linux, `--vigem-pad <vpad-win.exe>` on Windows);
+    reload (a uinput pad on Linux, `--vigem-pad <vpad-win.exe>` on Windows).
+    The system gives such a pad to every program. On Linux the check looks
+    who has it open before it presses: while a program on another display
+    does, it gets no button, and the check waits up to ten minutes for it
+    before the gamepad items read `not run` with its process. `--pad-idle
+    <pid,...>` goes on beside processes nobody uses. On Windows the desktop
+    lease covers it;
   - `pickers`: date, time and `datetime-local` choices with the keyboard;
   - `svg`: an inline `<svg>` judged from screenshots: paint from a class
     rule and from attributes, attribute and child changes in place, names
