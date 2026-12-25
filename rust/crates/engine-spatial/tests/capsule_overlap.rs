@@ -150,29 +150,23 @@ fn slab(thin: usize, other_diagonal: bool) -> VoxelCollisionScene {
     scene
 }
 
-/// Whether the scene's contacts name what a line from `half` below to `half`
-/// above `at` along `axis`, with a radius, is in, and by how much.
-fn line_contact(
-    scene: &VoxelCollisionScene,
-    at: [f64; 3],
-    axis: usize,
-    half: f64,
-    radius: Option<f64>,
-) -> Option<f64> {
-    let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
-    (a[axis], b[axis]) = (-half, half);
-    let shape = match radius {
-        Some(radius) => ContactShape::Capsule { a, b, radius },
-        None => ContactShape::Segment { a, b },
-    };
+/// How deep the scene's contacts say a shape is in the slab, if it is.
+fn depth_in(scene: &VoxelCollisionScene, shape: ContactShape, at: [f64; 3]) -> Option<f64> {
     let found = scene
         .overlap_contacts(shape, ContactPose::at(at), &[], true)
         .unwrap();
     found.first().map(|contact| contact.penetration_depth)
 }
 
+/// A capsule along `axis`, from `half` below its middle to `half` above.
+fn capsule_along(axis: usize, half: f64, radius: f64) -> ContactShape {
+    let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+    (a[axis], b[axis]) = (-half, half);
+    ContactShape::Capsule { a, b, radius }
+}
+
 #[test]
-fn a_line_through_the_seam_of_two_triangles_is_found_as_one_beside_it_is() {
+fn a_capsule_through_the_seam_of_two_triangles_is_found_as_one_beside_it_is() {
     /// On both diagonals, on one of them, and on neither.
     const PLACES: [[f64; 2]; 4] = [[-7.0, -7.0], [-5.3, -5.3], [-5.3, -8.7], [-5.0, -8.0]];
     const HALF: f64 = 0.45;
@@ -200,7 +194,7 @@ fn a_line_through_the_seam_of_two_triangles_is_found_as_one_beside_it_is() {
                         radius: RADIUS,
                     };
                     let overlap = scene.character_capsule_overlap(capsule).unwrap();
-                    let contact = line_contact(&scene, at, 1, HALF, Some(RADIUS));
+                    let contact = depth_in(&scene, capsule_along(1, HALF, RADIUS), at);
                     assert_eq!(overlap.is_some(), upright, "overlap at {name}");
                     assert_eq!(
                         scene.character_capsule_intersects(capsule).unwrap(),
@@ -213,13 +207,31 @@ fn a_line_through_the_seam_of_two_triangles_is_found_as_one_beside_it_is() {
                         "contact at {name}"
                     );
 
-                    // A capsule and a bare segment across the slab.
-                    let across = line_contact(&scene, at, thin, HALF, Some(RADIUS));
+                    // One across the slab, whichever way that is thin.
+                    let across = depth_in(&scene, capsule_along(thin, HALF, RADIUS), at);
                     assert_eq!(across.is_some(), reaches(HALF + RADIUS), "across at {name}");
-                    let segment = line_contact(&scene, at, thin, HALF, None);
-                    assert_eq!(segment.is_some(), reaches(HALF), "segment at {name}");
                 }
             }
         }
+    }
+}
+
+/// A line without a radius that touches the slab's outer edge from outside is
+/// not in it, whether it comes as a segment or as a capsule of radius 0. With
+/// a radius it is.
+#[test]
+fn a_bare_line_that_grazes_the_outer_edge_is_not_in_the_slab() {
+    // At its middle it is on the slab's lower edge, at (-10, 1, -7).
+    let (a, b) = ([-10.5, 1.5, -7.0], [-9.5, 0.5, -7.0]);
+    for other_diagonal in [false, true] {
+        let scene = slab(1, other_diagonal);
+        let depth = |shape| depth_in(&scene, shape, [0.0; 3]);
+        assert_eq!(depth(ContactShape::Segment { a, b }), None);
+        let capsule = |radius| ContactShape::Capsule { a, b, radius };
+        assert_eq!(depth(capsule(0.0)), None);
+        assert!(depth(capsule(0.1)).is_some());
+        // Moved into the slab, the line is found.
+        let inside = [0.3, 0.0, 0.0];
+        assert!(depth_in(&scene, ContactShape::Segment { a, b }, inside).is_some());
     }
 }

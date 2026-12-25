@@ -17,7 +17,9 @@ A `SpatialShape` is defined in its own frame:
   `SpatialPose.Identity`;
 - `Capsule(a, b, radius)`;
 - `Sphere(radius, center)`;
-- `Segment(a, b)`.
+- `Segment(a, b)`. One that goes exactly through the edge two triangles of a
+  static mesh share can count as only touching it; a capsule with a small
+  radius is found there.
 
 A `SpatialPose` (translation, rotation) places the frame in the world. A
 zero rotation is the identity.

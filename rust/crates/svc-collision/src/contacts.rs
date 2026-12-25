@@ -305,16 +305,16 @@ fn overlap(
     target: &Pose,
     target_shape: &dyn Shape,
 ) -> Result<Option<ShapeContact>, ContactQueryError> {
-    // Parry can take a line right through the seam of two triangles for one
-    // that only touches them (#12566), so a line in a mesh is measured
-    // directly: a capsule, and a segment as one without a radius.
-    let line = shape.as_capsule().copied().or_else(|| {
-        let segment = shape.as_segment()?;
-        Some(Capsule::new(segment.a, segment.b, 0.0))
-    });
-    let direct = line.filter(|_| target_shape.as_trimesh().is_some());
-    let measured = match &direct {
-        Some(line) => capsule_in_shape(query, line, target, target_shape),
+    // Parry can take a capsule with its axis right through the seam of two
+    // triangles for one that only touches them (#12566), so one in a mesh is
+    // measured directly. A bare line, without a radius, stays with parry: a
+    // triangle by itself doesn't say whether a line on its edge goes through
+    // the mesh there or grazes it.
+    let direct = shape
+        .as_capsule()
+        .filter(|capsule| capsule.radius > 0.0 && target_shape.as_trimesh().is_some());
+    let measured = match direct {
+        Some(capsule) => capsule_in_shape(query, capsule, target, target_shape),
         None => contact(query, shape, target, target_shape, 0.0),
     }
     .map_err(unsupported)?;
