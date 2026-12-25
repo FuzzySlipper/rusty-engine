@@ -1256,6 +1256,35 @@ fn moved(handle: u64, x: f64, scale: [f32; 3]) -> RenderDiff {
     }
 }
 
+/// What has not moved between two frames this far apart has stood.
+const STOOD: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// After `rest`, draws each of these changes in a frame of its own: what the
+/// light is after each. Both again if two frames were so far apart that what
+/// moves had stood, as they can be on a busy machine.
+fn in_quick_frames<const N: usize>(
+    harness: &mut Harness,
+    rest: impl Fn(&mut Harness),
+    changes: [Vec<RenderDiff>; N],
+) -> [render_wgpu::IndirectLightReadout; N] {
+    let started = std::time::Instant::now();
+    loop {
+        rest(harness);
+        let (mut quick, mut drawn) = (true, None::<std::time::Instant>);
+        let light = changes.clone().map(|change| {
+            harness.apply(change);
+            quick &= drawn.is_none_or(|drawn| drawn.elapsed() < STOOD);
+            drawn = Some(std::time::Instant::now());
+            harness.render(&over_the_ground());
+            harness.renderer.indirect_light_readout()
+        });
+        if quick {
+            return light;
+        }
+        assert!(started.elapsed().as_secs() < 60, "the frames are quick");
+    }
+}
+
 /// A roof that slides to and fro by a few centimetres is out of the bake as it
 /// does: the room bakes once as if it were open, however long it goes on, and
 /// once more when the roof has stood for half a second.
@@ -1265,42 +1294,45 @@ fn a_part_that_keeps_moving_is_left_out_of_the_bake_until_it_has_stood() {
     let mut harness = own_lights();
     room(&mut harness, true);
     harness.apply(vec![ambient(1.0), volume(IndirectAmbient::Sky, 1)]);
-    let shut = bake(&mut harness);
+    let mut shut = bake(&mut harness);
     let level = |harness: &mut Harness| rgb(&harness.render(&at_the_divider()).1, DIVIDER)[0];
     let dark = level(&mut harness);
-    let mut step = 0;
-    let mut slides = |harness: &mut Harness| {
-        step += 1;
-        harness.apply(vec![moved(ROOF, 0.05 * f64::from(step % 4), [1.0; 3])]);
-        let level = level(harness);
-        (level, harness.renderer.indirect_light_readout())
-    };
 
     let started = std::time::Instant::now();
-    while slides(&mut harness).1.bakes == shut.bakes {
+    // When the last frame began, and since when the room is baked as if open.
+    let (mut drawn, mut open) = (started, None::<std::time::Instant>);
+    let mut step = 0;
+    while step % 4 > 0 || open.is_none_or(|open| open.elapsed().as_secs() < 1) {
         assert!(started.elapsed().as_secs() < 60, "the room bakes");
-    }
-    let baked = std::time::Instant::now();
-    while baked.elapsed().as_secs() < 1 {
-        let (level, light) = slides(&mut harness);
-        assert!(level > dark + 40, "{level} of {dark}");
-        let now = (light.moving, light.bakes, light.pending);
-        assert_eq!(now, (1, shut.bakes + 1, false));
+        step += 1;
+        let slides = moved(ROOF, 0.05 * f64::from(step % 4), [1.0; 3]);
+        harness.apply(vec![slides]);
+        let late = drawn.elapsed() >= STOOD;
+        drawn = std::time::Instant::now();
+        let level = level(&mut harness);
+        let light = harness.renderer.indirect_light_readout();
+        if late {
+            // It has stood since the last frame. Once more from the start.
+            shut = bake(&mut harness);
+            open = None;
+        } else if open.is_some() {
+            assert!(level > dark + 40, "{level} of {dark}");
+            let now = (light.moving, light.bakes, light.pending);
+            assert_eq!(now, (1, shut.bakes + 1, false));
+        } else if light.bakes > shut.bakes {
+            open = Some(drawn);
+        }
     }
 
-    harness.apply(vec![moved(ROOF, 0.3, [1.0; 3])]);
-    level(&mut harness);
-    let stood = std::time::Instant::now();
-    harness.apply(vec![moved(ROOF, 0.0, [1.0; 3])]);
     while {
         level(&mut harness);
         harness.renderer.indirect_light_readout().moving > 0
     } {
-        assert!(stood.elapsed().as_secs() < 60, "it comes back");
+        assert!(drawn.elapsed().as_secs() < 60, "it comes back");
     }
-    assert!(stood.elapsed().as_millis() >= 500, "{:?}", stood.elapsed());
+    assert!(drawn.elapsed() >= STOOD, "{:?}", drawn.elapsed());
     while harness.renderer.indirect_light_readout().pending {
-        assert!(stood.elapsed().as_secs() < 60, "the room bakes");
+        assert!(drawn.elapsed().as_secs() < 60, "the room bakes");
         level(&mut harness);
     }
     assert_eq!(level(&mut harness), dark);
@@ -1308,10 +1340,14 @@ fn a_part_that_keeps_moving_is_left_out_of_the_bake_until_it_has_stood() {
     assert_eq!(closed.bakes, shut.bakes + 2, "{closed:?}");
 
     // A bake asked for has it where it is, though it moves.
-    for _ in 0..3 {
-        slides(&mut harness);
+    let started = std::time::Instant::now();
+    while harness.renderer.indirect_light_readout().moving == 0 {
+        assert!(started.elapsed().as_secs() < 60, "it moves");
+        step += 1;
+        let slides = moved(ROOF, 0.05 * f64::from(step % 4), [1.0; 3]);
+        harness.apply(vec![slides]);
+        level(&mut harness);
     }
-    assert_eq!(harness.renderer.indirect_light_readout().moving, 1);
     harness.apply(vec![moved(ROOF, 0.0, [1.0; 3])]);
     harness.render(&at_the_divider());
     let asked = bake(&mut harness);
@@ -1333,7 +1369,8 @@ fn drawn_until_rested(harness: &mut Harness) -> render_wgpu::IndirectLightReadou
 }
 
 /// A crate set down bakes the probes that see it, and leaves the light that a
-/// bake of all with it has. One asked for meanwhile bakes the bricks around it.
+/// bake of all with it has. So does one asked for, however far the frame's own
+/// is by then.
 #[test]
 fn a_part_that_comes_bakes_the_probes_that_see_it() {
     let red = [0.8, 0.1, 0.1, 1.0];
@@ -1355,15 +1392,11 @@ fn a_part_that_comes_bakes_the_probes_that_see_it() {
         crate_of(&mut harness, red);
         harness.render(&beside_the_crate());
         if asked {
-            // A frame has started its own.
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            // The scene has been still for long enough: this frame starts one.
+            std::thread::sleep(std::time::Duration::from_millis(300));
             harness.render(&beside_the_crate());
             let baked = bake(&mut harness);
-            assert_eq!(
-                (baked.last_batch_bricks, baked.pending),
-                (8, false),
-                "{baked:?}"
-            );
+            assert_eq!((baked.bakes, baked.pending), (2, false), "{baked:?}");
         } else {
             assert_few(&drawn_until_rested(&mut harness));
         }
@@ -1386,24 +1419,27 @@ fn a_part_that_comes_and_flies_on_bakes_nothing() {
     ground_with_bricks(&mut harness);
     let shot = box_mesh([0.0; 3], [0.4; 3], |_| 0);
     harness.apply(vec![static_mesh("mesh/shot", shot, "material/ground")]);
-    let baked = bake(&mut harness);
-    // The first frame takes long.
-    harness.render(&over_the_ground());
+    bake(&mut harness);
     let at = |x| transform([x, 1.0, 0.0], 0.0, [1.0; 3]);
-    let flies = (1..=4).map(|step| moved(SHOT, f64::from(step), [1.0; 3]));
+    let flies = |step: u8| vec![moved(SHOT, f64::from(step), [1.0; 3])];
     let hits = RenderDiff::Destroy {
         handle: RenderHandle::new(SHOT),
     };
-    for change in [instance(SHOT, None, "mesh/shot", at(0.0))]
-        .into_iter()
-        .chain(flies)
-        .chain([hits])
-    {
-        harness.apply(vec![change]);
-        harness.render(&over_the_ground());
-    }
+    let before = std::cell::Cell::new(0);
+    in_quick_frames(
+        &mut harness,
+        |harness| before.set(drawn_until_rested(harness).bakes),
+        [
+            vec![instance(SHOT, None, "mesh/shot", at(0.0))],
+            flies(1),
+            flies(2),
+            flies(3),
+            flies(4),
+            vec![hits],
+        ],
+    );
     let after = drawn_until_rested(&mut harness);
-    assert_eq!((after.bakes, after.moving), (baked.bakes, 0), "{after:?}");
+    assert_eq!((after.bakes, after.moving), (before.get(), 0), "{after:?}");
 }
 
 /// What shines for a moment and fades, as a shot does where it hits, bakes
@@ -1475,18 +1511,21 @@ fn a_part_placed_once_or_with_room_inside_stays_in_the_bake() {
     // The first shape of its own takes a mesh from its asset's: it comes.
     draw(&mut harness, vec![waved(0)]);
     let stand = || std::thread::sleep(std::time::Duration::from_millis(600));
-    stand();
-    let moving = [1, 2, 3].map(|step| {
+    let step = |step| {
         let x = 0.1 * f64::from(step);
-        let ops = vec![placed(hull, x), placed(plank, x), waved(step)];
-        draw(&mut harness, ops)
-    });
+        vec![placed(hull, x), placed(plank, x), waved(step)]
+    };
+    let stood = |harness: &mut Harness| {
+        stand();
+        assert_eq!(draw(harness, Vec::new()), 0, "they stand");
+    };
+    let light = in_quick_frames(&mut harness, stood, [step(1), step(2), step(3)]);
+    let moving = light.map(|light| light.moving);
     assert_eq!(moving, [0, 2, 2], "the plank and the cloth");
 
     // Placed, and placed again once it has stood, though nothing was drawn
     // meanwhile: twice placed once.
-    stand();
-    assert_eq!(draw(&mut harness, Vec::new()), 0, "they stand");
+    stood(&mut harness);
     assert_eq!(draw(&mut harness, vec![placed(plank, 0.6)]), 0);
     stand();
     assert_eq!(draw(&mut harness, vec![placed(plank, 0.9)]), 0);

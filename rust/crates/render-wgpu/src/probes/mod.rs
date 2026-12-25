@@ -1746,6 +1746,32 @@ impl Renderer {
 mod tests {
     use super::*;
 
+    /// A bake is asked for while a frame's own is under way: what that was to
+    /// mend bakes in the bricks around it.
+    #[test]
+    fn what_a_batch_called_back_was_to_mend_bakes_in_whole_bricks() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut probes = ProbeVolume::new(&gpu);
+        probes.volume = Some(volume::tests::ground());
+        let at = Aabb {
+            min: Vec3::new(19.0, 0.0, 19.0),
+            max: Vec3::new(21.0, 2.0, 21.0),
+        };
+        probes.mending = Some(Changes {
+            places: vec![Place { at, glow: 0.0 }],
+            ..Changes::default()
+        });
+        // Its thread has sent nothing yet.
+        let (_thread, results) = mpsc::channel();
+        probes.job = Some(Job::Thread(results));
+
+        probes.recall(&gpu);
+        assert!(probes.job.is_none() && probes.mending.is_none());
+        let volume = probes.volume.as_mut().expect("the volume");
+        let work = volume.take_work(1, None).expect("bricks to bake");
+        assert_eq!(work.bake.len(), 8);
+    }
+
     #[test]
     fn a_drift_is_over_once_after_it_has_been_still_long_enough() {
         let mut schedule = Schedule::default();

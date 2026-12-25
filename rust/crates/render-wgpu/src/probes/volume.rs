@@ -634,7 +634,8 @@ pub(super) mod tests {
         done.iter().map(|work| work.bake.len()).sum()
     }
 
-    fn ground() -> Volume {
+    /// 4 × 2 × 4 bricks of 16 m around the origin, baked.
+    pub fn ground() -> Volume {
         let mut volume = Volume::new(descriptor([0.0, 2.0, 0.0], [24.0, 4.0, 24.0]));
         let done = finish(&mut volume, |_| Vec::new());
         // The box bakes once the columns nearest to it were looked at.
