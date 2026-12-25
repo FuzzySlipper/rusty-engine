@@ -29,16 +29,12 @@ impl DynamicsWorld {
             return;
         };
         let solver = &self.solver;
-        let side = |body: Option<DynamicsBodyId>| {
-            let body = body.and_then(|id| Some((id, solver.body_heft(id)?)));
-            let (body, (mass, volume)) =
-                body.map_or((0, (f64::INFINITY, 1.0)), |(id, heft)| (id.0, heft));
-            EarSide {
-                body,
-                mass: mass as f32,
-                size: volume.cbrt() as f32,
-                material: None,
-            }
+        // How large they are is asked for what is heard alone.
+        let side = |body: u64, mass: f64| EarSide {
+            body,
+            mass: mass as f32,
+            size: 1.0,
+            material: None,
         };
         let before = std::mem::replace(&mut heard.newest, newest);
         let all = heard.ear.wants_still();
@@ -50,8 +46,8 @@ impl DynamicsWorld {
             }
             let [x, y, z] = contact.slip;
             Some(EarContact {
-                first: side(Some(contact.first)),
-                second: side(contact.second),
+                first: side(contact.first.0, contact.masses[0]),
+                second: side(second, contact.masses[1]),
                 point: contact.point.map(|at| at as f32),
                 normal: contact.impulse.map(|part| part as f32),
                 impulse: contact.impulse_magnitude as f32,
@@ -68,6 +64,11 @@ impl DynamicsWorld {
             .listen(contacts, seconds as f32, gravity as f32, &mut heard.touches);
         for touch in &mut heard.touches[from..] {
             touch.after += heard.seconds;
+            for side in [&mut touch.first, &mut touch.second] {
+                if let Some(volume) = solver.body_volume(DynamicsBodyId(side.body)) {
+                    side.size = volume.cbrt() as f32;
+                }
+            }
         }
         heard.seconds += seconds as f32;
     }

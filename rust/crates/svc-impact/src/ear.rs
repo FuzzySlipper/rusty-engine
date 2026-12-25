@@ -9,10 +9,10 @@ pub struct EarSide {
     pub body: u64,
     /// Kilograms; infinite for what does not move.
     pub mass: f32,
-    /// The edge of a cube of its volume, in metres.
+    /// The edge of a cube of its volume, in metres. The ear does not look at
+    /// it, nor at `material`: they can be found out for what is heard alone.
     pub size: f32,
-    /// Whose sound it has; `None` is silent. The ear does not look at it, so
-    /// it can be found out for what is heard alone.
+    /// Whose sound it has; `None` is silent.
     pub material: Option<u32>,
 }
 

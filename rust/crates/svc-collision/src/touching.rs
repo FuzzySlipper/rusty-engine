@@ -215,9 +215,20 @@ impl DynamicsSolver {
         // An impulse is from the first collider to the second.
         let turned = other == pair.collider1;
         let (point, slip, pace) = self.touching(pair, turned);
+        let body = |collider: ColliderHandle| self.world.colliders[collider].parent();
+        let bodies = [body(pair.collider1), body(pair.collider2)];
+        let mut masses = bodies.map(|body| {
+            let body = body.map(|body| &self.world.bodies[body]);
+            let moves = body.filter(|body| body.is_dynamic());
+            moves.map_or(f64::INFINITY, |body| body.mass())
+        });
+        if turned {
+            masses.reverse();
+        }
         let contact = DynamicsContact {
             first,
             second,
+            masses,
             impulse: pair.total_impulse().to_array(),
             impulse_magnitude: pair.total_impulse_magnitude(),
             point,
@@ -239,11 +250,10 @@ impl DynamicsSolver {
                 return;
             }
         }
-        let body = |collider: ColliderHandle| self.world.colliders[collider].parent();
         read.contacts.push(Contact {
             said: contact,
             other: other.into_raw_parts(),
-            bodies: [body(pair.collider1), body(pair.collider2)],
+            bodies,
         });
     }
 

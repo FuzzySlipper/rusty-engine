@@ -142,6 +142,8 @@ pub struct DynamicsBodyOutput {
 pub struct DynamicsContact {
     pub first: DynamicsBodyId,
     pub second: Option<DynamicsBodyId>,
+    /// Of the two, infinite for what nothing can push.
+    pub masses: [f64; 2],
     pub impulse: [f64; 3],
     pub impulse_magnitude: f64,
     /// Where they touch: the middle of the touching points, each counted by its
@@ -558,20 +560,12 @@ impl DynamicsSolver {
         Some((local.mass(), properties))
     }
 
-    /// A body's mass, infinite while nothing can push it, and the volume it
-    /// fills.
-    pub fn body_heft(&self, id: DynamicsBodyId) -> Option<(f64, f64)> {
-        let body = &self.world.bodies[*self.bodies.get(&id)?];
-        let mass = if body.is_dynamic() {
-            body.mass_properties().local_mprops.mass()
-        } else {
-            f64::INFINITY
-        };
-        let volume = match self.voxels.get(&id) {
+    /// The volume a body fills.
+    pub fn body_volume(&self, id: DynamicsBodyId) -> Option<f64> {
+        Some(match self.voxels.get(&id) {
             Some(voxels) => voxels.volume(),
             None => shape_volume(self.shapes.get(&id)?),
-        };
-        Some((mass, volume))
+        })
     }
 
     pub fn gravity(&self) -> [f64; 3] {
@@ -2376,7 +2370,12 @@ mod tests {
         assert!(slip < 0.2, "{slip}");
         assert!((pace - 3.0).abs() < 0.2, "{pace}");
 
-        assert_eq!(solver.body_heft(sliding), Some((1.0, 0.125)));
+        for contact in solver.contacts() {
+            let of = |id: DynamicsBodyId| if id.0 == 1 { 1e6 } else { 1.0 };
+            let second = contact.second.expect("all of these are bodies");
+            assert_eq!(contact.masses, [of(contact.first), of(second)]);
+        }
+        assert_eq!(solver.body_volume(sliding), Some(0.125));
     }
 
     #[test]
