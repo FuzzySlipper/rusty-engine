@@ -525,3 +525,173 @@ fn a_bob_goes_on_as_it_began_until_drag_ends_it() {
         }
     }
 }
+
+fn raft(id: u64, translation: [f64; 3]) -> DynamicsBodyInput {
+    let half_extents = [0.5, 0.15, 0.4];
+    body(
+        id,
+        DynamicsShape::Cuboid { half_extents },
+        90.0,
+        translation,
+    )
+}
+
+/// The seconds until a body sleeps, or wakes.
+fn until(solver: &mut DynamicsSolver, id: u64, asleep: bool, seconds: f64) -> f64 {
+    for step in 0..(seconds / STEP) as usize {
+        if solver.body(DynamicsBodyId(id)).unwrap().sleeping == asleep {
+            return step as f64 * STEP;
+        }
+        solver.step(STEP, 1, &[]).unwrap();
+    }
+    panic!("body {id} was never {asleep} asleep");
+}
+
+#[test]
+fn what_floats_still_sleeps_until_its_water_moves() {
+    let height = |solver: &DynamicsSolver| solver.body(DynamicsBodyId(1)).unwrap().translation[1];
+    let mut solver = world(&[raft(1, [0.0, SURFACE + 0.1, 0.0])], [0.0; 2]);
+    let ids = [DynamicsBodyId(1)];
+    until(&mut solver, 1, true, 20.0);
+    let rest = height(&solver);
+    let draft = 90.0 / (WATER_DENSITY * 0.8);
+    assert!(
+        (SURFACE - (rest - 0.15) - draft).abs() < DRAFT_TOLERANCE,
+        "{rest}"
+    );
+    run(&mut solver, 5.0, &[]);
+    assert!(solver.body(ids[0]).unwrap().sleeping && height(&solver) == rest);
+    let water = solver.water_readout(ids[0]).unwrap();
+    assert!(
+        (water.buoyancy[1] - 90.0 * GRAVITY).abs() < 0.02 * 90.0 * GRAVITY,
+        "{water:?}"
+    );
+    assert!(water.submerged_fraction > 0.3);
+
+    // The level rises by a centimetre a second, and it goes with it.
+    let mut surface = SURFACE;
+    let mut furthest = 0.0_f64;
+    for _ in 0..600 {
+        surface += 0.01 * STEP;
+        solver
+            .set_water(
+                vec![DynamicsWaterPlane {
+                    surface,
+                    ..lake([0.0; 2])
+                }],
+                Some(&ids),
+            )
+            .unwrap();
+        solver.step(STEP, 1, &[]).unwrap();
+        furthest = furthest.max((height(&solver) - rest - (surface - SURFACE)).abs());
+    }
+    assert!(furthest < 0.01, "{furthest} from where the level had it");
+    until(&mut solver, 1, true, 20.0);
+
+    // Then a current sets in, and then the water is gone.
+    solver
+        .set_water(
+            vec![DynamicsWaterPlane {
+                surface,
+                ..lake([0.5, 0.0])
+            }],
+            Some(&ids),
+        )
+        .unwrap();
+    assert!(until(&mut solver, 1, false, 1.0) < 0.15);
+    run(&mut solver, 2.0, &[]);
+    assert!(solver.body(ids[0]).unwrap().linear_velocity[0] > 0.4);
+    solver.set_water(vec![lake([0.0; 2])], Some(&ids)).unwrap();
+    until(&mut solver, 1, true, 20.0);
+    solver.set_water(Vec::new(), Some(&ids)).unwrap();
+    run(&mut solver, 0.5, &[]);
+    let falls = solver.body(ids[0]).unwrap().linear_velocity[1];
+    assert!(
+        (falls + GRAVITY * 0.5).abs() < 0.15 * GRAVITY,
+        "it falls at {falls}"
+    );
+}
+
+#[test]
+fn what_the_water_no_longer_acts_on_falls_though_it_slept() {
+    let mut solver = world(&[raft(1, [0.0, SURFACE + 0.1, 0.0])], [0.0; 2]);
+    until(&mut solver, 1, true, 20.0);
+    solver.set_water(vec![lake([0.0; 2])], Some(&[])).unwrap();
+    run(&mut solver, 0.5, &[]);
+    let falls = solver.body(DynamicsBodyId(1)).unwrap().linear_velocity[1];
+    assert!((falls + GRAVITY * 0.5).abs() < 0.05, "it falls at {falls}");
+}
+
+#[test]
+fn what_sleeps_dry_wakes_as_water_comes_to_it() {
+    let half_extents = [5.0, 0.5, 5.0];
+    let mut floor = body(
+        9,
+        DynamicsShape::Cuboid { half_extents },
+        1.0e6,
+        [0.0, -0.5, 0.0],
+    );
+    floor.locked_translation_axes = [true; 3];
+    floor.locked_rotation_axes = [true; 3];
+    let mut solver = world(&[raft(1, [0.0, 0.16, 0.0]), floor], [0.0; 2]);
+    let ids = [DynamicsBodyId(1)];
+    solver.set_water(Vec::new(), Some(&ids)).unwrap();
+    until(&mut solver, 1, true, 20.0);
+    solver
+        .set_water(
+            vec![DynamicsWaterPlane {
+                surface: 0.25,
+                ..lake([0.0; 2])
+            }],
+            Some(&ids),
+        )
+        .unwrap();
+    assert!(until(&mut solver, 1, false, 1.0) < 0.15);
+    run(&mut solver, 5.0, &[]);
+    assert!(solver.body(ids[0]).unwrap().translation[1] > 0.25);
+}
+
+/// One that sleeps is carried in the very step it is woken in, and a push that
+/// does not wake it takes nothing of that.
+#[test]
+fn what_wakes_afloat_does_not_drop_first() {
+    let mut solver = world(&[raft(1, [0.0, SURFACE + 0.1, 0.0])], [0.0; 2]);
+    let id = DynamicsBodyId(1);
+    until(&mut solver, 1, true, 20.0);
+    let quiet = DynamicsAction {
+        force: [0.0, 1.0, 0.0],
+        wake: false,
+        ..DynamicsAction::impulse(id, [0.0; 3])
+    };
+    solver.step(STEP, 1, &[quiet]).unwrap();
+    let rest = solver.body(id).unwrap();
+    assert!(rest.sleeping);
+    let mut feather = raft(2, [0.0, rest.translation[1] + 0.2, 0.0]);
+    feather.shape = DynamicsShape::Sphere { radius: 0.05 };
+    feather.mass = 0.01;
+    solver.insert_body(feather).unwrap();
+    until(&mut solver, 1, false, 1.0);
+    for _ in 0..30 {
+        let speed = solver.body(id).unwrap().linear_velocity[1];
+        // A step without its water would have it fall at 0.16 m/s.
+        assert!(speed.abs() < 0.02, "{speed}");
+        solver.step(STEP, 1, &[]).unwrap();
+    }
+}
+
+/// Rapier's own speeds would let these fall asleep.
+#[test]
+fn what_drifts_or_rises_slowly_stays_awake() {
+    let mut rises = raft(2, [5.0, SURFACE - 1.5, 0.0]);
+    // Hardly lighter than its water.
+    rises.mass = 0.24 * WATER_DENSITY * 0.98;
+    let mut solver = world(&[raft(1, [0.0, SURFACE + 0.1, 0.0]), rises], [0.04, 0.0]);
+    run(&mut solver, 20.0, &[]);
+    let drifts = solver.body(DynamicsBodyId(1)).unwrap();
+    assert!(
+        !drifts.sleeping && drifts.translation[0] > 0.7,
+        "{drifts:?}"
+    );
+    let risen = solver.body(DynamicsBodyId(2)).unwrap();
+    assert!(risen.translation[1] > SURFACE - 0.7, "{risen:?}");
+}

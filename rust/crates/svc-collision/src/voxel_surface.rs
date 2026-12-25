@@ -173,6 +173,7 @@ impl DynamicsSolver {
     ) -> Result<(), DynamicsError> {
         let handle = self.handle(id)?;
         let body = (self.voxels.get_mut(&id)).ok_or(DynamicsError::InvalidBody { body: id })?;
+        self.still.change(handle);
         let rigid = &mut self.world.bodies[handle];
         let collider = &mut self.world.colliders[rigid.colliders()[0]];
         let new = body.surface.is_none();

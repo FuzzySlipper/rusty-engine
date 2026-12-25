@@ -4,10 +4,10 @@ use std::sync::{Arc, RwLock};
 use core_space::{ChunkCoord, WorldPos};
 use parry3d_f64::bounding_volume::BoundingVolume;
 use rapier3d_f64::prelude::{
-    ActiveHooks, ColliderBuilder, ColliderHandle, ContactPair, Group, IntegrationParameters,
-    InteractionGroups, InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose,
-    RigidBody, RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation,
-    SharedShape, Vector,
+    ActiveHooks, ColliderBuilder, ColliderHandle, Group, IntegrationParameters, InteractionGroups,
+    InteractionTestMode, LockedAxes, MassProperties, PhysicsWorld, Pose, RigidBody,
+    RigidBodyActivation, RigidBodyBuilder, RigidBodyHandle, RigidBodyType, Rotation, SharedShape,
+    Vector,
 };
 
 use crate::ground::SmoothGround;
@@ -24,6 +24,7 @@ use crate::tether::{
     DynamicsRopeSolverConfig, DynamicsTether, DynamicsTetherError, DynamicsTetherReadout,
     SolverTether,
 };
+use crate::touching::StillContacts;
 use crate::voxel_body::SolverVoxelBody;
 use crate::water::{
     shape_volume, submerged_under, DynamicsFluid, DynamicsWaterPlane, DynamicsWaterReadout,
@@ -153,6 +154,8 @@ pub struct DynamicsContact {
     /// other: about the length of `slip` for one that slides, and much more for
     /// one that rolls.
     pub pace: f64,
+    /// Both sleep or never move, so it is as it was after the last step.
+    pub still: bool,
 }
 
 /// Counts from one [`DynamicsSolver::step`] call.
@@ -250,7 +253,9 @@ pub struct DynamicsSolver {
     /// The bodies tethers and joints held as the last step began, in order.
     held: Vec<RigidBodyHandle>,
     rope_solver: DynamicsRopeSolverConfig,
-    contacts: Vec<DynamicsContact>,
+    pub(crate) contacts: Vec<DynamicsContact>,
+    /// Those of them between what does not move.
+    pub(crate) still: StillContacts,
     tether_readouts: Vec<DynamicsTetherReadout>,
     /// Every body's shape, for the water to measure. A voxel body is in
     /// `voxels` instead.
@@ -308,6 +313,7 @@ impl DynamicsSolver {
             held: Vec::new(),
             rope_solver: DynamicsRopeSolverConfig::default(),
             contacts: Vec::new(),
+            still: StillContacts::default(),
             tether_readouts: Vec::new(),
             shapes: BTreeMap::new(),
             voxels: BTreeMap::new(),
@@ -336,57 +342,6 @@ impl DynamicsSolver {
         self.bodies.len()
     }
 
-    /// Where a pair of colliders touches, and how fast the body a contact names
-    /// first slides there over the other (collider 2 when `turned`), and goes
-    /// along it.
-    fn touching(&self, pair: &ContactPair, turned: bool) -> ([f64; 3], [f64; 3], f64) {
-        let (mut sum, mut normal, mut whole) = (Vector::ZERO, Vector::ZERO, 0.0);
-        for manifold in pair.solver_manifolds() {
-            let points = manifold.data.solver_contacts.len();
-            if points == 0 {
-                continue;
-            }
-            // A contact that carries nothing still says where it is.
-            let impulse = (manifold.points.iter())
-                .map(|contact| contact.data.impulse)
-                .sum::<f64>()
-                + f64::MIN_POSITIVE.sqrt();
-            for contact in &manifold.data.solver_contacts {
-                let (on_first, on_second) = manifold
-                    .data
-                    .solver_contact_world_points(contact, &self.world.bodies);
-                sum += (on_first + on_second) * (0.5 * impulse / points as f64);
-            }
-            normal += manifold.data.normal * impulse;
-            whole += impulse;
-        }
-        if whole <= 0.0 {
-            return ([0.0; 3], [0.0; 3], 0.0);
-        }
-        let point = sum / whole;
-        // At the point, and at the middle.
-        let speeds = |collider: ColliderHandle| {
-            let body = self.world.colliders[collider].parent();
-            body.map_or([Vector::ZERO; 2], |body| {
-                let body = &self.world.bodies[body];
-                [body.velocity_at_point(point), body.linvel()]
-            })
-        };
-        let ([one, middle], [other, others]) = (speeds(pair.collider1), speeds(pair.collider2));
-        let mut slides = one - other;
-        let goes = middle - others;
-        if turned {
-            slides = -slides;
-        }
-        let normal = normal.normalize_or_zero();
-        let along = |speed: Vector| speed - normal * speed.dot(normal);
-        (
-            point.to_array(),
-            along(slides).to_array(),
-            along(goes).length(),
-        )
-    }
-
     /// Contacts from the latest step, ordered by body identity.
     pub fn contacts(&self) -> &[DynamicsContact] {
         &self.contacts
@@ -409,6 +364,9 @@ impl DynamicsSolver {
         let chunks_at = projection.shape_pose().translation;
         // A world-origin rebase keeps the shapes and moves them.
         let moved = std::mem::replace(&mut self.environment.chunks_at, chunks_at) != chunks_at;
+        if moved {
+            self.still.forget();
+        }
         self.environment.chunks.retain(|chunk, bound| {
             let kept = projection.chunks.contains_key(chunk);
             if !kept {
@@ -433,6 +391,7 @@ impl DynamicsSolver {
                 previous.map_or_else(Vec::new, |bound| bound.shapes),
                 collider.shared_shapes(),
                 chunks_at,
+                &mut self.still,
                 &mut receipt,
                 &mut removed,
             );
@@ -455,6 +414,7 @@ impl DynamicsSolver {
             std::mem::take(&mut self.environment.static_meshes),
             projection.static_meshes.dynamics_shapes(),
             projection.static_meshes.shape_pose().translation,
+            &mut self.still,
             &mut receipt,
             &mut removed,
         );
@@ -516,6 +476,7 @@ impl DynamicsSolver {
         let inserted = &mut self.world.bodies[handle];
         // An explicit mass counts from the first step on otherwise.
         inserted.recompute_mass_properties_from_colliders(&self.world.colliders);
+        self.still.change(handle);
         apply_sleep(inserted, body.sleep);
         handle
     }
@@ -574,6 +535,7 @@ impl DynamicsSolver {
             }
         }
         self.world.remove_body(body);
+        self.still.remove(body);
         self.contacts
             .retain(|contact| contact.first != id && contact.second != Some(id));
         self.tether_readouts
@@ -593,6 +555,7 @@ impl DynamicsSolver {
             return Err(DynamicsError::UnknownBody { body: body.id });
         };
         let perceived = admit_body(&mut body)?;
+        self.still.remove(previous);
         let kinematic = self.world.bodies[previous].is_kinematic();
         let attached = self
             .tethers_attached_to(body.id)
@@ -613,6 +576,9 @@ impl DynamicsSolver {
         }
         self.voxels.remove(&body.id);
         self.bodies.insert(body.id, handle);
+        if let Some(floating) = self.floating.get_mut(&body.id) {
+            floating.held = None;
+        }
         self.reattach_soft_bodies(body.id, soft_attachments);
         self.shapes.insert(body.id, body.shape);
         for (joint, motor) in joints {
@@ -654,6 +620,7 @@ impl DynamicsSolver {
             }
             _ => return Err(DynamicsError::InvalidBody { body: id }),
         };
+        self.still.change(handle);
         let body = &mut self.world.bodies[handle];
         let locks = body.locked_axes();
         body.set_translation(vector(translation), false);
@@ -943,6 +910,7 @@ impl DynamicsSolver {
     /// for a world-origin rebase. Velocities, contacts and rope state are
     /// unchanged.
     pub fn translate(&mut self, delta: [f64; 3]) {
+        self.still.forget();
         let delta = vector(delta);
         for handle in self.bodies.values() {
             let body = &mut self.world.bodies[*handle];
@@ -995,20 +963,26 @@ impl DynamicsSolver {
             Some(bodies) => bodies.to_vec(),
             None => self.bodies.keys().copied().collect(),
         };
-        for body in all {
+        for &body in &all {
             self.handle(body)?;
-            let readout = self
-                .floating
-                .get(&body)
-                .map(|f| f.readout)
-                .unwrap_or_default();
+        }
+        for body in all {
+            let known = self.floating.remove(&body).unwrap_or_default();
             floating.insert(
                 body,
                 Floating {
-                    readout,
+                    readout: known.readout,
+                    held: known.held,
                     ..Floating::default()
                 },
             );
+        }
+        // Nothing carries those any longer that it does not act on now.
+        for (id, dropped) in std::mem::take(&mut self.floating) {
+            if let Some(held) = dropped.held {
+                let handle = self.bodies[&id];
+                held.push(&mut self.world.bodies[handle], -1.0, true);
+            }
         }
         self.water = planes;
         self.floating = floating;
@@ -1144,16 +1118,29 @@ impl DynamicsSolver {
         substep: Substep,
         waves: Option<&dyn DynamicsWaves>,
         sums: &mut [DynamicsWaterReadout],
-        forces: &mut Vec<(RigidBodyHandle, Vector, Vector)>,
+        forces: &mut Vec<(DynamicsBodyId, RigidBodyHandle, WaterLoad)>,
     ) {
         let gravity = self.world.gravity;
         let Substep { dt, since, .. } = substep;
-        for ((id, floating), sum) in self.floating.iter_mut().zip(sums.iter_mut()) {
-            let last = &mut floating.readout;
+        let turn = self.generation % LOOK_AGAIN_STEPS;
+        for (index, ((id, floating), sum)) in
+            (self.floating.iter_mut().zip(sums.iter_mut())).enumerate()
+        {
             let Some(&handle) = self.bodies.get(id) else {
                 continue;
             };
             let shape = self.shapes.get(id);
+            let asleep = self.world.bodies[handle].is_sleeping();
+            if let (true, Some(held)) = (asleep, &floating.held) {
+                if since > 0.0 || index as u64 % LOOK_AGAIN_STEPS != turn {
+                    held.add_to(sum);
+                    continue;
+                }
+            }
+            let held = floating.held.take();
+            if let Some(held) = &held {
+                held.push(&mut self.world.bodies[handle], -1.0, false);
+            }
             let body = &self.world.bodies[handle];
             if !body.is_enabled() || (self.all_float && !body.is_dynamic()) {
                 continue;
@@ -1166,6 +1153,7 @@ impl DynamicsSolver {
                 Some(_) => pose.translation,
             };
             let hull = self.hulls.get_mut(id);
+            let hulled = hull.is_some();
             // Moving water a body stands in, by its index: any at its centre.
             let stands = |mut among: std::ops::Range<usize>| {
                 let waves = waves?;
@@ -1185,113 +1173,132 @@ impl DynamicsSolver {
                     })
                     .or_else(|| stands(ahead..self.moving.len()).map(moving));
             }
-            let Some(water) = floating.water else {
-                last.submerged_fraction = 0.0;
-                continue;
-            };
-            let load = match (hull, water) {
-                (Some(hull), Water::Flat(plane)) => {
-                    let level = LocalWater {
-                        surface: WaterSurface::level(plane.surface),
-                        speed: 0.0,
-                        velocity: Vector::new(plane.current[0], 0.0, plane.current[1]),
-                    };
-                    hull.float(body, gravity, plane.density, substep, |_, _, _| Some(level))
-                }
-                (Some(hull), Water::Moving(index, fluid)) => {
-                    let Some(waves) = waves else { continue };
-                    hull.float(
-                        body,
-                        gravity,
-                        fluid.density,
-                        substep,
-                        |place, span, rest| {
-                            let wave = waves.water(index, place.to_array(), span, rest)?;
-                            Some(LocalWater::of(&wave, place))
-                        },
-                    )
-                }
-                (None, Water::Moving(index, fluid)) => {
-                    let Some(waves) = waves else { continue };
-                    if since == 0.0 {
-                        let bounds = (body.colliders().iter())
-                            .map(|&part| self.world.colliders[part].compute_aabb())
-                            .reduce(|all, part| BoundingVolume::merged(&all, &part));
-                        let reach = bounds.map_or(Vector::ZERO, |all| all.half_extents());
-                        let rests = &mut floating.rests;
-                        floating.over =
-                            footing(centre, [reach.x, reach.z], |place, span, corner| {
-                                waves.water(index, place, span, &mut rests[corner])
-                            });
+            let load = 'load: {
+                let Some(water) = floating.water else {
+                    break 'load WaterLoad::default();
+                };
+                match (hull, water) {
+                    (Some(hull), Water::Flat(plane)) => {
+                        let level = LocalWater {
+                            surface: WaterSurface::level(plane.surface),
+                            speed: 0.0,
+                            velocity: Vector::new(plane.current[0], 0.0, plane.current[1]),
+                        };
+                        hull.float(body, gravity, plane.density, substep, |_, _, _| Some(level))
                     }
-                    let Some(over) = floating.over else {
-                        last.submerged_fraction = 0.0;
-                        continue;
-                    };
-                    let surface = over.after(since);
-                    let (part, volume) = match (shape, self.voxels.get_mut(id)) {
-                        (Some(shape), _) => (
-                            submerged_under(shape, pose.translation, pose.rotation, &surface),
-                            shape_volume(shape),
-                        ),
-                        (None, Some(voxels)) => (
-                            voxels.submerged(&self.world, handle, pose, &surface),
-                            voxels.volume(),
-                        ),
-                        (None, None) => continue,
-                    };
-                    afloat(
-                        body,
-                        com,
-                        gravity,
-                        (part, volume),
-                        (surface, over.velocity),
-                        fluid,
-                        dt,
-                    )
-                }
-                (None, Water::Flat(plane)) => {
-                    let surface = WaterSurface::level(plane.surface);
-                    let (part, volume) = match (shape, self.voxels.get_mut(id)) {
-                        (Some(shape), _) => (
-                            submerged_under(shape, pose.translation, pose.rotation, &surface),
-                            shape_volume(shape),
-                        ),
-                        (None, Some(voxels)) => (
-                            voxels.submerged(&self.world, handle, pose, &surface),
-                            voxels.volume(),
-                        ),
-                        (None, None) => continue,
-                    };
-                    let current = Vector::new(plane.current[0], 0.0, plane.current[1]);
-                    let fluid = DynamicsFluid {
-                        density: plane.density,
-                        linear_drag: plane.linear_drag,
-                        angular_drag: plane.angular_drag,
-                    };
-                    afloat(
-                        body,
-                        com,
-                        gravity,
-                        (part, volume),
-                        (surface, current),
-                        fluid,
-                        dt,
-                    )
+                    (Some(hull), Water::Moving(index, fluid)) => {
+                        let Some(waves) = waves else {
+                            break 'load WaterLoad::default();
+                        };
+                        hull.float(
+                            body,
+                            gravity,
+                            fluid.density,
+                            substep,
+                            |place, span, rest| {
+                                let wave = waves.water(index, place.to_array(), span, rest)?;
+                                Some(LocalWater::of(&wave, place))
+                            },
+                        )
+                    }
+                    (None, Water::Moving(index, fluid)) => {
+                        let Some(waves) = waves else {
+                            break 'load WaterLoad::default();
+                        };
+                        if since == 0.0 {
+                            let bounds = (body.colliders().iter())
+                                .map(|&part| self.world.colliders[part].compute_aabb())
+                                .reduce(|all, part| BoundingVolume::merged(&all, &part));
+                            let reach = bounds.map_or(Vector::ZERO, |all| all.half_extents());
+                            let rests = &mut floating.rests;
+                            floating.over =
+                                footing(centre, [reach.x, reach.z], |place, span, corner| {
+                                    waves.water(index, place, span, &mut rests[corner])
+                                });
+                        }
+                        let Some(over) = floating.over else {
+                            break 'load WaterLoad::default();
+                        };
+                        let surface = over.after(since);
+                        let (part, volume) = match (shape, self.voxels.get_mut(id)) {
+                            (Some(shape), _) => (
+                                submerged_under(shape, pose.translation, pose.rotation, &surface),
+                                shape_volume(shape),
+                            ),
+                            (None, Some(voxels)) => (
+                                voxels.submerged(&self.world, handle, pose, &surface),
+                                voxels.volume(),
+                            ),
+                            (None, None) => break 'load WaterLoad::default(),
+                        };
+                        afloat(
+                            body,
+                            com,
+                            gravity,
+                            (part, volume),
+                            (surface, over.velocity),
+                            fluid,
+                            dt,
+                        )
+                    }
+                    (None, Water::Flat(plane)) => {
+                        let surface = WaterSurface::level(plane.surface);
+                        let (part, volume) = match (shape, self.voxels.get_mut(id)) {
+                            (Some(shape), _) => (
+                                submerged_under(shape, pose.translation, pose.rotation, &surface),
+                                shape_volume(shape),
+                            ),
+                            (None, Some(voxels)) => (
+                                voxels.submerged(&self.world, handle, pose, &surface),
+                                voxels.volume(),
+                            ),
+                            (None, None) => break 'load WaterLoad::default(),
+                        };
+                        let current = Vector::new(plane.current[0], 0.0, plane.current[1]);
+                        let fluid = DynamicsFluid {
+                            density: plane.density,
+                            linear_drag: plane.linear_drag,
+                            angular_drag: plane.angular_drag,
+                        };
+                        afloat(
+                            body,
+                            com,
+                            gravity,
+                            (part, volume),
+                            (surface, current),
+                            fluid,
+                            dt,
+                        )
+                    }
                 }
             };
-            last.submerged_fraction = load.fraction;
+            let body = &mut self.world.bodies[handle];
+            if asleep {
+                // It sleeps on for as long as the water carries it as it did.
+                let same = held.map_or(load.fraction <= 0.0, |held| {
+                    !held.differs(&load, body, gravity)
+                });
+                if same {
+                    let held = held.unwrap_or_default();
+                    held.push(body, 1.0, false);
+                    held.add_to(sum);
+                    floating.held = Some(held);
+                    continue;
+                }
+            }
+            floating.readout.submerged_fraction = load.fraction;
             if load.fraction <= 0.0 {
+                if asleep {
+                    self.world.wake_up(handle, true);
+                }
                 continue;
             }
-            sum.buoyancy = add(sum.buoyancy, load.buoyancy.to_array());
-            sum.drag = add(sum.drag, load.drag.to_array());
-            sum.torque = add(sum.torque, load.torque.to_array());
-            let force = load.buoyancy + load.drag;
-            let body = &mut self.world.bodies[handle];
-            body.add_force(force, true);
-            body.add_torque(load.torque, true);
-            forces.push((handle, force, load.torque));
+            load.add_to(sum);
+            // One that lies still in the water may fall asleep there, however
+            // the water holds it up. A ship never does.
+            let moves = hulled || floating.strays(body.position());
+            load.push(body, 1.0, asleep || moves);
+            forces.push((*id, handle, load));
         }
     }
 
@@ -1337,7 +1344,7 @@ impl DynamicsSolver {
             if action.force != [0.0; 3] || action.torque != [0.0; 3] {
                 body.add_force(vector(action.force), action.wake);
                 body.add_torque(vector(action.torque), action.wake);
-                forced.push(handle);
+                forced.push((action.body, handle));
             }
             if action.wake {
                 self.world.wake_up(handle, true);
@@ -1376,7 +1383,7 @@ impl DynamicsSolver {
         }
         let substeps = steps as usize * subdivisions;
         let mut water = vec![DynamicsWaterReadout::default(); self.floating.len()];
-        let mut wet = Vec::new();
+        let mut wet: Vec<(_, _, WaterLoad)> = Vec::new();
         // Kinematic bodies reach their targets at the end of the step, at the
         // step's velocity in every substep rather than all in the first.
         let moves = std::mem::take(&mut self.kinematic_targets)
@@ -1425,10 +1432,15 @@ impl DynamicsSolver {
                 self.world.step();
             }
             (self.nested.write().expect("the nested bodies")).start(&self.world);
-            for (handle, force, torque) in wet.drain(..) {
-                let body = &mut self.world.bodies[handle];
-                body.add_force(-force, false);
-                body.add_torque(-torque, false);
+            for (id, handle, load) in wet.drain(..) {
+                if self.world.bodies[handle].is_sleeping() {
+                    // So that it is carried in the step something wakes it in.
+                    if let Some(floating) = self.floating.get_mut(&id) {
+                        floating.held = Some(load);
+                        continue;
+                    }
+                }
+                load.push(&mut self.world.bodies[handle], -1.0, false);
             }
             self.look_again_at_swept();
             self.resist_rolling(dt);
@@ -1444,87 +1456,19 @@ impl DynamicsSolver {
             last.torque = average(sum.torque);
         }
         // Rapier keeps user forces until reset; an action's force lasts one call.
-        for handle in forced {
+        for (id, handle) in forced {
             let body = &mut self.world.bodies[handle];
             body.reset_forces(false);
             body.reset_torques(false);
+            if let Some(held) = self.floating.get(&id).and_then(|floating| floating.held) {
+                held.push(body, 1.0, false);
+            }
         }
 
         if soft {
             self.end_soft_step();
         }
-        self.contacts.clear();
-        // Where a body made of several shapes has its contact with another
-        // body, or with one thing of the environment.
-        let mut found = BTreeMap::new();
-        for pair in self
-            .world
-            .contact_pairs()
-            .filter(|pair| pair.has_any_active_contact())
-        {
-            let (first, second) = (
-                self.world.colliders[pair.collider1].user_data,
-                self.world.colliders[pair.collider2].user_data,
-            );
-            // Soft-body contacts are counted on the soft body.
-            if soft_id(first).is_some() || soft_id(second).is_some() {
-                continue;
-            }
-            let first = dynamic_id(first);
-            let second = dynamic_id(second);
-            let (first, second, other) = match (first, second) {
-                (Some(first), second) => (first, second, pair.collider2),
-                (None, Some(second)) => (second, None, pair.collider1),
-                (None, None) => continue,
-            };
-            // An impulse is from the first collider to the second.
-            let turned = other == pair.collider1;
-            let (point, slip, pace) = self.touching(pair, turned);
-            let contact = DynamicsContact {
-                first,
-                second,
-                impulse: pair.total_impulse().to_array(),
-                impulse_magnitude: pair.total_impulse_magnitude(),
-                point,
-                slip,
-                pace,
-            };
-            let several = |id| matches!(self.shapes.get(&id), Some(DynamicsShape::Compound(_)));
-            if several(first) || second.is_some_and(several) {
-                let with = match second {
-                    Some(second) => (first.min(second), Some(first.max(second)), None),
-                    None => (first, None, Some(other.into_raw_parts())),
-                };
-                let (at, way) = *found.entry(with).or_insert((self.contacts.len(), turned));
-                if let Some(known) = self.contacts.get_mut(at) {
-                    let along = (known.first == first) == (way == turned);
-                    let sign = if along { 1.0 } else { -1.0 };
-                    for (sum, part) in known.impulse.iter_mut().zip(contact.impulse) {
-                        *sum += sign * part;
-                    }
-                    let whole = known.impulse_magnitude + contact.impulse_magnitude;
-                    let share = if whole > 0.0 {
-                        contact.impulse_magnitude / whole
-                    } else {
-                        0.5
-                    };
-                    // `slip` is of `first` over the other, as the impulse's
-                    // direction is of the pair's order.
-                    let slides = if known.first == first { 1.0 } else { -1.0 };
-                    for axis in 0..3 {
-                        known.point[axis] += share * (contact.point[axis] - known.point[axis]);
-                        known.slip[axis] +=
-                            share * (slides * contact.slip[axis] - known.slip[axis]);
-                    }
-                    known.pace += share * (contact.pace - known.pace);
-                    known.impulse_magnitude = whole;
-                    continue;
-                }
-            }
-            self.contacts.push(contact);
-        }
-        self.contacts
-            .sort_by_key(|contact| (contact.first, contact.second));
+        self.read_contacts();
         self.tether_readouts = self
             .tethers
             .values_mut()
@@ -1624,22 +1568,22 @@ impl DynamicsSolver {
             return;
         }
         let mut touching: BTreeMap<DynamicsBodyId, (Vector, f64)> = BTreeMap::new();
-        for pair in self
-            .world
-            .contact_pairs()
-            .filter(|pair| pair.has_any_active_contact())
-        {
-            let Some(manifold) = pair
-                .solver_manifolds()
-                .iter()
-                .find(|manifold| !manifold.data.solver_contacts.is_empty())
-            else {
-                continue;
-            };
-            for collider in [pair.collider1, pair.collider2] {
-                let collider = &self.world.colliders[collider];
+        for body in self.world.islands.active_bodies() {
+            for &part in self.world.bodies[body].colliders() {
+                let collider = &self.world.colliders[part];
                 let round = rolling_radius(collider.shape());
-                if let (Some(id), Some(radius)) = (dynamic_id(collider.user_data), round) {
+                let (Some(id), Some(radius)) = (dynamic_id(collider.user_data), round) else {
+                    continue;
+                };
+                for pair in (self.world.contact_pairs_with(part))
+                    .filter(|pair| pair.has_any_active_contact())
+                {
+                    let manifolds = pair.solver_manifolds();
+                    let Some(manifold) = (manifolds.iter())
+                        .find(|manifold| !manifold.data.solver_contacts.is_empty())
+                    else {
+                        continue;
+                    };
                     // Of several shapes of one body it rolls on the widest.
                     let found = (manifold.data.normal, radius);
                     let rolls_on = touching.entry(id).or_insert(found);
@@ -1895,7 +1839,35 @@ struct Floating {
     /// footing as the step began.
     water: Option<Water>,
     over: Option<LocalWater>,
+    /// While it sleeps, what the water carries it with. It stays on the body.
+    held: Option<WaterLoad>,
+    /// Where it was as it last moved.
+    place: Option<Pose>,
 }
+
+impl Floating {
+    /// Whether a body at `pose` moves, however slowly.
+    fn strays(&mut self, pose: &Pose) -> bool {
+        let stays = self.place.is_some_and(|place| {
+            let turned = (place.rotation.inverse() * pose.rotation).to_scaled_axis();
+            (pose.translation - place.translation).length() < STAYS_WITHIN
+                && turned.length() < STAYS_TURNED_WITHIN
+        });
+        if !stays {
+            self.place = Some(*pose);
+        }
+        !stays
+    }
+}
+
+/// A body in the water may fall asleep once it has stayed within this of one
+/// place for as long as Rapier wants it still, in metres and radians. Rapier's
+/// own speeds would stop one that still drifts, or comes to its draught slowly.
+const STAYS_WITHIN: f64 = 0.002;
+const STAYS_TURNED_WITHIN: f64 = 0.004;
+
+/// Every how many steps the water of a body that sleeps is looked at.
+const LOOK_AGAIN_STEPS: u64 = 8;
 
 /// The water a body is in.
 #[derive(Debug, Clone, Copy)]
@@ -1994,10 +1966,6 @@ fn footing(
     })
 }
 
-fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    std::array::from_fn(|axis| a[axis] + b[axis])
-}
-
 pub(crate) fn vector(value: [f64; 3]) -> Vector {
     Vector::new(value[0], value[1], value[2])
 }
@@ -2011,7 +1979,7 @@ pub(crate) fn rotation(value: [f64; 4]) -> Rotation {
     Rotation::from_xyzw(value[0], value[1], value[2], value[3])
 }
 
-fn dynamic_id(user_data: u128) -> Option<DynamicsBodyId> {
+pub(crate) fn dynamic_id(user_data: u128) -> Option<DynamicsBodyId> {
     (user_data != 0 && soft_id(user_data).is_none()).then(|| DynamicsBodyId((user_data - 1) as u64))
 }
 
@@ -2048,6 +2016,7 @@ fn bind_shapes(
     previous: BoundShapes,
     shapes: impl Iterator<Item = SharedShape>,
     at: Vector,
+    still: &mut StillContacts,
     receipt: &mut DynamicsEnvironmentReceipt,
     removed: &mut Vec<ColliderHandle>,
 ) -> BoundShapes {
@@ -2067,7 +2036,7 @@ fn bind_shapes(
             collider
         } else {
             receipt.inserted += 1;
-            world.insert_collider(
+            let collider = world.insert_collider(
                 ColliderBuilder::new(shape.clone())
                     .translation(at)
                     // Fixed terrain contributes no dynamic mass. Avoid
@@ -2076,11 +2045,15 @@ fn bind_shapes(
                     .collision_groups(InteractionGroups::all())
                     .user_data(0),
                 None,
-            )
+            );
+            still.place(collider);
+            collider
         };
         bound.push((shape, collider));
     }
-    place(world, &bound, at);
+    if place(world, &bound, at) {
+        still.forget();
+    }
     let left = previous
         .iter()
         .filter(|(shape, _)| held.contains_key(&shape_key(shape)));
@@ -2088,8 +2061,10 @@ fn bind_shapes(
     bound
 }
 
-/// Move the colliders of `shapes` that are elsewhere to `at`.
-fn place(world: &mut PhysicsWorld, shapes: &[(SharedShape, ColliderHandle)], at: Vector) {
+/// Move the colliders of `shapes` that are elsewhere to `at`. Returns whether
+/// any was.
+fn place(world: &mut PhysicsWorld, shapes: &[(SharedShape, ColliderHandle)], at: Vector) -> bool {
+    let mut moved = false;
     for (_, handle) in shapes {
         // Asked first: reaching for one to write marks it changed.
         let elsewhere = world
@@ -2097,11 +2072,13 @@ fn place(world: &mut PhysicsWorld, shapes: &[(SharedShape, ColliderHandle)], at:
             .get(*handle)
             .is_some_and(|collider| collider.translation() != at);
         if elsewhere {
+            moved = true;
             if let Some(collider) = world.colliders.get_mut(*handle) {
                 collider.set_translation(at);
             }
         }
     }
+    moved
 }
 
 impl ChunkCollider {

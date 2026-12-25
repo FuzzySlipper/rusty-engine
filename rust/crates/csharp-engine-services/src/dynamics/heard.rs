@@ -41,10 +41,15 @@ impl DynamicsWorld {
             }
         };
         let before = std::mem::replace(&mut heard.newest, newest);
-        let contacts = solver.contacts().iter().map(|contact| {
+        let all = heard.ear.wants_still();
+        let contacts = solver.contacts().iter().filter_map(|contact| {
             let second = contact.second.map_or(0, |body| body.0);
+            let new = contact.first.0.max(second) > before;
+            if contact.still && !new && !all {
+                return None;
+            }
             let [x, y, z] = contact.slip;
-            EarContact {
+            Some(EarContact {
                 first: side(Some(contact.first)),
                 second: side(contact.second),
                 point: contact.point.map(|at| at as f32),
@@ -52,8 +57,8 @@ impl DynamicsWorld {
                 impulse: contact.impulse_magnitude as f32,
                 slip: (x * x + y * y + z * z).sqrt() as f32,
                 pace: contact.pace as f32,
-                new: contact.first.0.max(second) > before,
-            }
+                new,
+            })
         });
         let [x, y, z] = solver.gravity();
         let gravity = (x * x + y * y + z * z).sqrt();

@@ -26,7 +26,7 @@ use rapier3d_f64::prelude::{RigidBody, Rotation, Vector};
 use crate::{
     dynamics::{rotation, vector},
     water::{submerged_under, LocalWater, Substep},
-    DynamicsShape,
+    DynamicsShape, DynamicsWaterReadout,
 };
 
 /// A box of the space a hull keeps water out of, in the body's own space.
@@ -94,6 +94,39 @@ pub(crate) struct WaterLoad {
     pub(crate) drag: Vector,
     /// About the centre of mass.
     pub(crate) torque: Vector,
+}
+
+/// A sleeping body wakes as the water's load on it changes by this share of its
+/// weight: one that floats has then sunk in or come up by this share of its
+/// draught.
+const WAKES_AT: f64 = 0.02;
+
+impl WaterLoad {
+    /// Put the load on `body` as a force, or with a `sign` of -1 take it back.
+    pub(crate) fn push(&self, body: &mut RigidBody, sign: f64, wake: bool) {
+        body.add_force((self.buoyancy + self.drag) * sign, wake);
+        body.add_torque(self.torque * sign, wake);
+    }
+
+    pub(crate) fn add_to(&self, sum: &mut DynamicsWaterReadout) {
+        for (sum, part) in [
+            (&mut sum.buoyancy, self.buoyancy),
+            (&mut sum.drag, self.drag),
+            (&mut sum.torque, self.torque),
+        ] {
+            *sum = (Vector::from(*sum) + part).to_array();
+        }
+    }
+
+    /// Whether `other` moves a body that this one lets lie.
+    pub(crate) fn differs(&self, other: &Self, body: &RigidBody, gravity: Vector) -> bool {
+        let inertia = body.mass_properties().local_mprops.principal_inertia();
+        let least = body.mass() * gravity.length() * WAKES_AT;
+        // About as far from its centre as its matter is.
+        let arm = (inertia.max_element() / body.mass()).sqrt();
+        let force = (self.buoyancy + self.drag) - (other.buoyancy + other.drag);
+        force.length() > least || (self.torque - other.torque).length() > least * arm
+    }
 }
 
 struct Cell {

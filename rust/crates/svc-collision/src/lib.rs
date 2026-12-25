@@ -57,6 +57,7 @@ mod sweep;
 mod tether;
 #[cfg(not(target_family = "wasm"))]
 mod threads;
+mod touching;
 mod voxel_body;
 mod voxel_surface;
 mod voxel_sweep;

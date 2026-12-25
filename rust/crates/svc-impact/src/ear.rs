@@ -94,6 +94,9 @@ const ROLLING_RESISTANCE: f32 = 0.04;
 /// Things that parted this many steps ago are strangers again. A stack that
 /// trembles parts and meets all the time.
 const REMEMBERED_STEPS: u64 = 15;
+/// How often to listen to what lies still, so that it is no stranger, and its
+/// load no blow, when it wakes.
+const STILL_STEPS: u64 = REMEMBERED_STEPS / 2;
 /// How long the solver takes to spread the load through what was just put
 /// there.
 const SETTLING_STEPS: u64 = 12;
@@ -109,6 +112,12 @@ impl Default for ContactEar {
 }
 
 impl ContactEar {
+    /// Whether the next step needs the contacts between things that lie still.
+    /// They are silent, and most of what touches after a wall came down.
+    pub fn wants_still(&self) -> bool {
+        (self.step + 1).is_multiple_of(STILL_STEPS)
+    }
+
     /// The touches of one step of `seconds` under `gravity` (metres per second
     /// squared), added to `touches`. The solver says a pair at most once, or
     /// the shares of one pair one after another.
@@ -271,6 +280,20 @@ mod tests {
         assert!(blows <= 4, "{blows} blows of a stack that only stands");
         assert_eq!(heard(&mut ear, contact(loaded, 0.0)), []);
         assert_eq!(heard(&mut ear, contact(3.0 * loaded, 0.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_load_that_lay_still_is_no_blow_as_it_wakes() {
+        let mut ear = ContactEar::default();
+        let loaded = contact(40.0 * 10.0 * GRAVITY * STEP, 0.0);
+        for _ in 0..60 {
+            heard(&mut ear, loaded);
+        }
+        for _ in 0..100 {
+            let still = ear.wants_still().then_some(loaded);
+            ear.listen(still, STEP, GRAVITY, &mut Vec::new());
+        }
+        assert_eq!(heard(&mut ear, loaded), []);
     }
 
     #[test]

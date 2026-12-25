@@ -189,6 +189,8 @@ struct CellBlock {
     count: f64,
     /// The sum of its solid cells' centres.
     sum: Vector,
+    /// Which cells are solid: a bit for each along x, by y and then z.
+    rows: [[u8; BLOCK as usize]; BLOCK as usize],
 }
 
 impl SolverVoxelBody {
@@ -228,8 +230,8 @@ impl SolverVoxelBody {
         pose: Pose,
         surface: &WaterSurface,
     ) -> Submerged {
-        let voxels = voxels(&self.surface, world, handle);
-        let blocks = self.blocks.get_or_insert_with(|| cell_blocks(voxels));
+        let read = || cell_blocks(voxels(&self.surface, world, handle));
+        let blocks = self.blocks.get_or_insert_with(read);
         let up = pose.rotation.inverse() * surface.normal;
         // A cell's half height along the surface's normal, however it is turned.
         let half = 0.5 * self.cell_size * (up.x.abs() + up.y.abs() + up.z.abs());
@@ -245,11 +247,20 @@ impl SolverVoxelBody {
                 sum += block.sum;
             } else if depth(middle) > -reach {
                 // Only a block the surface crosses is read cell by cell.
-                let max = block.min + IVector::splat(BLOCK);
-                for voxel in voxels.voxels_in_range(block.min, max) {
-                    let under = (0.5 + 0.5 * depth(voxel.center) / half).clamp(0.0, 1.0);
-                    cells += under;
-                    sum += voxel.center * under;
+                let first = (low + Vector::splat(0.5)) * self.cell_size;
+                for (z, layer) in block.rows.iter().enumerate() {
+                    for (y, &row) in layer.iter().enumerate() {
+                        let mut row = row;
+                        while row != 0 {
+                            let x = row.trailing_zeros();
+                            row &= row - 1;
+                            let at = Vector::new(f64::from(x), y as f64, z as f64);
+                            let centre = first + at * self.cell_size;
+                            let under = (0.5 + 0.5 * depth(centre) / half).clamp(0.0, 1.0);
+                            cells += under;
+                            sum += centre * under;
+                        }
+                    }
                 }
             }
         }
@@ -311,7 +322,10 @@ fn cell_blocks(voxels: &Voxels) -> Vec<CellBlock> {
             min: IVector::from(min),
             count: 0.0,
             sum: Vector::ZERO,
+            rows: Default::default(),
         });
+        let [x, y, z] = [at.x, at.y, at.z].map(|at| at.rem_euclid(BLOCK) as usize);
+        block.rows[z][y] |= 1 << x;
         block.count += 1.0;
         block.sum += voxel.center;
     }
@@ -465,6 +479,7 @@ impl DynamicsSolver {
             settings,
         );
         let (handle, _) = self.world.insert(builder, collider);
+        self.still.change(handle);
         apply_sleep(&mut self.world.bodies[handle], input.sleep);
         look_ahead(&mut self.world, handle, &input);
         self.bodies.insert(input.id, handle);
@@ -487,6 +502,7 @@ impl DynamicsSolver {
             .get_mut(&id)
             .ok_or(DynamicsError::InvalidBody { body: id })?;
         voxels.input = input;
+        self.still.change(handle);
         let body = &mut self.world.bodies[handle];
         let collider = &mut self.world.colliders[body.colliders()[0]];
         collider.set_friction(settings.friction);
@@ -621,6 +637,7 @@ impl DynamicsSolver {
                 voxels.blocks = None;
             }
             voxels.motion = edit.after.map_or(voxels.motion, |after| after.motion());
+            self.still.change(handle);
             let body = &mut self.world.bodies[handle];
             let collider = &mut self.world.colliders[body.colliders()[0]];
             if let Some(surface) = &mut voxels.surface {
