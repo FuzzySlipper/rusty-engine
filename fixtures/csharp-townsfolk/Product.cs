@@ -31,6 +31,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private float heading, rise;
     private double seconds, strolled;
     private bool strolling, row, dark, away;
+    /// <summary>The preparation batch that the town, entered again, is shown after.</summary>
     private ulong? opening;
     private int visits = 1;
 
@@ -64,12 +65,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (keys.Pressed(KeyboardControl.KeyP)) Walk();
         if (keys.Pressed(KeyboardControl.KeyT)) Dark(!dark);
         if (keys.Pressed(KeyboardControl.KeyL)) _ = away ? Enter() : Leave();
-        if (opening <= engine.Graphics.ReadResourcePreparation().CompletedBatch) Show();
         if (away) return ProductUpdateResult.None;
         if (keys.Pressed(KeyboardControl.KeyG)) Finish((crowd.Finish.Grid + 2) % 6);
         if (keys.Pressed(KeyboardControl.KeyC)) People(crowd.Count >= Crowd.Most ? 16 : crowd.Count * 2);
         if (frame.Movement.LengthSquared() > 0) strolling = false;
         Move(frame.Movement, keys.Held(KeyboardControl.ShiftLeft) ? RunSpeed : WalkSpeed, passed);
+        if (opening <= engine.Graphics.ReadResourcePreparation().CompletedBatch) Show();
         Publish();
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         return ProductUpdateResult.None;
@@ -95,13 +96,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     [DebugCommand("folk.inspect", Description = "Read-only: how many people there are, how many are near enough to exist, how often one arrived, and how they are drawn.")]
     public string Inspect() =>
-        $"{crowd.Here} of {crowd.Count} people here, {crowd.Arrived} arrivals; {crowd.Finish}; {(dark ? "night" : "day")}, {(opening is not null ? "opening" : away ? "away" : $"visit {visits}")}, eye {eye}, "
+        $"{crowd.Here} of {crowd.Count} people here, {crowd.Arrived} arrivals; {crowd.Finish}; {(dark ? "night" : "day")}, {(away ? "away" : opening is not null ? "opening" : $"visit {visits}")}, eye {eye}, "
         + (strolling ? $"{strolled:0.0} of {Stroll.Seconds:0.0} s walked" : "standing");
 
     [DebugCommand("folk.leave", Description = "Leaves the town: its people, houses, lamps and textures are all let go.")]
     public string Leave()
     {
-        if (away && opening is null) return "already away";
+        if (away) return "already away";
         (away, opening) = (true, null);
         engine.Graphics.PublishSnapshot([]);
         crowd.Dispose();
@@ -112,14 +113,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("folk.enter", Description = "Comes back to the town: all of it is opened again off the update, and shown once it is ready.")]
     public string Enter()
     {
-        if (!away || opening is not null) return "already here";
+        if (!away) return "already here";
         int count = crowd.Count;
         Finish finish = crowd.Finish;
         (town, crowd) = Open(true);
         crowd.Resize(count);
         crowd.Look(finish);
         town.Light(dark);
-        opening = engine.Graphics.ReadResourcePreparation().LastBatch;
+        (away, opening) = (false, engine.Graphics.ReadResourcePreparation().LastBatch);
         return $"opening for visit {visits + 1}";
     }
 
@@ -185,7 +186,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private void Show()
     {
-        (away, opening, visits) = (false, null, visits + 1);
+        (opening, visits) = (null, visits + 1);
         engine.Graphics.PublishSnapshot(town.Still);
     }
 
@@ -216,7 +217,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private void Publish()
     {
-        if (away) return;
+        if (away || opening is not null) return;
         List<AppearanceFact> facts = [.. town.Signs(seconds)];
         List<ulong> gone = [];
         crowd.Follow(seconds, eye, row, facts, gone);
