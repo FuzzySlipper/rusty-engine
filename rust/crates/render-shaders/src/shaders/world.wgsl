@@ -177,7 +177,9 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) @interpolate(flat) part: u32,
-    @location(4) color: vec4<f32>,
+    // Within the triangle: past the edge of one seen from its side a colour
+    // that changes along it runs far out of its range.
+    @location(4) @interpolate(perspective, centroid) color: vec4<f32>,
 #ifdef VERTEX_TANGENTS
     // World tangent; w: handedness, flipped under a mirroring model matrix.
     @location(5) tangent: vec4<f32>,

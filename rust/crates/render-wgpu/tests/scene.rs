@@ -671,6 +671,59 @@ fn with_colors(
     payload
 }
 
+/// A strip of ground seen from its side, its colour changing along it far
+/// faster than the pixels do: each pixel an edge goes through takes a colour
+/// from within the triangle that covers a part of it (#12720).
+#[test]
+fn a_strip_seen_from_its_side_keeps_within_its_colours() {
+    const DARK: f32 = 0.05;
+    const LIGHT: f32 = 0.2;
+    const ROWS: u32 = 60;
+    let (mut positions, mut indices) = (Vec::new(), Vec::new());
+    for row in 0..=ROWS {
+        let z = -2.0 - 0.5 * row as f32;
+        // Ridges, so that edges lie before what is behind them.
+        let y = if row % 4 < 2 { 0.0 } else { 0.03 };
+        positions.extend([-9.0, y, z, 9.0, y, z]);
+        if row < ROWS {
+            let at = row * 2;
+            indices.extend([at, at + 1, at + 3, at, at + 3, at + 2]);
+        }
+    }
+    let normals = [0.0, 1.0, 0.0].repeat(positions.len() / 3);
+    let strip = with_colors(plain_payload(positions, normals, indices), |p| {
+        let row = ((-2.0 - p[2]) / 0.5).round() as u32;
+        let shade = if row.is_multiple_of(2) { DARK } else { LIGHT };
+        [shade, shade, shade, 1.0]
+    });
+    let mut unlit = material("material/strip", [1.0; 4], None);
+    unlit.unlit = true;
+    unlit.double_sided = true;
+    let mut harness = Harness::new(RendererOptions::default());
+    harness.apply(vec![
+        RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.0, 0.0, 0.0, 1.0],
+        }),
+        RenderDiff::DefineMaterial { material: unlit },
+        static_mesh("mesh/strip", strip, "material/strip"),
+        instance(1, None, "mesh/strip", Transform::IDENTITY),
+    ]);
+    let brightest = |harness: &mut Harness, height: f64, pitch: f64| {
+        let frame = harness.render(&camera([0.0, height, 0.0], 3.0, pitch)).1;
+        (frame.as_chunks::<4>().0.iter())
+            .map(|pixel| pixel[0])
+            .max()
+            .unwrap()
+    };
+    let from_above = brightest(&mut harness, 3.0, -45.0);
+    let from_its_side = brightest(&mut harness, 0.08, 0.0);
+    assert!(from_above > 40, "the strip is seen: {from_above}");
+    assert!(
+        from_its_side <= from_above + 2,
+        "no pixel is lighter than the strip's lightest: {from_its_side} against {from_above}"
+    );
+}
+
 #[test]
 fn vertex_colours_multiply_the_material_of_static_meshes_and_payloads() {
     let mut harness = Harness::new(RendererOptions {
