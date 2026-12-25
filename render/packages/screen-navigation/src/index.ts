@@ -309,6 +309,15 @@ export function mountScreenNavigation(
   const captured = (control: KeyboardEvent | { readonly button: string }): boolean =>
     captures.at(-1)?.(control) ?? false;
 
+  /** To what comes after the active element in the page's order, or before it, and round at the end. */
+  const tabOn = (screen: Screen, back: boolean): void => {
+    const items = reachable(screen.root);
+    if (back) items.reverse();
+    const active = document.activeElement;
+    const onward = back ? view.Node.DOCUMENT_POSITION_PRECEDING : view.Node.DOCUMENT_POSITION_FOLLOWING;
+    (items.find((item) => (active?.compareDocumentPosition(item) ?? 0) & onward) ?? items[0])?.focus();
+  };
+
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) return;
     const screen = top();
@@ -329,12 +338,19 @@ export function mountScreenNavigation(
     const target = event.target instanceof view.Element ? event.target : null;
     if (event.code === 'Tab') {
       useDevice('keys');
+      const back = event.shiftKey;
       const items = reachable(screen.root);
       const at = items.indexOf(document.activeElement as HTMLElement);
-      const last = event.shiftKey ? 0 : items.length - 1;
-      if (at < 0 || at === last) {
+      if (at < 0 || at === (back ? 0 : items.length - 1)) {
         event.preventDefault();
-        items[event.shiftKey ? items.length - 1 : 0]?.focus();
+        tabOn(screen, back);
+      } else {
+        // The browser moves, and stops at what only scrolls too, Servo at each
+        // such part. Nothing there shows where the player is: past it.
+        view.setTimeout(() => {
+          const now = top() === screen ? activeIn(screen) : null;
+          if (now && !focusable(now) && !now.matches(TEXT_FIELD)) tabOn(screen, back);
+        });
       }
       return;
     }

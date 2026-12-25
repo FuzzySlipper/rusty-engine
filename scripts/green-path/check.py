@@ -1332,6 +1332,13 @@ def main():
         else:
             route = WindowsInput(runtime.title)
             route.geometry()
+        if args.route == 'x11':
+            # The private compositor takes simulated input up to a second late
+            # until it has had some. What follows waits for this move to arrive.
+            runtime.eval('window.__greenPathMoved = new Promise((done) => addEventListener("pointermove", '
+                         '() => done(true), { once: true })); null')
+            route.move(5, 5); route.move(6, 6)
+            runtime.eval('window.__greenPathMoved')
         control = Win32Window(route) if args.route == 'windows' else KWinWindow(runtime.title, args.compositor_env, args.out)
         pad = 'uinput' if args.route != 'windows' and os.access('/dev/uinput', os.W_OK) else 'vigem' if args.vigem_pad else None
         check = Check(args, runtime, route, control, pad, log, port, os.path.join(args.out, 'shots'))

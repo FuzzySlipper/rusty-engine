@@ -280,6 +280,19 @@ test('one line is lit, and its words are beside the list', () => onPage(async (p
   assert.equal(await page.locator('.rusty-options__about h3').textContent(), lit);
 }));
 
+test('Tab goes past a part that only scrolls, both ways', () => onPage(async (page) => {
+  await open(page, 'video');
+  // The words beside the list no longer fit, and a browser's Tab stops at such a part.
+  await page.addStyleTag({ content: '.rusty-options__about { flex: none; height: 1rem !important; max-height: 1rem; padding: 0 !important }' });
+  await page.evaluate(`window.stops = []; document.addEventListener('focusin', (event) => stops.push(event.target.className))`);
+  await page.locator('.rusty-options__foot button:visible').first().focus();
+  for (const [key, there] of [['Shift+Tab', 'page'], ['Tab', 'foot'], ['Shift+Tab', 'page']]) {
+    await page.keyboard.press(key!);
+    await page.waitForFunction(`document.activeElement.closest('.rusty-options__${there}') && document.activeElement.matches('button, [role=slider]')`);
+  }
+  assert.ok((await page.evaluate('stops') as string[]).includes('rusty-options__about'), 'the browser did stop there');
+}));
+
 test('a key is chosen by pressing it, and one in use is asked about', () => onPage(async (page) => {
   await open(page, 'controls');
   const slot = (id: string, place: number) => page.locator(`[data-rusty-key="action-${id}-${place}"]`);
