@@ -2,7 +2,7 @@
 //! between them, and its jumps and drops for those who take them.
 
 use super::*;
-use svc_crowd::{Air, CellIn, Ground, LeapIn, WAYS};
+use svc_crowd::{Air, CellIn, Ground, LeapIn, Shut, WAYS};
 
 /// The metres of way one goes round rather than drop at all, and for each
 /// metre it is down.
@@ -30,9 +30,15 @@ pub(crate) struct CellCosts {
     /// From the grid's corner, so that they stay with it as the world's origin
     /// moves.
     areas: Vec<NavigationArea>,
+    /// The steps that are closed between open cells.
+    shut: Vec<[[i32; 3]; 2]>,
 }
 
 impl CellCosts {
+    pub(crate) fn shut(&self, ground: &Ground) -> Shut {
+        ground.shut(self.shut.iter().copied())
+    }
+
     /// What a metre over each cell of a ground costs.
     pub(crate) fn price(&self, ground: &Ground) -> Vec<f32> {
         let mut cost = vec![1.0f32; ground.len()];
@@ -46,10 +52,13 @@ impl CellCosts {
                 put(cell, *dear);
             }
         }
+        let size = f64::from(ground.size());
         for area in self.areas.iter() {
-            let [low, high] = area.columns([0.0; 3], f64::from(ground.size()));
+            let [low, high] = area.columns([0.0; 3], size);
             for cell in ground.within_columns(low, high) {
-                if area.holds(f64::from(ground.middle(cell)[1] - ground.origin()[1])) {
+                let [x, _, z] = ground.cells()[cell as usize].map(i64::from);
+                let height = f64::from(ground.middle(cell)[1] - ground.origin()[1]);
+                if area.holds(height) && area.takes([0.0; 3], size, [x, z]) {
                     put(cell, area.dear());
                 }
             }
@@ -116,14 +125,23 @@ impl RuntimeSpatialBridge {
             };
             (index(cell.coord), cost)
         });
+        let solids = rules.and_then(|rules| rules.solids());
+        let closed = solids.into_iter().flat_map(|solids| solids.closed());
+        let steps = solids.into_iter().flat_map(|solids| solids.steps());
+        // Solid areas close what closed ones do where nothing says what they
+        // close for the grid's body.
         let areas = grid.into_iter().flat_map(|grid| {
             let out = grid.grid_origin.map(|along| -along);
             let areas = grid.traversal.areas().iter();
+            let areas = areas.filter(|area| solids.is_none() || !area.is_solid());
             areas.map(move |area| area.moved(out))
         });
         CellCosts {
-            rows: rows.collect(),
+            rows: rows
+                .chain(closed.map(|cell| (index(cell), f32::INFINITY)))
+                .collect(),
             areas: areas.collect(),
+            shut: steps.map(|(from, to)| [index(*from), index(*to)]).collect(),
         }
     }
 

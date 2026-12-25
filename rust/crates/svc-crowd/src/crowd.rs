@@ -1,7 +1,7 @@
 //! Everybody who walks, stepped together.
 
 use crate::field::{Down, Field, Flight};
-use crate::ground::{Air, Ground, Leap, NONE};
+use crate::ground::{Air, Ground, Leap, Shut, NONE};
 use crate::near::{Squares, Stood};
 use crate::passage::Passages;
 use crate::steer::{self, Near, Walls};
@@ -488,10 +488,11 @@ impl Plan {
         }
     }
 
-    /// The ground a crowd has, with what a metre over each cell costs now. It
-    /// is only for that crowd, and until it is given another ground.
-    pub fn with_costs(mut ground: Ground, cost: Vec<f32>) -> Self {
-        if ground.set_costs(cost) {
+    /// The ground a crowd has, with what a metre over each cell costs now and
+    /// which steps are closed, as [`Ground::set_costs`] takes them. It is only
+    /// for that crowd, and until it is given another ground.
+    pub fn with_costs(mut ground: Ground, cost: Vec<f32>, shut: Shut) -> Self {
+        if ground.set_costs(cost, shut) {
             Self::new(ground)
         } else {
             Self {

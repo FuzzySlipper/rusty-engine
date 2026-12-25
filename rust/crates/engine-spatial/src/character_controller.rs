@@ -9,7 +9,7 @@ use svc_collision::{
     character_capsule_overlap_bodies, character_capsule_overlap_obstacles_with_stats,
     CharacterBody, CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
     CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
-    CharacterObstacle, CollisionProjection, DynamicsBodyId, StaticMeshInstanceId,
+    CharacterObstacle, CollisionProjection, DynamicsBodyId, SolidBox, StaticMeshInstanceId,
 };
 
 use crate::character_bodies::{body_of, note_passed, stands_still, Touches};
@@ -894,6 +894,139 @@ pub fn character_edge_is_traversable(
     )
 }
 
+/// A scene, and boxes that stand in it for a character though its collision
+/// does not have them.
+#[derive(Clone, Copy)]
+pub struct CharacterGround<'a> {
+    pub scene: &'a VoxelCollisionScene,
+    pub boxes: &'a [SolidBox],
+    bodies: &'a [&'a CharacterBody<'a>],
+}
+
+impl<'a> From<&'a VoxelCollisionScene> for CharacterGround<'a> {
+    fn from(scene: &'a VoxelCollisionScene) -> Self {
+        Self {
+            scene,
+            boxes: &[],
+            bodies: &[],
+        }
+    }
+}
+
+impl<'a> CharacterGround<'a> {
+    /// Gives `ask` the scene with `boxes` in it.
+    pub fn with_boxes<T>(
+        scene: &VoxelCollisionScene,
+        boxes: &[SolidBox],
+        ask: impl FnOnce(CharacterGround<'_>) -> T,
+    ) -> T {
+        let bodies: Vec<_> = boxes.iter().map(SolidBox::body).collect();
+        let bodies: Vec<_> = bodies.iter().collect();
+        ask(CharacterGround {
+            scene,
+            boxes,
+            bodies: &bodies,
+        })
+    }
+
+    fn surfaces(self) -> Surfaces<'a> {
+        Surfaces {
+            projection: &self.scene.projection,
+            obstacles: &[],
+            bodies: self.bodies,
+        }
+    }
+
+    /// Whether a capsule overlaps anything.
+    pub fn intersects(
+        self,
+        capsule: CharacterCapsule,
+    ) -> Result<bool, CharacterCollisionQueryError> {
+        // The few boxes are asked sooner than the scene.
+        let mut stats = CharacterCollisionQueryStats::default();
+        let bodies = self.bodies.iter().copied();
+        Ok(!self.bodies.is_empty()
+            && character_capsule_overlap_bodies(capsule, bodies, &mut stats)?.is_some()
+            || self.scene.character_capsule_intersects(capsule)?)
+    }
+
+    /// Whether one of the boxes overlaps all of some capsules that differ only
+    /// in where they are. A box is convex, so it overlaps any between them too.
+    pub fn box_fills(
+        self,
+        capsules: impl Iterator<Item = CharacterCapsule> + Clone,
+    ) -> Result<bool, CharacterCollisionQueryError> {
+        let mut stats = CharacterCollisionQueryStats::default();
+        for body in self.bodies {
+            let mut fills = true;
+            for capsule in capsules.clone() {
+                let body = std::iter::once(*body);
+                fills = character_capsule_overlap_bodies(capsule, body, &mut stats)?.is_some();
+                if !fills {
+                    break;
+                }
+            }
+            if fills {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a capsule meets one of the boxes on its way.
+    pub fn boxes_stop(
+        self,
+        capsule: CharacterCapsule,
+        translation: WorldVec,
+    ) -> Result<bool, CharacterCollisionQueryError> {
+        let mut stats = CharacterCollisionQueryStats::default();
+        let bodies = self.bodies.iter().copied();
+        cast_character_capsule_against_bodies(capsule, translation, 0.0, bodies, &mut stats)
+            .map(|hit| hit.is_some())
+    }
+
+    /// Whether the boxes, whatever the scene has, keep a character of a shape
+    /// from going straight from over one place to over another with its feet no
+    /// lower than `low` and no higher than `high` anywhere on its way.
+    pub fn boxes_bar(
+        self,
+        config: &CharacterControllerConfig,
+        from: WorldPos,
+        to: WorldPos,
+        [low, high]: [f64; 2],
+    ) -> Result<bool, CharacterCollisionQueryError> {
+        let height = stance_height(config, CharacterStance::Standing);
+        let across = WorldVec::new(to.x - from.x, 0.0, to.z - from.z);
+        let mut stats = CharacterCollisionQueryStats::default();
+        // What a box takes of the ways and heights is convex: one that is in
+        // the way of the lowest and of the highest leaves no way between.
+        for body in self.bodies {
+            let mut bars = |feet: f64| {
+                let start = standing_center(config, height, WorldPos::new(from.x, feet, from.z));
+                let capsule = capsule_at(start, height, config.shape.radius);
+                let body = std::iter::once(*body);
+                cast_character_capsule_against_bodies(capsule, across, 0.0, body, &mut stats)
+                    .map(|hit| hit.is_some())
+            };
+            if bars(low)? && bars(high)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The first thing a capsule meets on its way.
+    pub fn cast(
+        self,
+        capsule: CharacterCapsule,
+        translation: WorldVec,
+        skin: f64,
+    ) -> Result<Option<CharacterCapsuleCastHit>, CharacterControllerError> {
+        let mut stats = CharacterCollisionQueryStats::default();
+        cast_world(self.surfaces(), capsule, translation, skin, &mut stats)
+    }
+}
+
 /// Evaluate one directed, support-to-support surface edge using the same
 /// capsule casts and step solver as ordinary character movement. An upward
 /// edge rises at most the configured maximum step height; a downward edge
@@ -904,15 +1037,15 @@ pub fn character_edge_is_traversable(
 /// Collision-derived navigation uses it when deciding whether two already
 /// supported columns may be connected. Callers remain responsible for proving
 /// both endpoint supports are standable before asking for the edge.
-pub fn character_edge_outcome(
-    scene: &VoxelCollisionScene,
+pub fn character_edge_outcome<'a>(
+    ground: impl Into<CharacterGround<'a>>,
     config: &CharacterControllerConfig,
     start_support: WorldPos,
     end_support: WorldPos,
     maximum_drop: f64,
 ) -> Result<CharacterEdgeOutcome, CharacterControllerError> {
     edge_outcome(
-        scene,
+        ground.into().surfaces(),
         config,
         start_support,
         end_support,
@@ -924,15 +1057,15 @@ pub fn character_edge_outcome(
 /// [`character_edge_outcome`] between two supports where the caller already
 /// knows the standing capsule overlaps nothing (collision-derived navigation
 /// admits only such supports): the same edge without testing either end.
-pub fn character_edge_outcome_between_clear_supports(
-    scene: &VoxelCollisionScene,
+pub fn character_edge_outcome_between_clear_supports<'a>(
+    ground: impl Into<CharacterGround<'a>>,
     config: &CharacterControllerConfig,
     start_support: WorldPos,
     end_support: WorldPos,
     maximum_drop: f64,
 ) -> Result<CharacterEdgeOutcome, CharacterControllerError> {
     edge_outcome(
-        scene,
+        ground.into().surfaces(),
         config,
         start_support,
         end_support,
@@ -949,7 +1082,7 @@ fn standing_center(config: &CharacterControllerConfig, height: f32, support: Wor
 }
 
 fn edge_outcome(
-    scene: &VoxelCollisionScene,
+    surfaces: Surfaces<'_>,
     config: &CharacterControllerConfig,
     start_support: WorldPos,
     end_support: WorldPos,
@@ -977,10 +1110,10 @@ fn edge_outcome(
 
     let mut stats = CharacterCollisionQueryStats::default();
     if test_ends {
-        if overlap_world(Surfaces::of(&scene.projection), capsule(start), &mut stats)?.is_some() {
+        if overlap_world(surfaces, capsule(start), &mut stats)?.is_some() {
             return Ok(CharacterEdgeOutcome::StartOverlap);
         }
-        if overlap_world(Surfaces::of(&scene.projection), capsule(end), &mut stats)?.is_some() {
+        if overlap_world(surfaces, capsule(end), &mut stats)?.is_some() {
             return Ok(CharacterEdgeOutcome::EndOverlap);
         }
     }
@@ -992,7 +1125,7 @@ fn edge_outcome(
     // Farther down than a drop, only a walkable slope gets there.
     if over_drop {
         return Ok(
-            if walk_slope(&scene.projection, &capsule, start, end, config, &mut stats)? {
+            if walk_slope(surfaces, &capsule, start, end, config, &mut stats)? {
                 CharacterEdgeOutcome::Traversable
             } else {
                 CharacterEdgeOutcome::DropOverMaximum
@@ -1017,7 +1150,7 @@ fn edge_outcome(
         end_support.y <= start_support.y + tolerance + f64::from(config.shape.contact_skin);
     if level_or_down
         && cast_world(
-            Surfaces::of(&scene.projection),
+            surfaces,
             capsule(start),
             WorldVec::new(translation.x, translation.y.max(0.0), translation.z),
             0.0,
@@ -1036,14 +1169,8 @@ fn edge_outcome(
             return Ok(CharacterEdgeOutcome::Traversable);
         }
         let horizontal_end = WorldPos::new(end.x, start.y, end.z);
-        let landed = cast_world(
-            Surfaces::of(&scene.projection),
-            capsule(horizontal_end),
-            descent,
-            0.0,
-            &mut stats,
-        )?
-        .is_none_or(|hit| hit.time_of_impact >= 1.0 - nudge);
+        let landed = cast_world(surfaces, capsule(horizontal_end), descent, 0.0, &mut stats)?
+            .is_none_or(|hit| hit.time_of_impact >= 1.0 - nudge);
         return Ok(if landed {
             CharacterEdgeOutcome::Traversable
         } else {
@@ -1056,14 +1183,7 @@ fn edge_outcome(
     // rise-forward-drop maneuver below. Reuse that exact solver path so a
     // navigation edge cannot claim a step that normal controls cannot take.
     let horizontal = Vec3::new(translation.x as f32, 0.0, translation.z as f32);
-    let (landing, _) = try_step(
-        Surfaces::of(&scene.projection),
-        start,
-        &capsule,
-        horizontal,
-        config,
-        &mut stats,
-    )?;
+    let (landing, _) = try_step(surfaces, start, &capsule, horizontal, config, &mut stats)?;
     // Beside a riser the step lands level with its tread, and the capsule then
     // settles to where it rests against the edge. Settling no farther than its
     // cylinder is long, it passes only through where it landed and rests.
@@ -1078,7 +1198,7 @@ fn edge_outcome(
     }
     // A bump on a rough floor blocks the straight sweep of a level move as a
     // riser would, yet the controller walks over it as it walks a slope.
-    if slope_grade && walk_slope(&scene.projection, &capsule, start, end, config, &mut stats)? {
+    if slope_grade && walk_slope(surfaces, &capsule, start, end, config, &mut stats)? {
         return Ok(CharacterEdgeOutcome::Traversable);
     }
     Ok(if over_step {
@@ -1135,14 +1255,14 @@ pub enum CharacterJumpOutcome {
 ///
 /// A geometry query like [`character_edge_outcome`]: it owns no entity state
 /// and does not advance time. Callers prove both supports are standable.
-pub fn character_jump_outcome(
-    scene: &VoxelCollisionScene,
+pub fn character_jump_outcome<'a>(
+    ground: impl Into<CharacterGround<'a>>,
     config: &CharacterControllerConfig,
     start_support: WorldPos,
     end_support: WorldPos,
     maximum_drop: f64,
 ) -> Result<CharacterJumpOutcome, CharacterControllerError> {
-    character_jump_plan(scene, config, start_support, end_support, maximum_drop)
+    character_jump_plan(ground, config, start_support, end_support, maximum_drop)
         .map(|plan| plan.outcome)
 }
 
@@ -1165,13 +1285,14 @@ impl CharacterJumpPlan {
 }
 
 /// [`character_jump_outcome`] with the departure a mover follows.
-pub fn character_jump_plan(
-    scene: &VoxelCollisionScene,
+pub fn character_jump_plan<'a>(
+    ground: impl Into<CharacterGround<'a>>,
     config: &CharacterControllerConfig,
     start_support: WorldPos,
     end_support: WorldPos,
     maximum_drop: f64,
 ) -> Result<CharacterJumpPlan, CharacterControllerError> {
+    let surfaces = ground.into().surfaces();
     let gravity = f64::from(config.vertical.gravity);
     // The controller caps vertical speed from the step after the launch on.
     let launch = f64::from(
@@ -1272,16 +1393,16 @@ pub fn character_jump_plan(
     );
     let end = WorldPos::new(end_support.x, end_support.y + center_offset, end_support.z);
     let mut stats = CharacterCollisionQueryStats::default();
-    if overlap_world(Surfaces::of(&scene.projection), capsule(start), &mut stats)?.is_some() {
+    if overlap_world(surfaces, capsule(start), &mut stats)?.is_some() {
         return Ok(CharacterJumpPlan::refused(
             CharacterJumpOutcome::StartOverlap,
         ));
     }
-    if overlap_world(Surfaces::of(&scene.projection), capsule(end), &mut stats)?.is_some() {
+    if overlap_world(surfaces, capsule(end), &mut stats)?.is_some() {
         return Ok(CharacterJumpPlan::refused(CharacterJumpOutcome::EndOverlap));
     }
     if cast_world(
-        Surfaces::of(&scene.projection),
+        surfaces,
         capsule(start),
         WorldVec::new(0.0, peak, 0.0),
         0.0,
@@ -1343,13 +1464,7 @@ pub fn character_jump_plan(
             let t = airtime * f64::from(step) / f64::from(segments);
             let to = if step == segments { landing } else { at(t) };
             let sweep = WorldVec::new(to.x - from.x, to.y - from.y, to.z - from.z);
-            if let Some(hit) = cast_world(
-                Surfaces::of(&scene.projection),
-                capsule(from),
-                sweep,
-                0.0,
-                &mut stats,
-            )? {
+            if let Some(hit) = cast_world(surfaces, capsule(from), sweep, 0.0, &mut stats)? {
                 return Ok(
                     if sweep.y < 0.0 && standable(vec3_from_world(hit.normal)?, config) {
                         lands_on(hit.point.y, t)
@@ -1367,13 +1482,7 @@ pub fn character_jump_plan(
                 && snap_distance > 0.0
             {
                 let below = WorldPos::new(from.x, from.y - snap_distance, from.z);
-                if let Some(hit) = cast_world(
-                    Surfaces::of(&scene.projection),
-                    capsule(below),
-                    sweep,
-                    skin,
-                    &mut stats,
-                )? {
+                if let Some(hit) = cast_world(surfaces, capsule(below), sweep, skin, &mut stats)? {
                     if standable(vec3_from_world(hit.normal)?, config) {
                         return Ok(lands_on(hit.point.y, t));
                     }
@@ -1389,7 +1498,7 @@ pub fn character_jump_plan(
         // height.
         Ok(
             match cast_world(
-                Surfaces::of(&scene.projection),
+                surfaces,
                 capsule(landing),
                 WorldVec::new(0.0, -snap_distance, 0.0),
                 skin,
@@ -1455,7 +1564,7 @@ enum Flight {
 /// ground no farther down than such a slope falls. A riser higher than that
 /// blocks the sweep, and a cliff or gap leaves nothing to land on.
 fn walk_slope(
-    projection: &CollisionProjection,
+    surfaces: Surfaces<'_>,
     capsule: &impl Fn(WorldPos) -> CharacterCapsule,
     start: WorldPos,
     end: WorldPos,
@@ -1481,7 +1590,6 @@ fn walk_slope(
     let allowance =
         run / segments * grade + skin / f64::from(config.surface.maximum_slope_radians).cos();
     let up = WorldVec::new(0.0, allowance, 0.0);
-    let surfaces = Surfaces::of(projection);
     let mut center = start;
     // Each segment rises and moves forward in one sweep, as along a slope at
     // the maximum grade, then lands.

@@ -472,8 +472,7 @@ fn the_nearest_place_is_on_the_walkers_side_of_closed_cells() {
             y: 2.0,
             z: 6.0,
         },
-        allowed: false,
-        traversal_cost: 1,
+        ..Default::default()
     };
     let close = |cells: &[[i64; 2]], areas: &[NativeNavigationArea]| {
         let cells: Vec<_> = cells

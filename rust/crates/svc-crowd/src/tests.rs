@@ -361,7 +361,7 @@ fn everybody_goes_round_the_player_and_nobody_through_a_shut_door() {
                     1.0
                 }
             });
-            shut.set_costs(costs.collect());
+            shut.set_costs(costs.collect(), Shut::default());
             crowd.set_ground(0, Plan::new(shut));
         }
     }
@@ -684,6 +684,34 @@ fn a_jump_goes_up_a_ledge_and_over_a_gap() {
 }
 
 #[test]
+fn a_shut_step_or_leap_is_closed_one_way_and_opens_again() {
+    let row = "00000000##0000";
+    let mut ground = leaping(drawn(0.5, &[row, row]), 3, true);
+    let costs = |ground: &Ground| vec![1.0; ground.len()];
+    let bare = ground.clone();
+    let [a, b] = [[3, 0, 0], [4, 0, 0]].map(|[x, y, z]| ground.cell_at(x, y, z));
+    let from = ground.cell_at(7, 0, 0);
+    let leap = bare.leaps_from(from).next().expect("over the gap").1;
+    let over = [from, leap.to].map(|cell| ground.cells()[cell as usize]);
+    // What is no step is left out.
+    let shut = ground.shut([[[3, 0, 0], [4, 0, 0]], over, [[0, 0, 0], [5, 0, 1]]]);
+    assert!(ground.set_costs(costs(&bare), shut.clone()));
+    assert_eq!((ground.step(a, 0), ground.back(b, 2)), (NONE, NONE));
+    assert_eq!((ground.step(b, 2), ground.back(a, 0)), (a, b));
+    let onto = |ground: &Ground| ground.leaps_to(leap.to).any(|leap| leap.from == from);
+    assert!(ground
+        .leaps_from(from)
+        .all(|(_, other)| other.to != leap.to));
+    assert!(!onto(&ground) && onto(&bare));
+    // The same once more is nothing new.
+    let again = ground.shut([[[3, 0, 0], [4, 0, 0]], over]);
+    assert!(again == shut && !ground.set_costs(costs(&bare), again));
+    assert!(ground.set_costs(costs(&bare), Shut::default()));
+    assert_eq!((ground.step(a, 0), ground.back(b, 2)), (b, a));
+    assert!(onto(&ground));
+}
+
+#[test]
 fn a_long_cart_parts_the_crowd_along_its_whole_length() {
     let mut crowd = Crowd::new();
     crowd.set_ground(0, Plan::new(plan(0.25, 160, 60, |_, _| false)));
@@ -917,7 +945,7 @@ fn ways_are_found_though_costs_change_faster_than_they_grow() {
             let ground = (**crowd.ground(0).unwrap()).clone();
             let more = 20.0 + (step % 2) as f32;
             let cost = dear(&ground, |[_, _, z]| if z < 3.0 { more } else { 1.0 });
-            crowd.set_ground(0, Plan::with_costs(ground, cost));
+            crowd.set_ground(0, Plan::with_costs(ground, cost, Shut::default()));
         }
         crowd.step(DT, &Alone);
         furthest = furthest.max(crowd.read().next().unwrap().at[2]);
@@ -943,7 +971,7 @@ fn ways_are_renewed_in_turns_as_costs_change() {
     }
     let ground = (**crowd.ground(0).unwrap()).clone();
     let cost = dear(&ground, |[_, _, z]| if z < 3.0 { 40.0 } else { 1.0 });
-    crowd.set_ground(0, Plan::with_costs(ground, cost));
+    crowd.set_ground(0, Plan::with_costs(ground, cost, Shut::default()));
     let mut most = 0;
     let mut all = 0;
     for _ in 0..60 {
@@ -984,7 +1012,7 @@ fn who_wants_any_of_several_points_goes_where_the_way_costs_least() {
     // The first gate becomes dear: both take the other one.
     let ground = (**crowd.ground(0).unwrap()).clone();
     let cost = dear(&ground, |[_, _, z]| if z < 3.0 { 40.0 } else { 1.0 });
-    crowd.set_ground(0, Plan::with_costs(ground, cost));
+    crowd.set_ground(0, Plan::with_costs(ground, cost, Shut::default()));
     for (id, z) in [(1, 6.0), (2, 16.0)] {
         crowd.place(id, [5.0, 0.0, z], [0.0; 2], 0.0);
     }
@@ -1010,7 +1038,7 @@ fn who_is_almost_at_a_burning_exit_takes_the_clear_one() {
         let burns = |[x, _, _]: [f32; 3]| if !(3.0..9.25).contains(&x) { 40.0 } else { 1.0 };
         let cost = dear(&ground, burns);
         crowd.set_ground(0, Plan::new(ground.clone()));
-        crowd.set_ground(0, Plan::with_costs(ground, cost));
+        crowd.set_ground(0, Plan::with_costs(ground, cost, Shut::default()));
         crowd.set_points(7, exits);
         crowd.set(1, Body::default(), [8.9, 0.0, 1.0], 0.0);
         crowd.set_goal(1, Goal::Nearest { of: 7, within: 0.3 });

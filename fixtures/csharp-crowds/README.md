@@ -20,8 +20,8 @@ rusty demo crowds
 
 `Scenes.cs` is all a product has to do: who is there, what they are after, who is
 afraid until when, where the captain leads. `Town.cs` builds the place of boxes that
-are drawn, collided with and what the navigation grid is derived from, and closes
-the cells under a shut door. `Figures.cs` draws everybody as a skinned mesh and picks
+are drawn, collided with and what the navigation grid is derived from, and lays a solid
+area where a shut door stands. `Figures.cs` draws everybody as a skinned mesh and picks
 the clip and its speed from how the body goes.
 
 Live-debug commands: `crowds.scene <name> <people>`, `crowds.door <front|side> <open>`,

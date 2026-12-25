@@ -181,15 +181,16 @@ impl Making {
             (cost, dearer) = dangers.price(&ground, cost, &*threads_for(true));
         }
         let took = started.elapsed();
-        let same = (cost.iter().zip(0..)).all(|(cost, cell)| *cost == ground.cost(cell));
+        let shut = costs.shut(&ground);
+        let same = ground.has(&cost, &shut);
         let plan = if new {
             let mut ground = Arc::unwrap_or_clone(ground);
             if !same {
-                ground.set_costs(cost);
+                ground.set_costs(cost, shut);
             }
             Some(Plan::new(ground))
         } else {
-            (!same).then(|| Plan::with_costs(Arc::unwrap_or_clone(ground), cost))
+            (!same).then(|| Plan::with_costs(Arc::unwrap_or_clone(ground), cost, shut))
         };
         Made { plan, dearer, took }
     }

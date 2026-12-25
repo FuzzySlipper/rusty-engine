@@ -7,6 +7,7 @@ mod deferred_navigation;
 mod heightfield_collider;
 mod navigation_grids;
 mod navigation_paths;
+mod navigation_solids;
 mod queries;
 mod triggers;
 mod vegetation_collider;

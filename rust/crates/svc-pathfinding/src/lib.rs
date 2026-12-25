@@ -428,6 +428,21 @@ impl NavEdgeAdmission {
             .filter(move |&to| is_far(from, to))
     }
 
+    /// Every admitted edge from `from`.
+    pub fn from(&self, from: VoxelCoord) -> impl Iterator<Item = VoxelCoord> + '_ {
+        let record = self.origins.get(from);
+        let beside = record.into_iter().flat_map(move |record| {
+            planar_nav_offsets(true)
+                .iter()
+                .zip(record.rise)
+                .filter(|(_, rise)| *rise != NO_EDGE)
+                .map(move |(&(dx, dz), rise)| {
+                    VoxelCoord::new(from.x + dx, from.y + i64::from(rise), from.z + dz)
+                })
+        });
+        beside.chain(self.others.get(&from).into_iter().flatten().copied())
+    }
+
     /// Per direction of [`planar_nav_offsets`], how many levels up the
     /// admitted step from `from` to that neighbour column leads; the nearest
     /// level where there are several.
@@ -670,7 +685,8 @@ pub struct NavTraversalCell {
     pub cost: u64,
 }
 
-/// Canonical, owned per-cell traversal rules for a [`NavProjection`].
+/// Canonical, owned traversal rules for a [`NavProjection`]: by cell, and
+/// steps that are closed between cells which are open.
 ///
 /// The map deliberately carries no product interpretation: callers decide
 /// the values while this owner keeps deterministic lookup. A record for a cell the projection does not walk is retained but
@@ -678,9 +694,11 @@ pub struct NavTraversalCell {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NavTraversalOverlay {
     cells: BTreeMap<VoxelCoord, NavTraversalCell>,
+    /// Directed steps that are closed, from one cell to another.
+    steps: BTreeSet<(VoxelCoord, VoxelCoord)>,
     /// Whether any allowed cell costs more than one.
     costly: bool,
-    /// Whether any cell is not allowed.
+    /// Whether any cell or step is not allowed.
     closes: bool,
 }
 
@@ -704,9 +722,20 @@ impl NavTraversalOverlay {
         let closes = canonical.values().any(|cell| !cell.allowed);
         Ok(Self {
             cells: canonical,
+            steps: BTreeSet::new(),
             costly,
             closes,
         })
+    }
+
+    /// The same rules with these directed steps closed besides.
+    pub fn without_steps(
+        mut self,
+        steps: impl IntoIterator<Item = (VoxelCoord, VoxelCoord)>,
+    ) -> Self {
+        self.steps.extend(steps);
+        self.closes |= !self.steps.is_empty();
+        self
     }
 
     /// The empty overlay preserves ordinary allowed, unit-cost traversal.
@@ -714,12 +743,13 @@ impl NavTraversalOverlay {
         Self::from_cells(std::iter::empty()).expect("empty overlay is valid")
     }
 
+    /// How many cells have a rule.
     pub fn len(&self) -> usize {
         self.cells.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.cells.is_empty() && self.steps.is_empty()
     }
 
     /// The rules, by cell.
@@ -729,6 +759,16 @@ impl NavTraversalOverlay {
 
     pub fn is_allowed(&self, coord: VoxelCoord) -> bool {
         self.cells.get(&coord).is_none_or(|cell| cell.allowed)
+    }
+
+    /// Whether a directed step is open, as are both its cells.
+    pub fn allows_step(&self, from: VoxelCoord, to: VoxelCoord) -> bool {
+        self.is_allowed(from) && self.enters(from, to)
+    }
+
+    /// [`Self::allows_step`] from a cell known to be open.
+    fn enters(&self, from: VoxelCoord, to: VoxelCoord) -> bool {
+        self.is_allowed(to) && (self.steps.is_empty() || !self.steps.contains(&(from, to)))
     }
 
     pub fn cost_for(&self, coord: VoxelCoord) -> u64 {
@@ -1205,7 +1245,8 @@ pub fn find_path_with_traversal_policy(
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
 ) -> Result<NavPathReadout, WeightedNavPathError> {
-    find_path_with_traversal_and_optional_edge_admission(projection, overlay, query, policy, None)
+    let weighted = overlay.costly;
+    find_path_over(projection, overlay, query, policy, None, weighted)
 }
 
 /// Query a path as [`find_path_with_traversal_policy`] does while respecting
@@ -1223,21 +1264,31 @@ pub fn find_path_with_traversal_and_edge_admission(
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
 ) -> Result<NavPathReadout, WeightedNavPathError> {
-    find_path_with_traversal_and_optional_edge_admission(
-        projection,
-        overlay,
-        query,
-        policy,
-        Some((edges, components)),
-    )
+    let edges = Some((edges, components));
+    let weighted = overlay.costly;
+    find_path_over(projection, overlay, query, policy, edges, weighted)
 }
 
-fn find_path_with_traversal_and_optional_edge_admission(
+/// The path with the fewest steps over what an overlay leaves open, whatever
+/// its cells cost; with an edge admission and its components as in
+/// [`find_path_with_traversal_and_edge_admission`].
+pub fn find_shortest_open_path(
+    projection: &NavProjection,
+    overlay: &NavTraversalOverlay,
+    edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
+    query: NavPathQuery,
+    policy: PlanarNavNeighborPolicy,
+) -> Result<NavPathReadout, WeightedNavPathError> {
+    find_path_over(projection, overlay, query, policy, edges, false)
+}
+
+fn find_path_over(
     projection: &NavProjection,
     overlay: &NavTraversalOverlay,
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
     edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
+    weighted: bool,
 ) -> Result<NavPathReadout, WeightedNavPathError> {
     check_traversal_query(projection, overlay, query)?;
     let separated = separated(projection, Some(overlay), edges, query);
@@ -1263,7 +1314,6 @@ fn find_path_with_traversal_and_optional_edge_admission(
             nearest,
         }));
     }
-    let weighted = overlay.costly;
     search_planar(projection, Some(overlay), edges, query, policy, weighted).map(nav_readout)
 }
 
@@ -1603,7 +1653,7 @@ fn search_planar_with(
             let Some(next) = table.position(next_cell) else {
                 continue;
             };
-            if overlay.is_some_and(|overlay| !overlay.is_allowed(next_cell)) {
+            if overlay.is_some_and(|overlay| !overlay.enters(current, next_cell)) {
                 continue;
             }
             let next_cost = if weighted {

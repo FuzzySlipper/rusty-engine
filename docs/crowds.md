@@ -121,19 +121,23 @@ take turns there: some seconds each while both want through, longer for a long
 queue. Those who wait stand beside the way out and leave it free. A queue makes a
 way dearer, so people take a second door when that is quicker.
 
-A door is the product's. Lay a box over it while it is shut; those with another way take
-it and the rest say `NoWay`:
+A door is the product's. Put a box where its leaf is while it is shut; those with another
+way take it and the rest say `NoWay`:
 
 ```csharp
-engine.Spatial.SetNavigationArea(session, NavigationArea.Closed(Door, low, high), grid);
+engine.Spatial.SetNavigationArea(session, NavigationArea.Solid(Door, low, high, turn), grid);
 engine.Spatial.RemoveNavigationAreas(session, new[] { Door }, grid);
 ```
 
+`NavigationArea.Solid` closes [what a collider of its shape would](csharp-lifecycle.md#doors)
+for the body the grid was derived for, however thin it is: nobody steps through the leaf,
+and people still stand right beside it. `NavigationArea.Closed` is a cordon: it closes
+every column it reaches into, where feet stand between its bottom and its top.
 `NavigationArea.Dear` is a box to avoid, as a flower bed or a keg of powder is: a metre in
-it counts for as many as its cost. A box is in the session's frame and takes every column
-it reaches into, a thin door leaf's too, where feet stand between its bottom and its top.
-It belongs to the grid's id: it stays when the grid is replaced, deferred or not, and
-moves along with the world's origin. Only its removal or `ClearNavigation` ends it.
+its cells counts for as many as its cost. A box is in the session's frame and can be turned
+about the vertical. It belongs to the grid's id: it stays when the grid is replaced,
+deferred or not, and moves along with the world's origin. Only its removal or
+`ClearNavigation` ends it.
 
 Single cells can be ruled with `Spatial.ReplaceNavigationTraversal` too. Those rules
 belong to the grid that is there and are gone with it. Where rules meet, closed wins and

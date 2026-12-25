@@ -3,8 +3,8 @@
 
 use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry3d_f64::math::{Pose, Vector};
-use parry3d_f64::query::{ShapeCastHit, ShapeCastOptions};
-use parry3d_f64::shape::{Capsule, Shape};
+use parry3d_f64::query::{PointQuery, Ray, ShapeCastHit, ShapeCastOptions};
+use parry3d_f64::shape::{Capsule, Cuboid, Shape};
 use rapier3d_f64::prelude::{Collider, RigidBody};
 
 use core_space::{WorldPos, WorldVec};
@@ -40,6 +40,62 @@ impl CharacterBody<'_> {
     pub fn velocity_at(&self, point: WorldPos) -> WorldVec {
         let at = self.moving.at(Vector::new(point.x, point.y, point.z));
         WorldVec::new(at.x, at.y, at.z)
+    }
+}
+
+/// A box that stops a character and is in no world: what would be there.
+#[derive(Debug, Clone)]
+pub struct SolidBox {
+    shape: Cuboid,
+    pose: Pose,
+}
+
+impl SolidBox {
+    /// Around a centre, turned about the vertical by `turn` radians, from +z
+    /// towards +x.
+    pub fn new(center: WorldPos, half_extents: WorldVec, turn: f64) -> Self {
+        let half = Vector::new(half_extents.x, half_extents.y, half_extents.z);
+        Self {
+            shape: Cuboid::new(half),
+            pose: Pose::new(
+                Vector::new(center.x, center.y, center.z),
+                Vector::new(0.0, turn, 0.0),
+            ),
+        }
+    }
+
+    /// The least box along the axes around it.
+    pub fn bounds(&self) -> [WorldPos; 2] {
+        let bounds = self.shape.compute_aabb(&self.pose);
+        [bounds.mins, bounds.maxs].map(|at| WorldPos::new(at.x, at.y, at.z))
+    }
+
+    /// Where a ray straight down from outside meets it first within
+    /// `distance`: the height, and how far up the surface faces.
+    pub fn under(&self, from: WorldPos, distance: f64) -> Option<(f64, f64)> {
+        let down = Ray::new(
+            Vector::new(from.x, from.y, from.z),
+            Vector::new(0.0, -1.0, 0.0),
+        );
+        if self.shape.contains_point(&self.pose, down.origin) {
+            return None;
+        }
+        let shape: &dyn Shape = &self.shape;
+        let hit = shape.cast_ray_and_get_normal(&self.pose, &down, distance, true)?;
+        Some((from.y - hit.time_of_impact, hit.normal.y))
+    }
+
+    /// As one a character meets: solid, and at rest.
+    pub fn body(&self) -> CharacterBody<'_> {
+        CharacterBody {
+            id: DynamicsBodyId(0),
+            sleeping: true,
+            solid: true,
+            shape: &self.shape,
+            pose: self.pose,
+            bounds: self.shape.compute_aabb(&self.pose),
+            moving: Moving::STILL,
+        }
     }
 }
 

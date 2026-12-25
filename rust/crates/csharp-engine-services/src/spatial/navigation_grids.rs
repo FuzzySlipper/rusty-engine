@@ -143,7 +143,7 @@ impl SpatialSession {
         mut navigation: NavigationState,
         cache: Option<CollisionNavigationCache>,
     ) -> Option<NavigationGrid> {
-        self.lay_areas(&mut navigation);
+        self.lay_areas(&mut navigation, cache.as_ref());
         let grid_id = navigation.grid_id();
         self.latest_grid = Some(grid_id);
         self.grids
@@ -702,6 +702,17 @@ impl NavigationState {
 
     pub(super) fn cell_center(&self, cell: VoxelCoord) -> Vec3 {
         let center = self.projection.grid().voxel_center_world(cell);
+        let [ox, oy, oz] = self.grid_origin;
+        // A solid area makes who passes it stand aside.
+        let solids = self.traversal.solids();
+        if let Some(stand) = solids.and_then(|solids| solids.stand(cell)) {
+            let [x, z] = stand.offset;
+            return Vec3::new(
+                (center.x + x + ox) as f32,
+                (stand.height + oy) as f32,
+                (center.z + z + oz) as f32,
+            );
+        }
         let y = self
             .vertical_mapping
             .as_ref()
@@ -713,7 +724,6 @@ impl NavigationState {
             .as_ref()
             .and_then(|vertical| vertical.cell_centers.get(&cell).copied())
             .unwrap_or([center.x, center.z]);
-        let [ox, oy, oz] = self.grid_origin;
         Vec3::new((x + ox) as f32, (y + oy) as f32, (z + oz) as f32)
     }
 }
@@ -1037,6 +1047,8 @@ impl RuntimeSpatialBridge {
         session.derivations.remove(&grid_id);
         session.refused_derivations.remove(&grid_id);
         let scene = Arc::clone(&session.scene);
+        let areas = session.areas_of(grid_id);
+        let solid = areas.iter().any(NavigationArea::is_solid);
         let changes = ChangesSince::new(SceneRevisions::of(&scene));
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = {
@@ -1057,8 +1069,17 @@ impl RuntimeSpatialBridge {
                     )
                     .map_err(|error| error.code().to_owned())?;
                     // Collision edits stop copying the scene once it is let go.
-                    drop(scene);
-                    Ok(delta.map(|delta| finish.build(delta, None, None, started)))
+                    let scene = solid.then_some(scene);
+                    Ok(delta.map(|delta| {
+                        let mut derived = finish.build(delta, None, None, started);
+                        if let Some(scene) = scene {
+                            let DerivedGrid { cache, navigation } = &mut derived;
+                            navigation.traversal.set_areas(areas);
+                            let policy = Some(&cache.key().policy);
+                            navigation.lay_solids(policy, &scene, Lane::Worker(&cancel));
+                        }
+                        derived
+                    }))
                 })
                 .map_err(|error| {
                     CsharpEngineServicesError::new(

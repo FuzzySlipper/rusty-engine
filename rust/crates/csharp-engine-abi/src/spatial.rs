@@ -917,10 +917,27 @@ pub struct NativeNavigationTraversalClearRequest {
     pub grid_id: u64,
 }
 
-/// A box in the session's frame that is closed or dear to walk in: a door that
-/// is shut, a square under fire. It takes every column it reaches into, however
-/// thin it is, where feet stand between its bottom and its top; one it only
-/// touches, by less than a centimetre, it leaves.
+/// What an area of a grid is to those who walk there.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NativeNavigationAreaKind {
+    /// Nobody walks in it. It takes every column it reaches into, however thin
+    /// it is, where feet stand between its bottom and its top; one it only
+    /// touches, by less than a centimetre, it leaves.
+    #[default]
+    Closed = 0,
+    /// It takes the same cells, and they count for `traversal_cost`.
+    Dear = 1,
+    /// It closes what collision of its shape would: the cells where the body
+    /// the grid was derived for would touch it wherever it stood there, and the
+    /// steps between two open cells that would go through it. A body steps over
+    /// one no higher than its step. On a grid that was not derived from
+    /// collision, which knows no body, it closes what a closed one does.
+    Solid = 2,
+}
+
+/// A box in the session's frame that is closed, solid or dear to walk in: a
+/// square under fire, a door that is shut.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeNavigationArea {
@@ -928,9 +945,11 @@ pub struct NativeNavigationArea {
     pub id: u64,
     pub min: NativeVec3,
     pub max: NativeVec3,
-    /// Whether ways lead through it.
-    pub allowed: bool,
-    /// What a cell in it counts for, against 1 for any other.
+    /// Radians the box is turned about the vertical through its middle, from +z
+    /// towards +x as a rotation about +y is; 0 lies along the axes.
+    pub turn: f32,
+    pub kind: NativeNavigationAreaKind,
+    /// What a cell in a dear one counts for, against 1 for any other.
     pub traversal_cost: u64,
 }
 
@@ -1238,6 +1257,8 @@ pub struct NativeCollisionNavigationEdgeRequest {
 pub struct NativeCollisionNavigationEdgeReadout {
     pub outcome: NativeCollisionNavigationEdgeOutcome,
     pub admitted: bool,
+    /// Whether areas and listed cells leave it open.
+    pub allowed: bool,
     pub from_y: f64,
     pub to_y: f64,
     pub navigation_revision: u64,
@@ -1384,7 +1405,9 @@ impl Default for NativeNavigationGridsResult {
     }
 }
 
-/// A bounded, full planar path request over one of the session's grids.
+/// A bounded, full planar path request over one of the session's grids: the
+/// fewest steps over what listed cells and areas leave open, whatever the open
+/// ones cost.
 /// `max_visited` bounds both the owner search and the retained indexed result.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]

@@ -250,8 +250,7 @@ fn a_shut_area_stays_shut_as_the_world_origin_moves() {
                 y: 2.0,
                 ..at(x, z[1] as f32 * 0.5)
             },
-            allowed: false,
-            traversal_cost: 1,
+            ..Default::default()
         };
         let request = NativeNavigationAreasRequest {
             session: place.session,

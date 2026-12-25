@@ -66,6 +66,7 @@ pub use blast::{DynamicsBlast, DynamicsGust};
 pub use cell_mass::DynamicsVoxelWeight;
 pub use character_bodies::{
     cast_character_capsule_against_bodies, character_capsule_overlap_bodies, CharacterBody,
+    SolidBox,
 };
 pub use contacts::{
     ContactPose, ContactQueryError, ContactShape, ContactSource, ContactTarget, ShapeContact,

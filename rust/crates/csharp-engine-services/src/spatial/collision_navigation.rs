@@ -134,7 +134,7 @@ impl CollisionNavigationPolicy {
     }
 
     /// The most cells any edge reaches.
-    fn edge_cells(&self) -> i64 {
+    pub(super) fn edge_cells(&self) -> i64 {
         self.ledge_cells().max(i64::from(self.jump.gap_cells) + 1)
     }
 
@@ -709,7 +709,8 @@ pub(super) fn derive_collision_navigation(
     }
     let to_derive: Vec<Column> = to_derive.into_iter().collect();
     let Some(samples) = in_parallel(&to_derive, lane, |&(x, z)| {
-        sample_column(scene, grid, world_y, &policy, x, z, None).map(|(supports, _)| supports)
+        sample_column(scene.into(), grid, world_y, &policy, x, z, None)
+            .map(|(supports, _)| supports)
     }) else {
         return Ok(None);
     };
@@ -745,7 +746,7 @@ pub(super) fn derive_collision_navigation(
         .flat_map(|&column| supports_of(column).iter().copied())
         .collect();
     let Some(targets) = in_parallel(&sources, lane, |&from| {
-        derive_edges(scene, grid, &policy, &supports_of, from)
+        derive_edges(scene.into(), grid, &policy, &supports_of, from)
     }) else {
         return Ok(None);
     };
@@ -799,10 +800,15 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
     lane: Lane,
     work: impl Fn(&T) -> R + Sync,
 ) -> Option<Vec<R>> {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let threads = lane_threads(lane, cores);
+    // Asking for the cores takes longer than some of what is done with one.
+    let cores = || std::thread::available_parallelism().map_or(1, usize::from);
+    let threads = if items.len() < PARALLEL_MINIMUM {
+        1
+    } else {
+        lane_threads(lane, cores())
+    };
     let runs: Vec<&[T]> = items.chunks(PARALLEL_MINIMUM / 4).collect();
-    if threads <= 1 || items.len() < PARALLEL_MINIMUM {
+    if threads <= 1 {
         let mut done = Vec::with_capacity(items.len());
         for run in runs {
             if lane.cancelled() {
@@ -932,7 +938,7 @@ const PLACEMENT_EIGHTHS: i32 = 3;
 /// the per-column budget. With `record`, every surface hit is recorded with
 /// what became of it, and the budget flag is set only when a surface remains.
 pub(super) fn sample_column(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     grid: VoxelGridSpec,
     world_y: [f64; 2],
     policy: &CollisionNavigationPolicy,
@@ -942,46 +948,8 @@ pub(super) fn sample_column(
 ) -> Result<(Vec<Support>, bool), CharacterControllerError> {
     let standing = &policy.character;
     let minimum_upward_normal = f64::from(standing.surface.maximum_slope_radians).cos();
-    let radius_and_skin = f64::from(standing.shape.radius + standing.shape.contact_skin);
     let center = grid.voxel_center_world(VoxelCoord::new(x, 0, z));
-    let cast_at = |at: core_space::WorldPos, origin_y: f64, floor_y: f64| {
-        let maximum_distance = origin_y - floor_y + COLLISION_NAVIGATION_EPSILON;
-        scene
-            .raycast_world(
-                [at.x + PROBE_ASIDE, origin_y, at.z + PROBE_ASIDE],
-                [0.0, -1.0, 0.0],
-                maximum_distance,
-            )
-            .map(collision_navigation_support)
-            .filter(|&(support_y, _, _)| support_y >= floor_y - COLLISION_NAVIGATION_EPSILON)
-    };
-    let cast = |origin_y: f64| cast_at(center, origin_y, world_y[0]);
-    // On a floor tilted by θ the capsule's sphere, kept its skin off the
-    // plane, rests (r + skin)(1 / cos θ - 1) higher than on flat ground.
-    let standing_on = |support_y: f64, normal_y: f64| {
-        if normal_y > 0.0 {
-            support_y + radius_and_skin * (1.0 / normal_y - 1.0)
-        } else {
-            support_y
-        }
-    };
-    let overlaps = |at: core_space::WorldPos, standing_y: f64| {
-        scene.character_capsule_intersects(collision_navigation_capsule(at, standing_y, standing))
-    };
-    // Where a capsule over the floor at `at` stands clear, if it does: a
-    // curved or filleted floor (a reconstructed surface) can rise under the
-    // capsule's rim, so it rests on it, as the character does, within one
-    // step of the support.
-    let clear_standing = |at: core_space::WorldPos, standing_y: f64| {
-        if !overlaps(at, standing_y)? {
-            return Ok(Some(standing_y));
-        }
-        match rest_height(scene, at, standing_y, standing)? {
-            Some(rest) if !overlaps(at, rest)? => Ok(Some(rest)),
-            _ => Ok::<_, CharacterControllerError>(None),
-        }
-    };
-    let step = f64::from(standing.surface.maximum_step_height);
+    let cast = |origin_y: f64| floor_within(ground, center, origin_y, world_y[0]);
     let mut supports: Vec<Support> = Vec::new();
     let mut origin_y = world_y[1] + COLLISION_NAVIGATION_EPSILON;
     let mut exhausted = true;
@@ -993,13 +961,14 @@ pub(super) fn sample_column(
         // Just under a voxel surface the ray is inside solid, where it would
         // hit again at once; continue from the air below the solid run.
         let below = support_y - COLLISION_NAVIGATION_EPSILON;
-        origin_y = scene
+        origin_y = ground
+            .scene
             .collidable_voxel_run_bottom(
                 [center.x + PROBE_ASIDE, below, center.z + PROBE_ASIDE],
                 world_y[0],
             )
             .map_or(below, |bottom| bottom - COLLISION_NAVIGATION_EPSILON);
-        let standing_y = standing_on(support_y, normal_y);
+        let standing_y = standing_on(standing, support_y, normal_y);
         let cell = grid.world_to_voxel(core_space::WorldPos::new(center.x, standing_y, center.z));
         let mut sample = ColumnSample {
             outcome: NativeCollisionNavigationSampleOutcome::Support,
@@ -1010,34 +979,17 @@ pub(super) fn sample_column(
             cell,
             overlap: None,
         };
-        let mut placed = None;
-        if normal_y >= minimum_upward_normal {
-            let offset = placement(scene, center, standing_y, policy, grid.voxel_size())?;
-            let mut candidates = vec![offset, [offset[0], 0.0], [0.0, offset[1]], [0.0, 0.0]];
-            candidates.dedup();
-            // Off the centre the floor may lie a little higher or lower.
-            for offset in candidates {
-                let at = core_space::WorldPos::new(
-                    center.x + offset[0],
-                    standing_y,
-                    center.z + offset[1],
-                );
-                let floor = if offset == [0.0, 0.0] {
-                    Some((support_y, normal_y))
-                } else {
-                    cast_at(at, standing_y + step, standing_y - step)
-                        .filter(|&(_, normal_y, _)| normal_y >= minimum_upward_normal)
-                        .map(|(support_y, normal_y, _)| (support_y, normal_y))
-                };
-                let Some((floor_y, floor_normal_y)) = floor else {
-                    continue;
-                };
-                if let Some(rest) = clear_standing(at, standing_on(floor_y, floor_normal_y))? {
-                    placed = Some((offset, rest));
-                    break;
-                }
-            }
-        }
+        let placed = if normal_y >= minimum_upward_normal {
+            place(
+                ground,
+                center,
+                (support_y, normal_y),
+                policy,
+                grid.voxel_size(),
+            )?
+        } else {
+            None
+        };
         if let Some((offset, rest)) = placed {
             sample.standing_y = rest;
             sample.cell = grid.world_to_voxel(core_space::WorldPos::new(
@@ -1052,7 +1004,8 @@ pub(super) fn sample_column(
             sample.outcome = NativeCollisionNavigationSampleOutcome::CapsuleOverlap;
             // Only an explanation reports what the capsule overlaps.
             if record.is_some() {
-                sample.overlap = scene
+                sample.overlap = ground
+                    .scene
                     .character_capsule_overlap(collision_navigation_capsule(
                         center, standing_y, standing,
                     ))?
@@ -1078,6 +1031,151 @@ pub(super) fn sample_column(
     Ok((supports, exhausted))
 }
 
+/// On a floor tilted by θ the capsule's sphere, kept its skin off the plane,
+/// rests (r + skin)(1 / cos θ - 1) higher than on flat ground.
+fn standing_on(config: &CharacterControllerConfig, support_y: f64, normal_y: f64) -> f64 {
+    if normal_y > 0.0 {
+        let radius_and_skin = f64::from(config.shape.radius + config.shape.contact_skin);
+        support_y + radius_and_skin * (1.0 / normal_y - 1.0)
+    } else {
+        support_y
+    }
+}
+
+/// Where across from its column's centre a body over a floor there stands
+/// clear, and the height its feet rest at, if there is room for it.
+fn place(
+    ground: CharacterGround<'_>,
+    center: core_space::WorldPos,
+    (support_y, normal_y): (f64, f64),
+    policy: &CollisionNavigationPolicy,
+    cell_size: f64,
+) -> Result<Option<([f64; 2], f64)>, CharacterControllerError> {
+    let standing = &policy.character;
+    let minimum_upward_normal = f64::from(standing.surface.maximum_slope_radians).cos();
+    let step = f64::from(standing.surface.maximum_step_height);
+    let standing_y = standing_on(standing, support_y, normal_y);
+    let overlaps = |at: core_space::WorldPos, standing_y: f64| {
+        ground.intersects(collision_navigation_capsule(at, standing_y, standing))
+    };
+    // Where a capsule over the floor at `at` stands clear, if it does: a
+    // curved or filleted floor (a reconstructed surface) can rise under the
+    // capsule's rim, so it rests on it, as the character does, within one
+    // step of the support.
+    let clear_standing = |at: core_space::WorldPos, standing_y: f64| {
+        if !overlaps(at, standing_y)? {
+            return Ok(Some(standing_y));
+        }
+        // It comes to rest no more than a step up.
+        let up = [0.0, step].map(|up| collision_navigation_capsule(at, standing_y + up, standing));
+        if ground.box_fills(up.into_iter())? {
+            return Ok(None);
+        }
+        match rest_height(ground, at, standing_y, standing)? {
+            Some(rest) if !overlaps(at, rest)? => Ok(Some(rest)),
+            _ => Ok::<_, CharacterControllerError>(None),
+        }
+    };
+    let offset = placement(ground, center, standing_y, policy, cell_size)?;
+    let mut candidates = vec![offset, [offset[0], 0.0], [0.0, offset[1]], [0.0, 0.0]];
+    candidates.dedup();
+    // Off the centre the floor may lie a little higher or lower.
+    for offset in candidates {
+        let at = core_space::WorldPos::new(center.x + offset[0], standing_y, center.z + offset[1]);
+        let floor = if offset == [0.0, 0.0] {
+            Some((support_y, normal_y))
+        } else {
+            floor_within(ground, at, standing_y + step, standing_y - step)
+                .filter(|&(_, normal_y, _)| normal_y >= minimum_upward_normal)
+                .map(|(support_y, normal_y, _)| (support_y, normal_y))
+        };
+        let Some((floor_y, floor_normal_y)) = floor else {
+            continue;
+        };
+        if let Some(rest) = clear_standing(at, standing_on(standing, floor_y, floor_normal_y))? {
+            return Ok(Some((offset, rest)));
+        }
+    }
+    Ok(None)
+}
+
+/// Where the body of a support stands in the same cell once boxes stand in the
+/// scene: on the floor it had, or on one of them no higher than a step.
+pub(super) fn support_beside(
+    ground: CharacterGround<'_>,
+    grid: VoxelGridSpec,
+    policy: &CollisionNavigationPolicy,
+    own: Support,
+) -> Result<Option<Support>, CharacterControllerError> {
+    let VoxelCoord { x, z, .. } = own.cell;
+    let step = f64::from(policy.character.surface.maximum_step_height);
+    // What stands in its way wherever it could stand in the cell, on any floor
+    // a step from its own, a step off its middle and a step up to rest there,
+    // leaves no place in it.
+    let center = grid.voxel_center_world(VoxelCoord::new(x, 0, z));
+    let aside = f64::from(PLACEMENT_EIGHTHS) / 8.0 * grid.voxel_size();
+    let radius = f64::from(policy.character.shape.radius);
+    let heights = [own.height - 2.0 * step, own.height + 3.0 * step + radius];
+    let ends = heights.into_iter().flat_map(|height| {
+        [[-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [1.0, -1.0]].map(|[x, z]| {
+            let at = core_space::WorldPos::new(center.x + x * aside, height, center.z + z * aside);
+            collision_navigation_capsule(at, height, &policy.character)
+        })
+    });
+    if ground.box_fills(ends)? {
+        return Ok(None);
+    }
+    let within = [own.height - step, own.height + step];
+    let (supports, _) = sample_column(ground, grid, within, policy, x, z, None)?;
+    let off = |support: &Support| (support.height - own.height).abs();
+    let nearest = supports
+        .into_iter()
+        .min_by(|one, other| off(one).total_cmp(&off(other)));
+    let nearest = match nearest {
+        Some(support) => Some((support.offset, support.height)),
+        // The grid had a floor there, should its collision have left since.
+        None => place(ground, center, (own.height, 1.0), policy, grid.voxel_size())?,
+    };
+    Ok(nearest.map(|(offset, height)| Support {
+        cell: own.cell,
+        height,
+        offset,
+    }))
+}
+
+/// The floor [`floor_under`] finds from one height down to another.
+fn floor_within(
+    ground: CharacterGround<'_>,
+    at: core_space::WorldPos,
+    origin_y: f64,
+    floor_y: f64,
+) -> Option<(f64, f64, NativeSpatialHitKind)> {
+    let distance = origin_y - floor_y + COLLISION_NAVIGATION_EPSILON;
+    floor_under(ground, at, origin_y, distance)
+        .filter(|&(support_y, _, _)| support_y >= floor_y - COLLISION_NAVIGATION_EPSILON)
+}
+
+/// The first floor a ray down over `at` meets, in the scene or on a box in it.
+fn floor_under(
+    ground: CharacterGround<'_>,
+    at: core_space::WorldPos,
+    origin_y: f64,
+    distance: f64,
+) -> Option<(f64, f64, NativeSpatialHitKind)> {
+    let from = core_space::WorldPos::new(at.x + PROBE_ASIDE, origin_y, at.z + PROBE_ASIDE);
+    let scene = ground
+        .scene
+        .raycast_world(from.to_array(), [0.0, -1.0, 0.0], distance)
+        .map(collision_navigation_support);
+    let boxes = ground.boxes.iter().filter_map(|solid| {
+        let (height, up) = solid.under(from, distance)?;
+        Some((height, up, NativeSpatialHitKind::StaticMesh))
+    });
+    boxes
+        .chain(scene)
+        .reduce(|high, other| if other.0 > high.0 { other } else { high })
+}
+
 /// How far across from its column's centre a support standing at
 /// `standing_y` stands, along X and Z. At the centre, unless a crossing of
 /// the cell along Z (for the X offset) or X (for the Z offset), swept above
@@ -1086,7 +1184,7 @@ pub(super) fn sample_column(
 /// The supports before, in and after an opening narrower than two cells so
 /// line up through it, and straight edges join them.
 fn placement(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     center: core_space::WorldPos,
     standing_y: f64,
     policy: &CollisionNavigationPolicy,
@@ -1110,7 +1208,7 @@ fn placement(
     };
     // Every crossing lies within half a cell of the centre: nothing near
     // means the centre.
-    if !scene.character_capsule_intersects(probe(center.x, center.z, radius + cell_size * 0.5))? {
+    if !ground.intersects(probe(center.x, center.z, radius + cell_size * 0.5))? {
         return Ok([0.0, 0.0]);
     }
     let crossing = |along_x: bool, across: f64| {
@@ -1122,21 +1220,24 @@ fn placement(
                 probe(center.x + across, center.z + along, radius)
             }
         };
-        // Overlap tests are far cheaper than a sweep and settle most
-        // blocked crossings: inside rock, or against a wall across the cell.
-        for along in [-half, 0.0, half] {
-            if scene.character_capsule_intersects(at(along))? {
-                return Ok(false);
-            }
-        }
         let translation = if along_x {
             core_space::WorldVec::new(cell_size, 0.0, 0.0)
         } else {
             core_space::WorldVec::new(0.0, 0.0, cell_size)
         };
         let start = at(-half);
-        scene
-            .cast_character_capsule(start, translation, 0.0)
+        if !ground.boxes.is_empty() && ground.boxes_stop(start, translation)? {
+            return Ok(false);
+        }
+        // Overlap tests are far cheaper than a sweep and settle most
+        // blocked crossings: inside rock, or against a wall across the cell.
+        for along in [-half, 0.0, half] {
+            if ground.intersects(at(along))? {
+                return Ok(false);
+            }
+        }
+        ground
+            .cast(start, translation, 0.0)
             .map(|hit| hit.is_none())
     };
     let mut offset = [0.0, 0.0];
@@ -1183,7 +1284,7 @@ fn placement(
 /// and ledge jumps reach across such columns too, as far as the body has to
 /// stand from the ledge's side. Also how many edges were tested.
 fn derive_edges<'a>(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     grid: VoxelGridSpec,
     policy: &CollisionNavigationPolicy,
     supports_of: &(dyn Fn(Column) -> &'a [Support] + Sync),
@@ -1194,7 +1295,7 @@ fn derive_edges<'a>(
     let mut tested = 0;
     let jump = |to: Support, tested: &mut u64| {
         *tested += 1;
-        jump_outcome(scene, grid, policy, from_support, to)
+        jump_outcome(ground, grid, policy, from_support, to)
             .map(|outcome| outcome == CharacterJumpOutcome::Traversable)
     };
     // Column sampling admits a support only where the standing capsule is
@@ -1202,7 +1303,7 @@ fn derive_edges<'a>(
     let walk = |to: Support, tested: &mut u64| {
         *tested += 1;
         character_edge_outcome_between_clear_supports(
-            scene,
+            ground,
             &policy.character,
             from_support.position(grid),
             to.position(grid),
@@ -1259,24 +1360,24 @@ fn derive_edges<'a>(
 
 /// A jump between two supports.
 pub(super) fn jump_outcome(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     grid: VoxelGridSpec,
     policy: &CollisionNavigationPolicy,
     from: Support,
     to: Support,
 ) -> Result<CharacterJumpOutcome, CharacterControllerError> {
-    jump_plan(scene, policy, from.position(grid), to.position(grid)).map(|plan| plan.outcome)
+    jump_plan(ground, policy, from.position(grid), to.position(grid)).map(|plan| plan.outcome)
 }
 
 /// [`jump_outcome`] between two support positions, with when the mover
 /// holds toward the landing.
 pub(super) fn jump_plan(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     policy: &CollisionNavigationPolicy,
     from: core_space::WorldPos,
     to: core_space::WorldPos,
 ) -> Result<CharacterJumpPlan, CharacterControllerError> {
-    character_jump_plan(scene, &policy.character, from, to, policy.maximum_drop)
+    character_jump_plan(ground, &policy.character, from, to, policy.maximum_drop)
 }
 
 /// A support that stands off its column's centre, and where across X and Z
@@ -1289,14 +1390,14 @@ fn off_center(grid: VoxelGridSpec, support: &Support) -> Option<(VoxelCoord, [f6
 }
 
 pub(super) fn edge_outcome(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     grid: VoxelGridSpec,
     policy: &CollisionNavigationPolicy,
     from: Support,
     to: Support,
 ) -> Result<CharacterEdgeOutcome, CharacterControllerError> {
     character_edge_outcome(
-        scene,
+        ground,
         &policy.character,
         from.position(grid),
         to.position(grid),
@@ -1309,19 +1410,19 @@ pub(super) fn edge_outcome(
 /// the ceiling lets it; `None` when it rests no higher than `standing_y` or
 /// something is in its way at every height.
 fn rest_height(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     center: core_space::WorldPos,
     standing_y: f64,
     config: &CharacterControllerConfig,
 ) -> Result<Option<f64>, CharacterControllerError> {
-    let Some(lift) = headroom(scene, center, standing_y, config)? else {
+    let Some(lift) = headroom(ground, center, standing_y, config)? else {
         return Ok(None);
     };
     let start = collision_navigation_capsule(center, standing_y + lift, config);
-    if scene.character_capsule_intersects(start)? {
+    if ground.intersects(start)? {
         return Ok(None);
     }
-    let Some(hit) = scene.cast_character_capsule(
+    let Some(hit) = ground.cast(
         start,
         core_space::WorldVec::new(0.0, -lift, 0.0),
         f64::from(config.shape.contact_skin),
@@ -1338,7 +1439,7 @@ fn rest_height(
 /// step over. Found by raising the part of it above the step height, which no
 /// riser it could step onto touches.
 fn headroom(
-    scene: &VoxelCollisionScene,
+    ground: CharacterGround<'_>,
     center: core_space::WorldPos,
     standing_y: f64,
     config: &CharacterControllerConfig,
@@ -1356,11 +1457,11 @@ fn headroom(
         half_height,
         radius,
     };
-    if scene.character_capsule_intersects(upper)? {
+    if ground.intersects(upper)? {
         return Ok(None);
     }
-    let rise = scene
-        .cast_character_capsule(upper, core_space::WorldVec::new(0.0, step, 0.0), skin)?
+    let rise = ground
+        .cast(upper, core_space::WorldVec::new(0.0, step, 0.0), skin)?
         .map_or(step, |hit| {
             step * hit.time_of_impact - f64::from(config.recovery.normal_nudge)
         });
@@ -1541,7 +1642,7 @@ impl RuntimeSpatialBridge {
             .key();
         let mut samples = Vec::new();
         let (_, budget_exhausted) = sample_column(
-            &session.scene,
+            (&*session.scene).into(),
             key.policy.grid()?,
             [key.world_min_y, key.world_max_y],
             &key.policy,
@@ -1591,7 +1692,7 @@ impl RuntimeSpatialBridge {
         let world_y = [key.world_min_y, key.world_max_y];
         let support = |cell: VoxelCoord| {
             sample_column(
-                &session.scene,
+                (&*session.scene).into(),
                 grid,
                 world_y,
                 &key.policy,
@@ -1605,9 +1706,15 @@ impl RuntimeSpatialBridge {
         let from_y = support(from).map_err(projection_error)?;
         let to_y = support(to).map_err(projection_error)?;
         let jump = |from_support, to_support| {
-            jump_outcome(&session.scene, grid, &key.policy, from_support, to_support)
-                .map(native_jump_outcome)
-                .map_err(projection_error)
+            jump_outcome(
+                (&*session.scene).into(),
+                grid,
+                &key.policy,
+                from_support,
+                to_support,
+            )
+            .map(native_jump_outcome)
+            .map_err(projection_error)
         };
         let outcome = match (from_y, to_y) {
             (None, _) => NativeCollisionNavigationEdgeOutcome::FromNotSupport,
@@ -1615,7 +1722,7 @@ impl RuntimeSpatialBridge {
             (Some(from_y), Some(to_y))
                 if collision_navigation_neighbors(from, &key.policy).any(|cell| cell == to) =>
             {
-                match edge_outcome(&session.scene, grid, &key.policy, from_y, to_y)
+                match edge_outcome((&*session.scene).into(), grid, &key.policy, from_y, to_y)
                     .map_err(projection_error)?
                 {
                     CharacterEdgeOutcome::RiseOverStep if key.policy.jump.ledges => {
@@ -1647,7 +1754,7 @@ impl RuntimeSpatialBridge {
                         from.z + dz.signum() * step,
                     );
                     let (supports, _) = sample_column(
-                        &session.scene,
+                        (&*session.scene).into(),
                         grid,
                         world_y,
                         &key.policy,
@@ -1665,7 +1772,7 @@ impl RuntimeSpatialBridge {
                 let by_ledge = distance <= key.policy.ledge_cells();
                 let drop = if open && by_ledge && rise < -step {
                     Some(
-                        edge_outcome(&session.scene, grid, &key.policy, from_y, to_y)
+                        edge_outcome((&*session.scene).into(), grid, &key.policy, from_y, to_y)
                             .map_err(projection_error)?,
                     )
                 } else {
@@ -1687,6 +1794,9 @@ impl RuntimeSpatialBridge {
         Ok(NativeCollisionNavigationEdgeReadout {
             outcome,
             admitted: cache.admits(from, to),
+            allowed: session
+                .grid(request.grid_id)
+                .is_none_or(|grid| grid.traversal().allows_step(from, to)),
             from_y: from_y.map_or(0.0, |support| support.height),
             to_y: to_y.map_or(0.0, |support| support.height),
             navigation_revision: session.navigation_revision,

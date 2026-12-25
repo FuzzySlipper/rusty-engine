@@ -568,8 +568,9 @@ fn areas_count_on_every_grid_that_is_laid_under_their_id() {
         id: 2,
         min: corner([5.0, 0.0, 6.0]),
         max: corner([7.0, 2.0, 8.0]),
-        allowed: true,
+        kind: NativeNavigationAreaKind::Dear,
         traversal_cost: 9,
+        ..Default::default()
     };
     // Before there is any grid, and one upstairs that nobody stands in.
     let upstairs = NativeNavigationArea {

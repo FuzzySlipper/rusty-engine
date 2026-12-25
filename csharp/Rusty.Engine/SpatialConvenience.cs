@@ -142,11 +142,14 @@ public readonly partial record struct NavigationTraversalClearRequest
 
 public readonly partial record struct NavigationArea
 {
-    /// <summary>A box in which nobody walks: a shut door, a cordon.</summary>
-    public static NavigationArea Closed(ulong id, Vector3 min, Vector3 max) => new(id, min, max, Allowed: false, TraversalCost: 1);
+    /// <summary>A box in which nobody walks, and every cell it reaches into with it: a cordon, a hole.</summary>
+    public static NavigationArea Closed(ulong id, Vector3 min, Vector3 max) => new(id, min, max, Turn: 0, NavigationAreaKind.Closed, TraversalCost: 1);
 
     /// <summary>A box in which a metre costs as much as so many elsewhere.</summary>
-    public static NavigationArea Dear(ulong id, Vector3 min, Vector3 max, uint cost) => new(id, min, max, Allowed: true, cost);
+    public static NavigationArea Dear(ulong id, Vector3 min, Vector3 max, uint cost) => new(id, min, max, Turn: 0, NavigationAreaKind.Dear, cost);
+
+    /// <summary>A box that closes what collision of its shape would close for the grid's own body, however thin it is: the leaf of a shut door, turned about the vertical through its middle by so many radians.</summary>
+    public static NavigationArea Solid(ulong id, Vector3 min, Vector3 max, float turn = 0) => new(id, min, max, turn, NavigationAreaKind.Solid, TraversalCost: 1);
 }
 
 public static class NavigationAreaConvenience

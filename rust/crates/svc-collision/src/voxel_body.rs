@@ -331,6 +331,12 @@ pub(crate) struct Moving {
 }
 
 impl Moving {
+    pub(crate) const STILL: Self = Self {
+        centre: Vector::ZERO,
+        linear: Vector::ZERO,
+        angular: Vector::ZERO,
+    };
+
     pub(crate) fn of(body: &RigidBody) -> Self {
         Self {
             centre: body.position().transform_point(body.local_center_of_mass()),

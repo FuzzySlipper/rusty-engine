@@ -15,6 +15,7 @@ mod inspection;
 mod navigation_areas;
 mod navigation_grids;
 mod navigation_paths;
+mod navigation_solids;
 mod queries;
 mod static_deferred;
 mod surface_navigation;
@@ -40,11 +41,11 @@ use engine_spatial::{
     character_edge_outcome, character_edge_outcome_between_clear_supports, character_jump_plan,
     CharacterCapsule, CharacterCollisionQueryStats, CharacterCollisionSource,
     CharacterControllerConfig, CharacterControllerError, CharacterControllerReceipt,
-    CharacterControllerService, CharacterEdgeOutcome, CharacterJumpOutcome, CharacterJumpPlan,
-    CharacterObstacle, CharacterStance, MaterialVoxel, ShapeContact, StaticMeshAssetId,
-    StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId,
-    StaticMeshResidencyPlan, StaticMeshTransform, SurfaceMeshOptions, SurfaceMode,
-    TriggerVolumeSystem, VoxelCollisionScene,
+    CharacterControllerService, CharacterEdgeOutcome, CharacterGround, CharacterJumpOutcome,
+    CharacterJumpPlan, CharacterObstacle, CharacterStance, MaterialVoxel, ShapeContact, SolidBox,
+    StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance,
+    StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform, SurfaceMeshOptions,
+    SurfaceMode, TriggerVolumeSystem, VoxelCollisionScene,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,

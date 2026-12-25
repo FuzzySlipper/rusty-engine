@@ -1,11 +1,11 @@
 use super::*;
 use svc_pathfinding::{
-    find_path_with_edge_admission, find_path_with_policy,
     find_path_with_traversal_and_edge_admission, find_path_with_traversal_policy,
-    find_volumetric_path, find_weighted_path_with_edge_admission, find_weighted_path_with_policy,
-    find_weighted_volumetric_path, propose_direct_nav_movement, DirectNavMovementRequest, NavError,
-    NavPathOutcome, NavPathQuery, VolumetricNavError, VolumetricNavOutcome, VolumetricNavQuery,
-    WeightedNavPathError, WeightedNavPathOutcome, WeightedVolumetricNavPathError,
+    find_shortest_open_path, find_volumetric_path, find_weighted_path_with_edge_admission,
+    find_weighted_path_with_policy, find_weighted_volumetric_path, propose_direct_nav_movement,
+    DirectNavMovementRequest, NavPathOutcome, NavPathQuery, VolumetricNavError,
+    VolumetricNavOutcome, VolumetricNavQuery, WeightedNavPathError, WeightedNavPathOutcome,
+    WeightedVolumetricNavPathError,
 };
 
 impl RuntimeSpatialBridge {
@@ -25,17 +25,13 @@ impl RuntimeSpatialBridge {
             goal: nav_cell(request.goal),
             max_visited: request.max_visited as usize,
         };
-        let result = navigation.edge_admission.as_ref().map_or_else(
-            || find_path_with_policy(&navigation.projection, query, navigation.policy),
-            |edges| {
-                find_path_with_edge_admission(
-                    &navigation.projection,
-                    edges,
-                    navigation.components.as_ref(),
-                    query,
-                    navigation.policy,
-                )
-            },
+        let edges = navigation.edge_admission.as_ref();
+        let result = find_shortest_open_path(
+            &navigation.projection,
+            navigation.traversal(),
+            edges.map(|edges| (edges, navigation.components.as_ref())),
+            query,
+            navigation.policy,
         );
         let (outcome, visited, path) = match result {
             Ok(result) => (
@@ -46,7 +42,7 @@ impl RuntimeSpatialBridge {
                 result.visited,
                 result.path,
             ),
-            Err(error) => (navigation_outcome(error), 0, Vec::new()),
+            Err(error) => (weighted_navigation_outcome(error), 0, Vec::new()),
         };
         let edge_kinds = navigation.path_edge_kinds(&path);
         let path = native_path(&path);
@@ -376,7 +372,7 @@ pub(super) fn next_jump_departure(
         return Ok(0.0);
     };
     let policy = &cache.key().policy;
-    let plan = collision_navigation::jump_plan(&session.scene, policy, from, to)
+    let plan = collision_navigation::jump_plan((&*session.scene).into(), policy, from, to)
         .map_err(collision_navigation::projection_error)?;
     Ok(plan.departure as f32)
 }
@@ -566,15 +562,6 @@ pub(super) unsafe extern "C" fn evaluate_navigation_waypoint(
         error,
         |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation_waypoint(request),
     )
-}
-
-fn navigation_outcome(error: NavError) -> NativeNavigationPathOutcome {
-    match error {
-        NavError::InvalidAgentHeight => NativeNavigationPathOutcome::InvalidAgentHeight,
-        NavError::InvalidQueryBudget => NativeNavigationPathOutcome::InvalidQueryBudget,
-        NavError::StartNotWalkable { .. } => NativeNavigationPathOutcome::StartNotWalkable,
-        NavError::GoalNotWalkable { .. } => NativeNavigationPathOutcome::GoalNotWalkable,
-    }
 }
 
 fn weighted_navigation_outcome(error: WeightedNavPathError) -> NativeNavigationPathOutcome {

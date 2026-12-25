@@ -1281,12 +1281,13 @@ capsule casts and step solver: a traversable floor lip can connect without admit
 headroom. Path, weighted-path and navigation-step queries apply these edge
 checks alongside product traversal overlays. This is a bounded route
 suggestion only: normal character collision and controls remain the authority
-for physical movement. A door that shuts belongs in the collision
-([below](#doors)); hazards, and cells some agents may not enter, belong in the
-planar traversal overlay: as cells of the grid that is there
-(`ReplaceNavigationTraversal`), or as boxes that stay under the grid's id whatever is
-laid there later (`SetNavigationAreas`, [an example](crowds.md#doors-and-narrow-places)).
-Read-only evaluation honors that overlay, its costs too:
+for physical movement. Doors that shut ([below](#doors)), hazards, and cells some agents
+may not enter belong in the planar traversal overlay: as boxes that stay under the
+grid's id whatever is laid there later (`SetNavigationAreas`,
+[an example](crowds.md#doors-and-narrow-places)), or as cells of the grid that is there
+(`ReplaceNavigationTraversal`). Every query keeps out of what the overlay closes.
+`RequestNavigationPath` takes the fewest steps whatever open cells cost;
+read-only evaluation honors their costs too:
 while an allowed cell has a `TraversalCost` above one, a step follows the
 cheapest route `RequestWeightedNavigationPath` finds, `JumpCost` included, and
 otherwise the shortest. The cheapest route can take a search over many more
@@ -1365,8 +1366,9 @@ To see why navigation hangs up, ask it:
   `RiseOverStep`, `DropOverMaximum`, `StartOverlap`, `EndOverlap`,
   `HorizontalSweepBlocked`, `DescentBlocked` or `StepManeuverFailed` (or,
   with jumps on, `JumpTraversable`, `RiseOverJump`, `JumpHeadroomBlocked`,
-  `JumpArcBlocked` or `GapTooWide`), with both support heights and whether
-  the installed navigation holds the edge.
+  `JumpArcBlocked` or `GapTooWide`), with both support heights, whether
+  the installed navigation holds the edge (`Admitted`) and whether areas and listed
+  cells leave it open (`Allowed`).
 - A `NoPath` step result carries `Visited`, the cells the search expanded,
   and the cell it reached nearest the goal (`NearestCell`, standing at
   `Nearest`). A publication labels its cells by connected component: cells
@@ -1376,8 +1378,8 @@ To see why navigation hangs up, ask it:
   without a search, `Visited` zero, with the start's component's cell nearest
   the goal. Where the component holds one-way edges, that cell can lie past a
   drop the start cannot climb back up. While traversal cells or an area close
-  any cell of the grid, `EvaluateNavigationStep` and
-  `EvaluateNavigationWaypoint` do search then, so the nearest cell is one the
+  any cell or step of the grid, `EvaluateNavigationStep`,
+  `EvaluateNavigationWaypoint` and `RequestNavigationPath` do search then, so the nearest cell is one the
   start can walk to, on its own side of a shut door. A goal with the same label
   leaves the search to decide: a one-way drop joins the cells above and below,
   and closed cells take no part in the labels, so a query that fails only
@@ -1448,10 +1450,36 @@ step solver.
 
 #### Doors
 
-The overlay closes whole cells, and a thin leaf seldom lies on a cell's edge:
-closing the cells it covers closes ground beside the door where a body fits, and
-closing fewer lets routes through. Give the session the shut leaf as collision
-instead, and publish the grid again:
+A shut leaf is a solid area: `NavigationArea.Solid(id, min, max, turn)`, a box turned
+about the vertical through its middle.
+
+```csharp
+engine.Spatial.SetNavigationArea(session, NavigationArea.Solid(Door, low, high, turn), gridId);  // shut
+engine.Spatial.RemoveNavigationAreas(session, new[] { Door }, gridId);                           // open
+```
+
+It closes what the leaf would close as collision, for the body the grid was derived
+for: cells in which that body cannot stand clear of it, and the steps and jumps that
+would go through it between two cells which stay open. In a cell that stays open the
+body may have to stand aside of the leaf, and `NextWaypoint` does. A box no higher than
+the body's step is stepped over. An area opens nothing: a floor on top of it is no new
+cell. The whole cells a `Closed` box takes would close ground beside a thin leaf where a
+body fits.
+
+No collision is made and no grid derived. Only the cells and steps within about a cell of
+the box are looked at, in the call that sets it: shutting a doorway of 1.5 m took 0.45 ms
+on a 16-core machine, on cells of 0.5 m and of 0.25 m, and opening it 0.01 ms. It is the
+same however large the grid. A box set again where it is costs nothing. The areas of a grid
+that is replaced are looked at once more, by the worker if the replacement is `Deferred`.
+
+A route from or to a cell that a solid area closes gets the answer it gets for a `Closed`
+one: `StartBlocked` or `GoalBlocked`. In a crowd, who stands there walks out to the
+nearest open cell, and who is sent there stops at it.
+
+Areas belong to a grid's id, so a door only some agents may pass is one on the grid of the
+others. They stop no body and no ray: that is for the door's own collider.
+
+The leaf can be static collision of the session instead, with the grid published again:
 
 ```csharp
 // Shut: one box, as a static mesh the size of the leaf.
@@ -1460,20 +1488,14 @@ engine.Spatial.ReplaceCollisionNavigation(new(session, worldMin, worldMax, confi
 // Open: the same with nothing added and the instance's id removed.
 ```
 
-The grid is then the one a wall there would give, and opening the door gives
-back the grid from before. Each publication derives only the columns within
-about a cell of the leaf: a 1.4 m door on a 30 m square box took 1 to 3 ms on a
-16-core machine, and 3 to 7 ms among 2,000 other colliders. So change every door
-that moves in an update first, then publish each grid once, not `Deferred`,
-over the box it already covers. If a deferred derivation of that grid is
-running, wait until it installs, since publishing drops it.
-
-The leaf is in the session's collision, so it stops bodies and rays as a wall
-does. Take it out as the door starts to open. Make it a little thinner than the
-door if a ray must meet the door's own collider first.
-
-Every grid of a session reads the same collision. For a door that only some
-agents may pass, refuse its cells in the overlay of the grid the others walk on.
+The grid is then the same, and bodies and rays meet the leaf as they do a wall. Each
+publication derives only the columns within about a cell of the leaf: a 1.4 m door on a
+30 m square box took 1 to 3 ms on a 16-core machine, and 3 to 7 ms among 2,000 other
+colliders. So change every door that moves in an update first, then publish each grid
+once, not `Deferred`, over the box it already covers. If a deferred derivation of that
+grid is running, wait until it installs, since publishing drops it. Take the leaf out as
+the door starts to open, and make it a little thinner than the door if a ray must meet
+the door's own collider first.
 
 #### Deriving a grid off the update
 

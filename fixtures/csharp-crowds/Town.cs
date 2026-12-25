@@ -15,6 +15,7 @@ internal sealed class Town : IDisposable
     public const float SquareX = 22, SquareZ = 16, HallDepth = 24, HallX = 12, DoorWidth = 1.4f;
     public const float TerraceHeight = 1.5f, TerraceWest = -36, FieldEnd = 62, GateWidth = 4, LaneWidth = 3;
     private const float Wall = 0.5f, WallHeight = 2.2f, HallHeight = 3.4f, Step = 0.3f, StepRun = 0.4f;
+    private static readonly Vector3 Leaf = new(DoorWidth, 2.4f, 0.14f);
     private const ulong Grid = 1, FirstFact = 1_000, DoorFact = 900;
     private const int Seed = 12375;
 
@@ -39,7 +40,7 @@ internal sealed class Town : IDisposable
         Houses();
         Market();
         Shapes door = new();
-        door.Box(Surface.Door, new(0, 1.2f, 0), new(DoorWidth, 2.4f, 0.14f));
+        door.Box(Surface.Door, new(0, Leaf.Y / 2, 0), Leaf);
         doorLook = Make(door);
         Session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
         Collide();
@@ -71,7 +72,7 @@ internal sealed class Town : IDisposable
         }
     }
 
-    /// <summary>Nobody's middle goes through a shut door: the grid is closed there.</summary>
+    /// <summary>A shut door is as solid as it looks to those who walk the grid.</summary>
     public void Shut(bool[] shut)
     {
         List<NavigationArea> closed = [];
@@ -79,8 +80,8 @@ internal sealed class Town : IDisposable
         for (int index = 0; index < Doors.Length; index++)
         {
             ulong id = DoorFact + (ulong)index;
-            Vector3 half = index == 0 ? new(DoorWidth / 2, 0, Wall / 2) : new(Wall / 2, 0, DoorWidth / 2), tall = new(0, 2, 0);
-            if (shut[index]) closed.Add(NavigationArea.Closed(id, Doors[index] - half, Doors[index] + half + tall));
+            Vector3 half = Leaf / 2, middle = Doors[index] + new Vector3(0, half.Y, 0);
+            if (shut[index]) closed.Add(NavigationArea.Solid(id, middle - half, middle + half, index * MathF.PI / 2));
             else open.Add(id);
         }
         engine.Spatial.SetNavigationAreas(new(Session, closed.ToArray(), open.ToArray(), Grid));

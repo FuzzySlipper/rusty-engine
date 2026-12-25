@@ -88,6 +88,15 @@ struct Leaps {
     part: Vec<u32>,
 }
 
+/// Steps and leaps of a ground that are closed between cells which are open:
+/// what a thin door does that stands between two.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shut {
+    /// From a cell, one of [`WAYS`], and the cell it leads to.
+    steps: Vec<(u32, u8, u32)>,
+    leaps: Vec<u32>,
+}
+
 /// Walkable cells and the steps between them, for bodies of one size.
 #[derive(Debug, Clone, Default)]
 pub struct Ground {
@@ -101,7 +110,9 @@ pub struct Ground {
     at: Vec<[i32; 3]>,
     floor: Vec<f32>,
     cost: Vec<f32>,
-    /// The cell one step on in each way, and the one a step comes from.
+    shut: Shut,
+    /// The cell one step on in each way, without the shut ones, and the one a
+    /// step comes from.
     next: Vec<[u32; 8]>,
     back: Vec<[u32; 8]>,
     /// Steps to the last cell before a wall in each way, up to `FAR_WALL`.
@@ -147,6 +158,7 @@ impl Ground {
             at: cells.iter().map(|cell| cell.at).collect(),
             floor: cells.iter().map(|cell| cell.floor).collect(),
             cost: vec![1.0; count],
+            shut: Shut::default(),
             next: vec![[NONE; 8]; count],
             back: vec![[NONE; 8]; count],
             open: vec![[0; 8]; count],
@@ -241,8 +253,11 @@ impl Ground {
         self.leaps.air
     }
 
-    fn may(&self, leap: &Leap) -> bool {
-        !self.closed(leap.from) && !self.closed(leap.to)
+    fn may(&self, index: u32) -> bool {
+        let leap = self.leap(index);
+        !self.closed(leap.from)
+            && !self.closed(leap.to)
+            && self.shut.leaps.binary_search(&index).is_err()
     }
 
     /// The leaps from a cell to open ones.
@@ -252,8 +267,8 @@ impl Ground {
             None => 0..0,
         };
         among
+            .filter(|index| self.may(*index))
             .map(|index| (index, self.leap(index)))
-            .filter(|(_, leap)| self.may(leap))
     }
 
     /// The leaps from open cells that land in one.
@@ -263,8 +278,9 @@ impl Ground {
             None => 0..0,
         };
         among
-            .map(|index| self.leap(self.leaps.landing[index as usize]))
-            .filter(|leap| self.may(leap))
+            .map(|index| self.leaps.landing[index as usize])
+            .filter(|index| self.may(*index))
+            .map(|index| self.leap(index))
     }
 
     /// Puts the corner of column 0, 0 elsewhere.
@@ -276,13 +292,55 @@ impl Ground {
         self.origin
     }
 
+    /// The steps and leaps from one cell to another that are to be closed; what
+    /// is none is left out.
+    pub fn shut(&self, ways: impl IntoIterator<Item = [[i32; 3]; 2]>) -> Shut {
+        let mut shut = Shut::default();
+        for [from, to] in ways {
+            let cell = |[x, y, z]: [i32; 3]| self.cell_at(x, y, z);
+            let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+            let (from, to) = (cell(from), cell(to));
+            if from == NONE || to == NONE {
+                continue;
+            }
+            if let Some(way) = WAYS.iter().position(|way| *way == (dx, dz)) {
+                let step = (from, way as u8, to);
+                if self.next[from as usize][way] == to || self.shut.steps.contains(&step) {
+                    shut.steps.push(step);
+                    continue;
+                }
+            }
+            if let Some(ends) = self.leaps.from.get(from as usize..from as usize + 2) {
+                shut.leaps
+                    .extend((ends[0]..ends[1]).filter(|index| self.leap(*index).to == to));
+            }
+        }
+        shut.steps.sort_unstable();
+        shut.leaps.sort_unstable();
+        shut
+    }
+
+    /// Whether this is what is closed and what each cell costs.
+    pub fn has(&self, cost: &[f32], shut: &Shut) -> bool {
+        self.shut == *shut && self.cost == cost
+    }
+
     /// What a metre over each cell costs, in the order of [`Self::cells`],
-    /// infinite for a closed one. Says whether others are closed now.
-    pub fn set_costs(&mut self, cost: Vec<f32>) -> bool {
-        let shut = |one: &f32, other: &f32| one.is_infinite() != other.is_infinite();
-        let other = (cost.iter().zip(&self.cost)).any(|(one, was)| shut(one, was));
+    /// infinite for a closed one, and which steps are closed besides. Says
+    /// whether others are closed now.
+    pub fn set_costs(&mut self, cost: Vec<f32>, shut: Shut) -> bool {
+        let differs = |one: &f32, other: &f32| one.is_infinite() != other.is_infinite();
+        let cells = (cost.iter().zip(&self.cost)).any(|(one, was)| differs(one, was));
+        let other = cells || self.shut != shut;
         self.price(cost);
         if other {
+            for (from, way, to) in std::mem::take(&mut self.shut).steps {
+                self.next[from as usize][way as usize] = to;
+            }
+            for &(from, way, _) in &shut.steps {
+                self.next[from as usize][way as usize] = NONE;
+            }
+            self.shut = shut;
             self.settle();
         }
         other
