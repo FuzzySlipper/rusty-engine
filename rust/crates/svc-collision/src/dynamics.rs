@@ -479,7 +479,8 @@ impl DynamicsSolver {
         let lies_there = (self.world.contact_pairs_with(handle))
             .flat_map(|pair| [pair.collider1, pair.collider2])
             .filter_map(|side| {
-                let side = &self.world.colliders[side];
+                // What was removed since the last step is still in its pairs.
+                let side = self.world.colliders.get(side)?;
                 let bounds = side.compute_aabb();
                 let (min, max) = (cell(bounds.mins - near), cell(bounds.maxs + near));
                 let body = side.parent()?;
@@ -3194,6 +3195,11 @@ mod tests {
         settle(&mut solver, 20);
         assert!(output(&solver, 2).translation[1] < 0.2);
         assert!(output(&solver, 3).sleeping);
+
+        // Anywhere under the third once it is gone, before a step has seen that.
+        solver.remove_body(DynamicsBodyId(3));
+        edit(&mut solver, &[[1, 7, 5], [2, 7, 6]], VoxelValue::EMPTY);
+        settle(&mut solver, 2);
     }
 
     #[test]
