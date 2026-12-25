@@ -285,9 +285,14 @@ impl MemoryProperties {
 
 impl super::Device {
     /// Rusty Engine: for tests, as if the driver had just said the device is
-    /// lost, whatever the GPU is still at.
+    /// lost. The GPU ends its work first, and nothing is submitted any more:
+    /// what counts as done from here on is. wgpu has not heard of either, so
+    /// its next poll finds the loss with its submissions still in flight.
     #[doc(hidden)]
     pub fn lose(&self) {
+        let _call = self.shared.queue_calls.lock();
+        unsafe { self.shared.raw.queue_wait_idle(self.shared.raw_queue) }
+            .expect("the device is not lost yet");
         self.shared
             .lost
             .store(true, core::sync::atomic::Ordering::Release);

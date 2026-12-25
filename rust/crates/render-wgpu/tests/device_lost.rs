@@ -49,7 +49,8 @@ fn a_device_lost_at_work_leaves_the_renderer_going_and_says_why() {
     if !harness.gpu.lose_device() {
         return not_run::not_run("the device is not Vulkan's");
     }
-    // The first to find the loss is a wait, with the frame still drawing.
+    // The first to find the loss is a wait, with the frame not yet polled for.
+    assert!(!ended.load(Ordering::Acquire));
     assert!(!harness.gpu.wait());
     let lost = harness.gpu.lost().expect("the loss is reported");
     assert!(lost.starts_with("Unknown"), "{lost}");

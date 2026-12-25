@@ -95,10 +95,8 @@ mod vulkan {
 
     /// [`crate::Gpu::lose_device`]: here because it takes wgpu-hal.
     pub(crate) fn lose(device: &wgpu::Device) -> bool {
-        // SAFETY: it makes, uses and frees nothing of the driver's; it only
-        // keeps wgpu from the driver's waits. What is freed while the GPU
-        // still draws with it is as after a loss, and the tests that lose a
-        // device look at no other picture.
+        // SAFETY: nothing of the driver's is made or freed; the hal waits for
+        // the GPU's work and then answers wgpu as a lost driver does.
         let hal = unsafe { device.as_hal::<Vulkan>() };
         hal.map(|device| device.lose()).is_some()
     }

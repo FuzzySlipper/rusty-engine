@@ -636,8 +636,9 @@ impl Gpu {
         self.lost().is_none()
     }
 
-    /// Lose the device with whatever the GPU is at, as a driver loses one: for
-    /// tests of what that leaves running. Whether it did: on Vulkan alone.
+    /// Lose the device as a driver loses one, with what was submitted not yet
+    /// polled for: for tests of what that leaves running. The GPU itself ends
+    /// its work first. Whether it did: on Vulkan alone.
     #[doc(hidden)]
     #[cfg(not(target_arch = "wasm32"))]
     pub fn lose_device(&self) -> bool {

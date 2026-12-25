@@ -1495,6 +1495,10 @@ impl crate::Queue for Queue {
 
         profiling::scope!("vkQueueSubmit");
         let _call = self.device.queue_calls.lock();
+        // Rusty Engine: a lost device's work counts as done, so none may start.
+        if self.device.is_lost() {
+            return Err(crate::DeviceError::Lost);
+        }
         unsafe {
             self.device
                 .raw
