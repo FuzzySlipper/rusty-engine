@@ -11,8 +11,12 @@ can fall back to DX12.
 
 - `src/vulkan/descriptor.rs`: `create_descriptor_pool` asks for one sampler
   when it would ask for nothing, as upstream does from 31.0.
+- `src/lib.rs`: `MemoryHints::Manual` sets the size of the device's memory
+  blocks alone; the host's stay those of `MemoryHints::Performance`
+  (gfx-rs/wgpu#8625). The Engine asks for small device blocks (`gpu.rs`,
+  `DEVICE_BLOCK_BYTES`), so that what a place leaves goes back to the driver.
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
-Nothing else is changed. The change is marked "Rusty Engine". This copy goes
-when the Engine is on wgpu 31. The browser build has no Vulkan and uses the
+Nothing else is changed. The changes are marked "Rusty Engine". The first goes
+when the Engine is on wgpu 31; the second once wgpu takes the two sizes apart. The browser build has no Vulkan and uses the
 published crate.

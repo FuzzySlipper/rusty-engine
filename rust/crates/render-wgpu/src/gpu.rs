@@ -41,6 +41,12 @@ pub struct AdapterSummary {
     pub fallback: Option<String>,
 }
 
+/// The blocks buffers and textures share the device's memory in. A block goes
+/// back to the driver only once nothing lies in it, and what is larger than one
+/// has its own: at this size a large texture or mesh buffer goes back as it is
+/// let go, and small things that stay keep little beside them.
+const DEVICE_BLOCK_BYTES: u64 = 16 << 20;
+
 /// What a device's memory holds ([`Gpu::memory`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuMemory {
@@ -512,6 +518,9 @@ impl Gpu {
                     | wgpu::Features::SHADER_F16
                     | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
             required_limits: limits(&adapter.limits(), caps),
+            memory_hints: wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: DEVICE_BLOCK_BYTES..DEVICE_BLOCK_BYTES,
+            },
             ..Default::default()
         };
         // Ray queries and the binding arrays the ray-traced settings read

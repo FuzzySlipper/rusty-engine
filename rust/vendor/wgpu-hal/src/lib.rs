@@ -457,11 +457,12 @@ impl AllocationSizes {
             wgt::MemoryHints::Manual {
                 suballocated_device_memory_block_size,
             } => {
-                // TODO: https://github.com/gfx-rs/wgpu/issues/8625
-                // Would it be useful to expose the host size in memory hints
-                // instead of always using half of the device size?
+                // Rusty Engine: the host's blocks are those of `Performance`,
+                // not half of the device's. Every write goes through them, so
+                // small ones would be made and freed all the time.
+                // https://github.com/gfx-rs/wgpu/issues/8625
                 let device_size = suballocated_device_memory_block_size;
-                let host_size = device_size.start / 2..device_size.end / 2;
+                let host_size = 64 * MB..128 * MB;
 
                 // gpu_allocator clamps the sizes between 4MiB and 256MiB, but we clamp them ourselves since we use
                 // the sizes when detecting high memory pressure and there is no way to query the values otherwise.

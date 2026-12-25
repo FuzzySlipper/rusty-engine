@@ -434,13 +434,12 @@ device holds at that moment. It costs nothing until it is asked.
   visits to a place.
 - `reservedBytes`: the blocks they lie in, as taken from the driver. This, not
   `allocatedBytes`, is about what `nvidia-smi`, `amdgpu`'s `fdinfo` or a task
-  manager counts. A block goes back to the driver only once nothing lies in
-  it, so a few megabytes more can show there as a whole block, and a place
-  that was left can keep a block with something small in it.
+  manager counts. Blocks are 16 MB, and what is larger has its own. A block
+  goes back to the driver only once nothing lies in it, so a place that was
+  left can keep some with something small in them.
 - `labels`: bytes and count for each label, largest first.
 - `blocks`: each block's bytes, the bytes in use and how many things lie in
-  it, the block with the most unused bytes first. One that holds a single
-  thing was made for it.
+  it, the block with the most unused bytes first.
 
 What was let go is given back with the frames that follow, so draw a few before
 reading (`engine.renderer.frame settled`, then some of `engine.renderer.frame`).
