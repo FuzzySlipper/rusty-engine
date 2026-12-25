@@ -199,6 +199,30 @@ try {
             return { looks, ...(await page.evaluate(() => ({ answers: window.fixture.lifecycle, refusals: window.fixture.refusals, failed: window.fixture.failed }))) };
         };
         report.lifecycleLive = await lifecycle();
+        // A lost graphics device: the picture comes back as it was, and the
+        // world runs on from where it stood.
+        const loss = async () => {
+            await page.goto(`http://127.0.0.1:${server.address().port}/live.html`);
+            await page.waitForFunction(() => window.fixture.frames > 10 || window.fixture.failed, undefined, { timeout: 60000 });
+            const before = await page.screenshot();
+            const lost = Date.now();
+            await page.evaluate(() => window.fixture.send({ lose: true }));
+            const back = await page.waitForFunction((frames) => {
+                const { devices, failed } = window.fixture;
+                if (devices < 2) frames.count = window.fixture.frames;
+                return failed || (devices === 2 && window.fixture.frames > frames.count + 10);
+            }, { count: 0 }, { timeout: 30000 }).then(() => Date.now() - lost, (error) => error.message);
+            const same = before.equals(await page.screenshot());
+            await page.keyboard.down('KeyW');
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            await page.keyboard.up('KeyW');
+            return { back, same, ...(await page.evaluate(() => ({ step: window.fixture.hud?.step, devices: window.fixture.devices, refusals: window.fixture.refusals, failed: window.fixture.failed }))) };
+        };
+        // The loss is written to the console as an error, once.
+        const known = errors.length;
+        report.loss = await loss();
+        const told = errors.slice(known).findIndex((error) => error.includes('the wgpu device was lost'));
+        if (told >= 0) errors.splice(known + told, 1);
     }
     console.log(JSON.stringify({ chromium: browser.version(), files, bytes, report }, null, 1));
 } finally {
@@ -268,6 +292,8 @@ if (renderer) {
         if (live.opened?.observedBefore.length !== 0) problems.push(`${name}: the loop observed the clock before its first frame was shown: ${JSON.stringify(live.opened)}`);
         if (!(live.opened?.draws >= live.standing)) problems.push(`${name}: the first frame drew ${live.opened?.draws} parts and later frames of its step ${live.standing}: it was shown before its pipelines were in`);
     }
+    const { back, same, step: ranTo, devices, failed: unrecovered, refusals: refusedAfter } = report.loss ?? {};
+    if (!(typeof back === 'number' && same && ranTo > 10 && devices === 2) || unrecovered || refusedAfter?.length) problems.push(`a lost graphics device: ${JSON.stringify(report.loss)}`);
     // The host's lifecycle on the page's loop.
     const { looks = {}, answers, refusals, failed } = report.lifecycleLive ?? {};
     if (failed || refusals?.length) problems.push(`lifecycle: ${JSON.stringify({ failed, refusals }).slice(0, 600)}`);

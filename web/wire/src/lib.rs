@@ -51,11 +51,17 @@ pub struct Report {
     pub settings: Option<RendererSettingsReadout>,
     pub preparation: Option<Preparation>,
     pub mesh_inspections: Vec<MeshInspection>,
+    /// Another graphics device waits for the whole scene; why the one before
+    /// was lost.
+    pub device_replaced: Option<String>,
 }
 
 impl Report {
     pub fn is_empty(&self) -> bool {
-        self.settings.is_none() && self.preparation.is_none() && self.mesh_inspections.is_empty()
+        self.settings.is_none()
+            && self.preparation.is_none()
+            && self.mesh_inspections.is_empty()
+            && self.device_replaced.is_none()
     }
 }
 

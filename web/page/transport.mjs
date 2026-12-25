@@ -33,6 +33,7 @@ export function gameWorker(worker, surface) {
     worker.onerror = (event) => fail(event.message ?? 'the game worker failed');
     worker.onmessage = ({ data }) => {
         if (data.failure) return fail(data.failure);
+        if (data.anotherCanvas) return replaceCanvas();
         if (data.outputs) {
             // The outputs of a connection start from its baseline.
             if (data.baseline) epoch += 1;
@@ -49,6 +50,21 @@ export function gameWorker(worker, surface) {
         const canvas = surface();
         const bounds = canvas.getBoundingClientRect();
         return { canvas, size: [bounds.width, bounds.height].map((css) => Math.max(1, Math.round(css * devicePixelRatio))) };
+    };
+    // After a lost graphics device the world is drawn on another canvas
+    // behind the first, which stays the one input and pointer lock are on
+    // and shows nothing any more (`run` in `driver.mjs` says why).
+    let behind;
+    const replaceCanvas = () => {
+        const canvas = surface();
+        behind?.remove();
+        behind = document.createElement('canvas');
+        behind.style.cssText = `${canvas.style.cssText}opacity:1;pointer-events:none;`;
+        behind.setAttribute('aria-hidden', 'true');
+        canvas.style.opacity = '0';
+        canvas.before(behind);
+        const offscreen = behind.transferControlToOffscreen();
+        worker.postMessage({ anotherCanvas: offscreen }, [offscreen]);
     };
     // A call that needs the renderer. The first hands the worker the world's
     // canvas, on which it starts one: connecting, or the product's UI

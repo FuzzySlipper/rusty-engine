@@ -342,10 +342,13 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
     let mut session = SESSION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let session = &mut *session;
+    if let Some(host) = &mut session.host {
+        host.serve_outputs();
+    }
     let (mut page, mut renderer) = (Vec::new(), crate::renderer::take_sent());
     let mut receipts = Vec::new();
     let mut refused = Vec::new();
-    let session = &mut *session;
     if let Some(host) = &mut session.host {
         for receipt in host.take_receipts() {
             let first = page.len();

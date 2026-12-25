@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use render_wgpu::{
-    AnimationFact, Gpu, RendererOptions, RendererSettingsReadout, ResourceSource, SceneDriver,
-    WindowSurface,
+    AnimationFact, DeviceNews, Gpu, RendererOptions, RendererSettingsReadout, ResourceSource,
+    SceneDriver, WindowSurface,
 };
 use rusty_web_wire::{self as wire, Message};
 use serde_json::{json, Value};
@@ -128,6 +128,11 @@ fn now_ms() -> f64 {
 pub struct Scene {
     driver: Arc<SceneDriver>,
     surface: WindowSurface,
+    /// The device `surface` is on.
+    on: Gpu,
+    /// The canvas, to draw to on another device after a loss. A snapshot's
+    /// scene has none: no product hands it over again.
+    canvas: Option<web_sys::OffscreenCanvas>,
     opened: Value,
     /// The settings and preparation the product module was last told.
     reported: (Option<RendererSettingsReadout>, Option<wire::Preparation>),
@@ -152,10 +157,11 @@ impl Scene {
         };
         let (width, height) = (canvas.width(), canvas.height());
         let started = now_ms();
-        let (gpu, surface) = Gpu::for_canvas(canvas, width, height)
+        let (gpu, surface) = Gpu::for_canvas(canvas.clone(), width, height)
             .await
             .map_err(|error| JsError::new(&error.to_string()))?;
         let device = now_ms();
+        let on = gpu.clone();
         let driver = SceneDriver::new(gpu, renderer);
         driver.set_display(&surface);
         if !options.player.is_empty() {
@@ -164,6 +170,8 @@ impl Scene {
         Ok(Scene {
             driver,
             surface,
+            on,
+            canvas: Some(canvas),
             opened: json!({
                 "width": width,
                 "height": height,
@@ -238,6 +246,11 @@ impl Scene {
                     },
                 })
                 .collect(),
+            device_replaced: match self.driver.take_news() {
+                Some(DeviceNews::Another(why)) => Some(why),
+                // `draw` says so, and the page's loop ends.
+                Some(DeviceNews::Gone(_)) | None => None,
+            },
         };
         self.reported = (Some(settings), preparation.or(self.reported.1));
         if report.is_empty() {
@@ -275,6 +288,7 @@ impl Scene {
                 .choose(id, value)
                 .map_err(|error| JsError::new(&error))?;
         }
+        let on = gpu.clone();
         let driver = SceneDriver::new(gpu, options);
         if !player.is_empty() {
             driver.set_player_settings(player);
@@ -289,6 +303,8 @@ impl Scene {
         Ok(Scene {
             driver,
             surface,
+            on,
+            canvas: None,
             opened: json!({
                 "width": width,
                 "height": height,
@@ -314,12 +330,53 @@ impl Scene {
     /// what applying the waiting calls took (`applyMs`) apart from drawing
     /// the frame (`renderMs`). The browser takes the canvas when the
     /// worker's task ends and shows it when its GPU process has done the
-    /// frame's work (`finished`). Throws once the device is lost: nothing
-    /// draws after that.
+    /// frame's work (`finished`).
+    ///
+    /// A lost device is replaced (`SceneDriver::device`): draws are skipped
+    /// until another is there and has the scene. The one that finds it
+    /// answers `replaced` and draws nothing either: its caller names the
+    /// canvas to go on with (`drawOn`) and waits for the scene's pipelines
+    /// (`prepared`). Answers `gone` once none will come, in words for the
+    /// player: nothing draws after that.
     pub fn draw(&mut self) -> Result<String, JsError> {
-        if let Some(cause) = self.driver.gpu().lost() {
-            return Err(JsError::new(&format!("the GPU device was lost ({cause})")));
+        if self.canvas.is_none() {
+            self.on.refuse_lost().map_err(|why| JsError::new(&why))?;
+            return self.draw_frame();
         }
+        match self.driver.device() {
+            Ok(Some(gpu)) if gpu.is_same(&self.on) => self.draw_frame(),
+            Ok(Some(_)) => Ok(json!({ "skipped": "Replaced", "replaced": true }).to_string()),
+            Ok(None) => {
+                // The game goes on: what it hands over is let go.
+                self.driver.advance_undrawn();
+                Ok(json!({ "skipped": "Lost" }).to_string())
+            }
+            // The console has the reason.
+            Err(_) => Ok(json!({
+                "skipped": "Gone",
+                "gone": "The graphics card stopped and did not come back. \
+                         Load the page again to go on playing; if that does \
+                         not help, close the browser and open it again.",
+            })
+            .to_string()),
+        }
+    }
+
+    /// Goes on, on the device that took a lost one's place, on `canvas`,
+    /// else on the one before.
+    #[wasm_bindgen(js_name = drawOn)]
+    pub fn draw_on(&mut self, canvas: Option<web_sys::OffscreenCanvas>) -> Result<(), JsError> {
+        let Some(canvas) = canvas.or(self.canvas.take()) else {
+            return Ok(());
+        };
+        let (gpu, (width, height)) = (self.driver.gpu(), self.surface.size());
+        self.surface = WindowSurface::for_canvas(&gpu, canvas.clone(), width, height)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        (self.on, self.canvas) = (gpu, Some(canvas));
+        Ok(())
+    }
+
+    fn draw_frame(&mut self) -> Result<String, JsError> {
         let began = web_time::Instant::now();
         let frame = match self.surface.acquire(&self.driver.gpu()) {
             Ok(frame) => frame,

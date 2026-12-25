@@ -20,10 +20,10 @@ import { containerLocation, install, linkSound, run, STANDS } from './driver.mjs
 // answer says so. With `preparing` the opening scene's new objects wait for
 // their pipelines until `prepare` resolves them; without it they are in at
 // once, as if prepared in the draw's own task.
-function loop({ skip = () => false, covered = false, stands = () => false, preparing = false } = {}) {
+function loop({ skip = () => false, covered = false, stands = () => false, preparing = false, another } = {}) {
     const frames = [];
     globalThis.requestAnimationFrame = (frame) => frames.push(frame);
-    const [shown, draws, failures, observed] = [[], [], [], []];
+    const [shown, draws, failures, observed, canvases] = [[], [], [], [], []];
     let [step, now] = [0, 1000];
     const host = {
         observe(ms) {
@@ -39,7 +39,11 @@ function loop({ skip = () => false, covered = false, stands = () => false, prepa
         prepared: () => (preparing
             ? new Promise((resolve) => { prepare = resolve; })
             : { then: (prepared) => (prepared(), { catch() {} }) }),
-        draw: () => JSON.stringify(skip() ? { skipped: 'Reconfigured' } : { step }),
+        draw() {
+            const why = skip();
+            return JSON.stringify(why === 'Replaced' ? { skipped: why, replaced: true } : why === 'Gone' ? { skipped: why, gone: 'Load the page again.' } : why ? { skipped: 'Reconfigured' } : { step });
+        },
+        drawOn: (canvas) => canvases.push(canvas),
         finished: () => new Promise((finish, fail) => draws.push({ finish, fail })),
     };
     const renderer = { report() {}, deliver() {} };
@@ -48,9 +52,9 @@ function loop({ skip = () => false, covered = false, stands = () => false, prepa
     const running = run(host, scene, renderer, (taken, frame) => {
         shown.push([taken.map((take) => take.step), frame.step]);
         return shown.length === 1 ? uncovered : undefined;
-    }, (failure) => failures.push(failure));
+    }, (failure) => failures.push(failure), another);
     const page = {
-        running, shown, draws, failures, observed,
+        running, shown, draws, failures, observed, canvases,
         async uncover() {
             uncover();
             await page.settle();
@@ -316,6 +320,35 @@ test('a container comes only from the page\'s own site', () => {
     for (const url of ['https://elsewhere.example/x.rpak', '//elsewhere.example/x.rpak', 'http://game.example/x.rpak', 'https://game.example:8443/x.rpak', 'data:application/octet-stream,x']) {
         assert.throws(() => containerLocation(url, page), /not on the page's site/);
     }
+});
+
+test('after a lost device the next frame waits for the scene\'s pipelines, and the product goes on', async () => {
+    let device;
+    const page = loop({ preparing: true, skip: () => device, another: async () => 'another canvas' });
+    page.frame();
+    await page.prepare();
+    await page.finish();
+    page.shown.length = 0;
+    // No other device yet, then one that has the scene.
+    device = 'Lost';
+    page.frame();
+    page.frame();
+    device = 'Replaced';
+    page.frame();
+    device = undefined;
+    page.frame();
+    await page.settle();
+    assert.deepEqual([page.draws.length, page.shown], [0, []], 'nothing is drawn while its pipelines are made');
+    assert.deepEqual(page.observed, [0, 10, 20, 30], 'the clock runs on');
+    await page.prepare();
+    page.frame();
+    assert.deepEqual(page.shown, [[[1, 2, 3, 4, 5], 5]], 'one frame brings every step since');
+    assert.deepEqual([page.canvases, page.failures], [['another canvas'], []]);
+    // None comes any more: the page is told in the renderer's words.
+    device = 'Gone';
+    await page.finish();
+    page.frame();
+    assert.deepEqual([page.failures, page.resting()], [['Load the page again.'], true]);
 });
 
 test('the browser project exports every driver call', () => {

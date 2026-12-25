@@ -19,7 +19,7 @@ use csharp_engine_services::{
 };
 use csharp_product_core::audio::{take_audio_ops, AudioOutput};
 use csharp_product_core::{
-    native_settings_readout, CsharpProductRuntime, CsharpProductRuntimeError, Display,
+    native_settings_readout, CsharpProductRuntime, CsharpProductRuntimeError, DeviceNews, Display,
     RuntimeOutputs, Simulation, WorldTime,
 };
 use product_host_contracts::{
@@ -50,6 +50,8 @@ struct Link {
     reports: Vec<wire::Report>,
     /// The renderer's settings as it last reported them.
     settings: Option<RendererSettingsReadout>,
+    /// Why the graphics device was lost whose successor waits for the scene.
+    device_replaced: Option<String>,
     /// Whether the simulation is held and the step the scene shows, as the
     /// renderer was last told: a renderer starts held at step 0.
     simulation: (bool, u64),
@@ -81,6 +83,7 @@ static LINK: Mutex<Link> = Mutex::new(Link {
     next_held: 0,
     reports: Vec::new(),
     settings: None,
+    device_replaced: None,
     simulation: (true, 0),
     sent: Sent {
         frames: 0,
@@ -231,6 +234,12 @@ impl RuntimeOutputs for WebOutputs {
         link().sent.rebaselines += 1;
     }
 
+    /// A renderer that gave up ends the page's frame loop, and the page says
+    /// why.
+    fn device_news(&self) -> Option<DeviceNews> {
+        link().device_replaced.take().map(DeviceNews::Another)
+    }
+
     fn draws(&self) -> bool {
         link().attached
     }
@@ -374,8 +383,12 @@ pub unsafe extern "C" fn rusty_web_renderer_report(bytes: *const u8, len: usize)
         return 1;
     }
     match wire::decode::<wire::Report>(unsafe { std::slice::from_raw_parts(bytes, len) }) {
-        Ok(report) => {
+        Ok(mut report) => {
             link.settings = report.settings.or(link.settings);
+            link.device_replaced = report
+                .device_replaced
+                .take()
+                .or(link.device_replaced.take());
             link.reports.push(report);
             1
         }

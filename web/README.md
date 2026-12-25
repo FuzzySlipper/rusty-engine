@@ -185,7 +185,18 @@ renderer its messages and draws. Four rules keep a page honest:
   video option), and a resumed product goes on from there.
 - **A loop that stops says why.** A frame that throws stops the loop with
   the reason on the console and, on a product's page, in place of the
-  game. `Scene.draw` throws once the device is lost.
+  game.
+- **A lost graphics device is replaced.** After a driver's reset or a crash
+  of the browser's GPU process the renderer asks the browser for another
+  device, for up to 20 s, and the product module hands it the whole scene
+  (`rusty_web_take` sees to that in every state of the product). The game
+  goes on meanwhile, unseen, and the picture comes back once the scene's
+  pipelines are in. It comes back on a new canvas behind the page's first
+  one, which input and pointer lock stay on: Chromium gives a worker no more
+  animation frames for a canvas whose GPU process died
+  ([its issue](https://issues.chromium.org/40191737)). Where no device comes,
+  or four are lost within a minute, the page says that it has to be loaded
+  again.
 
 `node --test host/driver.test.mjs` checks the rules on stand-ins for the
 modules and the GPU.
@@ -651,7 +662,8 @@ its calls only after the product was shut down and destroyed draws the
 attached world the same, and that on the page's own frame loop
 ([`fixture/live.html`](fixture/live.html)) the step stands, runs while W is
 down and stands again, and with every frame drawn the HUD shown names the
-step that frame drew, on a GPU slowed by 120 ms a frame too. `--serve` serves
+step that frame drew, on a GPU slowed by 120 ms a frame too, and that a lost
+graphics device brings the same picture back. `--serve` serves
 that page for a browser with WebGPU instead of checking anything.
 
 The driver is built with `-C panic=abort` (`web/.cargo/config.toml`, so run

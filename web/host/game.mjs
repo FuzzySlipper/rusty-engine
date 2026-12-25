@@ -67,6 +67,9 @@ let loop;
 let running, stopped;
 const product = new Promise((resolve, reject) => { [running, stopped] = [resolve, reject]; });
 product.catch(() => {});
+// Resolves with the canvas the page puts in place after a lost graphics
+// device.
+let another;
 // The canvas's size in device pixels.
 let drawn = [0, 0];
 
@@ -165,7 +168,10 @@ async function connect(size) {
     loop = run(host, scene, renderer, publish, (failure) => {
         unopened(new Error(failure));
         postMessage({ failure });
-    });
+    }, () => new Promise((resolve) => {
+        another = resolve;
+        postMessage({ anotherCanvas: true });
+    }));
     running();
     return loop.take().receipts.find((receipt) => receipt.kind === 'operation').result;
 }
@@ -256,6 +262,7 @@ function call(data) {
 let calls = Promise.resolve();
 self.onmessage = ({ data }) => {
     if (data.shown) return seen();
+    if (data.anotherCanvas) return another(data.anotherCanvas);
     const answer = (result) => postMessage({ answer: data.call, result }, result?.bytes ? [result.bytes.buffer] : []);
     const failed = (error) => postMessage({ answer: data.call, error: String(error?.message ?? error) });
     // A container downloads beside the page's other calls, and is put in

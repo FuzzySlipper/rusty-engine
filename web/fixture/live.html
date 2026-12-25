@@ -23,8 +23,9 @@
     // parts it drew; `standing` is the most any frame of its step drew.
     // `lifecycle` keeps the answer to each lifecycle call a check made
     // through `send` (`{ lifecycle: 0 | 1 | 2 }`; `{ clear: true }` is the
-    // HUD's Clear).
-    window.fixture = { hud: null, frames: 0, late: 0, apart: [], refusals: [], failed: null, opened: null, standing: 0, lifecycle: [], send: (message) => worker.postMessage(message) };
+    // HUD's Clear, and `{ lose: true }` loses the graphics device).
+    // `devices` counts those the renderer made.
+    window.fixture = { hud: null, frames: 0, late: 0, apart: [], refusals: [], failed: null, opened: null, standing: 0, lifecycle: [], devices: 0, send: (message) => worker.postMessage(message) };
     worker.onmessage = ({ data }) => {
         if (data.frame) {
             // The HUD shown is the newest the frame brought, or else stays.
@@ -36,6 +37,7 @@
             if (shown?.step !== data.frame.step) window.fixture.apart.push([shown?.step, data.frame.step]);
             if (data.huds.length) hud.textContent = `step ${shown.step}  ${shown.held ? 'held' : 'running'}  (hold W)`;
         }
+        if (data.device) window.fixture.devices += 1;
         if (data.opened) window.fixture.opened = data.opened;
         if (data.lifecycle) window.fixture.lifecycle.push(data.lifecycle);
         if (data.refusals || data.refused || data.error) window.fixture.refusals.push(data);

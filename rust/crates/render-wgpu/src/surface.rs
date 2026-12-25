@@ -90,6 +90,22 @@ impl WindowSurface {
         Self::new(gpu, surface, width, height)
     }
 
+    /// A surface for a browser canvas on a device that takes a lost one's
+    /// place: the canvas stays the page's, and its next frame is on `gpu`.
+    #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
+    pub fn for_canvas(
+        gpu: &Gpu,
+        canvas: wgpu::web_sys::OffscreenCanvas,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, GpuError> {
+        let surface = gpu
+            .instance
+            .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas))
+            .map_err(|error| GpuError::Surface(error.to_string()))?;
+        Self::new(gpu, surface, width, height)
+    }
+
     pub(crate) fn new(
         gpu: &Gpu,
         surface: wgpu::Surface<'static>,

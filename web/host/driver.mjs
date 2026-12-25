@@ -232,11 +232,17 @@ export function linkSound(host, port, renderer) {
 /// The page's clock runs through the rest, as through a pause: what a
 /// product owes of it is the runtime's to say, and a resumed one owes none.
 ///
-/// A frame that throws (a lost device makes `Scene.draw` throw) ends the
+/// After a lost graphics device draws are skipped until there is another,
+/// and then until the scene handed over for it is prepared, as before the
+/// first frame. It is drawn on the canvas `another` promises, when given:
+/// Chromium shows one frame of a canvas whose GPU process died, and then
+/// gives its worker no animation frame (https://issues.chromium.org/40191737).
+///
+/// A frame that throws, or a draw that says no other device came, ends the
 /// loop: the reason goes to the console and to `failed`. Returns `stop`,
 /// `wake`, and `take`: the driver's take for a caller outside the loop (a
 /// lifecycle call), whose outputs go with the next frame like the loop's.
-export function run(host, scene, renderer, shown, failed) {
+export function run(host, scene, renderer, shown, failed, another) {
     let [first, drawing, opening, stopped, resting] = [undefined, false, true, false, false];
     // What was taken since the last frame handed over, oldest first.
     const waiting = [];
@@ -248,18 +254,29 @@ export function run(host, scene, renderer, shown, failed) {
     const fail = (error) => {
         if (stopped) return;
         stopped = true;
-        const diagnostic = `the frame loop stopped: ${error?.message ?? error}`;
+        // A text is for the player as it is.
+        const diagnostic = typeof error === 'string' ? error : `the frame loop stopped: ${error?.message ?? error}`;
         console.error(diagnostic);
         failed?.(diagnostic);
+    };
+    // What came of a draw that drew nothing, for the next to go on from.
+    const skipped = (drawn) => {
+        drawing = false;
+        if (drawn.gone) return fail(drawn.gone);
+        if (!drawn.replaced) return;
+        drawing = true;
+        Promise.resolve(another?.()).then((canvas) => {
+            scene.drawOn(canvas);
+            return scene.prepared();
+        }).then(() => {
+            drawing = false;
+        }).catch(fail);
     };
     // Draws the first frame and, once the GPU has finished it, hands the
     // page its baseline. A skipped draw is tried again at the next frame.
     const open = () => {
         const drawn = JSON.parse(scene.draw());
-        if (drawn.skipped !== undefined) {
-            drawing = false;
-            return;
-        }
+        if (drawn.skipped !== undefined) return skipped(drawn);
         scene.finished().then(async () => {
             if (!stopped) await shown(waiting.splice(0), drawn);
             [drawing, opening] = [false, false];
@@ -295,13 +312,15 @@ export function run(host, scene, renderer, shown, failed) {
                     scene.finished().then(() => {
                         drawing = false;
                     }).catch(fail);
+                } else {
+                    skipped(drawn);
                 }
             }
         } catch (error) {
             return fail(error);
         }
         if (stands && handed) resting = true;
-        else requestAnimationFrame(frame);
+        else if (!stopped) requestAnimationFrame(frame);
     };
     const wake = () => {
         if (!resting || stopped) return;

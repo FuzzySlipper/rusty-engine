@@ -29,8 +29,8 @@ use product_host_contracts::{
     ProductHostDebugResult, ProductHostInputBatch, ProductHostInputResult,
     ProductHostLifecycleOperation, ProductHostObservation, ProductHostOperationOwner,
     ProductHostOperationResult, ProductHostPresentation, ProductHostPresentationReport,
-    ProductHostQueuedInput, ProductHostRuntimeError, ProductHostRuntimeReceipt, ProductHostUiFiles,
-    RuntimePublication,
+    ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeError, ProductHostRuntimeReceipt,
+    ProductHostUiFiles, RuntimePublication,
 };
 use render_model::RendererSettingsOverrides;
 use runtime_lifecycle::RuntimeInstanceId;
@@ -325,6 +325,13 @@ impl WebHost {
     /// with: what it is served as, and its bytes.
     pub fn ui_file(&self, id: u64) -> Option<(&'static str, Arc<[u8]>)> {
         (self.ui_files)(id)
+    }
+
+    /// Hands a renderer on another graphics device the whole scene, whatever
+    /// the product's state: before its first frame and once it stands, no
+    /// observation does ([`observe_and_publish`]).
+    pub fn serve_outputs(&mut self) {
+        let _ = (self.owner.session()).with_locked(|runtime| runtime.serve_outputs());
     }
 
     /// What the runtime's calls answered since the last take, in order.

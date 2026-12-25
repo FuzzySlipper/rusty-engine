@@ -395,6 +395,15 @@ impl Gpu {
         }
     }
 
+    /// Another device as [`Gpu::for_canvas`] makes one, after a loss: the
+    /// canvas is drawn to on it by a surface of its own
+    /// ([`crate::WindowSurface::for_canvas`]).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn another_later() -> Result<Self, GpuError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Self::make(instance, None, Caps::default(), false).await
+    }
+
     /// Whether both are handles to one device.
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.lost, &other.lost)

@@ -8,6 +8,9 @@
 //! over the whole scene. Until the output comes for that, whoever else takes
 //! the scene still finds the old renderer, so nothing is drawn with things of
 //! two devices.
+//!
+//! A browser answers later when it is asked for a device, so there a look
+//! only asks, and one that comes after the answer finds it.
 
 use std::time::Duration;
 
@@ -47,8 +50,9 @@ enum State {
     /// The device draws, or its loss was not seen yet.
     #[default]
     Drawing,
-    /// No other device was had yet, since when, and when to try again.
-    Looking(Instant, Instant),
+    /// No other device was had yet, since when, and when to try again; no
+    /// time while one is being made.
+    Looking(Instant, Option<Instant>),
     /// The other device waits for the scene.
     Made(Box<Gpu>),
     /// The scene was handed over; the output's next look puts it in place.
@@ -78,54 +82,112 @@ impl Lost {
     }
 }
 
+/// What the output's look for its device found.
+enum Look {
+    Here(Gpu),
+    Waits,
+    /// Another is to be made, like this one.
+    Make {
+        lost: Gpu,
+        why: String,
+        since: Instant,
+    },
+}
+
 impl SceneDriver {
     /// The device to draw this frame on, for the output's own thread to ask
     /// before each: what it draws to must be made on this one
     /// ([`Gpu::is_same`]). `None` while a lost device's successor is on its
     /// way: draw nothing and ask again soon. An error once none will come,
     /// which says why.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn device(&self) -> Result<Option<Gpu>, String> {
+        match self.look()? {
+            Look::Here(gpu) => Ok(Some(gpu)),
+            Look::Waits => Ok(None),
+            Look::Make { lost, why, since } => {
+                // With nothing held: the runtime goes on handing over
+                // meanwhile.
+                let another = lost.again();
+                self.made(&lost, why, since, another).map(|()| None)
+            }
+        }
+    }
+
+    /// As on a desktop, but the browser makes the other device while its
+    /// page goes on.
+    #[cfg(target_arch = "wasm32")]
+    pub fn device(self: &std::sync::Arc<Self>) -> Result<Option<Gpu>, String> {
+        match self.look()? {
+            Look::Here(gpu) => Ok(Some(gpu)),
+            Look::Waits => Ok(None),
+            Look::Make { lost, why, since } => {
+                let driver = std::sync::Arc::clone(self);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let another = Gpu::another_later().await;
+                    // The next look says so too where none will come.
+                    let _ = driver.made(&lost, why, since, another);
+                });
+                Ok(None)
+            }
+        }
+    }
+
+    fn look(&self) -> Result<Look, String> {
         let gpu = self.gpu();
         let Some(why) = gpu.lost() else {
-            return Ok(Some(gpu));
+            return Ok(Look::Here(gpu));
         };
         let now = Instant::now();
-        let since = {
-            let mut beside = self.beside();
-            let lost = &mut beside.lost;
-            if let State::Drawing = lost.state {
-                lost.losses.retain(|at| now - *at < OFTEN_WITHIN);
-                lost.losses.push(now);
-                if lost.losses.len() >= OFTEN {
-                    return Err(lost.give_up(format!(
-                        "the graphics card stopped {OFTEN} times within a minute ({why})"
-                    )));
-                }
-                lost.state = State::Looking(now, now);
+        let mut beside = self.beside();
+        let lost = &mut beside.lost;
+        if let State::Drawing = lost.state {
+            lost.losses.retain(|at| now - *at < OFTEN_WITHIN);
+            lost.losses.push(now);
+            if lost.losses.len() >= OFTEN {
+                return Err(lost.give_up(format!(
+                    "the graphics card stopped {OFTEN} times within a minute ({why})"
+                )));
             }
-            match std::mem::take(&mut lost.state) {
-                State::Ready(another) => {
-                    lost.state = State::Ready(another.clone());
-                    drop(beside);
-                    self.change_to(&another);
-                    return Ok(Some(*another));
-                }
-                State::Looking(since, next) if now >= next => {
-                    lost.state = State::Looking(since, now + RETRY);
-                    since
-                }
-                State::Gone(why) => {
-                    lost.state = State::Gone(why.clone());
-                    return Err(why);
-                }
-                waiting => {
-                    lost.state = waiting;
-                    return Ok(None);
-                }
+            lost.state = State::Looking(now, Some(now));
+        }
+        match std::mem::take(&mut lost.state) {
+            State::Ready(another) => {
+                lost.state = State::Ready(another.clone());
+                drop(beside);
+                self.change_to(&another);
+                Ok(Look::Here(*another))
             }
-        };
-        // Made with nothing held: the runtime goes on handing over meanwhile.
-        let another = gpu.again().and_then(|another| {
+            State::Looking(since, Some(next)) if now >= next => {
+                lost.state = State::Looking(since, None);
+                Ok(Look::Make {
+                    lost: gpu,
+                    why,
+                    since,
+                })
+            }
+            State::Gone(why) => {
+                lost.state = State::Gone(why.clone());
+                Err(why)
+            }
+            waiting => {
+                lost.state = waiting;
+                Ok(Look::Waits)
+            }
+        }
+    }
+
+    /// What came of making another device in place of `gpu`. An error where
+    /// none will come.
+    fn made(
+        &self,
+        gpu: &Gpu,
+        why: String,
+        since: Instant,
+        another: Result<Gpu, crate::GpuError>,
+    ) -> Result<(), String> {
+        let now = Instant::now();
+        let another = another.and_then(|another| {
             // A driver being replaced can leave the software adapter alone
             // for a while; a game is not playable on it.
             if another.is_software() && !gpu.is_software() {
@@ -148,9 +210,9 @@ impl SceneDriver {
                     GIVE_UP.as_secs()
                 )));
             }
-            Err(_) => {}
+            Err(_) => lost.state = State::Looking(since, Some(now + RETRY)),
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Puts the other device and the scene handed over for it in place of the

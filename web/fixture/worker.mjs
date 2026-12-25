@@ -25,7 +25,20 @@ let clear = () => {};
 // A lifecycle call on the live loop: pause (0), resume (1), shut down (2).
 let lifecycle = () => {};
 
+// The renderer's graphics device, to lose it as a driver's reset does.
+let device;
+const { requestDevice } = globalThis.GPUAdapter?.prototype ?? {};
+if (requestDevice) {
+    GPUAdapter.prototype.requestDevice = async function (...how) {
+        device = await requestDevice.apply(this, how);
+        if (live.on) postMessage({ device: true });
+        return device;
+    };
+}
+
 self.onmessage = async ({ data }) => {
+    live.on ||= data.live;
+    if (data.lose) return device.destroy();
     if (data.key) return press(data.key);
     if (data.clear) return clear();
     if (data.lifecycle !== undefined) return lifecycle(data.lifecycle);
