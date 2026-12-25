@@ -218,14 +218,21 @@ impl RuntimeVoxelScenePresentationBridge {
         self.spatial_owner = Some(spatial as *mut crate::spatial::RuntimeSpatialBridge);
     }
 
-    /// Tell a presentation's session which of its materials glow, for its far
-    /// cubes.
-    fn tell_what_glows(&mut self, presentation: u64) -> Result<(), CsharpEngineServicesError> {
-        let presentation = &self.state.presentations[&presentation];
-        let own = presentation.base_materials.iter();
-        let faces = presentation.face_materials.iter();
-        let glowing = (own.map(|(slot, material)| (*slot, material)))
-            .chain(faces.map(|((slot, _, _), material)| (*slot, material)))
+    /// Tell `session` which of the materials it is drawn with glow, for its
+    /// far cubes.
+    fn tell_what_glows(
+        &mut self,
+        session: NativeSpatialSessionHandle,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let of_session = (self.state.presentations.values())
+            .filter(|presentation| presentation.session.value == session.value);
+        let glowing = of_session
+            .flat_map(|presentation| {
+                let own = presentation.base_materials.iter();
+                let faces = presentation.face_materials.iter();
+                (own.map(|(slot, material)| (*slot, material)))
+                    .chain(faces.map(|((slot, _, _), material)| (*slot, material)))
+            })
             .filter(|(_, material)| material.glows())
             .map(|(slot, _)| slot)
             .collect();
@@ -233,7 +240,7 @@ impl RuntimeVoxelScenePresentationBridge {
             return Ok(());
         };
         // SAFETY: as in `keep_coarse_meshes`.
-        unsafe { &mut *spatial }.add_glowing_materials(presentation.session, &glowing)
+        unsafe { &mut *spatial }.set_glowing_materials(session, glowing)
     }
 
     /// Keep `session`'s coarse meshes while a presentation of it draws
@@ -368,7 +375,7 @@ impl RuntimeVoxelScenePresentationBridge {
         );
         // First, so that far cubes are never projected in full. The refresh
         // reports a session that is not there.
-        let _ = self.tell_what_glows(value);
+        let _ = self.tell_what_glows(request.session);
         let _ = self.keep_coarse_meshes(request.session);
         if let Err(error) = self.refresh(NativeVoxelScenePresentationHandle { value }) {
             self.state.presentations.remove(&value);
@@ -853,14 +860,16 @@ impl RuntimeVoxelScenePresentationBridge {
         presentation.base_material_provenance = resolved.base_material_provenance;
         presentation.face_material_provenance = resolved.face_material_provenance;
         presentation.base_material_count = resolved.base_material_count;
+        let session = presentation.session;
         // The refresh reports a session that is not there.
-        let _ = self.tell_what_glows(request.presentation.value);
+        let _ = self.tell_what_glows(session);
         match self.refresh(request.presentation) {
             Ok(readout) => Ok(readout),
             Err(error) => {
                 self.state
                     .presentations
                     .insert(request.presentation.value, previous);
+                let _ = self.tell_what_glows(session);
                 Err(error)
             }
         }
@@ -885,6 +894,7 @@ impl RuntimeVoxelScenePresentationBridge {
         self.frames.push(frame);
         // The session may already be gone.
         let _ = self.keep_coarse_meshes(removed.session);
+        let _ = self.tell_what_glows(removed.session);
         self.release_scatters([removed])
     }
 
@@ -1935,7 +1945,7 @@ mod tests {
             scene.mesh_options().glowing.clone()
         };
         assert_eq!(glowing(), [2].into());
-        // Another is lit and the first goes out, which it may do often.
+        // Another is lit and the first goes out.
         let bindings = bound([dark, dark, lit]);
         bridge
             .update_directional(NativeUpdateVoxelScenePresentationDirectionalRequest {
@@ -1946,7 +1956,19 @@ mod tests {
                 face_materials_len: 0,
             })
             .unwrap();
-        assert_eq!(glowing(), [2, 3].into());
+        assert_eq!(glowing(), [3].into());
+        // What a second presentation lights is lit until that goes.
+        let bindings = bound([lit, dark, dark]);
+        let other = bridge
+            .project_scene(NativeProjectVoxelSceneRequest {
+                session,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+            })
+            .unwrap();
+        assert_eq!(glowing(), [1, 3].into());
+        bridge.destroy(other).unwrap();
+        assert_eq!(glowing(), [3].into());
     }
 
     #[test]

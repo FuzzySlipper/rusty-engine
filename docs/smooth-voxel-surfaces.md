@@ -464,8 +464,10 @@ no scene of cubes leaves out. A change shows while playing.
 - A material that glows (emission above 0) counts four times, so a line of
   light one cube wide stays: a narrow lit window or a lantern is seen from far
   away. It can grow by a cube at each edge. A single glowing cube goes. A slot
-  counts from the first time it is bound to a glowing material and stays so,
-  so a lamp may go on and off without its surroundings being made again.
+  counts while one of the session's presentations binds it to a glowing
+  material: binding it to another makes the far cubes of the chunks that show it
+  again on a worker, as an edit there does, and once it is dark they look as if
+  it had never been lit.
 - Where two levels meet, a small mesh of the faces neither has closes the step.
 - Another level comes in over a fifth of a second, face by face, and only then
   do the faces before it go. Both are drawn meanwhile; shadows, rays and the

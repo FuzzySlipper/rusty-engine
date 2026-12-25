@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn levels_take_in_a_material_that_begins_to_glow() {
+    fn levels_take_in_a_material_that_begins_and_ends_to_glow() {
         // A line of 2 one cube wide in a wall of 1.
         let cells = (0..16).flat_map(|x| (0..16).map(move |y| [x, y, 0]));
         let wall = cells.map(|address| MaterialVoxel {
@@ -652,14 +652,25 @@ mod tests {
                 .collect::<BTreeSet<_>>()
         };
         assert_eq!(shown(&scene), [1].into());
-        scene.add_glowing_materials(&[2, 7].into());
+        let dark = scene
+            .cube_levels()
+            .unwrap()
+            .section_mesh(1, [0, 0, 0])
+            .cloned();
+        scene.set_glowing_materials([2, 7].into());
         // The chunks that show it, and none for a slot nothing is made of.
         assert_eq!(scene.chunks_ahead_of_levels().count(), 2);
         settle(&mut scene);
         assert_eq!(shown(&scene), [1, 2].into());
         assert_current(&scene);
-        scene.add_glowing_materials(&[2].into());
+        scene.set_glowing_materials([2].into());
         assert_eq!(scene.chunks_ahead_of_levels().count(), 0);
+        // Out again, it looks as it did before.
+        scene.set_glowing_materials(BTreeSet::new());
+        settle(&mut scene);
+        let levels = scene.cube_levels().unwrap();
+        assert_eq!(levels.section_mesh(1, [0, 0, 0]), dark.as_ref());
+        assert_current(&scene);
     }
 
     #[test]

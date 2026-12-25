@@ -341,19 +341,19 @@ impl RuntimeSpatialBridge {
         })
     }
 
-    /// The material slots a presentation of the session draws glowing
-    /// (`VoxelCollisionScene::add_glowing_materials`).
-    pub(crate) fn add_glowing_materials(
+    /// The material slots the session's presentations draw glowing
+    /// (`VoxelCollisionScene::set_glowing_materials`).
+    pub(crate) fn set_glowing_materials(
         &mut self,
         handle: NativeSpatialSessionHandle,
-        slots: &std::collections::BTreeSet<u16>,
+        slots: std::collections::BTreeSet<u16>,
     ) -> Result<(), CsharpEngineServicesError> {
         let options = self.session_mut(handle)?.scene.mesh_options();
-        if slots.is_subset(&options.glowing) {
+        if slots == options.glowing {
             return Ok(());
         }
         self.edit_scene(handle, |session| {
-            Arc::make_mut(&mut session.scene).add_glowing_materials(slots)
+            Arc::make_mut(&mut session.scene).set_glowing_materials(slots)
         })
     }
 
