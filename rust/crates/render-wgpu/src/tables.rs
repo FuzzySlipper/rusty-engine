@@ -148,8 +148,9 @@ pub(crate) struct GpuMesh {
     pub topology: Topology,
     /// (material slot, first index, index count)
     pub groups: Vec<(u16, u32, u32)>,
-    /// Static mesh default slot bindings; empty for payload meshes.
-    pub slots: BTreeMap<u16, String>,
+    /// The names of the materials a static mesh binds its slots to; empty
+    /// for payload meshes.
+    pub slots: BTreeMap<u16, u32>,
     /// Local bounds of every vertex, for culling.
     pub bounds: Aabb,
     /// Positions and indices kept for bounds and wireframe edges.
@@ -870,9 +871,10 @@ pub(crate) enum NodeKind {
         material: Material,
         has_payload: bool,
     },
+    /// The mesh and the materials it draws other slots with, by `Names` id.
     StaticMesh {
-        asset: String,
-        overrides: BTreeMap<u16, String>,
+        asset: u32,
+        overrides: BTreeMap<u16, u32>,
         parameters: BTreeMap<u16, MaterialInstanceParameters>,
     },
     Light(LightDescriptor),
@@ -912,6 +914,13 @@ impl Names {
         self.ids.insert(name.to_owned(), id);
         self.names.push(name.to_owned());
         id
+    }
+
+    /// The material each slot is bound to.
+    pub fn of_slots(&mut self, slots: &[render_model::MeshMaterialSlot]) -> BTreeMap<u16, u32> {
+        (slots.iter())
+            .map(|slot| (slot.slot, self.id(&slot.material)))
+            .collect()
     }
 
     pub fn get(&self, name: &str) -> Option<u32> {

@@ -637,7 +637,6 @@ impl Renderer {
                     &primitive.indices,
                     Topology::Triangles,
                     vec![(0, 0, primitive.indices.len() as u32)],
-                    BTreeMap::new(),
                 )?;
                 mesh.extra = extra_stream(
                     &model,
@@ -668,7 +667,6 @@ impl Renderer {
                         &primitive.indices,
                         Topology::Triangles,
                         vec![(0, 0, primitive.indices.len() as u32)],
-                        BTreeMap::new(),
                     )?;
                     rigid.insert((mesh_index as u32, primitive_index as u32 | LIT_CORE), mesh);
                 }

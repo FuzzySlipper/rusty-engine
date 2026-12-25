@@ -846,12 +846,18 @@ impl Renderer {
         }
         let mut rows = Vec::new();
         for (slot, first, count) in &mesh.groups {
-            let name = (card.overrides.iter())
-                .rfind(|(bound, _)| bound == slot)
-                .map(|(_, material)| material)
-                .or_else(|| mesh.slots.get(slot))?;
-            sources.push(name.clone());
-            let id = self.tables.names.get(name)?;
+            let names = &self.tables.names;
+            let id = match card.overrides.iter().rfind(|(bound, _)| bound == slot) {
+                Some((_, material)) => {
+                    sources.push(material.clone());
+                    names.get(material)?
+                }
+                None => {
+                    let id = *mesh.slots.get(slot)?;
+                    sources.push(names.name(id).to_owned());
+                    id
+                }
+            };
             if self.tables.materials.waiting().contains_key(&id) {
                 return None;
             }

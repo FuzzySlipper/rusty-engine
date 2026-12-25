@@ -410,11 +410,7 @@ impl TerrainPages {
                 .iter()
                 .map(|group| (group.material_slot, group.start, group.count))
                 .collect(),
-            slots: asset
-                .material_slots
-                .iter()
-                .map(|slot| (slot.slot, slot.material.clone()))
-                .collect(),
+            slots: Default::default(),
             bounds: Aabb {
                 min: payload.bounds.min.into(),
                 max: payload.bounds.max.into(),

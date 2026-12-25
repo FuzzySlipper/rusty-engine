@@ -438,6 +438,9 @@ impl Renderer {
                 parent,
                 instance,
             } => {
+                let names = &mut self.tables.names;
+                let asset = names.id(&instance.asset);
+                let overrides = names.of_slots(&instance.material_overrides);
                 self.insert_node(
                     gone,
                     *handle,
@@ -451,12 +454,8 @@ impl Renderer {
                         in_place_of: None,
                     },
                     NodeKind::StaticMesh {
-                        asset: instance.asset.clone(),
-                        overrides: instance
-                            .material_overrides
-                            .iter()
-                            .map(|slot| (slot.slot, slot.material.clone()))
-                            .collect(),
+                        asset,
+                        overrides,
                         parameters: BTreeMap::new(),
                     },
                 );
@@ -757,7 +756,6 @@ impl Renderer {
                         &format!("payload {}", handle.raw()),
                         data,
                         drawn_groups(payload),
-                        BTreeMap::new(),
                     )?,
                 };
                 mesh.texture_space = payload.texture_space;
@@ -985,7 +983,6 @@ impl Renderer {
                 &line.indices,
                 Topology::Lines,
                 vec![(0, 0, 2)],
-                BTreeMap::new(),
             ) {
                 let row = PayloadRow {
                     mesh: Arc::new(mesh),
@@ -1417,19 +1414,19 @@ impl Renderer {
                 overrides,
                 parameters,
             } => {
-                if let Some((mesh_id, mesh)) =
-                    wanted(names, &self.tables.static_meshes, &mut used, asset)
-                {
+                used.push(*asset);
+                if let Some(mesh) = self.tables.static_meshes.get(*asset) {
                     // A replaced payload (a deformed mesh) draws its own
                     // groups with the asset's slots.
                     let replaced = self.tables.payload_meshes.get(&handle);
                     let (mesh_ref, drawn) = match replaced {
                         Some(payload) => (MeshRef::Payload(handle), &payload.mesh),
-                        None => (MeshRef::Static(mesh_id), mesh),
+                        None => (MeshRef::Static(*asset), mesh),
                     };
+                    parts.reserve(drawn.groups.len());
+                    used.reserve(drawn.groups.len());
                     for (place, (slot, start, count)) in drawn.groups.iter().enumerate() {
-                        let id = (overrides.get(slot).or_else(|| mesh.slots.get(slot)))
-                            .map(|name| names.id(name));
+                        let id = (overrides.get(slot).or_else(|| mesh.slots.get(slot))).copied();
                         used.extend(id);
                         let row = id
                             .and_then(|id| Some((id, drawn_material(materials, &mut waits, id)?)));
@@ -1562,10 +1559,10 @@ impl Renderer {
                             if let Some(id) = overrides
                                 .iter()
                                 .rfind(|binding| binding.slot == *slot)
-                                .map(|binding| &binding.material)
-                                .or_else(|| mesh.slots.get(slot))
+                                .map(|binding| names.id(&binding.material))
+                                .or_else(|| mesh.slots.get(slot).copied())
                             {
-                                used.push(names.id(id));
+                                used.push(id);
                             }
                         }
                         let Some((id, row)) =
@@ -1663,9 +1660,8 @@ impl Renderer {
                         let id = overrides
                             .iter()
                             .rfind(|binding| binding.slot == *slot)
-                            .map(|binding| &binding.material)
-                            .or_else(|| mesh.slots.get(slot))
-                            .map(|name| names.id(name));
+                            .map(|binding| names.id(&binding.material))
+                            .or_else(|| mesh.slots.get(slot).copied());
                         used.extend(id);
                         let row = id
                             .and_then(|id| Some((id, drawn_material(materials, &mut waits, id)?)));
@@ -1781,7 +1777,8 @@ impl Renderer {
                 (part.first_index, part.index_count, part.owner) = (range.0, range.1, 0);
                 part.held = Some(held);
             }
-            let held = part.held.clone();
+            // Given back as the part is made.
+            let held = part.held.take();
             let mesh = (held.as_deref())
                 .or_else(|| self.mesh(&part.mesh))
                 .expect("each kind above binds only meshes that are defined");
@@ -1994,6 +1991,7 @@ impl Renderer {
                 // Its selected copies draw with their own pipelines.
                 self.prepare_part(selected_class, view_layer, selected_may_cast);
             }
+            part.held = held;
             made.push((part, row, bounds, displacement, (class, place), surface));
         }
         if let Some(sees) = volume_sees {
@@ -3057,9 +3055,8 @@ impl Renderer {
             }
         }
         // Its faces are few bytes: there is nothing to defer.
-        if let Some(mut mesh) = self.cube_mesh(&asset.payload) {
+        if let Some(mesh) = self.cube_mesh(&asset.payload) {
             self.preparation.forget(&asset.asset);
-            mesh.slots = bound_slots(asset);
             return self.install_static_mesh(asset, mesh);
         }
         if asset.deferred {
@@ -3140,9 +3137,10 @@ impl Renderer {
     fn install_static_mesh(
         &mut self,
         asset: &StaticMeshAsset,
-        mesh: GpuMesh,
+        mut mesh: GpuMesh,
     ) -> Result<(), String> {
         let id = self.tables.names.id(&asset.asset);
+        mesh.slots = self.tables.names.of_slots(&asset.material_slots);
         self.tables.static_meshes.insert(id, Arc::new(mesh));
         // Its instances and scatter patches draw it, including those that
         // arrived before it (scatter patches come from another service's
@@ -3230,9 +3228,8 @@ impl Renderer {
         indices: &[u32],
         topology: Topology,
         groups: Vec<(u16, u32, u32)>,
-        slots: BTreeMap<u16, String>,
     ) -> Result<GpuMesh, String> {
-        upload_vertices(&self.gpu, label, vertices, indices, topology, groups, slots)
+        upload_vertices(&self.gpu, label, vertices, indices, topology, groups)
     }
 }
 
@@ -3274,26 +3271,13 @@ fn thumb_of(texture: &TextureDescriptor, image: &resources::DecodedImage) -> cra
     crate::probes::Thumb::of(&image.rgba, image.width, image.height, srgb)
 }
 
-/// The material each of an asset's slots is bound to.
-fn bound_slots(asset: &StaticMeshAsset) -> BTreeMap<u16, String> {
-    (asset.material_slots.iter())
-        .map(|slot| (slot.slot, slot.material.clone()))
-        .collect()
-}
-
 /// A static mesh's streams uploaded as it draws them.
 pub(crate) fn upload_static_mesh(
     gpu: &crate::Gpu,
     asset: &StaticMeshAsset,
     data: resources::MeshData,
 ) -> Result<GpuMesh, String> {
-    let mut mesh = upload_mesh(
-        gpu,
-        &asset.asset,
-        data,
-        drawn_groups(&asset.payload),
-        bound_slots(asset),
-    )?;
+    let mut mesh = upload_mesh(gpu, &asset.asset, data, drawn_groups(&asset.payload))?;
     mesh.billboard = asset.payload.billboard;
     mesh.vertex_occlusion = asset.payload.vertex_occlusion;
     attach_layer_weights(gpu, &mut mesh, &asset.payload, &asset.asset)?;
@@ -3310,8 +3294,8 @@ pub(crate) fn as_streams(gpu: &crate::Gpu, mesh: &GpuMesh) -> Result<GpuMesh, St
         return Err("a mesh without faces".to_owned());
     };
     let data = resources::MeshData::Cubes(cubes.clone());
-    let (groups, slots) = (mesh.groups.clone(), mesh.slots.clone());
-    let mut streams = upload_mesh(gpu, "cubes as streams", data, groups, slots)?;
+    let mut streams = upload_mesh(gpu, "cubes as streams", data, mesh.groups.clone())?;
+    streams.slots.clone_from(&mesh.slots);
     streams.vertex_occlusion = mesh.vertex_occlusion;
     Ok(streams)
 }
@@ -3451,7 +3435,6 @@ fn upload_mesh(
     label: &str,
     data: resources::MeshData,
     groups: Vec<(u16, u32, u32)>,
-    slots: BTreeMap<u16, String>,
 ) -> Result<GpuMesh, String> {
     let (vertices, geometry) = match data {
         resources::MeshData::Streams(streams) => {
@@ -3465,7 +3448,7 @@ fn upload_mesh(
         }
     };
     let mut mesh = upload_geometry(gpu, label, vertices.as_flattened(), geometry)?;
-    (mesh.groups, mesh.slots) = (groups, slots);
+    mesh.groups = groups;
     Ok(mesh)
 }
 
@@ -3518,13 +3501,12 @@ pub(crate) fn upload_vertices(
     indices: &[u32],
     topology: Topology,
     groups: Vec<(u16, u32, u32)>,
-    slots: BTreeMap<u16, String>,
 ) -> Result<GpuMesh, String> {
     let positions = vertices.as_chunks::<VERTEX_FLOATS>().0.iter();
     let positions = positions.map(|vertex| Vec3::new(vertex[0], vertex[1], vertex[2]));
     let geometry = CpuGeometry::new(positions.collect(), indices.to_vec());
     let mut mesh = upload_geometry(gpu, label, vertices, geometry)?;
-    (mesh.topology, mesh.groups, mesh.slots) = (topology, groups, slots);
+    (mesh.topology, mesh.groups) = (topology, groups);
     Ok(mesh)
 }
 
