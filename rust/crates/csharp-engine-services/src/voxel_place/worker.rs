@@ -372,11 +372,9 @@ impl Workers {
         };
         workers.start("rusty-voxel-place", read)?;
         workers.start("rusty-place-smoke", |registry| {
-            crate::worker_priority::below_normal();
             flow(registry, &registry.bells[1], |place| &place.smoke);
         })?;
         workers.start("rusty-place-water", |registry| {
-            crate::worker_priority::below_normal();
             flow(registry, &registry.bells[2], |place| &place.water);
         })?;
         Ok(workers)
@@ -386,7 +384,10 @@ impl Workers {
         let registry = self.registry.clone();
         std::thread::Builder::new()
             .name(name.to_owned())
-            .spawn(move || work(&registry))
+            .spawn(move || {
+                crate::worker_priority::below_normal();
+                work(&registry);
+            })
             .map_err(|error| refused(format!("the thread {name} did not start: {error}")))?;
         Ok(())
     }

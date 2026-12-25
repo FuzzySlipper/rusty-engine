@@ -617,6 +617,7 @@ impl RuntimeSpatialBridge {
             std::thread::Builder::new()
                 .name("rusty-surface-navigation".to_owned())
                 .spawn(move || -> SurfaceOutcome {
+                    crate::worker_priority::below_normal();
                     let grid = derive(&scene, policy, Lane::Worker(&cancel), Instant::now())
                         .map_err(|error| error.to_string());
                     // Collision edits stop copying the scene once it is let go.

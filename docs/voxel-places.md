@@ -154,8 +154,7 @@ Three worker threads serve all places: one reads, one runs their smoke and one
 their water. The call that made an edit waits for none of them. Smoke and water each
 have a queue of their own, in which an edit takes effect at the time it was made.
 So when a large fire's smoke takes more than a thread has, the smoke falls behind
-and drops time, and the water keeps its pace. Both run below the game's priority
-and give way first where processors are short; the reader does not. **What a call reads of the two may
+and drops time, and the water keeps its pace. **What a call reads of the two may
 then be of two moments**, up to a second of the game apart; `PendingSeconds` of each
 says how far it is behind.
 

@@ -38,13 +38,7 @@ fn beside_walls(
     cell: VoxelCoord,
     reach: Option<f64>,
 ) -> Option<VoxelCoord> {
-    // Only a derived grid has a body and the collision it goes by.
-    let policy = &session.grid_cache(grid_id)?.key().policy;
-    let walls = Walls {
-        scene: &session.scene,
-        navigation,
-        body: &policy.character,
-    };
+    let walls = Walls::of(session, navigation, grid_id)?;
     let is_parted = |cell| walls.part(position, navigation.cell_center(cell));
     if !is_parted(cell) {
         return None;
@@ -56,8 +50,9 @@ fn beside_walls(
     };
     // Each cell on the way to the nearest costs a sweep: as a rule one close
     // by is found with few.
-    let near = nearest(policy.cell_size);
-    let further = reach.filter(|reach| *reach > policy.cell_size && !navigation.is_open(near));
+    let size = session.grid_cache(grid_id)?.key().policy.cell_size;
+    let near = nearest(size);
+    let further = reach.filter(|reach| *reach > size && !navigation.is_open(near));
     Some(further.map_or(near, nearest)).filter(|cell| navigation.is_open(*cell))
 }
 
@@ -78,16 +73,28 @@ impl RuntimeSpatialBridge {
         };
         let (position, reach) = (Vec3::new(at[0], at[1], at[2]), f64::from(reach));
         let mut cell = navigation.world_cell(position);
-        if !navigation.is_open(cell) {
+        let closed = !navigation.is_open(cell);
+        if closed {
             let is_open = |cell| navigation.is_open(cell);
             cell = navigation.nearest_support(position, Some(reach), is_open);
             if !navigation.is_open(cell) {
                 return svc_crowd::Side::Here;
             }
         }
-        match beside_walls(session, navigation, grid_id, position, cell, Some(reach)) {
-            None => svc_crowd::Side::Here,
-            Some(cell) => svc_crowd::Side::There(navigation.cell_center(cell).to_array()),
+        let there = |cell| svc_crowd::Side::There(navigation.cell_center(cell).to_array());
+        if let Some(cell) = beside_walls(session, navigation, grid_id, position, cell, Some(reach))
+        {
+            return there(cell);
+        }
+        // A position beside a wall that closes its cell has a side as well. One
+        // inside something solid has none, and is come to from all round.
+        let beside = closed
+            && Walls::of(session, navigation, grid_id)
+                .is_some_and(|walls| !walls.part(position, navigation.cell_center(cell)));
+        if beside {
+            there(cell)
+        } else {
+            svc_crowd::Side::Here
         }
     }
 }
@@ -100,7 +107,20 @@ struct Walls<'a> {
     body: &'a CharacterControllerConfig,
 }
 
-impl Walls<'_> {
+impl<'a> Walls<'a> {
+    /// Only a derived grid has a body and the collision it goes by.
+    fn of(
+        session: &'a SpatialSession,
+        navigation: &'a NavigationState,
+        grid_id: u64,
+    ) -> Option<Self> {
+        Some(Self {
+            scene: &session.scene,
+            navigation,
+            body: &session.grid_cache(grid_id)?.key().policy.character,
+        })
+    }
+
     /// Whether something is in the way straight from one place to another.
     fn part(&self, from: Vec3, to: Vec3) -> bool {
         let across = core_space::WorldVec::new(

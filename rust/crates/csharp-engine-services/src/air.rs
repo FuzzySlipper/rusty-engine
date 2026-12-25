@@ -98,6 +98,7 @@ impl AirKeeper {
         let thread = std::thread::Builder::new()
             .name("rusty-air-graph".to_owned())
             .spawn(move || {
+                crate::worker_priority::below_normal();
                 work(&worker);
             })
             .ok();

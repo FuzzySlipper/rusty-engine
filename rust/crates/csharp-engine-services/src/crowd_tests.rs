@@ -523,7 +523,11 @@ fn block(low: [f32; 3], high: [f32; 3]) -> [Face; 6] {
 
 /// A place with grid 2 in cells of a metre: a floor and walls 10 cm thick
 /// across it, each with a doorway from x = 4 to 5.4.
-fn walled(walls: &[f32], [wide, deep]: [f32; 2]) -> Place {
+fn walled(walls: &[f32], size: [f32; 2]) -> Place {
+    walled_in(1.0, walls, size)
+}
+
+fn walled_in(cell: f64, walls: &[f32], [wide, deep]: [f32; 2]) -> Place {
     let mut faces = block([0.0, -0.5, 0.0], [wide, 0.0, deep]).to_vec();
     for z in walls {
         for [low, high] in [[0.0, 4.0], [5.4, wide]] {
@@ -531,7 +535,7 @@ fn walled(walls: &[f32], [wide, deep]: [f32; 2]) -> Place {
         }
     }
     let (place, _) = laid(&faces, [wide, deep], |config| {
-        config.cell_size = 1.0;
+        config.cell_size = cell;
         config.character.shape.radius = SLIM;
     });
     place
@@ -632,6 +636,64 @@ fn a_goal_behind_a_thin_wall_is_reached_round_by_the_door() {
             assert!(away < 1.6, "{away} {case:?}");
         }
     });
+}
+
+#[test]
+fn a_body_put_across_a_wall_in_its_own_cell_changes_sides() {
+    // The wall runs through a cell of 2 m, whose middle is beyond it.
+    let mut place = walled_in(2.0, &[4.4], [10.0, 10.0]);
+    for mover in [NativeCrowdMover::Crowd, NativeCrowdMover::Product] {
+        let body = NativeCrowdBody {
+            mover,
+            ..slim(1, [1.0, 5.0])
+        };
+        place.remove(&[1]);
+        place.set(&[body, slim(2, [1.0, 7.0])], &[]);
+        place.run(1.0);
+        place.put(1, [1.0, 4.1]);
+        place.run(1.0);
+        // Who comes to it comes round by the door.
+        let whom = NativeCrowdGoal {
+            aim: NativeCrowdAim::Go,
+            ..go(2, 1.0, 3.2)
+        };
+        place.set(&[], &[whom]);
+        let there = place.run(0.5);
+        assert!(there[0].position.z < 4.35, "{:?}", there[0]);
+    }
+    // Moved on by its product with small steps, it is not lost there.
+    for step in 0..60 {
+        place.put(1, [1.0 + step as f32 * 0.04, 4.1]);
+        let there = place.run(1.0 / 60.0)[0];
+        assert_ne!(there.state, NativeCrowdState::NoWay, "{there:?}");
+    }
+}
+
+#[test]
+fn nobody_arrives_through_a_wall_however_near() {
+    // The wall is in the middle of its cells, of which the larger are open on
+    // one side of it and the smaller closed.
+    for (cell, wall, from, to, within) in [
+        (1.0, 4.5, [0.8, 3.5], [0.8, 5.5], 2.1),
+        (1.0, 4.5, [1.5, 5.4], [1.5, 3.6], 1.9),
+        (1.0, 4.5, [0.8, 3.5], [0.8, 4.8], 1.4),
+        (0.5, 4.25, [0.8, 3.5], [0.8, 5.0], 1.6),
+        (0.5, 4.25, [0.8, 3.5], [0.8, 4.4], 1.0),
+        (0.5, 4.25, [0.8, 5.0], [0.8, 4.1], 1.0),
+    ] {
+        let mut place = walled_in(cell, &[wall], [7.0, 9.0]);
+        let goal = NativeCrowdGoal {
+            distance: within,
+            ..go(1, to[0], to[1])
+        };
+        place.set(&[slim(1, from)], &[goal]);
+        let there = place.run(0.5)[0];
+        assert_eq!(there.state, NativeCrowdState::Walks, "{to:?} {there:?}");
+        let there = place.run(20.0)[0];
+        assert_eq!(there.state, NativeCrowdState::Stands, "{to:?} {there:?}");
+        let side = (there.position.z - wall) * (to[1] - wall);
+        assert!(side > 0.0, "{to:?} {there:?}");
+    }
 }
 
 /// Microseconds the call and the step after it take in which a thousand

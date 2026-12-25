@@ -184,20 +184,30 @@ impl Crowd {
         }
     }
 
-    /// Whether a body put at `at` goes on in the cell around it from where it
-    /// stood, so that no wall can have come between.
+    /// Whether a body put at `at` is on the side of every wall it was on: it is
+    /// in the same cell, and moved by less than its radius, by which nothing that
+    /// keeps clear of a wall comes to it.
     pub(super) fn goes_on(&self, index: usize, at: [f32; 3]) -> bool {
         let walker = &self.walkers[index];
-        let Some(floor) = self
-            .floor(walker.body.ground)
-            .filter(|_| walker.cell != NONE)
-        else {
-            return false;
-        };
+        let far = apart(flat(walker.at), flat(at));
+        let floor = self.floor(walker.body.ground);
+        let floor = floor.filter(|_| walker.cell != NONE && far < walker.body.radius);
+        let tall = walker.body.height.max(1.0);
+        floor.is_some_and(|floor| floor.ground.nearest(at, STANDS, tall) == Some(walker.cell))
+    }
+
+    /// Whether nothing is between a walker and a point: it can go straight
+    /// there, or nobody can stand there, so that it is only gone up to.
+    pub(super) fn comes_to(&self, floor: &Floor, walker: &Walker, to: Toward) -> bool {
         let ground = &floor.ground;
-        let cell = ground.nearest(at, STANDS, walker.body.height.max(1.0));
-        cell == Some(walker.cell)
-            || cell.is_some()
-                && ground.line(walker.cell, flat(walker.at), flat(at), |_| true) == cell
+        let end = match to.side {
+            Side::Here => (ground.nearest(to.point, 0.0, LEADS)).map(|_| flat(to.point)),
+            side => (side.cell(ground, to.point, LEADS, LEADS))
+                .map(|cell| ground.within(cell, flat(to.point))),
+        };
+        end.is_none_or(|end| {
+            let line = ground.line(walker.cell, flat(walker.at), end, |_| true);
+            line.is_some()
+        })
     }
 }

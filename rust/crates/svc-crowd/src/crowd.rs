@@ -1433,7 +1433,13 @@ impl Crowd {
                         end.is_some_and(|cell| point.has(floor, cell))
                     };
                     far(point) < CLOSE
-                        && (line(1.0) || self.arrived(index, point.at, within) && line(f32::MAX))
+                        && (line(1.0) || {
+                            let to = Toward {
+                                side: point.side(floor.id),
+                                ..point.at.into()
+                            };
+                            self.arrived(floor, index, to, within) && line(f32::MAX)
+                        })
                 };
                 // One whose cell it is in: no way leads any nearer.
                 let here =
@@ -1535,22 +1541,7 @@ impl Crowd {
         let walker = &self.walkers[index];
         let to = toward.point;
         let far = apart(flat(to), flat(walker.at));
-        // Not through a thin wall.
-        let beyond = || {
-            let ground = &floor.ground;
-            let end = match toward.side {
-                Side::Here => to,
-                side => match side.cell(ground, to, LEADS, LEADS) {
-                    Some(cell) => {
-                        let [x, z] = ground.within(cell, flat(to));
-                        [x, to[1], z]
-                    }
-                    None => return true,
-                },
-            };
-            ground.parted(walker.cell, flat(walker.at), end)
-        };
-        if self.arrived(index, to, within) && !beyond() {
+        if self.arrived(floor, index, toward, within) {
             thought.state = State::Stands;
             thought.left = far;
             thought.face = yaw;
@@ -1560,19 +1551,22 @@ impl Crowd {
         }
     }
 
-    /// Whether it is near enough to a point to stand there.
-    fn arrived(&self, index: usize, to: [f32; 3], within: f32) -> bool {
+    /// Whether it is near enough to a point to stand there, with nothing between.
+    fn arrived(&self, floor: &Floor, index: usize, toward: Toward, within: f32) -> bool {
         let walker = &self.walkers[index];
+        let to = toward.point;
         let far = apart(flat(to), flat(walker.at));
         let level = (to[1] - walker.at[1]).abs() < walker.body.height.max(1.0);
         let there = walker.state == State::Stands && far <= within + 0.6;
         // Who has tried for a while is as near as he gets.
         let near = far <= within + ((walker.close - 1.5) * 0.4).clamp(0.0, 1.5);
-        level && (near || there || self.crowded(index, to))
+        level
+            && ((near || there) && self.comes_to(floor, walker, toward)
+                || self.crowded(floor, index, to))
     }
 
     /// Whether the way ends at somebody who has arrived at the same point.
-    fn crowded(&self, index: usize, to: [f32; 3]) -> bool {
+    fn crowded(&self, floor: &Floor, index: usize, to: [f32; 3]) -> bool {
         let walker = &self.walkers[index];
         let mut crowded = false;
         self.squares.around(flat(walker.at), 1.0, |stood| {
@@ -1588,7 +1582,11 @@ impl Crowd {
                 && apart(flat(theirs), flat(to)) < 0.5
                 && apart(flat(other.at), flat(walker.at))
                     < other.body.radius + walker.body.radius + 0.12
-                && apart(flat(other.at), flat(to)) < apart(flat(walker.at), flat(to));
+                && apart(flat(other.at), flat(to)) < apart(flat(walker.at), flat(to))
+                && (other.body.ground != floor.id
+                    || (floor.ground)
+                        .line(walker.cell, flat(walker.at), flat(other.at), |_| true)
+                        .is_some());
         });
         crowded
     }
