@@ -31,7 +31,7 @@
 #import rusty::terrain::{terrain_vertex, terrain_color, terrain_weights, terrain_bed, terrain_data}
 #endif
 #ifdef CUBE_FACES
-#import rusty::cubes::cube_vertex
+#import rusty::cubes::{cube_vertex, cube_width}
 #endif
 #ifdef SCATTER
 #import rusty::ground_marks::trodden
@@ -868,6 +868,11 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
     surface.base = surface.tint * vec4<f32>(card.color, met.coverage);
     surface.world_position = card_place;
     surface.uv = in.uv;
+#ifdef CUBE_FACES
+    surface.cube_width = cube_width(row.palette);
+#else
+    surface.cube_width = 1.0;
+#endif
     normal_accord = clamp(length(card.normal), 0.0, 1.0);
     surface.normal = normalize(turn * (card.normal + vec3<f32>(0.0, 1e-4, 0.0)));
     surface.roughness = spread_roughness(clamp(card.roughness, 0.0525, 1.0));
@@ -960,6 +965,11 @@ fn standard_surface(in: VsOut, front: bool) -> Surface {
 #endif
     surface.world_position = in.world_position;
     surface.uv = in.uv;
+#ifdef CUBE_FACES
+    surface.cube_width = cube_width(row.palette);
+#else
+    surface.cube_width = 1.0;
+#endif
     surface.roughness = 1.0;
     surface.metalness = 0.0;
 #ifdef VERTEX_OCCLUSION

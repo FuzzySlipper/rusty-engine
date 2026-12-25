@@ -454,7 +454,10 @@ nothing to such a session.
 - Where two levels meet, a small mesh of the faces neither has closes the step.
 - Pictures are as large on wide cubes as on narrow ones. Tone and relief drawn
   by a product's shader from tile coordinates carry on through a change of
-  level.
+  level: a wide cube shows the tones of the small ones it stands for, which
+  flicker far away. For one tone a cube, take it from
+  `floor(surface.uv / surface.cube_width) * surface.cube_width`, and let it
+  fade as `fwidth(surface.uv) / surface.cube_width` nears 1, a cube a pixel.
 - Levels take in a change on a worker thread, one batch at a time. What is
   near shows it at once, and what is far when its level has it.
 - A change of level is no change to the baked indirect light. What was baked

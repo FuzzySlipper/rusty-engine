@@ -499,6 +499,9 @@ struct Surface {
     world_position: vec3<f32>,
     // The mesh uv; a voxel surface's tile coordinates in cells.
     uv: vec2<f32>,
+    // How many of those cells its cube is wide: 1, or for a cube drawn in
+    // place of smaller ones far away (`SetSmallestCube`) 2 to 32.
+    cube_width: f32,
     roughness: f32,
     metalness: f32,
     // Scales ambient light (the occlusion map).

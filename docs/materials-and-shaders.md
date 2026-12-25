@@ -170,7 +170,9 @@ fn shade(surface: Surface) -> vec4<f32> {
   draws two skinned chains sharing one material, each with its own value.
 - **What it gets.** `Surface` holds the base colour and alpha, the tint
   (material, node and vertex colour without the texture), the shading normal,
-  world position, uv, roughness, metalness, occlusion and emission.
+  world position, uv, roughness, metalness, occlusion and emission, and of a
+  [scene of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) `cube_width`, how
+  many cells its cube is wide.
   `material.parameters` holds the eight `MaterialShader` vectors, and
   `product_map_a` and `product_map_b` (with `product_sampler_a`/`_b`, in
   `rusty::material`) its `TextureA` and `TextureB`: white when unset, sampled

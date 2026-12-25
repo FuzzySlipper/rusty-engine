@@ -398,6 +398,7 @@ fn volume_surface(
     surface.world_position = hit.point;
     surface.normal = normal;
     surface.uv = maps.uv;
+    surface.cube_width = 1.0;
     surface.occlusion = 1.0;
     surface.tint = vec4<f32>(material.color, material.alpha);
     surface.base = surface.tint * base.color;

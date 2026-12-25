@@ -64,8 +64,12 @@ fn cube_place(face: vec2<u32>, along: f32, over: f32) -> vec3<f32> {
 // The point `cell` cells from the grid's origin, in cells of the pictures of a
 // mesh whose parts' palette is `palette`, from where their places count.
 fn cube_cells(palette: vec4<u32>, cell: vec3<f32>) -> vec3<f32> {
-    let wide = f32(1u << ((palette.x >> CUBE_WIDER_AT) & 31u));
-    return cell * wide + bitcast<vec3<f32>>(palette.yzw);
+    return cell * cube_width(palette) + bitcast<vec3<f32>>(palette.yzw);
+}
+
+// How many of their pictures' cells the cubes of such a mesh are wide.
+fn cube_width(palette: vec4<u32>) -> f32 {
+    return f32(1u << ((palette.x >> CUBE_WIDER_AT) & 31u));
 }
 
 // Where a face's picture has the grid point `point`
