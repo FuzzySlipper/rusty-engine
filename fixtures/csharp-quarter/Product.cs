@@ -13,7 +13,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 {
     private const string Stream = "quarter", Contract = "quarter.hud.v1";
     private const double FieldOfView = 62, Near = 0.06, Far = 400;
-    private const float FlySpeed = 6, FastSpeed = 18, HudSeconds = 0.2f, SmokePerKilogram = 50, TorchReach = 3, TorchWatts = 25_000, HoleRadius = 0.2f, OilAmount = 1, BoltJoules = 6_000_000, LampJoules = 3_000_000, BoltKilograms = 0.12f, ShockReach = 9;
+    private const float FlySpeed = 6, FastSpeed = 18, HudSeconds = 0.2f, SmokePerKilogram = 50, TorchReach = 3, TorchWatts = 25_000, HoleRadius = 0.2f, OilAmount = 1, BoltJoules = 6_000_000, LampJoules = 3_000_000, BoltKilograms = 0.12f, ShockReach = 9, FlamePerKilogram = 400_000;
     private const float Breeze = 4, Gale = 11, Shower = 25, Cloudburst = 90;
     private const int Population = 100;
     private const ulong HeldTorch = 1, FallenLamp = 2, FirstFixed = 1, FirstDoorFact = 20, LampFact = 100, FuseFact = 200, BoltFact = 300;
@@ -276,7 +276,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("quarter.blast", Description = "Sets off so many kilograms of TNT at x y z metres.")]
     public string BlastAt(float kilograms, float x, float y, float z)
     {
-        SetOff(new(x, y, z), kilograms);
+        SetOff(new Vector3(x, y, z), kilograms);
         return $"{kilograms} kg";
     }
 
@@ -321,7 +321,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         PlaceWaterSample water = engine.PlaceWater.Sample(quarter.Place, at + new Vector3(0, 0.02f, 0));
         if (water.Wet) at.Y = water.Surface;
         sky.Strike(at);
-        SetOff(at + new Vector3(0, 0.2f, 0), BoltKilograms);
+        SetOff([(at + new Vector3(0, 0.2f, 0), BoltKilograms)], flame: 0);
         engine.Fire.Flare(quarter.Fire, at, new(0.4f), BoltJoules);
         VoxelPlaceShockResult shock = engine.VoxelPlace.TraceShock(new VoxelPlaceShockRequest(quarter.Place, at, ShockReach, Materials.Table.Conducting));
         foreach (VoxelPlaceShocked piece in shock.Shocked.Span)
@@ -397,10 +397,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void SetOff(Vector3 at, float kilograms) => SetOff([(at, kilograms)]);
 
     /// <summary>What goes off in one moment is one flash.</summary>
-    private void SetOff(List<(Vector3 At, float Kilograms)> charges)
+    private void SetOff(List<(Vector3 At, float Kilograms)> charges, float flame = FlamePerKilogram)
     {
         if (charges.Count == 0) return;
-        engine.Blast.Detonate(new(quarter.Blast, charges.Select(charge => new BlastCharge(charge.At, charge.Kilograms * BlastConvenience.TntJoules, SmokePerKilogram * charge.Kilograms, Flame: 0)).ToArray()));
+        engine.Blast.Detonate(new(quarter.Blast, charges.Select(charge => new BlastCharge(charge.At, charge.Kilograms * BlastConvenience.TntJoules, SmokePerKilogram * charge.Kilograms, flame * charge.Kilograms)).ToArray()));
         float all = charges.Sum(charge => charge.Kilograms);
         Vector3 middle = charges.Aggregate(Vector3.Zero, (sum, charge) => sum + charge.At * charge.Kilograms) / all;
         blasts.GoesOff(middle, all);

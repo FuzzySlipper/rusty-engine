@@ -521,7 +521,7 @@ impl Held {
         });
     }
 
-    /// Shares the flames that are due among the air that charges left hot: by
+    /// Shares each flame that is due among the air that its charge left hot: by
     /// its heat, and by its voxels.
     fn burn(&mut self) {
         let flames = std::mem::take(&mut self.flames);
@@ -531,29 +531,27 @@ impl Held {
         let (Some(air), Some(place), false) = (&self.air, &self.place, due.is_empty()) else {
             return;
         };
-        let mut hot = air.hot(FIREBALL);
-        if hot.is_empty() {
-            hot = due
-                .iter()
-                .map(|flame| (flame.voxel, flame.joules))
-                .collect();
-        }
-        let joules: f64 = due.iter().map(|flame| flame.joules).sum();
-        let heat: f64 = hot.iter().map(|(_, heat)| heat).sum();
         let pockets = air.pockets();
+        let side = pockets.side();
         let mut shares: BTreeMap<[i64; 3], f64> = BTreeMap::new();
-        for (first, warm) in hot {
-            let side = pockets.side();
-            let node = pockets.pocket_at(first);
-            let corner = first.map(|along| along / side * side);
-            let voxels: Vec<_> = (0..side.pow(3))
-                .map(|voxel| [voxel % side, voxel / side % side, voxel / (side * side)])
-                .map(|past| [0, 1, 2].map(|axis| corner[axis] + past[axis]))
-                .filter(|voxel| pockets.pocket_at(*voxel) == node)
-                .collect();
-            let share = joules * warm / heat / voxels.len() as f64;
-            for voxel in voxels {
-                *shares.entry(place.address(voxel)).or_default() += share;
+        for flame in due {
+            let mut hot = air.hot(flame.voxel, FIREBALL);
+            if hot.is_empty() {
+                hot.push((flame.voxel, 1.0));
+            }
+            let heat: f64 = hot.iter().map(|(_, heat)| heat).sum();
+            for (first, warm) in hot {
+                let node = pockets.pocket_at(first);
+                let corner = first.map(|along| along / side * side);
+                let voxels: Vec<_> = (0..side.pow(3))
+                    .map(|voxel| [voxel % side, voxel / side % side, voxel / (side * side)])
+                    .map(|past| [0, 1, 2].map(|axis| corner[axis] + past[axis]))
+                    .filter(|voxel| pockets.pocket_at(*voxel) == node)
+                    .collect();
+                let share = flame.joules * warm / heat / voxels.len() as f64;
+                for voxel in voxels {
+                    *shares.entry(place.address(voxel)).or_default() += share;
+                }
             }
         }
         let shares = (shares.into_iter()).map(|(address, joules)| (address, joules as f32));

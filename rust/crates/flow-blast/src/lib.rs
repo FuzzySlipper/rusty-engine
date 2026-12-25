@@ -939,20 +939,50 @@ impl Blast {
         self.net.gas[slot] = Gas::of(&air.amounts);
     }
 
-    /// What is left of the fireballs: the first voxel of each cell of air that
-    /// is so many kelvin warmer than outside, and the joules that took. Once a
-    /// front has left, that is what the charges were.
-    pub fn hot(&self, kelvin: f64) -> Vec<([usize; 3], f64)> {
+    /// What is left of the fireball of a charge that went off at `from`: the
+    /// first voxel of each cell of air that is so many kelvin warmer than
+    /// outside and hangs together with the cell there, and the joules that
+    /// took. Once a front has left, that is what the charge was. Those of two
+    /// charges that touch are one.
+    pub fn hot(&self, from: [usize; 3], kelvin: f64) -> Vec<([usize; 3], f64)> {
         let least = 1.0 + kelvin / WARM;
-        (self.net.slots())
-            .filter_map(|slot| {
-                let (air, gas) = (&self.net.airs[slot as usize], &self.net.gas[slot as usize]);
-                let cold = f64::from(OUTSIDE.pressure * gas.density / OUTSIDE.density);
-                let pressure = f64::from(gas.pressure);
-                (pressure > least * cold)
-                    .then_some((air.first, (pressure - cold) / (GAMMA - 1.0) * air.room))
-            })
-            .collect()
+        let warm = |slot: u32| {
+            let (air, gas) = (&self.net.airs[slot as usize], &self.net.gas[slot as usize]);
+            let cold = f64::from(OUTSIDE.pressure * gas.density / OUTSIDE.density);
+            let pressure = f64::from(gas.pressure);
+            (pressure > least * cold)
+                .then_some((air.first, (pressure - cold) / (GAMMA - 1.0) * air.room))
+        };
+        let Some(first) = (self.pockets.pocket_at(from)).and_then(|pocket| self.net.slot(pocket))
+        else {
+            return Vec::new();
+        };
+        let mut seen = vec![false; self.net.airs.len()];
+        for known in [BEYOND, first] {
+            seen[known as usize] = true;
+        }
+        let mut hot: Vec<_> = warm(first).into_iter().collect();
+        let mut next = vec![first];
+        while let Some(slot) = next.pop() {
+            for link in &self.net.airs[slot as usize].links {
+                let Some(link) = &self.net.links[*link as usize] else {
+                    continue;
+                };
+                let beside = if link.low == slot {
+                    link.high
+                } else {
+                    link.low
+                };
+                if std::mem::replace(&mut seen[beside as usize], true) {
+                    continue;
+                }
+                if let Some(found) = warm(beside) {
+                    hot.push(found);
+                    next.push(beside);
+                }
+            }
+        }
+        hot
     }
 
     /// Joules and kilograms in the air kept, more than still air has.

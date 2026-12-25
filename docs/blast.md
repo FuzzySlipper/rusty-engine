@@ -42,8 +42,8 @@ a room that water fills to the ceiling it is a dud.
 
 Its **flame** is for the [fires](fire.md) of the place, and there is none unless it is
 given one. A tenth of a second on, once the front has let go of it, it burns for a second
-in the gas the charge left hot, some 12 m³ for a kilogram of TNT: it goes through a door
-with that gas and not behind a wall. `BlastConvenience.TntFlame` for each kilogram lights
+in the gas that charge left hot, some 12 m³ for a kilogram of TNT: it goes through a door
+with that gas and not behind a wall. Charges whose hot gas touches share it. `BlastConvenience.TntFlame` for each kilogram lights
 straw, cloth and oil there. A beam takes longer to catch, as it does in earnest.
 
 ```csharp

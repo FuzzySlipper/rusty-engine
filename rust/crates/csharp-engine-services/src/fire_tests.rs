@@ -718,7 +718,7 @@ fn a_blast_blows_out_what_has_just_caught() {
 }
 
 /// The flames of a charge light the straw about it and not that behind a wall,
-/// and a charge without any lights none.
+/// where a charge without any goes off at the same time and lights none.
 #[test]
 fn a_charge_with_a_flame_lights_the_straw_on_its_side_of_a_wall() {
     let lit = |flame: f32| {
@@ -742,7 +742,12 @@ fn a_charge_with_a_flame_lights_the_straw_on_its_side_of_a_wall() {
             smoke: 20.0,
             flame,
         };
-        world.blast(place, &[charge]);
+        let without = NativeBlastCharge {
+            position: at(3.4, 1.0, 2.0),
+            flame: 0.0,
+            ..charge
+        };
+        world.blast(place, &[charge, without]);
         world.run(2.0);
         let caught = (world.changes.iter()).filter(|told| told.event == NativeFireEvent::Caught);
         let behind = caught.clone().filter(|told| told.address.x > 9).count();

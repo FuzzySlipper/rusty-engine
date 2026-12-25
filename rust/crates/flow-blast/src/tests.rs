@@ -490,7 +490,7 @@ fn the_fireball_stays_where_its_front_left_it() {
         let mut blast = Blast::new(voxels, SIDE, EDGE);
         assert!(blast.charge([48.0; 3], kilograms * TNT));
         blast.run(0.1);
-        let hot = blast.hot(100.0);
+        let hot = blast.hot([48; 3], 100.0);
         let room = hot.len() as f64 * blast.cell().powi(3);
         let far = |at: &[usize; 3]| {
             let off = at.map(|along| (along as f64 + 0.5 * SIDE as f64 - 48.0) * EDGE);
@@ -513,4 +513,24 @@ fn the_fireball_stays_where_its_front_left_it() {
         assert!(farthest < 2.0 * kilograms.cbrt() + 0.5, "{farthest} m");
     }
     radius(1.0, true);
+}
+
+/// Two charges at once on either side of a wall leave a fireball each, and
+/// each knows its own, wherever about it the other goes off.
+#[test]
+fn each_charge_knows_its_own_fireball() {
+    for (other, kilograms) in [(60.0, 0.3), (68.0, 0.3), (60.0, 3.0)] {
+        let mut voxels = Voxels::filled([96; 3], AIR);
+        voxels.fill([46, 0, 0], [50, 96, 96], STONE);
+        let mut blast = Blast::new(voxels, SIDE, EDGE);
+        assert!(blast.charge([36.0, 48.0, 48.0], 0.3 * TNT));
+        assert!(blast.charge([other, 48.0, 48.0], kilograms * TNT));
+        blast.run(0.1);
+        let ours = blast.hot([36, 48, 48], 100.0);
+        let theirs = blast.hot([other as usize, 48, 48], 100.0);
+        println!("{} and {} cells", ours.len(), theirs.len());
+        assert!(!ours.is_empty() && !theirs.is_empty());
+        assert!(ours.iter().all(|(at, _)| at[0] < 46));
+        assert!(theirs.iter().all(|(at, _)| at[0] >= 50));
+    }
 }
