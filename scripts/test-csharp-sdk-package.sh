@@ -53,7 +53,11 @@ consumer_dir="$work_dir/consumer"
 source_override_dir="$work_dir/source-override"
 package_version=0.1.0-sdktest7698
 
-"$repo_root/scripts/pack-csharp-sdk.sh" "$package_version" "$feed_dir" >/dev/null
+# dotnet writes its errors to standard output.
+"$repo_root/scripts/pack-csharp-sdk.sh" "$package_version" "$feed_dir" >"$work_dir/pack.log" || {
+    cat "$work_dir/pack.log" >&2
+    exit 1
+}
 if "$repo_root/scripts/pack-csharp-sdk.sh" "$package_version" "$feed_dir" >/dev/null 2>&1; then
     echo "test-csharp-sdk-package: pack script overwrote an existing package version." >&2
     exit 1
