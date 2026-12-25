@@ -492,9 +492,9 @@ draws exactly as before.
   nothing. An animated mesh and all that hangs on its joints have to stand for
   five seconds, as a figure that breathes never does, and a skinned one is out
   from the start: creatures that walk, fight and stand about in between rebake
-  nothing either. A part at least 2 m wide, high and deep stays in, because
-  somebody can be inside of it: around a ship or a lift's cabin that moves the
-  bricks rebake every two seconds. A still
+  nothing either. A part at least 2 m wide, high and deep stays in, a skinned
+  one too, because somebody can be inside of it: around a ship, a lift's cabin
+  or a tent that moves the bricks rebake every two seconds. A still
   ([held or unwatched](presentation-capture.md)) and an offline render take
   everything in where it is.
 - The viewmodel takes the light of the place where its camera stands, all of it:

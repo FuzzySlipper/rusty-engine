@@ -1430,35 +1430,42 @@ fn shifted_pose(harness: &Harness, x: f32) -> RenderDiff {
     }
 }
 
+/// Indirect light about the character.
+fn light_volume() -> RenderDiff {
+    RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+        indirect_light: Some(IndirectLightDescriptor {
+            center: [0.0; 3],
+            extent: [4.0; 3],
+            spacing: 1.0,
+            bounces: 1,
+            ambient: IndirectAmbient::Sky,
+            origin: [0; 3],
+        }),
+    })
+}
+
+/// Draws the body `x` from its place by its pose.
+fn draw_posed(harness: &mut Harness, x: f32) -> render_wgpu::IndirectLightReadout {
+    let pose = shifted_pose(harness, x);
+    let issues =
+        (harness.renderer).apply(&RenderFrameDiff::from_ops(vec![pose]), &harness.resources);
+    assert!(issues.is_empty(), "{issues:?}");
+    harness.render(&character_view());
+    harness.renderer.indirect_light_readout()
+}
+
 /// A character at rest, still posed every step, leaves the indirect light
 /// alone; one that moves, at once or a little at a time, rebakes it.
 #[test]
 fn a_pose_rebakes_the_indirect_light_once_it_moved_enough_to_see() {
     let mut harness = Harness::new(RendererOptions::default());
     character_scene(&mut harness);
-    harness.apply(vec![RenderDiff::Environment(
-        EnvironmentOp::SetIndirectLight {
-            indirect_light: Some(IndirectLightDescriptor {
-                center: [0.0; 3],
-                extent: [4.0; 3],
-                spacing: 1.0,
-                bounces: 1,
-                ambient: IndirectAmbient::Sky,
-                origin: [0; 3],
-            }),
-        },
-    )]);
+    harness.apply(vec![light_volume()]);
     let view = character_view();
     harness.render(&view);
     harness.renderer.bake_indirect_light_now();
     let marks = |harness: &mut Harness, x: f32| {
-        let pose = shifted_pose(harness, x);
-        let issues = harness
-            .renderer
-            .apply(&RenderFrameDiff::from_ops(vec![pose]), &harness.resources);
-        assert!(issues.is_empty(), "{issues:?}");
-        harness.render(&view);
-        let marked = harness.renderer.indirect_light_readout().pending;
+        let marked = draw_posed(harness, x).pending;
         harness.renderer.bake_indirect_light_now();
         marked
     };
@@ -1485,28 +1492,11 @@ fn a_character_that_keeps_moving_rebakes_no_indirect_light() {
     harness.apply(vec![static_mesh("mesh/charm", charm, "material/charm")]);
     let at = Transform::IDENTITY;
     harness.apply(vec![instance(CHARM, Some(WEAPON), "mesh/charm", at)]);
-    harness.apply(vec![RenderDiff::Environment(
-        EnvironmentOp::SetIndirectLight {
-            indirect_light: Some(IndirectLightDescriptor {
-                center: [0.0; 3],
-                extent: [4.0; 3],
-                spacing: 1.0,
-                bounces: 1,
-                ambient: IndirectAmbient::Sky,
-                origin: [0; 3],
-            }),
-        },
-    )]);
+    harness.apply(vec![light_volume()]);
     let mut step = 0;
     let mut walks = |harness: &mut Harness| {
         step += 1;
-        let pose = shifted_pose(harness, 0.05 * (step % 20) as f32);
-        let issues = harness
-            .renderer
-            .apply(&RenderFrameDiff::from_ops(vec![pose]), &harness.resources);
-        assert!(issues.is_empty(), "{issues:?}");
-        harness.render(&character_view());
-        harness.renderer.indirect_light_readout()
+        draw_posed(harness, 0.05 * (step % 20) as f32)
     };
     let started = std::time::Instant::now();
     let bakes = loop {
@@ -1533,6 +1523,63 @@ fn a_character_that_keeps_moving_rebakes_no_indirect_light() {
     let asked = harness.renderer.bake_indirect_light_now();
     let asked = asked.expect("a volume is requested");
     assert_eq!((asked.bakes, asked.moving), (bakes + 1, 0), "{asked:?}");
+}
+
+/// The body alone, `scale` times its size.
+fn body_in(layer: RenderLayer, visible: bool, scale: f32) -> Harness {
+    let mut harness = Harness::new(RendererOptions::default());
+    let asset = admit(&mut harness, "csharp-joint-attachments/content/body.glb");
+    let at = Transform {
+        scale: [scale; 3],
+        ..Transform::IDENTITY
+    };
+    let mut body = animated(BODY, None, &asset, at);
+    if let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut body {
+        (instance.layer, instance.visible) = (layer, visible);
+    }
+    harness.apply(vec![RenderDiff::DefineAnimatedMesh { asset }, body]);
+    harness.play(BODY, sample("run", 0.5));
+    harness.apply(vec![light_volume()]);
+    harness
+}
+
+/// A skinned mesh that somebody can be inside of stays in the indirect light
+/// though every frame poses it anew: its bricks bake with it every two
+/// seconds.
+#[test]
+fn a_posed_mesh_with_room_inside_stays_in_the_indirect_light() {
+    let mut harness = body_in(RenderLayer::Scene, true, 10.0);
+    let started = std::time::Instant::now();
+    let mut bakes = Vec::new();
+    let mut step = 0;
+    while bakes.len() < 3 {
+        step += 1;
+        let light = draw_posed(&mut harness, 0.005 * (step % 20) as f32);
+        assert_eq!(light.moving, 0, "{light:?}");
+        if light.bakes as usize > bakes.len() {
+            assert!(light.triangles > 0, "it is in: {light:?}");
+            bakes.push(started.elapsed());
+        }
+        assert!(started.elapsed().as_secs() < 60, "{light:?}");
+    }
+    assert!((bakes[2] - bakes[1]).as_secs() >= 1, "{bakes:?}");
+}
+
+/// What the bake never reads is not left out of it as it moves: a character
+/// that is hidden, or held before the camera.
+#[test]
+fn only_what_the_bake_would_read_counts_as_moving() {
+    for (layer, visible, counts) in [
+        (RenderLayer::Scene, true, true),
+        (RenderLayer::Scene, false, false),
+        (RenderLayer::Viewmodel, true, false),
+    ] {
+        let mut harness = body_in(layer, visible, 1.0);
+        for step in 1..=3 {
+            let light = draw_posed(&mut harness, 0.05 * step as f32);
+            assert_eq!(light.moving > 0, counts, "{layer:?} {visible}: {light:?}");
+        }
+    }
 }
 
 /// The character's motion after it moves 0.1 m along x by its node: what

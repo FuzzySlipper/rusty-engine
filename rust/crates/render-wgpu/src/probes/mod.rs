@@ -1595,6 +1595,7 @@ impl Renderer {
         let parts = &mut self.tables.parts;
         let former = std::mem::take(&mut parts.former);
         let relit = std::mem::take(&mut parts.relit);
+        let posed = std::mem::take(&mut parts.posed);
         let carved = std::mem::take(&mut parts.carved);
         parts.redetailed.clear();
         let refined = std::mem::take(&mut parts.refined);
@@ -1624,6 +1625,10 @@ impl Renderer {
         let mut marked = false;
         for reading in former.symmetric_difference(&now) {
             marked |= self.probes.note_change(reading);
+        }
+        for now in posed.iter().filter_map(|id| parts.reading(id)) {
+            let reach = glow_reach(glow_of(&now));
+            marked |= (self.probes).mark_bounds(now.bounds.min, now.bounds.max, reach);
         }
         let spacing = (self.tables.environment.indirect_light).map_or(0.0, |light| light.spacing);
         for (at, since, wide) in refined {

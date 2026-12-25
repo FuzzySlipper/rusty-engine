@@ -1644,7 +1644,7 @@ pub(crate) struct Parts {
     /// What the indirect light's bake reads besides its row of a part that
     /// holds no mesh itself (`Part::held`).
     pub surfaces: IdMap<PartId, Surface>,
-    /// There is an indirect light volume: the seven below are kept for its
+    /// There is an indirect light volume: the eight below are kept for its
     /// dirty bricks (`probes`).
     pub lighting: bool,
     /// The parts that moved a short while ago.
@@ -1658,6 +1658,9 @@ pub(crate) struct Parts {
     pub former: Vec<Reading>,
     /// Parts whose reading changed.
     pub relit: PartSet,
+    /// Skinned parts that stay in the bake and have another pose, which their
+    /// reading does not show.
+    pub posed: PartSet,
     /// Parts that come or go as another level of detail of what is there
     /// (`RenderDiff::ChangeDetail`), which is no change to the bricks.
     pub redetailed: PartSet,
@@ -1783,7 +1786,13 @@ impl Parts {
         if self.lighting {
             self.written.insert(id);
             if self.is_skinned(id) {
-                self.stir(id, true);
+                // Its first write says where it is, and whether it stays in.
+                let first = Stirred {
+                    at: Mat4::NAN,
+                    since: None,
+                    moves: true,
+                };
+                self.stirred.insert(id, first);
             }
         }
         id
@@ -1845,6 +1854,7 @@ impl Parts {
         }
         self.former.clear();
         self.relit.clear();
+        self.posed.clear();
         self.carved.clear();
         self.redetailed.clear();
         self.refined.clear();
@@ -1950,7 +1960,9 @@ impl Parts {
             if !at.abs_diff_eq(self.stirred[&id].at, RESTS) {
                 self.stir(id, true);
             }
-            return;
+            if self.moves(id) {
+                return;
+            }
         }
         self.written.insert(id);
         let now = self.reading(id);
@@ -1976,14 +1988,15 @@ impl Parts {
     }
 
     /// A part came, or changed its place, its pose or its shape. Once, that
-    /// is a change like any other. Again in a later frame, before it has stood
-    /// for [`STOOD`], it `moves`: the bake leaves it out from then on, until
-    /// it has. One that somebody can be inside of stays in, as it is whenever
-    /// the bake reads the scene.
+    /// is a change like any other, unless it `moves`. Again in a later frame,
+    /// before it has stood for [`STOOD`], it does: the bake leaves it out from
+    /// then on, until it has. One that somebody can be inside of never does:
+    /// it stays in, as it is whenever the bake reads the scene.
     fn stir(&mut self, id: PartId, moves: bool) {
         let lately = |since: Instant| since.elapsed() < STOOD;
         let again = |stirred: &Stirred| stirred.moves || stirred.since.is_some_and(lately);
-        let moves = moves || (self.stirred.get(&id).is_some_and(again) && !self.is_room(id));
+        let moves = moves || self.stirred.get(&id).is_some_and(again);
+        let moves = moves && !self.is_room(id);
         if moves && !self.moves(id) {
             self.mark(id, None);
             self.written.insert(id);
@@ -2000,6 +2013,9 @@ impl Parts {
     pub fn pose(&mut self, id: PartId) {
         if self.lighting {
             self.stir(id, true);
+            if !self.moves(id) {
+                self.posed.insert(id);
+            }
         }
     }
 
@@ -2008,10 +2024,11 @@ impl Parts {
         self.stirred.get(&id).is_some_and(|stirred| stirred.moves)
     }
 
-    /// How many it leaves out.
+    /// How many it leaves out only for that.
     pub fn moving(&self) -> usize {
-        (self.stirred.values())
-            .filter(|stirred| stirred.moves)
+        let moving = self.stirred.iter().filter(|(_, stirred)| stirred.moves);
+        moving
+            .filter(|(id, _)| self.standing(**id).is_some())
             .count()
     }
 
@@ -2060,10 +2077,18 @@ impl Parts {
 
     /// What the indirect light's bake reads of a part as last written:
     /// `None` for one it leaves out, which is any but a shown, opaque part
-    /// of the world, and one that moves ([`Self::stir`]). Of scattered copies
-    /// it reads the large ones that cast (`Stand`): the others are clutter,
-    /// not the scene light bounces in.
+    /// of the world, and one that moves ([`Self::stir`]).
     pub fn reading(&self, id: PartId) -> Option<Reading> {
+        if self.moves(id) {
+            return None;
+        }
+        self.standing(id)
+    }
+
+    /// What it reads of a part that stands. Of scattered copies that is the
+    /// large ones that cast (`Stand`): the others are clutter, not the scene
+    /// light bounces in.
+    fn standing(&self, id: PartId) -> Option<Reading> {
         let part = self.meta[id as usize].as_ref()?;
         let state = &self.state[id as usize];
         let stand = self.stands.get(&id).filter(|_| state.casts_shadows);
@@ -2072,7 +2097,6 @@ impl Parts {
             || state.layer != RenderLayer::Scene
             || state.class.blend
             || state.class.lines
-            || self.moves(id)
         {
             return None;
         }
