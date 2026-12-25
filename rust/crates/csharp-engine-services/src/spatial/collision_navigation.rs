@@ -605,21 +605,33 @@ impl<'a> Previous<'a> {
             })
     }
 
-    fn admits(self, from: VoxelCoord, to: VoxelCoord) -> bool {
+    /// What the navigation calls a cell the origin has moved since.
+    fn was(self, cell: VoxelCoord) -> VoxelCoord {
         let by = self.cache.moved.cells;
-        let was = |cell: VoxelCoord| VoxelCoord::new(cell.x - by.x, cell.y - by.y, cell.z - by.z);
+        VoxelCoord::new(cell.x - by.x, cell.y - by.y, cell.z - by.z)
+    }
+
+    fn admits(self, from: VoxelCoord, to: VoxelCoord) -> bool {
         let edges = self.navigation.edge_admission.as_ref();
-        edges.is_some_and(|edges| edges.allows(was(from), was(to)))
+        edges.is_some_and(|edges| edges.allows(self.was(from), self.was(to)))
+    }
+
+    /// Where a body has to stand aside of a solid area in a support's cell.
+    fn aside(self, support: Support) -> Option<Support> {
+        let stand = self.navigation.aside(self.was(support.cell))?;
+        Some(Support {
+            cell: support.cell,
+            height: stand.height + self.cache.moved.up,
+            ..stand
+        })
     }
 
     /// The edge between two supports it still has, if it admitted one.
     fn edge(self, from: VoxelCoord, to: VoxelCoord) -> Option<EdgeTarget> {
-        let by = self.cache.moved.cells;
-        let was = |cell: VoxelCoord| VoxelCoord::new(cell.x - by.x, cell.y - by.y, cell.z - by.z);
         let kinds = self.navigation.edge_kinds.as_ref();
         self.admits(from, to).then(|| EdgeTarget {
             to,
-            jump: kinds.is_some_and(|kinds| kinds.is_jump(was(from), was(to))),
+            jump: kinds.is_some_and(|kinds| kinds.is_jump(self.was(from), self.was(to))),
         })
     }
 }
@@ -953,6 +965,8 @@ pub(super) struct ColumnSample {
     pub(super) surface_y: f64,
     pub(super) normal_y: f64,
     pub(super) standing_y: f64,
+    /// How far across from the column's centre, for a support.
+    pub(super) offset: [f64; 2],
     pub(super) cell: VoxelCoord,
     pub(super) overlap: Option<(CharacterCollisionSource, core_space::WorldPos)>,
 }
@@ -1033,6 +1047,7 @@ pub(super) fn sample_column(
             surface_y: support_y,
             normal_y,
             standing_y,
+            offset: [0.0; 2],
             cell,
             overlap: None,
         };
@@ -1049,6 +1064,7 @@ pub(super) fn sample_column(
         };
         if let Some((offset, rest)) = placed {
             sample.standing_y = rest;
+            sample.offset = offset;
             sample.cell = grid.world_to_voxel(core_space::WorldPos::new(
                 center.x + offset[0],
                 rest,
@@ -1749,14 +1765,13 @@ impl RuntimeSpatialBridge {
         request: &NativeCollisionNavigationColumnRequest,
     ) -> Result<NativeCollisionNavigationColumnResult, CsharpEngineServicesError> {
         let session = self.planar_session(request.session, request.grid_id)?;
-        let key = session
-            .grid_cache(request.grid_id)
-            .ok_or_else(unpublished)?
-            .key();
+        let published = session.published(request.grid_id).ok_or_else(unpublished)?;
+        let key = published.cache.key();
+        let grid = key.policy.grid()?;
         let mut samples = Vec::new();
         let (_, budget_exhausted) = sample_column(
             (&*session.scene).into(),
-            key.policy.grid()?,
+            grid,
             [key.world_min_y, key.world_max_y],
             &key.policy,
             request.x,
@@ -1765,20 +1780,24 @@ impl RuntimeSpatialBridge {
         )
         .map_err(projection_error)?;
         let navigation_revision = session.navigation_revision;
-        let rules = session
-            .grid(request.grid_id)
-            .map(NavigationState::traversal);
-        let samples: Box<[_]> = (samples.into_iter().map(native_sample))
+        let rules = published.navigation.traversal();
+        let samples: Box<[_]> = (samples.into_iter())
             .map(|sample| {
-                let supports = sample.outcome == NativeCollisionNavigationSampleOutcome::Support;
-                let Some(rules) = rules.filter(|_| supports) else {
-                    return sample;
+                if sample.outcome != NativeCollisionNavigationSampleOutcome::Support {
+                    return native_sample(sample);
+                }
+                let own = Support {
+                    cell: sample.cell,
+                    height: sample.standing_y,
+                    offset: sample.offset,
                 };
-                let cell = nav_cell(sample.cell);
+                let at = published.aside(own).unwrap_or(own).position(grid);
+                let cell = published.was(sample.cell);
                 NativeCollisionNavigationSample {
                     allowed: rules.is_allowed(cell),
                     traversal_cost: rules.cost_for(cell),
-                    ..sample
+                    stand: native_vec3(Vec3::new(at.x as f32, at.y as f32, at.z as f32)),
+                    ..native_sample(sample)
                 }
             })
             .collect();
@@ -1905,9 +1924,8 @@ impl RuntimeSpatialBridge {
         Ok(NativeCollisionNavigationEdgeReadout {
             outcome,
             admitted: published.admits(from, to),
-            allowed: session
-                .grid(request.grid_id)
-                .is_none_or(|grid| grid.traversal().allows_step(from, to)),
+            allowed: (published.navigation.traversal())
+                .allows_step(published.was(from), published.was(to)),
             from_y: from_y.map_or(0.0, |support| support.height),
             to_y: to_y.map_or(0.0, |support| support.height),
             navigation_revision: session.navigation_revision,

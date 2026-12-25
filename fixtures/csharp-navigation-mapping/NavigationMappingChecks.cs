@@ -14,6 +14,7 @@ internal static class NavigationMappingChecks
     private const uint MaximumVisited = 32;
     private const int FloorCells = 3;
     private const float FootClearance = 0.02f;
+    private const float StandTolerance = 1e-4f;
     private const ulong NoisyFloorAsset = 9_301;
     private const ulong NoisyFloorInstance = 9_302;
     private const float NoisyFloorLength = 4;
@@ -165,7 +166,8 @@ internal static class NavigationMappingChecks
             $"a two-cell rise was not explained: {tooHigh}");
         CollisionNavigationColumnResult wall = engine.Spatial.ExplainCollisionNavigationColumn(new(session, WallColumn, 0));
         Require(wall.Samples.Length == 1 && !wall.BudgetExhausted
-                && wall.Samples.Span[0].Outcome == CollisionNavigationSampleOutcome.Support && wall.Samples.Span[0].StandingY == 1.5,
+                && wall.Samples.Span[0].Outcome == CollisionNavigationSampleOutcome.Support && wall.Samples.Span[0].StandingY == 1.5
+                && wall.Samples.Span[0].Stand == new Vector3(WallColumn * (float)CellSize + 0.25f, 1.5f, 0.25f),
             "the wall column was not explained as one support on its top");
 
         // Searching two levels finds the wall top without climbing it.
@@ -294,7 +296,8 @@ internal static class NavigationMappingChecks
         NavigationStepResult step = engine.Spatial.EvaluateNavigationStep(new(session,
             firstSupport + clearance, lastSupport + clearance, (float)CellSize, MaximumVisited));
         Require(step.Outcome == NavigationPathOutcome.Reached && step.Path.Length == FloorCells
-            && step.NextPathCell == middle && step.NextWaypoint.X > firstSupport.X,
+            && step.NextPathCell == middle && step.NextWaypoint.X > firstSupport.X
+            && Vector3.Distance(step.Start, firstSupport) < StandTolerance,
             "world-position query failed to resolve support and advance toward the next cell");
     }
 

@@ -241,7 +241,7 @@ public readonly partial record struct NavigationWeightedPathResult
 
 public readonly partial record struct NavigationStepResult
 {
-    /// <summary>A result without per-edge kinds.</summary>
+    /// <summary>A result without per-edge kinds, that does not say where the route starts.</summary>
     public NavigationStepResult(
         ReadOnlyMemory<PlanarNavCell> path,
         NavigationPathOutcome outcome,
@@ -254,7 +254,7 @@ public readonly partial record struct NavigationStepResult
         bool nearestPresent,
         PlanarNavCell nearestCell,
         Vector3 nearest)
-        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, nextWaypoint, nextPathCell, NavigationEdgeKind.Walk, 0f, reached, visited, navigationRevision, projectionHash, nearestPresent, nearestCell, nearest)
+        : this(path, ReadOnlyMemory<NavigationPathEdge>.Empty, outcome, nextWaypoint, nextPathCell, NavigationEdgeKind.Walk, 0f, reached, visited, navigationRevision, projectionHash, nearestPresent, nearestCell, nearest, default)
     {
     }
 }

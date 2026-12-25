@@ -1281,7 +1281,7 @@ there and clear beside it, as at a door jamb: then it stands across from the
 centre (up to three eighths of a cell) in the middle of the clear crossings, so
 the supports before, in and after an opening narrower than two cells line up
 through it. A 1 m doorway on 1 m cells routes a 0.3 m body wherever it sits.
-`NextWaypoint` and `Nearest` stand on the support, off the centre where it
+`NextWaypoint`, `Nearest` and `Start` stand on the support, off the centre where it
 is. Directed connections between supported cells use the character collision
 capsule casts and step solver: a traversable floor lip can connect without admitting a thin separating wall or insufficient
 headroom. Path, weighted-path and navigation-step queries apply these edge
@@ -1361,12 +1361,17 @@ To see why navigation hangs up, ask it:
 
 - `ExplainCollisionNavigationColumn(session, x, z)` samples one column again
   against current collision with the published configuration. Each sample is
-  a surface the downward casts hit, with its height, normal, where the feet
-  would stand, its cell, and an outcome: `Support`, `TooSteep`,
+  a surface the downward casts hit, with its height, normal, the height the feet
+  would stand at (`StandingY`), its cell, and an outcome: `Support`, `TooSteep`,
   `CapsuleOverlap` (with the collision chunk or static-mesh instance and the
   contact point), or `SameCell` (a higher support holds that cell). No samples
   means nothing was hit; `BudgetExhausted` means a surface remains below the
-  last one sampled.
+  last one sampled. For a `Support`, `Stand` is the place in the cell where a body's
+  feet stand, off the cell's middle and aside of a solid area where they have to
+  be. A product that keeps a route goes by the `Stand` of each cell of its `Path`.
+  Columns and cells are numbered as in a publication now: after a world-origin
+  commit that moved local coordinates by a whole number of cells, add those to a
+  route's cells.
 - `ExplainCollisionNavigationEdge(session, from, to)` evaluates one directed
   edge: `Traversable`, `FromNotSupport`, `ToNotSupport`, `NotNeighbor`,
   `RiseOverStep`, `DropOverMaximum`, `StartOverlap`, `EndOverlap`,
@@ -1469,7 +1474,7 @@ engine.Spatial.RemoveNavigationAreas(session, new[] { Door }, gridId);          
 It closes what the leaf would close as collision, for the body the grid was derived
 for: cells in which that body cannot stand clear of it, and the steps and jumps that
 would go through it between two cells which stay open. In a cell that stays open the
-body may have to stand aside of the leaf, and `NextWaypoint` does. A box no higher than
+body may have to stand aside of the leaf, and `NextWaypoint` and `Start` do. A box no higher than
 the body's step is stepped over. An area opens nothing: a floor on top of it is no new
 cell. The whole cells a `Closed` box takes would close ground beside a thin leaf where a
 body fits.
@@ -1624,7 +1629,14 @@ with the same request, which copies no route.
 
 The result's `NextPathCell` is a grid identity; `NextWaypoint` is a
 world-space movement proposal bounded by `maximumStepDistance`. Use that
-proposal with ordinary character collision. For an intermediate path cell, its
+proposal with ordinary character collision. The Engine has checked the way from
+where one path cell is stood in to where the next is, not the way from where the
+mover happens to be: beside the end of a wall that can lead into the wall. `Start`
+is where the mover's own cell is stood in, on its side of a thin wall. Where the
+straight way to `NextWaypoint` is not clear, go to `Start` first, and from there
+along the line between the two: a mover a few millimetres off that line goes on, though
+a cast of its full width can call it blocked. `Start` is given for `NoPath` too, and
+zero where the mover is in no open cell. For an intermediate path cell, its
 X/Z center is `((X + 0.5) * s, (Z + 0.5) * s)`, but its level only identifies a
 height interval: the retained support can be sloped or fractional. The Engine
 uses that support height when constructing its proposal.

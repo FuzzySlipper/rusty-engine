@@ -825,13 +825,16 @@ impl NavigationState {
         Vec3::new(at.x as f32, at.y as f32, at.z as f32)
     }
 
+    /// Where a solid area makes who passes it stand aside in a cell.
+    pub(super) fn aside(&self, cell: VoxelCoord) -> Option<collision_navigation::Support> {
+        self.traversal.solids()?.stand(cell)
+    }
+
     /// Where a cell is stood in, in the session's local frame.
     pub(super) fn standing_place(&self, cell: VoxelCoord) -> core_space::WorldPos {
         let center = self.projection.grid().voxel_center_world(cell);
         let vertical = self.vertical_mapping.as_ref();
-        // A solid area makes who passes it stand aside.
-        let aside = (self.traversal.solids()).and_then(|solids| solids.stand(cell));
-        let ([x, z], y) = match aside {
+        let ([x, z], y) = match self.aside(cell) {
             Some(stand) => {
                 let [x, z] = stand.offset;
                 ([center.x + x, center.z + z], stand.height)

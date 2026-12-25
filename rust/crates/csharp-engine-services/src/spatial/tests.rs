@@ -93,6 +93,7 @@ pub(super) fn assert_waypoint_matches_step(
         nearest_present: step.nearest_present,
         nearest_cell: step.nearest_cell,
         nearest: step.nearest,
+        start: step.start,
     };
     assert_eq!(format!("{waypoint:?}"), format!("{expected:?}"));
     waypoint

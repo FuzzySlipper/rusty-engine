@@ -431,6 +431,101 @@ fn a_shut_leaf_stays_shut_on_the_next_grid_and_as_the_world_moves() {
     assert_eq!(open(&bridge, session).1, steps);
 }
 
+/// The supports of a column, as a product reads them.
+fn supports(
+    bridge: &mut RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+    [x, z]: [i64; 2],
+) -> Vec<NativeCollisionNavigationSample> {
+    let api = api(bridge);
+    let request = NativeCollisionNavigationColumnRequest {
+        session,
+        x,
+        z,
+        grid_id: GRID,
+    };
+    let mut column = NativeCollisionNavigationColumnResult::default();
+    let explained = unsafe {
+        let error = std::ptr::null_mut();
+        (api.explain_collision_navigation_column)(api.context, &request, &mut column, error)
+    };
+    assert_eq!(explained, ABI_OK);
+    let samples = unsafe { std::slice::from_raw_parts(column.samples, column.samples_len) };
+    let supports = samples.iter().filter(|sample| {
+        let is_support = sample.outcome == NativeCollisionNavigationSampleOutcome::Support;
+        assert!(is_support || native_vec3_value(sample.stand) == Vec3::ZERO);
+        is_support
+    });
+    supports.copied().collect()
+}
+
+/// Checks that columns and routes say where each cell of the grid is stood
+/// in, once the origin has moved it by `cells`.
+fn assert_says_where_cells_are_stood_in(
+    bridge: &mut RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+    cells: [i64; 2],
+) {
+    let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+    let walkable = grid.projection.walkable_cells();
+    let stands: Vec<_> = walkable
+        .map(|cell| (cell, grid.is_open(cell), grid.cell_center(cell)))
+        .collect();
+    for (cell, is_open, stand) in stands {
+        let column = [cell.x + cells[0], cell.z + cells[1]];
+        let of_cell = |sample: &NativeCollisionNavigationSample| sample.cell.y == cell.y;
+        let supports = supports(bridge, session, column);
+        let support = supports.into_iter().find(of_cell).unwrap();
+        assert_eq!(support.allowed, is_open, "{cell:?}");
+        let off = (native_vec3_value(support.stand) - stand).length();
+        assert!(!is_open || off < 1.0e-4, "{cell:?}: {stand:?} {support:?}");
+        let request = NativeNavigationStepRequest {
+            session,
+            from: native_vec3(stand),
+            // Outside the rooms.
+            target: native_vec3(stand + Vec3::new(100.0, 0.0, 0.0)),
+            max_step_units: 1.0,
+            max_visited: 8192,
+            grid_id: GRID,
+        };
+        let refused = assert_waypoint_matches_step(bridge, request);
+        assert_ne!(refused.outcome, NativeNavigationPathOutcome::Reached);
+        let start = if is_open { stand } else { Vec3::ZERO };
+        assert_eq!(native_vec3_value(refused.start), start, "{cell:?}");
+    }
+}
+
+#[test]
+fn a_column_and_a_route_say_where_a_cell_is_stood_in() {
+    // A doorway narrower than two cells, off the middle of its column, and a
+    // leaf ajar that a body in the next cells stands aside of.
+    let (mut bridge, session) = laid(rooms(9..13, &[]), 0.5, 0.3);
+    let beside = |bridge: &RuntimeSpatialBridge| {
+        let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+        let open = grid.projection.walkable_cells().filter(|cell| {
+            let middle = grid.projection.grid().voxel_center_world(*cell);
+            let stand = grid.standing_place(*cell);
+            grid.is_open(*cell) && [stand.x - middle.x, stand.z - middle.z] != [0.0; 2]
+        });
+        open.count()
+    };
+    let by_walls = beside(&bridge);
+    assert!(by_walls > 0);
+    assert_says_where_cells_are_stood_in(&mut bridge, session, [0, 0]);
+    let leaf = Leaf {
+        middle: [1.3, 1.0, 2.05],
+        half: [0.5, 1.0, 0.04],
+        turn: 0.4,
+    };
+    set(&mut bridge, session, &[leaf.area(1)], &[]);
+    assert!(beside(&bridge) > by_walls);
+    assert_says_where_cells_are_stood_in(&mut bridge, session, [0, 0]);
+    navigation_grids::commit_world_origin(&mut bridge, session, [5, 0, -3]);
+    let gone = bridge.sessions[&session.value].grid(GRID).unwrap();
+    assert_eq!(gone.grid_origin, [-5.0, 0.0, 3.0]);
+    assert_says_where_cells_are_stood_in(&mut bridge, session, [-10, 6]);
+}
+
 #[test]
 fn every_way_that_is_asked_for_goes_round_a_leaf() {
     let door = 8..12;
@@ -619,6 +714,9 @@ fn route(
     };
     let grid = session_state.grid(GRID).unwrap();
     let (step, path) = evaluate_navigation_step_facts(session_state, grid, request);
+    if let Some(first) = path.first() {
+        assert_eq!(native_vec3_value(step.start), grid.cell_center(*first));
+    }
     (step.outcome, path)
 }
 

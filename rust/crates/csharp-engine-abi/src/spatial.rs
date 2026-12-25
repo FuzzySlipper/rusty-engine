@@ -1170,6 +1170,10 @@ pub struct NativeCollisionNavigationSample {
     /// for, by the cells listed and the areas set.
     pub allowed: bool,
     pub traversal_cost: u64,
+    /// For `Support`: where a body's feet stand in the cell, in the session's
+    /// local frame: across from the column's centre where it has to, and aside
+    /// of a solid area that is set there.
+    pub stand: NativeVec3,
 }
 
 /// One X/Z column of the session's collision-derived navigation, derived
@@ -2651,6 +2655,10 @@ pub struct NativeNavigationStepResult {
     pub nearest_present: bool,
     pub nearest_cell: NativePlanarNavCell,
     pub nearest: NativeVec3,
+    /// Where a body stands in the cell the path starts in. From there the way
+    /// to the next path cell is clear, which `next_waypoint` does not promise
+    /// from `from`. Zero where `from` is in no open cell.
+    pub start: NativeVec3,
 }
 
 impl Default for NativeNavigationStepResult {
@@ -2670,6 +2678,7 @@ impl Default for NativeNavigationStepResult {
             nearest_present: false,
             nearest_cell: Default::default(),
             nearest: Default::default(),
+            start: Default::default(),
             navigation_revision: 0,
             projection_hash: 0,
         }
@@ -2696,6 +2705,7 @@ pub struct NativeNavigationWaypointReadout {
     pub nearest_present: bool,
     pub nearest_cell: NativePlanarNavCell,
     pub nearest: NativeVec3,
+    pub start: NativeVec3,
 }
 
 /// Bounded world-aligned X/Z observation. Collision is sampled over each cell's

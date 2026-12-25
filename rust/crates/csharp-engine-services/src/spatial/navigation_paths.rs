@@ -326,6 +326,7 @@ impl RuntimeSpatialBridge {
             nearest_present: step.nearest_present,
             nearest_cell: step.nearest_cell,
             nearest: step.nearest,
+            start: step.start,
         })
     }
 }
@@ -385,6 +386,10 @@ pub(super) fn evaluate_navigation_step_facts(
     }
     let [start, goal] = [from, target]
         .map(|end| navigation_ends::route_end(session, navigation, request.grid_id, end));
+    let failed = |outcome| NativeNavigationStepResult {
+        start: starting_place(navigation, start),
+        ..navigation_step_failure(navigation, outcome)
+    };
     // Evaluation is the read-only route used by assisted movement. It must use
     // the same retained traversal overlay as the weighted full-path query so
     // product-owned door or hazard facts cannot be bypassed by a pure step.
@@ -415,15 +420,10 @@ pub(super) fn evaluate_navigation_step_facts(
     );
     let path = match path {
         Ok(path) => path,
-        Err(error) => {
-            return (
-                navigation_step_failure(navigation, weighted_navigation_outcome(error)),
-                Vec::new(),
-            )
-        }
+        Err(error) => return (failed(weighted_navigation_outcome(error)), Vec::new()),
     };
     if path.outcome == NavPathOutcome::NoPath {
-        let mut failure = navigation_step_failure(navigation, NativeNavigationPathOutcome::NoPath);
+        let mut failure = failed(NativeNavigationPathOutcome::NoPath);
         failure.visited = path.visited as u32;
         if let Some(nearest) = path.nearest {
             failure.nearest_present = true;
@@ -447,7 +447,7 @@ pub(super) fn evaluate_navigation_step_facts(
         // An intermediate cell centre carries an unbounded content support
         // height, so the computed step target can still be non-finite.
         return (
-            navigation_step_failure(navigation, NativeNavigationPathOutcome::NonFinitePosition),
+            failed(NativeNavigationPathOutcome::NonFinitePosition),
             Vec::new(),
         );
     };
@@ -460,10 +460,20 @@ pub(super) fn evaluate_navigation_step_facts(
             visited: path.visited as u32,
             navigation_revision: navigation.revision,
             projection_hash: navigation.projection_hash(),
+            start: starting_place(navigation, start),
             ..Default::default()
         },
         path.path,
     )
+}
+
+/// Where a body stands in the cell a route starts in, if that is open.
+fn starting_place(navigation: &NavigationState, start: VoxelCoord) -> NativeVec3 {
+    if navigation.is_open(start) {
+        native_vec3(navigation.cell_center(start))
+    } else {
+        NativeVec3::default()
+    }
 }
 
 pub(super) unsafe extern "C" fn request_navigation_path(
