@@ -224,6 +224,7 @@ pub use particles::LivingParticles;
 pub use powder::PowderSmokeReadout;
 pub use probes::{bake_indirect_light_in, BakeWorker, Baker, IndirectLightReadout};
 pub use render_model::{ReadbackRefusal, RendererSettingsReadout, SettingRefusal};
+use render_model::{SceneKind, SceneKinds};
 pub use resources::{decode_png_rgba, encode_png, NoResources, ResourceSource, SharedBytes};
 pub use surface::{PresentSkip, SurfaceFrame, WindowSurface};
 pub use target::OffscreenTarget;
@@ -477,8 +478,6 @@ pub struct Renderer {
     /// lacks variants the workers are making (`Renderer::traced_world_ready`).
     traced_waits: bool,
     product_settings: RendererSettingsDescriptor,
-    /// A scene of cubes has been drawn (`RendererSettingsReadout::cubes`).
-    cubes: bool,
     player_settings: RendererSettingsOverrides,
     layouts: Layouts,
     pipelines: Vec<Pipelines>,
@@ -673,6 +672,8 @@ pub struct Renderer {
     finish: finish::Finish,
     distance_fields: distance_fields::DistanceFields,
     volumes: volumes::Volumes,
+    /// The kinds that came with an asset (`scene_kinds`).
+    defined_kinds: SceneKinds,
     terrain_pages: terrain_pages::TerrainPages,
     cube_pages: cube_pages::CubePages,
     ground_marks: ground_marks::GroundMarks,
@@ -993,7 +994,6 @@ impl Renderer {
         let mut renderer = Self {
             gpu: gpu.clone(),
             product_settings: options.settings,
-            cubes: false,
             player_settings: RendererSettingsOverrides::default(),
             options,
             pending_options: None,
@@ -1112,6 +1112,7 @@ impl Renderer {
             finish,
             distance_fields,
             volumes,
+            defined_kinds: SceneKinds::default(),
             terrain_pages,
             cube_pages: Default::default(),
             ground_marks,
@@ -1755,6 +1756,7 @@ impl Renderer {
             product: self.product_settings,
             player: self.player_settings,
             effective,
+            drawn: self.scene_kinds(),
             ambient_occlusion,
             antialiasing,
             vsync,
@@ -1778,9 +1780,29 @@ impl Renderer {
                 .map(|_| SettingRefusal::TooFewTextureBindings),
             ocean: ocean::Ocean::refusal(&self.gpu).map(|_| SettingRefusal::NoComputeShaders),
             fog_field_readback: self.gpu.readback_refusal(),
-            cubes: self.cubes,
             ray_queries_after_restart: ray_scene::after_restart(&self.gpu),
         }
+    }
+
+    /// What the scene has held (`RendererSettingsReadout::drawn`): what came
+    /// with an asset is noted as it is defined, the environment is read.
+    fn scene_kinds(&self) -> SceneKinds {
+        let mut kinds = self.defined_kinds;
+        let environment = &self.tables.environment;
+        let now = [
+            (SceneKind::Backdrop, !environment.backdrops.is_empty()),
+            (
+                SceneKind::Clouds,
+                environment.clouds.is_some() || !environment.cloud_regions.is_empty(),
+            ),
+            (SceneKind::Fog, self.has_volumetric_fog()),
+        ];
+        for (kind, held) in now {
+            if held {
+                kinds.add(kind);
+            }
+        }
+        kinds
     }
 
     /// Whether ambient occlusion draws as rays (`ray_shadows.rs`): asked

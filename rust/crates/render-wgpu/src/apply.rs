@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use glam::{Mat4, Vec3};
 use render_model::{
     CubeFacesPayload, EnvironmentOp, Geometry, InPlaceOf, LightDescriptor,
-    MaterialAlphaModeDescriptor, MeshProvenance, RenderDiff, RenderHandle, RenderLayer,
-    RenderMaterialDescriptor, SceneBackground, SceneEnvironment, ShadowCasting, StaticMeshAsset,
-    TextureColorSpace, TextureDescriptor, TextureFilter, TextureWrap,
-    VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS, MAX_SCATTER_LODS,
+    MaterialAlphaModeDescriptor, MeshPayloadSource, MeshProvenance, RenderDiff, RenderHandle,
+    RenderLayer, RenderMaterialDescriptor, SceneBackground, SceneEnvironment, SceneKind,
+    ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor, TextureFilter,
+    TextureWrap, VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS, MAX_SCATTER_LODS,
     PAYLOAD_SLOT_MATERIAL_PREFIX, SCENE_OF_CUBES_TAG,
 };
 use svc_cube_faces::FACE_VERTICES;
@@ -373,6 +373,7 @@ impl Renderer {
                 }
             }
             RenderDiff::DefineVoxelVolume { volume } => {
+                self.defined_kinds.add(SceneKind::VoxelVolumes);
                 self.volumes.define(&self.gpu, &self.tables, volume);
                 self.volume_changed(&volume.id, &[]);
             }
@@ -414,7 +415,9 @@ impl Renderer {
                 parent,
                 node,
             } => {
-                self.cubes |= (node.metadata.tags.iter()).any(|tag| tag == SCENE_OF_CUBES_TAG);
+                if (node.metadata.tags.iter()).any(|tag| tag == SCENE_OF_CUBES_TAG) {
+                    self.defined_kinds.add(SceneKind::Cubes);
+                }
                 let kind = match node.geometry {
                     Geometry::Group => NodeKind::Group,
                     geometry => NodeKind::Primitive {
@@ -3067,6 +3070,9 @@ impl Renderer {
         asset: &StaticMeshAsset,
         resources: &dyn ResourceSource,
     ) -> Result<(), String> {
+        if matches!(asset.payload.source, MeshPayloadSource::Heightfield(_)) {
+            self.defined_kinds.add(SceneKind::Heightfields);
+        }
         if !self.options.heightfield_triangles {
             if let Some(mesh) = self.terrain_pages.mesh(&self.gpu, asset) {
                 self.preparation.forget(&asset.asset);

@@ -29,7 +29,7 @@ use glam::{Mat4, Vec3};
 use render_model::{
     AnimatedMeshAsset, AnimatedMeshInspection, AnimatedMeshInstanceDescriptor, EvaluatedPose,
     MaterialAlphaModeDescriptor, MaterialInstanceParameters, RenderHandle,
-    RenderMaterialDescriptor,
+    RenderMaterialDescriptor, SceneKind,
 };
 
 use crate::apply::{MapSlot, MaterialMaps, MaterialParams};
@@ -467,6 +467,12 @@ impl Renderer {
         // definition now, before its asset-derived texture and material ids
         // are reused, so its cleanup cannot remove the replacements.
         self.release_animated_mesh_resources(&asset.asset);
+        if !model.splats.iter().all(Vec::is_empty) {
+            self.defined_kinds.add(SceneKind::SplatCharacters);
+        }
+        if !model.garments.is_empty() {
+            self.defined_kinds.add(SceneKind::Garments);
+        }
         let label = asset.asset.clone();
         // What was repaired or left out to draw it, reported for this asset
         // once it is installed.

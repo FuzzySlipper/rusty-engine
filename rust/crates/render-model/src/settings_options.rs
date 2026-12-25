@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     AmbientOcclusionMode, Antialiasing, RendererSettingsDescriptor, RendererSettingsOverrides,
-    ScreenReflectionsQuality, VolumetricCloudsQuality, VolumetricFogQuality,
+    SceneKind, ScreenReflectionsQuality, VolumetricCloudsQuality, VolumetricFogQuality,
 };
 
 /// One choice of a [`RendererSettingKind::Choice`] option.
@@ -842,9 +842,22 @@ impl RendererSettingsDescriptor {
 /// The options whose product and menu forms are their own: a count, or none,
 /// and a count.
 const SHADOW_BUDGET: &str = "shadowBudget";
-/// It does nothing to a scene that is not of cubes
-/// ([`crate::RendererSettingsReadout::cubes`]).
-pub const SMALLEST_CUBE: &str = "smallestCube";
+const SMALLEST_CUBE: &str = "smallestCube";
+
+/// What setting `id` is about, where it does nothing to a scene without it.
+pub fn renderer_setting_kind(id: &str) -> Option<SceneKind> {
+    Some(match id {
+        "backdropShadows" => SceneKind::Backdrop,
+        "heightfieldShadows" => SceneKind::Heightfields,
+        "splatCardLevelBias" => SceneKind::SplatCharacters,
+        "volumetricFog" => SceneKind::Fog,
+        "volumetricClouds" => SceneKind::Clouds,
+        SMALLEST_CUBE => SceneKind::Cubes,
+        "voxelVolumes" => SceneKind::VoxelVolumes,
+        "garmentSolving" => SceneKind::Garments,
+        _ => return None,
+    })
+}
 
 fn setting_option(id: &str) -> Result<&'static RendererSettingOption, String> {
     RENDERER_SETTING_OPTIONS

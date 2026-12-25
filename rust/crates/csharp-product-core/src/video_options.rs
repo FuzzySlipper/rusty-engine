@@ -7,16 +7,17 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 
 use csharp_engine_abi::{NativeRendererSettingRefusal, NativeRendererSettingsReadout};
 use csharp_engine_services::renderer_settings_request;
 use render_model::{
-    renderer_setting_value, RendererSettingsDescriptor, RendererSettingsOverrides,
-    RendererSettingsReadout, SettingRefusal, RENDERER_SETTING_OPTIONS, RENDERER_SETTING_PRESETS,
-    SMALLEST_CUBE,
+    renderer_setting_kind, renderer_setting_value, RendererSettingsDescriptor,
+    RendererSettingsOverrides, RendererSettingsReadout, SceneKinds, SettingRefusal,
+    RENDERER_SETTING_OPTIONS, RENDERER_SETTING_PRESETS,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// The store's file under the persistence root.
@@ -106,8 +107,18 @@ pub fn native_settings_readout(
 /// The player's choices and where they are kept.
 pub struct VideoOptions {
     file: Option<PathBuf>,
-    choices: Mutex<RendererSettingsOverrides>,
+    kept: Mutex<Kept>,
     display: Display,
+}
+
+/// What the store holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    choices: RendererSettingsOverrides,
+    /// What the game's scenes have held, now or before, so that the options
+    /// about it are there on a title screen that draws none of it.
+    #[serde(default)]
+    drawn: SceneKinds,
 }
 
 impl VideoOptions {
@@ -119,10 +130,10 @@ impl VideoOptions {
     /// clamped to its range.
     pub fn open(persistence_root: Option<&Path>, display: Display) -> Self {
         let file = persistence_root.map(|root| root.join(VIDEO_OPTIONS_FILE));
-        let choices = file
+        let kept = file
             .as_deref()
             .and_then(|path| match read_store(path) {
-                Ok(choices) => choices,
+                Ok(kept) => kept,
                 Err(error) => {
                     eprintln!("rusty-product-host: video options: {error}; starting from the game's settings");
                     None
@@ -131,7 +142,7 @@ impl VideoOptions {
             .unwrap_or_default();
         Self {
             file,
-            choices: Mutex::new(choices),
+            kept: Mutex::new(kept),
             display,
         }
     }
@@ -142,11 +153,14 @@ impl VideoOptions {
         Self { file: None, ..self }
     }
 
-    pub fn choices(&self) -> RendererSettingsOverrides {
-        *self
-            .choices
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn choices(&self) -> RendererSettingsOverrides {
+        self.kept().choices
     }
 
     /// Takes the player's window-mode choice from the renderer's (`player`),
@@ -154,36 +168,45 @@ impl VideoOptions {
     /// (render-wgpu `Renderer::adopt_window_mode`), so the next change keeps
     /// and stores it.
     pub fn follow_window(&self, player: &RendererSettingsOverrides) {
-        self.choices
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .window_mode = player.window_mode;
+        self.kept().choices.window_mode = player.window_mode;
+    }
+
+    /// Remembers what the renderer has drawn, for the menu of a later start.
+    pub fn follow_scene(&self, drawn: SceneKinds) {
+        let mut kept = self.kept();
+        let all = kept.drawn.with(drawn);
+        if all == kept.drawn {
+            return;
+        }
+        kept.drawn = all;
+        if let Some(Err(error)) = self.file.as_ref().map(|file| write_store(file, &kept)) {
+            eprintln!("rusty-product-host: video options: what was drawn is not kept: {error}");
+        }
     }
 
     /// Takes the panel's change and stores it. The answer is every choice as
     /// it now stands, for the host to give its renderer.
     pub fn change(&self, change: &Value) -> Result<RendererSettingsOverrides, String> {
-        let mut choices = self
-            .choices
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut next = *choices;
-        apply_change(&mut next, change)?;
+        let mut kept = self.kept();
+        let mut next = *kept;
+        apply_change(&mut next.choices, change)?;
         if let Some(file) = &self.file {
             write_store(file, &next)?;
         }
-        *choices = next;
-        Ok(next)
+        *kept = next;
+        Ok(next.choices)
     }
 
     /// Every option with its value in effect, what was asked, the game's own
     /// value, whether the player chose it, what the device refused and what
-    /// waits for a restart. One that does nothing to what the game draws is
+    /// waits for a restart. One about something the game has never drawn is
     /// left out.
     pub fn catalogue(&self, readout: &RendererSettingsReadout) -> Value {
+        self.follow_scene(readout.drawn);
+        let drawn = self.kept().drawn;
         let options: Vec<Value> = RENDERER_SETTING_OPTIONS
             .iter()
-            .filter(|option| readout.cubes || option.id != SMALLEST_CUBE)
+            .filter(|option| renderer_setting_kind(option.id).is_none_or(|kind| drawn.has(kind)))
             .map(|option| {
                 let mut entry = serde_json::to_value(option).unwrap_or(Value::Null);
                 if let Some(object) = entry.as_object_mut() {
@@ -347,11 +370,12 @@ pub fn startup_settings(
 ) -> RendererSettingsDescriptor {
     let choices = persistence_root
         .and_then(|root| read_store(&root.join(VIDEO_OPTIONS_FILE)).ok().flatten())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .choices;
     choices.apply(*settings)
 }
 
-fn read_store(path: &Path) -> Result<Option<RendererSettingsOverrides>, String> {
+fn read_store(path: &Path) -> Result<Option<Kept>, String> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -365,18 +389,22 @@ fn read_store(path: &Path) -> Result<Option<RendererSettingsOverrides>, String> 
             path.display()
         ));
     }
-    let choices: RendererSettingsOverrides = serde_json::from_value(value["choices"].clone())
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(Some(choices))
+    let kept = Kept::deserialize(&value).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(kept))
 }
 
 /// Written beside and renamed over, so a crash never leaves half a store.
-fn write_store(path: &Path, choices: &RendererSettingsOverrides) -> Result<(), String> {
+fn write_store(path: &Path, kept: &Kept) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&json!({
         "version": STORE_VERSION,
-        "choices": choices,
+        "choices": kept.choices,
+        "drawn": kept.drawn,
     }))
     .map_err(|error| error.to_string())?;
+    if let Some(folder) = path.parent() {
+        // A game nobody has saved in yet has no folder.
+        fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    }
     let partial = path.with_extension("json.partial");
     fs::write(&partial, text).map_err(|error| format!("{}: {error}", partial.display()))?;
     fs::rename(&partial, path).map_err(|error| format!("{}: {error}", path.display()))
@@ -385,6 +413,7 @@ fn write_store(path: &Path, choices: &RendererSettingsOverrides) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use render_model::SceneKind;
 
     fn temporary_root(name: &str) -> PathBuf {
         let root =
@@ -427,8 +456,12 @@ mod tests {
         let path = root.join(VIDEO_OPTIONS_FILE);
         let mut choices = RendererSettingsOverrides::default();
         choices.choose("antialiasing", &json!("2x")).unwrap();
-        write_store(&path, &choices).unwrap();
-        assert_eq!(read_store(&path).unwrap(), Some(choices));
+        let kept = Kept {
+            choices,
+            drawn: SceneKinds::from(vec![SceneKind::Fog]),
+        };
+        write_store(&path, &kept).unwrap();
+        assert_eq!(read_store(&path).unwrap(), Some(kept));
         assert_eq!(
             VideoOptions::open(Some(&root), Display::Window).choices(),
             choices
@@ -450,7 +483,7 @@ mod tests {
             "{\"version\":1,\"choices\":{\"renderScale\":0.25,\"vsync\":false}}",
         )
         .unwrap();
-        let read = read_store(&path).unwrap().unwrap();
+        let read = read_store(&path).unwrap().unwrap().choices;
         assert_eq!(read.render_scale, Some(0.25));
         assert_eq!(read.vsync, Some(false));
         let _ = fs::remove_dir_all(&root);
@@ -467,7 +500,9 @@ mod tests {
         options.change(&json!({"forget": null})).unwrap();
         assert!(options.choices().is_empty());
         assert_eq!(
-            read_store(&root.join(VIDEO_OPTIONS_FILE)).unwrap(),
+            read_store(&root.join(VIDEO_OPTIONS_FILE))
+                .unwrap()
+                .map(|kept| kept.choices),
             Some(kept)
         );
         let _ = fs::remove_dir_all(&root);
@@ -489,7 +524,9 @@ mod tests {
             Some(render_model::WindowMode::Maximized)
         );
         assert_eq!(
-            read_store(&root.join(VIDEO_OPTIONS_FILE)).unwrap(),
+            read_store(&root.join(VIDEO_OPTIONS_FILE))
+                .unwrap()
+                .map(|kept| kept.choices),
             Some(changed)
         );
         // "Game default" forgets it.
@@ -510,6 +547,7 @@ mod tests {
             product,
             player,
             effective: requested,
+            drawn: SceneKinds::default(),
             ambient_occlusion: None,
             antialiasing: None,
             vsync: None,
@@ -529,7 +567,6 @@ mod tests {
             voxel_volume_shaders: None,
             ocean: None,
             fog_field_readback: None,
-            cubes: true,
             ray_queries_after_restart: false,
         };
         let catalogue = options.catalogue(&readout);
@@ -543,6 +580,17 @@ mod tests {
                 .unwrap()
                 .clone()
         };
+        // It is asked about what the game has drawn, now or before.
+        let about_fog = |catalogue: &Value| {
+            let options = catalogue["options"].as_array().unwrap();
+            options.iter().any(|entry| entry["id"] == "volumetricFog")
+        };
+        assert!(!about_fog(&catalogue));
+        let mut foggy = readout;
+        foggy.drawn.add(SceneKind::Fog);
+        assert!(about_fog(&options.catalogue(&foggy)));
+        assert!(about_fog(&options.catalogue(&readout)));
+
         assert_eq!(entry("antialiasing")["value"], "off");
         assert_eq!(entry("antialiasing")["gameDefault"], "4x");
         assert_eq!(entry("antialiasing")["chosen"], true);
@@ -574,15 +622,6 @@ mod tests {
             "The game runs in a browser page, which has no window of its own."
         );
         assert_eq!(catalogue["presets"][0]["id"], "low");
-        // Its cubes' size is nothing to a game without scenes of cubes.
-        assert_eq!(entry("smallestCube")["value"], "2");
-        let readout = RendererSettingsReadout {
-            cubes: false,
-            ..readout
-        };
-        let without = options.catalogue(&readout);
-        assert!((without["options"].as_array().unwrap().iter())
-            .all(|entry| entry["id"] != "smallestCube"));
     }
 
     /// A game that edits its settings from `Read().Requested` and sets them
@@ -604,6 +643,7 @@ mod tests {
                 product,
                 player,
                 effective: requested,
+                drawn: SceneKinds::default(),
                 ambient_occlusion: None,
                 antialiasing: None,
                 vsync: None,
@@ -623,7 +663,6 @@ mod tests {
                 voxel_volume_shaders: None,
                 ocean: None,
                 fog_field_readback: None,
-                cubes: true,
                 ray_queries_after_restart: false,
             }
         };
@@ -680,6 +719,7 @@ mod tests {
             product,
             player,
             effective: product,
+            drawn: SceneKinds::default(),
             ambient_occlusion: Some(SettingRefusal::NoRayQueries),
             antialiasing: None,
             vsync: None,
@@ -699,7 +739,6 @@ mod tests {
             voxel_volume_shaders: None,
             ocean: None,
             fog_field_readback: None,
-            cubes: true,
             ray_queries_after_restart: after_restart,
         };
         let entry = |catalogue: &Value, id: &str| {

@@ -26,7 +26,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use csharp_engine_abi::{
@@ -65,6 +65,7 @@ use serde_json::{json, Value};
 
 use crate::{
     native_settings_readout, CsharpProductRuntimeError, Display, RenderOutput, Simulation,
+    VideoOptions,
 };
 
 /// The Engine's realization feedback admits this many facts per report.
@@ -98,6 +99,8 @@ pub(crate) struct FrameOutput {
     window: Option<Arc<WindowTiming>>,
     /// When recent updates that received input finished, and their steps.
     input_steps: VecDeque<(SystemTime, u64)>,
+    /// The player's, which remember what the scene holds.
+    video_options: OnceLock<Arc<VideoOptions>>,
 }
 
 /// What the desktop window reports about the frames it presents and the
@@ -335,6 +338,7 @@ impl FrameOutput {
             }
         };
         Ok(Self {
+            video_options: OnceLock::new(),
             window: stream.is_none().then(Arc::default),
             driver,
             stream,
@@ -783,7 +787,17 @@ impl FrameOutput {
     /// The renderer's settings in effect and what the device refused, as
     /// `RendererSettings.Read` returns them.
     pub(crate) fn settings_readout(&self) -> NativeRendererSettingsReadout {
-        native_settings_readout(&self.driver.settings_readout(), self.display())
+        let readout = self.driver.settings_readout();
+        if let Some(options) = self.video_options.get() {
+            options.follow_scene(readout.drawn);
+        }
+        native_settings_readout(&readout, self.display())
+    }
+
+    /// Has `options` remember what the scene holds, for the menu.
+    pub(crate) fn keep_what_is_drawn(&self, options: Arc<VideoOptions>) {
+        // One renderer serves one set of options.
+        let _ = self.video_options.set(options);
     }
 
     /// The renderer's adapter and what its recent frames cost, for

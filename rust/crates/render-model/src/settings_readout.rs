@@ -40,6 +40,69 @@ pub enum SettingRefusal {
     NoHalfFloats,
 }
 
+/// Something a scene may hold that a setting is about, and nothing else: the
+/// player is not asked about shadows of a backdrop the game does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SceneKind {
+    Backdrop,
+    Clouds,
+    /// Scenes whose materials are all cubes.
+    Cubes,
+    Fog,
+    Garments,
+    Heightfields,
+    SplatCharacters,
+    VoxelVolumes,
+}
+
+/// The kinds a scene has held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<SceneKind>", into = "Vec<SceneKind>")]
+pub struct SceneKinds(u16);
+
+impl SceneKinds {
+    const ALL: [SceneKind; 8] = [
+        SceneKind::Backdrop,
+        SceneKind::Clouds,
+        SceneKind::Cubes,
+        SceneKind::Fog,
+        SceneKind::Garments,
+        SceneKind::Heightfields,
+        SceneKind::SplatCharacters,
+        SceneKind::VoxelVolumes,
+    ];
+
+    pub fn add(&mut self, kind: SceneKind) {
+        self.0 |= 1 << kind as u16;
+    }
+
+    pub fn has(self, kind: SceneKind) -> bool {
+        self.0 & (1 << kind as u16) != 0
+    }
+
+    pub fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl From<Vec<SceneKind>> for SceneKinds {
+    fn from(kinds: Vec<SceneKind>) -> Self {
+        let mut all = Self::default();
+        for kind in kinds {
+            all.add(kind);
+        }
+        all
+    }
+}
+
+impl From<SceneKinds> for Vec<SceneKind> {
+    fn from(kinds: SceneKinds) -> Self {
+        let held = SceneKinds::ALL.into_iter();
+        held.filter(|kind| kinds.has(*kind)).collect()
+    }
+}
+
 /// Why the renderer cannot read its own GPU state back when asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadbackRefusal {
@@ -64,6 +127,8 @@ pub struct RendererSettingsReadout {
     /// the device does instead. A request whose pipelines are being made
     /// while a level draws is not in effect until they are in.
     pub effective: RendererSettingsDescriptor,
+    /// What the scene has held since the renderer started.
+    pub drawn: SceneKinds,
     pub ambient_occlusion: Option<SettingRefusal>,
     pub antialiasing: Option<SettingRefusal>,
     pub vsync: Option<SettingRefusal>,
@@ -98,8 +163,6 @@ pub struct RendererSettingsReadout {
     /// no setting asks for: refused, a renderer rebuilt for a rebaseline
     /// and a snapshot start their regions at rest.
     pub fog_field_readback: Option<ReadbackRefusal>,
-    /// A scene of cubes has been drawn, which `smallest_cube` is about.
-    pub cubes: bool,
     /// The ray-traced settings' `NoRayQueries` is only this device's: the
     /// GPU traces rays on Vulkan, and the device was made before a
     /// ray-traced setting was selected. They draw after a restart.

@@ -275,10 +275,14 @@ The library keeps NVIDIA's signature: NGX loads nothing unsigned.
 
 ## Video options
 
-A player chooses renderer settings in the game's options menu: the Engine's
-video options panel
-([the product project](csharp-product-project.md#video-options)), which
-draws a catalogue of every setting this pair has. The player's choices apply
+A player chooses renderer settings under Video in the Engine's
+[options menu](player-options.md#the-menu), or in the
+[panel](csharp-product-project.md#video-options) that has them alone. Both
+draw a catalogue of the settings this pair has, without those about something
+the game has never drawn: `backdropShadows`, `heightfieldShadows`,
+`splatCardLevelBias`, `voxelVolumes`, `smallestCube`, `garmentSolving`, `volumetricFog` and
+`volumetricClouds` are there once it has. What was drawn is kept with the
+choices, so they are there from the next start on. The player's choices apply
 over the game's own: over the manifest at startup and over every
 `RendererSettings.Set`, so a game that sets its settings again does not undo
 them, and a choice the player forgets returns to the game's value. `Read()`
@@ -307,7 +311,7 @@ clamped to their ranges.
 | `shadowBudget` | Quality | `4`, `8`, `16`, `32`, `none` |
 | `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
 | `voxelVolumes` | Quality | on or off |
-| `smallestCube` | Quality | `0` (every cube), `1`, `2`, `3`, `4` pixels; only in a game with [scenes of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) |
+| `smallestCube` | Quality | `0` (every cube), `1`, `2`, `3`, `4` pixels, of [scenes of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) |
 | `garmentSolving` | Quality | on or off |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |
 | `ambientOcclusionStrength` | Lighting | 0 to 2 |

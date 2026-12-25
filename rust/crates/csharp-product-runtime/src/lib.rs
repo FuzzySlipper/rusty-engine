@@ -404,7 +404,8 @@ fn serve_video_options(
     frames: &frame_output::FrameOutput,
     persistence_root: Option<&Path>,
 ) {
-    let options = VideoOptions::open(persistence_root, frames.display());
+    let options = Arc::new(VideoOptions::open(persistence_root, frames.display()));
+    frames.keep_what_is_drawn(Arc::clone(&options));
     let driver = frames.driver();
     let choices = options.choices();
     if !choices.is_empty() {
