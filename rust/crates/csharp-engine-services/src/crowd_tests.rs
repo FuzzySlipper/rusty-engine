@@ -816,7 +816,13 @@ fn a_stair_or_a_ramp_is_no_wall_for_who_climbs_it() {
     const STEPS: usize = 20;
     let (rise, run) = (0.12, 0.4);
     let far = 3.0 + STEPS as f32 * run;
-    for (stair, cell) in [(true, 1.0), (true, 0.5), (false, 1.0), (false, 0.5)] {
+    for (stair, cell) in [
+        (true, 1.0),
+        (true, 0.5),
+        (true, 0.25),
+        (false, 1.0),
+        (false, 0.5),
+    ] {
         let mut faces = block([0.0, -0.5, 0.0], [4.0, 0.0, 15.0]).to_vec();
         let top = STEPS as f32 * rise;
         if stair {

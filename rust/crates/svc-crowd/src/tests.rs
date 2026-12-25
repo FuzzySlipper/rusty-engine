@@ -2,6 +2,7 @@
 
 use crate::ground::plans::{drawn, leaping, plan, planned, storeys};
 use crate::*;
+use crate::{field::Field, passage::Passages};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -905,6 +906,36 @@ fn a_shut_way_has_no_step_over_its_corners() {
 }
 
 #[test]
+fn two_cells_of_a_column_that_lead_to_one_both_lead_to_a_goal() {
+    // A stair along x whose fourth column has a cell on two levels: the way up
+    // leads through the lower.
+    let cell = |x: i32, y: i32, on: Option<i8>, down: Option<i8>| CellIn {
+        at: [x, y, 0],
+        floor: y as f32 * 0.25,
+        cost: 1.0,
+        rises: [on, None, down, None, None, None, None, None],
+    };
+    let ground = Ground::new(
+        0.25,
+        vec![
+            cell(0, 0, Some(0), None),
+            cell(1, 0, Some(0), Some(0)),
+            cell(2, 0, Some(1), Some(0)),
+            cell(2, 1, Some(0), Some(-1)),
+            cell(3, 1, None, Some(0)),
+        ],
+    );
+    let top = ground.cell_at(3, 1, 0);
+    let other: Vec<_> = ground.besides(top).collect();
+    assert_eq!(ground.back(top, 2), ground.cell_at(2, 0, 0));
+    assert_eq!(other, [(2, ground.cell_at(2, 1, 0))]);
+    let mut field = Field::new(&ground, &[(top, 0.0)], false);
+    let passages = Passages::none(&ground);
+    field.grow(&ground, &passages, &[], f32::INFINITY, usize::MAX);
+    assert_eq!(field.at(ground.cell_at(0, 0, 0), &ground), Some(0.75));
+}
+
+#[test]
 fn who_stands_beyond_a_leaf_on_another_ground_is_no_queue() {
     // A leaf at z = 3 up to x = 5, on two grounds.
     let mut ground = planned(0.5, [14; 2], true, |_, _| false);
@@ -1194,4 +1225,33 @@ fn who_stands_too_deep_is_afloat_until_it_is_put_ashore() {
         (there.at[0] - 18.0).abs() < 0.6 && there.at[1] == 0.0,
         "{there:?}"
     );
+}
+
+/// What making a ground of 256 by 256 m takes, and a field over all of it: a
+/// plain, and storeys with stairs.
+#[test]
+#[ignore = "a measurement"]
+fn measure_making_a_ground() {
+    let plain = || plan(0.5, 512, 512, |x, z| x % 16 == 0 && z % 16 > 3);
+    let stairs = || storeys(512, 256, 256, 40);
+    let grounds: [(&str, &dyn Fn() -> Ground); 2] = [("plain", &plain), ("stairs", &stairs)];
+    for (name, make) in grounds {
+        let (mut made, mut grown) = (f64::INFINITY, f64::INFINITY);
+        for _ in 0..10 {
+            let mut ground = make();
+            let costs = vec![1.0; ground.len()];
+            let mut shut = costs.clone();
+            shut[0] = f32::INFINITY;
+            ground.set_costs(shut, Shut::default());
+            let before = std::time::Instant::now();
+            ground.set_costs(costs, Shut::default());
+            made = made.min(before.elapsed().as_secs_f64() * 1e3);
+            let passages = Passages::new(&ground);
+            let mut field = Field::new(&ground, &[(5, 0.0)], false);
+            let before = std::time::Instant::now();
+            field.grow(&ground, &passages, &[], f32::INFINITY, usize::MAX);
+            grown = grown.min(before.elapsed().as_secs_f64() * 1e3);
+        }
+        eprintln!("GROUND {name}: settled in {made:.2} ms, a field in {grown:.2} ms");
+    }
 }

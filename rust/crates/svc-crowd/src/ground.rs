@@ -119,6 +119,11 @@ pub struct Ground {
     /// step comes from.
     next: Vec<[u32; 8]>,
     back: Vec<[u32; 8]>,
+    /// Steps to a cell from others of a column than `back` has: the cell, the
+    /// way as in `back`, and from where, in order. On a stair a column has two
+    /// cells where a tread is at the border of two levels, and both lead on to
+    /// the next.
+    besides: Vec<(u32, u8, u32)>,
     /// Given without steps over corners: it has them where both ways round one
     /// are open.
     square: bool,
@@ -168,6 +173,7 @@ impl Ground {
             shut: Shut::default(),
             next: vec![[NONE; 8]; count],
             back: vec![[NONE; 8]; count],
+            besides: Vec::new(),
             square: !(cells.iter()).any(|cell| cell.rises[4..].iter().any(Option::is_some)),
             open: vec![[0; 8]; count],
             part: vec![NONE; count],
@@ -365,14 +371,22 @@ impl Ground {
             self.cut_corners();
         }
         self.back.fill([NONE; 8]);
+        self.besides.clear();
         for from in 0..self.next.len() {
             for way in 0..8 {
                 let to = self.step(from as u32, way);
                 if to != NONE {
-                    self.back[to as usize][(way + 2) % 4 + way / 4 * 4] = from as u32;
+                    let way = (way + 2) % 4 + way / 4 * 4;
+                    let back = &mut self.back[to as usize][way];
+                    if *back == NONE {
+                        *back = from as u32;
+                    } else {
+                        self.besides.push((to, way as u8, from as u32));
+                    }
                 }
             }
         }
+        self.besides.sort_unstable();
         self.join();
         self.look();
     }
@@ -419,8 +433,9 @@ impl Ground {
                 };
                 for way in 0..8 {
                     join(self.step(cell, way));
-                    join(self.back[cell as usize][way]);
+                    join(self.back(cell, way));
                 }
+                self.besides(cell).for_each(|(_, from)| join(from));
                 if leaps {
                     self.leaps_from(cell).for_each(|(_, leap)| join(leap.to));
                     self.leaps_to(cell).for_each(|leap| join(leap.from));
@@ -530,9 +545,21 @@ impl Ground {
         }
     }
 
-    /// The cell from which a step the way opposite to `way` leads here.
+    /// The cell from which a step the way opposite to `way` leads here, and
+    /// [`Self::besides`] any others.
     pub fn back(&self, cell: u32, way: usize) -> u32 {
         self.back[cell as usize][way]
+    }
+
+    /// The other cells from which a step leads here, each with the way back.
+    pub fn besides(&self, cell: u32) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let start = match self.besides.is_empty() {
+            true => 0,
+            false => self.besides.partition_point(|step| step.0 < cell),
+        };
+        let steps = self.besides[start..].iter();
+        let steps = steps.take_while(move |step| step.0 == cell);
+        steps.map(|(_, way, from)| (*way as usize, *from))
     }
 
     /// Whether any chain of steps, and of leaps if it may, joins two cells,

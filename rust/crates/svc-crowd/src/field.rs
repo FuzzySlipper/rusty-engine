@@ -137,7 +137,7 @@ impl Field {
         most: usize,
         dread: impl Fn(u32) -> f32,
     ) -> usize {
-        let size = ground.size();
+        let (size, forward) = (ground.size(), self.forward);
         let mut over = 0;
         let mut wanted = wanted.iter();
         let mut next = wanted.next();
@@ -162,15 +162,7 @@ impl Field {
                 }
                 over += 1;
                 let dear = ground.cost(cell).min(DEAREST) + 2.0 * dread(cell);
-                for way in 0..8 {
-                    let to = if self.forward {
-                        ground.step(cell, way)
-                    } else {
-                        ground.back(cell, way)
-                    };
-                    if to == NONE {
-                        continue;
-                    }
+                let mut reach = |way: usize, to: u32| {
                     let long = if way < 4 {
                         size
                     } else {
@@ -182,11 +174,24 @@ impl Field {
                     if through + 1e-4 < self.value(to) {
                         self.put(to, through, size);
                     }
+                };
+                for way in 0..8 {
+                    let to = match forward {
+                        true => ground.step(cell, way),
+                        false => ground.back(cell, way),
+                    };
+                    if to != NONE {
+                        reach(way, to);
+                    }
+                }
+                if !forward {
+                    ground
+                        .besides(cell)
+                        .for_each(|(way, from)| reach(way, from));
                 }
                 if !self.leaps {
                     continue;
                 }
-                let forward = self.forward;
                 let mut reach = |to: u32, far: f32| {
                     let through = value + far;
                     if through + 1e-4 < self.value(to) {

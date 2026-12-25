@@ -68,7 +68,9 @@ impl Passages {
         };
         let mut seen = vec![false; count];
         let beside = |cell: u32| {
-            (0..WAYS.len()).flat_map(move |way| [ground.step(cell, way), ground.back(cell, way)])
+            let steps = (0..WAYS.len())
+                .flat_map(move |way| [ground.step(cell, way), ground.back(cell, way)]);
+            steps.chain(ground.besides(cell).map(|(_, from)| from))
         };
         for start in 0..count as u32 {
             if seen[start as usize] || !narrow[start as usize] {
