@@ -1165,7 +1165,6 @@ impl RuntimeSpatialBridge {
             std::thread::Builder::new()
                 .name("rusty-collision-navigation".to_owned())
                 .spawn(move || -> DerivationOutcome {
-                    crate::worker_priority::below_normal();
                     let started = std::time::Instant::now();
                     let derived = match whole.find(&scene, started) {
                         Some(found) => Some(found),
