@@ -444,6 +444,7 @@ impl NativeOutputs {
         let capture = driver
             .capture_view(id, Some(size), overlays)
             .ok_or_else(|| format!("INSPECT_NO_VIEW: no inspection view {id}"))?;
+        driver.refuse_lost()?;
         let png = render_wgpu::encode_png(capture.width, capture.height, &capture.rgba)?;
         std::fs::write(path, png).map_err(|error| format!("{path}: {error}"))?;
         let view = capture
@@ -505,6 +506,7 @@ impl NativeOutputs {
         let capture = driver
             .capture_view(id, Some((width, height)), overlays)
             .ok_or_else(|| format!("INSPECT_NO_VIEW: no inspection view {id}"))?;
+        driver.refuse_lost()?;
         if (capture.width, capture.height) != (width, height) {
             return Err(format!(
                 "INSPECT_CAPTURE_SIZE: the view drew {}x{}, not the reference's {width}x{height}",

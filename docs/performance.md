@@ -295,8 +295,11 @@ never draws a frame or synchronizes the GPU.
 
 If the wgpu device is lost (a driver reset, say), `gpu.deviceLost` gives
 wgpu's reason and the driver's message, and the host's stderr logs it once.
-Nothing draws after that, but the runtime keeps stepping and answering: every
-later wgpu call fails quietly. A mesh the device has no room for, out of
+Nothing draws after that, but the runtime keeps stepping and answering, so a
+game can still save and close: every later wgpu call fails quietly, and none
+waits for the GPU. A stream goes black, a window keeps its last frame, a tool
+capture is refused with the reason, and `rusty-scene-render` ends with it and
+exit code 1. A mesh the device has no room for, out of
 memory or larger than one buffer may hold, is refused: it draws nothing, and
 its operation counts among those skipped, with the error as the last skip.
 That holds for static, voxel and animated meshes, an instance's skinned

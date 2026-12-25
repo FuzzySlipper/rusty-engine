@@ -15,8 +15,15 @@ can fall back to DX12.
   blocks alone; the host's stay those of `MemoryHints::Performance`
   (gfx-rs/wgpu#8625). The Engine asks for small device blocks (`gpu.rs`,
   `DEVICE_BLOCK_BYTES`), so that what a place leaves goes back to the driver.
+- `src/vulkan` (`DeviceShared::lost`): once the driver has said that the device
+  is lost, all submitted work counts as done, as it does on DX12, and the
+  driver is not asked to wait again. A poll that answers a loss panics in
+  wgpu, past every handler, and NVIDIA's driver may not answer a wait made
+  after one. wgpu learns of the loss from `check_if_oom`, which it asks at the
+  end of every poll. `Device::lose` is for the test (`device_lost.rs`).
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes
-when the Engine is on wgpu 31; the second once wgpu takes the two sizes apart. The browser build has no Vulkan and uses the
-published crate.
+when the Engine is on wgpu 31, the second once wgpu takes the two sizes apart,
+the third once a poll of a lost device returns. The browser build has no Vulkan
+and uses the published crate.

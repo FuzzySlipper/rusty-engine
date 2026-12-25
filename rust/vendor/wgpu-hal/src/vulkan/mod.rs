@@ -531,6 +531,10 @@ struct DeviceShared {
 
     empty_descriptor_set_layout: vk::DescriptorSetLayout,
 
+    /// Rusty Engine: whether the driver has said the device is lost. It is not
+    /// asked to wait after that: one may never answer.
+    lost: core::sync::atomic::AtomicBool,
+
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
     drop_guard: Option<crate::DropGuard>,
@@ -1491,7 +1495,7 @@ impl crate::Queue for Queue {
             self.device
                 .raw
                 .queue_submit(self.raw, &[vk_info], fence_raw)
-                .map_err(map_host_device_oom_and_lost_err)?
+                .map_err(|error| self.device.map_lost_err(error))?
         };
         Ok(())
     }
@@ -1511,8 +1515,11 @@ impl crate::Queue for Queue {
     }
 
     unsafe fn wait_for_idle(&self) -> Result<(), crate::DeviceError> {
+        if self.device.is_lost() {
+            return Err(crate::DeviceError::Lost);
+        }
         unsafe { self.device.raw.queue_wait_idle(self.raw) }
-            .map_err(map_host_device_oom_and_lost_err)
+            .map_err(|error| self.device.map_lost_err(error))
     }
 }
 

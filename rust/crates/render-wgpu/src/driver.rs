@@ -880,6 +880,17 @@ impl SceneDriver {
         &self.gpu
     }
 
+    /// An error once the device is lost, for a tool that would hand on a
+    /// picture: none is drawn after that.
+    pub fn refuse_lost(&self) -> Result<(), String> {
+        match self.gpu.lost() {
+            Some(why) => Err(format!(
+                "the graphics device was lost ({why}): nothing is drawn"
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Holds the scene, first taking up everything handed over, in order,
     /// and taking in what the workers have prepared.
     fn scene(&self) -> HeldScene<'_> {

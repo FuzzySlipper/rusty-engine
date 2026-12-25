@@ -284,6 +284,15 @@ impl MemoryProperties {
 }
 
 impl super::Device {
+    /// Rusty Engine: for tests, as if the driver had just said the device is
+    /// lost, whatever the GPU is still at.
+    #[doc(hidden)]
+    pub fn lose(&self) {
+        self.shared
+            .lost
+            .store(true, core::sync::atomic::Ordering::Release);
+    }
+
     /// # Safety
     ///
     /// - `vk_image` must be created respecting `desc`
@@ -2573,10 +2582,14 @@ impl crate::Device for super::Device {
         &self,
         fence: &super::Fence,
     ) -> Result<crate::FenceValue, crate::DeviceError> {
-        fence.get_latest(
+        if self.shared.is_lost() {
+            return Ok(crate::FenceValue::MAX);
+        }
+        let value = fence.get_latest(
             &self.shared.raw,
             self.shared.extension_fns.timeline_semaphore.as_ref(),
-        )
+        );
+        self.shared.or_when_lost(value, crate::FenceValue::MAX)
     }
     unsafe fn wait(
         &self,
@@ -2588,7 +2601,8 @@ impl crate::Device for super::Device {
             .unwrap_or(Duration::MAX)
             .as_nanos()
             .min(u64::MAX as _) as u64;
-        self.shared.wait_for_fence(fence, wait_value, timeout_ns)
+        let reached = self.shared.wait_for_fence(fence, wait_value, timeout_ns);
+        self.shared.or_when_lost(reached, true)
     }
 
     unsafe fn start_graphics_debugger_capture(&self) -> bool {
@@ -2999,6 +3013,11 @@ impl crate::Device for super::Device {
     }
 
     fn check_if_oom(&self) -> Result<(), crate::DeviceError> {
+        // Rusty Engine: wgpu asks this at the end of every poll, and learns of
+        // a loss that the poll's wait met here, where it does not panic.
+        if self.shared.is_lost() {
+            return Err(crate::DeviceError::Lost);
+        }
         let Some(threshold) = self
             .shared
             .instance
@@ -3022,6 +3041,39 @@ impl crate::Device for super::Device {
         }
 
         Ok(())
+    }
+}
+
+/// Rusty Engine: a device that the driver has lost.
+impl super::DeviceShared {
+    pub(super) fn is_lost(&self) -> bool {
+        self.lost.load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// [`super::map_host_device_oom_and_lost_err`], which keeps in mind that the
+    /// device is lost.
+    pub(super) fn map_lost_err(&self, error: vk::Result) -> crate::DeviceError {
+        if error == vk::Result::ERROR_DEVICE_LOST {
+            self.lost.store(true, core::sync::atomic::Ordering::Release);
+        }
+        super::map_host_device_oom_and_lost_err(error)
+    }
+
+    /// `result`, or `ended` when it is that the device is lost. The GPU does
+    /// nothing more then, so all its work counts as done, as DX12 has it: wgpu
+    /// panics in a poll that answers a loss, and its callbacks never run.
+    fn or_when_lost<T>(
+        &self,
+        result: Result<T, crate::DeviceError>,
+        ended: T,
+    ) -> Result<T, crate::DeviceError> {
+        match result {
+            Err(crate::DeviceError::Lost) => {
+                self.lost.store(true, core::sync::atomic::Ordering::Release);
+                Ok(ended)
+            }
+            result => result,
+        }
     }
 }
 
@@ -3049,6 +3101,9 @@ impl super::DeviceShared {
         timeout_ns: u64,
     ) -> Result<bool, crate::DeviceError> {
         profiling::scope!("Device::wait");
+        if self.is_lost() {
+            return Err(crate::DeviceError::Lost);
+        }
         match *fence {
             super::Fence::TimelineSemaphore(raw) => {
                 let semaphores = [raw];
@@ -3068,7 +3123,7 @@ impl super::DeviceShared {
                 match result {
                     Ok(()) => Ok(true),
                     Err(vk::Result::TIMEOUT) => Ok(false),
-                    Err(other) => Err(super::map_host_device_oom_and_lost_err(other)),
+                    Err(other) => Err(self.map_lost_err(other)),
                 }
             }
             super::Fence::FencePool(ref pool) => {
@@ -3095,7 +3150,7 @@ impl super::DeviceShared {
                             } {
                                 Ok(()) => Ok(true),
                                 Err(vk::Result::TIMEOUT) => Ok(false),
-                                Err(other) => Err(super::map_host_device_oom_and_lost_err(other)),
+                                Err(other) => Err(self.map_lost_err(other)),
                             }
                         }
                         None => {

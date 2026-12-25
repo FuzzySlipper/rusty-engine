@@ -595,26 +595,23 @@ impl Gpu {
 
     /// Waits until the GPU has finished the work submitted so far and its
     /// callbacks have run (a mapped buffer's among them), and says whether
-    /// it did. A browser cannot wait: its callbacks run only after the
-    /// caller has returned to the page, so a readback that needs its bytes
-    /// now has none there.
+    /// it did. A lost device finishes nothing. A browser cannot wait: its
+    /// callbacks run only after the caller has returned to the page, so a
+    /// readback that needs its bytes now has none there.
     pub fn wait(&self) -> bool {
         if self.is_browser() {
             return false;
         }
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        true
+        self.lost().is_none()
     }
 
-    /// Destroy the device, as a driver reset loses one: for tests of what a
-    /// lost device leaves running. wgpu reports a destroyed device lost on
-    /// the first poll that finds no work left on the GPU, where a driver's
-    /// loss is reported as it is found.
+    /// Lose the device with whatever the GPU is at, as a driver loses one: for
+    /// tests of what that leaves running. Whether it did: on Vulkan alone.
     #[doc(hidden)]
-    pub fn destroy_device(&self) {
-        self.wait();
-        self.device.destroy();
-        let _ = self.device.poll(wgpu::PollType::Poll);
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn lose_device(&self) -> bool {
+        crate::ray_scene::lose(&self.device)
     }
 
     /// Why the device was lost (its `DeviceLostReason` and the driver's

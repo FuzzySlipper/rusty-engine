@@ -93,6 +93,16 @@ mod vulkan {
 
     type Vulkan = wgpu::hal::api::Vulkan;
 
+    /// [`crate::Gpu::lose_device`]: here because it takes wgpu-hal.
+    pub(crate) fn lose(device: &wgpu::Device) -> bool {
+        // SAFETY: it makes, uses and frees nothing of the driver's; it only
+        // keeps wgpu from the driver's waits. What is freed while the GPU
+        // still draws with it is as after a loss, and the tests that lose a
+        // device look at no other picture.
+        let hal = unsafe { device.as_hal::<Vulkan>() };
+        hal.map(|device| device.lose()).is_some()
+    }
+
     /// The scratch bytes a TLAS of `capacity` instances needs to build.
     pub(super) fn tlas_scratch_bytes(
         device: &wgpu::Device,
@@ -353,6 +363,11 @@ mod vulkan {
 mod vulkan {
     use super::Built;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn lose(_: &wgpu::Device) -> bool {
+        false
+    }
+
     pub(super) fn tlas_scratch_bytes(
         _: &wgpu::Device,
         _: u32,
@@ -384,6 +399,8 @@ mod vulkan {
         None
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use vulkan::lose;
 use vulkan::{boxed_bytes, built_bytes, record_tlas_build, scratch_buffer, tlas_scratch_bytes};
 
 /// What a device needs for the ray-traced settings: ray queries, and the

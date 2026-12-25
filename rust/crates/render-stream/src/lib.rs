@@ -334,6 +334,8 @@ fn render_loop(driver: &SceneDriver, shared: &Shared, frames: &ProductHostFrameS
         target.read_rgba_into(driver.gpu(), &mut pixels);
         let read = Instant::now();
         let (width, height) = target.size();
+        // A lost device draws nothing: the frame is black.
+        pixels.resize(width as usize * height as usize * 4, 0);
         let payload = encode_jpeg(&pixels, width, height);
         let encoded = Instant::now();
         let mut cost = FrameCost {

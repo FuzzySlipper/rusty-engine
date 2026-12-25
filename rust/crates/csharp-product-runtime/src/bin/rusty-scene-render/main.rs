@@ -570,6 +570,7 @@ fn run() -> Result<(), String> {
     let captured = Instant::now();
     let capture = driver.capture(Some((width, height)), false);
     let capture_ms = ms(captured);
+    driver.refuse_lost()?;
     std::fs::write(&out, encode_png(width, height, &capture.rgba)?)
         .map_err(|error| format!("{}: {error}", out.display()))?;
 
@@ -695,6 +696,7 @@ fn run() -> Result<(), String> {
             });
             draw_costs.push(ms(started));
             target.read_rgba_into(driver.gpu(), &mut pixels);
+            driver.refuse_lost()?;
             costs.push(ms(started));
             draws.push(stats.draws);
             draw_calls.push(stats.draw_calls);

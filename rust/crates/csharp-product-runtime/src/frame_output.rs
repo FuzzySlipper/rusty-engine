@@ -391,6 +391,7 @@ impl FrameOutput {
                 (None, Some(streamer)) => streamer.capture(request.size, request.overlays),
                 (None, None) => driver.capture(request.size, request.overlays),
             };
+            driver.refuse_lost()?;
             let view = captured.view.as_ref().map(|view| {
                 json!({
                     "view": crate::inspect_view::view_answer(view, None),

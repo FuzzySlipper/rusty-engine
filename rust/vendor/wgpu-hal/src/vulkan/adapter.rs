@@ -2904,6 +2904,7 @@ impl super::Adapter {
 
         let shared = Arc::new(super::DeviceShared {
             raw: raw_device,
+            lost: Default::default(),
             family_index,
             queue_index,
             raw_queue,

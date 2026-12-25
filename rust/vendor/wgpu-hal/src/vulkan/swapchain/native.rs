@@ -7,7 +7,7 @@ use ash::{khr, vk};
 use parking_lot::{Mutex, MutexGuard};
 
 use crate::vulkan::{
-    conv, map_host_device_oom_and_lost_err,
+    conv,
     semaphore_list::SemaphoreType,
     swapchain::{
         Surface, SurfaceTextureMetadata, Swapchain, SwapchainSubmissionSemaphoreGuard, WindowHandle,
@@ -249,7 +249,7 @@ impl Surface for NativeSurface {
                     }
                     // We don't use VK_EXT_image_compression_control
                     // VK_ERROR_COMPRESSION_EXHAUSTED_EXT
-                    other => map_host_device_oom_and_lost_err(other).into(),
+                    other => device.shared.map_lost_err(other).into(),
                 });
             }
         };
@@ -378,7 +378,7 @@ impl Drop for NativeSwapchain {
 impl Swapchain for NativeSwapchain {
     unsafe fn release_resources(&mut self, device: &crate::vulkan::Device) {
         profiling::scope!("Swapchain::release_resources");
-        {
+        if !device.shared.is_lost() {
             profiling::scope!("vkDeviceWaitIdle");
             // We need to also wait until all presentation work is done. Because there is no way to portably wait until
             // the presentation work is done, we are forced to wait until the device is idle.
@@ -387,7 +387,7 @@ impl Swapchain for NativeSwapchain {
                     .shared
                     .raw
                     .device_wait_idle()
-                    .map_err(map_host_device_oom_and_lost_err)
+                    .map_err(|error| device.shared.map_lost_err(error))
             };
         };
 
@@ -493,7 +493,7 @@ impl Swapchain for NativeSwapchain {
                     vk::Result::ERROR_SURFACE_LOST_KHR => Err(crate::SurfaceError::Lost),
                     // We don't use VK_EXT_full_screen_exclusive
                     // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    other => Err(map_host_device_oom_and_lost_err(other).into()),
+                    other => Err(self.device.map_lost_err(other).into()),
                 };
             }
         };
@@ -504,12 +504,12 @@ impl Swapchain for NativeSwapchain {
                 self.device
                     .raw
                     .wait_for_fences(&[fence], true, timeout_ns)
-                    .map_err(map_host_device_oom_and_lost_err)?;
+                    .map_err(|error| self.device.map_lost_err(error))?;
 
                 self.device
                     .raw
                     .reset_fences(&[fence])
-                    .map_err(map_host_device_oom_and_lost_err)?;
+                    .map_err(|error| self.device.map_lost_err(error))?;
             }
         }
 
@@ -618,7 +618,7 @@ impl Swapchain for NativeSwapchain {
                     vk::Result::ERROR_SURFACE_LOST_KHR => crate::SurfaceError::Lost,
                     // We don't use VK_EXT_full_screen_exclusive
                     // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    _ => map_host_device_oom_and_lost_err(error).into(),
+                    _ => self.device.map_lost_err(error).into(),
                 }
             })?
         };

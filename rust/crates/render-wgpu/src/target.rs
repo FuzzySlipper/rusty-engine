@@ -406,8 +406,7 @@ impl OffscreenTarget {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-        // A lost device or failed map leaves the previous contents; readback
-        // has no partial result to report.
+        // A lost device or failed map leaves no picture.
         let waited = gpu.wait();
         pixels.clear();
         if !waited || !matches!(receiver.recv(), Ok(Ok(()))) {
