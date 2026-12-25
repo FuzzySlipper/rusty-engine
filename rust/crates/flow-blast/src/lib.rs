@@ -32,29 +32,46 @@ mod gas;
 mod lanes;
 mod net;
 mod readings;
+mod shares;
 #[cfg(test)]
 mod tests;
 mod walls;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
-use gas::{cross, Gas, Rows, GAMMA, OUTSIDE};
-use lanes::LANES;
-use net::{side, Link, Net, BEYOND};
+use gas::{cross, Amounts, Flux, Gas, Rows, GAMMA, OUTSIDE};
+use lanes::{Lanes, LANES};
+use net::{side, Net, Shape, Span, Spans, BEYOND};
+use rayon::prelude::*;
 pub use readings::{Crossed, Reading, Readings};
+use shares::on_busy;
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
-use walls::{Stands, Strains, Ways, WATER};
+use walls::{Stands, Ways, WATER};
 
 /// Joules in a kilogram of TNT.
 pub const TNT: f64 = 4.2e6;
 
 /// The share of the longest step that is still stable which one takes.
 const COURANT: f64 = 0.8;
+/// The axes in the order in which a step lets the air cross along them, for one
+/// step after the other: each is as often the first, and one after another.
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [2, 1, 0],
+    [1, 2, 0],
+    [0, 2, 1],
+    [2, 0, 1],
+    [1, 0, 2],
+];
+/// The pressure over the outside's from which air is strongly pressed, Pa.
+const STRONG: f32 = 25_000.0;
 /// Steps from one look at what has come to rest to the next.
-const LOOKS: u32 = 16;
+const LOOKS: u32 = 7;
+/// Steps after which walls are pressed on: they bend in many.
+const PRESSES: u32 = 2;
 /// What wakes a cell beside a waking one: pascals off its own, and metres a
 /// second through the opening.
 const WAKES: [f32; 2] = [200.0, 0.5];
@@ -99,13 +116,22 @@ const REMEMBERS: f64 = 3.0;
 /// The highest pressure a charge starts with, Pa: a large one starts wider.
 const FIERCEST: f64 = 2.0e7;
 /// Bytes of a cell that is kept, with its links.
-const NEARLY: usize = 600;
+const NEARLY: usize = 1_300;
+/// Pockets of air up to which the links and walls of all of a place are found
+/// before any blast, and kept from one to the next. Those of a wider place are
+/// found as a front comes to them: more than half of what its first moments take.
+const LAID: usize = 65_536;
+/// Cells along a side of the cubes of them that are laid one after the other.
+const BLOCK: usize = 8;
 /// Seconds between two times that walls are taken out, by the metre that a cell
 /// is wide, and at least; and how many times as long until the rooms of the
 /// cells about them are found again. With twice as many a second charge that
 /// follows within a tenth of a second breaks a third more than it should.
 const OPENS: [f64; 2] = [0.002, 0.001];
 const WHOLE: f64 = 5.0;
+/// Cells, and openings, that one thread steps at a time: some ten microseconds
+/// of it. Which thread does not matter to what comes of it.
+const TOGETHER: usize = 256;
 
 /// What a material stands, for a wall of it one voxel thick. Twice as thick
 /// stands four times as much.
@@ -207,6 +233,27 @@ impl Front {
     };
 }
 
+/// The pressure of some air over the outside's, Pa, and its speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Moment {
+    over: f32,
+    speed: [f32; 3],
+}
+
+impl Moment {
+    const OUTSIDE: Self = Self {
+        over: 0.0,
+        speed: [0.0; 3],
+    };
+
+    fn of(gas: &Gas) -> Self {
+        Self {
+            over: gas.over(),
+            speed: gas.speed,
+        }
+    }
+}
+
 /// What a blast has done in one spot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Felt {
@@ -234,6 +281,9 @@ pub struct Felt {
     /// The lowest pressure since then, and the air's speed at it.
     least: f32,
     slack: [f32; 3],
+    /// The air there as it was last felt, and the time before.
+    is: Moment,
+    was: Moment,
     /// The push a cubic metre there has ever had from the pressure about it,
     /// N·s, and a square metre from the wind, before what its shape makes of
     /// it.
@@ -242,6 +292,8 @@ pub struct Felt {
     /// The push a square metre of solid there has ever had, less what it was
     /// drawn by, N·s.
     pub pressed: f64,
+    /// The fastest its air went since that was last read, m/s.
+    fastest: f32,
 }
 
 impl Felt {
@@ -262,15 +314,19 @@ impl Felt {
         carried: f32::NEG_INFINITY,
         least: 0.0,
         slack: [0.0; 3],
+        is: Moment::OUTSIDE,
+        was: Moment::OUTSIDE,
         heave: [0.0; 3],
         wind: [0.0; 3],
         pressed: 0.0,
+        fastest: 0.0,
     };
 
-    /// Has it look out for charges that came to a cell beside it. One that was
+    /// Has it look out for charges that came to a cell beside it, before which
+    /// its air was as `then` says. One that was
     /// awaited or came more than `follows` seconds ago, and was too weak to come
     /// or to be told of, has no part in what they do.
-    fn await_from(&mut self, charges: u64, gas: &Gas, now: f32, follows: f32) {
+    fn await_from(&mut self, charges: u64, then: Moment, now: f32, follows: f32) {
         let charges = charges & !self.had;
         if charges != 0 && now - self.since > follows {
             self.awaits = 0;
@@ -278,7 +334,7 @@ impl Felt {
         let new = charges & !self.awaits;
         if new != 0 {
             if self.awaits == 0 && (self.owes == 0 || now - self.carried >= follows) {
-                (self.least, self.slack) = (gas.over(), gas.speed);
+                (self.least, self.slack) = (then.over, then.speed);
             }
             self.awaits |= new;
             self.since = now;
@@ -294,38 +350,62 @@ impl Felt {
         }
     }
 
+    /// Says which charges have come to it by now. One takes at most `follows`
+    /// seconds from the cell beside.
+    fn arrive(&mut self, now: f32, follows: f32, charges: &Charges) -> u64 {
+        if self.awaits | self.owes == 0 {
+            return 0;
+        }
+        let Moment { over, speed } = self.is;
+        let mut came = 0;
+        let rises = now - self.first < RISES && over - self.found >= self.front.peak;
+        if rises {
+            // Fronts that come within one rise are one.
+            (came, self.awaits) = (self.awaits, 0);
+            self.with |= came;
+            self.front.charge = charges.strongest(self.with);
+        } else {
+            if over < self.least {
+                (self.least, self.slack) = (over, speed);
+            }
+            if self.awaits != 0 && over > self.least + CARRIES {
+                (came, self.awaits) = (self.awaits, 0);
+                if now - self.carried >= follows {
+                    self.owes = 0;
+                }
+                self.owes |= came;
+                self.carried = now;
+            } else if self.had != 0 && now - self.since > follows {
+                self.awaits = 0;
+            }
+            self.come(over, now, follows, charges);
+        }
+        self.had |= came;
+        came
+    }
+
     /// Follows its air for a step, and says which charges have come to it in
-    /// that. One takes at most `follows` seconds from the cell beside.
+    /// that.
     fn feel(&mut self, gas: &Gas, now: f32, dt: f32, follows: f32, charges: &Charges) -> u64 {
         let over = gas.over();
         let [x, y, z] = gas.speed;
         let speed = (x * x + y * y + z * z).sqrt();
-        let mut came = 0;
-        if self.awaits | self.owes != 0 {
-            let rises = now - self.first < RISES && over - self.found >= self.front.peak;
-            if rises {
-                // Fronts that come within one rise are one.
-                (came, self.awaits) = (self.awaits, 0);
-                self.with |= came;
-                self.front.charge = charges.strongest(self.with);
-            } else {
-                if over < self.least {
-                    (self.least, self.slack) = (over, gas.speed);
-                }
-                if self.awaits != 0 && over > self.least + CARRIES {
-                    (came, self.awaits) = (self.awaits, 0);
-                    if now - self.carried >= follows {
-                        self.owes = 0;
-                    }
-                    self.owes |= came;
-                    self.carried = now;
-                } else if self.had != 0 && now - self.since > follows {
-                    self.awaits = 0;
-                }
-                self.come(over, now, follows, charges);
-            }
-            self.had |= came;
+        self.was = std::mem::replace(&mut self.is, Moment::of(gas));
+        let came = self.arrive(now, follows, charges);
+        self.press(over, now);
+        self.front.push += (over - self.found).max(0.0) * dt;
+        self.front.gust = self.front.gust.max(speed);
+        self.fastest = self.fastest.max(speed);
+        self.pressed += f64::from(over * dt);
+        let wind = f64::from(0.5 * gas.density * speed * dt);
+        for (sum, along) in self.wind.iter_mut().zip(gas.speed) {
+            *sum += wind * f64::from(along);
         }
+        came
+    }
+
+    /// Takes down the pressure there is now, as that of its front.
+    fn press(&mut self, over: f32, now: f32) {
         if over > COMES {
             self.last = now;
             let more = over - self.found;
@@ -333,20 +413,12 @@ impl Felt {
                 if more > 2.0 * self.half {
                     (self.front.came, self.half) = (now, more);
                 }
-                let [x, y, z] = [0, 1, 2].map(|k| gas.speed[k] - self.drift[k]);
+                let [x, y, z] = [0, 1, 2].map(|k| self.is.speed[k] - self.drift[k]);
                 let fast = (x * x + y * y + z * z).sqrt().max(1.0e-9);
                 self.front.way = [x, y, z].map(|along| along / fast);
             }
             self.front.peak = self.front.peak.max(more);
         }
-        self.front.push += (over - self.found).max(0.0) * dt;
-        self.front.gust = self.front.gust.max(speed);
-        self.pressed += f64::from(over * dt);
-        let wind = f64::from(0.5 * gas.density * speed * dt);
-        for (sum, along) in self.wind.iter_mut().zip(gas.speed) {
-            *sum += wind * f64::from(along);
-        }
-        came
     }
 
     /// Begins the front of what has come, once it is worth telling of.
@@ -410,6 +482,22 @@ pub struct Account {
     pub joules_cooled: f64,
 }
 
+/// What the air pressed off some cells' walls, as [`Blast::gave`] has it, and on
+/// what is one piece: its kind, the axis and N.
+#[derive(Debug, Default)]
+struct Pressed {
+    gave: Vec<([usize; 3], usize, usize, f64)>,
+    leans: Vec<(u8, usize, f64)>,
+}
+
+/// What some cells came to as a step ended.
+#[derive(Debug, Default)]
+struct Settled {
+    rate: f64,
+    /// Those that charges came to, and which.
+    came: Vec<(u32, u64)>,
+}
+
 /// The air of a place while blasts run through it.
 #[derive(Debug, Clone)]
 pub struct Blast {
@@ -419,6 +507,8 @@ pub struct Blast {
     /// The kinds that are one piece each.
     pieces: BTreeMap<u8, Stands>,
     net: Net,
+    /// Whether all is as still as before any blast.
+    calm: bool,
     awake: Vec<u32>,
     /// Which cells the front came to in a step.
     roused: Vec<u32>,
@@ -427,8 +517,14 @@ pub struct Blast {
     gave: Vec<([usize; 3], usize, usize, f64)>,
     /// Pieces that did, and how fast they go.
     goes: Vec<(u8, [f32; 3])>,
+    /// Cells whose voxels changed since they were read, and kinds of voxel that
+    /// do something else since.
+    touched: Vec<u32>,
+    other: Vec<u8>,
     /// Cells that were read again without those about them.
     alone: Vec<u32>,
+    /// Which cells have changed, or their walls, since [`Self::lay`].
+    bare: Vec<bool>,
     charges: Charges,
     /// Cells that charges came to in a step, and which.
     came: Vec<(u32, u64)>,
@@ -438,7 +534,11 @@ pub struct Blast {
     now: f64,
     /// Seconds of its step that a cell would at most stand, inverted.
     rate: f64,
+    /// Seconds for which walls are yet to be pressed on.
+    pressing: f64,
     steps: u32,
+    /// Those taken before all was last at rest: a blast always starts alike.
+    before: u32,
     looked: f64,
     glowed: f64,
     opened: f64,
@@ -452,17 +552,28 @@ impl Blast {
     /// The still air of `voxels`, which are `edge` metres wide, in cells of
     /// `side` voxels: some 0.5 m for a charge of a kilogram.
     pub fn new(voxels: Voxels, side: usize, edge: f64) -> Self {
+        let pockets = Arc::new(Pockets::read(&voxels, side));
+        Self::of(voxels, pockets, edge)
+    }
+
+    /// The same where the cells of just these voxels have been read before.
+    pub fn of(voxels: Voxels, pockets: Arc<Pockets>, edge: f64) -> Self {
+        let bare = vec![true; pockets.cell_count()];
         Self {
-            pockets: Arc::new(Pockets::read(&voxels, side)),
+            pockets,
             voxels,
             ways: Ways::new(),
             pieces: BTreeMap::new(),
             net: Net::new(edge),
+            calm: true,
             awake: Vec::new(),
             roused: Vec::new(),
             gave: Vec::new(),
             goes: Vec::new(),
+            touched: Vec::new(),
+            other: Vec::new(),
             alone: Vec::new(),
+            bare,
             charges: Charges {
                 known: [(0, 0.0); CHARGES as usize],
                 next: 0,
@@ -473,7 +584,9 @@ impl Blast {
             account: Account::default(),
             now: 0.0,
             rate: 0.0,
+            pressing: 0.0,
             steps: 0,
+            before: 0,
             looked: 0.0,
             glowed: 0.0,
             opened: 0.0,
@@ -485,30 +598,123 @@ impl Blast {
 
     /// Says what a kind of voxel stands, for walls the blast comes to from now.
     pub fn set_holds(&mut self, kind: u8, holds: Holds) {
-        self.ways.kinds[usize::from(kind)] = match holds.breaks() {
+        let way = match holds.breaks() {
             true => Way::Breaks(holds),
             false => Way::Stays,
         };
+        self.set_way(kind, way);
+    }
+
+    /// Says what a kind of voxel does as it is pressed on.
+    fn set_way(&mut self, kind: u8, way: Way) {
+        let was = std::mem::replace(&mut self.ways.kinds[usize::from(kind)], way);
+        if was != way {
+            self.other.push(kind);
+        }
+    }
+
+    /// Has the walls of kinds that stand something else now be found again. The
+    /// air that stirs knows its own already.
+    fn find_others(&mut self) {
+        let kinds = std::mem::take(&mut self.other);
+        if kinds.is_empty() {
+            return;
+        }
+        let cells = self.cells_with(&kinds).into_iter();
+        let near = cells.flat_map(|cell| self.about(cell).chain([cell]));
+        let near: BTreeSet<u32> = near.collect();
+        for cell in &near {
+            self.bare[*cell as usize] = true;
+        }
+        let still = |slot: &u32| !self.net.stirs[*slot as usize];
+        let still: Vec<u32> = self.slots_in(near).into_iter().filter(still).collect();
+        self.net.unlay(&self.voxels, &still);
+    }
+
+    /// The cells with solid voxels of some kinds.
+    fn cells_with(&self, kinds: &[u8]) -> Vec<u32> {
+        let has = |cell: &u32| {
+            let mut parts = self.pockets.parts(*cell).iter();
+            parts.any(|part| kinds.contains(&part.material))
+        };
+        let cells = (0..self.pockets.cell_count() as u32).into_par_iter();
+        cells.with_min_len(4 * TOGETHER).filter(has).collect()
+    }
+
+    /// The solid voxels of a kind.
+    fn voxels_of(&self, kind: u8) -> Vec<[usize; 3]> {
+        let side = self.pockets.side();
+        let cells = self.cells_with(&[kind]).into_iter();
+        let voxels = cells.flat_map(|cell| {
+            let corner = self.pockets.cell_place(cell).map(|along| along * side);
+            (0..side.pow(3)).map(move |at| {
+                let past = [at % side, at / side % side, at / (side * side)];
+                [0, 1, 2].map(|k| corner[k] + past[k])
+            })
+        });
+        let own = |at: &[usize; 3]| self.voxels.get(*at) == kind && !self.is_water(*at);
+        voxels.filter(own).collect()
+    }
+
+    /// The slots of the air in some cells.
+    fn slots_in(&self, cells: impl IntoIterator<Item = u32>) -> Vec<u32> {
+        let nodes = cells.into_iter().flat_map(|cell| {
+            let count = self.pockets.pockets(cell).len() as u16;
+            (0..count).map(move |index| Node { cell, index })
+        });
+        nodes.filter_map(|node| self.net.slot(node)).collect()
+    }
+
+    /// Finds the links and walls of all air before a front comes to it, if the
+    /// place is not too wide. Without it they are found as it does.
+    pub fn lay(&mut self) {
+        self.take_over();
+        if !self.calm || self.pockets.totals().pockets > LAID {
+            return;
+        }
+        let bare = self.bare.iter_mut().enumerate();
+        let bare = bare.filter_map(|(cell, bare)| std::mem::take(bare).then_some(cell as u32));
+        // What is near in the place is near in memory.
+        let mut cells: Vec<u32> = bare.collect();
+        let block = |cell: &u32| self.pockets.cell_place(*cell).map(|along| along / BLOCK);
+        cells.sort_by_cached_key(|cell| (block(cell), *cell));
+        let mut slots = Vec::new();
+        for cell in cells {
+            for index in 0..self.pockets.pockets(cell).len() as u16 {
+                slots.push(self.net.slot_for(&self.pockets, Node { cell, index }));
+            }
+        }
+        slots.retain(|slot| !self.net.airs[*slot as usize].laid);
+        self.wire(&slots);
+    }
+
+    fn wire(&mut self, slots: &[u32]) {
+        self.net
+            .wire(&self.pockets, &self.voxels, &self.ways, slots);
     }
 
     /// Has water stand in these voxels and in no others, where there is no
     /// solid. A front does not go into it, and a wall that stands before it
     /// breaks as one before air does.
     pub fn set_water(&mut self, under: &[[usize; 3]]) {
-        let wet: HashSet<usize> = (under.iter())
+        let mut now: Vec<usize> = (under.par_iter())
             .filter(|at| self.voxels.is_air(**at) || self.is_water(**at))
             .map(|at| self.voxels.index(*at))
             .collect();
-        let was = std::mem::replace(&mut self.ways.water, wet);
-        let now = &self.ways.water;
-        let changed: Vec<_> = (was.difference(now).map(|at| (*at, AIR)))
-            .chain(now.difference(&was).map(|at| (*at, WATER)))
-            .collect();
+        now.par_sort_unstable();
+        now.dedup();
+        let was = std::mem::take(&mut self.ways.water);
+        let without = |some: &[usize], others: &[usize], kind: u8| {
+            let only = (some.par_iter()).filter(|at| others.binary_search(at).is_err());
+            only.map(|at| (*at, kind)).collect::<Vec<_>>()
+        };
+        let changed = [without(&was, &now, AIR), without(&now, &was, WATER)].concat();
+        self.ways.water = now;
         let mut touched = Vec::new();
         for (index, kind) in changed {
             touched.push(self.write(self.voxels.place(index), kind));
         }
-        self.read(touched, true);
+        self.touched.extend(touched);
     }
 
     pub fn is_water(&self, at: [usize; 3]) -> bool {
@@ -524,15 +730,15 @@ impl Blast {
 
     /// Says that all voxels of a kind are one piece, or are none.
     pub fn set_piece(&mut self, kind: u8, piece: Option<Piece>) {
-        self.ways.kinds[usize::from(kind)] = Way::Stays;
         match piece {
             Some(piece) => {
-                self.ways.kinds[usize::from(kind)] = Way::Goes;
+                self.set_way(kind, Way::Goes);
                 (self.pieces.entry(kind))
                     .and_modify(|stands| stands.piece = piece)
                     .or_insert(Stands::new(piece));
             }
             None => {
+                self.set_way(kind, Way::Stays);
                 self.pieces.remove(&kind);
             }
         }
@@ -557,12 +763,12 @@ impl Blast {
 
     /// Whether nothing stirs and no room is under pressure.
     pub fn rests(&self) -> bool {
-        self.awake.is_empty() && self.net.airs.len() == 1
+        self.calm
     }
 
-    /// Cells that stir, and that are kept.
+    /// Cells that stir, and all that a blast came to.
     pub fn cells(&self) -> [usize; 2] {
-        [self.awake.len(), self.net.slots().count()]
+        [self.awake.len(), self.net.reached.len()]
     }
 
     /// The bytes of the place's voxels and what is known of them, and about
@@ -595,6 +801,7 @@ impl Blast {
     /// voxels. Fronts of it are told of by `number`. Says whether there was any
     /// air.
     pub fn charge(&mut self, at: [f64; 3], joules: f64, number: u64) -> bool {
+        self.take_over();
         let size = self.voxels.size();
         let voxel = [0, 1, 2].map(|k| (at[k].max(0.0) as usize).min(size[k] - 1));
         let Some(first) = self.pockets.pocket_at(voxel) else {
@@ -602,7 +809,9 @@ impl Blast {
         };
         if self.rests() {
             (self.now, self.looked, self.glowed) = (0.0, 0.0, 0.0);
-            (self.opened, self.rested) = (0.0, 0.0);
+            (self.opened, self.whole, self.rested) = (0.0, 0.0, 0.0);
+            (self.calm, self.before) = (false, self.steps);
+            self.pressing = 0.0;
         }
         let room = (GAMMA - 1.0) * joules / FIERCEST;
         let least = 1.3 * self.pockets.side() as f64;
@@ -630,15 +839,13 @@ impl Blast {
         let slots: Vec<u32> = (ball.iter())
             .map(|node| self.net.slot_for(&self.pockets, *node))
             .collect();
-        for &slot in &slots {
-            self.rouse(slot);
-        }
+        self.rouse(slots.clone());
         let rooms = |net: &Net| -> f64 { slots.iter().map(|s| net.airs[*s as usize].room).sum() };
         let all = rooms(&self.net);
         for &slot in &slots {
-            let air = &mut self.net.airs[slot as usize];
-            air.amounts[0] += joules / TNT / all;
-            air.amounts[4] += joules / all;
+            let amounts = &mut self.net.states[slot as usize].amounts;
+            amounts[0] += joules / TNT / all;
+            amounts[4] += joules / all;
         }
         // It has a number that no cell knows of.
         let which = 1 << self.charges.next;
@@ -657,8 +864,9 @@ impl Blast {
         let follows = self.follows();
         for &slot in &slots {
             let slot = slot as usize;
-            self.net.felt[slot].await_from(which, &self.net.gas[slot], self.now as f32, follows);
-            self.net.gas[slot] = Gas::of(&self.net.airs[slot].amounts);
+            let then = Moment::of(&self.net.gas[slot]);
+            self.net.felt[slot].await_from(which, then, self.now as f32, follows);
+            self.net.gas[slot] = Gas::of(&self.net.states[slot].amounts);
         }
         if self.awake.len() == slots.len() {
             self.glowed = self.now;
@@ -669,26 +877,33 @@ impl Blast {
         true
     }
 
-    /// Wakes a cell, with all it opens to and its walls.
-    fn rouse(&mut self, slot: u32) {
-        let air = &mut self.net.airs[slot as usize];
-        if std::mem::replace(&mut air.awake, true) {
-            return;
+    /// Wakes cells, with all they open to and their walls.
+    fn rouse(&mut self, mut slots: Vec<u32>) {
+        slots.sort_unstable();
+        slots.dedup();
+        slots.retain(|slot| !self.net.stirs[*slot as usize]);
+        for &slot in &slots {
+            self.net.airs[slot as usize].stirred = self.now;
+            self.net.wake(slot, true);
+            let then = Moment::of(&self.net.gas[slot as usize]);
+            let felt = &mut self.net.felt[slot as usize];
+            (felt.is, felt.was) = (then, then);
         }
-        air.stirred = self.now;
-        self.net.stale = true;
-        self.awake.push(slot);
-        self.net.wire(&self.pockets, &self.voxels, &self.ways, slot);
+        self.awake.extend(&slots);
+        slots.retain(|slot| !self.net.airs[*slot as usize].laid);
+        self.wire(&slots);
     }
 
     /// Finds how long a step may be.
     fn pace(&mut self) {
-        let rates = self.awake.iter().map(|slot| rate(&self.net, *slot));
+        let rates = self.awake.iter().map(|slot| *slot as usize);
+        let rates = rates.map(|slot| rate(&self.net.shapes[slot], &self.net.gas[slot]));
         self.rate = rates.fold(0.0, f64::max);
     }
 
     /// Runs the air on.
     pub fn run(&mut self, seconds: f64) {
+        self.take_over();
         let until = self.now + seconds;
         while !self.awake.is_empty() && until - self.now > 1.0e-9 {
             let left = until - self.now;
@@ -699,12 +914,18 @@ impl Blast {
         if self.awake.is_empty() && !self.alone.is_empty() {
             self.read(Vec::new(), true);
         }
-        if self.net.airs.len() > 1 && self.awake.is_empty() {
-            self.cool();
-            if self.net.slots().any(|slot| self.presses(slot)) {
+        if !self.calm && self.awake.is_empty() {
+            let goes = self.cools_by(self.now);
+            self.cool(goes);
+            if self.net.reached.iter().any(|slot| self.presses(*slot)) {
                 self.rested = self.now;
             } else if self.now - self.rested > REMEMBERS {
-                self.net = Net::new(self.net.edge);
+                self.calm = true;
+                if self.net.airs.len() > LAID {
+                    self.net = Net::new(self.net.edge);
+                    self.bare.fill(true);
+                }
+                self.net.calm();
             }
         }
     }
@@ -712,11 +933,21 @@ impl Blast {
     fn step(&mut self, dt: f64) {
         self.now += dt;
         self.steps = self.steps.wrapping_add(1);
-        self.flow(dt);
-        for slot in std::mem::take(&mut self.roused) {
-            self.rouse(slot);
+        // Now one way, now the other, so that no axis is always the first.
+        let steps = self.steps.wrapping_sub(self.before);
+        let [axes @ .., last] = ORDERS[steps as usize % ORDERS.len()];
+        for axis in axes {
+            self.flow(axis, dt);
+            self.gain(axis, dt, false);
         }
-        self.gain(dt);
+        self.flow(last, dt);
+        let settled = self.gain(last, dt, true);
+        self.settle(settled, dt);
+        self.pressing += dt;
+        if steps.is_multiple_of(PRESSES) {
+            let time = std::mem::take(&mut self.pressing);
+            self.press(time);
+        }
         let opens = (OPENS[0] * self.cell()).max(OPENS[1]);
         if !(self.gave.is_empty() && self.goes.is_empty()) && self.now - self.opened >= opens {
             self.opened = self.now;
@@ -725,188 +956,254 @@ impl Blast {
         if !self.alone.is_empty() && self.now - self.whole >= WHOLE * opens {
             self.read(Vec::new(), true);
         }
-        if self.steps.is_multiple_of(LOOKS) {
+        if steps.is_multiple_of(LOOKS) {
             self.look();
         }
     }
 
-    /// Lets the air cross between cells.
-    fn flow(&mut self, dt: f64) {
-        if self.net.stale {
-            self.net.span();
-        }
+    /// Finds what crosses the openings on an axis in a step, and wakes what it
+    /// comes to.
+    fn flow(&mut self, axis: usize, dt: f64) {
         let run = (dt / self.cell()) as f32;
         let many = (MANY.0 * (MANY.1 / self.cell()).max(1.0)) as f32;
         let more = (self.awake.len() as f32 / many - 1.0).max(0.0);
         let wakes = WAKES[0] * (4.0 * more).exp2();
         let dt = dt as f32;
-        let mut rows = Rows::default();
+        let gas = &self.net.gas;
+        let spans = &mut self.net.spans[axis];
+        let mouths = spans.mouths();
+        let halves = spans.halves(&self.net.stirs);
+        let Spans {
+            links,
+            all,
+            flux,
+            rooms,
+            busy,
+            ..
+        } = spans;
+        let flows = (flux.chunks_mut(TOGETHER)).zip(rooms.chunks_mut(TOGETHER));
+        let flows = all.chunks(TOGETHER).zip(flows);
+        on_busy(flows, busy, |_, (spans, (flows, rooms))| {
+            cross_all(gas, axis, run, dt, spans, flows, rooms);
+        });
+        // Before a hole the air past the edge moves too.
+        for id in mouths {
+            let which = id as usize;
+            let (span, flow) = (&all[which], &mut flux[which]);
+            let link = links[which].as_mut().expect("a link in use");
+            let mouth = link.mouth.as_mut().expect("one with a mouth");
+            if span.area == 0.0 {
+                continue;
+            }
+            let mut before = OUTSIDE;
+            before.speed[axis] = *mouth;
+            let row = span.row.map(|slot| &gas[slot as usize]);
+            let row = match link.low == BEYOND {
+                true => [&before, &before, row[2], row[3]],
+                false => [row[0], row[1], &before, &before],
+            };
+            let out = cross(&Rows::of(axis, [row; LANES]), run);
+            let over = out.over.0[0];
+            let was = std::mem::replace(flow, out.through(axis, Lanes([span.area * dt; LANES]))[0]);
+            rooms[which] += f64::from(flow.0[6]) - f64::from(was.0[6]);
+            // The air before a hole, as deep as a cell, is pushed on; what comes
+            // in is drawn from all about.
+            let out = if link.low == BEYOND { -1.0 } else { 1.0 };
+            let drawn = (-out * *mouth).max(0.0);
+            let push = over / OUTSIDE.density + 0.5 * drawn * drawn;
+            *mouth += out * push * run;
+        }
+        // Air at rest is woken, or takes in what is too weak.
+        for (id, low) in &halves {
+            let (span, flow) = (&all[*id as usize], &flux[*id as usize].0);
+            let still = if *low { span.row[2] } else { span.row[1] };
+            let much = span.area * dt;
+            let (over, speed) = (flow[5] / much, flow[6] / much);
+            let pressed = (over - gas[still as usize].over()).abs();
+            let blows = more == 0.0 && speed.abs() > WAKES[1];
+            if still != BEYOND && (pressed > wakes || blows) {
+                self.roused.push(still);
+            }
+        }
+        let roused = std::mem::take(&mut self.roused);
+        self.rouse(roused);
+        let spans = &self.net.spans[axis];
+        for (id, low) in halves {
+            let (span, flow) = (&spans.all[id as usize], &spans.flux[id as usize].0);
+            let (still, way) = if low {
+                (span.row[2], 1.0)
+            } else {
+                (span.row[1], -1.0)
+            };
+            if !self.net.stirs[still as usize] {
+                self.account.mass_left += way * f64::from(flow[0]);
+                self.account.joules_left += way * f64::from(flow[4]);
+            }
+        }
+    }
+
+    /// Gives the cells what crossed to them along an axis, and what their walls
+    /// on it press. If that `ends` the step, walls still the air too, and what
+    /// each cell feels is taken down.
+    fn gain(&mut self, axis: usize, dt: f64, ends: bool) -> Vec<Settled> {
+        let short = dt as f32;
+        let (now, follows) = (self.now as f32, self.follows());
+        let [low, high] = [side(axis, false), side(axis, true)];
+        let charges = &self.charges;
         let Net {
             gas,
-            gains,
-            links,
+            states,
+            shapes,
+            presses,
+            felt,
             spans,
+            stirs,
+            busy,
             ..
         } = &mut self.net;
-        for (axis, spans) in spans.iter().enumerate() {
-            for spans in spans.chunks(LANES) {
-                for (lane, span) in spans.iter().enumerate() {
-                    let mut before = OUTSIDE;
-                    let row = span.row.map(|slot| &gas[slot as usize]);
-                    let [_, low, high, _] = span.row;
-                    let edge = low == BEYOND || high == BEYOND;
-                    match links[span.link as usize] {
-                        Some(Link {
-                            mouth: Some(speed), ..
-                        }) if edge => {
-                            before.speed[axis] = speed;
-                            let row = if low == BEYOND {
-                                [&before, &before, row[2], row[3]]
-                            } else {
-                                [row[0], row[1], &before, &before]
-                            };
-                            rows.put(lane, axis, row);
-                        }
-                        _ => rows.put(lane, axis, row),
+        let Spans {
+            ends: sides,
+            flux,
+            next,
+            ..
+        } = &spans[axis];
+        let cells = (gas.chunks_mut(TOGETHER))
+            .zip(states.chunks_mut(TOGETHER))
+            .zip((presses.chunks_mut(TOGETHER)).zip(felt.chunks_mut(TOGETHER)));
+        let knows = (stirs.chunks(TOGETHER))
+            .zip(shapes.chunks(TOGETHER))
+            .zip(sides.chunks(TOGETHER));
+        on_busy(cells.zip(knows), busy, |block, (cells, knows)| {
+            let ((gas, states), (presses, felt)) = cells;
+            let mut settled = Settled::default();
+            let ((stirs, shapes), sides) = knows;
+            for (at, _) in stirs.iter().enumerate().filter(|(_, stirs)| **stirs) {
+                let (gas, state) = (&mut gas[at], &mut states[at]);
+                let (shape, presses) = (&shapes[at], &mut presses[at]);
+                let comes = Spans::sum(&sides[at], false, flux, next);
+                let goes = Spans::sum(&sides[at], true, flux, next);
+                let mut gains: [f32; 6] = std::array::from_fn(|k| comes[k] - goes[k]);
+                let (over, speed) = (gas.over(), gas.speed[axis]);
+                let mut force = over * shape.lean[axis];
+                if shape.wall[low] > 0.0 {
+                    presses[low] = gas.against(-speed);
+                    force += presses[low] * shape.wall[low];
+                }
+                if shape.wall[high] > 0.0 {
+                    presses[high] = gas.against(speed);
+                    force -= presses[high] * shape.wall[high];
+                }
+                gains[1 + axis] += force * short;
+                gains[5] += force * short;
+                for (amount, gain) in state.amounts.iter_mut().zip(gains) {
+                    *amount += f64::from(gain) * shape.thinned;
+                }
+                state.heave[axis] += f64::from(gains[5]) * shape.thinned;
+                if ends {
+                    // Walls still the air beside them. What it loses is heat.
+                    let stills = 0.5 * TAKES * OUTSIDE.sound * shape.walled;
+                    let keeps = (f64::from(stills) * shape.thinned + EDDIES) * dt;
+                    for along in &mut state.amounts[1..4] {
+                        *along *= 1.0 - keeps.min(0.5);
                     }
                 }
-                let out = cross(&rows, run);
-                for (lane, span) in spans.iter().enumerate() {
-                    let much = span.area * dt;
-                    let [x, y, z] = out.push(lane, axis);
-                    let over = out.over.0[lane];
-                    let mut crossed =
-                        [out.mass.0[lane], x, y, z, out.energy.0[lane], 0.0, 0.0, 0.0];
-                    crossed[5 + axis] = over;
-                    let crossed = crossed.map(|amount| amount * much);
-                    let [_, mut low, mut high, _] = span.row;
-                    let speed = out.speed.0[lane];
-                    if let Some(stirs) = span.half {
-                        // Air at rest is woken, or takes in what is too weak.
-                        let still = if stirs { &mut high } else { &mut low };
-                        let pressed = (over - gas[*still as usize].over()).abs();
-                        let blows = more == 0.0 && speed.abs() > WAKES[1];
-                        let stirred = pressed > wakes || blows;
-                        if *still != BEYOND && stirred {
-                            self.roused.push(*still);
-                        } else {
-                            *still = BEYOND;
-                        }
+                *gas = Gas::of(&state.amounts);
+                if ends {
+                    let came = felt[at].feel(gas, now, short, follows, charges);
+                    if came != 0 {
+                        let slot = (block * TOGETHER + at) as u32;
+                        settled.came.push((slot, came));
                     }
-                    for (gain, amount) in gains[low as usize].iter_mut().zip(crossed) {
-                        *gain -= amount;
+                    settled.rate = settled.rate.max(rate(shape, gas));
+                }
+            }
+            settled
+        })
+    }
+
+    /// Ends a step with what its cells came to.
+    fn settle(&mut self, settled: Vec<Settled>, dt: f64) {
+        let (short, follows) = (dt as f32, self.follows());
+        self.rate = 0.0;
+        for settled in settled {
+            self.rate = self.rate.max(settled.rate);
+            self.came.extend(settled.came);
+        }
+        // A front can turn a corner in one step: its charge goes as far.
+        while let Some((slot, came)) = self.came.pop() {
+            for beside in self.net.beside(slot) {
+                let felt = &mut self.net.felt[beside as usize];
+                let (awaited, fronts) = (felt.awaits, felt.fronts);
+                felt.await_from(came, felt.was, self.now as f32, follows);
+                if felt.awaits != awaited && self.net.stirs[beside as usize] {
+                    let came = felt.arrive(self.now as f32, follows, &self.charges);
+                    felt.press(felt.is.over, self.now as f32);
+                    if felt.fronts != fronts {
+                        felt.front.push = (felt.is.over - felt.found).max(0.0) * short;
                     }
-                    for (gain, amount) in gains[high as usize].iter_mut().zip(crossed) {
-                        *gain += amount;
-                    }
-                    if let Some(link) = &mut links[span.link as usize] {
-                        link.crossed += f64::from(speed * much);
-                        if let Some(mouth) = &mut link.mouth {
-                            // The air before a hole, as deep as a cell, is
-                            // pushed on; what comes in is drawn from all about.
-                            let out = if link.low == BEYOND { -1.0 } else { 1.0 };
-                            let drawn = (-out * *mouth).max(0.0);
-                            let push = over / OUTSIDE.density + 0.5 * drawn * drawn;
-                            *mouth += out * push * run;
-                        }
+                    if came != 0 {
+                        self.came.push((beside, came));
                     }
                 }
             }
         }
-        let past = &mut gains[BEYOND as usize];
-        self.account.mass_left += f64::from(past[0]);
-        self.account.joules_left += f64::from(past[4]);
-        *past = [0.0; 8];
     }
 
-    /// Gives the cells what crossed to them, and their walls what presses on
-    /// them.
-    fn gain(&mut self, dt: f64) {
-        self.rate = 0.0;
-        let short = dt as f32;
-        let follows = self.follows();
-        for at in 0..self.awake.len() {
-            let slot = self.awake[at];
-            let which = slot as usize;
-            let gas = self.net.gas[which];
-            let mut gains = std::mem::take(&mut self.net.gains[which]);
-            let air = &mut self.net.airs[which];
-            let mut presses = [gas.over(); 6];
-            for axis in 0..3 {
-                let [low, high] = [side(axis, false), side(axis, true)];
-                let speed = gas.speed[axis];
-                if air.wall[low] > 0.0 {
-                    presses[low] = gas.against(-speed);
-                }
-                if air.wall[high] > 0.0 {
-                    presses[high] = gas.against(speed);
-                }
-                let force = presses[low] * air.wall[low] - presses[high] * air.wall[high]
-                    + gas.over() * air.lean[axis];
-                gains[1 + axis] += force * short;
-                gains[5 + axis] += force * short;
-            }
-            let thinned = 1.0 / air.room;
-            for (amount, gain) in air.amounts.iter_mut().zip(gains) {
-                *amount += f64::from(gain) * thinned;
-            }
-            // Walls still the air beside them. What it loses is heat.
-            let walled: f32 = air.wall.iter().sum();
-            let stills = 0.5 * TAKES * OUTSIDE.sound * walled;
-            let keeps = 1.0 - ((f64::from(stills) * thinned + EDDIES) * dt).min(0.5);
-            for along in &mut air.amounts[1..4] {
-                *along *= keeps;
-            }
-            let gas = Gas::of(&air.amounts);
-            self.net.gas[which] = gas;
-            for leans in &air.leans {
-                let (axis, high) = (leans.side / 2, leans.side % 2 == 1);
-                let push = f64::from(presses[leans.side] * leans.area);
-                if let Some(stands) = self.pieces.get_mut(&leans.kind) {
-                    stands.force[axis] += if high { push } else { -push };
-                }
-            }
-            air.fastest = air.fastest.max(gas.fast());
-            if !air.walls.is_empty() {
-                let mut walls = std::mem::take(&mut air.walls);
-                for wall in &mut walls {
-                    // What presses from behind is that air's to look at.
-                    if !wall.heeds(f64::from(presses[wall.side])) {
+    /// Presses on the walls for a while as the air does now.
+    fn press(&mut self, dt: f64) {
+        let net = &mut self.net;
+        let mut airs = std::mem::take(&mut net.airs);
+        let mut heeds = std::mem::take(&mut net.heeds);
+        let own = &*net;
+        let cells = (airs.chunks_mut(TOGETHER)).zip(heeds.chunks_mut(TOGETHER));
+        let felt = (own.presses.chunks(TOGETHER)).zip(own.stirs.chunks(TOGETHER));
+        let pressed = on_busy(
+            cells.zip(felt),
+            &own.busy,
+            |_, (cells, (presses, stirs))| {
+                let (airs, heeds) = cells;
+                let mut pressed = Pressed::default();
+                let cells = airs.iter_mut().zip(heeds).zip(presses.iter().zip(stirs));
+                for ((air, heeds), (presses, stirs)) in cells {
+                    let mut felt = presses.iter().zip(&*heeds);
+                    if !stirs || felt.all(|(over, heeds)| over.abs() < *heeds) {
                         continue;
                     }
-                    let behind = wall.behind.and_then(|node| self.net.slot(node));
-                    let behind = behind.map_or(0.0, |slot| self.net.gas[slot as usize].over());
-                    let side = wall.side;
-                    let net = f64::from(presses[side] - behind);
-                    wall.press(net, dt, |voxel, layers, speed| {
-                        self.gave.push((voxel, side, layers, speed));
-                    });
+                    for leans in &air.leans {
+                        let push = f64::from(presses[leans.side] * leans.area);
+                        let push = if leans.side % 2 == 1 { push } else { -push };
+                        pressed.leans.push((leans.kind, leans.side / 2, push));
+                    }
+                    for wall in &mut air.walls {
+                        // What presses from behind is that air's to look at.
+                        if presses[wall.side].abs() < wall.heeds() {
+                            continue;
+                        }
+                        let behind = wall.behind.and_then(|node| own.slot(node));
+                        let behind = behind.map_or(0.0, |slot| own.gas[slot as usize].over());
+                        let side = wall.side;
+                        let push = f64::from(presses[side] - behind);
+                        wall.press(push, dt, |voxel, layers, speed| {
+                            pressed.gave.push((voxel, side, layers, speed));
+                        });
+                    }
+                    *heeds = air.heeds();
                 }
-                self.net.airs[which].walls = walls;
+                pressed
+            },
+        );
+        (net.airs, net.heeds) = (airs, heeds);
+        for pressed in pressed {
+            self.gave.extend(pressed.gave);
+            for (kind, axis, push) in pressed.leans {
+                if let Some(stands) = self.pieces.get_mut(&kind) {
+                    stands.force[axis] += push;
+                }
             }
-            let felt = &mut self.net.felt[which];
-            let came = felt.feel(&gas, self.now as f32, short, follows, &self.charges);
-            if came != 0 {
-                self.came.push((slot, came));
-            }
-            for (heave, gain) in felt.heave.iter_mut().zip(&gains[5..]) {
-                *heave += f64::from(*gain) * thinned;
-            }
-            self.rate = self.rate.max(rate(&self.net, slot));
         }
         for (kind, stands) in &mut self.pieces {
             if let Some(speed) = stands.press(dt) {
                 self.goes.push((*kind, speed));
-            }
-        }
-        for (slot, came) in std::mem::take(&mut self.came) {
-            for beside in self.net.beside(slot) {
-                self.net.felt[beside as usize].await_from(
-                    came,
-                    &self.net.gas[beside as usize],
-                    self.now as f32,
-                    follows,
-                );
             }
         }
     }
@@ -950,26 +1247,34 @@ impl Blast {
                 speed,
                 at: self.now,
             });
-            let all = self.voxels.materials().iter().enumerate();
-            let own: Vec<_> = (all.filter(|(_, is)| **is == kind))
-                .filter(|(at, _)| !self.ways.water.contains(at))
-                .map(|(at, _)| self.voxels.place(at))
-                .collect();
+            let own = self.voxels_of(kind);
             touched.extend(own.into_iter().map(|at| self.write(at, AIR)));
         }
         self.read(touched, false);
     }
 
-    /// Changes voxels of the place while a blast may be running through it.
+    /// Changes voxels of the place while a blast may be running through it, from
+    /// when it next runs.
     pub fn change(&mut self, voxels: impl IntoIterator<Item = ([usize; 3], u8)>) {
         let mut touched = Vec::new();
         for (at, kind) in voxels {
-            let dries = self.ways.water.remove(&self.voxels.index(at));
+            let water = self.ways.water.binary_search(&self.voxels.index(at));
+            let dries = water.map(|at| self.ways.water.remove(at)).is_ok();
             if dries || self.voxels.get(at) != kind {
                 touched.push(self.write(at, kind));
             }
         }
-        self.read(touched, true);
+        self.touched.extend(touched);
+    }
+
+    /// Reads what [`Self::change`] and [`Self::set_water`] changed, all at once:
+    /// a door that turns is a dozen changes to the same cells.
+    fn take_over(&mut self) {
+        let touched = std::mem::take(&mut self.touched);
+        if !touched.is_empty() {
+            self.read(touched, true);
+        }
+        self.find_others();
     }
 
     /// Reads cells again whose voxels changed, and gives the air that was in
@@ -989,12 +1294,26 @@ impl Blast {
         }
         // Copies the list of cells if a reader still has the last one.
         let pockets = Arc::make_mut(&mut self.pockets);
-        let change = if about {
-            pockets.edit(&self.voxels, touched)
-        } else {
-            pockets.edit_alone(&self.voxels, touched)
-        };
-        if self.net.airs.len() == 1 {
+        let cells = pockets.to_read_again(touched, about);
+        let read = (cells.par_iter()).map(|cell| pockets.read_again(&self.voxels, *cell));
+        let read = read.collect();
+        let change = pockets.put(read);
+        let faces = pockets.faces_of(&change);
+        let faces = (faces.par_iter()).map(|face| pockets.read_face_again(*face));
+        let faces = faces.collect();
+        pockets.put_faces(faces);
+        let near = change.cells.iter().flat_map(|cell| self.about(*cell));
+        let near: BTreeSet<u32> = near.chain(change.cells.iter().copied()).collect();
+        for cell in &near {
+            self.bare[*cell as usize] = true;
+        }
+        if self.calm {
+            // No air that is worth a share.
+            for from in change.pockets.iter().filter_map(|moved| moved.from) {
+                self.net.take(&self.voxels, from);
+            }
+            let near = self.slots_in(near);
+            self.net.unlay(&self.voxels, &near);
             return;
         }
         let mut was = HashMap::new();
@@ -1009,8 +1328,7 @@ impl Blast {
                 (shares.entry(to).or_default()).push((moved.from, f64::from(moved.voxels)));
             }
         }
-        self.awake
-            .retain(|slot| self.net.airs[*slot as usize].awake);
+        self.awake.retain(|slot| self.net.stirs[*slot as usize]);
         let mut wakes = Vec::new();
         for (to, shares) in shares {
             let known = |from: &Option<Node>| from.and_then(|from| was.get(&from));
@@ -1020,46 +1338,41 @@ impl Blast {
             let Some((most, _)) = most else {
                 continue;
             };
-            let felt = known(most).expect("known").1;
+            let felt = known(most).expect("known").felt;
             let all: f64 = shares.iter().map(|(_, voxels)| voxels).sum();
             let mut amounts = [0.0; 5];
             for (from, voxels) in &shares {
-                let had = known(from).map_or(OUTSIDE.amounts(), |(air, _)| air.amounts);
+                let had = known(from).map_or(OUTSIDE.amounts(), |taken| taken.amounts);
                 for (amount, had) in amounts.iter_mut().zip(had) {
                     *amount += had * voxels / all;
                 }
             }
             let slot = self.net.slot_for(&self.pockets, to);
-            self.net.airs[slot as usize].amounts = amounts;
+            let state = &mut self.net.states[slot as usize];
+            (state.amounts, state.heave) = (amounts, felt.heave);
             self.net.gas[slot as usize] = Gas::of(&amounts);
             self.net.felt[slot as usize] = felt;
             // Calm air stays at rest whatever becomes of its walls.
-            let stirred = |from: &Option<Node>| known(from).is_some_and(|(air, _)| air.awake);
+            let stirred = |from: &Option<Node>| known(from).is_some_and(|taken| taken.awake);
             if self.presses(slot) || shares.iter().any(|(from, _)| stirred(from)) {
                 wakes.push(slot);
             }
         }
-        for &slot in &wakes {
-            self.rouse(slot);
-        }
+        self.rouse(wakes.clone());
         // What is beside them has other walls and openings now: a way out, it may
         // be, for air that was shut in.
-        let read: std::collections::HashSet<u32> = change.cells.iter().copied().collect();
-        let beside: Vec<u32> = (self.net.slots())
-            .filter(|slot| self.net.airs[*slot as usize].awake || self.presses(*slot))
-            .filter(|slot| {
-                let cell = self.net.airs[*slot as usize].node.expect("in use").cell;
-                !read.contains(&cell) && self.about(cell).any(|next| read.contains(&next))
-            })
-            .collect();
-        for &slot in &beside {
-            if self.net.airs[slot as usize].awake {
-                self.net
-                    .rewire(&self.pockets, &self.voxels, &self.ways, slot);
-            } else {
-                self.rouse(slot);
-            }
-        }
+        let read: BTreeSet<u32> = change.cells.iter().copied().collect();
+        let near = near.into_iter().filter(|cell| !read.contains(cell));
+        let near = self.slots_in(near).into_iter();
+        let (beside, calm): (Vec<u32>, Vec<u32>) =
+            near.partition(|slot| self.net.stirs[*slot as usize] || self.presses(*slot));
+        self.net.unlay(&self.voxels, &calm);
+        let (stir, still): (Vec<u32>, Vec<u32>) =
+            (beside.iter()).partition(|slot| self.net.stirs[**slot as usize]);
+        self.net
+            .rewire(&self.pockets, &self.voxels, &self.ways, &stir);
+        self.net.unlay(&self.voxels, &still);
+        self.rouse(still);
         // Through what has opened come the charges of the other side.
         let follows = self.follows();
         for slot in wakes.into_iter().chain(beside) {
@@ -1067,12 +1380,8 @@ impl Blast {
                 for (from, to) in [(slot, beside), (beside, slot)] {
                     let (from, to) = (from as usize, to as usize);
                     let latest = self.net.felt[from].latest();
-                    self.net.felt[to].await_from(
-                        latest,
-                        &self.net.gas[to],
-                        self.now as f32,
-                        follows,
-                    );
+                    let then = Moment::of(&self.net.gas[to]);
+                    self.net.felt[to].await_from(latest, then, self.now as f32, follows);
                 }
             }
         }
@@ -1106,26 +1415,38 @@ impl Blast {
     /// by a window hardly moves itself. So does one at a door: what is one piece
     /// is pressed from both sides.
     fn look(&mut self) {
-        self.cool();
-        self.glow();
-        let (now, mut stirs) = (self.now, false);
-        for &slot in &self.awake {
-            let gas = &self.net.gas[slot as usize];
-            let air = &mut self.net.airs[slot as usize];
-            let was = std::mem::replace(&mut air.was, gas.pressure);
-            if (gas.pressure - was).abs() > RESTS[0]
-                || gas.speed.iter().any(|along| along.abs() > RESTS[1])
-            {
-                (air.stirred, stirs) = (now, true);
+        let now = self.now;
+        let goes = self.cools_by(now);
+        let glows = (now - std::mem::replace(&mut self.glowed, now)) / self.cools;
+        let net = &mut self.net;
+        let cells = (net.gas.chunks_mut(TOGETHER))
+            .zip(net.states.chunks_mut(TOGETHER))
+            .zip((net.airs.chunks_mut(TOGETHER)).zip(net.stirs.chunks(TOGETHER)));
+        let looked = on_busy(cells, &net.busy, |_, ((gas, states), (airs, stirs))| {
+            let (mut cooled, mut any) = (0.0, false);
+            for (at, _) in stirs.iter().enumerate().filter(|(_, stirs)| **stirs) {
+                let (gas, air) = (&mut gas[at], &mut airs[at]);
+                let amounts = &mut states[at].amounts;
+                cooled += air.room * lose(gas, amounts, goes * f64::from(gas.over()));
+                cooled += air.room * glow(gas, amounts, glows);
+                let was = std::mem::replace(&mut air.was, gas.pressure);
+                if (gas.pressure - was).abs() > RESTS[0]
+                    || gas.speed.iter().any(|along| along.abs() > RESTS[1])
+                {
+                    (air.stirred, any) = (now, true);
+                }
             }
-        }
+            (cooled, any)
+        });
+        let stirs = looked.iter().any(|(_, any)| *any);
+        self.account.joules_cooled += looked.iter().map(|(cooled, _)| cooled).sum::<f64>();
+        self.cool(goes);
         if stirs {
             self.rested = now;
         }
         let Self {
             net,
             awake,
-            voxels,
             account,
             ..
         } = self;
@@ -1134,50 +1455,33 @@ impl Blast {
             let calm = now - air.stirred > CALMS && gas.over().abs() < RESTS[0];
             let rests = !stirs || calm && air.leans.is_empty();
             if rests {
-                account.joules_left += net.rest(voxels, slot, stirs);
+                account.joules_left += net.rest(slot, stirs);
             }
             !rests
         });
         if awake.is_empty() {
-            net.strains = Strains::default();
+            net.unbend();
         }
     }
 
-    /// Takes the heat out that the pressure over the outside's stands for.
-    fn cool(&mut self) {
-        let goes = -(-(self.now - self.looked) / self.cools).exp_m1();
-        self.looked = self.now;
-        for slot in 1..self.net.airs.len() {
-            if self.net.airs[slot].node.is_some() {
-                let over = f64::from(self.net.gas[slot].over());
-                self.lose(slot, goes * over);
+    /// The part of the heat that went since it was last asked.
+    fn cools_by(&mut self, now: f64) -> f64 {
+        let seconds = now - std::mem::replace(&mut self.looked, now);
+        -(-seconds / self.cools).exp_m1()
+    }
+
+    /// Takes a part of the heat out of the still air a blast came to that the
+    /// pressure over the outside's stands for.
+    fn cool(&mut self, part: f64) {
+        let net = &mut self.net;
+        for slot in &net.reached {
+            let at = *slot as usize;
+            if !net.stirs[at] {
+                let over = f64::from(net.gas[at].over());
+                let joules = lose(&mut net.gas[at], &mut net.states[at].amounts, part * over);
+                self.account.joules_cooled += net.airs[at].room * joules;
             }
         }
-    }
-
-    /// Takes the heat out of stirring air that glows, the sooner the hotter.
-    fn glow(&mut self) {
-        let part = (self.now - self.glowed) / self.cools;
-        self.glowed = self.now;
-        for at in 0..self.awake.len() {
-            let slot = self.awake[at] as usize;
-            let gas = &self.net.gas[slot];
-            let cold = OUTSIDE.pressure * gas.density / OUTSIDE.density;
-            let glows = (gas.pressure / cold).powi(3) - GLOWS.powi(3);
-            if glows > 0.0 {
-                let goes = -(-part * f64::from(glows)).exp_m1();
-                self.lose(slot, goes * f64::from(gas.pressure - cold));
-            }
-        }
-    }
-
-    /// Cools a cell's air by so many pascals.
-    fn lose(&mut self, slot: usize, pressure: f64) {
-        let air = &mut self.net.airs[slot];
-        let joules = pressure / (GAMMA - 1.0);
-        air.amounts[4] -= joules;
-        self.account.joules_cooled += joules * air.room;
-        self.net.gas[slot] = Gas::of(&air.amounts);
     }
 
     /// What is left of the fireball of a charge that went off at `from`: the
@@ -1221,26 +1525,87 @@ impl Blast {
     /// Joules and kilograms in the air kept, more than still air has.
     pub fn holds(&self) -> [f64; 2] {
         let still = OUTSIDE.amounts();
-        self.net.slots().fold([0.0; 2], |[joules, mass], slot| {
-            let air = &self.net.airs[slot as usize];
-            let gains = &self.net.gains[slot as usize];
+        (self.net.reached.iter()).fold([0.0; 2], |[joules, mass], slot| {
+            let air = &self.net.airs[*slot as usize];
+            let amounts = &self.net.states[*slot as usize].amounts;
             [
-                joules + (air.amounts[4] - still[4]) * air.room + f64::from(gains[4]),
-                mass + (air.amounts[0] - still[0]) * air.room + f64::from(gains[0]),
+                joules + (amounts[4] - still[4]) * air.room,
+                mass + (amounts[0] - still[0]) * air.room,
             ]
         })
     }
 }
 
-/// How many times a second the air of a cell is crossed, on its axes together.
-fn rate(net: &Net, slot: u32) -> f64 {
-    let (air, gas) = (&net.airs[slot as usize], &net.gas[slot as usize]);
-    let sound = gas.sound;
-    let crossed: f32 = (0..3)
-        .map(|axis| {
-            let wide = |side: usize| air.open[side] + air.wall[side];
-            wide(2 * axis).max(wide(2 * axis + 1)) * (gas.speed[axis].abs() + sound)
-        })
-        .sum();
-    f64::from(crossed) / air.room
+/// Cools air by so many pascals, and gives the joules that a cubic metre lost.
+fn lose(gas: &mut Gas, amounts: &mut Amounts, pressure: f64) -> f64 {
+    let joules = pressure / (GAMMA - 1.0);
+    amounts[4] -= joules;
+    *gas = Gas::of(amounts);
+    joules
+}
+
+/// Takes the heat out of air that glows, the sooner the hotter, in some time by
+/// how long that takes. Gives the joules that a cubic metre lost.
+fn glow(gas: &mut Gas, amounts: &mut Amounts, time: f64) -> f64 {
+    let cold = OUTSIDE.pressure * gas.density / OUTSIDE.density;
+    let glows = (gas.pressure / cold).powi(3) - GLOWS.powi(3);
+    if glows <= 0.0 {
+        return 0.0;
+    }
+    let goes = -(-time * f64::from(glows)).exp_m1();
+    lose(gas, amounts, goes * f64::from(gas.pressure - cold))
+}
+
+/// How many times a second a cell is crossed. Air that is little pressed is
+/// crossed by sound on one axis after the other, and what runs in it on all of
+/// them. A strong front turns as it runs: where it is, sound counts on all too.
+fn rate(shape: &Shape, gas: &Gas) -> f64 {
+    let ([x, y, z], [u, v, w]) = (shape.wide, gas.speed.map(f32::abs));
+    let (most, all) = (x.max(y).max(z), x + y + z);
+    let strong = (gas.over() / STRONG).clamp(0.0, 1.0);
+    let sound = gas.sound * (most + strong * (all - most));
+    f64::from(sound + x * u + y * v + z * w) * shape.thinned
+}
+
+/// Finds what crosses openings between cells that all stir, on one axis.
+fn cross_all(
+    gas: &[Gas],
+    axis: usize,
+    run: f32,
+    dt: f32,
+    spans: &[Span],
+    flows: &mut [Flux],
+    rooms: &mut [f64],
+) {
+    let few = spans.chunks(LANES).zip(flows.chunks_mut(LANES));
+    for ((spans, flows), rooms) in few.zip(rooms.chunks_mut(LANES)) {
+        if spans.iter().all(|span| span.area == 0.0) {
+            flows.fill(Flux::default());
+            continue;
+        }
+        // The last few are as many again.
+        let last = spans.len() - 1;
+        let [a, b, c, d] = [
+            &spans[0],
+            &spans[1.min(last)],
+            &spans[2.min(last)],
+            &spans[3.min(last)],
+        ];
+        let row = |span: &Span| {
+            let [before, low, high, behind] = span.row;
+            [
+                &gas[before as usize],
+                &gas[low as usize],
+                &gas[high as usize],
+                &gas[behind as usize],
+            ]
+        };
+        let rows = [row(a), row(b), row(c), row(d)];
+        let much = Lanes([a.area, b.area, c.area, d.area]) * dt;
+        let out = cross(&Rows::of(axis, rows), run).through(axis, much);
+        for ((flow, room), out) in flows.iter_mut().zip(rooms).zip(out) {
+            *flow = out;
+            *room += f64::from(out.0[6]);
+        }
+    }
 }

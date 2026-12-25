@@ -4,8 +4,8 @@ use voxel_pockets::{Voxels, AIR};
 
 use crate::{
     gas::{cross, Gas, Rows, OUTSIDE},
-    lanes::LANES,
-    Blast, Broken, Felt, Front, Holds, Piece, TNT,
+    lanes::{Lanes, LANES},
+    Blast, Broken, Felt, Front, Holds, Moment, Piece, TNT,
 };
 
 const STONE: u8 = 1;
@@ -43,7 +43,7 @@ fn ball(joules: f64, metres: &[f64], seconds: f64) -> Vec<Felt> {
     let mut charges = Blast::new(shut([8; 3]), 4, 0.125).charges;
     charges.known[0] = (1, joules);
     for felt in &mut felt {
-        felt.await_from(1, &gas[shells - 1], 0.0, 0.0);
+        felt.await_from(1, Moment::of(&gas[shells - 1]), 0.0, 0.0);
     }
     let mut now = 0.0;
     while now < seconds {
@@ -53,24 +53,23 @@ fn ball(joules: f64, metres: &[f64], seconds: f64) -> Vec<Felt> {
         let dt = 0.6 * THICK / fastest;
         now += dt;
         let mut gains = vec![[0.0; 5]; shells + 1];
-        let mut rows = Rows::default();
         for first in (1..shells).step_by(LANES) {
             let faces = first..(first + LANES).min(shells);
-            for face in faces.clone() {
-                let row = [
+            let rows = [0, 1, 2, 3].map(|lane| {
+                let face = (first + lane).min(shells - 1);
+                [
                     face.saturating_sub(2),
                     face - 1,
                     face,
                     (face + 1).min(shells - 1),
-                ];
-                rows.put(face - first, 0, row.map(|shell| &gas[shell]));
-            }
-            let out = cross(&rows, (dt / THICK) as f32);
+                ]
+                .map(|shell| &gas[shell])
+            });
+            let out = cross(&Rows::of(0, rows), (dt / THICK) as f32);
+            let out = out.through(0, Lanes([1.0; LANES]));
             for face in faces {
-                let lane = face - first;
-                let [x, y, z] = out.push(lane, 0);
-                let crossed = [out.mass.0[lane], x, y, z, out.energy.0[lane]].map(f64::from);
-                for (k, amount) in crossed.into_iter().enumerate() {
+                let crossed = out[face - first].0;
+                for (k, amount) in crossed.into_iter().take(5).map(f64::from).enumerate() {
                     gains[face - 1][k] -= amount * area(face) * dt;
                     gains[face][k] += amount * area(face) * dt;
                 }
@@ -121,30 +120,24 @@ fn a_front_in_a_tube_runs_as_it_should() {
     let until = 0.2 / UNIT.sqrt();
     let run = until / f64::from(steps) / width;
     for _ in 0..steps {
-        let mut rows = Rows::default();
         for low in (0..CELLS - 1).step_by(LANES) {
             let lows = low..(low + LANES).min(CELLS - 1);
-            for low in lows.clone() {
-                let row = [
+            let rows = [0, 1, 2, 3].map(|lane| {
+                let low = (low + lane).min(CELLS - 2);
+                [
                     low.saturating_sub(1),
                     low,
                     low + 1,
                     (low + 2).min(CELLS - 1),
-                ];
-                rows.put(low % LANES, 0, row.map(|cell| &gas[cell]));
-            }
-            let out = cross(&rows, run as f32);
+                ]
+                .map(|cell| &gas[cell])
+            });
+            let out = cross(&Rows::of(0, rows), run as f32);
+            let out = out.through(0, Lanes([1.0; LANES]));
             for low in lows {
-                let lane = low % LANES;
-                let crossed = [
-                    out.mass,
-                    out.momentum[0],
-                    out.momentum[1],
-                    out.momentum[2],
-                    out.energy,
-                ];
-                for (k, crossed) in crossed.into_iter().enumerate() {
-                    let much = f64::from(crossed.0[lane]) * run;
+                let crossed = out[low % LANES].0;
+                for (k, crossed) in crossed.into_iter().take(5).enumerate() {
+                    let much = f64::from(crossed) * run;
                     amounts[low][k] -= much;
                     amounts[low + 1][k] += much;
                 }
@@ -348,9 +341,57 @@ fn a_wall_that_goes_as_a_blast_runs_lets_it_through() {
     let before = blast.holds();
     let door = (8..25).flat_map(|y| (26..34).map(move |z| ([59, y, z], AIR)));
     blast.change(door);
+    blast.run(0.0);
     near(blast.holds()[0], before[0], 1.0e-3);
     blast.run(0.02);
     assert!(blast.at(next).unwrap().felt.front.peak > 1_000.0);
+}
+
+/// Whether the walls about the air were found before, as a front came, or for a
+/// blast before this one, it runs and breaks the same.
+#[test]
+fn a_place_that_was_laid_out_or_blasted_before_is_as_any() {
+    let run = |blast: &mut Blast| {
+        assert!(blast.rests() && blast.cells() == [0, 0]);
+        assert!(blast.charge([32.0, 12.0, 17.0], 0.4 * TNT, 1));
+        blast.run(0.1);
+        let felt = |at: [usize; 3]| {
+            let felt = blast.at(at).unwrap().felt.front;
+            [f64::from(felt.peak), f64::from(felt.push)]
+        };
+        let felt = [[8, 14, 8], [50, 14, 30], [66, 14, 30], [90, 14, 20]].map(felt);
+        (felt, blast.take_broken())
+    };
+    let fresh = |lays: bool| {
+        let mut blast = Blast::new(house(), SIDE, EDGE);
+        house_holds(&mut blast);
+        if lays {
+            blast.lay();
+        }
+        blast
+    };
+    let (known, broken) = run(&mut fresh(false));
+    let count = broken.len();
+    assert!(count > 100 && known[3][0] > 100.0, "{known:?}");
+    let mut blast = fresh(true);
+    let laid = run(&mut blast);
+    // What broke stands again, and a door was open for a while.
+    while !blast.rests() {
+        blast.run(0.1);
+    }
+    blast.change(laid.1.iter().map(|broken| (broken.voxel, broken.kind)));
+    let door = (8..25).flat_map(|y| (26..34).map(move |z| [59, y, z]));
+    let door: Vec<_> = door.map(|at| (at, blast.voxels().get(at))).collect();
+    blast.change(door.iter().map(|(at, _)| (*at, AIR)));
+    blast.lay();
+    blast.change(door);
+    let again = run(&mut blast);
+    for (felt, broken) in [laid, again] {
+        for (felt, known) in felt.as_flattened().iter().zip(known.as_flattened()) {
+            near(*felt, *known, 1.0e-4);
+        }
+        assert_eq!(broken.len(), count);
+    }
 }
 
 /// A door that is one piece holds against what a voxel of boards would not,
@@ -719,7 +760,7 @@ fn a_weak_charge_has_no_part_in_a_later_front() {
             let now = step as f32 * STEP;
             for (charge, when) in [(1, 0), (2, second)] {
                 if step == when {
-                    felt.await_from(charge, &gas, now, FOLLOWS);
+                    felt.await_from(charge, Moment::of(&gas), now, FOLLOWS);
                 }
             }
             let new = felt.feel(&gas, now, STEP, FOLLOWS, &charges);

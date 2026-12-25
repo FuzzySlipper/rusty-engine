@@ -143,9 +143,22 @@ rattles windows, 7,000 knocks people down, 35,000 bursts eardrums, and 100,000 f
 some milliseconds kills. Go by the impulse too: a small charge's pressure is over
 at once. In a shut room the pressure comes round everything, and what a pillar
 spares one is the wind: 7 m/s behind it in the demo, 48 before the door. So go by
-`Peak` for ears and lungs, and by `Gust`, from some 20 m/s, for who is thrown. A
-hit is told 0.03 s after its front, and the wind through a doorway grows for longer:
-`exposure.Here.Front.Gust` keeps up with it.
+`Peak` for ears and lungs, and by `Gust`, from some 20 m/s, for who is thrown. The
+wind through a doorway grows for longer than a front: `exposure.Here.Front.Gust`
+keeps up with it.
+
+A hit is told 0.03 s after its front, when its peak is over and most of its push.
+Where that is late to the eye, tell it sooner:
+
+```csharp
+var exposure = new BlastExposure(tells: 0.01f);
+if (exposure.TryTake(out BlastHit hit)) Hurt(hit.Peak, hit.Before);
+```
+
+After 0.01 s most fronts have their peak, and half their push or more. One from afar
+can still grow, as an echo or the air behind it catches up. If it does by more than a
+quarter it is told a second time, with the peak it was told with first in `Before`:
+do then what `Peak` does beyond that. `Before` is 0 for a front that is new.
 
 Give a charge an `Id`, and `BlastHit.Charge` and the fronts of a `BlastSample` say
 whose they are, so barrels that set each other off can each do their own damage. Of
@@ -193,7 +206,10 @@ open solved in shells of a centimetre, fronts arrive in time to a millisecond an
 as hard to a third. A shut room keeps the pressure that the charge's energy makes.
 What a cell cannot show is a front thinner than itself: in the open the highest
 pressure, `Peak`, comes out at 0.3 to 0.6 of the fine solution's. Finer cells show more
-of it and cost some seven times as much for half the width.
+of it and cost some seven times as much for half the width. Nor does a front of less
+than 300 Pa count as one: `Came` stays false and no hit is told. Wide cells weaken one
+from afar, so it ends sooner in them: 0.4 kg came to 500 Pa 10 m off in cells of half
+a metre, and to 200 in cells of a metre.
 
 A blast is followed as far as it does harm. On open ground it ends some tens of
 metres off; a tunnel leads it on.
@@ -203,30 +219,35 @@ its windows has somewhere to go.
 
 ## What it costs
 
-The worker's time on a Ryzen AI Max+ 395, in voxels of 12.5 cm:
+The worker's time on a Ryzen AI Max+ 395 with four threads, in voxels of 12.5 cm:
 
 | | Cells | Most of them awake | All of it | The busiest 1/60 s |
 | --- | --- | --- | --- | --- |
 | At rest | | 0 | 0 | 0 |
-| 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.6 s | 24 ms |
-| The same | 0.25 m | 14,800 | 4.2 s | 220 ms |
-| 0.2 kg there | 0.25 m | 12,700 | 1.6 s | 167 ms |
-| 1 kg there, with eight metres of ground about the house | 0.5 m | 6,600 | 0.6 s | 62 ms |
-| 6 kg there, which breaks 10,700 voxels | 0.5 m | 13,800 | 1.9 s | 304 ms |
-| 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 1.0 s | 30 ms |
-| 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.2 s | 50 ms |
-| 24 kg in a cellar of a quarter of 48 by 40 m, which breaks 26,000 | 1 m | 11,300 | 1.4 s | 0.8 s in the first 0.1 s |
-| 1 kg on open ground | 0.5 m | 13,600 | 0.5 s | 99 ms |
-| 0.2 kg on open ground | 0.25 m | 27,200 | 1.5 s | 369 ms |
+| 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.15 s | 12 ms |
+| The same | 0.25 m | 14,700 | 0.7 s | 65 ms |
+| 0.2 kg there | 0.25 m | 12,800 | 0.3 s | 33 ms |
+| 1 kg there, with eight metres of ground about the house | 0.5 m | 6,400 | 0.2 s | 22 ms |
+| 6 kg there, which breaks 10,600 voxels | 0.5 m | 13,500 | 0.6 s | 119 ms |
+| 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 0.3 s | 12 ms |
+| 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.1 s | 20 ms |
+| 1 kg on open ground | 0.5 m | 13,400 | 0.1 s | 22 ms |
+| 0.2 kg on open ground | 0.25 m | 26,900 | 0.3 s | 78 ms |
+
+The worker shares a step with up to three more threads, together at most a quarter of
+what the processor runs at once. They are busy all the time while many cells stir.
 
 A cell that has gone calm rests while others go on, so a blast is heaviest in its
-first tenth of a second and light after. In that tenth it takes longer than the
+first tenth of a second and light after. In that tenth it can take longer than the
 game has for it: the worker falls behind and catches up. What waits is in
-`PendingSeconds`. The worker tells of every 1/120 s that it ran, so a machine too
-slow for a blast shows it slowly, not in jumps: on a laptop of 2017 (i7-7700HQ) the
-air of the demo's house stirs for 1.9 s after 1 kg and for 4.9 s after 6 kg, while the
-game keeps its speed and its 60 frames a second. Over a second of work it lets the
-game's time go by and counts that in `DroppedSeconds`; the blast itself is never cut
+`PendingSeconds`. In a game's level of halls and doors, with 7,000 cells of half a
+metre, a Ryzen 7 3700X takes 0.09 s for the first 0.033 s of air. By then the front of
+0.4 kg is 10 m away and has been felt there for 0.01 s, so `BlastExposure(tells: 0.01f)`
+tells it 0.1 s after the bang, and one made without `tells` after 0.17 s.
+
+The worker tells of every 1/120 s that it ran, so a machine too slow for a blast shows
+it slowly, not in jumps, while the game keeps its speed. Over a second of work it lets
+the game's time go by and counts that in `DroppedSeconds`; the blast itself is never cut
 short. Take cells of a metre for large charges and wide places, and finer ones only
 where one is looked at slowly.
 

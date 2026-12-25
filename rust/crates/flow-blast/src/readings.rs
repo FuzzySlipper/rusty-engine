@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use voxel_pockets::{Node, Pockets};
 
-use crate::{gas::OUTSIDE, Blast, Felt};
+use crate::{gas::OUTSIDE, Blast, Felt, TOGETHER};
 
 /// The air in one spot.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,7 +42,7 @@ pub struct Crossed {
 pub struct Readings {
     pockets: Arc<Pockets>,
     /// In order, each with its first voxel.
-    cells: Vec<(Node, [usize; 3], Reading)>,
+    cells: Arc<Vec<(Node, [usize; 3], Reading)>>,
     /// Seconds of the blast's own time.
     pub now: f64,
 }
@@ -63,6 +64,28 @@ impl Readings {
         self.cells
             .iter()
             .map(|(_, voxel, reading)| (*voxel, reading))
+    }
+
+    /// The same, each with how it was in earlier readings, if it was in them.
+    pub fn since<'a>(
+        &'a self,
+        was: Option<&'a Self>,
+    ) -> impl Iterator<Item = ([usize; 3], &'a Reading, Option<Reading>)> {
+        // Of the same pockets both are in the same order.
+        let like = was.filter(|was| Arc::ptr_eq(&was.pockets, &self.pockets));
+        let mut before = like.map_or(&[][..], |was| &was.cells).iter().peekable();
+        self.cells.iter().map(move |(node, voxel, reading)| {
+            let was = match like {
+                Some(_) => {
+                    while before.next_if(|(before, ..)| before < node).is_some() {}
+                    before
+                        .next_if(|(before, ..)| before == node)
+                        .map(|(.., was)| *was)
+                }
+                None => was.and_then(|was| was.at(*voxel)),
+            };
+            (*voxel, reading, was)
+        })
     }
 
     /// The box of voxels round them all.
@@ -87,24 +110,27 @@ impl Readings {
 
 impl Blast {
     pub fn readings(&mut self) -> Readings {
-        let slots: Vec<u32> = self.net.slots().collect();
-        let mut cells: Vec<_> = (slots.into_iter())
-            .map(|slot| {
-                let slot = slot as usize;
-                let (air, gas) = (&mut self.net.airs[slot], &self.net.gas[slot]);
+        self.net.put_in_order();
+        let net = &self.net;
+        let cells = (net.order.par_iter().with_min_len(TOGETHER))
+            .map(|(node, slot)| {
+                let gas = &net.gas[*slot as usize];
+                let felt = net.felt(*slot);
                 let reading = Reading {
-                    felt: self.net.felt[slot],
+                    felt,
                     pressure: gas.over(),
                     speed: gas.speed,
-                    fastest: std::mem::take(&mut air.fastest),
+                    fastest: felt.fastest,
                 };
-                (air.node.expect("air in the place"), air.first, reading)
+                (*node, net.airs[*slot as usize].first, reading)
             })
-            .collect();
-        cells.sort_unstable_by_key(|(node, ..)| *node);
+            .collect::<Vec<_>>();
+        for slot in &self.net.reached {
+            self.net.felt[*slot as usize].fastest = 0.0;
+        }
         Readings {
             pockets: self.pockets.clone(),
-            cells,
+            cells: Arc::new(cells),
             now: self.now,
         }
     }
@@ -121,10 +147,10 @@ impl Blast {
             let slot = slot as usize;
             let gas = &self.net.gas[slot];
             Reading {
-                felt: self.net.felt[slot],
+                felt: self.net.felt(slot as u32),
                 pressure: gas.pressure - OUTSIDE.pressure,
                 speed: gas.speed,
-                fastest: self.net.airs[slot].fastest,
+                fastest: self.net.felt[slot].fastest,
             }
         }))
     }

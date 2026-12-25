@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use csharp_engine_abi::{NativeBlastBreak, NativeBlastBreakKind, NativeVec3, NativeVoxelAddress};
 use flow_smoke::{Blow, Puff};
+use rayon::prelude::*;
 use voxel_pockets::{Label, Pockets, AIR};
 
 use super::{
@@ -122,23 +123,22 @@ impl PlaceAir {
             return Vec::new();
         };
         let (side, fine) = (pockets.side(), self.area.fine() as f32);
-        let mut under = Vec::new();
-        for wet in water.readings.wet() {
-            let Some(surface) = wet.surface else { continue };
+        let under = water.readings.wet().par_iter().flat_map_iter(|wet| {
             let corner = pockets.cell_place(wet.node.cell).map(|along| along * side);
-            for (voxel, label) in pockets.labels(wet.node.cell).enumerate() {
-                if label != Label::Pocket(wet.node.index) {
-                    continue;
-                }
-                let past = [voxel % side, voxel / side % side, voxel / (side * side)];
-                let [x, _, z] = past.map(|along| (along as f32 + 0.5) / side as f32);
-                let at = [0, 1, 2].map(|axis| corner[axis] + past[axis]);
-                if (at[1] as f32 + 0.5) * fine < surface.at(x, z).0 {
-                    under.push(at);
-                }
-            }
-        }
-        under
+            let own = Label::Pocket(wet.node.index);
+            let under = wet.surface.map(|surface| {
+                let labels = pockets.labels(wet.node.cell).enumerate();
+                let own = labels.filter(move |(_, label)| *label == own);
+                own.filter_map(move |(voxel, _)| {
+                    let past = [voxel % side, voxel / side % side, voxel / (side * side)];
+                    let [x, _, z] = past.map(|along| (along as f32 + 0.5) / side as f32);
+                    let at = [0, 1, 2].map(|axis| corner[axis] + past[axis]);
+                    ((at[1] as f32 + 0.5) * fine < surface.at(x, z).0).then_some(at)
+                })
+            });
+            under.into_iter().flatten()
+        });
+        under.collect()
     }
 
     /// None until it has been read.

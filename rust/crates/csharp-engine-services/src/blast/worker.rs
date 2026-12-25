@@ -2,19 +2,24 @@
 //! blasts left them and the air among them, and runs it in admitted time
 //! ([`crate::admitted_work`]).
 //!
-//! It takes the place's voxels over as a charge goes off, and while one runs,
-//! and only those that are not as the place last had them: a wall that a blast
+//! It takes the place's voxels over while a charge runs, and once they have come
+//! to stand still while none does, so that the next finds all of it ready. It
+//! takes only those that are not as the place last had them: a wall that a blast
 //! broke is open to it before the product has made it so.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock,
+    },
     time::{Duration, Instant},
 };
 
 use csharp_engine_abi::NativeBlastMatter;
 use flow_blast::{Blast, Holds, Piece, Readings};
 use flow_smoke::{Blow, Puff};
+use rayon::prelude::*;
 use voxel_pockets::{Node, Pockets, Voxels, AIR};
 
 use super::refused;
@@ -38,6 +43,8 @@ const TELLS: f64 = 1.0 / 120.0;
 /// Cubic metres of air and N·s on a cubic metre of water not worth telling of.
 const WAFTS: f64 = 1.0e-3;
 const LAPS: f32 = 20.0;
+/// Openings that one thread looks up what crossed, at least.
+const CROSSED: usize = 256;
 /// Simulated seconds after which a front has let go of its fireball, and the
 /// kelvin over the outside's that the fireball then still has. Much colder is
 /// what the front itself warmed; much hotter is not there where cells are wide.
@@ -145,6 +152,57 @@ impl Default for Snapshot {
     }
 }
 
+/// At most this many threads share the steps of the air: six took as long.
+const MOST_THREADS: usize = 4;
+/// The part of what the machine runs at once that they take: half of its cores
+/// where each runs two. The game has the others.
+const OF_THREADS: usize = 4;
+
+/// The threads all places' blasts are stepped on. They are their own, as a step
+/// waits for each of its parts some hundred times a batch, and would for
+/// whatever else ran there.
+static THREADS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads((cores / OF_THREADS).clamp(1, MOST_THREADS))
+        .thread_name(|index| format!("blast-{index}"))
+        .build()
+        .ok()
+});
+
+/// Batches whose drafts are told of at once.
+const TOGETHER: u32 = 3;
+
+/// Cells of air that stir from which it is worth keeping the threads awake.
+const FEW: usize = 256;
+
+/// Works while the pool's other threads look for a share of it all the time. A
+/// step hands its work out seven times, some 80 microseconds each: threads that
+/// fell asleep in between took longer to wake than to do it.
+fn wide_awake<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    /// Lets them go, also if the work panics.
+    struct Ends<'a>(&'a AtomicBool);
+    impl Drop for Ends<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let over = AtomicBool::new(false);
+    rayon::scope(|scope| {
+        for _ in 1..rayon::current_num_threads() {
+            scope.spawn(|_| {
+                while !over.load(Ordering::Relaxed) {
+                    if rayon::yield_now() != Some(rayon::Yield::Executed) {
+                        std::hint::spin_loop();
+                    }
+                }
+            });
+        }
+        let _ends = Ends(&over);
+        work()
+    })
+}
+
 /// The worker thread. Dropping it stops the thread without waiting: a batch it
 /// is in finishes and is thrown away.
 pub(super) struct Worker {
@@ -199,6 +257,10 @@ struct Held {
     broke: BTreeSet<u32>,
     gone: BTreeSet<[i64; 3]>,
     burst: BTreeSet<u64>,
+    /// Whether nothing changed since all was last readied for a charge.
+    ready: bool,
+    /// Batches since what crossed was last told of.
+    untold: u32,
     /// Charges from before the place was read.
     waits: Vec<Charge>,
     /// Of charges that went off, still to come.
@@ -228,6 +290,8 @@ impl Held {
             broke: BTreeSet::new(),
             gone: BTreeSet::new(),
             burst: BTreeSet::new(),
+            ready: false,
+            untold: 0,
             waits: Vec::new(),
             flames: Vec::new(),
             heaved: None,
@@ -248,10 +312,18 @@ impl Held {
             let Some(segments) = lane.take() else {
                 continue;
             };
-            self.run(segments);
-            let snapshot = self.snapshot();
-            let done = std::mem::take(&mut self.done);
-            lane.publish((Arc::new(snapshot), done));
+            let charges = |segment: &Segment| !segment.changes.charges.is_empty();
+            let stirs = self.air.as_ref().is_some_and(|air| air.cells()[0] > FEW);
+            let wide = stirs || segments.iter().any(charges);
+            let batch = || {
+                self.run(segments);
+                (Arc::new(self.snapshot()), std::mem::take(&mut self.done))
+            };
+            lane.publish(match THREADS.as_ref() {
+                Some(threads) if wide => threads.install(|| wide_awake(batch)),
+                Some(threads) => threads.install(batch),
+                None => batch(),
+            });
         }
     }
 
@@ -267,13 +339,17 @@ impl Held {
             if let Some(air) = &mut self.air {
                 if !air.rests() && segment.seconds > 0.0 {
                     air.run(segment.seconds);
-                    if air.rests() {
+                    let over = air.rests();
+                    if over {
                         // What was felt is forgotten, and pushes add up from nothing.
                         self.round += 1;
                         self.heaved = None;
                     }
                     self.tell();
                     ran += segment.seconds;
+                    if over {
+                        self.make_ready();
+                    }
                 }
             }
             self.burn();
@@ -287,6 +363,7 @@ impl Held {
 
     fn change(&mut self, changes: Changes) {
         self.revision = changes.revision.unwrap_or(self.revision);
+        self.ready &= changes.matters.is_empty() && changes.place.is_none();
         let mattered: Vec<u16> = changes.matters.keys().copied().collect();
         for (slot, matter) in changes.matters {
             match matter {
@@ -310,6 +387,7 @@ impl Held {
             self.set_pieces(&place, place.panels().filter(of).collect());
         }
         self.waits.extend(changes.charges);
+        self.make_ready();
         if self.air.is_some() {
             for charge in std::mem::take(&mut self.waits) {
                 self.set_off(charge);
@@ -342,15 +420,13 @@ impl Held {
                     .collect()
             }
             _ => {
-                let size = pockets.dims().map(|cells| cells * pockets.side());
-                let mut voxels = Voxels::filled(size, AIR);
-                for cell in 0..pockets.cell_count() as u32 {
-                    for (at, kind) in voxels_of(pockets, cell) {
-                        voxels.set(at, kind);
-                    }
-                }
+                let voxels = voxels_in(pockets);
                 let side = cell_side(place.side(), place.fine(), self.cell);
-                self.air = Some(Blast::new(voxels, side, place.fine()));
+                self.air = Some(if side == pockets.side() {
+                    Blast::of(voxels, pockets.clone(), place.fine())
+                } else {
+                    Blast::new(voxels, side, place.fine())
+                });
                 place.panels().collect()
             }
         };
@@ -453,11 +529,20 @@ impl Held {
         air.set_water(&place.under_water());
     }
 
-    fn set_off(&mut self, mut charge: Charge) {
-        if self.air.as_ref().is_some_and(Blast::rests) {
-            self.stand_again();
-            self.flood();
+    /// While all is at rest, has the air be as the next charge is to find it.
+    fn make_ready(&mut self) {
+        if self.ready || !self.air.as_ref().is_some_and(Blast::rests) {
+            return;
         }
+        self.ready = true;
+        self.stand_again();
+        self.flood();
+        if let Some(air) = &mut self.air {
+            air.lay();
+        }
+    }
+
+    fn set_off(&mut self, mut charge: Charge) {
         let (Some(air), Some(place)) = (&mut self.air, &self.place) else {
             return;
         };
@@ -480,6 +565,7 @@ impl Held {
             self.duds += 1;
             return;
         }
+        self.ready = false;
         self.charges += 1;
         if charge.flame > 0.0 {
             self.flames.push(Flame {
@@ -613,31 +699,41 @@ impl Held {
         let dust = dust.into_values().filter(|puff| puff.smoke > 0.0);
         self.done.blown.puffs.extend(dust);
 
-        let mut wafts: BTreeMap<[Option<Node>; 2], Blow> = BTreeMap::new();
-        for crossed in air.take_crossed() {
-            let mut blow = Blow {
-                from: crossed.from,
-                to: crossed.to,
-                room: crossed.room,
-            };
-            let ends = [blow.from, blow.to].map(|end| end.map(|at| pockets.pocket_at(at)));
-            // A wall that is broken here still stands there.
-            if ends.contains(&Some(None)) {
-                continue;
-            }
-            let mut ends = ends.map(Option::flatten);
-            if ends[0] == ends[1] {
-                continue;
-            }
-            if ends[0] > ends[1] {
-                ends.reverse();
-                (blow.from, blow.to, blow.room) = (blow.to, blow.from, -blow.room);
-            }
-            (wafts.entry(ends))
-                .and_modify(|waft| waft.room += blow.room)
-                .or_insert(blow);
+        // It adds up, and a few batches sooner or later are the same to smoke.
+        self.untold += 1;
+        if self.untold < TOGETHER && !air.rests() {
+            return;
         }
-        let wafts = wafts.into_values().filter(|waft| waft.room.abs() > WAFTS);
+        self.untold = 0;
+        let crossed = air.take_crossed();
+        let mut wafts: Vec<([Option<Node>; 2], Blow)> = (crossed.par_iter().with_min_len(CROSSED))
+            .filter_map(|crossed| {
+                let mut blow = Blow {
+                    from: crossed.from,
+                    to: crossed.to,
+                    room: crossed.room,
+                };
+                let ends = [blow.from, blow.to].map(|end| end.map(|at| pockets.pocket_at(at)));
+                // A wall that is broken here still stands there.
+                if ends.contains(&Some(None)) {
+                    return None;
+                }
+                let mut ends = ends.map(Option::flatten);
+                if ends[0] > ends[1] {
+                    ends.reverse();
+                    (blow.from, blow.to, blow.room) = (blow.to, blow.from, -blow.room);
+                }
+                (ends[0] != ends[1]).then_some((ends, blow))
+            })
+            .collect();
+        wafts.sort_by_key(|(ends, _)| *ends);
+        wafts.dedup_by(|(next, blow), (ends, waft)| {
+            let same = next == ends;
+            waft.room += if same { blow.room } else { 0.0 };
+            same
+        });
+        let wafts = wafts.into_iter().map(|(_, waft)| waft);
+        let wafts = wafts.filter(|waft| waft.room.abs() > WAFTS);
         self.done.blown.blows.extend(wafts);
     }
 
@@ -645,10 +741,8 @@ impl Held {
         let readings = self.air.as_mut().map(Blast::readings);
         if let (Some(readings), Some(place)) = (&readings, &self.place) {
             if place.floods() {
-                let before = self.heaved.as_ref();
                 let air = self.air.as_ref();
-                for (voxel, reading) in readings.cells() {
-                    let was = before.and_then(|before| before.at(voxel));
+                for (voxel, reading, was) in readings.since(self.heaved.as_ref()) {
                     let was = was.map_or([0.0; 3], |was| was.felt.heave);
                     let heave = reading.felt.heave;
                     let push = [0, 1, 2].map(|axis| (heave[axis] - was[axis]) as f32);
@@ -700,6 +794,25 @@ fn voxels_of(pockets: &Pockets, cell: u32) -> impl Iterator<Item = ([usize; 3], 
         let past = [voxel % side, voxel / side % side, voxel / (side * side)];
         ([0, 1, 2].map(|axis| corner[axis] + past[axis]), kind)
     })
+}
+
+/// All of them as a blast has them.
+fn voxels_in(pockets: &Pockets) -> Voxels {
+    let side = pockets.side();
+    let mut voxels = Voxels::filled(pockets.dims().map(|cells| cells * side), AIR);
+    let mut kinds = Vec::with_capacity(side.pow(3));
+    for cell in 0..pockets.cell_count() as u32 {
+        if pockets.parts(cell).is_empty() {
+            continue;
+        }
+        let [x, y, z] = pockets.cell_place(cell).map(|along| along * side);
+        kinds.clear();
+        kinds.extend(pockets.materials_in(cell));
+        for (row, kinds) in kinds.chunks(side).enumerate() {
+            voxels.write([x, y + row % side, z + row / side], kinds);
+        }
+    }
+    voxels
 }
 
 /// The voxels along a cell's side that come nearest to so many metres and into

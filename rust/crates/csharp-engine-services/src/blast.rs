@@ -102,6 +102,8 @@ struct Blasts {
     /// The place, and as it was last handed over.
     stands: PlaceAir,
     given: Option<PlaceAir>,
+    /// The place as it was in the last call.
+    stood: Option<PlaceAir>,
     /// Up to when the bodies had what was done to them.
     thrown: Option<Arc<Snapshot>>,
     /// Simulated seconds it was ever given to run.
@@ -127,12 +129,20 @@ impl Blasts {
     /// Hands over the place where that is another now and matters, and the time
     /// a call admitted.
     fn admit(&mut self, seconds: f64) {
-        // Nothing goes off in what nobody set a charge in: what changes there
-        // waits until one is.
+        let stood = self.stood.replace(self.stands.clone());
+        let still = stood.is_some_and(|stood| stood.stands_as(&self.stands));
+        let rests = self.rests();
         let given = (self.given.as_ref()).is_some_and(|given| {
-            given.pockets().is_some()
-                && (self.rests() || given.stands_as(&self.stands))
-                && (self.charges.is_empty() || given.floods_as(&self.stands))
+            // While nothing goes off, what changes is handed over when it has
+            // come to stand still, for the next charge to find it ready. Where
+            // water stands matters only to that, but for its first coming.
+            let stands = given.stands_as(&self.stands) || rests && !still;
+            let floods = if self.charges.is_empty() {
+                !rests || given.floods() == self.stands.floods()
+            } else {
+                given.floods_as(&self.stands)
+            };
+            given.pockets().is_some() && stands && floods
         });
         if !given && self.stands.pockets().is_some() {
             let place = self.stands.clone();
@@ -461,6 +471,7 @@ impl RuntimeBlastBridge {
             revision: 0,
             stands,
             given: None,
+            stood: None,
             thrown: None,
             admitted: 0.0,
         };

@@ -1,6 +1,6 @@
 //! What a pressure does to the walls about it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use voxel_pockets::{uneven, Node, Pockets, Voxels, AIR};
 
@@ -32,20 +32,20 @@ pub(crate) const WATER: u8 = u8::MAX;
 pub(crate) struct Ways {
     /// By the kind of a solid.
     pub kinds: Vec<Way>,
-    /// The voxels that are water.
-    pub water: HashSet<usize>,
+    /// The voxels that are water, in order.
+    pub water: Vec<usize>,
 }
 
 impl Ways {
     pub fn new() -> Self {
         Self {
             kinds: vec![Way::Stays; 256],
-            water: HashSet::new(),
+            water: Vec::new(),
         }
     }
 
     pub fn is_water(&self, voxels: &Voxels, at: Face) -> bool {
-        voxels.get(at) == WATER && self.water.contains(&voxels.index(at))
+        voxels.get(at) == WATER && self.water.binary_search(&voxels.index(at)).is_ok()
     }
 
     pub fn at(&self, voxels: &Voxels, at: Face) -> Way {
@@ -69,11 +69,20 @@ pub(crate) struct Wall {
     pub behind: Option<Node>,
     /// How it has bent.
     pub bent: Bent,
-    pub faces: Vec<Face>,
+    faces: Vec<Small>,
 }
 
-/// One voxel's face of a wall.
+/// One voxel's face of a wall. Places are less than 65,536 voxels wide.
 pub(crate) type Face = [usize; 3];
+type Small = [u16; 3];
+
+fn small(face: Face) -> Small {
+    face.map(|along| along as u16)
+}
+
+fn wide(face: &Small) -> Face {
+    face.map(usize::from)
+}
 
 /// How a wall that is pushed bends: metres off where it stood, metres a second,
 /// and the metres of it that it does not spring back.
@@ -142,13 +151,26 @@ impl Strains {
     pub fn keep(&mut self, voxels: &Voxels, wall: Wall) {
         if wall.bent != Bent::default() {
             for face in wall.faces {
-                self.0.insert((voxels.index(face), wall.side), wall.bent);
+                self.0
+                    .insert((voxels.index(wide(&face)), wall.side), wall.bent);
             }
         }
     }
 
-    pub fn take(&mut self, voxel: usize, side: usize) -> Bent {
-        self.0.remove(&(voxel, side)).unwrap_or_default()
+    pub fn of(&self, voxel: usize, side: usize) -> Bent {
+        if self.0.is_empty() {
+            return Bent::default();
+        }
+        self.0.get(&(voxel, side)).copied().unwrap_or_default()
+    }
+
+    /// Leaves it to a wall to know how it is bent.
+    pub fn forget(&mut self, voxels: &Voxels, wall: &Wall) {
+        if wall.bent != Bent::default() {
+            for face in &wall.faces {
+                self.0.remove(&(voxels.index(wide(face)), wall.side));
+            }
+        }
     }
 }
 
@@ -215,12 +237,24 @@ impl Wall {
             });
             walls.len() - 1
         });
-        walls[like].faces.push(voxel);
+        walls[like].faces.push(small(voxel));
     }
 
-    /// Whether so many pascals do anything to it.
-    pub fn heeds(&self, over: f64) -> bool {
-        over.abs() > HEEDS * self.stands || self.bent != Bent::default()
+    pub fn is_bent(&self) -> bool {
+        self.bent != Bent::default()
+    }
+
+    pub fn unbend(&mut self) {
+        self.bent = Bent::default();
+    }
+
+    /// From how many pascals on they do anything to it.
+    pub fn heeds(&self) -> f32 {
+        if self.bent == Bent::default() {
+            (HEEDS * self.stands) as f32
+        } else {
+            0.0
+        }
     }
 
     /// Presses on it for a while with so many pascals more than from behind.
@@ -234,9 +268,10 @@ impl Wall {
         }
         let layers = self.layers;
         self.faces.retain(|face| {
-            let stays = by < TEARS * (1.0 + UNEVEN * uneven(*face));
+            let face = wide(face);
+            let stays = by < TEARS * (1.0 + UNEVEN * uneven(face));
             if !stays {
-                goes(*face, layers, speed.clamp(-FASTEST, FASTEST));
+                goes(face, layers, speed.clamp(-FASTEST, FASTEST));
             }
             stays
         });

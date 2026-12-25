@@ -137,13 +137,21 @@ public static class BlastConvenience
 /// <param name="Impulse">All of the pressure added up, Pa·s.</param>
 /// <param name="Direction">Which way it ran.</param>
 /// <param name="Gust">The fastest wind until then, m/s. Through a doorway it grows for longer: see <see cref="BlastExposure.Here"/>.</param>
-public readonly record struct BlastHit(ulong Charge, float Peak, float Impulse, Vector3 Direction, float Gust);
+/// <param name="Before">
+/// The peak it was told with before, if this is the same front once more, which grew after it was told; else 0. Only one
+/// that is told sooner than <see cref="BlastExposure.Settles"/> comes again, and what it does then is what it does beyond that.
+/// </param>
+public readonly record struct BlastHit(ulong Charge, float Peak, float Impulse, Vector3 Direction, float Gust, float Before = 0);
 
 /// <summary>
 /// Keeps count of what blasts do to something that is not a body of the Dynamics world, such as a character: the push
 /// it gets in each step, and the front of each charge as it comes. What a front does to anyone is the product's.
 /// </summary>
-public sealed class BlastExposure
+/// <param name="tells">
+/// Seconds a front is felt before it is told, <see cref="Settles"/> at most. After 0.01 s most have their peak and about half
+/// their push. Some that come from afar grow a good deal after that, as an echo runs into them, and are then told again.
+/// </param>
+public sealed class BlastExposure(float tells = BlastExposure.Settles)
 {
     /// <summary>Seconds a front is felt before it is told of: its peak is over, and most of its push.</summary>
     public const float Settles = 0.03f;
@@ -153,6 +161,9 @@ public sealed class BlastExposure
     /// than this in time are the same one. Two at one place are farther apart.
     /// </summary>
     private const float Same = 0.008f;
+
+    /// <summary>How many times its peak a front has to come to for it to be told again.</summary>
+    private const float Grows = 1.25f;
 
     private readonly Vector3[] _points = new Vector3[3];
     private readonly Queue<BlastHit> _passed = new();
@@ -166,6 +177,9 @@ public sealed class BlastExposure
     private BlastFront _front;
     private uint _fronts;
     private uint _round;
+
+    /// <summary>The peak it was told with while it still waits, or 0.</summary>
+    private float _told;
 
     /// <summary>What there is where it is now.</summary>
     public BlastSample Here => _was;
@@ -206,12 +220,12 @@ public sealed class BlastExposure
     {
         if (_waits && front.Charge == _front.Charge && MathF.Abs(front.Since - _front.Since) < Same) return;
         if (_waits) End();
-        (_waits, _front, _fronts, _round, _points[2]) = (true, front, fronts, round, point);
+        (_waits, _told, _front, _fronts, _round, _points[2]) = (true, 0, front, fronts, round, point);
     }
 
     private void End()
     {
-        _passed.Enqueue(Told(_front));
+        if (_told == 0 || _front.Peak > _told * Grows) _passed.Enqueue(Told());
         _waits = false;
     }
 
@@ -224,12 +238,13 @@ public sealed class BlastExposure
     /// <summary>A front that came by, each once and in turn, as soon as it has done most of what it does.</summary>
     public bool TryTake(out BlastHit hit)
     {
+        if (_waits && _front.Since >= Settles) End();
         if (_passed.TryDequeue(out hit)) return true;
-        if (!_waits || _front.Since < Settles) return false;
-        hit = Told(_front);
-        _waits = false;
+        if (!_waits || _told > 0 || _front.Since < tells) return false;
+        hit = Told();
+        _told = _front.Peak;
         return true;
     }
 
-    private static BlastHit Told(BlastFront front) => new(front.Charge, front.Peak, front.Impulse, front.Direction, front.Gust);
+    private BlastHit Told() => new(_front.Charge, _front.Peak, _front.Impulse, _front.Direction, _front.Gust, _told);
 }

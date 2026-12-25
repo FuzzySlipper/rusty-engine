@@ -1,6 +1,6 @@
 //! Air as a gas: what it is in one spot, and what crosses between two.
 
-use crate::lanes::Lanes;
+use crate::lanes::{Lanes, LANES};
 
 /// The ratio of its specific heats.
 pub(crate) const GAMMA: f64 = 1.4;
@@ -22,7 +22,7 @@ const FAINT: f64 = 10.0;
 pub(crate) type Amounts = [f64; 5];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[repr(align(8))]
+#[repr(align(32))]
 pub(crate) struct Gas {
     pub density: f32,
     pub speed: [f32; 3],
@@ -64,12 +64,6 @@ impl Gas {
         self.pressure - OUTSIDE.pressure
     }
 
-    /// How fast it goes, whichever way.
-    pub fn fast(&self) -> f32 {
-        let [x, y, z] = self.speed;
-        (x * x + y * y + z * z).sqrt()
-    }
-
     /// The pressure over the outside's on a wall that it runs against at so
     /// many metres a second, or away from below 0.
     pub fn against(&self, towards: f32) -> f32 {
@@ -96,17 +90,29 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
+    /// Those of [`LANES`] openings.
     #[inline(always)]
-    pub fn put(&mut self, lane: usize, axis: usize, row: [&Gas; 4]) {
+    pub fn of(axis: usize, rows: [[&Gas; 4]; LANES]) -> Self {
         const ACROSS: [[usize; 3]; 3] = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
-        let along = ACROSS[axis];
-        for (place, gas) in row.into_iter().enumerate() {
-            self.density[place].0[lane] = gas.density;
-            self.pressure[place].0[lane] = gas.pressure;
-            self.sound[place].0[lane] = gas.sound;
-            for k in 0..3 {
-                self.speed[k][place].0[lane] = gas.speed[along[k]];
-            }
+        let [along, one, other] = ACROSS[axis];
+        let [a, b, c, d] = rows;
+        // Written out: a closure for each number would be called, and a vector
+        // read right after its parts were written waits for them.
+        macro_rules! at {
+            ($at:literal, $($of:tt)+) => {
+                Lanes([a[$at].$($of)+, b[$at].$($of)+, c[$at].$($of)+, d[$at].$($of)+])
+            };
+        }
+        macro_rules! all {
+            ($($of:tt)+) => {
+                [at!(0, $($of)+), at!(1, $($of)+), at!(2, $($of)+), at!(3, $($of)+)]
+            };
+        }
+        Self {
+            density: all!(density),
+            speed: [all!(speed[along]), all!(speed[one]), all!(speed[other])],
+            pressure: all!(pressure),
+            sound: all!(sound),
         }
     }
 }
@@ -124,13 +130,42 @@ pub(crate) struct Crossings {
 }
 
 impl Crossings {
-    /// The momentum along x, y and z that crosses one opening of an axis.
+    /// What crosses openings of so many square metres in so many seconds, each
+    /// by itself.
     #[inline(always)]
-    pub fn push(&self, lane: usize, axis: usize) -> [f32; 3] {
+    pub fn through(&self, axis: usize, much: Lanes) -> [Flux; LANES] {
         const WHERE: [[usize; 3]; 3] = [[0, 1, 2], [2, 0, 1], [1, 2, 0]];
-        WHERE[axis].map(|k| self.momentum[k].0[lane])
+        let [x, y, z] = WHERE[axis];
+        let (x, y, z) = (
+            self.momentum[x] * much,
+            self.momentum[y] * much,
+            self.momentum[z] * much,
+        );
+        let (mass, energy) = (self.mass * much, self.energy * much);
+        let (over, room) = (self.over * much, self.speed * much);
+        macro_rules! one {
+            ($k:literal) => {
+                Flux([
+                    mass.0[$k],
+                    x.0[$k],
+                    y.0[$k],
+                    z.0[$k],
+                    energy.0[$k],
+                    over.0[$k],
+                    room.0[$k],
+                    0.0,
+                ])
+            };
+        }
+        [one!(0), one!(1), one!(2), one!(3)]
     }
 }
+
+/// What crosses an opening in a step: [`Amounts`], the pressure's part of the
+/// momentum, and cubic metres.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[repr(align(32))]
+pub(crate) struct Flux(pub [f32; 8]);
 
 /// How something changes across a cell, by the cells on both sides.
 #[inline(always)]
@@ -168,7 +203,7 @@ fn face(rows: &Rows, at: usize, to: f32, half: f32) -> [Lanes; 5] {
 /// Finds what crosses at each opening: the airs sloped across their cells and
 /// half a step on, and the waves between them as three. `run` is the part of a
 /// cell that a metre a second crosses in the step.
-#[inline]
+#[inline(always)]
 pub(crate) fn cross(rows: &Rows, run: f32) -> Crossings {
     let [dl, ul, vl, wl, pl] = face(rows, 1, 0.5, 0.5 * run);
     let [dr, ur, vr, wr, pr] = face(rows, 2, -0.5, 0.5 * run);

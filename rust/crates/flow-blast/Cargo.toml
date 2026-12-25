@@ -6,6 +6,7 @@ edition.workspace = true
 # The air of a voxel place for the tenths of a second that a blast lasts. The
 # Engine's blasts run it on a worker of their own; it knows nothing of either.
 [dependencies]
+rayon = "1.10"
 voxel-pockets.workspace = true
 
 [lints]

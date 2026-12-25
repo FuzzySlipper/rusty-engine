@@ -89,6 +89,23 @@ internal static class Struck
         told.Now[next] = At(1, 3, Of(22, settled), Of(21, 1));
         Go(next);
         Check.That(hits is [21, 22], "each once, however they fall");
+
+        // One who is told sooner is told again of a front that grows after that.
+        exposure = new BlastExposure(tells: 0.01f);
+        hits.Clear();
+        peaks.Clear();
+        Step(2, 0, default);
+        Step(2, 1, Of(30, 0.004f, 700));
+        Check.That(hits.Count == 0, "its peak is still to come");
+        Step(2, 1, Of(30, 0.012f, 1_000));
+        Step(2, 1, Of(30, 0.020f, 1_100));
+        Step(2, 1, Of(30, settled, 1_200));
+        Check.That(hits is [30] && peaks is [1_000], "a little more is nothing new");
+        Step(2, 2, Of(31, 0.012f, 1_000), Of(30, 1));
+        Step(2, 2, Of(31, 0.020f, 2_000), Of(30, 1));
+        Step(2, 2, Of(31, settled, 2_000), Of(30, 1));
+        Step(2, 2, Of(31, 1, 2_000), Of(30, 1));
+        Check.That(hits is [30, 31, 31] && peaks is [1_000, 1_000, 2_000], "a good deal more is");
     }
 
     /// <summary>A blast that is as the test says, place by place.</summary>

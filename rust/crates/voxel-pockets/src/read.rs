@@ -11,6 +11,21 @@ use crate::facts::{
 use crate::rooms::{rooms, Open};
 use crate::{shared::Shared, Parting, Pockets, Voxels, AIR, MAX_SIDE};
 
+/// A cell that was read again and waits to be taken over.
+#[derive(Debug)]
+pub struct Again {
+    cell: u32,
+    new: Cell,
+}
+
+/// The same of a face between two cells.
+#[derive(Debug)]
+pub struct FaceAgain {
+    axis: usize,
+    index: usize,
+    new: Face,
+}
+
 impl Pockets {
     /// Reads every cell of `voxels`, `side` fine voxels along each edge, and
     /// parts the air where it narrows, whichever way the walls run.
@@ -79,6 +94,21 @@ impl Pockets {
         touched: impl IntoIterator<Item = u32>,
         about: bool,
     ) -> Change {
+        let cells = self.to_read_again(touched, about);
+        let read = (cells.into_iter()).map(|cell| self.read_again(voxels, cell));
+        let change = self.put(read.collect());
+        let faces = self.faces_of(&change).into_iter();
+        let faces = faces.map(|face| self.read_face_again(face)).collect();
+        self.put_faces(faces);
+        change
+    }
+
+    /// The first part of an edit, for whoever has threads to spread it over:
+    /// which cells have to be read, with those about them or without, as
+    /// [`Self::edit_alone`] says. Then come [`Self::read_again`] for each and
+    /// [`Self::put`], and for the faces of what changed [`Self::faces_of`],
+    /// [`Self::read_face_again`] for each and [`Self::put_faces`].
+    pub fn to_read_again(&self, touched: impl IntoIterator<Item = u32>, about: bool) -> Vec<u32> {
         let mut cells: Vec<u32> = touched.into_iter().collect();
         if about && self.parting == Parting::Rooms {
             let own = cells.clone();
@@ -93,9 +123,21 @@ impl Pockets {
         }
         cells.sort_unstable();
         cells.dedup();
+        cells
+    }
+
+    /// Reads one of them.
+    pub fn read_again(&self, voxels: &Voxels, cell: u32) -> Again {
+        Again {
+            cell,
+            new: self.read_cell(voxels, cell),
+        }
+    }
+
+    /// Takes over all of them, in their order. Their faces are still as before.
+    pub fn put(&mut self, read: Vec<Again>) -> Change {
         let mut change = Change::default();
-        for cell in cells {
-            let new = self.read_cell(voxels, cell);
+        for Again { cell, new } in read {
             if new == self.cells[cell as usize] {
                 continue;
             }
@@ -112,28 +154,44 @@ impl Pockets {
                 &mut change.parts,
             );
         }
+        change
+    }
+
+    /// The faces of the cells that changed.
+    pub fn faces_of(&self, change: &Change) -> Vec<(usize, [usize; 3])> {
+        let mut faces = Vec::with_capacity(change.cells.len() * 6);
         for &cell in &change.cells {
             let at = self.cell_place(cell);
             for axis in 0..3 {
-                self.read_face_again(axis, at);
+                faces.push((axis, at));
                 let mut next = at;
                 next[axis] += 1;
                 let beyond = (next[axis] < self.dims[axis]).then(|| self.cell_at(next));
                 // It is the low face of the cell beyond.
                 if !beyond.is_some_and(|cell| change.cells.binary_search(&cell).is_ok()) {
-                    self.read_face_again(axis, next);
+                    faces.push((axis, next));
                 }
             }
         }
-        change
+        faces
     }
 
-    fn read_face_again(&mut self, axis: usize, at: [usize; 3]) {
-        let new = self.read_face(axis, at);
-        self.totals.add(new.totals());
-        let index = self.face_index(axis, at);
-        let old = self.faces[axis].replace(index, new);
-        self.totals.take(old.totals());
+    /// Reads one of them.
+    pub fn read_face_again(&self, (axis, at): (usize, [usize; 3])) -> FaceAgain {
+        FaceAgain {
+            axis,
+            index: self.face_index(axis, at),
+            new: self.read_face(axis, at),
+        }
+    }
+
+    /// Takes over all of them.
+    pub fn put_faces(&mut self, read: Vec<FaceAgain>) {
+        for FaceAgain { axis, index, new } in read {
+            self.totals.add(new.totals());
+            let old = self.faces[axis].replace(index, new);
+            self.totals.take(old.totals());
+        }
     }
 
     /// The cells whose voxels the box from `min` up to but not with `max`
