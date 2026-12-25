@@ -1,7 +1,7 @@
 //! What the calls read of the water: a copy of what is wet, so they never wait
 //! for a step.
 
-use voxel_pockets::{Node, Pockets};
+use voxel_pockets::{Label, Node, Pockets};
 
 use crate::{
     sheet::{Patch, Stream},
@@ -98,14 +98,22 @@ impl Readings {
     /// The water at a point of the reading of the place that these were taken
     /// with; none in solid and past the edge.
     pub fn sample(&self, pockets: &Pockets, point: [f32; 3]) -> Option<Sample> {
+        let voxel = self.voxel(pockets, point)?;
+        Some(self.sample_of(pockets.pocket_at(voxel)?, point))
+    }
+
+    /// The fine voxel a point is in, none past the edge.
+    fn voxel(&self, pockets: &Pockets, point: [f32; 3]) -> Option<[usize; 3]> {
         let last = pockets.dims().map(|cells| cells * pockets.side());
         let at = point.map(|along| (along / self.edge).floor());
-        if !(0..3).all(|k| at[k] >= 0.0 && at[k] < last[k] as f32) {
-            return None;
-        }
-        let node = pockets.pocket_at(at.map(|along| along as usize))?;
+        let inside = (0..3).all(|k| at[k] >= 0.0 && at[k] < last[k] as f32);
+        inside.then(|| at.map(|along| along as usize))
+    }
+
+    /// The water at a point of a pocket.
+    fn sample_of(&self, node: Node, point: [f32; 3]) -> Sample {
         let Ok(found) = self.nodes.binary_search(&node) else {
-            return Some(Sample::default());
+            return Sample::default();
         };
         let wet = &self.wet[found];
         let surface = wet.surface.map(|patch| {
@@ -116,7 +124,7 @@ impl Readings {
             (height, [x * size, size, z * size])
         });
         let under = surface.map_or(0.0, |(height, _)| height - point[1]);
-        Some(Sample {
+        Sample {
             wet: under > 0.0,
             surface,
             pressure: if under > 0.0 {
@@ -126,26 +134,27 @@ impl Readings {
             },
             falling: wet.share * wet.falling,
             velocity: wet.velocity,
-        })
+        }
     }
 
     /// The first water that stands at a point or below it, down to what is
     /// solid: what a body at the point floats in, or would fall into.
     pub fn under(&self, pockets: &Pockets, point: [f32; 3]) -> Option<Sample> {
+        let side = pockets.side();
         let mut at = point;
         loop {
-            let sample = self.sample(pockets, at)?;
+            let [x, y, z] = self.voxel(pockets, at)?;
+            let node = pockets.pocket_at([x, y, z])?;
+            let sample = self.sample_of(node, at);
             if sample.surface.is_some() {
                 return Some(sample);
             }
             // On through the floor of the cell, if that is open here.
-            let floor = (at[1] / self.cell).floor() * self.cell;
-            let foot = [at[0], floor + 0.5 * self.edge, at[2]];
-            let voxel = |at: [f32; 3]| at.map(|along| (along / self.edge) as usize);
-            if pockets.pocket_at(voxel(foot)) != pockets.pocket_at(voxel(at)) {
+            let foot = x % side + side * side * (z % side);
+            if pockets.label_in(node.cell, foot) != Label::Pocket(node.index) {
                 return None;
             }
-            at[1] = floor - 0.5 * self.edge;
+            at[1] = ((y - y % side) as f32 - 0.5) * self.edge;
         }
     }
 
