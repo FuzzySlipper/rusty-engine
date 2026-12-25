@@ -26,6 +26,7 @@ mod http;
 mod impacts;
 mod implicit_surfaces;
 mod input;
+mod input_controls;
 mod kinematic;
 mod motion;
 // Emscripten has no sockets: Http and Session refuse there.
@@ -80,6 +81,7 @@ pub use composition::{
     CsharpEngineCallOutput, CsharpEngineServicesError, EngineServiceSet,
 };
 pub use gameplay_time::{rate_value as gameplay_rate_value, GameplayTimeRequest};
+pub use input_controls::NativeControl;
 pub use render_output::RenderOutputWork;
 pub use render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, HeldRendererResources, RenderOutputResources,

@@ -7,6 +7,10 @@ use runtime_input::{
     InputEdge, IntentValueKind, KeyboardControl, PointerButton, RuntimeInputMapping,
     RuntimeInputTrigger,
 };
+use serde::de::{
+    value::{Error, StrDeserializer},
+    DeserializeOwned, IntoDeserializer,
+};
 
 /// A direct intent as `--direct-intent` and the manifest's `input.intents`
 /// declare one: `id=digital`, `id=axis` or `id=payload:contract`.
@@ -141,87 +145,19 @@ fn parse_input_edge(value: &str) -> Result<InputEdge, String> {
 }
 
 fn parse_keyboard_control(value: &str) -> Result<KeyboardControl, String> {
-    let control = match value {
-        "key-a" => KeyboardControl::KeyA,
-        "key-b" => KeyboardControl::KeyB,
-        "key-c" => KeyboardControl::KeyC,
-        "key-d" => KeyboardControl::KeyD,
-        "key-e" => KeyboardControl::KeyE,
-        "key-f" => KeyboardControl::KeyF,
-        "key-g" => KeyboardControl::KeyG,
-        "key-h" => KeyboardControl::KeyH,
-        "key-i" => KeyboardControl::KeyI,
-        "key-j" => KeyboardControl::KeyJ,
-        "key-k" => KeyboardControl::KeyK,
-        "key-l" => KeyboardControl::KeyL,
-        "key-m" => KeyboardControl::KeyM,
-        "key-n" => KeyboardControl::KeyN,
-        "key-o" => KeyboardControl::KeyO,
-        "key-p" => KeyboardControl::KeyP,
-        "key-q" => KeyboardControl::KeyQ,
-        "key-r" => KeyboardControl::KeyR,
-        "key-s" => KeyboardControl::KeyS,
-        "key-t" => KeyboardControl::KeyT,
-        "key-u" => KeyboardControl::KeyU,
-        "key-v" => KeyboardControl::KeyV,
-        "key-w" => KeyboardControl::KeyW,
-        "key-x" => KeyboardControl::KeyX,
-        "key-y" => KeyboardControl::KeyY,
-        "key-z" => KeyboardControl::KeyZ,
-        "digit-0" => KeyboardControl::Digit0,
-        "digit-1" => KeyboardControl::Digit1,
-        "digit-2" => KeyboardControl::Digit2,
-        "digit-3" => KeyboardControl::Digit3,
-        "digit-4" => KeyboardControl::Digit4,
-        "digit-5" => KeyboardControl::Digit5,
-        "digit-6" => KeyboardControl::Digit6,
-        "digit-7" => KeyboardControl::Digit7,
-        "digit-8" => KeyboardControl::Digit8,
-        "digit-9" => KeyboardControl::Digit9,
-        "space" => KeyboardControl::Space,
-        "enter" => KeyboardControl::Enter,
-        "escape" => KeyboardControl::Escape,
-        "shift-left" => KeyboardControl::ShiftLeft,
-        "shift-right" => KeyboardControl::ShiftRight,
-        "control-left" => KeyboardControl::ControlLeft,
-        "control-right" => KeyboardControl::ControlRight,
-        "alt-left" => KeyboardControl::AltLeft,
-        "alt-right" => KeyboardControl::AltRight,
-        "arrow-up" => KeyboardControl::ArrowUp,
-        "arrow-down" => KeyboardControl::ArrowDown,
-        "arrow-left" => KeyboardControl::ArrowLeft,
-        "arrow-right" => KeyboardControl::ArrowRight,
-        "backspace" => KeyboardControl::Backspace,
-        "f1" => KeyboardControl::F1,
-        "f2" => KeyboardControl::F2,
-        "f3" => KeyboardControl::F3,
-        "f4" => KeyboardControl::F4,
-        "f5" => KeyboardControl::F5,
-        "f6" => KeyboardControl::F6,
-        "f7" => KeyboardControl::F7,
-        "f8" => KeyboardControl::F8,
-        "f9" => KeyboardControl::F9,
-        "f10" => KeyboardControl::F10,
-        "f11" => KeyboardControl::F11,
-        "f12" => KeyboardControl::F12,
-        _ => {
-            return Err(format!(
-                "--physical-mapping keyboard control `{value}` is unsupported"
-            ));
-        }
-    };
-    Ok(control)
+    control(value)
+        .ok_or_else(|| format!("--physical-mapping keyboard control `{value}` is unsupported"))
 }
 
 fn parse_pointer_button(value: &str) -> Result<PointerButton, String> {
-    match value {
-        "primary" => Ok(PointerButton::Primary),
-        "secondary" => Ok(PointerButton::Secondary),
-        "middle" => Ok(PointerButton::Middle),
-        _ => Err(format!(
-            "--physical-mapping pointer button `{value}` is unsupported"
-        )),
-    }
+    control(value)
+        .ok_or_else(|| format!("--physical-mapping pointer button `{value}` is unsupported"))
+}
+
+/// The control of this wire name.
+fn control<T: DeserializeOwned>(name: &str) -> Option<T> {
+    let name: StrDeserializer<'_, Error> = name.into_deserializer();
+    T::deserialize(name).ok()
 }
 
 fn parse_input_axis(value: &str) -> Result<InputAxis, String> {
@@ -233,37 +169,11 @@ fn parse_input_axis(value: &str) -> Result<InputAxis, String> {
 }
 
 fn parse_controller_button(value: &str) -> Result<ControllerButton, String> {
-    match value {
-        "button-0" => Ok(ControllerButton::Button0),
-        "button-1" => Ok(ControllerButton::Button1),
-        "button-2" => Ok(ControllerButton::Button2),
-        "button-3" => Ok(ControllerButton::Button3),
-        "button-4" => Ok(ControllerButton::Button4),
-        "button-5" => Ok(ControllerButton::Button5),
-        "button-6" => Ok(ControllerButton::Button6),
-        "button-7" => Ok(ControllerButton::Button7),
-        "button-8" => Ok(ControllerButton::Button8),
-        "button-9" => Ok(ControllerButton::Button9),
-        "button-10" => Ok(ControllerButton::Button10),
-        "button-11" => Ok(ControllerButton::Button11),
-        "button-12" => Ok(ControllerButton::Button12),
-        "button-13" => Ok(ControllerButton::Button13),
-        "button-14" => Ok(ControllerButton::Button14),
-        "button-15" => Ok(ControllerButton::Button15),
-        _ => Err(format!(
-            "--physical-mapping controller button `{value}` is unsupported"
-        )),
-    }
+    control(value)
+        .ok_or_else(|| format!("--physical-mapping controller button `{value}` is unsupported"))
 }
 
 fn parse_controller_axis(value: &str) -> Result<ControllerAxis, String> {
-    match value {
-        "axis-0" => Ok(ControllerAxis::Axis0),
-        "axis-1" => Ok(ControllerAxis::Axis1),
-        "axis-2" => Ok(ControllerAxis::Axis2),
-        "axis-3" => Ok(ControllerAxis::Axis3),
-        _ => Err(format!(
-            "--physical-mapping controller axis `{value}` is unsupported"
-        )),
-    }
+    control(value)
+        .ok_or_else(|| format!("--physical-mapping controller axis `{value}` is unsupported"))
 }

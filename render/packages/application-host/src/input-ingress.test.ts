@@ -27,7 +27,11 @@ void test('input ingress normalizes exactly the Engine keyboard catalog', () => 
     assert.equal(normalizeRustyApplicationKeyboardControl(code), code.toLowerCase());
   }
   assert.equal(normalizeRustyApplicationKeyboardControl('F13'), null);
-  assert.equal(normalizeRustyApplicationKeyboardControl('Tab'), null);
+  assert.equal(normalizeRustyApplicationKeyboardControl('Tab'), 'tab');
+  assert.equal(normalizeRustyApplicationKeyboardControl('BracketLeft'), 'bracket-left');
+  assert.equal(normalizeRustyApplicationKeyboardControl('Numpad7'), 'numpad-7');
+  assert.equal(normalizeRustyApplicationKeyboardControl('NumpadEnter'), 'numpad-enter');
+  assert.equal(normalizeRustyApplicationKeyboardControl('PrintScreen'), null);
   assert.equal(normalizeRustyApplicationKeyboardControl('KeyAA'), null);
 });
 

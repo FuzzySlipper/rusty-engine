@@ -62,7 +62,7 @@ static NEXT_DIRECT_RUNTIME_INSTANCE_ID: AtomicU64 = AtomicU64::new(0);
 
 const PHYSICAL_MAPPING_USAGE: &str = "--physical-mapping <mapping-id>=<intent-id>:<trigger>\n\
   key:<keyboard-control>:<held|pressed|released>[:context=<identity>][:chord=<keyboard-control>+...]\n\
-  pointer-button:<primary|secondary|middle>:<held|pressed|released>[:context=<identity>]\n\
+  pointer-button:<primary|secondary|middle|back|forward>:<held|pressed|released>[:context=<identity>]\n\
   pointer-axis:<x|y>[:context=<identity>]\n\
   wheel:<x|y>[:context=<identity>]\n\
   controller-button:<button-0..button-15>:<held|pressed|released>[:context=<identity>]\n\
@@ -70,7 +70,11 @@ const PHYSICAL_MAPPING_USAGE: &str = "--physical-mapping <mapping-id>=<intent-id
   controller-axis:<axis-0..axis-3>[:context=<identity>]\n\
 keyboard controls: key-a..key-z, digit-0..digit-9, space, enter, escape, shift-left,\n\
   shift-right, control-left, control-right, alt-left, alt-right,
-  arrow-up, arrow-down, arrow-left, arrow-right, backspace, f1 through f12";
+  arrow-up, arrow-down, arrow-left, arrow-right, backspace, f1 through f12,\n\
+  tab, caps-lock, backquote, minus, equal, bracket-left, bracket-right, backslash,\n\
+  intl-backslash, semicolon, quote, comma, period, slash, insert, delete, home, end,\n\
+  page-up, page-down, numpad-0..numpad-9, numpad-add, numpad-subtract, numpad-multiply,\n\
+  numpad-divide, numpad-decimal, numpad-enter";
 
 /// CoreCLR and NativeAOT turn a managed null dereference (SIGSEGV) into a
 /// `NullReferenceException` in a handler that runs on the thread's alternate
@@ -1751,6 +1755,10 @@ mod tests {
             ("f10", KeyboardControl::F10),
             ("f11", KeyboardControl::F11),
             ("f12", KeyboardControl::F12),
+            ("tab", KeyboardControl::Tab),
+            ("bracket-left", KeyboardControl::BracketLeft),
+            ("numpad-0", KeyboardControl::Numpad0),
+            ("numpad-enter", KeyboardControl::NumpadEnter),
         ] {
             let mapping =
                 parse_physical_mapping(&format!("navigate=menu.navigate:key:{name}:pressed"))

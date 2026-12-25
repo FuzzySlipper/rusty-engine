@@ -134,12 +134,15 @@ impl GameplayRoute {
         }
     }
 
-    /// Left, middle or right (`index` 0, 1, 2), as DOM `button` numbers them.
+    /// Left, middle, right, back or forward (`index` 0 to 4), as DOM `button`
+    /// numbers them.
     pub(crate) fn button(&mut self, index: usize, pressed: bool) {
         let button = match index {
             0 => PointerButton::Primary,
             1 => PointerButton::Middle,
             2 => PointerButton::Secondary,
+            3 => PointerButton::Back,
+            4 => PointerButton::Forward,
             _ => return,
         };
         if !self.routed {

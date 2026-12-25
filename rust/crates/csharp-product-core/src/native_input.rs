@@ -1,4 +1,5 @@
 use super::*;
+use csharp_engine_services::NativeControl;
 
 // The Engine-owned Product Browser Host uses this same default when its
 // generated bundle does not supply an input-context override. Keeping the
@@ -134,8 +135,8 @@ pub(crate) fn native_input_mapping(
         } => {
             native.trigger_kind = NativeInputTriggerKind::Key;
             native.edge = configured_edge(*edge);
-            native.keyboard = keyboard_control(*code);
-            let converted = chord.iter().copied().map(keyboard_control).collect();
+            native.keyboard = code.native();
+            let converted = chord.iter().copied().map(NativeControl::native).collect();
             chord_storage.push(converted);
             let stored = chord_storage
                 .last()
@@ -146,7 +147,7 @@ pub(crate) fn native_input_mapping(
         RuntimeInputTrigger::PointerButton { button, edge, .. } => {
             native.trigger_kind = NativeInputTriggerKind::PointerButton;
             native.edge = configured_edge(*edge);
-            native.pointer_button = pointer_button(*button);
+            native.pointer_button = button.native();
         }
         RuntimeInputTrigger::PointerAxis { axis, .. } => {
             native.trigger_kind = NativeInputTriggerKind::PointerAxis;
@@ -159,15 +160,15 @@ pub(crate) fn native_input_mapping(
         RuntimeInputTrigger::ControllerButton { button, edge, .. } => {
             native.trigger_kind = NativeInputTriggerKind::ControllerButton;
             native.edge = configured_edge(*edge);
-            native.controller_button = controller_button(*button);
+            native.controller_button = button.native();
         }
         RuntimeInputTrigger::ControllerButtonValue { button, .. } => {
             native.trigger_kind = NativeInputTriggerKind::ControllerButtonValue;
-            native.controller_button = controller_button(*button);
+            native.controller_button = button.native();
         }
         RuntimeInputTrigger::ControllerAxis { axis, .. } => {
             native.trigger_kind = NativeInputTriggerKind::ControllerAxis;
-            native.controller_axis = controller_axis(*axis);
+            native.controller_axis = axis.native();
         }
     }
     native
@@ -202,7 +203,7 @@ pub(crate) fn native_event(event: &RuntimeInputEvent) -> NativeInputOwned {
                     NativeInputDevice::Keyboard,
                     NativeInputChannel::Key,
                     NativeInputAxis::None,
-                    keyboard_control(*code),
+                    code.native(),
                     NativePointerButton::None,
                     NativeControllerButton::None,
                     NativeControllerAxis::None,
@@ -222,7 +223,7 @@ pub(crate) fn native_event(event: &RuntimeInputEvent) -> NativeInputOwned {
                     NativeInputChannel::Button,
                     NativeInputAxis::None,
                     NativeKeyboardControl::None,
-                    pointer_button(*button),
+                    button.native(),
                     NativeControllerButton::None,
                     NativeControllerAxis::None,
                     NativeInputClearReason::None,
@@ -283,7 +284,7 @@ pub(crate) fn native_event(event: &RuntimeInputEvent) -> NativeInputOwned {
                     NativeInputAxis::None,
                     NativeKeyboardControl::None,
                     NativePointerButton::None,
-                    controller_button(*button),
+                    button.native(),
                     NativeControllerAxis::None,
                     NativeInputClearReason::None,
                     0.0,
@@ -299,7 +300,7 @@ pub(crate) fn native_event(event: &RuntimeInputEvent) -> NativeInputOwned {
                     NativeKeyboardControl::None,
                     NativePointerButton::None,
                     NativeControllerButton::None,
-                    controller_axis(*axis),
+                    axis.native(),
                     NativeInputClearReason::None,
                     value.value(),
                     0.0,
@@ -313,7 +314,7 @@ pub(crate) fn native_event(event: &RuntimeInputEvent) -> NativeInputOwned {
                     NativeInputAxis::None,
                     NativeKeyboardControl::None,
                     NativePointerButton::None,
-                    controller_button(*button),
+                    button.native(),
                     NativeControllerAxis::None,
                     NativeInputClearReason::None,
                     value.value(),
@@ -553,113 +554,6 @@ fn input_axis(axis: InputAxis) -> NativeInputAxis {
     match axis {
         InputAxis::X => NativeInputAxis::X,
         InputAxis::Y => NativeInputAxis::Y,
-    }
-}
-
-pub(crate) fn keyboard_control(
-    value: runtime_input_model::KeyboardControl,
-) -> NativeKeyboardControl {
-    match value {
-        runtime_input_model::KeyboardControl::KeyA => NativeKeyboardControl::KeyA,
-        runtime_input_model::KeyboardControl::KeyB => NativeKeyboardControl::KeyB,
-        runtime_input_model::KeyboardControl::KeyC => NativeKeyboardControl::KeyC,
-        runtime_input_model::KeyboardControl::KeyD => NativeKeyboardControl::KeyD,
-        runtime_input_model::KeyboardControl::KeyE => NativeKeyboardControl::KeyE,
-        runtime_input_model::KeyboardControl::KeyF => NativeKeyboardControl::KeyF,
-        runtime_input_model::KeyboardControl::KeyG => NativeKeyboardControl::KeyG,
-        runtime_input_model::KeyboardControl::KeyH => NativeKeyboardControl::KeyH,
-        runtime_input_model::KeyboardControl::KeyI => NativeKeyboardControl::KeyI,
-        runtime_input_model::KeyboardControl::KeyJ => NativeKeyboardControl::KeyJ,
-        runtime_input_model::KeyboardControl::KeyK => NativeKeyboardControl::KeyK,
-        runtime_input_model::KeyboardControl::KeyL => NativeKeyboardControl::KeyL,
-        runtime_input_model::KeyboardControl::KeyM => NativeKeyboardControl::KeyM,
-        runtime_input_model::KeyboardControl::KeyN => NativeKeyboardControl::KeyN,
-        runtime_input_model::KeyboardControl::KeyO => NativeKeyboardControl::KeyO,
-        runtime_input_model::KeyboardControl::KeyP => NativeKeyboardControl::KeyP,
-        runtime_input_model::KeyboardControl::KeyQ => NativeKeyboardControl::KeyQ,
-        runtime_input_model::KeyboardControl::KeyR => NativeKeyboardControl::KeyR,
-        runtime_input_model::KeyboardControl::KeyS => NativeKeyboardControl::KeyS,
-        runtime_input_model::KeyboardControl::KeyT => NativeKeyboardControl::KeyT,
-        runtime_input_model::KeyboardControl::KeyU => NativeKeyboardControl::KeyU,
-        runtime_input_model::KeyboardControl::KeyV => NativeKeyboardControl::KeyV,
-        runtime_input_model::KeyboardControl::KeyW => NativeKeyboardControl::KeyW,
-        runtime_input_model::KeyboardControl::KeyX => NativeKeyboardControl::KeyX,
-        runtime_input_model::KeyboardControl::KeyY => NativeKeyboardControl::KeyY,
-        runtime_input_model::KeyboardControl::KeyZ => NativeKeyboardControl::KeyZ,
-        runtime_input_model::KeyboardControl::Digit0 => NativeKeyboardControl::Digit0,
-        runtime_input_model::KeyboardControl::Digit1 => NativeKeyboardControl::Digit1,
-        runtime_input_model::KeyboardControl::Digit2 => NativeKeyboardControl::Digit2,
-        runtime_input_model::KeyboardControl::Digit3 => NativeKeyboardControl::Digit3,
-        runtime_input_model::KeyboardControl::Digit4 => NativeKeyboardControl::Digit4,
-        runtime_input_model::KeyboardControl::Digit5 => NativeKeyboardControl::Digit5,
-        runtime_input_model::KeyboardControl::Digit6 => NativeKeyboardControl::Digit6,
-        runtime_input_model::KeyboardControl::Digit7 => NativeKeyboardControl::Digit7,
-        runtime_input_model::KeyboardControl::Digit8 => NativeKeyboardControl::Digit8,
-        runtime_input_model::KeyboardControl::Digit9 => NativeKeyboardControl::Digit9,
-        runtime_input_model::KeyboardControl::Space => NativeKeyboardControl::Space,
-        runtime_input_model::KeyboardControl::Enter => NativeKeyboardControl::Enter,
-        runtime_input_model::KeyboardControl::Escape => NativeKeyboardControl::Escape,
-        runtime_input_model::KeyboardControl::ShiftLeft => NativeKeyboardControl::ShiftLeft,
-        runtime_input_model::KeyboardControl::ShiftRight => NativeKeyboardControl::ShiftRight,
-        runtime_input_model::KeyboardControl::ControlLeft => NativeKeyboardControl::ControlLeft,
-        runtime_input_model::KeyboardControl::ControlRight => NativeKeyboardControl::ControlRight,
-        runtime_input_model::KeyboardControl::AltLeft => NativeKeyboardControl::AltLeft,
-        runtime_input_model::KeyboardControl::AltRight => NativeKeyboardControl::AltRight,
-        runtime_input_model::KeyboardControl::ArrowUp => NativeKeyboardControl::ArrowUp,
-        runtime_input_model::KeyboardControl::ArrowDown => NativeKeyboardControl::ArrowDown,
-        runtime_input_model::KeyboardControl::ArrowLeft => NativeKeyboardControl::ArrowLeft,
-        runtime_input_model::KeyboardControl::ArrowRight => NativeKeyboardControl::ArrowRight,
-        runtime_input_model::KeyboardControl::Backspace => NativeKeyboardControl::Backspace,
-        runtime_input_model::KeyboardControl::F1 => NativeKeyboardControl::F1,
-        runtime_input_model::KeyboardControl::F2 => NativeKeyboardControl::F2,
-        runtime_input_model::KeyboardControl::F3 => NativeKeyboardControl::F3,
-        runtime_input_model::KeyboardControl::F4 => NativeKeyboardControl::F4,
-        runtime_input_model::KeyboardControl::F5 => NativeKeyboardControl::F5,
-        runtime_input_model::KeyboardControl::F6 => NativeKeyboardControl::F6,
-        runtime_input_model::KeyboardControl::F7 => NativeKeyboardControl::F7,
-        runtime_input_model::KeyboardControl::F8 => NativeKeyboardControl::F8,
-        runtime_input_model::KeyboardControl::F9 => NativeKeyboardControl::F9,
-        runtime_input_model::KeyboardControl::F10 => NativeKeyboardControl::F10,
-        runtime_input_model::KeyboardControl::F11 => NativeKeyboardControl::F11,
-        runtime_input_model::KeyboardControl::F12 => NativeKeyboardControl::F12,
-    }
-}
-
-fn pointer_button(value: runtime_input_model::PointerButton) -> NativePointerButton {
-    match value {
-        runtime_input_model::PointerButton::Primary => NativePointerButton::Primary,
-        runtime_input_model::PointerButton::Secondary => NativePointerButton::Secondary,
-        runtime_input_model::PointerButton::Middle => NativePointerButton::Middle,
-    }
-}
-
-fn controller_button(value: runtime_input_model::ControllerButton) -> NativeControllerButton {
-    match value {
-        runtime_input_model::ControllerButton::Button0 => NativeControllerButton::Button0,
-        runtime_input_model::ControllerButton::Button1 => NativeControllerButton::Button1,
-        runtime_input_model::ControllerButton::Button2 => NativeControllerButton::Button2,
-        runtime_input_model::ControllerButton::Button3 => NativeControllerButton::Button3,
-        runtime_input_model::ControllerButton::Button4 => NativeControllerButton::Button4,
-        runtime_input_model::ControllerButton::Button5 => NativeControllerButton::Button5,
-        runtime_input_model::ControllerButton::Button6 => NativeControllerButton::Button6,
-        runtime_input_model::ControllerButton::Button7 => NativeControllerButton::Button7,
-        runtime_input_model::ControllerButton::Button8 => NativeControllerButton::Button8,
-        runtime_input_model::ControllerButton::Button9 => NativeControllerButton::Button9,
-        runtime_input_model::ControllerButton::Button10 => NativeControllerButton::Button10,
-        runtime_input_model::ControllerButton::Button11 => NativeControllerButton::Button11,
-        runtime_input_model::ControllerButton::Button12 => NativeControllerButton::Button12,
-        runtime_input_model::ControllerButton::Button13 => NativeControllerButton::Button13,
-        runtime_input_model::ControllerButton::Button14 => NativeControllerButton::Button14,
-        runtime_input_model::ControllerButton::Button15 => NativeControllerButton::Button15,
-    }
-}
-
-fn controller_axis(value: runtime_input_model::ControllerAxis) -> NativeControllerAxis {
-    match value {
-        runtime_input_model::ControllerAxis::Axis0 => NativeControllerAxis::Axis0,
-        runtime_input_model::ControllerAxis::Axis1 => NativeControllerAxis::Axis1,
-        runtime_input_model::ControllerAxis::Axis2 => NativeControllerAxis::Axis2,
-        runtime_input_model::ControllerAxis::Axis3 => NativeControllerAxis::Axis3,
     }
 }
 

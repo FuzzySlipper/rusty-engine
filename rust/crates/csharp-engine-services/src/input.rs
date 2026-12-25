@@ -10,6 +10,7 @@ use runtime_input::{
 };
 
 use crate::composition::borrowed_slice;
+use crate::NativeControl;
 
 /// The C# service owns only a callback-local compiled replacement. The loaded
 /// product runtime is the one owner that can settle it onto its input lane.
@@ -89,17 +90,17 @@ fn decode_mapping(value: &NativeInputMapping) -> Result<RuntimeInputMapping, ()>
     let context = optional_context(value.context, value.context_len)?;
     let trigger = match value.trigger_kind {
         NativeInputTriggerKind::Key => RuntimeInputTrigger::Key {
-            code: keyboard(value.keyboard).ok_or(())?,
+            code: KeyboardControl::from_native(value.keyboard).ok_or(())?,
             edge: edge(value.edge).ok_or(())?,
             chord: unsafe { borrowed_slice(value.chord, value.chord_len, "input mapping chord") }
                 .map_err(|_| ())?
                 .iter()
-                .map(|key| keyboard(*key).ok_or(()))
+                .map(|key| KeyboardControl::from_native(*key).ok_or(()))
                 .collect::<Result<Vec<_>, _>>()?,
             context,
         },
         NativeInputTriggerKind::PointerButton => RuntimeInputTrigger::PointerButton {
-            button: pointer_button(value.pointer_button).ok_or(())?,
+            button: PointerButton::from_native(value.pointer_button).ok_or(())?,
             edge: edge(value.edge).ok_or(())?,
             context,
         },
@@ -112,17 +113,17 @@ fn decode_mapping(value: &NativeInputMapping) -> Result<RuntimeInputMapping, ()>
             context,
         },
         NativeInputTriggerKind::ControllerButton => RuntimeInputTrigger::ControllerButton {
-            button: controller_button(value.controller_button).ok_or(())?,
+            button: ControllerButton::from_native(value.controller_button).ok_or(())?,
             edge: edge(value.edge).ok_or(())?,
             context,
         },
         NativeInputTriggerKind::ControllerAxis => RuntimeInputTrigger::ControllerAxis {
-            axis: controller_axis(value.controller_axis).ok_or(())?,
+            axis: ControllerAxis::from_native(value.controller_axis).ok_or(())?,
             context,
         },
         NativeInputTriggerKind::ControllerButtonValue => {
             RuntimeInputTrigger::ControllerButtonValue {
-                button: controller_button(value.controller_button).ok_or(())?,
+                button: ControllerButton::from_native(value.controller_button).ok_or(())?,
                 context,
             }
         }
@@ -161,118 +162,6 @@ fn axis(value: NativeInputAxis) -> Option<InputAxis> {
     }
 }
 
-fn keyboard(value: NativeKeyboardControl) -> Option<KeyboardControl> {
-    const VALUES: [KeyboardControl; 62] = [
-        KeyboardControl::KeyA,
-        KeyboardControl::KeyB,
-        KeyboardControl::KeyC,
-        KeyboardControl::KeyD,
-        KeyboardControl::KeyE,
-        KeyboardControl::KeyF,
-        KeyboardControl::KeyG,
-        KeyboardControl::KeyH,
-        KeyboardControl::KeyI,
-        KeyboardControl::KeyJ,
-        KeyboardControl::KeyK,
-        KeyboardControl::KeyL,
-        KeyboardControl::KeyM,
-        KeyboardControl::KeyN,
-        KeyboardControl::KeyO,
-        KeyboardControl::KeyP,
-        KeyboardControl::KeyQ,
-        KeyboardControl::KeyR,
-        KeyboardControl::KeyS,
-        KeyboardControl::KeyT,
-        KeyboardControl::KeyU,
-        KeyboardControl::KeyV,
-        KeyboardControl::KeyW,
-        KeyboardControl::KeyX,
-        KeyboardControl::KeyY,
-        KeyboardControl::KeyZ,
-        KeyboardControl::Digit0,
-        KeyboardControl::Digit1,
-        KeyboardControl::Digit2,
-        KeyboardControl::Digit3,
-        KeyboardControl::Digit4,
-        KeyboardControl::Digit5,
-        KeyboardControl::Digit6,
-        KeyboardControl::Digit7,
-        KeyboardControl::Digit8,
-        KeyboardControl::Digit9,
-        KeyboardControl::Space,
-        KeyboardControl::Enter,
-        KeyboardControl::Escape,
-        KeyboardControl::ShiftLeft,
-        KeyboardControl::ShiftRight,
-        KeyboardControl::ControlLeft,
-        KeyboardControl::ControlRight,
-        KeyboardControl::AltLeft,
-        KeyboardControl::AltRight,
-        KeyboardControl::ArrowUp,
-        KeyboardControl::ArrowDown,
-        KeyboardControl::ArrowLeft,
-        KeyboardControl::ArrowRight,
-        KeyboardControl::Backspace,
-        KeyboardControl::F1,
-        KeyboardControl::F2,
-        KeyboardControl::F3,
-        KeyboardControl::F4,
-        KeyboardControl::F5,
-        KeyboardControl::F6,
-        KeyboardControl::F7,
-        KeyboardControl::F8,
-        KeyboardControl::F9,
-        KeyboardControl::F10,
-        KeyboardControl::F11,
-        KeyboardControl::F12,
-    ];
-    let index = (value as u32).checked_sub(1)? as usize;
-    VALUES.get(index).copied()
-}
-
-fn pointer_button(value: NativePointerButton) -> Option<PointerButton> {
-    match value {
-        NativePointerButton::Primary => Some(PointerButton::Primary),
-        NativePointerButton::Secondary => Some(PointerButton::Secondary),
-        NativePointerButton::Middle => Some(PointerButton::Middle),
-        NativePointerButton::None => None,
-    }
-}
-
-fn controller_button(value: NativeControllerButton) -> Option<ControllerButton> {
-    const VALUES: [ControllerButton; 16] = [
-        ControllerButton::Button0,
-        ControllerButton::Button1,
-        ControllerButton::Button2,
-        ControllerButton::Button3,
-        ControllerButton::Button4,
-        ControllerButton::Button5,
-        ControllerButton::Button6,
-        ControllerButton::Button7,
-        ControllerButton::Button8,
-        ControllerButton::Button9,
-        ControllerButton::Button10,
-        ControllerButton::Button11,
-        ControllerButton::Button12,
-        ControllerButton::Button13,
-        ControllerButton::Button14,
-        ControllerButton::Button15,
-    ];
-    let index = (value as u32).checked_sub(1)? as usize;
-    VALUES.get(index).copied()
-}
-
-fn controller_axis(value: NativeControllerAxis) -> Option<ControllerAxis> {
-    const VALUES: [ControllerAxis; 4] = [
-        ControllerAxis::Axis0,
-        ControllerAxis::Axis1,
-        ControllerAxis::Axis2,
-        ControllerAxis::Axis3,
-    ];
-    let index = (value as u32).checked_sub(1)? as usize;
-    VALUES.get(index).copied()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,52 +189,6 @@ mod tests {
             chord_len: 0,
             context: std::ptr::null(),
             context_len: 0,
-        }
-    }
-
-    #[test]
-    fn arrow_controls_decode_from_appended_abi_values() {
-        for (native, expected) in [
-            (NativeKeyboardControl::ArrowUp, KeyboardControl::ArrowUp),
-            (NativeKeyboardControl::ArrowDown, KeyboardControl::ArrowDown),
-            (NativeKeyboardControl::ArrowLeft, KeyboardControl::ArrowLeft),
-            (
-                NativeKeyboardControl::ArrowRight,
-                KeyboardControl::ArrowRight,
-            ),
-        ] {
-            assert_eq!(keyboard(native), Some(expected));
-        }
-        assert_eq!(keyboard(NativeKeyboardControl::None), None);
-        assert_eq!(
-            keyboard(NativeKeyboardControl::Enter),
-            Some(KeyboardControl::Enter)
-        );
-    }
-
-    #[test]
-    fn backspace_and_function_keys_decode_without_changing_existing_abi_values() {
-        assert_eq!(NativeKeyboardControl::ArrowRight as u32, 49);
-        for (index, (native, expected)) in [
-            (NativeKeyboardControl::Backspace, KeyboardControl::Backspace),
-            (NativeKeyboardControl::F1, KeyboardControl::F1),
-            (NativeKeyboardControl::F2, KeyboardControl::F2),
-            (NativeKeyboardControl::F3, KeyboardControl::F3),
-            (NativeKeyboardControl::F4, KeyboardControl::F4),
-            (NativeKeyboardControl::F5, KeyboardControl::F5),
-            (NativeKeyboardControl::F6, KeyboardControl::F6),
-            (NativeKeyboardControl::F7, KeyboardControl::F7),
-            (NativeKeyboardControl::F8, KeyboardControl::F8),
-            (NativeKeyboardControl::F9, KeyboardControl::F9),
-            (NativeKeyboardControl::F10, KeyboardControl::F10),
-            (NativeKeyboardControl::F11, KeyboardControl::F11),
-            (NativeKeyboardControl::F12, KeyboardControl::F12),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert_eq!(native as u32, 50 + index as u32);
-            assert_eq!(keyboard(native), Some(expected));
         }
     }
 

@@ -287,8 +287,9 @@ export function createRustyApplicationInputIngress(
     const code = normalizeRustyApplicationKeyboardControl(event.code);
     if (code === null) return;
     // Gameplay owns these keys, including repeats: do not reload, open browser
-    // tools/help, or navigate back. UI/text entry returns before this point.
-    if (code === 'backspace' || code.startsWith('f')) event.preventDefault();
+    // tools, help or quick find, navigate back, move focus or scroll. UI/text
+    // entry returns before this point.
+    if (code.startsWith('f') || BROWSER_KEYS.has(code)) event.preventDefault();
     if (heldKeys.has(code)) return;
     heldKeys.add(code);
     enqueueFact(Object.freeze({ kind: 'key', code, edge: 'pressed' }));
@@ -808,6 +809,8 @@ function normalizePointerButton(button: number): PointerButton | null {
   if (button === 0) return 'primary';
   if (button === 1) return 'middle';
   if (button === 2) return 'secondary';
+  if (button === 3) return 'back';
+  if (button === 4) return 'forward';
   return null;
 }
 
@@ -835,6 +838,11 @@ function boundedInteger(value: number, name: string, minimum: number, maximum: n
   return value;
 }
 
+/** Keys a browser acts on itself, beside the function keys. */
+const BROWSER_KEYS: ReadonlySet<KeyboardControl> = new Set([
+  'backspace', 'tab', 'quote', 'slash', 'home', 'end', 'page-up', 'page-down',
+]);
+
 const KEYBOARD_CODE_MAP: ReadonlyMap<string, KeyboardControl> = new Map([
   ['Space', 'space'], ['Enter', 'enter'], ['Escape', 'escape'],
   ['ShiftLeft', 'shift-left'], ['ShiftRight', 'shift-right'],
@@ -855,4 +863,40 @@ const KEYBOARD_CODE_MAP: ReadonlyMap<string, KeyboardControl> = new Map([
   ['F10', 'f10'],
   ['F11', 'f11'],
   ['F12', 'f12'],
+  ['Tab', 'tab'],
+  ['CapsLock', 'caps-lock'],
+  ['Backquote', 'backquote'],
+  ['Minus', 'minus'],
+  ['Equal', 'equal'],
+  ['BracketLeft', 'bracket-left'],
+  ['BracketRight', 'bracket-right'],
+  ['Backslash', 'backslash'],
+  ['IntlBackslash', 'intl-backslash'],
+  ['Semicolon', 'semicolon'],
+  ['Quote', 'quote'],
+  ['Comma', 'comma'],
+  ['Period', 'period'],
+  ['Slash', 'slash'],
+  ['Insert', 'insert'],
+  ['Delete', 'delete'],
+  ['Home', 'home'],
+  ['End', 'end'],
+  ['PageUp', 'page-up'],
+  ['PageDown', 'page-down'],
+  ['Numpad0', 'numpad-0'],
+  ['Numpad1', 'numpad-1'],
+  ['Numpad2', 'numpad-2'],
+  ['Numpad3', 'numpad-3'],
+  ['Numpad4', 'numpad-4'],
+  ['Numpad5', 'numpad-5'],
+  ['Numpad6', 'numpad-6'],
+  ['Numpad7', 'numpad-7'],
+  ['Numpad8', 'numpad-8'],
+  ['Numpad9', 'numpad-9'],
+  ['NumpadAdd', 'numpad-add'],
+  ['NumpadSubtract', 'numpad-subtract'],
+  ['NumpadMultiply', 'numpad-multiply'],
+  ['NumpadDivide', 'numpad-divide'],
+  ['NumpadDecimal', 'numpad-decimal'],
+  ['NumpadEnter', 'numpad-enter'],
 ]);

@@ -96,12 +96,19 @@ owning service.
 ### Runtime input remapping
 
 Keyboard mappings use `key-a`–`key-z`, `digit-0`–`digit-9`, `space`, `enter`,
-`escape`, `backspace`, `f1` through `f12`, `arrow-up`, `arrow-down`,
-`arrow-left`, `arrow-right`, and the
-`shift-left/right`, `control-left/right`, `alt-left/right` pairs. In C#, use
-`KeyboardControl.ArrowUp` (and the other directions), `KeyboardControl.Enter`,
-`KeyboardControl.Backspace`, and `KeyboardControl.F1` through `KeyboardControl.F12`.
-Backspace and function-key browser shortcuts are consumed during gameplay; text
+`escape`, `backspace`, `tab`, `caps-lock`, `f1` through `f12`, `arrow-up`,
+`arrow-down`, `arrow-left`, `arrow-right`, the
+`shift-left/right`, `control-left/right`, `alt-left/right` pairs, `insert`,
+`delete`, `home`, `end`, `page-up`, `page-down`, the punctuation keys by their
+place on a US keyboard (`backquote`, `minus`, `equal`, `bracket-left/right`,
+`backslash`, `intl-backslash`, `semicolon`, `quote`, `comma`, `period`,
+`slash`), and the number pad (`numpad-0`–`numpad-9`, `numpad-add`,
+`numpad-subtract`, `numpad-multiply`, `numpad-divide`, `numpad-decimal`,
+`numpad-enter`). C# has the same names, such as `KeyboardControl.ArrowUp`,
+`KeyboardControl.BracketLeft` and `KeyboardControl.Numpad7`. The mouse has
+`primary`, `secondary`, `middle` and its side buttons `back` and `forward`.
+What a browser does with Backspace, Tab, the page and function keys is
+suppressed during gameplay; text
 entry and interface focus keep their normal Engine-owned input handling.
 The manifest name for Enter is `enter`, not `key-enter`; arrow names use
 `arrow-`, not `key-`. Arrow keys use the same Engine input path as other

@@ -1175,18 +1175,25 @@ impl UiOverlay {
                 self.cursor = inside;
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                // The page's engines know three buttons; the side ones are
+                // for gameplay alone.
                 let (button, index) = match button {
-                    winit::event::MouseButton::Left => (MouseButton::Left, 0),
-                    winit::event::MouseButton::Middle => (MouseButton::Middle, 1),
-                    winit::event::MouseButton::Right => (MouseButton::Right, 2),
-                    _ => return,
+                    winit::event::MouseButton::Left => (Some(MouseButton::Left), 0),
+                    winit::event::MouseButton::Middle => (Some(MouseButton::Middle), 1),
+                    winit::event::MouseButton::Right => (Some(MouseButton::Right), 2),
+                    winit::event::MouseButton::Back => (None, 3),
+                    winit::event::MouseButton::Forward => (None, 4),
+                    winit::event::MouseButton::Other(_) => return,
                 };
                 let pressed = *state == ElementState::Pressed;
-                self.buttons[index] = pressed;
                 if self.grabbed {
                     self.gameplay.flush_motion();
                     self.gameplay.button(index, pressed);
                 }
+                let Some(button) = button else {
+                    return;
+                };
+                self.buttons[index] = pressed;
                 let action = if pressed {
                     MouseAction::Pressed
                 } else {

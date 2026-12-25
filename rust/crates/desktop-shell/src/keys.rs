@@ -206,6 +206,42 @@ pub(crate) fn gameplay_key(code: KeyCode) -> Option<KeyboardControl> {
         F10,
         F11,
         F12,
+        Tab,
+        CapsLock,
+        Backquote,
+        Minus,
+        Equal,
+        BracketLeft,
+        BracketRight,
+        Backslash,
+        IntlBackslash,
+        Semicolon,
+        Quote,
+        Comma,
+        Period,
+        Slash,
+        Insert,
+        Delete,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        Numpad0,
+        Numpad1,
+        Numpad2,
+        Numpad3,
+        Numpad4,
+        Numpad5,
+        Numpad6,
+        Numpad7,
+        Numpad8,
+        Numpad9,
+        NumpadAdd,
+        NumpadSubtract,
+        NumpadMultiply,
+        NumpadDivide,
+        NumpadDecimal,
+        NumpadEnter,
     )
 }
 
@@ -291,8 +327,8 @@ mod tests {
         );
         assert_eq!(gameplay_key(KeyCode::F12), Some(KeyboardControl::F12));
         // Keys the page's capture drops are not gameplay controls here either.
-        assert_eq!(gameplay_key(KeyCode::Tab), None);
-        assert_eq!(gameplay_key(KeyCode::Numpad1), None);
+        assert_eq!(gameplay_key(KeyCode::PrintScreen), None);
+        assert_eq!(gameplay_key(KeyCode::ContextMenu), None);
     }
 
     #[cfg(target_os = "linux")]
