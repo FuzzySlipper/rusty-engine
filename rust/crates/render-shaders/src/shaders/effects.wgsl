@@ -395,8 +395,8 @@ fn apart_sprite(in: SpriteOut, color: vec4<f32>) -> Apart {
 fn with_apart(shown: SpriteColor, left: Apart) -> SpriteColor {
     var out = shown;
     out.fog_light = left.light;
-    out.fog_hidden_rg = left.hidden_rg;
-    out.fog_hidden_ba = left.hidden_ba;
+    out.fog_hidden = left.hidden;
+    out.fog_covers = left.covers;
     return out;
 }
 #endif
@@ -412,8 +412,8 @@ struct SpriteColor {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
+    @location(3) fog_hidden: vec4<f32>,
+    @location(4) fog_covers: vec4<f32>,
 #endif
 };
 
@@ -690,8 +690,8 @@ struct LateRigOut {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
+    @location(3) fog_hidden: vec4<f32>,
+    @location(4) fog_covers: vec4<f32>,
 #endif
     @builtin(sample_mask) mask: u32,
 };
@@ -707,8 +707,8 @@ fn late_rig_out(color: vec3<f32>, clip: vec4<f32>, place: vec3<f32>, mask: u32) 
 #ifdef FOG_APART
     let fogged_apart = apart(out.color, hidden_at(clip.xyz));
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
     out.mask = mask;
     return out;
@@ -1195,8 +1195,8 @@ struct ParticleColor {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
+    @location(3) fog_hidden: vec4<f32>,
+    @location(4) fog_covers: vec4<f32>,
 #endif
 };
 
@@ -1233,8 +1233,8 @@ fn particle_output(in: ParticleOut, color: vec4<f32>) -> ParticleColor {
 #ifdef FOG_APART
     let fogged_apart = apart_particle(in, out.color);
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, in.passing);
@@ -1325,8 +1325,8 @@ fn fs_particle_broad_multisampled_lit(in: ParticleOut) -> ParticleColor {
 #ifdef FOG_APART
 // What the distance fog hides of it (`rusty::distance_fog` `Apart`): its colour
 // is already the light and the cover.
-@group(1) @binding(24) var broad_hidden_rg: texture_2d<f32>;
-@group(1) @binding(25) var broad_hidden_ba: texture_2d<f32>;
+@group(1) @binding(24) var broad_hidden: texture_2d<f32>;
+@group(1) @binding(25) var broad_covers: texture_2d<f32>;
 #endif
 
 @vertex
@@ -1380,7 +1380,7 @@ fn broad_over(texels: BroadTexels, unlike: vec4<f32>) -> ParticleColor {
         motion += textureLoad(broad_motion, texel, 0) * weight;
 #endif
 #ifdef FOG_APART
-        hidden += vec4<f32>(textureLoad(broad_hidden_rg, texel, 0).xy, textureLoad(broad_hidden_ba, texel, 0).xy) * weight;
+        hidden += vec4<f32>(textureLoad(broad_hidden, texel, 0).rgb, textureLoad(broad_covers, texel, 0).y) * weight;
 #endif
         weights += weight;
     }
@@ -1403,8 +1403,8 @@ fn broad_over(texels: BroadTexels, unlike: vec4<f32>) -> ParticleColor {
 #ifdef FOG_APART
     let fogged_apart = apart_of(color, hidden / weights);
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
     return out;
 }
@@ -1436,8 +1436,8 @@ struct SoftMultisampledOut {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
+    @location(3) fog_hidden: vec4<f32>,
+    @location(4) fog_covers: vec4<f32>,
 #endif
     // Only the samples the world leaves uncovered take the billboard, as the
     // fixed-function depth test of the world pass would decide per sample.
@@ -1452,8 +1452,8 @@ struct SoftParticleMultisampledOut {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
+    @location(3) fog_hidden: vec4<f32>,
+    @location(4) fog_covers: vec4<f32>,
 #endif
     @builtin(sample_mask) mask: u32,
 };
@@ -1494,8 +1494,8 @@ fn soft_multisampled_output(in: ParticleOut, mask: u32, color: vec4<f32>) -> Sof
 #ifdef FOG_APART
     let fogged_apart = apart_particle(in, out.color);
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
 #ifdef MOTION
     out.motion = marked_motion_output(in.clip, in.previous, color.a, in.passing);
@@ -1554,8 +1554,8 @@ fn fs_sprite_soft_multisampled(in: SpriteOut, @builtin(front_facing) front: bool
 #ifdef FOG_APART
     let fogged_apart = apart_sprite(in, out.color);
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
     out.mask = mask;
     return out;
@@ -1657,8 +1657,8 @@ fn cube_output(cube: CubeParticleOut, color: vec3<f32>) -> ParticleColor {
 #ifdef FOG_APART
     let fogged_apart = apart_straight(out.color, hidden_at(cube.clip.xyz));
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
     return out;
 }

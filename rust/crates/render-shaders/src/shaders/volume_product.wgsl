@@ -349,8 +349,8 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     let drawn = f32(countOneBits(covered));
     let fogged_apart = apart_of(vec4<f32>(light / drawn, out.color.a), hidden / drawn);
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
     return out;
 }

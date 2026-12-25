@@ -1670,8 +1670,8 @@ struct BlendedOut {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
+    @location(3) fog_hidden: vec4<f32>,
+    @location(4) fog_covers: vec4<f32>,
 #endif
 #ifdef VOLUME
 #ifndef ONE_SAMPLE
@@ -1705,8 +1705,8 @@ fn fs_world(in: VsOut, @builtin(front_facing) front: bool) -> BlendedOut {
 #ifdef FOG_APART
     let fogged_apart = apart_straight(out.color, hidden_at(in.clip.xyz));
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
     return out;
 }

@@ -57,11 +57,11 @@ struct FinishParams {
 
 // What the view's blended draws left (`rusty::distance_fog` `Apart`).
 @group(2) @binding(0) var blended_light: texture_2d<f32>;
-@group(2) @binding(1) var blended_hidden_rg: texture_2d<f32>;
-@group(2) @binding(2) var blended_hidden_ba: texture_2d<f32>;
+@group(2) @binding(1) var blended_hidden: texture_2d<f32>;
+@group(2) @binding(2) var blended_covers: texture_2d<f32>;
 @group(2) @binding(3) var blended_light_multisampled: texture_multisampled_2d<f32>;
-@group(2) @binding(4) var blended_hidden_rg_multisampled: texture_multisampled_2d<f32>;
-@group(2) @binding(5) var blended_hidden_ba_multisampled: texture_multisampled_2d<f32>;
+@group(2) @binding(4) var blended_hidden_multisampled: texture_multisampled_2d<f32>;
+@group(2) @binding(5) var blended_covers_multisampled: texture_multisampled_2d<f32>;
 
 // Any depth between the planes: the way through a pixel.
 const AHEAD: f32 = 0.001;
@@ -177,8 +177,9 @@ fn air_to(position: vec4<f32>, depth: f32) -> vec3<f32> {
     return way_to(position, depth);
 }
 
-// Shares this unlike come of the targets' precision, not of the fog.
-const LIKE_SHARES: f32 = 0.002;
+// Shares this unlike come of the targets' precision (six bits a channel, five
+// for blue), not of the fog.
+const LIKE_SHARES: f32 = 0.02;
 
 fn shown(light: vec3<f32>, exposure: f32) -> vec3<f32> {
     return min(toned(light * exposure), vec3<f32>(params.output.x));
@@ -328,12 +329,13 @@ fn fs_finish_apart(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
     let depth = textureLoad(scene_depth, pixel, 0);
     let glow = glow_at(position);
     let exposure = adapted_exposure();
-    let light = textureLoad(blended_light, at, 0);
+    let covers = textureLoad(blended_covers, at, 0).xy;
+    let light = vec4<f32>(textureLoad(blended_light, at, 0).rgb, covers.x);
     var result: vec4<f32>;
     if all(light == vec4<f32>(0.0)) {
         result = finished(color, position, depth, glow, exposure);
     } else {
-        let hidden = vec4<f32>(textureLoad(blended_hidden_rg, at, 0).xy, textureLoad(blended_hidden_ba, at, 0).xy);
+        let hidden = vec4<f32>(textureLoad(blended_hidden, at, 0).rgb, covers.y);
         result = finished_apart(color, position, depth, glow, exposure, light, hidden);
     }
     if result.a <= 0.0 && all(result.rgb <= vec3<f32>(0.0)) {
@@ -344,15 +346,21 @@ fn fs_finish_apart(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
 
 fn hidden_multisampled(pixel: vec2<u32>, sample: i32) -> vec4<f32> {
     return vec4<f32>(
-        textureLoad(blended_hidden_rg_multisampled, pixel, sample).xy,
-        textureLoad(blended_hidden_ba_multisampled, pixel, sample).xy);
+        textureLoad(blended_hidden_multisampled, pixel, sample).rgb,
+        textureLoad(blended_covers_multisampled, pixel, sample).y);
+}
+
+fn light_multisampled(pixel: vec2<u32>, sample: i32) -> vec4<f32> {
+    return vec4<f32>(
+        textureLoad(blended_light_multisampled, pixel, sample).rgb,
+        textureLoad(blended_covers_multisampled, pixel, sample).x);
 }
 
 // Whether what blends left nothing in any of the pixel's samples.
 fn nothing_blended(pixel: vec2<u32>) -> bool {
     var nothing = true;
     for (var sample = 0; sample < i32(textureNumSamples(blended_light_multisampled)); sample++) {
-        nothing = nothing && all(textureLoad(blended_light_multisampled, pixel, sample) == vec4<f32>(0.0));
+        nothing = nothing && all(light_multisampled(pixel, sample) == vec4<f32>(0.0));
     }
     return nothing;
 }
@@ -363,11 +371,11 @@ fn alike_apart(pixel: vec2<u32>) -> bool {
     if !alike(pixel) {
         return false;
     }
-    let light = textureLoad(blended_light_multisampled, pixel, 0);
+    let light = light_multisampled(pixel, 0);
     let hidden = hidden_multisampled(pixel, 0);
     var same = true;
     for (var sample = 1; sample < i32(textureNumSamples(scene_multisampled)); sample++) {
-        same = same && all(textureLoad(blended_light_multisampled, pixel, sample) == light)
+        same = same && all(light_multisampled(pixel, sample) == light)
             && all(hidden_multisampled(pixel, sample) == hidden);
     }
     return same;
@@ -392,7 +400,7 @@ fn fs_finish_apart_multisampled(@builtin(position) position: vec4<f32>) -> @loca
             let sample = i32(index);
             sum += finished_apart(
                 textureLoad(scene_multisampled, pixel, sample), position, textureLoad(scene_depth_multisampled, pixel, sample),
-                glow, exposure, textureLoad(blended_light_multisampled, pixel, sample), hidden_multisampled(pixel, sample));
+                glow, exposure, light_multisampled(pixel, sample), hidden_multisampled(pixel, sample));
         }
         result = sum / f32(finishes);
     }

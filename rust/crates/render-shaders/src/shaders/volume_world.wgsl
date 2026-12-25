@@ -364,8 +364,8 @@ struct BlendedOut {
 #ifdef FOG_APART
     // For the finish (`rusty::distance_fog` `Apart`).
     @location(2) fog_light: vec4<f32>,
-    @location(3) fog_hidden_rg: vec4<f32>,
-    @location(4) fog_hidden_ba: vec4<f32>,
+    @location(3) fog_hidden: vec4<f32>,
+    @location(4) fog_covers: vec4<f32>,
 #endif
 #ifndef ONE_SAMPLE
     @builtin(sample_mask) covers: u32,
@@ -499,8 +499,8 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     let of_each = f32(countOneBits(covered));
     let fogged_apart = apart_of(vec4<f32>(light / of_each, out.color.a), hidden / of_each);
     out.fog_light = fogged_apart.light;
-    out.fog_hidden_rg = fogged_apart.hidden_rg;
-    out.fog_hidden_ba = fogged_apart.hidden_ba;
+    out.fog_hidden = fogged_apart.hidden;
+    out.fog_covers = fogged_apart.covers;
 #endif
     return out;
 }

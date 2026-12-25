@@ -763,6 +763,7 @@ impl Renderer {
         // there is something to draw it with: an output's workers make that.
         let distance_fog =
             world && !reference && !wet && self.tables.environment.has_distance_fog();
+        let distance_fog = distance_fog && self.gpu.fogs_apart();
         let mut over_format = hdr_format;
         if distance_fog {
             let apart = hdr_format.fog_apart();
@@ -3477,7 +3478,7 @@ fn over_pass<'e>(
     let Some(apart) = &hdr.apart else {
         return later_pass(encoder, label, view, plan, hdr, depth, timestamp_writes);
     };
-    let [light, hidden, more] = &apart.views;
+    let [light, hidden, covers] = &apart.views;
     let first = !apart.drawn.replace(true);
     let left = |view| {
         let mut attachment = kept_color(view, None);
@@ -3493,7 +3494,7 @@ fn over_pass<'e>(
             (view.motion.as_ref()).map(crate::motion::MotionPass::kept),
             left(light),
             left(hidden),
-            left(more),
+            left(covers),
         ],
         depth_stencil_attachment: depth.map(|depth| depth_attachment(depth, wgpu::LoadOp::Load)),
         timestamp_writes,

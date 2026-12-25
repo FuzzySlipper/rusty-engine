@@ -1072,7 +1072,7 @@ impl Finish {
                 },
             ],
         });
-        let left = left.map(|[light, hidden, more]| {
+        let left = left.map(|[light, hidden, covers]| {
             let first = 3 * u32::from(multisampled);
             let entry = |binding, view| wgpu::BindGroupEntry {
                 binding,
@@ -1084,7 +1084,7 @@ impl Finish {
                 entries: &[
                     entry(first, &light),
                     entry(first + 1, &hidden),
-                    entry(first + 2, &more),
+                    entry(first + 2, &covers),
                 ],
             })
         });

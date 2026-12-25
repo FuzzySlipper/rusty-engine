@@ -50,14 +50,18 @@ pub(crate) struct ColorTarget {
     pub fog_apart: bool,
 }
 
-/// Those: the light and the cover, and what the fog hides of these four, two
-/// in each. With the colour and the motion they take the 32 bytes a sample
-/// that WebGPU guarantees.
+/// Those: the light, what the fog hides of it, and the cover with what the
+/// fog hides of that. Packed floats look the same as half floats, even under
+/// thousands of puffs, at half the bytes; the covers in 8 bits would lose the
+/// fog before many faint layers.
 pub(crate) const FOG_APART_FORMATS: [wgpu::TextureFormat; 3] = [
-    wgpu::TextureFormat::Rgba16Float,
-    wgpu::TextureFormat::Rg16Float,
+    wgpu::TextureFormat::Rg11b10Ufloat,
+    wgpu::TextureFormat::Rg11b10Ufloat,
     wgpu::TextureFormat::Rg16Float,
 ];
+
+/// With the colour and the motion, by WebGPU's count: 8 for a packed float.
+pub(crate) const FOG_APART_BYTES_PER_SAMPLE: u32 = 8 + 8 + 8 + 8 + 4;
 
 impl ColorTarget {
     /// A target of `format` at `samples`, without a motion target.

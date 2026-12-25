@@ -510,12 +510,14 @@ impl Gpu {
             // guaranteed by WebGPU); without them `samples_supported` keeps
             // to the guaranteed counts. An early depth test spares a voxel
             // volume's hidden fragments their walk (`volumes.rs`). Garments'
-            // network runs in half floats (`garments.rs`).
+            // network runs in half floats (`garments.rs`). What blends in
+            // distance fog leaves its light in packed floats (`fogs_apart`).
             required_features: adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::INDIRECT_FIRST_INSTANCE
                     | wgpu::Features::SHADER_EARLY_DEPTH_TEST
                     | wgpu::Features::SHADER_F16
+                    | wgpu::Features::RG11B10UFLOAT_RENDERABLE
                     | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
             required_limits: limits(&adapter.limits(), caps),
             memory_hints: wgpu::MemoryHints::Manual {
@@ -756,6 +758,15 @@ impl Gpu {
                 crate::motion::GUIDED_BYTES_PER_SAMPLE
             )
         })
+    }
+
+    /// Whether what blends can leave the finish its share of the distance fog
+    /// (`target.rs` `FOG_APART_FORMATS`): that draws packed floats, and more
+    /// bytes a sample than WebGPU guarantees.
+    pub(crate) fn fogs_apart(&self) -> bool {
+        let granted = self.device.limits().max_color_attachment_bytes_per_sample;
+        granted >= crate::target::FOG_APART_BYTES_PER_SAMPLE
+            && (self.device.features()).contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
     }
 
     pub fn max_texture_dimension(&self) -> u32 {
