@@ -420,6 +420,33 @@ fn ripples_scale_by_the_ripple_scale_without_a_normal_map() {
     );
 }
 
+/// Ripples a pixel holds several of are no grain in it (#12719): the water is
+/// as even as a flat one's, while ripples it can show are there.
+#[test]
+fn ripples_too_fine_to_see_leave_the_water_even() {
+    let grain = |wave_scale: f32, ripple_scale: f32| {
+        let mut harness = shore(Some(MaterialWaterDescriptor {
+            wave_scale,
+            ripple_scale,
+            ..water(0.01, 1.0)
+        }));
+        let frame = harness.render(&view()).1;
+        let mut sum = 0.0;
+        for y in DEEP.1 {
+            for x in DEEP.0 {
+                let [here, beside] = [x, x + 1].map(|x| rgb(&frame, (x, y)));
+                sum += f64::from((here[2] - beside[2]).abs());
+            }
+        }
+        sum / (DEEP.0.len() * DEEP.1.len()) as f64
+    };
+    let flat = grain(0.01, 0.0);
+    let fine = grain(0.01, 1.0);
+    let wide = grain(0.3, 1.0);
+    assert!(fine < flat + 0.1, "no grain: {fine} against {flat}");
+    assert!(wide > flat + 0.2, "ripples a pixel can show: {wide}");
+}
+
 /// Water that keeps a share of each channel per metre (#10183): a bed seen
 /// through it loses its red far more through the deep water than through
 /// the shallows, and keeps more blue than red there; the same water without

@@ -473,7 +473,8 @@ fn a_river_meets_the_sea_without_a_shore() {
             vec![0.0; SIDE * SIDE],
         )
     };
-    let shown = |foam: Option<f32>| {
+    // The river's foam: its shoreline width and threshold.
+    let shown = |foam: Option<(f32, f32)>| {
         let mut harness = voyage(SeaConditions::sheltered_bay());
         harness.apply(vec![
             environment(EnvironmentOp::SetOceanCoast {
@@ -489,7 +490,7 @@ fn a_river_meets_the_sea_without_a_shore() {
             ),
             instance(2, None, "mesh/bed", Transform::IDENTITY),
         ]);
-        if let Some(shoreline_width) = foam {
+        if let Some((shoreline_width, foam_threshold)) = foam {
             harness.apply(vec![
                 RenderDiff::DefineMaterial {
                     material: RenderMaterialDescriptor {
@@ -499,7 +500,7 @@ fn a_river_meets_the_sea_without_a_shore() {
                             deep_color: [0.3, 0.1, 0.0],
                             depth_scale: 1.0,
                             shoreline_width,
-                            foam_threshold: 0.0,
+                            foam_threshold,
                             foam_scroll: [0.0; 2],
                             normal_scroll_a: [0.0; 2],
                             normal_scroll_b: [0.0; 2],
@@ -525,8 +526,12 @@ fn a_river_meets_the_sea_without_a_shore() {
         harness.at(3.0);
         harness.render(&camera([-14.0, 12.0, 0.0], 0.0, -90.0)).1
     };
-    let (alone, met, foamed) = (shown(None), shown(Some(1e-4)), shown(Some(0.5)));
-    assert_eq!(apart(&met, &foamed), 0.0, "foam where the waters meet");
+    const NO_FOAM: f32 = 2.0;
+    let alone = shown(None);
+    let (met, foamed) = (shown(Some((1e-4, 0.0))), shown(Some((0.5, 0.0))));
+    let foamless = shown(Some((0.5, NO_FOAM)));
+    assert_eq!(apart(&met, &foamless), 0.0, "thin foam where they meet");
+    assert_eq!(apart(&foamed, &foamless), 0.0, "foam where the waters meet");
     assert!(apart(&met, &alone) > 1.0, "the river is not in view");
     // The picture's left third is the sea's.
     let differs = (0..HEIGHT)

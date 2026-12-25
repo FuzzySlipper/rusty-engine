@@ -68,6 +68,10 @@ fn bank_water(x: f64, z: f64) -> f32 {
 }
 
 fn scene() -> Harness {
+    foaming_scene(0.01, 1.0)
+}
+
+fn foaming_scene(shoreline_width: f32, foam_threshold: f32) -> Harness {
     let mut harness = Harness::new(RendererOptions {
         default_world_lights: false,
         ..RendererOptions::default()
@@ -79,8 +83,8 @@ fn scene() -> Harness {
         shallow_color: [0.18, 0.55, 0.5],
         deep_color: [0.01, 0.08, 0.2],
         depth_scale: 1.8,
-        shoreline_width: 0.01,
-        foam_threshold: 1.0,
+        shoreline_width,
+        foam_threshold,
         foam_scroll: [0.0; 2],
         normal_scroll_a: [0.0; 2],
         normal_scroll_b: [0.0; 2],
@@ -292,5 +296,35 @@ fn the_water_reads_its_depth_in_the_worlds_units_at_any_scale() {
     assert!(
         differing * 200 < pixels,
         "{differing} of {pixels} pixels differ between the pond at 1:1 and at 2:1"
+    );
+}
+
+/// A bank's foam narrower than a pixel is a faint line, not a row of dots
+/// (#12719): along the waterline each row of the frame has its share.
+#[test]
+fn foam_thinner_than_a_pixel_is_an_even_line() {
+    // A pixel is 0.26 m of ground, and 0.1 m of depth: the strip is a fifth
+    // of one.
+    let from_high = |foam_threshold: f32| {
+        let mut harness = foaming_scene(0.02, foam_threshold);
+        let mut terrain = Terrain::new(bank).with_water(bank_water, "material/water");
+        harness.apply(terrain.settle([0.0, 0.0]));
+        harness.render(&camera([0.0, 40.0, 0.0], 7.0, -89.9)).1
+    };
+    let (foamed, clear) = (from_high(-1.0), from_high(2.0));
+    let rows: Vec<f64> = (10..HEIGHT - 10)
+        .map(|y| {
+            (0..WIDTH)
+                .map(|x| f64::from(rgb(&foamed, (x, y))[0] - rgb(&clear, (x, y))[0]))
+                .sum()
+        })
+        .collect();
+    let mean = rows.iter().sum::<f64>() / rows.len() as f64;
+    let spread = rows.iter().map(|sum| (sum - mean).powi(2)).sum::<f64>() / rows.len() as f64;
+    assert!(mean > 2.0, "the bank foams: {mean}");
+    assert!(
+        spread.sqrt() < mean,
+        "evenly along it: {} about {mean}",
+        spread.sqrt()
     );
 }

@@ -337,13 +337,15 @@ pixel knows what lies behind it along its view ray:
   `FoamTexture` (any texture, read as a mask and scrolled by `FoamScroll`
   repeats per second) exceeds `FoamThreshold` (0 to 1); without a texture,
   bands roll in toward the shore. A steep side, as of a fall, and a surface
-  seen from below do not foam.
+  seen from below do not foam. From afar, where the strip is narrower than a
+  pixel, it is a faint line.
 - **Ripples.** The material's normal map, scrolled by `NormalScrollA`, and
   `RippleTexture` as a second normal map (opened with
   `TextureColorSpace.Linear`) scrolled by `NormalScrollB`, both read over the
   ground every `WaveScale` metres, or along the face of a steep side with the
   second axis up, as a fall's, ripple the surface; without either it
-  ripples procedurally. The material's `NormalScale` scales the ripples
+  ripples procedurally, and those ripples fade where a pixel holds several of
+  them, into a rougher surface. The material's `NormalScale` scales the ripples
   either way, with or without a normal map: 0 draws a flat surface, 0.5
   half the tilt.
   The two water textures take a product shader's two texture slots. The sun's specular and, with [the sky's light](skies.md#the-skys-light),

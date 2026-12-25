@@ -1145,6 +1145,18 @@ const WATER_BED_GRAZING: f32 = 0.05;
 #endif
 // Of water to air.
 const WATER_INDEX: f32 = 1.333;
+// The procedural ripples: how each wave's phase runs along the wave scale's
+// two ways, and the mean square of the slope it adds at the ripple scale 1.
+const RIPPLE_A: vec2<f32> = vec2<f32>(1.0, 0.0);
+const RIPPLE_B: vec2<f32> = vec2<f32>(0.7, 0.4);
+const RIPPLE_C: vec2<f32> = vec2<f32>(0.0, 1.1);
+const RIPPLE_D: vec2<f32> = vec2<f32>(0.3, -0.8);
+const RIPPLE_SLOPES: vec4<f32> = vec4<f32>(0.0078125, 0.0028125, 0.0078125, 0.0028125);
+// Bands of foam roll in over the shoreline width: radians across it.
+const FOAM_BANDS: f32 = 9.4248;
+// The steepest bed a pixel's change in depth is taken for, metres a metre:
+// past that it is the edge of something in the water.
+const WATER_BED_STEEPEST: f32 = 2.0;
 // How far on the scene past a surface is looked for along the bent ray, and
 // how much water stands for all of it, metres.
 const WATER_BENDS_WITHIN: f32 = 6.0;
@@ -1171,13 +1183,28 @@ var<private> water_kept: vec3<f32>;
 #endif
 #endif
 
+// How much of a wave is left in a pixel that spans `across` radians of it one
+// way and `down` the other: all of a long one, nothing of one it holds whole.
+fn wave_left(across: f32, down: f32) -> f32 {
+    return exp(-(across * across + down * down) / 8.0);
+}
+
+// The foam between a shore and `depth` shoreline widths, which thins as
+// `1 - smoothstep(0, 1, depth)`: its mean over a pixel is the difference of
+// two of these.
+fn foam_to(depth: f32) -> f32 {
+    let u = min(depth, 1.0);
+    return u - u * u * u * (1.0 - 0.5 * u);
+}
+
 // The water surface (WATER): the standard surface tinted by the depth of
 // the scene behind it along the view ray, foam where that scene lies within
 // the shoreline width below the surface (a water channel's, WATER_BED: by
 // its own depth over the ground, exact at any distance where the depth
-// buffer is not), the normal rippled by two
-// scrolling normal maps (or procedural ripples when the material has none),
-// and the alpha raised toward the Fresnel reflectance at grazing angles.
+// buffer is not), the normal rippled by two scrolling normal maps (or
+// procedural ripples when the material has none, smoothed to what a pixel
+// shows of them, as is the foam), and the alpha raised toward the Fresnel
+// reflectance at grazing angles.
 // With the scene's colour (SCENE_COLOR) the view may reflect the opaque
 // scene in it; reading it (WATER_SCENE) the water absorbs and refracts what
 // shows through.
@@ -1195,7 +1222,10 @@ fn water_surface(in: VsOut, standard: Surface, front: bool) -> Surface {
         along = select(along, up, turned.x > turned.z);
         up = vec3<f32>(0.0, 1.0, 0.0);
     }
-    let wave_uv = vec2<f32>(dot(in.world_position, along), dot(in.world_position, up)) / max(material.water_params.w, 1e-3);
+    let wave_scale = max(material.water_params.w, 1e-3);
+    let wave_uv = vec2<f32>(dot(in.world_position, along), dot(in.world_position, up)) / wave_scale;
+    let across = dpdx(in.world_position);
+    let down = dpdy(in.world_position);
     // The normal: the maps' slopes added in the water's own frame, scaled by
     // the ripple scale.
     var slope = vec2<f32>(0.0);
@@ -1207,10 +1237,23 @@ fn water_surface(in: VsOut, standard: Surface, front: bool) -> Surface {
     }
     if (flags & 6u) == 0u {
         let phase = wave_uv * 6.2832;
+        let turned_across = vec2<f32>(dot(across, along), dot(across, up)) * (6.2832 / wave_scale);
+        let turned_down = vec2<f32>(dot(down, along), dot(down, up)) * (6.2832 / wave_scale);
+        let left = vec4<f32>(
+            wave_left(dot(turned_across, RIPPLE_A), dot(turned_down, RIPPLE_A)),
+            wave_left(dot(turned_across, RIPPLE_B), dot(turned_down, RIPPLE_B)),
+            wave_left(dot(turned_across, RIPPLE_C), dot(turned_down, RIPPLE_C)),
+            wave_left(dot(turned_across, RIPPLE_D), dot(turned_down, RIPPLE_D)),
+        );
         slope = vec2<f32>(
-            sin(phase.x + time * 1.3) * 0.5 + sin(phase.x * 0.7 + phase.y * 0.4 + time * 0.9) * 0.3,
-            cos(phase.y * 1.1 + time * 1.7) * 0.5 + cos(phase.x * 0.3 - phase.y * 0.8 + time * 0.7) * 0.3,
+            sin(dot(phase, RIPPLE_A) + time * 1.3) * 0.5 * left.x + sin(dot(phase, RIPPLE_B) + time * 0.9) * 0.3 * left.y,
+            cos(dot(phase, RIPPLE_C) + time * 1.7) * 0.5 * left.z + cos(dot(phase, RIPPLE_D) + time * 0.7) * 0.3 * left.w,
         ) * 0.25;
+        // The slopes too small to see are still there: they spread what the
+        // surface reflects.
+        let hidden = dot(RIPPLE_SLOPES, 1.0 - left * left) * material.normal_scale * material.normal_scale;
+        let alpha = surface.roughness * surface.roughness;
+        surface.roughness = sqrt(sqrt(min(alpha * alpha + hidden, 1.0)));
     }
     let tilt = (along * slope.x + up * slope.y) * material.normal_scale;
     let flat = surface.normal;
@@ -1242,11 +1285,14 @@ fn water_surface(in: VsOut, standard: Surface, front: bool) -> Surface {
     let behind = frame.inv_view_proj * vec4<f32>(ndc, scene_z, 1.0);
     let scene_world = behind.xyz / behind.w;
 #ifdef WATER_BED
-    let vertical = max(in.water_bed, 0.0);
+    // Past the waterline, in the pixel it goes through, below 0.
+    let bed = in.water_bed;
+    let vertical = max(bed, 0.0);
     let through = vertical / max(normalize(frame.camera.xyz - in.world_position).y, WATER_BED_GRAZING);
 #else
     let through = distance(scene_world, in.world_position);
-    let vertical = max(in.world_position.y - scene_world.y, 0.0);
+    let bed = in.world_position.y - scene_world.y;
+    let vertical = max(bed, 0.0);
 #endif
     let absorbed = 1.0 - exp(-through / max(material.water_shallow.w, 1e-3));
     let colour = mix(material.water_shallow.rgb, material.water_deep.rgb, absorbed);
@@ -1256,13 +1302,32 @@ fn water_surface(in: VsOut, standard: Surface, front: bool) -> Surface {
     // bands rolling in, above the threshold. Only a surface seen from above
     // has a shore: what lies behind a side or an underside is not its bed.
     let shoreline = max(material.water_deep.w, 1e-3);
-    let shore = select(0.0, 1.0 - smoothstep(0.0, shoreline, vertical), flat.y >= WATER_STEEP);
-    var foam_mask = 0.5 + 0.5 * sin((vertical / shoreline - time * 0.8) * 9.4248);
+    // From afar a pixel holds the whole strip, and has its share of it.
+    let deep = bed / shoreline;
+    let bed_falls = fwidth(bed);
+    let steepest = WATER_BED_STEEPEST * (length(across) + length(down));
+    let deepens = min(bed_falls, steepest) / shoreline;
+    let half_wide = max(0.5 * deepens, 0.005);
+    let nearest = max(deep - half_wide, 0.0);
+    let farthest = max(deep + half_wide, 0.005);
+    let under = clamp(deep + half_wide, 0.005, 2.0 * half_wide);
+    // What stands before the water in a part of the pixel, as a post or a
+    // wave of the sea, is no shore. A bank there is no higher over the water
+    // than the ground rises across the pixel.
+    let banks = bed >= 0.0 || (bed_falls <= steepest && -bed <= bed_falls);
+    let shore = select(0.0, (foam_to(farthest) - foam_to(nearest)) / under, banks && flat.y >= WATER_STEEP);
+    let threshold = material.water_params.z;
+    var foam_mask = 0.5 + 0.5 * sin((deep - time * 0.8) * FOAM_BANDS);
     if (flags & 1u) != 0u {
         foam_mask = textureSample(product_map_a, product_sampler_a, wave_uv * 2.0 + material.water_scroll.xy * time).r;
     }
-    let threshold = material.water_params.z;
-    let foam = shore * smoothstep(threshold - 0.15, threshold + 0.05, foam_mask);
+    var foams = smoothstep(threshold - 0.15, threshold + 0.05, foam_mask);
+    if (flags & 1u) == 0u {
+        // Bands a pixel spans are the share of them above the threshold.
+        let share = acos(clamp(2.0 * (threshold - 0.05) - 1.0, -1.0, 1.0)) / 3.14159265;
+        foams = mix(share, foams, wave_left(deepens * FOAM_BANDS, 0.0));
+    }
+    let foam = shore * foams;
     base = vec4<f32>(mix(base.rgb, vec3<f32>(1.0), foam), max(base.a, foam));
     // Grazing views reflect more than they let through.
     let view = normalize(frame.camera.xyz - in.world_position);
@@ -1552,12 +1617,16 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     }
 #endif
 #endif
+#ifdef WATER_BED
+    let bed_deepens = fwidth(in.water_bed);
+#endif
 #ifdef WATER
     surface = water_surface(in, surface, front);
 #endif
 #ifdef WATER_BED
-    // The bank: the ground rises through the water here.
-    if in.water_bed <= 0.0 {
+    // The bank: the ground rises through the water here. The depth test cuts
+    // the pixel the edge goes through by its samples.
+    if in.water_bed <= -0.5 * bed_deepens {
         discard;
     }
 #endif
