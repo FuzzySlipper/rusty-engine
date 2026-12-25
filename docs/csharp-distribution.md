@@ -334,8 +334,9 @@ a Windows build one of those goes first, so two builds never follow each other
 while someone waits. It waits at most 30 minutes and then starts beside whatever
 runs.
 
-- **What to expect:** a release takes about 15 to 25 minutes, the more
-  commits the longer, and up to 30 more when den-oldxps is in use. One release at a time is
+- **What to expect:** a release takes about 15 to 30 minutes, the more
+  crates changed the longer, and up to 30 more when den-oldxps is in use. On
+  den-win11 the same build takes about half as long. One release at a time is
   under way; pushes meanwhile go out together in the next one.
 - **A release at once:** start an urgent one, which builds for Windows without
   waiting and disturbs what is being timed there. It takes the place of the
