@@ -231,16 +231,32 @@ impl Space {
             boxes.extend(Cast::apart(old.as_deref(), new.as_ref()));
             (stands.bodies).extend(new.map(|cast| (id, Arc::new(cast))));
         }
-        let mut touched = BTreeSet::new();
-        for [min, max] in &boxes {
-            self.compose(*min, *max, &mut touched);
+        let mut touched = Vec::new();
+        if self.pockets.is_none() {
+            // All at once, as long rows are made faster than a chunk's.
+            let around = boxes.iter().copied().reduce(|[min, max], [low, high]| {
+                let of = |k: usize| [min[k].min(low[k]), max[k].max(high[k])];
+                let [x, y, z] = [0, 1, 2].map(of);
+                [[x[0], y[0], z[0]], [x[1], y[1], z[1]]]
+            });
+            if let Some([min, max]) = around {
+                self.compose(min, max, &mut touched);
+            }
+        } else {
+            for [min, max] in &boxes {
+                self.compose(*min, *max, &mut touched);
+            }
         }
         self.grate(&boxes);
         let read = match &mut self.pockets {
             None => Read::First,
             Some(_) if touched.is_empty() => Read::Same,
             // Copies the list of cells if a reader still has the last one.
-            Some(pockets) => Read::Changed(Arc::make_mut(pockets).edit(&self.voxels, touched)),
+            Some(pockets) => {
+                touched.sort_unstable();
+                touched.dedup();
+                Read::Changed(Arc::make_mut(pockets).edit(&self.voxels, touched))
+            }
         };
         let (voxels, side) = (&self.voxels, self.area.side);
         let read_all = || Arc::new(Pockets::read(voxels, side));
@@ -312,10 +328,31 @@ impl Space {
         let mut deeper = Vec::new();
         // The last material looked up: they come in runs.
         let mut last = (None, AIR);
+        let mut kinds = Vec::new();
         for z in min[2]..max[2] {
             for y in min[1]..max[1] {
                 let [row_y, row_z] = [y as i64 + into[1], z as i64 + into[2]].map(|at| at as u32);
                 let row = chunk.row(row_y, row_z);
+                if !self.ground.smooth() {
+                    let xs = [min[0], max[0]].map(|x| (x as i64 + into[0]) as usize);
+                    kinds.clear();
+                    let mut open = false;
+                    for (value, count) in row.columns(xs[0]..xs[1]).runs() {
+                        let material = value.material().map(|slot| slot.raw());
+                        if material != last.0 {
+                            last = (material, material.map_or(AIR, |raw| self.kind(raw)));
+                        }
+                        open |= material.is_some() && last.1 == AIR;
+                        kinds.resize(kinds.len() + count, last.1);
+                    }
+                    if !open {
+                        let others = self.ground.write([min[0], y, z], &kinds);
+                        for x in others.into_iter().flatten() {
+                            grow([min[0] + x, y, z]);
+                        }
+                        continue;
+                    }
+                }
                 // The first and the last in the row that are not as they were.
                 let mut others: Option<[usize; 2]> = None;
                 for x in min[0]..max[0] {
@@ -363,9 +400,9 @@ impl Space {
 
     /// Makes the fine voxels from `min` up to but not with `max` from the
     /// session's, the voxel bodies over them and the solids over those, a later
-    /// id over an earlier one, and adds the cells of those that changed to
-    /// `touched`.
-    fn compose(&mut self, min: [usize; 3], max: [usize; 3], touched: &mut BTreeSet<u32>) {
+    /// id over an earlier one. Once the place was read, the cells of those that
+    /// changed join `touched`, some more than once.
+    fn compose(&mut self, min: [usize; 3], max: [usize; 3], touched: &mut Vec<u32>) {
         let size = self.voxels.size();
         let stands = self.stands.clone();
         let solids: Vec<Stamp> = (stands.solids.values())
@@ -379,49 +416,72 @@ impl Space {
         let (subdivide, side, cells) = (self.area.subdivide, self.area.side, self.area.cells());
         // A row of smooth ground's voxels, and where it is; and how far the
         // middle of each fine voxel in one is from its own, in voxels.
-        let first = min[0] / subdivide;
+        let voxels = min[0] / subdivide..max[0].div_ceil(subdivide);
         let (mut row, mut row_at): (Vec<Fill>, _) = (Vec::new(), None);
         let off = |fine: usize| (fine as f32 + 0.5) / subdivide as f32 - 0.5;
         let offs: Vec<f32> = (0..subdivide).map(off).collect();
-        let (mut row_solids, mut row_bodies) = (Vec::new(), Vec::new());
+        // The fine voxels of a row, by kind.
+        let mut fine = Vec::with_capacity(max[0] - min[0]);
         for z in min[2]..max[2] {
             for y in min[1]..max[1] {
                 let now = [y, z].map(|along| along / subdivide);
-                let [off_y, off_z] = [y, z].map(|along| offs[along % subdivide]);
-                if self.ground.smooth() && row_at != Some(now) {
-                    let voxels = first..max[0].div_ceil(subdivide);
-                    row.clear();
-                    row.extend(voxels.map(|x| self.ground.fill([x, now[0], now[1]])));
-                    row_at = Some(now);
-                }
-                // Few rows of a building have a door or a body in them.
-                let on_row = |[low, high]: [[usize; 3]; 2]| {
-                    (low[1]..high[1]).contains(&y) && (low[2]..high[2]).contains(&z)
-                };
-                row_solids.clear();
-                row_solids.extend(solids.iter().filter(|stamp| on_row(stamp.bounds)));
-                row_bodies.clear();
-                row_bodies.extend(bodies.iter().filter(|(_, bounds)| on_row(*bounds)));
-                let mut last = None;
-                for x in min[0]..max[0] {
-                    let at = [x, y, z];
-                    let voxel = x / subdivide;
-                    let ground = || match row.get(voxel - first) {
-                        Some(fill) => fill.kind([offs[x - voxel * subdivide], off_y, off_z]),
-                        None => self.ground.whole([voxel, now[0], now[1]]),
-                    };
-                    let solid = row_solids.iter().rev().find(|stamp| stamp.holds(at));
-                    let body = || {
-                        (row_bodies.iter().rev())
-                            .filter(|(_, [low, high])| (low[0]..high[0]).contains(&x))
-                            .map(|(cast, _)| cast.kind(at))
-                            .find(|kind| *kind != AIR)
-                    };
-                    let kind = (solid.map(|stamp| stamp.kind).or_else(body)).unwrap_or_else(ground);
-                    if self.voxels.set(at, kind) && last.replace(x / side) != Some(x / side) {
-                        let [x, y, z] = at.map(|along| along / side);
-                        touched.insert((x + cells[0] * (y + cells[1] * z)) as u32);
+                fine.clear();
+                if self.ground.smooth() {
+                    if row_at != Some(now) {
+                        let voxels = voxels.clone();
+                        row.clear();
+                        row.extend(voxels.map(|x| self.ground.fill([x, now[0], now[1]])));
+                        row_at = Some(now);
                     }
+                    let [off_y, off_z] = [y, z].map(|along| offs[along % subdivide]);
+                    fine.extend((min[0]..max[0]).map(|x| {
+                        let fill = &row[x / subdivide - voxels.start];
+                        fill.kind([offs[x % subdivide], off_y, off_z])
+                    }));
+                } else {
+                    let row = [voxels.start, now[0], now[1]];
+                    let row = self.ground.row(row, voxels.len());
+                    if subdivide == 1 {
+                        fine.extend_from_slice(row);
+                    } else {
+                        let voxel = |x: usize| row[x / subdivide - voxels.start];
+                        fine.extend((min[0]..max[0]).map(voxel));
+                    }
+                }
+                // Where in the row something stands that holds any of it.
+                let on_row = |[low, high]: [[usize; 3]; 2]| {
+                    let is_on = (low[1]..high[1]).contains(&y) && (low[2]..high[2]).contains(&z);
+                    is_on.then(|| low[0].max(min[0])..high[0].min(max[0]))
+                };
+                for (cast, bounds) in &bodies {
+                    for x in on_row(*bounds).into_iter().flatten() {
+                        let kind = cast.kind([x, y, z]);
+                        if kind != AIR {
+                            fine[x - min[0]] = kind;
+                        }
+                    }
+                }
+                for stamp in &solids {
+                    for x in on_row(stamp.bounds).into_iter().flatten() {
+                        if stamp.holds([x, y, z]) {
+                            fine[x - min[0]] = stamp.kind;
+                        }
+                    }
+                }
+                if self.pockets.is_none() {
+                    self.voxels.write([min[0], y, z], &fine);
+                    continue;
+                }
+                let row = cells[0] * (y / side + cells[1] * (z / side));
+                let mut from = min[0];
+                while from < max[0] {
+                    let cell = from / side;
+                    let to = ((cell + 1) * side).min(max[0]);
+                    let own = &fine[from - min[0]..to - min[0]];
+                    if self.voxels.write([from, y, z], own).is_some() {
+                        touched.push((cell + row) as u32);
+                    }
+                    from = to;
                 }
             }
         }
@@ -608,6 +668,105 @@ mod tests {
         );
         assert!(joined(&space, sides[0], sides[1]));
         as_fresh(&space);
+    }
+
+    /// The kind of a fine voxel: of the last solid that holds it, or else of
+    /// the last body there, or else of the session's voxel it is part of.
+    fn stands_at(space: &Space, session: &impl Fn([i64; 3]) -> Option<u16>, at: [usize; 3]) -> u8 {
+        let (area, size) = (&space.area, space.voxels.size());
+        let kind = |material: u16| {
+            let known = space.materials.iter().position(|slot| *slot == material);
+            let open = space.open.contains(&material);
+            known.filter(|_| !open).map_or(AIR, |index| index as u8 + 1)
+        };
+        let mut solids = space.stands.solids.values().rev();
+        if let Some(solid) = solids.find(|solid| Stamp::of(**solid, size, AIR).holds(at)) {
+            return kind(solid.material);
+        }
+        let within = |cast: &&Arc<Cast>| {
+            let [low, high] = cast.bounds();
+            (0..3).all(|k| (low[k]..high[k]).contains(&at[k]))
+        };
+        let bodies = space.stands.bodies.values().rev().filter(within);
+        let body = bodies.map(|cast| cast.kind(at)).find(|kind| *kind != AIR);
+        let voxel = [0, 1, 2].map(|k| area.min[k] + (at[k] / area.subdivide) as i64);
+        body.unwrap_or_else(|| session(voxel).map_or(AIR, kind))
+    }
+
+    #[test]
+    fn a_fine_voxel_is_the_last_solid_there_or_else_a_body_or_the_sessions_voxel() {
+        const RAIL: u16 = 12;
+        // Grass lets air through, and a row with some in it is read voxel by
+        // voxel.
+        for (subdivide, grows) in [(1, true), (1, false), (2, true), (2, false)] {
+            let area = area([24, 16, 32], subdivide);
+            let mut space = Space::new(area, BTreeSet::from([GRASS]));
+            let session = |turn: i64| {
+                move |[x, y, z]: [i64; 3]| match (x * 5 + y * 3 + z * 7 + turn * x * z) % 11 {
+                    0..4 => Some(STONE),
+                    4 => Some(RAIL),
+                    5 if grows && y > 6 => Some(GRASS),
+                    _ => None,
+                }
+            };
+            let fine = subdivide as f64;
+            let solid = |x: f64, turn: f64, material| {
+                let (sin, cos) = turn.sin_cos();
+                Solid {
+                    centre: [x, 7.2, 15.5].map(|along| along * fine),
+                    axes: [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+                    half: [1.3, 5.0, 6.1].map(|along| along * fine),
+                    material,
+                }
+            };
+            // They cross each other, and the last lets air through.
+            let solids = [
+                BTreeMap::from([
+                    (1, Some(solid(9.0, 0.3, STONE))),
+                    (4, Some(solid(11.0, -0.4, RAIL))),
+                    (5, Some(solid(12.0, 1.2, GRASS))),
+                ]),
+                BTreeMap::from([(1, None), (4, Some(solid(14.0, 0.9, STONE)))]),
+            ];
+            let mut seen = BTreeMap::new();
+            for (turn, solids) in (0..).zip(solids) {
+                let body = plate(
+                    [12.0 * fine, 8.0 * fine, 16.0 * fine],
+                    [0.5, 0.6],
+                    1.0,
+                    area.fine(),
+                );
+                let still = [(VoxelBodyId(7), true, &body)];
+                let still = if turn == 0 { &still[..] } else { &[] };
+                let bodies = bodies::look(&mut seen, &area, [0.0; 3], still, false, |_| false);
+                assert_eq!(bodies.len(), 1);
+                let session = session(turn);
+                space.change(chunks(&area, session), solids, bodies);
+                for index in 0..space.voxels.materials().len() {
+                    let at = space.voxels.place(index);
+                    let is = space.voxels.get(at);
+                    assert_eq!(is, stands_at(&space, &session, at), "{at:?} in turn {turn}");
+                    // What of the grass is there and lets air through.
+                    let (cell, voxel) = {
+                        let ([x, y, z], [u, v, w]) = (at.map(|k| k / 8), at.map(|k| k % 8));
+                        let [wide, high, _] = area.cells();
+                        (x + wide * (y + high * z), u + 8 * (v + 8 * w))
+                    };
+                    let held = space.gratings.get(&(cell as u32));
+                    let held = held
+                        .is_some_and(|open| open.iter().any(|(at, _)| usize::from(*at) == voxel));
+                    let mut solids = space.stands.solids.values();
+                    let size = space.voxels.size();
+                    let grass = solids.any(|solid| {
+                        solid.material == GRASS && Stamp::of(*solid, size, AIR).holds(at)
+                    }) || session(
+                        [0, 1, 2].map(|k| area.min[k] + (at[k] / subdivide) as i64),
+                    ) == Some(GRASS);
+                    assert_eq!(held, is == AIR && grass, "grass at {at:?} in turn {turn}");
+                }
+                as_fresh(&space);
+            }
+        }
     }
 
     /// A plate of cells one thick as wide as the place's diagonal, its middle

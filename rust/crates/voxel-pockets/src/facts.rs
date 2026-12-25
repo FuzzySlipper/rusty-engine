@@ -231,12 +231,31 @@ impl Pockets {
         (0..self.side.pow(3)).map(|voxel| cell.label(voxel))
     }
 
+    /// What one of a cell's fine voxels is in, by its number there: x fastest,
+    /// then y, then z.
+    pub fn label_in(&self, cell: u32, voxel: usize) -> Label {
+        self.cells[cell as usize].label(voxel)
+    }
+
     /// The cell a fine voxel is in, and what of the cell.
     pub fn label_at(&self, voxel: [usize; 3]) -> (u32, Label) {
-        let cell = self.cell_at(voxel.map(|along| along / self.side));
-        let [x, y, z] = voxel.map(|along| along % self.side);
-        let label = self.cells[cell as usize].label(x + self.side * (y + self.side * z));
-        (cell, label)
+        let side = self.side;
+        // Nearly every place has cells of 8 or 16, where six divisions, which
+        // take longer than all the rest, are shifts.
+        let (cell, [x, y, z]) = if side.is_power_of_two() {
+            let power = side.trailing_zeros();
+            (
+                voxel.map(|along| along >> power),
+                voxel.map(|along| along & (side - 1)),
+            )
+        } else {
+            (
+                voxel.map(|along| along / side),
+                voxel.map(|along| along % side),
+            )
+        };
+        let cell = self.cell_at(cell);
+        (cell, self.label_in(cell, x + side * (y + side * z)))
     }
 
     /// The material of each of a cell's fine voxels, in the same order.

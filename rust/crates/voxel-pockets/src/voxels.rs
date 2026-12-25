@@ -48,6 +48,21 @@ impl Voxels {
         std::mem::replace(&mut self.materials[index], material) != material
     }
 
+    /// Writes a row along x from `at` on, and gives the first and the last of it
+    /// that changed.
+    pub fn write(&mut self, at: [usize; 3], row: &[u8]) -> Option<[usize; 2]> {
+        let from = self.index(at);
+        let held = &mut self.materials[from..from + row.len()];
+        if held == row {
+            return None;
+        }
+        let other = |(was, is): (&u8, &u8)| was != is;
+        let first = held.iter().zip(row).position(other)?;
+        let last = held.iter().zip(row).rposition(other)?;
+        held.copy_from_slice(row);
+        Some([first, last])
+    }
+
     /// Fills the box from `min` up to but not with `max`.
     pub fn fill(&mut self, min: [usize; 3], max: [usize; 3], material: u8) {
         for z in min[2]..max[2] {

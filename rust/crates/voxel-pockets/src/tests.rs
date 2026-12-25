@@ -1,4 +1,4 @@
-use crate::{Change, Moved, Node, Parting, Pockets, Voxels, AIR};
+use crate::{Change, Label, Moved, Node, Parting, Pockets, Voxels, AIR};
 
 const SIDE: usize = 8;
 const STONE: u8 = 1;
@@ -141,6 +141,56 @@ fn every_voxel_is_in_one_node() {
             }
         }
     }
+    (0..3).for_each(|cell| counted(&pockets, cell));
+}
+
+/// Each node of a cell is what its voxels come to, and they are in the order of
+/// their first ones.
+fn counted(pockets: &Pockets, cell: u32) {
+    let side = pockets.side();
+    let corner = pockets.cell_place(cell).map(|along| along * side);
+    let nodes = |is_pocket: bool, count: usize| {
+        let mut first = 0;
+        (0..count as u16)
+            .map(|index| {
+                let own = if is_pocket {
+                    Label::Pocket(index)
+                } else {
+                    Label::Part(index)
+                };
+                let voxels: Vec<[usize; 3]> = (pockets.labels(cell).enumerate())
+                    .filter(|(_, label)| *label == own)
+                    .map(|(voxel, _)| [voxel % side, voxel / side % side, voxel / side.pow(2)])
+                    .collect();
+                let [x, y, z] = voxels[0];
+                let at = x + side * (y + side * z);
+                assert!(index == 0 || at > first, "{own:?} of {cell}");
+                first = at;
+                voxels
+            })
+            .collect::<Vec<_>>()
+    };
+    let is_middle = |middle: [f32; 3], voxels: &[[usize; 3]]| {
+        for axis in 0..3 {
+            let sum: usize = voxels.iter().map(|at| corner[axis] + at[axis]).sum();
+            let mean = sum as f32 / voxels.len() as f32 + 0.5;
+            assert!((middle[axis] - mean).abs() < 1e-3, "{middle:?} of {cell}");
+        }
+    };
+    let told = pockets.pockets(cell);
+    for (pocket, voxels) in told.iter().zip(nodes(true, told.len())) {
+        assert_eq!(pocket.voxels as usize, voxels.len());
+        for (layer, count) in pocket.by_layer.iter().enumerate() {
+            let there = voxels.iter().filter(|at| at[1] == layer).count();
+            assert_eq!(usize::from(*count), there);
+        }
+        is_middle(pocket.middle, &voxels);
+    }
+    let told = pockets.parts(cell);
+    for (part, voxels) in told.iter().zip(nodes(false, told.len())) {
+        assert_eq!(part.voxels as usize, voxels.len());
+        is_middle(part.middle, &voxels);
+    }
 }
 
 /// Every voxel of the old and the new nodes of the touched cells is counted
@@ -241,6 +291,7 @@ fn a_space_read_by_many_threads_is_as_one_reads_it() {
     for cell in 0..by_many.cell_count() as u32 {
         assert_eq!(by_many.pockets(cell), by_one.pockets(cell));
         assert_eq!(by_many.parts(cell), by_one.parts(cell));
+        counted(&by_many, cell);
     }
     assert!(by_many.openings().eq(by_one.openings()));
     assert!(by_many.contacts().eq(by_one.contacts()));

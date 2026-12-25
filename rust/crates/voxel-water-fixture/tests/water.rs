@@ -535,6 +535,28 @@ fn a_place_edited_at_random_is_the_place_read_again() {
     }
 }
 
+/// A large place's openings are read by many threads, and those of an edit by
+/// one.
+#[test]
+fn a_place_set_up_by_many_threads_is_as_one_sets_it_up() {
+    const SIDE: usize = 4;
+    let size = [20 * SIDE, 4 * SIDE, 20 * SIDE];
+    let mut voxels = Voxels::filled(size, 0);
+    let dry = Pockets::read(&voxels, SIDE);
+    let mut by_one = Water::new(&dry, f64::from(VOXEL));
+    for at in 0..size.iter().product() {
+        let [x, y, z] = voxels.place(at);
+        if x % 11 == 0 && z % 7 > 1 || y == 9 && x * z % 5 != 0 {
+            voxels.set([x, y, z], 1);
+        }
+    }
+    let mut pockets = dry.clone();
+    let change = pockets.edit(&voxels, 0..dry.cell_count() as u32);
+    by_one.edit(&dry, &pockets, &change);
+    let by_many = Water::new(&pockets, f64::from(VOXEL));
+    assert!(told(by_many.space()) == told(by_one.space()));
+}
+
 /// The same shot through the floor of the same reservoir, wherever the
 /// building stands in the cells.
 #[test]

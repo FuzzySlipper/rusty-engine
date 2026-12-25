@@ -219,8 +219,10 @@ impl Pockets {
         }
 
         // Which body each voxel is in, first as connected, then as parted.
+        let places = places(side);
         let mut bodies = Bodies {
             side,
+            places: &places,
             of: vec![UNREAD; count],
             count: 0,
         };
@@ -228,85 +230,88 @@ impl Pockets {
         let rooms = around.map(rooms);
         let one_room = |a: usize, b: usize| rooms.as_ref().is_none_or(|rooms| rooms[a] == rooms[b]);
         let mut found = bodies.connect(&all, |a, b| materials[a] == materials[b] && one_room(a, b));
-        let mut whole = Vec::with_capacity(found.len());
         while let Some(body) = found.pop() {
             let cut = (self.parting != Parting::Joined && materials[usize::from(body[0])] == AIR)
                 .then(|| bodies.narrows(&body))
                 .flatten();
             let Some((axis, plane)) = cut else {
-                whole.push(body);
                 continue;
             };
-            let along = |voxel: usize| voxel / side.pow(axis as u32) % side;
             for voxel in &body {
                 bodies.of[usize::from(*voxel)] = UNREAD;
             }
             let (low, high): (Vec<u16>, Vec<u16>) = body
                 .iter()
-                .partition(|voxel| along(usize::from(**voxel)) < plane);
+                .partition(|voxel| usize::from(places[usize::from(**voxel)][axis]) < plane);
             found.extend(bodies.connect(&low, |_, _| true));
             found.extend(bodies.connect(&high, |_, _| true));
         }
-        // In the order of their first voxels, whatever the order of finding.
-        for body in &mut whole {
-            body.sort_unstable();
-        }
-        whole.sort_unstable_by_key(|body| body[0]);
-        let mut labels = vec![0; count];
-        for body in &whole {
-            let material = materials[usize::from(body[0])];
-            let label = if material == AIR {
-                Label::Pocket(read.pockets.len() as u16)
-            } else {
-                Label::Part(read.parts.len() as u16)
-            };
-            let mut by_layer = [0; MAX_SIDE];
-            let mut places = [0.0_f32; 3];
-            for voxel in body.iter().map(|voxel| usize::from(*voxel)) {
-                labels[voxel] = label.pack();
-                let at = [voxel % side, voxel / side % side, voxel / (side * side)];
-                by_layer[at[1]] += 1;
-                for (sum, along) in places.iter_mut().zip(at) {
-                    *sum += along as f32;
+        // They are told in the order of their first voxels. Until all of one
+        // are counted its middle is the sum of their places.
+        let mut told = vec![None; usize::from(bodies.count)];
+        let mut labels = Vec::with_capacity(count);
+        for ((body, material), at) in bodies.of.iter().zip(materials).zip(&places) {
+            let label = *told[usize::from(*body)].get_or_insert_with(|| {
+                if *material == AIR {
+                    read.pockets.push(Pocket {
+                        voxels: 0,
+                        by_layer: [0; MAX_SIDE],
+                        middle: [0.0; 3],
+                    });
+                    Label::Pocket(read.pockets.len() as u16 - 1)
+                } else {
+                    read.parts.push(Part {
+                        material: *material,
+                        voxels: 0,
+                        middle: [0.0; 3],
+                    });
+                    Label::Part(read.parts.len() as u16 - 1)
                 }
-            }
-            let voxels = body.len() as u32;
-            let middle =
-                [0, 1, 2].map(|axis| corner[axis] as f32 + 0.5 + places[axis] / voxels as f32);
-            match label {
-                Label::Pocket(_) => read.pockets.push(Pocket {
-                    voxels,
-                    by_layer,
-                    middle,
-                }),
-                Label::Part(_) => read.parts.push(Part {
-                    material,
-                    voxels,
-                    middle,
-                }),
+            });
+            labels.push(label.pack());
+            let (voxels, sums) = match label {
+                Label::Pocket(index) => {
+                    let pocket = &mut read.pockets[usize::from(index)];
+                    pocket.by_layer[usize::from(at[1])] += 1;
+                    (&mut pocket.voxels, &mut pocket.middle)
+                }
+                Label::Part(index) => {
+                    let part = &mut read.parts[usize::from(index)];
+                    (&mut part.voxels, &mut part.middle)
+                }
+            };
+            *voxels += 1;
+            for (sum, along) in sums.iter_mut().zip(at) {
+                *sum += f32::from(*along);
             }
         }
-        read.labels = Some(labels.into_boxed_slice());
+        let pockets = read.pockets.iter_mut();
+        let pockets = pockets.map(|pocket| (pocket.voxels, &mut pocket.middle));
+        let parts = read.parts.iter_mut();
+        for (voxels, middle) in pockets.chain(parts.map(|part| (part.voxels, &mut part.middle))) {
+            for (along, corner) in middle.iter_mut().zip(corner) {
+                *along = corner as f32 + 0.5 + *along / voxels as f32;
+            }
+        }
         let mut met = Meetings::default();
         for (axis, stride) in [1, side, side * side].into_iter().enumerate() {
-            for voxel in 0..count {
-                let along = voxel / stride % side;
-                if along + 1 == side {
+            for (voxel, at) in places.iter().enumerate() {
+                let along = usize::from(at[axis]);
+                if along + 1 == side || labels[voxel] == labels[voxel + stride] {
                     continue;
                 }
-                let (low, high) = (read.label(voxel), read.label(voxel + stride));
+                let [low, high] = [voxel, voxel + stride].map(|voxel| Label::unpack(labels[voxel]));
                 let plane = (corner[axis] + along + 1) as f32;
                 if let (Label::Pocket(low), Label::Pocket(high)) = (low, high) {
-                    if low != high {
-                        let [low, high] = [low, high].map(|index| Some(Node { cell, index }));
-                        let layer = (axis != 1).then_some(voxel / side % side);
-                        open(&mut read.openings, axis, plane, [low, high], layer);
-                    }
-                } else if low != high {
+                    let [low, high] = [low, high].map(|index| Some(Node { cell, index }));
+                    let layer = (axis != 1).then_some(usize::from(at[1]));
+                    open(&mut read.openings, axis, plane, [low, high], layer);
+                } else {
                     met.add(low, high, axis, plane, [&read, &read]);
                 }
             }
         }
+        read.labels = Some(labels.into_boxed_slice());
         read.contacts = met.contacts([cell, cell]);
         face_squarely(&mut read.openings);
         read
@@ -314,7 +319,8 @@ impl Pockets {
 
     fn read_face(&self, axis: usize, at: [usize; 3]) -> Face {
         let side = self.side;
-        let stride = [1, side, side * side][axis];
+        let strides = [1, side, side * side];
+        let stride = strides[axis];
         let low = (at[axis] > 0).then(|| {
             let mut low = at;
             low[axis] -= 1;
@@ -327,12 +333,13 @@ impl Pockets {
         let plane = (at[axis] * side) as f32;
         let mut met = Meetings::default();
         let mut openings: Vec<Opening> = Vec::new();
-        for voxel in 0..side.pow(3) {
-            if !(voxel / stride).is_multiple_of(side) {
-                continue;
-            }
+        // The voxels of the face, in order.
+        let [across, up] = [[1, 2], [0, 2], [0, 1]][axis];
+        for face in 0..side * side {
+            let at = [face % side, face / side];
+            let voxel = at[0] * strides[across] + at[1] * strides[up];
             // A side face's layer is its height; a floor has none.
-            let layer = (axis != 1).then_some(voxel / side % side);
+            let layer = [Some(at[0]), None, Some(at[1])][axis];
             let labels = [
                 low.map(|_| sides[0].label(voxel + stride * (side - 1))),
                 high.map(|_| sides[1].label(voxel)),
@@ -369,7 +376,7 @@ impl Pockets {
 /// Reads `count` things in order, a large space's by half of the machine's
 /// threads: the first reading of a building of 60 by 60 m takes one thread
 /// seconds, and nothing flows there until it is done.
-fn spread<T: Send>(count: usize, read: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub fn spread<T: Send>(count: usize, read: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let threads = thread::available_parallelism().map_or(1, NonZero::get) / 2;
     let threads = threads.min(count / BATCH);
     if threads < 2 {
@@ -412,6 +419,18 @@ const NARROW: f32 = 0.75;
 /// And only between bodies this wide, as a share of the cell's face: the
 /// crannies of a heap of rubble are not rooms.
 const WIDE: f32 = 0.125;
+
+/// Where in a cell each of its voxels is, in order.
+fn places(side: usize) -> Vec<[u8; 3]> {
+    let along = 0..side as u8;
+    let mut places = Vec::with_capacity(side.pow(3));
+    for z in along.clone() {
+        for y in along.clone() {
+            places.extend(along.clone().map(|x| [x, y, z]));
+        }
+    }
+    places
+}
 
 /// Adds one fine face to the opening between two pockets.
 fn open(
@@ -467,14 +486,15 @@ fn open_in(run: &[u8]) -> u64 {
 }
 
 /// The bodies of a cell's voxels while they are found.
-struct Bodies {
+struct Bodies<'a> {
     side: usize,
+    places: &'a [[u8; 3]],
     /// Each voxel's body, or [`UNREAD`].
     of: Vec<u16>,
     count: u16,
 }
 
-impl Bodies {
+impl Bodies<'_> {
     /// Splits some voxels, all unread, into connected bodies.
     fn connect(&mut self, voxels: &[u16], same: impl Fn(usize, usize) -> bool) -> Vec<Vec<u16>> {
         // Marks the voxels that may be reached, so a body stays among them.
@@ -496,8 +516,8 @@ impl Bodies {
             while let Some(&voxel) = found.get(next) {
                 next += 1;
                 let voxel = usize::from(voxel);
-                for stride in [1, side, side * side] {
-                    let along = voxel / stride % side;
+                for (along, stride) in self.places[voxel].into_iter().zip([1, side, side * side]) {
+                    let along = usize::from(along);
                     for to in [
                         (along > 0).then(|| voxel - stride),
                         (along + 1 < side).then(|| voxel + stride),
@@ -530,7 +550,7 @@ impl Bodies {
             let mut wide = [0_u16; MAX_SIDE];
             let mut faces = [0_u16; MAX_SIDE];
             for voxel in body.iter().map(|voxel| usize::from(*voxel)) {
-                let along = voxel / stride % side;
+                let along = usize::from(self.places[voxel][axis]);
                 wide[along] += 1;
                 if along + 1 < side && self.of[voxel + stride] == own {
                     faces[along] += 1;

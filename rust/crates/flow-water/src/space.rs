@@ -2,7 +2,7 @@
 //! at each height, and the openings between them with their heights and what a
 //! stream loses on its way through.
 
-use voxel_pockets::{Change, Label, Opening, Pocket, Pockets};
+use voxel_pockets::{spread, Change, Label, Opening, Pocket, Pockets};
 
 /// A node's place in [`Space::nodes`], its own until its cell is edited; ids
 /// of nodes that went are used again.
@@ -207,19 +207,20 @@ impl Space {
         for cell in cells.clone() {
             space.add_nodes(pockets, cell, &mut edited);
         }
+        let mut seams = Vec::with_capacity(pockets.seam_count());
         for cell in cells {
-            let [own, _, x, _, y, _, z] = pockets.seams_of(cell);
-            for seam in [own, x, y, z] {
-                space.add_links(pockets, seam, &mut edited);
-            }
+            let [own, low_x, x, low_y, y, low_z, z] = pockets.seams_of(cell);
+            seams.extend([own, x, y, z]);
             // The place's low edge is no cell's high side.
             let place = pockets.cell_place(cell);
-            for (axis, &along) in place.iter().enumerate() {
-                let [_, x, _, y, _, z, _] = pockets.seams_of(cell);
-                if along == 0 {
-                    space.add_links(pockets, [x, y, z][axis], &mut edited);
-                }
-            }
+            let low = place.into_iter().zip([low_x, low_y, low_z]);
+            seams.extend(low.filter(|(along, _)| *along == 0).map(|(_, seam)| seam));
+        }
+        // Nearly all the time goes into what the openings are to a stream, and
+        // that hangs on no other link.
+        let holes = spread(seams.len(), |at| space.holes_of(pockets, seams[at]));
+        for (seam, holes) in seams.into_iter().zip(holes) {
+            space.link_up(pockets, seam, holes, &mut edited);
         }
         space
     }
@@ -536,11 +537,30 @@ impl Space {
     /// Adds the links of one seam: inside a cell, or across the face between
     /// two, or at the place's edge.
     fn add_links(&mut self, pockets: &Pockets, seam: u32, edited: &mut Edited) {
-        for opening in pockets.openings_in(seam) {
-            for hole in self.holes(pockets, opening) {
+        self.link_up(pockets, seam, self.holes_of(pockets, seam), edited);
+    }
+
+    /// The same with [`Self::holes_of`] it.
+    fn link_up(
+        &mut self,
+        pockets: &Pockets,
+        seam: u32,
+        holes: Vec<Vec<Hole>>,
+        edited: &mut Edited,
+    ) {
+        for (opening, holes) in pockets.openings_in(seam).iter().zip(holes) {
+            for hole in holes {
                 self.add_link(opening, hole, edited);
             }
         }
+    }
+
+    /// The holes of each opening of a seam.
+    fn holes_of(&self, pockets: &Pockets, seam: u32) -> Vec<Vec<Hole>> {
+        let openings = pockets.openings_in(seam).iter();
+        openings
+            .map(|opening| self.holes(pockets, opening))
+            .collect()
     }
 
     /// What an opening is to a stream, in as many parts as it comes in.
@@ -630,22 +650,26 @@ impl Space {
             .low
             .is_some_and(|low| Some(low.cell) == opening.high.map(|h| h.cell));
         let along = if inside { 0..side - 1 } else { side - 1..side };
-        let holds = |at: [i32; 3], node: Option<voxel_pockets::Node>| match node {
-            Some(node) => pockets.pocket_at(at.map(|along| along as usize)) == Some(node),
-            None => true,
+        let strides = [1, side, side * side];
+        // Past the edge all is open.
+        let holds = |node: Option<voxel_pockets::Node>, voxel: i32| {
+            node.is_none_or(|node| {
+                pockets.label_in(node.cell, voxel as usize) == Label::Pocket(node.index)
+            })
         };
         let mut parts = Vec::new();
         for along in along {
             let mut faces = Vec::new();
             for v in 0..side {
                 for u in 0..side {
-                    let mut at = corner;
-                    at[axis] += along;
-                    at[(axis + 1) % 3] += u;
-                    at[(axis + 2) % 3] += v;
-                    let mut over = at;
-                    over[axis] += 1;
-                    if holds(at, opening.low) && holds(over, opening.high) {
+                    let flat = u * strides[(axis + 1) % 3] + v * strides[(axis + 2) % 3];
+                    let low = flat + along * strides[axis];
+                    let high = if inside { low + strides[axis] } else { flat };
+                    if holds(opening.low, low) && holds(opening.high, high) {
+                        let mut at = corner;
+                        at[axis] += along;
+                        at[(axis + 1) % 3] += u;
+                        at[(axis + 2) % 3] += v;
                         faces.push(at);
                     }
                 }

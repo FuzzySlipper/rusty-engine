@@ -115,6 +115,24 @@ impl Ground {
         !self.levels.is_empty()
     }
 
+    /// Writes a row along x from `at` on where every voxel is a cube, by kind,
+    /// none of them one that lets things through and is something. Gives the
+    /// first and the last of it that changed.
+    pub(super) fn write(&mut self, at: [usize; 3], kinds: &[u8]) -> Option<[usize; 2]> {
+        debug_assert!(!self.smooth());
+        let mut others = self.kinds.write(at, kinds);
+        if self.may_be_open() {
+            let from = self.kinds.index(at);
+            for (x, open) in self.open[from..][..kinds.len()].iter_mut().enumerate() {
+                if open.take().is_some() {
+                    let [first, last] = others.unwrap_or([x, x]);
+                    others = Some([first.min(x), last.max(x)]);
+                }
+            }
+        }
+        others
+    }
+
     /// Writes a voxel of a material of a kind, with its density.
     pub(super) fn set(
         &mut self,
@@ -167,9 +185,11 @@ impl Ground {
         ]
     }
 
-    /// The kind of a voxel's fine ones, where every voxel is a cube.
-    pub(super) fn whole(&self, at: [usize; 3]) -> u8 {
-        self.kinds.get(at)
+    /// The kinds of so many voxels along x from `at` on, where every voxel is a
+    /// cube.
+    pub(super) fn row(&self, at: [usize; 3], count: usize) -> &[u8] {
+        let from = self.kinds.index(at);
+        &self.kinds.materials()[from..from + count]
     }
 
     pub(super) fn fill(&self, at: [usize; 3]) -> Fill {

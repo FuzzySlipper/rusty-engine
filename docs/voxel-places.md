@@ -168,11 +168,12 @@ that takes water 12 ms and smoke 1 ms. While fire eats at many walls the reader'
 is 3 to 5 %. As a reading falls due after the session's voxels changed, the call
 compares the chunks in the place's box, one pointer each.
 
-On an i7-12700K, a place of 32 by 16 by 32 voxels at `Subdivide` 8 is first read
-in 0.4 s, or 0.5 s on smooth ground. A storey of 62 by 62 m, 7 m high in voxels of
-1/16 m and with 30 doors, takes 2.5 s. A hole of 3 voxels across is read again in
-under 1 ms in cubes and in about 15 ms in smooth ground, whose surface it moves
-farther around. 500 voxel bodies at rest add less than 0.1 ms to a call.
+The first reading of a large place, and what its water has to know of it, are shared
+among half of the machine's threads. On the same processor a level of 56 by 44 m, 6 m
+high in voxels of 1/16 m and with 34 doors, is read in 0.22 s, and its water is there
+0.1 s later. On an i7-12700K, a hole of 3 voxels across is read again in under 1 ms in
+cubes and in about 15 ms in smooth ground, whose surface it moves farther around. 500
+voxel bodies at rest add less than 0.1 ms to a call.
 
 A world-origin rebase moves nothing in a place. A place outlives its session as
 it was last read; dispose it with the session.
