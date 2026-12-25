@@ -1017,15 +1017,21 @@ impl RuntimeFireBridge {
         let fire = self.fire(fire)?;
         let frame = self.frame(fire)?;
         let mut bodies = self.bodies().ok();
+        let mut followed = None;
         let mut read = |spot: &Spot| {
-            // What moves is where it is by now.
+            // What moves is where it is by now. The solver is asked once for
+            // the cells of a body, which lie together.
             let (position, body, panel) = match spot.body {
                 Some((id, own)) if id & SOLID != 0 => {
                     let at = fire.on_solid(id, own)?.map(|along| along as f32);
                     (frame.point(at), 0, fire.panel(id))
                 }
                 Some((id, own)) => {
-                    let body = bodies.as_mut()?.body_now(VoxelBodyId(id))?;
+                    let bodies = bodies.as_mut()?;
+                    if followed.replace(id) != Some(id) {
+                        bodies.body_now(VoxelBodyId(id));
+                    }
+                    let body = bodies.body(VoxelBodyId(id))?;
                     (on_body(body, own), id, Default::default())
                 }
                 None => (frame.point(spot.at), 0, Default::default()),
@@ -1039,7 +1045,8 @@ impl RuntimeFireBridge {
                 material_slot: spot.slot.into(),
             })
         };
-        let spots: Vec<_> = fire.latest.spots.iter().filter_map(&mut read).collect();
+        let mut spots = Vec::with_capacity(fire.latest.spots.len());
+        spots.extend(fire.latest.spots.iter().filter_map(&mut read));
         let result = NativeFireSpotsResult {
             spots: spots.as_ptr(),
             spots_len: spots.len(),

@@ -87,9 +87,9 @@ public sealed record FireLook
 
 /// <summary>
 /// Draws an <c>engine.Fire</c> from what burns in it: flames, sparks, coals and firelight, and smoke in the open. What it
-/// costs the renderer's thread grows with the fire only so far: indoors a few bursts hold many flames each, in the open one
-/// emitter gives flames to all that burns, and there are as many lamps for a field as for a room. Call
-/// <see cref="Update"/> once an update.
+/// costs grows with the fire only so far: indoors a few bursts hold many flames each, in the open one emitter gives flames
+/// to all that burns, there are as many lamps for a field as for a room, and what burns is read less often the more it is.
+/// Call <see cref="Update"/> once an update.
 /// </summary>
 public sealed class FirePresentation : IDisposable
 {
@@ -97,6 +97,10 @@ public sealed class FirePresentation : IDisposable
     private const float Hearth = 1.6f;
     private const float Step = 1f / 60, FlameSeconds = 0.8f;
     private const int MostSteps = 6, MostFed = 24, FlamesEach = 3, MostTongues = 64, CoalSteps = 30, PlaceSteps = 6;
+    /// <summary>What burns is read again after a step for each so many of it.</summary>
+    private const int ReadAStep = 3_000;
+    /// <summary>In the open, how many of what burns are places for particles at once. More take turns, each time it is read.</summary>
+    private const int MostPlaces = 8_192;
     private const float Fades = 5, FadesForAnother = 20, Keeps = 1.25f, LampWatts = 60_000, LeastLamp = 200, FlamesPerSecond = 14;
     // In the open, by two lists of places: one that gives everything as many flames, and one that goes by the watts.
     private const ulong ByCount = 0, ByWatts = 1, JustBurnt = 2, FirstOwn = 3;
@@ -107,13 +111,22 @@ public sealed class FirePresentation : IDisposable
 
     private readonly IEngineContext engine;
     private readonly Dictionary<(int, int, int), Lamp> lamps = [];
-    private readonly Dictionary<(int, int, int), (Vector3 Sum, float Watts)> hearths = [];
-    private readonly List<PresentationParticlePlace> byCount = [], byWatts = [], ashes = [];
+    private readonly Dictionary<(int, int, int), Heat> hearths = [];
+    private readonly HashSet<(int, int, int)> lit = [];
+    private readonly List<PresentationParticlePlace> ashes = [];
     private readonly FollowingEmitter flames, sparks, puffs;
     private readonly ulong firstId;
     private readonly Random chance;
+    // What burns, as it was last read. Indoors where each is and the watts of all up to it, in the open two lists of places.
+    private int burning;
+    private float all;
+    private Vector3[] spots = [];
+    private float[] upTo = [];
+    private PresentationParticlePlace[] byCount = [], byWatts = [];
+    private bool spread;
+    private FireLook? readFor;
     private float sparksOwed, coalsOwed, waits;
-    private int step;
+    private int step, readAt, turn;
     private ulong seed, own = FirstOwn;
     private double time;
 
@@ -143,21 +156,10 @@ public sealed class FirePresentation : IDisposable
         int steps = Math.Min((int)(waits / Step + 0.01f), MostSteps);
         if (steps == 0) return;
         waits = Math.Clamp(waits - steps * Step, 0, Step);
-        ReadOnlySpan<FireSpot> fires = engine.Fire.ReadBurning(Fire).Span;
-        hearths.Clear();
-        float all = 0;
-        foreach (FireSpot fire in fires)
-        {
-            (int, int, int) cell = Cell(fire.Position);
-            (Vector3 sum, float watts) = hearths.GetValueOrDefault(cell);
-            hearths[cell] = (sum + fire.Position * fire.Watts, watts + fire.Watts);
-            all += fire.Watts;
-        }
+        if (step >= readAt || !ReferenceEquals(readFor, Look)) Read();
         time += steps * Step;
         Shine(steps * Step);
-        // Reading voxels in between leaves the list alone, and another call of the fire's would not.
-        FireSpot[] burning = fires.ToArray();
-        for (int at = 0; at < steps; at++) Burn(burning, all);
+        for (int at = 0; at < steps; at++) Burn();
     }
 
     /// <summary>Ground that has just burnt off glows for a while: say where it bared (<c>FireEvent.Bared</c>).</summary>
@@ -172,7 +174,44 @@ public sealed class FirePresentation : IDisposable
         lamps.Clear();
     }
 
-    private void Burn(FireSpot[] fires, float all)
+    /// <summary>Sums up what burns by hearth, gives the hearths' lamps out anew, and keeps what the flames are drawn from.</summary>
+    private void Read()
+    {
+        ReadOnlySpan<FireSpot> fires = engine.Fire.ReadBurning(Fire).Span;
+        burning = fires.Length;
+        readFor = Look;
+        readAt = step + Math.Max(Look.Open ? PlaceSteps : 1, burning / ReadAStep);
+        if (!Look.Open) (spots, upTo) = (Room(spots), Room(upTo));
+        hearths.Clear();
+        all = 0;
+        // Neighbours in the list mostly are of one hearth.
+        (int, int, int) cell = default;
+        Heat? hearth = null;
+        for (int at = 0; at < fires.Length; at++)
+        {
+            (Vector3 position, float watts) = (fires[at].Position, fires[at].Watts);
+            (int, int, int) here = Cell(position);
+            if (hearth is null || here != cell)
+            {
+                cell = here;
+                if (!hearths.TryGetValue(cell, out hearth)) hearths.Add(cell, hearth = new());
+            }
+            hearth.Sum += position * watts;
+            hearth.Watts += watts;
+            all += watts;
+            if (!Look.Open) (spots[at], upTo[at]) = (position, all);
+        }
+        foreach (Heat one in hearths.Values) one.Height = Height(one.Watts);
+        // What has a lamp keeps it from what is hardly brighter.
+        lit.Clear();
+        lit.UnionWith(hearths.OrderByDescending(one => one.Value.Watts * (lamps.ContainsKey(one.Key) ? Keeps : 1)).Take(Math.Max(0, Look.Lamps)).Select(one => one.Key));
+        Spread(Look.Open ? fires : default);
+    }
+
+    /// <summary>An array for all that burns: the one there is, if it is large enough.</summary>
+    private T[] Room<T>(T[] had) => had.Length >= burning ? had : new T[burning + burning / 2];
+
+    private void Burn()
     {
         step++;
         if (step % CoalSteps == 0 && ashes.Count > 0)
@@ -182,45 +221,51 @@ public sealed class FirePresentation : IDisposable
             Emit(FirePart.Coals, Coals(default, 0, (uint)ashes.Count * CoalsEach) with { Places = firstId + JustBurnt });
             ashes.Clear();
         }
-        if (step % PlaceSteps == 0) Spread(Look.Open ? fires : [], Look.Open ? all : 0);
         if (Look.Open || all <= 0) return;
         // A few flames on everything that burns, and more on a small fire.
-        float births = Look.FlameAmount * Math.Max(fires.Length * FlamesEach * Step / FlameSeconds, Math.Min(40, 2 + fires.Length / 2));
+        float births = Look.FlameAmount * Math.Max(burning * FlamesEach * Step / FlameSeconds, Math.Min(40, 2 + burning / 2));
         if (births > 0)
         {
-            int fed = Math.Min(MostFed, 2 + fires.Length / 2);
+            int fed = Math.Min(MostFed, 2 + burning / 2);
             uint tongues = (uint)Math.Clamp(births / fed, 1, MostTongues);
             float wide = Math.Min(0.2f, 0.05f + 0.05f * (tongues - 1));
             for (int at = 0; at < fed; at++)
             {
-                FireSpot fire = Draw(fires, all);
-                Rise(fire.Position, Height(hearths[Cell(fire.Position)].Watts), tongues, new(wide, 0.04f, wide));
+                Vector3 spot = Draw();
+                Rise(spot, hearths[Cell(spot)].Height, tongues, new(wide, 0.04f, wide));
             }
         }
-        Often(ref sparksOwed, Look.SparkAmount * all / 300_000, 1, 1, count => Emit(FirePart.Sparks, Sparks(Draw(fires, all).Position, count)));
-        Often(ref coalsOwed, fires.Length / 1200f, 6, 2, count => Emit(FirePart.Coals, Coals(Draw(fires, all).Position, 0.07f + 0.02f * count, count)));
+        Often(ref sparksOwed, Look.SparkAmount * all / 300_000, 1, 1, count => Emit(FirePart.Sparks, Sparks(Draw(), count)));
+        Often(ref coalsOwed, burning / 1200f, 6, 2, count => Emit(FirePart.Coals, Coals(Draw(), 0.07f + 0.02f * count, count)));
     }
 
     /// <summary>Flames, sparks and smoke for a fire in the open, however wide it is.</summary>
-    private void Spread(FireSpot[] fires, float all)
+    private void Spread(ReadOnlySpan<FireSpot> fires)
     {
-        if (fires.Length == 0 && byCount.Count == 0) return;
+        if (fires.Length == 0 && !spread) return;
         const float half = 0.3f;
-        byCount.Clear();
-        byWatts.Clear();
-        foreach (FireSpot fire in fires)
+        spread = fires.Length > 0;
+        if (spread && byCount.Length == 0) (byCount, byWatts) = (new PresentationParticlePlace[MostPlaces], new PresentationParticlePlace[MostPlaces]);
+        (int, int, int) cell = default;
+        float height = 0;
+        int every = (fires.Length + MostPlaces - 1) / MostPlaces, places = 0;
+        for (int at = every > 1 ? turn++ % every : 0; at < fires.Length; at += every)
         {
+            Vector3 position = fires[at].Position;
+            (int, int, int) here = Cell(position);
+            if (places == 0 || here != cell) (cell, height) = (here, hearths[here].Height);
             // Flames stand as high as what burns about them makes them; sparks and smoke are as large everywhere.
-            byCount.Add(new() { Position = fire.Position, HalfWidth = half, Weight = 1, Scale = Height(hearths[Cell(fire.Position)].Watts) });
-            byWatts.Add(new() { Position = fire.Position, HalfWidth = half, Weight = fire.Watts });
+            byCount[places] = new() { Position = position, HalfWidth = half, Weight = 1, Scale = height };
+            byWatts[places++] = new() { Position = position, HalfWidth = half, Weight = fires[at].Watts };
         }
-        engine.Presentation.SetParticlePlaces(new(firstId + ByCount, byCount.ToArray()));
-        engine.Presentation.SetParticlePlaces(new(firstId + ByWatts, byWatts.ToArray()));
-        flames.Give(Look, Look.FlameAmount * Math.Max(fires.Length * OpenFlames, fires.Length == 0 ? 0 : Math.Min(MostSmallFireFlames, FewestFlames + fires.Length * SmallFireFlames)),
+        engine.Presentation.SetParticlePlaces(new(firstId + ByCount, byCount.AsMemory(0, places)));
+        engine.Presentation.SetParticlePlaces(new(firstId + ByWatts, byWatts.AsMemory(0, places)));
+        float watts = spread ? all : 0;
+        flames.Give(Look, Look.FlameAmount * Math.Max(fires.Length * OpenFlames, spread ? Math.Min(MostSmallFireFlames, FewestFlames + fires.Length * SmallFireFlames) : 0),
             () => Vary(FirePart.Flames, Sheet()));
-        sparks.Give(Look, Look.SparkAmount * Math.Min(MostSparksASecond, all * SparksAWatt),
+        sparks.Give(Look, Look.SparkAmount * Math.Min(MostSparksASecond, watts * SparksAWatt),
             () => Vary(FirePart.Sparks, Sparks(default, 0) with { Places = firstId + ByWatts, MaxParticles = MostSparks }));
-        puffs.Give(Look, Look.SmokeAmount * Math.Min(MostPuffsASecond, all * PuffsAWatt),
+        puffs.Give(Look, Look.SmokeAmount * Math.Min(MostPuffsASecond, watts * PuffsAWatt),
             () => Vary(FirePart.Smoke, Puffs() with { Places = firstId + ByWatts, MaxParticles = MostPuffs }));
     }
 
@@ -239,12 +284,11 @@ public sealed class FirePresentation : IDisposable
         came = Math.Min(came - lots * each, 1);
     }
 
-    private FireSpot Draw(FireSpot[] fires, float all)
+    /// <summary>Where something burns, more likely the more watts it has.</summary>
+    private Vector3 Draw()
     {
-        float left = chance.NextSingle() * all;
-        foreach (FireSpot fire in fires)
-            if ((left -= fire.Watts) <= 0) return fire;
-        return fires[^1];
+        int at = Array.BinarySearch(upTo, 0, burning, chance.NextSingle() * all);
+        return spots[Math.Min(at < 0 ? ~at : at, burning - 1)];
     }
 
     /// <summary>Flames stand as high as what burns about them together makes them.</summary>
@@ -398,6 +442,13 @@ public sealed class FirePresentation : IDisposable
 
     private PresentationParticleDescriptor Vary(FirePart part, PresentationParticleDescriptor what) => Look.Vary?.Invoke(part, what) ?? what;
 
+    /// <summary>What burns in a cell of a coarse grid: its places by their watts, those together, and how high its flames stand.</summary>
+    private sealed class Heat
+    {
+        public Vector3 Sum;
+        public float Watts, Height;
+    }
+
     private readonly record struct Lamp(ulong Id, Light Light, Vector3 At, float Watts);
 
     /// <summary>
@@ -407,8 +458,6 @@ public sealed class FirePresentation : IDisposable
     private void Shine(float seconds)
     {
         int most = Math.Max(0, Look.Lamps);
-        // What has a lamp keeps it from what is hardly brighter.
-        HashSet<(int, int, int)> lit = [.. hearths.OrderByDescending(hearth => hearth.Value.Watts * (lamps.ContainsKey(hearth.Key) ? Keeps : 1)).Take(most).Select(hearth => hearth.Key)];
         foreach (((int, int, int) cell, Lamp dark) in lamps.OrderBy(light => lit.Contains(light.Key)).ThenBy(light => light.Value.Watts).Take(lamps.Count - most).ToArray())
         {
             dark.Light.Dispose();
@@ -435,10 +484,11 @@ public sealed class FirePresentation : IDisposable
         (int, int, int)[] shadowed = [.. lamps.OrderByDescending(light => light.Value.Watts).Take(Look.ShadowedLamps).Select(light => light.Key)];
         foreach (((int, int, int) cell, Lamp was) in lamps.ToArray())
         {
-            (Vector3 sum, float wanted) = lit.Contains(cell) ? hearths[cell] : default;
+            Heat? hearth = lit.Contains(cell) ? hearths[cell] : null;
+            float wanted = hearth?.Watts ?? 0;
             float now = was.Watts + (wanted - was.Watts) * (wanted > 0 ? follow : leave);
             if (wanted == 0 && now < LeastLamp) { was.Light.Dispose(); lamps.Remove(cell); continue; }
-            Vector3 there = wanted > 0 ? Vector3.Lerp(was.At, sum / wanted, follow) : was.At;
+            Vector3 there = wanted > 0 ? Vector3.Lerp(was.At, hearth!.Sum / wanted, follow) : was.At;
             lamps[cell] = was with { At = there, Watts = now };
             engine.Graphics.UpdateLight(new(was.Light, new(was.Id, false, 0, Shining(there, now, (was.Id - firstId) * 1.7, shadowed.Contains(cell)))));
         }

@@ -40,6 +40,16 @@ internal static class Firelight
         Check.That(Most(Steady, here, far) == 2, "both are when there may be two");
         flames.Look = flames.Look with { Lamps = 0 };
         Check.That(Most(1, here, far) == 0, "none is, at once, when there may be none");
+
+        // A large fire is read less often than a small one, so an update costs no more for it.
+        flames.Look = flames.Look with { Lamps = 1 };
+        told.Reads = 0;
+        Most(Steady, here);
+        Check.That(told.Reads == Steady, "a small fire is read at every step");
+        Vector3[] wide = [.. Enumerable.Range(0, 27_000).Select(at => new Vector3(at % 180, 0, at / 180) * 0.125f)];
+        Most(1, wide);
+        told.Reads = 0;
+        Check.That(Most(Steady, wide) == 1 && told.Reads == Steady / 9, "a fire of 27,000 cells is read at every ninth");
     }
 
     private static bool Near(Told told, Vector3 at) => Vector3.Distance(told.Shine[0].Position, at) < 0.5f;
@@ -50,10 +60,15 @@ internal static class Firelight
         public IEngineContext Engine { get; set; } = null!;
         public FireSpot[] Burns { get; set; } = [];
         public List<LightDescriptor> Shine { get; } = [];
+        public int Reads { get; set; }
 
         protected override object? Invoke(MethodInfo? called, object?[]? with)
         {
-            if (called!.ReturnType == typeof(IFireService)) return Part<IFireService>((_, _) => (ReadOnlyMemory<FireSpot>)Burns);
+            if (called!.ReturnType == typeof(IFireService)) return Part<IFireService>((_, _) =>
+            {
+                Reads++;
+                return (ReadOnlyMemory<FireSpot>)Burns;
+            });
             if (called.ReturnType != typeof(IGraphicsService)) return called.Invoke(Engine, with);
             return Part<IGraphicsService>((method, given) =>
             {
