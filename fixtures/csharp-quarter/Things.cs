@@ -41,6 +41,8 @@ internal sealed class Things : IDisposable
     private readonly Queue<Thing> pieces = [];
     private readonly List<(Thing Thing, float Left)> grenades = [];
     private readonly List<(Vector3 At, float Kilograms)> due = [];
+    /// <summary>Kegs that have been under water: their powder stays wet, also where a blast shoves the water aside.</summary>
+    private readonly HashSet<ulong> soaked = [];
     private readonly DynamicsBody gate;
     private readonly VoxelBody barge;
     private ulong named = FirstThing;
@@ -201,14 +203,19 @@ internal sealed class Things : IDisposable
         ReadOnlySpan<FireSample> fires = engine.Fire.Sample(new(quarter.Fire, at)).Span;
         ReadOnlySpan<BlastSample> blasts = engine.Blast.Sample(new(quarter.Blast, at.AsMemory(0, kegs.Length))).Span;
         bool[] wet = [.. at.Select(point => engine.PlaceWater.Sample(quarter.Place, point).Wet)];
+        for (int keg = 0; keg < kegs.Length; keg++)
+        {
+            if (wet[keg]) soaked.Add(kegs[keg].Id);
+            wet[keg] = soaked.Contains(kegs[keg].Id);
+        }
         if (Spark is { } spark && engine.PlaceWater.Sample(quarter.Place, spark).Wet) drowned = true;
         bool spent = Burnt >= 0 && Spark is null && !drowned;
         bool[] goes = new bool[kegs.Length];
         for (int keg = 0; keg < kegs.Length; keg++) goes[keg] = !wet[keg] && (Lights(fires[keg], KegGlare) || blasts[keg].Peak >= KegPeak || spent && keg == 0);
-        // One keg sets off those beside it in the same moment.
+        // One keg sets off the dry ones beside it in the same moment.
         for (int again = 0; again < kegs.Length; again++)
             for (int keg = 0; keg < kegs.Length; keg++)
-                goes[keg] |= Enumerable.Range(0, kegs.Length).Any(other => goes[other] && Vector3.Distance(at[keg], at[other]) < KegReach);
+                goes[keg] |= !wet[keg] && Enumerable.Range(0, kegs.Length).Any(other => goes[other] && Vector3.Distance(at[keg], at[other]) < KegReach);
         for (int keg = 0; keg < kegs.Length; keg++)
         {
             if (!goes[keg]) continue;

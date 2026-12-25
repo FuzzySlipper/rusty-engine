@@ -50,7 +50,7 @@ the product passes on is in these files:
   the doors as solids of the place, and the wind and rain to the place, which its fire
   takes them from.
 - `Materials.cs`: what each material is to the fire, the blasts, the heat, the ear and the shocks, in one table.
-- `Things.cs`: powder that goes off by fire or by a blast, and not under water.
+- `Things.cs`: powder that goes off by fire or by a blast, and not once it has been under water.
 - `Folk.cs`: what people notice (smoke, glare, water, a bang as loud as it gets to
   them) and do about it: running for the ways out, being thrown, swimming. The crowd
   finds them the way that does not burn.
