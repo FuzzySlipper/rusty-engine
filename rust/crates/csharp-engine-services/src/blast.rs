@@ -23,12 +23,12 @@ use crate::{
     fire::RuntimeFireBridge,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
-    voxel_place::{Blown, PlaceAir, RuntimeVoxelPlaceBridge, Whose},
+    voxel_place::{Blown, Break, PlaceAir, RuntimeVoxelPlaceBridge},
     CsharpEngineServicesError,
 };
 
 mod worker;
-use worker::{Break, Changes, Charge, Snapshot, Worker};
+use worker::{Changes, Charge, Snapshot, Worker};
 
 /// Worker seconds a place's blasts may owe before admitted time is dropped.
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
@@ -517,22 +517,7 @@ impl RuntimeBlastBridge {
         let blast = self.blasts.get_mut(&handle.value).expect("found above");
         let breaks: Vec<_> = std::mem::take(&mut blast.breaks)
             .into_iter()
-            .map(|broken| {
-                let (kind, id, [x, y, z]) = match broken.whose {
-                    Whose::Ground(address) => (NativeBlastBreakKind::Voxel, 0, address),
-                    Whose::Solid(id) => (NativeBlastBreakKind::Solid, id, [0; 3]),
-                    Whose::Body(id) => (NativeBlastBreakKind::Body, id, [0; 3]),
-                };
-                NativeBlastBreak {
-                    kind,
-                    material_slot: u32::from(broken.slot),
-                    address: NativeVoxelAddress { x, y, z },
-                    id,
-                    position: vector(frame.metres(broken.at).map(|along| along as f32)),
-                    size: (broken.size * frame.fine) as f32,
-                    velocity: vector(broken.speed),
-                }
-            })
+            .map(|broken| broken.told(frame.corner, frame.fine))
             .collect();
         let result = NativeBlastBreaksResult {
             breaks: breaks.as_ptr(),

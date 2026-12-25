@@ -27,6 +27,16 @@ internal static class Naming
             new FireChange { MaterialSlot = Wood, Event = FireEvent.Burnt },
         }, 0.125f);
         Check.That(ears.Heard.Select(strike => (strike.At, strike.Material)).SequenceEqual([(Vector3.Zero, Glass), (Vector3.UnitX, Glass)]), "each piece of glass is heard once");
+
+        // Water takes two voxels of the window and a door out, and something of no matter.
+        ears.Heard.Clear();
+        BlastBreak gone = new(BlastBreakKind.Voxel, Glass, default, 0, default, 0.125f, new(6, 0, 0));
+        matters.Crack(ears, new[]
+        {
+            gone, gone with { Position = new(0.1f, 0, 0), Velocity = Vector3.UnitX }, gone with { MaterialSlot = 1 },
+            gone with { Kind = BlastBreakKind.Solid, MaterialSlot = Wood, Position = Vector3.UnitX, Size = 0, Velocity = Vector3.UnitX },
+        });
+        Check.That(ears.Heard is [{ Material: Glass, Speed: 6, Size: > 0.15f and < 0.16f }, { Material: Wood, Speed: 4, Size: 0.5f }], "a blow for the panes, by their size and speed, and one for the door");
     }
 
     private sealed class Ears : EngineFake, IImpactsService

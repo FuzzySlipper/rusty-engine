@@ -11,7 +11,7 @@ internal static class Keeping
     private const uint SmallestBody = 6;
     private const float VoxelSize = 0.25f;
     private const float StepSeconds = 1f / 60;
-    private const ulong Door = 7;
+    private const ulong Door = 7, Hatch = 11;
     private static readonly VoxelBodySceneRegion Floor = new(new(-20, -2, -20), new(20, 0, 20)), Left = new(new(-10, 0, 0), new(-8, 12, 2)),
         Right = new(new(8, 0, 0), new(10, 12, 2)), Beam = new(new(-10, 12, 0), new(10, 14, 2));
 
@@ -35,6 +35,13 @@ internal static class Keeping
         VoxelUpkeepResult hot = kept.Follow();
         Check.That(hot.Edits.Length == 1 && gate.Slot(new(9, 4, 0)) == 0 && hot.Solids is [8] && gate.Told.Removed is [Door, 8], "what heat did to solids and glass");
         Check.That(!kept.Follow().Changed, "nothing hung on that");
+
+        // Water breaks a hatch and a voxel in the update in which a blast breaks another.
+        VoxelAddress wet = new(9, 1, 1), dry = new(9, 1, 0);
+        (gate.Told.Broken, gate.Told.Pressed) = ([Break(dry)], [new(BlastBreakKind.Solid, Wood, default, Hatch, Vector3.Zero, 0, Vector3.UnitX), Break(wet)]);
+        VoxelUpkeepResult pressed = kept.Follow();
+        Check.That(pressed is { Broken.Length: 3, Pressed.Length: 2, Edits.Length: 2, Solids: [Hatch] } && gate.Slot(wet) == 0 && gate.Slot(dry) == 0, "what gave way under water goes with what was blown out");
+        Check.That(!kept.Follow().Changed, "and the post stands on the rest");
 
         // A layer of a post is blown out above another, and what is left between them is too small to fall.
         VoxelAddress crumb = new(-10, 6, 0);
@@ -311,11 +318,12 @@ internal static class Keeping
         private static VoxelEdit[] Set(VoxelBodySceneRegion region, uint slot) => [.. Within(region).Select(at => new VoxelEdit(VoxelEditKind.Set, at, slot))];
     }
 
-    /// <summary>The Engine with a fire and a blast that say what the test has them say.</summary>
-    private sealed class Told(IEngineContext real) : EngineFake, IEngineContext, IFireService, IBlastService, IVoxelPlaceService
+    /// <summary>The Engine with a fire, a blast and a place's water that say what the test has them say.</summary>
+    private sealed class Told(IEngineContext real) : EngineFake, IEngineContext, IFireService, IBlastService, IPlaceWaterService, IVoxelPlaceService
     {
         public FireChange[] Burnt { get; set; } = [];
         public BlastBreak[] Broken { get; set; } = [];
+        public BlastBreak[] Pressed { get; set; } = [];
         public List<ulong> Removed { get; } = [];
         public List<VoxelBodyReference> Burns { get; } = [];
 
@@ -336,6 +344,13 @@ internal static class Keeping
         {
             BlastBreak[] told = Broken;
             Broken = [];
+            return told;
+        }
+
+        ReadOnlyMemory<BlastBreak> IPlaceWaterService.ReadBreaks(VoxelPlace place)
+        {
+            BlastBreak[] told = Pressed;
+            Pressed = [];
             return told;
         }
 

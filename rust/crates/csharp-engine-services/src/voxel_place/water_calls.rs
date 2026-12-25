@@ -107,6 +107,18 @@ pub(super) struct Look {
 }
 
 impl Place {
+    /// What is kept of its water, which begins with this.
+    pub(super) fn keep_water(&mut self) -> &mut Kept {
+        if self.kept.is_none() && !self.stands.is_empty() {
+            let stands = self
+                .stands
+                .iter()
+                .map(|(slot, stands)| (*slot, Some(*stands)));
+            (self.water).change(|changes| changes.of.stands.extend(stands));
+        }
+        self.kept.get_or_insert_default()
+    }
+
     /// Whether its water needs time.
     pub(super) fn floods(&self) -> bool {
         let runs = || self.water.of().is_some_and(|water| !water.rests);
@@ -231,6 +243,7 @@ impl Place {
             taken: account.taken,
             left: account.left,
             lost: account.lost,
+            broken: water.broken,
             moving: water.moving,
             streams: water.readings.streams.len() as u32,
             time: water.time,
@@ -550,8 +563,8 @@ impl RuntimeVoxelPlaceBridge {
         let corner = self.corner(self.place(place)?)?;
         let place = self.places.get_mut(&place.value).expect("found above");
         let mut changes = WaterChanges::default();
-        let kept = place.kept.get_or_insert_default();
-        apply(&place.area, corner, kept, &mut changes).map_err(refused)?;
+        let area = place.area;
+        apply(&area, corner, place.keep_water(), &mut changes).map_err(refused)?;
         place.puts |= !changes.puts.is_empty();
         place.water.change(|pending| pending.of.absorb(changes));
         Ok(())
@@ -686,6 +699,56 @@ impl RuntimeVoxelPlaceBridge {
             }
             Ok(())
         })
+    }
+
+    fn set_water_matters(
+        &mut self,
+        request: &NativePlaceWaterMattersRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let matters =
+            unsafe { borrowed_slice(request.matters, request.matters_len, "water matters")? };
+        let removed =
+            unsafe { borrowed_slice(request.removed, request.removed_len, "removed matters")? };
+        self.place(request.place)?;
+        let place = self.places.get_mut(&request.place.value);
+        let place = place.expect("found above");
+        let mut stands: BTreeMap<u16, Option<f32>> =
+            removed.iter().map(|slot| (*slot as u16, None)).collect();
+        let set = matters.iter();
+        stands.extend(set.map(|matter| (matter.material_slot as u16, Some(matter.pressure))));
+        for (slot, stands) in &stands {
+            match stands {
+                Some(stands) => place.stands.insert(*slot, *stands),
+                None => place.stands.remove(slot),
+            };
+        }
+        // It is told with the first water that there is.
+        if place.kept.is_some() {
+            place
+                .water
+                .change(|changes| changes.of.stands.extend(stands));
+        }
+        Ok(())
+    }
+
+    fn read_water_breaks(
+        &mut self,
+        handle: NativeVoxelPlaceHandle,
+    ) -> Result<NativeBlastBreaksResult, CsharpEngineServicesError> {
+        let corner = self.corner(self.place(handle)?)?;
+        let place = self.places.get_mut(&handle.value).expect("found above");
+        let fine = place.area.fine();
+        let breaks = std::mem::take(&mut place.breaks);
+        let breaks: Vec<_> = breaks
+            .iter()
+            .map(|broke| broke.told(corner, fine))
+            .collect();
+        let result = NativeBlastBreaksResult {
+            breaks: breaks.as_ptr(),
+            breaks_len: breaks.len(),
+        };
+        self.borrowed.hold(breaks);
+        Ok(result)
     }
 
     fn present_water(
@@ -830,7 +893,9 @@ impl RuntimeVoxelPlaceBridge {
             // What was poured in by this call is only the worker's to count.
             // The place is as it was saved from here on, and what crossed by
             // then is what its fields are owed, should it go now.
-            if !place.water.catch_up(SAVE_WAIT) {
+            let breaks = &mut place.breaks;
+            let each = |water: &WaterSnapshot| breaks.extend_from_slice(&water.breaks);
+            if !place.water.catch_up(SAVE_WAIT, each) {
                 return Err(refused(
                     "the voxel place's worker did not finish its changes",
                 ));
@@ -938,6 +1003,8 @@ pub(crate) fn water_api(bridge: &mut RuntimeVoxelPlaceBridge) -> NativePlaceWate
         set_outsides,
         fill,
         pour,
+        set_matters,
+        read_breaks,
         present,
         sample,
         read_room,
@@ -997,6 +1064,33 @@ unsafe extern "C" fn pour(
         &mut (),
         error,
         |bridge: &mut RuntimeVoxelPlaceBridge| bridge.pour_water(&*request),
+    )
+}
+
+unsafe extern "C" fn set_matters(
+    context: *mut c_void,
+    request: *const NativePlaceWaterMattersRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.set_water_matters(&*request),
+    )
+}
+
+unsafe extern "C" fn read_breaks(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    result: *mut NativeBlastBreaksResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelPlaceBridge| bridge.read_water_breaks(place),
     )
 }
 

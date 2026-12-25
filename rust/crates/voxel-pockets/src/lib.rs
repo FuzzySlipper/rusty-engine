@@ -32,12 +32,14 @@ mod read;
 mod rooms;
 mod shared;
 mod sky;
+mod uneven;
 mod voxels;
 
 pub use facts::{
     Change, Contact, Label, Moved, Node, Opening, Part, Parting, Pocket, Pockets, Totals,
 };
 pub use sky::Sky;
+pub use uneven::uneven;
 pub use voxels::Voxels;
 
 /// The most fine voxels along a coarse cell's side.

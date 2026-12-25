@@ -51,7 +51,7 @@ use line::Line;
 pub(crate) use smoke::smoke_api;
 use smoke::SmokeHeld;
 use space::{Area, Solid};
-pub(crate) use stands::{Blown, Whose};
+pub(crate) use stands::{Blown, Break, Whose};
 use water::{WaterHeld, WaterSnapshot};
 pub(crate) use water_calls::{water_api, PlaceMoment};
 use worker::{Reading, Shared, VoxelChanges, Weather, Workers};
@@ -116,6 +116,10 @@ struct Place {
     shown: Option<smoke_show::Shown>,
     /// None until the product has named any water in it.
     kept: Option<water_calls::Kept>,
+    /// What its materials stand against the water, Pa, and what gave way since
+    /// the product last asked.
+    stands: BTreeMap<u16, f32>,
+    breaks: Vec<Break>,
     smoke: Line<SmokeHeld>,
     water: Line<WaterHeld>,
     /// The water its smoke was last told of, and the simulated seconds since.
@@ -151,8 +155,9 @@ impl Place {
             }
             self.reading = Some(reading);
         }
-        self.smoke.read();
-        self.water.read();
+        self.smoke.read(|_| {});
+        let breaks = &mut self.breaks;
+        (self.water).read(|water| breaks.extend_from_slice(&water.breaks));
     }
 
     /// The readings that were asked for and are not there yet.
@@ -527,6 +532,8 @@ impl RuntimeVoxelPlaceBridge {
                 solids_revision: 0,
                 shown: None,
                 kept: None,
+                stands: BTreeMap::new(),
+                breaks: Vec::new(),
                 smoke,
                 water,
             },
@@ -655,7 +662,7 @@ impl RuntimeVoxelPlaceBridge {
             return Ok(());
         }
         if weather.rain > 0.0 {
-            place.kept.get_or_insert_default();
+            place.keep_water();
         }
         (place.smoke).change(|changes| changes.weather = Some(weather));
         (place.water).change(|changes| changes.weather = Some(weather));

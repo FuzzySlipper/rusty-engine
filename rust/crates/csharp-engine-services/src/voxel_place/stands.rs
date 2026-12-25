@@ -1,8 +1,10 @@
-//! What stands in a place besides the session's voxels, and what a blast needs
-//! to know of a place and gives it back ([`crate::blast`]).
+//! What stands in a place besides the session's voxels, whose a voxel is that
+//! gives way, and what a blast needs to know of a place and gives it back
+//! ([`crate::blast`]).
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use csharp_engine_abi::{NativeBlastBreak, NativeBlastBreakKind, NativeVec3, NativeVoxelAddress};
 use flow_smoke::{Blow, Puff};
 use voxel_pockets::{Label, Pockets, AIR};
 
@@ -10,6 +12,7 @@ use super::{
     air::PlaceAir,
     bodies::Cast,
     space::{Solid, Stamp},
+    worker::Reading,
     RuntimeVoxelPlaceBridge,
 };
 
@@ -40,6 +43,40 @@ pub(crate) struct Panel {
     pub(crate) normal: [f64; 3],
     pub(crate) area: f64,
     pub(crate) thick: f64,
+}
+
+/// Something that gave way: its middle and its side in fine voxels, no side for
+/// a solid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Break {
+    pub(crate) whose: Whose,
+    pub(crate) slot: u16,
+    pub(crate) at: [f64; 3],
+    pub(crate) size: f64,
+    pub(crate) speed: [f32; 3],
+}
+
+impl Break {
+    /// As calls tell of it, where the place's corner is, of fine voxels so many
+    /// metres wide.
+    pub(crate) fn told(&self, corner: [f64; 3], fine: f64) -> NativeBlastBreak {
+        let (kind, id, [x, y, z]) = match self.whose {
+            Whose::Ground(address) => (NativeBlastBreakKind::Voxel, 0, address),
+            Whose::Solid(id) => (NativeBlastBreakKind::Solid, id, [0; 3]),
+            Whose::Body(id) => (NativeBlastBreakKind::Body, id, [0; 3]),
+        };
+        let at = [0, 1, 2].map(|axis| (corner[axis] + self.at[axis] * fine) as f32);
+        let vector = |[x, y, z]: [f32; 3]| NativeVec3 { x, y, z };
+        NativeBlastBreak {
+            kind,
+            material_slot: u32::from(self.slot),
+            address: NativeVoxelAddress { x, y, z },
+            id,
+            position: vector(at),
+            size: (self.size * fine) as f32,
+            velocity: vector(self.speed),
+        }
+    }
 }
 
 /// What a blast did to the air and the water of a place.
@@ -140,8 +177,29 @@ impl PlaceAir {
     }
 
     pub(crate) fn panel(&self, id: u64) -> Option<Panel> {
-        let solid = self.reading.as_ref()?.stands.solids.get(&id)?;
-        let sizes = solid.half.map(|half| 2.0 * half * self.fine());
+        self.reading.as_ref()?.panel(id)
+    }
+
+    pub(crate) fn panels(&self) -> impl Iterator<Item = u64> + '_ {
+        let stands = self.reading.iter().map(|reading| &reading.stands);
+        stands.flat_map(|stands| stands.solids.keys().copied())
+    }
+
+    /// The fine voxels that a solid holds with no later one over it.
+    pub(crate) fn held_by(&self, id: u64) -> Vec<[usize; 3]> {
+        (self.reading.as_ref()).map_or_else(Vec::new, |reading| reading.held_by(id))
+    }
+
+    /// What gave way at a fine voxel of a material; none before it was read.
+    pub(crate) fn broke(&self, voxel: [usize; 3], slot: u16, speed: [f32; 3]) -> Option<Break> {
+        Some(self.reading.as_ref()?.broke(voxel, slot, speed))
+    }
+}
+
+impl Reading {
+    pub(super) fn panel(&self, id: u64) -> Option<Panel> {
+        let solid = self.stands.solids.get(&id)?;
+        let sizes = solid.half.map(|half| 2.0 * half * self.area.fine());
         let thin = (0..3).min_by(|a, b| sizes[*a].total_cmp(&sizes[*b]))?;
         Some(Panel {
             slot: solid.material,
@@ -152,18 +210,9 @@ impl PlaceAir {
         })
     }
 
-    pub(crate) fn panels(&self) -> impl Iterator<Item = u64> + '_ {
-        let stands = self.reading.iter().map(|reading| &reading.stands);
-        stands.flat_map(|stands| stands.solids.keys().copied())
-    }
-
-    /// The fine voxels that a solid holds with no later one over it.
-    pub(crate) fn held_by(&self, id: u64) -> Vec<[usize; 3]> {
-        let size = self.size();
-        let Some(reading) = &self.reading else {
-            return Vec::new();
-        };
-        let from = reading.stands.solids.range(id..);
+    pub(super) fn held_by(&self, id: u64) -> Vec<[usize; 3]> {
+        let size = self.area.size.map(|along| along * self.area.subdivide);
+        let from = self.stands.solids.range(id..);
         let mut stamps = from.map(|(_, solid)| Stamp::of(*solid, size, AIR));
         let Some(own) = stamps.next() else {
             return Vec::new();
@@ -177,13 +226,8 @@ impl PlaceAir {
     }
 
     /// Whom a fine voxel is of, being solid.
-    pub(crate) fn whose(&self, voxel: [usize; 3]) -> Whose {
-        let at = voxel.map(|along| (along / self.area.subdivide) as i64);
-        let ground = Whose::Ground([0, 1, 2].map(|axis| self.area.min[axis] + at[axis]));
-        let Some(reading) = &self.reading else {
-            return ground;
-        };
-        let stands = &reading.stands;
+    fn whose(&self, voxel: [usize; 3]) -> Whose {
+        let stands = &self.stands;
         let size = [0, 1, 2].map(|axis| voxel[axis] + 1);
         let holds = |solid: &Solid| Stamp::of(*solid, size, AIR).holds(voxel);
         if let Some((id, _)) = stands.solids.iter().rev().find(|(_, solid)| holds(solid)) {
@@ -197,7 +241,44 @@ impl PlaceAir {
         if let Some((id, _)) = stands.bodies.iter().rev().find(|(_, cast)| holds(cast)) {
             return Whose::Body(*id);
         }
-        ground
+        let at = voxel.map(|along| (along / self.area.subdivide) as i64);
+        Whose::Ground([0, 1, 2].map(|axis| self.area.min[axis] + at[axis]))
+    }
+
+    /// What goes as a fine voxel of a material gives way: all of the session's
+    /// voxel it is in, or of the solid.
+    pub(super) fn broke(&self, voxel: [usize; 3], slot: u16, speed: [f32; 3]) -> Break {
+        let whose = self.whose(voxel);
+        let middle = voxel.map(|along| along as f64 + 0.5);
+        let (at, size) = match whose {
+            Whose::Ground(_) => {
+                let size = self.area.subdivide;
+                let corner = voxel.map(|along| along / size * size);
+                let size = size as f64;
+                (corner.map(|along| along as f64 + 0.5 * size), size)
+            }
+            Whose::Solid(id) => (self.panel(id).map_or(middle, |panel| panel.middle), 0.0),
+            Whose::Body(_) => (middle, 1.0),
+        };
+        Break {
+            whose,
+            slot,
+            at,
+            size,
+            speed,
+        }
+    }
+
+    /// The same of a solid that goes as one.
+    pub(super) fn burst(&self, id: u64, speed: [f32; 3]) -> Option<Break> {
+        let panel = self.panel(id)?;
+        Some(Break {
+            whose: Whose::Solid(id),
+            slot: panel.slot,
+            at: panel.middle,
+            size: 0.0,
+            speed,
+        })
     }
 }
 

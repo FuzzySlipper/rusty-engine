@@ -1046,3 +1046,161 @@ fn water_stands_where_a_loose_body_lay_and_not_where_one_is_held() {
     assert!(loose.wet && !loose.solid, "{loose:?}");
     assert!(held.solid, "{held:?}");
 }
+
+/// Another material than the house's, in its wall.
+const GLASS: u32 = 7;
+/// The voxels of a way through the wall, a metre wide and two high.
+fn doorway() -> Vec<NativeVoxelAddress> {
+    (1..9)
+        .flat_map(|y| (-2..2).map(move |z| address(0, y, z)))
+        .collect()
+}
+
+impl House {
+    /// Says what a wall a voxel thick of a material stands against the water.
+    fn stands(&mut self, material_slot: u32, pressure: f32) {
+        self.wet(|water, place| {
+            let matter = NativeBlastMatter {
+                material_slot,
+                pressure,
+                ..NativeBlastMatter::default()
+            };
+            let request = NativePlaceWaterMattersRequest {
+                place,
+                matters: &matter,
+                matters_len: 1,
+                removed: std::ptr::null(),
+                removed_len: 0,
+            };
+            unsafe { (water.set_matters)(water.context, &request, std::ptr::null_mut()) }
+        });
+    }
+
+    fn breaks(&mut self) -> Vec<NativeBlastBreak> {
+        let mut breaks = Vec::new();
+        self.wet(|water, place| {
+            let mut result = NativeBlastBreaksResult {
+                breaks: std::ptr::null(),
+                breaks_len: 0,
+            };
+            let error = std::ptr::null_mut();
+            let status = unsafe { (water.read_breaks)(water.context, place, &mut result, error) };
+            if result.breaks_len > 0 {
+                let read = unsafe { std::slice::from_raw_parts(result.breaks, result.breaks_len) };
+                breaks = read.to_vec();
+            }
+            status
+        });
+        breaks
+    }
+}
+
+/// A pane in the wall gives way to the water of the one room, voxel by voxel,
+/// and the water goes through as the product takes them away.
+#[test]
+fn a_pane_gives_way_to_the_water_behind_it_and_lets_it_through() {
+    let mut house = House::new();
+    house.call(|house, api| house.edit(api, &doorway(), GLASS));
+    house.fill(TANK);
+    let still = house.run(40);
+    assert!(still.at_rest && still.broken == 0, "{still:?}");
+    assert!(house.breaks().is_empty());
+
+    // Said while the water has long stood there, it is told at once.
+    house.stands(GLASS, 2_500.0);
+    let broke = house.run(40);
+    let breaks = house.breaks();
+    assert!(broke.at_rest, "{broke:?}");
+    assert!(!breaks.is_empty() && breaks.len() < 32, "{}", breaks.len());
+    assert_eq!(broke.broken, breaks.len() as u64);
+    for of in &breaks {
+        assert_eq!(of.kind, NativeBlastBreakKind::Voxel);
+        assert_eq!((of.material_slot, of.address.x, of.size), (GLASS, 0, 0.25));
+        assert!(doorway().contains(&of.address), "{of:?}");
+        assert_eq!(of.position.x, 0.125);
+        assert!(of.velocity.x > 1.0 && of.velocity.y == 0.0, "{of:?}");
+    }
+    // Each once, and nothing is spent on it after.
+    house.run(4);
+    assert_eq!(house.water().time, broke.time);
+    assert!(house.breaks().is_empty());
+
+    let gone: Vec<_> = breaks.iter().map(|of| of.address).collect();
+    house.call(|house, api| house.edit(api, &gone, 0));
+    house.run(20);
+    let [full, next] = house.rooms();
+    assert!(
+        next.volume > 0.5 && full.volume < still.volume as f32,
+        "{next:?}"
+    );
+    assert!(balance(&house.water()).abs() < 1.0e-9);
+}
+
+/// A shut door is pressed on as a whole, tells of itself once, and a new one in
+/// its place stands or goes by itself.
+#[test]
+fn a_door_goes_whole_under_the_water_against_it() {
+    let mut house = House::new();
+    house.call(|house, api| house.edit(api, &doorway(), 0));
+    let door = NativeVoxelPlaceSolid {
+        id: 7,
+        center: at(0.125, 1.25, 0.0),
+        rotation: UNTURNED,
+        half_extents: at(0.02, 1.0, 0.5),
+        material_slot: GLASS,
+    };
+    house.set_solids(&[door], &[]);
+    // 1.25 m of water against a door two metres high: 3,800 Pa on all of it.
+    house.stands(GLASS, 4_500.0);
+    house.fill(TANK);
+    let still = house.run(40);
+    assert!(still.at_rest && still.broken == 0, "{still:?}");
+    house.stands(GLASS, 3_000.0);
+    house.run(40);
+    let breaks = house.breaks();
+    assert_eq!(breaks.len(), 1, "{breaks:?}");
+    let NativeBlastBreak {
+        kind,
+        id,
+        size,
+        position,
+        velocity,
+        ..
+    } = breaks[0];
+    assert_eq!((kind, id, size), (NativeBlastBreakKind::Solid, 7, 0.0));
+    assert!(
+        close(position.y, 1.25, 0.001) && velocity.x > 1.0,
+        "{velocity:?}"
+    );
+
+    house.set_solids(&[], &[7]);
+    house.run(400);
+    let [one, other] = house.rooms();
+    assert!(close(one.surface, other.surface, 0.05), "{one:?} {other:?}");
+    // Between two waters that stand alike it stands.
+    house.set_solids(&[door], &[]);
+    house.run(40);
+    assert!(house.breaks().is_empty());
+    assert_eq!(house.water().broken, 1);
+}
+
+/// A voxel body that stands as a wall is pressed on as the session's voxels are.
+#[test]
+fn a_body_in_a_doorway_gives_way_too() {
+    let mut house = House::new();
+    house.call(|house, api| house.edit(api, &doorway(), 0));
+    let wall = house.body(at(0.0, 0.25, -0.5), [1, 8, 4], true);
+    house.stands(STONE, 2_500.0);
+    house.fill(TANK);
+    house.run(8);
+    let breaks = house.breaks();
+    let of_wall = |of: &&NativeBlastBreak| of.kind == NativeBlastBreakKind::Body;
+    let bodies: Vec<_> = breaks.iter().filter(of_wall).collect();
+    assert!(!bodies.is_empty(), "{breaks:?}");
+    for of in bodies {
+        assert_eq!(
+            (of.id, of.size, of.material_slot),
+            (wall.value, 0.25, STONE)
+        );
+    }
+}

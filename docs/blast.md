@@ -55,7 +55,8 @@ engine.Blast.Detonate(blast, position, kilograms: 0.3f, smoke: 20, flame: 0.3f *
 A **matter** is what a material slot stands: pascals on a wall one voxel thick, its
 density, and the dust it gives. `BlastMatters` has glass, boards, brick and stone to
 start from. A slot without one stands whatever comes. Weight counts as well as
-strength: a heavy wall stands more for the moment that a front lasts.
+strength: a heavy wall stands more for the moment that a front lasts. [The water of a
+place](place-water.md#what-gives-way) breaks things by the same pressures.
 
 `ReadBreaks` tells once of everything that gave way, with how fast and which way it
 leaves:

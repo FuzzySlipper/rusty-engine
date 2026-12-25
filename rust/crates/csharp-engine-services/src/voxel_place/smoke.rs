@@ -158,7 +158,8 @@ impl Flows for SmokeHeld {
         self.edits += started.elapsed();
     }
 
-    fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: SmokeChanges) {
+    fn change(&mut self, reading: &worker::Reading, changes: SmokeChanges) {
+        let (pockets, materials) = (&reading.pockets, &reading.materials);
         for (index, slot) in materials.iter().enumerate() {
             let changed = changes.thermals.get(slot);
             let known = (index >= self.told)
@@ -201,7 +202,8 @@ impl Flows for SmokeHeld {
         self.rests = self.smoke.rests(pockets);
     }
 
-    fn run(&mut self, pockets: &Pockets, seconds: f64) -> bool {
+    fn run(&mut self, reading: &worker::Reading, seconds: f64) -> bool {
+        let pockets = &reading.pockets;
         self.time += seconds;
         let started = Instant::now();
         let steps = self.smoke.run(pockets, seconds);

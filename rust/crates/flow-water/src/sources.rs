@@ -8,13 +8,11 @@ use voxel_pockets::Pockets;
 use crate::{
     space::{NodeId, Space},
     water::FILM,
-    Water,
+    Water, DENSITY,
 };
 
 /// The head over a room's ceiling that a feed still gives against, m.
 const FEED_HEAD: f32 = 10.0;
-/// Kilograms in a cubic metre of water.
-const WEIGHS: f32 = 1000.0;
 
 /// Water that keeps coming into a box of voxels, or going out of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -214,7 +212,7 @@ impl Water {
                 let link = self.space.link(id);
                 // Each of its two ends has half of what is between them.
                 if link.axis != 1 {
-                    let speed = push[usize::from(link.axis)] / count / WEIGHS * 0.5;
+                    let speed = push[usize::from(link.axis)] / count / DENSITY * 0.5;
                     self.links[id as usize].speed += speed;
                 }
             }

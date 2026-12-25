@@ -20,7 +20,7 @@ use voxel_pockets::{Node, Pockets, Voxels, AIR};
 use super::refused;
 use crate::{
     admitted_work::{self, Absorb, Bell},
-    voxel_place::{Blown, PlaceAir, Whose},
+    voxel_place::{Blown, Break, PlaceAir, Whose},
     CsharpEngineServicesError,
 };
 
@@ -81,16 +81,6 @@ impl Absorb for Changes {
     fn is_empty(&self) -> bool {
         self.revision.is_none()
     }
-}
-
-/// Something that gave way: its middle and its side in fine voxels.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Break {
-    pub(super) whose: Whose,
-    pub(super) slot: u16,
-    pub(super) at: [f64; 3],
-    pub(super) size: f64,
-    pub(super) speed: [f32; 3],
 }
 
 /// What a worker did in a batch.
@@ -608,32 +598,17 @@ impl Held {
             };
             self.broke.insert(cell_of(broken.voxel));
             raise(slot, fine.powi(3), broken.voxel, broken.speed);
-            let whose = place.whose(broken.voxel);
-            let middle = broken.voxel.map(|along| along as f64 + 0.5);
-            let (fresh, at, size) = match whose {
-                Whose::Ground(address) => {
-                    let size = subdivide as f64;
-                    let corner = broken
-                        .voxel
-                        .map(|along| (along / subdivide * subdivide) as f64);
-                    let middle = corner.map(|along| along + 0.5 * size);
-                    (self.gone.insert(address), middle, size)
-                }
-                Whose::Solid(id) => {
-                    let middle = place.panel(id).map_or(middle, |panel| panel.middle);
-                    (self.burst.insert(id), middle, 0.0)
-                }
-                Whose::Body(_) => (true, middle, 1.0),
+            let Some(broke) = place.broke(broken.voxel, slot, broken.speed) else {
+                continue;
+            };
+            let fresh = match broke.whose {
+                Whose::Ground(address) => self.gone.insert(address),
+                Whose::Solid(id) => self.burst.insert(id),
+                Whose::Body(_) => true,
             };
             if fresh {
                 self.broken += 1;
-                self.done.breaks.push(Break {
-                    whose,
-                    slot,
-                    at,
-                    size,
-                    speed: broken.speed,
-                });
+                self.done.breaks.push(broke);
             }
         }
         for burst in air.take_burst() {

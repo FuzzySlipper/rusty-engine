@@ -465,13 +465,14 @@ blasts.Break(done.Broken.Span);                    // a BlastPresentation: splin
 house.Edit(hole);
 ```
 
-- **`Follow`** reads the fire's changes and the blast's breaks, burns and breaks the bodies,
+- **`Follow`** reads the fire's changes, the blast's breaks and what [gave way to the place's
+  water](place-water.md#what-gives-way), burns and breaks the bodies,
   takes solids that burnt through or broke out of the place (`Solids` names them) and what
   burnt or broke out of the session. What comes
   loose of it falls in the next call: crumbs go, and the rest are bodies. That call still
   tells what burnt and broke, and leaves the session's other edits to the one after, so that
   no update has both to pay for. Each binds the world's collision and refreshes the scene.
-  With nothing to do it costs two calls.
+  With nothing to do it costs a call to each.
 - **`Edit`** makes the product's own edits, and what they leave loose falls at once, so that
   a shot can push it. One post can go and another come in the same call: what hangs on what
   is set stays. **`Changed`** does the same after a change that was made in another way: a

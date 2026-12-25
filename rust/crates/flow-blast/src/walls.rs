@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use voxel_pockets::{Node, Pockets, Voxels, AIR};
+use voxel_pockets::{uneven, Node, Pockets, Voxels, AIR};
 
 use crate::{Piece, Way};
 
@@ -201,25 +201,11 @@ impl Wall {
         }
         let layers = self.layers;
         self.faces.retain(|face| {
-            let stays = by < TEARS * uneven(*face);
+            let stays = by < TEARS * (1.0 + UNEVEN * uneven(*face));
             if !stays {
                 goes(*face, layers, speed.clamp(-FASTEST, FASTEST));
             }
             stays
         });
     }
-}
-
-/// How strong a voxel is beside others of its kind: in lumps some voxels wide,
-/// so that pieces and ragged holes come of it.
-fn uneven(voxel: Face) -> f64 {
-    let lump = |by: usize, seed: u64| {
-        let mut hash = seed;
-        for along in voxel {
-            hash = (hash ^ (along / by) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            hash ^= hash >> 29;
-        }
-        (hash >> 40) as f64 / (1u64 << 24) as f64
-    };
-    1.0 + UNEVEN * (1.2 * lump(3, 1) + 0.8 * lump(1, 2) - 1.0)
 }

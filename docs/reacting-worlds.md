@@ -20,12 +20,12 @@ still has to do itself, and where every number is.
   [water](place-water.md) and [blasts](blast.md). They read each other's results and
   the changed voxels, so what one does the next one meets.
 - **A table of materials.** A material is a voxel's slot number. A `MatterTable` says what
-  each slot is to all of them: how it burns, what pressure it stands and what flies of
-  it, how it passes on heat, how it sounds, whether a shock runs through it, what it
+  each slot is to all of them: how it burns, what pressure it stands, of a blast or of water,
+  and what flies of it, how it passes on heat, how it sounds, whether a shock runs through it, what it
   weighs as it falls. `Matters`
   has boards, timber, char, thatch, cloth, oil, brick, stone, earth, glass and iron to
   start from, and `Tell` gives the table to the solvers. A slot that is not in it is
-  plain: it does not burn, it stands any blast, it holds heat as stone does, it makes no
+  plain: it does not burn, it stands any blast and any water, it holds heat as stone does, it makes no
   sound. Each solver also takes a table of its own, for a game that uses only one.
 
 There is no table of pairs. Nothing says "water puts out fire" as a rule between two
@@ -53,8 +53,8 @@ does those itself, by asking the solvers what it is like at a point (`Sample`,
 **Game**: the Engine says what happened, and the game acts on it. **Nothing**: it does
 not happen. **`Follow`** is one call each update of the game's
 [`VoxelUpkeep`](voxel-bodies.md#kept-up-with-fire-blasts-and-edits), which makes the voxels
-what the solvers say they are. A game with its own way reads `Fire.ReadChanges` and
-`Blast.ReadBreaks` itself.
+what the solvers say they are. A game with its own way reads `Fire.ReadChanges`,
+`Blast.ReadBreaks` and `PlaceWater.ReadBreaks` itself.
 
 ### Fire and blasts
 
@@ -87,7 +87,7 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges` 
 | Water in a place | smoke and heat | Itself: it pushes them out by the stair and the doors, and shuts the ways it fills. It does not cool them. |
 | Water in a place | a blast | Itself: the front comes back from it, and does not go through what is full of it. |
 | Water in a place | bodies | Itself, after one `Dynamics.SetWater`: floats and carries whatever is loose, pieces that break off too. |
-| Water in a place | doors, windows, walls | Nothing: its weight breaks and pushes nothing that is not a body. |
+| Water in a place | windows, boards, doors that are solids of the place | Itself: [its weight breaks them](place-water.md#what-gives-way), by the pressure a blast needs. `Follow` takes them away, and `MatterTable.Crack` sounds what was `Pressed` out. A door is not pushed open. |
 | Water in a place | spray where it falls | `WaterPresentation`, once an update. |
 | Water in a place | a shock | Itself: `TraceShock` goes as far as it stands. |
 | Smoke and heat | fire | Itself: hot smoke under a ceiling warms what is there until it catches. |
@@ -243,6 +243,7 @@ public void Update(uint steps, float seconds)
     bangs.Break(done.Broken.Span);
     bangs.Crack(done.Burnt.Span, Voxel);
     matters.Crack(engine.Impacts, done.Burnt, Voxel);
+    matters.Crack(engine.Impacts, done.Pressed);
     bangs.Update(steps * seconds);
     flames.Update(steps * seconds);
     spray.Update(steps * seconds);
@@ -363,6 +364,7 @@ Three things to know before it surprises you:
 | A bigger bang | the kilograms of `Detonate`: 0.2 a grenade, 1 clears a room, 24 a house |
 | Things that fly farther | `BlastCreateRequest.Throws`: 1 is real, 3 is film |
 | Walls that go sooner, or stand | `BlastMatter.Pressure`: glass 2,500 Pa, boards 8,000, brick 25,000, stone 120,000 |
+| Walls that stand any water, and still no blast | `PlaceWater.SetMatters` after `Tell`, with their slots `Removed` |
 | Less dust in the way | `BlastMatter.Dust`: as given one wall fills a room; the demos take 0 to 1 |
 | Faster floods | `PlaceWaterSource.Rate`, cubic metres a second: 0.8 fills the example's room to the knee in 15 s |
 | Things that fall harder, or float high or low | `Matter.Weighs`, kilograms a cubic metre: boards 300, timber 600, char 200, brick 1,500; over 1,000 sinks |
@@ -417,7 +419,7 @@ people cost less.
 
 | `rusty demo` | Shows | Press |
 | --- | --- | --- |
-| `reacting-room` | all of this page in one room | **H** for the show; **O** then the left button for a fire, **F** for the flood, **E** the door, **B** a charge, **K** a storm |
+| `reacting-room` | all of this page in one room | **H** for the show; **L** a flood that breaks the window; **O** then the left button for a fire, **F** for the flood, **E** the door, **B** a charge, **K** a storm |
 | `quarter` | all of it at the size of a town, with people | **H** for the show; **K** a lamp falls, **F** the powder trail, **U** the sluice, **L** lightning, **P** rain, **G** a grenade |
 | `fire` | a house that burns down, a field in the wind | **H**; **F** house or field; the left button a torch, **G** water, **O** oil |
 | `blast` | fronts through rooms, what breaks | **N** six kilograms, **P** pressure as colours, **T** slow motion |

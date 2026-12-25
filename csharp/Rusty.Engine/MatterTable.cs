@@ -6,7 +6,7 @@ using System.Numerics;
 namespace Rusty.Engine;
 
 /// <summary>
-/// One material as all that acts on voxels knows it: fire, blasts, heat, shocks, the ear and what it weighs. <see cref="Matters"/> has some
+/// One material as all that acts on voxels knows it: fire, blasts, water, heat, shocks, the ear and what it weighs. <see cref="Matters"/> has some
 /// to start from. The slots in its parts are filled in by the <see cref="MatterTable"/> it is put into.
 /// </summary>
 public sealed record Matter
@@ -14,7 +14,7 @@ public sealed record Matter
     /// <summary>How it burns, or cracks in the heat. As it is by default, it does neither.</summary>
     public FireMatter Burns { get; init; }
 
-    /// <summary>What pressure it stands. As it is by default, any.</summary>
+    /// <summary>What pressure it stands, of a blast and of the water of a place. As it is by default, any.</summary>
     public BlastMatter Breaks { get; init; }
 
     /// <summary>Kilograms a cubic metre of what falls of it, where that is not the density of <see cref="Breaks"/>.</summary>
@@ -133,12 +133,16 @@ public sealed class MatterTable
     /// <summary>Tells each that is given what the materials are to it, in place of what it was told before.</summary>
     public void Tell(IEngineContext engine, VoxelPlace? place = null, Fire? fire = null, Blast? blast = null)
     {
+        BlastMatter[] breaks = [.. _matters.Where(matter => matter.Value.Breaks != default).Select(matter => matter.Value.Breaks with { MaterialSlot = matter.Key })];
         if (place is not null)
+        {
+            engine.PlaceWater.SetMatters(place, breaks);
             engine.Smoke.SetMaterials(new(place, _matters.Where(matter => matter.Value.Warms != default).Select(matter => matter.Value.Warms with { MaterialSlot = matter.Key }).ToArray()));
+        }
         if (fire is not null)
             engine.Fire.SetMatters(fire, [.. _matters.Where(matter => matter.Value.Burns != default).Select(matter => matter.Value.Burns with { MaterialSlot = matter.Key })]);
         if (blast is not null)
-            engine.Blast.SetMatters(blast, [.. _matters.Where(matter => matter.Value.Breaks != default).Select(matter => matter.Value.Breaks with { MaterialSlot = matter.Key })]);
+            engine.Blast.SetMatters(blast, breaks);
     }
 
     /// <summary>
@@ -147,17 +151,39 @@ public sealed class MatterTable
     /// </summary>
     public void Crack(IImpactsService impacts, ReadOnlyMemory<FireChange> changes, float voxelSize)
     {
-        Dictionary<(uint, Vector3), int>? pieces = null;
+        Dictionary<(uint, Vector3), (float, float)>? pieces = null;
         foreach (FireChange change in changes.Span)
-        {
-            if (change.Event != FireEvent.Broke || !_matters.TryGetValue(change.MaterialSlot, out Matter? matter) || matter.Sounds is null) continue;
-            pieces ??= [];
-            Vector3 at = (Vector3.Round(change.Position / PieceMetres)) * PieceMetres;
-            pieces[(change.MaterialSlot, at)] = pieces.GetValueOrDefault((change.MaterialSlot, at)) + 1;
-        }
+            if (change.Event == FireEvent.Broke) Gather(ref pieces, change.MaterialSlot, change.Position, voxelSize, CrackSpeed);
+        Strike(impacts, pieces);
+    }
+
+    /// <summary>
+    /// The sound of what gives way without a bang to hear it by, as under water (<see cref="VoxelUpkeepResult.Pressed"/>): a
+    /// blow for each half metre of it, and one for a door.
+    /// </summary>
+    public void Crack(IImpactsService impacts, ReadOnlyMemory<BlastBreak> breaks)
+    {
+        Dictionary<(uint, Vector3), (float, float)>? pieces = null;
+        foreach (BlastBreak broken in breaks.Span)
+            Gather(ref pieces, broken.MaterialSlot, broken.Position, broken.Kind == BlastBreakKind.Solid ? PieceMetres : broken.Size, MathF.Max(broken.Velocity.Length(), CrackSpeed));
+        Strike(impacts, pieces);
+    }
+
+    /// <summary>Adds something so large to the half metre it is in, by its volume and the fastest of it.</summary>
+    private void Gather(ref Dictionary<(uint, Vector3), (float Volume, float Speed)>? pieces, uint slot, Vector3 position, float size, float speed)
+    {
+        if (!_matters.TryGetValue(slot, out Matter? matter) || matter.Sounds is null) return;
+        pieces ??= [];
+        (uint, Vector3) piece = (slot, Vector3.Round(position / PieceMetres) * PieceMetres);
+        (float volume, float fastest) = pieces.GetValueOrDefault(piece);
+        pieces[piece] = (volume + size * size * size, MathF.Max(fastest, speed));
+    }
+
+    private static void Strike(IImpactsService impacts, Dictionary<(uint, Vector3), (float Volume, float Speed)>? pieces)
+    {
         if (pieces is null) return;
         impacts.Strike(new(pieces.Select(piece =>
-            new ImpactStrike(piece.Key.Item2, piece.Key.Item1, 0, 0, voxelSize * MathF.Cbrt(piece.Value), CrackSpeed)).ToArray()));
+            new ImpactStrike(piece.Key.Item2, piece.Key.Item1, 0, 0, MathF.Cbrt(piece.Value.Volume), piece.Value.Speed)).ToArray()));
     }
 
     /// <summary>

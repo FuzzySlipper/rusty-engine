@@ -33,6 +33,13 @@ public static class PlaceWaterConvenience
         water.SetOutsides(new PlaceWaterOutsidesRequest(place, default, new[] { id }));
 
     /// <summary>
+    /// Says what material slots stand against the water, as they do against a blast (<see cref="BlastMatters"/>). The rest stand
+    /// however much presses on them.
+    /// </summary>
+    public static void SetMatters(this IPlaceWaterService water, VoxelPlace place, params BlastMatter[] matters) =>
+        water.SetMatters(new PlaceWaterMattersRequest(place, matters, default));
+
+    /// <summary>
     /// Draws the place's water with <paramref name="surface"/>, what falls with <paramref name="falls"/>, and its side
     /// behind voxels of the <paramref name="clearSlots"/> with <paramref name="side"/>, which is best one-sided: the
     /// surface's for each that is not named.

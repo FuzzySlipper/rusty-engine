@@ -58,6 +58,40 @@ minute, a puddle within the hour and not a flood. Nothing seeps away or dries: a
 product drains what should. The rain that is seen is
 [the camera's](weather.md#precipitation).
 
+## What gives way
+
+Water presses on what holds it in: 9,810 Pa for each metre it stands higher than
+what is behind. A pane, a floor of boards or a shut door gives way to that, once it is
+told what they stand, by the same numbers as for [a blast](blast.md#what-breaks):
+
+```csharp
+engine.PlaceWater.SetMatters(house, BlastMatters.Glass(PaneSlot), BlastMatters.Boards(BoardSlot));  // or MatterTable.Tell
+foreach (BlastBreak broke in engine.PlaceWater.ReadBreaks(house).Span) ...                          // or VoxelUpkeep.Follow
+```
+
+`ReadBreaks` tells once of each voxel, solid of the place and piece of a voxel body that
+gave way, with how fast and which way it leaves, as a blast's does. It stands there until the
+product takes it away, and then the water goes through. A `VoxelUpkeep` with the place
+does all of it with what burnt and what a blast broke. A slot that was not named stands
+whatever presses on it, and `Removed` makes one so again.
+
+- **A wall, a floor or a window** of the session's voxels or a voxel body bears its load
+  over a metre of its height, or over all of a lower one. A pane a metre high goes with some
+  0.7 m of water against it, boards with 1.3 m, and bricks stand to 3 m. Twice as thick
+  stands four times as much. Ground behind it holds it, and so does the place's edge.
+- **It goes at its weakest place first.** Some voxels stand up to 1.6 times what is said,
+  in lumps. What is beside a hole stands 0.6 of it, so the rest of a pane follows while the
+  water still presses, and stays when it has run out.
+- **A solid**, a door or a shutter, is one piece and bears its load over all of itself: two
+  metres of boards go with 1.8 m of water on one side. It breaks and is not pushed open: hinges are the
+  product's, which can `Sample` both sides and swing it.
+- **With as much water behind it** anything stands, and goes when that runs out.
+
+What gives way was pressed too hard for a tenth of a second. Water at rest costs nothing
+here either: walls are looked at ten times a second where the water beside them
+rises or falls, and once where something was built or broken. `Read` counts what gave way
+in `Broken`.
+
 ## The edge
 
 Past the place's box is lower ground: water that flows out there is gone, and

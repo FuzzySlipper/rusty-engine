@@ -3,11 +3,11 @@
 use std::time::{Duration, Instant};
 
 use flow_water::{
-    space::NodeId, Body, Displaced, Mesh, Outside, Pool, Readings, Sheet, Tank, Water,
+    space::NodeId, Body, Displaced, Given, Mesh, Outside, Pool, Readings, Sheet, Tank, Walls, Water,
 };
 use svc_water::WaterGrid;
 use voxel_bodies_fixture::Grid;
-use voxel_pockets::{Pockets, Voxels};
+use voxel_pockets::{Pockets, Voxels, AIR};
 
 use crate::{
     scenes::{Act, Scene, GLASS},
@@ -43,6 +43,7 @@ pub struct Cost {
     /// Reading the voxels again, and taking the water over to that.
     pub reading: Duration,
     pub editing: Duration,
+    pub pressing: Duration,
 }
 
 /// A scene as it plays.
@@ -54,6 +55,9 @@ pub struct Run {
     pub pockets: Pockets,
     pub water: Water,
     pub sheet: Sheet,
+    /// What gives way under the water, which goes at once, and when it did.
+    pub walls: Walls,
+    pub given: Vec<(f64, Given)>,
     beyond: Option<Beyond>,
     pub cost: Cost,
     pub edited: Vec<(f64, Displaced)>,
@@ -100,6 +104,8 @@ impl Run {
             pockets,
             water,
             sheet,
+            walls: Walls::new(f64::from(VOXEL)),
+            given: Vec::new(),
             beyond: None,
             cost: Cost::default(),
             edited: Vec::new(),
@@ -144,17 +150,43 @@ impl Run {
                 self.perform(&act);
             }
             self.ticks += 1;
-            if self.water.rests() && self.beyond.is_none() {
+            if self.water.rests() && self.beyond.is_none() && !self.walls.waits() {
                 continue;
             }
             let start = Instant::now();
             self.cost.steps += self.water.run(TICK);
             self.cost.stepping += start.elapsed();
+            let start = Instant::now();
+            let given = self.walls.run(&self.pockets, &self.water, TICK);
+            self.cost.pressing += start.elapsed();
+            self.give_way(given);
             self.exchange();
             let (nodes, links) = self.water.awake();
             self.cost.nodes = self.cost.nodes.max(nodes);
             self.cost.links = self.cost.links.max(links);
         }
+    }
+
+    fn give_way(&mut self, given: Given) {
+        if given.is_empty() {
+            return;
+        }
+        let mut gone: Vec<[u32; 3]> = Vec::new();
+        for gave in &given.voxels {
+            gone.push(gave.voxel.map(|at| at as u32));
+        }
+        for burst in &given.pieces {
+            let piece = self.walls.piece(burst.piece).expect("a piece that stood");
+            gone.extend(piece.voxels.iter().map(|voxel| voxel.map(|at| at as u32)));
+        }
+        for at in &gone {
+            self.grid.set(*at, AIR);
+        }
+        for burst in &given.pieces {
+            self.walls.set_piece(&self.pockets, burst.piece, None);
+        }
+        self.given.push((self.time(), given));
+        self.read_again(gone);
     }
 
     /// Holds the place's edge at the heights the field stands at.
@@ -235,6 +267,11 @@ impl Run {
     /// Does an act to the voxels, the place and the water.
     pub fn perform(&mut self, act: &Act) -> Displaced {
         let changed = Scene::perform(&mut self.grid, act);
+        self.read_again(changed)
+    }
+
+    /// Takes changed voxels of the grid over to the place and the water.
+    fn read_again(&mut self, changed: Vec<[u32; 3]>) -> Displaced {
         let mut cells = Vec::with_capacity(changed.len());
         for at in changed {
             let material = self.grid.get(at);
@@ -251,6 +288,7 @@ impl Run {
         let start = Instant::now();
         let displaced = self.water.edit(&was, &self.pockets, &change);
         self.sheet.edit(&self.pockets, &self.water, &change);
+        self.walls.edit(&self.pockets, &change);
         self.cost.editing += start.elapsed();
         self.cost.edits += 1;
         self.edited.push((self.time(), displaced));

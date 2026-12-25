@@ -252,6 +252,23 @@ pub struct NativePlaceWaterRestoreRequest {
     pub saved_len: usize,
 }
 
+/// Says what materials stand against the water of a place, by slot, as they do
+/// against a blast (`NativeBlastMatter.pressure`; the rest is not looked at),
+/// and that others stand whatever presses on them, as they do until they are
+/// named here. A wall gives way where the water on one side of it presses so
+/// much more than what is on the other: a metre of it presses with 9,810
+/// pascals at its foot. A pane or a wall of boards bears that over a metre of
+/// its height, and a solid of the place over all of it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativePlaceWaterMattersRequest {
+    pub place: NativeVoxelPlaceHandle,
+    pub matters: *const NativeBlastMatter,
+    pub matters_len: usize,
+    pub removed: *const u32,
+    pub removed_len: usize,
+}
+
 /// The water of a place as its worker last left it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -269,6 +286,8 @@ pub struct NativePlaceWaterReadout {
     pub left: f64,
     /// Shut into solid with nowhere to go.
     pub lost: f64,
+    /// Voxels and solids that gave way under it since the place was made.
+    pub broken: u64,
     /// Bodies of air whose water moves; the rest take no time.
     pub moving: u32,
     /// Those that `ReadStreams` gives.
@@ -309,6 +328,19 @@ pub type NativeFillPlaceWater = unsafe extern "C" fn(
 pub type NativePourPlaceWater = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativePlaceWaterPourRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeSetPlaceWaterMatters = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativePlaceWaterMattersRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadPlaceWaterBreaks = unsafe extern "C" fn(
+    context: *mut c_void,
+    place: NativeVoxelPlaceHandle,
+    result: *mut NativeBlastBreaksResult,
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
@@ -373,6 +405,10 @@ pub struct NativePlaceWaterApi {
     pub set_outsides: NativeSetPlaceWaterOutsides,
     pub fill: NativeFillPlaceWater,
     pub pour: NativePourPlaceWater,
+    pub set_matters: NativeSetPlaceWaterMatters,
+    /// What gave way under the water since this was last asked. It stands there
+    /// until the product takes it away, and the water goes through once it has.
+    pub read_breaks: NativeReadPlaceWaterBreaks,
     pub present: NativePresentPlaceWater,
     /// The water at points: a swimmer's head, a camera.
     pub sample: NativeSamplePlaceWater,

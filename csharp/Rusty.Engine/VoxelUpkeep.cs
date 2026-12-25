@@ -63,8 +63,11 @@ public sealed class VoxelUpkeepResult
     /// <summary>What the fire told: voxels, bodies, ground, and solids of places.</summary>
     public ReadOnlyMemory<FireChange> Burnt { get; internal init; }
 
-    /// <summary>What the blast broke, with how each piece leaves: for splinters, dust and sound.</summary>
+    /// <summary>What the blast and the place's water broke, with how each piece leaves: for splinters and dust.</summary>
     public ReadOnlyMemory<BlastBreak> Broken { get; internal init; }
+
+    /// <summary>What of <see cref="Broken"/> gave way under the water, with no bang to hear it by: for <see cref="MatterTable.Crack(IImpactsService, ReadOnlyMemory{BlastBreak})"/>.</summary>
+    public ReadOnlyMemory<BlastBreak> Pressed { get; internal init; }
 
     /// <summary>The solids of the place that burnt through or broke, by their ids. They are out of it now: a door comes back when it is set again.</summary>
     public IReadOnlyList<ulong> Solids { get; internal set; } = [];
@@ -97,8 +100,8 @@ public sealed class VoxelUpkeepResult
 }
 
 /// <summary>
-/// Keeps a session's voxels, what is drawn of them and what collides with them in step with a fire, with blasts and with the
-/// product's own edits. What burnt or broke goes, what then hangs on nothing falls as a <see cref="VoxelBody"/>, crumbs go with
+/// Keeps a session's voxels, what is drawn of them and what collides with them in step with a fire, with blasts, with the
+/// weight of a place's water and with the product's own edits. What burnt or broke goes, what then hangs on nothing falls as a <see cref="VoxelBody"/>, crumbs go with
 /// it, and bodies burn, break and fall to pieces in the same way. Call <see cref="Follow"/> once an update, before the
 /// Dynamics world's step, and make the product's own changes with <see cref="Edit"/>.
 /// <code>
@@ -140,7 +143,10 @@ public sealed class VoxelUpkeep : IDisposable
     /// <summary>What draws the bodies, wherever they come from.</summary>
     public VoxelBodyPresentation? Drawn { get; set; }
 
-    /// <summary>The place whose solids, such as doors, a blast breaks and a fire burns through. Those are taken out of it.</summary>
+    /// <summary>
+    /// The place whose water breaks what it presses on too hard, and whose solids, such as doors, break and burn through. Those
+    /// are taken out of it.
+    /// </summary>
     public VoxelPlace? Place { get; set; }
 
     public Fire? Fire { get; set; }
@@ -154,17 +160,19 @@ public sealed class VoxelUpkeep : IDisposable
     public LooseVoxelBody? Find(VoxelBodyReference body) => _loose.GetValueOrDefault(body);
 
     /// <summary>
-    /// Makes the voxels and bodies what the fire and the blast say they are, and gives what they told since the last call. What
-    /// comes loose of it falls in the next call, which leaves the session's other edits to the one after: no update has both to
-    /// pay for.
+    /// Makes the voxels and bodies what the fire, the blast and the place's water say they are, and gives what they told since
+    /// the last call. What comes loose of it falls in the next call, which leaves the session's other edits to the one after: no
+    /// update has both to pay for.
     /// </summary>
     public VoxelUpkeepResult Follow()
     {
         ReadOnlyMemory<FireChange> burnt = Fire is null ? default : _engine.Fire.ReadChanges(Fire);
-        ReadOnlyMemory<BlastBreak> broken = Blast is null ? default : _engine.Blast.ReadBreaks(Blast);
+        ReadOnlyMemory<BlastBreak> blown = Blast is null ? default : _engine.Blast.ReadBreaks(Blast);
+        ReadOnlyMemory<BlastBreak> pressed = Place is null ? default : _engine.PlaceWater.ReadBreaks(Place);
+        ReadOnlyMemory<BlastBreak> broken = pressed.IsEmpty ? blown : blown.IsEmpty ? pressed : (BlastBreak[])[.. blown.Span, .. pressed.Span];
         if (burnt.IsEmpty && broken.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
         Begin();
-        VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken };
+        VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken, Pressed = pressed };
         long began = Stopwatch.GetTimestamp();
         broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody);
         TimeSpan bodies = Lap(ref began);

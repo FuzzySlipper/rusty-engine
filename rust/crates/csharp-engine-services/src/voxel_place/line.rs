@@ -61,18 +61,30 @@ impl<F: Flows> Line<F> {
         self.change(|_| {});
     }
 
-    /// Takes in what the worker published.
-    pub(super) fn read(&mut self) {
-        self.latest = self.stream.lane.read().pop().or(self.latest.take());
+    /// Takes in what the worker published, and has `each` look at all of it that
+    /// is new, in order.
+    pub(super) fn read(&mut self, each: impl FnMut(&F::Snapshot)) {
+        self.take(self.stream.lane.read(), each);
     }
 
-    /// Waits until the worker has every change, and says whether it does.
-    pub(super) fn catch_up(&mut self, patience: Duration) -> bool {
+    fn take(&mut self, moments: Vec<Arc<Moment<F::Snapshot>>>, mut each: impl FnMut(&F::Snapshot)) {
+        for moment in moments {
+            let was = self.of().map(Arc::as_ptr);
+            if let Some(of) = moment.of.as_ref().filter(|of| was != Some(Arc::as_ptr(of))) {
+                each(of);
+            }
+            self.latest = Some(moment);
+        }
+    }
+
+    /// As [`Self::read`], once the worker has every change; says whether it
+    /// does.
+    pub(super) fn catch_up(&mut self, patience: Duration, each: impl FnMut(&F::Snapshot)) -> bool {
         self.hand_over();
         if self.waits() {
             let last = self.revision;
             let read = (self.stream.lane).read_until(patience, |moment| moment.revision == last);
-            self.latest = read.into_iter().last().or(self.latest.take());
+            self.take(read, each);
         }
         !self.waits()
     }

@@ -27,6 +27,8 @@
 //! drains, by rain and past the place's edge, all counted in [`Account`]. What has come
 //! to rest is not stepped.
 //!
+//! [`Walls`] says what gives way under the weight of it.
+//!
 //! Lengths are metres from the place's lowest corner, y up.
 
 #![forbid(unsafe_code)]
@@ -39,6 +41,7 @@ mod sheet;
 mod shock;
 mod sources;
 pub mod space;
+mod walls;
 mod water;
 
 pub use body::{on_triangles, Body, Standing};
@@ -47,6 +50,9 @@ pub use readings::{Readings, Room, Sample, Wet};
 pub use sheet::{Mesh, Sheet, Stream};
 pub use shock::{Conductors, Gratings, Reached, Shock, Through};
 pub use sources::{Outside, Pool, Source, Tank};
+pub use walls::{Burst, Gave, Given, Piece, Walls};
 pub use water::{Account, Saved, Water};
 
 const GRAVITY: f32 = 9.81;
+/// Kilograms in a cubic metre of it.
+const DENSITY: f32 = 1_000.0;

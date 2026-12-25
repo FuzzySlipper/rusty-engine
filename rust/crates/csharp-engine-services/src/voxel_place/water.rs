@@ -9,12 +9,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flow_water::{Account, Body, Mesh, Outside, Readings, Saved, Sheet, Source, Tank, Water};
+use flow_water::{
+    Account, Body, Given, Mesh, Outside, Piece, Readings, Saved, Sheet, Source, Tank, Walls, Water,
+};
 use render_model::{MeshBoundsDescriptor, StaticMeshAsset};
 use render_projection::water_asset;
 use voxel_pockets::{Change, Pockets};
 
-use super::worker::{Flows, Weather};
+use super::{
+    stands::{Break, Stands, Whose},
+    worker::{Flows, Reading, Weather},
+};
 use crate::admitted_work::{Absorb, FRAME};
 
 /// Water put in at once, or taken out, in the order of the calls.
@@ -37,6 +42,9 @@ pub(super) struct WaterChanges {
     pub(super) sources: BTreeMap<u64, Option<Source>>,
     pub(super) outsides: BTreeMap<u64, Option<Outside>>,
     pub(super) puts: Vec<Put>,
+    /// What a wall one voxel thick of a material stands, Pa; none for one that
+    /// stands whatever comes.
+    pub(super) stands: BTreeMap<u16, Option<f32>>,
     /// Whether to make a mesh of it, and the slots seen through.
     pub(super) drawn: Option<Option<BTreeSet<u16>>>,
 }
@@ -46,6 +54,7 @@ impl Absorb for WaterChanges {
         self.sources.extend(later.sources);
         self.outsides.extend(later.outsides);
         self.puts.extend(later.puts);
+        self.stands.extend(later.stands);
         self.drawn = later.drawn.or(self.drawn.take());
     }
 
@@ -53,6 +62,7 @@ impl Absorb for WaterChanges {
         self.sources.is_empty()
             && self.outsides.is_empty()
             && self.puts.is_empty()
+            && self.stands.is_empty()
             && self.drawn.is_none()
     }
 }
@@ -77,6 +87,9 @@ pub(super) struct WaterSnapshot {
     /// What went out to each outside since the place was made, less what came
     /// in, m³.
     pub(super) crossed: BTreeMap<u64, f64>,
+    /// What gave way under it since the snapshot before, and ever.
+    pub(super) breaks: Vec<Break>,
+    pub(super) broken: u64,
     pub(super) rests: bool,
     pub(super) moving: u32,
     pub(super) time: f64,
@@ -94,6 +107,15 @@ pub(super) struct WaterHeld {
     /// The slots that are seen through, and which kinds of voxel those are.
     clear: BTreeSet<u16>,
     kinds: [bool; 256],
+    /// What gives way under it, what each material stands, and the solids that
+    /// are a piece each.
+    walls: Walls,
+    stands: BTreeMap<u16, f32>,
+    pieces: Arc<Stands>,
+    /// Voxels of the session's that gave way and are still there.
+    gone: BTreeSet<[i64; 3]>,
+    breaks: Vec<Break>,
+    broken: u64,
     sequence: u64,
     time: f64,
     step: Duration,
@@ -117,6 +139,12 @@ impl Flows for WaterHeld {
             drawn: false,
             clear: BTreeSet::new(),
             kinds,
+            walls: Walls::new(edge),
+            stands: BTreeMap::new(),
+            pieces: Arc::default(),
+            gone: BTreeSet::new(),
+            breaks: Vec::new(),
+            broken: 0,
             sequence: 0,
             time: 0.0,
             step: Duration::ZERO,
@@ -138,16 +166,18 @@ impl Flows for WaterHeld {
         let started = Instant::now();
         self.water.edit(was, is, change);
         self.sheet.edit(is, &self.water, change);
+        self.walls.edit(is, change);
         self.spent += started.elapsed();
     }
 
-    fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: WaterChanges) {
+    fn change(&mut self, reading: &Reading, changes: WaterChanges) {
+        let (pockets, materials) = (&reading.pockets, &reading.materials);
         if let Some(clear) = changes.drawn {
             self.drawn = clear.is_some();
             self.clear = clear.unwrap_or_default();
         }
         let mut kinds = [false; 256];
-        for (kind, slot) in kinds.iter_mut().skip(1).zip(materials) {
+        for (kind, slot) in kinds.iter_mut().skip(1).zip(materials.iter()) {
             *kind = self.clear.contains(slot);
         }
         if kinds != self.kinds {
@@ -168,25 +198,27 @@ impl Flows for WaterHeld {
                 Put::Shove(pushes) => self.water.shove(pockets, &pushes),
             }
         }
+        self.stand(reading, changes.stands);
     }
 
-    fn run(&mut self, _: &Pockets, seconds: f64) -> bool {
+    fn run(&mut self, reading: &Reading, seconds: f64) -> bool {
         self.time += seconds;
-        if self.water.rests() {
+        if self.rests() {
             return false;
         }
         self.ran += seconds;
         let started = Instant::now();
         let (moved, given) = (self.water.awake().0 > 0, self.water.account().given);
         let steps = self.water.run(seconds);
-        if steps == 0 {
-            return false;
+        if steps > 0 {
+            self.step = started.elapsed() / steps;
         }
-        let spent = started.elapsed();
-        self.spent += spent;
-        self.step = spent / steps;
+        let gave = self.walls.run(&reading.pockets, &self.water, seconds);
+        let told = !gave.is_empty();
+        self.tell(reading, gave);
+        self.spent += started.elapsed();
         // It rains now and then in portions, and what fell rests between.
-        moved || given != self.water.account().given
+        told || steps > 0 && (moved || given != self.water.account().given) || self.rests()
     }
 
     fn snapshot(&mut self, pockets: &Pockets) -> WaterSnapshot {
@@ -212,13 +244,113 @@ impl Flows for WaterHeld {
             account: self.water.account(),
             volume: self.water.volume(),
             crossed: self.water.crossed().clone(),
-            rests: self.water.rests(),
+            breaks: std::mem::take(&mut self.breaks),
+            broken: self.broken,
+            rests: self.rests(),
             moving: self.water.awake().0 as u32,
             time: self.time,
             step: self.step,
             surface,
             load: self.load,
         }
+    }
+}
+
+impl WaterHeld {
+    /// Whether time changes nothing: no water moves, and what it presses on was
+    /// looked at.
+    fn rests(&self) -> bool {
+        self.water.rests() && !self.walls.waits()
+    }
+
+    /// Goes over to what stands in a reading, and to what materials stand from
+    /// here on.
+    fn stand(&mut self, reading: &Reading, stands: BTreeMap<u16, Option<f32>>) {
+        let pockets = &reading.pockets;
+        let mattered: BTreeSet<u16> = stands.keys().copied().collect();
+        for (slot, stands) in stands {
+            match stands {
+                Some(stands) => self.stands.insert(slot, stands),
+                None => self.stands.remove(&slot),
+            };
+        }
+        // Twice as thick stands four times as much.
+        let thinner = (reading.area.subdivide as f32).powi(2);
+        let mut kinds = [f32::INFINITY; 256];
+        for (kind, slot) in kinds.iter_mut().skip(1).zip(reading.materials.iter()) {
+            *kind = (self.stands.get(slot)).map_or(f32::INFINITY, |stands| stands / thinner);
+        }
+        self.walls.set_stands(pockets, kinds);
+
+        let was = std::mem::replace(&mut self.pieces, reading.stands.clone());
+        if !Arc::ptr_eq(&was, &self.pieces) || !mattered.is_empty() {
+            let ids: BTreeSet<u64> = was
+                .solids
+                .keys()
+                .chain(self.pieces.solids.keys())
+                .copied()
+                .collect();
+            for id in ids {
+                let [before, is] =
+                    [&was, &self.pieces].map(|stands| stands.solids.get(&id).copied());
+                if before != is || is.is_some_and(|solid| mattered.contains(&solid.material)) {
+                    self.walls.set_piece(pockets, id, self.piece(reading, id));
+                }
+            }
+        }
+        // What was taken away can stand and go again.
+        let area = &reading.area;
+        self.gone.retain(|address| {
+            let corner =
+                [0, 1, 2].map(|axis| (address[axis] - area.min[axis]) as usize * area.subdivide);
+            let along = || 0..area.subdivide;
+            along().any(|z| {
+                along().any(|y| {
+                    along().any(|x| {
+                        let past = [x, y, z];
+                        let at = [0, 1, 2].map(|axis| corner[axis] + past[axis]);
+                        pockets.part_at(at).is_some()
+                    })
+                })
+            })
+        });
+    }
+
+    /// A solid as it is pressed on; none for one that is not there, that lets
+    /// water through or that stands whatever comes.
+    fn piece(&self, reading: &Reading, id: u64) -> Option<Piece> {
+        let panel = reading.panel(id)?;
+        let stands = *self.stands.get(&panel.slot)?;
+        let mut voxels = reading.held_by(id);
+        voxels.retain(|at| reading.pockets.part_at(*at).is_some());
+        (!voxels.is_empty()).then_some(Piece {
+            normal: panel.normal,
+            area: panel.area,
+            stands,
+            voxels,
+        })
+    }
+
+    /// Takes down what gave way: a voxel of the session's or a solid once.
+    fn tell(&mut self, reading: &Reading, gave: Given) {
+        let known = self.breaks.len();
+        for gave in gave.voxels {
+            let Some(slot) = reading.materials.get(usize::from(gave.kind) - 1) else {
+                continue;
+            };
+            let broke = reading.broke(gave.voxel, *slot, gave.speed);
+            let fresh = match broke.whose {
+                Whose::Ground(address) => self.gone.insert(address),
+                Whose::Solid(id) => self.walls.goes(id),
+                Whose::Body(_) => true,
+            };
+            if fresh {
+                self.breaks.push(broke);
+            }
+        }
+        let bursts = gave.pieces.iter();
+        (self.breaks).extend(bursts.filter_map(|burst| reading.burst(burst.piece, burst.speed)));
+        self.broken += (self.breaks.len() - known) as u64;
     }
 }
 

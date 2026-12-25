@@ -81,6 +81,7 @@ impl Absorb for VoxelChanges {
 pub(super) struct Reading {
     /// Its number: that of the changes it was made for.
     pub(super) number: u64,
+    pub(super) area: Area,
     pub(super) pockets: Arc<Pockets>,
     /// What is other in the pockets than in the reading before; none where
     /// they are the same.
@@ -112,10 +113,10 @@ pub(super) trait Flows: Sized + 'static {
     fn comes_with(weather: Weather) -> bool;
     fn set_weather(&mut self, pockets: &Pockets, weather: Weather);
     fn edit(&mut self, was: &Pockets, is: &Pockets, change: &Change);
-    /// `materials` are the slots of the place's kinds of voxel, from kind 1.
-    fn change(&mut self, pockets: &Pockets, materials: &[u16], changes: Self::Changes);
+    /// Called for each reading that it goes over to, too.
+    fn change(&mut self, reading: &Reading, changes: Self::Changes);
     /// Runs admitted time, and says whether it did anything in it.
-    fn run(&mut self, pockets: &Pockets, seconds: f64) -> bool;
+    fn run(&mut self, reading: &Reading, seconds: f64) -> bool;
     fn snapshot(&mut self, pockets: &Pockets) -> Self::Snapshot;
 }
 
@@ -191,6 +192,7 @@ pub(super) struct Shared {
 
 /// A place's voxels as the reader holds them.
 struct Voxels {
+    area: Area,
     space: Space,
     last: Option<Arc<Reading>>,
 }
@@ -198,6 +200,7 @@ struct Voxels {
 impl Voxels {
     fn new(shared: &Shared) -> Self {
         Self {
+            area: shared.area,
             space: Space::new(shared.area, shared.open.clone()),
             last: None,
         }
@@ -229,6 +232,7 @@ impl Voxels {
         };
         let reading = Arc::new(Reading {
             number: changes.reading,
+            area: self.area,
             pockets,
             change,
             materials,
@@ -295,7 +299,7 @@ impl<F: Flows> Held<F> {
             }
             self.ran += segment.seconds;
             if let (Some(flows), Some(reading)) = (&mut self.flows, &self.reading) {
-                self.flowed |= flows.run(&reading.pockets, segment.seconds);
+                self.flowed |= flows.run(reading, segment.seconds);
             }
             batch.pop_front();
         }
@@ -342,7 +346,7 @@ impl<F: Flows> Held<F> {
             if let Some(weather) = told {
                 flows.set_weather(pockets, weather);
             }
-            flows.change(pockets, &reading.materials, changes.of);
+            flows.change(reading, changes.of);
         }
     }
 }
@@ -503,11 +507,11 @@ mod tests {
             assert_eq!(is.totals().pockets, was.totals().pockets + 1);
         }
 
-        fn change(&mut self, _: &Pockets, _: &[u16], _: Begin) {}
+        fn change(&mut self, _: &Reading, _: Begin) {}
 
-        fn run(&mut self, pockets: &Pockets, seconds: f64) -> bool {
+        fn run(&mut self, reading: &Reading, seconds: f64) -> bool {
             let ticks = seconds.round() as usize;
-            self.0.extend(vec![pockets.totals().pockets; ticks]);
+            self.0.extend(vec![reading.pockets.totals().pockets; ticks]);
             ticks > 0
         }
 
@@ -529,6 +533,14 @@ mod tests {
                 });
                 Arc::new(Reading {
                     number: at as u64 + 1,
+                    area: Area {
+                        min: [0; 3],
+                        size: [64, 8, 8],
+                        subdivide: 1,
+                        side: 8,
+                        chunk: 16,
+                        voxel: 1.0,
+                    },
                     pockets: pockets.clone(),
                     change,
                     materials: Arc::default(),

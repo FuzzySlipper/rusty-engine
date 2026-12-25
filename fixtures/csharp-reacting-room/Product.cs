@@ -44,6 +44,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (6, show => show.room.Light(null)),
     ];
 
+    /// <summary>And a flood in it, until the window gives way to the weight of the water.</summary>
+    private static readonly (double At, Action<Product> Do)[] FloodShow =
+    [
+        (0, show => show.room.SetDoor(open: false)),
+        (1, show => show.room.Flood(true)),
+        (70, show => show.room.Flood(false)),
+    ];
+
     private readonly IEngineContext engine;
     private readonly List<IDisposable> owned = [];
     private readonly VoxelSceneMaterialBinding[] looks;
@@ -138,6 +146,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     [DebugCommand("room.shut", Description = "Starts over and burns the room with its door shut: the window falls out, and the fire breathes.")]
     public string PlayShut() => Play(ShutShow);
 
+    [DebugCommand("room.flood", Description = "Starts over and floods the room with its door shut, until the window gives way.")]
+    public string PlayFlood() => Play(FloodShow);
+
     private string Play((double At, Action<Product> Do)[] chosen)
     {
         Reset();
@@ -223,7 +234,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             $"fire: {fire.Burning} burning, {fire.Watts / 1e6:F2} MW; {fire.Burnt} burnt; {fire.StepMicroseconds} us a step, load {fire.Load:P1}",
             $"door: {(room.DoorStands ? room.DoorCharred ? "charred" : "stands" : "gone")}; {room.Cracked} voxels of glass cracked",
             $"smoke: {smoke.Smoke:F0} g; {smoke.StepMicroseconds} us a step, load {smoke.Load:P1}",
-            $"water: {water.Volume:F2} m3, {water.Left:F2} gone out; {water.StepMicroseconds} us a step, load {water.Load:P1}",
+            $"water: {water.Volume:F2} m3, {water.Left:F2} gone out, {water.Broken} voxels and doors gave way to it; {water.StepMicroseconds} us a step, load {water.Load:P1}",
             $"blast: at rest {blast.AtRest}, {blast.PendingSeconds:F2} s behind",
             $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us; {bodies} bodies",
             $"in the middle: {air.Smoke:F2} g/m3, {air.Warmth:F0} K warmer, {heat.Glare:F0} W/m2, {(wet.Wet ? $"{wet.Depth:F2} m under water" : "dry")}, {push.Peak / 1000:F1} kPa at most");
@@ -242,6 +253,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (keys.Pressed(KeyboardControl.KeyK)) Storm(!storms);
         if (keys.Pressed(KeyboardControl.KeyH)) Play();
         if (keys.Pressed(KeyboardControl.KeyJ)) PlayShut();
+        if (keys.Pressed(KeyboardControl.KeyL)) PlayFlood();
         if (keys.Pressed(KeyboardControl.KeyR)) Reset();
         for (int view = 0; view < ViewKeys.Length; view++)
             if (keys.Pressed(ViewKeys[view])) View(Views.Keys.ElementAt(view));
