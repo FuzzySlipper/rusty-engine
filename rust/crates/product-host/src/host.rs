@@ -43,6 +43,10 @@ const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const ACCEPT_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(5);
 const ACCEPT_RETRY_MAX_BACKOFF: Duration = Duration::from_millis(200);
 const SCHEDULER_IDLE_WAIT: Duration = Duration::from_millis(100);
+/// From the end of an observation that ran past the next one's time to that
+/// one. It is late already, and whoever waits for the runtime, such as a debug
+/// command, gets a turn in between.
+const SCHEDULER_LATE_WAIT: Duration = Duration::from_millis(1);
 /// Maximum number of transport batches retained between Rust-host realtime
 /// observations. Each batch is independently bounded by runtime-input's wire
 /// event limit; the host never grows this queue to match renderer cadence.
@@ -963,10 +967,7 @@ fn scheduler_loop<R: ProductHostRuntime>(state: Arc<HostState<R>>, wake: Arc<Sch
                 // A poisoned runtime ends the loop at the next observation.
                 if let Ok(interval) = state.runtime.realtime_schedule_interval() {
                     let interval = interval.max(Duration::from_nanos(1));
-                    next_tick = next_tick
-                        .checked_add(interval)
-                        .filter(|deadline| *deadline > after)
-                        .unwrap_or_else(|| after + interval);
+                    next_tick = (next_tick + interval).max(after + SCHEDULER_LATE_WAIT);
                 }
             }
             Ok(ProductHostObservation::NotDue) => {
@@ -4092,6 +4093,84 @@ mod tests {
                 assert_eq!(presentations, 0, "{calls:?}");
             }
         }
+    }
+
+    /// A 40 ms realtime runtime whose observations take longer than that, and
+    /// when each began and ended.
+    struct LateRuntime(Arc<Mutex<Vec<[Instant; 2]>>>);
+
+    impl product_host_contracts::ProductHostRuntime for LateRuntime {
+        fn realtime_schedule_state(
+            &self,
+        ) -> product_host_contracts::ProductHostRuntimeScheduleState {
+            product_host_contracts::ProductHostRuntimeScheduleState::Running
+        }
+
+        fn realtime_schedule_interval(&self) -> Duration {
+            Duration::from_millis(40)
+        }
+
+        fn lifecycle(
+            &mut self,
+            _operation: product_host_contracts::ProductHostLifecycleOperation,
+        ) -> Result<
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
+        > {
+            Err(blocking_runtime_error())
+        }
+
+        fn input(
+            &mut self,
+            _batch: product_host_contracts::ProductHostInputBatch,
+        ) -> Result<
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostInputResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
+        > {
+            Err(blocking_runtime_error())
+        }
+
+        fn advance_realtime(
+            &mut self,
+            _observed_time_ns: CanonicalU64,
+        ) -> Result<
+            product_host_contracts::ProductHostRuntimeReceipt<
+                product_host_contracts::ProductHostOperationResult,
+            >,
+            product_host_contracts::ProductHostRuntimeError,
+        > {
+            let began = Instant::now();
+            std::thread::sleep(Duration::from_millis(50));
+            self.0.lock().unwrap().push([began, Instant::now()]);
+            Err(blocking_runtime_error())
+        }
+    }
+
+    #[test]
+    fn a_late_observation_is_followed_by_the_next_without_an_interval_between() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(test_host_state(LateRuntime(Arc::clone(&calls))));
+        let scheduler = {
+            let state = Arc::clone(&state);
+            let wake = Arc::clone(&state.scheduler_wake);
+            std::thread::spawn(move || scheduler_loop(state, wake))
+        };
+        while calls.lock().unwrap().len() < 6 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        state.shutdown.store(true, Ordering::Release);
+        state.scheduler_wake.notify();
+        scheduler.join().unwrap();
+        let calls = calls.lock().unwrap();
+        let waits = calls.windows(2).map(|pair| pair[1][0] - pair[0][1]);
+        // The shortest: a loaded machine makes any of them longer.
+        let least = waits.min().unwrap();
+        assert!(least < Duration::from_millis(20), "{least:?}");
+        assert!(least >= SCHEDULER_LATE_WAIT, "{least:?}");
     }
 
     #[test]

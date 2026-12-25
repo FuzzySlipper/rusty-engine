@@ -47,8 +47,9 @@ statistics.
 The runtime host schedules realtime observations against absolute deadlines.
 Callback, output conversion and delivery time consume the tick budget instead
 of adding another full interval after each operation. After a missed deadline
-the next observation is one interval after the late one finishes; lifecycle
-admission still owns the fixed-step catch-up cap and dropped-step accounting.
+the next observation follows the late one within about a millisecond, so updates
+that take longer than a step come as fast as they can; lifecycle admission still
+owns the fixed-step catch-up cap and dropped-step accounting.
 Pausing resets the host schedule phase. Observation intervals round up to
 avoid waking before an exact fixed-step boundary.
 
