@@ -135,9 +135,12 @@ impl Sight {
     const STANDS_OFF: f64 = 1.0e6;
 
     /// From where, and from what distance, cubes of `size` seen from `viewer`
-    /// are drawn wider to stay `pixels` across.
+    /// are drawn wider to stay `pixels` across: none at all for 0.
     fn cubes(&self, viewer: [f64; 3], size: f64, pixels: f64) -> VoxelLevelOfDetail {
-        let distance = size * self.pixels_a_metre / pixels.max(self.drawn_pixel);
+        let distance = match pixels {
+            0.0 => f64::INFINITY,
+            pixels => size * self.pixels_a_metre / pixels.max(self.drawn_pixel),
+        };
         let [x, y, z] = viewer;
         if self.orthographic {
             VoxelLevelOfDetail {
@@ -226,7 +229,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 .filter(|presentation| presentation.session.value == session.value)
         };
         let smooth = of_session().any(|presentation| presentation.coarse_distance > 0.0);
-        let cubes = self.state.smallest_cube > 0.0 && of_session().next().is_some();
+        let cubes = of_session().next().is_some();
         let Some(spatial) = self.spatial_owner else {
             return Ok(());
         };
@@ -466,7 +469,6 @@ impl RuntimeVoxelScenePresentationBridge {
             return Ok(());
         }
         self.state.smallest_cube = pixels;
-        self.keep_presented_meshes();
         if let Some(frame) = project_level_changes(&mut self.state, &self.spatial)? {
             self.frames.push(frame);
         }
@@ -1167,7 +1169,7 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
         let cubes = (spatial.scene(presentation.session).ok())
             .filter(|scene| scene.cube_levels().is_some())
             .map(|scene| (scene.voxel_size(), scene.mesh_chunks().len()));
-        let level = if let Some((size, chunks)) = cubes.filter(|_| state.smallest_cube > 0.0) {
+        let level = if let Some((size, chunks)) = cubes {
             match (viewer, state.viewer) {
                 (Some(viewer), Some(PresentationViewer { sight, .. })) => {
                     Some(sight.cubes(viewer, size, state.smallest_cube))
@@ -1930,6 +1932,34 @@ mod tests {
             .settle_level_of_detail(standing([0.0, 4.0, 4.0]))
             .unwrap();
         assert!(bridge.frames.is_empty());
+
+        // Every cube, and back: what takes the other's place is told from what
+        // is new, so that the renderer changes them over a moment.
+        for (pixels, coarse) in [(0.0, 0), (1.0, 1)] {
+            bridge.begin_call();
+            bridge.set_smallest_cube(pixels).unwrap();
+            for _ in 0..20 {
+                if !bridge.frames.is_empty() {
+                    break;
+                }
+                bridge
+                    .settle_level_of_detail(standing([0.0, 4.0, 4.0]))
+                    .unwrap();
+            }
+            let ops = || bridge.frames.iter().flat_map(|frame| &frame.ops);
+            let ops_of = |kind: fn(&RenderDiff) -> bool| ops().filter(|op| kind(op)).count();
+            assert!(ops_of(|op| matches!(op, RenderDiff::Create { .. })) > 0);
+            assert!(ops_of(|op| matches!(op, RenderDiff::Destroy { .. })) > 0);
+            assert_eq!(
+                ops_of(|op| matches!(op, RenderDiff::ChangeDetail { .. })),
+                1,
+                "{pixels}"
+            );
+            assert_eq!(
+                bridge.refresh(presentation).unwrap().coarse_chunk_count,
+                coarse
+            );
+        }
 
         // The far half goes; nobody refreshes, and it is drawn no longer.
         let edits: Vec<_> = (16..32)

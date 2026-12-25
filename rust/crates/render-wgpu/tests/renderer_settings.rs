@@ -6,7 +6,7 @@ mod support;
 
 use render_model::{
     AmbientOcclusionMode, Antialiasing, EnvironmentOp, GlobalIllumination, RenderDiff,
-    RendererSettingsDescriptor, RendererSettingsOverrides,
+    RenderHandle, RenderLayer, RendererSettingsDescriptor, RendererSettingsOverrides, Transform,
 };
 use render_wgpu::{OffscreenTarget, RendererOptions, SettingRefusal};
 use support::{camera, Harness, HEIGHT, WIDTH};
@@ -41,6 +41,49 @@ fn settings() -> RendererSettingsDescriptor {
         smallest_cube: 3,
         garment_solving: false,
     }
+}
+
+#[test]
+fn a_scene_of_cubes_is_noticed_when_it_comes_and_when_it_becomes_one() {
+    let root = |tags: Vec<String>| render_model::RenderNode {
+        geometry: render_model::Geometry::Group,
+        material: render_model::Material::DEFAULT,
+        transform: Transform::IDENTITY,
+        visible: true,
+        layer: RenderLayer::Scene,
+        shadow_casting: Default::default(),
+        metadata: render_model::RenderMetadata {
+            tags,
+            ..Default::default()
+        },
+        in_place_of: None,
+    };
+    let cubes = || vec![render_model::SCENE_OF_CUBES_TAG.to_owned()];
+    let handle = RenderHandle::new(901);
+    let noticed = |harness: &Harness| {
+        let kinds = harness.renderer.settings_readout().drawn;
+        kinds.has(render_model::SceneKind::Cubes)
+    };
+    let create = |tags| RenderDiff::Create {
+        handle,
+        parent: None,
+        node: root(tags),
+    };
+    let mut harness = Harness::new(RendererOptions::default());
+    harness.apply(vec![create(vec![])]);
+    assert!(!noticed(&harness));
+    harness.apply(vec![RenderDiff::Update {
+        handle,
+        transform: None,
+        material: None,
+        visible: None,
+        metadata: Some(root(cubes()).metadata),
+    }]);
+    assert!(noticed(&harness));
+
+    let mut harness = Harness::new(RendererOptions::default());
+    harness.apply(vec![create(cubes())]);
+    assert!(noticed(&harness));
 }
 
 #[test]

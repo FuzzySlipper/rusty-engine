@@ -10,8 +10,8 @@ use glam::{Mat4, Vec3};
 use render_model::{
     CubeFacesPayload, EnvironmentOp, Geometry, InPlaceOf, LightDescriptor,
     MaterialAlphaModeDescriptor, MeshPayloadSource, MeshProvenance, RenderDiff, RenderHandle,
-    RenderLayer, RenderMaterialDescriptor, SceneBackground, SceneEnvironment, SceneKind,
-    ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor, TextureFilter,
+    RenderLayer, RenderMaterialDescriptor, RenderMetadata, SceneBackground, SceneEnvironment,
+    SceneKind, ShadowCasting, StaticMeshAsset, TextureColorSpace, TextureDescriptor, TextureFilter,
     TextureWrap, VoxelSurfaceAlphaModeDescriptor, MAX_SCATTER_CASTERS, MAX_SCATTER_LODS,
     PAYLOAD_SLOT_MATERIAL_PREFIX, SCENE_OF_CUBES_TAG,
 };
@@ -198,6 +198,12 @@ impl Renderer {
         // call: defined at once in place of a deferred one, or released.
         self.define_ready_materials();
         issues
+    }
+
+    fn note_cubes(&mut self, metadata: &RenderMetadata) {
+        if metadata.tags.iter().any(|tag| tag == SCENE_OF_CUBES_TAG) {
+            self.defined_kinds.add(SceneKind::Cubes);
+        }
     }
 
     /// Changes the environment, and what the renderer keeps ready for it.
@@ -415,9 +421,7 @@ impl Renderer {
                 parent,
                 node,
             } => {
-                if (node.metadata.tags.iter()).any(|tag| tag == SCENE_OF_CUBES_TAG) {
-                    self.defined_kinds.add(SceneKind::Cubes);
-                }
+                self.note_cubes(&node.metadata);
                 let kind = match node.geometry {
                     Geometry::Group => NodeKind::Group,
                     geometry => NodeKind::Primitive {
@@ -666,10 +670,11 @@ impl Renderer {
                 visible,
                 metadata,
             } => {
-                let node = self.node_mut(*handle)?;
                 if let Some(metadata) = metadata {
-                    node.entity = metadata.source_entity;
+                    self.node_mut(*handle)?.entity = metadata.source_entity;
+                    self.note_cubes(metadata);
                 }
+                let node = self.node_mut(*handle)?;
                 if let Some(transform) = transform {
                     node.local = crate::convert::transform_matrix(transform);
                     self.piece_changes.moved(*handle);

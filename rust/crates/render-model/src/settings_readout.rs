@@ -47,7 +47,7 @@ pub enum SettingRefusal {
 pub enum SceneKind {
     Backdrop,
     Clouds,
-    /// Scenes whose materials are all cubes.
+    /// Scenes of cubes, whose far cubes can be drawn wider.
     Cubes,
     Fog,
     Garments,

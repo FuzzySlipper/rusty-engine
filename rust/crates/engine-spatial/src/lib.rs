@@ -942,6 +942,12 @@ impl VoxelCollisionScene {
         self.chunk_size.is_multiple_of(2)
     }
 
+    /// Whether it is drawn from the levels of a scene of cubes while it keeps
+    /// them ([`Self::cube_levels`]).
+    pub fn has_cube_levels(&self) -> bool {
+        self.has_coarse_meshes() && self.mesh_options.all_greedy()
+    }
+
     /// Whether its distant chunks have coarse meshes of their own.
     fn coarse_chunk_by_chunk(&self) -> bool {
         self.has_coarse_meshes() && !self.mesh_options.all_greedy()

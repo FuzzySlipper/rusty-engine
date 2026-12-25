@@ -142,6 +142,8 @@ struct InstanceSnapshot {
     /// Whether the caller mapped the instance's slots: an empty mapping
     /// leaves every slot unbound, where no mapping draws each as its own.
     mapped: bool,
+    /// Its root was said to be a scene of cubes'.
+    cubes: bool,
     chunks: BTreeMap<DrawnMesh, ChunkSnapshot>,
     /// The pieces a scene of cubes is drawn in while it has a level of
     /// detail.
@@ -646,6 +648,17 @@ impl VoxelRenderProjector {
                             metadata: None,
                         });
                     }
+                    // Its materials may have become all cubes since.
+                    if !snapshot.cubes && scene.has_cube_levels() {
+                        snapshot.cubes = true;
+                        operations.push(RenderDiff::Update {
+                            handle,
+                            transform: None,
+                            material: None,
+                            visible: None,
+                            metadata: Some(root_node(instance, layer).metadata),
+                        });
+                    }
                     if !matches!(plan.remapped, Remapped::None) {
                         snapshot.material_slots = plan.slots.clone();
                         snapshot.mapped = plan.mapped;
@@ -667,6 +680,7 @@ impl VoxelRenderProjector {
                         source_revision: scene.source_revision().raw(),
                         material_slots: plan.slots.clone(),
                         mapped: plan.mapped,
+                        cubes: scene.has_cube_levels(),
                         chunks: BTreeMap::new(),
                         pieces: DrawnPieces::default(),
                         coarse: BTreeMap::new(),
@@ -1178,7 +1192,7 @@ fn root_node(instance: &VoxelProjectionInstance<'_>, layer: RenderLayer) -> Rend
         "voxel-instance".to_string(),
         format!("voxel-instance:{}", instance.instance_id),
     ];
-    if instance.scene.mesh_options().all_greedy() {
+    if instance.scene.has_cube_levels() {
         tags.push(SCENE_OF_CUBES_TAG.to_string());
     }
     RenderNode {
@@ -2589,6 +2603,51 @@ mod tests {
                 material: material(2),
             }]
         );
+    }
+
+    #[test]
+    fn a_retained_scene_is_tagged_once_its_far_cubes_can_be_drawn_wider() {
+        let scene = |chunk_size, mode| {
+            VoxelCollisionScene::from_material_voxels_with_mesh_options(
+                1.0,
+                chunk_size,
+                [MaterialVoxel {
+                    state: 0,
+                    address: [0, 0, 0],
+                    material_slot: 1,
+                }],
+                SurfaceMeshOptions::with_mode(mode),
+            )
+            .unwrap()
+        };
+        let mut projector = VoxelRenderProjector::new();
+        let mut tagged = |scene: &VoxelCollisionScene| {
+            let result = projector.project(
+                &[VoxelProjectionInstance {
+                    instance_id: "room".to_string(),
+                    asset_id: "session".to_string(),
+                    transform: Transform::IDENTITY,
+                    scene,
+                }],
+                &BTreeMap::from([(1, material(1))]),
+            );
+            result.frame.ops.iter().any(|operation| {
+                let metadata = match operation {
+                    RenderDiff::Create { node, .. } => Some(&node.metadata),
+                    RenderDiff::Update { metadata, .. } => metadata.as_ref(),
+                    _ => None,
+                };
+                metadata.is_some_and(|metadata| {
+                    metadata.tags.iter().any(|tag| tag == SCENE_OF_CUBES_TAG)
+                })
+            })
+        };
+        assert!(!tagged(&scene(16, SurfaceMode::MarchingCubes)));
+        // Chunks of an odd edge have no levels.
+        assert!(!tagged(&scene(15, SurfaceMode::GreedyCubes)));
+        assert!(tagged(&scene(16, SurfaceMode::GreedyCubes)));
+        // Said once.
+        assert!(!tagged(&scene(16, SurfaceMode::GreedyCubes)));
     }
 
     #[test]
