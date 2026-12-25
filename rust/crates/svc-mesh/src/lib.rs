@@ -36,7 +36,7 @@ pub mod scatter;
 mod surface;
 
 pub use cube_faces::CubeFaces;
-pub use levels::{coarser_chunk, coarser_grid, mesh_level_seam};
+pub use levels::{chunks_around, coarser_chunk, coarser_grid, mesh_level_seam};
 pub use reach::{reached_chunks, ChunkReach, VoxelChange};
 pub use remesh::{remesh_chunk_in_world, ChunkMesh, Remesh};
 pub use surface::TriangleSource;

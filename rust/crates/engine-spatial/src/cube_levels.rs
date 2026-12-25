@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use core_space::{ChunkCoord, Direction6, VoxelGridSpec};
-use svc_mesh::SurfaceMeshOptions;
+use svc_mesh::{chunks_around, SurfaceMeshOptions};
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
@@ -116,15 +116,10 @@ impl CubeLevels {
                     _ => self.levels[index - 1].sections.contains_key(&chunk),
                 })
             };
-            // A cube takes its colour from the sides it shows, so those beside
+            // A cube takes its look from what is around it too, so those near
             // a changed chunk may change theirs.
-            let reached: BTreeSet<_> = changed
-                .iter()
-                .flat_map(|chunk| {
-                    let beside = Direction6::ALL.map(|side| chunk.neighbor(side));
-                    std::iter::once(*chunk).chain(beside)
-                })
-                .collect();
+            let around = changed.iter().copied().flat_map(chunks_around);
+            let reached: BTreeSet<_> = around.collect();
             let over: BTreeSet<_> = reached
                 .iter()
                 .chain(there.keys())
@@ -138,7 +133,7 @@ impl CubeLevels {
                     &finer,
                     section,
                     held,
-                    |chunk| reached.contains(&chunk),
+                    |chunk| changed.contains(&chunk),
                     options,
                 );
                 let differs = cells.as_ref() != held;
@@ -273,24 +268,17 @@ impl CubeLevels {
 
 /// What [`CubeLevels::rebuild`] reads of `world` to take in `changed` chunks,
 /// in a world of its own: the chunks of the sections it reaches, and those
-/// beside them. A change of much of the world shares all of it.
+/// around them. A change of much of the world shares all of it.
 fn chunks_read(world: &VoxelWorld, changed: &BTreeSet<ChunkCoord>) -> VoxelWorld {
     if changed.len() * 64 > world.resident_len() {
         return world.clone();
     }
-    let around = |chunk: ChunkCoord| {
-        let beside = Direction6::ALL.map(|side| chunk.neighbor(side));
-        std::iter::once(chunk).chain(beside)
-    };
-    let sections: BTreeSet<_> = changed
-        .iter()
-        .flat_map(|chunk| around(*chunk))
-        .map(section_over)
-        .collect();
+    let reached = changed.iter().copied().flat_map(chunks_around);
+    let sections: BTreeSet<_> = reached.map(section_over).collect();
     let read: BTreeSet<_> = sections
         .into_iter()
         .flat_map(sections_within)
-        .flat_map(around)
+        .flat_map(chunks_around)
         .collect();
     let mut part = VoxelWorld::new(world.grid());
     for chunk in read {

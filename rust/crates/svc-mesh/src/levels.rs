@@ -26,9 +26,9 @@ use crate::{
 const STANDS_FROM: usize = 4;
 
 /// What an open side of the cubes it covers counts for its look, and what one
-/// that lies beside those counts, by halves.
+/// that lies beside those counts.
 const OWN_VOTE: u32 = 12;
-const HALF_VOTE_BESIDE: u32 = 4;
+const VOTE_BESIDE: u32 = 8;
 
 /// How many times over a look that glows counts: enough for a line of light
 /// one cube wide to stay, and few enough for a single cube of it to go.
@@ -38,9 +38,24 @@ const GLOW_COUNTS: u32 = 4;
 /// stood on them and what covers it.
 const ROWS_ABOVE: usize = 3;
 
+/// How many rows of wider cubes read them.
+const WIDER_ROWS_BELOW: usize = 2;
+
+/// The chunk itself and the 26 around it: those whose cubes a change of it may
+/// make wider ones of another look, and those its own are made from.
+pub fn chunks_around(chunk: ChunkCoord) -> impl Iterator<Item = ChunkCoord> {
+    let steps = || -1..=1;
+    steps().flat_map(move |z| {
+        steps().flat_map(move |y| {
+            steps().map(move |x| ChunkCoord::new(chunk.x + x, chunk.y + y, chunk.z + z))
+        })
+    })
+}
+
 /// The chunk at `coord` of the world whose cubes are twice as wide as
 /// `finer`'s: the eight chunks of `finer` it covers. Of a chunk it had,
-/// `held`, only the parts that cover a chunk `changed` names are made again.
+/// `held`, only the cubes made from what a chunk `changed` names holds are
+/// made again, in it and at the borders of those around it.
 /// `None` when nothing stands in it. Chunk edges are even.
 pub fn coarser_chunk(
     finer: &VoxelWorld,
@@ -66,9 +81,28 @@ pub fn coarser_chunk(
             coord.y * 2 + offset[1] as i64,
             coord.z * 2 + offset[2] as i64,
         );
-        if held.is_some() && !changed(child) {
-            continue;
+        // Of the chunk and those around it, in the order of `chunks_around`.
+        let mut are_changed = [held.is_none(); 27];
+        if held.is_some() {
+            for (is_changed, around) in are_changed.iter_mut().zip(chunks_around(child)) {
+                *is_changed = changed(around);
+            }
+            if are_changed == [false; 27] {
+                continue;
+            }
         }
+        // The chunks a cube is made from along an axis: 0 the one before, 1
+        // its own and 2 the next, where it lies within `ahead` of that.
+        let reads = |at: usize, edge: usize, ahead: usize| {
+            usize::from(at > 0)..=1 + usize::from(at + ahead >= edge)
+        };
+        let is_reached = |[x, y, z]: [usize; 3]| {
+            let columns = reads(x, half[0], 1);
+            let rows = reads(y, half[1], WIDER_ROWS_BELOW);
+            reads(z, half[2], 1).any(|z| {
+                (rows.clone()).any(|y| columns.clone().any(|x| are_changed[x + 3 * (y + 3 * z)]))
+            })
+        };
         let padded = Padded::around(finer, child);
         if padded.is_none() && held.is_none() {
             continue;
@@ -76,6 +110,9 @@ pub fn coarser_chunk(
         for z in 0..half[2] {
             for y in 0..half[1] {
                 for x in 0..half[0] {
+                    if !is_reached([x, y, z]) {
+                        continue;
+                    }
                     let value = padded
                         .as_ref()
                         .map_or(VoxelValue::EMPTY, |padded| padded.wider([x, y, z], options));
@@ -117,10 +154,8 @@ pub fn coarser_grid(cells: &VoxelChunk, options: &SurfaceMeshOptions) -> Option<
 }
 
 /// A chunk's cells with those its cubes' sides look at: one around it, and
-/// [`ROWS_ABOVE`] over it. What lies past two of its sides is left empty, for
-/// a change there does not make the chunk's cubes again.
+/// [`ROWS_ABOVE`] over it.
 struct Padded {
-    size: [usize; 3],
     /// Steps to the next cell along y and z.
     steps: [usize; 2],
     cells: Vec<VoxelValue>,
@@ -133,29 +168,26 @@ impl Padded {
         let size = chunk.dims().to_array().map(|edge| edge as usize);
         let steps = [size[0] + 2, (size[0] + 2) * (size[1] + 1 + ROWS_ABOVE)];
         let mut padded = Self {
-            size,
             steps,
             cells: vec![VoxelValue::EMPTY; steps[1] * (size[2] + 2)],
         };
         let [width, height, depth] = size;
         padded.put(chunk, [0; 3], [0..width, 0..height, 0..depth]);
-        for direction in Direction6::ALL {
-            let Some(beside) = world.get(coord.neighbor(direction)) else {
+        for around in chunks_around(coord).filter(|around| *around != coord) {
+            let Some(beside) = world.get(around) else {
                 continue;
             };
-            let axis = direction.axis().index();
-            let mut taken = [0..width, 0..height, 0..depth];
-            let mut at = [0; 3];
-            if direction == Direction6::PosY {
-                taken[1] = 0..ROWS_ABOVE.min(height);
-                at[1] = height as i64;
-            } else if direction.is_positive() {
-                taken[axis] = 0..1;
-                at[axis] = size[axis] as i64;
-            } else {
-                taken[axis] = size[axis] - 1..size[axis];
-                at[axis] = -1;
-            }
+            let step = [around.x - coord.x, around.y - coord.y, around.z - coord.z];
+            let ahead = [1, ROWS_ABOVE.min(height), 1];
+            let taken = std::array::from_fn(|axis| match step[axis] {
+                0 => 0..size[axis],
+                1 => 0..ahead[axis],
+                _ => size[axis] - 1..size[axis],
+            });
+            let at = std::array::from_fn(|axis| match step[axis] {
+                1 => size[axis] as i64,
+                step => step,
+            });
             padded.put(beside, at, taken);
         }
         Some(padded)
@@ -201,20 +233,19 @@ impl Padded {
                 .count()
         };
         let count = standing(first);
-        if count == 0 || count < STANDS_FROM && !self.is_gap(first, place, &block) {
+        if count == 0 || count < STANDS_FROM && !self.is_gap(first, &block) {
             return VoxelValue::EMPTY;
         }
         // What stood too thinly on it goes, and leaves it its colour.
         let above = first + 2 * self.steps[0];
-        let over = [place[0], place[1] + 1, place[2]];
-        let grown = matches!(standing(above), 1..STANDS_FROM) && !self.is_gap(above, over, &block);
+        let grown = matches!(standing(above), 1..STANDS_FROM) && !self.is_gap(above, &block);
         let any = self.cells[first];
         if !grown && block.iter().all(|cell| self.cells[first + cell] == any) {
             return any;
         }
         let mut votes = Votes::default();
         let steps = [1, self.steps[0], self.steps[1]].map(|step| step as isize);
-        let mut open = [(0, [0; 2], 0, false); 8 * 6];
+        let mut open = [(0, [0; 2], 0); 8 * 6];
         let mut count = 0;
         for (index, cell) in block.iter().enumerate() {
             let at = first + cell;
@@ -224,14 +255,12 @@ impl Padded {
             };
             // Where nothing is seen, what most of it is.
             votes.add(value, 1);
-            let out = self.ways_out(place, index);
+            let out = self.ways_out(index);
             for axis in 0..3 {
                 for side in [steps[axis], -steps[axis]] {
                     if self.shows(slot.raw(), at.wrapping_add_signed(side), options) {
                         votes.add(value, OWN_VOTE);
-                        let [(u, u_leaves), (v, v_leaves)] =
-                            [out[(axis + 1) % 3], out[(axis + 2) % 3]];
-                        open[count] = (at, [u, v], side, u_leaves && v_leaves);
+                        open[count] = (at, [out[(axis + 1) % 3], out[(axis + 2) % 3]], side);
                         count += 1;
                     }
                 }
@@ -241,7 +270,7 @@ impl Padded {
         // where two thin lines cross they have most of the four sides seen,
         // and little of what is around those.
         if votes.are_split() && !grown {
-            for (at, [u, v], side, corner_is_out) in open[..count].iter().copied() {
+            for (at, [u, v], side) in open[..count].iter().copied() {
                 let look = |step: isize| {
                     let at = at.wrapping_add_signed(step);
                     let value = self.cells[at];
@@ -249,18 +278,8 @@ impl Padded {
                     self.shows(slot, at.wrapping_add_signed(side), options)
                         .then_some(value)
                 };
-                let beside = [look(u), look(v)];
-                for value in beside.into_iter().flatten() {
-                    votes.add_to_given(value, 2 * HALF_VOTE_BESIDE);
-                }
-                if !corner_is_out {
-                    if let Some(value) = look(u + v) {
-                        votes.add_to_given(value, 2 * HALF_VOTE_BESIDE);
-                    }
-                } else if let [Some(one), Some(other)] = beside {
-                    // They stand for the corner, which isn't held.
-                    votes.add_to_given(one, HALF_VOTE_BESIDE);
-                    votes.add_to_given(other, HALF_VOTE_BESIDE);
+                for value in [u, v, u + v].into_iter().filter_map(look) {
+                    votes.add_to_given(value, VOTE_BESIDE);
                 }
             }
         }
@@ -278,16 +297,15 @@ impl Padded {
         votes.most(options)
     }
 
-    /// The steps out of the wider cube at `place` from the cell of its block at
-    /// `index`, and whether they lead out of the chunk.
-    fn ways_out(&self, place: [usize; 3], index: usize) -> [(isize, bool); 3] {
+    /// The steps out of a wider cube from the cell of its block at `index`.
+    fn ways_out(&self, index: usize) -> [isize; 3] {
         let steps = [1, self.steps[0], self.steps[1]].map(|step| step as isize);
         let is_second = [index & 1 == 1, index < 4, index & 2 == 2];
         std::array::from_fn(|axis| {
             if is_second[axis] {
-                (steps[axis], 2 * place[axis] + 2 >= self.size[axis])
+                steps[axis]
             } else {
-                (-steps[axis], place[axis] == 0)
+                -steps[axis]
             }
         })
     }
@@ -295,7 +313,7 @@ impl Padded {
     /// Whether a block too few of whose cubes stand is a gap in a sheet of
     /// them one cube thick, such as the joints of a wall whose stones stand
     /// out: beside one of its layers three of four stand, on both sides.
-    fn is_gap(&self, first: usize, place: [usize; 3], block: &[usize; 8]) -> bool {
+    fn is_gap(&self, first: usize, block: &[usize; 8]) -> bool {
         let stands = |at: usize| self.cells[at].is_solid();
         (0..3).any(|axis| {
             let across = [(axis + 1) % 3, (axis + 2) % 3];
@@ -305,14 +323,10 @@ impl Padded {
             for (index, cell) in block.iter().enumerate() {
                 let at = first + cell;
                 let second = [index & 1 == 1, index < 4, index & 2 == 2].map(usize::from);
-                let out = self.ways_out(place, index);
-                let [(u, u_leaves), (v, v_leaves)] = across.map(|axis| out[axis]);
+                let out = self.ways_out(index);
+                let [u, v] = across.map(|axis| out[axis]);
                 let sides = [u, v].map(|step| stands(at.wrapping_add_signed(step)));
-                let corner = if u_leaves && v_leaves {
-                    sides[0] && sides[1]
-                } else {
-                    stands(at.wrapping_add_signed(u + v))
-                };
+                let corner = stands(at.wrapping_add_signed(u + v));
                 own[second[axis]] |= stands(at);
                 for way in 0..2 {
                     beside[second[axis]][way][second[across[way]]] +=
@@ -672,7 +686,8 @@ mod tests {
     fn thin_lines_leave_no_dot_where_they_cross_and_wide_ones_and_signs_stay() {
         const BAR: u16 = 2;
         let options = SurfaceMeshOptions::default();
-        for at in 0..4 {
+        // Also where they cross at a chunk's corner, on either side of it.
+        for at in 0..6 {
             // How many of the wider cubes of a wall two deep are bars.
             let bars = |is_bar: &dyn Fn(i64, i64) -> bool| {
                 let wall = world([0; 3], [EDGE * 2; 3], |[x, y, z]| match x {
@@ -719,9 +734,8 @@ mod tests {
     #[test]
     fn joints_set_back_in_a_thin_shell_close_and_what_stands_out_of_an_edge_goes() {
         let options = SurfaceMeshOptions::default();
-        // Not one that has joints cross at a chunk's corner, past which it sees
-        // nothing.
-        for at in 1..4 {
+        // Also joints that cross at a chunk's corner.
+        for at in 0..5 {
             // How many of a wall's wider cubes stand but those of its rim, a wall
             // one cube thick.
             let standing = |stands: &dyn Fn(i64, i64) -> bool| {
@@ -755,9 +769,7 @@ mod tests {
         let changed: BTreeSet<_> = after
             .resident_chunks()
             .filter(|(at, chunk)| before.get(*at) != Some(chunk))
-            .flat_map(|(at, _)| {
-                std::iter::once(at).chain(Direction6::ALL.map(|side| at.neighbor(side)))
-            })
+            .map(|(at, _)| at)
             .collect();
         let again = coarser_chunk(
             &after,
@@ -769,6 +781,28 @@ mod tests {
         let whole = halved(&after, &options);
         assert!(again.as_ref() != held.get(ChunkCoord::ORIGIN));
         assert_eq!(again.as_ref(), whole.get(ChunkCoord::ORIGIN));
+    }
+
+    #[test]
+    fn a_change_reaches_what_only_meets_it_at_a_corner() {
+        let options = SurfaceMeshOptions::default();
+        // Two bars that cross in the last cubes of a chunk; past its corner is
+        // a pane, or more bar.
+        let wall = |past: u16| {
+            world([0; 3], [EDGE * 2; 3], |[x, y, z]| match (x, y, z) {
+                (2.., ..) => 0,
+                (_, 8.., 8..) => past,
+                _ => 1 + u16::from(y == 7 || z == 7),
+            })
+        };
+        let (before, after) = (halved(&wall(2), &options), wall(1));
+        let changed = ChunkCoord::new(0, 1, 1);
+        let held = before.get(ChunkCoord::ORIGIN);
+        let is_changed = |chunk| chunk == changed;
+        let again = coarser_chunk(&after, ChunkCoord::ORIGIN, held, is_changed, &options);
+        let whole = halved(&after, &options);
+        assert_eq!(again.as_ref(), whole.get(ChunkCoord::ORIGIN));
+        assert_eq!([&before, &whole].map(|wide| slot(wide, [0, 3, 3])), [2, 1]);
     }
 
     /// The cell faces across one plane, in fine cells: their place in it,
