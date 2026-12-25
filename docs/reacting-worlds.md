@@ -89,7 +89,7 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges`,
 | Water in a place | bodies | Itself, after one `Dynamics.SetWater`: floats and carries whatever is loose, pieces that break off too. |
 | Water in a place | windows, boards, doors that are solids of the place | Itself: [its weight breaks them](place-water.md#what-gives-way), by the pressure a blast needs. `Follow` takes them away, and `MatterTable.Crack` sounds what was `Pressed` out. A door is not pushed open. |
 | Water in a place | spray where it falls | `WaterPresentation`, once an update. |
-| Water in a place | a shock | Itself: `TraceShock` goes as far as it stands. |
+| Water in a place | a shock | Itself: `TraceShock` goes through all connected water at least `WaterDepth` deep, 1 cm unless given, and no farther than its `Reach`. |
 | Smoke and heat | fire | Itself: hot smoke under a ceiling warms what is there until it catches. |
 | Smoke and heat | walls | Itself: they warm through to their other side, by `SmokeMaterial`. |
 | Smoke | what lies past the place's box | Only to be seen: `SmokePresentation` lets it drift on. It does not come back in. |
@@ -98,6 +98,8 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges`,
 | Rain | rooms | Itself, from `VoxelPlace.SetWeather`: it comes in where the roof is open and stands in hollows. |
 | Rain | fire | Itself, with the wind: it wets what has no roof over it, which then does not catch until it has dried. |
 | Rain, wind | what is seen of them | Game: `CameraView.SetPrecipitation`, `SetWind` and `SetWetness` ([weather](weather.md)), or [weather from fronts](weather-fronts.md). |
+| Iron and what else conducts: voxels, doors that are solids, voxel bodies at rest | a shock | Itself, for the material slots the game names in `ConductingSlots`; none is named by itself. A row of them bridges the gap between two puddles, or leads a shock where there is no water. |
+| Voxel bodies on the move | a shock | Nothing: they are not there for it. |
 | A shock, lightning | who and what it reaches | Game: `TraceShock` answers for the points it is asked about. It lights nothing: add a `Flare`. |
 
 ### Voxels, doors, bodies and people
@@ -114,11 +116,22 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges`,
 
 ## From nothing to a room that burns, floods and blows up
 
-This is `Room.cs` of the [reacting room](../fixtures/csharp-reacting-room/README.md)
-(`rusty demo reacting-room`): brick walls, a glass window, an iron post, and wood for
-the roof, the panels, the shelves and a table. Everything the Engine needs for all of
-the above is in it. Left out here is only what puts the voxels where they are (`Build`
-and `Furniture`), what looks for the point under the crosshair, and what the readout reads.
+This is [`Room.cs`](../fixtures/csharp-reacting-room/Room.cs) of the
+[reacting room](../fixtures/csharp-reacting-room/README.md): brick walls, a glass window,
+an iron post, and wood for the roof, the panels, the shelves and a table. Everything the
+Engine needs for all of the above is in it, but shocks, which the
+[flood](../fixtures/csharp-flood/README.md) has.
+
+The whole of it builds and runs as it stands: in a checkout of the Engine, `rusty demo
+reacting-room` does both. `Room.cs` is the class `Room` complete, in one file, with no other
+class of the demo's in it. [`CsharpReactingRoom.csproj`](../fixtures/csharp-reacting-room/CsharpReactingRoom.csproj)
+is its project, and [`Product.cs`](../fixtures/csharp-reacting-room/Product.cs) makes the
+materials it is given and calls it. **For a game of your own** begin with a
+[new product](csharp-sdk.md), take `Room.cs` into it, set the project's
+`RustyEngineProductVolumetricFog` as there, and make a `Room` as `Product.cs` does.
+
+Below are its parts one by one, without what puts the voxels where they are (`Build` and
+`Furniture`), what looks for the point under the crosshair, and what only the readout reads.
 
 First everything is made and told what the materials are:
 
@@ -145,6 +158,13 @@ private readonly SmokePresentation drift;
 private readonly VoxelUpkeep kept;
 private readonly MatterTable matters;
 private Vector3 wind;
+
+public VoxelPlaceSolid Leaf { get; private set; }
+public bool DoorOpen { get; private set; }
+public bool DoorStands { get; private set; } = true;
+public bool DoorCharred { get; private set; }
+public int Cracked { get; private set; }
+public bool Flows { get; private set; }
 
 public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material water, Material falls)
 {
@@ -290,8 +310,6 @@ public void SetDoor(bool open)
     engine.VoxelPlace.SetSolid(place, Leaf);
 }
 
-public VoxelPlaceSolid Leaf { get; private set; }
-
 /// <summary>Wind in metres a second and rain in millimetres an hour. The fire has the same as its place.</summary>
 public void Weather(Vector3 blows, float rain)
 {
@@ -419,7 +437,7 @@ people cost less.
 
 | `rusty demo` | Shows | Press |
 | --- | --- | --- |
-| `reacting-room` | all of this page in one room | **H** for the show; **L** a flood that breaks the window; **O** then the left button for a fire, **F** for the flood, **E** the door, **B** a charge, **K** a storm |
+| `reacting-room` | the example of this page: fire, smoke, water, a blast and a storm in one room | **H** for the show; **L** a flood that breaks the window; **O** then the left button for a fire, **F** for the flood, **E** the door, **B** a charge, **K** a storm |
 | `quarter` | all of it at the size of a town, with people | **H** for the show; **K** a lamp falls, **F** the powder trail, **U** the sluice, **L** lightning, **P** rain, **G** a grenade |
 | `fire` | a house that burns down, a field in the wind | **H**; **F** house or field; the left button a torch, **G** water, **O** oil |
 | `blast` | fronts through rooms, what breaks | **N** six kilograms, **P** pressure as colours, **T** slow motion |

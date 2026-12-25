@@ -48,15 +48,16 @@ The root [README](../README.md) is the repository landing page and
 - [Smooth voxel surfaces and densities](smooth-voxel-surfaces.md): surface
   modes and characters per material, densities and brush edits, and collision
   that follows the drawn surface.
+- [A world that reacts](reacting-worlds.md): how fire, smoke, water, blasts, weather,
+  shocks and sound work on one world of voxels together, who acts on whom, a whole
+  example, and what to turn. Begin here for voxel bodies, voxel places and what
+  burns, flows and blows up in them, each of which has its page below.
 - [Voxel bodies](voxel-bodies.md): destructible objects made of cells, cut by
   batches of hits and split into the pieces that come loose.
 - [Heightfield terrain](heightfield-terrain.md): product-sampled ground in
   geomorphing clipmap rings about a focus, drawn and picked by the Engine.
 - [Vegetation fields](vegetation-fields.md): grass, plants and placed things
   grown in tiles over product-sampled ground, beyond any voxel residency.
-- [A world that reacts](reacting-worlds.md): how fire, smoke, water, blasts, weather,
-  shocks and sound work on one world of voxels together, who acts on whom, a whole
-  example, and what to turn. Begin here for any of the next pages.
 - [Voxel places](voxel-places.md): a building, a cave or a level whose rooms
   and openings the Engine keeps, for what flows through them.
 - [Smoke and heat](smoke.md): smoke and heat through a voxel place, from the
