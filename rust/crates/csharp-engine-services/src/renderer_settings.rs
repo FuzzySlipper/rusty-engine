@@ -86,6 +86,7 @@ impl RuntimeRendererSettingsBridge {
                 voxel_volumes_refusal: NativeRendererSettingRefusal::None,
                 voxel_volume_shaders_refusal: NativeRendererSettingRefusal::None,
                 garment_solving_refusal: NativeRendererSettingRefusal::None,
+                ocean_refusal: NativeRendererSettingRefusal::None,
             },
             asked: None,
             catalogue: DescribedCatalogue::default(),

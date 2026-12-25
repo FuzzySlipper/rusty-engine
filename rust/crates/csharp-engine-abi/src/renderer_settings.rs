@@ -265,6 +265,10 @@ pub struct NativeRendererSettingsReadout {
     /// a cell has one; one drawn `Volume` has the standard shading.
     pub voxel_volume_shaders_refusal: NativeRendererSettingRefusal,
     pub garment_solving_refusal: NativeRendererSettingRefusal,
+    /// The sea (`Ocean.Show`), which no setting asks for: `NoComputeShaders`
+    /// on a device that draws none, whether or not one is shown. The sea's
+    /// heights and what floats on it are the same there.
+    pub ocean_refusal: NativeRendererSettingRefusal,
 }
 
 /// How a renderer setting is chosen.

@@ -48,8 +48,9 @@ without the player's [video options](#video-options), and `Effective`, what
 draws, the player's choices in it, with a refusal per setting the device draws
 differently: `NoComputeShaders` (distance-field occlusion and clustered
 lighting fall back to the screen-space pass and the light loop, and `ocean`,
-which no setting asks for: a shown [sea](ocean.md#what-drawing-costs) is not
-drawn),
+C#'s `OceanRefusal`, which no setting asks for: a shown
+[sea](ocean.md#what-drawing-costs) is not drawn, and a game may put plain water
+there),
 `NoIndirectDraws` (GPU culling keeps the CPU list), `UnsupportedSampleCount`
 (the adapter cannot multisample at that count, so the default 4 draws) and
 `NoDisplay` (streamed output has no display or window, so vsync and the

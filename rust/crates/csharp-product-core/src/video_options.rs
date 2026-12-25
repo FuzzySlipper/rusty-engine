@@ -101,6 +101,7 @@ pub fn native_settings_readout(
         voxel_volumes_refusal: refusal(readout.voxel_volumes),
         voxel_volume_shaders_refusal: refusal(readout.voxel_volume_shaders),
         garment_solving_refusal: refusal(readout.garment_solving),
+        ocean_refusal: refusal(readout.ocean),
     }
 }
 

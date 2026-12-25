@@ -243,9 +243,9 @@ first frame after a start or a jump costs several milliseconds more (30 on a GTX
 1050), for its foam; `ocean-waves` leaves that frame out.
 
 The renderer needs compute shaders for its waves. Without them it draws no sea
-and says so under `ocean` in the
-[settings readout](renderer-settings.md) and in `gpu.ocean.refused`; samples go
-on. A software adapter draws coarser maps, which leave out some of the shorter
+and says so, whether or not one is shown, as `OceanRefusal` in the
+[settings readout](renderer-settings.md) (`ocean` in the live-debug one) and in
+`gpu.ocean.refused`; samples go on. A software adapter draws coarser maps, which leave out some of the shorter
 waves. No renderer setting changes the waves a boat floats on.
 
 The example `cargo run --release -p render-wgpu --example ocean -- --shot deck`

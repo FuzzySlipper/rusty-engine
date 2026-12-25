@@ -534,6 +534,7 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         voxel_volumes_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         voxel_volume_shaders_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
         garment_solving_refusal: csharp_engine_abi::NativeRendererSettingRefusal::None,
+        ocean_refusal: csharp_engine_abi::NativeRendererSettingRefusal::NoComputeShaders,
     };
     readout.effective.ambient_occlusion = NativeAmbientOcclusionMode::ScreenSpace;
     services.ingest_renderer_settings(readout);
@@ -562,6 +563,10 @@ fn renderer_settings_publish_as_a_retained_op_and_read_returns_the_renderer_repo
         NativeAmbientOcclusionMode::ScreenSpace
     );
     assert_eq!(read.vsync_refusal, NativeRendererSettingRefusal::NoDisplay);
+    assert_eq!(
+        read.ocean_refusal,
+        NativeRendererSettingRefusal::NoComputeShaders
+    );
     // Requests are trusted: a negative strength is no occlusion, and a
     // render scale past its range is published as given (the renderer
     // draws it clamped) with one warning. One that is not finite is
