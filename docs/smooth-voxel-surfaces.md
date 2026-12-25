@@ -453,8 +453,16 @@ no scene of cubes leaves out. A change shows while playing.
   smaller cubes, sharpening over a few frames, and that is kept for 150 updates
   after it, so looking through a scope again costs nothing more.
 - A wide cube stands where at least four of the eight under it do, so walls
-  and floors one cube thick stay, and posts and blades of grass go. It has the
-  material that shows the most of its open sides, the upper ones first.
+  and floors one cube thick stay, and posts and blades of grass go. It also
+  closes a gap one cube wide in a sheet one cube thick, such as the joints of
+  a wall whose stones stand out. It has the material that shows the most of
+  its open sides, the upper ones first; where those are of several, the sides
+  beside them count too.
+- So a line one cube wide, a glazing bar or a joint, goes whole where cubes
+  are drawn wider, and leaves no dots where two cross. Lines two wide and
+  signs of two by two stay one level longer. A lit pane narrower than its
+  frame's wide cubes goes dark with it: what must be seen from far away is
+  built wider.
 - Where two levels meet, a small mesh of the faces neither has closes the step.
 - Another level comes in over a fifth of a second, face by face, and only then
   do the faces before it go. Both are drawn meanwhile; shadows, rays and the

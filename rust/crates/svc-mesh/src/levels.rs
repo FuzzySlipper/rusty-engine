@@ -6,7 +6,9 @@
 //! where at least four of them do. So a wall or floor one cube thick stays
 //! one cube thick however often its world is halved, and a single post or
 //! blade goes. The cube is made of what most of its open sides show, not of
-//! what most of it is: turf one cube deep stays green over its earth.
+//! what most of it is: turf one cube deep stays green over its earth. Where
+//! those are unlike, the sides beside them count too, so of a line one cube
+//! wide nothing is left, not a dot at each crossing.
 
 use core_space::{ChunkCoord, ChunkDims, Direction6, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::VoxelValue;
@@ -21,6 +23,11 @@ use crate::{
 
 /// How many of the eight cubes it covers must stand for a wider one to.
 const STANDS_FROM: usize = 4;
+
+/// What an open side of the cubes it covers counts for its look, and what one
+/// that lies beside those counts, by halves.
+const OWN_VOTE: u32 = 12;
+const HALF_VOTE_BESIDE: u32 = 4;
 
 /// The rows of the chunk above that a chunk's top cubes read: the block that
 /// stood on them and what covers it.
@@ -105,8 +112,10 @@ pub fn coarser_grid(cells: &VoxelChunk, options: &SurfaceMeshOptions) -> Option<
 }
 
 /// A chunk's cells with those its cubes' sides look at: one around it, and
-/// [`ROWS_ABOVE`] over it.
+/// [`ROWS_ABOVE`] over it. What lies past two of its sides is left empty, for
+/// a change there does not make the chunk's cubes again.
 struct Padded {
+    size: [usize; 3],
     /// Steps to the next cell along y and z.
     steps: [usize; 2],
     cells: Vec<VoxelValue>,
@@ -119,6 +128,7 @@ impl Padded {
         let size = chunk.dims().to_array().map(|edge| edge as usize);
         let steps = [size[0] + 2, (size[0] + 2) * (size[1] + 1 + ROWS_ABOVE)];
         let mut padded = Self {
+            size,
             steps,
             cells: vec![VoxelValue::EMPTY; steps[1] * (size[2] + 2)],
         };
@@ -185,34 +195,68 @@ impl Padded {
                 .filter(|cell| self.cells[first + **cell].is_solid())
                 .count()
         };
-        if standing(first) < STANDS_FROM {
+        let count = standing(first);
+        if count == 0 || count < STANDS_FROM && !self.is_gap(first, place, &block) {
             return VoxelValue::EMPTY;
         }
         // What stood too thinly on it goes, and leaves it its colour.
         let above = first + 2 * self.steps[0];
-        let grown = matches!(standing(above), 1..STANDS_FROM);
+        let over = [place[0], place[1] + 1, place[2]];
+        let grown = matches!(standing(above), 1..STANDS_FROM) && !self.is_gap(above, over, &block);
         let any = self.cells[first];
         if !grown && block.iter().all(|cell| self.cells[first + cell] == any) {
             return any;
         }
         let mut votes = Votes::default();
-        for cell in &block {
+        let steps = [1, self.steps[0], self.steps[1]].map(|step| step as isize);
+        let mut open = [(0, [0; 2], 0, false); 8 * 6];
+        let mut count = 0;
+        for (index, cell) in block.iter().enumerate() {
             let at = first + cell;
             let value = self.cells[at];
-            if let Some(slot) = value.material() {
-                let beside = [
-                    at + 1,
-                    at - 1,
-                    at + self.steps[0],
-                    at - self.steps[0],
-                    at + self.steps[1],
-                    at - self.steps[1],
-                ];
-                let open = beside
-                    .iter()
-                    .filter(|beside| self.shows(slot.raw(), **beside, options));
-                // Where nothing is seen, what most of it is.
-                votes.add(value, 8 * open.count() as u32 + 1);
+            let Some(slot) = value.material() else {
+                continue;
+            };
+            // Where nothing is seen, what most of it is.
+            votes.add(value, 1);
+            let out = self.ways_out(place, index);
+            for axis in 0..3 {
+                for side in [steps[axis], -steps[axis]] {
+                    if self.shows(slot.raw(), at.wrapping_add_signed(side), options) {
+                        votes.add(value, OWN_VOTE);
+                        let [(u, u_leaves), (v, v_leaves)] =
+                            [out[(axis + 1) % 3], out[(axis + 2) % 3]];
+                        open[count] = (at, [u, v], side, u_leaves && v_leaves);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        // Of unlike cubes, the one whose look goes on beside them is taken:
+        // where two thin lines cross they have most of the four sides seen,
+        // and little of what is around those.
+        if votes.are_split() && !grown {
+            for (at, [u, v], side, corner_is_out) in open[..count].iter().copied() {
+                let look = |step: isize| {
+                    let at = at.wrapping_add_signed(step);
+                    let value = self.cells[at];
+                    let slot = value.material()?.raw();
+                    self.shows(slot, at.wrapping_add_signed(side), options)
+                        .then_some(value)
+                };
+                let beside = [look(u), look(v)];
+                for value in beside.into_iter().flatten() {
+                    votes.add_to_given(value, 2 * HALF_VOTE_BESIDE);
+                }
+                if !corner_is_out {
+                    if let Some(value) = look(u + v) {
+                        votes.add_to_given(value, 2 * HALF_VOTE_BESIDE);
+                    }
+                } else if let [Some(one), Some(other)] = beside {
+                    // They stand for the corner, which isn't held.
+                    votes.add_to_given(one, HALF_VOTE_BESIDE);
+                    votes.add_to_given(other, HALF_VOTE_BESIDE);
+                }
             }
         }
         if grown {
@@ -221,12 +265,60 @@ impl Padded {
                 let value = self.cells[at];
                 if let Some(slot) = value.material() {
                     if self.shows(slot.raw(), at + self.steps[0], options) {
-                        votes.add(value, 8);
+                        votes.add(value, OWN_VOTE);
                     }
                 }
             }
         }
         votes.most()
+    }
+
+    /// The steps out of the wider cube at `place` from the cell of its block at
+    /// `index`, and whether they lead out of the chunk.
+    fn ways_out(&self, place: [usize; 3], index: usize) -> [(isize, bool); 3] {
+        let steps = [1, self.steps[0], self.steps[1]].map(|step| step as isize);
+        let is_second = [index & 1 == 1, index < 4, index & 2 == 2];
+        std::array::from_fn(|axis| {
+            if is_second[axis] {
+                (steps[axis], 2 * place[axis] + 2 >= self.size[axis])
+            } else {
+                (-steps[axis], place[axis] == 0)
+            }
+        })
+    }
+
+    /// Whether a block too few of whose cubes stand is a gap in a sheet of
+    /// them one cube thick, such as the joints of a wall whose stones stand
+    /// out: beside one of its layers three of four stand, on both sides.
+    fn is_gap(&self, first: usize, place: [usize; 3], block: &[usize; 8]) -> bool {
+        let stands = |at: usize| self.cells[at].is_solid();
+        (0..3).any(|axis| {
+            let across = [(axis + 1) % 3, (axis + 2) % 3];
+            let mut own = [false; 2];
+            // By layer, which way of the two across, and the side there.
+            let mut beside = [[[0; 2]; 2]; 2];
+            for (index, cell) in block.iter().enumerate() {
+                let at = first + cell;
+                let second = [index & 1 == 1, index < 4, index & 2 == 2].map(usize::from);
+                let out = self.ways_out(place, index);
+                let [(u, u_leaves), (v, v_leaves)] = across.map(|axis| out[axis]);
+                let sides = [u, v].map(|step| stands(at.wrapping_add_signed(step)));
+                let corner = if u_leaves && v_leaves {
+                    sides[0] && sides[1]
+                } else {
+                    stands(at.wrapping_add_signed(u + v))
+                };
+                own[second[axis]] |= stands(at);
+                for way in 0..2 {
+                    beside[second[axis]][way][second[across[way]]] +=
+                        usize::from(sides[way]) + usize::from(corner);
+                }
+            }
+            (0..2).any(|layer| {
+                let is_between = |sides: &[usize; 2]| sides.iter().all(|stand| *stand >= 3);
+                own[layer] && beside[layer].iter().any(is_between)
+            })
+        })
     }
 
     /// Whether a cube of `slot` is seen through the cell at `beside`.
@@ -251,6 +343,20 @@ impl Votes {
         } else {
             self.given[self.count] = (value, votes);
             self.count += 1;
+        }
+    }
+
+    /// Whether more than one value has sides that are seen.
+    fn are_split(&self) -> bool {
+        let given = self.given[..self.count].iter();
+        given.filter(|(_, votes)| *votes >= OWN_VOTE).count() > 1
+    }
+
+    /// Votes for a value that has some already.
+    fn add_to_given(&mut self, value: VoxelValue, votes: u32) {
+        let mut given = self.given[..self.count].iter_mut();
+        if let Some((_, sum)) = given.find(|(held, _)| *held == value) {
+            *sum += votes;
         }
     }
 
@@ -551,6 +657,56 @@ mod tests {
         };
         assert_eq!(meadow(0), 0);
         assert!(meadow(60) > meadow(35) && meadow(35) > 0);
+    }
+
+    #[test]
+    fn thin_lines_leave_no_dot_where_they_cross_and_wide_ones_and_signs_stay() {
+        const BAR: u16 = 2;
+        let options = SurfaceMeshOptions::default();
+        for at in 0..4 {
+            // How many of the wider cubes of a wall two deep are bars.
+            let bars = |is_bar: &dyn Fn(i64, i64) -> bool| {
+                let wall = world([0; 3], [EDGE * 2; 3], |[x, y, z]| match x {
+                    0..2 => 1 + u16::from(is_bar(y - at, z - at)),
+                    _ => 0,
+                });
+                let wide = halved(&wall, &options);
+                let places = (0..EDGE).flat_map(|y| (0..EDGE).map(move |z| [0, y, z]));
+                places.filter(|at| slot(&wide, *at) == BAR).count()
+            };
+            assert_eq!(bars(&|y, z| y == 3 || z == 3), 0, "one wide, at {at}");
+            let two = |along: i64| (3..5).contains(&along);
+            // One more where they cross, when three of its four are bar.
+            let whole = bars(&|y, z| two(y) || two(z));
+            assert!((15..=16).contains(&whole), "{whole} two wide, at {at}");
+            if at % 2 == 1 {
+                assert_eq!(bars(&|y, z| two(y) && two(z)), 1, "a sign, at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn joints_set_back_in_a_thin_shell_close_and_what_stands_out_of_an_edge_goes() {
+        let options = SurfaceMeshOptions::default();
+        // Not one that has joints cross at a chunk's corner, past which it sees
+        // nothing.
+        for at in 1..4 {
+            // How many of a wall's wider cubes stand but those of its rim, a wall
+            // one cube thick.
+            let standing = |stands: &dyn Fn(i64, i64) -> bool| {
+                let wall = world([0; 3], [EDGE * 2; 3], |[x, y, z]| {
+                    u16::from(x == 1 && stands(y - at, z - at))
+                });
+                let wide = halved(&wall, &options);
+                let places = (1..EDGE - 1).flat_map(|y| (1..EDGE - 1).map(move |z| [0, y, z]));
+                places.filter(|at| slot(&wide, *at) != 0).count()
+            };
+            let joint = |along: i64| along.rem_euclid(5) == 3;
+            assert_eq!(standing(&|y, z| !joint(y) && !joint(z)), 36, "at {at}");
+            // A bar from the edge of an opening leaves no stub on it.
+            let whole = standing(&|_, z| z < 5);
+            assert_eq!(standing(&|y, z| z < 5 || y == 4), whole, "at {at}");
+        }
     }
 
     #[test]

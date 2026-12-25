@@ -22,12 +22,13 @@ const CORNER: [i64; 3] = [110_248, 0, -36_920];
 const CHUNKS: usize = 9;
 
 /// Hills of cubes over nine chunks, their tiles turned and their corners
-/// shaded, 110 km from the grid's origin; with a shaft dug in one of them.
+/// shaded, 110 km from the grid's origin; with a shaft dug in two of them, one
+/// near and one drawn from wider cubes where there are levels.
 fn hills(dug: bool) -> VoxelCollisionScene {
     let voxels = (0..32).flat_map(|x: i64| {
         (0..32).flat_map(move |z: i64| {
             let height = 3 + (x * 5 + z * 3) % 7 / 2 + (x / 9 + z / 7) % 3;
-            let floor = dug && (13..19).contains(&x) && (19..23).contains(&z);
+            let floor = dug && (13..19).contains(&x) && (19..27).contains(&z);
             let height = if floor { 1 } else { height };
             (0..height).map(move |y| MaterialVoxel {
                 address: [CORNER[0] + x, CORNER[1] + y, CORNER[2] + z],
