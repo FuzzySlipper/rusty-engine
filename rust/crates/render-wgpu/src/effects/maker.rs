@@ -1,6 +1,7 @@
-//! The pipelines that draw effects, and the particles' made ahead: a burst of
-//! a kind not seen before would otherwise have its frame wait for the driver to
-//! compile them, a hundredth of a second or more each.
+//! The pipelines that draw effects, and those of particles and sprites made
+//! ahead: a burst or a picture of a kind not seen before would otherwise have
+//! its frame wait for the driver to compile them, a hundredth of a second or
+//! more each, and a third of a second for the first sprite.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -317,6 +318,108 @@ impl Maker {
         )
     }
 
+    /// What draws sprites of one `state` into `format`.
+    pub fn sprite(
+        &self,
+        device: &wgpu::Device,
+        format: ColorTarget,
+        state: SpriteState,
+    ) -> wgpu::RenderPipeline {
+        let corner = wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+        };
+        let instance = wgpu::vertex_attr_array![
+            1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
+            5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
+            9 => Float32x4, 10 => Float32x4
+        ];
+        let batch_corner = wgpu::vertex_attr_array![
+            0 => Float32x2, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
+            4 => Float32x4, 5 => Float32x4, 9 => Float32x4
+        ];
+        let batch_instance =
+            wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
+        let buffers = if state.batch {
+            [
+                wgpu::VertexBufferLayout {
+                    array_stride: (BATCH_CORNER_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &batch_corner,
+                },
+                wgpu::VertexBufferLayout {
+                    array_stride: (BATCH_ROW_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &batch_instance,
+                },
+            ]
+        } else {
+            [
+                corner,
+                wgpu::VertexBufferLayout {
+                    array_stride: (SPRITE_ROW_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &instance,
+                },
+            ]
+        };
+        let [first, second] = buffers;
+        // Solid sprites cover their pixel (`finish.rs`); soft ones test the
+        // world's depth themselves in the particle pass.
+        let (layout, fragment, depth) = if state.soft {
+            let soft = soft_index(format.samples);
+            (
+                &self.soft_sprite[soft],
+                if soft == 0 {
+                    "fs_sprite_soft"
+                } else {
+                    "fs_sprite_soft_multisampled"
+                },
+                None,
+            )
+        } else if state.blend {
+            (
+                &self.sprite,
+                "fs_sprite",
+                Some(depth_state(state.depth_test, state.depth_write)),
+            )
+        } else {
+            (
+                &self.sprite,
+                "fs_sprite_opaque",
+                Some(depth_state(state.depth_test, state.depth_write)),
+            )
+        };
+        let blend = state.blend.then(|| {
+            blend_state(if state.additive {
+                ParticleBlendMode::Additive
+            } else {
+                ParticleBlendMode::Alpha
+            })
+        });
+        self.pipeline(
+            device,
+            "render-wgpu sprite",
+            layout,
+            (
+                if state.batch {
+                    "vs_sprite_batch"
+                } else {
+                    "vs_sprite"
+                },
+                fragment,
+            ),
+            &[Some(first), Some(second)],
+            wgpu::PrimitiveTopology::TriangleStrip,
+            None,
+            format,
+            depth,
+            blend,
+            MotionWrite::None,
+        )
+    }
+
     #[allow(clippy::too_many_arguments, reason = "one pipeline description")]
     pub fn pipeline(
         &self,
@@ -402,11 +505,17 @@ impl Maker {
     }
 }
 
-/// The particle pipelines of one format, being made on a thread of their own,
-/// which hands each kind over as it is made: a burst that comes before the
-/// last has those there are, and makes the others itself.
+/// What the thread of `ComingPipelines` made.
+enum Made {
+    Particles(ParticlePipelines),
+    Sprite(SpriteState, wgpu::RenderPipeline),
+}
+
+/// The particle and sprite pipelines of one format, being made on a thread of
+/// their own, which hands each kind over as it is made: a burst that comes
+/// before the last has those there are, and makes the others itself.
 pub(super) struct ComingPipelines {
-    made: mpsc::Receiver<ParticlePipelines>,
+    made: mpsc::Receiver<Made>,
     unwanted: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -426,7 +535,7 @@ impl ComingPipelines {
                 if !stop.load(Ordering::Relaxed) {
                     let mut kind = ParticlePipelines::default();
                     make(&mut kind);
-                    let _ = give.send(kind);
+                    let _ = give.send(Made::Particles(kind));
                 }
             };
             for lit in [true, false] {
@@ -441,9 +550,16 @@ impl ComingPipelines {
                     }
                 }
             }
+            for state in SpriteState::usual() {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let pipeline = maker.sprite(&device, format, state);
+                let _ = give.send(Made::Sprite(state, pipeline));
+            }
         };
         let thread = std::thread::Builder::new()
-            .name("rusty-render-particle-looks".to_owned())
+            .name("rusty-render-effect-looks".to_owned())
             .spawn(make)
             .ok()?;
         Some(Self {
@@ -466,9 +582,9 @@ impl Drop for ComingPipelines {
 
 impl Renderer {
     /// Have every pipeline that particles of a world view into `format` may
-    /// take made ahead. A software adapter makes each as it is needed: it would
+    /// take made ahead, and those its sprites usually do. A software adapter makes each as it is needed: it would
     /// draw with the processors that compile them.
-    pub(crate) fn expect_particle_pipelines(&mut self, format: ColorTarget) {
+    pub(crate) fn expect_effect_pipelines(&mut self, format: ColorTarget) {
         if self.gpu.is_software() {
             return;
         }
@@ -480,11 +596,14 @@ impl Renderer {
 }
 
 impl FormatPipelines {
-    /// Takes on the particle pipelines made since.
+    /// Takes on the pipelines made since.
     pub(super) fn take_made(&mut self) {
         while let Some(coming) = &self.coming {
             match coming.made.try_recv() {
-                Ok(made) => self.particles.keep(made),
+                Ok(Made::Particles(made)) => self.particles.keep(made),
+                Ok(Made::Sprite(state, made)) => {
+                    self.sprites.entry(state).or_insert(made);
+                }
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => self.coming = None,
             }

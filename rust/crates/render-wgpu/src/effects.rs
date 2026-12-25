@@ -91,6 +91,34 @@ struct SpriteState {
     held: bool,
 }
 
+impl SpriteState {
+    /// Those most sprites take: solid ones, solid ones that fade, and what is
+    /// blended or added, sharp or soft against the world.
+    fn usual() -> impl Iterator<Item = Self> {
+        let state = |batch, depth_write, blend, additive, soft| Self {
+            depth_test: true,
+            depth_write,
+            blend,
+            additive,
+            soft,
+            batch,
+            traced: false,
+            held: false,
+        };
+        [false, true].into_iter().flat_map(move |batch| {
+            [
+                state(batch, true, false, false, false),
+                state(batch, true, true, false, false),
+                state(batch, true, true, true, false),
+                state(batch, false, true, false, false),
+                state(batch, false, true, true, false),
+                state(batch, false, true, false, true),
+                state(batch, false, true, true, true),
+            ]
+        })
+    }
+}
+
 /// Pipeline state of one run of a parts rig's pieces.
 ///
 /// A rig's pieces lie on one plane, but each triangle's depth is its own
@@ -510,7 +538,7 @@ struct FormatPipelines {
     /// Grid rigs' block quads, by depth test and write (`grid.rs`).
     grids: HashMap<(bool, bool), wgpu::RenderPipeline>,
     particles: ParticlePipelines,
-    /// Those a thread is making (`Renderer::expect_particle_pipelines`).
+    /// Those a thread is making (`Renderer::expect_effect_pipelines`).
     coming: Option<ComingPipelines>,
 }
 
@@ -1191,103 +1219,13 @@ impl Effects {
         state: SpriteState,
     ) {
         let index = self.format_index(format);
+        self.formats[index].take_made();
         if self.formats[index].sprites.contains_key(&state) {
             return;
         }
-        let corner = wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x2],
-        };
-        let instance = wgpu::vertex_attr_array![
-            1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
-            5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
-            9 => Float32x4, 10 => Float32x4
-        ];
-        let batch_corner = wgpu::vertex_attr_array![
-            0 => Float32x2, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
-            4 => Float32x4, 5 => Float32x4, 9 => Float32x4
-        ];
-        let batch_instance =
-            wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
-        let buffers = if state.batch {
-            [
-                wgpu::VertexBufferLayout {
-                    array_stride: (BATCH_CORNER_FLOATS * 4) as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &batch_corner,
-                },
-                wgpu::VertexBufferLayout {
-                    array_stride: (BATCH_ROW_FLOATS * 4) as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &batch_instance,
-                },
-            ]
-        } else {
-            [
-                corner,
-                wgpu::VertexBufferLayout {
-                    array_stride: (SPRITE_ROW_FLOATS * 4) as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &instance,
-                },
-            ]
-        };
-        let [first, second] = buffers;
-        let maker = self.maker_of(state.traced, state.held);
-        // Solid sprites cover their pixel (`finish.rs`); soft ones test the
-        // world's depth themselves in the particle pass.
-        let (layout, fragment, depth) = if state.soft {
-            let soft = soft_index(format.samples);
-            (
-                &maker.soft_sprite[soft],
-                if soft == 0 {
-                    "fs_sprite_soft"
-                } else {
-                    "fs_sprite_soft_multisampled"
-                },
-                None,
-            )
-        } else if state.blend {
-            (
-                &maker.sprite,
-                "fs_sprite",
-                Some(depth_state(state.depth_test, state.depth_write)),
-            )
-        } else {
-            (
-                &maker.sprite,
-                "fs_sprite_opaque",
-                Some(depth_state(state.depth_test, state.depth_write)),
-            )
-        };
-        let blend = state.blend.then(|| {
-            blend_state(if state.additive {
-                ParticleBlendMode::Additive
-            } else {
-                ParticleBlendMode::Alpha
-            })
-        });
-        let pipeline = maker.pipeline(
-            device,
-            "render-wgpu sprite",
-            layout,
-            (
-                if state.batch {
-                    "vs_sprite_batch"
-                } else {
-                    "vs_sprite"
-                },
-                fragment,
-            ),
-            &[Some(first), Some(second)],
-            wgpu::PrimitiveTopology::TriangleStrip,
-            None,
-            format,
-            depth,
-            blend,
-            MotionWrite::None,
-        );
+        let pipeline = self
+            .maker_of(state.traced, state.held)
+            .sprite(device, format, state);
         self.formats[index].sprites.insert(state, pipeline);
     }
 
@@ -3784,6 +3722,52 @@ mod tests {
 
     /// A viewport placement whose finite values overflow the fit gives no
     /// matrix, so the rig is not drawn that frame, rather than a NaN one.
+    /// What `Renderer::expect_effect_pipelines` makes ahead is what a sprite of
+    /// the scene takes, whatever its material.
+    #[test]
+    fn a_sprite_in_the_world_takes_a_pipeline_made_ahead() {
+        let ahead: Vec<_> = SpriteState::usual().collect();
+        let mut sprite = SpriteInstanceDescriptor {
+            asset: "sprite/a".to_owned(),
+            frame: 0,
+            pivot: [0.5; 2],
+            size: [1.0; 2],
+            size_mode: SpriteSizeMode::World,
+            billboard: BillboardMode::Spherical,
+            tint: [1.0; 4],
+            render_order: 0,
+            depth: SpriteDepthPolicy::Default,
+            layer: Default::default(),
+            viewport_placement: None,
+            shading: Default::default(),
+            material: Default::default(),
+            visible: true,
+            transform: Default::default(),
+            attachment: Default::default(),
+            metadata: Default::default(),
+        };
+        for alpha in [
+            SpriteAlphaMode::Opaque,
+            SpriteAlphaMode::Mask { cutoff: 0.5 },
+            SpriteAlphaMode::Blend,
+        ] {
+            for cover in [1.0, 0.5] {
+                for blend in [SpriteBlendMode::Alpha, SpriteBlendMode::Additive] {
+                    sprite.material.alpha = alpha;
+                    sprite.material.blend = blend;
+                    sprite.tint[3] = cover;
+                    for batch in [false, true] {
+                        let state = SpriteState {
+                            batch,
+                            ..sprite_state(&sprite).0
+                        };
+                        assert!(ahead.contains(&state), "{state:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_placement_that_overflows_its_fit_is_not_drawn() {
         let camera = camera_matrices(
