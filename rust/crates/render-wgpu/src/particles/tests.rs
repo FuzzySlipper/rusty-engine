@@ -168,6 +168,9 @@ fn a_burst_ages_only_on_engine_time_and_is_seeded() {
     let mut again = simulated(&gpu);
     emit(&mut again, burst(16)).unwrap();
     assert_eq!(again.living(&gpu), first);
+    // One of nothing is over at once, and lets the others live.
+    emit(&mut particles, burst(0)).unwrap();
+    assert_eq!((particles.emitters.len(), particles.alive()), (1, 16));
     // Past the longest lifetime the burst and its emitter are gone.
     particles.advance(2.5, NO_ENTITIES);
     assert!(particles.living(&gpu).is_empty());

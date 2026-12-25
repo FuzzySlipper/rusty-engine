@@ -417,7 +417,11 @@ impl Particles {
                 self.emitters
                     .insert(key, Emitter::new(descriptor.clone(), texture));
                 let result = self.burst(key, entities);
-                self.forget_finished();
+                // It gave birth to nothing. The others end only as time passes.
+                if self.emitters[&key].segments.is_empty() {
+                    self.emitters.remove(&key);
+                    let_go(&mut self.texture_users, &mut self.released, texture);
+                }
                 result
             }
             ParticleProjectionOp::Create { handle, descriptor } => {
