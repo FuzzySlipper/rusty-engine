@@ -534,6 +534,9 @@ struct DeviceShared {
     /// Rusty Engine: whether the driver has said the device is lost. It is not
     /// asked to wait after that: one may never answer.
     lost: core::sync::atomic::AtomicBool,
+    /// Rusty Engine: held by whoever calls the driver with the queue, which one
+    /// may at a time, so that a wait can ask it whether the device is lost.
+    queue_calls: Mutex<()>,
 
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
@@ -1491,6 +1494,7 @@ impl crate::Queue for Queue {
         );
 
         profiling::scope!("vkQueueSubmit");
+        let _call = self.device.queue_calls.lock();
         unsafe {
             self.device
                 .raw
@@ -1518,6 +1522,7 @@ impl crate::Queue for Queue {
         if self.device.is_lost() {
             return Err(crate::DeviceError::Lost);
         }
+        let _call = self.device.queue_calls.lock();
         unsafe { self.device.raw.queue_wait_idle(self.raw) }
             .map_err(|error| self.device.map_lost_err(error))
     }

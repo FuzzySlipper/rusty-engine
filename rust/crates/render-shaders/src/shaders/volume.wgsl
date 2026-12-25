@@ -61,7 +61,7 @@ const NO_SLOT: u32 = 0xffffffffu;
 // `volumes::ROWS_ACROSS`).
 const ROWS_ACROSS: u32 = 1024u;
 // Slots across the textures (render-wgpu `volumes::SLOTS_ACROSS`).
-const SLOTS_ACROSS: u32 = 16u;
+const SLOTS_ACROSS: u32 = 32u;
 
 fn volume_row(index: u32) -> vec4<u32> {
     return textureLoad(volume_rows, vec2<u32>(index % ROWS_ACROSS, index / ROWS_ACROSS), 0);

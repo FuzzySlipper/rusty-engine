@@ -20,7 +20,10 @@ can fall back to DX12.
   driver is not asked to wait again. A poll that answers a loss panics in
   wgpu, past every handler, and NVIDIA's driver may not answer a wait made
   after one. wgpu learns of the loss from `check_if_oom`, which it asks at the
-  end of every poll. `Device::lose` is for the test (`device_lost.rs`).
+  end of every poll. NVIDIA's driver also lets a wait that is under way at the
+  loss run on for good and names the loss only to a submit, so a wait goes a
+  second at a time and then submits nothing (`wait_asking`), with the queue's
+  calls taking turns (`DeviceShared::queue_calls`). `Device::lose` is for the test (`device_lost.rs`).
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes

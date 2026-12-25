@@ -40,10 +40,14 @@ use crate::volume_materials::{ProductCells, VolumeMaterials};
 use crate::Gpu;
 
 /// `rusty::volume` `SLOTS_ACROSS`: slots along x and y of the atlases.
-const SLOTS_ACROSS: u32 = 16;
+const SLOTS_ACROSS: u32 = 32;
 const SLOTS_PER_LAYER: u32 = SLOTS_ACROSS * SLOTS_ACROSS;
 /// Layers of slots the atlases start with.
-const INITIAL_LAYERS: u32 = 2;
+const INITIAL_LAYERS: u32 = 1;
+/// The deepest the atlases get, in texels. An NVIDIA card is lost to a copy
+/// from a texture into a 3D texture any deeper, though it offers 16,384
+/// (#12685).
+const MOST_DEEP: u32 = 2048;
 /// `rusty::volume` `ROWS_ACROSS`.
 const ROWS_ACROSS: u32 = 1024;
 const INITIAL_LINES: u32 = 4;
@@ -234,7 +238,7 @@ struct Atlas {
     /// The lowest slot goes first, so the atlas fills from its start and the
     /// tiles of a new volume are written together.
     free: BinaryHeap<Reverse<u32>>,
-    /// Layers the device's largest 3D texture has.
+    /// The most layers the textures may have.
     most_layers: u32,
     /// Bytes written, and those copied into larger atlases.
     written: u64,
@@ -298,7 +302,8 @@ impl Atlas {
             bricks,
             layers: INITIAL_LAYERS,
             free: (0..INITIAL_LAYERS * SLOTS_PER_LAYER).map(Reverse).collect(),
-            most_layers: gpu.device.limits().max_texture_dimension_3d / TILE as u32,
+            most_layers: (gpu.device.limits().max_texture_dimension_3d).min(MOST_DEEP)
+                / TILE as u32,
             written: 0,
             moved: 0,
             grown: false,
@@ -322,8 +327,8 @@ impl Atlas {
         self.full = None;
     }
 
-    /// Make room for twice the slots, or as many as the device's largest 3D
-    /// texture holds, with what the slots hold now.
+    /// Make room for twice the slots, or for as many as there may be, with
+    /// what the slots hold now.
     fn grow(&mut self, gpu: &Gpu) {
         if self.full.is_some() {
             return;
@@ -333,7 +338,7 @@ impl Atlas {
             crate::gpu::allocating(&gpu.device, || atlas_textures(gpu, layers))
                 .map_err(|error| error.to_string())
         } else {
-            Err("the device's 3D textures are no deeper".to_owned())
+            Err("they are as deep as a card can copy into".to_owned())
         };
         let (cells, bricks) = match made {
             Ok(made) => made,

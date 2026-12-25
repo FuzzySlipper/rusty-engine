@@ -3046,6 +3046,38 @@ impl crate::Device for super::Device {
 
 /// Rusty Engine: a device that the driver has lost.
 impl super::DeviceShared {
+    /// Calls `wait`, which waits for so many nanoseconds, until it is met or
+    /// `timeout_ns` are over; whether it was met. NVIDIA's driver lets a wait
+    /// under way when the device is lost run on without an answer, and says
+    /// so only to a submit: so after a silent second one of nothing asks it.
+    /// Whoever holds the queue meanwhile is told by the driver themselves.
+    fn wait_asking(
+        &self,
+        mut timeout_ns: u64,
+        wait: impl Fn(u64) -> Result<(), vk::Result>,
+    ) -> Result<bool, crate::DeviceError> {
+        const SILENT_NS: u64 = 1_000_000_000;
+        loop {
+            let part = timeout_ns.min(SILENT_NS);
+            match wait(part) {
+                Ok(()) => return Ok(true),
+                Err(vk::Result::TIMEOUT) => {}
+                Err(other) => return Err(self.map_lost_err(other)),
+            }
+            timeout_ns -= part;
+            if timeout_ns == 0 {
+                return Ok(false);
+            }
+            if let Some(_call) = self.queue_calls.try_lock() {
+                unsafe { self.raw.queue_submit(self.raw_queue, &[], vk::Fence::null()) }
+                    .map_err(|error| self.map_lost_err(error))?;
+            }
+            if self.is_lost() {
+                return Err(crate::DeviceError::Lost);
+            }
+        }
+    }
+
     pub(super) fn is_lost(&self) -> bool {
         self.lost.load(core::sync::atomic::Ordering::Acquire)
     }
@@ -3111,20 +3143,17 @@ impl super::DeviceShared {
                 let vk_info = vk::SemaphoreWaitInfo::default()
                     .semaphores(&semaphores)
                     .values(&values);
-                let result = match self.extension_fns.timeline_semaphore {
-                    Some(super::ExtensionFn::Extension(ref ext)) => unsafe {
-                        ext.wait_semaphores(&vk_info, timeout_ns)
-                    },
-                    Some(super::ExtensionFn::Promoted) => unsafe {
-                        self.raw.wait_semaphores(&vk_info, timeout_ns)
-                    },
-                    None => unreachable!(),
-                };
-                match result {
-                    Ok(()) => Ok(true),
-                    Err(vk::Result::TIMEOUT) => Ok(false),
-                    Err(other) => Err(self.map_lost_err(other)),
-                }
+                self.wait_asking(timeout_ns, |timeout_ns| {
+                    match self.extension_fns.timeline_semaphore {
+                        Some(super::ExtensionFn::Extension(ref ext)) => unsafe {
+                            ext.wait_semaphores(&vk_info, timeout_ns)
+                        },
+                        Some(super::ExtensionFn::Promoted) => unsafe {
+                            self.raw.wait_semaphores(&vk_info, timeout_ns)
+                        },
+                        None => unreachable!(),
+                    }
+                })
             }
             super::Fence::FencePool(ref pool) => {
                 let pool = pool.read();
@@ -3141,17 +3170,13 @@ impl super::DeviceShared {
                             // clone to show we are using this fence while the pool is unlocked.
                             let fence = fence.clone();
                             drop(pool);
-                            match unsafe {
+                            self.wait_asking(timeout_ns, |timeout_ns| unsafe {
                                 self.raw.wait_for_fences(
                                     core::slice::from_ref(&fence),
                                     true,
                                     timeout_ns,
                                 )
-                            } {
-                                Ok(()) => Ok(true),
-                                Err(vk::Result::TIMEOUT) => Ok(false),
-                                Err(other) => Err(self.map_lost_err(other)),
-                            }
+                            })
                         }
                         None => {
                             crate::hal_usage_error(format!(

@@ -201,8 +201,9 @@ drawn as volumes: the volumes, the places in use (one for each 16-cell tile
 with a solid cell) of those there are, and the bytes of the cells, the rows and
 the materials' textures; the volumes defined and edits applied since the
 renderer was made with the bytes each sent; the times the store grew with the
-bytes it moved; and the tiles that draw empty because the device allows no
-larger store, with what stopped it (`refused`).
+bytes it moved; and the tiles that draw empty because the store
+holds no more, with what stopped it (`refused`): it has 131,072 places at most
+and takes about 600 MB then.
 
 To measure the renderer's frame cost without the product, take a scene
 snapshot on the running product (`engine.renderer.snapshot <path>`, see
