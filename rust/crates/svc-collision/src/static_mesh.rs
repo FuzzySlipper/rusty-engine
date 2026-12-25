@@ -13,7 +13,7 @@ use parry3d_f64::partitioning::{Bvh, BvhNode};
 use parry3d_f64::query::{cast_shapes, intersection_test, Ray as ParryRay, ShapeCastOptions};
 use parry3d_f64::shape::{Cuboid, Shape, SharedShape};
 
-use crate::{identity, world_to_point, Ray, WorldAabb};
+use crate::{identity, same_mesh, world_to_point, Ray, WorldAabb};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StaticMeshAssetId(pub u64);
@@ -315,6 +315,19 @@ pub struct StaticMeshCollisionProjection {
 }
 
 impl StaticMeshCollisionProjection {
+    /// Whether another projection has the same meshes in the same places
+    /// under the same ids, baked in the same frame.
+    pub(crate) fn collides_as(&self, other: &Self) -> bool {
+        let same = |a: &SharedShape, b: &SharedShape| {
+            Arc::ptr_eq(&a.0, &b.0)
+                || (a.as_trimesh().zip(b.as_trimesh())).is_some_and(|(a, b)| same_mesh(a, b))
+        };
+        self.shift == other.shift
+            && self.instances.len() == other.instances.len()
+            && (self.instances.iter().zip(&other.instances))
+                .all(|((id, a), (other, b))| id == other && same(&a.shape, &b.shape))
+    }
+
     pub(crate) fn character_shapes(
         &self,
     ) -> impl Iterator<

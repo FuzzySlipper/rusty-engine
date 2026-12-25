@@ -85,6 +85,7 @@ pub use render_resources::{
     CsharpRenderResource, CsharpRenderResourceKind, HeldRendererResources, RenderOutputResources,
 };
 pub use renderer_settings::{renderer_settings_descriptor, renderer_settings_request};
+pub use spatial::SharedNavigationGrids;
 pub use tween::TweenTime;
 pub use video::VideoRealizationFact;
 

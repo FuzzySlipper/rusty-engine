@@ -7,11 +7,18 @@
 //! poses the Engine evaluates as each call settles are kept, so joint reads,
 //! ragdolls and severed parts work as they do in a running product.
 
-use std::{collections::BTreeMap, ffi::c_void, path::PathBuf, ptr};
+use std::{
+    collections::BTreeMap,
+    ffi::c_void,
+    path::PathBuf,
+    ptr,
+    sync::{Arc, LazyLock},
+};
 
 use csharp_engine_abi::*;
 use csharp_engine_services::{
     parse_runtime_appearance_catalog, CsharpEngineServicesError, EngineServiceSet,
+    SharedNavigationGrids,
 };
 use runtime_diagnostics::{RuntimeDiagnosticsConfig, RuntimeDiagnosticsSink};
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
@@ -28,6 +35,10 @@ const BINDING: RuntimeUiRuntimeBinding = RuntimeUiRuntimeBinding::new(
     RuntimeGeneration::new(1),
     RuntimeControlRevision::new(1),
 );
+
+/// The walking grids the process's hosts derived, for one another: tests start
+/// session after session in the same few rooms.
+static GRIDS: LazyLock<Arc<SharedNavigationGrids>> = LazyLock::new(Arc::default);
 
 struct TestHost {
     services: Box<EngineServiceSet>,
@@ -188,6 +199,7 @@ unsafe fn create(
         STANDARD_REALTIME_HZ,
         runtime_lifecycle::GameplayTime::default(),
     );
+    services.share_navigation_grids(Arc::clone(&GRIDS));
     let engine = services.api();
     let host = Box::new(TestHost {
         services,

@@ -20,6 +20,12 @@ impl EngineServiceSet {
         self.gameplay_time.set(fixed_step_hz, effective);
     }
 
+    /// Lets sessions take a navigation grid that one of another service set
+    /// derived over the same collision, and leave theirs for others.
+    pub fn share_navigation_grids(&mut self, grids: Arc<crate::SharedNavigationGrids>) {
+        self.spatial.shared_grids = Some(grids);
+    }
+
     /// The gameplay time the last call selected, for the runtime to settle
     /// after `finish_call` whether or not finishing failed: a request the
     /// product saw succeed is kept, as every other call change is.

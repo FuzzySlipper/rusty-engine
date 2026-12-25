@@ -1384,6 +1384,14 @@ impl VoxelCollisionScene {
             })
     }
 
+    /// Whether another scene has the same collision in the same place, by
+    /// comparing the collision itself: every query answers alike in both.
+    pub fn collides_as(&self, other: &Self) -> bool {
+        self.noncollidable_materials == other.noncollidable_materials
+            && self.voxel_world.holds_as(&other.voxel_world)
+            && self.projection.collides_as(&other.projection)
+    }
+
     /// The voxel chunk and static-mesh colliders meeting the box
     /// `min..max`, nearest its centre first, with their parts there, up to
     /// `budget` wire lines in all ([`svc_collision::CollisionProjection::inspect_region`]).

@@ -365,6 +365,7 @@ impl Lane<'_> {
 
 /// The parts of an installed collision-derived navigation a publication
 /// updates in place.
+#[derive(Clone)]
 pub(super) struct CollisionNavigationGraph {
     pub(super) projection: NavProjection,
     pub(super) stands: ColumnTable<Stand>,
@@ -431,6 +432,16 @@ impl CollisionNavigationGraph {
 }
 
 impl CollisionNavigationCache {
+    pub(super) fn new(key: DerivationKey, scene: SceneRevisions, bounds: ColumnBounds) -> Self {
+        Self {
+            key,
+            scene,
+            bounds,
+            dirty: Some(Vec::new()),
+            moved: Moved::NOT,
+        }
+    }
+
     /// Records a change from `before` to the scene now described by `after`,
     /// confined to the given world boxes. A change the cache did not see
     /// coming (its scene is not `before`) leaves it describing nothing.
@@ -525,6 +536,12 @@ pub(super) struct Previous<'a> {
 }
 
 impl<'a> Previous<'a> {
+    /// Whether it still holds for `key` but for the changes it recorded.
+    pub(super) fn describes(&self, key: &DerivationKey, scene: SceneRevisions) -> bool {
+        let Self { cache, .. } = self;
+        cache.key == *key && cache.scene == scene && cache.dirty.is_some()
+    }
+
     /// The supports a column has now.
     fn supports(self, (x, z): Column) -> impl Iterator<Item = Support> + 'a {
         let moved = self.cache.moved;
@@ -580,6 +597,11 @@ impl CollisionNavigationDelta {
         self.edge_tests
     }
 
+    /// Whether it describes the grid whole.
+    pub(super) fn is_whole(&self) -> bool {
+        !self.incremental
+    }
+
     /// Whether what it was derived from is the grid it describes.
     pub(super) fn changes_nothing(&self) -> bool {
         self.incremental && self.derived.is_empty() && self.removed.is_empty()
@@ -598,13 +620,7 @@ impl CollisionNavigationDelta {
         previous: Option<(CollisionNavigationCache, CollisionNavigationGraph)>,
     ) -> (CollisionNavigationCache, CollisionNavigationGraph) {
         let jump_cost = self.key.policy.jump.cost;
-        let cache = CollisionNavigationCache {
-            key: self.key,
-            scene: self.scene,
-            bounds: self.bounds,
-            dirty: Some(Vec::new()),
-            moved: Moved::NOT,
-        };
+        let cache = CollisionNavigationCache::new(self.key, self.scene, self.bounds);
         let Some((previous, mut graph)) = previous.filter(|_| self.incremental) else {
             let graph = CollisionNavigationGraph::new(grid, &self.derived, self.edges, jump_cost);
             return (cache, graph);
@@ -651,26 +667,20 @@ impl CollisionNavigationDelta {
 /// ordinary spatial queries. Cells prove only that a capsule can stand on
 /// their support; directed edges then use the character step solver to prove a
 /// wall cannot be crossed and a bounded step can be climbed. Columns and edges
-/// that `previous` holds for the same policy, range and scene are kept. This
+/// of `previous`, which describes the scene, are kept. This
 /// reads only; [`CollisionNavigationDelta::apply`] installs the result. On a
 /// worker lane it is `None` once cancelled.
 pub(super) fn derive_collision_navigation(
     scene: &VoxelCollisionScene,
     grid: VoxelGridSpec,
-    world_y: [f64; 2],
-    policy: CollisionNavigationPolicy,
+    key: DerivationKey,
     bounds: ColumnBounds,
     previous: Option<Previous<'_>>,
     lane: Lane,
 ) -> Result<Option<CollisionNavigationDelta>, CharacterControllerError> {
-    let key = DerivationKey {
-        policy: policy.clone(),
-        world_min_y: world_y[0],
-        world_max_y: world_y[1],
-    };
+    let DerivationKey { policy, .. } = &key;
+    let world_y = [key.world_min_y, key.world_max_y];
     let revisions = SceneRevisions::of(scene);
-    let previous =
-        previous.filter(|Previous { cache, .. }| cache.key == key && cache.scene == revisions);
     let radius = f64::from(policy.character.shape.radius);
     let mut to_derive = Vec::new();
     let mut removed = Vec::new();
@@ -687,13 +697,8 @@ pub(super) fn derive_collision_navigation(
                     .columns()
                     .filter(|&column| !bounds.contains(column)),
             );
-            match &cache.dirty {
-                Some(regions) => {
-                    for region in regions {
-                        to_derive.extend(columns_near(grid, bounds, *region, radius));
-                    }
-                }
-                None => to_derive.extend(bounds.columns()),
+            for region in cache.dirty.iter().flatten() {
+                to_derive.extend(columns_near(grid, bounds, *region, radius));
             }
         }
         None => to_derive.extend(bounds.columns()),
@@ -701,8 +706,7 @@ pub(super) fn derive_collision_navigation(
     to_derive.sort_unstable();
     to_derive.dedup();
     let Some(samples) = in_parallel(&to_derive, lane, |&(x, z)| {
-        sample_column(scene.into(), grid, world_y, &policy, x, z, None)
-            .map(|(supports, _)| supports)
+        sample_column(scene.into(), grid, world_y, policy, x, z, None).map(|(supports, _)| supports)
     }) else {
         return Ok(None);
     };
@@ -751,7 +755,7 @@ pub(super) fn derive_collision_navigation(
         .flat_map(|&column| supports_of(column))
         .collect();
     let Some(targets) = in_parallel(&sources, lane, |&from| {
-        derive_edges(scene.into(), grid, &policy, &supports_of, from)
+        derive_edges(scene.into(), grid, policy, &supports_of, from)
     }) else {
         return Ok(None);
     };

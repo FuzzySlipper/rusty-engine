@@ -263,6 +263,14 @@ host; drive those through `rusty dev` or the host exercise.
 The test host is a tool, so it states each supplied file's SHA-256 by hashing
 it at admission, as staging does for a running product.
 
+A walking grid that a session derives whole is kept for the process's other
+sessions, the last eight of them: one that publishes the same box with the same
+settings over the same static collision takes a copy, and its receipt says that
+every column was reused. A test that measures a first derivation should
+therefore change something the grid depends on, or measure the first session.
+Closed cells, areas and revisions stay each session's own. A running product
+keeps no such grids.
+
 Where a test needs a service that records or invents its answers, derive it
 from `Rusty.Engine.Testing.EngineFake`. The base is generated with the service
 interfaces: it is an `IEngineContext` whose services are itself, and every call

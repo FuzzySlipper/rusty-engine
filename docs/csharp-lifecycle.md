@@ -1437,7 +1437,8 @@ fixed, or snap it to a coarse step, when the box follows a moving point. The
 receipt's `DerivedColumnCount` and `ReusedColumnCount` show which path ran;
 the result is the same as a full derivation. A republish updates the installed
 navigation in place, so its cost follows the derived columns and their
-neighbours, not the box: one that derives nothing costs microseconds.
+neighbours, not the box: one that derives nothing costs microseconds, or, just
+after the world's origin moved, about 0.1 µs a cell.
 
 The receipt also reports the cost: `EdgeTestCount` is the support-to-support
 edges tested with capsule casts, and `DerivationMicroseconds` the time the

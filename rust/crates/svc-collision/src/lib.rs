@@ -396,6 +396,10 @@ pub struct ChunkSurfaceCollider {
     pub owners: Vec<VoxelBox>,
 }
 
+fn same_mesh(a: &TriMesh, b: &TriMesh) -> bool {
+    a.vertices() == b.vertices() && a.indices() == b.indices()
+}
+
 /// How far from a reconstructed surface [`CollisionProjection::contains_point`]
 /// looks for it, in voxels. Solid voxels deeper than this are covered by the
 /// interior cuboids the owner supplies with the surface.
@@ -1760,6 +1764,32 @@ impl CollisionProjection {
             (Some(hit), None) | (None, Some(hit)) => Some(hit),
             (None, None) => None,
         }
+    }
+
+    /// Whether another projection has the same collision in the same place,
+    /// built in the same frame: every query answers alike in both. What both
+    /// share is not read.
+    pub fn collides_as(&self, other: &Self) -> bool {
+        let surface = |a: &ChunkSurfacePart, b: &ChunkSurfacePart| {
+            a.part == b.part && (Arc::ptr_eq(&a.shape, &b.shape) || same_mesh(&a.shape, &b.shape))
+        };
+        let chunk = |a: &ChunkCollider, b: &ChunkCollider| {
+            let parts = |chunk: &ChunkCollider| chunk.surface.as_ref().map(|it| it.parts.clone());
+            let (a_parts, b_parts) = (parts(a), parts(b));
+            let (a_parts, b_parts) = (a_parts.as_deref(), b_parts.as_deref());
+            (Arc::ptr_eq(&a.boxes, &b.boxes) || a.boxes == b.boxes)
+                && a_parts.map(<[_]>::len) == b_parts.map(<[_]>::len)
+                && (a_parts.into_iter().flatten())
+                    .zip(b_parts.into_iter().flatten())
+                    .all(|(a, b)| surface(a, b))
+        };
+        self.grid == other.grid
+            && self.world_offset == other.world_offset
+            && self.shape_shift == other.shape_shift
+            && self.chunks.len() == other.chunks.len()
+            && (self.chunks.iter().zip(&other.chunks))
+                .all(|((at, a), (to, b))| at == to && chunk(a, b))
+            && self.static_meshes.collides_as(&other.static_meshes)
     }
 
     /// World-space query bounds in the frame the shapes were built in.

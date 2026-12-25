@@ -17,6 +17,13 @@ pub(super) struct NavigationGrid {
     pub(super) cache: Option<CollisionNavigationCache>,
 }
 
+/// What a publication took, as its receipt says.
+struct DerivationWork {
+    derived_columns: u64,
+    reused_columns: u64,
+    edge_tests: u64,
+}
+
 /// What turns a derivation's delta into a grid, besides the delta.
 #[derive(Clone, Copy)]
 struct GridFinish {
@@ -35,14 +42,15 @@ impl GridFinish {
         self,
         delta: CollisionNavigationDelta,
         installed: Option<(CollisionNavigationCache, NavigationState)>,
+        shared: Option<(&SharedNavigationGrids, &Arc<VoxelCollisionScene>)>,
         started: Instant,
     ) -> DerivedGrid {
-        let (derived_columns, reused_columns, edge_tests) = (
-            delta.derived_columns(),
-            delta.reused_columns(),
-            delta.edge_tests(),
-        );
-        let same = delta.changes_nothing();
+        let work = DerivationWork {
+            derived_columns: delta.derived_columns(),
+            reused_columns: delta.reused_columns(),
+            edge_tests: delta.edge_tests(),
+        };
+        let (same, whole) = (delta.changes_nothing(), delta.is_whole());
         let (previous, components) = installed
             .and_then(|(cache, navigation)| {
                 let (graph, components) = navigation.into_graph()?;
@@ -50,19 +58,35 @@ impl GridFinish {
             })
             .unzip();
         let (cache, graph) = delta.apply(self.grid, previous);
+        let (projection, edges) = (&graph.projection, &graph.edge_admission);
+        let components = match components.filter(|_| same) {
+            Some(mut components) => {
+                components.translated(projection, edges);
+                components
+            }
+            None => NavComponents::label(projection, edges, self.policy),
+        };
+        if let Some((shared, scene)) = shared.filter(|_| whole) {
+            shared.keep(&cache, Arc::clone(scene), &graph, &components);
+        }
+        self.put_together(cache, graph, components, work, started)
+    }
+
+    /// The grid of a graph and its components.
+    fn put_together(
+        self,
+        cache: CollisionNavigationCache,
+        graph: CollisionNavigationGraph,
+        components: NavComponents,
+        work: DerivationWork,
+        started: Instant,
+    ) -> DerivedGrid {
         let CollisionNavigationGraph {
             projection,
             stands,
             edge_admission,
             jumps,
         } = graph;
-        let components = match components.filter(|_| same) {
-            Some(mut components) => {
-                components.translated(&projection, &edge_admission);
-                components
-            }
-            None => NavComponents::label(&projection, &edge_admission, self.policy),
-        };
         let projection_hash = collision_navigation_projection_hash(&projection, &edge_admission);
         // Supports standing off their column's centre keep their cells:
         // positions still map to cells by column.
@@ -78,9 +102,9 @@ impl GridFinish {
             walkable_cell_count: projection.walkable_len() as u64,
             projection_hash,
             navigation_revision: 0,
-            derived_column_count: derived_columns,
-            reused_column_count: reused_columns,
-            edge_test_count: edge_tests,
+            derived_column_count: work.derived_columns,
+            reused_column_count: work.reused_columns,
+            edge_test_count: work.edge_tests,
             derivation_microseconds: u64::try_from(started.elapsed().as_micros())
                 .unwrap_or(u64::MAX),
             component_count: components.len() as u64,
@@ -108,6 +132,49 @@ impl GridFinish {
                 }),
             },
         }
+    }
+}
+
+/// A whole grid to derive over a scene.
+struct WholeGrid {
+    key: DerivationKey,
+    bounds: ColumnBounds,
+    finish: GridFinish,
+    shared: Option<Arc<SharedNavigationGrids>>,
+}
+
+impl WholeGrid {
+    /// Derives the grid, or takes the one another session derived. `None`
+    /// once its lane is cancelled.
+    fn derive(
+        self,
+        scene: &Arc<VoxelCollisionScene>,
+        lane: Lane,
+        started: Instant,
+    ) -> Result<Option<DerivedGrid>, CharacterControllerError> {
+        let Self {
+            key,
+            bounds,
+            finish,
+            shared,
+        } = self;
+        let found = shared
+            .as_ref()
+            .and_then(|shared| shared.find(&key, bounds, scene));
+        if let Some((graph, components)) = found {
+            let work = DerivationWork {
+                derived_columns: 0,
+                reused_columns: bounds.len(),
+                edge_tests: 0,
+            };
+            let cache = CollisionNavigationCache::new(key, SceneRevisions::of(scene), bounds);
+            return Ok(Some(
+                finish.put_together(cache, graph, components, work, started),
+            ));
+        }
+        let delta = derive_collision_navigation(scene, finish.grid, key, bounds, None, lane)?;
+        let shared = shared.as_deref().map(|shared| (shared, scene));
+        Ok(delta.map(|delta| finish.build(delta, None, shared, started)))
     }
 }
 
@@ -999,7 +1066,11 @@ impl RuntimeSpatialBridge {
             min_z: min_cell.z,
             max_z: max_cell.z,
         };
-        let world_y = [f64::from(world_min.y), f64::from(world_max.y)];
+        let key = DerivationKey {
+            policy: navigation_policy,
+            world_min_y: f64::from(world_min.y),
+            world_max_y: f64::from(world_max.y),
+        };
         let grid_id = request.config.grid_id;
         let finish = GridFinish {
             grid,
@@ -1008,36 +1079,43 @@ impl RuntimeSpatialBridge {
             cell_size: request.config.cell_size,
             snap,
         };
+        let whole = WholeGrid {
+            key,
+            bounds,
+            finish,
+            shared: self.shared_grids.clone(),
+        };
         if request.deferred {
-            return self.derive_collision_navigation_deferred(
-                request.session,
-                world_y,
-                navigation_policy,
-                bounds,
-                finish,
-            );
+            return self.derive_collision_navigation_deferred(request.session, whole);
         }
         self.settle_deferred(request.session)?;
         let session = self.session_mut(request.session)?;
         session.derivations.remove(&grid_id);
         let started = std::time::Instant::now();
+        let scene = Arc::clone(&session.scene);
+        let revisions = SceneRevisions::of(&scene);
         let previous = session.collision_grid(grid_id);
-        let delta = derive_collision_navigation(
-            &session.scene,
-            grid,
-            world_y,
-            navigation_policy,
-            bounds,
-            previous,
-            Lane::Call,
-        )
-        .map_err(|error| {
-            CsharpEngineServicesError::new("CSHARP_COLLISION_NAVIGATION_PROJECTION", error.code())
-        })?
-        .expect("a derivation in the call is never cancelled");
-        // The installed navigation is updated in place; nothing below can fail.
-        let installed = session.take_collision_grid(grid_id);
-        let derived = finish.build(delta, installed, started);
+        let previous = previous.filter(|previous| previous.describes(&whole.key, revisions));
+        let derived = if previous.is_some() {
+            let key = whole.key;
+            derive_collision_navigation(&scene, grid, key, bounds, previous, Lane::Call).map(
+                |delta| {
+                    // The installed navigation is updated in place.
+                    let installed = session.take_collision_grid(grid_id);
+                    delta.map(|delta| finish.build(delta, installed, None, started))
+                },
+            )
+        } else {
+            whole.derive(&scene, Lane::Call, started)
+        };
+        let derived = derived
+            .map_err(|error| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_COLLISION_NAVIGATION_PROJECTION",
+                    error.code(),
+                )
+            })?
+            .expect("a derivation in the call is never cancelled");
         let (receipt, _) = session.install_collision_grid(grid_id, derived);
         Ok(receipt)
     }
@@ -1048,13 +1126,10 @@ impl RuntimeSpatialBridge {
     fn derive_collision_navigation_deferred(
         &mut self,
         handle: NativeSpatialSessionHandle,
-        world_y: [f64; 2],
-        policy: CollisionNavigationPolicy,
-        bounds: ColumnBounds,
-        finish: GridFinish,
+        whole: WholeGrid,
     ) -> Result<NativeCollisionNavigationReplaceReceipt, CsharpEngineServicesError> {
         let session = self.session_mut(handle)?;
-        let grid_id = policy.grid_id;
+        let grid_id = whole.key.policy.grid_id;
         // A derivation of the grid already running is cancelled.
         session.derivations.remove(&grid_id);
         session.refused_derivations.remove(&grid_id);
@@ -1070,20 +1145,12 @@ impl RuntimeSpatialBridge {
                 .spawn(move || -> DerivationOutcome {
                     crate::worker_priority::below_normal();
                     let started = std::time::Instant::now();
-                    let delta = derive_collision_navigation(
-                        &scene,
-                        finish.grid,
-                        world_y,
-                        policy,
-                        bounds,
-                        None,
-                        Lane::Worker(&cancel),
-                    )
-                    .map_err(|error| error.code().to_owned())?;
+                    let derived = whole
+                        .derive(&scene, Lane::Worker(&cancel), started)
+                        .map_err(|error| error.code().to_owned())?;
                     // Collision edits stop copying the scene once it is let go.
                     let scene = solid.then_some(scene);
-                    Ok(delta.map(|delta| {
-                        let mut derived = finish.build(delta, None, started);
+                    Ok(derived.map(|mut derived| {
                         if let Some(scene) = scene {
                             let DerivedGrid { cache, navigation } = &mut derived;
                             navigation.traversal.set_areas(areas);

@@ -17,6 +17,7 @@ mod navigation_grids;
 mod navigation_paths;
 mod navigation_solids;
 mod queries;
+mod shared_grids;
 mod static_deferred;
 mod surface_navigation;
 #[cfg(test)]
@@ -74,8 +75,8 @@ use character::{
 };
 use collision_navigation::{
     derive_collision_navigation, ChangesSince, CollisionNavigationCache, CollisionNavigationDelta,
-    CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, Lane, Previous,
-    SceneRevisions, SupportSnap,
+    CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, DerivationKey, Lane,
+    Previous, SceneRevisions, SupportSnap,
 };
 use collision_residency::{
     apply_collision_residency, read_collision_residency, replace_spatial_collision,
@@ -115,6 +116,7 @@ use queries::{
     filter_matches, filtered_entities, ignored_set, native_f64_vec3, overlap_aabb, overlap_capsule,
     pick_voxel, sweep_aabb,
 };
+pub use shared_grids::SharedNavigationGrids;
 use triggers::{
     checked_u32, query_triggers_at_points, read_trigger, reconcile_triggers, register_trigger,
     restore_triggers, set_trigger_active,
@@ -134,6 +136,8 @@ pub(crate) struct RuntimeSpatialBridge {
     content: Option<*const crate::content::RuntimeContentBridge>,
     admitted_content: AdmittedContentCache,
     next_session: u64,
+    /// Whole grids kept for other sessions; the test host's only.
+    pub(crate) shared_grids: Option<Arc<SharedNavigationGrids>>,
     next_heightfield_collider: u64,
     pub(crate) prepared_world_origins: BTreeMap<u64, crate::world_origin::PreparedWorldOriginOwner>,
     pub(crate) next_world_origin_prepared: u64,
@@ -266,6 +270,7 @@ impl RuntimeSpatialBridge {
             content: None,
             admitted_content: AdmittedContentCache::default(),
             next_session: 1,
+            shared_grids: None,
             next_heightfield_collider: 1,
             prepared_world_origins: BTreeMap::new(),
             next_world_origin_prepared: 1,

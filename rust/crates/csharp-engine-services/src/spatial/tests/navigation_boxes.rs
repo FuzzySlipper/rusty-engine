@@ -216,6 +216,158 @@ fn a_grid_changed_after_the_origin_moved_is_the_one_derived_whole() {
     }
 }
 
+type Published = NativeCollisionNavigationReplaceReceipt;
+
+/// Publishes the first street's grid in a new session that shares `grids`,
+/// with whatever `change` makes different.
+fn beside(
+    grids: &Arc<SharedNavigationGrids>,
+    scene: &Arc<VoxelCollisionScene>,
+    change: impl FnOnce(&mut NativeCollisionNavigationReplaceRequest),
+) -> (RuntimeSpatialBridge, NativeSpatialSessionHandle, Published) {
+    let (mut bridge, mut request) = over(scene, 1, 0.5, false);
+    bridge.shared_grids = Some(Arc::clone(grids));
+    change(&mut request);
+    let receipt = bridge.replace_collision_navigation(&request).unwrap();
+    (bridge, request.session, receipt)
+}
+
+/// Sessions whose collision was put together apart, but is the same, take one
+/// derivation; what a session then sets on its grid stays its own.
+#[test]
+fn a_grid_over_equal_collision_is_taken_from_another_session() {
+    let grids = Arc::default();
+    let (mut first, session, derived) = beside(&grids, &streets(1), |_| {});
+    let whole = fingerprint(&first, session);
+    assert_eq!(derived.reused_column_count, 0);
+    let cell = {
+        let grid = first.sessions[&session.value].grid(GRID).unwrap();
+        let mapping = grid.vertical_mapping.as_ref().unwrap();
+        mapping.stood_on().next().unwrap().0
+    };
+    let closed = [NativeNavigationTraversalCell {
+        cell: native_nav_cell(cell),
+        allowed: false,
+        traversal_cost: 1,
+    }];
+    first
+        .replace_navigation_traversal(&NativeNavigationTraversalReplaceRequest {
+            session,
+            grid_id: GRID,
+            cells: closed.as_ptr(),
+            cells_len: closed.len(),
+        })
+        .unwrap();
+
+    let (second, other, taken) = beside(&grids, &streets(1), |_| {});
+    assert_eq!(taken.derived_column_count, 0);
+    assert_eq!(taken.edge_test_count, 0);
+    assert_eq!(taken.reused_column_count, derived.derived_column_count);
+    assert_eq!(taken.navigation_revision, derived.navigation_revision);
+    assert_eq!(taken.component_count, derived.component_count);
+    assert_eq!(fingerprint(&second, other), whole);
+    let closed = |bridge: &RuntimeSpatialBridge, session: NativeSpatialSessionHandle| {
+        let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+        *grid.traversal.rows() != Default::default()
+    };
+    assert!(closed(&first, session));
+    assert!(!closed(&second, other));
+}
+
+/// A session that took its grid derives a later change to its own walls, and
+/// the one it took the grid from does not see it.
+#[test]
+fn a_grid_taken_from_another_session_changes_alone() {
+    let grids = Arc::default();
+    let (first, session, _) = beside(&grids, &streets(1), |_| {});
+    let whole = fingerprint(&first, session);
+    let (mut bridge, request) = over(&streets(1), 1, 0.5, false);
+    bridge.shared_grids = Some(Arc::clone(&grids));
+    bridge.replace_collision_navigation(&request).unwrap();
+    let session_of = request.session;
+    let changed = bridge.sessions.get_mut(&session_of.value).unwrap();
+    changed
+        .change_static_meshes(|session| {
+            let walls = [StaticMeshInstanceId(16)];
+            Arc::make_mut(&mut session.scene).apply_static_mesh_residency([], [], [], walls)
+        })
+        .unwrap();
+    let receipt = bridge.replace_collision_navigation(&request).unwrap();
+    assert!(receipt.derived_column_count > 0 && receipt.reused_column_count > 0);
+    let opened = Arc::clone(&bridge.sessions[&session_of.value].scene);
+    let (mut alone, whole_request) = over(&opened, 1, 0.5, false);
+    alone.replace_collision_navigation(&whole_request).unwrap();
+    assert_eq!(
+        fingerprint(&bridge, session_of),
+        fingerprint(&alone, whole_request.session)
+    );
+    assert_ne!(fingerprint(&bridge, session_of), whole);
+    assert_eq!(fingerprint(&first, session), whole);
+
+    // Moved ground is not what the kept grid stands on.
+    let (mut moved, mut request_moved) = over(&streets(1), 1, 0.5, false);
+    move_origin(&mut moved, &mut request_moved, 40);
+    moved.shared_grids = Some(Arc::clone(&grids));
+    let receipt = moved.replace_collision_navigation(&request_moved).unwrap();
+    assert_eq!(receipt.reused_column_count, 0);
+}
+
+fn instance(scene: &VoxelCollisionScene, id: u64) -> Option<StaticMeshColliderInstance> {
+    let id = StaticMeshInstanceId(id);
+    let (asset, transform) = scene.static_mesh_instance(id)?;
+    Some(StaticMeshColliderInstance {
+        id,
+        asset,
+        transform,
+    })
+}
+
+/// Anything the grid depends on that differs derives another; and only the
+/// grids used last are kept.
+#[test]
+fn a_grid_over_other_collision_or_settings_is_derived() {
+    let grids: Arc<SharedNavigationGrids> = Arc::default();
+    let scene = streets(1);
+    beside(&grids, &scene, |_| {});
+    let reused = |receipt: Published| receipt.reused_column_count > 0;
+
+    let mut nudged = (*streets(1)).clone();
+    let mut wall = instance(&nudged, 16).unwrap();
+    wall.transform.translation[0] += 0.001;
+    nudged
+        .apply_static_mesh_residency([], [wall], [], [])
+        .unwrap();
+    assert!(!reused(beside(&grids, &Arc::new(nudged), |_| {}).2));
+    let mut voxel = VoxelCollisionScene::from_solid_voxels(1.0, 16, [[0, 0, 0]]).unwrap();
+    let walls = (1..).map_while(|id| instance(&scene, id));
+    voxel
+        .replace_static_mesh_colliders([cube()], walls.collect::<Vec<_>>())
+        .unwrap();
+    assert!(!reused(beside(&grids, &Arc::new(voxel), |_| {}).2));
+    type Change = fn(&mut NativeCollisionNavigationReplaceRequest);
+    let changes: [Change; 5] = [
+        |request| request.world_max.x -= 1.0,
+        |request| request.world_max.y += 0.25,
+        |request| request.config.maximum_drop += 0.5,
+        |request| request.config.character.shape.radius -= 0.05,
+        |request| request.config.diagonal_neighbors = true,
+    ];
+    for change in changes {
+        assert!(!reused(beside(&grids, &scene, change).2));
+    }
+    // Eight are kept, and the first is the eighth back.
+    assert_eq!(changes.len() + 3, shared_grids::KEPT);
+    assert!(reused(beside(&grids, &scene, |_| {}).2));
+    beside(&grids, &scene, |request| request.world_max.x -= 2.0);
+    assert!(reused(beside(&grids, &scene, |_| {}).2));
+    assert!(!reused(
+        beside(&grids, &scene, |request| {
+            request.config.maximum_drop += 0.75;
+        })
+        .2
+    ));
+}
+
 /// A box over which nothing changed is published again as it was: a solid
 /// area stays, a cell closed for the publication before does not, and later
 /// changes are still followed.

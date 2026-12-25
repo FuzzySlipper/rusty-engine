@@ -417,8 +417,11 @@ fn a_cancelled_worker_stops_between_runs() {
     let derived = derive_collision_navigation(
         &scene,
         grid,
-        [0.0, 12.0],
-        policy,
+        DerivationKey {
+            policy,
+            world_min_y: 0.0,
+            world_max_y: 12.0,
+        },
         bounds,
         None,
         Lane::Worker(&cancelled),

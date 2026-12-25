@@ -36,6 +36,17 @@ impl VoxelWorld {
         self.grid
     }
 
+    /// Whether another world has the same voxels in the same place.
+    pub fn holds_as(&self, other: &Self) -> bool {
+        // A chunk that both share is not read.
+        let chunk = |((at, a), (to, b)): ((_, &Arc<VoxelChunk>), (_, &Arc<VoxelChunk>))| {
+            at == to && (Arc::ptr_eq(a, b) || a == b)
+        };
+        self.grid == other.grid
+            && self.chunks.len() == other.chunks.len()
+            && self.chunks.iter().zip(&other.chunks).all(chunk)
+    }
+
     /// Shift the continuous world frame without changing signed chunk/voxel
     /// identity or resident payloads.
     pub fn with_world_origin(mut self, origin: WorldPos) -> Self {
