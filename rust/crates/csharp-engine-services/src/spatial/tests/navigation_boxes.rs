@@ -522,16 +522,30 @@ fn placed(id: u64, [min, max]: [[f64; 3]; 2]) -> StaticMeshColliderInstance {
 
 /// A session over a floor of 140 m with `others` crates on it, and what
 /// publishes a grid over the middle `wide` metres of it. A wall across it at
-/// the leaf of [`turn_leaf`] ends at each of `gaps` along X.
+/// the leaf of [`turn_leaf`] ends at each of `gaps` along X. With `trenches`, one
+/// of a metre crosses the floor every four, from nine metres off, and they are
+/// jumped.
 fn yard(
     others: usize,
     wide: f64,
     gaps: &[[f64; 2]],
+    trenches: bool,
 ) -> (
     RuntimeSpatialBridge,
     NativeCollisionNavigationReplaceRequest,
 ) {
-    let floor = placed(1, [[-70.0, -1.0, -70.0], [70.0, 0.0, 70.0]]);
+    // Between the trenches lies a strip of floor each.
+    let strips: Vec<_> = if trenches {
+        let far =
+            (0..15).flat_map(|at| [10.0, -13.0].map(|z: f64| z + z.signum() * at as f64 * 4.0));
+        let far = far.map(|z| [z, z + 3.0]);
+        far.chain([[-9.0, 9.0]]).collect()
+    } else {
+        vec![[-70.0, 70.0]]
+    };
+    let floor = strips.into_iter().zip(200..);
+    let floor =
+        floor.map(|([south, north], id)| placed(id, [[-70.0, -1.0, south], [70.0, 0.0, north]]));
     let crates = (0..others).map(|at| {
         let (x, z) = ((at % 50) as f64 * 2.7 - 67.0, (at / 50) as f64 * 3.3 - 66.0);
         placed(1000 + at as u64, [[x, 0.0, z], [x + 0.4, 1.0, z + 0.4]])
@@ -550,17 +564,14 @@ fn yard(
     scene
         .replace_static_mesh_colliders(
             [cube()],
-            [floor]
-                .into_iter()
-                .chain(crates)
-                .chain(walls)
-                .collect::<Vec<_>>(),
+            floor.chain(crates).chain(walls).collect::<Vec<_>>(),
         )
         .unwrap();
     let (bridge, mut request) = over(&Arc::new(scene), 1, 0.5, false);
     let half = (wide * 0.5) as f32;
     (request.world_min.x, request.world_min.z) = (-half, -half);
     (request.world_max.x, request.world_max.z) = (half, half);
+    request.config.jump_gap_cells = if trenches { 4 } else { 0 };
     (bridge, request)
 }
 
@@ -615,7 +626,7 @@ fn components(
 /// columns near them only, and the grid is the one derived whole.
 #[test]
 fn a_grid_among_many_changes_derives_the_columns_near_them() {
-    let (mut bridge, request) = yard(0, 100.0, &[]);
+    let (mut bridge, request) = yard(0, 100.0, &[], false);
     let session = request.session;
     bridge.replace_collision_navigation(&request).unwrap();
     let place = |at: usize| {
@@ -670,17 +681,21 @@ fn measure_small_changes() {
     /// Where the leaf turns.
     const GATE: [f64; 2] = [1.0, 2.4];
     let open: &[[f64; 2]] = &[];
-    for (name, others, gaps) in [
-        ("open", 0, open),
-        ("open", 2000, open),
-        ("two gates", 0, &[GATE, [5.0, 6.4]]),
-        ("a far gate", 0, &[GATE, [32.0, 33.4]]),
-        ("one gate", 0, &[GATE]),
+    for (name, others, gaps, trenches) in [
+        ("open", 0, open, false),
+        ("open", 2000, open, false),
+        ("two gates", 0, &[GATE, [5.0, 6.4]], false),
+        ("a gate 7 m off", 0, &[GATE, [9.0, 10.4]], false),
+        ("a gate 7 m off, trenches", 0, &[GATE, [9.0, 10.4]], true),
+        ("a far gate", 0, &[GATE, [32.0, 33.4]], false),
+        ("one gate", 0, &[GATE], false),
     ] {
         for wide in [10.0, 34.0, 68.0, 136.0] {
-            let (mut bridge, request) = yard(others, wide, gaps);
+            let (mut bridge, request) = yard(others, wide, gaps, trenches);
             let session = request.session;
+            let started = std::time::Instant::now();
             bridge.replace_collision_navigation(&request).unwrap();
+            let first = started.elapsed().as_micros();
             let [mut leaf, mut shut, mut opened, mut same] =
                 [(); 4].map(|()| Vec::with_capacity(ROUNDS));
             let mut receipt = None;
@@ -701,12 +716,16 @@ fn measure_small_changes() {
                 same.push(started.elapsed());
             }
             let receipt = receipt.unwrap();
+            let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+            let edges = grid.edge_admission.as_ref().unwrap();
+            let cells = grid.vertical_mapping.as_ref().unwrap().stood_on();
+            let jumps: usize = cells.map(|(cell, ..)| edges.beyond(cell).count()).sum();
             let of = |took: &mut Vec<std::time::Duration>| {
                 took.sort_unstable();
                 [0, took.len() / 2].map(|at| took[at].as_micros())
             };
             println!(
-                "SMALL {name}, others={others} wide={wide} derived={} reused={} shut_us={:?} opened_us={:?} same_us={:?} leaf_us={:?}",
+                "SMALL {name}, others={others} wide={wide} jumps={jumps} first_us={first} derived={} reused={} shut_us={:?} opened_us={:?} same_us={:?} leaf_us={:?}",
                 receipt.derived_column_count,
                 receipt.reused_column_count,
                 of(&mut shut),

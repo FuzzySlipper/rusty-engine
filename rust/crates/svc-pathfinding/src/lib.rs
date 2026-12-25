@@ -198,6 +198,8 @@ pub struct NavEdgeAdmission {
     origins: ColumnTable<OriginEdges>,
     /// Admitted edges an origin's inline rises do not hold, by origin.
     others: BTreeMap<VoxelCoord, BTreeSet<VoxelCoord>>,
+    /// The edges of `others` by where they lead: the end, then the origin.
+    others_to: BTreeSet<(VoxelCoord, VoxelCoord)>,
     costs: BTreeMap<(VoxelCoord, VoxelCoord), u64>,
     /// How many edges past the planar neighbours reach how far, at what extra
     /// cost: what bounds a search's estimate of the cost still to come.
@@ -298,6 +300,7 @@ impl NavEdgeAdmission {
         let mut admission = Self {
             origins: ColumnTable::new([]),
             others: BTreeMap::new(),
+            others_to: BTreeSet::new(),
             costs: BTreeMap::new(),
             reaches: BTreeMap::new(),
             admission_hash: 0,
@@ -316,6 +319,10 @@ impl NavEdgeAdmission {
                 let targets = targets.into_iter().map(|to| moved(to, by));
                 (moved(from, by), targets.collect())
             })
+            .collect();
+        self.others_to = std::mem::take(&mut self.others_to)
+            .into_iter()
+            .map(|(to, from)| (moved(to, by), moved(from, by)))
             .collect();
         self.costs = std::mem::take(&mut self.costs)
             .into_iter()
@@ -377,6 +384,7 @@ impl NavEdgeAdmission {
                     None => {
                         record.others = true;
                         self.others.entry(from).or_default().insert(to);
+                        self.others_to.insert((to, from));
                         if is_far(from, to) {
                             *self.reaches.entry(FarReach::of(from, to, 0)).or_default() += 1;
                         }
@@ -390,6 +398,7 @@ impl NavEdgeAdmission {
                 None => {
                     let targets = self.others.get_mut(&from).expect("a held edge");
                     targets.remove(&to);
+                    self.others_to.remove(&(to, from));
                     if targets.is_empty() {
                         self.others.remove(&from);
                         record.others = false;
@@ -679,18 +688,14 @@ impl<'a> TakenEdges<'a> {
         }
     }
 
-    /// The edges that are not held inline, by where they lead.
-    fn others_to(self) -> BTreeMap<VoxelCoord, Vec<usize>> {
-        let mut leading: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for (&from, targets) in &self.edges.others {
-            let Some(position) = self.table.position(from) else {
-                continue;
-            };
-            for &to in targets.iter().filter(|&&to| self.takes(from, to)) {
-                leading.entry(to).or_default().push(position);
-            }
-        }
+    /// The positions that edges not held inline lead to a cell from.
+    fn others_to(self, cell: VoxelCoord) -> impl Iterator<Item = usize> + 'a {
+        let lowest = VoxelCoord::new(i64::MIN, i64::MIN, i64::MIN);
+        let leading = self.edges.others_to.range((cell, lowest)..);
         leading
+            .take_while(move |(to, _)| *to == cell)
+            .filter(move |&&(to, from)| self.takes(from, to))
+            .filter_map(move |&(_, from)| self.table.position(from))
     }
 }
 
@@ -1029,7 +1034,6 @@ impl ChangingNavComponents<'_> {
                 None => seed_of[position] = 0,
             }
         }
-        let mut others_to = None;
         let mut found = Vec::new();
         for parts in parts.values_mut() {
             while parts.len() > 1 {
@@ -1054,8 +1058,7 @@ impl ChangingNavComponents<'_> {
                 found.clear();
                 taken.from(cell, |to| found.push(to));
                 taken.to(cell, |to| seed_of[to] != here, |to| found.push(to));
-                let others = others_to.get_or_insert_with(|| taken.others_to());
-                found.extend(others.get(&cell).into_iter().flatten());
+                found.extend(taken.others_to(cell));
                 for &to in &found {
                     let here = root(&mut joined, here as usize - 1);
                     if seed_of[to] == 0 {
@@ -3102,6 +3105,11 @@ mod tests {
                     .filter(|(_, to, _)| held.contains(to))
                     .collect();
                 edges.set_allowed_edges(admitted);
+                let others = edges.others.iter();
+                let others: BTreeSet<_> = others
+                    .flat_map(|(&from, targets)| targets.iter().map(move |&to| (to, from)))
+                    .collect();
+                assert_eq!(edges.others_to, others, "round {round}, step {step}");
 
                 components = if changing.layouts == projection.walkable.layouts() {
                     let taken = TakenEdges::new(&projection, &edges, policy);
