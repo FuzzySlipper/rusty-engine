@@ -2,12 +2,13 @@ use core_ids::EntityId;
 use core_math::{Vec2, Vec3};
 use core_space::{WorldPos, WorldVec};
 use engine_spatial::{
-    character_edge_is_traversable, character_jump_outcome, character_jump_plan, CharacterBlockKind,
-    CharacterContactKind, CharacterControllerCommand, CharacterControllerConfig,
-    CharacterControllerError, CharacterControllerService, CharacterJumpOutcome,
-    CharacterMeshInstance, CharacterMotion, CharacterStance, CharacterSupporter, Quat,
-    StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId,
-    StaticMeshTransform, VoxelCollisionScene, VoxelEdit, VoxelEditService,
+    character_edge_is_traversable, character_edge_outcome, character_jump_outcome,
+    character_jump_plan, CharacterBlockKind, CharacterContactKind, CharacterControllerCommand,
+    CharacterControllerConfig, CharacterControllerError, CharacterControllerService,
+    CharacterEdgeOutcome, CharacterJumpOutcome, CharacterMeshInstance, CharacterMotion,
+    CharacterStance, CharacterSupporter, Quat, StaticMeshAssetId, StaticMeshColliderAsset,
+    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform, VoxelCollisionScene,
+    VoxelEdit, VoxelEditService,
 };
 
 #[path = "support/walker.rs"]
@@ -2362,4 +2363,77 @@ fn a_sill_under_a_lintel_is_an_edge_where_the_controller_walks_over_it() {
         }
     }
     assert!(open > 200 && shut > 200, "{open} open, {shut} shut");
+}
+
+/// A floor with its top at 0 up to `x`, from there down over `run` to one with
+/// its top at `-drop`, in as many `steps`, or as a slope with none.
+fn descent_scene(x: f64, run: f64, drop: f64, steps: usize) -> VoxelCollisionScene {
+    let floor = (-4..5).flat_map(|x| (-2..2).map(move |z| [x, -5, z]));
+    let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, floor).unwrap();
+    let mut line = vec![(-3.0, 0.0), (x, 0.0)];
+    for step in 1..=steps {
+        let part = |step: usize| step as f64 / steps as f64;
+        line.push((x + run * part(step - 1), -drop * part(step)));
+        line.push((x + run * part(step), -drop * part(step)));
+    }
+    line.extend([(x + run, -drop), (4.0, -drop)]);
+    let positions: Vec<_> = (line.iter())
+        .flat_map(|&(x, y)| [[x, y, -2.0], [x, y, 2.0]])
+        .collect();
+    let triangles: Vec<_> = (0..line.len() as u32 - 1)
+        .map(|part| part * 2)
+        .flat_map(|a| [[a, a + 1, a + 3], [a, a + 3, a + 2]])
+        .filter(|triangle| {
+            let [a, b, c] = triangle.map(|corner| positions[corner as usize]);
+            a != b && b != c && a != c
+        })
+        .collect();
+    scene
+        .replace_static_mesh_colliders(
+            [StaticMeshColliderAsset::new(StaticMeshAssetId(1), positions, triangles).unwrap()],
+            [StaticMeshColliderInstance {
+                id: StaticMeshInstanceId(1),
+                asset: StaticMeshAssetId(1),
+                transform: StaticMeshTransform::IDENTITY,
+            }],
+        )
+        .unwrap();
+    scene
+}
+
+/// Farther down than the maximum drop leads a slope, and stairs of lower steps,
+/// but no ledge and no face too steep to walk, wherever it stands.
+#[test]
+fn a_ledge_over_the_maximum_drop_is_no_slope_wherever_it_stands() {
+    const MAXIMUM_DROP: f64 = 0.4;
+    let mut config = CharacterControllerConfig::default();
+    config.shape.radius = 0.25;
+    config.surface.maximum_step_height = MAXIMUM_DROP as f32;
+    config.surface.maximum_slope_radians = 45.0f32.to_radians();
+    let outcome = |scene: &VoxelCollisionScene, drop: f64| {
+        let ends = [(0.0, 0.0), (1.0, -drop)].map(|(x, y)| WorldPos::new(x, y, 0.0));
+        character_edge_outcome(scene, &config, ends[0], ends[1], MAXIMUM_DROP).unwrap()
+    };
+    for place in 0..=10 {
+        let part = f64::from(place) / 10.0;
+        for drop in [0.5, 0.6, 0.8, 0.95] {
+            for run in [0.0, 0.2] {
+                let x = 0.02 + part * (0.71 - run);
+                assert_eq!(
+                    outcome(&descent_scene(x, run, drop, 0), drop),
+                    CharacterEdgeOutcome::DropOverMaximum,
+                    "{drop} down over {run} from {x}"
+                );
+            }
+        }
+        // Slopes of 40 and 43 degrees, and stairs.
+        for (drop, run, steps) in [(0.5, 0.6, 0), (0.65, 0.7, 0), (0.6, 0.6, 3), (0.72, 0.7, 4)] {
+            let x = 0.02 + part * (0.71 - run);
+            assert_eq!(
+                outcome(&descent_scene(x, run, drop, steps), drop),
+                CharacterEdgeOutcome::Traversable,
+                "{drop} down over {run} from {x} in {steps} steps"
+            );
+        }
+    }
 }

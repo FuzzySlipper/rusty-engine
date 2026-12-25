@@ -1628,7 +1628,9 @@ enum Flight {
 /// steeper than the maximum slope there, and else by the step manoeuvre. It
 /// goes as far as the capsule is wide at a time, and where something is in the
 /// way of that a short way, no higher than that takes. So a body gets over a
-/// sill under a lintel, and over nothing that the controller stops at.
+/// sill under a lintel, and over nothing that the controller stops at. Where it
+/// goes down more steeply than a slope, that is a drop, and none may be higher
+/// than a step or `maximum_drop`.
 fn follow_ground(
     surfaces: Surfaces<'_>,
     capsule: &impl Fn(WorldPos) -> CharacterCapsule,
@@ -1642,7 +1644,7 @@ fn follow_ground(
     let skin = f64::from(config.shape.contact_skin);
     let radius = f64::from(config.shape.radius);
     let slope = f64::from(config.surface.maximum_slope_radians).tan();
-    let fall = maximum_drop.min(f64::from(config.surface.maximum_step_height)) + skin;
+    let drop = maximum_drop.min(f64::from(config.surface.maximum_step_height));
     let run = (end.x - start.x).hypot(end.z - start.z);
     let short = (radius * 0.5).max(run / MAXIMUM_MOVES);
     let along = |way: f64, rise: f64| {
@@ -1650,7 +1652,13 @@ fn follow_ground(
         WorldVec::new((end.x - start.x) * part, rise, (end.z - start.z) * part)
     };
     let climb = |way: f64| way * slope + skin;
+    // How far the ground may go down in a move. At a slope's foot what the
+    // capsule rests on is lower by its curve too.
+    let curve = radius * (1.0 - f64::from(config.surface.maximum_slope_radians).cos());
+    let fall = drop.max(short * slope + curve) + 2.0 * skin;
     let mut center = start;
+    // The height of the last ground that held it.
+    let mut held = start.y - capsule(start).half_height - radius - skin;
     let mut left = run;
     while left > skin {
         let (long, short) = (left.min(4.0 * short), left.min(short));
@@ -1669,7 +1677,10 @@ fn follow_ground(
                 let across = along(short, 0.0);
                 let across = Vec3::new(across.x as f32, 0.0, across.z as f32);
                 match try_step(surfaces, center, capsule, across, config, stats)?.0 {
-                    Some(landing) => center = landing.center,
+                    Some(landing) => {
+                        center = landing.center;
+                        held = f64::from(landing.support.point.y);
+                    }
                     None => return Ok(false),
                 }
                 left -= short;
@@ -1695,8 +1706,12 @@ fn follow_ground(
             // leaves. What is steep below a level move is met by the next.
             let normal = ground.normal;
             let leaves = normal.x * onward.x + normal.z * onward.z > 0.0;
-            if rise > 0.0 && !leaves && !standable(vec3_from_world(normal)?, config) {
+            let holds = standable(vec3_from_world(normal)?, config);
+            if rise > 0.0 && !leaves && !holds || held - ground.point.y > fall {
                 continue;
+            }
+            if holds {
+                held = ground.point.y;
             }
             let down = WorldVec::new(0.0, down.y * ground.time_of_impact + skin, 0.0);
             center = add_world(over, down);
