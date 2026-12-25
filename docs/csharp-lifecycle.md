@@ -319,7 +319,8 @@ burst on what is there. The smoke of black powder is
 A product that moves its world's origin calls `Presentation.ShiftParticles` with
 the offset everything it draws moves by, in the same update: what is in the air goes
 along, still lands on what the view shows, and leaves no streak in the temporal
-stages. An emitter with a world anchor stays where it was put, so give it its new
+stages. Particles in the backdrop stay where they are, as the backdrop does. An
+emitter with a world anchor stays where it was put, so give it its new
 one with `UpdateEmitter`; one attached to an entity follows it.
 
 The zero-initialized descriptor anchors in the world at the origin and draws

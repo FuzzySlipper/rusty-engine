@@ -225,7 +225,7 @@ struct Step {
     follows_frame: bool,
     first: u32,
     blocks: u32,
-    /// What every place moves by before it.
+    /// What every place in the world moves by before it.
     shift: Vec3,
 }
 
@@ -250,7 +250,7 @@ pub(crate) struct Particles {
     /// from there.
     frame_drew: bool,
     stepped: bool,
-    /// What the next step moves every place by.
+    /// What the next step moves every place in the world by.
     shift: Vec3,
     /// What the world's places have moved by since this renderer was made,
     /// and since the last frame's shadow maps were drawn.
@@ -613,7 +613,7 @@ impl Particles {
             return Ok(());
         }
         let mut at = anchor(descriptor, entities)?;
-        if descriptor.anchor.entity().is_some() {
+        if descriptor.anchor.entity().is_some() && !descriptor.backdrop {
             at -= self.coming_shifts.iter().sum::<Vec3>();
         }
         self.spawn(
@@ -834,16 +834,19 @@ impl Particles {
 
     /// The world's origin moved: every place in it is `offset` further on.
     /// Moves the living, and what they met the scene by last frame; an
-    /// emitter's own place its product or its entity moves.
+    /// emitter's own place its product or its entity moves. The backdrop's
+    /// stay, as it does.
     pub fn shift(&mut self, gpu: &crate::Gpu, offset: Vec3) {
         // What waits happens where things stood.
         self.flush(gpu);
         self.coming_shifts.pop_front();
         for emitter in self.emitters.values_mut() {
-            if let Some(at) = &mut emitter.trail {
+            let stays = emitter.descriptor.backdrop;
+            if let Some(at) = emitter.trail.as_mut().filter(|_| !stays) {
                 *at += offset;
             }
-            for look in &mut emitter.looks {
+            let worlds = |look: &&mut Look| !look.descriptor.backdrop;
+            for look in emitter.looks.iter_mut().filter(worlds) {
                 (look.low, look.high) = (look.low + offset, look.high + offset);
             }
         }

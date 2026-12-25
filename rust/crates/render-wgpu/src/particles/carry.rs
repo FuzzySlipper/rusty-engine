@@ -187,8 +187,12 @@ impl Particles {
         } else {
             MAX_BLOCKS
         };
-        // They were read before what this renderer has moved the world by.
-        let moved = |at: [f32; 3]| Vec3::from(at) + self.shifted;
+        // They were read before what this renderer has moved the world by,
+        // and its backdrop not.
+        let shifted = self.shifted;
+        let moved = |at: [f32; 3], backdrop: bool| {
+            Vec3::from(at) + if backdrop { Vec3::ZERO } else { shifted }
+        };
         let mut particles = living.particles.as_chunks::<WORDS>().0.iter();
         for old in living.emitters {
             let own: Vec<&[u32; WORDS]> = (particles.by_ref())
@@ -220,7 +224,8 @@ impl Particles {
                 };
                 hold(&mut self.texture_users, texture);
                 let place = self.rows.add(&look.descriptor);
-                rows.push(Some(place.vectors.start));
+                let backdrop = look.descriptor.backdrop;
+                rows.push(Some((place.vectors.start, backdrop)));
                 looks.push(Look {
                     place,
                     descriptor: look.descriptor,
@@ -228,8 +233,8 @@ impl Particles {
                     first: self.clock + look.first,
                     ends: self.clock + look.ends,
                     count: look.count,
-                    low: moved(look.low),
-                    high: moved(look.high),
+                    low: moved(look.low, backdrop),
+                    high: moved(look.high, backdrop),
                     most: look.most,
                 });
             }
@@ -244,7 +249,7 @@ impl Particles {
                 self.next_serial += 1;
                 let mut words = vec![0; (segment.blocks * BLOCK) as usize * WORDS];
                 for particle in living {
-                    let Some(Some(row)) = rows.get(particle[ROW] as usize) else {
+                    let Some(Some((row, backdrop))) = rows.get(particle[ROW] as usize) else {
                         continue;
                     };
                     let place = &mut words[particle[OWNER] as usize * WORDS..][..WORDS];
@@ -252,7 +257,7 @@ impl Particles {
                     (place[OWNER], place[ROW]) = (self.next_serial, *row);
                     for first in PLACES {
                         let at = [0, 1, 2].map(|axis| f32::from_bits(place[first + axis]));
-                        let at = moved(at).to_array().map(f32::to_bits);
+                        let at = moved(at, *backdrop).to_array().map(f32::to_bits);
                         place[first..first + 3].copy_from_slice(&at);
                     }
                 }
@@ -281,7 +286,7 @@ impl Particles {
             }
             emitter.carry = old.carry;
             emitter.born = old.born;
-            emitter.trail = old.trail.map(moved);
+            emitter.trail = (old.trail).map(|at| moved(at, emitter.descriptor.backdrop));
             emitter.described = old.described
                 && looks.last().is_some_and(|look: &Look| {
                     same_row(&look.descriptor, &emitter.descriptor)

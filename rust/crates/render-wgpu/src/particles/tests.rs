@@ -937,6 +937,110 @@ fn a_stream_over_places_is_born_there_after_a_shift_a_restore_and_a_new_anchor()
     assert_eq!(along(&mut particles)[..6], [0.0; 6]);
 }
 
+/// The world's origin moves with things alive in the world and in the
+/// backdrop: the world's go along, the backdrop's stay, and to the temporal
+/// stages both move as if nothing had happened. So too in another renderer
+/// that takes them over.
+#[test]
+fn a_moved_origin_leaves_the_backdrops_where_they_are() {
+    const OFFSET: Vec3 = Vec3::new(1024.0, 8.0, -512.0);
+    const STEP: f32 = 1.0 / 60.0;
+    let (_turn, gpu) = crate::gpu::test_device::shared();
+    let entity: EntityPositions<'_> = &|_| Some([7.0, 1.0, 0.0]);
+    let kinds = |backdrop| {
+        let stream = ParticleEmitterDescriptor {
+            rate_per_second: 120.0,
+            max_particles: 500,
+            backdrop,
+            ..burst(20)
+        };
+        let at_entity = ParticleEmitterDescriptor {
+            anchor: ParticleAnchor::EntityAttached {
+                entity: 5,
+                offset: [0.0; 3],
+            },
+            backdrop,
+            ..burst(30)
+        };
+        (stream, at_entity)
+    };
+    // One second with a stream and a burst in it, and what lives at its end,
+    // here and in a renderer that took them over before the move.
+    let play = |backdrop, moves: bool| {
+        let (stream, at_entity) = kinds(backdrop);
+        let mut particles = simulated(&gpu);
+        create(&mut particles, 1, stream.clone(), None).unwrap();
+        for _ in 0..30 {
+            particles.advance(STEP, NO_ENTITIES);
+        }
+        let mut heir = simulated(&gpu);
+        create(&mut heir, 1, stream, None).unwrap();
+        let read = particles.read(&gpu);
+        [(particles, None), (heir, Some(read))].map(|(mut particles, read)| {
+            // The call emits at an entity, and then moves the origin.
+            let signal_id = "hit".to_owned();
+            let descriptor = at_entity.clone();
+            let op = ParticleProjectionOp::Emit {
+                signal_id,
+                descriptor,
+            };
+            if moves {
+                particles.coming_shifts.push_back(OFFSET);
+            }
+            if read.is_none() {
+                particles.apply(&op, None, entity).unwrap();
+            }
+            if moves {
+                particles.shift(&gpu, OFFSET);
+            }
+            if let Some(read) = read {
+                particles.adopt(read, &mut |_| None);
+            }
+            // The product gives what stands in the world its new place.
+            if moves && !backdrop {
+                let position = (Vec3::Y + OFFSET).to_array();
+                let handle = ParticleEmitterHandle::new(1);
+                let patch = ParticleEmitterPatch {
+                    anchor: Some(ParticleAnchor::World { position }),
+                    ..Default::default()
+                };
+                let op = ParticleProjectionOp::Update { handle, patch };
+                particles.apply(&op, None, NO_ENTITIES).unwrap();
+            }
+            particles.frame_drew = true;
+            particles.advance(STEP, NO_ENTITIES);
+            let bounds: Vec<_> = (particles.emitters.values())
+                .flat_map(|emitter| &emitter.looks)
+                .map(|look| (look.low, look.high))
+                .collect();
+            (particles.living(&gpu), bounds)
+        })
+    };
+    for backdrop in [false, true] {
+        let by = if backdrop { Vec3::ZERO } else { OFFSET };
+        let near = |a: Vec3, b: Vec3| (a - b).abs().max_element() < 1e-3;
+        for ((stood, stood_in), (moved, moved_in)) in
+            play(backdrop, false).iter().zip(&play(backdrop, true))
+        {
+            assert!(stood.len() > 60);
+            assert_eq!(stood.len(), moved.len());
+            // The entity's stand where the entity is after the call.
+            let mut compared = 0;
+            for (was, is) in stood.iter().zip(moved) {
+                let off = is.position - was.position;
+                let own = [by, Vec3::ZERO].into_iter().find(|by| near(off, *by));
+                assert!(own.is_some(), "backdrop {backdrop}: {was:?} came to {is:?}");
+                assert!(near(is.previous - was.previous, own.unwrap()), "{is:?}");
+                compared += usize::from(own == Some(by) && was.age > 2.0 * STEP);
+            }
+            assert!(compared >= 60, "{compared} old ones");
+            if backdrop {
+                assert_eq!(stood_in, moved_in);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_list_replaced_while_steps_wait_gives_them_the_places_they_were_queued_with() {
     let (_turn, gpu) = crate::gpu::test_device::shared();
