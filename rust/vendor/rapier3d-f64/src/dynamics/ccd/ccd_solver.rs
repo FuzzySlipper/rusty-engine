@@ -193,7 +193,8 @@ impl CCDSolver {
 
         // Pass 1: fast non-bullet bodies vs fixed targets (all targets are stationary, so
         // the bodies are independent and can run in parallel).
-        {
+        // Rusty (#12541): bullets have no use for the list of fixed targets.
+        if !non_bullets.is_empty() {
             let query_pipeline = broad_phase.as_query_pipeline(
                 narrow_phase.query_dispatcher(),
                 bodies,

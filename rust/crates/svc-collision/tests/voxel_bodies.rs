@@ -1278,6 +1278,39 @@ fn fast_pieces_stop_at_the_scene_from_any_side() {
     }
 }
 
+/// The solver keeps a list of the ground that fast things are stopped by. The
+/// ground may come and go while one flies.
+#[test]
+fn ground_that_comes_and_goes_stops_a_fast_body() {
+    let floor = floor_of(0.05, |_, _| false);
+    let dims = ChunkDims::cubic(16).unwrap();
+    let grid = VoxelGridSpec::new(GridId::new(0), 0.05, dims).unwrap();
+    let nothing = CollisionProjection::build(&VoxelWorld::new(grid));
+    let thrown = |solver: &mut DynamicsSolver, id: u64, height: f64, speed: f64| {
+        let half_extents = [0.04; 3];
+        let body = DynamicsShape::Cuboid { half_extents };
+        let body = DynamicsBodyInput {
+            linear_velocity: [0.0, speed, 0.0],
+            ..solid_body(DynamicsBodyId(id), body, [0.1 * id as f64, height, 0.3])
+        };
+        solver.insert_body(body).unwrap();
+    };
+    for part in 0..10 {
+        let mut solver = DynamicsSolver::new([0.0; 3]);
+        // One that always flies keeps the list in use.
+        thrown(&mut solver, 1, 1000.0, 60.0);
+        for (id, ground) in [(2, &floor), (3, &nothing), (4, &floor)] {
+            solver.bind_environment(ground);
+            step(&mut solver, 2);
+            thrown(&mut solver, id, 5.0 + 0.1 * f64::from(part), -60.0);
+            step(&mut solver, 10);
+            let height = solver.body(DynamicsBodyId(id)).unwrap().translation[1];
+            assert_eq!(height > -0.1, id != 3, "{id} is at {height}");
+            solver.remove_body(DynamicsBodyId(id));
+        }
+    }
+}
+
 /// A long wall that lands on one end slaps down over its whole length. The end
 /// still in the air is stopped by the same contact as the end on the ground.
 #[test]

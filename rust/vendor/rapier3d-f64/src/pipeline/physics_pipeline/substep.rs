@@ -359,6 +359,16 @@ impl PhysicsPipeline {
         // Apply modifications.
         let mut modified_colliders = colliders.take_modified();
         let mut removed_colliders = colliders.take_removed();
+        // Rusty (#12541): asked while they still say what changed of them.
+        let mut fixed_changed = !removed_colliders.is_empty()
+            || modified_colliders.iter().any(|handle| {
+                colliders.get(*handle).is_none_or(|co| {
+                    let parent = co.parent.and_then(|parent| bodies.get(parent.handle));
+                    co.changes
+                        .intersects(ColliderChanges::PARENT | ColliderChanges::ENABLED_OR_DISABLED)
+                        || parent.is_none_or(|body| body.is_fixed())
+                })
+            });
 
         crate::pipeline::user_changes::handle_user_changes_to_colliders(
             bodies,
@@ -367,6 +377,13 @@ impl PhysicsPipeline {
         );
 
         let mut modified_bodies = bodies.take_modified();
+        fixed_changed |= modified_bodies.iter().any(|handle| {
+            bodies.get(*handle).is_none_or(|body| {
+                body.changes
+                    .intersects(RigidBodyChanges::TYPE | RigidBodyChanges::ENABLED_OR_DISABLED)
+                    || body.is_fixed()
+            })
+        });
         crate::pipeline::user_changes::handle_user_changes_to_rigid_bodies(
             Some(islands),
             bodies,
@@ -390,10 +407,7 @@ impl PhysicsPipeline {
         // If a user change could have added, removed, or moved a FIXED
         // collider this step, invalidate the cache.
         // (internal motion never touches fixed colliders nor these lists).
-        if !modified_colliders.is_empty()
-            || !removed_colliders.is_empty()
-            || !modified_bodies.is_empty()
-        {
+        if fixed_changed {
             ccd_solver.invalidate_fixed_targets_cache();
         }
 

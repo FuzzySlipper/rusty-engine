@@ -131,14 +131,24 @@ while the smaller moved less than 1 cm: at 2 cm, pieces of a cracked column sett
 further than before. In a flooded street full of rubble, 100 of 340 pieces awake, full
 looks fell from 44 to 20 a step, and with those that touch to 9.
 
+## What is fixed is listed anew when something fixed changed (Engine #12541)
+
+In `src/pipeline/physics_pipeline/substep.rs` and `src/dynamics/ccd/ccd_solver.rs`. A
+body that goes fast is swept against a list of all that is fixed, unless it is swept
+against everything. The list was made in either case, and any change to any body threw it
+away, a force on one that floats too: with one fast body in a flooded street it was made
+anew in every step, 0.04 ms of 1.6. It is made now if a body needs it, and thrown away
+as something changes that is or was fixed
+(`ground_that_comes_and_goes_stops_a_fast_body` in `svc-collision`).
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all nine: picks from the contacts a step
+When a `rapier3d-f64` release does all ten: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
 take, orders pairs by nothing that comes from elsewhere, describes a sweep only
 when it is needed, leaves asleep what was put there asleep and holds what wakes,
 never only waits on a thread of the pool, lets a shape change without waking all that
-lies on it, without a pool steps on the caller's thread, and judges how far a small
-thing moved by its own size. Offering the change
+lies on it, without a pool steps on the caller's thread, judges how far a small
+thing moved by its own size, and lists what is fixed anew only when that changed. Offering the change
 upstream is Patch's call, and has not been done. Keep the version at the one
 `Cargo.lock` names.
