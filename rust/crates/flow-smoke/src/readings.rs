@@ -205,7 +205,9 @@ impl Readings {
             let at = [0, 1, 2].map(|axis| from[axis] + way[axis] * share);
             if (0..3).all(|axis| at[axis] >= 0.0 && at[axis] < size[axis] as f64) {
                 let over = self.over(pockets, at.map(|along| along as usize));
-                sum += over.map_or(0.0, |(air, dry)| f64::from(air.smoke) * dry);
+                // A point of the line is over the water in its voxel or under.
+                let over = over.filter(|(_, dry)| at[1].fract() >= 1.0 - dry);
+                sum += over.map_or(0.0, |(air, _)| f64::from(air.smoke));
             }
         }
         sum * length * self.edge / steps

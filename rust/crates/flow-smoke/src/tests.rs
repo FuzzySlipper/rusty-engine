@@ -440,6 +440,26 @@ fn a_cell_half_under_water_has_its_smoke_over_it() {
     }
 }
 
+/// The surface is in the middle of a layer of voxels. A line under it meets no
+/// smoke, and one over it in the same layer as much as one higher up.
+#[test]
+fn a_line_is_over_the_water_in_a_voxel_or_under_it() {
+    let (mut smoke, pockets) = cellar(true);
+    for _ in 0..30 {
+        smoke.set_water(&pockets, flooded(&pockets, |_| 12.5).into_iter(), &[]);
+        smoke.run(&pockets, STEP);
+    }
+    let readings = smoke.readings();
+    let along = |y| readings.along(&pockets, [8.0, y, 20.0], [40.0, y, 20.0]);
+    assert_eq!(along(12.25), 0.0);
+    assert!(along(12.75) > 0.0);
+    assert_eq!(along(12.75), along(14.0));
+    // Straight up through the surface: what is over it alone.
+    let up = |from, to| readings.along(&pockets, [20.0, from, 20.0], [20.0, to, 20.0]);
+    assert_eq!(up(9.0, 12.5), 0.0);
+    assert!((up(10.0, 15.0) - up(12.5, 15.0)).abs() < 1e-9);
+}
+
 /// It has nowhere to go, and is there again when the water went.
 #[test]
 fn a_sealed_room_that_floods_and_drains_has_the_smoke_it_had() {
