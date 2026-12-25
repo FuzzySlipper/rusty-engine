@@ -126,6 +126,52 @@ fn a_gaussian_draws_its_display_colour_at_its_centre() {
     );
 }
 
+/// A figure of splats needs nothing beside it to be drawn in the hands or in
+/// the backdrop, whose depth reaches as far as the figure stands.
+#[test]
+fn a_figure_alone_in_the_hands_or_the_backdrop_is_drawn() {
+    let red = [200, 40, 30];
+    for (layer, near_crate) in [
+        (RenderLayer::Viewmodel, false),
+        (RenderLayer::Backdrop, false),
+        (RenderLayer::Backdrop, true),
+    ] {
+        let mut harness = Harness::new(RendererOptions::default());
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetBackdrop {
+            camera: None,
+            backdrop: Some(BackdropDescriptor {
+                anchor: [0.0; 3],
+                origin: [0.0; 3],
+                scale: 1000.0,
+            }),
+        })]);
+        let round = Gaussian::round([0.0; 3], 0.1, [red[0], red[1], red[2], 255]);
+        let mut ops = splats(&mut harness, 1, &[round], [0.0, 0.0, -4.0]);
+        if let Some(RenderDiff::CreateAnimatedMeshInstance { instance, .. }) = ops.last_mut() {
+            instance.layer = layer;
+        }
+        if near_crate {
+            ops.push(RenderDiff::DefineMaterial {
+                material: material("material/rock", [0.5, 0.5, 0.5, 1.0], None),
+            });
+            let aside = box_mesh([-0.5, -0.1, -1.1], [-0.3, 0.1, -1.0], |_| 0);
+            ops.push(static_mesh("mesh/crate", aside, "material/rock"));
+            let mut beside = instance(2, None, "mesh/crate", Transform::IDENTITY);
+            if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut beside {
+                instance.layer = layer;
+            }
+            ops.push(beside);
+        }
+        harness.apply(ops);
+        let (_, frame) = harness.render(&front());
+        println!(
+            "{layer:?}, near crate {near_crate}: {:?}",
+            at(&frame, CENTRE)
+        );
+        assert_near(at(&frame, CENTRE), red.map(i32::from), 3);
+    }
+}
+
 /// A half-transparent Gaussian over an opaque one mixes their display
 /// colours, as the splats were trained to: blended in linear light the mix
 /// of red and blue would encode to about 188 a channel, not 128.

@@ -3411,9 +3411,9 @@ impl Renderer {
         // backdrop's eye.
         let view =
             Mat4::from_mat3(glam::Mat3::from_mat4(world.view)) * Mat4::from_translation(-eye);
-        // What the backdrop shows, its parts' bounds and its sprites' and
-        // particles' places, by view depth: a box's nearest and farthest depths lie at
-        // its corners.
+        // What the backdrop shows, its parts' and splats' bounds and its
+        // sprites' and particles' places, by view depth: a box's nearest and
+        // farthest depths lie at its corners.
         let mut extent: Option<(f32, f32)> = None;
         let mut bounds = (Vec3::INFINITY, Vec3::NEG_INFINITY);
         let mut reach = |min: Vec3, max: Vec3| {
@@ -3466,6 +3466,12 @@ impl Renderer {
                 };
                 let radius = Vec3::splat(radius * scale);
                 reach(center - radius, center + radius);
+            }
+        }
+        for figure in self.backdrop_splats() {
+            let bounds = self.splat_bounds(figure);
+            if !bounds.is_empty() {
+                reach(bounds.min, bounds.max);
             }
         }
         // Backdrop particles, anywhere they may have come from where they
@@ -3522,7 +3528,8 @@ impl Renderer {
                 })
             })
         };
-        part || sprite() || self.particles.backdrop()
+        let splats = || self.backdrop_splats().next().is_some();
+        part || sprite() || splats() || self.particles.backdrop()
     }
 
     /// A world view's backdrop (`RenderLayer::Backdrop`), when it has a

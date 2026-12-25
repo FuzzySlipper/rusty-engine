@@ -792,7 +792,15 @@ impl Renderer {
         let selected = matches!(view.layer, ViewLayer::World | ViewLayer::Backdrop)
             && self.tables.parts.selecting
             && !self.selection(view.layer).draws.is_empty();
-        if !world && !selected && overlay_lines == 0 && effects.draws() == 0 {
+        // Splat instances take their places among the blended draws; their
+        // runs draw into layers between the opaque and blended passes.
+        let splats = if self.splats.draws() && !reference {
+            self.splat_instances(view.layer, &view_proj, eye, true)
+        } else {
+            Vec::new()
+        };
+        let apart = overlay_lines > 0 || effects.draws() > 0 || !splats.is_empty();
+        if !world && !selected && !apart {
             let cache = self.view_cache(view.layer);
             let candidates = cache.candidates.as_ref();
             if cache.list.batches.is_empty()
@@ -880,13 +888,6 @@ impl Renderer {
             self.select_ghost_sectors(eye, key, hdr_format);
         }
 
-        // Splat instances take their places among the blended draws; their
-        // runs draw into layers between the opaque and blended passes.
-        let splats = if self.splats.draws() && !reference {
-            self.splat_instances(view.layer, &view_proj, eye, true)
-        } else {
-            Vec::new()
-        };
         let batches = &self.view_cache(view.layer).list.batches;
         let blend_start = batches
             .iter()

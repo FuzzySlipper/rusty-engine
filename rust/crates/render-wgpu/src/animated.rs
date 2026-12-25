@@ -1974,14 +1974,31 @@ impl Renderer {
                 }
             }
         }
-        // Gaussian splats in their posed bounds.
+        bounds = bounds.union(&self.splat_bounds(handle));
+        let finite = bounds.min.is_finite() && bounds.max.is_finite();
+        (!bounds.is_empty() && finite).then_some(bounds)
+    }
+
+    /// The posed world bounds of the splats of `handle`; empty when it has
+    /// none.
+    pub(crate) fn splat_bounds(&self, handle: RenderHandle) -> Aabb {
+        let mut bounds = Aabb::EMPTY;
+        let Some(instance) = self.tables.animated.get(&handle) else {
+            return bounds;
+        };
+        let (Some(asset), Some(node)) = (
+            self.tables.animated_assets.get(instance.slot),
+            self.tables.nodes.get(&handle),
+        ) else {
+            return bounds;
+        };
         for &(glb_node, set) in &asset.splat_nodes {
             let draw = splat_draw(
                 instance,
                 asset,
                 glb_node,
                 set,
-                world,
+                node.world,
                 [1.0; 3],
                 1.0,
                 0.0,
@@ -1991,8 +2008,19 @@ impl Renderer {
             );
             bounds = bounds.union(&posed_splat_bounds(&asset.splat_sets[set], &draw));
         }
-        let finite = bounds.min.is_finite() && bounds.max.is_finite();
-        (!bounds.is_empty() && finite).then_some(bounds)
+        bounds
+    }
+
+    /// The figures with splats shown in the backdrop, in view or not.
+    pub(crate) fn backdrop_splats(&self) -> impl Iterator<Item = RenderHandle> + '_ {
+        let animated = self.tables.animated.iter();
+        animated.filter_map(|(handle, instance)| {
+            let asset = self.tables.animated_assets.get(instance.slot)?;
+            let node = self.tables.nodes.get(handle)?;
+            let backdrop =
+                crate::frame::ViewLayer::of(node.world_layer) == crate::frame::ViewLayer::Backdrop;
+            (backdrop && node.world_visible && !asset.splat_nodes.is_empty()).then_some(*handle)
+        })
     }
 
     /// Whether any instance has splats to draw.

@@ -2924,18 +2924,7 @@ fn a_held_sprite_and_a_held_figure_are_lit_as_the_place_where_the_camera_stands(
             harness.render(&view);
         }
         volume_at_the_wall(&mut harness);
-        // A crate at the picture's edge: a viewmodel of splats alone is not
-        // drawn.
-        let mut crate_beside = instance(
-            41,
-            None,
-            "mesh/crate",
-            transform([0.5, 0.3, -1.0], 0.0, [0.1; 3]),
-        );
-        if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut crate_beside {
-            instance.layer = RenderLayer::Viewmodel;
-        }
-        let mut ops = vec![crate_beside];
+        let mut ops = Vec::new();
         if figure {
             let disc = Gaussian {
                 scale: [0.05, 0.05, 0.001],
