@@ -175,17 +175,31 @@ internal static class Keeping
     {
         using Gate gate = new(real);
         VoxelAddress[] end = Within(new(new(-7, 12, 0), new(-4, 14, 2))), bit = [new(-3, 12, 0)];
+        ReadOnlyMemory<VoxelAddress>[] loose = [end, bit];
         IReadOnlyList<VoxelEdit>? asked = null;
         gate.Kept.Rules = gate.Kept.Rules with
         {
             Loosens = edits =>
             {
                 asked = [.. edits];
-                return [end, bit];
+                return loose;
             },
         };
         VoxelUpkeepResult falls = gate.Kept.Edit([new(VoxelEditKind.Clear, new(-8, 12, 0), 0)]);
         Check.That(asked!.Count == 1 && falls.Came.Count == 1 && falls.Crumbs == 1 && falls.Edits.Length == 1 + 1 + end.Length, "as it said");
+
+        // Pieces may come in any order, or empty, and take along what chars on them while they fall.
+        VoxelAddress chars = new(1, 12, 0);
+        VoxelAddress[] next = [.. Within(new(new(0, 12, 0), new(3, 14, 2))).Reverse()];
+        loose = [];
+        gate.Told.Burnt = [Burn(new(-1, 12, 0))];
+        gate.Kept.Follow();
+        loose = [next, default];
+        gate.Told.Burnt = [Turn(chars, FireEvent.Charred, Char)];
+        falls = gate.Kept.Follow();
+        Check.That(falls.Came.Count == 1 && real.VoxelBodies.Read(falls.Came[0].Body).State.SolidCount == next.Length && gate.Slot(chars) == 0, "charred and all");
+        loose = [];
+        Check.That(gate.Kept.Follow().Edits.IsEmpty && gate.Slot(chars) == 0, "and nothing of it is put back");
     }
 
     /// <summary>What falls weighs what it is made of, before and after it breaks and burns.</summary>

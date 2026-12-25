@@ -39,7 +39,7 @@ public sealed record VoxelUpkeepRules
     /// <summary>
     /// The product's own say in what comes loose, for a beam that carries only so far or a wall that leans: given the edits
     /// since it was last asked, some of which may still be about to be made, the voxels of each piece that falls once they
-    /// are. The rules above it that say what holds are left out then.
+    /// are, in any order. The rules above it that say what holds are left out then.
     /// </summary>
     public Func<IReadOnlyList<VoxelEdit>, IEnumerable<ReadOnlyMemory<VoxelAddress>>>? Loosens { get; init; }
 }
@@ -442,7 +442,8 @@ public sealed class VoxelUpkeep : IDisposable
         if (rules.Loosens is { } own)
         {
             if (_made.Count == 0 && changed is null) return;
-            foreach (ReadOnlyMemory<VoxelAddress> piece in own(_made)) Sort(piece);
+            foreach (ReadOnlyMemory<VoxelAddress> piece in own(_made))
+                if (!piece.IsEmpty) Sort(_late.Count > 0 ? InOrder(piece) : piece);
             return;
         }
         _cut.Clear();
@@ -455,6 +456,14 @@ public sealed class VoxelUpkeep : IDisposable
             rules.Ground, rules.GroundSlots, rules.IgnoredRegions, rules.IgnoredSlots, rules.MostVoxels));
         done.TooLarge = loose.TooLargeCount;
         foreach (VoxelLoosePiece piece in loose.Pieces.Span) Sort(loose.VoxelsOf(piece));
+    }
+
+    /// <summary>A product's own piece, which may come in any order, as <see cref="IsAmong"/> looks through it.</summary>
+    private static ReadOnlyMemory<VoxelAddress> InOrder(ReadOnlyMemory<VoxelAddress> piece)
+    {
+        VoxelAddress[] voxels = piece.ToArray();
+        Array.Sort(voxels, static (one, other) => (one.Z, one.Y, one.X).CompareTo((other.Z, other.Y, other.X)));
+        return voxels;
     }
 
     private void Sort(ReadOnlyMemory<VoxelAddress> piece) => (piece.Length >= Rules.SmallestBody ? _falls : _crumbs).Add(piece);
