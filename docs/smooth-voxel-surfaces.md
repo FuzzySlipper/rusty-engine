@@ -532,9 +532,9 @@ planted tree that is hit is a body and has it.
 Relief is drawn as far away as a half cube is as wide on the screen as `SmallestCube`,
 and at least two pixels: 14.5 m for cubes of 6.25 cm at 1080p and 60 degrees. So it
 goes before cubes grow wider, and what it costs follows what is near, not the size of
-a level. Threads make it. A hole that is shot has it in the same frame, unless that
-would hold the update for more than 2 ms; then it comes some frames later, and the
-cubes are whole until then.
+a level. Threads make it. A hole that is shot shows in the same frame, and its relief
+with it, unless that would hold the update for more than 4 ms; then the relief comes
+some frames later, and the 2 m blocks the hole is in are whole cubes until then.
 
 Shadows and rays meet it where it is drawn. Baked indirect light does not follow it:
 the light around a wall stays when its relief comes or goes.

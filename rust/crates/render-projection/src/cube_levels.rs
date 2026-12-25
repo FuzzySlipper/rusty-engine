@@ -53,9 +53,10 @@ const SAW: f64 = 1.4;
 const SHARES: usize = 4;
 
 /// How long an update waits for the relief of chunks whose cells changed, so
-/// that a hole is there in the frame it is shot in. What takes longer is there
-/// some frames later.
-const EDIT_WAITS: Duration = Duration::from_millis(2);
+/// that a wall does not lose it for a moment with every shot: 4 ms are enough
+/// for those a shot changes. What takes longer is there some frames later, and
+/// the hole in whole cubes until then.
+const EDIT_WAITS: Duration = Duration::from_millis(4);
 
 /// The chunks drawn with their relief.
 type Reliefs = BTreeMap<[i64; 3], Arc<ReliefPiece>>;
@@ -216,10 +217,6 @@ impl Next {
                 }
             }
         }
-        // Relief that came in place of what was drawn shows the same cells.
-        let shows_other_cells = relief.iter().any(|(chunk, piece)| {
-            (drawn.relief.get(chunk)).is_some_and(|held| piece.is_of_other_cells(held))
-        });
         Self {
             chosen,
             pieces,
@@ -229,8 +226,7 @@ impl Next {
                 pieces: changed,
                 seams: BTreeSet::new(),
                 refined,
-                detail_alone: drawn.chosen.is_some_and(|chosen| chosen.holds(scene))
-                    && !shows_other_cells,
+                detail_alone: drawn.chosen.is_some_and(|chosen| chosen.holds(scene)),
             },
             sides: sides.into_iter().collect(),
             seams: Vec::new(),
@@ -548,22 +544,15 @@ impl<'a> Choice<'a> {
             return;
         }
         scene.keep_relief(&self.near);
-        let mut edited = Vec::new();
-        for chunk in &self.near {
-            let Some(relief) = scene.relief(*chunk) else {
-                continue;
-            };
-            if self.held_relief.contains_key(chunk) && !relief.shows(scene, *chunk) {
-                edited.push(*chunk);
-            }
-            self.relief.insert(*chunk, relief);
-        }
-        if !edited.is_empty() {
-            scene.await_relief(&edited, EDIT_WAITS);
-            for chunk in edited {
-                self.relief
-                    .extend(scene.relief(chunk).map(|relief| (chunk, relief)));
-            }
+        self.relief = self.relief_near();
+        // Those that had some and changed are whole cubes until theirs is made.
+        let gone = |chunk: &&[i64; 3]| {
+            self.held_relief.contains_key(*chunk) && !self.relief.contains_key(*chunk)
+        };
+        let gone: Vec<_> = self.near.iter().filter(gone).copied().collect();
+        if !gone.is_empty() {
+            scene.await_relief(&gone, EDIT_WAITS);
+            self.relief = self.relief_near();
         }
         for (chunk, relief) in &self.relief {
             let piece = (0, *chunk);
@@ -576,6 +565,12 @@ impl<'a> Choice<'a> {
             });
             self.pieces.insert(piece, mesh);
         }
+    }
+
+    fn relief_near(&self) -> Reliefs {
+        let near = self.near.iter();
+        near.filter_map(|chunk| Some((*chunk, self.scene.relief(*chunk)?)))
+            .collect()
     }
 
     /// The distance field is of the whole cubes with relief too.
@@ -906,8 +901,38 @@ mod tests {
         assert_whole(&drawn, &scene);
     }
 
+    /// The threads that make relief, all with something else to do until this
+    /// is dropped.
+    struct Busy {
+        _held: Vec<(std::sync::mpsc::Sender<()>, engine_spatial::Asked)>,
+        _work: engine_spatial::ReliefWork<()>,
+    }
+
+    impl Busy {
+        fn all() -> Self {
+            let (began, begins) = std::sync::mpsc::channel();
+            let mut work = engine_spatial::ReliefWork::default();
+            let mut all = Vec::new();
+            loop {
+                let (hold, held) = std::sync::mpsc::channel::<()>();
+                let began = began.clone();
+                let asked = work.ask(true, move || {
+                    let _ = began.send(());
+                    let _ = held.recv();
+                });
+                all.push((hold, asked));
+                if begins.recv_timeout(Duration::from_millis(300)).is_err() {
+                    return Self {
+                        _held: all,
+                        _work: work,
+                    };
+                }
+            }
+        }
+    }
+
     /// Relief is made on workers while a viewer stands and walks, a shot is
-    /// seen at once or soon, and there is a seam wherever it ends.
+    /// seen at once, and there is a seam wherever it ends.
     #[test]
     fn what_is_near_has_its_relief_and_a_seam_where_it_ends() {
         const RELIEF: f64 = 4.0;
@@ -934,7 +959,7 @@ mod tests {
                     let relief = drawn.relief.get(&chunk);
                     if let (Some(mesh), Some(relief)) = (mesh, relief) {
                         assert_eq!(Some(mesh), relief.mesh.as_deref());
-                        assert!(relief.shows(scene, chunk));
+                        assert!(!scene.is_relief_awaited(chunk));
                     }
                     for side in Direction6::ALL {
                         let beside = beside(chunk, side);
@@ -977,12 +1002,17 @@ mod tests {
         let hole = [VoxelEdit::Clear { address }];
         VoxelEditService::apply(&mut scene, &hole).unwrap();
         let hit = address.map(|edge: i64| edge.div_euclid(i64::from(EDGE)));
+        let busy = Busy::all();
         let at_once = drawn.update(&scene, &level);
+        // Its relief takes longer than the update waits: the hole shows in
+        // whole cubes, and its relief is a mere change of detail.
+        assert!(!at_once.detail_alone && at_once.pieces.contains(&(0, hit)));
+        assert!(!drawn.relief.contains_key(&hit));
+        assert_eq!(drawn.mesh((0, hit)), scene.mesh_chunk(hit));
+        drop(busy);
         let later = settle(&mut drawn, &scene, &level);
-        // In whichever of the two it is seen, it is no mere change of detail.
-        let seen = [&at_once, &later].map(|changes| changes.pieces.contains(&(0, hit)));
-        assert!(seen.contains(&true));
-        assert!(!at_once.detail_alone && (seen[0] || !later.detail_alone));
+        assert!(later.detail_alone && later.pieces.contains(&(0, hit)));
+        assert!(drawn.relief.contains_key(&hit));
 
         // Without relief it is as it was.
         drawn.update(&scene, &at(11.0, 0.0));

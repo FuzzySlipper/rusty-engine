@@ -104,6 +104,16 @@ impl Game {
         .collect()
     }
 
+    /// Whether every volume tells the renderer of relief, for the player's switch.
+    fn tells_of_relief(&self) -> bool {
+        let ops = self.scene();
+        let mut tags = ops.iter().filter_map(|op| match op {
+            RenderDiff::CreateVoxelVolumeInstance { instance, .. } => Some(&instance.metadata.tags),
+            _ => None,
+        });
+        tags.all(|tags| tags.iter().any(|tag| tag == render_model::CUBE_RELIEF_TAG))
+    }
+
     /// The meshes the renderer has of voxel bodies.
     fn meshes(&self) -> usize {
         (self.scene().iter())
@@ -1131,8 +1141,10 @@ fn a_body_has_the_relief_of_its_material_until_the_player_or_the_game_takes_it()
         readout.effective.surface_relief = surface_relief;
         game.services.ingest_renderer_settings(readout);
     };
+    assert!(game.tells_of_relief());
     switch(&mut game, false);
     game.wait_for_halves(false);
+    assert!(game.tells_of_relief(), "so that it can be switched on");
     switch(&mut game, true);
     game.wait_for_halves(true);
 
@@ -1142,4 +1154,11 @@ fn a_body_has_the_relief_of_its_material_until_the_player_or_the_game_takes_it()
         game.update(presentation, wood, NativeVoxelBodyDrawing::Volume);
     });
     game.wait_for_halves(false);
+    assert!(!game.tells_of_relief());
+    game.call(|game| {
+        game.cut_relief(wood, "#.\n#.");
+        game.update(presentation, wood, NativeVoxelBodyDrawing::Volume);
+    });
+    game.wait_for_halves(true);
+    assert!(game.tells_of_relief());
 }

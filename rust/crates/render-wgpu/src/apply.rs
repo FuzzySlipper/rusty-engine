@@ -421,6 +421,7 @@ impl Renderer {
                 parent,
                 instance,
             } => {
+                self.note_cubes(&instance.metadata);
                 self.volumes.draw_with(&instance.volume, *handle);
                 self.insert_node(
                     gone,

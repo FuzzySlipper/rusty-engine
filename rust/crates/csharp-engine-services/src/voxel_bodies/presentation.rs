@@ -11,7 +11,8 @@ use std::{cell::RefCell, collections::BTreeSet};
 
 use engine_spatial::{SurfaceMeshOptions, VoxelBodyEdit};
 use render_model::{
-    InPlaceOf, RenderDiff, RenderFrameDiff, RenderLayer, RenderMaterialDescriptor, ShadowCasting,
+    InPlaceOf, RenderDiff, RenderFrameDiff, RenderLayer, RenderMaterialDescriptor, RenderMetadata,
+    ShadowCasting, CUBE_RELIEF_TAG,
 };
 use render_projection::{
     VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook,
@@ -195,6 +196,10 @@ impl Presentations {
             .iter()
             .map(|(slot, material)| (*slot, material.value));
         let relief = appearance.cube_reliefs(slots);
+        let mut metadata = RenderMetadata::default();
+        if !relief.is_empty() {
+            metadata.tags.push(CUBE_RELIEF_TAG.to_owned());
+        }
         let mut held = Vec::new();
         let mut hold = |material: NativeMaterialHandle| {
             let id = appearance.hold_for_engine_surface(material.value)?;
@@ -233,6 +238,7 @@ impl Presentations {
                 corner_occlusion: look.corner_occlusion.clamp(0.0, 1.0).max(0.0),
                 see_through,
                 relief: (!relief.is_empty()).then(|| Arc::new(relief)),
+                metadata,
                 ..VoxelBodyLook::default()
             },
             drawing: look.drawing,

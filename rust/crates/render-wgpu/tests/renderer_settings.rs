@@ -87,6 +87,52 @@ fn a_scene_of_cubes_is_noticed_when_it_comes_and_when_it_becomes_one() {
     assert!(noticed(&harness));
 }
 
+/// So the player's switch for it shows in a game that has relief on nothing
+/// but voxel bodies, drawn as volumes or as meshes.
+#[test]
+fn a_voxel_body_with_relief_is_noticed() {
+    let metadata = |tags: &[&str]| render_model::RenderMetadata {
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        ..Default::default()
+    };
+    let noticed = |op: RenderDiff| {
+        let mut harness = Harness::new(RendererOptions::default());
+        harness.apply(vec![op]);
+        let kinds = harness.renderer.settings_readout().drawn;
+        kinds.has(render_model::SceneKind::Relief)
+    };
+    let volume = |tags| RenderDiff::CreateVoxelVolumeInstance {
+        handle: RenderHandle::new(902),
+        parent: None,
+        instance: render_model::VoxelVolumeInstanceDescriptor {
+            volume: "body".to_owned(),
+            transform: Transform::IDENTITY,
+            visible: true,
+            layer: RenderLayer::Scene,
+            shadow_casting: Default::default(),
+            metadata: metadata(tags),
+            in_place_of: None,
+        },
+    };
+    let meshes = |tags| RenderDiff::Create {
+        handle: RenderHandle::new(903),
+        parent: None,
+        node: render_model::RenderNode {
+            geometry: render_model::Geometry::Group,
+            material: render_model::Material::DEFAULT,
+            transform: Transform::IDENTITY,
+            visible: true,
+            layer: RenderLayer::Scene,
+            shadow_casting: Default::default(),
+            metadata: metadata(tags),
+            in_place_of: None,
+        },
+    };
+    let relief = [render_model::CUBE_RELIEF_TAG];
+    assert!(noticed(volume(&relief)) && noticed(meshes(&relief)));
+    assert!(!noticed(volume(&[])) && !noticed(meshes(&[])));
+}
+
 #[test]
 fn settings_change_the_options_the_renderer_draws_with() {
     let mut harness = Harness::new(RendererOptions::default());

@@ -3,8 +3,9 @@
 //! and kept while they are.
 //!
 //! The scene's voxels and its own meshes know nothing of it. A chunk that
-//! changes keeps the relief it had until the new one is made, which
-//! [`VoxelCollisionScene::await_relief`] waits for a little.
+//! changes has none until the new one is made, which
+//! [`VoxelCollisionScene::await_relief`] waits for a little. One near a change
+//! keeps what it had meanwhile.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -25,21 +26,6 @@ use crate::{next_mesh_state, place_mesh, placed_in, VoxelCollisionScene, VoxelMe
 pub struct ReliefPiece {
     pub mesh: Option<Arc<VoxelMeshChunk>>,
     pub seams: [Option<Arc<VoxelMeshChunk>>; 6],
-    /// The chunk it was made of.
-    cells: Arc<VoxelChunk>,
-}
-
-impl ReliefPiece {
-    /// Whether it shows other cells than `other`, and not only other relief.
-    pub fn is_of_other_cells(&self, other: &Self) -> bool {
-        !Arc::ptr_eq(&self.cells, &other.cells)
-    }
-
-    /// Whether it shows the cells `chunk` of the scene has now.
-    pub fn shows(&self, scene: &VoxelCollisionScene, [x, y, z]: [i64; 3]) -> bool {
-        let now = scene.voxel_world.get_shared(ChunkCoord::new(x, y, z));
-        now.is_some_and(|now| Arc::ptr_eq(now, &self.cells))
-    }
 }
 
 /// A chunk and the 26 about it.
@@ -53,6 +39,8 @@ struct Entry {
     making: Option<(Read, Asked)>,
     /// Neither changed since the scene had the mesh state last looked at.
     looked: bool,
+    /// Its piece has the faces that show now, though perhaps not their relief.
+    fits: bool,
 }
 
 #[derive(Default)]
@@ -97,9 +85,10 @@ fn same(one: &Read, other: &Read) -> bool {
     })
 }
 
-/// Whether a chunk's relief made of either is the same: nothing changed in
-/// the chunk, or near it in those about it.
-fn alike(one: &Read, other: &Read) -> bool {
+/// Whether nothing changed in the chunk, or within `reach` cells of it in
+/// those about it: its relief is the same as far as [`RELIEF_REACH`], and the
+/// faces that show are with the next cells.
+fn alike(one: &Read, other: &Read, reach: usize) -> bool {
     (0..27).all(|part| match (&one[part], &other[part]) {
         (None, None) => true,
         (Some(one), Some(other)) if Arc::ptr_eq(one, other) => true,
@@ -107,9 +96,9 @@ fn alike(one: &Read, other: &Read) -> bool {
             let size = one.dims().to_array().map(|edge| edge as usize);
             let by = [part % 3, part / 3 % 3, part / 9];
             let [xs, ys, zs] = std::array::from_fn(|axis| match by[axis] {
-                0 => size[axis].saturating_sub(RELIEF_REACH)..size[axis],
+                0 => size[axis].saturating_sub(reach)..size[axis],
                 1 => 0..size[axis],
-                _ => 0..RELIEF_REACH.min(size[axis]),
+                _ => 0..reach.min(size[axis]),
             });
             zs.into_iter().all(|z| {
                 ys.clone().all(|y| {
@@ -131,7 +120,6 @@ fn make(
     reliefs: &Reliefs,
     options: &SurfaceMeshOptions,
 ) -> Option<ReliefPiece> {
-    let cells = Arc::clone(world.get_shared(coord)?);
     let made = mesh_relief_chunk(world, coord, reliefs, options)?.ok()?;
     let place = |mesh| {
         Arc::new(place_mesh(
@@ -143,7 +131,6 @@ fn make(
     Some(ReliefPiece {
         mesh: made.mesh.map(place),
         seams: made.seams.map(|seam| seam.map(place)),
-        cells,
     })
 }
 
@@ -174,7 +161,6 @@ impl KeptRelief {
                 Arc::new(ReliefPiece {
                     mesh: place(&piece.mesh),
                     seams: std::array::from_fn(|side| place(&piece.seams[side])),
-                    cells: Arc::clone(&piece.cells),
                 })
             });
             let made = Some((read.clone(), piece));
@@ -233,16 +219,16 @@ impl VoxelCollisionScene {
         entries.mesh_state = self.mesh_state;
     }
 
-    /// A chunk with its relief. The first time, and after a change, it is made
-    /// on a worker, and until it is taken in this is what it was before: `None`
-    /// for the first, and for a chunk without any.
+    /// A chunk with its relief; `None` for one without any. The first time, and
+    /// after a change, it is made on a worker. Until it is taken in this is what
+    /// it was before if that has the faces that show now, and `None` if not.
     pub fn relief(&self, chunk: [i64; 3]) -> Option<Arc<ReliefPiece>> {
         let kept = &self.relief.as_ref()?.0;
         let mut entries = lock(&kept.entries);
         self.look_at_relief(&mut entries);
         let entry = entries.of.entry(chunk).or_default();
         let held = |entry: &Entry| {
-            let (_, piece) = entry.made.as_ref()?;
+            let (_, piece) = entry.made.as_ref().filter(|_| entry.fits)?;
             piece.clone()
         };
         if std::mem::replace(&mut entry.looked, true) {
@@ -259,11 +245,13 @@ impl VoxelCollisionScene {
             return None;
         }
         if let (Some((of, Some(_))), None) = (&mut entry.made, &entry.making) {
-            if same(of, &read) || alike(of, &read) {
+            if same(of, &read) || alike(of, &read, RELIEF_REACH) {
                 *of = read;
+                entry.fits = true;
                 return held(entry);
             }
         }
+        entry.fits = (entry.made.as_ref()).is_some_and(|(of, _)| alike(of, &read, 1));
         if (entry.making.as_ref()).is_some_and(|(of, _)| same(of, &read)) {
             return held(entry);
         }
@@ -276,12 +264,22 @@ impl VoxelCollisionScene {
         }
         let options = self.mesh_options.clone();
         let reliefs = Arc::clone(&kept.reliefs);
-        // What was seen with its relief changed.
-        let asked = (entries.work).ask(piece.is_some(), move || {
+        // It was seen with its relief, and is whole cubes until this is made.
+        let urgent = !entry.fits && matches!(entry.made, Some((_, Some(_))));
+        let asked = (entries.work).ask(urgent, move || {
             (chunk, make(&world, coord, &reliefs, &options))
         });
         entries.of.entry(chunk).or_default().making = Some((read, asked));
         piece
+    }
+
+    /// Whether a chunk's relief is being made.
+    pub fn is_relief_awaited(&self, chunk: [i64; 3]) -> bool {
+        let entries = self.relief.as_ref().map(|kept| lock(&kept.0.entries));
+        entries.is_some_and(|entries| {
+            let entry = entries.of.get(&chunk);
+            entry.is_some_and(|entry| entry.making.is_some())
+        })
     }
 
     /// As [`Self::take_in_relief`], once every one of `chunks` that is being
@@ -304,6 +302,7 @@ impl VoxelCollisionScene {
             };
             let (read, _) = entry.making.take().expect("it was asked for");
             entry.made = Some((read, piece.map(Arc::new)));
+            entry.fits = true;
             kept.state.store(next_mesh_state(), Relaxed);
         }
     }
@@ -378,21 +377,33 @@ mod tests {
     }
 
     #[test]
-    fn a_change_makes_again_what_it_reaches_which_stays_as_it_was_meanwhile() {
+    fn a_change_makes_again_what_it_reaches_and_its_old_faces_are_gone_at_once() {
         let mut scene = scene();
         let chunks = [[0, 0, 0], [1, 0, 0], [2, 0, 0]];
-        let before = chunks.map(|chunk| ready(&scene, chunk).unwrap());
-        // At the border of the second and the third.
+        let now = |scene: &VoxelCollisionScene| chunks.map(|chunk| scene.relief(chunk));
+        let is =
+            |one: &Option<Arc<ReliefPiece>>, other: &Option<Arc<ReliefPiece>>| match (one, other) {
+                (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+                _ => false,
+            };
+        let before = chunks.map(|chunk| ready(&scene, chunk));
+        // Two cells within the third: the second shows what it did.
+        cut(&mut scene, [34, 8, 1]);
+        let at_once = now(&scene);
+        assert!(is(&at_once[0], &before[0]) && is(&at_once[1], &before[1]));
+        assert!(at_once[2].is_none(), "the hole is not in it");
+        assert!(scene.is_relief_awaited(chunks[2]));
+        let then = chunks.map(|chunk| ready(&scene, chunk));
+        assert!(then[2].is_some() && !is(&then[2], &before[2]));
+        // At the border of the two: a side of the second shows that did not.
         cut(&mut scene, [32, 8, 1]);
-        let asked = chunks.map(|chunk| scene.relief(chunk).unwrap());
-        for (asked, before) in asked.iter().zip(&before) {
-            assert!(!asked.is_of_other_cells(before), "as it was");
-        }
-        let after = chunks.map(|chunk| ready(&scene, chunk).unwrap());
-        assert!(Arc::ptr_eq(&after[0], &before[0]), "far from it");
-        assert!(!Arc::ptr_eq(&after[1], &before[1]));
-        assert!(!after[1].is_of_other_cells(&before[1]), "only its relief");
-        assert!(after[2].is_of_other_cells(&before[2]));
+        let at_once = now(&scene);
+        assert!(is(&at_once[0], &before[0]), "far from it");
+        assert!(at_once[1].is_none() && at_once[2].is_none());
+        let after = chunks.map(|chunk| ready(&scene, chunk));
+        assert!(is(&after[0], &before[0]) && !scene.is_relief_awaited(chunks[0]));
+        assert!(after[1].is_some() && !is(&after[1], &then[1]));
+        assert!(after[2].is_some() && !is(&after[2], &then[2]));
     }
 
     #[test]

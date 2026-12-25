@@ -52,7 +52,8 @@ pub const PAYLOAD_SLOT_MATERIAL_PREFIX: &str = "voxel-material/";
 /// cubes [`crate::RendererSettingsDescriptor::smallest_cube`] is about.
 pub const SCENE_OF_CUBES_TAG: &str = "voxel-scene-of-cubes";
 
-/// Tags the root node of cubes whose materials have relief, which
+/// Tags the root node of a scene of cubes, and each voxel body, whose materials
+/// have relief, shown or switched off, which
 /// [`crate::RendererSettingsDescriptor::surface_relief`] is about.
 pub const CUBE_RELIEF_TAG: &str = "cube-relief";
 
