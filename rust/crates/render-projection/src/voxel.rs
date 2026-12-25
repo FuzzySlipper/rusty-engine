@@ -95,6 +95,28 @@ impl VoxelMaterialSlotMapping {
     fn renderer_slot(&self, slot: u16, state: u16, direction: Option<Direction6>) -> u16 {
         self.mapped_slot(slot, state, direction).unwrap_or(slot)
     }
+
+    /// The source slots of which any group draws with another renderer slot
+    /// than under `before`, or with one of `renewed`.
+    fn changed_since(&self, before: &Self, renewed: &BTreeSet<u16>) -> BTreeSet<u16> {
+        fn changed<'a, K: Ord>(
+            before: &'a BTreeMap<K, u16>,
+            now: &'a BTreeMap<K, u16>,
+            renewed: &'a BTreeSet<u16>,
+        ) -> impl Iterator<Item = &'a K> {
+            let gone = before.keys().filter(|key| !now.contains_key(key));
+            now.iter()
+                .filter(|(key, slot)| before.get(key) != Some(slot) || renewed.contains(slot))
+                .map(|(key, _)| key)
+                .chain(gone)
+        }
+        // A slot without a mapping draws as its own.
+        let mut slots = renewed.clone();
+        slots.extend(changed(&before.base, &self.base, renewed));
+        let faces = changed(&before.directional, &self.directional, renewed);
+        slots.extend(faces.map(|(slot, ..)| slot));
+        slots
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -182,10 +204,30 @@ struct InstancePlan<'a> {
     instance: &'a VoxelProjectionInstance<'a>,
     slots: &'a VoxelMaterialSlotMapping,
     mapped: bool,
-    /// The slot mapping changed, so every payload is rewritten.
-    replace_all: bool,
+    /// What the slot mapping draws otherwise than when the chunks were sent.
+    remapped: Remapped,
     visit: ChunkVisit,
     coarse: CoarsePlan,
+}
+
+/// Which chunks are sent again though their meshes are the ones sent.
+enum Remapped {
+    None,
+    /// Those with a group of these source slots.
+    Slots(BTreeSet<u16>),
+    All,
+}
+
+impl Remapped {
+    fn redraws(&self, chunk: &VoxelMeshChunk) -> bool {
+        match self {
+            Self::None => false,
+            Self::Slots(slots) => {
+                (chunk.groups.iter()).any(|group| slots.contains(&group.material_slot))
+            }
+            Self::All => true,
+        }
+    }
 }
 
 /// Changes to which chunks are drawn coarse.
@@ -428,16 +470,18 @@ impl VoxelRenderProjector {
             .keys()
             .any(|slot| !materials.contains_key(slot));
         // Chunks' tile coordinates start where their materials' tile repeats
-        // allow (`tile_origin`): a material whose repeats changed
-        // redraws every chunk.
+        // allow (`tile_origin`): a material whose repeats changed redraws
+        // the chunks that wear it.
         let periods: BTreeMap<u16, f64> = materials
             .iter()
             .filter_map(|(slot, material)| Some((*slot, material.voxel_tile_period()?)))
             .collect();
-        let periods_changed = self
+        let renewed: BTreeSet<u16> = self
             .last_materials
             .iter()
-            .any(|(slot, held)| held.voxel_tile_period() != periods.get(slot).copied());
+            .filter(|(slot, held)| held.voxel_tile_period() != periods.get(slot).copied())
+            .map(|(slot, _)| *slot)
+            .collect();
 
         // Plan every instance before any retained state changes.
         let mut plans = Vec::with_capacity(instances.len());
@@ -447,11 +491,15 @@ impl VoxelRenderProjector {
             let slots = mapping.unwrap_or(&empty_mapping);
             let scene = instance.scene;
             let previous = self.continued(instance);
-            let replace_all = previous.is_some_and(|previous| {
-                previous.mapped != mapped || previous.material_slots != *slots || periods_changed
-            });
+            let remapped = match previous {
+                Some(previous) if previous.mapped != mapped => Remapped::All,
+                Some(previous) if previous.material_slots != *slots || !renewed.is_empty() => {
+                    Remapped::Slots(slots.changed_since(&previous.material_slots, &renewed))
+                }
+                _ => Remapped::None,
+            };
             let visit = match previous
-                .filter(|_| !replace_all)
+                .filter(|_| matches!(remapped, Remapped::None))
                 .and_then(|previous| scene.dirty_chunks_since(previous.mesh_state))
             {
                 Some(dirty) if dirty.is_empty() => ChunkVisit::None,
@@ -468,7 +516,7 @@ impl VoxelRenderProjector {
                 instance,
                 slots,
                 mapped,
-                replace_all,
+                remapped,
                 visit,
                 coarse,
             });
@@ -560,7 +608,7 @@ impl VoxelRenderProjector {
                             metadata: None,
                         });
                     }
-                    if plan.replace_all {
+                    if !matches!(plan.remapped, Remapped::None) {
                         snapshot.material_slots = plan.slots.clone();
                         snapshot.mapped = plan.mapped;
                     }
@@ -623,7 +671,7 @@ impl VoxelRenderProjector {
                 retained: &mut snapshot.chunks,
                 slots: plan.slots,
                 periods: &periods,
-                replace_all: plan.replace_all,
+                remapped: &plan.remapped,
                 mapped: plan.mapped,
                 visited: 0,
                 published: 0,
@@ -639,7 +687,7 @@ impl VoxelRenderProjector {
             let mut visit = &plan.visit;
             if let Some(level) = level {
                 visit = &ChunkVisit::None;
-                let every_mesh = plan.replace_all || !pieces.is_chosen();
+                let every_mesh = !matches!(plan.remapped, Remapped::None) || !pieces.is_chosen();
                 let first = chunks.operations.len();
                 let changes = pieces.update(scene, level);
                 let coarse = (changes.refined.iter())
@@ -827,7 +875,7 @@ struct ChunkProjection<'a> {
     slots: &'a VoxelMaterialSlotMapping,
     /// Each renderer slot's tile repeat (`voxel_tile_period`).
     periods: &'a BTreeMap<u16, f64>,
-    replace_all: bool,
+    remapped: &'a Remapped,
     /// Whether the instance is mapped: only a mapped instance's slots can
     /// be unbound.
     mapped: bool,
@@ -910,9 +958,9 @@ impl ChunkProjection<'_> {
                 handle
             }
         };
-        if previous
-            .is_none_or(|previous| previous.content_hash != chunk.content_hash || self.replace_all)
-        {
+        if previous.is_none_or(|previous| {
+            previous.content_hash != chunk.content_hash || self.remapped.redraws(chunk)
+        }) {
             self.published += 1;
             self.operations.push(RenderDiff::ReplaceMeshPayload {
                 handle,
@@ -2280,6 +2328,75 @@ mod tests {
             RenderDiff::ReplaceMeshPayload { payload, .. }
                 if payload.groups.iter().all(|group| group.material_slot == 5)
         )));
+    }
+
+    /// A scene that wears a new material sends the chunks that wear it, not
+    /// all it has.
+    #[test]
+    fn a_changed_mapping_sends_only_the_chunks_it_draws_otherwise() {
+        // Each cube in a chunk of its own.
+        let scene = VoxelCollisionScene::from_material_voxels(
+            1.0,
+            4,
+            [(0, 1), (4, 2)].map(|(x, material_slot)| MaterialVoxel {
+                state: 0,
+                address: [x, 0, 0],
+                material_slot,
+            }),
+        )
+        .unwrap();
+        let instances = [VoxelProjectionInstance {
+            instance_id: "room".to_string(),
+            asset_id: "voxel-object/room".to_string(),
+            transform: Transform::IDENTITY,
+            scene: &scene,
+        }];
+        let mut projector = VoxelRenderProjector::new();
+        type Faces<'a> = &'a [((u16, u16, Direction6), u16)];
+        let mut sent = |base: &[(u16, u16)], faces: Faces, repeats: Option<u16>| {
+            let materials = [4, 5, 6].map(|slot| match repeats {
+                Some(repeats) if repeats == slot => (slot, tiled(slot, [8.0; 2])),
+                _ => (slot, material(slot)),
+            });
+            let mapping = VoxelMaterialSlotMapping {
+                base: base.iter().copied().collect(),
+                directional: faces.iter().copied().collect(),
+            };
+            let result = projector.project_mapped_directional(
+                &instances,
+                &materials.into(),
+                &BTreeMap::from([("room".to_string(), mapping)]),
+            );
+            let meshes = result
+                .frame
+                .ops
+                .iter()
+                .filter_map(|operation| match operation {
+                    RenderDiff::ReplaceMeshPayload { payload, .. } => Some(payload),
+                    _ => None,
+                });
+            meshes
+                .map(|mesh| {
+                    mesh.groups
+                        .iter()
+                        .map(|group| group.material_slot)
+                        .collect()
+                })
+                .collect::<Vec<BTreeSet<_>>>()
+        };
+        let up = (2, 0, Direction6::PosY);
+        let slots = |slots: &[u16]| slots.iter().copied().collect::<BTreeSet<_>>();
+        let worn = [(1, 4), (2, 5)];
+        assert_eq!(sent(&worn, &[], None), [slots(&[4]), slots(&[5])]);
+        // A slot no chunk wears comes, and goes.
+        assert!(sent(&[(1, 4), (2, 5), (3, 6)], &[], None).is_empty());
+        assert!(sent(&worn, &[], None).is_empty());
+        // One face of the second cube is another material's, then none is.
+        assert_eq!(sent(&worn, &[(up, 6)], None), [slots(&[5, 6])]);
+        assert_eq!(sent(&worn, &[], None), [slots(&[5])]);
+        // Its material's tiles repeat, and are placed by that.
+        assert_eq!(sent(&worn, &[], Some(5)), [slots(&[5])]);
+        assert!(sent(&worn, &[], Some(5)).is_empty());
     }
 
     #[test]
