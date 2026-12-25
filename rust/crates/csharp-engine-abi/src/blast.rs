@@ -75,6 +75,8 @@ pub struct NativeBlastCharge {
     /// behind a wall. 5,000,000 for that kilogram, half of what its gas gives
     /// as it burns, light straw, cloth and oil there, and no beams.
     pub flame: f32,
+    /// The product's own number for it (0: none), which its fronts tell.
+    pub id: u64,
 }
 
 #[repr(C)]
@@ -133,24 +135,38 @@ pub struct NativeBlastSampleRequest {
     pub points_len: usize,
 }
 
+/// What the front of a charge did at a point.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeBlastFront {
+    /// The charge's `id`. Fronts that come as one are of the one with the most
+    /// joules.
+    pub charge: u64,
+    /// Seconds since it came.
+    pub since: f32,
+    /// Which way it ran, a metre long: from the charge, or from the door it
+    /// came through.
+    pub direction: NativeVec3,
+    /// The highest pressure since, Pa, as a cell of air had it, and all of it
+    /// added up, Pa·s: over the outside's, or over what an earlier charge had
+    /// left there.
+    pub peak: f32,
+    pub impulse: f32,
+    /// The fastest the air went since, m/s.
+    pub gust: f32,
+}
+
 /// What a blast did at a point.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeBlastSample {
     /// Whether there is air of the place there.
     pub open: bool,
-    /// Whether a front came by, and the seconds since the last one did.
-    pub came: bool,
-    pub since: f32,
-    /// Which way it ran, a metre long: from the charge, or from the door it
-    /// came through.
-    pub direction: NativeVec3,
-    /// The highest pressure over the outside's since it came, Pa, as a cell of
-    /// air had it, and all of it added up, Pa·s.
-    pub peak: f32,
-    pub impulse: f32,
-    /// The fastest the air went since, m/s.
-    pub gust: f32,
+    /// How many fronts came by, one for each charge: echoes are none. The last
+    /// of them, and the one before it as it was when that came.
+    pub fronts: u32,
+    pub front: NativeBlastFront,
+    pub before: NativeBlastFront,
     /// The pressure over the outside's and the air's speed, now.
     pub pressure: f32,
     pub wind: NativeVec3,
@@ -159,7 +175,8 @@ pub struct NativeBlastSample {
     /// wind (`BlastExposure` keeps count).
     pub heave: NativeVec3,
     pub drag: NativeVec3,
-    /// Goes up as the place comes to rest and those pushes are forgotten.
+    /// Goes up as the place comes to rest and those pushes and fronts are
+    /// forgotten.
     pub round: u32,
 }
 

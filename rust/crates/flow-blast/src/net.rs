@@ -454,6 +454,21 @@ impl Net {
         Some((was, self.felt[slot as usize]))
     }
 
+    /// The cells that one opens to.
+    pub fn beside(&self, slot: u32) -> Vec<u32> {
+        let links = self.airs[slot as usize].links.iter();
+        (links.filter_map(|link| self.links[*link as usize].as_ref()))
+            .map(|link| {
+                if link.low == slot {
+                    link.high
+                } else {
+                    link.low
+                }
+            })
+            .filter(|beside| *beside != BEYOND)
+            .collect()
+    }
+
     /// Finds the links and walls of a cell of air again.
     pub fn rewire(&mut self, pockets: &Pockets, voxels: &Voxels, ways: &Ways, slot: u32) {
         self.unwire(voxels, slot);

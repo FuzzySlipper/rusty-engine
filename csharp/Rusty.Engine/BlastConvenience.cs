@@ -49,10 +49,10 @@ public static class BlastConvenience
 
     /// <summary>
     /// Sets off kilograms of TNT at a point of the session's frame, with <paramref name="smoke"/> grams of smoke and
-    /// <paramref name="flame"/> joules of flames for the fires of the place.
+    /// <paramref name="flame"/> joules of flames for the fires of the place. Its fronts say <paramref name="id"/>.
     /// </summary>
-    public static void Detonate(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, float smoke = 0, float flame = 0) =>
-        blasts.Detonate(new BlastChargesRequest(blast, new[] { new BlastCharge(position, kilograms * TntJoules, smoke, flame) }));
+    public static void Detonate(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, float smoke = 0, float flame = 0, ulong id = 0) =>
+        blasts.Detonate(new BlastChargesRequest(blast, new[] { new BlastCharge(position, kilograms * TntJoules, smoke, flame, id) }));
 
     /// <summary>What blasts did at one point of the session's frame.</summary>
     public static BlastSample Sample(this IBlastService blasts, Blast blast, Vector3 point)
@@ -63,7 +63,7 @@ public static class BlastConvenience
 
     /// <summary>How so many kilograms of TNT at a point are heard by each of <paramref name="ears"/>, in their order.</summary>
     public static ReadOnlyMemory<BlastHeard> Hear(this IBlastService blasts, Blast blast, Vector3 position, float kilograms, ReadOnlyMemory<Vector3> ears) =>
-        blasts.Hear(new BlastHearRequest(blast, new BlastCharge(position, kilograms * TntJoules, 0, 0), ears));
+        blasts.Hear(new BlastHearRequest(blast, new BlastCharge(position, kilograms * TntJoules, 0, 0, 0), ears));
 
     /// <summary>
     /// Adds the edits that take the session's voxels that broke away. Solids and pieces of voxel bodies
@@ -131,16 +131,17 @@ public static class BlastConvenience
     }
 }
 
-/// <summary>What one front did to someone, once it had passed.</summary>
-/// <param name="Peak">The highest pressure over the outside's, Pa.</param>
+/// <summary>What the front of one charge did to someone, once it had passed.</summary>
+/// <param name="Charge">The charge's <c>Id</c>.</param>
+/// <param name="Peak">The highest pressure over the outside's, or over what an earlier charge had left there, Pa.</param>
 /// <param name="Impulse">All of the pressure added up, Pa·s.</param>
 /// <param name="Direction">Which way it ran.</param>
 /// <param name="Gust">The fastest wind until then, m/s. Through a doorway it grows for longer: see <see cref="BlastExposure.Here"/>.</param>
-public readonly record struct BlastHit(float Peak, float Impulse, Vector3 Direction, float Gust);
+public readonly record struct BlastHit(ulong Charge, float Peak, float Impulse, Vector3 Direction, float Gust);
 
 /// <summary>
 /// Keeps count of what blasts do to something that is not a body of the Dynamics world, such as a character: the push
-/// it gets in each step, and each front as it comes. What a front does to anyone is the product's.
+/// it gets in each step, and the front of each charge as it comes. What a front does to anyone is the product's.
 /// </summary>
 public sealed class BlastExposure
 {
@@ -148,6 +149,7 @@ public sealed class BlastExposure
     public const float Settles = 0.03f;
 
     private readonly Vector3[] _points = new Vector3[2];
+    private readonly Queue<BlastHit> _passed = new();
     private BlastSample _was;
     private Vector3 _heave;
     private Vector3 _drag;
@@ -169,8 +171,19 @@ public sealed class BlastExposure
         (_heave, _drag) = !_known ? (Vector3.Zero, Vector3.Zero)
             : forgotten ? (there.Heave, there.Drag)
             : (there.Heave - _was.Heave, there.Drag - _was.Drag);
-        if (_known && there.Came && (forgotten || !_was.Came || there.Since < _was.Since)) _waits = true;
-        if (!there.Came) _waits = false;
+        if (forgotten)
+        {
+            if (_waits) _passed.Enqueue(Told(_was.Front));
+            _waits = false;
+        }
+        long came = !_known ? 0 : forgotten ? there.Fronts : (long)there.Fronts - _was.Fronts;
+        if (came > 0)
+        {
+            // Another front ends the one that waits. Of more than two at once the first are as they were last seen.
+            if (_waits && came > 1) _passed.Enqueue(Told(_was.Front));
+            if (_waits || came > 1) _passed.Enqueue(Told(there.Before));
+            _waits = true;
+        }
         _was = samples[1];
         _known = true;
     }
@@ -181,12 +194,15 @@ public sealed class BlastExposure
     /// </summary>
     public Vector3 Push(float volume, float area) => _heave * volume + _drag * area;
 
-    /// <summary>The front that came by, once, as soon as it has done most of what it does.</summary>
+    /// <summary>A front that came by, each once and in turn, as soon as it has done most of what it does.</summary>
     public bool TryTake(out BlastHit hit)
     {
-        hit = new BlastHit(_was.Peak, _was.Impulse, _was.Direction, _was.Gust);
-        if (!_waits || !_was.Came || _was.Since < Settles) return false;
+        if (_passed.TryDequeue(out hit)) return true;
+        if (!_waits || _was.Front.Since < Settles) return false;
+        hit = Told(_was.Front);
         _waits = false;
         return true;
     }
+
+    private static BlastHit Told(BlastFront front) => new(front.Charge, front.Peak, front.Impulse, front.Direction, front.Gust);
 }

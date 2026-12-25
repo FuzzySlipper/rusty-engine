@@ -108,7 +108,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         if (outside is { } eye)
             outside = eye + (Forward * frame.Movement.Y + Right * frame.Movement.X) * (frame.SprintHeld ? FastSpeed : FlySpeed) * (float)update.Facts.HostElapsedSeconds;
         ReadOnlySpan<BlastSample> air = engine.Blast.Sample(new(house.Blast, Look.Lamps)).Span;
-        for (int at = 0; at < lit.Length; at++) lit[at] &= air[at].Gust < Blows;
+        for (int at = 0; at < lit.Length; at++) lit[at] &= air[at].Front.Gust < Blows;
         if (mapped) map.Read(house.Blast);
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         look.Publish(house, things, outside is null ? null : person, lit, mapped ? map : null);
@@ -211,7 +211,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         string Pressure(string name, Box box)
         {
             BlastSample sample = engine.Blast.Sample(house.Blast, box.Middle);
-            return $"{name}: {sample.Pressure:F0} Pa now, {sample.Peak:F0} at most, {sample.Impulse:F0} Pa s, gust {sample.Gust:F0} m/s";
+            return $"{name}: {sample.Pressure:F0} Pa now, {sample.Front.Peak:F0} at most, {sample.Front.Impulse:F0} Pa s, gust {sample.Front.Gust:F0} m/s";
         }
         return string.Join('\n',
         [

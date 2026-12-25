@@ -134,7 +134,7 @@ A character is not a body of that world. `BlastExposure` keeps count for one:
 ```csharp
 exposure.Step(engine.Blast, blast, chest);               // once a step
 velocity += exposure.Push(volume: 0.07f, area: 0.6f) / mass;
-if (exposure.TryTake(out BlastHit hit)) Hurt(hit);       // each front, once
+if (exposure.TryTake(out BlastHit hit)) Hurt(hit);       // the front of each charge, once
 ```
 
 `BlastHit` and `Sample`, for any point, give the highest pressure, all of it added
@@ -145,7 +145,17 @@ at once. In a shut room the pressure comes round everything, and what a pillar
 spares one is the wind: 7 m/s behind it in the demo, 48 before the door. So go by
 `Peak` for ears and lungs, and by `Gust`, from some 20 m/s, for who is thrown. A
 hit is told 0.03 s after its front, and the wind through a doorway grows for longer:
-`exposure.Here.Gust` keeps up with it.
+`exposure.Here.Front.Gust` keeps up with it.
+
+Give a charge an `Id`, and `BlastHit.Charge` and the fronts of a `BlastSample` say
+whose they are, so barrels that set each other off can each do their own damage. Of
+every charge that can reach a place one front is told, however soon it comes after
+another's: echoes are none, and what is behind a wall that stands never comes. `Peak`
+and `Impulse` are then over what the charge before it had left there; an echo of that
+one can still add to them. Fronts that come within some 5 ms of each other are one,
+of the charge with the most joules. So are those of charges side by side that are set
+off in one update. A sample holds the last `Front` and the one `Before`;
+`BlastExposure` hands on both, also if the blast's worker was behind.
 
 ## How it looks
 

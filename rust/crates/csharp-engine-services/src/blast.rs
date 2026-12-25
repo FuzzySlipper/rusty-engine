@@ -204,13 +204,20 @@ impl Blasts {
         sample.wind = vector(reading.speed);
         sample.heave = vector(felt.heave.map(|along| along as f32));
         sample.drag = vector(felt.wind.map(|along| along as f32));
-        if felt.came.is_finite() {
-            sample.came = true;
-            sample.since = (readings.now - f64::from(felt.came)) as f32;
-            sample.direction = vector(felt.way);
-            sample.peak = felt.peak;
-            sample.impulse = felt.push;
-            sample.gust = felt.gust;
+        let told = |front: &flow_blast::Front| NativeBlastFront {
+            charge: front.charge,
+            since: (readings.now - f64::from(front.came)) as f32,
+            direction: vector(front.way),
+            peak: front.peak,
+            impulse: front.push,
+            gust: front.gust,
+        };
+        sample.fronts = felt.fronts;
+        if felt.fronts > 0 {
+            sample.front = told(&felt.front);
+        }
+        if felt.fronts > 1 {
+            sample.before = told(&felt.before);
         }
         sample
     }
@@ -248,7 +255,7 @@ impl DynamicsBlast for Thrown<'_> {
         Some(DynamicsGust {
             heave: since(now.heave, was.heave),
             wind: since(now.wind, was.wind),
-            speed: f64::from(now.gust),
+            speed: f64::from(now.front.gust),
             pressed: (now.pressed - was.pressed) * self.throws,
         })
     }
@@ -503,6 +510,7 @@ impl RuntimeBlastBridge {
                 joules: charge.joules.max(0.0),
                 smoke: f64::from(charge.smoke),
                 flame: f64::from(charge.flame),
+                id: charge.id,
             });
         }
         let blast = self.blasts.get_mut(&request.blast.value);

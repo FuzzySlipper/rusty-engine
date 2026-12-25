@@ -136,7 +136,7 @@ fn main() {
                 weight: 280.0,
             },
         );
-        blast.charge(at, kilos * TNT);
+        blast.charge(at, kilos * TNT, 1);
         let (mut all, mut most, mut worst, mut broke) = (0.0, 0, 0.0f64, 0);
         let mut line = String::new();
         for frame in 0..240 {

@@ -263,12 +263,12 @@ internal sealed class Folk : IDisposable
         person.Exposure.Step(engine.Blast, quarter.Blast, person.Feet + new Vector3(0, 1, 0));
         Vector3 push = person.Exposure.Push(Volume, Shows) * (Throws / Mass);
         if (person.Mood == Mood.Thrown) person.Flies += push;
-        else if (person.Exposure.Here.Came && person.Exposure.Here.Gust > Topples && person.Mood is not (Mood.Lies or Mood.Swims))
+        else if (person.Exposure.Here.Fronts > 0 && person.Exposure.Here.Front.Gust > Topples && person.Mood is not (Mood.Lies or Mood.Swims))
         {
             engine.Crowd.Remove(crowd, person.Id);
             (person.Mood, person.Since) = (Mood.Thrown, 0);
-            Vector3 along = person.Exposure.Here.Wind.LengthSquared() > 1 ? Vector3.Normalize(person.Exposure.Here.Wind) : person.Exposure.Here.Direction;
-            person.Flies = along * Math.Min(MostThrow, person.Exposure.Here.Gust * 0.12f) + new Vector3(0, 2, 0);
+            Vector3 along = person.Exposure.Here.Wind.LengthSquared() > 1 ? Vector3.Normalize(person.Exposure.Here.Wind) : person.Exposure.Here.Front.Direction;
+            person.Flies = along * Math.Min(MostThrow, person.Exposure.Here.Front.Gust * 0.12f) + new Vector3(0, 2, 0);
             person.Yaw = MathF.Atan2(-along.X, along.Z);
         }
         if (person.Exposure.TryTake(out BlastHit hit) && hit.Peak > BlastFear && person.Mood == Mood.Calm) Flee(person);

@@ -26,9 +26,9 @@ internal sealed class Someone(string name, DynamicsBody body)
     {
         exposure.Step(engine.Blast, blast, engine.Dynamics.Read(new(Body)).Transform.Translation);
         // Kept as it grows: the wind through a doorway comes after the front.
-        BlastSample here = exposure.Here;
-        if (here.Came)
-            Worst = new(MathF.Max(Worst.Peak, here.Peak), MathF.Max(Worst.Impulse, here.Impulse), here.Peak > Worst.Peak ? here.Direction : Worst.Direction, MathF.Max(Worst.Gust, here.Gust));
+        BlastFront here = exposure.Here.Front;
+        if (exposure.Here.Fronts > 0)
+            Worst = new(here.Charge, MathF.Max(Worst.Peak, here.Peak), MathF.Max(Worst.Impulse, here.Impulse), here.Peak > Worst.Peak ? here.Direction : Worst.Direction, MathF.Max(Worst.Gust, here.Gust));
     }
 }
 

@@ -71,10 +71,20 @@ const CALMS: f64 = 0.01;
 const TAKES: f32 = 0.1;
 /// The part of its speed that air loses in a second to eddies within a cell.
 const EDDIES: f64 = 3.0;
-/// The pressure over the outside's that counts as the front's coming, Pa, and
-/// the seconds without any after which another one does.
+/// The jump in pressure that counts as a front's coming, Pa, and the smaller
+/// one with which the charge it is of goes on to the next cell: less than what
+/// wakes that.
 const COMES: f32 = 300.0;
+const CARRIES: f32 = 100.0;
+/// How many times as long as sound takes to cross a cell the front of a charge
+/// that has come to one cell may take to the next, where others have been. What
+/// jumps later is an echo.
+const FOLLOWS: f64 = 6.0;
+/// The seconds without pressure after which a jump is of the charge that came
+/// last, however weak that was as it came.
 const APART: f32 = 0.25;
+/// Charges that are told apart at a time.
+const CHARGES: u32 = 64;
 /// The seconds that a front takes to rise to its full pressure at most, cells
 /// being as wide as they are. It came as it was half of that.
 const RISES: f32 = 0.008;
@@ -168,23 +178,62 @@ pub struct Broken {
     pub at: f64,
 }
 
-/// What a blast has done in one spot.
+/// What the front of one charge has done in one spot, until another's came.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Felt {
-    /// When its front came, by [`Blast::now`]; infinite if it did not.
+pub struct Front {
+    /// The number that [`Blast::charge`] was given. Fronts that come as one are
+    /// of the strongest charge among them.
+    pub charge: u64,
+    /// When it came, by [`Blast::now`]; infinite if it did not.
     pub came: f32,
     /// The way it was going then, a metre long.
     pub way: [f32; 3],
-    /// The highest pressure over the outside's since, Pa, and the push of all
-    /// of it, Pa·s.
+    /// The highest pressure since, Pa, and the push of all of it, Pa·s: over
+    /// the outside's, and over what it found there if that was under pressure.
     pub peak: f32,
     pub push: f32,
     /// The fastest its air went since, m/s.
     pub gust: f32,
+}
+
+impl Front {
+    pub const NONE: Self = Self {
+        charge: 0,
+        came: f32::INFINITY,
+        way: [0.0; 3],
+        peak: 0.0,
+        push: 0.0,
+        gust: 0.0,
+    };
+}
+
+/// What a blast has done in one spot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Felt {
+    /// The last front that came, the one before it, and how many have.
+    pub front: Front,
+    pub before: Front,
+    pub fronts: u32,
     /// When it was first and last under pressure, and how much as it came.
     first: f32,
     last: f32,
     half: f32,
+    /// What the front found there: pressure, and the air's speed.
+    found: f32,
+    drift: [f32; 3],
+    /// Charges, a bit each: those that have been here; those of them whose
+    /// front has not been worth telling of; those that came with the last
+    /// front; and those that have come to a cell beside this one.
+    had: u64,
+    owes: u64,
+    with: u64,
+    awaits: u64,
+    /// When the latest was awaited, and when it came.
+    since: f32,
+    carried: f32,
+    /// The lowest pressure since then, and the air's speed at it.
+    least: f32,
+    slack: [f32; 3],
     /// The push a cubic metre there has ever had from the pressure about it,
     /// N·s, and a square metre from the wind, before what its shape makes of
     /// it.
@@ -197,45 +246,143 @@ pub struct Felt {
 
 impl Felt {
     pub const NOTHING: Self = Self {
-        came: f32::INFINITY,
-        way: [0.0; 3],
-        peak: 0.0,
-        push: 0.0,
-        gust: 0.0,
-        first: 0.0,
+        front: Front::NONE,
+        before: Front::NONE,
+        fronts: 0,
+        first: f32::NEG_INFINITY,
         last: f32::NEG_INFINITY,
         half: 0.0,
+        found: 0.0,
+        drift: [0.0; 3],
+        had: 0,
+        owes: 0,
+        with: 0,
+        awaits: 0,
+        since: f32::NEG_INFINITY,
+        carried: f32::NEG_INFINITY,
+        least: 0.0,
+        slack: [0.0; 3],
         heave: [0.0; 3],
         wind: [0.0; 3],
         pressed: 0.0,
     };
 
-    fn feel(&mut self, gas: &Gas, now: f32, dt: f32) {
+    /// Has it look out for charges that came to a cell beside it.
+    fn await_from(&mut self, charges: u64, gas: &Gas, now: f32) {
+        let new = charges & !(self.had | self.awaits);
+        if new != 0 {
+            if self.awaits | self.owes == 0 {
+                (self.least, self.slack) = (gas.over(), gas.speed);
+            }
+            self.awaits |= new;
+            self.since = now;
+        }
+    }
+
+    /// The charges whose front it had last.
+    fn latest(&self) -> u64 {
+        if self.owes == 0 {
+            self.with
+        } else {
+            self.owes
+        }
+    }
+
+    /// Follows its air for a step, and says which charges have come to it in
+    /// that. One takes at most `follows` seconds from the cell beside.
+    fn feel(&mut self, gas: &Gas, now: f32, dt: f32, follows: f32, charges: &Charges) -> u64 {
         let over = gas.over();
         let [x, y, z] = gas.speed;
         let speed = (x * x + y * y + z * z).sqrt();
-        if over > COMES {
-            if now - self.last > APART {
-                (self.first, self.came) = (now, now);
-                (self.peak, self.push, self.gust) = (0.0, 0.0, 0.0);
-                self.half = over;
-            }
-            self.last = now;
-            if now - self.first < RISES && over > self.peak {
-                if over > 2.0 * self.half {
-                    (self.came, self.half) = (now, over);
+        let mut came = 0;
+        if self.awaits | self.owes != 0 {
+            let rises = now - self.first < RISES && over - self.found >= self.front.peak;
+            if rises {
+                // Fronts that come within one rise are one.
+                (came, self.awaits) = (self.awaits, 0);
+                self.with |= came;
+                self.front.charge = charges.strongest(self.with);
+            } else {
+                if over < self.least {
+                    (self.least, self.slack) = (over, gas.speed);
                 }
-                self.way = gas.speed.map(|along| along / speed.max(1.0e-9));
+                if self.awaits != 0 && over > self.least + CARRIES {
+                    (came, self.awaits) = (self.awaits, 0);
+                    self.owes |= came;
+                    self.carried = now;
+                } else if self.had != 0 && now - self.since > follows {
+                    self.awaits = 0;
+                }
+                self.come(over, now, follows, charges);
             }
-            self.peak = self.peak.max(over);
+            self.had |= came;
         }
-        self.push += over.max(0.0) * dt;
-        self.gust = self.gust.max(speed);
+        if over > COMES {
+            self.last = now;
+            let more = over - self.found;
+            if now - self.first < RISES && more > self.front.peak {
+                if more > 2.0 * self.half {
+                    (self.front.came, self.half) = (now, more);
+                }
+                let [x, y, z] = [0, 1, 2].map(|k| gas.speed[k] - self.drift[k]);
+                let fast = (x * x + y * y + z * z).sqrt().max(1.0e-9);
+                self.front.way = [x, y, z].map(|along| along / fast);
+            }
+            self.front.peak = self.front.peak.max(more);
+        }
+        self.front.push += (over - self.found).max(0.0) * dt;
+        self.front.gust = self.front.gust.max(speed);
         self.pressed += f64::from(over * dt);
         let wind = f64::from(0.5 * gas.density * speed * dt);
         for (sum, along) in self.wind.iter_mut().zip(gas.speed) {
             *sum += wind * f64::from(along);
         }
+        came
+    }
+
+    /// Begins the front of what has come, once it is worth telling of.
+    fn come(&mut self, over: f32, now: f32, follows: f32, charges: &Charges) {
+        let found = if self.least > COMES { self.least } else { 0.0 };
+        let soon = now - self.carried < follows || now - self.last > APART;
+        if self.owes == 0 || !soon || over <= found + COMES {
+            return;
+        }
+        if self.fronts > 0 {
+            self.before = self.front;
+            self.drift = self.slack;
+        }
+        self.fronts += 1;
+        self.with = std::mem::take(&mut self.owes);
+        self.front = Front {
+            charge: charges.strongest(self.with),
+            came: now,
+            ..Front::NONE
+        };
+        (self.first, self.found, self.half) = (now, found, over - found);
+    }
+}
+
+/// The charges that went off last: the number each was given, and its joules.
+#[derive(Debug, Clone)]
+struct Charges {
+    known: [(u64, f64); CHARGES as usize],
+    next: u32,
+}
+
+impl Charges {
+    /// The number of the strongest of some.
+    fn strongest(&self, some: u64) -> u64 {
+        (0..CHARGES)
+            .filter(|bit| some >> bit & 1 != 0)
+            .map(|bit| self.known[bit as usize])
+            .fold((0, f64::NEG_INFINITY), |most, one| {
+                if one.1 > most.1 {
+                    one
+                } else {
+                    most
+                }
+            })
+            .0
     }
 }
 
@@ -272,6 +419,9 @@ pub struct Blast {
     goes: Vec<(u8, [f32; 3])>,
     /// Cells that were read again without those about them.
     alone: Vec<u32>,
+    charges: Charges,
+    /// Cells that charges came to in a step, and which.
+    came: Vec<(u32, u64)>,
     broken: Vec<Broken>,
     burst: Vec<Burst>,
     account: Account,
@@ -303,6 +453,11 @@ impl Blast {
             gave: Vec::new(),
             goes: Vec::new(),
             alone: Vec::new(),
+            charges: Charges {
+                known: [(0, 0.0); CHARGES as usize],
+                next: 0,
+            },
+            came: Vec::new(),
             broken: Vec::new(),
             burst: Vec::new(),
             account: Account::default(),
@@ -427,8 +582,9 @@ impl Blast {
     }
 
     /// Sets off a charge of so many joules in the air at a place, in fine
-    /// voxels. Says whether there was any air.
-    pub fn charge(&mut self, at: [f64; 3], joules: f64) -> bool {
+    /// voxels. Fronts of it are told of by `number`. Says whether there was any
+    /// air.
+    pub fn charge(&mut self, at: [f64; 3], joules: f64, number: u64) -> bool {
         let size = self.voxels.size();
         let voxel = [0, 1, 2].map(|k| (at[k].max(0.0) as usize).min(size[k] - 1));
         let Some(first) = self.pockets.pocket_at(voxel) else {
@@ -473,7 +629,25 @@ impl Blast {
             let air = &mut self.net.airs[slot as usize];
             air.amounts[0] += joules / TNT / all;
             air.amounts[4] += joules / all;
-            self.net.gas[slot as usize] = Gas::of(&air.amounts);
+        }
+        // It has a number that no cell knows of.
+        let which = 1 << self.charges.next;
+        self.charges.known[self.charges.next as usize] = (number, joules);
+        self.charges.next = (self.charges.next + 1) % CHARGES;
+        for felt in &mut self.net.felt {
+            for known in [
+                &mut felt.had,
+                &mut felt.owes,
+                &mut felt.with,
+                &mut felt.awaits,
+            ] {
+                *known &= !which;
+            }
+        }
+        for &slot in &slots {
+            let slot = slot as usize;
+            self.net.felt[slot].await_from(which, &self.net.gas[slot], self.now as f32);
+            self.net.gas[slot] = Gas::of(&self.net.airs[slot].amounts);
         }
         if self.awake.len() == slots.len() {
             self.glowed = self.now;
@@ -639,6 +813,7 @@ impl Blast {
     fn gain(&mut self, dt: f64) {
         self.rate = 0.0;
         let short = dt as f32;
+        let follows = self.follows();
         for at in 0..self.awake.len() {
             let slot = self.awake[at];
             let which = slot as usize;
@@ -699,7 +874,10 @@ impl Blast {
                 self.net.airs[which].walls = walls;
             }
             let felt = &mut self.net.felt[which];
-            felt.feel(&gas, self.now as f32, short);
+            let came = felt.feel(&gas, self.now as f32, short, follows, &self.charges);
+            if came != 0 {
+                self.came.push((slot, came));
+            }
             for (heave, gain) in felt.heave.iter_mut().zip(&gains[5..]) {
                 *heave += f64::from(*gain) * thinned;
             }
@@ -710,6 +888,20 @@ impl Blast {
                 self.goes.push((*kind, speed));
             }
         }
+        for (slot, came) in std::mem::take(&mut self.came) {
+            for beside in self.net.beside(slot) {
+                self.net.felt[beside as usize].await_from(
+                    came,
+                    &self.net.gas[beside as usize],
+                    self.now as f32,
+                );
+            }
+        }
+    }
+
+    /// The seconds that a front takes at most from one cell to the next.
+    fn follows(&self) -> f32 {
+        (FOLLOWS * self.cell() / f64::from(OUTSIDE.sound)) as f32
     }
 
     /// Takes out the walls that gave way.
@@ -835,7 +1027,7 @@ impl Blast {
                 wakes.push(slot);
             }
         }
-        for slot in wakes {
+        for &slot in &wakes {
             self.rouse(slot);
         }
         // What is beside them has other walls and openings now: a way out, it may
@@ -848,12 +1040,22 @@ impl Blast {
                 !read.contains(&cell) && self.about(cell).any(|next| read.contains(&next))
             })
             .collect();
-        for slot in beside {
+        for &slot in &beside {
             if self.net.airs[slot as usize].awake {
                 self.net
                     .rewire(&self.pockets, &self.voxels, &self.ways, slot);
             } else {
                 self.rouse(slot);
+            }
+        }
+        // Through what has opened come the charges of the other side.
+        for slot in wakes.into_iter().chain(beside) {
+            for beside in self.net.beside(slot) {
+                for (from, to) in [(slot, beside), (beside, slot)] {
+                    let (from, to) = (from as usize, to as usize);
+                    let latest = self.net.felt[from].latest();
+                    self.net.felt[to].await_from(latest, &self.net.gas[to], self.now as f32);
+                }
             }
         }
         self.pace();
@@ -985,15 +1187,7 @@ impl Blast {
         let mut hot: Vec<_> = warm(first).into_iter().collect();
         let mut next = vec![first];
         while let Some(slot) = next.pop() {
-            for link in &self.net.airs[slot as usize].links {
-                let Some(link) = &self.net.links[*link as usize] else {
-                    continue;
-                };
-                let beside = if link.low == slot {
-                    link.high
-                } else {
-                    link.low
-                };
+            for beside in self.net.beside(slot) {
                 if std::mem::replace(&mut seen[beside as usize], true) {
                     continue;
                 }

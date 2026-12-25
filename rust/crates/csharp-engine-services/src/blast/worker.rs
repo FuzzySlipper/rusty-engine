@@ -51,6 +51,7 @@ pub(super) struct Charge {
     pub(super) joules: f64,
     pub(super) smoke: f64,
     pub(super) flame: f64,
+    pub(super) id: u64,
 }
 
 /// Changes made between two admitted intervals, in effect from the next.
@@ -476,7 +477,7 @@ impl Held {
             self.work = Duration::ZERO;
         }
         let at = voxel.map(|along| along as f64 + 0.5);
-        if !air.charge(at, charge.joules) {
+        if !air.charge(at, charge.joules, charge.id) {
             self.duds += 1;
             return;
         }

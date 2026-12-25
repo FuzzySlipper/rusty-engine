@@ -25,6 +25,8 @@ macro_rules! ask {
 /// The house with a door in its wall and a window in the first room, and what
 /// its product keeps of a blast there.
 struct Struck {
+    /// Charges so far: each has its number from this.
+    charges: u64,
     house: House,
     blast: NativeBlastHandle,
     world: NativeDynamicsWorldHandle,
@@ -92,6 +94,7 @@ impl Struck {
             yields: true,
             point,
             came: None,
+            charges: 0,
         }
     }
 
@@ -145,11 +148,13 @@ impl Struck {
         let blast = self.blast;
         self.house.call(|_, api| {
             for &(position, joules) in charges {
+                self.charges += 1;
                 let charge = NativeBlastCharge {
                     position,
                     joules,
                     smoke: 300.0,
                     flame: 0.0,
+                    id: self.charges,
                 };
                 let request = NativeBlastChargesRequest {
                     blast,
@@ -218,9 +223,9 @@ impl Struck {
         }
         self.breaks.extend(broken);
         let sample = self.sample(&api);
-        if sample.came {
+        if sample.fronts > 0 {
             let came = self.came.get_or_insert(sample);
-            came.peak = came.peak.max(sample.peak);
+            came.front.peak = came.front.peak.max(sample.front.peak);
         }
         let mut readout = NativeBlastReadout::default();
         ask!(api.blast, read, self.blast, &mut readout);
@@ -318,8 +323,8 @@ fn a_charge_takes_the_door_and_the_window_and_reaches_the_next_room() {
 
     // Someone in the next room feels it come through the door.
     let came = struck.came.expect("it came to the next room");
-    assert!(came.open && came.direction.x > 0.7, "{came:?}");
-    assert!((1_000.0..40_000.0).contains(&came.peak), "{came:?}");
+    assert!(came.open && came.front.direction.x > 0.7, "{came:?}");
+    assert!((1_000.0..40_000.0).contains(&came.front.peak), "{came:?}");
 
     let smoke = struck.house.smoke();
     assert!(smoke.smoke > 300.0, "{smoke:?}");
@@ -328,6 +333,33 @@ fn a_charge_takes_the_door_and_the_window_and_reaches_the_next_room() {
 
     let rest = struck.run(20.0);
     assert!(rest.at_rest && rest.pending_seconds < 1e-6, "{rest:?}");
+}
+
+/// The front of each of two charges is told of by the number of its charge, and
+/// one behind the wall is not told of here.
+#[test]
+fn a_front_says_which_charge_it_is_of() {
+    let mut struck = Struck::new(at(-1.0, 1.0, 1.0));
+    // Too weak to break the door between the rooms.
+    struck.charge(at(1.5, 1.0, -1.0), 200.0);
+    struck.run(0.05);
+    struck.charge(at(-2.5, 1.0, -1.0), 2.0e4);
+    struck.run(0.1);
+    struck.charge(at(-2.5, 1.0, 1.0), 4.0e4);
+    struck.run(0.1);
+    let mut felt = NativeBlastSample::default();
+    struck.house.services.begin_call(binding());
+    let api = struck.house.services.api();
+    felt.clone_from(&struck.sample(&api));
+    struck.house.finish();
+    assert_eq!(felt.fronts, 2, "{felt:?}");
+    assert_eq!((felt.before.charge, felt.front.charge), (2, 3), "{felt:?}");
+    let later = felt.before.since - felt.front.since;
+    assert!((later - 0.1).abs() < 0.01, "{felt:?}");
+    assert!(
+        felt.front.direction.x > 0.8 && felt.before.direction.z > 0.4,
+        "{felt:?}"
+    );
 }
 
 /// What broke and was left standing is there again for the next charge, and
@@ -418,6 +450,7 @@ fn a_charge_is_heard_by_whoever_is_near() {
     let request = NativeBlastHearRequest {
         blast: struck.blast,
         charge: NativeBlastCharge {
+            id: 0,
             position,
             joules: 4.2e6,
             smoke: 0.0,

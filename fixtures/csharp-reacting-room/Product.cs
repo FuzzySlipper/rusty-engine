@@ -237,7 +237,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             $"water: {water.Volume:F2} m3, {water.Left:F2} gone out, {water.Broken} voxels and doors gave way to it; {water.StepMicroseconds} us a step, load {water.Load:P1}",
             $"blast: at rest {blast.AtRest}, {blast.PendingSeconds:F2} s behind",
             $"place: {place.Reads} readings, the last {place.CellsRead} cells in {place.ReadMicroseconds} us; {bodies} bodies",
-            $"in the middle: {air.Smoke:F2} g/m3, {air.Warmth:F0} K warmer, {heat.Glare:F0} W/m2, {(wet.Wet ? $"{wet.Depth:F2} m under water" : "dry")}, {push.Peak / 1000:F1} kPa at most");
+            $"in the middle: {air.Smoke:F2} g/m3, {air.Warmth:F0} K warmer, {heat.Glare:F0} W/m2, {(wet.Wet ? $"{wet.Depth:F2} m under water" : "dry")}, {push.Front.Peak / 1000:F1} kPa at most");
     }
 
     private void Choose(PhysicalInputState keys)

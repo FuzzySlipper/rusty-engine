@@ -5,7 +5,7 @@ use voxel_pockets::{Voxels, AIR};
 use crate::{
     gas::{cross, Gas, Rows, OUTSIDE},
     lanes::LANES,
-    Blast, Broken, Felt, Holds, Piece, TNT,
+    Blast, Broken, Felt, Front, Holds, Piece, TNT,
 };
 
 const STONE: u8 = 1;
@@ -40,6 +40,11 @@ fn ball(joules: f64, metres: &[f64], seconds: f64) -> Vec<Felt> {
     }
     let mut gas: Vec<Gas> = amounts.iter().map(Gas::of).collect();
     let mut felt = vec![Felt::NOTHING; metres.len()];
+    let mut charges = Blast::new(shut([8; 3]), 4, 0.125).charges;
+    charges.known[0] = (1, joules);
+    for felt in &mut felt {
+        felt.await_from(1, &gas[shells - 1], 0.0);
+    }
     let mut now = 0.0;
     while now < seconds {
         let fastest = (gas.iter()).fold(0.0, |most, gas| {
@@ -80,7 +85,8 @@ fn ball(joules: f64, metres: &[f64], seconds: f64) -> Vec<Felt> {
             gas[shell] = Gas::of(&amounts[shell]);
         }
         for (felt, at) in felt.iter_mut().zip(metres) {
-            felt.feel(&gas[(at / THICK) as usize], now as f32, dt as f32);
+            let gas = &gas[(at / THICK) as usize];
+            felt.feel(gas, now as f32, dt as f32, 1.0, &charges);
         }
     }
     felt
@@ -183,7 +189,7 @@ fn in_the_open_a_front_comes_in_time_and_pushes_as_hard_as_it_should() {
     for (kilos, side, far) in [(1.0, 4, 5), (1.0, 2, 3), (8.0, 4, 5)] {
         let metres = &[2.0, 3.0, 4.0, 5.0, 6.0][..far];
         let mut blast = Blast::new(voxels.clone(), side, EDGE);
-        assert!(blast.charge([64.0, 9.0, 64.0], kilos * TNT));
+        assert!(blast.charge([64.0, 9.0, 64.0], kilos * TNT, 1));
         blast.run(0.025);
         for (metres, known) in metres.iter().zip(ball(2.0 * kilos * TNT, metres, 0.025)) {
             let felt = [1.0, 0.5f64.sqrt()].map(|along| {
@@ -193,13 +199,18 @@ fn in_the_open_a_front_comes_in_time_and_pushes_as_hard_as_it_should() {
                 blast.at(at.map(|along| along as usize)).unwrap().felt
             });
             for felt in felt {
-                let late = f64::from(felt.came - known.came);
+                let late = f64::from(felt.front.came - known.front.came);
                 assert!(late.abs() < 0.0012, "{metres} m: {felt:?} {known:?}");
-                near(f64::from(felt.push), f64::from(known.push), 0.4);
-                assert!(felt.peak < known.peak && felt.peak > 0.2 * known.peak);
+                near(f64::from(felt.front.push), f64::from(known.front.push), 0.4);
+                assert!(
+                    felt.front.peak < known.front.peak && felt.front.peak > 0.2 * known.front.peak
+                );
             }
-            assert!(felt[0].way[0] > 0.94, "{felt:?}");
-            assert!((felt[1].way[0] - felt[1].way[2]).abs() < 0.1, "{felt:?}");
+            assert!(felt[0].front.way[0] > 0.94, "{felt:?}");
+            assert!(
+                (felt[1].front.way[0] - felt[1].front.way[2]).abs() < 0.1,
+                "{felt:?}"
+            );
         }
     }
 }
@@ -208,7 +219,7 @@ fn in_the_open_a_front_comes_in_time_and_pushes_as_hard_as_it_should() {
 fn a_shut_room_stays_under_the_pressure_its_energy_makes() {
     const JOULES: f64 = 0.5 * TNT;
     let mut blast = Blast::new(shut([40, 24, 40]), SIDE, EDGE);
-    assert!(blast.charge([20.0, 14.0, 22.0], JOULES));
+    assert!(blast.charge([20.0, 14.0, 22.0], JOULES, 1));
     blast.run(0.6);
     let [joules, mass] = blast.holds();
     let account = blast.account();
@@ -236,7 +247,7 @@ fn a_hole_lets_the_pressure_out() {
     let mut voxels = shut([40, 24, 40]);
     voxels.fill([0, 16, 24], [8, 24, 32], AIR);
     let mut blast = Blast::new(voxels, SIDE, EDGE);
-    assert!(blast.charge([30.0, 14.0, 22.0], 0.5 * TNT));
+    assert!(blast.charge([30.0, 14.0, 22.0], 0.5 * TNT, 1));
     blast.run(0.05);
     let pressure = |blast: &Blast| {
         let corners = [[46, 9, 9], [46, 30, 46], [46, 9, 46], [46, 30, 9]];
@@ -280,7 +291,7 @@ fn house() -> Voxels {
 fn a_charge_takes_door_and_window_and_spares_who_stands_behind_a_pillar() {
     let mut blast = Blast::new(house(), SIDE, EDGE);
     house_holds(&mut blast);
-    assert!(blast.charge([32.0, 12.0, 17.0], TNT));
+    assert!(blast.charge([32.0, 12.0, 17.0], TNT, 1));
     blast.run(0.1);
     let broken = blast.take_broken();
     let count = |kind: u8| broken.iter().filter(|broken| broken.kind == kind).count();
@@ -295,16 +306,22 @@ fn a_charge_takes_door_and_window_and_spares_who_stands_behind_a_pillar() {
     bare.fill([44, 8, 14], [48, 32, 20], AIR);
     let mut bare = Blast::new(bare, SIDE, EDGE);
     house_holds(&mut bare);
-    assert!(bare.charge([32.0, 12.0, 17.0], TNT));
+    assert!(bare.charge([32.0, 12.0, 17.0], TNT, 1));
     bare.run(0.1);
     let stood = [51, 14, 17];
     let (behind, bare) = (felt(stood), bare.at(stood).unwrap().felt);
-    assert!(behind.peak < 0.6 * bare.peak, "{behind:?} {bare:?}");
+    assert!(
+        behind.front.peak < 0.6 * bare.front.peak,
+        "{behind:?} {bare:?}"
+    );
     assert!(behind.wind[0] < 0.3 * bare.wind[0], "{behind:?} {bare:?}");
     // The next room gets a gust through its door.
     let next = felt([64, 14, 30]);
-    assert!(next.came > open.came && next.wind[0] > 5.0, "{next:?}");
-    assert!(next.peak < open.peak);
+    assert!(
+        next.front.came > open.front.came && next.wind[0] > 5.0,
+        "{next:?}"
+    );
+    assert!(next.front.peak < open.front.peak);
     // All is at rest within seconds.
     blast.run(2.0);
     assert_eq!(blast.cells()[0], 0);
@@ -315,7 +332,7 @@ fn a_charge_takes_door_and_window_and_spares_who_stands_behind_a_pillar() {
 fn a_small_charge_leaves_the_house_as_it_was() {
     let mut blast = Blast::new(house(), SIDE, EDGE);
     house_holds(&mut blast);
-    assert!(blast.charge([32.0, 12.0, 17.0], 0.005 * TNT));
+    assert!(blast.charge([32.0, 12.0, 17.0], 0.005 * TNT, 1));
     blast.run(0.3);
     assert!(blast.take_broken().is_empty());
 }
@@ -324,16 +341,16 @@ fn a_small_charge_leaves_the_house_as_it_was() {
 #[test]
 fn a_wall_that_goes_as_a_blast_runs_lets_it_through() {
     let mut blast = Blast::new(house(), SIDE, EDGE);
-    assert!(blast.charge([32.0, 12.0, 17.0], TNT));
+    assert!(blast.charge([32.0, 12.0, 17.0], TNT, 1));
     blast.run(0.02);
     let next = [64, 14, 30];
-    assert_eq!(blast.at(next).unwrap().felt.peak, 0.0);
+    assert_eq!(blast.at(next).unwrap().felt.front.peak, 0.0);
     let before = blast.holds();
     let door = (8..25).flat_map(|y| (26..34).map(move |z| ([59, y, z], AIR)));
     blast.change(door);
     near(blast.holds()[0], before[0], 1.0e-3);
     blast.run(0.02);
-    assert!(blast.at(next).unwrap().felt.peak > 1_000.0);
+    assert!(blast.at(next).unwrap().felt.front.peak > 1_000.0);
 }
 
 /// A door that is one piece holds against what a voxel of boards would not,
@@ -354,7 +371,7 @@ fn a_door_that_is_one_piece_goes_whole_or_not_at_all() {
         voxels.fill([59, 8, 26], [60, 25, 34], DOOR);
         let mut blast = Blast::new(voxels, SIDE, EDGE);
         blast.set_piece(DOOR, Some(door(pressure)));
-        assert!(blast.charge([32.0, 12.0, 17.0], kilos * TNT));
+        assert!(blast.charge([32.0, 12.0, 17.0], kilos * TNT, 1));
         blast.run(0.1);
         assert!(blast.take_broken().is_empty());
         let crossed: f64 = (blast.take_crossed().iter())
@@ -393,17 +410,17 @@ fn a_front_is_followed_as_far_as_it_does_harm() {
     let kilos = 0.5;
     let run = |voxels| {
         let mut blast = Blast::new(voxels, SIDE, EDGE);
-        assert!(blast.charge([40.0, 12.0, 32.0], kilos * TNT));
+        assert!(blast.charge([40.0, 12.0, 32.0], kilos * TNT, 1));
         blast.run(0.15);
         [80, 360].map(|x| blast.at([x, 12, 32]).unwrap())
     };
     let ([near, far], [_, led]) = (run(open), run(tunnel));
     assert!(
-        near.felt.peak > 5_000.0 && far.felt.peak == 0.0,
+        near.felt.front.peak > 5_000.0 && far.felt.front.peak == 0.0,
         "{near:?} {far:?}"
     );
     assert!(near.pressure.abs() < 300.0, "{near:?}");
-    assert!(led.felt.peak > 1_000.0, "{led:?}");
+    assert!(led.felt.front.peak > 1_000.0, "{led:?}");
 }
 
 /// Air that a front has gone through rests while the rooms are still under
@@ -412,11 +429,11 @@ fn a_front_is_followed_as_far_as_it_does_harm() {
 fn calm_air_rests_while_the_rest_stirs() {
     let mut blast = Blast::new(house(), SIDE, EDGE);
     house_holds(&mut blast);
-    assert!(blast.charge([32.0, 12.0, 17.0], TNT));
+    assert!(blast.charge([32.0, 12.0, 17.0], TNT, 1));
     let (outside, inside) = ([10, 14, 58], [32, 14, 30]);
     blast.run(0.05);
     let all = blast.cells()[0];
-    assert!(blast.at(outside).unwrap().felt.gust > 1.0);
+    assert!(blast.at(outside).unwrap().felt.front.gust > 1.0);
     blast.run(0.15);
     let some = blast.cells()[0];
     assert!(some > 0 && some < all * 5 / 6, "{some} of {all}");
@@ -426,10 +443,13 @@ fn calm_air_rests_while_the_rest_stirs() {
         calm.pressure.abs() < 50.0 && calm.speed == [0.0; 3],
         "{calm:?}"
     );
-    assert!(blast.charge([10.0, 12.0, 40.0], 0.1 * TNT));
+    assert!(blast.charge([10.0, 12.0, 40.0], 0.1 * TNT, 1));
     blast.run(0.02);
     let again = blast.at(outside).unwrap();
-    assert!(again.felt.gust > 2.0 * calm.felt.gust, "{calm:?} {again:?}");
+    assert!(
+        again.felt.front.gust > 2.0 * calm.felt.front.gust,
+        "{calm:?} {again:?}"
+    );
 }
 
 /// What a fire goes on taking from a house keeps no blast up that is over: calm
@@ -438,7 +458,7 @@ fn calm_air_rests_while_the_rest_stirs() {
 fn a_blast_that_is_over_rests_whatever_else_is_edited() {
     let mut blast = Blast::new(house(), SIDE, EDGE);
     house_holds(&mut blast);
-    assert!(blast.charge([32.0, 12.0, 17.0], 0.1 * TNT));
+    assert!(blast.charge([32.0, 12.0, 17.0], 0.1 * TNT, 1));
     let mut rests = |edits: bool| {
         let mut late = 0;
         while !blast.rests() {
@@ -450,7 +470,7 @@ fn a_blast_that_is_over_rests_whatever_else_is_edited() {
             }
             blast.run(0.1);
         }
-        assert!(blast.charge([32.0, 12.0, 17.0], 0.1 * TNT));
+        assert!(blast.charge([32.0, 12.0, 17.0], 0.1 * TNT, 1));
         late
     };
     let (without, with) = (rests(false), rests(true));
@@ -462,7 +482,7 @@ fn a_blast_that_is_over_rests_whatever_else_is_edited() {
 #[test]
 fn a_hole_made_later_lets_the_pressure_out() {
     let mut blast = Blast::new(shut([40, 24, 40]), SIDE, EDGE);
-    assert!(blast.charge([20.0, 14.0, 22.0], 0.5 * TNT));
+    assert!(blast.charge([20.0, 14.0, 22.0], 0.5 * TNT, 1));
     while blast.cells()[0] > 0 {
         blast.run(0.05);
     }
@@ -488,7 +508,7 @@ fn the_fireball_stays_where_its_front_left_it() {
             voxels.fill([52, 0, 0], [54, 96, 96], STONE);
         }
         let mut blast = Blast::new(voxels, SIDE, EDGE);
-        assert!(blast.charge([48.0; 3], kilograms * TNT));
+        assert!(blast.charge([48.0; 3], kilograms * TNT, 1));
         blast.run(0.1);
         let hot = blast.hot([48; 3], 100.0);
         let room = hot.len() as f64 * blast.cell().powi(3);
@@ -523,8 +543,8 @@ fn each_charge_knows_its_own_fireball() {
         let mut voxels = Voxels::filled([96; 3], AIR);
         voxels.fill([46, 0, 0], [50, 96, 96], STONE);
         let mut blast = Blast::new(voxels, SIDE, EDGE);
-        assert!(blast.charge([36.0, 48.0, 48.0], 0.3 * TNT));
-        assert!(blast.charge([other, 48.0, 48.0], kilograms * TNT));
+        assert!(blast.charge([36.0, 48.0, 48.0], 0.3 * TNT, 1));
+        assert!(blast.charge([other, 48.0, 48.0], kilograms * TNT, 1));
         blast.run(0.1);
         let ours = blast.hot([36, 48, 48], 100.0);
         let theirs = blast.hot([other as usize, 48, 48], 100.0);
@@ -561,17 +581,140 @@ fn water_is_no_kind_of_solid() {
             blast.set_water(if floods { &under } else { &[] });
             assert_eq!(blast.is_water([30, 10, 20]), floods);
             assert!(!blast.is_water([17, 28, 30]));
-            assert!(blast.charge([32.0, 28.5, 30.0], TNT));
+            assert!(blast.charge([32.0, 28.5, 30.0], TNT, 1));
             blast.run(0.1);
             let broken = blast.take_broken();
             let panes = broken.iter().filter(|broken| broken.kind == kind).count();
             assert_eq!(panes, 40, "{kind}, water: {floods}");
-            let peak = blast.at([80, 28, 30]).unwrap().felt.peak;
+            let peak = blast.at([80, 28, 30]).unwrap().felt.front.peak;
             assert_eq!(peak > 0.0, !floods, "{kind}: {peak} Pa");
             while !blast.rests() {
                 blast.run(0.1);
             }
             blast.change(broken.iter().map(|broken| (broken.voxel, broken.kind)));
         }
+    }
+}
+
+/// What came to a place: whose fronts, in turn, each with its highest pressure
+/// and the way it ran.
+fn fronts_at(
+    blast: &mut Blast,
+    ears: [usize; 3],
+    charges: &[(f64, [f64; 3], f64)],
+    seconds: f64,
+) -> Vec<Front> {
+    const STEP: f64 = 0.005;
+    let (mut came, mut fronts): (Vec<Front>, _) = (Vec::new(), 0);
+    let mut charges = charges.iter().enumerate().peekable();
+    for step in 0..(seconds / STEP) as usize {
+        while let Some((number, (_, at, joules))) =
+            charges.next_if(|(_, (when, ..))| *when <= step as f64 * STEP)
+        {
+            assert!(blast.charge(*at, *joules, number as u64 + 1));
+        }
+        blast.run(STEP);
+        let felt = blast.at(ears).unwrap().felt;
+        assert!(felt.fronts - fronts <= 1, "{felt:?}");
+        if felt.fronts > fronts && fronts > 0 {
+            *came.last_mut().unwrap() = felt.before;
+        }
+        if felt.fronts > fronts {
+            came.push(felt.front);
+        } else if let Some(last) = came.last_mut() {
+            *last = felt.front;
+        }
+        fronts = felt.fronts;
+    }
+    came
+}
+
+/// Whoever two charges can reach hears of both, however soon one is after the
+/// other and whichever is the farther; and of the echoes of neither.
+#[test]
+fn each_charge_has_a_front_of_its_own() {
+    let cellar = shut([64, 24, 64]);
+    let mut open = Voxels::filled([136, 56, 136], AIR);
+    open.fill([0; 3], [136, 8, 136], STONE);
+    for (place, corner) in [(cellar, 8.0), (open, 40.0)] {
+        let at = |x: f64, z: f64| [corner + x, 16.0, corner + z];
+        let ears = at(32.0, 32.0).map(|along| along as usize);
+        let (weak, strong) = ((at(4.0, 32.0), 0.05 * TNT), (at(32.0, 60.0), 0.15 * TNT));
+        let alone = |(from, joules)| {
+            let mut blast = Blast::new(place.clone(), 4, 0.125);
+            let came = fronts_at(&mut blast, ears, &[(0.0, from, joules)], 0.5);
+            assert_eq!(came.len(), 1, "echoes: {came:?}");
+            came[0]
+        };
+        let known = [alone(weak), alone(strong)];
+        for (first, second) in [(0, 1), (1, 0)] {
+            for apart in [0.05, 0.3] {
+                let charge = |which: usize| [weak, strong][which];
+                let charges = [
+                    (0.0, charge(first).0, charge(first).1),
+                    (apart, charge(second).0, charge(second).1),
+                ];
+                let mut blast = Blast::new(place.clone(), 4, 0.125);
+                let came = fronts_at(&mut blast, ears, &charges, 0.5);
+                let numbers: Vec<_> = came.iter().map(|front| front.charge).collect();
+                assert_eq!(numbers, [1, 2]);
+                for (front, (which, late)) in came.iter().zip([(first, 0.0), (second, apart)]) {
+                    let alone = known[which];
+                    assert!((f64::from(front.came - alone.came) - late).abs() < 0.004);
+                    // An echo of the first may come right behind the second.
+                    let echo = if late > 0.0 && corner < 10.0 {
+                        known[first].peak
+                    } else {
+                        0.35 * alone.peak
+                    };
+                    let peaks = 0.65 * alone.peak..alone.peak + echo;
+                    assert!(peaks.contains(&front.peak), "{front:?} {alone:?}");
+                    let along: f32 = (0..3).map(|k| front.way[k] * alone.way[k]).sum();
+                    assert!(along > 0.8, "{front:?} {alone:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Of a charge behind a wall that stands nothing comes, whatever goes off on
+/// this side of it; and one that goes off with another is of the stronger.
+#[test]
+fn a_front_is_of_a_charge_that_reaches_there() {
+    let mut voxels = shut([80, 24, 40]);
+    voxels.fill([46, 8, 8], [50, 32, 48], STONE);
+    let (here, there) = ([20.0, 16.0, 28.0], [70.0, 16.0, 28.0]);
+    let ears = [36, 16, 28];
+    let mut blast = Blast::new(voxels, 4, 0.125);
+    let charges = [
+        (0.0, there, TNT),
+        (0.1, here, 0.02 * TNT),
+        (0.3, there, TNT),
+        (0.4, here, 0.02 * TNT),
+        (0.4, [here[0] + 6.0, here[1], here[2]], 0.05 * TNT),
+    ];
+    let came = fronts_at(&mut blast, ears, &charges, 1.0);
+    let numbers: Vec<_> = came.iter().map(|front| front.charge).collect();
+    assert_eq!(numbers, [2, 5], "{came:?}");
+}
+
+/// Through a wall that has gone comes the charge from behind it, for whoever
+/// has had another before.
+#[test]
+fn a_charge_comes_through_what_another_opened() {
+    // One that shares its cells with air, and one that fills them.
+    for (from, to) in [(46, 48), (44, 48)] {
+        let mut voxels = shut([80, 24, 40]);
+        voxels.fill([from, 8, 8], [to, 32, 48], GLASS);
+        let mut blast = Blast::new(voxels, 4, 0.125);
+        house_holds(&mut blast);
+        let charges = [
+            (0.0, [20.0, 16.0, 28.0], 0.01 * TNT),
+            (0.1, [70.0, 16.0, 28.0], 3.0 * TNT),
+        ];
+        let came = fronts_at(&mut blast, [36, 16, 28], &charges, 0.5);
+        let numbers: Vec<_> = came.iter().map(|front| front.charge).collect();
+        assert_eq!(numbers, [1, 2], "{came:?}");
+        assert!(came[1].way[0] < -0.9, "{came:?}");
     }
 }

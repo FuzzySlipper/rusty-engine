@@ -737,6 +737,7 @@ fn a_charge_with_a_flame_lights_the_straw_on_its_side_of_a_wall() {
             world.edit(api, &voxels);
         });
         let charge = NativeBlastCharge {
+            id: 0,
             position: at(1.6, 1.0, 2.0),
             joules: 0.3 * flow_blast::TNT,
             smoke: 20.0,

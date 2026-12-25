@@ -211,7 +211,7 @@ internal sealed class Things : IDisposable
         if (Spark is { } spark && engine.PlaceWater.Sample(quarter.Place, spark).Wet) drowned = true;
         bool spent = Burnt >= 0 && Spark is null && !drowned;
         bool[] goes = new bool[kegs.Length];
-        for (int keg = 0; keg < kegs.Length; keg++) goes[keg] = !wet[keg] && (Lights(fires[keg], KegGlare) || blasts[keg].Peak >= KegPeak || spent && keg == 0);
+        for (int keg = 0; keg < kegs.Length; keg++) goes[keg] = !wet[keg] && (Lights(fires[keg], KegGlare) || blasts[keg].Front.Peak >= KegPeak || spent && keg == 0);
         // One keg sets off the dry ones beside it in the same moment.
         for (int again = 0; again < kegs.Length; again++)
             for (int keg = 0; keg < kegs.Length; keg++)
