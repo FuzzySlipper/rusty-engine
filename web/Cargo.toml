@@ -26,3 +26,6 @@ kira = { path = "../rust/vendor/kira" }
 # wgpu with asynchronous render pipeline creation in a browser
 # (vendor/wgpu/RUSTY_PATCH.md).
 wgpu = { path = "vendor/wgpu" }
+# wgpu-hal whose Vulkan device can be lost, for the tests on this machine: a
+# browser build has none (rust/vendor/wgpu-hal/RUSTY_PATCH.md).
+wgpu-hal = { path = "../rust/vendor/wgpu-hal" }

@@ -25,5 +25,6 @@ can fall back to DX12.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes
 when the Engine is on wgpu 31, the second once wgpu takes the two sizes apart,
-the third once a poll of a lost device returns. The browser build has no Vulkan
-and uses the published crate.
+the third once a poll of a lost device returns. Both
+workspaces patch it in: a browser build has no Vulkan, but the web workspace's
+tests run on this machine.
