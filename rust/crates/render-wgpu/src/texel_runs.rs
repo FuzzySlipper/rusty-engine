@@ -38,9 +38,9 @@ const LARGE_LINES: u32 = 512;
 const ROOMY: Duration = Duration::from_secs(5);
 /// How long after the device had no memory for more before a thread asks again.
 const REFUSED: Duration = Duration::from_secs(2);
-/// How long after a texture is made the card clears it: a frame waits for the
-/// one or the other, not for both.
-const CLEARED: Duration = Duration::from_millis(50);
+/// How long a thread waits between two things that a frame may wait for: to
+/// make a texture and to clear it, and to let go of one and of the next.
+const APART: Duration = Duration::from_millis(50);
 /// What moves in one frame, at most: so many runs, and 4 MiB.
 const STEP_RUNS: usize = 64;
 const STEP_TEXELS: u32 = 1 << 18;
@@ -328,7 +328,7 @@ impl TexelRuns {
                 (all.into_iter())
                     .map(|(_, lines)| {
                         let texture = allocated(&gpu, label, lines)?;
-                        std::thread::sleep(CLEARED);
+                        std::thread::sleep(APART);
                         touch(&gpu, &texture);
                         Some(texture)
                     })
@@ -349,6 +349,7 @@ impl TexelRuns {
         let made = coming.made.clone();
         let textures = coming.textures(gpu, self.label)?;
         let mut encoder = encoder(gpu, self.label);
+        let mut gone = Vec::new();
         for ((at, own), texture) in made.into_iter().zip(textures) {
             match self.textures.get_mut(at) {
                 Some(before) => {
@@ -357,13 +358,15 @@ impl TexelRuns {
                         texture.as_image_copy(),
                         crate::target::extent(TEXELS_ACROSS, before.height().min(own)),
                     );
-                    *before = texture;
+                    gone.push(std::mem::replace(before, texture));
                 }
                 None => self.textures.push(texture),
             }
         }
         gpu.queue.submit([encoder.finish()]);
-        self.textures.truncate(lines.div_ceil(self.down) as usize);
+        let stay = lines.div_ceil(self.down) as usize;
+        gone.extend(self.textures.drain(stay.min(self.textures.len())..));
+        leave(gone);
         self.views = (0..self.views.len())
             .map(|at| match self.textures.get(at) {
                 Some(texture) => texture.create_view(&Default::default()),
@@ -526,6 +529,23 @@ impl TexelRuns {
             moved_bytes: self.moved_texels * TEXEL_BYTES,
         }
     }
+}
+
+/// Have a thread let go of `textures`, once the frames that draw with them are
+/// over: a driver may take milliseconds to have their memory back.
+fn leave(textures: Vec<wgpu::Texture>) {
+    if textures.is_empty() {
+        return;
+    }
+    // Without a thread to spare they go here.
+    let _ = std::thread::Builder::new()
+        .name("rusty-render-texels".to_owned())
+        .spawn(move || {
+            for texture in textures {
+                std::thread::sleep(APART);
+                drop(texture);
+            }
+        });
 }
 
 /// The lines that hold `texels` with a quarter as much to spare.
