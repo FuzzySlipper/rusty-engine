@@ -1438,6 +1438,11 @@ pub trait ProductHostRuntime: Send + 'static {
     /// What an observation of the host's clock does with the runtime now.
     fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState;
 
+    /// What the runtime's outputs ask of it, whether or not time passes: a
+    /// renderer whose graphics device was lost needs the scene again. Called
+    /// before each look at the schedule.
+    fn serve_outputs(&mut self) {}
+
     /// Returns the admitted realtime observation interval. A standard host
     /// must derive cadence from the runtime's own fixed-step configuration;
     /// it must not duplicate a product-specific hertz constant.

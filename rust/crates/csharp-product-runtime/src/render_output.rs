@@ -17,12 +17,13 @@
 
 use std::borrow::Cow;
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use csharp_engine_services::{RenderOutputResources, RenderOutputWork};
 use render_export::export_glb;
 use render_host_contracts::RenderOutputOperation;
-use render_wgpu::{Gpu, Renderer, RendererOptions, ResourceSource};
+use render_wgpu::{Gpu, Renderer, RendererOptions, ResourceSource, SceneDriver};
 
 pub(crate) struct OutputExecutor {
     /// None once it is being dropped.
@@ -43,24 +44,33 @@ impl Drop for OutputExecutor {
 }
 
 impl OutputExecutor {
-    /// `gpu` is the device the runtime draws with, if it draws.
-    pub(crate) fn start(options: RendererOptions, gpu: Option<Gpu>) -> std::io::Result<Self> {
+    /// `drawing` is what the runtime draws with, if it draws: images are
+    /// made on its device.
+    pub(crate) fn start(
+        options: RendererOptions,
+        drawing: Option<Arc<SceneDriver>>,
+    ) -> std::io::Result<Self> {
         let (jobs, receiver) = mpsc::channel::<RenderOutputWork>();
         let worker = std::thread::Builder::new()
             .name("rusty-render-output".to_owned())
             .spawn(move || {
-                let mut gpu = gpu;
                 let mut renderer: Option<Result<Renderer, String>> = None;
                 for work in receiver {
                     let resources = JobResources(&work.resources);
+                    // One on a lost device makes room for one on another.
+                    renderer = renderer.filter(|made| {
+                        made.as_ref()
+                            .is_ok_and(|made| made.gpu_readout().device_lost.is_none())
+                    });
                     let result = match work.job.operation {
                         RenderOutputOperation::Glb { .. } => export_glb(&work.job, &resources),
                         RenderOutputOperation::Image { .. } => renderer
                             .get_or_insert_with(|| {
-                                gpu.take()
+                                drawing
+                                    .as_ref()
                                     .map_or_else(
                                         || Gpu::headless_for(options.settings.ray_traced()),
-                                        Ok,
+                                        |drawing| Ok(drawing.gpu()),
                                     )
                                     .map(|gpu| Renderer::new(&gpu, options))
                                     .map_err(|error| format!("capture: no wgpu adapter: {error}"))

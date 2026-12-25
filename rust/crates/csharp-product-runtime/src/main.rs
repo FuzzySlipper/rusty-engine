@@ -360,15 +360,16 @@ fn main() -> Result<std::process::ExitCode, String> {
             // host the same way.
             let origin = host.origin().to_string();
             let window_input = host.window_input();
-            let ended = WindowEnd {
+            let window_end = WindowEnd {
                 closed: Arc::default(),
                 exit: host_exit,
             };
-            let reason = std::thread::scope(|scope| {
+            let told_title = title.clone();
+            let ended = std::thread::scope(|scope| {
                 let waiter = Arc::clone(&termination);
                 let waiter_diagnostics = diagnostics.clone();
                 let host = &host;
-                let window = &ended;
+                let window = &window_end;
                 let waiting = scope.spawn(move || {
                     let reason = wait_for_process_termination(
                         supervised,
@@ -391,15 +392,17 @@ fn main() -> Result<std::process::ExitCode, String> {
                         input: window_input,
                     },
                     Arc::clone(&termination),
-                    Arc::clone(&ended.closed),
+                    Arc::clone(&window_end.closed),
                 )?;
                 Ok::<_, String>(
                     waiting
                         .join()
                         .expect("the termination waiter does not panic"),
                 )
-            })?;
+            });
+            // The product has stopped before the player is told.
             drop(host);
+            let reason = ended.inspect_err(|why| desktop::tell_player(&told_title, why))?;
             return Ok(stop_exit_code(supervised, reason));
         }
         wait_for_process_termination(

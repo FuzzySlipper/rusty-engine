@@ -69,9 +69,19 @@ const ACQUIRE_MARGIN: Duration = Duration::from_millis(2);
 #[cfg(feature = "ui-overlay")]
 const UI_PUMP_INTERVAL: Duration = Duration::from_millis(2);
 
+/// How soon the shell asks again for a device in a lost one's place.
+const DEVICE_WAIT: Duration = Duration::from_millis(20);
+
 /// The retained scene the window presents: a renderer built on
 /// [`DesktopShell::gpu`].
 pub trait DesktopScene: Send + Sync {
+    /// The device the scene draws on now, asked at every wake; the window
+    /// drew on `gpu` so far. `None` while a lost device has no successor
+    /// yet: the window keeps its last frame. An error once none will come:
+    /// the window closes and tells the player.
+    fn device(&self, gpu: &Gpu) -> Result<Option<Gpu>, String> {
+        Ok(Some(gpu.clone()))
+    }
     /// Run `draw` with the renderer, the committed scene applied, and the
     /// presentation time to render at (the clock camera samples arrived on).
     /// The shell only encodes and submits inside it: it acquires the
@@ -253,6 +263,31 @@ fn run_above_normal() {
 
 #[cfg(not(windows))]
 fn run_above_normal() {}
+
+/// Tells the player why the window closed by itself, and returns when they
+/// have read it. Elsewhere than on Windows no dialog is sure to be there, and
+/// standard error alone has the reason.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn tell_player(title: &str, why: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let text = wide(&format!("The game had to close: {why}"));
+    let title = wide(title);
+    // SAFETY: both strings end with a zero and outlive the call, which
+    // returns when the player closes the box; no window owns it.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+}
+
+#[cfg(not(windows))]
+pub fn tell_player(_title: &str, _why: &str) {}
 
 struct Shell {
     config: DesktopShellConfig,
@@ -481,6 +516,38 @@ impl Shell {
             last_pump: Instant::now(),
         });
         Ok(())
+    }
+
+    /// Follows the scene to another device after a loss: the surface and the
+    /// UI page are made again on it. Whether there is one to draw on.
+    fn follow_device(&mut self) -> Result<bool, String> {
+        let Some(gpu) = self.scene.device(&self.gpu)? else {
+            return Ok(false);
+        };
+        if gpu.is_same(&self.gpu) {
+            return Ok(true);
+        }
+        self.gpu = gpu;
+        let adapter = self.gpu.adapter_summary();
+        self.report.adapter = adapter.line();
+        self.report.backend_fallback = adapter.fallback;
+        let Some(open) = &mut self.window else {
+            return Ok(true);
+        };
+        let size = open.window.inner_size();
+        let surface =
+            WindowSurface::create(&self.gpu, open.window.clone(), size.width, size.height)
+                .map_err(|error| error.to_string())?;
+        // The old surface goes here, before the new one's first acquire
+        // makes a swapchain: a window has one at a time.
+        open.presenter = Presenter::start(&self.gpu, surface, self.proxy.clone())?;
+        open.resized = None;
+        open.next_frame = Instant::now();
+        #[cfg(feature = "ui-overlay")]
+        if let (Some(ui), Some(url)) = (&mut open.ui, &self.config.ui_url) {
+            ui.reopen(&self.config.web, &self.gpu, url, &open.window)?;
+        }
+        Ok(true)
     }
 
     /// Ask the presenter for the next frame's image.
@@ -717,6 +784,21 @@ impl ApplicationHandler for Shell {
         if self.scene.stopped() {
             self.shut(event_loop);
             return;
+        }
+        match self.follow_device() {
+            Ok(true) => {}
+            Ok(false) => {
+                // The page and the input go on; no image is asked for.
+                if let Some(open) = &mut self.window {
+                    drop(open.presenter.take());
+                    open.next_frame = Instant::now() + DEVICE_WAIT;
+                }
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.shut(event_loop);
+                return;
+            }
         }
         let Some(open) = &mut self.window else { return };
         // Live debug's scripts for the UI page start at every wake; the

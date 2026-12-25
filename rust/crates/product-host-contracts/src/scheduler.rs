@@ -73,44 +73,46 @@ where
 {
     owner
         .session()
-        .with_locked(|runtime| match runtime.realtime_schedule_state() {
-            ProductHostRuntimeScheduleState::Running => {
-                let Some(observed_time_ns) = due() else {
-                    return ProductHostObservation::NotDue;
-                };
-                begin(ProductHostOperationKind::AdvanceRealtime);
-                let input_errors =
-                    deliver_queued_input(runtime, drain(), &mut publish_input, &mut publish);
-                let advanced = runtime.advance_realtime(observed_time_ns);
-                let attribution = runtime.take_update_attribution();
-                let update = advanced.map(|receipt| {
-                    publish(receipt);
-                    attribution
-                });
-                finish();
-                ProductHostObservation::Advanced {
-                    input_errors,
-                    update,
+        .with_locked(|runtime| {
+            runtime.serve_outputs();
+            match runtime.realtime_schedule_state() {
+                ProductHostRuntimeScheduleState::Running => {
+                    let Some(observed_time_ns) = due() else {
+                        return ProductHostObservation::NotDue;
+                    };
+                    begin(ProductHostOperationKind::AdvanceRealtime);
+                    let input_errors =
+                        deliver_queued_input(runtime, drain(), &mut publish_input, &mut publish);
+                    let advanced = runtime.advance_realtime(observed_time_ns);
+                    let attribution = runtime.take_update_attribution();
+                    let update = advanced.map(|receipt| {
+                        publish(receipt);
+                        attribution
+                    });
+                    finish();
+                    ProductHostObservation::Advanced {
+                        input_errors,
+                        update,
+                    }
                 }
-            }
-            // A paused runtime admits no step, but the claims its UI makes
-            // reach the product now rather than waiting for the resume.
-            ProductHostRuntimeScheduleState::Paused => {
-                let queued = drain();
-                if queued.0.is_empty() && !queued.1 {
-                    return ProductHostObservation::Waiting;
+                // A paused runtime admits no step, but the claims its UI makes
+                // reach the product now rather than waiting for the resume.
+                ProductHostRuntimeScheduleState::Paused => {
+                    let queued = drain();
+                    if queued.0.is_empty() && !queued.1 {
+                        return ProductHostObservation::Waiting;
+                    }
+                    begin(ProductHostOperationKind::Input);
+                    let input_errors =
+                        deliver_queued_input(runtime, queued, &mut publish_input, &mut publish);
+                    finish();
+                    ProductHostObservation::Delivered { input_errors }
                 }
-                begin(ProductHostOperationKind::Input);
-                let input_errors =
-                    deliver_queued_input(runtime, queued, &mut publish_input, &mut publish);
-                finish();
-                ProductHostObservation::Delivered { input_errors }
+                ProductHostRuntimeScheduleState::Created
+                | ProductHostRuntimeScheduleState::Held => ProductHostObservation::Waiting,
+                ProductHostRuntimeScheduleState::Faulted => ProductHostObservation::Faulted,
+                ProductHostRuntimeScheduleState::Shutdown => ProductHostObservation::Shutdown,
             }
-            ProductHostRuntimeScheduleState::Created | ProductHostRuntimeScheduleState::Held => {
-                ProductHostObservation::Waiting
-            }
-            ProductHostRuntimeScheduleState::Faulted => ProductHostObservation::Faulted,
-            ProductHostRuntimeScheduleState::Shutdown => ProductHostObservation::Shutdown,
         })
         .map_err(|_| runtime_poisoned())
 }
@@ -264,6 +266,7 @@ mod tests {
         schedule: ProductHostRuntimeScheduleState,
         /// Whether its advance fails, and its input with it.
         fails: bool,
+        served: usize,
     }
 
     fn binding() -> ProductHostRuntimeBinding {
@@ -294,7 +297,11 @@ mod tests {
             schedule: ProductHostRuntimeScheduleState,
             fails: bool,
         ) -> ProductHostOperationOwner<Self> {
-            ProductHostOperationOwner::new(Self { schedule, fails })
+            ProductHostOperationOwner::new(Self {
+                schedule,
+                fails,
+                served: 0,
+            })
         }
 
         fn operation(
@@ -308,6 +315,10 @@ mod tests {
     }
 
     impl ProductHostRuntime for FixtureRuntime {
+        fn serve_outputs(&mut self) {
+            self.served += 1;
+        }
+
         fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {
             self.schedule
         }
@@ -392,6 +403,12 @@ mod tests {
             || calls.borrow_mut().push("finish".to_owned()),
         )
         .expect("the runtime is not poisoned");
+        let served = owner.session().with_locked(|runtime| runtime.served);
+        assert_eq!(
+            served.ok(),
+            Some(1),
+            "the outputs are served in every state"
+        );
         (observation, calls.into_inner(), taken.into_inner())
     }
 

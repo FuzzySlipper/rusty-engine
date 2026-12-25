@@ -359,6 +359,10 @@ impl<O: RuntimeOutputs> ProductHostRuntime for SessionRuntime<O> {
         self.runtime.take_update_attribution()
     }
 
+    fn serve_outputs(&mut self) {
+        self.runtime.serve_outputs();
+    }
+
     fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {
         match (&self.playing, self.runtime.lifecycle.state()) {
             (Some(_), RuntimeState::Created | RuntimeState::Shutdown) | (None, _) => {

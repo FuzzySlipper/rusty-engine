@@ -668,7 +668,7 @@ fn run() -> Result<(), String> {
     if frames > 0 && light.reference.is_none() {
         let first_measured = light.first_measured(frames);
         let mut measured = light::Measured::new(&light, first_measured, moving || advance != 0.0);
-        let target = OffscreenTarget::new(driver.gpu(), width, height, driver.primary_samples());
+        let target = OffscreenTarget::new(&driver.gpu(), width, height, driver.primary_samples());
         let mut pixels = Vec::new();
         let mut costs = Vec::with_capacity(frames as usize);
         let mut draw_costs = Vec::with_capacity(frames as usize);
@@ -695,7 +695,7 @@ fn run() -> Result<(), String> {
                 renderer.render_view_composition(&target, at)
             });
             draw_costs.push(ms(started));
-            target.read_rgba_into(driver.gpu(), &mut pixels);
+            target.read_rgba_into(&driver.gpu(), &mut pixels);
             driver.refuse_lost()?;
             costs.push(ms(started));
             draws.push(stats.draws);

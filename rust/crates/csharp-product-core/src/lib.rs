@@ -29,7 +29,7 @@ mod updates;
 mod video_options;
 
 pub use csharp_engine_abi::*;
-pub use outputs::{PresentationLead, RuntimeOutputs, Simulation, WorldTime};
+pub use outputs::{DeviceNews, PresentationLead, RuntimeOutputs, Simulation, WorldTime};
 pub use product_container::ProductSource;
 pub use video_options::{native_settings_readout, startup_settings, Display, VideoOptions};
 
@@ -843,6 +843,10 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
 
     fn take_update_attribution(&mut self) -> Option<ProductHostUpdateAttribution> {
         self.pending_update_attribution.take()
+    }
+
+    fn serve_outputs(&mut self) {
+        self.follow_renderer_device();
     }
 
     fn realtime_schedule_state(&self) -> ProductHostRuntimeScheduleState {

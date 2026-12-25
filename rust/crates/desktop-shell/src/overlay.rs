@@ -696,22 +696,7 @@ impl UiOverlay {
         let runtime = WebRuntime::initialize(config.clone(), move || {
             let _ = proxy.send_event(());
         })?;
-        // Servo takes the shell's scripts at the start of each document.
-        #[cfg(feature = "servo-overlay")]
-        let document_script = matches!(config.engine, render_wgpu::web::WebEngine::Servo { .. })
-            .then(|| format!("{PAGE_SHIM}\n{SERVO_SHIM}"));
-        #[cfg(not(feature = "servo-overlay"))]
-        let document_script: Option<String> = None;
-        let size = window.inner_size();
-        let mut page = WebOverlay::new(
-            &runtime,
-            gpu,
-            url,
-            size.width,
-            size.height,
-            window.scale_factor() as f32,
-            document_script.as_deref(),
-        )?;
+        let mut page = Self::load(config, &runtime, gpu, url, window)?;
         let focus_pending = page.focus().is_err();
         Ok(Self {
             page,
@@ -733,6 +718,49 @@ impl UiOverlay {
             gameplay: GameplayRoute::new(scene, controller),
             page_answers: Vec::new(),
         })
+    }
+
+    /// The page again, on another device than the lost one its textures were
+    /// on. It starts over, as when a player reloads it: the process may have
+    /// lost what the page itself drew with too.
+    pub(crate) fn reopen(
+        &mut self,
+        config: &WebRuntimeConfig,
+        gpu: &Gpu,
+        url: &str,
+        window: &Window,
+    ) -> Result<(), String> {
+        self.release(window, false, InputClearReason::PointerLockLoss);
+        self.unconfine(window, false);
+        self.page = Self::load(config, &self.runtime, gpu, url, window)?;
+        self.focus_pending = self.page.focus().is_err();
+        Ok(())
+    }
+
+    /// A page of `url` on `gpu`, at the window's size.
+    fn load(
+        config: &WebRuntimeConfig,
+        runtime: &WebRuntime,
+        gpu: &Gpu,
+        url: &str,
+        window: &Window,
+    ) -> Result<WebOverlay, String> {
+        // Servo takes the shell's scripts at the start of each document.
+        #[cfg(feature = "servo-overlay")]
+        let document_script = matches!(config.engine, render_wgpu::web::WebEngine::Servo { .. })
+            .then(|| format!("{PAGE_SHIM}\n{SERVO_SHIM}"));
+        #[cfg(not(feature = "servo-overlay"))]
+        let document_script: Option<String> = None;
+        let size = window.inner_size();
+        WebOverlay::new(
+            runtime,
+            gpu,
+            url,
+            size.width,
+            size.height,
+            window.scale_factor() as f32,
+            document_script.as_deref(),
+        )
     }
 
     /// Evaluate live debug's script `id` in the page, in its global scope.

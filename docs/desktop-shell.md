@@ -238,6 +238,18 @@ rusty dev --project <product.csproj> --output window
   ([quit](csharp-lifecycle.md#quit)), disposes the product and stops the
   host. A supervised host reports it with exit code 79, so its supervisor and
   `rusty dev` stop rather than restart it as after a crash.
+- **A lost graphics card.** When the driver takes the card away (it was reset
+  or updated, or the card failed), the window keeps its last frame and the
+  game goes on beside it. The renderer makes another device, takes the whole
+  committed scene again and the picture comes back; the UI page loads again,
+  as when a player reloads it. The log then has `RENDERER_DEVICE_REPLACED`.
+  Where no other device comes within 20 seconds, or the card is lost four
+  times within a minute, the window closes, the product gets its `Shutdown`,
+  and the host ends with the reason on standard error, on Windows also in a
+  message box. A streamed game's frames stop and go on the same way; where no
+  device comes, the page says that the picture has stopped and why, the game
+  goes on unseen, and the log has `RENDERER_DEVICE_LOST`. A browser build does
+  not recover: its page says that the device was lost.
 - **Fetching.** The first window run downloads the pinned pair's desktop
   runtime pack into the cache beside the pair (`desktop-pack/`). It is the
   pair's runtime pack with its host built with both UI engines (the `desktop`

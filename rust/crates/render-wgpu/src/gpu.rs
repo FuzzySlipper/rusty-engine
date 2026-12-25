@@ -140,12 +140,17 @@ pub struct Gpu {
     lost: Arc<Mutex<Option<String>>>,
     /// Why Windows drew with DX12 instead of Vulkan, when it did.
     fallback: Option<String>,
+    /// Makes another device as this one was made ([`Gpu::again`]).
+    make: Option<Make>,
     /// The frames the renderer holding this handle has begun: each
     /// [`Renderer`](crate::Renderer) takes a handle with a clock of its own
     /// (`for_renderer`), so its pass timers forget frames older than its
     /// readout's window (`timing.rs`).
     frames: FrameClock,
 }
+
+/// How a device was made, to make another one like it.
+type Make = Arc<dyn Fn() -> Result<Gpu, GpuError> + Send + Sync>;
 
 /// The frames one renderer has begun, and the newest of them whose GPU
 /// time has come back to any of its pass timers. The timers count their
@@ -346,7 +351,7 @@ impl Gpu {
     where
         D: wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Clone + Send + Sync + 'static,
     {
-        Self::in_backend_order(|backends| {
+        let (gpu, ()) = Self::in_backend_order(|backends| {
             let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle_from_env(
                 Box::new(display.clone()),
             );
@@ -356,19 +361,43 @@ impl Gpu {
             #[cfg(all(feature = "ui-overlay", windows))]
             gpu.window_refusal()?;
             Ok((gpu, ()))
+        })?;
+        Ok(Self {
+            make: Some(Arc::new(move || {
+                Self::for_display(display.clone(), ray_queries)
+            })),
+            ..gpu
         })
-        .map(|(gpu, ())| gpu)
     }
 
     /// A headless device with `caps` and, when `ray_queries`, ray queries.
     fn headless_with(caps: Caps, ray_queries: bool) -> Result<Self, GpuError> {
-        Self::in_backend_order(|backends| {
+        let (gpu, ()) = Self::in_backend_order(|backends| {
             let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
             descriptor.backends = backends;
             let gpu = Self::from_instance_with(instance(descriptor), None, caps, ray_queries)?;
             Ok((gpu, ()))
+        })?;
+        Ok(Self {
+            make: Some(Arc::new(move || Self::headless_with(caps, ray_queries))),
+            ..gpu
         })
-        .map(|(gpu, ())| gpu)
+    }
+
+    /// Another device, made as this one was: after a loss. From a new
+    /// instance, since the driver may have been replaced under the old one.
+    pub fn again(&self) -> Result<Self, GpuError> {
+        match &self.make {
+            Some(make) => make(),
+            None => Err(GpuError::NoAdapter(
+                "this device was made with its window and is not made again".to_owned(),
+            )),
+        }
+    }
+
+    /// Whether both are handles to one device.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.lost, &other.lost)
     }
 
     /// A device `make` makes from the backends it is given: the ones
@@ -576,6 +605,7 @@ impl Gpu {
             ngx: Default::default(),
             lost,
             fallback: None,
+            make: None,
             frames: FrameClock::default(),
         })
     }
@@ -615,7 +645,7 @@ impl Gpu {
     }
 
     /// Why the device was lost (its `DeviceLostReason` and the driver's
-    /// message), if it has been. Nothing draws after that.
+    /// message), if it has been. Nothing draws on it after that.
     pub fn lost(&self) -> Option<String> {
         self.lost
             .lock()

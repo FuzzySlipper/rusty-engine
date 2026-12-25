@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use csharp_product_runtime::{Gpu, Renderer, SceneDriver, WindowFrame, WindowTiming};
+pub(crate) use desktop_shell::tell_player;
 use desktop_shell::{
     DesktopScene, DesktopShell, DesktopShellConfig, PresentedFrame, UiRepaints, WebEngine,
     WebRuntimeConfig,
@@ -238,6 +239,10 @@ struct WindowScene {
 }
 
 impl DesktopScene for WindowScene {
+    fn device(&self, _gpu: &Gpu) -> Result<Option<Gpu>, String> {
+        self.driver.device()
+    }
+
     fn draw(&self, draw: &mut dyn FnMut(&mut Renderer, f64)) -> u64 {
         let ((), shown) = self.driver.draw(|renderer, now| draw(renderer, now));
         self.drawn_seconds

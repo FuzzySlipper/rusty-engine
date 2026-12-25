@@ -24,6 +24,8 @@ can fall back to DX12.
   loss run on for good and names the loss only to a submit, so a wait goes a
   second at a time and then submits nothing (`wait_asking`), with the queue's
   calls taking turns (`DeviceShared::queue_calls`). `Device::lose` is for the test (`device_lost.rs`).
+  A surface of a lost device can be dropped though wgpu holds an image of it:
+  wgpu gives none back once the device is lost, and upstream panics there.
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes

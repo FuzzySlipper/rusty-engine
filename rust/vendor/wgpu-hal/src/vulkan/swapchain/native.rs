@@ -396,20 +396,27 @@ impl Swapchain for NativeSwapchain {
             unsafe { device.shared.raw.destroy_fence(fence, None) }
         }
 
+        // Rusty Engine: wgpu-core keeps an image acquired before the device was
+        // lost (its present and discard refuse a lost device), and with it the
+        // image's semaphores. They go with the device then.
+        let lost = device.shared.is_lost();
+
         // We cannot take this by value, as the function returns `self`.
         for semaphore in self.acquire_semaphores.drain(..) {
-            let arc_removed = Arc::into_inner(semaphore).expect(
-                "Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture",
-            );
+            let Some(arc_removed) = Arc::into_inner(semaphore) else {
+                assert!(lost, "Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture");
+                continue;
+            };
             let mutex_removed = arc_removed.into_inner();
 
             unsafe { mutex_removed.destroy(&device.shared.raw) };
         }
 
         for semaphore in self.present_semaphores.drain(..) {
-            let arc_removed = Arc::into_inner(semaphore).expect(
-                "Trying to destroy a SwapchainPresentSemaphores that is still in use by a SurfaceTexture",
-            );
+            let Some(arc_removed) = Arc::into_inner(semaphore) else {
+                assert!(lost, "Trying to destroy a SwapchainPresentSemaphores that is still in use by a SurfaceTexture");
+                continue;
+            };
             let mutex_removed = arc_removed.into_inner();
 
             unsafe { mutex_removed.destroy(&device.shared.raw) };

@@ -253,5 +253,35 @@ fn frames_follow_viewers_and_simulation_time() {
     let oversized = streamer.capture(Some((side * 2, 64)), false);
     assert_eq!(oversized.width, side);
     assert_eq!(drawn_ratio(), 1.6);
+
+    // A lost device: the stream asks for the whole scene on another, and
+    // its frames go on with that (#12697).
+    let latest = streamer.inspection().last_drawn.unwrap().sequence;
+    streamer.set_on_demand(false);
+    let _ = frames.next_after(latest, Some((64, 32)), Duration::from_millis(300));
+    if gpu.lose_device() {
+        gpu.wait();
+        let asked = std::time::Instant::now();
+        while scene.take_news().is_none() {
+            assert!(asked.elapsed() < 6 * wait, "no other device");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        scene.rebaseline(
+            call(
+                vec![SceneChange::ViewComposition(composition)],
+                state(12, true),
+            ),
+            NoResources,
+        );
+        let mut after = latest;
+        loop {
+            let frame = header(&frames.next_after(after, Some((64, 32)), 6 * wait).unwrap());
+            after = frame.sequence;
+            if frame.step == 12 {
+                break;
+            }
+        }
+        assert!(!scene.gpu().is_same(&gpu));
+    }
     drop(streamer);
 }

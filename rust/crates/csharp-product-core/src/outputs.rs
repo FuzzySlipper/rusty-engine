@@ -37,6 +37,15 @@ pub struct WorldTime {
     pub rate: f64,
 }
 
+/// A renderer's graphics device was lost.
+pub enum DeviceNews {
+    /// The renderer has another one and needs the whole scene; why the old
+    /// one was lost.
+    Another(String),
+    /// Nothing is drawn any more, and why.
+    Gone(String),
+}
+
 /// A host's renderer and audio outputs, as the runtime uses them. Every
 /// method defaults to an output that is not there. They move between threads
 /// with the runtime that owns them.
@@ -89,6 +98,11 @@ pub trait RuntimeOutputs: Sized + Send + 'static {
 
     /// Rebuilds the renderer from `baseline`, the committed world.
     fn rebaseline_frames(&mut self, _services: &EngineServiceSet, _baseline: SceneCall) {}
+
+    /// What the renderer has to say of a lost graphics device, once.
+    fn device_news(&self) -> Option<DeviceNews> {
+        None
+    }
 
     /// Whether there is a renderer to hand calls to. Without one, a call's
     /// renderer changes stay in its publications.

@@ -27,12 +27,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use product_host::{ProductHostFrame, ProductHostFrameFormat, ProductHostFrameStream};
 use render_host_contracts::{RendererCameraPose, RendererViewComposition};
-use render_wgpu::{Capture, DrawnCamera, OffscreenTarget, SceneDriver};
+use render_wgpu::{Capture, DrawnCamera, Gpu, OffscreenTarget, SceneDriver};
 
 /// Size drawn for an explicit request while no viewer states one.
 const UNWATCHED_SIZE: (u32, u32) = (1920, 1080);
 /// How long an idle render thread sleeps before rechecking for viewers.
 const IDLE_WAIT: Duration = Duration::from_millis(250);
+/// How soon the render thread asks again for a device in a lost one's place.
+const DEVICE_WAIT: Duration = Duration::from_millis(20);
 /// JPEG quality: 88 KB per 1280x720 Doom frame, without visible blocking.
 const JPEG_QUALITY: u8 = 80;
 /// Frames the rolling statistics cover.
@@ -290,9 +292,28 @@ enum Next {
 }
 
 fn render_loop(driver: &SceneDriver, shared: &Shared, frames: &ProductHostFrameStream) {
-    let mut target: Option<OffscreenTarget> = None;
+    // The target and the device it was made on.
+    let mut target: Option<(OffscreenTarget, Gpu)> = None;
     let mut pixels = Vec::new();
     loop {
+        // After a loss the last frame stays until the scene is on another
+        // device.
+        let gpu = match driver.device() {
+            Ok(Some(gpu)) => gpu,
+            waiting => {
+                if let Err(why) = waiting {
+                    if frames.ended().is_none() {
+                        frames.end(why);
+                    }
+                }
+                if shared.state().stop {
+                    return;
+                }
+                std::thread::sleep(DEVICE_WAIT);
+                continue;
+            }
+        };
+        target = target.filter(|(_, on)| on.is_same(&gpu));
         // A running simulation applies a change every step, so frames follow
         // the simulation rate; a held scene draws once per change, and on
         // until it has settled. On demand, only requests draw.
@@ -322,20 +343,24 @@ fn render_loop(driver: &SceneDriver, shared: &Shared, frames: &ProductHostFrameS
             // Taking the scene can bring other anti-aliasing: the target has
             // the samples of the scene it shows.
             let samples = renderer.samples();
-            let target = target
-                .get_or_insert_with(|| OffscreenTarget::new(driver.gpu(), size.0, size.1, samples));
-            target.resize(driver.gpu(), size.0, size.1, samples);
+            let target = target.get_or_insert_with(|| {
+                let target = OffscreenTarget::new(&gpu, size.0, size.1, samples);
+                (target, gpu.clone())
+            });
+            let target = &mut target.0;
+            target.resize(&gpu, size.0, size.1, samples);
             let pixel_ratio = target.fitted_pixel_ratio(size.0, frames.wanted_pixel_ratio());
             renderer.set_pixel_ratio(pixel_ratio);
             let video = renderer.render_view_composition(target, now).video;
             (target, video)
         });
         let rendered = Instant::now();
-        target.read_rgba_into(driver.gpu(), &mut pixels);
+        target.read_rgba_into(&gpu, &mut pixels);
         let read = Instant::now();
         let (width, height) = target.size();
-        // A lost device draws nothing: the frame is black.
-        pixels.resize(width as usize * height as usize * 4, 0);
+        if gpu.lost().is_some() {
+            continue;
+        }
         let payload = encode_jpeg(&pixels, width, height);
         let encoded = Instant::now();
         let mut cost = FrameCost {

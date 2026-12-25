@@ -2217,7 +2217,10 @@ fn handle_frames<R: ProductHostRuntime>(
             );
             match frame {
                 Some(frame) => HttpResponse::bytes(200, "application/x-rusty-frame", frame),
-                None => HttpResponse::bytes(204, "application/x-rusty-frame", Vec::new()),
+                None => match frames.ended() {
+                    Some(why) => HttpResponse::error(410, "PRODUCT_HOST_FRAMES_ENDED", &why),
+                    None => HttpResponse::bytes(204, "application/x-rusty-frame", Vec::new()),
+                },
             }
         }
     };
@@ -3101,6 +3104,7 @@ fn write_response(stream: &mut TcpStream, response: HttpResponse) -> io::Result<
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        410 => "Gone",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         422 => "Unprocessable Content",

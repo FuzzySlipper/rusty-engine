@@ -206,7 +206,7 @@ impl Scene {
     /// Follows the page to a new size in device pixels: the surface gives
     /// the canvas that size when it next configures.
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.surface.resize(self.driver.gpu(), width, height);
+        self.surface.resize(&self.driver.gpu(), width, height);
     }
 
     /// What the renderer observed since the last report, for the product
@@ -321,7 +321,7 @@ impl Scene {
             return Err(JsError::new(&format!("the GPU device was lost ({cause})")));
         }
         let began = web_time::Instant::now();
-        let frame = match self.surface.acquire(self.driver.gpu()) {
+        let frame = match self.surface.acquire(&self.driver.gpu()) {
             Ok(frame) => frame,
             Err(skip) => return Ok(json!({ "skipped": format!("{skip:?}") }).to_string()),
         };
@@ -335,7 +335,7 @@ impl Scene {
             renderer.render_view_composition_to_frame(surface, &frame, now)
         });
         let rendered = web_time::Instant::now();
-        self.surface.present(self.driver.gpu(), frame);
+        self.surface.present(&self.driver.gpu(), frame);
         // What the calls this draw applied left of deferred preparation is
         // true of the GPU once it has finished this draw's work.
         let told = self.finished.drawn_by(&self.driver);

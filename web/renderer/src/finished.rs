@@ -128,7 +128,7 @@ mod tests {
         let mut finished = Finished::default();
         let draw = |finished: &mut Finished| {
             driver.draw(|renderer, _| {
-                let target = OffscreenTarget::new(driver.gpu(), 64, 64, renderer.samples());
+                let target = OffscreenTarget::new(&driver.gpu(), 64, 64, renderer.samples());
                 renderer.render_offscreen(&camera(), &target);
             });
             (finished.drawn_by(&driver), driver.preparation_readout())

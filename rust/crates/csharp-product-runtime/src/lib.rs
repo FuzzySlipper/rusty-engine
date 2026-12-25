@@ -458,19 +458,14 @@ impl NativeOutputs {
         };
         // Image captures draw on the device the runtime draws with: a second
         // device beside it could be made while it names objects (`render_output`).
-        let drawing_gpu = frame_output
-            .as_ref()
-            .map(|frames| frames.driver().gpu().clone())
-            .or_else(|| config.window_gpu.clone());
-        let render_outputs =
-            render_output::OutputExecutor::start(config.renderer_options, drawing_gpu).map_err(
-                |error| {
-                    CsharpProductRuntimeError::new(
-                        "CSHARP_RENDER_OUTPUT",
-                        format!("could not start the render output worker: {error}"),
-                    )
-                },
-            )?;
+        let drawing = frame_output.as_ref().map(frame_output::FrameOutput::driver);
+        let render_outputs = render_output::OutputExecutor::start(config.renderer_options, drawing)
+            .map_err(|error| {
+                CsharpProductRuntimeError::new(
+                    "CSHARP_RENDER_OUTPUT",
+                    format!("could not start the render output worker: {error}"),
+                )
+            })?;
         Ok(Self {
             audio_output,
             frame_output,
@@ -609,6 +604,14 @@ impl RuntimeOutputs for NativeOutputs {
         if let Some(frames) = &self.frame_output {
             frames.rebaseline(services, baseline);
         }
+    }
+
+    fn device_news(&self) -> Option<DeviceNews> {
+        let news = self.frame_output.as_ref()?.driver().take_news()?;
+        Some(match news {
+            render_wgpu::DeviceNews::Another(why) => DeviceNews::Another(why),
+            render_wgpu::DeviceNews::Gone(why) => DeviceNews::Gone(why),
+        })
     }
 
     fn draws(&self) -> bool {

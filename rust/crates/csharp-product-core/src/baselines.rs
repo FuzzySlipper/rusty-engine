@@ -91,6 +91,39 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         RuntimePublication::complete_baseline(input_binding(&self.lifecycle))
     }
 
+    /// After a lost graphics device the renderer gets the whole scene for
+    /// another one; the log says either way what became of the picture.
+    pub(crate) fn follow_renderer_device(&mut self) {
+        let (severity, code, detail) = match self.outputs.device_news() {
+            None => return,
+            Some(DeviceNews::Another(why)) => {
+                self.rebaseline_frames();
+                (
+                    ProductHostLogSeverity::Warning,
+                    "RENDERER_DEVICE_REPLACED",
+                    format!(
+                        "the graphics device was lost ({why}); the scene is drawn again on another"
+                    ),
+                )
+            }
+            Some(DeviceNews::Gone(why)) => (
+                ProductHostLogSeverity::Error,
+                "RENDERER_DEVICE_LOST",
+                format!("nothing is drawn any more: {why}"),
+            ),
+        };
+        let _ = self.diagnostics.publish(
+            ProductHostLogEvent::new(
+                severity,
+                ProductHostLogDisposition::Degraded,
+                "csharp-runtime",
+                code,
+                detail,
+            )
+            .with_runtime(self.binding()),
+        );
+    }
+
     /// Rebuilds the streamed renderer from the committed world. Renderer
     /// work a failed call did not publish would otherwise be missing from it.
     pub(crate) fn rebaseline_frames(&mut self) {

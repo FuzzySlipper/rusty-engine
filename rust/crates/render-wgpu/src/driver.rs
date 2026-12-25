@@ -17,12 +17,15 @@
 //! animation and video facts the frames produce) is kept beside the scene,
 //! as whoever last held the scene left it.
 
+mod lost;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::Instant;
 
+pub use lost::DeviceNews;
 pub use render_host_contracts::PresentationLead;
 use render_host_contracts::{RendererCameraPose, RendererViewComposition, RendererViewportAnchors};
 pub use render_presentation::{SceneCall, SceneChange, SceneState};
@@ -119,7 +122,8 @@ pub struct Capture {
 
 /// The committed scene in a renderer on one device.
 pub struct SceneDriver {
-    gpu: Gpu,
+    /// Another one after a loss (`lost.rs`).
+    gpu: Mutex<Gpu>,
     options: RendererOptions,
     epoch: Instant,
     scene: Mutex<Scene>,
@@ -143,6 +147,7 @@ struct Beside {
     /// last handed over.
     simulation: (bool, u64),
     readings: Readings,
+    lost: lost::Lost,
 }
 
 impl Beside {
@@ -241,6 +246,7 @@ impl SceneDriver {
                 edits: Vec::new(),
                 simulation: (true, 0),
                 readings,
+                lost: lost::Lost::default(),
             }),
             scene: Mutex::new(Scene {
                 renderer,
@@ -267,7 +273,7 @@ impl SceneDriver {
                 selected_view: None,
                 viewport_anchors: RendererViewportAnchors::new(),
             }),
-            gpu,
+            gpu: Mutex::new(gpu),
             options,
             epoch: Instant::now(),
             wake: Condvar::new(),
@@ -307,6 +313,9 @@ impl SceneDriver {
             Edit::Simulation(held, step) => beside.simulation = (*held, *step),
             Edit::CollisionLines(_) => {}
         }
+        if matches!(edit, Edit::Rebaseline(..)) {
+            beside.lost.handed_over();
+        }
         beside.edits.push(edit);
         beside.changed = true;
         drop(beside);
@@ -335,7 +344,7 @@ impl SceneDriver {
                 // The player's choices are the renderer's: the window may
                 // have made one since the panel last set them.
                 let player = scene.renderer.player_settings();
-                scene.renderer = Renderer::new(&self.gpu, self.options);
+                scene.renderer = Renderer::new(&self.gpu(), self.options);
                 scene.renderer.seed_fog_field(fog_field);
                 let observer = scene.observer;
                 scene.renderer.set_observer(observer);
@@ -506,7 +515,8 @@ impl SceneDriver {
         let (width, height) = size
             .or(scene.renderer.surface_size())
             .unwrap_or(DEFAULT_CAPTURE_SIZE);
-        let target = OffscreenTarget::new(&self.gpu, width, height, scene.renderer.samples());
+        let gpu = self.gpu();
+        let target = OffscreenTarget::new(&gpu, width, height, scene.renderer.samples());
         let (width, height) = target.size();
         let shown = scene.overlay_shown.clone();
         if !overlays && shown.any() {
@@ -544,7 +554,7 @@ impl SceneDriver {
         };
         drop(scene);
         let mut rgba = Vec::new();
-        target.read_rgba_into(&self.gpu, &mut rgba);
+        target.read_rgba_into(&gpu, &mut rgba);
         Some(Capture { rgba, ..capture })
     }
 
@@ -731,7 +741,9 @@ impl SceneDriver {
         let (width, height) = size
             .or(scene.renderer.surface_size())
             .unwrap_or(DEFAULT_CAPTURE_SIZE);
-        let target = OffscreenTarget::new(&self.gpu, width, height, scene.renderer.samples());
+        // The scene's device: another can take its place once it is let go.
+        let gpu = self.gpu();
+        let target = OffscreenTarget::new(&gpu, width, height, scene.renderer.samples());
         let ratio = scene.renderer.pixel_ratio();
         let fitted_ratio = target.fitted_pixel_ratio(width, ratio);
         let (width, height) = target.size();
@@ -774,7 +786,7 @@ impl SceneDriver {
         };
         drop(scene);
         let mut rgba = Vec::new();
-        target.read_rgba_into(&self.gpu, &mut rgba);
+        target.read_rgba_into(&gpu, &mut rgba);
         Capture { rgba, ..capture }
     }
 
@@ -869,14 +881,17 @@ impl SceneDriver {
     }
 
     /// The device the renderer draws with.
-    pub fn gpu(&self) -> &Gpu {
-        &self.gpu
+    pub fn gpu(&self) -> Gpu {
+        self.gpu
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// An error once the device is lost, for a tool that would hand on a
-    /// picture: none is drawn after that.
+    /// picture: none is drawn until another is there.
     pub fn refuse_lost(&self) -> Result<(), String> {
-        match self.gpu.lost() {
+        match self.gpu().lost() {
             Some(why) => Err(format!(
                 "the graphics device was lost ({why}): nothing is drawn"
             )),
@@ -891,7 +906,14 @@ impl SceneDriver {
             .scene
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let edits = std::mem::take(&mut self.beside().edits);
+        let edits = {
+            let mut beside = self.beside();
+            if beside.lost.holds_edits() {
+                Vec::new()
+            } else {
+                std::mem::take(&mut beside.edits)
+            }
+        };
         for edit in edits {
             self.take_up(&mut scene, edit);
         }

@@ -169,8 +169,8 @@ pub use culling::GpuCullingReadout;
 pub use decals::DecalReadout;
 pub use distance_fields::DistanceFieldReadout;
 pub use driver::{
-    Capture, PresentationLead, PrimaryCamera, SceneCall, SceneChange, SceneDriver, SceneFrame,
-    SceneState, SceneView,
+    Capture, DeviceNews, PresentationLead, PrimaryCamera, SceneCall, SceneChange, SceneDriver,
+    SceneFrame, SceneState, SceneView,
 };
 pub use effects::PartsRigGridReadout;
 pub use frame::FrameStats;

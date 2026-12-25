@@ -114,6 +114,8 @@ pub struct ProductHostFrameStream {
 #[derive(Default)]
 struct FrameState {
     sequence: u64,
+    /// Why no frame will follow.
+    ended: Option<String>,
     latest: Option<Arc<[u8]>>,
     size: Option<(u32, u32)>,
     pixel_ratio: Option<f32>,
@@ -189,6 +191,17 @@ impl ProductHostFrameStream {
         sequence
     }
 
+    /// No frame will follow, and `why`, for the viewers to be told.
+    pub fn end(&self, why: String) {
+        self.state().ended = Some(why);
+        self.changed.notify_all();
+    }
+
+    /// Why no frame will follow, once none will.
+    pub fn ended(&self) -> Option<String> {
+        self.state().ended.clone()
+    }
+
     /// The latest encoded frame (header and payload) newer than `after`,
     /// waiting up to `timeout` for one. `size` is the size this viewer shows.
     pub fn next_after(
@@ -214,7 +227,9 @@ impl ProductHostFrameStream {
         }
         let (mut state, _) = self
             .changed
-            .wait_timeout_while(state, timeout, |state| state.sequence <= after)
+            .wait_timeout_while(state, timeout, |state| {
+                state.sequence <= after && state.ended.is_none()
+            })
             .expect("frame stream lock");
         state.waiting -= 1;
         state.last_request = Some(Instant::now());
@@ -503,6 +518,24 @@ mod tests {
         stream.publish(frame(4));
         let skipped = stream.next_after(2, None, Duration::ZERO).unwrap();
         assert_eq!(sequence(&skipped), 4);
+    }
+
+    #[test]
+    fn a_stream_that_ended_answers_its_last_frame_then_at_once() {
+        let stream = ProductHostFrameStream::new();
+        stream.publish(frame(1));
+        assert_eq!(stream.ended(), None);
+        let waiting = std::thread::spawn({
+            let stream = Arc::clone(&stream);
+            move || stream.next_after(1, None, Duration::from_secs(60))
+        });
+        while stream.state().waiting == 0 {
+            std::thread::yield_now();
+        }
+        stream.end("the card stopped".to_owned());
+        assert!(waiting.join().unwrap().is_none());
+        assert!(stream.next_after(0, None, Duration::ZERO).is_some());
+        assert_eq!(stream.ended().as_deref(), Some("the card stopped"));
     }
 
     #[test]

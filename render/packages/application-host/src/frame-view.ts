@@ -27,6 +27,8 @@ import { FRAME_STREAM_HEADER, FRAME_STREAM_PATH, type ProductHostRenderOutput } 
 /** Above the product UI while a video clip covers the frame. */
 const VIDEO_Z_INDEX = '1000';
 const RETRY_DELAY_MS = 500;
+/** The runtime draws no more frames (its graphics card is gone); the answer says why. */
+const FRAMES_ENDED = 410;
 
 export interface RustyApplicationStreamedFrame {
   readonly sequence: number;
@@ -150,6 +152,19 @@ export function mountRustyApplicationFrameView(
     context?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   };
 
+  // Over the last picture and the product UI: the game goes on, unseen.
+  let ended: HTMLElement | null = null;
+  const tellEnd = (why: string): void => {
+    if (ended !== null || disposed) return;
+    ended = document.createElement('p');
+    ended.dataset['rustyFramesEnded'] = '';
+    ended.setAttribute('role', 'alert');
+    ended.style.cssText =
+      `background:#1b0b0d;color:#ffe8e8;font:16px system-ui;left:0;margin:0;padding:1.5rem 2rem;position:absolute;right:0;top:0;z-index:${VIDEO_Z_INDEX};`;
+    ended.textContent = `The picture has stopped: ${why}`;
+    canvas.after(ended);
+  };
+
   // Decode only the newest frame; frames that arrive meanwhile replace it.
   const decodeLatest = (): void => {
     if (decoding || pending === null || disposed) return;
@@ -190,6 +205,12 @@ export function mountRustyApplicationFrameView(
             // the request; left unread, Chromium reports it as aborted.
             await response.arrayBuffer();
             continue;
+          }
+          if (response.status === FRAMES_ENDED) {
+            const answer = await response.json() as { readonly error: { readonly diagnostic: string } };
+            tellEnd(answer.error.diagnostic);
+            pulling.abort();
+            return;
           }
           if (!response.ok) throw new Error(`frame request refused: HTTP ${response.status}`);
           const frame = parseRustyApplicationStreamedFrame(new Uint8Array(await response.arrayBuffer()));
@@ -253,6 +274,7 @@ export function mountRustyApplicationFrameView(
       window.removeEventListener('focus', claimSize);
       document.removeEventListener('visibilitychange', claimSize);
       canvas.style.zIndex = restingZIndex;
+      ended?.remove();
       latest?.close();
       latest = null;
     },
