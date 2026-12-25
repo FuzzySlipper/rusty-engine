@@ -369,7 +369,7 @@ impl StaticMeshCollisionProjection {
     pub(crate) fn shapes_near(
         &self,
         query: Option<WorldAabb>,
-    ) -> impl Iterator<Item = &SharedShape> {
+    ) -> impl Iterator<Item = (StaticMeshInstanceId, StaticMeshAssetId, &SharedShape)> {
         let built = query.map(|query| {
             let (min, max) = query.corners();
             let [min, max] = [min, max].map(|corner| world_to_point(corner) - self.shift);
@@ -377,7 +377,11 @@ impl StaticMeshCollisionProjection {
         });
         let meets = move |node: &BvhNode| built.is_none_or(|query| node.intersects(&query));
         let leaves = self.places.tree.leaves(meets);
-        leaves.map(|leaf| &self.instances[&self.places.leaves[leaf as usize]].shape)
+        leaves.map(|leaf| {
+            let id = self.places.leaves[leaf as usize];
+            let instance = &self.instances[&id];
+            (id, instance.asset, &instance.shape)
+        })
     }
 
     /// The instances of the leaves that `meets` leads to in the tree over the

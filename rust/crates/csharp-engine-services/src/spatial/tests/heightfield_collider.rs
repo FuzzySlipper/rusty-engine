@@ -20,10 +20,21 @@ struct Walk {
     session: NativeSpatialSessionHandle,
     collider: NativeHeightfieldColliderHandle,
     surface: fn(f64, f64) -> f32,
+    tile_cells: u32,
+    reach: f64,
 }
 
 impl Walk {
     fn new(surface: fn(f64, f64) -> f32, anchor: NativeWorldOriginGlobalPosition) -> Self {
+        Self::over(surface, anchor, CELLS, REACH)
+    }
+
+    fn over(
+        surface: fn(f64, f64) -> f32,
+        anchor: NativeWorldOriginGlobalPosition,
+        tile_cells: u32,
+        reach: f64,
+    ) -> Self {
         let mut bridge = Box::new(RuntimeSpatialBridge::new());
         let session = bridge
             .create(NativeSpatialSessionConfig {
@@ -35,9 +46,9 @@ impl Walk {
         let collider = bridge
             .create_collider(NativeHeightfieldColliderCreateRequest {
                 session,
-                tile_cells: CELLS,
+                tile_cells,
                 cell_size: 1.0,
-                reach: REACH,
+                reach,
                 anchor,
             })
             .unwrap();
@@ -46,6 +57,8 @@ impl Walk {
             session,
             collider,
             surface,
+            tile_cells,
+            reach,
         }
     }
 
@@ -83,7 +96,7 @@ impl Walk {
         tile: &NativeHeightfieldTileRequest,
         surface: fn(f64, f64) -> f32,
     ) -> bool {
-        let side = CELLS as usize + 3;
+        let side = self.tile_cells as usize + 3;
         let heights: Vec<f32> = (0..side * side)
             .map(|index| {
                 let (i, j) = ((index % side) as f64 - 1.0, (index / side) as f64 - 1.0);
@@ -121,12 +134,12 @@ impl Walk {
     fn admit(&mut self, x: f64, z: f64) {
         for _ in 0..2_000 {
             self.bridge.settle_deferred_residency();
-            if self.read(x, z, REACH).ready {
+            if self.read(x, z, self.reach).ready {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        panic!("the ground never stood: {:?}", self.read(x, z, REACH));
+        panic!("the ground never stood: {:?}", self.read(x, z, self.reach));
     }
 
     fn arrive(&mut self, x: f64, z: f64) {
@@ -753,4 +766,134 @@ fn a_heightfield_grid_stands_beside_an_artifact_composition() {
         .iter()
         .all(|grid| grid.1 == NativeNavigationProjectionKind::CollisionDerived));
     assert!(!composing(&walk));
+}
+
+/// Hills with a steep side here and there, which no walker takes.
+fn hills(x: f64, z: f64) -> f32 {
+    let steep = 6.0 / (1.0 + (-(x + 0.3 * z - 30.0) * 1.5).exp()) * (z / 9.0).sin().max(0.0);
+    (3.0 * (x / 17.0).sin() + 2.0 * (z / 13.0).cos() + 0.3 * (x / 2.5).sin() + steep) as f32
+}
+
+/// A walker's grid over the ground about (x, 0), `half` to every side.
+fn walking_grid(
+    walk: &mut Walk,
+    x: f64,
+    half: f64,
+    cell: f64,
+) -> NativeCollisionNavigationReplaceReceipt {
+    let mut request = collision_navigation_request(walk.session);
+    let corner = |side: f64, y: f64| NativeVec3 {
+        x: (x + side) as f32,
+        y: y as f32,
+        z: side as f32,
+    };
+    (request.world_min, request.world_max) = (corner(-half, -10.0), corner(half, 16.0));
+    request.config = collision_navigation::flat_config(cell, 1, 0.3, 1.8, 45.0);
+    request.config.character.surface.maximum_step_height = 0.35;
+    request.config.maximum_drop = 0.35;
+    request.config.maximum_cells = 1 << 16;
+    walk.bridge.replace_collision_navigation(&request).unwrap()
+}
+
+/// A creature 8 units behind a player who walks 60 units over hills has a
+/// grid that goes with them. While tiles come and go each grid is the one
+/// derived whole there, only what is new is derived, and the way across the
+/// tiles' borders is found.
+#[test]
+fn a_grid_follows_a_walker_over_ground_that_comes_and_goes() {
+    use navigation_boxes::{fingerprint, GRID};
+    const HALF: f64 = 11.0;
+    let mut walk = Walk::new(hills, origin_anchor());
+    walk.arrive(0.0, 0.0);
+    let session = walk.session;
+    walking_grid(&mut walk, 0.0, HALF, 0.5);
+    let whole = |walk: &Walk, x: f64| {
+        let mut other = Walk::new(hills, origin_anchor());
+        other
+            .bridge
+            .sessions
+            .get_mut(&other.session.value)
+            .unwrap()
+            .scene = std::sync::Arc::clone(&walk.bridge.sessions[&session.value].scene);
+        walking_grid(&mut other, x, HALF, 0.5);
+        fingerprint(&other.bridge, other.session)
+    };
+    for step in 1..=30 {
+        let x = f64::from(step) * 2.0;
+        // The box goes ahead of the ground, which stands a little later.
+        walk.focus(x, 0.0);
+        walking_grid(&mut walk, x, HALF, 0.5);
+        assert_eq!(fingerprint(&walk.bridge, session), whole(&walk, x));
+        walk.sample();
+        walk.admit(x, 0.0);
+        let receipt = walking_grid(&mut walk, x, HALF, 0.5);
+        assert!(receipt.derived_column_count * 3 < receipt.reused_column_count * 2);
+        assert_eq!(fingerprint(&walk.bridge, session), whole(&walk, x), "{x}");
+
+        let stand = |walk: &mut Walk, x: f64| {
+            let grid = walk.bridge.sessions[&session.value].grid(GRID).unwrap();
+            let mapping = grid.vertical_mapping.as_ref().unwrap();
+            let (_, height, [x, z]) = mapping
+                .stood_on()
+                .min_by(|(_, _, a), (_, _, b)| {
+                    (a[0] - x).hypot(a[1]).total_cmp(&(b[0] - x).hypot(b[1]))
+                })
+                .unwrap();
+            NativeVec3 {
+                x: x as f32,
+                y: height as f32,
+                z: z as f32,
+            }
+        };
+        let step = NativeNavigationStepRequest {
+            session,
+            from: stand(&mut walk, x - 8.0),
+            target: stand(&mut walk, x),
+            max_step_units: 0.5,
+            max_visited: 4096,
+            grid_id: GRID,
+        };
+        let step = walk.bridge.evaluate_navigation(step).unwrap();
+        assert_eq!(step.outcome, NativeNavigationPathOutcome::Reached, "{x}");
+    }
+    let tiles = walk.read(60.0, 0.0, REACH);
+    assert!(
+        tiles.resident_tiles < 40,
+        "the ground behind left: {tiles:?}"
+    );
+}
+
+/// What a grid that goes with a walker costs over such ground:
+/// `cargo test --release -p csharp-engine-services --lib measure_a_grid_over_hills -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing measurement"]
+fn measure_a_grid_over_hills() {
+    for (half, cell) in [(32.0, 1.0), (32.0, 0.5), (48.0, 0.5)] {
+        let mut walk = Walk::over(hills, origin_anchor(), 32, 96.0);
+        walk.arrive(0.0, 0.0);
+        let first = walking_grid(&mut walk, 0.0, half, cell);
+        let mut steps: Vec<_> = (1..=40)
+            .map(|step| {
+                let x = f64::from(step) * 2.0;
+                walk.arrive(x, 0.0);
+                let receipt = walking_grid(&mut walk, x, half, cell);
+                (
+                    receipt.derivation_microseconds,
+                    receipt.derived_column_count,
+                )
+            })
+            .collect();
+        steps.sort_unstable();
+        println!(
+            "{0} x {0} at {cell}: {1} columns in {2:.1} ms, {3} walkable; 2 units on {4:.2} ms, at most {5:.2} ms ({6} columns); {7}",
+            half * 2.0,
+            first.derived_column_count,
+            first.derivation_microseconds as f64 / 1000.0,
+            first.walkable_cell_count,
+            steps[20].0 as f64 / 1000.0,
+            steps[39].0 as f64 / 1000.0,
+            steps[39].1,
+            navigation_boxes::fingerprint(&walk.bridge, walk.session),
+        );
+    }
 }

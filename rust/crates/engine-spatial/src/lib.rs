@@ -134,7 +134,7 @@ pub use svc_collision::{
     PlacedModelSurface, ShapeContact, SolidBox, StaticMeshAssetId, StaticMeshBaked,
     StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshCollisionError,
     StaticMeshCollisionProjection, StaticMeshCollisionReceipt, StaticMeshHit, StaticMeshInstanceId,
-    StaticMeshResidencyPlan, StaticMeshTransform, CUBOID_LINES, TRIANGLE_LINES,
+    StaticMeshResidencyPlan, StaticMeshTransform, Surroundings, CUBOID_LINES, TRIANGLE_LINES,
 };
 pub use svc_mesh::distance_field;
 pub use svc_mesh::{

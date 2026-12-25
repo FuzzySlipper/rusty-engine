@@ -1168,6 +1168,31 @@ fn standing_room(
     )
 }
 
+/// Where a body that stands at `start` goes on a step or a slope of up to
+/// `across`, from the lowest ground it could land on.
+fn stepping_room(
+    start: core_space::WorldPos,
+    across: f64,
+    config: &CharacterControllerConfig,
+) -> Surroundings {
+    let surface = &config.surface;
+    let skin = f64::from(config.shape.contact_skin);
+    let radius = f64::from(config.shape.radius);
+    let slope = f64::from(surface.maximum_slope_radians);
+    // As far as a slope goes, the body's skin over it twice, a segment of it
+    // more at each end and what the landing is searched for.
+    let climb = (across + 2.0 * radius) * slope.tan() + 2.0 * skin / slope.cos();
+    let climb = climb.max(f64::from(surface.maximum_step_height)) + 2.0 * skin;
+    let low = climb + f64::from(surface.floor_snap_distance);
+    let height = f64::from(config.shape.standing_height).max(radius * 2.0);
+    let across = across + 2.0 * radius + 2.0 * skin;
+    let at = core_space::WorldPos::new;
+    Surroundings::new(
+        at(start.x - across, start.y - low, start.z - across),
+        at(start.x + across, start.y + height + climb, start.z + across),
+    )
+}
+
 /// Where the body of a support stands in the same cell once boxes stand in the
 /// scene: on the floor it had, or on one of them no higher than a step.
 pub(super) fn support_beside(
@@ -1358,7 +1383,8 @@ fn derive_edges<S: Iterator<Item = Support>>(
     let from = from_support.cell;
     let start = from_support.position(grid);
     let near = standing_room(ground, start, start.y, grid.voxel_size(), &policy.character);
-    let ground = ground.knowing(&near);
+    let around = stepping_room(start, grid.voxel_size(), &policy.character);
+    let ground = ground.knowing(&near).amid(&around);
     let mut targets = Vec::new();
     let mut tested = 0;
     let jump = |to: Support, tested: &mut u64| {

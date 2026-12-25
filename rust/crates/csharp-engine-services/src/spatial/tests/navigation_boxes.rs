@@ -9,7 +9,7 @@ use engine_spatial::{
 };
 use std::sync::Arc;
 
-const GRID: u64 = 7;
+pub(super) const GRID: u64 = 7;
 /// How far one street is from the next, along X.
 const STREET: f64 = 24.0;
 const HIGH: f64 = 2.6;
@@ -518,7 +518,10 @@ fn measure_streets() {
 }
 
 /// Everything of a published grid in a number, to see two versions agree.
-fn fingerprint(bridge: &RuntimeSpatialBridge, session: NativeSpatialSessionHandle) -> String {
+pub(super) fn fingerprint(
+    bridge: &RuntimeSpatialBridge,
+    session: NativeSpatialSessionHandle,
+) -> String {
     use std::hash::{Hash, Hasher};
     let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
     let mut hash = std::collections::hash_map::DefaultHasher::new();

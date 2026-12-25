@@ -10,7 +10,7 @@ use svc_collision::{
     CharacterBody, CharacterCapsule, CharacterCapsuleCastHit, CharacterCapsuleOverlap,
     CharacterCollisionQueryError, CharacterCollisionQueryStats, CharacterCollisionSource,
     CharacterObstacle, CollisionProjection, DynamicsBodyId, NearCollision, SolidBox,
-    StaticMeshInstanceId,
+    StaticMeshInstanceId, Surroundings,
 };
 
 use crate::character_bodies::{body_of, note_passed, stands_still, Touches};
@@ -903,6 +903,7 @@ pub struct CharacterGround<'a> {
     pub boxes: &'a [SolidBox],
     bodies: &'a [&'a CharacterBody<'a>],
     near: Option<&'a NearCollision>,
+    around: Option<&'a Surroundings>,
 }
 
 impl<'a> From<&'a VoxelCollisionScene> for CharacterGround<'a> {
@@ -912,6 +913,7 @@ impl<'a> From<&'a VoxelCollisionScene> for CharacterGround<'a> {
             boxes: &[],
             bodies: &[],
             near: None,
+            around: None,
         }
     }
 }
@@ -930,6 +932,7 @@ impl<'a> CharacterGround<'a> {
             boxes,
             bodies: &bodies,
             near: None,
+            around: None,
         })
     }
 
@@ -944,12 +947,24 @@ impl<'a> CharacterGround<'a> {
         }
     }
 
+    /// The same, with what the scene has where a body steps to from here.
+    pub fn amid<'b>(self, around: &'b Surroundings) -> CharacterGround<'b>
+    where
+        'a: 'b,
+    {
+        CharacterGround {
+            around: Some(around),
+            ..self
+        }
+    }
+
     fn surfaces(self) -> Surfaces<'a> {
         Surfaces {
             projection: &self.scene.projection,
             obstacles: &[],
             bodies: self.bodies,
             near: self.near,
+            around: self.around,
         }
     }
 
@@ -3288,6 +3303,8 @@ struct Surfaces<'a> {
     bodies: &'a [&'a CharacterBody<'a>],
     /// What the scene has where most is asked, if that is known.
     near: Option<&'a NearCollision>,
+    /// What it has in a wider room, where the steps lead.
+    around: Option<&'a Surroundings>,
 }
 
 impl<'a> Surfaces<'a> {
@@ -3298,6 +3315,7 @@ impl<'a> Surfaces<'a> {
             obstacles: &[],
             bodies: &[],
             near: None,
+            around: None,
         }
     }
 }
@@ -3334,10 +3352,14 @@ fn cast_world(
     skin: f64,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<Option<CharacterCapsuleCastHit>, CharacterControllerError> {
-    let (world, world_stats) =
-        surfaces
-            .projection
-            .cast_character_capsule_with_stats(capsule, translation, skin)?;
+    let around = (surfaces.around).map(|around| around.collision(surfaces.projection));
+    let around = around.and_then(|around| around.cast(capsule, translation, skin));
+    let (world, world_stats) = match around {
+        Some(hit) => (hit, CharacterCollisionQueryStats::default()),
+        None => {
+            (surfaces.projection).cast_character_capsule_with_stats(capsule, translation, skin)?
+        }
+    };
     let (entities, obstacle_stats) = cast_character_capsule_against_obstacles_with_stats(
         capsule,
         translation,

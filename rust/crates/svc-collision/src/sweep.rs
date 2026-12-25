@@ -19,9 +19,6 @@ use parry3d_f64::shape::{Capsule, Segment, Shape, Triangle};
 /// answers are asked for up to there, as they come out by less than this.
 const NEARLY: Real = 1.0e-4;
 
-/// How often a capsule is moved up to a triangle at most.
-const LOOKS: usize = 4;
-
 /// `cast_shapes` of a capsule moving by `motion` at a shape that stands still.
 /// A hit later than `until` may be left out.
 pub(crate) fn cast_capsule(
@@ -60,12 +57,7 @@ pub(crate) fn cast_capsule(
             .cast_local_ray(&ray, best, true)
             .unwrap_or(Real::MAX)
     };
-    let cast = |id| {
-        let triangle = mesh.triangle(id);
-        let still = Vector::ZERO;
-        let at = &Pose::IDENTITY;
-        cast_shapes(at, still, &triangle, &pose, motion, capsule, options).ok()?
-    };
+    let cast = |id| cast_at(&mesh.triangle(id), &pose, motion, capsule, options);
     let latest = options.max_time_of_impact;
     let nearly = |id, best| sweep.meets(&mesh.triangle(id), best);
     let nearest = mesh.bvh().find_best(latest, bounds_met, nearly);
@@ -73,6 +65,9 @@ pub(crate) fn cast_capsule(
     let until = first.map_or(until, |hit| hit.time_of_impact.min(until));
     // What is met as soon as that one, or so nearly that only the cast tells.
     let hit = mesh.bvh().find_best(latest, bounds_met, |id, best| {
+        if nearest.is_some_and(|(nearest, _)| nearest == id) {
+            return first;
+        }
         sweep.meets(&mesh.triangle(id), best.min(until))?;
         cast(id)
     });
@@ -80,6 +75,55 @@ pub(crate) fn cast_capsule(
         hit.subshape1 = id;
         hit.swapped()
     }))
+}
+
+/// The nearest of what casting a capsule at some triangles hits, seen from the
+/// triangle, and which it is.
+pub(crate) fn cast_at_triangles<'a, Id: Copy>(
+    pose: &Pose,
+    motion: Vector,
+    capsule: &Capsule,
+    triangles: impl Iterator<Item = (&'a Triangle, Id)> + Clone,
+    options: ShapeCastOptions,
+) -> Option<(Id, ShapeCastHit)> {
+    let sweep = Sweep {
+        axis: capsule.segment.transformed(pose),
+        motion,
+        reach: capsule.radius + options.target_distance,
+    };
+    let latest = options.max_time_of_impact;
+    let mut nearest: Option<(Real, usize, &Triangle, Id)> = None;
+    for (at, (triangle, id)) in triangles.clone().enumerate() {
+        let until = nearest.map_or(latest, |(time, ..)| time);
+        if let Some(time) = sweep.meets(triangle, until).filter(|time| *time < until) {
+            nearest = Some((time, at, triangle, id));
+        }
+    }
+    let (_, first, triangle, id) = nearest?;
+    let cast = |triangle| cast_at(triangle, pose, motion, capsule, options);
+    let mut best = cast(triangle).map(|hit| (id, hit));
+    for (at, (triangle, id)) in triangles.enumerate() {
+        let until = best.map_or(latest, |(_, hit)| hit.time_of_impact);
+        if at == first || sweep.meets(triangle, until).is_none() {
+            continue;
+        }
+        if let Some(hit) = cast(triangle).filter(|hit| hit.time_of_impact < until) {
+            best = Some((id, hit));
+        }
+    }
+    best
+}
+
+/// What casting a capsule at a triangle hits, seen from the triangle.
+fn cast_at(
+    triangle: &Triangle,
+    pose: &Pose,
+    motion: Vector,
+    capsule: &Capsule,
+    options: ShapeCastOptions,
+) -> Option<ShapeCastHit> {
+    let (at, still) = (&Pose::IDENTITY, Vector::ZERO);
+    cast_shapes(at, still, triangle, pose, motion, capsule, options).ok()?
 }
 
 /// A capsule on its way, in the frame of a mesh.
@@ -91,39 +135,123 @@ struct Sweep {
 }
 
 impl Sweep {
-    /// A time before which it does not touch `triangle`, and mostly just before
-    /// it does. None if it does not by the time `until`.
+    /// A time before which it does not touch `triangle`, just before it does.
+    /// None if it does not by the time `until`.
     ///
-    /// Two things with a gap between them stay apart at least until the motion
-    /// along the gap has closed it, whatever else they do. So it is moved on
-    /// that far, to look again.
+    /// The axis is at the triangle when its lower end is in what the triangle
+    /// passes over as it is moved back along the axis, a prism. It touches
+    /// where that end, which moves on a line, comes as near to the prism as
+    /// the reach is: near one of its sides, or an edge, or a corner.
     fn meets(&self, triangle: &Triangle, until: Real) -> Option<Real> {
-        let mut time = 0.0;
-        for _ in 0..LOOKS {
-            let gap = gap(&self.axis, self.motion * time, triangle);
-            let width = gap.length();
-            let left = width - self.reach - NEARLY;
-            if left <= 0.0 {
-                break;
+        let (end, motion) = (self.axis.a, self.motion);
+        let back = self.axis.a - self.axis.b;
+        let reach = self.reach + NEARLY;
+        let low = [triangle.a, triangle.b, triangle.c].map(|corner| corner - end);
+        let normal = (low[1] - low[0]).cross(low[2] - low[0]);
+        // As soon as it can be that near the triangle's plane at all.
+        let (over, along) = (normal.dot(low[0]), normal.dot(back));
+        let (least, most) = (over + along.min(0.0), over + along.max(0.0));
+        let (thick, closing) = (reach * normal.length(), normal.dot(motion));
+        if least > thick && closing * until < least - thick
+            || most < -thick && closing * until > most + thick
+        {
+            return None;
+        }
+        let high = low.map(|corner| corner + back);
+        let mut first = until;
+        let mut touched = false;
+        let mut keep = |time: Option<Real>| {
+            if let Some(time) = time.filter(|time| *time <= first) {
+                (first, touched) = (time, true);
             }
-            let closing = gap.dot(self.motion) / width;
-            if closing <= 0.0 {
-                return None;
+        };
+        let upright = back != Vector::ZERO;
+        let sides = [(0, 1), (1, 2), (2, 0)];
+        for corners in std::iter::once(&low).chain(upright.then_some(&high)) {
+            let [a, b, c] = *corners;
+            keep(near_side(a, [b - a, c - a], false, motion, reach));
+            for (from, to) in sides {
+                keep(near_edge(
+                    corners[from],
+                    corners[to] - corners[from],
+                    motion,
+                    reach,
+                ));
             }
-            time += left / closing;
-            if time > until {
-                return None;
+            for corner in corners {
+                keep(near_middle(*corner, motion, reach));
             }
         }
-        Some(time)
+        if upright {
+            for (from, to) in sides {
+                keep(near_side(
+                    low[from],
+                    [low[to] - low[from], back],
+                    true,
+                    motion,
+                    reach,
+                ));
+                keep(near_edge(low[from], back, motion, reach));
+            }
+            if crosses(self.axis.a, self.axis.b, triangle) {
+                keep(Some(0.0));
+            }
+        }
+        touched.then_some(first)
     }
 }
 
-/// From the point of `segment`, moved by `moved`, that is nearest to `triangle`
-/// to the one it is nearest to. Zero if they cross.
-fn gap(segment: &Segment, moved: Vector, triangle: &Triangle) -> Vector {
-    let (a, b) = (segment.a + moved, segment.b + moved);
-    nearest(a, b, triangle).map_or(Vector::ZERO, |(on_axis, on_triangle)| on_triangle - on_axis)
+/// When a point that starts at the origin comes within `reach` of a flat side
+/// over or under it: a triangle, or with `whole` a parallelogram.
+fn near_side(
+    corner: Vector,
+    [one, other]: [Vector; 2],
+    whole: bool,
+    motion: Vector,
+    reach: Real,
+) -> Option<Real> {
+    let normal = one.cross(other);
+    let area = normal.length_squared();
+    let (over, closing) = (normal.dot(corner), normal.dot(motion));
+    let thick = reach * area.sqrt();
+    let time = if over.abs() <= thick {
+        0.0
+    } else {
+        let time = (over - thick.copysign(over)) / closing;
+        if !(time >= 0.0 && time.is_finite()) {
+            return None;
+        }
+        time
+    };
+    let point = motion * time - corner;
+    let by_one = normal.dot(point.cross(other));
+    let by_other = normal.dot(one.cross(point));
+    let most = if whole {
+        by_one.max(by_other)
+    } else {
+        by_one + by_other
+    };
+    (area > 0.0 && by_one >= 0.0 && by_other >= 0.0 && most <= area).then_some(time)
+}
+
+/// When it comes within `reach` of an edge from beside.
+fn near_edge(corner: Vector, edge: Vector, motion: Vector, reach: Real) -> Option<Real> {
+    let square = edge.length_squared();
+    let across = |line: Vector| line - edge * (line.dot(edge) / square);
+    let time = near_middle(across(corner), across(motion), reach)?;
+    let part = (motion * time - corner).dot(edge);
+    (0.0..=square).contains(&part).then_some(time)
+}
+
+/// When a point moving from the origin by `motion` is `reach` from `middle`.
+fn near_middle(middle: Vector, motion: Vector, reach: Real) -> Option<Real> {
+    let left = middle.length_squared() - reach * reach;
+    if left <= 0.0 {
+        return Some(0.0);
+    }
+    let (closing, square) = (middle.dot(motion), motion.length_squared());
+    let within = closing * closing - square * left;
+    (closing > 0.0 && within >= 0.0).then(|| left / (closing + within.sqrt()))
 }
 
 /// The points of the segment from `a` to `b` and of `triangle` that are nearest
@@ -211,6 +339,62 @@ pub(crate) mod tests {
             hit.status,
             [hit.subshape1, hit.subshape2],
         )
+    }
+
+    /// The time told is at most that of a cast, and as near before it as the
+    /// slack makes it where the two do not graze.
+    #[test]
+    fn a_sweep_knows_when_it_comes_to_a_triangle() {
+        let mut state = 11_u64;
+        let mut random = |around: f64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            around * ((state >> 33) as f64 / (1_u64 << 30) as f64 - 1.0)
+        };
+        let (mut hits, mut close) = (0, 0);
+        for round in 0..40_000 {
+            let mut point =
+                |around: f64| Vector::new(random(around), random(around), random(around));
+            let triangle = Triangle::new(point(1.0), point(1.0), point(1.0));
+            let (at, mut motion) = (point(1.0), point(1.0));
+            if round % 3 == 0 {
+                (motion.x, motion.z) = (0.0, 0.0);
+            }
+            let half = (random(0.5)).max(0.0);
+            let capsule = Capsule::new_y(half, 0.05 + random(0.2).abs());
+            let pose = Pose::from_translation(at);
+            let sweep = Sweep {
+                axis: capsule.segment.transformed(&pose),
+                motion,
+                reach: capsule.radius,
+            };
+            let options = ShapeCastOptions {
+                max_time_of_impact: 1.0,
+                ..ShapeCastOptions::default()
+            };
+            let hit = cast_at(&triangle, &pose, motion, &capsule, options);
+            let time = sweep.meets(&triangle, 1.0);
+            if let Some(hit) = hit {
+                hits += 1;
+                let time = time.expect("told of what a cast hits");
+                assert!(time <= hit.time_of_impact + 1.0e-9, "{time} {hit:?}");
+                close += usize::from(hit.time_of_impact - time < 0.002);
+                assert!(sweep.meets(&triangle, time * 0.99 - 1.0e-9).is_none() || time == 0.0);
+            } else if time.is_some() {
+                // Only what goes by within the slack.
+                let less = Sweep {
+                    reach: capsule.radius - 2.0 * NEARLY,
+                    ..sweep
+                };
+                assert_eq!(
+                    less.meets(&triangle, 1.0),
+                    None,
+                    "{triangle:?} {at:?} {motion:?}"
+                );
+            }
+        }
+        assert!(hits > 5_000 && close * 100 > hits * 97, "{close} of {hits}");
     }
 
     #[test]

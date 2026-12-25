@@ -358,6 +358,14 @@ ground.Update();
   Dynamics world holds the ground it was last bound to, so call
   `BindWorldCollision` before each step while the focuses move; with nothing
   changed it returns at once.
+- **A grid that follows somebody.** Publish a
+  [collision-derived grid](csharp-lifecycle.md#spatial-navigation) over a box
+  around the player, inside `Reach`, with its corners snapped to a step of a few
+  units and a vertical range that never changes. Publish it again when the box has
+  moved or tiles have become `Ready` in it: only the columns new to the box and
+  those by the tiles that came or went are derived, and the grid is the one a
+  whole derivation gives (`spatial/tests/heightfield_collider.rs`). Where no
+  ground stands yet the grid has no cells.
 - **Off the update.** The product samples on its workers. Committed tiles leave
   together as a [deferred collision batch](csharp-lifecycle.md#deferred-collision-residency)
   as the next call begins, and are live in a call after that.

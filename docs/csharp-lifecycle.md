@@ -1448,8 +1448,9 @@ publication took. Columns and edges are derived across the machine's cores.
 `NoPath` step result above); a high count on rough terrain means a fragmented
 box, where many goals are unreachable.
 A first derivation of a street of walls and houses took 4 to 6 µs of one core
-for each column. Reconstructed surfaces cost more, up to ten times that where
-they are rough: their bumps send level edges through the step solver.
+for each column. Ground that rises and falls costs more, as every edge that goes
+up runs through the step solver: about three times that over smooth hills, and
+up to eight times over rough reconstructed surfaces.
 
 #### Doors
 

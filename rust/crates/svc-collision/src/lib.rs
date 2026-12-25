@@ -77,7 +77,7 @@ pub use inspection::{
     CollisionBox, CollisionParts, CollisionTriangle, InspectedCollider, InspectedColliderSource,
     CUBOID_LINES, TRIANGLE_LINES,
 };
-pub use near::NearCollision;
+pub use near::{NearCollision, Surroundings};
 pub use voxel_body::{DynamicsRayFilter, DynamicsRayHit, DynamicsVoxelBodyInput, DynamicsVoxelHit};
 pub use voxel_surface::{VoxelBodyBlock, VOXEL_BODY_BLOCK};
 pub use water::{
@@ -883,12 +883,7 @@ impl CollisionProjection {
         let moving_shape = Capsule::new_y(capsule.half_height, capsule.radius);
         let velocity = Vector::new(translation.x, translation.y, translation.z);
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
-        let options = ShapeCastOptions {
-            max_time_of_impact: 1.0,
-            target_distance: contact_skin,
-            stop_at_penetration: true,
-            compute_impact_geometry_on_penetration: true,
-        };
+        let options = character_cast_options(contact_skin);
         let mut best: Option<CharacterCapsuleCastHit> = None;
         let query_bounds = swept_capsule_bounds(capsule, translation, contact_skin);
         let start = self.shape_point(capsule.center);
@@ -2193,7 +2188,7 @@ fn keep_nearest_character_hit(
     source: CharacterCollisionSource,
     hit: Option<ShapeCastHit>,
 ) {
-    let Some(hit) = hit else {
+    let Some(hit) = hit.map(ShapeCastHit::swapped) else {
         return;
     };
     if best.as_ref().is_some_and(|current| {
@@ -2202,14 +2197,28 @@ fn keep_nearest_character_hit(
     }) {
         return;
     }
-    *best = Some(CharacterCapsuleCastHit {
+    *best = Some(character_hit(source, &hit));
+}
+
+fn character_cast_options(contact_skin: f64) -> ShapeCastOptions {
+    ShapeCastOptions {
+        max_time_of_impact: 1.0,
+        target_distance: contact_skin,
+        stop_at_penetration: true,
+        compute_impact_geometry_on_penetration: true,
+    }
+}
+
+/// A character's hit, from one seen from what it meets.
+fn character_hit(source: CharacterCollisionSource, hit: &ShapeCastHit) -> CharacterCapsuleCastHit {
+    CharacterCapsuleCastHit {
         source,
         time_of_impact: hit.time_of_impact.clamp(0.0, 1.0),
-        point: WorldPos::new(hit.witness2.x, hit.witness2.y, hit.witness2.z),
-        normal: WorldVec::new(hit.normal2.x, hit.normal2.y, hit.normal2.z),
-        start_solid: starts_solid(&hit),
+        point: WorldPos::new(hit.witness1.x, hit.witness1.y, hit.witness1.z),
+        normal: WorldVec::new(hit.normal1.x, hit.normal1.y, hit.normal1.z),
+        start_solid: starts_solid(hit),
         converged: hit.status == ShapeCastStatus::Converged,
-    });
+    }
 }
 
 /// Whether a cast starts in contact: overlapping, or within (or exactly at)

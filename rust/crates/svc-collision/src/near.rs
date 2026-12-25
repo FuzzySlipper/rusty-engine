@@ -9,13 +9,16 @@
 
 use core_space::{WorldPos, WorldVec};
 use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
-use parry3d_f64::math::{Real, Vector};
-use parry3d_f64::shape::Triangle;
+use parry3d_f64::math::{Pose, Real, Vector};
+use parry3d_f64::shape::{Capsule, Triangle};
 use std::ops::ControlFlow;
+use std::sync::OnceLock;
 
+use crate::sweep::cast_at_triangles;
 use crate::{
-    admit_character_query, swept_capsule_bounds, world_to_point, CharacterCapsule,
-    CharacterCollisionQueryError, CollisionProjection, WorldAabb,
+    admit_character_query, character_cast_options, character_hit, swept_capsule_bounds,
+    world_to_point, CharacterCapsule, CharacterCapsuleCastHit, CharacterCollisionQueryError,
+    CharacterCollisionSource, CollisionProjection, WorldAabb,
 };
 
 /// What a scene's collision is made of.
@@ -30,7 +33,31 @@ enum Piece {
 pub struct NearCollision {
     within: Aabb,
     boxes: Vec<Aabb>,
-    triangles: Vec<(Aabb, Triangle)>,
+    /// Each with the number of what it is part of.
+    triangles: Vec<(Aabb, Triangle, u32)>,
+    sources: Vec<CharacterCollisionSource>,
+}
+
+/// The collision between two corners, taken out of the scene once it is asked
+/// for.
+pub struct Surroundings {
+    min: WorldPos,
+    max: WorldPos,
+    collision: OnceLock<NearCollision>,
+}
+
+impl Surroundings {
+    pub fn new(min: WorldPos, max: WorldPos) -> Self {
+        Self {
+            min,
+            max,
+            collision: OnceLock::new(),
+        }
+    }
+
+    pub fn collision(&self, projection: &CollisionProjection) -> &NearCollision {
+        (self.collision).get_or_init(|| projection.near_collision(self.min, self.max))
+    }
 }
 
 impl CollisionProjection {
@@ -40,11 +67,18 @@ impl CollisionProjection {
             within: Aabb::new(world_to_point(min), world_to_point(max)),
             boxes: Vec::new(),
             triangles: Vec::new(),
+            sources: Vec::new(),
         };
-        let _ = self.each_near(Some(WorldAabb { min, max }), |piece| {
+        let _ = self.each_near(Some(WorldAabb { min, max }), |source, piece| {
             match piece {
                 Piece::Box(piece) => near.boxes.push(piece),
-                Piece::Triangle(piece) => near.triangles.push((bounds_of(&piece), piece)),
+                Piece::Triangle(piece) => {
+                    if near.sources.last() != Some(&source) {
+                        near.sources.push(source);
+                    }
+                    let source = near.sources.len() as u32 - 1;
+                    near.triangles.push((bounds_of(&piece), piece, source));
+                }
             }
             ControlFlow::Continue(())
         });
@@ -63,7 +97,7 @@ impl CollisionProjection {
         let sweep = Sweep::new(capsule, translation);
         let bounds = swept_capsule_bounds(capsule, translation, 0.0);
         let mut told = true;
-        let met = self.each_near(bounds, |piece| {
+        let met = self.each_near(bounds, |_, piece| {
             let meets = match piece {
                 Piece::Box(_) if !sweep.is_level() => {
                     told = false;
@@ -84,7 +118,7 @@ impl CollisionProjection {
     fn each_near(
         &self,
         bounds: Option<WorldAabb>,
-        mut visit: impl FnMut(Piece) -> ControlFlow<()>,
+        mut visit: impl FnMut(CharacterCollisionSource, Piece) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         let around = |shift: Vector| {
             bounds.map_or(
@@ -97,29 +131,33 @@ impl CollisionProjection {
         };
         let shift = self.shape_pose().translation;
         let query = around(shift);
-        for (_, collider) in self.character_candidates(bounds) {
+        for (coord, collider) in self.character_candidates(bounds) {
+            let source = CharacterCollisionSource::VoxelChunk(*coord);
             if let Some(cubes) = &collider.cubes {
                 for index in cubes.bvh().intersect_aabb(&query) {
                     let (pose, shape) = &cubes.shapes()[index as usize];
                     if let Some(cuboid) = shape.as_cuboid() {
                         let middle = pose.translation + shift;
                         let piece = Aabb::from_half_extents(middle, cuboid.half_extents);
-                        visit(Piece::Box(piece))?;
+                        visit(source, Piece::Box(piece))?;
                     }
                 }
             }
             for part in collider.surfaces() {
                 for triangle in part.shape.bvh().intersect_aabb(&query) {
-                    visit(Piece::Triangle(moved(part.shape.triangle(triangle), shift)))?;
+                    let triangle = moved(part.shape.triangle(triangle), shift);
+                    visit(source, Piece::Triangle(triangle))?;
                 }
             }
         }
         let shift = self.static_meshes.shape_pose().translation;
         let query = around(shift);
-        for shape in self.static_meshes.shapes_near(bounds) {
+        for (instance, asset, shape) in self.static_meshes.shapes_near(bounds) {
+            let source = CharacterCollisionSource::StaticMesh { instance, asset };
             if let Some(mesh) = shape.as_trimesh() {
                 for triangle in mesh.bvh().intersect_aabb(&query) {
-                    visit(Piece::Triangle(moved(mesh.triangle(triangle), shift)))?;
+                    let triangle = moved(mesh.triangle(triangle), shift);
+                    visit(source, Piece::Triangle(triangle))?;
                 }
             }
         }
@@ -138,9 +176,41 @@ impl NearCollision {
         (level && self.within.contains(&bounds)).then(|| {
             let mut triangles = self.triangles.iter();
             self.boxes.iter().any(|piece| sweep.meets_box(piece))
-                || triangles
-                    .any(|(around, piece)| overlap(around, &bounds) && sweep.meets_triangle(piece))
+                || triangles.any(|(around, piece, _)| {
+                    overlap(around, &bounds) && sweep.meets_triangle(piece)
+                })
         })
+    }
+
+    /// The nearest hit of an upright capsule that moves by `translation`, as
+    /// [`CollisionProjection::cast_character_capsule_with_stats`] has it. None
+    /// if that is not told here: it leaves the box, or comes by boxes.
+    pub fn cast(
+        &self,
+        capsule: CharacterCapsule,
+        translation: WorldVec,
+        contact_skin: f64,
+    ) -> Option<Option<CharacterCapsuleCastHit>> {
+        let wide = CharacterCapsule {
+            radius: capsule.radius + contact_skin,
+            ..capsule
+        };
+        let sweep = Sweep::new(wide, translation);
+        let bounds = sweep.bounds();
+        let by_boxes = || self.boxes.iter().any(|piece| overlap(piece, &bounds));
+        if !self.within.contains(&bounds) || by_boxes() {
+            return None;
+        }
+        let triangles = self.triangles.iter();
+        let triangles = triangles.filter(|(around, ..)| overlap(around, &bounds));
+        let hit = cast_at_triangles(
+            &Pose::from_translation(world_to_point(capsule.center)),
+            Vector::new(translation.x, translation.y, translation.z),
+            &Capsule::new_y(capsule.half_height, capsule.radius),
+            triangles.map(|(_, triangle, source)| (triangle, *source)),
+            character_cast_options(contact_skin),
+        );
+        Some(hit.map(|(source, hit)| character_hit(self.sources[source as usize], &hit)))
     }
 }
 
@@ -357,9 +427,14 @@ fn apart([a, b]: [Vector; 2], [c, d]: [Vector; 2]) -> Real {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use parry3d_f64::math::Pose;
+    use crate::{
+        StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance,
+        StaticMeshInstanceId, StaticMeshTransform,
+    };
+    use core_space::{ChunkDims, GridId, VoxelGridSpec};
     use parry3d_f64::query::{cast_shapes, distance, ShapeCastOptions};
-    use parry3d_f64::shape::{Capsule, Cuboid};
+    use parry3d_f64::shape::Cuboid;
+    use svc_spatial::VoxelWorld;
 
     /// Numbers between two others, the same ones every time.
     struct Random(u64);
@@ -485,6 +560,7 @@ mod tests {
             within: Aabb::new(Vector::splat(-1.0), Vector::splat(1.0)),
             boxes: vec![Aabb::new(Vector::splat(0.5), Vector::splat(0.9))],
             triangles: Vec::new(),
+            sources: Vec::new(),
         };
         let capsule = |x| CharacterCapsule {
             center: WorldPos::new(x, 0.6, 0.6),
@@ -497,5 +573,78 @@ mod tests {
         assert_eq!(near.meets(capsule(0.0), by(1.0)), None);
         assert_eq!(near.meets(capsule(0.9), WorldVec::ZERO), None);
         assert_eq!(near.meets(capsule(0.0), WorldVec::new(0.4, 0.1, 0.0)), None);
+    }
+
+    /// Over two meshes of rough ground, side by side.
+    #[test]
+    fn what_is_near_is_hit_as_the_scene_is() {
+        let mut random = Random(3);
+        let side = 13;
+        let mut asset = |id| {
+            let points = (0..side * side).map(|at| {
+                let along = |at: usize| at as f64 * 0.25;
+                [along(at % side), random.within(0.0, 0.4), along(at / side)]
+            });
+            let faces = (0..(side - 1) * (side - 1)).flat_map(|at| {
+                let corner = (at / (side - 1) * side + at % (side - 1)) as u32;
+                let next = corner + side as u32;
+                [[corner, next, corner + 1], [corner + 1, next, next + 1]]
+            });
+            StaticMeshColliderAsset::new(StaticMeshAssetId(id), points.collect(), faces.collect())
+                .unwrap()
+        };
+        let assets = [asset(1), asset(2)];
+        let place = |id: u64, x| StaticMeshColliderInstance {
+            id: StaticMeshInstanceId(id),
+            asset: StaticMeshAssetId(id),
+            transform: StaticMeshTransform {
+                translation: [x, 0.0, -1.5],
+                ..StaticMeshTransform::IDENTITY
+            },
+        };
+        let grid = VoxelGridSpec::new(GridId::new(0), 1.0, ChunkDims::cubic(8).unwrap()).unwrap();
+        let mut scene = CollisionProjection::build(&VoxelWorld::new(grid));
+        let places = [place(1, -3.0), place(2, 0.0)];
+        scene.replace_static_meshes(assets, places).unwrap();
+        let corner = |x| WorldPos::new(x, x, x);
+        let near = scene.near_collision(corner(-1.4), corner(1.4));
+        let (mut hits, mut starts, mut outside) = (0, 0, 0);
+        for _ in 0..20_000 {
+            let (mut capsule, motion) = (random.capsule(), random.motion());
+            capsule.center.y = capsule.center.y.abs() + 0.3;
+            let Some(hit) = near.cast(capsule, motion, 0.02) else {
+                outside += 1;
+                continue;
+            };
+            let (cast, _) = scene
+                .cast_character_capsule_with_stats(capsule, motion, 0.02)
+                .unwrap();
+            assert_eq!(hit.is_some(), cast.is_some(), "{capsule:?} {motion:?}");
+            let (Some(hit), Some(cast)) = (hit, cast) else {
+                continue;
+            };
+            assert_eq!(hit.time_of_impact, cast.time_of_impact);
+            assert_eq!(hit.start_solid, cast.start_solid);
+            // Of those it touches as it starts either may be told.
+            if hit.time_of_impact > 0.0 {
+                // At an edge of two triangles by either, a rounding apart.
+                assert_eq!(hit.source, cast.source);
+                assert!(
+                    (hit.point - cast.point).length() < 1.0e-5,
+                    "{hit:?} {cast:?}"
+                );
+                assert!(
+                    (hit.normal - cast.normal).length() < 1.0e-5,
+                    "{hit:?} {cast:?}"
+                );
+                hits += 1;
+            } else {
+                starts += 1;
+            }
+        }
+        assert!(
+            hits > 1_000 && starts > 1_000 && outside > 1_000,
+            "{hits} {starts} {outside}"
+        );
     }
 }
