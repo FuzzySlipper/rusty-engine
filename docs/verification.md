@@ -149,7 +149,7 @@ should have, add it to the demo.
 `scripts/verify.sh` runs every test of the workspace, including every renderer
 target, with several test programs at once (`scripts/run_tests.py`); a failed
 one is not tried again, and one still running after half an hour is stopped and
-fails. New test files run by default. Refusal/limit, packed-output,
+fails, and its log ends with where its threads were (needs `gdb`). New test files run by default. Refusal/limit, packed-output,
 animation lifetime, retained-state and no-consumer/no-work assertions remain
 in this recurring run. Individual hardware-only cases are explicitly
 ignored. Other tests return early, and pass, when the adapter refuses what they
