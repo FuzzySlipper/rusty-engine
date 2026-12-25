@@ -249,7 +249,7 @@ impl ColumnBounds {
         ((x - self.min_x) * (self.max_z - self.min_z + 1) + (z - self.min_z)) as usize
     }
 
-    fn len(self) -> u64 {
+    pub(super) fn len(self) -> u64 {
         (self.max_x - self.min_x + 1) as u64 * (self.max_z - self.min_z + 1) as u64
     }
 }
@@ -268,10 +268,9 @@ pub(super) struct CollisionNavigationCache {
     /// World-space `[min_x, min_z, max_x, max_z]` of changes since; `None`
     /// when too many were recorded.
     dirty: Option<Vec<[f64; 4]>>,
-    /// The navigation revision whose installed projection, supports and edge
-    /// admission hold exactly these columns and edges; `None` once a rebase
-    /// moved them.
-    installed: Option<u64>,
+    /// Whether the projection, supports and edge admission installed beside
+    /// it hold exactly these columns and edges: until a rebase moves these.
+    installed: bool,
 }
 
 /// Records changed world boxes, or nothing once too many were recorded.
@@ -514,17 +513,22 @@ impl CollisionNavigationCache {
         };
         self.key = self.key.clone().translated(shift[1]);
         self.scene = after;
-        self.installed = None;
+        self.installed = false;
     }
 
-    /// The navigation revision this cache was installed as, while the
-    /// installed graph still matches it.
-    pub(super) fn installed_revision(&self) -> Option<u64> {
+    /// Whether the graph installed beside it still matches it.
+    pub(super) fn is_installed(&self) -> bool {
         self.installed
     }
 
-    pub(super) fn set_installed(&mut self, revision: u64) {
-        self.installed = Some(revision);
+    pub(super) fn set_installed(&mut self) {
+        self.installed = true;
+    }
+
+    /// Follows a publication that changes nothing: what was recorded lies
+    /// off the box.
+    pub(super) fn keep(&mut self) {
+        self.dirty = Some(Vec::new());
     }
 
     pub(super) fn bounds(&self) -> ColumnBounds {
@@ -573,6 +577,11 @@ impl CollisionNavigationDelta {
         self.edge_tests
     }
 
+    /// Whether `cache`, which it was derived against, is what it describes.
+    pub(super) fn changes_nothing(&self, cache: &CollisionNavigationCache) -> bool {
+        self.incremental && self.bounds == cache.bounds && self.derived.is_empty()
+    }
+
     pub(super) fn reused_columns(&self) -> u64 {
         self.bounds.len() - self.derived_columns()
     }
@@ -595,7 +604,7 @@ impl CollisionNavigationDelta {
                 columns: self.derived.into_iter().collect(),
                 edges: self.edges.into_iter().collect(),
                 dirty: Some(Vec::new()),
-                installed: None,
+                installed: false,
             };
             let graph = CollisionNavigationGraph::from_cache(grid, &cache);
             return (cache, graph);
@@ -652,7 +661,7 @@ impl CollisionNavigationDelta {
         cache.scene = self.scene;
         cache.bounds = self.bounds;
         cache.dirty = Some(Vec::new());
-        cache.installed = None;
+        cache.installed = false;
         let graph = graph.unwrap_or_else(|| CollisionNavigationGraph::from_cache(grid, &cache));
         (cache, graph)
     }

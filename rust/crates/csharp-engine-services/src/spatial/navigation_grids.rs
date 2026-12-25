@@ -103,6 +103,32 @@ impl GridFinish {
     }
 }
 
+impl GridFinish {
+    /// The grid installed from `cache`, published again with nothing of it
+    /// changed: what a publication resets is reset, the rest stays.
+    fn keep(
+        self,
+        mut cache: CollisionNavigationCache,
+        mut navigation: NavigationState,
+        started: Instant,
+    ) -> DerivedGrid {
+        cache.keep();
+        navigation.traversal = NavigationRules::default();
+        navigation.volumetric_traversal = VolumetricNavTraversalOverlay::empty();
+        if let Some(vertical) = &mut navigation.vertical_mapping {
+            vertical.snap = Some(self.snap);
+        }
+        if let NavigationSource::CollisionDerived(receipt) = &mut navigation.source {
+            receipt.derived_column_count = 0;
+            receipt.reused_column_count = cache.bounds().len();
+            receipt.edge_test_count = 0;
+            receipt.derivation_microseconds =
+                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        }
+        DerivedGrid { cache, navigation }
+    }
+}
+
 /// A collision-derived grid built and ready to install; its revision is set
 /// when it installs.
 pub(super) struct DerivedGrid {
@@ -247,7 +273,7 @@ impl SpatialSession {
         receipt.navigation_revision = revision;
         let receipt = *receipt;
         navigation.revision = revision;
-        cache.set_installed(revision);
+        cache.set_installed();
         self.refused_derivations.remove(&grid_id);
         // Replacing the composition's own grid ends the composition.
         let content = match self.grids.get(&grid_id) {
@@ -1002,29 +1028,29 @@ impl RuntimeSpatialBridge {
         // The installed navigation is updated in place when it is the one the
         // cache describes; nothing below can fail.
         let (previous, installed) = match session.take_collision_grid(grid_id) {
-            Some((cache, navigation)) => (Some(cache), Some(navigation)),
+            Some((cache, navigation)) if cache.is_installed() => {
+                if delta.changes_nothing(&cache) {
+                    let derived = finish.keep(cache, navigation, started);
+                    return Ok(session.install_collision_grid(grid_id, derived).0);
+                }
+                (Some(cache), Some(navigation))
+            }
+            Some((cache, _)) => (Some(cache), None),
             None => (None, None),
         };
-        let installed = installed
-            .filter(|navigation| {
-                previous
-                    .as_ref()
-                    .and_then(|cache| cache.installed_revision())
-                    == Some(navigation.revision)
+        let installed = installed.and_then(|navigation| {
+            let vertical = navigation.vertical_mapping?;
+            Some(CollisionNavigationGraph {
+                projection: navigation.projection,
+                supports: vertical.support_heights,
+                centers: vertical.cell_centers,
+                edge_admission: navigation.edge_admission?,
+                jumps: navigation
+                    .edge_kinds
+                    .map(|kinds| kinds.jumps)
+                    .unwrap_or_default(),
             })
-            .and_then(|navigation| {
-                let vertical = navigation.vertical_mapping?;
-                Some(CollisionNavigationGraph {
-                    projection: navigation.projection,
-                    supports: vertical.support_heights,
-                    centers: vertical.cell_centers,
-                    edge_admission: navigation.edge_admission?,
-                    jumps: navigation
-                        .edge_kinds
-                        .map(|kinds| kinds.jumps)
-                        .unwrap_or_default(),
-                })
-            });
+        });
         let derived = finish.build(delta, previous, installed, started);
         let (receipt, _) = session.install_collision_grid(grid_id, derived);
         Ok(receipt)
@@ -1120,7 +1146,7 @@ impl RuntimeSpatialBridge {
         })
     }
 
-    fn replace_navigation_traversal(
+    pub(super) fn replace_navigation_traversal(
         &mut self,
         request: &NativeNavigationTraversalReplaceRequest,
     ) -> Result<NativeNavigationTraversalReplaceReceipt, CsharpEngineServicesError> {

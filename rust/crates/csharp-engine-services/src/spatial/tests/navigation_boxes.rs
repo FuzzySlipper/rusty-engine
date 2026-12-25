@@ -15,6 +15,9 @@ const STREET: f64 = 24.0;
 const HIGH: f64 = 2.6;
 const DOOR: f64 = 2.2;
 
+/// How often a grid is published again with nothing changed.
+const REPEATS: u32 = 10;
+
 /// The corners of the boxes of a street with a wall across it: a gate and a
 /// postern in the wall, and three houses with a doorway each.
 fn street() -> Vec<[[f64; 3]; 2]> {
@@ -101,6 +104,111 @@ fn streets(count: usize) -> Arc<VoxelCollisionScene> {
     Arc::new(scene)
 }
 
+/// A session with `scene` of `count` streets, and what publishes a grid over
+/// them.
+fn over(
+    scene: &Arc<VoxelCollisionScene>,
+    count: usize,
+    cell: f64,
+    diagonal: bool,
+) -> (
+    RuntimeSpatialBridge,
+    NativeCollisionNavigationReplaceRequest,
+) {
+    let mut bridge = RuntimeSpatialBridge::new();
+    let session = bridge
+        .create(NativeSpatialSessionConfig {
+            collision_voxel_size: 1.0,
+            collision_chunk_size: 16,
+            voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+        })
+        .unwrap();
+    bridge.sessions.get_mut(&session.value).unwrap().scene = Arc::clone(scene);
+    let mut config = collision_navigation::flat_config(cell, 1, 0.3, 1.8, 45.0);
+    let mut character = CharacterControllerConfig::default();
+    character.shape.radius = 0.3;
+    character.shape.standing_height = 1.8;
+    config.maximum_drop = f64::from(character.surface.maximum_step_height);
+    config.character = native_character_config(character);
+    config.grid_id = GRID;
+    config.diagonal_neighbors = diagonal;
+    config.maximum_cells = 1 << 20;
+    let request = NativeCollisionNavigationReplaceRequest {
+        session,
+        world_min: NativeVec3 {
+            x: -12.0,
+            y: -1.0,
+            z: -14.0,
+        },
+        world_max: NativeVec3 {
+            x: -12.0 + (STREET * count as f64) as f32,
+            y: 3.0,
+            z: 11.0,
+        },
+        config,
+        deferred: false,
+    };
+    (bridge, request)
+}
+
+/// A box over which nothing changed is published again as it was: a solid
+/// area stays, a cell closed for the publication before does not, and later
+/// changes are still followed.
+#[test]
+fn a_grid_published_again_unchanged_is_the_grid_that_was() {
+    let scene = streets(1);
+    let (mut bridge, request) = over(&scene, 1, 0.5, false);
+    let session = request.session;
+    let first = bridge.replace_collision_navigation(&request).unwrap();
+    let was = fingerprint(&bridge, session);
+    let blocked = |bridge: &RuntimeSpatialBridge, cell| {
+        let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+        !grid.traversal().is_allowed(cell)
+    };
+    let cell = *{
+        let grid = bridge.sessions[&session.value].grid(GRID).unwrap();
+        let mapping = grid.vertical_mapping.as_ref().unwrap();
+        mapping.support_heights.keys().next().unwrap()
+    };
+    let closed = [NativeNavigationTraversalCell {
+        cell: native_nav_cell(cell),
+        allowed: false,
+        traversal_cost: 1,
+    }];
+    bridge
+        .replace_navigation_traversal(&NativeNavigationTraversalReplaceRequest {
+            session,
+            cells: closed.as_ptr(),
+            cells_len: closed.len(),
+            grid_id: GRID,
+        })
+        .unwrap();
+    assert!(blocked(&bridge, cell));
+    let cache = bridge.sessions[&session.value].grid_cache(GRID).unwrap();
+    assert!(cache.is_installed());
+
+    let again = bridge.replace_collision_navigation(&request).unwrap();
+    assert_eq!(fingerprint(&bridge, session), was);
+    assert!(!blocked(&bridge, cell));
+    assert!(again.navigation_revision > first.navigation_revision);
+    assert_eq!(
+        (again.derived_column_count, again.reused_column_count),
+        (0, first.derived_column_count)
+    );
+    assert_eq!(
+        (
+            again.projection_hash,
+            again.walkable_cell_count,
+            again.component_count
+        ),
+        (
+            first.projection_hash,
+            first.walkable_cell_count,
+            first.component_count
+        )
+    );
+}
+
 /// What a first derivation costs one core, over streets. `taskset -c 4 cargo
 /// test --release -p csharp-engine-services --lib measure_streets -- --ignored
 /// --nocapture`, with `case=` for one of them.
@@ -119,56 +227,32 @@ fn measure_streets() {
             continue;
         }
         let scene = streets(count);
-        let mut took = Vec::new();
+        let (mut took, mut again) = (Vec::new(), Vec::new());
         let mut last = None;
         for _ in 0..times {
-            let mut bridge = RuntimeSpatialBridge::new();
-            let session = bridge
-                .create(NativeSpatialSessionConfig {
-                    collision_voxel_size: 1.0,
-                    collision_chunk_size: 16,
-                    voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
-                })
-                .unwrap();
-            bridge.sessions.get_mut(&session.value).unwrap().scene = Arc::clone(&scene);
-            let mut config = collision_navigation::flat_config(cell, 1, 0.3, 1.8, 45.0);
-            let mut character = CharacterControllerConfig::default();
-            character.shape.radius = 0.3;
-            character.shape.standing_height = 1.8;
-            config.maximum_drop = f64::from(character.surface.maximum_step_height);
-            config.character = native_character_config(character);
-            config.grid_id = GRID;
-            config.diagonal_neighbors = diagonal;
-            config.maximum_cells = 1 << 20;
-            let request = NativeCollisionNavigationReplaceRequest {
-                session,
-                world_min: NativeVec3 {
-                    x: -12.0,
-                    y: -1.0,
-                    z: -14.0,
-                },
-                world_max: NativeVec3 {
-                    x: -12.0 + (STREET * count as f64) as f32,
-                    y: 3.0,
-                    z: 11.0,
-                },
-                config,
-                deferred: false,
-            };
+            let (mut bridge, request) = over(&scene, count, cell, diagonal);
+            let session = request.session;
             let started = std::time::Instant::now();
             let receipt = bridge.replace_collision_navigation(&request).unwrap();
             took.push(started.elapsed().as_secs_f64() * 1.0e6);
+            let started = std::time::Instant::now();
+            for _ in 0..REPEATS {
+                bridge.replace_collision_navigation(&request).unwrap();
+            }
+            again.push(started.elapsed().as_secs_f64() * 1.0e6 / f64::from(REPEATS));
             last = Some((bridge, session, receipt));
         }
         took.sort_by(f64::total_cmp);
+        again.sort_by(f64::total_cmp);
         let (bridge, session, receipt) = last.unwrap();
         let columns = receipt.derived_column_count as f64;
         println!(
-            "{name}: {columns} columns, {} cells, {} edge tests; {:.1} ms, {:.2} us a column; {}",
+            "{name}: {columns} columns, {} cells, {} edge tests; {:.1} ms, {:.2} us a column, {:.0} us again; {}",
             receipt.walkable_cell_count,
             receipt.edge_test_count,
             took[times / 2] / 1000.0,
             took[times / 2] / columns,
+            again[times / 2],
             fingerprint(&bridge, session),
         );
     }
