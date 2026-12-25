@@ -31,7 +31,7 @@ const STYLE = `
 .rusty-options {
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
   background: var(--_ro-background); border: 1px solid var(--_ro-border); border-radius: var(--_ro-radius);
-  overflow: hidden; user-select: none;
+  overflow: hidden; user-select: none; scrollbar-width: thin; scrollbar-color: var(--_ro-border) transparent;
 }
 .rusty-options *, .rusty-options *::before { box-sizing: border-box; }
 .rusty-options button {
@@ -83,7 +83,7 @@ html[data-rusty-input=pointer] .rusty-options button:hover { border-color: var(-
 .rusty-options .rusty-options__toggle[aria-checked=true] { background: var(--_ro-accent); color: var(--_ro-on-accent); border-color: var(--_ro-accent); }
 .rusty-options .rusty-options__choice { flex: 1; min-width: 0; text-align: left; display: flex; justify-content: space-between; gap: 0.5rem; }
 .rusty-options__choice::after { content: '▾'; color: var(--_ro-muted); }
-.rusty-options .rusty-options__slot { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.3rem 0.4rem; }
+.rusty-options .rusty-options__slot { flex: 1 1 0; min-width: 0; line-height: 1.15; padding: 0.3rem 0.4rem; }
 .rusty-options--keys-only .rusty-options__control--action > :nth-child(3) { display: none; }
 .rusty-options .rusty-options__slot--empty { color: var(--_ro-muted); }
 .rusty-options .rusty-options__slot--missing { color: var(--_ro-warning); border-color: var(--_ro-warning); }
