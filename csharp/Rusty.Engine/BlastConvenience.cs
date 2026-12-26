@@ -89,10 +89,11 @@ public static class BlastConvenience
     /// <summary>
     /// As <see cref="BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, Action{VoxelBodyEditResult}, uint)"/>, with
     /// what a fire did to bodies since (<see cref="FireConvenience.BurnBodies"/>) in the same edits. One after the other would
-    /// lose what the second did to a piece that the first broke off, which is another body then.
+    /// lose what the second did to a piece that the first broke off, which is another body then. What is in
+    /// <paramref name="shatters"/> comes apart about what the blasts broke.
     /// </summary>
     public static void BreakBodies(this ReadOnlyMemory<BlastBreak> breaks, IVoxelBodiesService bodies, ReadOnlyMemory<FireChange> burnt,
-        Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0)
+        Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0, ReadOnlyMemory<VoxelBodyShatter> shatters = default)
     {
         // Plain loops: a query is compiled for the structs it is first used with, in the update in which something breaks.
         Dictionary<VoxelBodyReference, List<VoxelBodyBrush>>? broke = null;
@@ -117,11 +118,11 @@ public static class BlastConvenience
                 // An edit's brushes leave the cells it names alone, so what chars where the blast is does so before.
                 foreach ((VoxelBodyCell cell, uint slot) in cells) (brushes is not null && slot != 0 ? chars : goes).Add(new(cell, slot, 0));
                 if (chars.Count > 0) bodies.Edit(new VoxelBodyEditRequest(body, chars.ToArray()) with { Split = false });
-                Edit(new VoxelBodyEditRequest(body, goes.ToArray()) with { Brushes = brushes?.ToArray() });
+                Edit(new VoxelBodyEditRequest(body, goes.ToArray()) with { Brushes = brushes?.ToArray(), Shatters = brushes is null ? default : shatters });
             }
         }
         if (broke is null) return;
-        foreach ((VoxelBodyReference body, List<VoxelBodyBrush> brushes) in broke) Edit(new VoxelBodyEditRequest(body, brushes.ToArray()));
+        foreach ((VoxelBodyReference body, List<VoxelBodyBrush> brushes) in broke) Edit(new VoxelBodyEditRequest(body, brushes.ToArray()) with { Shatters = shatters });
 
         void Edit(VoxelBodyEditRequest edit)
         {

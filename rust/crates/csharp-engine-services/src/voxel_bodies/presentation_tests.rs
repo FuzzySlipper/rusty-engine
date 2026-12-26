@@ -358,6 +358,11 @@ impl Game {
             impulses_len: 0,
             cells: std::ptr::null(),
             cells_len: 0,
+            shatters: std::ptr::null(),
+            shatters_len: 0,
+            jolts: std::ptr::null(),
+            jolts_len: 0,
+            burst: 0.0,
             split: true,
             rubble_below: 0,
         };

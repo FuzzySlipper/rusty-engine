@@ -1,0 +1,115 @@
+//! The blows that may break bodies, told to a product that breaks what falls or
+//! is run into. What a blow does is an ordinary edit of the product's.
+
+use super::*;
+use crate::impacts::touched_cell;
+
+impl RuntimeVoxelBodiesBridge {
+    fn listen_for_blows(
+        &mut self,
+        request: &NativeVoxelBodyBlowsRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        // SAFETY: the generated caller keeps the request's array for the call.
+        let stands =
+            unsafe { borrowed_slice(request.stands, request.stands_len, "voxel body stands")? };
+        let stands = (stands.iter())
+            .map(|row| Ok((VoxelMaterialId::new(slot(row.material_slot)?), row.speed)))
+            .collect::<Result<_, CsharpEngineServicesError>>()?;
+        let dynamics = sibling(self.dynamics).ok_or_else(|| refused("the host has no Dynamics"))?;
+        dynamics.hear_knocks(request.world.value, stands)
+    }
+
+    fn read_blows(
+        &mut self,
+        world: NativeDynamicsWorldHandle,
+    ) -> Result<NativeVoxelBodyBlowsResult, CsharpEngineServicesError> {
+        let dynamics = sibling(self.dynamics).ok_or_else(|| refused("the host has no Dynamics"))?;
+        let mut told = Vec::new();
+        let (touches, stands) = match dynamics.knocks(world.value)? {
+            Some(knocks) if !knocks.blows.is_empty() => {
+                (std::mem::take(&mut knocks.blows), knocks.stands.clone())
+            }
+            _ => Default::default(),
+        };
+        for touch in &touches {
+            for side in [touch.first.body, touch.second.body] {
+                let Some((id, pose)) = dynamics.voxel_body(world.value, side) else {
+                    continue;
+                };
+                let Some(body) = self.bodies.get(id) else {
+                    continue;
+                };
+                let Some((cell, material)) = touched_cell(body, pose, touch) else {
+                    continue;
+                };
+                let Some(&stand) = stands.get(&material) else {
+                    continue;
+                };
+                let weakest = body.parts().map_or(1.0, |parts| parts.weakest().min(1.0));
+                if touch.speed <= stand * weakest {
+                    continue;
+                }
+                let [x, y, z] = touch.point;
+                // The solver's normal goes either way: a body is pushed towards
+                // its middle.
+                let middle = body.occupied().map_or([0.0; 3], |occupied| {
+                    let (min, max) = (body.cell_min(occupied.min), body.cell_min(occupied.max));
+                    std::array::from_fn(|axis| 0.5 * (min[axis] + max[axis]))
+                });
+                let middle = point(pose.to_world(middle));
+                let [across, up, along] = touch.normal;
+                let towards =
+                    (middle.x - x) * across + (middle.y - y) * up + (middle.z - z) * along;
+                let length = (across * across + up * up + along * along).sqrt();
+                let way = towards.signum() / length.max(f32::MIN_POSITIVE);
+                told.push(NativeVoxelBodyBlow {
+                    body: NativeVoxelBodyReference { value: id.0 },
+                    cell: native_cell(cell),
+                    material_slot: material.raw().into(),
+                    point: NativeVec3 { x, y, z },
+                    direction: NativeVec3 {
+                        x: across * way,
+                        y: up * way,
+                        z: along * way,
+                    },
+                    speed: touch.speed,
+                    stands: stand,
+                    energy: touch.energy,
+                });
+            }
+        }
+        let result = NativeVoxelBodyBlowsResult {
+            blows: told.as_ptr(),
+            blows_len: told.len(),
+        };
+        self.result.hold(told);
+        Ok(result)
+    }
+}
+
+pub(super) unsafe extern "C" fn listen_for_blows(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyBlowsRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.listen_for_blows(&*request),
+    )
+}
+
+pub(super) unsafe extern "C" fn read_blows(
+    context: *mut c_void,
+    world: NativeDynamicsWorldHandle,
+    result: *mut NativeVoxelBodyBlowsResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_blows(world),
+    )
+}

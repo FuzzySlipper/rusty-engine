@@ -207,17 +207,17 @@ public readonly partial record struct VoxelBodyEditRequest
 {
     /// <summary>
     /// Lands <paramref name="Brushes"/> together and sets loose the pieces they cut off. Use
-    /// <c>with</c> to say what each material resists and how it scorches, to push what is left, and
-    /// to return small pieces as rubble.
+    /// <c>with</c> to say what each material resists and how it scorches, to push what is left, to
+    /// have what is brittle come apart in <see cref="Shatters"/>, and to return small pieces as rubble.
     /// </summary>
     public VoxelBodyEditRequest(VoxelBodyReference Body, ReadOnlyMemory<VoxelBodyBrush> Brushes)
-        : this(Body, Brushes, default, default, default, default, true, 0)
+        : this(Body, Brushes, default, default, default, default, default, default, 0, true, 0)
     {
     }
 
     /// <summary>Makes cells what the product says and sets loose the pieces that come of it.</summary>
     public VoxelBodyEditRequest(VoxelBodyReference Body, ReadOnlyMemory<VoxelBodyCellEdit> Cells)
-        : this(Body, default, default, default, default, Cells, true, 0)
+        : this(Body, default, default, default, default, Cells, default, default, 0, true, 0)
     {
     }
 

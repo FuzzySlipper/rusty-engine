@@ -23,6 +23,9 @@ const DEFAULT_REACH: f32 = 6.0;
 const DEFAULT_CANDELA: f32 = 20.0;
 
 /// A model of the lab. What only the lab reads is left out.
+/// The Engine has a byte for the part of a cell.
+const MOST_GLUES: usize = 255;
+
 #[derive(Debug, Clone, Deserialize)]
 struct Model {
     id: String,
@@ -522,6 +525,12 @@ impl<'a> Packing<'a> {
             }
             glues.push(glue);
             numbers.insert(name.as_str(), glues.len() as u16);
+        }
+        if glues.len() > MOST_GLUES {
+            told.error(format!(
+                "{} parts have a glue of their own: {MOST_GLUES} at most",
+                glues.len()
+            ));
         }
         (glues, numbers)
     }
