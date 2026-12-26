@@ -1963,6 +1963,8 @@ impl CharacterControllerService {
             {
                 stance_blocked = true;
             } else {
+                // Its feet stay where they are, and so does where it was held.
+                motion.fall_origin_y += (new_height - old_height) * 0.5;
                 center = candidate_center;
                 motion.stance = requested_stance;
             }
@@ -2129,7 +2131,15 @@ impl CharacterControllerService {
             } else {
                 controlled = air_velocity(controlled, wish_velocity, config, dt);
             }
-            let jump_available = motion.grounded || motion.coyote_remaining > 0.0;
+            let stands = motion.grounded || motion.coyote_remaining > 0.0;
+            let jump_speed = if stands {
+                config.vertical.jump_speed
+            } else if motion.wedged {
+                wedged_jump_speed(center.y as f32 - motion.fall_origin_y, config)
+            } else {
+                0.0
+            };
+            let jump_available = stands || jump_speed > 0.0;
             let jump_requested = motion.jump_buffer_remaining > 0.0
                 || (config.jump.held_input_retriggers && command.jump_held);
             if jump_available && jump_requested && motion.landing_lockout_remaining <= 0.0 {
@@ -2139,10 +2149,11 @@ impl CharacterControllerService {
                         fact.departed = true;
                     }
                 }
-                controlled.y = config.vertical.jump_speed;
+                controlled.y = jump_speed;
                 motion.jump_buffer_remaining = 0.0;
                 motion.coyote_remaining = 0.0;
                 motion.grounded = false;
+                motion.wedged = false;
             } else if !motion.grounded || controlled.y > 0.0 {
                 // Written as max then min, not `clamp`: a fall speed whose
                 // negation is above the rise speed limits to the rise speed
@@ -2205,6 +2216,9 @@ impl CharacterControllerService {
             rides,
             aboard,
             may_step: motion.grounded,
+            // Only where it walks: what slides it down its faces would take it up
+            // onto the rim by itself, again and again.
+            steps_out: motion.wedged && !free_mode && wish_velocity != Vec3::ZERO,
             config,
             query_stats: &mut query_stats,
         })?;
@@ -2214,6 +2228,7 @@ impl CharacterControllerService {
         controlled = solve.velocity - given;
         let contacts = solve.contacts;
         let step = solve.step;
+        let wedged = solve.wedged;
 
         if let Some(contact) = contacts
             .iter()
@@ -2389,6 +2404,7 @@ impl CharacterControllerService {
             ground = None;
         }
         motion.grounded = ground.is_some();
+        motion.wedged = wedged && !motion.grounded && !free_mode;
         if motion.grounded {
             // Ground-plane clipping can turn horizontal travel into an upward
             // tangent. It follows the surface this tick; it is not a launch
@@ -2477,6 +2493,17 @@ impl CharacterControllerService {
         if motion.grounded {
             motion.fall_origin_y = center.y as f32;
             motion.peak_y = center.y as f32;
+        }
+        if motion.wedged {
+            let above = center.y as f32 - motion.fall_origin_y;
+            let jump = config.vertical.jump_speed * config.vertical.jump_speed;
+            // Well above where a jump goes, something else has brought it here.
+            // A game may let it jump less high crouched, so that says nothing.
+            let brought = motion.stance == CharacterStance::Standing
+                && 2.0 * config.vertical.gravity * above > BROUGHT_HIGHER * jump;
+            if above < 0.0 || brought {
+                motion.fall_origin_y = center.y as f32;
+            }
         }
         let position_after = vec3_from_pos(center)?;
         Ok(CharacterStepSolution {
@@ -2605,6 +2632,8 @@ struct MoveSolveInput<'a, F> {
     /// hands undo.
     aboard: Option<DynamicsBodyId>,
     may_step: bool,
+    /// Steep faces hold it, and it may step up from there.
+    steps_out: bool,
     config: &'a CharacterControllerConfig,
     query_stats: &'a mut CharacterCollisionQueryStats,
 }
@@ -2616,7 +2645,16 @@ struct MoveSolveOutput {
     blocks: Vec<CharacterBlockKind>,
     step: Option<CharacterStepFact>,
     casts: u16,
+    /// It was to go down, and the steep faces it met left it no way.
+    wedged: bool,
 }
+
+/// How many skins aside a move may look ahead from: further off it would see
+/// past what is in its way. Between faces some 40 degrees apart it is that many.
+const LONGEST_ASIDE: f64 = 3.0;
+/// How many times as far as it is deep a body is moved out of what it is in.
+/// Between two faces less than ten degrees apart the way is longer.
+const LONGEST_WAY_OUT: f64 = 12.0;
 
 fn move_and_slide<F>(
     input: MoveSolveInput<'_, F>,
@@ -2636,6 +2674,7 @@ where
         rides,
         aboard,
         may_step,
+        steps_out,
         config,
         query_stats,
     } = input;
@@ -2651,13 +2690,19 @@ where
     let mut step_attempted = false;
     let mut query_offset = WorldVec::ZERO;
     let mut touched = Faces::default();
+    let mut slim = 0.0;
     // Off everything it touches together: off one side of a groove alone leads
-    // into the other.
-    let mut leave = |normal: WorldVec| {
-        let gap = config.shape.contact_skin + config.recovery.normal_nudge;
-        let way = touched.way_out(normal, f64::from(gap));
-        touched.moved(way);
-        way
+    // into the other. In a gap of just its own width nothing leads off both
+    // sides: there it looks ahead a little slimmer, from where it is.
+    let mut leave = |normal: WorldVec, query_offset: &mut WorldVec, slim: &mut f64| {
+        let gap = f64::from(config.shape.contact_skin + config.recovery.normal_nudge);
+        if let Some(way) = touched.way_out(normal, gap, LONGEST_ASIDE) {
+            touched.moved(way);
+            *query_offset = *query_offset + way;
+        } else {
+            *query_offset = WorldVec::ZERO;
+            *slim = f64::from(config.recovery.unresolved_tolerance);
+        }
     };
     let requested_start = requested;
     let start_center = center;
@@ -2676,14 +2721,15 @@ where
             break;
         }
         casts = casts.saturating_add(1);
-        let Some(hit) = cast_world(
-            surfaces,
-            capsule(add_world(center, query_offset)),
-            vec3_world(remaining),
-            f64::from(config.shape.contact_skin),
-            query_stats,
-        )?
-        else {
+        let mut shape = capsule(add_world(center, query_offset));
+        shape.radius -= slim;
+        let skin = if slim > 0.0 {
+            0.0
+        } else {
+            f64::from(config.shape.contact_skin)
+        };
+        let translation = vec3_world(remaining);
+        let Some(hit) = cast_world(surfaces, shape, translation, skin, query_stats)? else {
             center = add_world(center, vec3_world(remaining));
             remaining = Vec3::ZERO;
             break;
@@ -2699,7 +2745,10 @@ where
             // character at a rejected step. Offset only the bounded query and
             // recast so later obstacles remain visible while authority stays
             // at the original center until movement is accepted.
-            query_offset = query_offset + leave(hit.normal);
+            if slim > 0.0 {
+                break;
+            }
+            leave(hit.normal, &mut query_offset, &mut slim);
             continue;
         }
         let kind = contact_kind(normal, slope_cos);
@@ -2714,7 +2763,7 @@ where
         } else {
             normal
         };
-        if may_step
+        if (may_step || (steps_out && !step_attempted))
             && config.solver.maximum_step_attempts > 0
             && casts.saturating_add(STEP_CASTS) <= config.solver.maximum_queries_per_step
             && contacts
@@ -2748,6 +2797,7 @@ where
                         rise: landing.rise,
                     }),
                     casts,
+                    wedged: false,
                 });
             }
         }
@@ -2801,12 +2851,20 @@ where
             velocity.y = 0.0;
         }
         moving = clip_against_planes(moving, &planes);
-        if hit.start_solid {
-            query_offset = query_offset + leave(hit.normal);
+        if hit.start_solid && slim == 0.0 {
+            leave(hit.normal, &mut query_offset, &mut slim);
         }
     }
+    let jammed = remaining.length_squared() > 1.0e-8
+        && (center - start_center).length() < f64::from(config.recovery.normal_nudge);
     if remaining.length_squared() > 1.0e-8 {
         blocks.push(CharacterBlockKind::SolverBudget);
+    }
+    let down = Vec3::new(0.0, -1.0, 0.0);
+    let no_way_down = !faces.is_empty() && clip_against_planes(down, &faces).y > -1.0e-4;
+    let wedged = requested_start.y < 0.0 && (jammed || no_way_down);
+    if wedged {
+        velocity.y = velocity.y.max(0.0);
     }
     Ok(MoveSolveOutput {
         center,
@@ -2819,7 +2877,23 @@ where
             rise: 0.0,
         }),
         casts,
+        wedged,
     })
+}
+
+/// How many times as high as a jump goes a wedged body must be to have come there
+/// by something else. At just that height each hop would be a new beginning.
+const BROUGHT_HIGHER: f32 = 1.1;
+
+/// How fast a body held `above` the lowest place that has held it since it last
+/// stood on the ground may jump: as fast as a jump from there would still be at
+/// this height. So however often it hops from one hold to the next, it gets no
+/// higher than by one jump.
+fn wedged_jump_speed(above: f32, config: &CharacterControllerConfig) -> f32 {
+    let vertical = &config.vertical;
+    (vertical.jump_speed * vertical.jump_speed - 2.0 * vertical.gravity * above.max(0.0))
+        .max(0.0)
+        .sqrt()
 }
 
 /// Lowers a body towards a support that a narrower probe found `by` metres down:
@@ -3685,7 +3759,9 @@ fn recover(
         };
         passes += 1;
         let depth = overlap.penetration_depth + f64::from(limits.normal_nudge);
-        let way = faces.way_out(overlap.normal, depth);
+        // Where no way leads out of all of them, out of this one alone.
+        let way = (faces.way_out(overlap.normal, depth, LONGEST_WAY_OUT))
+            .unwrap_or_else(|| scale_world(overlap.normal, depth));
         let wanted = finite_f32(dot_world(way, way).sqrt())?;
         let mut fastest = limits.maximum_speed * dt;
         let body = body_of(bodies, overlap.source);
@@ -3737,22 +3813,19 @@ struct Faces(Vec<(WorldVec, f64)>);
 
 impl Faces {
     /// The shortest way that leads `depth` out of one more face and back into
-    /// none of these, or where there is none, out of that face alone.
-    fn way_out(&mut self, normal: WorldVec, depth: f64) -> WorldVec {
-        /// A way this many times as long as the character is deep, as between
-        /// two faces less than ten degrees apart, is none.
-        const LONGEST: f64 = 12.0;
+    /// none of these, if there is one no longer than `longest` times that.
+    fn way_out(&mut self, normal: WorldVec, depth: f64, longest: f64) -> Option<WorldVec> {
         const PARALLEL: f64 = 1.0e-6;
         const CLOSE: f64 = 1.0e-9;
         let alone = scale_world(normal, depth);
-        let mut shortest = alone;
-        let mut least = (LONGEST * depth).powi(2);
+        let mut shortest = None;
+        let mut least = (longest * depth).powi(2);
         let mut offer = |way: WorldVec| {
             let length = dot_world(way, way);
             if length < least
                 && (self.0.iter()).all(|&(other, left)| dot_world(way, other) >= left - CLOSE)
             {
-                (shortest, least) = (way, length);
+                (shortest, least) = (Some(way), length);
             }
         };
         offer(alone);

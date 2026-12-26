@@ -2654,17 +2654,22 @@ fn a_body_climbs_a_stair_less_deep_than_its_radius() {
 }
 
 /// Faces along z over `line` in x and y, and one across it at `wall` in z.
-fn groove_scene(line: [(f64, f64); 3], wall: Option<f64>) -> VoxelCollisionScene {
+fn groove_scene(line: impl AsRef<[(f64, f64)]>, wall: Option<f64>) -> VoxelCollisionScene {
     let far = [[0, -40, 0]];
     let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, far).unwrap();
+    let line = line.as_ref();
     let mut positions: Vec<_> = (line.iter())
         .flat_map(|&(x, y)| [[x, y, -40.0], [x, y, 30.0]])
         .collect();
-    let mut triangles = vec![[0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4]];
+    let faces = (0..line.len() as u32 - 1).map(|face| face * 2);
+    let mut triangles: Vec<_> = faces
+        .flat_map(|a| [[a, a + 1, a + 3], [a, a + 3, a + 2]])
+        .collect();
     if let Some(z) = wall {
+        let a = positions.len() as u32;
         positions
             .extend([[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]].map(|[x, y]| [x, y, z]));
-        triangles.extend([[6, 7, 8], [6, 8, 9]]);
+        triangles.extend([[a, a + 1, a + 2], [a, a + 2, a + 3]]);
     }
     scene
         .replace_static_mesh_colliders(
@@ -2810,6 +2815,169 @@ fn a_body_wedged_between_steep_faces_has_stopped_falling() {
         step(&mut walker, sequence, 1.0);
     }
     assert!(walker.position.x > 2.0, "{:?}", walker.position);
+}
+
+/// Drops a body into a groove or hole at x = 0 and lets it come to rest.
+fn dropped(scene: &VoxelCollisionScene, config: &CharacterControllerConfig) -> Walker {
+    let mut walker = Walker::at(Vec3::new(0.0, 4.0, 0.0));
+    let mut service = CharacterControllerService::default();
+    for sequence in 1..=120 {
+        let step = command(sequence, Vec2::ZERO);
+        walker.step(&mut service, scene, config, step).unwrap();
+    }
+    walker
+}
+
+/// Steep faces that hold a body are no ground to it, but it steps up from there
+/// onto what is near, and jumps onto what is higher.
+#[test]
+fn a_wedged_body_steps_or_jumps_out() {
+    let config = CharacterControllerConfig::default();
+    let run = |high: f64| high / 65.0f64.to_radians().tan();
+    // Its feet rest 0.48 m above the bottom, out of the snap's reach.
+    for (bank, jumps) in [(0.75, false), (0.85, false), (1.3, true), (1.6, true)] {
+        let line = [
+            (-run(4.0), 4.0),
+            (0.0, 0.0),
+            (run(bank), bank),
+            (30.0, bank),
+        ];
+        let scene = groove_scene(line, None);
+        let mut walker = dropped(&scene, &config);
+        let named = format!("a bank of {bank}, from {:?}", walker.position);
+        assert!(walker.motion.wedged && !walker.motion.grounded, "{named}");
+        let mut service = CharacterControllerService::default();
+        for sequence in 121..=180 {
+            let mut step = command(sequence, Vec2::new(1.0, 0.0));
+            step.jump_pressed = jumps && sequence == 121;
+            walker.step(&mut service, &scene, &config, step).unwrap();
+            let motion = walker.motion;
+            assert!(!(motion.wedged && motion.grounded), "{named}");
+        }
+        assert!(walker.motion.grounded, "{named} to {:?}", walker.position);
+        assert!(walker.position.x > 1.5, "{named} to {:?}", walker.position);
+    }
+}
+
+/// Up a rough chimney of just its own width nobody hops: what holds a body gives
+/// it no new jump, only what is left of the one from the lowest hold.
+#[test]
+fn hopping_in_a_chimney_does_not_climb() {
+    let mut config = CharacterControllerConfig::default();
+    config.shape.radius = 0.25;
+    // Two walls 0.5 m apart, 12 m high, with niches here and there.
+    let walls = (-1..48).flat_map(|y| (-12..=12).map(move |z| (y, z)));
+    let solid = walls.flat_map(|(y, z)| {
+        let near = |side: i64| 1 + i64::from((side + y * 7 + z * 11).rem_euclid(13) < 6);
+        let (right, left) = (near(0), near(5));
+        let ends = (-1..1).filter(move |_| z.abs() == 12);
+        let sides = (right..5).chain(-5..=-1 - left);
+        sides.chain(ends).map(move |x| [x, y, z])
+    });
+    let scene = VoxelCollisionScene::from_solid_voxels(0.25, 16, solid).unwrap();
+    for start in 0..12 {
+        let at = Vec3::new(0.0, 3.0, start as f32 * 0.31 - 1.7);
+        let mut walker = Walker::at(at);
+        let mut service = CharacterControllerService::default();
+        let mut lowest = None;
+        for sequence in 1..=1800 {
+            let turn = (sequence / 20) as f32 * 2.4;
+            let mut step = command(sequence, Vec2::new(turn.cos(), turn.sin()));
+            step.jump_pressed = true;
+            walker.step(&mut service, &scene, &config, step).unwrap();
+            let height = walker.position.y;
+            if walker.motion.grounded {
+                lowest = Some(height);
+            } else if walker.motion.wedged {
+                lowest = Some(lowest.map_or(height, |low: f32| low.min(height)));
+            }
+            let above = height - lowest.unwrap_or(height);
+            assert!(above < 1.3, "from {start}, step {sequence}: {above} up");
+        }
+    }
+}
+
+/// The higher a body is held above where it was last held or stood, the slower it
+/// jumps. Higher than it can have jumped it begins anew: a blast threw it there.
+#[test]
+fn a_wedged_jump_has_what_is_left_of_one_from_below() {
+    let config = CharacterControllerConfig::default();
+    let run = |high: f64| high / 65.0f64.to_radians().tan();
+    let scene = groove_scene([(-run(4.0), 4.0), (0.0, 0.0), (run(4.0), 4.0)], None);
+    let rest = dropped(&scene, &config);
+    let full = config.vertical.jump_speed;
+    let left = (full * full - 2.0 * config.vertical.gravity).sqrt();
+    let jumped = |walker: &mut Walker, config: &CharacterControllerConfig| {
+        let mut service = CharacterControllerService::default();
+        let mut step = command(200, Vec2::ZERO);
+        step.jump_pressed = true;
+        walker.step(&mut service, &scene, config, step).unwrap();
+        walker.motion.controlled_velocity.y
+    };
+    for (above, speed) in [(0.0, full), (1.0, left), (5.0, full)] {
+        let mut walker = rest.clone();
+        walker.motion.fall_origin_y = walker.position.y - above;
+        let mut service = CharacterControllerService::default();
+        let wait = command(199, Vec2::ZERO);
+        walker.step(&mut service, &scene, &config, wait).unwrap();
+        let speeds = (jumped(&mut walker, &config), speed);
+        assert!((speeds.0 - speeds.1).abs() < 0.05, "{above} up: {speeds:?}");
+    }
+
+    // Crouched, where a game lets it jump less high, and up again: no new jump.
+    let mut walker = rest.clone();
+    walker.motion.fall_origin_y = walker.position.y - 1.0;
+    let mut low = config.clone();
+    low.vertical.jump_speed = 3.0;
+    let mut service = CharacterControllerService::default();
+    for (sequence, crouch) in [(199, true), (200, true), (201, false), (202, false)] {
+        let mut step = command(sequence, Vec2::ZERO);
+        step.crouch_requested = crouch;
+        let config = if crouch { &low } else { &config };
+        walker.step(&mut service, &scene, config, step).unwrap();
+    }
+    let speed = jumped(&mut walker, &config);
+    assert!((speed - left).abs() < 0.2, "{speed} of {left}");
+}
+
+/// Over a hole of just its own width a body touches all four sides. It is still
+/// there, held by the rims, until it walks or jumps out.
+#[test]
+fn a_body_over_a_hole_as_wide_as_itself_gets_out() {
+    let mut config = CharacterControllerConfig::default();
+    let ground = (-20..20).flat_map(|x| (-20..20).map(move |z| (x, z)));
+    let solid = ground.flat_map(|(x, z)| {
+        let high = if (x, z) == (0, 0) { 0 } else { 2 };
+        (-1..high).map(move |y| [x, y, z])
+    });
+    let scene = VoxelCollisionScene::from_solid_voxels(0.5, 16, solid).unwrap();
+    for (radius, off, jumps) in [0.245f32, 0.25, 0.26].into_iter().flat_map(|radius| {
+        let offs = [0.0f32, 0.0005, 0.002, 0.01].into_iter();
+        offs.flat_map(move |off| [(radius, off, false), (radius, off, true)])
+    }) {
+        config.shape.radius = radius;
+        let named = format!("{radius} wide, {off} off the middle");
+        let mut walker = Walker::at(Vec3::new(0.25 + off, 2.5, 0.25 - off));
+        let mut service = CharacterControllerService::default();
+        for sequence in 1..=200 {
+            let ahead = if sequence > 120 { 1.0 } else { 0.0 };
+            let mut step = command(sequence, Vec2::new(ahead, 0.0));
+            step.jump_pressed = jumps && sequence == 121;
+            let receipt = walker.step(&mut service, &scene, &config, step).unwrap();
+            let deep = depth_in(&scene, &config, walker.position);
+            assert!(deep < 0.002, "{named}, step {sequence}: {deep} deep");
+            if (60..=120).contains(&sequence) {
+                assert!(walker.motion.wedged, "{named}, step {sequence}");
+                assert!(receipt.displacement.length() < 0.001, "{named}");
+            }
+        }
+        let grounded = walker.motion.grounded;
+        assert!(
+            grounded && walker.position.x > 1.5,
+            "{named}: {:?}",
+            walker.position
+        );
+    }
 }
 
 /// Pressed into a groove between a slope and another face, sharp or wide, and

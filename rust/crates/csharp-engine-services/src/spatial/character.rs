@@ -337,6 +337,7 @@ fn character_motion(
         external_velocity: native_vec3_value(value.external_velocity),
         stance,
         grounded: value.grounded,
+        wedged: value.wedged,
         jump_buffer_remaining: value.jump_buffer_remaining,
         coyote_remaining: value.coyote_remaining,
         landing_lockout_remaining: value.landing_lockout_remaining,
@@ -734,6 +735,7 @@ fn native_character_motion(value: CharacterMotion) -> NativeCharacterMotion {
         controlled_velocity: native_vec3(value.controlled_velocity),
         external_velocity: native_vec3(value.external_velocity),
         grounded: value.grounded,
+        wedged: value.wedged,
         stance: match value.stance {
             CharacterStance::Standing => NativeCharacterStance::Standing,
             CharacterStance::Crouched => NativeCharacterStance::Crouched,

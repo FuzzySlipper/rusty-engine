@@ -1994,6 +1994,16 @@ knock given with `ExternalImpulse` goes on by `ExternalDecayPerSecond`, landing 
 not. To stop a character in the air, set all three to zero. Walking against a wall
 of the body it stands on gives that body nothing.
 
+A character that comes to rest between faces too steep to stand on, with no
+ground within `FloorSnapDistance`, as in a groove or on the rims of a hole, is
+`CharacterMotion.Wedged` and not `Grounded`. It has stopped falling, may jump and
+steps up onto what is within its step height. `Contact` is one of the faces it
+rests on; `Ground` is absent. It has not landed: `PeakY` still tells its whole fall
+when it comes to the ground. A game that shows a standing pose or allows
+something only on the ground reads `Grounded || Wedged` where it wants both.
+However often it jumps from one hold to the next, it gets no higher than by one
+jump from `FallOriginY`, the ground it left or the lowest of those holds.
+
 ### Character tethers
 
 Set `CharacterStepRequest.Tether` with `CharacterTetherRequest.AtFixedAnchor`

@@ -1780,7 +1780,12 @@ pub struct NativeCharacterMotion {
     pub controlled_velocity: NativeVec3,
     /// What knocks gave it.
     pub external_velocity: NativeVec3,
+    /// It stands on ground.
     pub grounded: bool,
+    /// Faces too steep to stand on hold it up, with no ground in reach, as in a
+    /// groove or on the rims of a hole. It does not fall, and may jump or step up
+    /// from there. Never together with `grounded`: this is no landing.
+    pub wedged: bool,
     pub stance: NativeCharacterStance,
     pub jump_buffer_remaining: f32,
     pub coyote_remaining: f32,
@@ -1796,6 +1801,9 @@ pub struct NativeCharacterMotion {
     /// How fast the place that holds it moves. In the air, what it still has of
     /// that from the support it left, until it lands.
     pub support_point_velocity: NativeVec3,
+    /// The height of the ground it last stood on, or of the lowest place since
+    /// where it was wedged. A jump from where it is wedged gets no higher than one
+    /// from here would.
     pub fall_origin_y: f32,
     pub peak_y: f32,
     pub last_command_sequence: u64,

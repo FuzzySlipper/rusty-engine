@@ -25,6 +25,10 @@ pub struct CharacterMotion {
     pub external_velocity: Vec3,
     pub stance: CharacterStance,
     pub grounded: bool,
+    /// Steep faces hold it with no ground in reach, as in a groove or on the rims
+    /// of a hole: it does not fall, and may jump or step up from there. Never
+    /// together with `grounded`.
+    pub wedged: bool,
     pub jump_buffer_remaining: f32,
     pub coyote_remaining: f32,
     pub landing_lockout_remaining: f32,
@@ -37,6 +41,8 @@ pub struct CharacterMotion {
     /// How fast the place that holds it moves. In the air, what it still has of
     /// that from the support it left, until it lands.
     pub support_point_velocity: Vec3,
+    /// The height of the ground it last stood on, or of the lowest place since
+    /// where it was wedged.
     pub fall_origin_y: f32,
     pub peak_y: f32,
     pub last_command_sequence: u64,
@@ -62,6 +68,7 @@ impl CharacterMotion {
             external_velocity: Vec3::ZERO,
             stance: CharacterStance::Standing,
             grounded: false,
+            wedged: false,
             jump_buffer_remaining: 0.0,
             coyote_remaining: 0.0,
             landing_lockout_remaining: 0.0,

@@ -5,9 +5,9 @@ namespace Rusty.Engine;
 
 public readonly partial record struct CharacterMotion
 {
-    /// <summary>Creates the ordinary untethered value.</summary>
+    /// <summary>Creates the value of a character on no tether and not wedged.</summary>
     public CharacterMotion(Vector3 ControlledVelocity, Vector3 ExternalVelocity, bool Grounded, CharacterStance Stance, float JumpBufferRemaining, float CoyoteRemaining, float LandingLockoutRemaining, bool SupportEntityPresent, ulong SupportEntity, Vector3 SupportLocalAnchor, Vector3 SupportPreviousTranslation, Quaternion SupportPreviousRotation, Vector3 SupportPointVelocity, float FallOriginY, float PeakY, ulong LastCommandSequence, ulong CollisionWorldHash)
-        : this(false, 0, 0, false, 0, Vector3.Zero, Vector3.Zero, ControlledVelocity, ExternalVelocity, Grounded, Stance, JumpBufferRemaining, CoyoteRemaining, LandingLockoutRemaining, SupportEntityPresent, SupportEntity, default, SupportLocalAnchor, SupportPreviousTranslation, SupportPreviousRotation, SupportPointVelocity, FallOriginY, PeakY, LastCommandSequence, CollisionWorldHash)
+        : this(false, 0, 0, false, 0, Vector3.Zero, Vector3.Zero, ControlledVelocity, ExternalVelocity, Grounded, false, Stance, JumpBufferRemaining, CoyoteRemaining, LandingLockoutRemaining, SupportEntityPresent, SupportEntity, default, SupportLocalAnchor, SupportPreviousTranslation, SupportPreviousRotation, SupportPointVelocity, FallOriginY, PeakY, LastCommandSequence, CollisionWorldHash)
     {
     }
 }
