@@ -719,6 +719,15 @@ impl ProductHostDebugCatalog {
         ])
     }
 
+    /// Adds how much debris there is in the game as a whole.
+    pub fn with_debris(self) -> Self {
+        self.with_commands(&[(
+            "engine.debris",
+            "Read how much debris there is in the game as a whole, or set it: how many cubes for each that an edit asks for, such as 0.5, and how many are there at once at the most; and how many are there now",
+            &["share", "most"],
+        )])
+    }
+
     /// Adds the desktop window's UI page commands. A runtime that streams
     /// its frames refuses them: its page runs in the viewer's browser.
     pub fn with_ui_page(self) -> Self {

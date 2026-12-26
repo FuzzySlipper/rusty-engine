@@ -5,8 +5,10 @@
 //! hole is there to be looked at. As the call settles their looks are found
 //! in what draws them, and they go to the renderer, which moves and draws
 //! them; and the cells around them that are solid go with them, as far as
-//! they have come (`debris/ground.rs`). Nothing of it is state of the game.
+//! they have come (`debris/ground.rs`). How many of them fly is in
+//! `debris/amount.rs`. Nothing of it is state of the game.
 
+mod amount;
 mod ground;
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -23,6 +25,7 @@ use crate::{
     voxel_bodies::RuntimeVoxelBodiesBridge,
     voxel_scene_presentation::RuntimeVoxelScenePresentationBridge, CsharpEngineServicesError,
 };
+use amount::{cubes, Air};
 use ground::Grounds;
 
 /// How a material without a row of its own flies.
@@ -45,9 +48,17 @@ pub(crate) const HIT: NativeVoxelDebrisHit = NativeVoxelDebrisHit {
     share: 1.0,
     speed: 1.0,
 };
-/// The half cubes one voxel breaks into, of the eight it has: the others are
-/// too much for what they add.
-const HALVES: usize = 4;
+/// What a game has that says nothing of it.
+pub(crate) const SETTINGS: NativeVoxelDebrisSettings = NativeVoxelDebrisSettings {
+    share: 1.0,
+    most: 4_096,
+};
+/// How many of the cubes of a voxel with relief are half cubes at the least,
+/// as it is one of half cubes already.
+const RELIEF: f32 = 0.35;
+/// The half cubes of a voxel, by their corner from the first one: every other
+/// corner, then those between.
+const HALVES: [u8; 8] = [0, 3, 5, 6, 7, 4, 2, 1];
 /// What crumbles away of a body goes off slower than what a hit threw.
 pub(crate) const CRUMBLES: f32 = 0.35;
 /// What goes off slower than this turns over less.
@@ -82,10 +93,13 @@ pub(crate) struct Flight {
     matters: BTreeMap<u16, NativeVoxelDebrisMatter>,
 }
 
+/// A voxel that flies.
 #[derive(Debug, Clone, Copy)]
 struct Piece {
     cell: [i64; 3],
     value: VoxelValue,
+    /// In how many cubes.
+    cubes: u8,
     slow: bool,
     velocity: [f32; 3],
 }
@@ -122,18 +136,6 @@ fn share(seed: u32, piece: u32, nth: u32) -> f32 {
     ((word ^ word >> 31) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// `most` of `count` places, or all of them, evenly over the whole.
-pub(crate) fn evenly(count: usize, most: usize, seed: u32) -> impl Iterator<Item = usize> {
-    let taken = count.min(most);
-    (0..taken).map(move |at| {
-        if taken == count {
-            return at;
-        }
-        let along = at as f64 + f64::from(share(seed, at as u32, 11));
-        ((along * count as f64 / taken as f64) as usize).min(count - 1)
-    })
-}
-
 fn length([x, y, z]: [f32; 3]) -> f32 {
     (x * x + y * y + z * z).sqrt()
 }
@@ -168,16 +170,18 @@ fn way_out(cell: [i64; 3], open: &impl Fn([i64; 3]) -> bool) -> [f32; 3] {
 }
 
 impl Flight {
-    /// The debris a request asks for, if any.
+    /// The debris a request asks for, if any, in a game with `settings`.
     ///
     /// # Safety
     /// `matters` holds `len` rows for the call.
     pub unsafe fn asked(
-        how: NativeVoxelDebris,
+        mut how: NativeVoxelDebris,
+        settings: NativeVoxelDebrisSettings,
         matters: *const NativeVoxelDebrisMatter,
         len: usize,
     ) -> Result<Option<Self>, CsharpEngineServicesError> {
-        if how.most == 0 {
+        how.share *= settings.share;
+        if how.most == 0 || how.share <= 0.0 {
             return Ok(None);
         }
         // SAFETY: the caller's.
@@ -187,10 +191,6 @@ impl Flight {
             .filter_map(|row| Some((u16::try_from(row.material_slot).ok()?, *row)))
             .collect();
         Ok(Some(Self { how, matters }))
-    }
-
-    pub fn most(&self) -> usize {
-        self.how.most as usize
     }
 
     fn matter(&self, slot: u16) -> NativeVoxelDebrisMatter {
@@ -217,17 +217,23 @@ impl Flight {
         // Those side by side leave by one way: some dozens of ways in all.
         let block = (count / WAYS).cbrt().log2().ceil().clamp(1.0, 4.0) as u32;
         let mut ways = BTreeMap::new();
-        let mut pieces = Vec::with_capacity(gone.len().min(self.most()));
-        for (index, at) in (0u32..).zip(evenly(gone.len(), self.most(), seed)) {
+        // How many cubes for a voxel of each material there is.
+        let mut shares = BTreeMap::new();
+        for value in gone.iter().map(|gone| gone.value) {
+            (shares.entry(value.material())).or_insert_with_key(|material| {
+                material.map_or(0.0, |slot| self.matter(slot.raw()).share * self.how.share)
+            });
+        }
+        let wanted = (gone.iter()).map(|gone| shares[&gone.value.material()] * gone.hit.share);
+        let flying = cubes(wanted, self.how.most as usize, seed);
+        let mut pieces = Vec::with_capacity(flying.len());
+        for (index, (at, cubes)) in (0u32..).zip(flying) {
             let gone = gone[at];
             let Some(slot) = gone.value.material().map(|slot| slot.raw()) else {
                 continue;
             };
             let matter = self.matter(slot);
             let random = |nth| share(seed, index, nth);
-            if random(0) >= matter.share * gone.hit.share {
-                continue;
-            }
             let out = *(ways.entry(gone.cell.map(|along| along >> block)))
                 .or_insert_with(|| way_out(gone.cell, &open));
             // Where nothing says which way, they part from their middle.
@@ -260,6 +266,7 @@ impl Flight {
             pieces.push(Piece {
                 cell: gone.cell,
                 value: gone.value,
+                cubes,
                 slow: gone.hit.speed < SLOW,
                 velocity: velocity.map(|along| along as f32),
             });
@@ -271,6 +278,25 @@ impl Flight {
             pieces,
             shifted: [0.0; 3],
         })
+    }
+}
+
+impl Thrown {
+    /// No more cubes than there is `room` for, and fewer of all alike.
+    fn thin(&mut self, room: usize) {
+        let all: usize = (self.pieces.iter())
+            .map(|piece| usize::from(piece.cubes))
+            .sum();
+        if all <= room {
+            return;
+        }
+        let wanted = self.pieces.iter().map(|piece| f32::from(piece.cubes));
+        self.pieces = (cubes(wanted, room, self.seed).into_iter())
+            .map(|(at, cubes)| Piece {
+                cubes,
+                ..self.pieces[at]
+            })
+            .collect();
     }
 }
 
@@ -300,9 +326,15 @@ fn tile_origin(origin: [i64; 3], faces: &[Face; 6]) -> [f64; 3] {
 #[derive(Default)]
 pub(crate) struct RuntimeDebris {
     grounds: Grounds,
+    air: Air,
 }
 
 impl RuntimeDebris {
+    /// About how many cubes are in the air or lie there.
+    pub(crate) fn there(&self) -> usize {
+        self.air.there()
+    }
+
     /// Send what the call threw, and what is solid around all that flies, to
     /// the renderer. `seconds` have passed, and the call moved the world by
     /// `shifted`.
@@ -315,10 +347,13 @@ impl RuntimeDebris {
         scenes: &RuntimeVoxelScenePresentationBridge,
     ) -> Vec<DebrisProjectionOp> {
         self.grounds.advance(seconds, shifted);
+        self.air.advance(seconds);
         let mut thrown = bodies.take_thrown();
         thrown.append(&mut spatial.thrown);
         let mut throws = Vec::new();
-        for thrown in &thrown {
+        let most = spatial.debris.most as usize;
+        for thrown in &mut thrown {
+            thrown.thin(self.air.room(most));
             self.send(thrown, shifted, bodies, spatial, scenes, &mut throws);
         }
         let mut ops = self.grounds.settle(bodies, spatial, scenes);
@@ -370,7 +405,6 @@ impl RuntimeDebris {
         };
         let mut looks: Looks = BTreeMap::new();
         let mut described = Vec::new();
-        let mut room = thrown.flight.most().saturating_sub(thrown.pieces.len());
         // Those that turn and last alike are of one throw.
         let mut flying: BTreeMap<(bool, u32), Vec<DebrisPiece>> = BTreeMap::new();
         let (mut fastest, mut longest) = (0.0f32, 0.0f32);
@@ -412,26 +446,17 @@ impl RuntimeDebris {
             longest = longest.max(seconds);
             let out = flying.entry((piece.slow, seconds.to_bits())).or_default();
             let random = |nth| share(thrown.seed ^ 0x5bd1_e995, index, nth);
-            // A cube with relief is one of half cubes already.
-            let breaks = if relief {
-                matter.halves.max(0.35)
-            } else {
-                matter.halves
-            };
-            if random(0) >= breaks {
+            let halves = matter.halves.max(if relief { RELIEF } else { 0.0 });
+            if piece.cubes == 1 && random(0) >= halves {
                 out.push(whole);
                 continue;
             }
-            // A voxel's half cubes stand for it: no more than there is room for.
-            let count = HALVES.min(room + 1);
-            room -= count - 1;
             let first = (random(1) * 8.0) as u8;
-            for nth in 0..count as u8 {
-                // Every other corner first, then those between.
-                let half = (first ^ [0, 3, 5, 6][usize::from(nth & 3)]) & 7;
+            for (nth, corner) in (0..u32::from(piece.cubes)).zip(HALVES) {
+                let half = (first ^ corner) & 7;
                 let apart = |axis: u32| {
                     let side = f32::from(half >> axis & 1) * 2.0 - 1.0;
-                    side * how.speed * 0.15 * (0.5 + random(2 + u32::from(nth) * 3 + axis))
+                    side * how.speed * 0.15 * (0.5 + random(2 + nth * 3 + axis))
                 };
                 out.push(DebrisPiece {
                     half: Some(half),
@@ -463,6 +488,8 @@ impl RuntimeDebris {
             // Those of a look side by side.
             pieces.sort_by_key(|piece| piece.look);
             let seconds = f32::from_bits(seconds);
+            let seconds = [seconds * 0.5, seconds];
+            self.air.throw(seconds, pieces.len());
             throws.push(DebrisThrow {
                 pose: DebrisPose {
                     position: [place.x, place.y, place.z].map(|along| along as f32),
@@ -473,7 +500,7 @@ impl RuntimeDebris {
                 spin: [0.0; 3],
                 tumble: how.tumble * if slow { CRUMBLES } else { 1.0 },
                 gravity: [how.gravity.x, how.gravity.y, how.gravity.z],
-                seconds: [seconds * 0.5, seconds],
+                seconds,
                 looks: described.clone(),
                 pieces: pieces.into_iter().map(DebrisPiece::pack).collect(),
             });

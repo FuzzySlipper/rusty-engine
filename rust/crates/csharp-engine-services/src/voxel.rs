@@ -21,41 +21,36 @@ use engine_spatial::{
 
 use crate::{
     composition::CsharpEngineServicesError,
-    debris::{evenly, Drawn, Flight, Gone, Grid, HIT},
+    debris::{Drawn, Flight, Gone, Grid, HIT},
     spatial::RuntimeSpatialBridge,
     voxel_bodies::value,
 };
 
-/// The voxels that `edits` take out of `scene`, as they are before: some of
-/// them, evenly, where they are far more than `most`. `hits` are the edits'.
+/// The voxels that `edits` take out of `scene`, as they are before. `hits` are
+/// the edits'.
 fn cleared(
     scene: &engine_spatial::VoxelCollisionScene,
     edits: &[VoxelEdit],
     hits: &[NativeVoxelDebrisHit],
-    most: usize,
 ) -> Vec<Gone> {
-    let hit = |index| hits.get(index).copied().unwrap_or(HIT);
-    let clears: Vec<_> = (edits.iter().enumerate())
-        .filter(|(_, edit)| matches!(edit, VoxelEdit::Clear { .. }))
-        .map(|(index, edit)| (hit(index), edit.address()))
-        .filter(|(hit, _)| hit.share > 0.0)
-        .collect();
-    let some = evenly(clears.len(), most.saturating_mul(2), clears.len() as u32);
     let passes = scene.noncollidable_materials();
-    some.filter_map(|at| {
-        let (hit, cell) = clears[at];
-        let voxel = scene.material_voxel(cell)?;
-        // Water and the like break into nothing.
-        if passes.contains(&voxel.material_slot) {
-            return None;
-        }
-        Some(Gone {
-            cell,
-            value: value(u32::from(voxel.material_slot), u32::from(voxel.state)).ok()?,
-            hit,
+    (edits.iter().enumerate())
+        .filter(|(_, edit)| matches!(edit, VoxelEdit::Clear { .. }))
+        .map(|(index, edit)| (hits.get(index).copied().unwrap_or(HIT), edit.address()))
+        .filter(|(hit, _)| hit.share > 0.0)
+        .filter_map(|(hit, cell)| {
+            let voxel = scene.material_voxel(cell)?;
+            // Water and the like break into nothing.
+            if passes.contains(&voxel.material_slot) {
+                return None;
+            }
+            Some(Gone {
+                cell,
+                value: value(u32::from(voxel.material_slot), u32::from(voxel.state)).ok()?,
+                hit,
+            })
         })
-    })
-    .collect()
+        .collect()
 }
 
 impl RuntimeSpatialBridge {
@@ -632,6 +627,7 @@ impl RuntimeSpatialBridge {
         let flight = unsafe {
             Flight::asked(
                 request.debris,
+                self.debris,
                 request.debris_matters,
                 request.debris_matters_len,
             )?
@@ -647,12 +643,7 @@ impl RuntimeSpatialBridge {
                 "voxel debris hits",
             )
         }?;
-        let gone = cleared(
-            &self.session_mut(request.session)?.scene,
-            &edits,
-            hits,
-            flight.most(),
-        );
+        let gone = cleared(&self.session_mut(request.session)?.scene, &edits, hits);
         let receipt = self.apply_scene_edits(request.session, &edits)?;
         let scene = &self.session_mut(request.session)?.scene;
         let grid = Grid {
@@ -1400,6 +1391,7 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeVoxelApi {
         configure_vertex_occlusion,
         stamp_implicit,
         find_loose,
+        configure_debris,
     }
 }
 
@@ -1414,6 +1406,22 @@ unsafe extern "C" fn stamp_implicit(
         output,
         receipt,
         |bridge: &mut RuntimeSpatialBridge| bridge.stamp_voxel_implicit(&*request),
+    )
+}
+
+unsafe extern "C" fn configure_debris(
+    context: *mut c_void,
+    settings: *const NativeVoxelDebrisSettings,
+    receipt: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        receipt,
+        |bridge: &mut RuntimeSpatialBridge| {
+            bridge.debris = *settings;
+            Ok::<_, CsharpEngineServicesError>(())
+        },
     )
 }
 

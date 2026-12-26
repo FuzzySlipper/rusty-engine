@@ -37,7 +37,7 @@ use engine_spatial::{
 
 use crate::{
     composition::borrowed_slice,
-    debris::{evenly, Drawn, Flight, Gone, Grid, Thrown, CRUMBLES, HIT},
+    debris::{self, Drawn, Flight, Gone, Grid, Thrown, CRUMBLES, HIT},
     dynamics::RuntimeDynamicsBridge,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::RuntimeSpatialBridge,
@@ -589,6 +589,7 @@ impl RuntimeVoxelBodiesBridge {
         let flight = unsafe {
             Flight::asked(
                 request.debris,
+                sibling(self.spatial).map_or(debris::SETTINGS, |spatial| spatial.debris),
                 request.debris_matters,
                 request.debris_matters_len,
             )?
@@ -757,7 +758,7 @@ impl RuntimeVoxelBodiesBridge {
         grid: Grid,
         hits: &Hits,
     ) {
-        let left: Vec<_> = (edit.vacated.iter())
+        let gone: Vec<_> = (edit.vacated.iter())
             .filter(|gone| !matches!(gone.to, VacatedTo::Child(_)))
             .map(|gone| {
                 let cell = gone.cell.to_array().map(i64::from);
@@ -774,9 +775,6 @@ impl RuntimeVoxelBodiesBridge {
             })
             .filter(|gone| gone.hit.share > 0.0)
             .collect();
-        // More than fly, as some materials' do not all.
-        let some = evenly(left.len(), flight.most() * 2, left.len() as u32);
-        let gone: Vec<_> = some.map(|at| left[at]).collect();
         let dynamics = sibling(self.dynamics).zip(handle);
         let body = self.bodies.get(edit.body);
         let dims = [edit.dims.x(), edit.dims.y(), edit.dims.z()].map(i64::from);

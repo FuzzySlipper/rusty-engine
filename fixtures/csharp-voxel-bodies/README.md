@@ -40,8 +40,9 @@ Live debug commands:
 - `bodies.fire <round|spread|blast>`: fire from the walker's eyes.
 - `bodies.crumble <body> <edge>`: cut a body into blocks of so many cells an edge, for many
   pieces at once.
-- `bodies.debris <most> <smallest body>`: how many cubes fly off of a body that is hit, 0
-  for none, and from how many voxels a loose piece falls as a body instead.
+- `bodies.debris <most> <share> <smallest body>`: how many cubes fly off of a body that is
+  hit, 0 for none, how many for each voxel that went, and from how many voxels a loose piece
+  falls as a body instead.
 - `bodies.drawing <name|next>`: another way of drawing.
 - `bodies.inspect`: every body with its cells, place and motion, the ways of
   drawing, and how many bodies are drawn each way just now.

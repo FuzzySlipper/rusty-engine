@@ -305,6 +305,16 @@ impl EngineServiceSet {
         inspection
     }
 
+    /// How much debris there is in the game as a whole, and about how many
+    /// cubes there are now.
+    pub fn debris(&self) -> (NativeVoxelDebrisSettings, usize) {
+        (self.spatial.debris, self.debris.there())
+    }
+
+    pub fn set_debris(&mut self, settings: NativeVoxelDebrisSettings) {
+        self.spatial.debris = settings;
+    }
+
     /// The player's choices, for the host to answer the options menu from.
     pub fn player_options(&self) -> Arc<crate::PlayerOptions> {
         self.player_options.options()

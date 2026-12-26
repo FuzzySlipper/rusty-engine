@@ -79,9 +79,12 @@ internal sealed class CubeWorld : IDisposable
     public int PieceCount => kept.Bodies.Count;
     public Damage Last { get; private set; }
 
-    /// <summary>How many cubes fly off of a hit, and from how many a piece that comes loose is a body instead of flying off as well.</summary>
-    public void Fly(uint most, uint smallestBody) =>
-        kept.Rules = kept.Rules with { Debris = kept.Rules.Debris with { Most = most }, SmallestBody = smallestBody };
+    /// <summary>
+    /// How many cubes fly off of a hit at most, how many for each that went, and from how many a piece that comes loose is a body
+    /// instead of flying off as well.
+    /// </summary>
+    public void Fly(uint most, float share, uint smallestBody) =>
+        kept.Rules = kept.Rules with { Debris = kept.Rules.Debris with { Most = most, Share = share }, SmallestBody = smallestBody };
 
     /// <summary>Gives the Engine every chunk that holds a cube.</summary>
     public static SpatialSession Admit(IEngineContext engine, Cubes cubes, float size, bool collides)

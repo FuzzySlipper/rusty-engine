@@ -36,8 +36,9 @@ Live debug commands:
   `cubes.view` with any other word lists the scene's views.
 - `cubes.cuts <true|false>`: as C.
 - `cubes.place <x> <y> <z> <yaw> <pitch>`: put the walker's eye somewhere.
-- `cubes.debris <most> <smallest body>`: how many cubes fly off of a hit, 0 for none, and
-  from how many cubes a loose piece falls as a body instead.
+- `cubes.debris <most> <share> <smallest body>`: how many cubes fly off of a hit, 0 for none,
+  how many for each that went (0.5 for every other one, 4 for four small ones each), and from
+  how many cubes a loose piece falls as a body instead.
 - `cubes.hidden <true|false>`: draw what other cubes hide too, to see what leaving it out saves.
 - `cubes.planted <true|false>`: the cottage with its woods planted from 24 kinds of tree, as
   it opens, or with every tree made of the ground's cubes, to compare.

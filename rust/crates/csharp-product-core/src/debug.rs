@@ -104,6 +104,9 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
         if let Some(result) = self.execute_options_debug(command) {
             return Ok(ProductHostRuntimeReceipt::new(result, Vec::new()));
         }
+        if let Some(result) = self.execute_debris_debug(command) {
+            return Ok(ProductHostRuntimeReceipt::new(result, Vec::new()));
+        }
         if let Some(result) = self.execute_scene_debug(command) {
             return Ok(ProductHostRuntimeReceipt::new(result, Vec::new()));
         }

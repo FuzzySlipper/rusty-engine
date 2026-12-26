@@ -11,6 +11,7 @@ mod bind;
 mod config;
 mod content;
 mod content_source_debug;
+mod debris_debug;
 mod debug;
 mod error;
 mod exercise;
@@ -1260,6 +1261,7 @@ impl<O: RuntimeOutputs> ProductHostRuntime for CsharpProductRuntime<O> {
             .with_renderer_diagnostics()
             .with_content_source()
             .with_player_options()
+            .with_debris()
             .with_ui_page()
             .with_scene_readouts();
         let catalog = if self.outputs.draws() {

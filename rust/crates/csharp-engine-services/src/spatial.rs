@@ -153,6 +153,8 @@ pub(crate) struct RuntimeSpatialBridge {
     diagnostics: Option<RuntimeDiagnosticsSink>,
     /// What the call's edits of voxels had fly off.
     pub(crate) thrown: Vec<crate::debris::Thrown>,
+    /// How much debris there is in the game as a whole, of bodies as well.
+    pub(crate) debris: NativeVoxelDebrisSettings,
     /// What a product request asked for outside its range and went on.
     pub(crate) request_warnings: crate::diagnostics::RequestWarnings,
 }
@@ -284,6 +286,7 @@ impl RuntimeSpatialBridge {
             diagnostics: None,
             request_warnings: Default::default(),
             thrown: Vec::new(),
+            debris: crate::debris::SETTINGS,
         }
     }
 

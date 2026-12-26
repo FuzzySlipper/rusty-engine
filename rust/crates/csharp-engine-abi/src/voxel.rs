@@ -122,9 +122,14 @@ pub struct NativeVoxelEdit {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeVoxelDebris {
-    /// How many cubes one edit throws at most, picked evenly from all of its
-    /// voxels.
+    /// How many cubes one edit throws at most. Where `share` would have more,
+    /// it is less for all of its voxels alike.
     pub most: u32,
+    /// How many cubes fly for each voxel that goes: 1 has each of them fly,
+    /// 0.5 every other one, and with more than 1 they come apart into half
+    /// cubes, 8 of each at most. The share of its material, of its hit and of
+    /// the game ([`NativeVoxelDebrisSettings`]) go on top, times this.
+    pub share: f32,
     /// How fast the fastest go off on their own, metres per second.
     pub speed: f32,
     /// How far they part from the open way: 0 is not at all, 1 is any way.
@@ -146,7 +151,7 @@ pub struct NativeVoxelDebris {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NativeVoxelDebrisMatter {
     pub material_slot: u32,
-    /// How many of its voxels fly: 0 for none, 1 for all.
+    /// Times `NativeVoxelDebris.share`.
     pub share: f32,
     /// Times `NativeVoxelDebris.speed`.
     pub speed: f32,
@@ -156,8 +161,22 @@ pub struct NativeVoxelDebrisMatter {
     pub bounce: f32,
     /// How much it is held back by what it slides on.
     pub friction: f32,
-    /// How many of its voxels break further, into half cubes: 0 to 1.
+    /// How many of its cubes are half cubes where no more than one flies for
+    /// each voxel: 0 to 1.
     pub halves: f32,
+}
+
+/// How much debris there is in a game as a whole, whatever its edits ask for.
+/// A game that says nothing has a share of 1 and 4,096 at the most.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelDebrisSettings {
+    /// Times `NativeVoxelDebris.share`: 0 for no debris at all.
+    pub share: f32,
+    /// How many cubes are in the air or lie there at once, at most. An edit
+    /// adds no more than half of what is left of it, so that the next one
+    /// shows as well.
+    pub most: u32,
 }
 
 /// How the debris of one hit of an edit differs from the rest of it. Without
@@ -167,8 +186,8 @@ pub struct NativeVoxelDebrisMatter {
 pub struct NativeVoxelDebrisHit {
     /// Metres per second that it gets on top, in the world.
     pub push: NativeVec3,
-    /// How many of its voxels fly: 0 for none, as of what burnt away, 1 for
-    /// all.
+    /// Times `NativeVoxelDebris.share`: 0 for none, little for what burnt
+    /// away.
     pub share: f32,
     /// Times `NativeVoxelDebris.speed`. What goes off slower than half of it
     /// turns over less as well, as what crumbles away does.
@@ -724,6 +743,13 @@ pub type NativeReadVoxelChunk = unsafe extern "C" fn(
     *mut NativeVoxelChunkReadout,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+/// How much debris there is in the game as a whole, from here on: for a video
+/// option of the game, or to see what suits it while it runs.
+pub type NativeConfigureVoxelDebris = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeVoxelDebrisSettings,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeApplyVoxelEdits = unsafe extern "C" fn(
     *mut c_void,
     *const NativeVoxelEditTransaction,
@@ -757,6 +783,7 @@ pub struct NativeVoxelApi {
     pub configure_vertex_occlusion: NativeConfigureVoxelVertexOcclusion,
     pub stamp_implicit: NativeStampVoxelImplicit,
     pub find_loose: NativeFindLooseVoxels,
+    pub configure_debris: NativeConfigureVoxelDebris,
 }
 
 /// Samples direct incident light at address + offset (in voxel units). Descriptors

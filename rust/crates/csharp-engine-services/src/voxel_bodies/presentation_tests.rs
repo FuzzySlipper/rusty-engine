@@ -1200,6 +1200,7 @@ fn grounds(ops: &[DebrisProjectionOp]) -> Vec<&render_presentation::DebrisGround
 
 const FLIES: NativeVoxelDebris = NativeVoxelDebris {
     most: 100,
+    share: 1.0,
     speed: 2.0,
     spread: 0.5,
     push: NativeVec3 {
@@ -1238,6 +1239,33 @@ impl Game {
         operations(self);
         let mut call = self.services.finish_call().expect("the call finishes");
         debris(&call.take_output().presentation)
+    }
+
+    /// Sets cells of a session to wood.
+    fn fill(
+        &self,
+        session: NativeSpatialSessionHandle,
+        cells: impl Iterator<Item = NativeVoxelAddress>,
+    ) {
+        let edits: Vec<_> = cells
+            .map(|address| NativeVoxelEdit {
+                state: 0,
+                kind: NativeVoxelEditKind::Set,
+                address,
+                material_slot: WOOD,
+            })
+            .collect();
+        let request = NativeVoxelEditTransaction {
+            session,
+            edits: edits.as_ptr(),
+            edits_len: edits.len(),
+            ..Default::default()
+        };
+        let voxel = &self.api.voxel;
+        let mut receipt = NativeVoxelEditReceipt::default();
+        let code =
+            unsafe { (voxel.apply_edits)(voxel.context, &request, &mut receipt, null_mut()) };
+        assert_eq!(code, ABI_OK);
     }
 
     /// Clears cells of a session, each pushed one way.
@@ -1533,6 +1561,48 @@ fn the_ground_is_followed_through_what_is_open() {
     let after = settled(&mut game, third, 0.4);
     assert!(after.contains(&(-3, open)), "{after:?}");
     assert!(!after.contains(&(-1, open)), "{after:?}");
+}
+
+/// The game as a whole can have less debris than its edits ask for, or more,
+/// of its scenes and its bodies, and only so many cubes at once.
+#[test]
+fn the_game_says_how_much_debris_there_is() {
+    let mut game = Game::new();
+    let ((session, body, presentation), _) = game.call(|game| {
+        let (session, ..) = game.post(NativeVoxelSurfaceMode::GreedyCubes);
+        (session, game.beam(), game.presentation(game.material()))
+    });
+    let mut layer = 0;
+    // Of 16 voxels of the scene and 4 of a body.
+    let mut flown = |game: &mut Game, share, most| {
+        let ops = game.debris_of(10.0, |game| {
+            let settings = NativeVoxelDebrisSettings { share, most };
+            let voxel = &game.api.voxel;
+            let code = unsafe { (voxel.configure_debris)(voxel.context, &settings, null_mut()) };
+            assert_eq!(code, ABI_OK);
+            game.show(presentation, body.value, true);
+            let cells = (0..16).map(|at| NativeVoxelAddress {
+                x: 4 + at % 4,
+                y: 0,
+                z: at / 4,
+            });
+            game.fill(session, cells.clone());
+            game.shoot(session, cells, FLIES, NativeVec3::default());
+            game.chip(body.value, &[11 - layer], FLIES);
+        });
+        layer += 1;
+        let pieces = throws(&ops).into_iter().flat_map(|throw| &throw.pieces);
+        let (halves, whole): (Vec<_>, Vec<_>) = pieces
+            .map(|piece| render_presentation::DebrisPiece::unpack(*piece).half)
+            .partition(Option::is_some);
+        (whole.len(), halves.len())
+    };
+    assert_eq!(flown(&mut game, 1.0, 1_000), (20, 0));
+    assert_eq!(flown(&mut game, 0.5, 1_000), (10, 0));
+    assert_eq!(flown(&mut game, 4.0, 1_000), (0, 80));
+    assert_eq!(flown(&mut game, 0.0, 1_000), (0, 0));
+    // The body's take 4 of the first 5, the scene's half of the 6 left.
+    assert_eq!(flown(&mut game, 1.0, 10), (7, 0));
 }
 
 /// Of more voxels than are to fly, those that do are of all of them.

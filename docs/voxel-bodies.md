@@ -112,19 +112,19 @@ bodies.Edit(new VoxelBodyEditRequest(wall, hit) with { Debris = new(400), Debris
 engine.Voxel.ApplyEdits(new VoxelEditTransaction(session, hole) with { Debris = new(400) });
 ```
 
-- **What flies** is each voxel that was destroyed or came off as rubble, up to `Most`, picked
-  evenly from all of them. A cube is born where its voxel was, as large, turned as its body
-  was and with the voxel's own faces: their materials, tone and glow, and the corner shade
-  gone. Of a material with [relief](smooth-voxel-surfaces.md#relief-of-half-cubes) some are
-  half cubes. A piece that becomes a body flies as that body and throws nothing, and a body
+- **What flies** is each voxel that was destroyed or came off as rubble, as many as
+  [the amount](#how-much-of-it) says. A cube is born where its voxel was, as large, turned as
+  its body was and with the voxel's own faces: their materials, tone and glow, and the corner
+  shade gone. Of a material with [relief](smooth-voxel-surfaces.md#relief-of-half-cubes) some
+  are half cubes. A piece that becomes a body flies as that body and throws nothing, and a body
   that no presentation shows throws nothing either.
 - **How** is in `VoxelDebris`: `Speed` along the way that is open to it, out of the hole,
   `Spread` away from that, a `Push` for all, `Gravity`, `Seconds` and `Tumble`.
   `new VoxelDebris(most)` has numbers to start from. What it broke out of gives it its own
   speed on top.
 - **By material**, `DebrisMatters` say how many of its voxels fly, how fast and how long, how
-  they bounce and slide, and how many break into half cubes. A `MatterTable` has rows for
-  glass, wood, stone, metal and earth (`Debris`).
+  they bounce and slide, and how many are half cubes. A `MatterTable` has rows for glass,
+  wood, stone, metal and earth (`Debris`).
 - **By hit**, `DebrisHits` give the debris of each edit, or of each of a body's `Cells` and
   then `Brushes`, a push, a share and a speed of its own: `new(push)` for a blast's wind,
   `Drops` for what crumbles, `Burnt` for what the fire ate, `None` for what is taken away
@@ -138,7 +138,37 @@ engine.Voxel.ApplyEdits(new VoxelEditTransaction(session, hole) with { Debris = 
   gets smaller. Nothing of it is state of the game: no save, receipt or snapshot of the
   bodies has it, and sounds stay with [impact sounds](impact-sounds.md).
 
-A renderer has room for 16,384 cubes, and 2,048 on a software adapter; the oldest make way.
+### How much of it
+
+Two numbers of `VoxelDebris` say how much debris an edit makes, and two of the game as a
+whole go over them:
+
+- **`Share`** is how many cubes fly for each voxel that went. 1 is one for one. 0.5 has every
+  other voxel fly, picked evenly over the hole. With more than 1, voxels come apart into
+  half cubes: up to 4 some do, in four each, and the rest stay whole; at 8 all are in eight.
+  The share of the material's row (`DebrisMatters`) and of the hit (`DebrisHits`) are times
+  this one, so that glass can fly in splinters where stone stays whole.
+- **`Most`** is how many cubes one edit throws. Where the shares would have more, they are
+  less for all of its voxels alike: a hole of a thousand voxels with a share of 4 and 1,500 at
+  the most throws 1.5 for each.
+- **`Voxel.ConfigureDebris`** says both for the whole game: a share that goes on top of every
+  edit's, and how many cubes there are at once. It is what a video option of the game would
+  set. A game that says nothing has `VoxelDebrisSettings.Default`: 1, and 4,096 at once. An
+  edit adds no more than half of the room that is left, so that under heavy fire each hit
+  throws less, and none throws nothing.
+
+```csharp
+kept.Rules = kept.Rules with { Debris = new(1_500) with { Share = 0.5f }, DebrisMatters = matters.Debris };
+// Glass comes apart, whatever the rest does.
+matters[glass] = Matters.Glass with { Debris = Matters.Glass.Debris with { Share = 3 } };
+// On a weak machine half of all that, and no more than 2,000 at once.
+engine.Voxel.ConfigureDebris(new(0.5f, 2_000));
+```
+
+To find what suits a game while it runs, `engine.debris 0.5 2000` in the live-debug console
+sets the game's two numbers, and `engine.debris` alone tells them and how many cubes there
+are just then. A renderer has room for 16,384, and 2,048 on a software adapter; past that
+the oldest make way.
 
 **A cube or a body?** Up to about 27 cells a loose piece can go as cubes: give that number
 as `RubbleBelow`, or as `SmallestBody` of the upkeep. In a cloud of debris nobody misses
@@ -152,18 +182,20 @@ in the quarter second it costs most, right after the hit, and half a second late
 
 | | RTX 3080 | Radeon 8060S |
 | --- | --- | --- |
-| a shot, 20 cubes | 0.08 ms, then 0.05 | 0.06 ms, then 0.03 |
-| eight shots, one after another | 0.15 ms, then 0.09 | 0.14 ms, then 0.07 |
-| a blast, 1,000 cubes | 0.36 ms, then 0.16 | 0.34 ms, then 0.16 |
+| a shot, 20 voxels: a `Share` of 0.5, 1 or 4 | 0.07 ms, then 0.05 | 0.06 ms, then 0.04 |
+| eight shots, one after another | 0.13 ms, then 0.08 | 0.12 ms, then 0.06 |
+| a blast, 1,800 voxels: a `Share` of 0.5 | 0.32 ms, then 0.16 | 0.32 ms, then 0.16 |
+| the same, 1 | 0.46 ms, then 0.22 | 0.44 ms, then 0.22 |
+| the same, 4: 7,200 cubes | 0.60 ms, then 0.29 | 0.61 ms, then 0.28 |
 
-Moving them is 0.04 to 0.08 ms of that however many fly, since the card moves them side by
+Moving them is up to 0.1 ms of that however many fly, since the card moves them side by
 side; the rest is drawing, by how much of the picture they cover. The moving comes first in
 a frame, so on a card that sleeps between frames, as in a game that leaves it little to do,
 it reads up to four times as long. With nothing in the air there is no cost.
 
-On the processor (Ryzen AI Max+ 395) the call that throws takes 0.3 ms more for a shot and
-0.6 for the blast, nearly all of it to find what the cubes bounce off, and each call while
-they fly 0.05.
+On the processor (Ryzen AI Max+ 395) the call that throws takes 0.4 ms more for a shot and
+1 ms for the blast, whatever the share: most of it is to find what the cubes bounce off.
+Each call while they fly takes 0.1 more.
 
 ## In a Dynamics world
 

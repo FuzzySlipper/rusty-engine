@@ -155,12 +155,12 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         ? $"{damage.Destroyed} cells gone, {damage.Pieces} pieces, {damage.Rubble} rubble"
         : $"no body {name}";
 
-    [DebugCommand("bodies.debris", Description = "How many cubes fly off of a body that is hit, 1500 after a reset and 0 for none, and of how many voxels a loose piece falls as a body, 8 after a reset.")]
-    public string Debris(uint most, uint smallestBody)
+    [DebugCommand("bodies.debris", Description = "How many cubes fly off of a body that is hit, 1500 after a reset and 0 for none, how many for each voxel that went, 1 after a reset, and of how many voxels a loose piece falls as a body, 8 after a reset.")]
+    public string Debris(uint most, float share, uint smallestBody)
     {
-        corridor.Debris = corridor.Debris with { Most = most };
+        corridor.Debris = corridor.Debris with { Most = most, Share = share };
         corridor.RubbleBelow = smallestBody;
-        return $"up to {most} cubes fly, bodies from {smallestBody} voxels";
+        return $"up to {most} cubes fly, {share} for each voxel that went, bodies from {smallestBody} voxels";
     }
 
     [DebugCommand("bodies.drone", Description = "Sends the drone along the hall, or back.")]

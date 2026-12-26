@@ -112,11 +112,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return cut ? "cut in half cubes" : "whole cubes";
     }
 
-    [DebugCommand("cubes.debris", Description = "How many cubes fly off of a hit, 1000 at the start and 0 for none, and from how many cubes a loose piece is a body, 14 at the start.")]
-    public string Debris(uint most, uint smallestBody)
+    [DebugCommand("cubes.debris", Description = "How many cubes fly off of a hit, 1000 at the start and 0 for none, how many for each that went, 1 at the start, and from how many cubes a loose piece is a body, 14 at the start.")]
+    public string Debris(uint most, float share, uint smallestBody)
     {
-        stage.World.Fly(most, smallestBody);
-        return $"up to {most} cubes fly, bodies from {smallestBody} cubes";
+        stage.World.Fly(most, share, smallestBody);
+        return $"up to {most} cubes fly, {share} for each that went, bodies from {smallestBody} cubes";
     }
 
     [DebugCommand("cubes.planted", Description = "Builds the cottage anew with the trees round it planted from a few kinds (true), or as cubes of the ground's own (false).")]

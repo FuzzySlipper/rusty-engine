@@ -24,6 +24,9 @@ Native live-debug commands (require the ordinary live-debug opt-in):
   the options menu shows them, and a change as it makes one, such as
   `{"choose": {"id": "fieldOfView", "value": 90}}`
   ([by name](player-options.md#by-name)).
+- `engine.debris` and `engine.debris SHARE MOST`: how much
+  [debris](voxel-bodies.md#how-much-of-it) there is in the game as a whole, and
+  how many cubes of it there are now.
 - `engine.scene.objects`, `engine.scene.object`, `engine.scene.composition`
   and `engine.scene.resources`: readings of the committed scene
   ([scene readouts](#scene-readouts)).

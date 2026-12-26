@@ -111,6 +111,27 @@ fn the_players_options_are_read_and_changed_by_command() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn how_much_debris_there_is_is_read_and_set_by_command() {
+    let _guard = DROP_FIXTURE_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (mut runtime, root) = drop_fixture_runtime("debris-debug-command");
+    let mut ask = |command: &str| {
+        let (answer, _) = runtime.execute_debug(command).unwrap().into_parts();
+        (answer.succeeded(), answer.message().to_owned())
+    };
+    let was = r#"{"most":4096,"share":1.0,"there":0}"#;
+    let is = r#"{"most":2000,"share":0.5,"there":0}"#;
+    assert_eq!(ask("engine.debris"), (true, was.into()));
+    assert_eq!(ask("engine.debris 0.5 2000"), (true, is.into()));
+    assert_eq!(ask("engine.debris"), (true, is.into()));
+    let (set, usage) = ask("engine.debris much");
+    assert!(!set && usage.starts_with("Usage"), "{usage}");
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
 unsafe extern "C" fn debug_success(
     _handle: *mut c_void,
     _command: *const NativeUtf8Slice,
