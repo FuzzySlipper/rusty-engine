@@ -11,6 +11,7 @@ try
     {
         host.Call(Playing.WithTwoKeys);
         host.Call(Playing.Quickly);
+        host.Call(Playing.KeyByKey);
         host.Call(Playing.WhenAScreenOpens);
         host.Call(Playing.OnFootAndInABoat);
         host.Call(Playing.WithAKeyThatChangesTheSet);
@@ -48,6 +49,7 @@ internal static class Do
     };
     public static readonly InputAction Row = new("row", "Row", KeyboardControl.KeyG, ControllerButton.Button3) { Sets = ["boat"] };
     public static readonly InputAction Lamp = new("lamp", "Lamp", KeyboardControl.KeyL, ControllerButton.Button7);
+    public static readonly InputAction Whistle = new("whistle", "Whistle", KeyboardControl.KeyH);
     public static readonly InputAction Next = new("next", "Next tool", WheelDirection.Down);
     public static readonly InputAction Crouch = new("crouch", "Crouch", KeyboardControl.KeyC)
     {
@@ -65,6 +67,19 @@ internal static class Do
 
 internal static class Playing
 {
+    /// <summary>A game that must know what came first consumes one update's input in pieces.</summary>
+    public static void KeyByKey(IEngineContext engine)
+    {
+        using var input = new FpsInput(engine, FpsInputConfig.Standard, Do.Lamp, Do.Whistle);
+        input.Consume([Sent.Down(KeyboardControl.KeyL)], 0);
+        Check.That(input.Controls.Pressed(Do.Lamp) && !input.Controls.Held(Do.Whistle));
+        input.Consume([Sent.Down(KeyboardControl.KeyH)], 0);
+        // Each piece tells its own presses, and what is held stays held.
+        Check.That(!input.Controls.Pressed(Do.Lamp) && input.Controls.Held(Do.Lamp) && input.Controls.Pressed(Do.Whistle));
+        input.Consume([Sent.Up(KeyboardControl.KeyL)], 0);
+        Check.That(input.Controls.Released(Do.Lamp) && !input.Controls.Pressed(Do.Whistle) && input.Controls.Held(Do.Whistle));
+    }
+
     public static void WithTwoKeys(IEngineContext engine)
     {
         using PlayerControls controls = Do.Declare(engine);

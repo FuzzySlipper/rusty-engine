@@ -183,7 +183,8 @@ if (input.Controls.Pressed(Do.Kick)) Kick();
 `FpsInput` declares walking, jumping, crouching, sprinting and using by itself;
 a binding set to `None` leaves its row out. A game that does not walk in first
 person makes `new PlayerControls(engine, ...)` and calls its `Consume` once in
-each update.
+each update. Either may have an update's input in pieces instead, in their
+order: `Pressed` and `Released` then tell of the last piece.
 
 - **Edges.** `Pressed`, `Held` and `Released` are for one update, and an action
   with two keys is held while either is. `Happened` lists every edge in order,
