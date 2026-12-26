@@ -555,6 +555,43 @@
       ]
     },
     {
+      "name": "objects",
+      "shows": "a timbered house full of furniture of small cubes that is shot, kicked, tipped over, blown up and burnt",
+      "project": "fixtures/csharp-cube-objects/CsharpCubeObjects.csproj",
+      "plays": [
+        {
+          "name": "show",
+          "setup": [
+            "objects.play"
+          ],
+          "frameMs": 50,
+          "settle": 0.4,
+          "moments": [
+            {
+              "name": "room",
+              "at": 4
+            },
+            {
+              "name": "shelf",
+              "at": 9
+            },
+            {
+              "name": "table",
+              "at": 15
+            },
+            {
+              "name": "loft",
+              "at": 38
+            },
+            {
+              "name": "fire",
+              "at": 60
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "impacts",
       "shows": "a yard to throw, hammer and break things in, of eight materials: each sounds as what it is, a brick wall comes down, and a house echoes",
       "project": "fixtures/csharp-impacts/CsharpImpacts.csproj",

@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <RustyEngineProductVolumetricFog>high</RustyEngineProductVolumetricFog>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpCubeObjects.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-cube-objects</RustyEngineProductId>
+    <RustyEngineProductTitle>Things of small cubes</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>objects</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>objects.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)">
+      <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- The surfaces of the scenes of cubes and the sky of the burning house: copies of them, made here. -->
+  <ItemGroup>
+    <SharedTexture Include="../csharp-cube-look/content/textures/*.png" />
+    <SharedShader Include="../csharp-cube-look/content/shaders/cubes.wgsl" />
+    <SharedSky Include="../csharp-fire/content/dusk.png" />
+  </ItemGroup>
+  <Target Name="CopySharedContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedTexture)" DestinationFolder="$(MSBuildProjectDirectory)/content/textures" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(SharedShader)" DestinationFolder="$(MSBuildProjectDirectory)/content/shaders" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(SharedSky)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
