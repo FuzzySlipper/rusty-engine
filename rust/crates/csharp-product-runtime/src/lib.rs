@@ -151,13 +151,29 @@ pub fn load_admitted(
     config: CsharpProductRuntimeConfig,
     outputs: OutputConfig,
 ) -> Result<CsharpProductRuntime, CsharpProductRuntimeError> {
+    load_beside(content, config, outputs, || {
+        load_nativeaot(library_path.as_ref())
+    })
+}
+
+/// Loads a product with `load` while its renderer is made: neither needs the
+/// other, and each takes a good part of a start.
+fn load_beside(
+    content: CsharpProductContent,
+    config: CsharpProductRuntimeConfig,
+    outputs: OutputConfig,
+    load: impl FnOnce() -> Result<LoadedProductApi, CsharpProductRuntimeError>,
+) -> Result<CsharpProductRuntime, CsharpProductRuntimeError> {
+    let loaded = std::cell::Cell::new(None);
     CsharpProductRuntime::load_admitted_with_outputs(
         content,
         config,
         |persistence_root, presentation| {
-            NativeOutputs::start(outputs, persistence_root, presentation)
+            NativeOutputs::start(outputs, persistence_root, presentation, || {
+                loaded.set(Some(load()));
+            })
         },
-        || load_nativeaot(library_path.as_ref()),
+        || loaded.take().expect("the outputs started beside it"),
     )
 }
 
@@ -184,14 +200,9 @@ pub fn load_coreclr_admitted(
     config: CsharpProductRuntimeConfig,
     outputs: OutputConfig,
 ) -> Result<CsharpProductRuntime, CsharpProductRuntimeError> {
-    CsharpProductRuntime::load_admitted_with_outputs(
-        content,
-        config,
-        |persistence_root, presentation| {
-            NativeOutputs::start(outputs, persistence_root, presentation)
-        },
-        || load_coreclr_api(assembly_path.as_ref(), runtime_config_path.as_ref()),
-    )
+    load_beside(content, config, outputs, || {
+        load_coreclr_api(assembly_path.as_ref(), runtime_config_path.as_ref())
+    })
 }
 
 fn load_nativeaot(path: &Path) -> Result<LoadedProductApi, CsharpProductRuntimeError> {
@@ -421,26 +432,36 @@ fn serve_video_options(
 }
 
 impl NativeOutputs {
+    /// The renderer is made while `beside` runs; the rest starts after both.
     fn start(
         config: OutputConfig,
         persistence_root: Option<&Path>,
         presentation: &Arc<product_host_contracts::ProductHostPresentation>,
+        beside: impl FnOnce(),
     ) -> Result<Self, CsharpProductRuntimeError> {
         // A stream's device asks for ray queries only when the settings it
         // starts with trace rays; the window's was made so (`main.rs`).
         let ray_queries =
             startup_settings(&config.renderer_options.settings, persistence_root).ray_traced();
-        let frame_output = config
-            .render_output
-            .map(|output| {
-                frame_output::FrameOutput::start(
-                    output,
-                    config.renderer_options,
-                    config.window_gpu.as_ref(),
-                    ray_queries,
-                )
-            })
-            .transpose()?;
+        // The renderer on a thread of its own: what loads the product stays on
+        // this one.
+        let frame_output = std::thread::scope(|scope| {
+            let frames = config.render_output.map(|output| {
+                let (options, window_gpu) = (config.renderer_options, config.window_gpu.as_ref());
+                scope.spawn(move || {
+                    core_threads::run_above_normal();
+                    frame_output::FrameOutput::start(output, options, window_gpu, ray_queries)
+                })
+            });
+            beside();
+            frames
+                .map(|frames| {
+                    frames
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .transpose()
+        })?;
         if let Some(frames) = &frame_output {
             let driver = frames.driver();
             presentation.set_anchor_listener(move |anchors| {
@@ -986,16 +1007,14 @@ mod tests {
         )
         .expect("fixture content index");
         let content = CsharpProductContent::admit(root).expect("fixture content");
-        CsharpProductRuntime::load_admitted_with_outputs(
+        load_beside(
             content,
             CsharpProductRuntimeConfig::new(
                 RuntimeInstanceId::new(1),
                 CsharpProductRuntime::standard_realtime_config(),
                 Vec::new(),
             ),
-            |persistence_root, presentation| {
-                NativeOutputs::start(OutputConfig::default(), persistence_root, presentation)
-            },
+            OutputConfig::default(),
             // SAFETY: the table is this test's own functions.
             || unsafe {
                 LoadedProductApi::from_bound_product(

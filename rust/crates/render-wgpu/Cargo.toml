@@ -110,6 +110,10 @@ dlss = ["dep:dlss_wgpu", "dep:uuid"]
 # objects, which one thread holds.
 webgpu = ["wgpu/webgpu", "wgpu/fragile-send-sync-non-atomic-wasm"]
 
+# `build.rs` composes the shaders every renderer makes.
+[build-dependencies]
+render-shaders.workspace = true
+
 [dev-dependencies]
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 # Voxel scene fixtures: real chunk payloads from the scene projector.

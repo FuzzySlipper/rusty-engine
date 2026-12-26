@@ -933,7 +933,7 @@ const RESERVED_DEFS: [&str; 17] = [
     "CASTER_FRAGMENT",
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
     World,
     Sky,
@@ -1407,8 +1407,23 @@ pub fn check_keyword(keyword: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A composed module as bytes, for a build to keep (render-wgpu's
+/// `build.rs`): read back in a fraction of a millisecond, where composing
+/// takes up to thirty.
+pub fn kept(module: &naga::Module) -> Vec<u8> {
+    postcard::to_allocvec(module).expect("a composed module is written")
+}
+
+/// The module [`kept`] wrote, without the places in the source its parts
+/// came from.
+pub fn from_kept(bytes: &[u8]) -> naga::Module {
+    postcard::from_bytes(bytes).expect("a kept module is of this build")
+}
+
 pub struct Shaders {
-    composer: Composer,
+    /// Made for the first module composed: it reads the whole family, which
+    /// a renderer made of kept modules has no use for.
+    composer: Option<Composer>,
     /// Product shaders by id - 1; the module last added as `rusty::product`.
     products: Vec<ProductShader>,
     current: Option<u32>,
@@ -1422,6 +1437,19 @@ impl Default for Shaders {
 
 impl Shaders {
     pub fn new() -> Self {
+        Self {
+            composer: None,
+            products: Vec::new(),
+            current: None,
+        }
+    }
+
+    /// Whether anything was composed so far.
+    pub fn composed(&self) -> bool {
+        self.composer.is_some()
+    }
+
+    fn composer() -> Composer {
         // Ray queries and the binding arrays for the passes that trace the
         // ray scene (`rusty::ray`), and early depth tests for volumes
         // (EARLY_DEPTH); a device without them never makes those pipelines.
@@ -1442,11 +1470,7 @@ impl Shaders {
                 panic!("{}", error.emit_to_string(&composer));
             }
         }
-        Self {
-            composer,
-            products: Vec::new(),
-            current: None,
-        }
+        composer
     }
 
     /// The product shader `product` (a `Features::product` id) names.
@@ -1491,12 +1515,12 @@ impl Shaders {
     /// not compose under them is an error naming its file and line; the
     /// standard family always composes.
     pub fn compose(&mut self, entry: Entry, features: Features) -> Result<naga::Module, String> {
+        let composer = self.composer.get_or_insert_with(Self::composer);
         let index = (features.product & !PRODUCT_FLAGS) as usize;
         if index != 0 && self.current != Some(features.product) {
             let shader = &self.products[index - 1];
             self.current = None;
-            let added = self
-                .composer
+            let added = composer
                 .add_composable_module(ComposableModuleDescriptor {
                     source: &shader.source,
                     file_path: &shader.path,
@@ -1505,7 +1529,7 @@ impl Shaders {
                     ..Default::default()
                 })
                 .map(|_| ());
-            added.map_err(|error| error.emit_to_string(&self.composer))?;
+            added.map_err(|error| error.emit_to_string(composer))?;
             self.current = Some(features.product);
         }
         let (path, source) = entry.source(features);
@@ -1524,8 +1548,7 @@ impl Shaders {
                 defs.insert(keyword.clone(), ShaderDefValue::Bool(true));
             }
         }
-        let module = self
-            .composer
+        let module = composer
             .make_naga_module(NagaModuleDescriptor {
                 source,
                 file_path: path,
@@ -1533,7 +1556,7 @@ impl Shaders {
                 shader_defs: defs,
                 ..Default::default()
             })
-            .map_err(|error| error.emit_to_string(&self.composer));
+            .map_err(|error| error.emit_to_string(composer));
         if index == 0 {
             return Ok(module.unwrap_or_else(|error| panic!("{error}")));
         }

@@ -2,6 +2,19 @@
 
 pub(crate) use render_shaders::{Entry, Features, ProductShader};
 
+mod own;
+
+/// [`own::own`]'s modules as `build.rs` composed them, in its order.
+static KEPT: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/own.rs"));
+
+/// The module of `entry` with `features`, if the build composed it.
+fn kept(entry: Entry, features: Features) -> Option<wgpu::naga::Module> {
+    static OWN: std::sync::LazyLock<Vec<(Entry, Features)>> =
+        std::sync::LazyLock::new(|| own::own(cfg!(not(target_arch = "wasm32"))));
+    let own = OWN.iter().position(|own| *own == (entry, features))?;
+    Some(render_shaders::from_kept(KEPT[own]))
+}
+
 pub(crate) struct Shaders(render_shaders::Shaders);
 
 impl Shaders {
@@ -31,7 +44,10 @@ impl Shaders {
             || features.contains(Features::IMPOSTOR_DEPTH))
             && (device.features()).contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
         let features = features.with(Features::EARLY_DEPTH, early);
-        let module = self.0.compose(entry, features)?;
+        let module = match kept(entry, features) {
+            Some(module) => module,
+            None => self.0.compose(entry, features)?,
+        };
         let label = format!("render-wgpu {entry:?}");
         #[cfg(feature = "webgpu")]
         if device.adapter_info().backend == wgpu::Backend::BrowserWebGpu {
@@ -115,6 +131,15 @@ mod tests {
             })
             .collect();
         (span / 4, starts)
+    }
+
+    /// A renderer starts on the modules of the build (`own::own`): one made
+    /// as it starts that the list lacks costs every start milliseconds.
+    #[test]
+    fn a_renderer_starts_without_composing() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
+        assert!(!renderer.layouts.shaders.0.composed());
     }
 
     /// Both uniforms are written as rows of floats, not as a Rust struct the

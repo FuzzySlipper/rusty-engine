@@ -2075,6 +2075,7 @@ dependencies = [
 name = "csharp-product-runtime"
 version = "0.1.0"
 dependencies = [
+ "core-threads",
  "csharp-engine-abi",
  "csharp-engine-services",
  "csharp-product-core",
@@ -4048,6 +4049,7 @@ dependencies = [
  "cfg-if",
  "crunchy",
  "num-traits",
+ "serde",
  "zerocopy",
 ]
 
@@ -4133,6 +4135,8 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -6266,6 +6270,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
+ "serde",
  "spirv",
  "thiserror 2.0.21",
  "unicode-ident",
@@ -6280,6 +6285,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap 2.14.2",
  "rustc-hash 1.1.0",
+ "serde",
  "thiserror 2.0.21",
 ]
 
@@ -8675,6 +8681,7 @@ version = "0.1.0"
 dependencies = [
  "naga",
  "naga_oil",
+ "postcard",
 ]
 
 [[package]]
