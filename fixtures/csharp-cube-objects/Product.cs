@@ -36,9 +36,10 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         ["loft"] = new(new(6.6f, 2.0f, 5.9f), new(1.8f, 1.9f, 1.9f), 62),
         ["corner"] = new(new(6.2f, 1.7f, 3.4f), new(8.3f, 1.3f, 5.9f), 60),
         ["above"] = new(new(8.3f, 3.7f, 6.3f), new(3.9f, 0.6f, 2.4f), 74),
+        ["pictures"] = new(new(6.35f, 2.5f, 2.5f), new(6.2f, 2.85f, 0.3f), 50),
     };
     private static readonly KeyboardControl[] ViewKeys =
-        [KeyboardControl.Digit1, KeyboardControl.Digit2, KeyboardControl.Digit3, KeyboardControl.Digit4, KeyboardControl.Digit5, KeyboardControl.Digit6];
+        [KeyboardControl.Digit1, KeyboardControl.Digit2, KeyboardControl.Digit3, KeyboardControl.Digit4, KeyboardControl.Digit5, KeyboardControl.Digit6, KeyboardControl.Digit7];
 
     private readonly IEngineContext engine;
     private readonly List<IDisposable> owned = [];
@@ -225,7 +226,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             FormattableString.Invariant($"cost: {room.Cost().Follow:F3} ms to keep in step, {room.Cost().Step:F3} ms a step of the world"),
             FormattableString.Invariant($"fire: {now.Fire.Burning} burning, {now.Fire.Watts / 1e6:F2} MW, {now.Fire.Burnt} burnt, {now.Fire.StepMicroseconds} us a step"),
             $"blast: at rest {now.Blast.AtRest}",
-            $"drawn: {now.Drawn.BodyCount} bodies, {now.Drawn.MeshedCount} as meshes, {now.Drawn.WaitingCount} waiting, {now.Drawn.ProjectionMicroseconds:F0} us");
+            $"drawn without a picture: {now.Drawn.BodyCount} bodies, {now.Drawn.MeshedCount} as meshes, {now.Drawn.WaitingCount} waiting, {now.Drawn.ProjectionMicroseconds:F0} us");
     }
 
     /// <summary>What happens in the show, by the second it happens at.</summary>
@@ -242,44 +243,51 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (7.7f, show => show.Shoot(7.92f, 1.72f, 0.46f)),
         (8.3f, show => show.Shoot(8.28f, 1.9f, 0.45f)),
 
+        // What hangs over it.
+        (9.6f, show => show.See(new(new(6.3f, 2.35f, 3.2f), new(6.2f, 2.8f, 0.3f), 50, new(6.35f, 2.5f, 2.5f), new(6.2f, 2.85f, 0.3f), 5))),
+        (11.0f, show => show.Shoot(7.42f, 2.86f, 0.26f)),
+        (11.5f, show => show.Shoot(7.22f, 2.62f, 0.26f)),
+        (12.3f, show => show.Shoot(5.24f, 3.12f, 0.3f)),
+        (12.8f, show => show.Shoot(4.94f, 2.96f, 0.3f)),
+
         // The laid table: a lamp over it goes out, a leg goes, and it tips with all that is on it.
-        (10.0f, show => show.See(new(new(7.5f, 1.9f, 5.3f), new(5.5f, 1.5f, 3.4f), 58, new(7.15f, 1.35f, 4.95f), new(5.5f, 0.85f, 3.4f), 7))),
-        (11.0f, show => show.Shoot(5.5f, 3.35f, 3.5f)),
-        (12.6f, show => show.Shoot(6.1f, 0.55f, 3.8f)),
-        (13.6f, show => show.Shoot(6.1f, 0.55f, 3.2f)),
-        (15.4f, show => show.Shoot(4.9f, 0.55f, 3.8f)),
+        (15.0f, show => show.See(new(new(7.5f, 1.9f, 5.3f), new(5.5f, 1.5f, 3.4f), 58, new(7.15f, 1.35f, 4.95f), new(5.5f, 0.85f, 3.4f), 7))),
+        (16.0f, show => show.Shoot(5.5f, 3.35f, 3.5f)),
+        (17.6f, show => show.Shoot(6.1f, 0.55f, 3.8f)),
+        (18.6f, show => show.Shoot(6.1f, 0.55f, 3.2f)),
+        (20.4f, show => show.Shoot(4.9f, 0.55f, 3.8f)),
 
         // On foot: a chair is kicked to pieces, and a stool from under a vase.
-        (18.0f, show => { show.walker.Stand(new(4.4f, Doorway.Y, 5.9f)); show.view = null; show.Face(new(6.35f, 0.7f, 5.6f)); show.walker.Goes = new(5.3f, 5.45f); }),
-        (18.9f, show => show.Kick(new(6.35f, 0.62f, 5.6f))),
-        (20.6f, show => { show.looksAt = new(8.3f, 0.95f, 2.6f); show.walker.Goes = new(6.9f, 4.5f); }),
-        (21.6f, show => show.walker.Goes = new(7.45f, 2.6f)),
-        (22.9f, show => show.Kick(new(8.3f, 0.5f, 2.6f))),
+        (23.0f, show => { show.walker.Stand(new(4.4f, Doorway.Y, 5.9f)); show.view = null; show.Face(new(6.35f, 0.7f, 5.6f)); show.walker.Goes = new(5.3f, 5.45f); }),
+        (23.9f, show => show.Kick(new(6.35f, 0.62f, 5.6f))),
+        (25.6f, show => { show.looksAt = new(8.3f, 0.95f, 2.6f); show.walker.Goes = new(6.9f, 4.5f); }),
+        (26.6f, show => show.walker.Goes = new(7.45f, 2.6f)),
+        (27.9f, show => show.Kick(new(8.3f, 0.5f, 2.6f))),
 
         // The cupboard's doors open to a hand, and a shot puts its lamp out.
-        (25.5f, show => show.See(new(new(6.7f, 1.5f, 4.3f), new(8.4f, 0.95f, 5.6f), 52, new(6.9f, 1.45f, 4.6f), new(8.4f, 0.85f, 5.6f), 4))),
-        (26.1f, show => show.room.Move(new(7.4f, 0.8f, 5.3f), Vector3.UnitX, -Vector3.UnitX)),
-        (26.7f, show => show.room.Move(new(7.4f, 0.8f, 5.95f), Vector3.UnitX, -Vector3.UnitX)),
-        (28.8f, show => show.Shoot(8.4f, 1.72f, 5.36f)),
+        (30.5f, show => show.See(new(new(6.7f, 1.5f, 4.3f), new(8.4f, 0.95f, 5.6f), 52, new(6.9f, 1.45f, 4.6f), new(8.4f, 0.85f, 5.6f), 4))),
+        (31.1f, show => show.room.Move(new(7.4f, 0.8f, 5.3f), Vector3.UnitX, -Vector3.UnitX)),
+        (31.7f, show => show.room.Move(new(7.4f, 0.8f, 5.95f), Vector3.UnitX, -Vector3.UnitX)),
+        (33.8f, show => show.Shoot(8.4f, 1.72f, 5.36f)),
 
         // Charges at the loft's ladder and posts, close against them: those by the wall are cut, those to the room go whole, and it swings
         // down with its furniture.
-        (30.5f, show => show.See(new(new(6.9f, 2.0f, 6.1f), new(1.7f, 1.9f, 2.0f), 60, new(6.5f, 1.8f, 5.6f), new(1.9f, 1.3f, 2.2f), 9))),
-        (31.7f, show => show.Explode(CutCharge, 2.16f, 1.2f, 3.97f)),
-        (32.0f, show => show.Explode(CutCharge, 0.78f, 1.9f, 3.59f)),
-        (32.3f, show => show.Explode(CutCharge, 0.78f, 1.9f, 0.66f)),
-        (32.8f, show => show.Explode(PostCharge, 2.76f, 0.75f, 0.84f)),
-        (32.95f, show => show.Explode(PostCharge, 2.76f, 1.65f, 0.84f)),
+        (35.5f, show => show.See(new(new(6.9f, 2.0f, 6.1f), new(1.7f, 1.9f, 2.0f), 60, new(6.5f, 1.8f, 5.6f), new(1.9f, 1.3f, 2.2f), 9))),
+        (36.7f, show => show.Explode(CutCharge, 2.16f, 1.2f, 3.97f)),
+        (37.0f, show => show.Explode(CutCharge, 0.78f, 1.9f, 3.59f)),
+        (37.3f, show => show.Explode(CutCharge, 0.78f, 1.9f, 0.66f)),
+        (37.8f, show => show.Explode(PostCharge, 2.76f, 0.75f, 0.84f)),
+        (37.95f, show => show.Explode(PostCharge, 2.76f, 1.65f, 0.84f)),
         // The top of the last one first: what is left of a post under the loft would hold it up.
-        (33.2f, show => show.Explode(PostCharge, 2.76f, 1.65f, 3.76f)),
-        (33.35f, show => show.Explode(PostCharge, 2.76f, 0.75f, 3.76f)),
-        (39.0f, show => show.See(new(new(8.3f, 3.5f, 6.2f), new(4.0f, 0.7f, 2.6f), 72, new(7.6f, 2.6f, 5.9f), new(3.6f, 0.8f, 2.4f), 5))),
+        (38.2f, show => show.Explode(PostCharge, 2.76f, 1.65f, 3.76f)),
+        (38.35f, show => show.Explode(PostCharge, 2.76f, 0.75f, 3.76f)),
+        (44.0f, show => show.See(new(new(8.3f, 3.5f, 6.2f), new(4.0f, 0.7f, 2.6f), 72, new(7.6f, 2.6f, 5.9f), new(3.6f, 0.8f, 2.4f), 5))),
 
         // A fire takes a bookcase and what is in it.
-        (44.0f, show => show.See(new(new(6.9f, 1.55f, 3.5f), new(5.3f, 1.2f, 0.5f), 56, new(6.3f, 1.4f, 2.9f), new(5.0f, 1.2f, 0.6f), 20))),
-        (44.5f, show => show.Light(5.5f, 0.55f, 0.75f)),
-        (48.5f, show => show.Douse()),
-        (66.0f, show => show.showAt = -1),
+        (49.0f, show => show.See(new(new(6.9f, 1.55f, 3.5f), new(5.3f, 1.2f, 0.5f), 56, new(6.3f, 1.4f, 2.9f), new(5.0f, 1.2f, 0.6f), 20))),
+        (49.5f, show => show.Light(5.5f, 0.55f, 0.75f)),
+        (53.5f, show => show.Douse()),
+        (71.0f, show => show.showAt = -1),
     ];
 
     private void Choose(PhysicalInputState keys)
@@ -327,7 +335,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private (Room, Walker) Raise(Saved? saved)
     {
         (aim, looksAt) = (Toward(Inward, Doorway + new Vector3(0, 1.6f, 0)), null);
-        return (new(engine, paints.Bindings, saved), new(engine, Doorway));
+        return (new(engine, paints, saved), new(engine, Doorway));
     }
 
     private void See(View chosen) => (view, viewed) = (chosen, 0);

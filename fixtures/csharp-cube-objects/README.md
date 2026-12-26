@@ -1,6 +1,6 @@
 # C# cube objects
 
-A timbered house of 6.25 cm voxels with sixty-six things in it of seventeen kinds:
+A timbered house of 6.25 cm voxels with sixty-seven things in it of eighteen kinds:
 tables, chairs, vases, lamps, bookcases, barrels, crates, a clock. All were drawn for the
 Voxel Lab and are of cubes of their own size, 2.5 or 3 cm wide. They are
 [cube objects](../../docs/cube-objects.md): they lie asleep until something touches them,
@@ -19,14 +19,14 @@ rusty demo objects
 | O, F | spill oil ahead; hold a flame there |
 | B | 350 g of TNT ahead |
 | K, L | save the house and everything in it; put it back |
-| 1 to 6, 0 | views; the walker's eyes |
+| 1 to 7, 0 | views; the walker's eyes |
 | H | the show |
 | R | start over |
 
-In the show the things on a shelf are shot, a table loses its legs and tips with all that
-is on it, a walker kicks a chair to pieces and runs into a stool with a vase on it, a
-cupboard opens, charges at the posts bring down the loft and its furniture, and a bookcase
-burns with its books.
+In the show the things on a shelf are shot, and the poster and the painting over it. A
+table loses its legs and tips with all that is on it, a walker kicks a chair to pieces and
+runs into a stool with a vase on it, a cupboard opens, charges at the posts bring down the
+loft and its furniture, and a bookcase burns with its books.
 
 | File | Has |
 | --- | --- |
@@ -37,6 +37,7 @@ burns with its books.
 | `Walker.cs` | someone on foot who pushes what they walk into |
 | `Product.cs` | keys, views, lights and the show |
 | `models/` | the drawings, as the Voxel Lab opens them |
+| `content/pictures/` | the paintings, the poster, the labels and the clock's dial, made for this |
 
 The packed models in `content/objects/` are made from the drawings:
 
@@ -44,11 +45,11 @@ The packed models in `content/objects/` are made from the drawings:
 rusty asset cube-objects models/furniture.json --output content/objects
 ```
 
-The pictures are copied from the [cube world](../csharp-cube-look/README.md) and the
-[burning house](../csharp-fire/README.md) as the demo is built.
+The surfaces' textures are copied from the [cube world](../csharp-cube-look/README.md) and
+the sky from the [burning house](../csharp-fire/README.md) as the demo is built.
 
 Live-debug commands: `objects.play`, `objects.reset`,
-`objects.view <room|table|shelf|loft|corner|above|walker>`,
+`objects.view <room|table|shelf|loft|corner|above|pictures|walker>`,
 `objects.stand <x> <z> <atX> <atY> <atZ>`, `objects.shoot <x> <y> <z>`,
 `objects.light <x> <y> <z>`, `objects.douse`, `objects.charge <kilograms> <x> <y> <z>`,
 `objects.awake <bool>`, `objects.clear`, `objects.save`, `objects.load` and the read-only `objects.inspect`,
