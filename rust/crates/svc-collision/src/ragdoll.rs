@@ -727,6 +727,73 @@ mod tests {
             "it swings {swings:?} m"
         );
     }
+    /// Rapier turned a twist limit about the first bone's axis alone, though
+    /// the twist it measures changes with the swing as well. A weight resting
+    /// on the limit of a limb swung far out was pushed on for ever.
+    #[test]
+    fn a_bent_arm_comes_to_rest_on_its_limits_whichever_way_it_hangs() {
+        const SIDES: usize = 12;
+        let up = Rotation::IDENTITY;
+        let bone = |id: usize, animated: bool| RagdollBone {
+            body: DynamicsBodyId(id as u64),
+            tip: [0.0, 0.3, 0.0],
+            shape: RagdollShape::Capsule { radius: 0.06 },
+            mass: 3.0,
+            animated,
+        };
+        // A shoulder that stays, an arm that swings wide, a bent elbow.
+        let bones = [bone(1, true), bone(2, false), bone(3, false)];
+        let link = |child: usize, axis: [f64; 3], limit: DynamicsJointLimit| RagdollLink {
+            joint: 10 + child as u64,
+            parent: child - 1,
+            child,
+            axis,
+            limit,
+            damping: 1.0,
+        };
+        let cone = DynamicsJointLimit::Cone {
+            swing: 1.3,
+            twist_min: -0.5,
+            twist_max: 0.5,
+        };
+        let elbow = DynamicsJointLimit::Hinge { min: 1.2, max: 1.5 };
+        let links = [
+            link(1, [0.0, 1.0, 0.0], cone),
+            link(2, [1.0, 0.0, 0.0], elbow),
+        ];
+        let rest: Vec<_> = (0..3)
+            .map(|bone| placement([0.0, 0.3 * f64::from(bone), 0.0], up))
+            .collect();
+        let air = RagdollMaterial {
+            linear_damping: 0.25,
+            angular_damping: 0.4,
+            ..material()
+        };
+        let speeds = (0..SIDES).map(|side| {
+            let side = side as f64 * std::f64::consts::TAU / SIDES as f64;
+            let mut solver = DynamicsSolver::new([9.0 * side.cos(), -4.0, 9.0 * side.sin()]);
+            let spawn = RagdollSpawn {
+                rest: rest.clone(),
+                current: rest.clone(),
+                previous: None,
+            };
+            solver.insert_ragdoll(&bones, &links, air, &spawn).unwrap();
+            let shoulder = solver.body(bones[0].body).unwrap();
+            let held = Some((shoulder.translation, shoulder.rotation));
+            solver.set_body_kinematic(bones[0].body, held).unwrap();
+            solver.step(TICK, 60 * 40, &[]).unwrap();
+            let speed = |bone: &RagdollBone| {
+                let body = solver.body(bone.body).unwrap();
+                Vector::from_array(body.linear_velocity).length()
+            };
+            speed(&bones[1]).max(speed(&bones[2]))
+        });
+        let speeds: Vec<f64> = speeds.collect();
+        assert!(
+            speeds.iter().all(|speed| *speed < 0.02),
+            "after 40 s the arms still go at {speeds:.3?} m/s"
+        );
+    }
 
     #[test]
     fn a_moving_kinematic_root_keeps_its_velocity_through_substeps_and_release() {

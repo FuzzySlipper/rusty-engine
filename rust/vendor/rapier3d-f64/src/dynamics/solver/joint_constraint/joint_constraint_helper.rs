@@ -462,9 +462,9 @@ impl<N: ScalarType> JointConstraintHelper<N> {
     /// [`AngularLimitParams::half_range`].
     ///
     /// Measuring the angle itself (rather than a sine of it) keeps the row's gradient with
-    /// respect to the joint angle equal to one everywhere on the circle, so the plain joint
-    /// axis is an exact jacobian for the row: a sine-space measure has a vanishing gradient
-    /// at the antipode of the range's center, where a limit row would degenerate.
+    /// respect to the joint angle equal to one everywhere on the circle: a sine-space measure
+    /// has a vanishing gradient at the antipode of the range's center, where a limit row
+    /// would degenerate.
     pub fn recentered_angle(&self, _limited_axis: usize, limit: &AngularLimitParams<N>) -> N {
         let [c_cos, c_sin] = limit.center;
 
@@ -498,6 +498,18 @@ impl<N: ScalarType> JointConstraintHelper<N> {
         }
     }
 
+    /// What [`Self::recentered_angle`] changes by as the frames turn against each other: its
+    /// jacobian. The angle also changes as the other axes turn, so this is the plain joint
+    /// axis only while both frames share that axis.
+    #[cfg(feature = "dim3")]
+    pub fn recentered_angle_gradient(&self, limited_axis: usize) -> N::AngVector {
+        let axis1 = self.basis.column(limited_axis);
+        let axis2 = self.basis2.column(limited_axis);
+        // Opposed axes leave the angle undefined; its gradient grows without end there.
+        let shared = (N::one() + axis1.gdot(axis2)).simd_max(N::splat(0.1));
+        ((axis1 + axis2) * crate::utils::simd_inv(shared)).into()
+    }
+
     /// The limit is measured as the wrapped joint angle relative to the middle of the
     /// allowed range (see [`AngularLimitParams`]).
     pub fn limit_angular<const LANES: usize>(
@@ -523,11 +535,10 @@ impl<N: ScalarType> JointConstraintHelper<N> {
             N::splat(Real::INFINITY).select(max_enabled, zero),
         ];
 
-        // The angle measure's gradient is the plain joint axis (like the angular motor row).
         #[cfg(feature = "dim2")]
         let ang_jac = N::AngVector::one();
         #[cfg(feature = "dim3")]
-        let ang_jac = self.basis.column(_limited_axis).into();
+        let ang_jac = self.recentered_angle_gradient(_limited_axis);
         let rhs_wo_bias = N::zero();
         // Like the contact solver, cap the bias so a deep limit violation recovers over a
         // few steps instead of catapulting the bodies (the erp gain is ~1/dt and the wrapped

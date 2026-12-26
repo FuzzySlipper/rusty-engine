@@ -149,15 +149,25 @@ gives it to any program that is ready, for its whole turn: beside programs that 
 the machine busy a heap of 400 boxes took 8 ms a step, not 4. It now yields only
 after 2 ms.
 
+## A twist limit turns what it measures (Engine #12786)
+
+In `src/dynamics/solver/joint_constraint/joint_constraint_helper.rs` and
+`generic_joint_constraint_builder.rs`. A limit about one axis measures the twist between
+the two frames, and that changes with the swing as well once their axes part: by the sum
+of both axes over one plus their product. The limit pushed about the first frame's axis
+alone. A bent arm that hung on the twist limit of a shoulder swung far out was driven on
+by it for ever, at up to 1.2 m/s
+(`a_bent_arm_comes_to_rest_on_its_limits_whichever_way_it_hangs` in `svc-collision`).
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all eleven: picks from the contacts a step
+When a `rapier3d-f64` release does all twelve: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
 take, orders pairs by nothing that comes from elsewhere, describes a sweep only
 when it is needed, leaves asleep what was put there asleep and holds what wakes,
 never only waits on a thread of the pool, lets a shape change without waking all that
 lies on it, without a pool steps on the caller's thread, judges how far a small
-thing moved by its own size, lists what is fixed anew only when that changed, and
-yields no processor in the middle of a step. Offering the change upstream is
+thing moved by its own size, lists what is fixed anew only when that changed,
+yields no processor in the middle of a step, and turns a twist limit about both axes. Offering the change upstream is
 Patch's call, and has not been done. Keep the version at the one `Cargo.lock`
 names.
