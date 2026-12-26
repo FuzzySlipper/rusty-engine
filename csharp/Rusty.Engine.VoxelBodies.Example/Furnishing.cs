@@ -53,6 +53,12 @@ internal static class Furnishing
         Check.That(!room.Things.Save()[^1].Bodies![0].Turn.Equals(tables[7].Turn), "and the crate with it");
         Check.That(tables.Where(table => table != tables[7]).All(table => room.Read(table).Sleeping && table.Bodies.Count() == 1), "and no other woke");
 
+        // The floor goes from under another.
+        Vector3 under = tables[19].Position;
+        room.Kept.Edit(Enumerable.Range(0, 9).Select(at => new VoxelEdit(VoxelEditKind.Clear, new((long)under.X + at % 3 - 1, -1, (long)under.Z + at / 3 - 1), 0)));
+        room.Step(30);
+        Check.That(engine.VoxelBodies.Read(tables[19].Bodies.First().Body).Transform.Translation.Y < -0.5f, "it falls with its floor");
+
         // One that falls from the height of a room lands on its feet, which come off where they are glued.
         CubeObject falls = room.Things.Place(kind, new(0, 3.2f, 8), Quaternion.Identity, loose: true);
         room.Step(120);
