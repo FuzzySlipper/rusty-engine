@@ -170,6 +170,11 @@ pub struct ObjectPicture {
     /// its last, from the object's origin.
     pub from: [i32; 3],
     pub to: [i32; 3],
+    /// On the top or under it: the quarter turns of a cell that shows it the
+    /// right way round. One that stands half a turn from that, for a picture
+    /// on its other side, shows it from its far corner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u16>,
     /// The looks of its cells, from 1. No other cell has one of them.
     pub looks: Vec<u32>,
 }
