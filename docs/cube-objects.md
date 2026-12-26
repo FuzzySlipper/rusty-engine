@@ -141,9 +141,10 @@ CubeObjectSave[] saved = furniture.Save();   // plain data, for the product's ow
 furniture.Load(saved);                       // with its kinds open
 ```
 
-One that nothing has touched is a name and a place. One that was only moved has the
-place of each of its parts. One that is broken has the cubes left of each piece, as runs.
-It comes back lying as it lay, with its glue, its doors and the lamps that still burned.
+One that nothing has touched, and that is still held if it was, is a name and a place. One
+that was only moved, or that lost its wall, has the place of each of its parts. One that is
+broken has the cubes left of each piece, as runs. It comes back lying as it lay, with its
+glue, its doors and the lamps that still burned.
 
 ## What it costs
 
