@@ -155,6 +155,10 @@ about the vertical. It belongs to the grid's id: it stays when the grid is repla
 deferred or not, and moves along with the world's origin. Only its removal or
 `ClearNavigation` ends it.
 
+Things of small cubes and other loose bodies of voxels are in the way by themselves, and out
+of it once they are stirred: `VoxelUpkeepRules.Obstructs`
+([cube objects](cube-objects.md#who-walks-in-the-room)).
+
 Single cells can be ruled with `Spatial.ReplaceNavigationTraversal` too. Those rules
 belong to the grid that is there and are gone with it. Where rules meet, closed wins and
 then the highest cost.

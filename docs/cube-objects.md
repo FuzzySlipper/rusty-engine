@@ -1,0 +1,157 @@
+# Cube objects
+
+A cube object is a thing of small cubes from a file: a table, a vase, a barrel, a
+lamp. Its cubes are of its own size and it stands at its own turn, so a vase of
+3 cm cubes stands beside a wall of 6.25 cm voxels. It is shot, burnt, blown up,
+soaked, pushed over and saved like everything else of voxels.
+
+**It is a [voxel body](voxel-bodies.md) from the moment it is placed**, asleep. All of
+a kind share their cells, their mesh, their relief and their collision shape until
+something changes one of them, so there is no other mesh to swap for a body when a
+bullet comes, and a hundred chairs cost little more than one.
+
+```csharp
+kept = new VoxelUpkeep(engine, session, world) { Drawn = presentation, Fire = fire, Rules = rules };
+furniture = new CubeObjects(engine, session, world, kept);
+
+CubeObjectKind chair = furniture.Open("objects/chair.cubeobject", surface => slots[surface]);
+CubeObject seat = furniture.Place(chair, new(2, 0, 3), Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.6f));
+
+// Each update, before the world's step:
+VoxelUpkeepResult done = kept.Follow();
+furniture.Follow();
+```
+
+[`VoxelUpkeep`](voxel-bodies.md#kept-up-with-fire-blasts-and-edits) breaks, burns and
+follows the bodies. `CubeObjects` keeps what makes them objects: doors on hinges,
+lamps, what holds them to a wall, and the save. `Find` says which object a body is of,
+or came off, for a shot or a hand.
+
+The demo is [`rusty demo objects`](../fixtures/csharp-cube-objects/README.md): a house of
+sixty-six things of seventeen kinds.
+
+## The file
+
+The Voxel Lab of asset-studio draws them, as `voxel_model` files of JSON. A layer is
+rows of marks, and the legend says what a mark is. The game's file is packed from it:
+
+```bash
+rusty asset cube-objects models/furniture.json --output content/objects
+```
+
+One `<id>.cubeobject` comes out for each model. The command checks everything that can
+be wrong with a model, such as a door that hangs on nothing, a joint without cubes, cubes
+that touch no others, or a stool that would tip over by itself, and says where. **The
+running game takes the packed file as it is.** Without `--output` it only checks.
+
+Beside its cubes a model has, all of it optional:
+
+| In the model | Says |
+| --- | --- |
+| `cube` | metres across a cube, 0.0625 by default |
+| `stands` | `floor`, `wall` or `ceiling`: what its origin lies on. A wall is to the north of it |
+| a mark's `held` | these cubes hold it to the wall, ceiling or floor. Without any it stands free |
+| a mark's `turn`, `variant` | the cube's quarter turns about the vertical and its variant, so that cubes of one material differ, as a voxel's cell state does |
+| a mark's `part` | which part it is of |
+| a part's `joint` | how it hangs on its `parent`: `"glued"`, `{ "glue": 0.4 }`, `{ "hinge": "up", "from": 0, "to": 110, "drag": 0.05 }` about its `pivot`, or `"loose"` |
+| `lamps` | a light at a place, its `color`, `candela` and `reach`, an `aim` and `angle` for a cone, the `marks` that shine, and what they turn to when it is out (`spent`) |
+
+- **Materials stay names.** The file says `oak` and `glass`. The game says which slot
+  each is, and so its look, relief, resistance, weight, fuel and sound. One slot of 0
+  leaves a surface out.
+- **Glued** parts are one body that comes apart at the joint. `glue` is how much of a
+  blow the joint stands, next to what the material does: 1 as much, 0.4 breaks at two
+  fifths of it. A plain `"glued"` is as strong as the wood.
+- **Loose and hinged** parts are bodies of their own. The books of a shelf and the fruit
+  in a bowl come in one file and lie asleep where they were drawn. A door hangs on the
+  piece that has cubes at its hinge, and falls when that goes.
+
+A side has at most 256 cubes.
+
+## Placing
+
+`Place` puts the origin of an object at a place and turn. It lies asleep, collides and
+is in the way, and costs a step nothing until something touches it. With `loose` it
+falls from there, and nothing holds it to a wall.
+
+What wakes one: a body or a [walker](#who-walks-in-the-room) that pushes it, a hit, a
+fire that reaches it, water that lifts it, or the going of what it stood on. A picture
+falls when the wall behind it is shot away.
+
+Without `CubeObjects`, `VoxelBodies.OpenModel`, `SetModelSlots`, `ReadModel`, `Place`
+and `Restore` are the calls under it, for a product that keeps its bodies itself.
+
+## Breaking
+
+`VoxelUpkeepRules.Knocks` says what a blow does to each material, and turns it on:
+
+```csharp
+kept.Rules = kept.Rules with { Weights = matters.Weights, Knocks = matters.Knocks };
+```
+
+| `KnockMatter` | |
+| --- | --- |
+| `Stands` | how fast a blow it stands, in metres per second. What falls from a table lands at about 4 |
+| `Toughness` | joules that break a litre of it, or crack one |
+| `Shard` | how wide its shards are, if it is brittle; 0 for what is only bitten into |
+
+`KnockMatters` has glass, pottery, boards, timber, brick and stone to start from, and a
+`MatterTable` brings them with the rest of a material.
+
+- **Brittle** matter comes apart in shards and loses no cube by it. A vase that falls
+  onto boards lies there in a dozen pieces, each a body.
+- **Tough** matter loses a bite where it was hit, up to what the blow has joules for.
+- **Glue** gives way when the blow, as it reaches the joint, is faster than the glue
+  stands. A chair dropped from a roof loses its legs whole.
+- **What is no blow:** a load, however heavy, someone who leans or walks against it,
+  being placed, loaded from a save, or settling. `Spare` names bodies that no knock may
+  break, such as a chest that a quest needs.
+
+`VoxelUpkeep.Strike` deals a blow of the product's own on what a ray met: a shot, a kick,
+an axe. It takes newton seconds and joules apart, since a ball has many joules and
+little push and goes through a chair, and a boot the other way round takes it to pieces.
+
+```csharp
+DynamicsRayHit met = engine.Dynamics.CastRay(new(world, muzzle, aim, 40));
+if (met.VoxelBody != default) kept.Strike(met, aim * 6, 900);
+```
+
+`VoxelUpkeepResult.Knocked` has every blow that was hard enough, with its place, material
+and joules, for dust and sound.
+
+The calls under it are `VoxelBodies.ListenForBlows` and `ReadBlows`, and in an
+[edit](voxel-bodies.md#an-edit) `Shatters`, `Jolts` and `Burst`.
+
+## Who walks in the room
+
+- **A walker pushes them.** Give the [character](csharp-lifecycle.md) the world with
+  `CharacterDynamics.In(world)` and hand the `Reaction` of its `BodyTouches` to
+  `Dynamics.StepWithReactions`. What weighs `SolidMass` and more stops it, and gives way as
+  its weight lets it. It goes through what is lighter, and the touches say so.
+- **A crowd walks round them.** `VoxelUpkeepRules.Obstructs` names the grids of the
+  [walking map](csharp-lifecycle.md#doors) on which bodies that lie still are solid. A
+  chair is in the way where it came to rest, and no longer once it is stirred. What is
+  no higher than `StepsOver` is in nobody's way. `VoxelBodies.ReadRests` tells the same to a
+  product that keeps a map of its own.
+
+## Saving
+
+```csharp
+CubeObjectSave[] saved = furniture.Save();   // plain data, for the product's own format
+furniture.Load(saved);                       // with its kinds open
+```
+
+One that nothing has touched is a name and a place. One that was only moved has the
+place of each of its parts. One that is broken has the cubes left of each piece, as runs.
+It comes back lying as it lay, with its glue, its doors and the lamps that still burned.
+
+## What it costs
+
+A thing that sleeps costs a step nothing that can be measured: a thousand tables add
+2.5 microseconds to it. Placing a thousand takes a millisecond, as they share their
+cells and shape. A thousand drawn are five draws. What is awake costs as other
+[voxel bodies](voxel-bodies.md#in-a-dynamics-world) do, and one that was changed has
+cells and a mesh of its own from then on.
+
+Relief is made once for a kind and is shown on those near the viewer, as in a
+[scene](smooth-voxel-surfaces.md#relief-of-half-cubes).
