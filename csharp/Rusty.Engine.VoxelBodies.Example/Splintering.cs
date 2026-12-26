@@ -25,10 +25,10 @@ internal static class Splintering
         Check.That(flew == (10, 1, 1), "a single box keeps to the limit, too");
 
         flew = default;
-        FireChange hot = new() { MaterialSlot = 1, Position = new(1, 2, 3), Event = FireEvent.Burnt };
-        shot.Crack([hot], Voxel);
+        FireChange hot = new() { MaterialSlot = 1, Position = new(1, 2, 3), Size = Voxel, Event = FireEvent.Burnt };
+        shot.Crack([hot]);
         Check.That(flew == default, "what burnt away does not fall in splinters");
-        shot.Crack([hot, hot with { Event = FireEvent.Broke }], Voxel);
+        shot.Crack([hot, hot with { Event = FireEvent.Broke }]);
         Check.That(flew is { Bits: > 0, Bursts: 1 }, "what the heat cracked does");
     }
 

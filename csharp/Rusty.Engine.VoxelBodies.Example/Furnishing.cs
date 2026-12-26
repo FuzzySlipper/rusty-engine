@@ -20,6 +20,7 @@ internal static class Furnishing
         host.Call(Open);
         host.Call(Hang);
         host.Call(Push);
+        host.Call(Obstruct);
         host.Call(Keep);
     }
 
@@ -128,6 +129,33 @@ internal static class Furnishing
         float along = engine.VoxelBodies.Read(crate.Bodies.Single().Body).Transform.Translation.X - (2 + crate.Kind.Parts[0].Corner.X);
         Check.That(along > 0.4f, $"it was pushed {along} m by someone who went {went} m");
         Check.That(crate.Bodies.Count() == 1 && room.Things.Save()[0].Bodies is [{ Cells: null }], "whole");
+    }
+
+    /// <summary>A path goes round a table where it stands, and round it where it was thrown.</summary>
+    private static void Obstruct(IEngineContext engine)
+    {
+        using Room room = new(engine);
+        const ulong Grid = 3;
+        room.Kept.Rules = room.Kept.Rules with { Obstructs = new[] { Grid } };
+        CubeObject table = room.Things.Place(room.Things.Open(Table, room.Slots), Vector3.Zero, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.3f));
+        room.LayGrid(Grid);
+        Check.That(room.Path(Grid, new(-4, 0, 0), new(4, 0, 0)) == 9, "nothing was said of it yet");
+        room.Step(2);
+        int round = room.Path(Grid, new(-4, 0, 0), new(4, 0, 0));
+        Check.That(round > 9, $"{round} cells go round it");
+        LooseVoxelBody body = table.Bodies.Single();
+        engine.Dynamics.ApplyPointImpulse(new(body.Moving, engine.VoxelBodies.Read(body.Body).Transform.Translation + Vector3.UnitY, new(0, 100, 300)));
+        room.Step(20);
+        Check.That(room.Path(Grid, new(-4, 0, 0), new(4, 0, 0)) == 9, "on the move it is in nobody's way");
+        room.Step(300);
+        Transform now = engine.VoxelBodies.Read(body.Body).Transform;
+        Vector3 lies = now.Translation + Vector3.Transform(new Vector3(12, 8, 12) * Cell, now.Rotation);
+        Check.That(room.Read(table).Sleeping && lies.Z > 2, $"it lies elsewhere: {lies}");
+        (int before, int there) = (room.Path(Grid, new(-4, 0, 0), new(4, 0, 0)), room.Path(Grid, new(-4, 0, lies.Z), new(4, 0, lies.Z)));
+        Check.That(before == 9 && there > 9, $"and is in the way there: {before} cells where it was and {there} at {lies}");
+        room.Things.Remove(table);
+        room.Step(2);
+        Check.That(room.Path(Grid, new(-4, 0, lies.Z), new(4, 0, lies.Z)) == 9, "until it is gone");
     }
 
     /// <summary>All of it is saved while one falls, and is there again in another room.</summary>
@@ -240,6 +268,7 @@ internal static class Furnishing
             Things = new(engine, _session, _world, Kept);
         }
 
+
         public VoxelUpkeep Kept { get; }
         public CubeObjects Things { get; }
 
@@ -258,6 +287,17 @@ internal static class Furnishing
                 _engine.Dynamics.Step(new(_world, StepSeconds, 1, default));
             }
         }
+
+        public void LayGrid(ulong grid) =>
+            _engine.Spatial.ReplaceCollisionNavigation(new(_session, new(-9, -1, -9), new(9, 3, 11), _engine.Spatial.DefaultCollisionNavigationConfig() with
+            {
+                GridId = grid, CellSize = 1, DiagonalNeighbors = false,
+            }, false));
+
+        /// <summary>How many cells a path has from one place on the floor to another; 0 if there is none.</summary>
+        public int Path(ulong grid, Vector3 from, Vector3 to) => _engine.Spatial.RequestNavigationPath(new(_session, Cell(from), Cell(to), 10_000, grid)).Path.Length;
+
+        private static PlanarNavCell Cell(Vector3 at) => new((long)MathF.Floor(at.X), (long)MathF.Floor(at.Y), (long)MathF.Floor(at.Z));
 
         /// <summary>Someone walks for so many steps, from where their feet are, and tells how far they came.</summary>
         public float Walk(Vector3 feet, Vector2 way, int steps)

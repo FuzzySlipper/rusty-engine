@@ -1,5 +1,6 @@
-//! The blows that may break bodies, told to a product that breaks what falls or
-//! is run into. What a blow does is an ordinary edit of the product's.
+//! What a Dynamics world did to its bodies: the blows that may break them, told
+//! to a product that breaks what falls or is run into, and which came to rest.
+//! What a blow does is an ordinary edit of the product's.
 
 use super::*;
 use crate::impacts::touched_cell;
@@ -89,6 +90,25 @@ impl RuntimeVoxelBodiesBridge {
         self.result.hold(told);
         Ok(result)
     }
+
+    fn read_rests(
+        &mut self,
+        world: NativeDynamicsWorldHandle,
+    ) -> Result<NativeVoxelBodyRestsResult, CsharpEngineServicesError> {
+        let dynamics = sibling(self.dynamics).ok_or_else(|| refused("the host has no Dynamics"))?;
+        let rests = dynamics.voxel_bodies_rested(world.value)?;
+        let rests = rests.into_iter().map(|(id, rests)| NativeVoxelBodyRest {
+            body: NativeVoxelBodyReference { value: id.0 },
+            rests,
+        });
+        let rests: Vec<_> = rests.collect();
+        let result = NativeVoxelBodyRestsResult {
+            rests: rests.as_ptr(),
+            rests_len: rests.len(),
+        };
+        self.result.hold(rests);
+        Ok(result)
+    }
 }
 
 /// The cell of a body nearest to a touch that is on none, and its middle: what
@@ -135,5 +155,19 @@ pub(super) unsafe extern "C" fn read_blows(
         result,
         error,
         |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_blows(world),
+    )
+}
+
+pub(super) unsafe extern "C" fn read_rests(
+    context: *mut c_void,
+    world: NativeDynamicsWorldHandle,
+    result: *mut NativeVoxelBodyRestsResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_rests(world),
     )
 }

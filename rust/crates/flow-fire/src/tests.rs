@@ -741,6 +741,26 @@ fn a_leaning_body_chars_and_burns_away() {
         .all(|cell| world.fire.kind(cell) == Some([0, 0])));
 }
 
+/// Of two posts over the same fire the one with a quarter of the wood in each
+/// of its cells is burnt far sooner.
+#[test]
+fn what_is_thin_burns_out_sooner() {
+    let burnt = |filled: f32| {
+        let mut world = World::new(0.125, 3, |[_, y, _]| if y < 0 { STONE } else { 0 });
+        let size = [3, 14, 3];
+        let count = size.iter().product::<u32>() as usize;
+        (world.fire).set_body(9, size, vec![TIMBER; count], Origin::New);
+        world.fire.fill_body(9, vec![filled; count]);
+        world.fire.stand(9, leaning([4.0, 0.4, 4.0], 0.35));
+        world.light(&[[3, 0, 5], [4, 0, 3], [6, 0, 5]], 30_000.0, 100.0);
+        world.run(20.0);
+        of_body(&world.log, 9, What::Burnt).len()
+    };
+    let (whole, thin) = (burnt(1.0), burnt(0.25));
+    println!("{whole} cells of the thick one are gone, {thin} of the thin one");
+    assert!(thin > 10 && thin > 3 * whole);
+}
+
 /// A long pane over a fire at its one end is as large as it is, whether the
 /// fire knows the ground all along it or not, and less what is in a wall.
 #[test]

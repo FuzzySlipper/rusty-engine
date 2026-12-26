@@ -163,6 +163,8 @@ struct DynamicsWorld {
     /// The blows that may break its voxel bodies, while the product asks.
     knocks: Option<heard::Knocks>,
     ear: Option<heard::Ear>,
+    /// Which voxel bodies the product last knew awake, once it asks.
+    stirring: voxel_body::Stirring,
     /// The bodies with a sound of their own, by the product's number for it.
     sounds: BTreeMap<u64, u32>,
 }
@@ -423,6 +425,7 @@ impl RuntimeDynamicsBridge {
                 places: Vec::new(),
                 water_clock: Default::default(),
                 session: 0,
+                stirring: Default::default(),
                 heard: None,
                 knocks: None,
                 ear: None,

@@ -721,6 +721,14 @@ impl DynamicsSolver {
         Ok(())
     }
 
+    /// The moving bodies that are not asleep, in no order.
+    pub fn awake(&self) -> impl Iterator<Item = DynamicsBodyId> + '_ {
+        self.world.islands.active_bodies().filter_map(|handle| {
+            let body = &self.world.bodies[handle];
+            dynamic_id(body.user_data).filter(|_| body.is_dynamic() && !body.is_sleeping())
+        })
+    }
+
     pub fn body(&self, id: DynamicsBodyId) -> Option<DynamicsBodyOutput> {
         let body = &self.world.bodies[*self.bodies.get(&id)?];
         Some(DynamicsBodyOutput {
