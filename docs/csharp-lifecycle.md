@@ -266,6 +266,9 @@ presented window frame's presentation time
 
 ### Particle bursts
 
+What an edit takes out of voxels flies off by itself with one option on the edit
+([debris](voxel-bodies.md#what-goes-flies-off)); a burst is for the rest.
+
 `Presentation.EmitParticles` does not need signal registration, an appearance,
 or a retained emitter. `SignalId` is a non-empty product label and may repeat;
 each call is its own burst. `LogicalId` is for retained emitters and is ignored

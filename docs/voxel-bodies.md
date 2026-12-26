@@ -100,6 +100,71 @@ and middle, and `Destroyed` what was removed, by material. `Regions` are the
 changed parts of the grid by 16-cell block. A batch that changes nothing returns
 `Changed` false and raises no revision.
 
+### What goes flies off
+
+With `Debris` an edit has the voxels it takes away fly off as the cubes they were. It is
+one option of `VoxelBodyEditRequest`, of `VoxelEditTransaction` for a session's voxels,
+and of the rules of [`VoxelUpkeep`](#kept-up-with-fire-blasts-and-edits), and a game
+writes nothing else for it.
+
+```csharp
+bodies.Edit(new VoxelBodyEditRequest(wall, hit) with { Debris = new(400), DebrisMatters = matters.Debris });
+engine.Voxel.ApplyEdits(new VoxelEditTransaction(session, hole) with { Debris = new(400) });
+```
+
+- **What flies** is each voxel that was destroyed or came off as rubble, up to `Most`, picked
+  evenly from all of them. A cube is born where its voxel was, as large, turned as its body
+  was and with the voxel's own faces: their materials, tone and glow, and the corner shade
+  gone. Of a material with [relief](smooth-voxel-surfaces.md#relief-of-half-cubes) some are
+  half cubes. A piece that becomes a body flies as that body and throws nothing, and a body
+  that no presentation shows throws nothing either.
+- **How** is in `VoxelDebris`: `Speed` along the way that is open to it, out of the hole,
+  `Spread` away from that, a `Push` for all, `Gravity`, `Seconds` and `Tumble`.
+  `new VoxelDebris(most)` has numbers to start from. What it broke out of gives it its own
+  speed on top.
+- **By material**, `DebrisMatters` say how many of its voxels fly, how fast and how long, how
+  they bounce and slide, and how many break into half cubes. A `MatterTable` has rows for
+  glass, wood, stone, metal and earth (`Debris`).
+- **By hit**, `DebrisHits` give the debris of each edit, or of each of a body's `Cells` and
+  then `Brushes`, a push, a share and a speed of its own: `new(push)` for a blast's wind,
+  `Drops` for what crumbles, `Burnt` for what the fire ate, `None` for what is taken away
+  with care. `AddDebris` makes them of what a blast broke and a fire took, beside `AddEdits`.
+- **It meets the world.** Cubes bounce off the voxels of the session and of the bodies
+  around them, seen or not, as those are now: a hole lets them through and a door that swings
+  sweeps them. Meshes, terrain and characters stop them where the camera sees those. They do not meet
+  each other, cast no shadow, and one that is faster than about ten cells in a frame may
+  pass through a wall of one voxel.
+- **It is gone by itself.** Each goes in its own time in the second half of `Seconds`, as it
+  gets smaller. Nothing of it is state of the game: no save, receipt or snapshot of the
+  bodies has it, and sounds stay with [impact sounds](impact-sounds.md).
+
+A renderer has room for 16,384 cubes, and 2,048 on a software adapter; the oldest make way.
+
+**A cube or a body?** Up to about 27 cells a loose piece can go as cubes: give that number
+as `RubbleBelow`, or as `SmallestBody` of the upkeep. In a cloud of debris nobody misses
+such pieces, and as bodies they cost the solver for as long as they move. A pillar cut into
+45 blocks of 27 cells took up to 2.9 ms of a physics step as bodies, and 0.6 as cubes. But
+cubes are gone in a second or two: where what comes down is to lie there as a heap, keep the
+number low.
+
+**What it costs** the graphics card at 1920 x 1080 in the hall of `rusty demo cubes`,
+in the quarter second it costs most, right after the hit, and half a second later:
+
+| | RTX 3080 | Radeon 8060S |
+| --- | --- | --- |
+| a shot, 20 cubes | 0.08 ms, then 0.05 | 0.06 ms, then 0.03 |
+| eight shots, one after another | 0.15 ms, then 0.09 | 0.14 ms, then 0.07 |
+| a blast, 1,000 cubes | 0.36 ms, then 0.16 | 0.34 ms, then 0.16 |
+
+Moving them is 0.04 to 0.08 ms of that however many fly, since the card moves them side by
+side; the rest is drawing, by how much of the picture they cover. The moving comes first in
+a frame, so on a card that sleeps between frames, as in a game that leaves it little to do,
+it reads up to four times as long. With nothing in the air there is no cost.
+
+On the processor (Ryzen AI Max+ 395) the call that throws takes 0.3 ms more for a shot and
+0.6 for the blast, nearly all of it to find what the cubes bounce off, and each call while
+they fly 0.05.
+
 ## In a Dynamics world
 
 `Bind` puts a body into a Dynamics world where it stands. It collides as the
@@ -477,14 +542,18 @@ air, a piece that is there twice for a frame. `VoxelUpkeep` has them in one call
 house = new VoxelUpkeep(engine, session, world)
 {
     Scene = scene, Drawn = debris, Place = place, Fire = fire, Blast = blast,   // each may be left out
-    Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(floor) }, SmallestBody = 12, Weights = matters.Weights },
+    Rules = new()
+    {
+        Ground = new[] { VoxelBodySceneRegion.Below(floor) }, SmallestBody = 12, Weights = matters.Weights,
+        Debris = new(400), DebrisMatters = matters.Debris,      // what goes flies off
+    },
 };
 house.Keep(table);                                 // a body of the product's joins in
 
 // Each update, before the world's step:
 VoxelUpkeepResult done = house.Follow();
 if (done.Changed) waysAreOld = true;               // done.Region says where
-blasts.Break(done.Broken.Span);                    // a BlastPresentation: splinters and dust
+blasts.Break(done.Broken.Span);                    // a BlastPresentation: dust, and splinters where nothing flies
 // And whenever the product changes something itself:
 house.Edit(hole);
 ```
@@ -510,12 +579,15 @@ house.Edit(hole);
   (`Edits`), for a product that keeps a copy. `Times` says what each part took.
 - **`Rules`** say what holds, from how many voxels a piece is a body, up to how many it
   stays up as part of the building, how it falls (`Body`) and what each material
-  weighs (`Weights`). With no ground named nothing falls.
+  weighs (`Weights`). With no ground named nothing falls. With `Debris`, what goes [flies
+  off](#what-goes-flies-off): what a blast or water broke as it was blown, what cracked in the
+  heat and crumbs dropping, a little of what burnt, and what `Edit` cleared, with a push of
+  its own if the shot gives one (`Edit(hole, new(push))`).
   `Loosens` is the product's own rule instead, such as beams that carry only so far
   ([the burning house](../fixtures/csharp-fire/House.cs)).
 
 It keeps the bodies until it is disposed, or until `Release` gives one back. What the
-product makes of voxels stays its own: ways to walk, sounds, dust.
+product makes of voxels stays its own: ways to walk, sounds, a breath of dust.
 
 A body need not be shown. A product whose tree is a mesh of its own, with voxels
 only to collide with, puts the mesh where `Read` says the body is. In a world whose

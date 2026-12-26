@@ -76,7 +76,8 @@ what the solvers say they are. A game with its own way reads `Fire.ReadChanges`,
 | Blast | bodies of the Dynamics world | Itself: it throws them. |
 | Blast | voxels, voxel bodies, doors, what they held up | `Follow` too. A door comes back when it is set again. |
 | Blast | other charges, powder | Game: ask `Blast.Sample` for the pressure where the powder stands. |
-| Blast | flash, sparks, splinters, dust | `BlastPresentation`, told of each charge and of what broke. |
+| Blast | flash, sparks, dust | `BlastPresentation`, told of each charge and of what broke. |
+| Blast, fire, water | cubes that fly off | Itself, with [`Debris`](voxel-bodies.md#what-goes-flies-off) in the `VoxelUpkeep`'s rules. |
 | Blast | the player's ears | Itself: [each charge bangs](blast.md#what-is-heard), late, dull and muffled as it is. |
 | Blast | other ears | Game: ask `Blast.Hear` who hears it, how loud and when. |
 
@@ -201,17 +202,22 @@ public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Material w
     engine.Audio.SetAcousticSpace(session);
     engine.Impacts.Listen(world);
 
-    // What each material is to all of them: how it burns, breaks, splinters, passes warmth on, sounds and weighs.
+    // What each material is to all of them: how it burns, breaks, flies off, passes warmth on, sounds and weighs.
     matters = Table();
     matters.Tell(engine, place, fire, blast);
     engine.Impacts.SetSounds(matters.Sounds());
-    bangs = new(engine, new BlastLook { Splinters = matters.Splinters });
+    // The voxels themselves fly off, so it adds only their dust.
+    bangs = new(engine, new BlastLook { Splinters = matters.Splinters, MostSplinters = 0 });
 
     // And what keeps the voxels, their picture and what falls of them in step with the fire and the blasts.
     kept = new VoxelUpkeep(engine, session, world)
     {
         Scene = scene, Drawn = debris, Place = place, Fire = fire, Blast = blast,
-        Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Floor) }, SmallestBody = 8, Weights = matters.Weights },
+        Rules = new()
+        {
+            Ground = new[] { VoxelBodySceneRegion.Below(Floor) }, SmallestBody = 8, Weights = matters.Weights,
+            Debris = new(600), DebrisMatters = matters.Debris,
+        },
     };
 
     // A door in the doorway and a table to float, burn and fly.
@@ -375,7 +381,8 @@ Three things to know before it surprises you:
 | Quicker lighting by hand | the watts of `SetTorch`: 3,000 is a torch, the demos use 25,000 |
 | Fires that water or rain put out for longer | `FireMatter.Holds`, the millimetres of `Wet` |
 | Higher, more, fewer flames; more light | `FireLook.Height`, `FlameAmount`, `SparkAmount`, `Lamps`, `LampIntensity`, `LampReach` |
-| A brighter bang, more or other splinters | `BlastLook.FlashIntensity`, `Fireball`, `SparkAmount`, `BlastSplinters.Each` and `Size` |
+| A brighter bang, more or other splinters | `BlastLook.FlashIntensity`, `Fireball`, `SparkAmount`, `MostSplinters`, `BlastSplinters.Each` and `Size` |
+| More, faster or longer-lived cubes | `VoxelDebris` in the rules' `Debris`, `Matter.Debris` for a material |
 | More smoke, truly | `FireMatter.Smoke`, grams a megajoule |
 | Thicker or thinner smoke to look at only | `SmokeLook.Hides`: 8.7 is real, the demos take 0.4 to 1.1 so that one sees the fire |
 | Smoke that clears sooner | `Smoke.SetPolicy`, the seconds in which half of it settles: 1,200 unless set |

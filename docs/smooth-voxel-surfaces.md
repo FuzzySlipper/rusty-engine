@@ -524,11 +524,12 @@ to other players is the whole cubes. A thing one cube thick that shows on both s
 is not cut, so nothing gets holes.
 
 Scenes of cubes have it, and [voxel bodies](voxel-bodies.md#on-the-screen): a piece
-shot out of a wall keeps its relief as it falls and lies. A presentation takes the
-pictures of its materials when it next takes the materials, so state them before it
-is made. A mesh of `CreateCubeMesh` has it with `Relief`, for the nearest of a field's
-meshes: the planted tree that is hit is then the same as the body it becomes. Smooth and
-layered scenes have none.
+shot out of a wall keeps its relief as it falls and lies, and some of the
+[cubes that fly off](voxel-bodies.md#what-goes-flies-off) are half cubes. A presentation
+takes the pictures of its materials when it next takes the materials, so state them
+before it is made. A mesh of `CreateCubeMesh` has it with `Relief`, for the nearest of a
+field's meshes: the planted tree that is hit is then the same as the body it becomes.
+Smooth and layered scenes have none.
 
 Relief is drawn as far away as a half cube is as wide on the screen as `SmallestCube`,
 and at least two pixels: 14.5 m for cubes of 6.25 cm at 1080p and 60 degrees. So it

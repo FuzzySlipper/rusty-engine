@@ -21,7 +21,7 @@ engine.Blast.Detonate(blast, position, kilograms: 0.2f, smoke: 60);
 
 // Each update: make the world what the blast says it is. This is a VoxelUpkeep.
 VoxelUpkeepResult done = kept.Follow();
-blasts.Break(done.Broken.Span);                          // a BlastPresentation: splinters and dust
+blasts.Break(done.Broken.Span);                          // a BlastPresentation: dust, and splinters
 ```
 
 Make it as the place is made: it reads the place then, and a charge need not
@@ -190,9 +190,11 @@ blasts.Update(seconds);                               // once an update
 how far they spread, and whether it is dusty. Bits fly in a burst for each lump of what
 broke; the more breaks, the larger the lumps, so a house takes no more bursts than a
 wall. `Break` also takes a place, a material and a number of voxels, for what a shot
-breaks. `BlastLook` has the flash's colour, brightness and reach and the amounts, and
-`Vary` has the last word on all the particles. Three flashes shine at once. Charges
-that go off together in one place are one, with all their kilograms.
+breaks. Where the edits have [`Debris`](voxel-bodies.md#what-goes-flies-off) the voxels
+themselves fly, and `MostSplinters = 0` leaves only the dust to this. `BlastLook` has the
+flash's colour, brightness and reach and the amounts, and `Vary` has the last word on all
+the particles. Three flashes shine at once. Charges that go off together in one place are
+one, with all their kilograms.
 
 A look of the game's own makes it from the same calls. What drifts as fog and particles
 is stirred by [a stirrer](weather.md) with `Outward`, as wide as the charge's flash and
