@@ -171,8 +171,8 @@ pub struct NativeVoxelBodyPlaceRequest {
 
 /// Makes a body of what was left of a part of a model, or of a piece of it, as a
 /// save has it: `size`, `texture_origin`, `transform` and `cells` are what
-/// `Read` and `ReadCells` said of that body. Its glue holds as it did, and so do
-/// the cells that hold it to its wall, except with `loose`.
+/// `Read` and `ReadCells` said of that body. Its glue holds as it did, and
+/// `support_cells`, which `ReadSupport` said, hold it in place.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyRestoreRequest {
@@ -183,7 +183,8 @@ pub struct NativeVoxelBodyRestoreRequest {
     pub transform: NativeTransform,
     pub cells: *const NativeVoxelBodyCellValue,
     pub cells_len: usize,
-    pub loose: bool,
+    pub support_cells: *const NativeVoxelBodyRegion,
+    pub support_cells_len: usize,
 }
 
 pub type NativeOpenVoxelBodyModel = unsafe extern "C" fn(

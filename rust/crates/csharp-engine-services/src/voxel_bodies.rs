@@ -271,20 +271,11 @@ impl RuntimeVoxelBodiesBridge {
             .enumerate()
             .map(|(index, &slot)| value(slot, states.get(index).copied().unwrap_or(0)))
             .collect::<Result<Vec<_>, _>>()?;
-        let within = |regions: &[NativeVoxelBodyRegion]| {
-            let mut cells = Vec::new();
-            for region in regions {
-                let max = region.max;
-                let max = LocalVoxelCoord::new(max.x.min(x), max.y.min(y), max.z.min(z));
-                cells.extend(LocalVoxelRegion::new(cell(region.min), max).iter());
-            }
-            cells
-        };
         let origin = request.texture_origin;
         let mut body = VoxelBody::new(dims, request.cell_size, &values)
             .map_err(|error| refused(error.to_string()))?
-            .with_support(within(support))
-            .with_protected(within(protected))
+            .with_support(within(support, dims))
+            .with_protected(within(protected, dims))
             .with_pose(pose(request.transform)?)
             .with_texture_origin(VoxelCoord::new(origin.x, origin.y, origin.z));
         let Some(occupied) = body.occupied() else {
@@ -492,6 +483,26 @@ impl RuntimeVoxelBodiesBridge {
             cells_len: cells.len(),
         };
         self.result.hold(cells);
+        Ok(result)
+    }
+
+    fn read_support(
+        &mut self,
+        body: NativeVoxelBodyReference,
+    ) -> Result<NativeVoxelBodySupportResult, CsharpEngineServicesError> {
+        let body = self.named(body.value)?.and_then(|id| self.bodies.get(id));
+        let cells = body.into_iter().flat_map(|body| body.support().iter());
+        let cells = cells.map(|cell| {
+            let [x, y, z] = cell.to_array().map(|at| at + 1);
+            LocalVoxelRegion::new(cell, LocalVoxelCoord::new(x, y, z))
+        });
+        let boxes = (0..3).fold(cells.collect(), joined);
+        let regions: Vec<_> = boxes.into_iter().map(native_region).collect();
+        let result = NativeVoxelBodySupportResult {
+            regions: regions.as_ptr(),
+            regions_len: regions.len(),
+        };
+        self.result.hold(regions);
         Ok(result)
     }
 
@@ -1001,6 +1012,41 @@ fn native_region(value: LocalVoxelRegion) -> NativeVoxelBodyRegion {
     }
 }
 
+/// The cells of some boxes in a grid.
+fn within(
+    regions: &[NativeVoxelBodyRegion],
+    dims: ChunkDims,
+) -> impl Iterator<Item = LocalVoxelCoord> + '_ {
+    let [x, y, z] = dims.to_array();
+    regions.iter().flat_map(move |region| {
+        let max = region.max;
+        let max = LocalVoxelCoord::new(max.x.min(x), max.y.min(y), max.z.min(z));
+        LocalVoxelRegion::new(cell(region.min), max).iter()
+    })
+}
+
+/// Joins each box to the one before it where the two make one that is longer
+/// along `axis`.
+fn joined(boxes: Vec<LocalVoxelRegion>, axis: usize) -> Vec<LocalVoxelRegion> {
+    let mut all: Vec<LocalVoxelRegion> = Vec::new();
+    for next in boxes {
+        if let Some(last) = all.last_mut() {
+            let (min, max) = (last.min.to_array(), last.max.to_array());
+            let (from, to) = (next.min.to_array(), next.max.to_array());
+            let beside = |at: usize| match at == axis {
+                true => max[at] == from[at],
+                false => (min[at], max[at]) == (from[at], to[at]),
+            };
+            if (0..3).all(beside) {
+                last.max = next.max;
+                continue;
+            }
+        }
+        all.push(next);
+    }
+    all
+}
+
 fn native_state(state: VoxelBodyState) -> NativeVoxelBodyState {
     NativeVoxelBodyState {
         present: true,
@@ -1118,6 +1164,7 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         read_rests: blows::read_rests,
         read,
         read_cells,
+        read_support,
         read_surface,
         create_presentation: presentation::create_presentation,
         destroy_presentation: presentation::destroy_presentation,
@@ -1273,6 +1320,20 @@ unsafe extern "C" fn read_cells(
         result,
         error,
         |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_cells(body),
+    )
+}
+
+unsafe extern "C" fn read_support(
+    context: *mut c_void,
+    body: NativeVoxelBodyReference,
+    result: *mut NativeVoxelBodySupportResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_support(body),
     )
 }
 
