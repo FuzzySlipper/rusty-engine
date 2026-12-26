@@ -7,6 +7,7 @@
 //! Vulkan loader).
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use render_host_contracts::{
@@ -28,6 +29,22 @@ struct Clip;
 impl ResourceSource for Clip {
     fn bytes(&self, identity: &str) -> Option<Cow<'_, [u8]>> {
         (identity == CLIP_RESOURCE).then_some(Cow::Borrowed(CLIP))
+    }
+}
+
+/// Hands `driver` a held call that changes nothing but the update as it is
+/// dropped, which is while the driver takes up the call it came with.
+struct CallsAgain(Arc<SceneDriver>, SceneState);
+
+impl ResourceSource for CallsAgain {
+    fn bytes(&self, _identity: &str) -> Option<Cow<'_, [u8]>> {
+        None
+    }
+}
+
+impl Drop for CallsAgain {
+    fn drop(&mut self) {
+        self.0.apply(call(Vec::new(), self.1), NoResources);
     }
 }
 
@@ -91,7 +108,7 @@ fn composition() -> RendererViewComposition {
 #[test]
 fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
     let gpu = Gpu::headless().expect("a headless adapter");
-    let scene = SceneDriver::new(gpu.clone(), RendererOptions::default());
+    let scene = Arc::new(SceneDriver::new(gpu.clone(), RendererOptions::default()));
     assert!(scene.view_state().changed, "a new scene is drawn once");
 
     // A call's changes land with the step and revision it reached.
@@ -112,6 +129,22 @@ fn the_driver_reports_what_it_drew_and_ends_clips_undrawn() {
     assert_eq!(shown.cameras.len(), 1);
     assert!(!shown.cameras[0].observer);
     assert!(!scene.view_state().changed, "a draw consumes the change");
+
+    // A held call that changes only the update is drawn, also when it comes
+    // while a draw takes up the call before it.
+    let update = |update| SceneState {
+        update,
+        ..state(3, true)
+    };
+    let again = CallsAgain(Arc::clone(&scene), update(2));
+    scene.apply(call(Vec::new(), update(1)), again);
+    let ((), shown) = scene.draw(|_, _| ());
+    assert_eq!(shown.update, 1);
+    scene.advance_undrawn();
+    assert!(scene.view_state().changed, "the second call is not drawn");
+    let ((), shown) = scene.draw(|_, _| ());
+    assert_eq!(shown.update, 2);
+    assert!(!scene.view_state().changed);
 
     // The observer replaces the product camera in the primary view.
     let observer = RendererCameraPose {

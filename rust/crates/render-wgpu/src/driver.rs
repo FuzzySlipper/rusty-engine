@@ -1120,6 +1120,8 @@ impl Scene {
                 _ => (lead, now),
             });
         self.world_revision = state.world_revision;
+        // A page may wait for the picture of a call that changed nothing else.
+        applied |= self.update != state.update;
         self.update = state.update;
         if (self.step, self.held) != (state.step, state.held) {
             (self.step, self.held) = (state.step, state.held);
