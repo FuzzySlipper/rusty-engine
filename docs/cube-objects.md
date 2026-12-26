@@ -155,5 +155,22 @@ cells and shape. A thousand drawn are five draws. What is awake costs as other
 [voxel bodies](voxel-bodies.md#in-a-dynamics-world) do, and one that was changed has
 cells and a mesh of its own from then on.
 
+The demo's house has sixty-six things in it, which are 265 bodies, and twelve lamps that
+are lit. At 1080p, in milliseconds:
+
+| | Radeon 8060S, Ryzen AI Max+ 395 | GeForce RTX 3080, Ryzen 7 3700X |
+| --- | --- | --- |
+| a frame on the card: the house alone | 2.2 | 3.4 |
+| with all things in it, asleep or awake | 3.0 to 3.6 | 4.4 to 4.8 |
+| while the loft falls | 5.5 | 5.1 |
+| a step of physics: the house alone | 0.01 | 0.05 |
+| with all things in it, asleep | 0.03 | 0.08 |
+| with 260 to 320 bodies awake | 1.8 | 2.7 |
+| with 450 to 600 pieces in one heap | up to 3 | up to 11 |
+
+The RTX 3080 held 60 frames a second at half of its clock, so it can do the frame faster.
+What costs is a heap that has not come to rest: let few things of many parts, such as full
+bookcases, fall at once where the processor is slow.
+
 Relief is made once for a kind and is shown on those near the viewer, as in a
 [scene](smooth-voxel-surfaces.md#relief-of-half-cubes).
